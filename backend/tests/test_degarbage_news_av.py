@@ -57,8 +57,8 @@ def test_av_symbol_archive_is_real_or_graceful():
 
     if payload["status"] == "ok":
         assert payload["rows"], "ok status must carry real rows"
-        # Honest provider name.
-        assert "sec_edgar" in result.sources
+        # Honest provider name: filings are read through Awareness, not EDGAR directly.
+        assert "awareness:filings" in result.sources
         for row in payload["rows"]:
             url = str(row.get("play_url") or row.get("url") or "")
             assert url.startswith("http"), f"play_url must be a real http(s) link: {url!r}"

@@ -19,6 +19,7 @@ from email.utils import format_datetime
 from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.functions.news import av as av_mod
 from showme.engine.functions.news.av import AVFunction
+from tests._awareness_fakes import aw_from_sec_payload
 
 AAPL = Instrument(symbol="AAPL", asset_class=AssetClass.EQUITY)
 
@@ -74,9 +75,6 @@ def _sec(monkeypatch, form, desc, items):
     today = datetime.now(timezone.utc).date()
     d = (today - timedelta(days=2)).isoformat()
 
-    async def _cik(symbol, params):
-        return 320193
-
     async def _get_json(url, headers, timeout):
         return {
             "filings": {
@@ -92,8 +90,7 @@ def _sec(monkeypatch, form, desc, items):
             }
         }
 
-    monkeypatch.setattr(fn, "_resolve_cik", _cik)
-    monkeypatch.setattr(av_mod, "_get_json", _get_json)
+    monkeypatch.setattr(av_mod, "aw_get", aw_from_sec_payload(_get_json))
     return asyncio.run(fn.execute(instrument=AAPL)).data["rows"][0]
 
 
@@ -107,6 +104,16 @@ def test_sec_title_uses_items_when_description_is_just_the_form(monkeypatch):
     assert row["title"] == "AAPL 8-K — Items 2.02,9.01", row["title"]
 
 
-def test_sec_title_keeps_a_real_description(monkeypatch):
-    row = _sec(monkeypatch, "DEF 14A", "Definitive proxy statement", "")
-    assert row["title"] == "AAPL DEF 14A — Definitive proxy statement", row["title"]
+def test_def14a_is_not_an_awareness_filing_so_no_row_is_invented(monkeypatch):
+    # Awareness does not store DEF 14A, and no description is invented for a filing row.
+    fn = AVFunction()
+    today = datetime.now(timezone.utc).date()
+    recent = {
+        "form": ["DEF 14A"],
+        "filingDate": [(today - timedelta(days=2)).isoformat()],
+        "accessionNumber": ["0000320193-26-000005"],
+        "primaryDocument": ["def14a.htm"],
+    }
+    monkeypatch.setattr(av_mod, "aw_get", aw_from_sec_payload(lambda *a: {"filings": {"recent": recent}}))
+    payload = asyncio.run(fn.execute(instrument=AAPL)).data
+    assert payload["rows"] == [], payload["rows"]

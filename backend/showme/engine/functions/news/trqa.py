@@ -438,7 +438,9 @@ _METHODOLOGY = (
     "retrieval); when an LLM router is configured an abstractive answer is generated strictly from those "
     "passages. The extractive answer is 'not stated in the document' when the best passage covers less than "
     "half of the question's terms, so unsupported questions are never answered with an unrelated sentence. "
-    "Every answer is backed by quoted evidence passages from the real document."
+    "Every answer is backed by quoted evidence passages from the real document. Provenance: the press-release "
+    "text is the one direct SEC EDGAR read in this pane (reused from TRAN), because Awareness serves filing "
+    "metadata but no filing document body; it is sent with the generic showMe User-Agent only."
 )
 
 _FIELD_DICT = {

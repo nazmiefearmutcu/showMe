@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.functions.news import av as av_mod
 from showme.engine.functions.news.av import AVFunction
+from tests._awareness_fakes import aw_from_sec_payload
 
 AAPL = Instrument(symbol="AAPL", asset_class=AssetClass.EQUITY)
 
@@ -21,14 +22,10 @@ AAPL = Instrument(symbol="AAPL", asset_class=AssetClass.EQUITY)
 def _run_sec(monkeypatch, recent):
     fn = AVFunction()
 
-    async def _cik(symbol, params):
-        return 320193
-
     async def _get_json(url, headers, timeout):
         return {"filings": {"recent": recent}}
 
-    monkeypatch.setattr(fn, "_resolve_cik", _cik)
-    monkeypatch.setattr(av_mod, "_get_json", _get_json)
+    monkeypatch.setattr(av_mod, "aw_get", aw_from_sec_payload(_get_json))
     return asyncio.run(fn.execute(instrument=AAPL)).data
 
 
@@ -55,20 +52,19 @@ def test_event_date_is_filing_date_and_period_end_is_separate(monkeypatch):
     assert row["period_end"] == period_end
 
 
-def test_def14a_row_is_dated_by_its_filing(monkeypatch):
-    # DEF 14A has no reportDate; the filing date must still be the event date.
+def test_filing_without_report_date_is_dated_by_its_filing(monkeypatch):
+    # A 6-K has no reportDate; the filing date must still be the event date.
     today = datetime.now(timezone.utc).date()
     filed = (today - timedelta(days=30)).isoformat()
     payload = _run_sec(
         monkeypatch,
         {
-            "form": ["DEF 14A"],
+            "form": ["6-K"],
             "filingDate": [filed],
             "reportDate": [""],
             "accessionNumber": ["0000320193-26-000005"],
-            "primaryDocument": ["def14a.htm"],
-            "primaryDocDescription": ["DEF 14A"],
-            "items": [""],
+            "primaryDocument": ["six-k.htm"],
+                        "items": [""],
         },
     )
     row = payload["rows"][0]

@@ -11,15 +11,17 @@ absent — i.e. the DEFAULT path was a "coming soon" stub, the exact thing the
 manifest forbids. This module now fetches REAL keyless media on the default
 path:
 
-* **Symbol supplied** → SEC EDGAR submissions feed (keyless, needs a descriptive
-  User-Agent) gives the company's most recent investor-relevant filings
-  (8-K material events, 10-Q/10-K results, ARS annual reports, DEF 14A). Each
-  becomes a real, time-anchored, openable archive row whose ``play_url`` /
-  ``url`` is the live SEC filing-index HTTPS link. These are the analyst-
-  relevant "events" for the name.
+* **Symbol supplied** → the Awareness ``/filings`` route (its corp filing
+  store, fed by the SEC submissions feed) gives the company's most recent
+  investor-relevant filings (8-K material events, 10-Q/10-K results, 6-K/20-F).
+  Each becomes a real, time-anchored, openable archive row whose ``play_url`` /
+  ``url`` is the filing link Awareness returns with its provenance. AV never
+  calls EDGAR itself.
 * **No symbol (global archive)** → public finance/markets podcast RSS feeds
   (NPR Planet Money / The Indicator / Up First) give real, playable audio
-  episodes with verifiable enclosure URLs and durations.
+  episodes with verifiable enclosure URLs and durations. This is a labelled
+  media archive, not a news headline feed: every row carries its feed as
+  ``source``.
 
 On a genuine network outage the function returns ``status="provider_unavailable"``
 with an honest warning and ``next_actions`` — it never fabricates rows.
@@ -34,6 +36,7 @@ from typing import Any
 
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import Instrument
+from showme.engine.functions.calendar._common import aw_get
 
 
 _PODCAST_FEEDS = [
@@ -43,48 +46,50 @@ _PODCAST_FEEDS = [
     "https://feeds.simplecast.com/3hnxp7yk",      # Finance/business interview archive
 ]
 
-# SEC EDGAR forms kept as investor-relevant filings. Every SEC row is a filing
+# SEC forms kept as investor-relevant filings. Every filing row is a filing
 # document, so its media_type is "filing" (not an earnings call or a conference:
 # an 8-K or 10-K is not a call recording and carries no stored transcript).
+# Awareness stores only its FORMS set, so ARS, DEF 14A and DEFA14A are not
+# returned by the filings route and are not listed here.
 _INVESTOR_FORMS = {
     "8-K",
     "8-K/A",
     "10-Q",
     "10-K",
-    "ARS",
-    "DEF 14A",
-    "DEFA14A",
     "6-K",
     "20-F",
 }
+_AWARENESS_FORMS = ",".join(sorted(_INVESTOR_FORMS))
+_AWARENESS_MAX_DAYS = 400
 _FILING_MEDIA_TYPE = "filing"
 
 _FIELD_DICTIONARY = {
-    "event_date": "Filing date (SEC filingDate, ISO-8601) or episode publish date (RSS).",
-    "period_end": "SEC fiscal period end for a filing (reportDate); empty when SEC gives none.",
+    "event_date": "Filing date (ISO-8601, from Awareness) or episode publish date (RSS).",
+    "period_end": "Fiscal period end when Awareness provides it; empty otherwise.",
     "symbol": "Primary ticker for the issuer (uppercase).",
     "title": "Display title for the media / filing event.",
-    "media_type": "filing (SEC EDGAR filing document) or podcast (RSS audio episode).",
+    "media_type": "filing (SEC filing document, read via Awareness) or podcast (RSS audio episode).",
     "duration_seconds": "Asset duration in seconds when known (podcast enclosures); null for filings.",
-    "play_url": "Verifiable HTTPS link to open / play the asset (SEC filing index or audio enclosure).",
+    "play_url": "Verifiable HTTPS link to open / play the asset (Awareness filing link or audio enclosure).",
     "url": "Alias of play_url for table action columns.",
-    "source": "Source publisher (sec.gov, NPR Planet Money, ...).",
+    "source": "Source publisher (sec.gov for filings, the feed title for podcasts).",
     "has_transcript": "True only when a stored call transcript exists. No provider here stores one, so this is always false.",
 }
 
 _METHODOLOGY = (
     "AV returns a playable archive of investor-relevant media — never a 'coming "
-    "soon' placeholder. When a symbol is supplied, the default path queries the "
-    "keyless SEC EDGAR submissions feed "
-    "(https://data.sec.gov/submissions/CIK##########.json, descriptive "
-    "User-Agent required) and turns the issuer's most recent material filings "
-    "(8-K events, 10-Q/10-K results, ARS, DEF 14A) into real, time-anchored "
-    "rows whose play_url is the live HTTPS SEC filing-index page. When no symbol "
-    "is supplied, public finance/markets podcast RSS feeds (NPR Planet Money / "
-    "The Indicator / Up First) supply real playable audio episodes with "
-    "enclosure URLs and durations. Empty filter results return rows=[] with a "
-    "warning, never a synthetic row. On a genuine network outage the function "
-    "reports status='provider_unavailable' with an honest warning."
+    "soon' placeholder. When a symbol is supplied, the default path reads the "
+    "Awareness /filings route (corp filings with provenance, forms "
+    f"{_AWARENESS_FORMS}, last {_AWARENESS_MAX_DAYS} days at most) and turns the "
+    "issuer's filings into real, time-anchored rows whose play_url is the filing "
+    "link Awareness returns. ARS, DEF 14A and DEFA14A are not stored by Awareness "
+    "and are not returned. When no symbol is supplied, public finance/markets "
+    "podcast RSS feeds (NPR Planet Money / The Indicator / Up First, plus one "
+    "finance interview archive) supply playable audio episodes as a labelled media "
+    "archive, with enclosure URLs and durations; these are not news headlines. "
+    "Empty filter results return rows=[] with a warning, never a synthetic row. On "
+    "a genuine network outage the function reports status='provider_unavailable' "
+    "with an honest warning."
 )
 
 
@@ -115,7 +120,7 @@ class AVFunction(BaseFunction):
                     "reason": window_error,
                     "next_actions": ["Use date_range last_Nd (for example last_30d or last_365d), or all."],
                 },
-                sources=["sec_edgar" if symbol else "podcast_rss"],
+                sources=["awareness:filings" if symbol else "podcast_rss"],
                 metadata={"live": False, "data_mode": "not_configured"},
                 warnings=[window_error],
             )
@@ -144,7 +149,7 @@ class AVFunction(BaseFunction):
                         "Retry once the media/filings provider is reachable.",
                     ],
                 },
-                sources=["sec_edgar" if symbol else "podcast_rss"],
+                sources=["awareness:filings" if symbol else "podcast_rss"],
                 metadata={"provider_errors": [reason], "live": False, "data_mode": "not_configured"},
                 warnings=[reason],
             )
@@ -170,30 +175,46 @@ class AVFunction(BaseFunction):
         limit: int,
         params: dict[str, Any],
     ) -> FunctionResult:
-        """Build a per-symbol media/event archive from keyless SEC EDGAR."""
+        """Build a per-symbol filings archive from Awareness ``/filings``."""
         errors: list[str] = []
         rows: list[dict[str, Any]] = []
         try:
-            filings = await self._fetch_sec_submissions(symbol, params)
+            events, degraded = await self._fetch_awareness_filings(symbol, params)
         except Exception as exc:  # noqa: BLE001
             return self._provider_unavailable(
                 instrument,
                 query,
                 symbol,
                 reason=(
-                    f"SEC EDGAR is unreachable for {symbol}; cannot build the "
-                    "filings/media archive right now."
+                    f"Awareness filings are unreachable for {symbol}; cannot build the "
+                    "filings archive right now."
                 ),
-                sources=["sec_edgar"],
+                sources=["awareness:filings"],
                 errors=[str(exc) or type(exc).__name__],
             )
 
-        if filings is None:
-            # Resolved cleanly but the ticker has no EDGAR mapping (e.g. crypto/FX).
-            # The global podcast episodes are not this symbol's archive, so they
-            # are never substituted under the symbol. The global scope serves them.
+        if not events and degraded:
+            # Awareness answered, but its filing provider is down or degraded. An empty list
+            # then does not prove there are no filings, so it is never reported as "empty".
+            return self._provider_unavailable(
+                instrument,
+                query,
+                symbol,
+                reason=(
+                    f"Awareness reports its filings provider as degraded or down "
+                    f"({', '.join(sorted(set(degraded)))}); cannot confirm whether {symbol} has "
+                    "filings right now."
+                ),
+                sources=["awareness:filings"],
+                errors=[f"degraded providers: {', '.join(sorted(set(degraded)))}"],
+            )
+
+        if not events:
+            # Awareness holds no filing for this symbol (crypto/FX, or an unmapped ticker).
+            # The global podcast episodes are not this symbol's archive, so they are
+            # never substituted under the symbol. The global scope serves them.
             reason = (
-                f"No SEC EDGAR filer maps to {symbol}, so there is no filings archive for it. "
+                f"Awareness holds no SEC filings for {symbol}, so there is no filings archive for it. "
                 "The general podcast archive is available under global scope."
             )
             return FunctionResult(
@@ -212,10 +233,10 @@ class AVFunction(BaseFunction):
                     "reason": reason,
                     "next_actions": [
                         "Switch scope to global for the general finance podcast archive.",
-                        "Use a US equity ticker that has SEC EDGAR filings.",
+                        "Use a US equity ticker that has SEC filings in Awareness.",
                     ],
                 },
-                sources=["sec_edgar"],
+                sources=["awareness:filings"],
                 metadata={"provider_errors": errors, "live": True, "data_mode": "live_official", "symbol_mapped": False},
                 warnings=[reason],
             )
@@ -223,8 +244,8 @@ class AVFunction(BaseFunction):
         days, _err = _date_window(params)
         cutoff = _window_start(days)
         wanted = _media_filter(params)
-        for f in filings:
-            row = self._filing_row(symbol, f)
+        for event in events:
+            row = self._filing_row(symbol, event)
             if row and _matches_query(row, query) and _matches_media(row, wanted):
                 rows.append(row)
 
@@ -250,7 +271,7 @@ class AVFunction(BaseFunction):
                         "Try a different symbol with public SEC filings.",
                     ],
                 },
-                sources=["sec_edgar"],
+                sources=["awareness:filings"],
                 metadata={"provider_errors": errors, "live": True, "data_mode": "live_official"},
             )
 
@@ -269,144 +290,79 @@ class AVFunction(BaseFunction):
                 "field_dictionary": _FIELD_DICTIONARY,
                 "cards": _cards(rows, data_mode="live_official"),
             },
-            sources=["sec_edgar"],
+            sources=["awareness:filings"],
             metadata={"provider_errors": errors, "live": True, "data_mode": "live_official"},
+            warnings=(
+                [f"Awareness reports degraded or down filings providers ({', '.join(sorted(set(degraded)))}); this archive may be incomplete."]
+                if degraded
+                else []
+            ),
         )
 
-    async def _fetch_sec_submissions(
-        self, symbol: str, params: dict[str, Any]
-    ) -> list[dict[str, Any]] | None:
-        """Return recent filings for ``symbol`` from SEC EDGAR (keyless).
+    async def _fetch_awareness_filings(self, symbol: str, params: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
+        """Return ``(events, degraded_providers)`` for ``symbol`` from Awareness ``/filings``.
 
-        Returns ``None`` when the ticker cannot be mapped to a CIK (e.g. a
-        non-US / non-equity instrument), so the caller can degrade to the
-        global podcast archive. Raises on a real network error.
+        Awareness owns every SEC filing feed (corp.sec_filings / corp.sec_submissions),
+        so AV never calls EDGAR or the ticker map itself. Raises when the Awareness
+        service is unreachable. An empty event list means Awareness holds no matching
+        filing only when ``degraded_providers`` is empty; a down or degraded provider
+        means the empty list cannot be read as a confirmed absence.
         """
-        cik = await self._resolve_cik(symbol, params)
-        if not cik:
-            return None
+        days, _err = _date_window(params)
+        resp, reason = await aw_get(
+            self,
+            "/filings",
+            {
+                "symbols": symbol,
+                "forms": _AWARENESS_FORMS,
+                "days": min(days or _AWARENESS_MAX_DAYS, _AWARENESS_MAX_DAYS),
+                "limit": 200,
+            },
+        )
+        if resp is None:
+            raise RuntimeError(reason or "awareness returned no response")
+        events = [item for item in (resp.data or []) if isinstance(item, dict)]
+        return events, list(resp.stale_providers)
 
-        timeout = float(params.get("media_timeout", 8))
-        ua = {"User-Agent": "showMe research showme@example.com"}
-        url = f"https://data.sec.gov/submissions/CIK{int(cik):010d}.json"
+    def _filing_row(self, symbol: str, item: dict[str, Any]) -> dict[str, Any] | None:
+        """Map one Awareness filing event to an AV archive row.
 
-        # Prefer a wired adapter if it exposes a usable fetch; else raw HTTP.
-        adapter = getattr(self.deps, "sec_edgar", None)
-        getter = getattr(adapter, "get_submissions", None) if adapter else None
-        if callable(getter):
-            data = getter(cik)
-            data = await data if hasattr(data, "__await__") else data
-        else:
-            data = await _get_json(url, ua, timeout)
-
-        recent = ((data or {}).get("filings") or {}).get("recent") or {}
-        forms = recent.get("form") or []
-        dates = recent.get("filingDate") or []
-        report_dates = recent.get("reportDate") or []
-        accessions = recent.get("accessionNumber") or []
-        primary_docs = recent.get("primaryDocument") or []
-        primary_descs = recent.get("primaryDocDescription") or []
-        items = recent.get("items") or []
-
-        out: list[dict[str, Any]] = []
-        n = min(len(forms), len(dates), len(accessions))
-        for i in range(n):
-            out.append(
-                {
-                    "cik": int(cik),
-                    "form": forms[i],
-                    "filing_date": dates[i],
-                    "report_date": report_dates[i] if i < len(report_dates) else "",
-                    "accession": accessions[i],
-                    "primary_doc": primary_docs[i] if i < len(primary_docs) else "",
-                    "primary_desc": primary_descs[i] if i < len(primary_descs) else "",
-                    "edgar_items": items[i] if i < len(items) else "",
-                }
-            )
-        # Keep the investor-relevant forms; fall back to all when none match so
-        # the archive is never empty for an active filer.
-        relevant = [f for f in out if f.get("form") in _INVESTOR_FORMS]
-        return relevant or out
-
-    async def _resolve_cik(self, symbol: str, params: dict[str, Any]) -> int | None:
-        """Map a ticker to a SEC CIK via the keyless company_tickers feed.
-
-        The wired ``SecEdgarAdapter`` exposes ``lookup_cik`` (returns a 10-digit
-        zero-padded CIK string or ``None``); we fall back to a direct keyless
-        fetch of ``company_tickers.json`` when no adapter is wired.
+        A filing without an accession, a form in the investor set, or an openable
+        link is not an archive row, so it is skipped rather than shown dead.
         """
-        adapter = getattr(self.deps, "sec_edgar", None)
-        resolver = getattr(adapter, "lookup_cik", None) if adapter else None
-        if callable(resolver):
-            cik = resolver(symbol)
-            cik = await cik if hasattr(cik, "__await__") else cik
-            if cik:
-                return int(str(cik).lstrip("0") or "0")
-
-        timeout = float(params.get("media_timeout", 8))
-        ua = {"User-Agent": "showMe research showme@example.com"}
-        table = await _get_json(
-            "https://www.sec.gov/files/company_tickers.json", ua, timeout
-        )
-        want = symbol.upper()
-        for rec in (table or {}).values():
-            if not isinstance(rec, dict):
-                continue
-            if str(rec.get("ticker", "")).upper() == want and rec.get("cik_str") is not None:
-                return int(rec.get("cik_str"))
-        return None
-
-    def _filing_row(self, symbol: str, f: dict[str, Any]) -> dict[str, Any] | None:
-        form = str(f.get("form") or "").strip()
-        accession = str(f.get("accession") or "").strip()
-        if not accession:
+        fields = item.get("fields") or {}
+        form = str(fields.get("form") or "").strip()
+        accession = str(fields.get("accession") or "").strip()
+        url = str(fields.get("url") or "").strip()
+        if not accession or form not in _INVESTOR_FORMS or not url.startswith("http"):
             return None
-        acc_nodash = accession.replace("-", "")
-        cik = int(f.get("cik") or 0)
-        # Live, human-openable SEC filing index page.
-        index_url = (
-            f"https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany"
-            f"&CIK={cik}&type={form}"
+        filing_date = str(item.get("date") or "").strip()[:10]
+        codes = ",".join(
+            str(i.get("code")) for i in (fields.get("items") or []) if isinstance(i, dict) and i.get("code")
         )
-        primary_doc = str(f.get("primary_doc") or "").strip()
-        if primary_doc:
-            play_url = (
-                f"https://www.sec.gov/Archives/edgar/data/{cik}/{acc_nodash}/{primary_doc}"
-            )
-        else:
-            play_url = (
-                f"https://www.sec.gov/Archives/edgar/data/{cik}/{acc_nodash}/"
-                f"{accession}-index.htm"
-            )
-        desc = str(f.get("primary_desc") or "").strip()
-        edgar_items = str(f.get("edgar_items") or "").strip()
         title_bits = [f"{symbol} {form}"]
-        # SEC often sets the primary doc description to the form itself
-        # ("10-K"); repeating it adds nothing, so only a real description is kept.
-        if desc and desc.upper() != form.upper():
-            title_bits.append(desc)
-        elif edgar_items:
-            title_bits.append(f"Items {edgar_items}")
-        filing_date = str(f.get("filing_date") or "").strip()
+        if codes:
+            title_bits.append(f"Items {codes}")
+        provider = str(((item.get("sources") or [{}])[0] or {}).get("provider") or "")
         return {
-            # event_date is the filing timestamp (SEC filingDate). The fiscal
-            # period end (reportDate) is kept separately as period_end.
+            # event_date is the filing timestamp. Awareness does not expose a fiscal
+            # period end for every filing, so period_end is empty unless it is given.
             "event_date": filing_date,
             "filing_date": filing_date,
-            "period_end": str(f.get("report_date") or "").strip(),
+            "period_end": str(fields.get("report_date") or fields.get("period_end") or "").strip(),
             "symbol": symbol,
             "title": " — ".join(title_bits),
             "media_type": _FILING_MEDIA_TYPE,
             "duration_seconds": None,
-            "play_url": play_url,
-            "url": play_url,
-            "source_url": index_url,
+            "play_url": url,
+            "url": url,
+            "source_url": url,
             "source": "sec.gov",
-            "feed": "SEC EDGAR",
+            "feed": "Awareness filings" + (f" ({provider})" if provider else ""),
             "form": form,
             "accession": accession,
-            # No transcript store is wired, so no SEC row has a stored transcript.
-            # The primary HTML document is the filing itself, not a transcript.
+            # No transcript store is wired, so no filing row has a stored transcript.
+            # The filing itself is not a transcript.
             "has_transcript": False,
         }
 
@@ -607,34 +563,13 @@ class AVFunction(BaseFunction):
                 "cards": _cards([], data_mode="not_configured"),
                 "reason": reason,
                 "next_actions": [
-                    "Retry in a moment — SEC EDGAR rate-limits aggressive polling.",
+                    "Retry in a moment — the Awareness markets service may be restarting.",
                     "Clear the symbol to browse the global podcast media archive instead.",
                 ],
             },
             sources=sources,
             metadata={"provider_errors": errors, "live": False, "data_mode": "not_configured"},
         )
-
-
-async def _get_json(url: str, headers: dict[str, str], timeout: float) -> Any:
-    """GET ``url`` as JSON via the shared keyless httpx client.
-
-    ``showme.providers._http.get_client`` is an async factory returning the
-    shared ``httpx.AsyncClient`` (which already sends a default User-Agent); we
-    still pass a descriptive SEC-friendly User-Agent per request. Raises on a
-    non-2xx response or any transport error so callers map it to
-    ``provider_unavailable``.
-    """
-    from showme.providers._http import get_client
-
-    client = await get_client()
-    resp = await client.get(url, headers=headers, timeout=timeout)
-    raise_for_status = getattr(resp, "raise_for_status", None)
-    if callable(raise_for_status):
-        raise_for_status()
-    elif getattr(resp, "status_code", 200) >= 400:
-        raise RuntimeError(f"HTTP {resp.status_code} for {url}")
-    return resp.json()
 
 
 def _cards(rows: list[dict[str, Any]], *, data_mode: str) -> dict[str, Any]:

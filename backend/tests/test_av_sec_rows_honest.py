@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.functions.news import av as av_mod
 from showme.engine.functions.news.av import AVFunction
+from tests._awareness_fakes import aw_from_sec_payload
 
 AAPL = Instrument(symbol="AAPL", asset_class=AssetClass.EQUITY)
 
@@ -44,14 +45,10 @@ def _submissions():
 def _run_sec(monkeypatch):
     fn = AVFunction()
 
-    async def _cik(symbol, params):
-        return 320193
-
     async def _get_json(url, headers, timeout):
         return _submissions()
 
-    monkeypatch.setattr(fn, "_resolve_cik", _cik)
-    monkeypatch.setattr(av_mod, "_get_json", _get_json)
+    monkeypatch.setattr(av_mod, "aw_get", aw_from_sec_payload(_get_json))
     return asyncio.run(fn.execute(instrument=AAPL)).data
 
 
@@ -59,12 +56,13 @@ def test_sec_rows_are_filings_not_earnings_calls(monkeypatch):
     payload = _run_sec(monkeypatch)
     assert payload["status"] == "ok"
     rows = payload["rows"]
-    assert len(rows) == 3
+    # DEF 14A is not stored by Awareness, so only the 10-K and the 8-K remain.
+    assert len(rows) == 2
     for row in rows:
         # A filing document is not a call recording or a conference replay.
         assert row["media_type"] == "filing", row
         assert row["media_type"] not in {"earnings_call", "conference"}, row
-        assert row["form"] in {"10-K", "8-K", "DEF 14A"}
+        assert row["form"] in {"10-K", "8-K"}
 
 
 def test_sec_rows_never_claim_a_transcript(monkeypatch):

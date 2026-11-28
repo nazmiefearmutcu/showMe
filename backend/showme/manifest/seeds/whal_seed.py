@@ -2,7 +2,7 @@
 
 WHAL surfaces large trades / large transfers for a symbol or wallet.
 The existing backend handler (engine/functions/misc/whal.py) stitches
-Binance aggregate trades + Yahoo chart + SEC EDGAR as a market-flow
+Binance aggregate trades + Yahoo chart + Awareness filings (SEC EDGAR, read by Awareness) as a market-flow
 proxy; a true native wallet-label feed requires an Etherscan / Whale
 Alert key. Without that key, the chain runs in NOT_CONFIGURED mode for
 the wallet-transfer column and only shows the public proxy rows — never
@@ -42,7 +42,7 @@ def whal() -> FunctionManifest:
         category=Category.MISC,
         intent=(
             "Cross-market whale / large-flow monitor that stitches public market data as a "
-            "proxy (Binance trades, Yahoo chart, SEC EDGAR) and honestly declares the native "
+            "proxy (Binance trades, Yahoo chart, Awareness filings) and honestly declares the native "
             "wallet-label transfer feed unavailable when no on-chain provider key is configured."
         ),
         asset_classes=[
@@ -96,7 +96,7 @@ def whal() -> FunctionManifest:
         },
         provider_chain=ProviderChain(
             primary="internal",
-            fallbacks=["binance_spot", "binance_usd_m_futures", "yahoo_chart", "sec_edgar"],
+            fallbacks=["binance_spot", "binance_usd_m_futures", "yahoo_chart", "awareness_filings"],
             acceptable_modes=[
                 DataMode.NOT_CONFIGURED,
                 DataMode.CACHED_SNAPSHOT,
@@ -147,8 +147,9 @@ def whal() -> FunctionManifest:
             "liquidity_impulse_proxy and top_impulse_window rows have no USD value, so they are rated "
             "from the move versus the recent median and are never tested against the threshold. "
             "top_volume_window is the largest-notional bar when nothing else qualifies. US tickers also "
-            "list SEC EDGAR filings (sec_ownership_filing) for Forms 3, 4, 5, 13D, 13G and 13F-HR "
-            "(quarterly institutional holdings); these have no USD value and are not threshold-tested. FX and INDEX use Yahoo "
+            "list SEC ownership and insider filings (sec_ownership_filing) for Forms 4, SC 13D and SC 13G "
+            "from the last 90 days, read from Awareness filings. Forms 3, 5 and 13F-HR are not stored by Awareness "
+            "and are not read. These rows have no USD value and are not threshold-tested. FX and INDEX use Yahoo "
             "price-impulse proxies only. A true native wallet-transfer feed (Etherscan, Whale Alert) "
             "is opt-in: without a key the `native_transfer_feed` card reads 'not_configured'. The proxy "
             "notice in the pane spells out that these are market-flow proxies, not licensed tape prints. "
@@ -182,7 +183,7 @@ def whal() -> FunctionManifest:
             "rows[].source_mode": FieldDef(
                 description=(
                     "binance_spot_aggtrades | binance_usd_m_futures_aggtrades | yahoo_volume_notional_proxy | "
-                    "yahoo_price_impulse_proxy | yahoo_chart_top_window | sec_edgar_submissions."
+                    "yahoo_price_impulse_proxy | yahoo_chart_top_window | awareness_filings."
                 ),
                 source="provider",
             ),

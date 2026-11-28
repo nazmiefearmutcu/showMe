@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.functions.news import av as av_mod
 from showme.engine.functions.news.av import AVFunction
+from tests._awareness_fakes import aw_from_sec_payload
 from showme.manifest import REGISTRY, load_seeds
 
 AAPL = Instrument(symbol="AAPL", asset_class=AssetClass.EQUITY)
@@ -27,7 +28,8 @@ def _entry():
 
 def test_methodology_names_real_sources_only():
     text = _entry().methodology.lower()
-    assert "sec edgar" in text
+    assert "awareness" in text
+    assert "sec edgar directly" in text or "never calls sec" in text
     assert "podcast" in text
     assert "media_archive" not in text
     assert "transcripts_archive" not in text
@@ -51,9 +53,6 @@ def _sec(monkeypatch):
     today = datetime.now(timezone.utc).date()
     d = (today - timedelta(days=4)).isoformat()
 
-    async def _cik(symbol, params):
-        return 320193
-
     async def _get_json(url, headers, timeout):
         return {
             "filings": {
@@ -69,8 +68,7 @@ def _sec(monkeypatch):
             }
         }
 
-    monkeypatch.setattr(fn, "_resolve_cik", _cik)
-    monkeypatch.setattr(av_mod, "_get_json", _get_json)
+    monkeypatch.setattr(av_mod, "aw_get", aw_from_sec_payload(_get_json))
     return fn
 
 
