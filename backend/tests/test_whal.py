@@ -143,7 +143,7 @@ def test_whal_filing_rows_come_from_awareness_filings(monkeypatch) -> None:
     ]
     monkeypatch.setattr(whal_mod, "aw_get", aw_filings_stub(events, calls=calls))
 
-    rows = asyncio.run(whal_mod._fetch_awareness_filing_rows(object(), "AAPL", 25))
+    rows, degraded = asyncio.run(whal_mod._fetch_awareness_filing_rows(object(), "AAPL", 25))
 
     path, params = calls[0]
     assert path == "/filings"
@@ -152,6 +152,38 @@ def test_whal_filing_rows_come_from_awareness_filings(monkeypatch) -> None:
     assert [r["form"] for r in rows] == ["4", "SC 13G"]
     assert rows[0]["source_mode"] == "awareness_filings"
     assert rows[1]["severity"] == "high"
+    assert degraded == []
+
+
+def test_whal_company_is_read_from_item_top_level(monkeypatch) -> None:
+    """Awareness serves the issuer name on the item; an empty company was a silent bug."""
+    import showme.engine.functions.misc.whal as whal_mod
+    from tests._awareness_fakes import aw_filings_stub, filing_event
+
+    events = [
+        filing_event("4", "2026-11-05", "0000320193-26-000001", "https://www.sec.gov/Archives/a.xml", company="Apple Inc."),
+        filing_event("SC 13G", "2026-10-20", "0000320193-26-000009", "https://www.sec.gov/Archives/g.htm"),
+    ]
+    monkeypatch.setattr(whal_mod, "aw_get", aw_filings_stub(events))
+
+    rows, _ = asyncio.run(whal_mod._fetch_awareness_filing_rows(object(), "AAPL", 25))
+
+    assert rows[0]["company"] == "Apple Inc."
+    assert rows[1]["company"] == ""
+
+
+def test_whal_reports_degraded_filings_provider_as_warning(monkeypatch) -> None:
+    """An empty filings answer from a down SEC provider must not read as 'no filings'."""
+    import showme.engine.functions.misc.whal as whal_mod
+    from tests._awareness_fakes import aw_filings_stub
+
+    async def _no_bars(*_args, **_kwargs):
+        return []
+
+    monkeypatch.setattr(whal_mod, "_fetch_yahoo_bars", _no_bars)
+    monkeypatch.setattr(whal_mod, "aw_get", aw_filings_stub([], degraded=["sec.submissions"]))
+    result = asyncio.run(whal_mod.WHALFunction(FunctionDeps()).execute(symbol="AAPL", market="EQUITY"))
+    assert any(w.startswith("awareness_filings:") and "sec.submissions" in w for w in result.warnings), result.warnings
 
 
 def test_whal_reports_awareness_outage_as_warning(monkeypatch) -> None:

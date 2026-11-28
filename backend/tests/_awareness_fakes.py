@@ -10,12 +10,15 @@ from typing import Any
 
 
 class FakeAwResponse:
-    def __init__(self, data: list[Any]) -> None:
+    def __init__(self, data: list[Any], degraded: list[str] | None = None) -> None:
         self.data = data
-        self.providers: list[dict[str, Any]] = []
+        self.providers: list[dict[str, Any]] = [
+            {"provider": name, "status": "down", "last_ok_at": None, "last_error": "timeout"}
+            for name in (degraded or [])
+        ]
         self.notes: list[str] = []
-        self.meta: dict[str, Any] = {}
-        self.stale_providers: list[str] = []
+        self.meta: dict[str, Any] = {"providers": self.providers}
+        self.stale_providers: list[str] = list(degraded or [])
         self.generated_at = None
 
 
@@ -27,25 +30,41 @@ def filing_event(
     *,
     items: list[dict[str, str]] | None = None,
     provider: str = "sec.submissions",
+    company: str | None = None,
 ) -> dict[str, Any]:
-    """One Awareness corp filing event, shaped like ``/v1/markets/filings`` rows."""
-    return {
+    """One Awareness corp filing event, shaped like ``/v1/markets/filings`` rows.
+
+    ``company`` is placed at the item's top level, as the Awareness routes serve it.
+    """
+    event: dict[str, Any] = {
         "date": date,
         "datetime_utc": None,
         "fields": {"form": form, "accession": accession, "url": url, "items": items or []},
         "sources": [{"provider": provider, "url": url}],
     }
+    if company is not None:
+        event["company"] = company
+    return event
 
 
-def aw_filings_stub(events: list[dict[str, Any]] | None = None, *, reason: str | None = None, calls: list | None = None):
-    """Replacement for ``aw_get``: returns ``events`` or ``(None, reason)``; records (path, params)."""
+def aw_filings_stub(
+    events: list[dict[str, Any]] | None = None,
+    *,
+    reason: str | None = None,
+    calls: list | None = None,
+    degraded: list[str] | None = None,
+):
+    """Replacement for ``aw_get``: returns ``events`` or ``(None, reason)``; records (path, params).
+
+    ``degraded`` names providers Awareness reports as down on the answered response.
+    """
 
     async def _aw_get(fn: Any, path: str, params: dict[str, Any] | None = None):  # noqa: ARG001
         if calls is not None:
             calls.append((path, dict(params or {})))
         if reason is not None:
             return None, reason
-        return FakeAwResponse(list(events or [])), None
+        return FakeAwResponse(list(events or []), degraded=degraded), None
 
     return _aw_get
 

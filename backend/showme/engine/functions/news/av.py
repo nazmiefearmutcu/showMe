@@ -179,7 +179,7 @@ class AVFunction(BaseFunction):
         errors: list[str] = []
         rows: list[dict[str, Any]] = []
         try:
-            events = await self._fetch_awareness_filings(symbol, params)
+            events, degraded = await self._fetch_awareness_filings(symbol, params)
         except Exception as exc:  # noqa: BLE001
             return self._provider_unavailable(
                 instrument,
@@ -191,6 +191,22 @@ class AVFunction(BaseFunction):
                 ),
                 sources=["awareness:filings"],
                 errors=[str(exc) or type(exc).__name__],
+            )
+
+        if not events and degraded:
+            # Awareness answered, but its filing provider is down or degraded. An empty list
+            # then does not prove there are no filings, so it is never reported as "empty".
+            return self._provider_unavailable(
+                instrument,
+                query,
+                symbol,
+                reason=(
+                    f"Awareness reports its filings provider as degraded or down "
+                    f"({', '.join(sorted(set(degraded)))}); cannot confirm whether {symbol} has "
+                    "filings right now."
+                ),
+                sources=["awareness:filings"],
+                errors=[f"degraded providers: {', '.join(sorted(set(degraded)))}"],
             )
 
         if not events:
@@ -276,14 +292,21 @@ class AVFunction(BaseFunction):
             },
             sources=["awareness:filings"],
             metadata={"provider_errors": errors, "live": True, "data_mode": "live_official"},
+            warnings=(
+                [f"Awareness reports degraded or down filings providers ({', '.join(sorted(set(degraded)))}); this archive may be incomplete."]
+                if degraded
+                else []
+            ),
         )
 
-    async def _fetch_awareness_filings(self, symbol: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        """Return recent investor-relevant filing events for ``symbol`` from Awareness.
+    async def _fetch_awareness_filings(self, symbol: str, params: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
+        """Return ``(events, degraded_providers)`` for ``symbol`` from Awareness ``/filings``.
 
         Awareness owns every SEC filing feed (corp.sec_filings / corp.sec_submissions),
         so AV never calls EDGAR or the ticker map itself. Raises when the Awareness
-        service is unreachable; an empty list means Awareness holds no matching filing.
+        service is unreachable. An empty event list means Awareness holds no matching
+        filing only when ``degraded_providers`` is empty; a down or degraded provider
+        means the empty list cannot be read as a confirmed absence.
         """
         days, _err = _date_window(params)
         resp, reason = await aw_get(
@@ -298,7 +321,8 @@ class AVFunction(BaseFunction):
         )
         if resp is None:
             raise RuntimeError(reason or "awareness returned no response")
-        return [item for item in (resp.data or []) if isinstance(item, dict)]
+        events = [item for item in (resp.data or []) if isinstance(item, dict)]
+        return events, list(resp.stale_providers)
 
     def _filing_row(self, symbol: str, item: dict[str, Any]) -> dict[str, Any] | None:
         """Map one Awareness filing event to an AV archive row.

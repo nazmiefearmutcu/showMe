@@ -285,8 +285,9 @@ async def _market_flow_proxy(
         except Exception as exc:
             bars = []
             warnings.append(f"yahoo_chart: {str(exc) or type(exc).__name__}")
+        filing_degraded: list[str] = []
         try:
-            filing_rows = await filing_task if filing_task else []
+            filing_rows, filing_degraded = await filing_task if filing_task else ([], [])
         except Exception as exc:
             filing_rows = []
             warnings.append(f"awareness_filings: {str(exc) or type(exc).__name__}")
@@ -305,6 +306,11 @@ async def _market_flow_proxy(
     sources = ["yahoo_chart_public"]
     if filing_rows:
         sources.append("awareness_filings")
+    if filing_degraded:
+        warnings.append(
+            "awareness_filings: provider degraded or down "
+            f"({', '.join(sorted(set(filing_degraded)))}); filing rows may be incomplete or missing."
+        )
     window = _covered_window(bars, lookback_hours)
     if window["covered_hours"] is not None and window["covered_hours"] < lookback_hours - 1:
         warnings.append(
@@ -689,12 +695,15 @@ def _top_market_rows(
     return rows
 
 
-async def _fetch_awareness_filing_rows(fn: Any, symbol: str, row_limit: int) -> list[dict[str, Any]]:
+async def _fetch_awareness_filing_rows(fn: Any, symbol: str, row_limit: int) -> tuple[list[dict[str, Any]], list[str]]:
     """Ownership and insider filing rows for ``symbol`` from Awareness ``/filings``.
 
-    Awareness serves the SEC submissions (corp.sec_filings / corp.sec_submissions) with
-    provenance, so WHAL does not call EDGAR. Raises when Awareness is unreachable; the caller
-    reports that as a warning. Returns [] when Awareness holds no matching filing.
+    Returns ``(rows, degraded_providers)``. Awareness serves the SEC submissions
+    (corp.sec_filings / corp.sec_submissions) with provenance, so WHAL does not call EDGAR.
+    Raises when Awareness is unreachable; the caller reports that as a warning. ``rows`` is
+    empty when Awareness holds no matching filing, and ``degraded_providers`` names any
+    provider Awareness reports as down or degraded, so an empty result from a stale feed
+    is never presented as a confirmed absence of filings.
     """
     resp, reason = await aw_get(
         fn,
@@ -703,6 +712,7 @@ async def _fetch_awareness_filing_rows(fn: Any, symbol: str, row_limit: int) -> 
     )
     if resp is None:
         raise RuntimeError(reason or "awareness returned no response")
+    degraded = list(resp.stale_providers)
     wanted = {form.upper() for form in _OWNERSHIP_FORMS}
     rows: list[dict[str, Any]] = []
     for item in resp.data or []:
@@ -713,12 +723,15 @@ async def _fetch_awareness_filing_rows(fn: Any, symbol: str, row_limit: int) -> 
         url = str(fields.get("url") or "").strip() or None
         if form not in wanted or not url:
             continue
+        # Awareness carries the issuer name on the item itself (as in the calendar routes);
+        # fields.company is read only as a fallback.
+        company = item.get("company") or fields.get("company") or ""
         rows.append(
             {
                 "alert_type": "sec_ownership_filing",
                 "market": "EQUITY",
                 "symbol": symbol,
-                "company": str(fields.get("company") or ""),
+                "company": str(company),
                 "timestamp": str(item.get("date") or "")[:10] or None,
                 "form": form,
                 "threshold_usd": None,
@@ -732,7 +745,7 @@ async def _fetch_awareness_filing_rows(fn: Any, symbol: str, row_limit: int) -> 
         )
         if len(rows) >= max(3, row_limit // 2):
             break
-    return rows
+    return rows, degraded
 
 
 def _resolve_symbol(instrument: Instrument | None, params: dict[str, Any]) -> str:
