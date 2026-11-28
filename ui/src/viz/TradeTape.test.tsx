@@ -88,6 +88,14 @@ describe("TradeTape", () => {
     expect(rows[1].textContent).toContain("14:05:10.045");
   });
 
+  it("draws no buy/sell split when nothing is classified", () => {
+    const { container } = render(
+      <TradeTape trades={[{ t: T0, price: 1, size: 2, side: null }]} />,
+    );
+    expect(screen.getByRole("img", { name: "No classified volume" })).toBeTruthy();
+    expect(container.querySelector(".tape__flow-buy")?.getAttribute("style")).toContain("width: 0%");
+  });
+
   it("shows an honest empty state with a specific reason", () => {
     render(<TradeTape trades={[]} />);
     expect(screen.getByRole("status").textContent).toBe("No trades yet.");

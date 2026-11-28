@@ -8,7 +8,15 @@
  * header shows the buy / sell volume split, VWAP and the trade count.
  */
 import { useMemo } from "react";
-import { buildTape, formatPrice, formatQty, formatTapeTime, type TapeRow, type TapeTrade } from "./depth";
+import {
+  buildTape,
+  DEFAULT_MAX_ROWS,
+  formatPrice,
+  formatQty,
+  formatTapeTime,
+  type TapeRow,
+  type TapeTrade,
+} from "./depth";
 import "./TradeTape.css";
 
 export interface TradeTapeProps {
@@ -31,7 +39,7 @@ export interface TradeTapeProps {
 
 export function TradeTape({
   trades,
-  maxRows = 60,
+  maxRows = DEFAULT_MAX_ROWS,
   aggregate = false,
   largeTradeMultiple = 5,
   showNotional = true,
@@ -73,7 +81,7 @@ export function TradeTape({
             <dt>Buy / sell</dt>
             <dd>
               <span className="tape__flow" role="img" aria-label={flowLabel}>
-                <span className="tape__flow-buy" style={{ width: `${(buyPct ?? 50).toFixed(1)}%` }} />
+                <span className="tape__flow-buy" style={{ width: `${(buyPct ?? 0).toFixed(1)}%` }} />
               </span>
               <span className="tape__flow-text">
                 {formatQty(stats.buyVolume)} / {formatQty(stats.sellVolume)}

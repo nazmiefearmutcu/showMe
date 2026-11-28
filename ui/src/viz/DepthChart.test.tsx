@@ -84,9 +84,31 @@ describe("DepthChart", () => {
   });
 
   it("shows an honest empty state when the book has no levels", () => {
-    render(<DepthChart bids={[]} asks={[]} />);
+    const { container } = render(<DepthChart bids={[]} asks={[]} />);
     expect(screen.getByRole("status").textContent).toBe("No order-book levels to draw yet.");
-    expect(screen.queryByRole("img", { name: /Order book depth/ })?.querySelector("canvas")).toBeNull();
+    expect(container.querySelector("canvas")).toBeNull();
+  });
+
+  it("keeps a custom numeric range instead of silently using auto", () => {
+    render(<DepthChart bids={BIDS} asks={ASKS} rangePct={1.5} />);
+    const range = screen.getByRole("radiogroup", { name: "Depth range" });
+    expect(within(range).getByRole("radio", { name: "±1.5%" }).getAttribute("aria-checked")).toBe("true");
+    expect(within(range).getByRole("radio", { name: "Auto" }).getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("does not offer a custom segment for preset or auto ranges", () => {
+    render(<DepthChart bids={BIDS} asks={ASKS} rangePct={5} />);
+    const range = screen.getByRole("radiogroup", { name: "Depth range" });
+    expect(within(range).getAllByRole("radio")).toHaveLength(6);
+    expect(within(range).getByRole("radio", { name: "5%" }).getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("does not draw a crossed book and says why", () => {
+    const { container } = render(<DepthChart bids={[[100.2, 1]]} asks={[[100.1, 1]]} />);
+    expect(screen.getByRole("status").textContent).toContain("crossed book");
+    expect(container.querySelector("canvas")).toBeNull();
+    expect(container.querySelector(".depth-foot__spread")?.textContent).toContain("Crossed book");
+    expect(container.textContent).not.toContain("Spread -");
   });
 
   it("explains a one-sided book instead of inventing a mid", () => {

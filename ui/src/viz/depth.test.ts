@@ -19,6 +19,7 @@ import {
   sanitizeBook,
   spread,
   spreadBps,
+  stepLevelAt,
   tickRuleSides,
   tradeStats,
   type TapeTrade,
@@ -163,6 +164,43 @@ describe("buildDepthScene", () => {
     const within5 = buildDepthScene(book, 100, 5);
     expect(levelAt(within5.bids, 97.9)).toBe(1);
     expect(levelAt([], 100)).toBe(-1);
+  });
+
+  it("reads the step under a pointer, not the nearest level", () => {
+    // bids 100 (cum 1), 99.8 (cum 3), 99.5 (cum 6): the area between 99.8 and
+    // 99.5 is the cumulative value of 99.8, so 99.6 must read level 1.
+    const bids = sanitizeBook(
+      [
+        [100, 1],
+        [99.8, 2],
+        [99.5, 3],
+      ],
+      [],
+    ).bids;
+    const cum = cumulate(bids);
+    expect(stepLevelAt(cum, 99.6, "bid")).toBe(1);
+    expect(cum[stepLevelAt(cum, 99.6, "bid")].cumSize).toBe(3);
+    expect(stepLevelAt(cum, 99.7, "bid")).toBe(1);
+    expect(stepLevelAt(cum, 99.4, "bid")).toBe(2);
+    // left of the worst bid the step is the full depth
+    expect(stepLevelAt(cum, 90, "bid")).toBe(2);
+    // inside the spread (above the best bid) nothing qualifies
+    expect(stepLevelAt(cum, 100.5, "bid")).toBe(-1);
+    expect(stepLevelAt(cum, Number.NaN, "bid")).toBe(-1);
+  });
+
+  it("reads the ask step with prices at or below the pointer", () => {
+    const asks = sanitizeBook(
+      [],
+      [
+        [100.2, 1],
+        [100.5, 4],
+      ],
+    ).asks;
+    const cum = cumulate(asks);
+    expect(stepLevelAt(cum, 100.3, "ask")).toBe(0);
+    expect(stepLevelAt(cum, 100.6, "ask")).toBe(1);
+    expect(stepLevelAt(cum, 100.1, "ask")).toBe(-1);
   });
 });
 
@@ -321,6 +359,17 @@ describe("buildTape", () => {
     expect(model.rows).toHaveLength(2);
     expect(model.rows[1]).toMatchObject({ size: 3, count: 3 });
     expect(model.rows[0]).toMatchObject({ price: 6, count: 1 });
+  });
+
+  it("treats a NaN maxRows as the default instead of an empty tape", () => {
+    const model = buildTape(trades, { maxRows: Number.NaN, aggregate: false, largeTradeMultiple: 5 });
+    expect(model.rows).toHaveLength(4);
+    const all = buildTape(trades, {
+      maxRows: Number.POSITIVE_INFINITY,
+      aggregate: false,
+      largeTradeMultiple: 5,
+    });
+    expect(all.rows).toHaveLength(4);
   });
 
   it("returns no rows for no valid trades", () => {

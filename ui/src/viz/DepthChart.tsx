@@ -22,11 +22,11 @@ import {
   formatPrice,
   formatQty,
   imbalance,
-  levelAt,
   midPrice,
   sanitizeBook,
   spread,
   spreadBps,
+  stepLevelAt,
   type CumLevel,
   type DepthScene,
   type Book,
@@ -38,10 +38,12 @@ import { useVizTheme, withAlpha, type VizTheme } from "./theme";
 import { Segmented, VizEmpty, VizFrame, VizTooltip, type LegendItem } from "./VizFrame";
 import "./DepthChart.css";
 
-type RangeChoice = "auto" | "0.5" | "1" | "2" | "5" | "all";
+type PresetChoice = "0.5" | "1" | "2" | "5" | "all";
+/** "custom" is a numeric rangePct prop that is not one of the presets. */
+type RangeChoice = "auto" | "custom" | PresetChoice;
 type SizeMode = "base" | "quote";
 
-const RANGE_OPTIONS: { id: RangeChoice; label: string; title: string }[] = [
+const RANGE_OPTIONS: { id: PresetChoice | "auto"; label: string; title: string }[] = [
   { id: "auto", label: "Auto", title: "Smallest range that shows enough levels" },
   { id: "0.5", label: "0.5%", title: "Levels within ±0.5% of mid" },
   { id: "1", label: "1%", title: "Levels within ±1% of mid" },
@@ -83,18 +85,30 @@ export interface DepthChartProps {
 
 interface Hover {
   side: "bid" | "ask";
+  /** Index into the scene's levels for `side` (the step under the pointer). */
   index: number;
+  /** Price under the pointer (not the level's own price). */
+  price: number;
   x: number;
   y: number;
 }
 
+const PRESET_PCT: readonly number[] = [0.5, 1, 2, 5];
+
+/** A finite positive numeric range that is not one of the presets, else null. */
+function customPctOf(pct: number | "auto" | undefined): number | null {
+  if (typeof pct !== "number" || !Number.isFinite(pct) || pct <= 0) return null;
+  return PRESET_PCT.includes(pct) ? null : pct;
+}
+
 function choiceFromPct(pct: number | "auto" | undefined): RangeChoice {
-  if (pct == null || pct === "auto" || !Number.isFinite(pct)) return "auto";
-  if (pct === 0.5 || pct === 1 || pct === 2 || pct === 5) return String(pct) as RangeChoice;
+  if (pct === Number.POSITIVE_INFINITY) return "all";
+  if (typeof pct === "number" && PRESET_PCT.includes(pct)) return String(pct) as PresetChoice;
+  if (customPctOf(pct) != null) return "custom";
   return "auto";
 }
 
-const RANGE_PCT: Record<Exclude<RangeChoice, "auto">, number> = {
+const RANGE_PCT: Record<PresetChoice, number> = {
   "0.5": 0.5,
   "1": 1,
   "2": 2,
@@ -256,8 +270,9 @@ function paintDepth(
     const levels = hover.side === "bid" ? scene.bids : scene.asks;
     const lv = levels[hover.index];
     if (lv) {
+      // The dot sits on the step under the pointer, at the pointer's price.
       const color = hover.side === "bid" ? theme.positive : theme.negative;
-      const hx = xs.toPx(lv.price);
+      const hx = xs.toPx(hover.price);
       const hy = yOf(valueOf(lv));
       drawCrosshairX(ctx, hx, rect, theme);
       ctx.beginPath();
@@ -294,13 +309,15 @@ export function DepthChart({
 
   const choice: RangeChoice = userChoice ?? choiceFromPct(rangePct);
   const mode: SizeMode = userMode ?? sizeMode ?? "base";
+  const customPct = customPctOf(rangePct);
 
   const book = useMemo(() => sanitizeBook(bids, asks), [bids, asks]);
   const mid = useMemo(() => midPrice(book), [book]);
   const pct = useMemo(() => {
-    if (choice !== "auto") return RANGE_PCT[choice];
-    return mid == null ? RANGE_PCT["2"] : autoRangePct(book, mid);
-  }, [choice, book, mid]);
+    if (choice === "auto") return mid == null ? RANGE_PCT["2"] : autoRangePct(book, mid);
+    if (choice === "custom") return customPct ?? RANGE_PCT["2"];
+    return RANGE_PCT[choice];
+  }, [choice, book, mid, customPct]);
 
   const visibleBook: Book = useMemo(
     () => ({
@@ -314,10 +331,15 @@ export function DepthChart({
     [visibleBook, mid, pct],
   );
 
-  const drawable = scene != null && scene.bids.length + scene.asks.length > 0;
+  // A crossed book (best bid above best ask) has no meaningful depth axis.
+  const topBid = bestBid(book);
+  const topAsk = bestAsk(book);
+  const crossed = topBid != null && topAsk != null && topBid > topAsk;
+  const drawable = !crossed && scene != null && scene.bids.length + scene.asks.length > 0;
   let reason: string | null = null;
   if (!drawable) {
     if (book.bids.length === 0 && book.asks.length === 0) reason = "No order-book levels to draw yet.";
+    else if (crossed) reason = "Best bid is above best ask (crossed book), so depth is not drawn.";
     else if (mid == null) reason = "Needs both bids and asks to find the mid price.";
     else if (hidden.has("bid") && hidden.has("ask")) reason = "Both series are hidden.";
     else reason = `No levels within ±${Number.isFinite(pct) ? pct : 0}% of mid. Widen the range.`;
@@ -333,13 +355,24 @@ export function DepthChart({
   );
   const { hostRef, canvasRef, size } = useCanvas(paint, [paint]);
 
-  const toggle = (id: string) =>
+  // Changing a control or the series set invalidates the hovered step index.
+  const pickRange = (c: RangeChoice) => {
+    setHover(null);
+    setUserChoice(c);
+  };
+  const pickMode = (m: SizeMode) => {
+    setHover(null);
+    setUserMode(m);
+  };
+  const toggle = (id: string) => {
+    setHover(null);
     setHidden((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
+  };
 
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!scene || mid == null || !drawable) return;
@@ -351,12 +384,13 @@ export function DepthChart({
     }
     const price = xs.fromPx(p.x);
     const side: Hover["side"] = price <= mid ? "bid" : "ask";
-    const index = levelAt(side === "bid" ? scene.bids : scene.asks, price);
+    // The readout is the step under the cursor, so it matches the filled area.
+    const index = stepLevelAt(side === "bid" ? scene.bids : scene.asks, price, side);
     if (index < 0) {
       setHover(null);
       return;
     }
-    setHover({ side, index, x: p.x, y: p.y });
+    setHover({ side, index, price, x: p.x, y: p.y });
   };
 
   const bb = bestBid(book);
@@ -366,13 +400,11 @@ export function DepthChart({
   const hoverRows =
     hoverLevel && hover && mid != null
       ? [
-          { label: "Price", value: formatPrice(hoverLevel.price) },
-          {
-            label: mode === "quote" ? "Cum notional" : "Cum size",
-            value: formatQty(mode === "quote" ? hoverLevel.cumNotional : hoverLevel.cumSize),
-          },
+          { label: "Price", value: formatPrice(hover.price) },
+          { label: "Cum size", value: formatQty(hoverLevel.cumSize) },
+          { label: "Cum notional", value: formatQty(hoverLevel.cumNotional) },
           { label: "Level size", value: formatQty(hoverLevel.size) },
-          { label: "From mid", value: formatBpSigned(distanceBps(hoverLevel.price, mid)) },
+          { label: "From mid", value: formatBpSigned(distanceBps(hover.price, mid)) },
         ]
       : null;
 
@@ -437,15 +469,20 @@ export function DepthChart({
       controls={
         <>
           <Segmented<RangeChoice>
-            options={RANGE_OPTIONS.map((o) => ({ id: o.id, label: o.label, title: o.title }))}
+            options={[
+              ...RANGE_OPTIONS.map((o) => ({ id: o.id, label: o.label, title: o.title })),
+              ...(customPct != null
+                ? [{ id: "custom" as const, label: `±${customPct}%`, title: `Within ±${customPct}% of mid` }]
+                : []),
+            ]}
             value={choice}
-            onChange={setUserChoice}
+            onChange={pickRange}
             ariaLabel="Depth range"
           />
           <Segmented<SizeMode>
             options={MODE_OPTIONS.map((o) => ({ id: o.id, label: o.label, title: o.title }))}
             value={mode}
-            onChange={setUserMode}
+            onChange={pickMode}
             ariaLabel="Size mode"
           />
         </>
@@ -494,18 +531,21 @@ function DepthFooter({ book, mid, mode }: { book: Book; mid: number; mode: SizeM
   const sb = spreadBps(book);
   const imb = imbalance(book, mid, 1);
   const bands = depthAtBps(book, mid);
-  const bidShare = imb == null ? 0.5 : (1 + imb) / 2;
+  // No size inside ±1% means no bar: a half-filled bar would read as balanced.
+  const bidWidth = imb == null ? 0 : ((1 + imb) / 2) * 100;
   const u = (n: number) => formatQty(n);
+  const crossed = s != null && s < 0;
   return (
     <span className="depth-foot">
       <span className="depth-foot__spread">
-        Spread {s == null ? "—" : formatPrice(s)}
-        {sb == null ? "" : ` (${sb.toFixed(2)} bp)`}
+        {crossed
+          ? "Crossed book (best bid above best ask)"
+          : `Spread ${s == null ? "—" : formatPrice(s)}${sb == null ? "" : ` (${sb.toFixed(2)} bp)`}`}
       </span>
       <span className="depth-foot__imb" title="Bid vs ask size within ±1% of mid">
         <span className="depth-foot__imb-label">Imb ±1%</span>
         <span className="depth-foot__bar" aria-hidden="true">
-          <span className="depth-foot__bar-bid" style={{ width: `${(bidShare * 100).toFixed(1)}%` }} />
+          <span className="depth-foot__bar-bid" style={{ width: `${bidWidth.toFixed(1)}%` }} />
         </span>
         <span>{imb == null ? "—" : `${imb >= 0 ? "+" : ""}${(imb * 100).toFixed(1)}%`}</span>
       </span>

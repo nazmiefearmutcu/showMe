@@ -216,6 +216,23 @@ export function levelAt<T extends Level>(levels: readonly T[], price: number): n
   return best;
 }
 
+/**
+ * Index of the level whose cumulative value the stepped area shows at `price`:
+ * the deepest level that is at or better than `price` (bids: price ≥ level
+ * price; asks: price ≤ level price). Levels must be in book order (best
+ * first). -1 inside the spread or when no level qualifies.
+ */
+export function stepLevelAt<T extends Level>(levels: readonly T[], price: number, side: "bid" | "ask"): number {
+  if (!isFiniteNumber(price)) return -1;
+  let idx = -1;
+  for (let i = 0; i < levels.length; i++) {
+    const reached = side === "bid" ? levels[i].price >= price : levels[i].price <= price;
+    if (!reached) break;
+    idx = i;
+  }
+  return idx;
+}
+
 /* ---------- trades ---------- */
 
 export type TradeSide = "buy" | "sell";
@@ -335,6 +352,9 @@ function median(values: readonly number[]): number {
   return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
+/** Default number of tape rows shown. */
+export const DEFAULT_MAX_ROWS = 60;
+
 export interface TapeOptions {
   maxRows: number;
   aggregate: boolean;
@@ -377,7 +397,9 @@ export function buildTape(input: readonly TapeTrade[], opts: TapeOptions): TapeM
   const chron = opts.aggregate
     ? aggregateTrades(resolved, opts.windowMs ?? 100)
     : resolved.map((t) => ({ ...t, count: 1 }));
-  const limit = Math.max(1, Math.floor(opts.maxRows));
+  // NaN is an invalid request, not "no rows": fall back to the default.
+  const requested = Number.isNaN(opts.maxRows) ? DEFAULT_MAX_ROWS : opts.maxRows;
+  const limit = Math.max(1, Math.floor(requested));
   const start = Math.max(0, chron.length - limit);
   const rows: TapeRow[] = [];
   for (let i = chron.length - 1; i >= start; i--) {
