@@ -15,12 +15,14 @@ from showme.engine.core.base_function import BaseFunction, FunctionRegistry, Fun
 from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.functions.calendar._common import (
     aw_get,
+    calendar_freshness,
+    calendar_metadata,
+    calendar_status,
     data_meta,
     iso_day,
     parse_bool,
     parse_csv,
     parse_int,
-    provenance_metadata,
     unavailable_result,
     utc_today,
 )
@@ -159,7 +161,9 @@ class EVTSFunction(BaseFunction):
         upcoming = sorted((r for r in dated if r["date"] >= today_text), key=lambda r: (r["date"], r["type"]))
         recent = sorted((r for r in dated if r["date"] < today_text), key=lambda r: (r["date"], r["type"]), reverse=True)
         ordered = upcoming + recent + undated
-        status = "ok" if ordered else "empty"
+        fresh = calendar_freshness(responses)
+        warnings.extend(fresh.warnings)
+        status, outage_reason = calendar_status(bool(ordered), fresh)
         sources = [f"awareness:{area}" for area in (["corporate"] if corporate_types else []) + (["filings"] if filings_requested and days_back > 0 else [])]
         return FunctionResult(
             code=self.code,
@@ -172,6 +176,7 @@ class EVTSFunction(BaseFunction):
                 "recent": recent,
                 "undated": undated,
                 "event_count": len(ordered),
+                "freshness": fresh.freshness,
                 "filters": {**window, "days_back": days_back, "days_ahead": days_ahead, "types": requested},
                 "meta": data_meta(responses),
                 "methodology": (
@@ -182,9 +187,11 @@ class EVTSFunction(BaseFunction):
                     "ascending; recent rows sort descending; rows without a date are listed separately as undated "
                     "and never placed in recent. Nothing is estimated."
                 ),
-                "reason": None if ordered else f"No {', '.join(requested)} events for {symbol} in this window.",
+                "reason": outage_reason or (None if ordered else
+                                            f"No {', '.join(requested)} events for {symbol} in this window."),
             },
             sources=sources,
             warnings=warnings,
-            metadata=provenance_metadata(responses, provider_errors=warnings, extra={"symbol": symbol}),
+            metadata=calendar_metadata(responses, fresh, has_rows=bool(ordered), provider_errors=warnings,
+                                       extra={"symbol": symbol}),
         )

@@ -17,10 +17,12 @@ from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.functions.calendar._common import (
     aw_get,
     data_meta,
+    calendar_freshness,
+    calendar_metadata,
+    calendar_status,
     iso_day,
     parse_bool,
     parse_float,
-    provenance_metadata,
     unavailable_result,
     utc_today,
 )
@@ -146,28 +148,32 @@ class DVDFunction(BaseFunction):
         upcoming.sort(key=lambda r: str(r.get("date") or ""))
         today_text = today.isoformat()
         has_rows = bool(upcoming or history)
+        fresh = calendar_freshness([corporate])
+        warnings.extend(fresh.warnings)
+        status, outage_reason = calendar_status(has_rows, fresh)
         return FunctionResult(
             code=self.code,
             instrument=instrument,
             data={
-                "status": "ok" if has_rows else "empty",
+                "status": status,
                 "symbol": symbol,
                 "rows": upcoming + history,
                 "upcoming": upcoming,
                 "history": history,
                 "summary": _summary(history, upcoming, today_text),
                 "meta": data_meta([corporate]),
+                "freshness": fresh.freshness,
                 "methodology": _METHODOLOGY,
                 "field_dictionary": _FIELD_DICTIONARY,
-                "reason": None if has_rows else (
+                "reason": outage_reason or (None if has_rows else (
                     f"No upcoming dividend for {symbol} in the Awareness calendar (next "
                     f"{_UPCOMING_DAYS} days)"
                     + (" and no dividend history from Yahoo." if want_history else ".")
-                ),
+                )),
             },
             sources=["awareness:corporate"] + (["yfinance"] if history else []),
             warnings=warnings,
-            metadata=provenance_metadata([corporate], provider_errors=warnings, extra={
+            metadata=calendar_metadata([corporate], fresh, has_rows=has_rows, provider_errors=warnings, extra={
                 "symbol": symbol,
                 "history_requested": want_history,
             }),

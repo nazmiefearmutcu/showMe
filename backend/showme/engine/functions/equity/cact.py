@@ -16,11 +16,13 @@ from showme.engine.core.base_function import BaseFunction, FunctionRegistry, Fun
 from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.functions.calendar._common import (
     aw_get,
+    calendar_freshness,
+    calendar_metadata,
+    calendar_status,
     data_meta,
     iso_day,
     parse_float,
     parse_int,
-    provenance_metadata,
     unavailable_result,
     utc_today,
 )
@@ -257,7 +259,9 @@ class CACTFunction(BaseFunction):
         unique, dropped = _dedupe(in_window)
         unique.sort(key=lambda r: str(r.get("event_date") or ""), reverse=True)
         unique = unique[:200]
-        status = "ok" if unique else "empty"
+        fresh = calendar_freshness(responses)
+        warnings.extend(fresh.warnings)
+        status, outage_reason = calendar_status(bool(unique), fresh)
         sources = []
         if corporate is not None:
             sources.append("awareness:corporate")
@@ -275,6 +279,7 @@ class CACTFunction(BaseFunction):
                 "timeline": unique,
                 "events_8k": _events_8k(unique),
                 "filings_error": filings_error,
+                "freshness": fresh.freshness,
                 "counts": {
                     "dividend": sum(1 for r in unique if r["action_type"] == "dividend"),
                     "split": sum(1 for r in unique if r["action_type"] == "split"),
@@ -286,13 +291,14 @@ class CACTFunction(BaseFunction):
                 "window": window,
                 "methodology": _METHODOLOGY,
                 "field_dictionary": FIELD_DICTIONARIES["corporate_actions"],
-                "reason": None if unique else (
+                "reason": outage_reason or (None if unique else (
                     f"No dividend, split or KAP material disclosure rows for {symbol} in this window."
                     if symbol.endswith(_KAP_SUFFIX)
                     else f"No dividend, split or 8-K rows for {symbol} in this window."
-                ),
+                )),
             },
             sources=sources or ["no_live_source"],
             warnings=warnings,
-            metadata=provenance_metadata(responses, provider_errors=warnings, extra={"symbol": symbol}),
+            metadata=calendar_metadata(responses, fresh, has_rows=bool(unique), provider_errors=warnings,
+                                       extra={"symbol": symbol}),
         )

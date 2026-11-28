@@ -9,13 +9,15 @@ from showme.engine.core.base_function import BaseFunction, FunctionRegistry, Fun
 from showme.engine.core.instrument import Instrument
 from showme.engine.functions.calendar._common import (
     aw_get,
+    calendar_freshness,
+    calendar_metadata,
+    calendar_status,
     data_meta,
     iso_day,
     parse_csv,
     parse_day,
     parse_float,
     parse_int,
-    provenance_metadata,
     unavailable_result,
     utc_today,
 )
@@ -118,13 +120,18 @@ class ERNFunction(BaseFunction):
             by_day[day] = by_day.get(day, 0) + 1
 
         responses = [calendar] + ([watch_resp] if watch_resp is not None else [])
+        # Freshness is judged on the calendar answer only; the watchlist is not an earnings source.
+        fresh = calendar_freshness([calendar])
+        warnings.extend(fresh.warnings)
         meta = data_meta(responses)
-        status = "ok" if rows else "empty"
+        status, reason = calendar_status(bool(rows), fresh)
         return FunctionResult(
             code=self.code,
             instrument=None,
             data={
                 "status": status,
+                "reason": reason,
+                "freshness": fresh.freshness,
                 "rows": rows,
                 "by_day": by_day,
                 "count": len(rows),
@@ -156,10 +163,18 @@ class ERNFunction(BaseFunction):
                     "market_cap": "Market capitalisation reported by the provider (USD).",
                     "last_year_eps": "EPS reported for the same quarter last year.",
                 },
-                "next_actions": [] if rows else ["Widen the window with days or from."],
+                "next_actions": _next_actions(bool(rows), status),
             },
             sources=["awareness:corporate"] + (["awareness:watchlist"] if watch_resp is not None else []),
             warnings=warnings,
-            metadata=provenance_metadata(responses, provider_errors=warnings,
-                                         extra={"requested_days": days}),
+            metadata=calendar_metadata(responses, fresh, has_rows=bool(rows), provider_errors=warnings,
+                                       extra={"requested_days": days}),
         )
+
+
+def _next_actions(has_rows: bool, status: str) -> list[str]:
+    if has_rows:
+        return []
+    if status == "provider_unavailable":
+        return ["Retry when the Awareness corporate calendar provider recovers."]
+    return ["Widen the window with days or from."]
