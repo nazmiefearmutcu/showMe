@@ -318,7 +318,14 @@ describe("Welcome BRIEF panel — honest states, never demo headlines", () => {
         state: "ok",
         data: {
           data: {
-            articles: [{ title: "Fed holds rates steady", matched_symbol: "MACRO" }],
+            articles: [
+              {
+                title: "Fed holds rates steady",
+                matched_symbol: "MACRO",
+                publisher: "Reuters",
+                url: "https://example.com/fed-holds",
+              },
+            ],
           },
         },
         error: null,

@@ -189,7 +189,7 @@ describe("TOP display states", () => {
     expect(screen.getByText("Reuters")).toBeInTheDocument();
     const strip = document.querySelector(".aw-health--warn");
     expect(strip).not.toBeNull();
-    expect(strip).toHaveTextContent("Last good update 06:00 UTC");
+    expect(strip).toHaveTextContent("(last good 06:00 UTC");
     expect(strip).toHaveTextContent("google_news degraded: timeout after 10s");
   });
 

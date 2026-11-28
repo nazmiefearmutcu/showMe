@@ -365,10 +365,13 @@ export function buildBriefItems(
     .map((a) => {
       const text = (a.title ?? a.headline ?? "").trim();
       if (!text) return null;
-      const sym = String(a.matched_symbol ?? a.symbol ?? "").toUpperCase();
-      const tag = !sym || sym === "MACRO" ? "MARKET" : sym;
+      // A headline without a publisher or a valid link is unsourced: drop it
+      // rather than render it under the sourced style.
       const source = (a.publisher ?? a.source ?? "").trim() || undefined;
       const url = safeBriefHref(a.url ?? a.link);
+      if (!source || !url) return null;
+      const sym = String(a.matched_symbol ?? a.symbol ?? "").toUpperCase();
+      const tag = !sym || sym === "MACRO" ? "MARKET" : sym;
       return { tag, tone: briefArticleTone(a), text, source, url } as BriefItem;
     })
     .filter((item): item is BriefItem => !!item)
@@ -836,12 +839,15 @@ export function Welcome() {
           </div>
           {briefIsLive ? (
             // LIVE: ribbons composed from the BRIEF function's Awareness headlines
-            // (TOP macro leg + one CN leg per symbol). Every line names its publisher.
+            // (TOP macro leg + one CN leg per symbol). buildBriefItems drops any
+            // line without a publisher or link, so every rendered line is sourced.
             <div className="terminal-brief-ribbons terminal-brief-ribbons--live">
               {briefItems.map((item) => (
                 <div
                   key={`${item.tag}-${item.text}`}
-                  className="terminal-brief-ribbon terminal-brief-ribbon--sourced"
+                  className={`terminal-brief-ribbon${
+                    item.source && item.url ? " terminal-brief-ribbon--sourced" : ""
+                  }`}
                 >
                   <span className={`terminal-tag terminal-tag--${item.tone}`}>
                     {item.tag}

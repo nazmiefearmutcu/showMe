@@ -195,6 +195,59 @@ describe("CACT pane — actions table", () => {
   });
 });
 
+describe("CACT pane — KAP rows", () => {
+  it("shows KAP disclosures with their subject linked to KAP, not as an 8-K", () => {
+    const kapRow = {
+      symbol: "THYAO.IS",
+      action_type: "KAP",
+      event_date: "2026-11-09",
+      value: null,
+      unit: null,
+      form: "ODA",
+      subject: "Pay Dagitim Karari",
+      url: "https://www.kap.org.tr/tr/Bildirim/1697886",
+      source: "awareness:kap",
+    };
+    setMockFn({
+      state: "ok",
+      data: {
+        data: {
+          status: "ok",
+          symbol: "THYAO.IS",
+          rows: [kapRow],
+          timeline: [kapRow],
+          counts: { dividend: 0, split: 0, "8-K": 0, KAP: 1 },
+          meta: { providers: [], generated_at: null, notes: [], feed_health: null },
+        },
+      },
+    });
+    const { container } = render(<CACTPane code="CACT" symbol="THYAO.IS" />);
+    expect(container.textContent).toContain("KAP");
+    expect(container.textContent).not.toContain("8-K");
+    const link = screen.getByRole("link", { name: "Pay Dagitim Karari · ODA" });
+    expect(link.getAttribute("href")).toBe("https://www.kap.org.tr/tr/Bildirim/1697886");
+  });
+
+  it("keeps KAP rows under the FILINGS filter", () => {
+    const kapRow = {
+      symbol: "THYAO.IS",
+      action_type: "KAP",
+      event_date: "2026-11-09",
+      form: "FR",
+      subject: "Finansal Rapor",
+      url: "https://www.kap.org.tr/tr/Bildirim/1",
+      source: "awareness:kap",
+    };
+    setMockFn({
+      state: "ok",
+      data: { data: { status: "ok", symbol: "THYAO.IS", rows: [kapRow], timeline: [kapRow] } },
+    });
+    render(<CACTPane code="CACT" symbol="THYAO.IS" />);
+    fireEvent.click(screen.getByRole("button", { name: "FILINGS" }));
+    expect(screen.getByRole("link", { name: "Finansal Rapor · FR" })).toBeInTheDocument();
+  });
+});
+
 describe("CACT pane — filter interactions", () => {
   it("filters the table to dividends when the DIV chip is active", () => {
     setMockFn({ state: "ok", ...mixedPayload() });
