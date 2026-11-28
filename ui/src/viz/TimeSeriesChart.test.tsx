@@ -194,7 +194,9 @@ describe("TimeSeriesChart interaction and lower pane", () => {
     renderChart({
       lowerPane: {
         title: "Drawdown",
-        series: [{ id: "dd", label: "Drawdown", kind: "area", points: days(10).map((t, i) => ({ t, v: -i })) }],
+        series: [
+          { id: "dd", label: "Drawdown", kind: "area", points: days(10).map((t, i) => ({ t, v: -i })) },
+        ],
       },
     });
     const panes = document.querySelectorAll(".ts-pane");

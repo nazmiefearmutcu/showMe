@@ -718,7 +718,8 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
       if (ofSide.length === 0 && refsOnSide.length === 0) continue;
       const lists: TsPoint[][] = ofSide.map((e) => e.points);
       for (const r of refsOnSide) lists.push([{ t: effRange.t0, v: r.value }]);
-      out[side] = visibleDomain(lists, effRange, { log: yLog, includeZero: ofSide.some((e) => e.kind === "bar") });
+      const includeZero = ofSide.some((e) => e.kind === "bar");
+      out[side] = visibleDomain(lists, effRange, { log: yLog, includeZero });
     }
     return out;
   };
@@ -904,7 +905,9 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
     </div>
   );
 
-  const ariaLabel = `${typeof title === "string" ? title : "Time series chart"}: ${visible.length} of ${entries.length} series shown`;
+  const titleText = typeof title === "string" ? title : null;
+  const shown = `${visible.length} of ${entries.length} series shown`;
+  const ariaLabel = `${titleText ?? "Time series chart"}: ${shown}`;
 
   return (
     <VizFrame
@@ -933,7 +936,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
         {lowerSpec && (
           <PlotPane
             spec={lowerSpec}
-            label={`${lowerPane?.title ?? "Lower pane"} for ${typeof title === "string" ? title : "time series"}`}
+            label={`${lowerPane?.title ?? "Lower pane"} for ${titleText ?? "time series"}`}
             handlers={handlers}
             heightPx={lowerHeight}
           />

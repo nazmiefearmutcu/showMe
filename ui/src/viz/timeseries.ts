@@ -72,7 +72,12 @@ export interface PaneDomain {
 }
 
 const DAY_MS = 86_400_000;
-const PRESET_MONTHS: Record<Exclude<TsPreset, "YTD" | "ALL">, number> = { "1M": 1, "3M": 3, "1Y": 12, "5Y": 60 };
+const PRESET_MONTHS: Record<Exclude<TsPreset, "YTD" | "ALL">, number> = {
+  "1M": 1,
+  "3M": 3,
+  "1Y": 12,
+  "5Y": 60,
+};
 
 export function isPlottable(v: unknown): v is number {
   return isFiniteNumber(v);
@@ -288,7 +293,8 @@ export function formatSeriesValue(v: number | null, mode: TsNormalize, fmt?: TsV
   const suffix = fmt?.suffix ?? "";
   if (fmt?.decimals != null) {
     const d = Math.min(8, Math.max(0, Math.floor(fmt.decimals)));
-    return `${scaled.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d })}${suffix}`;
+    const digits = { minimumFractionDigits: d, maximumFractionDigits: d };
+    return `${scaled.toLocaleString("en-US", digits)}${suffix}`;
   }
   return `${formatCompact(scaled)}${suffix}`;
 }
