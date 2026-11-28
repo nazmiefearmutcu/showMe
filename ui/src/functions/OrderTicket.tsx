@@ -327,7 +327,10 @@ export function OrderTicket({ credentialId, brokerName, accountLabel }: Props) {
         </div>
       )}
 
-      {pending && pending.brokerName === brokerName && pending.kind === "submit" && (
+      {pending &&
+        pending.brokerName === brokerName &&
+        pending.kind === "submit" &&
+        pending.origin !== "chart" && (
         <ConfirmModal accountLabel={accountLabel || t.accountLabel} />
       )}
     </div>

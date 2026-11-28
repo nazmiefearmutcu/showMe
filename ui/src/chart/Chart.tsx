@@ -71,6 +71,15 @@ import type { AlertFireState, AlertRule } from "./chart-alerts";
 import { lastBarObservedIso } from "./chart-asof";
 import { clearLayout, loadLayout, saveLayout } from "./chart-layout";
 import {
+  TIMEZONE_CHOICES,
+  loadTimeZone,
+  resolveTimeZone,
+  saveTimeZone,
+  timeZoneBadge,
+  timeZoneLabel,
+} from "./timezone";
+import type { ChartTimeZone } from "./timezone";
+import {
   HISTORY_EDGE_BARS,
   HISTORY_MAX_BARS,
   HISTORY_PAGE,
@@ -292,6 +301,30 @@ export function Chart({
   const [selectedDrawing, setSelectedDrawing] = useState<string | null>(null);
   const [showLastPrice, setShowLastPrice] = useState(restored?.showLastPrice ?? true);
   const [showHighLow, setShowHighLow] = useState(restored?.showHighLow ?? true);
+  /* Time-axis zone: one viewer preference shared by every chart. */
+  const [timeZoneChoice, setTimeZoneChoice] = useState<ChartTimeZone>(() => loadTimeZone());
+  const [tzMenuOpen, setTzMenuOpen] = useState(false);
+  const resolvedTimeZone = resolveTimeZone(timeZoneChoice, symbol);
+  const pickTimeZone = useCallback((choice: ChartTimeZone) => {
+    setTimeZoneChoice(choice);
+    saveTimeZone(choice);
+    setTzMenuOpen(false);
+  }, []);
+  /* The zone menu closes on any press outside it (its host stops its own
+     presses) and on Escape. */
+  useEffect(() => {
+    if (!tzMenuOpen) return;
+    const close = () => setTzMenuOpen(false);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [tzMenuOpen]);
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
@@ -539,6 +572,7 @@ export function Chart({
         ...line,
         color: line.color ? resolveColor(line.color) : undefined,
       })),
+      timeZone: resolvedTimeZone,
     });
   }, [
     instances,
@@ -561,6 +595,7 @@ export function Chart({
     drawTool,
     drawText,
     positionLines,
+    resolvedTimeZone,
   ]);
 
   /* Latest-closure indirection: rAF callbacks must paint with the CURRENT
@@ -2299,6 +2334,46 @@ export function Chart({
           onKeyDown={onKeyDown}
           onContextMenu={onContextMenu}
         />
+        <div
+          className="sm-chart__tz"
+          style={{ width: PRICE_AXIS_W, height: TIME_AXIS_H }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            className="sm-chart__tz-btn"
+            data-testid="sm-chart-tz"
+            aria-haspopup="menu"
+            aria-expanded={tzMenuOpen}
+            title={`Time zone: ${timeZoneLabel(timeZoneChoice, symbol)}`}
+            onClick={() => setTzMenuOpen((open) => !open)}
+          >
+            {timeZoneBadge(timeZoneChoice, symbol, Date.now())}
+          </button>
+          {tzMenuOpen && (
+            <div
+              className="sm-chart__tz-menu"
+              role="menu"
+              aria-label="Time zone"
+              data-testid="sm-chart-tz-menu"
+            >
+              {TIMEZONE_CHOICES.map((choice) => (
+                <button
+                  key={choice.id}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={choice.id === timeZoneChoice}
+                  className={`sm-chart__menu-item${choice.id === timeZoneChoice ? " is-active" : ""}`}
+                  data-testid={`sm-chart-tz-${choice.id}`}
+                  onClick={() => pickTimeZone(choice.id)}
+                >
+                  <span>{choice.id === "exchange" ? timeZoneLabel("exchange", symbol) : choice.label}</span>
+                  <span className="sm-chart__tz-offset">{timeZoneBadge(choice.id, symbol, Date.now())}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
         {contextMenu && (
           <div
             className="sm-chart__context"

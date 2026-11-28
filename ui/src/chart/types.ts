@@ -265,6 +265,11 @@ export interface RenderInput {
   selectedDrawingId?: string | null;
   /** Locked reference lines (open position entry, order levels). */
   positionLines?: PositionLine[];
+  /**
+   * IANA zone the time axis, crosshair tag and legend read in; undefined =
+   * the viewer's local clock.
+   */
+  timeZone?: string;
 }
 
 /** A locked dashed price line with a label (e.g. an open position's entry). */

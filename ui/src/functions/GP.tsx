@@ -7,7 +7,7 @@
  * (range/interval) that feeds the header strip, key-level rail and footer,
  * plus the resizable frame, the 52-week rail and the honest transport pills.
  */
-import { useMemo, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { useLiveQuote } from "@/lib/market-data";
 import type { TransportState } from "@/lib/market-data";
 import {
@@ -32,6 +32,10 @@ import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 import { Chart } from "@/chart/Chart";
+import { buildPositionLines } from "@/chart/position-lines";
+import { usePortfolioStore } from "@/lib/portfolio-store";
+import { useTradingStore } from "@/lib/trading-store";
+import { ChartTradeTicket } from "./ChartTradeTicket";
 import { loadLayout } from "@/chart/chart-layout";
 import { timeframeById } from "@/chart/timeframes";
 import { formatPrice } from "@/lib/format";
@@ -327,6 +331,30 @@ export function GPPane({ code, symbol }: FunctionPaneProps) {
   const snapshotOnly = state === "ok" && ohlc.length === 0 && !!liveQuote.snapshot;
   const liveTickPrice = liveQuote.lastTick?.price ?? null;
 
+  /* Open positions and working orders on this symbol, across every
+     connected account, drawn as locked lines; right-click Buy / Sell opens
+     the chart ticket (the confirm modal still gates every order). */
+  const portfolioGroups = usePortfolioStore((s) => s.groups);
+  const portfolioFetchedAt = usePortfolioStore((s) => s.lastFetchedAt);
+  const portfolioLoading = usePortfolioStore((s) => s.loading);
+  const portfolioError = usePortfolioStore((s) => s.error);
+  const loadPortfolio = usePortfolioStore((s) => s.loadPortfolio);
+  useEffect(() => {
+    if (!portfolioFetchedAt && !portfolioLoading && !portfolioError) void loadPortfolio();
+    // One read when the pane mounts; PORT and order fills refresh the store after that.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const lastResult = useTradingStore((s) => s.lastResult);
+  useEffect(() => {
+    if (lastResult?.ok && lastResult.kind === "submit") void loadPortfolio();
+  }, [lastResult, loadPortfolio]);
+  const markPrice = liveTickPrice ?? liveQuote.snapshot?.price ?? null;
+  const positionLines = useMemo(
+    () => (effectiveSymbol ? buildPositionLines(effectiveSymbol, portfolioGroups, markPrice) : []),
+    [effectiveSymbol, portfolioGroups, markPrice],
+  );
+  const [chartTrade, setChartTrade] = useState<{ side: "buy" | "sell"; price: number } | null>(null);
+
   const chartFrame = (
     <ResizableChartFrame
       storageId={`${code.toUpperCase()}.price`}
@@ -348,7 +376,19 @@ export function GPPane({ code, symbol }: FunctionPaneProps) {
         initialInterval={mapInterval(persistedInterval)}
         onIntervalChange={setChartInterval}
         initialType={mapStyle(GP_CHART_STYLE)}
+        positionLines={positionLines}
+        onTradeAtPrice={(side, price) => setChartTrade({ side, price })}
       />
+      {chartTrade && effectiveSymbol && (
+        <ChartTradeTicket
+          key={`${chartTrade.side}-${chartTrade.price}`}
+          symbol={effectiveSymbol}
+          side={chartTrade.side}
+          price={chartTrade.price}
+          lastPrice={markPrice}
+          onClose={() => setChartTrade(null)}
+        />
+      )}
     </ResizableChartFrame>
   );
 

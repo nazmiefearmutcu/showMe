@@ -96,6 +96,12 @@ export interface PendingConfirm {
   // cancel-only — DELETE doesn't go through POST /api/broker/orders:
   orderId?: string;
   symbol?: string;
+  /**
+   * Which surface staged the order. A chart-staged order ("chart") is
+   * confirmed by the chart host's modal; the OrderTicket form only hosts the
+   * confirmations it staged itself, so two modals never stack.
+   */
+  origin?: "ticket" | "chart";
 }
 
 export interface LastResult {
@@ -115,7 +121,7 @@ interface TradingStoreShape {
   openTicket: (credentialId: string, brokerName: string, accountLabel?: string) => void;
   closeTicket: () => void;
   setTicketField: <K extends keyof TicketState>(k: K, v: TicketState[K]) => void;
-  requestSubmit: (accountLabel?: string) => void;
+  requestSubmit: (accountLabel?: string, origin?: "ticket" | "chart") => void;
   /**
    * @deprecated Use `requestCancel` + `confirm` to keep the re-type guard.
    * Retained only so older test fixtures keep compiling; production code
@@ -175,7 +181,7 @@ export const useTradingStore = create<TradingStoreShape>((set, get) => ({
     set({ ticket: { ...cur, [k]: v } });
   },
 
-  requestSubmit: (accountLabel = "") => {
+  requestSubmit: (accountLabel = "", origin = "ticket") => {
     const t = get().ticket;
     if (!t) return;
     // Round 24 CRITICAL — never overwrite an in-flight pendingConfirm. A
@@ -195,6 +201,7 @@ export const useTradingStore = create<TradingStoreShape>((set, get) => ({
         brokerName: t.brokerName,
         accountLabel: resolved,
         payload: body,
+        origin,
       },
     });
   },

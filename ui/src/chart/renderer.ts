@@ -23,6 +23,7 @@ import type {
 } from "./types";
 import type { Drawing, DrawingShape, PixelBounds } from "./drawings";
 import { drawingHandles, drawingShapes } from "./drawings";
+import { TIME_MONTHS, formatCrosshairTime, zonedParts } from "./timezone";
 
 /* ── palette ────────────────────────────────────────────────────────── */
 
@@ -223,26 +224,12 @@ function fmtPrice(v: number): string {
   });
 }
 
-function fmtTime(tMs: number, spanMs: number, stepMs: number): string {
-  const d = new Date(tMs);
+function fmtTime(tMs: number, spanMs: number, stepMs: number, zone?: string): string {
+  const d = zonedParts(tMs, zone);
   const p2 = (n: number) => String(n).padStart(2, "0");
-  const time = `${p2(d.getHours())}:${p2(d.getMinutes())}`;
-  const months = [
-    "Jan",
-    "Feb",
-    "Mar",
-    "Apr",
-    "May",
-    "Jun",
-    "Jul",
-    "Aug",
-    "Sep",
-    "Oct",
-    "Nov",
-    "Dec",
-  ];
-  const dateLabel = `${d.getDate()} ${months[d.getMonth()]}`;
-  if (spanMs <= 5 * 60_000) return `${time}:${p2(d.getSeconds())}`;
+  const time = `${p2(d.hour)}:${p2(d.minute)}`;
+  const dateLabel = `${d.day} ${TIME_MONTHS[d.month]}`;
+  if (spanMs <= 5 * 60_000) return `${time}:${p2(d.second)}`;
   /* Label granularity follows the TICK STEP (not the whole span), so
      intraday ticks on a multi-day window show distinct times instead of the
      same date repeated. */
@@ -253,7 +240,7 @@ function fmtTime(tMs: number, spanMs: number, stepMs: number): string {
     return spanMs <= 3 * 86_400_000 ? time : `${dateLabel}`;
   }
   if (spanMs <= 400 * 86_400_000) return dateLabel;
-  return `${months[d.getMonth()]} ${String(d.getFullYear()).slice(2)}`;
+  return `${TIME_MONTHS[d.month]} ${String(d.year).slice(2)}`;
 }
 
 /* ── Heikin-Ashi ────────────────────────────────────────────────────── */
@@ -664,6 +651,13 @@ function drawPositionLines(
     ctx.fillStyle = d.palette.background;
     ctx.textAlign = "left";
     ctx.fillText(text, 11, yy);
+    /* price tag in the axis gutter, so the level reads against the scale */
+    if (d.axisWidth > 4) {
+      ctx.fillStyle = color;
+      ctx.fillRect(d.plotW + 1, yy - 8, d.axisWidth - 2, 16);
+      ctx.fillStyle = d.palette.background;
+      ctx.fillText(d.axisLabel(line.price), d.plotW + 6, yy);
+    }
   }
 }
 
@@ -891,7 +885,14 @@ export function drawChart(input: RenderInput): void {
     const n = idxStep / pow;
     idxStep = Math.round((n >= 5 ? 5 : n >= 2 ? 2 : 1) * pow);
   }
-  const barSpacingMs = bars.length > 1 ? Math.max(1, bars[1].t - bars[0].t) : 60_000;
+  /* Smallest gap among the first bars: one session break (overnight, a
+     weekend) between bars 0 and 1 must not read an intraday series as daily. */
+  let barSpacingMs = Number.POSITIVE_INFINITY;
+  for (let k = 1; k < Math.min(bars.length, 64); k++) {
+    const gap = bars[k].t - bars[k - 1].t;
+    if (gap > 0 && gap < barSpacingMs) barSpacingMs = gap;
+  }
+  if (!Number.isFinite(barSpacingMs)) barSpacingMs = 60_000;
   const stepMs = idxStep * barSpacingMs;
   const first = Math.ceil(i0 / idxStep) * idxStep;
   for (let i = first; i <= i1; i += idxStep) {
@@ -906,7 +907,7 @@ export function drawChart(input: RenderInput): void {
     ctx.fillStyle = p.axisText;
     ctx.textAlign = "center";
     ctx.fillText(
-      fmtTime(bar.t, visibleSpanMs, stepMs),
+      fmtTime(bar.t, visibleSpanMs, stepMs, input.timeZone),
       x,
       L.timeTop + Math.round(vp.timeAxisHeight / 2),
     );
@@ -1240,6 +1241,20 @@ export function drawChart(input: RenderInput): void {
         ctx.fillStyle = p.background;
         ctx.textAlign = "left";
         ctx.fillText(label, L.plotW + 6, crosshair.y);
+      }
+      /* time tag on the time axis (full date, plus time for intraday bars) */
+      const tagBar = crosshair.index != null ? bars[crosshair.index] : undefined;
+      if (tagBar) {
+        ctx.setLineDash([]);
+        const tag = formatCrosshairTime(tagBar.t, barSpacingMs, input.timeZone);
+        const tagW = Math.ceil(ctx.measureText(tag).width) + 12;
+        const tagH = Math.max(14, vp.timeAxisHeight - 4);
+        const tagX = Math.max(0, Math.min(L.plotW - tagW, Math.round(cx - tagW / 2)));
+        ctx.fillStyle = p.textPrimary;
+        ctx.fillRect(tagX, L.timeTop + 2, tagW, tagH);
+        ctx.fillStyle = p.background;
+        ctx.textAlign = "center";
+        ctx.fillText(tag, tagX + tagW / 2, L.timeTop + 2 + tagH / 2);
       }
       ctx.restore();
     }
