@@ -123,9 +123,23 @@ export function ERNPane({ code }: FunctionPaneProps) {
     });
   }, [allRows, watchOnly, symbolFilter]);
 
-  const groups = useMemo(() => buildDayGroups(filtered, sort), [filtered, sort]);
-  const dayTabs = useMemo(() => buildDayTabs(allRows), [allRows]);
+  // KAP deadline windows are not confirmed report dates: keep them out of the
+  // day groups, day tabs and report counts, and list them in their own section.
+  const reportRows = useMemo(() => allRows.filter((r) => !isDeadlineRow(r)), [allRows]);
+  const deadlineRows = useMemo(
+    () =>
+      filtered
+        .filter(isDeadlineRow)
+        .sort((a, b) => String(a.date ?? "").localeCompare(String(b.date ?? ""))),
+    [filtered],
+  );
+  const groups = useMemo(
+    () => buildDayGroups(filtered.filter((r) => !isDeadlineRow(r)), sort),
+    [filtered, sort],
+  );
+  const dayTabs = useMemo(() => buildDayTabs(reportRows), [reportRows]);
   const watchCount = allRows.filter((r) => r.in_watchlist).length;
+  const deadlineCount = allRows.length - reportRows.length;
 
   const body = (() => {
     if (state === "loading" || state === "idle") {
@@ -244,6 +258,21 @@ export function ERNPane({ code }: FunctionPaneProps) {
             ))}
           </section>
         ))}
+        {deadlineRows.length > 0 ? (
+          <section className="aw-ern__day" role="rowgroup" aria-label="KAP deadline windows">
+            <div className="aw-ern__slot">
+              <header className="aw-ern__slothead" role="presentation">
+                <span className="aw-ern__daytitle">KAP deadline windows</span>
+                <span className="aw-ern__daymeta">
+                  {deadlineRows.length} deadlines, not confirmed report dates
+                </span>
+              </header>
+              {deadlineRows.map((r, i) => (
+                <ErnRowView key={`deadline-${r.symbol ?? ""}-${i}`} row={r} />
+              ))}
+            </div>
+          </section>
+        ) : null}
         <p className="aw-cal__legend">
           BMO before open · DMH during market hours · AMC after close · n/a not reported.
           EPS estimates are Nasdaq consensus. Est vs LY is derived in the pane. Market cap
@@ -259,7 +288,9 @@ export function ERNPane({ code }: FunctionPaneProps) {
         <PaneHeader
           code={code}
           title="Earnings calendar"
-          subtitle={`${weekLabel(from)} · ${allRows.length} reports · ${watchCount} on watchlist`}
+          subtitle={`${weekLabel(from)} · ${reportRows.length} reports · ${watchCount} on watchlist${
+            deadlineCount > 0 ? ` · ${deadlineCount} KAP deadlines` : ""
+          }`}
           trailing={
             <FunctionControlGroup>
               <SegmentedControl
@@ -467,6 +498,10 @@ const TIME_LABEL: Record<(typeof TIME_ORDER)[number], string> = {
 interface DayGroup {
   date: string;
   slots: { time: (typeof TIME_ORDER)[number]; rows: ErnRow[] }[];
+}
+
+function isDeadlineRow(row: ErnRow): boolean {
+  return row.date_kind === "deadline";
 }
 
 function buildDayGroups(rows: ErnRow[], sort: SortId): DayGroup[] {
