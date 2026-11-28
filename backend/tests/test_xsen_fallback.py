@@ -1,73 +1,54 @@
-"""Route-level XSEN Stocktwits fallback (2026-09-15).
+"""XSEN / symbol-chip social fallback reads Awareness only (fakes, no network).
 
-The X scraper chain is dead on this host (search engines blocked, model
-bundle missing) and ``/api/x/analyze`` answered 503 / "No posts found" while
-a live source sat one call away: Stocktwits' public author-tagged
-Bullish/Bearish stream. Pins the route contract:
+Pins the route contract after the social-sentiment consolidation:
 
-* FileNotFoundError (model missing) + ticker query → 200 Stocktwits payload;
-* ``post_count == 0`` / ``verdict == "insufficient_data"`` + ticker → same;
-* free text ("solar stocks") never rides the fallback — it keeps the honest
-  X empty/503 path unchanged;
-* fallback failure keeps the legacy 503 / empty payload untouched;
-* a cooling circuit breaker skips the dead X attempt entirely (tickers go
-  straight to the fallback, free text gets the empty payload without wait).
-
-``XAnalyzer.analyze_topic`` itself is untouched — its zero-post behaviour is
-pinned by ``tests/x/test_bughunt_2026_05_24.py``.
+* X scraping is default-off (``SHOWME_ALLOW_SCRAPED_X``); the pane payload
+  says so in ``warning`` and ``scraped_x_enabled`` is False;
+* a ticker query is answered from Awareness social data with provider names;
+* a free-text query never rides the Awareness fallback;
+* when Awareness has no signal the route fails closed (no invented verdict);
+* the dashboard chip is Awareness-backed and reports Awareness outages.
 """
+
 from __future__ import annotations
 
 import os
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
 from showme import server
+from showme.engine.services import awareness_social
 
-_CHIP: dict = {
-    "symbol": "AAPL",
-    "ok": True,
-    "source": "stocktwits",
-    "stocktwits_symbol": "AAPL",
-    "post_count": 12,
-    "messages_scanned": 40,
-    "mood": "bullish",
-    "summary": "Stocktwits: 12 labelled posts of the latest 40 (8 bullish / 4 bearish).",
-    "summary_tr": "Stocktwits: son 40 gönderinin 12'si etiketli.",
-    "bullish_score": 0.5,
-    "confidence": 0.6,
-    "dominant": {"sentiment": "bullish", "emotion": "", "topic": ""},
-    "distributions": {
-        "sentiment_pct": {"bullish": 66.7, "bearish": 33.3},
-        "emotion_pct": {},
-        "topic_pct": {},
-    },
-    "examples": {
-        "bullish": [
-            {
-                "user": "stubber",
-                "text": "AAPL to the moon",
-                "likes": 7,
-                "retweets": 0,
-                "url": "https://stocktwits.com/stubber/message/1",
-                "score": 1.0,
-                "emotion": "",
-                "topic": "",
-                "date": "2026-09-15T12:00:00Z",
-            }
-        ],
-        "bearish": [],
-    },
-    "fetched_at": "2026-09-15T12:00:00+00:00",
-    "methodology": "Author-labelled Bullish/Bearish tags.",
+_SYMBOLS_PAYLOAD: dict[str, Any] = {
+    "stocks": [],
+    "crypto": [],
+    "symbols": [
+        {
+            "symbol": "AAPL",
+            "wsb": {"comments": 30, "sentiment": 0.2, "score": 150},
+            "stocktwits": {"bull_share": 0.7, "messages": 40},
+            "apewisdom": {"rank": 3, "mentions": 120, "change_24h": 12.5},
+            "as_of": "2026-11-29T10:00:00+00:00",
+        }
+    ],
+}
+
+_RANK_ONLY_PAYLOAD: dict[str, Any] = {
+    "stocks": [
+        {"ticker": "NVDA", "rank": 5, "mentions": 300, "mention_change_pct": -4.0, "as_of": "2026-11-29"}
+    ],
+    "crypto": [],
+    "reddit_24h": [],
 }
 
 
 @pytest.fixture
-def app(tmp_path_factory: pytest.TempPathFactory):
-    home = tmp_path_factory.mktemp("xsen-fallback-home")
-    os.environ["SHOWME_HOME"] = str(home)
+def app(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
+    home = tmp_path_factory.mktemp("xsen-awareness-home")
+    monkeypatch.setenv("SHOWME_HOME", str(home))
+    monkeypatch.delenv("SHOWME_ALLOW_SCRAPED_X", raising=False)
     return server.build_app(engine_root=None)
 
 
@@ -78,232 +59,161 @@ def client(app):
 
 
 @pytest.fixture(autouse=True)
-def _reset_x_breaker():
+def _reset_state():
     from showme import x_analysis
 
     x_analysis._reset_x_chain_breaker()
+    awareness_social._cache.update(expires=0.0, data=None, error=None)
     yield
     x_analysis._reset_x_chain_breaker()
+    awareness_social._cache.update(expires=0.0, data=None, error=None)
 
 
-def _stub_chip(monkeypatch: pytest.MonkeyPatch, result: dict | None) -> list[str]:
-    """Patch the route module's imported ``fetch_symbol_chip``; log calls."""
-    from showme.server_routes import xai
+def _stub_social(monkeypatch: pytest.MonkeyPatch, data: dict | None, error: str | None = None) -> list[int]:
+    calls: list[int] = []
 
-    calls: list[str] = []
+    async def fake_fetch():
+        calls.append(1)
+        return data, error
 
-    def fake_fetch(symbol: str, *, timeout=None, cache_ttl=None):
-        calls.append(symbol)
-        return None if result is None else dict(result)
-
-    monkeypatch.setattr(xai, "fetch_symbol_chip", fake_fetch)
+    monkeypatch.setattr(awareness_social, "fetch_social_snapshot", fake_fetch)
     return calls
-
-
-def _patch_analyze(monkeypatch: pytest.MonkeyPatch, fn) -> None:
-    from showme import x_analysis
-
-    monkeypatch.setattr(x_analysis.XAnalyzer.instance(), "analyze_topic", fn)
 
 
 def _raise_missing(query, limit, since, until, lang):
     raise FileNotFoundError("X sentiment model not found")
 
 
-def _empty(query, limit, since, until, lang):
-    return {
-        "query": query,
-        "post_count": 0,
-        "warning": "no posts returned by any scraper backend",
-    }
-
-
-def test_missing_model_falls_back_to_stocktwits(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """FileNotFoundError (model bundle missing) → live Stocktwits payload."""
+def test_x_scraping_is_off_by_default(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     from showme import x_analysis
 
-    _patch_analyze(monkeypatch, _raise_missing)
-    calls = _stub_chip(monkeypatch, _CHIP)
+    monkeypatch.setattr(
+        x_analysis.XAnalyzer.instance(),
+        "analyze_topic",
+        lambda *a, **k: pytest.fail("X scraper must not run by default"),
+    )
+    assert x_analysis._x_chain_available() is False
+    health = client.get("/api/x/health").json()
+    assert health["scraper"]["scraped_x_enabled"] is False
+    assert "SHOWME_ALLOW_SCRAPED_X" in health["scraper"]["warning"]
 
+
+def test_ticker_query_uses_awareness_when_x_is_off(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _stub_social(monkeypatch, _SYMBOLS_PAYLOAD)
     r = client.post("/api/x/analyze", json={"query": "AAPL"})
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["source"] == "stocktwits"
-    assert body["device"] == "stocktwits"
-    assert body["query"] == "AAPL"
-    assert body["post_count"] == 12
+    assert calls == [1]
+    assert body["source"] == "awareness"
+    assert body["device"] == "awareness"
+    assert body["scraped_x_enabled"] is False
     assert body["mood"] == "bullish"
-    assert body["scores"]["bullish_score_avg"] == 0.5
-    assert body["scores"]["bullish_score_engagement_weighted"] == 0.5
-    assert body["scores"]["confidence"] == 0.6
-    assert body["distributions"]["sentiment_pct"] == {"bullish": 66.7, "bearish": 33.3}
-    assert body["dominant"] == {"sentiment": "bullish", "emotion": "", "topic": ""}
-    assert body["examples"] == _CHIP["examples"]
-    assert body["summary"] == _CHIP["summary"]
-    assert body["summary_en"] == _CHIP["summary"]
-    assert body["summary_tr"] == _CHIP["summary_tr"]
-    assert body["fetched_at"] == _CHIP["fetched_at"]
-    assert isinstance(body["scrape_seconds"], (int, float))
-    assert "Stocktwits" in body["warning"]
-    # The fallback must not pretend an X verdict exists.
-    assert "verdict" not in body
-    assert calls == ["AAPL"]
-    # The dead model cools the chain so the next refresh takes the fast path.
-    assert x_analysis._x_chain_available() is False
+    assert body["polarity_from"] == ["wsb", "stocktwits"]
+    assert body["providers"]["stocktwits"]["bull_share"] == 0.7
+    assert body["providers"]["wsb"]["sentiment"] == 0.2
+    assert body["providers"]["apewisdom"]["rank"] == 3
+    assert body["distributions"]["sentiment_pct"] == {"bullish": 70.0, "bearish": 30.0}
+    assert "SHOWME_ALLOW_SCRAPED_X" not in body["warning"]
+    assert "Awareness" in body["warning"] or "provider" in body["warning"]
 
 
-def test_zero_post_result_falls_back_to_stocktwits(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Empty X result (all scrapers down) → live Stocktwits payload."""
-    from showme import x_analysis
-
-    _patch_analyze(monkeypatch, _empty)
-    calls = _stub_chip(monkeypatch, _CHIP)
-
-    r = client.post("/api/x/analyze", json={"symbol": "AAPL"})
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["source"] == "stocktwits"
-    assert body["post_count"] == 12
-    assert calls == ["AAPL"]
-    assert x_analysis._x_chain_available() is False
-
-
-def test_insufficient_data_result_falls_back_to_stocktwits(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Below-threshold scraped posts → fallback instead of a hollow verdict."""
-    _patch_analyze(
-        monkeypatch,
-        lambda query, limit, since, until, lang: {
-            "query": query,
-            "post_count": 3,
-            "verdict": "insufficient_data",
-            "mood": "insufficient_data",
-            "warning": "only 3 post(s) scraped",
-        },
-    )
-    calls = _stub_chip(monkeypatch, _CHIP)
-
-    r = client.post("/api/x/analyze", json={"query": "AAPL"})
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["source"] == "stocktwits"
-    assert body["post_count"] == 12
-    assert calls == ["AAPL"]
-
-
-def test_free_text_query_keeps_honest_empty_path(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Free text is never ticker-mapped onto Stocktwits (honest empty path)."""
-    seen: list[str] = []
-
-    def _record(query, limit, since, until, lang):
-        seen.append(query)
-        return _empty(query, limit, since, until, lang)
-
-    _patch_analyze(monkeypatch, _record)
-
-    from showme.server_routes import xai
-
-    monkeypatch.setattr(
-        xai,
-        "fetch_symbol_chip",
-        lambda *a, **k: pytest.fail("free text must not ride the Stocktwits fallback"),
-    )
-
+def test_free_text_never_rides_the_awareness_fallback(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _stub_social(monkeypatch, _SYMBOLS_PAYLOAD)
     r = client.post("/api/x/analyze", json={"query": "solar stocks"})
     assert r.status_code == 200, r.text
     body = r.json()
+    assert calls == []
     assert body["post_count"] == 0
-    assert body["warning"] == "no posts returned by any scraper backend"
-    assert "source" not in body
-    assert seen == ["solar stocks"]
+    assert body["scraped_x_enabled"] is False
+    assert "SHOWME_ALLOW_SCRAPED_X" in body["warning"]
 
 
-def test_missing_model_free_text_still_503(
+def test_ticker_with_only_rank_data_reports_mentions_without_polarity(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Free text + missing model keeps the legacy 503 (no fake fallback)."""
-    _patch_analyze(monkeypatch, _raise_missing)
-    _stub_chip(monkeypatch, _CHIP)
+    _stub_social(monkeypatch, _RANK_ONLY_PAYLOAD)
+    r = client.post("/api/x/analyze", json={"query": "NVDA"})
+    body = r.json()
+    assert body["source"] == "awareness"
+    assert body["mood"] == "unavailable"
+    assert body["bullish_score"] is None
+    assert body["mentions"] == 300
+    assert body["providers"]["apewisdom"]["rank"] == 5
+    assert "mention data only" in body["warning"]
 
+
+def test_ticker_during_awareness_outage_reports_the_error_not_x_off(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stub_social(monkeypatch, None, "connection refused")
+    body = client.post("/api/x/analyze", json={"query": "TSLA"}).json()
+    assert body["ok"] is False
+    assert "awareness unavailable" in body["error"]
+    assert "connection refused" in body["error"]
+    assert "X scraping is off" not in (body.get("warning") or "")
+
+
+def test_ticker_with_no_awareness_signal_fails_closed(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    _stub_social(monkeypatch, None, "connection refused")
+    r = client.post("/api/x/analyze", json={"query": "TSLA"})
+    body = r.json()
+    assert body["post_count"] == 0
+    assert body.get("bullish_score") is None
+    assert body["scraped_x_enabled"] is False
+
+
+def test_missing_model_with_x_enabled_falls_back_to_awareness(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from showme import x_analysis
+
+    monkeypatch.setenv("SHOWME_ALLOW_SCRAPED_X", "1")
+    monkeypatch.setattr(x_analysis.XAnalyzer.instance(), "analyze_topic", _raise_missing)
+    _stub_social(monkeypatch, _SYMBOLS_PAYLOAD)
+    r = client.post("/api/x/analyze", json={"query": "AAPL"})
+    assert r.status_code == 200, r.text
+    assert r.json()["source"] == "awareness"
+
+
+def test_missing_model_free_text_keeps_503(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from showme import x_analysis
+
+    monkeypatch.setenv("SHOWME_ALLOW_SCRAPED_X", "1")
+    monkeypatch.setattr(x_analysis.XAnalyzer.instance(), "analyze_topic", _raise_missing)
+    _stub_social(monkeypatch, _SYMBOLS_PAYLOAD)
     r = client.post("/api/x/analyze", json={"query": "solar stocks"})
     assert r.status_code == 503
-    assert "model not found" in r.json()["detail"]
 
 
-def test_fallback_failure_keeps_503_for_missing_model(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Stocktwits has nothing → FileNotFoundError keeps its 503."""
-    _patch_analyze(monkeypatch, _raise_missing)
-    calls = _stub_chip(monkeypatch, None)
-
-    r = client.post("/api/x/analyze", json={"query": "AAPL"})
-    assert r.status_code == 503
-    assert "model not found" in r.json()["detail"]
-    assert calls == ["AAPL"]
+def test_symbol_chip_route_is_awareness_backed(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    _stub_social(monkeypatch, _SYMBOLS_PAYLOAD)
+    body = client.get("/api/x/symbol_chip", params={"symbol": "AAPL"}).json()
+    assert body["source"] == "awareness"
+    assert body["mood"] == "bullish"
+    assert "warming" not in body
 
 
-def test_fallback_failure_keeps_empty_payload(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Stocktwits has nothing → the original empty X payload is returned."""
-    _patch_analyze(monkeypatch, _empty)
-    calls = _stub_chip(monkeypatch, None)
-
-    r = client.post("/api/x/analyze", json={"query": "AAPL"})
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["post_count"] == 0
-    assert body["warning"] == "no posts returned by any scraper backend"
-    assert "source" not in body
-    assert calls == ["AAPL"]
+def test_symbol_chip_route_reports_awareness_outage(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    _stub_social(monkeypatch, None, "awareness unreachable")
+    body = client.get("/api/x/symbol_chip", params={"symbol": "AAPL"}).json()
+    assert body["mood"] == "unavailable"
+    assert body["ok"] is False
+    assert "awareness unavailable" in body["error"]
 
 
-def test_cooling_chain_skips_x_and_uses_stocktwits(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Tripped breaker: ticker → fallback without touching the dead X chain."""
-    from showme import x_analysis
-
-    x_analysis._note_x_chain_failure("test trip")
-    assert x_analysis._x_chain_available() is False
-
-    _patch_analyze(monkeypatch, lambda *a, **k: pytest.fail("X must be skipped while cooling"))
-    calls = _stub_chip(monkeypatch, _CHIP)
-
-    r = client.post("/api/x/analyze", json={"query": "BTCUSDT"})
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["source"] == "stocktwits"
-    assert calls == ["BTCUSDT"]
-
-
-def test_cooling_chain_free_text_returns_empty_without_dead_wait(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Tripped breaker + free text: honest empty payload, zero X attempts."""
-    from showme import x_analysis
-
-    x_analysis._note_x_chain_failure("test trip")
-    _patch_analyze(monkeypatch, lambda *a, **k: pytest.fail("X must be skipped while cooling"))
-
-    from showme.server_routes import xai
-
-    monkeypatch.setattr(
-        xai,
-        "fetch_symbol_chip",
-        lambda *a, **k: pytest.fail("free text must not ride the Stocktwits fallback"),
-    )
-
-    r = client.post("/api/x/analyze", json={"query": "solar stocks"})
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["post_count"] == 0
-    assert "cooling" in body["warning"]
+def test_no_stocktwits_or_impersonation_module_remains() -> None:
+    with pytest.raises(ImportError):
+        __import__("showme.engine.services.stocktwits_sentiment")
+    with pytest.raises(ImportError):
+        __import__("showme.engine.data_sources.alt.stocktwits_adapter")
+    root = os.path.join(os.path.dirname(server.__file__))
+    offenders = []
+    for dirpath, _dirs, files in os.walk(root):
+        for name in files:
+            if not name.endswith(".py"):
+                continue
+            path = os.path.join(dirpath, name)
+            with open(path, encoding="utf-8", errors="ignore") as fh:
+                if "impersonate=" in fh.read():
+                    offenders.append(path)
+    assert offenders == []

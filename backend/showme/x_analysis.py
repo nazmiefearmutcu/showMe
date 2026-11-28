@@ -32,11 +32,8 @@ from pathlib import Path
 from typing import Any
 from collections.abc import Iterable
 
-from showme.x_spontaneous import Post, SpontaneousXScraper, clean_text
+from showme.x_spontaneous import Post, SpontaneousXScraper, clean_text, scraped_x_enabled
 from showme.model_loading import serialized_model_load
-from showme.engine.services.stocktwits_sentiment import (
-    fetch_symbol_chip as _stocktwits_fetch_chip,
-)
 
 LOG = logging.getLogger("showme.x_analysis")
 
@@ -49,7 +46,7 @@ DEFAULT_LANG = "en"
 # local network, Cloudflare on nitter/jina, or the model bundle missing) every
 # symbol_chip call would pay ~5 external timeouts and a 12-symbol refresh
 # would hammer dead engines. When the chain fails we cool it down and let the
-# Stocktwits fallback serve the gauge; the breaker self-heals after the
+# Awareness social fallback serve the gauge; the breaker self-heals after the
 # cooldown so a fixed network / installed model recovers without a restart.
 X_CHAIN_COOLDOWN_SECONDS = float(
     os.environ.get("SHOWME_X_CHAIN_COOLDOWN_SECONDS", "120")
@@ -62,6 +59,9 @@ _x_chain_unavailable_until = 0.0
 
 
 def _x_chain_available() -> bool:
+    # Owner policy: the X scraper is default-off (SHOWME_ALLOW_SCRAPED_X).
+    if not scraped_x_enabled():
+        return False
     return time.monotonic() >= _x_chain_unavailable_until
 
 
@@ -599,19 +599,14 @@ class XAnalyzer:
         else:
             x_warning = "x sentiment chain cooling down"
 
-        # Live fallback: author-labelled Stocktwits tags (see the module
-        # docstring). Only labelled posts score; below the minimum the chip
-        # stays a non-ok "no data" shape — never a fabricated number.
-        fallback = _stocktwits_fetch_chip(symbol)
-        if fallback is not None:
-            fallback["warning"] = x_warning
-            return fallback
+        # No direct social fallback here: ticker sentiment is served from
+        # Awareness social data by the route layer (server_routes/xai.py).
         return {
             "symbol": symbol,
             "ok": False,
             "post_count": 0,
             "warning": x_warning or "no posts returned by any scraper backend",
-            "error": "no live sentiment source produced a verdict (x chain + stocktwits)",
+            "error": "no X sentiment available (X scraping is default-off; use Awareness social)",
         }
 
     @staticmethod

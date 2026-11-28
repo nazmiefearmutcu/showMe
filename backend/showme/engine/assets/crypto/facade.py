@@ -58,7 +58,7 @@ class CryptoAssetClass(BaseAssetClass):
             "orderbook": ["binance_ws", "binance"],
             "trades": ["binance_ws", "binance"],
             "news": ["benzinga", "gdelt", "rss_crypto"],
-            "social": ["reddit", "stocktwits"],
+            "social": ["reddit"],
             "options": ["deribit"],
             "funding_rate": ["binance"],
             "open_interest": ["binance", "bybit"],

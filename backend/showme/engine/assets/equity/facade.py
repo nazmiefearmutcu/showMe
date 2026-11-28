@@ -45,7 +45,7 @@ class EquityAssetClass(BaseAssetClass):
             "dividends": ["yfinance", "eodhd"],
             "corporate_actions": ["sec_edgar", "yfinance"],
             "news": ["benzinga", "finnhub_news", "newsapi", "gdelt", "rss"],
-            "social": ["stocktwits", "reddit"],
+            "social": ["reddit"],
             "esg": ["yfinance", "eodhd"],
             "transcripts": ["seekingalpha", "ir"],
         }

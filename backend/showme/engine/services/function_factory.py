@@ -69,7 +69,6 @@ class FunctionFactory:
         from showme.engine.data_sources.news.finnhub_news_adapter import FinnhubNewsAdapter
         # Alt
         from showme.engine.data_sources.alt.reddit_adapter import RedditAdapter
-        from showme.engine.data_sources.alt.stocktwits_adapter import StockTwitsAdapter
         from showme.engine.data_sources.alt.openweathermap_adapter import OpenWeatherMapAdapter
         from showme.engine.data_sources.alt.open_meteo_adapter import OpenMeteoAdapter
         from showme.engine.data_sources.alt.sentinelhub_adapter import SentinelHubAdapter
@@ -118,7 +117,6 @@ class FunctionFactory:
             "rss":             RSSAdapter(cfg_for("rss")),
             "finnhub_news":    FinnhubNewsAdapter(cfg_for("finnhub_news")),
             "reddit":          RedditAdapter(cfg_for("reddit")),
-            "stocktwits":      StockTwitsAdapter(cfg_for("stocktwits")),
             "openweather":     OpenWeatherMapAdapter(cfg_for("openweathermap")),
             "open_meteo":      OpenMeteoAdapter(cfg_for("open_meteo")),
             "sentinelhub":     SentinelHubAdapter(cfg_for("sentinelhub")),
