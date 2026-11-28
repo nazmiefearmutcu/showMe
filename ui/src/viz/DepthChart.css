@@ -1,0 +1,58 @@
+/* showMe viz kit — depth chart footer and host. */
+
+.depth-host {
+  cursor: crosshair;
+}
+
+.depth-foot {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-variant-numeric: tabular-nums;
+}
+
+.depth-foot__imb {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.depth-foot__bar {
+  display: inline-block;
+  width: 64px;
+  height: 6px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: var(--border-subtle, rgba(128, 128, 128, 0.25));
+}
+
+.depth-foot__bar-bid {
+  display: block;
+  height: 100%;
+  background: var(--positive, #2fd480);
+}
+
+.depth-foot__table {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.depth-foot__cell {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.depth-foot__band {
+  color: var(--text-mute, inherit);
+}
+
+.depth-foot__bid {
+  color: var(--positive, #2fd480);
+}
+
+.depth-foot__ask {
+  color: var(--negative, #ff5874);
+}
