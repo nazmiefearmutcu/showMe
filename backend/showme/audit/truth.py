@@ -248,6 +248,10 @@ def check_contract(body: Any, *, http_status: int = 200, error: str | None = Non
                 or body.get("next_actions") or data.get("next_actions")):
             out.append(Finding("T1", "missing_next_action", "red", f"{status} without nextAction"))
     for key, value, path in _payload_leaves(body):
+        # A field dictionary describes missing-value semantics (e.g. "null when
+        # undefined"); it is documentation, not a rendered result cell.
+        if ".field_dictionary." in path:
+            continue
         if isinstance(value, str):
             for sentinel in SENTINEL_TEXTS:
                 if sentinel in value:

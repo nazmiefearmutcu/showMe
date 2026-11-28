@@ -97,6 +97,9 @@ export function Preferences({ section }: { section?: string }) {
 
       <div
         className="prefs-main__sections prefs-main__controls"
+        role="tabpanel"
+        id={`prefs-panel-${active}`}
+        aria-labelledby={`prefs-tab-${active}`}
         data-testid="prefs-native-sections"
         data-section={active}
       >

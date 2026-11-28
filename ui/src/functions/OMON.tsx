@@ -42,12 +42,7 @@ import { useFunction } from "@/lib/useFunction";
 import { SymbolBar } from "@/shell/SymbolBar";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { defaultSymbolForFunction } from "@/lib/symbols";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 
 const EXPIRY_KEY = "showme.omon.expiry";
@@ -444,12 +439,7 @@ export function OMONPane({ code, symbol }: FunctionPaneProps) {
                 CSV
               </button>
               {showPill && <LoadStatePill state={state} status={status} />}
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                disabled={!effectiveSymbol}
-                title="Refresh option chain"
-              />
+
             </FunctionControlGroup>
           }
         />

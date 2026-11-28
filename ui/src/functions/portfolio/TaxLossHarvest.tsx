@@ -22,11 +22,7 @@ import {
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
 import { formatNumber, formatPrice } from "@/lib/format";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-} from "../function-controls";
+import { FunctionControlGroup, LoadStatePill } from "../function-controls";
 import { usePersistentNumber } from "../function-control-state";
 import type { FunctionPaneProps } from "../registry-types";
 import {
@@ -474,11 +470,7 @@ export function TaxLossHarvestPane({ code }: FunctionPaneProps) {
                 />
               </label>
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                busy={state === "refreshing" || state === "loading"}
-                onClick={refetch}
-              />
+
             </FunctionControlGroup>
           }
         />

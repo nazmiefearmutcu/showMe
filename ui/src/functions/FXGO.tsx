@@ -34,11 +34,7 @@ import {
 } from "@/design-system";
 import { formatNumberPlain } from "@/lib/format";
 import { useFunction } from "@/lib/useFunction";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 
 interface FXGORow {
@@ -293,11 +289,7 @@ export function FXGOPane({ code, symbol }: FunctionPaneProps) {
                 </Pill>
               ) : null}
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                title="Refresh dealing board"
-              />
+
             </FunctionControlGroup>
           }
         />

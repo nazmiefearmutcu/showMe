@@ -29,11 +29,7 @@ import { useUtcStamp } from "@/lib/useUtcStamp";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { useWorkspace } from "@/lib/workspace";
 import { navigate } from "@/lib/router";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 
@@ -309,7 +305,7 @@ export function GLCOPane({ code }: FunctionPaneProps) {
                     : sourceModeRaw || status || "stale"}
               </Pill>
               <LoadStatePill state={state} />
-              <RefreshButton loading={state === "loading"} onClick={refetch} />
+
             </FunctionControlGroup>
           }
         />

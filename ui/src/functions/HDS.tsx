@@ -30,11 +30,7 @@ import {
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
 import { defaultSymbolForFunction } from "@/lib/symbols";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 
 interface HDSRow {
@@ -299,12 +295,7 @@ export function HDSPane({ code, symbol }: FunctionPaneProps) {
                 {isLive ? "live" : isReference ? "reference" : status}
               </Pill>
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                disabled={!effectiveSymbol}
-                title="Refresh holders"
-              />
+
             </FunctionControlGroup>
           }
         />

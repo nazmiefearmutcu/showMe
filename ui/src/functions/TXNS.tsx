@@ -46,12 +46,7 @@ import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { useWorkspace } from "@/lib/workspace";
 import { navigate } from "@/lib/router";
 import { buildTradeCsv } from "./TXNS.csv";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  RowLimitControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, RowLimitControl } from "./function-controls";
 import {
   ROW_LIMITS,
   type RowLimit,
@@ -82,15 +77,7 @@ export function TXNSPane({ code, symbol }: FunctionPaneProps) {
     ROW_LIMITS,
     200,
   );
-  // Bundle D / PERF-04. Manual tick (used by the Refresh button) blended
-  // with `useVisibilityTick` so background tabs no longer poll the trades
-  // endpoint every minute.
-  const [manualTick, setManualTick] = useState(0);
-  const visTick = useVisibilityTick(REFRESH_MS);
-  const tick = manualTick + visTick;
-  const setTick = (next: ((prev: number) => number) | number) => {
-    setManualTick((prev) => (typeof next === "function" ? next(prev) : next));
-  };
+  const tick = useVisibilityTick(REFRESH_MS);
   const [rows, setRows] = useState<StateTrade[] | null>(null);
   const [total, setTotal] = useState<number>(0);
   const [source, setSource] = useState<string | null>(null);
@@ -394,11 +381,7 @@ export function TXNSPane({ code, symbol }: FunctionPaneProps) {
               <LoadStatePill
                 state={error ? "error" : rows == null ? "loading" : "ok"}
               />
-              <RefreshButton
-                loading={rows == null && !error}
-                onClick={() => setTick((t) => t + 1)}
-                title="Refresh trades"
-              />
+
               <button
                 type="button"
                 className="btn btn--accent"

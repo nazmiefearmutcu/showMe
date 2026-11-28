@@ -6,6 +6,11 @@ import { ProviderHealthStrip } from "./ProviderHealthStrip";
 const NOW = Date.parse("2026-11-08T12:00:00Z");
 
 describe("ProviderHealthStrip", () => {
+  it("warns when a provider has never collected data", () => {
+    render(<ProviderHealthStrip providers={[{ provider: "econ.test", status: "never" }]} />);
+    expect(screen.getByRole("status")).toHaveTextContent("econ.test not collected yet");
+    expect(screen.getByRole("status").className).toContain("aw-health--warn");
+  });
   it("shows feed counts and the last update when everything is fresh", () => {
     render(
       <ProviderHealthStrip

@@ -24,7 +24,7 @@
  * `"refreshing"` for a subtle "updating…" indicator without re-rendering
  * the skeleton.
  */
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   runFunction,
   type FunctionCallResult,
@@ -33,12 +33,17 @@ import {
 import { observationAsOf, recordPaneContract } from "./pane-contract-store";
 import { useAppStore } from "./store";
 import { isInTauri } from "./tauri";
+import { functionLiveInterval, LEGACY_LIVE_POLLERS } from "./function-live-policy";
+import { scheduleFunctionUpdate } from "./function-live-scheduler";
+import { usePaneIsVisible } from "./pane-visibility";
 
 interface Args {
   code: string;
   symbol?: string;
   params?: Record<string, unknown>;
   enabled?: boolean;
+  /** Explicit display cadence; false for user-triggered calculations. */
+  autoRefreshMs?: number | false;
 }
 
 export interface UseFunctionResult<T = unknown> {
@@ -53,6 +58,7 @@ export function useFunction<T = unknown>({
   symbol,
   params,
   enabled = true,
+  autoRefreshMs,
 }: Args): UseFunctionResult<T> {
   const [tick, setTick] = useState(0);
   const [state, setState] = useState<UseFunctionResult<T>["state"]>("idle");
@@ -60,6 +66,15 @@ export function useFunction<T = unknown>({
   const [error, setError] = useState<Error>();
   const sidecarPort = useAppStore((s) => s.sidecarPort);
   const waitingForSidecar = enabled && isInTauri() && sidecarPort == null;
+  const visible = usePaneIsVisible();
+  const inflight = useRef(false);
+  const pendingRefetch = useRef(false);
+  const completedAt = useRef(0);
+  const failures = useRef(0);
+  const refetch = useCallback(() => {
+    if (inflight.current) pendingRefetch.current = true;
+    else setTick((t) => t + 1);
+  }, []);
 
   // HIGH FIX (audit S11): JSON.stringify({a,b}) ≠ JSON.stringify({b,a}) which
   // caused the effect dep to flip every time a parent re-rendered with a new
@@ -104,6 +119,7 @@ export function useFunction<T = unknown>({
       return;
     }
     const ac = new AbortController();
+    inflight.current = true;
     const fetchKey = `${code}|${symbol ?? ""}|${paramsKey}`;
     const isRefresh = fetchKey === previousFetchKey.current && dataRef.current !== undefined;
     if (isRefresh) {
@@ -116,7 +132,10 @@ export function useFunction<T = unknown>({
       // New key = fresh fetch budget: the single abort-like retry below is
       // allowed once per key, so a persistently aborting fetcher can never
       // ping-pong the effect into an infinite 0-ms hot loop.
-      abortRetried.current = false;
+      if (fetchKey !== previousFetchKey.current) {
+        abortRetried.current = false;
+        failures.current = 0;
+      }
     }
     previousFetchKey.current = fetchKey;
     runFunction<T>(code, {
@@ -128,9 +147,13 @@ export function useFunction<T = unknown>({
         // The result of a fetch whose signal fired mid-flight is stale —
         // don't let it clobber newer state (same guard the catch has).
         if (ac.signal.aborted) return;
-        setData(res);
-        setError(undefined);
-        setState("ok");
+        completedAt.current = Date.now();
+        const body = res.data as Record<string, unknown> | null;
+        const unavailable = body?.status === "provider_unavailable" || body?.data_mode === "provider_unavailable";
+        failures.current = unavailable ? failures.current + 1 : 0;
+        if (!unavailable || !isRefresh) setData(res);
+        setError(unavailable ? new Error(typeof body?.reason === "string" ? body.reason : "Provider unavailable. Reconnecting automatically.") : undefined);
+        setState(unavailable ? "error" : "ok");
         // 2026-05-25 rebuild contract: surface manifest-declared envelope
         // fields (data_mode / as_of / sources / latency / warnings /
         // next_actions) into the pane-contract-store so PaneChrome can
@@ -149,21 +172,42 @@ export function useFunction<T = unknown>({
           if (!abortRetried.current) {
             abortRetried.current = true;
             window.setTimeout(() => setTick((t) => t + 1), 0);
+            return;
           }
-          return;
         }
         setError(err);
+        completedAt.current = Date.now();
+        failures.current += 1;
         // On error during a refresh we deliberately *keep* the previous
         // `data` on screen so the UI shows stale + an error pill rather
         // than wiping the chart. `data` was never cleared in the refresh
         // branch above, so just flipping state is enough.
         setState("error");
+      }).finally(() => {
+        if (ac.signal.aborted) return;
+        inflight.current = false;
+        if (pendingRefetch.current) {
+          pendingRefetch.current = false;
+          setTick((t) => t + 1);
+        }
       });
-    return () => ac.abort();
+    return () => { ac.abort(); inflight.current = false; pendingRefetch.current = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [code, symbol, paramsKey, enabled, tick, waitingForSidecar, sidecarPort]);
 
-  return { state, data, error, refetch: () => setTick((t) => t + 1) };
+  const policyInterval = functionLiveInterval(code, params);
+  const interval = policyInterval == null || autoRefreshMs === false ? null
+    : typeof autoRefreshMs === "number" ? Math.max(10_000, autoRefreshMs)
+      : LEGACY_LIVE_POLLERS.has(code.toUpperCase()) ? null : policyInterval;
+  useEffect(() => {
+    if (!enabled || waitingForSidecar || !visible || interval == null ||
+        state === "idle" || state === "loading" || state === "refreshing") return;
+    const delay = Math.min(Math.max(300_000, interval), interval * 2 ** Math.min(failures.current, 4));
+    const remaining = Math.max(0, delay - (Date.now() - completedAt.current));
+    return scheduleFunctionUpdate(`${sidecarPort}|${code}|${symbol ?? ""}|${paramsKey}`, remaining, refetch);
+  }, [code, symbol, paramsKey, enabled, waitingForSidecar, visible, interval, state, data, error, refetch, sidecarPort]);
+
+  return { state, data, error, refetch };
 }
 
 function isAbortLikeError(err: unknown): boolean {

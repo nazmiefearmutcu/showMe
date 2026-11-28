@@ -27,7 +27,7 @@ import {
 import { useFunction } from "@/lib/useFunction";
 import { defaultSymbolForFunction } from "@/lib/symbols";
 import { formatMissing } from "@/lib/format";
-import { FunctionControlGroup, LoadStatePill, RefreshButton } from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 import { AwarenessUnavailable } from "./awareness/AwarenessUnavailable";
 import { ProviderHealthStrip } from "./awareness/ProviderHealthStrip";
@@ -246,12 +246,7 @@ export function DVDPane({ code, symbol }: FunctionPaneProps) {
                 {history.length} history
               </Pill>
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                disabled={!effectiveSymbol}
-                title="Refresh dividends"
-              />
+
             </FunctionControlGroup>
           }
         />

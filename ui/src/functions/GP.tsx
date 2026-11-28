@@ -28,11 +28,7 @@ import { useFunction } from "@/lib/useFunction";
 import { defaultSymbolForFunction } from "@/lib/symbols";
 import { maxOf, minOf } from "@/lib/maxOf";
 import { SymbolBar } from "@/shell/SymbolBar";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 import { Chart } from "@/chart/Chart";
@@ -334,9 +330,13 @@ export function GPPane({ code, symbol }: FunctionPaneProps) {
   const chartFrame = (
     <ResizableChartFrame
       storageId={`${code.toUpperCase()}.price`}
-      defaultHeight={{ vh: 0.34, max: 420, min: 240 }}
+      /* The frame holds the toolbar and the indicator tabs as well as the
+         canvas, so half the window is what leaves a real chart — a third
+         of the window left a strip once the canvas was sized to its true
+         box. A size the user dragged still wins. */
+      defaultHeight={{ vh: 0.5, max: 1000, min: 360 }}
       minWidth={420}
-      minHeight={280}
+      minHeight={320}
       maxHeight={1200}
       style={chartSurfaceStyle}
       ariaLabel="Resize chart"
@@ -368,13 +368,9 @@ export function GPPane({ code, symbol }: FunctionPaneProps) {
           trailing={
             <FunctionControlGroup>
               <LoadStatePill state={state} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                disabled={!effectiveSymbol}
-                title="Run price graph"
-                label="Run"
-              />
+              <button type="button" className="btn btn--ghost" onClick={refetch} disabled={state === "loading" || !effectiveSymbol} title="Run price graph">
+                {state === "loading" ? "Running…" : "Run"}
+              </button>
             </FunctionControlGroup>
           }
         />

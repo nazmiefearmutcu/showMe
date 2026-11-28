@@ -34,12 +34,7 @@ import {
   type FunctionCallResult,
 } from "@/lib/functions";
 import { useAppStore } from "@/lib/store";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 
@@ -279,13 +274,7 @@ export function EMSXPane({ code, symbol }: FunctionPaneProps) {
                 </Pill>
               )}
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={running}
-                onClick={previewClick}
-                disabled={!canPreview}
-                title="Re-price (preview)"
-                label="Re-price"
-              />
+
             </FunctionControlGroup>
           }
         />

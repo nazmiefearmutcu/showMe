@@ -188,7 +188,6 @@ export function VCAPPane({ code }: FunctionPaneProps) {
     query.scope === "global" ? "table" : "chart",
   );
   const [draft, setDraft] = useState(() => draftFor(query));
-  const [forceRefresh, setForceRefresh] = useState(false);
   const [catalogue, setCatalogue] = useState<Source[]>([]);
   const [history, setHistory] = useState<Snapshot[] | null>(null);
   const [notice, setNotice] = useState("");
@@ -198,8 +197,8 @@ export function VCAPPane({ code }: FunctionPaneProps) {
   const [page, setPage] = useState(0);
   const importInput = useRef<HTMLInputElement>(null);
   const params = useMemo(
-    () => ({ action: "query", ...query, refresh: forceRefresh }),
-    [query, forceRefresh],
+    () => ({ action: "query", ...query }),
+    [query],
   );
   const { state, data, error, refetch } = useFunction<Payload>({ code, params });
   const payload = data?.data;
@@ -265,7 +264,6 @@ export function VCAPPane({ code }: FunctionPaneProps) {
     if (next.scope !== query.scope) setView(next.scope === "global" ? "table" : "chart");
     setQuery(next);
     setDraft(draftFor(next));
-    setForceRefresh(false);
     setFormError("");
     setPage(0);
   };
@@ -279,10 +277,6 @@ export function VCAPPane({ code }: FunctionPaneProps) {
   };
   const update = (values: Partial<Query>) =>
     setDraft((current) => ({ ...current, query: { ...current.query, ...values } }));
-  const refresh = () => {
-    if (forceRefresh) refetch();
-    else setForceRefresh(true);
-  };
   const importFile = async (file?: File) => {
     if (!file) return;
     setFormError("");
@@ -370,9 +364,6 @@ export function VCAPPane({ code }: FunctionPaneProps) {
               {metadata.cached === true && !metadata.stale && (
                 <span className="vcap-muted">Cached</span>
               )}
-              <button className="btn" disabled={transition || importing} onClick={refresh}>
-                Refresh sources
-              </button>
             </div>
           }
         />
@@ -431,7 +422,7 @@ export function VCAPPane({ code }: FunctionPaneProps) {
                 <span className="vcap-muted">
                   {transition
                     ? "Loading source catalogue…"
-                    : "No source catalogue is available. Refresh or import a documented dataset."}
+                    : "No source catalogue is available. Import a documented dataset."}
                 </span>
               )}
             </fieldset>
@@ -674,7 +665,7 @@ export function VCAPPane({ code }: FunctionPaneProps) {
               {error?.message ?? "Could not load observations."}
               {payload?.query
                 ? " The previous result remains displayed with its original measurement labels."
-                : " Refresh to try again."}
+                : " Updates retry automatically."}
             </p>
           )}
           {payload?.cache_note && <p className="vcap-message">{payload.cache_note}</p>}
@@ -783,17 +774,12 @@ export function VCAPPane({ code }: FunctionPaneProps) {
             )
           )}
           <SourceDetails sources={sources} selected={query.source_ids} />
-          <details className="vcap-details">
+          <details className="vcap-details" onToggle={(event) => {
+            if (event.currentTarget.open && !historyLoading) void loadHistory();
+          }}>
             <summary>Release history and methodology</summary>
-            <button
-              className="btn"
-              disabled={historyLoading}
-              onClick={() => {
-                void loadHistory();
-              }}
-            >
-              {historyLoading ? "Loading history…" : "Refresh release history"}
-            </button>
+            {historyLoading && <p role="status">Loading history…</p>}
+
             <p className="vcap-muted">
               A release selector pins its owning source; other selected sources keep their
               latest release. Every import is a complete release, including its period
@@ -953,7 +939,7 @@ function SourceDetails({ sources, selected }: { sources: Source[]; selected: str
       <h3>Sources and access</h3>
       {!sources.length && (
         <p>
-          No source catalogue was returned. Refresh the sources or import a documented local
+          No source catalogue was returned. Import a documented local
           dataset.
         </p>
       )}

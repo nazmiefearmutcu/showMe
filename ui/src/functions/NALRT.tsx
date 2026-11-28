@@ -11,12 +11,7 @@ import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { NewsFrame } from "./awareness/NewsFrame";
 import { hourOption } from "./awareness/format";
 import type { NewsPayload, NewsRow } from "./awareness/news-types";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 
@@ -73,11 +68,7 @@ export function NALRTPane({ code }: FunctionPaneProps) {
         <span className="aw-toolbar__spacer" />
         <FunctionControlGroup>
           <LoadStatePill state={state} status={data?.data?.status ?? data?.status} />
-          <RefreshButton
-            loading={state === "loading"}
-            onClick={refetch}
-            title="Refresh alerts"
-          />
+
         </FunctionControlGroup>
       </div>
     </div>

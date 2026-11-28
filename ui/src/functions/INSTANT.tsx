@@ -49,9 +49,7 @@ export function INSTANTPane({ code }: FunctionPaneProps) {
   const [audioThreshold, setAudioThreshold] = useState(72);
   const [filterThreshold, setFilterThreshold] = useState(0);
   const [manualTick, setManualTick] = useState(0);
-  // Bundle D / PERF-04. Background tabs paused the refresh interval; resume
-  // when the tab returns. Combine with a manual nonce so Refresh + Backfill
-  // buttons still bump the effect when the tab is foregrounded.
+  // Visibility ticks update the feed; completed backfills trigger another read.
   const visTick = useVisibilityTick(REFRESH_MS);
   const tick = manualTick + visTick;
   const setTick = (next: ((prev: number) => number) | number) => {
@@ -450,14 +448,7 @@ export function INSTANTPane({ code }: FunctionPaneProps) {
                   <b>{audioThreshold}</b>
                 </label>
               ) : null}
-              <button
-                type="button"
-                className="btn btn--ghost u-btn-mini"
-                onClick={() => setTick((value) => value + 1)}
-                disabled={state === "loading"}
-              >
-                Refresh
-              </button>
+
               <button
                 type="button"
                 className="btn btn--ghost u-btn-mini"
@@ -793,17 +784,17 @@ function XInjectStrip({
         placeholder="symbol or query (e.g. AAPL, $TSLA, fed)"
         onChange={(e) => onDraft(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === "Enter") onApply();
+          if (e.key === "Enter" && active !== draft.trim()) onApply();
         }}
         style={xInjectInput}
       />
       <button
         type="button"
         onClick={onApply}
-        disabled={loading || !draft.trim()}
+        disabled={loading || !draft.trim() || active === draft.trim()}
         className="btn btn--primary instant-btn-mini-10"
       >
-        {loading ? "Pulling…" : active === draft.trim() && active ? "Refresh" : "Merge"}
+        {loading ? "Pulling…" : "Merge"}
       </button>
       {active ? (
         <>

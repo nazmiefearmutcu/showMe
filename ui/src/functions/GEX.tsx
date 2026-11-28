@@ -43,11 +43,7 @@ import { useFunction } from "@/lib/useFunction";
 import { defaultSymbolForFunction } from "@/lib/symbols";
 import { SymbolBar } from "@/shell/SymbolBar";
 import { formatCurrency, formatPrice } from "@/lib/format";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 
 interface GEXSummary {
@@ -598,11 +594,7 @@ export function GEXPane({ code, symbol }: FunctionPaneProps) {
             <FunctionControlGroup>
               {modePill}
               {showLoadPill && <LoadStatePill state={state} status={status} />}
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                title="Refresh GEX ladder"
-              />
+
             </FunctionControlGroup>
           }
         />

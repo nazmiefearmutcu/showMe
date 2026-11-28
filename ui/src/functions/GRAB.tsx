@@ -32,11 +32,7 @@ import {
   type FunctionCallResult,
 } from "@/lib/functions";
 import { useAppStore } from "@/lib/store";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 
 interface GRABStepRow {
@@ -133,13 +129,7 @@ export function GRABPane({ code }: FunctionPaneProps) {
                 plan only
               </Pill>
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={running}
-                onClick={() => void prepare()}
-                disabled={!sidecarReady}
-                title="Re-prepare capture plan"
-                label="Re-prepare"
-              />
+
             </FunctionControlGroup>
           }
         />

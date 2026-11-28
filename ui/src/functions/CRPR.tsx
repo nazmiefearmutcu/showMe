@@ -36,11 +36,7 @@ import {
   formatNumber,
 } from "@/lib/format";
 import { relativeTimeLabel } from "@/lib/time";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 
@@ -500,11 +496,7 @@ export function CRPRPane({ code, symbol }: FunctionPaneProps) {
                 {scaleMode === "full" ? "compact scale" : "full scale"}
               </button>
               <LoadStatePill state={state} />
-              <RefreshButton
-                loading={state === "loading"}
-                busy={isBusy}
-                onClick={refetch}
-              />
+
             </FunctionControlGroup>
           }
         />

@@ -83,3 +83,22 @@ test("MEET production pane renders units, details and sends filters", async ({ p
   await expect.poll(() => requests.some(url => new URL(url).searchParams.get("limit") === "1000")).toBe(true);
   expect(errors).toEqual([]);
 });
+
+test("MEET keeps filters and answered news visible when the calendar fails", async ({ page }) => {
+  const response = fixture();
+  response.status = "provider_unavailable";
+  response.data.status = "provider_unavailable";
+  Object.assign(response.data, { reason: "Economic calendar request timed out" });
+  await seedBrowserShellLocalStorage(page);
+  await stubSidecar(page, { functions: { MEET: response } });
+  const requests: string[] = [];
+  page.on("request", request => {
+    if (request.url().includes("/api/fn/MEET")) requests.push(request.url());
+  });
+  await page.goto("/#/fn/MEET");
+  await expect(page.getByText("Some event providers are unavailable")).toBeVisible();
+  await expect(page.getByRole("button", { name: /Bitcoin ETF inflows rise/ })).toBeVisible();
+  await page.getByLabel("Days ahead", { exact: true }).selectOption("180");
+  await expect.poll(() => requests.some(url => new URL(url).searchParams.get("days_ahead") === "180")).toBe(true);
+  await expect(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
+});

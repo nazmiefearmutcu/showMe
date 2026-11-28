@@ -28,12 +28,7 @@ import {
   recommendedVeryfinderSampleForSymbol,
   type VeryfinderOverlay,
 } from "@/lib/veryfinder";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "../function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "../function-controls";
 import { usePersistentOption } from "../function-control-state";
 import type { FunctionPaneProps } from "../registry-types";
 
@@ -382,16 +377,7 @@ export function ANRPane({ code, symbol }: FunctionPaneProps) {
                 <option value="official">x api</option>
               </select>
               <LoadStatePill state={state} />
-              <RefreshButton
-                loading={state === "loading"}
-                busy={state === "loading" || state === "refreshing"}
-                onClick={() => {
-                  refetch();
-                  setVeryfinderTick((tick) => tick + 1);
-                }}
-                disabled={!effectiveSymbol}
-                title="Refresh analyst recommendations"
-              />
+
             </FunctionControlGroup>
           }
           help={

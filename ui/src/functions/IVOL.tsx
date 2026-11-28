@@ -63,11 +63,7 @@ import {
 import { useFunction } from "@/lib/useFunction";
 import { SymbolBar } from "@/shell/SymbolBar";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 
 const EXPIRY_STORAGE_KEY = "showme.ivol-expiry";
@@ -539,7 +535,7 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
               >
                 CSV
               </button>
-              <RefreshButton loading={state === "loading"} onClick={refetch} />
+
             </FunctionControlGroup>
           }
         />

@@ -234,11 +234,10 @@ describe("AIM pane — load states", () => {
     expect(status?.textContent ?? "").toMatch(/boom/);
   });
 
-  it("flags the RefreshButton aria-busy while loading", () => {
+  it("has no manual refresh control while loading", () => {
     setMockFn({ state: "loading", data: undefined });
     render(<AIMPane code="AIM" />);
-    const refresh = screen.getByRole("button", { name: /refresh/i });
-    expect(refresh).toHaveAttribute("aria-busy", "true");
+    expect(screen.queryByRole("button", { name: /refresh/i })).toBeNull();
   });
 
   it("does NOT wrap the steady-state order grid in a polite live region", () => {

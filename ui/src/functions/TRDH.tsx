@@ -28,7 +28,7 @@ import {
 import { useFunction } from "@/lib/useFunction";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { formatMissing } from "@/lib/format";
-import { FunctionControlGroup, LoadStatePill, RefreshButton } from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 import { AwarenessUnavailable } from "./awareness/AwarenessUnavailable";
 import type { AwarenessMeta } from "./awareness/types";
@@ -302,12 +302,7 @@ export function TRDHPane({ code }: FunctionPaneProps) {
                 {isLive ? "live" : "no data"}
               </Pill>
               <LoadStatePill state={state} status={rows.length ? "ok" : null} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                disabled={!selected.length}
-                title="Refresh board"
-              />
+
             </FunctionControlGroup>
           }
         />

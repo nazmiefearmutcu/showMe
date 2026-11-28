@@ -30,12 +30,7 @@ import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { navigate } from "@/lib/router";
 import { useWorkspace } from "@/lib/workspace";
 import { formatPercent, formatPrice } from "@/lib/format";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 
@@ -403,11 +398,7 @@ export function ICXPane({ code, symbol }: FunctionPaneProps) {
                 onChange={setSortKey}
               />
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                title="Re-fetch constituents"
-              />
+
             </FunctionControlGroup>
           }
         />

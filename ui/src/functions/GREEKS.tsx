@@ -39,7 +39,7 @@ import {
 import { usePersistentString } from "./function-control-state";
 import { formatNumber } from "@/lib/format";
 import { useFunction } from "@/lib/useFunction";
-import { FunctionControlGroup, LoadStatePill, RefreshButton } from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 
 const BOOK_KEY = "showme.greeks.book";
@@ -251,11 +251,7 @@ export function GreeksPane({ code }: FunctionPaneProps) {
                 {isLive ? "ok" : status}
               </Pill>
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                title="Recompute portfolio greeks"
-              />
+
             </FunctionControlGroup>
           }
         />

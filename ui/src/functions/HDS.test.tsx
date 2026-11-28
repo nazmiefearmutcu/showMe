@@ -188,12 +188,12 @@ describe("HDS pane — data honesty", () => {
 });
 
 describe("HDS pane — interaction", () => {
-  it("triggers a refetch when the refresh button is clicked", () => {
+  it("leaves updates to the shared live lifecycle without a manual refresh button", () => {
     const refetch = vi.fn();
     setMockFn({ state: "ok", ...referencePayload(), refetch });
     render(<HDSPane code="HDS" symbol="AAPL" />);
-    fireEvent.click(screen.getByTitle(/Refresh holders/i));
-    expect(refetch).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTitle(/Refresh holders/i)).toBeNull();
+    expect(refetch).not.toHaveBeenCalled();
   });
 });
 

@@ -21,7 +21,7 @@ import {
 import { PaneState } from "@/design-system/PaneState";
 import { useFunction } from "@/lib/useFunction";
 import { loadWatchlist, subscribeWatchlist, type WatchlistRow } from "@/lib/watchlist";
-import { FunctionControlGroup, LoadStatePill, RefreshButton } from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 import { AwarenessUnavailable } from "./awareness/AwarenessUnavailable";
 import { ProviderHealthStrip } from "./awareness/ProviderHealthStrip";
@@ -264,11 +264,7 @@ export function MSENTPane({ code }: FunctionPaneProps) {
           trailing={
             <FunctionControlGroup>
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                title="Refresh market sentiment"
-              />
+
             </FunctionControlGroup>
           }
         />

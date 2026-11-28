@@ -490,6 +490,26 @@ def test_nse_company_name_search_uses_full_text_q() -> None:
     assert result.data["status"] == "ok" and result.data["query"] == "Berkshire"
 
 
+def test_nse_accepts_legacy_query_and_prefers_explicit_q() -> None:
+    client, seen = _client(_news_only([_item("legacy")]))
+    fn = _fn(NSEFunction, client)
+    result = _run(fn.execute(query="Berkshire"))
+    assert seen[-1].url.params["q"] == "Berkshire"
+    assert result.data["query"] == "Berkshire"
+    _run(fn.execute(q="Nvidia", query="Berkshire"))
+    assert seen[-1].url.params["q"] == "Nvidia"
+
+
+@pytest.mark.parametrize("cls", [TOPFunction, NSEFunction])
+@pytest.mark.parametrize("key", ["q", "query"])
+def test_long_search_is_an_input_error_without_a_provider_call(cls, key) -> None:
+    client, seen = _client(_news_only([]))
+    result = _run(_fn(cls, client).execute(**{key: "x" * 201}))
+    assert result.data["status"] == "input_error"
+    assert "200" in result.data["reason"]
+    assert seen == []
+
+
 def test_nse_without_query_or_symbol_is_input_required_no_request() -> None:
     client, seen = _client(_news_only([]))
     result = _run(_fn(NSEFunction, client).execute())

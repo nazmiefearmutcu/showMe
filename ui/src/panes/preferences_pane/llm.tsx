@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Card, CardBody, CardHeader, Pill } from "@/design-system";
 import { useAppStore } from "@/lib/store";
 import { sidecarFetch } from "@/lib/sidecar";
+import { usePaneIsVisible } from "@/lib/pane-visibility";
 import type { LlmCost } from "./_types";
 import { SummaryStat } from "./migration";
 
@@ -10,40 +11,36 @@ export function LlmSection() {
   const [data, setData] = useState<LlmCost | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [tick, setTick] = useState(0);
+  const visible = usePaneIsVisible();
 
   useEffect(() => {
-    if (!port) return;
+    if (!port || !visible) return;
     let cancelled = false;
-    setError(null);
-    setLoading(true);
+    let timer: ReturnType<typeof setTimeout>;
     // 2026-05-11 hotfix: route through sidecarFetch so the auth token gets
     // attached automatically — bypassing it would 401 against the live
     // signed build's auth middleware.
-    sidecarFetch<LlmCost>("/api/llm/cost")
-      .then((d) => !cancelled && setData(d))
-      .catch((err) => !cancelled && setError(String(err)))
-      .finally(() => !cancelled && setLoading(false));
+    const poll = async () => {
+      setLoading(true);
+      try {
+        const result = await sidecarFetch<LlmCost>("/api/llm/cost");
+        if (!cancelled) { setData(result); setError(null); }
+      } catch (err) {
+        if (!cancelled) setError(String(err));
+      } finally {
+        if (!cancelled) { setLoading(false); timer = setTimeout(() => void poll(), 5_000); }
+      }
+    };
+    void poll();
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
-  }, [port, tick]);
+  }, [port, visible]);
 
   return (
     <Card>
-      <CardHeader
-        trailing={
-          <button
-            type="button"
-            className="btn btn--ghost"
-            onClick={() => setTick((t) => t + 1)}
-            aria-label="Refresh cost ledger"
-            aria-busy={loading}
-          >
-            ⟳
-          </button>
-        }
-      >
+      <CardHeader>
         LLM planner cost ledger
       </CardHeader>
       <CardBody>

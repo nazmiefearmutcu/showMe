@@ -87,6 +87,27 @@ def test_symbol_functions_get_a_second_input_for_t3(tmp_path):
     assert all("symbol" not in p for c, p in side.calls if c == "TOP")
 
 
+@pytest.mark.parametrize("code,key,expected", [("NI", "topic", "EARN"), ("NALRT", "min_importance", 85)])
+def test_global_news_audit_varies_the_actual_filter(code, key, expected):
+    entry = {"code": code, "category": "news", "asset_classes": ["EQUITY", "CRYPTO"]}
+    assert runner.primary_assets(entry) == [None]
+    params = runner.params_for(entry, None)
+    alternate = runner.alternate_params(entry, None, params, runner.truth.load_config())
+    assert alternate[key] == expected
+    assert alternate[key] != params[key]
+    assert "symbol" not in alternate
+
+
+@pytest.mark.parametrize("code", ["BTUNE", "MLSIG", "REGM"])
+def test_history_audits_supply_sufficient_bars_and_a_valid_benchmark(code):
+    entry = {"code": code, "category": "macro" if code == "REGM" else "portfolio"}
+    params = runner.params_for(entry, "EQUITY" if code != "REGM" else None)
+    assert params["days"] >= 365
+    if code == "REGM":
+        assert params["symbol"] == "SPY"
+        assert params["asset_class"] == "ETF"
+
+
 def test_static_output_detected_through_runner(tmp_path):
     def static(code, params, attempt):
         if code == "GP":

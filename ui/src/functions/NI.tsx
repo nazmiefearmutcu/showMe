@@ -12,12 +12,7 @@ import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { NewsFrame } from "./awareness/NewsFrame";
 import { hourOption } from "./awareness/format";
 import type { NewsPayload, NewsRow } from "./awareness/news-types";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 
@@ -178,11 +173,7 @@ function NewsPaneFrame(p: NewsPaneFrameProps) {
                 state={p.state}
                 status={p.data?.data?.status ?? p.data?.status}
               />
-              <RefreshButton
-                loading={p.state === "loading"}
-                onClick={p.refetch}
-                title="Refresh news"
-              />
+
             </FunctionControlGroup>
           }
         />

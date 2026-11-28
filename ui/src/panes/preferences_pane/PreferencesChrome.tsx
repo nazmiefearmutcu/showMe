@@ -8,6 +8,7 @@
  */
 import type { SectionId } from "./_types";
 import { SECTIONS } from "./_types";
+import "./navigation.css";
 
 const SECTION_LABELS: Record<SectionId, string> = {
   appearance: "Appearance",
@@ -27,42 +28,39 @@ export function PreferencesChrome({
   onSection: (next: SectionId) => void;
 }) {
   return (
+    <aside className="prefs-navigation">
+    <h2>Settings</h2>
     <nav
       role="tablist"
       aria-label="Preferences sections"
+      aria-orientation="vertical"
       data-testid="preferences-chrome"
-      style={{
-        display: "flex",
-        gap: 4,
-        padding: "10px 14px",
-        borderBottom: "1px solid var(--border-subtle)",
-        background: "var(--bg-elev-2)",
-        overflowX: "auto",
-      }}
     >
       {SECTIONS.map((id) => (
         <button
           key={id}
           role="tab"
           aria-selected={section === id}
+          id={`prefs-tab-${id}`}
+          aria-controls={`prefs-panel-${id}`}
+          tabIndex={section === id ? 0 : -1}
           data-section={id}
           onClick={() => onSection(id)}
-          style={{
-            border: "1px solid var(--border-subtle)",
-            background:
-              section === id ? "var(--accent)" : "var(--bg-elev-3)",
-            color: section === id ? "var(--bg)" : "var(--text-primary)",
-            padding: "6px 12px",
-            borderRadius: "var(--radius-sm)",
-            fontFamily: "JetBrains Mono, monospace",
-            fontSize: 12,
-            cursor: "pointer",
-            whiteSpace: "nowrap",
+          onKeyDown={(event) => {
+            const current = SECTIONS.indexOf(id);
+            const next = event.key === "ArrowDown" ? (current + 1) % SECTIONS.length
+              : event.key === "ArrowUp" ? (current + SECTIONS.length - 1) % SECTIONS.length
+                : event.key === "Home" ? 0 : event.key === "End" ? SECTIONS.length - 1 : -1;
+            if (next < 0) return;
+            event.preventDefault();
+            onSection(SECTIONS[next]);
+            event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(`[data-section="${SECTIONS[next]}"]`)?.focus();
           }}
         >
           {SECTION_LABELS[id]}
         </button>
       ))}
     </nav>
+    </aside>
   );
 }

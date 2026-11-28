@@ -54,7 +54,7 @@ import {
   readTimezone as readTzId,
   timezoneOffsetLabel as tzOffset,
 } from "@/lib/timezone";
-import { FunctionControlGroup, LoadStatePill, RefreshButton } from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 
 interface SparkPoint {
@@ -64,10 +64,8 @@ interface SparkPoint {
 
 const REFRESH_MS = 30_000;
 /**
- * Beyond this freshness threshold the row shows a STALE badge + Refresh
- * button instead of an ever-growing "10m · stale" / "1h · stale" string.
- * Pre-QA the duration grew without bound; the user is asked to refresh once
- * we've crossed the cliff.
+ * Cap the age display with an honest STALE badge while the live transport
+ * continues reconnecting and requesting quotes automatically.
  */
 const STALE_CAP_MS = 5 * 60_000;
 const WATCH_SYMBOL_OPTIONS = [
@@ -102,11 +100,6 @@ export function WATCHPane({ code }: FunctionPaneProps) {
     enabled: sidecarReady,
     pollMs: REFRESH_MS,
   });
-
-  const refetch = useCallback(() => {
-    const first = Object.values(quotes)[0];
-    first?.refetch();
-  }, [quotes]);
 
   const busy = useMemo(
     () => Object.values(quotes).some((v) => v.loading || v.refreshing),
@@ -408,9 +401,7 @@ export function WATCHPane({ code }: FunctionPaneProps) {
           if (!view) return <span className="u-text-mute">—</span>;
           if (view.fetchedAt == null)
             return <span className="u-text-mute">—</span>;
-          // QA-2026-05-23: cap the "Xm · stale" stamp at 5 minutes. Past that
-          // we stop counting up forever and present a STALE chip + a per-row
-          // Refresh affordance instead.
+          // Cap the displayed age at 5 minutes; the live feed keeps retrying.
           const freshness = view.freshnessMs ?? 0;
           if (freshness >= STALE_CAP_MS) {
             return (
@@ -421,16 +412,6 @@ export function WATCHPane({ code }: FunctionPaneProps) {
                 <Pill tone="warn" variant="soft" withDot={false}>
                   STALE
                 </Pill>
-                <button
-                  type="button"
-                  className="btn btn--ghost watch-row-refresh"
-                  onClick={() => view.refetch()}
-                  data-testid={`watch-row-refresh-${r.symbol}`}
-                  title={`Refresh ${r.symbol}`}
-                  aria-label={`Refresh ${r.symbol}`}
-                >
-                  ↻
-                </button>
               </span>
             );
           }
@@ -551,7 +532,7 @@ export function WATCHPane({ code }: FunctionPaneProps) {
             <div className="fn-help-grid">
               <strong>WATCH · Live watchlist</strong>
               <span className="fn-help-grid__hint">
-                Add symbols such as AAPL or BTCUSDT, refresh live quotes, open a symbol by clicking it, and remove rows with the x button.
+                Add symbols such as AAPL or BTCUSDT, follow automatic live quotes, open a symbol by clicking it, and remove rows with the x button.
               </span>
               <span className="fn-help-grid__hint-mute">
                 Prices come from the canonical market-data layer (snapshot + tick overlay). Provider failures are shown as err instead of template prices.
@@ -571,12 +552,7 @@ export function WATCHPane({ code }: FunctionPaneProps) {
                 {liveStreamCount > 0 ? `LIVE · ${liveStreamCount}` : "OFFLINE"}
               </Pill>
               <LoadStatePill state={busy ? "loading" : rows.length ? "ok" : "idle"} />
-              <RefreshButton
-                loading={busy}
-                onClick={refetch}
-                disabled={rows.length === 0}
-                title="Refresh watchlist prices"
-              />
+
             </FunctionControlGroup>
           }
         />

@@ -20,6 +20,7 @@ from showme.engine.functions.news.awareness_news import (
     fetch_news,
     filters_echo,
     ok_result,
+    search_input_error,
     story_detail,
     text_param,
     unavailable_result,
@@ -64,6 +65,8 @@ class TOPFunction(BaseFunction):
             countries = csv_list(params.get("countries"), upper=True)
             # ``query`` is the legacy name of ``q``; routed profile defaults no longer inject it.
             query = text_param(params.get("q")) or text_param(params.get("query"))
+            if len(query) > 200:
+                return search_input_error(self.code, instrument)
             # ``_epoch`` is the Welcome feed's cache-buster: it changes the request key, never the data.
             _ = params.get("_epoch")
             response, rows = await fetch_news(

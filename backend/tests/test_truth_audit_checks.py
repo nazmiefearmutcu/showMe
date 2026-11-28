@@ -47,6 +47,14 @@ def rules(findings: list[Finding]) -> set[str]:
     return {f.rule for f in findings}
 
 
+def test_t1_field_documentation_is_not_a_missing_result_cell():
+    body = ok_body(data={"field_dictionary": {"calmar": "null when undefined"}})
+    assert "sentinel_text" not in rules(truth.check_contract(body))
+    body["data"]["rows"] = [{"calmar": "undefined"}]
+    findings = truth.check_contract(body)
+    assert any(f.rule == "sentinel_text" and f.location == "data.rows[0].calmar" for f in findings)
+
+
 # ── config ────────────────────────────────────────────────────────────────
 
 

@@ -51,7 +51,7 @@ import { fetchQuote, type QuoteSnapshot } from "@/lib/quotes";
 import { normalizeSymbol, useLiveQuote, type QuoteView } from "@/lib/market-data";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { formatPrice, formatMissing, formatPercent, formatCompactNumber } from "@/lib/format";
-import { FunctionControlGroup, LoadStatePill, RefreshButton } from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 
 const DIRECTIONS: { id: AlertDirection; label: string }[] = [
@@ -318,11 +318,6 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
     setThreshold(seedThresholdText(seed.value, field));
     seededKeyRef.current = key;
   }, [routeSym, thresholdTouched, seed, field]);
-
-  const reload = async () => {
-    setRows(null);
-    setRows(await loadAlerts());
-  };
 
   const onAdd = async () => {
     // Round 24 HIGH 10 — local + store guards. Prevents Enter-spam from
@@ -821,11 +816,7 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
                 {isInTauri() ? "native" : "browser"}
               </Pill>
               <LoadStatePill state={rows == null ? "loading" : "ok"} />
-              <RefreshButton
-                loading={rows == null}
-                onClick={reload}
-                title="Refresh alerts"
-              />
+
             </FunctionControlGroup>
           }
         />

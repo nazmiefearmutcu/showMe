@@ -21,7 +21,7 @@ import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { navigate } from "@/lib/router";
 import { useWorkspace } from "@/lib/workspace";
 import { formatCurrency, formatMissing, formatNumber, formatPrice } from "@/lib/format";
-import { FunctionControlGroup, LoadStatePill, RefreshButton } from "../function-controls";
+import { FunctionControlGroup, LoadStatePill } from "../function-controls";
 import type { FunctionPaneProps } from "../registry-types";
 import {
   asRecord,
@@ -537,11 +537,7 @@ export function AccountOverviewPane({ code }: FunctionPaneProps) {
           trailing={
             <FunctionControlGroup>
               <LoadStatePill state={state} status={str(payload?.status) ?? data?.status ?? null} />
-              <RefreshButton
-                loading={state === "loading"}
-                busy={state === "refreshing" || state === "loading"}
-                onClick={refetch}
-              />
+
             </FunctionControlGroup>
           }
         />

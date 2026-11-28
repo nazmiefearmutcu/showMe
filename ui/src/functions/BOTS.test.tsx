@@ -1,4 +1,4 @@
-import { render, screen, act } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BOTSPane } from "./BOTS";
 import { useBotsSupervisionStore } from "@/lib/bots-supervision-store";
@@ -198,16 +198,11 @@ describe("BOTS pane", () => {
   });
 
   // ─── BUG #11 (refresh button rename + relocate) ───────────────────────
-  it("Refresh all button lives next to the Bots heading and calls loadAll", async () => {
+  it("loads supervision automatically without a manual refresh control", async () => {
     const spy = vi.fn(async () => {});
     useBotsSupervisionStore.setState({ loadAll: spy } as never);
     render(<BOTSPane />);
-    const btn = screen.getByTestId("bots-refresh-all");
-    expect(btn.textContent).toContain("Refresh all");
-    await act(async () => {
-      btn.click();
-    });
-    // Called at least once: useBotEcosystemPolling initial tick + manual click.
-    expect(spy.mock.calls.length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByTestId("bots-refresh-all")).toBeNull();
+    expect(spy).toHaveBeenCalled();
   });
 });

@@ -37,12 +37,7 @@ import {
   gridCsvFilename,
   type GridCsvColumn,
 } from "@/design-system/grid-csv";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 
@@ -536,11 +531,7 @@ export function FSRCPane({ code }: FunctionPaneProps) {
                 CSV
               </button>
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                title="Re-run fund screen"
-              />
+
             </FunctionControlGroup>
           }
         />

@@ -31,11 +31,7 @@ import { useFunction } from "@/lib/useFunction";
 import { navigate } from "@/lib/router";
 import { useWorkspace } from "@/lib/workspace";
 import { defaultSymbolForFunction } from "@/lib/symbols";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 
 interface RVRow {
@@ -357,12 +353,7 @@ export function RVPane({ code, symbol }: FunctionPaneProps) {
                 {status === "ok" ? "live" : status}
               </Pill>
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                disabled={!effectiveSymbol}
-                title="Refresh comp table"
-              />
+
             </FunctionControlGroup>
           }
         />

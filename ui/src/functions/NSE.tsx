@@ -11,12 +11,7 @@ import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { NewsFrame } from "./awareness/NewsFrame";
 import { floorOption, hourOption } from "./awareness/format";
 import type { NewsPayload, NewsRow } from "./awareness/news-types";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 
@@ -88,12 +83,7 @@ export function NSEPane({ code, symbol }: FunctionPaneProps) {
             state={q ? state : "idle"}
             status={data?.data?.status ?? data?.status}
           />
-          <RefreshButton
-            loading={state === "loading"}
-            onClick={refetch}
-            disabled={!q}
-            title="Refresh search"
-          />
+
         </FunctionControlGroup>
       </div>
       <div className="aw-toolbar__row">

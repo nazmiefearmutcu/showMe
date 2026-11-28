@@ -293,8 +293,12 @@ describe("158-function merged catalog invariant", () => {
     expect(STATIC_FUNCTION_INDEX).toHaveLength(146);
   });
 
-  it("merged catalog is exactly 161 entries", () => {
-    expect(mergeNativeFunctionIndex(STATIC_FUNCTION_INDEX)).toHaveLength(161);
+  it("merged catalog consolidates the sector map into MAP", () => {
+    const merged = mergeNativeFunctionIndex(STATIC_FUNCTION_INDEX);
+    expect(merged).toHaveLength(160);
+    expect(merged.some(entry => entry.code === "SECT")).toBe(false);
+    expect(merged.find(entry => entry.code === "MAP")?.name).toBe("Market Map");
+    expect(resolvePane("SECT")).toBe(resolvePane("MAP"));
   });
 
   it("every native-only entry is appended after merge", () => {

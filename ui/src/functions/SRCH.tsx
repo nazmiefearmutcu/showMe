@@ -28,12 +28,7 @@ import {
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
 import { formatNumber, formatPercent } from "@/lib/format";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 
@@ -474,11 +469,7 @@ export function SRCHPane({ code }: FunctionPaneProps) {
                 onChange={setSortKey}
               />
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                title="Re-run bond screen"
-              />
+
             </FunctionControlGroup>
           }
         />

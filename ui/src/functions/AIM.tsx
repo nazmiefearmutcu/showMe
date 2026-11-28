@@ -37,11 +37,7 @@ import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { navigate } from "@/lib/router";
 import { useWorkspace } from "@/lib/workspace";
 import { formatMissing, formatNumber } from "@/lib/format";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 
@@ -359,11 +355,7 @@ export function AIMPane({ code, symbol }: FunctionPaneProps) {
                 {dataMode}
               </Pill>
               <LoadStatePill state={state} />
-              <RefreshButton
-                loading={state === "loading"}
-                busy={state === "loading" || state === "refreshing"}
-                onClick={refetch}
-              />
+
             </FunctionControlGroup>
           }
         />
@@ -383,8 +375,7 @@ export function AIMPane({ code, symbol }: FunctionPaneProps) {
               readers via a SCOPED polite live region; aria-busy flips while the
               first paint is in flight. The success branch below re-renders on
               every 15s poll, so it is deliberately kept OUTSIDE any live region —
-              otherwise the order grid would re-announce itself on each refresh
-              (the refresh state is surfaced on the RefreshButton instead, A2). */}
+              otherwise the order grid would re-announce itself on each update. */}
           {state === "loading" || state === "idle" ? (
             <div role="status" aria-live="polite" aria-busy>
               <Skeleton height={300} />

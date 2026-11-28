@@ -17,12 +17,7 @@ import {
   PaneHeader,
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "../function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "../function-controls";
 import type { FunctionPaneProps } from "../registry-types";
 import {
   asRows,
@@ -439,11 +434,7 @@ export function PositionVarPane({ code }: FunctionPaneProps) {
                 {live ? "LIVE" : "MODEL"}
               </button>
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                busy={state === "refreshing" || state === "loading"}
-                onClick={refetch}
-              />
+
             </FunctionControlGroup>
           }
         />

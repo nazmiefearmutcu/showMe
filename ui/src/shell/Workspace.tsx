@@ -44,6 +44,7 @@ import { Skeleton } from "@/design-system";
 import "@/styles/workspace-ux.css";
 import { PaneChrome } from "./PaneChrome";
 import { PaneErrorBoundary } from "./PaneErrorBoundary";
+import { PaneVisibilityContext, usePaneIntersection } from "@/lib/pane-visibility";
 
 const Welcome = lazy(() => import("@/panes/Welcome").then((m) => ({ default: m.Welcome })));
 const Preferences = lazy(() =>
@@ -119,6 +120,7 @@ function Node({ node }: { node: WorkspaceNode }) {
 }
 
 function Leaf({ node }: { node: LeafNode }) {
+  const visibility = usePaneIntersection();
   const focusedId = useWorkspace((s) => s.focusedId);
   const setFocused = useWorkspace((s) => s.setFocused);
   const isFocused = focusedId === node.id;
@@ -140,7 +142,8 @@ function Leaf({ node }: { node: LeafNode }) {
   void isCritical;
   const isDesignLeaf = node.code === "PREF";
   return (
-    <div
+    <PaneVisibilityContext.Provider value={visibility.visible}><div
+      ref={visibility.ref}
       onMouseDownCapture={() => setFocused(node.id)}
       className={`ws-leaf${isFocused ? " ws-leaf--focused" : ""}${isDesignLeaf ? " ws-leaf--design" : ""}`}
     >
@@ -155,7 +158,7 @@ function Leaf({ node }: { node: LeafNode }) {
       <div className="ws-leaf__body">
         <PaneContent leafId={node.id} code={node.code} symbol={node.symbol} />
       </div>
-    </div>
+    </div></PaneVisibilityContext.Provider>
   );
 }
 

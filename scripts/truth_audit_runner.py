@@ -66,6 +66,26 @@ def safe_params(params: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def alternate_params(entry: dict[str, Any], asset: str | None, params: dict[str, Any], cfg: truth.TruthConfig) -> dict[str, Any] | None:
+    """Vary an input the function actually consumes, rather than an unrelated ticker."""
+    code = str(entry.get("code", "")).upper()
+    if code in (cfg.raw.get("t3_skip") or {}):
+        return None
+    if code == "NI":
+        return {**params, "topic": "EARN" if params.get("topic") == "FED" else "FED"}
+    if code == "NALRT":
+        return {**params, "min_importance": 85 if params.get("min_importance") != 85 else 70}
+    if asset and entry_uses_symbol(entry):
+        pair = cfg.input_pairs.get(asset.upper()) or []
+        alt = next((s for s in pair if s != params.get("symbol")), None)
+        if alt:
+            out = {**params, "symbol": alt}
+            if "topic" in out:
+                out["topic"] = alt
+            return out
+    return None
+
+
 def _unwrap(exc: BaseException) -> BaseException:
     if isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, BaseException):
         return exc.reason
@@ -247,16 +267,11 @@ class StrictRunner:
         warm = b = None
         if not a.error and isinstance(a.body, dict) and a.status < 400:
             warm = self._call(code, params)
-            if asset and entry_uses_symbol(entry) and code not in (self.cfg.raw.get("t3_skip") or {}):
-                pair = self.cfg.input_pairs.get(asset.upper()) or []
-                alt = next((s for s in pair if s != params.get("symbol")), None)
-                if alt:
-                    params_b = dict(params, symbol=alt)
-                    if "topic" in params_b:
-                        params_b["topic"] = alt
-                    self._write_json(self.out_dir / "requests" / f"{case_id}-B.json", params_b)
-                    b = self._call(code, params_b)
-                    self._write_json(self.out_dir / "responses" / f"{case_id}-B.json", b.body)
+            params_b = alternate_params(entry, asset, params, self.cfg)
+            if params_b is not None:
+                self._write_json(self.out_dir / "requests" / f"{case_id}-B.json", params_b)
+                b = self._call(code, params_b)
+                self._write_json(self.out_dir / "responses" / f"{case_id}-B.json", b.body)
         case = grade_case(entry=entry, asset=asset, params=params, a=a, warm=warm, b=b,
                           keyless_known=code in self.keyless, cfg=self.cfg, now=self.now())
         case["sidecar_stall_recovered"] = stall

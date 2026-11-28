@@ -43,7 +43,7 @@ import {
 } from "@/lib/trading-store";
 import { toast } from "@/lib/toast";
 import { OrderTicket, ConfirmModal as TradingConfirmModal } from "./OrderTicket";
-import { FunctionControlGroup, LoadStatePill, RefreshButton } from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 
 interface Position {
@@ -192,7 +192,6 @@ function PortfolioOnboarding() {
 function PortfolioCommandBar() {
   const totals = usePortfolioStore((s) => s.totals);
   const lastFetched = usePortfolioStore((s) => s.lastFetchedAt);
-  const load = usePortfolioStore((s) => s.loadPortfolio);
   const loading = usePortfolioStore((s) => s.loading);
   const groups = usePortfolioStore((s) => s.groups);
   const credentials = useExchangeStore((s) => s.credentials);
@@ -228,9 +227,7 @@ function PortfolioCommandBar() {
             ? `Last ${formatTime(lastFetched, { seconds: true })}`
             : "Not fetched"}
         </span>
-        <button className="btn btn--ghost port-icon-btn" type="button" onClick={() => load()} disabled={loading} title="Refresh portfolio">
-          {loading ? "..." : "↻"}
-        </button>
+
       </div>
     </div>
   );
@@ -959,7 +956,7 @@ export function PORTPane({ code }: FunctionPaneProps) {
                 {liveCount > 0 ? `LIVE · ${liveCount}` : "OFFLINE"}
               </Pill>
               <LoadStatePill state={state} status={payloadStatus} />
-              <RefreshButton loading={state === "loading"} onClick={refetch} />
+
             </FunctionControlGroup>
           }
         />

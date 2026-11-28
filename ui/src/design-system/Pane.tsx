@@ -87,8 +87,8 @@ function DefaultPaneHelp({
       <strong className="ds-pane-help__title">{code} · {title}</strong>
       <span className="u-text-secondary">
         {subtitle
-          ? `${subtitle} function. Change the visible controls, enter a symbol or parameters when shown, then run or refresh the pane.`
-          : "Change the visible controls, enter a symbol or parameters when shown, then run or refresh the pane."}
+          ? `${subtitle} function. Change the visible controls or enter a symbol or parameters when shown. Displayed data updates automatically.`
+          : "Change the visible controls or enter a symbol or parameters when shown. Displayed data updates automatically."}
       </span>
       <span className="u-text-mute">
         Live/degraded state, source names, warnings, and transport details are shown in the pane body or footer.

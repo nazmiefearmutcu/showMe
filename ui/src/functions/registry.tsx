@@ -517,8 +517,11 @@ export function listNativeFunctionEntries(): FunctionEntry[] {
 }
 
 export function mergeNativeFunctionIndex(index: FunctionEntry[]): FunctionEntry[] {
-  const seen = new Set(index.map((entry) => entry.code.toUpperCase()));
-  const merged = [...index];
+  // SECT remains routable for saved workspaces, but is a preset inside MAP.
+  const merged = index.filter(entry => entry.code.toUpperCase() !== "SECT").map(entry =>
+    entry.code.toUpperCase() === "MAP" ? { ...entry, name: "Market Map", description: "World markets, country equities, sectors, indices and crypto in one interactive treemap." } : entry,
+  );
+  const seen = new Set(merged.map((entry) => entry.code.toUpperCase()));
   for (const entry of listNativeFunctionEntries()) {
     if (seen.has(entry.code)) continue;
     merged.push(entry);

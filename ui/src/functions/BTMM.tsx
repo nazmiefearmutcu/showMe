@@ -28,12 +28,7 @@ import { useFunction } from "@/lib/useFunction";
 import { useUtcStamp } from "@/lib/useUtcStamp";
 import { maxOf, minOf } from "@/lib/maxOf";
 import { formatPercent, formatNumber, formatMissing } from "@/lib/format";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 
@@ -370,11 +365,7 @@ export function BTMMPane({ code }: FunctionPaneProps) {
                 </Pill>
               </span>
               <LoadStatePill state={state} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                title="Refresh policy-rate matrix"
-              />
+
             </FunctionControlGroup>
           }
         />
@@ -738,7 +729,7 @@ function BTMMHelp() {
         roughly 90 calendar days earlier.
       </span>
       <span className="u-text-mute">
-        Use Refresh to re-query the backend. The backend caches BIS data for six
+        Data updates automatically. The backend caches BIS data for six
         hours and shows a warning if it has to fall back.
       </span>
     </div>

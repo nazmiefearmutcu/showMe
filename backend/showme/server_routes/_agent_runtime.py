@@ -14,7 +14,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from showme.crypto_aliases import resolve_crypto_symbol_alias
+from showme.crypto_aliases import compact_symbol, resolve_crypto_symbol_alias
 from showme.function_contracts import normalize_function_contract
 from showme.server_routes._models import FunctionIndexEntry
 
@@ -996,12 +996,41 @@ def _usage_example_params(code: str, category: str, asset_classes: list[str]) ->
     return {"live": True}
 
 
+def _listed_company_symbol(raw: str, upper: str) -> str | None:
+    """Ticker of a listed company named by ``raw`` (a ticker or its name).
+
+    Uses the listed-company directory only when it is already in memory
+    or on disk — this runs on routing hot paths and must not start a
+    download. The symbol-box routes load it (off the event loop) first.
+    """
+    try:
+        from showme.symbol_directory import get_directory
+
+        directory = get_directory()
+        if not directory.ensure_loaded(allow_network=False):
+            return None
+        entry = directory.lookup(upper) or directory.resolve_name(raw)
+    except Exception:  # noqa: BLE001 — the directory is advisory
+        return None
+    return entry.ticker if entry is not None else None
+
+
 def _canonical_route_symbol(symbol: Any, requested_asset_class: Any = None) -> str:
     raw = str(symbol or "").strip()
     if not raw:
         return ""
     requested = str(requested_asset_class or "").strip().upper()
     if requested in {"", "CRYPTO"}:
+        if not requested:
+            # A coin on the static table or an explicit pair wins. Otherwise
+            # a listed company (by ticker or by name: "tesla") is decided
+            # here, BEFORE coin-name discovery — exchanges list equity
+            # perpetuals, so discovery would answer "tesla" with TSLAUSDT.
+            static = resolve_crypto_symbol_alias(raw, allow_network=False)
+            if static == compact_symbol(raw):
+                listed = _listed_company_symbol(raw, static)
+                if listed:
+                    return listed
         resolved = resolve_crypto_symbol_alias(raw, allow_network=True)
         if resolved:
             return resolved.strip().upper()

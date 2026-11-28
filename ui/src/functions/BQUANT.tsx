@@ -24,11 +24,7 @@ import {
 import { PaneState } from "@/design-system/PaneState";
 import { copyTextToClipboard } from "@/design-system/clipboard";
 import { useFunction } from "@/lib/useFunction";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 
 interface BQUANTRow {
@@ -200,11 +196,7 @@ export function BQUANTPane({ code }: FunctionPaneProps) {
                 {configured ? "notebook ready" : "not configured"}
               </Pill>
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                title="Re-check notebook readiness"
-              />
+
             </FunctionControlGroup>
           }
         />

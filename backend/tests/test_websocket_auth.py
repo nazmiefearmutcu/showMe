@@ -19,6 +19,39 @@ from showme.server import build_app
 _TOKEN = "test-token-32-bytes-hex-1234567890ab"
 
 
+def test_map_stream_requires_origin_and_auth(monkeypatch):
+    monkeypatch.setenv("SHOWME_AUTH_TOKEN", _TOKEN)
+    monkeypatch.setenv("SHOWME_WS_REQUIRE_ORIGIN", "1")
+    app = build_app(engine_root=None)
+    client = TestClient(app)
+    with pytest.raises(WebSocketDisconnect) as info:
+        with client.websocket_connect("/ws/market-map"):
+            pass
+    assert info.value.code == 1008
+    monkeypatch.setenv("SHOWME_WS_REQUIRE_ORIGIN", "0")
+    with pytest.raises(WebSocketDisconnect) as info:
+        with client.websocket_connect("/ws/market-map?token=wrong"):
+            pass
+    assert info.value.code == 4401
+
+
+def test_map_stream_accepts_token_subprotocol_and_cleans_up(monkeypatch):
+    from showme.market_map_stream import MarketMapStream
+    import asyncio
+    async def idle(self):
+        await asyncio.Event().wait()
+    monkeypatch.setattr(MarketMapStream, "_poll", idle)
+    monkeypatch.setattr(MarketMapStream, "_websocket", idle)
+    monkeypatch.setenv("SHOWME_AUTH_TOKEN", _TOKEN)
+    monkeypatch.setenv("SHOWME_WS_REQUIRE_ORIGIN", "0")
+    app = build_app(engine_root=None)
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws/market-map", subprotocols=[f"showme.token.{_TOKEN}"]) as socket:
+            assert socket.accepted_subprotocol == f"showme.token.{_TOKEN}"
+    assert not app.state.market_map_stream.queues
+    assert not app.state.market_map_stream.tasks
+
+
 @pytest.fixture
 def client_with_token(monkeypatch):
     monkeypatch.setenv("SHOWME_AUTH_TOKEN", _TOKEN)
@@ -105,6 +138,7 @@ def test_ws_correct_token_via_subprotocol_accepted(client_with_token):
             "/ws/quote/AAPL",
             subprotocols=[f"showme.token.{_TOKEN}"],
         ) as ws:
+            assert ws.accepted_subprotocol == f"showme.token.{_TOKEN}"
             msg = ws.receive_json()
             # Auth gate passed → either an error envelope ("stream hub unavailable")
             # or a real tick payload ({price, ask, bid, ...}). Both prove the

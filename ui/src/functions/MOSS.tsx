@@ -34,13 +34,7 @@ import { formatNumberFixed } from "@/lib/format";
 import { navigate } from "@/lib/router";
 import { useWorkspace } from "@/lib/workspace";
 import { useFunction } from "@/lib/useFunction";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  RowLimitControl,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, RowLimitControl, SegmentedControl } from "./function-controls";
 import {
   TOP_N_LIMITS,
   usePersistentOption,
@@ -386,11 +380,7 @@ export function MOSSPane({ code }: FunctionPaneProps) {
                 onChange={(next) => setTopN(next as TopNLimit)}
               />
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                title="Refresh volatility ranking"
-              />
+
             </FunctionControlGroup>
           }
         />

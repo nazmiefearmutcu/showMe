@@ -21,6 +21,7 @@ import {
   type IndicatorRef, type Position, type Rule, type StrategySpec,
 } from "@/lib/strategy-store";
 import { useIndicatorStore } from "@/lib/indicator-store";
+import { useStrategyListPolling } from "@/lib/useStrategyListPolling";
 import {
   duplicateAliasIndices,
   isKnownTimeframe,
@@ -32,9 +33,7 @@ import {
   ConfirmDialog, Empty, Field, FieldRow, Pane, PaneBody, PaneFooter,
   PaneHeader, Pill, Skeleton, StatusDivider, StatusSection,
 } from "@/design-system";
-import {
-  FunctionControlGroup, LoadStatePill, RefreshButton,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { LoadState } from "./function-control-state";
 
 const PRICE_FIELDS = ["close", "open", "high", "low", "volume"];
@@ -123,7 +122,7 @@ export function STRAPane() {
   const loading = useStrategyStore((s) => s.loading);
   const saving = useStrategyStore((s) => s.saving);
   const previewing = useStrategyStore((s) => s.previewing);
-  const loadList = useStrategyStore((s) => s.loadList);
+  useStrategyListPolling();
   const openNew = useStrategyStore((s) => s.openNew);
   const openExisting = useStrategyStore((s) => s.openExisting);
   const setField = useStrategyStore((s) => s.setDraftField);
@@ -136,8 +135,8 @@ export function STRAPane() {
   const catalogEntries = useIndicatorStore((s) => s.entries);
   const loadCatalog = useIndicatorStore((s) => s.loadCatalog);
 
-  useEffect(() => { loadList(); if (catalogEntries.length === 0) loadCatalog(); },
-            [loadList, loadCatalog, catalogEntries.length]);
+  useEffect(() => { if (catalogEntries.length === 0) loadCatalog(); },
+            [loadCatalog, catalogEntries.length]);
 
   const indicators = draft?.indicators ?? [];
   const entryRules = draft?.entry_rules ?? [];
@@ -250,11 +249,7 @@ export function STRAPane() {
                 </Pill>
               )}
               <LoadStatePill state={listState} status={error ? "error" : "ok"} />
-              <RefreshButton
-                loading={loading}
-                onClick={() => void loadList()}
-                title="Reload strategy list"
-              />
+
             </FunctionControlGroup>
           }
         />
@@ -563,7 +558,7 @@ export function STRAPane() {
                     <div data-testid="stra-catalog-note" className="u-text-mute"
                          style={{ fontSize: "var(--font-size-sm)", marginTop: 6 }}>
                       Indicator catalog is empty — new indicators fall back to id
-                      "rsi". Refresh the pane or check the sidecar connection.
+                      "rsi". Check the sidecar connection; data updates automatically.
                     </div>
                   )}
                 </section>

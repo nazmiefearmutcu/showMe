@@ -250,7 +250,10 @@ describe("INSTANT terminal-grade", () => {
 
     // Second poll: only the genuinely-new "Gamma" should flash; the carried-
     // over Alpha/Beta must not re-flash.
-    fireEvent.click(getByText("Refresh"));
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    fireEvent(document, new Event("visibilitychange"));
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    fireEvent(document, new Event("visibilitychange"));
     await waitFor(() => expect(getByText("Gamma")).toBeTruthy());
     expect(getByText("Gamma").closest("article")?.className ?? "").toContain(
       "instant-event--fresh",
@@ -332,7 +335,10 @@ describe("INSTANT terminal-grade", () => {
 
       // One Refresh: the fetch resolves and Gamma lands with it. Gamma must
       // be spoken in this same cycle — with no further tick/refresh.
-      fireEvent.click(getByText("Refresh"));
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    fireEvent(document, new Event("visibilitychange"));
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    fireEvent(document, new Event("visibilitychange"));
       await waitFor(() => expect(getByText("Gamma headline")).toBeTruthy());
       await waitFor(() => expect(speak).toHaveBeenCalledTimes(2));
       expect(

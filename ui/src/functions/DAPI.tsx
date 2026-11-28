@@ -30,11 +30,7 @@ import { PaneState } from "@/design-system/PaneState";
 import { copyTextToClipboard } from "@/design-system/clipboard";
 import { sidecarBaseUrl } from "@/lib/sidecar";
 import { useFunction } from "@/lib/useFunction";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 
 interface DAPIRoute {
@@ -362,11 +358,7 @@ export function DAPIPane({ code }: FunctionPaneProps) {
                 style={inputStyle}
               />
               <LoadStatePill state={state} status={state === "ok" ? "ok" : undefined} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                title="Refresh route manifest"
-              />
+
             </FunctionControlGroup>
           }
         />

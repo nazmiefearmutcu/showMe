@@ -33,7 +33,7 @@ export function ProviderHealthStrip({
   generatedAt,
   nowMs = Date.now(),
 }: ProviderHealthStripProps) {
-  const failing = providers.filter((p) => p.status === "degraded" || p.status === "down");
+  const failing = providers.filter((p) => p.status === "degraded" || p.status === "down" || p.status === "never");
   const lastOk = providers
     .map((p) => p.last_ok_at)
     .filter((v): v is string => Boolean(v))
@@ -48,7 +48,7 @@ export function ProviderHealthStrip({
         <span aria-hidden="true">⏱</span>
         <span>
           {lastOk ? `Last good update ${hhmmUtc(lastOk)} UTC${ago !== null ? `, ${ago} min ago` : ""}. ` : ""}
-          {first.provider} {first.status === "down" ? "failing" : "degraded"}
+          {first.provider} {first.status === "never" ? "not collected yet" : first.status === "down" ? "failing" : "degraded"}
           {first.last_error ? `: ${first.last_error}` : ""}
           {failing.length > 1 ? ` (+${failing.length - 1} more)` : ""}
         </span>

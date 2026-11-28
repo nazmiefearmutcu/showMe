@@ -33,12 +33,7 @@ import {
 } from "@/design-system";
 import { formatNumber, formatNumberFixed } from "@/lib/format";
 import { useFunction } from "@/lib/useFunction";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentNumber, usePersistentString } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 
@@ -682,7 +677,7 @@ export function OSAPane({ code }: FunctionPaneProps) {
                 CSV
               </button>
               <LoadStatePill state={state} status={payload?.status} />
-              <RefreshButton loading={state === "loading"} onClick={refetch} title="Reprice strategy" />
+
             </FunctionControlGroup>
           }
         />

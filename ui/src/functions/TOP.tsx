@@ -17,12 +17,7 @@ import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { NewsFrame } from "./awareness/NewsFrame";
 import { floorOption, hourOption } from "./awareness/format";
 import type { NewsPayload, NewsRow } from "./awareness/news-types";
-import {
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-  FunctionControlGroup,
-} from "./function-controls";
+import { LoadStatePill, SegmentedControl, FunctionControlGroup } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 
@@ -159,11 +154,7 @@ export function TOPPane({ code }: FunctionPaneProps) {
         <span className="aw-toolbar__spacer" />
         <FunctionControlGroup>
           <LoadStatePill state={state} status={data?.data?.status ?? data?.status} />
-          <RefreshButton
-            loading={state === "loading"}
-            onClick={refetch}
-            title="Refresh news"
-          />
+
         </FunctionControlGroup>
       </div>
       <div className="aw-toolbar__row">

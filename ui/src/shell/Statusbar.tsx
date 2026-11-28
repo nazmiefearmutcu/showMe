@@ -99,8 +99,6 @@ function DeskHealthSection() {
 export function Statusbar() {
   const status = useAppStore((s) => s.sidecarStatus);
   const port = useAppStore((s) => s.sidecarPort);
-  const engineRoot = useAppStore((s) => s.engineRoot);
-  const total = useAppStore((s) => s.functionIndex.length);
   const tz = useTimezone();
   const [now, setNow] = useState(() => new Date());
   const [themeLabel, setThemeLabel] = useState(() => PRESET_LABELS[readState().preset]);
@@ -121,7 +119,6 @@ export function Statusbar() {
 
   const tzShort = timezoneOffsetLabel(tz, now);
   const clock = `${formatTime(now, { tz, seconds: true })} ${tzShort}`;
-  const dataRoot = engineRoot ? shortenPath(engineRoot) : "—";
 
   const tone =
     status === "healthy" ? "positive" : status === "crashed" ? "negative" : "warn";
@@ -159,7 +156,6 @@ export function Statusbar() {
         <StatusDivider />
         <TapeHealthSection />
         <DeskHealthSection />
-        <StatusSection label="fn" value={total} />
       </span>
       <span
         className="u-inline-flex u-items-center u-h-full statusbar__market"
@@ -174,18 +170,6 @@ export function Statusbar() {
         />
       </span>
       <span className="u-inline-flex u-items-center u-h-full">
-        <StatusSection
-          label="data"
-          value={
-            <span
-              title={engineRoot ?? ""}
-              className="statusbar__data-value"
-            >
-              {dataRoot}
-            </span>
-          }
-        />
-        <StatusDivider />
         {/* aria-hidden on the clock — sighted users see the time, but a
             screen reader doesn't need it announced once per second. */}
         <span aria-hidden>
@@ -196,20 +180,4 @@ export function Statusbar() {
       </span>
     </footer>
   );
-}
-
-/**
- * Replace a user-home prefix with `~` so the bar never leaks a developer's
- * account name into screenshots, demos, or screen-share sessions — on both
- * macOS (`/Users/<account>/`) and Windows (`C:\Users\<account>\`). The rest
- * of the path is preserved verbatim (no separator rewriting). Prior
- * implementation hard-coded `/Users/nazmi/`, which silently no-op'd on
- * every other machine and exposed Nazmi's home folder.
- */
-export function shortenPath(path: string): string {
-  const mac = path.match(/^\/Users\/[^/]+\//);
-  if (mac) return `~/${path.slice(mac[0].length)}`;
-  const win = path.match(/^[A-Za-z]:[\\/]users[\\/][^\\/]+[\\/]/i);
-  if (win) return `~\\${path.slice(win[0].length)}`;
-  return path;
 }

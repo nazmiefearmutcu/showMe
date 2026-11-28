@@ -6,7 +6,7 @@
  *  - Resumes when the tab is shown again.
  *  - Clears the interval on unmount.
  */
-import { renderHook, act } from "@testing-library/react";
+import { renderHook, act, cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useVisibilityTick } from "./useVisibilityTick";
 
@@ -24,6 +24,7 @@ describe("useVisibilityTick", () => {
     setVisibility("visible");
   });
   afterEach(() => {
+    cleanup();
     vi.useRealTimers();
     setVisibility("visible");
   });
@@ -77,6 +78,21 @@ describe("useVisibilityTick", () => {
 
   it("does NOT bump on first mount (HNT-12 — no double-fire)", () => {
     const { result } = renderHook(() => useVisibilityTick(1000));
+    expect(result.current).toBe(0);
+  });
+
+  it("catches up immediately when mounted hidden and then shown", () => {
+    setVisibility("hidden");
+    const { result } = renderHook(() => useVisibilityTick(1000));
+    act(() => { vi.advanceTimersByTime(5000); });
+    expect(result.current).toBe(0);
+    act(() => { setVisibility("visible"); });
+    expect(result.current).toBe(1);
+  });
+
+  it("disables an optional timer with a zero interval", () => {
+    const { result } = renderHook(() => useVisibilityTick(0));
+    act(() => { vi.advanceTimersByTime(5000); });
     expect(result.current).toBe(0);
   });
 

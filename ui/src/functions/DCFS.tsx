@@ -32,12 +32,7 @@ import {
 import { useFunction } from "@/lib/useFunction";
 import { defaultSymbolForFunction } from "@/lib/symbols";
 import { useLiveQuote } from "@/lib/market-data";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import {
   buildGridCsv,
   downloadGridCsv,
@@ -293,12 +288,7 @@ export function DCFSPane({ code, symbol }: FunctionPaneProps) {
                 CSV
               </button>
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                disabled={!effectiveSymbol}
-                title="Recompute DCF sensitivity"
-              />
+
             </FunctionControlGroup>
           }
         />

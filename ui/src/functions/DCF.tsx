@@ -32,12 +32,7 @@ import {
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
 import { defaultSymbolForFunction } from "@/lib/symbols";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import {
   usePersistentNumber,
   usePersistentOption,
@@ -404,11 +399,7 @@ export function DCFPane({ code, symbol }: FunctionPaneProps) {
                 onChange={setYears}
               />
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                title="Recompute DCF"
-              />
+
             </FunctionControlGroup>
           }
         />

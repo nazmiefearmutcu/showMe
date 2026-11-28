@@ -26,7 +26,7 @@ from showme.engine.data_sources.awareness.mapping import news_row
 NEWS_SOURCE = "awareness:news"
 NO_LIVE_SOURCE = "no_live_source"
 UNAVAILABLE_ACTIONS = ["Start awareness-markets (SHOWME_AWARENESS_HOME) and retry."]
-STALE_STATES = frozenset({"down", "degraded"})
+STALE_STATES = frozenset({"down", "degraded", "never"})
 PROVIDER = "awareness"
 
 
@@ -54,6 +54,8 @@ def bounded_float(value: Any, default: float, lo: float, hi: float) -> float:
     try:
         parsed = float(value)
     except (TypeError, ValueError):
+        parsed = default
+    if not math.isfinite(parsed):
         parsed = default
     return max(lo, min(parsed, hi))
 
@@ -187,6 +189,16 @@ def input_required_result(code: str, instrument: Instrument | None, reason: str,
         "next_actions": [example],
     }
     return FunctionResult(code=code, instrument=instrument, data=data, sources=[], metadata={"live": False})
+
+
+def search_input_error(code: str, instrument: Instrument | None) -> FunctionResult:
+    """Report the Awareness search bound as an input issue before making an invalid HTTP call."""
+    return FunctionResult(
+        code=code, instrument=instrument,
+        data={"status": "input_error", "reason": "Search text is limited to 200 characters.",
+              "rows": [], "next_actions": ["Shorten the search text to 200 characters or fewer."]},
+        sources=[], metadata={"live": False},
+    )
 
 
 async def fetch_news(client: AwarenessClient, query: dict[str, Any]) -> tuple[AwarenessResponse, list[dict[str, Any]]]:

@@ -37,12 +37,7 @@ import { maxOf } from "@/lib/maxOf";
 import { navigate } from "@/lib/router";
 import { formatTime } from "@/lib/timezone";
 import { formatCompactNumber, formatMissing, formatPrice } from "@/lib/format";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  RowLimitControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, RowLimitControl } from "./function-controls";
 import {
   ROW_LIMITS,
   type RowLimit,
@@ -445,7 +440,7 @@ export function MOSTPane({ code }: FunctionPaneProps) {
                 onChange={(id) => setSort(id as SortKey)}
               />
               <LoadStatePill state={state} />
-              <RefreshButton loading={state === "loading"} onClick={refetch} />
+
               </FunctionControlGroup>
             </div>
           }

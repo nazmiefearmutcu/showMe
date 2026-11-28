@@ -11,7 +11,7 @@
  *    reason, the next actions, and the would-render note;
  *  - no notebook-launcher surface is faked for a not_configured payload;
  *  - a configured (status=ok) payload flips the pills positive;
- *  - the refresh control re-checks readiness.
+ *  - a failed readiness probe can be retried.
  *
  * `useFunction` is mocked via mutable shared state (GEX pattern).
  */
@@ -211,11 +211,11 @@ describe("BQUANT pane — probe-based readiness copy", () => {
   });
 });
 
-describe("BQUANT pane — refresh", () => {
-  it("re-checks readiness from the refresh control", () => {
-    setMockFn({ state: "ok", ...notConfiguredPayload });
+describe("BQUANT pane — retry", () => {
+  it("re-checks readiness after a failed probe", () => {
+    setMockFn({ state: "error", error: new Error("Readiness probe failed") });
     render(<BQUANTPane code="BQUANT" />);
-    fireEvent.click(screen.getByTitle("Re-check notebook readiness"));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(refetch).toHaveBeenCalledTimes(1);
   });
 });

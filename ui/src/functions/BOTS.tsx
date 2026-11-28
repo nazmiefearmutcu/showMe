@@ -675,7 +675,6 @@ function SignalFeed() {
 }
 
 export function BOTSPane() {
-  const loadAll = useBotsSupervisionStore((s) => s.loadAll);
   const error = useBotsSupervisionStore((s) => s.error);
   const loading = useBotsSupervisionStore((s) => s.loading);
   const bots = useBotsSupervisionStore((s) => s.bots);
@@ -733,16 +732,7 @@ export function BOTSPane() {
           >
             CSV
           </button>
-          <button
-            data-testid="bots-refresh-all"
-            aria-label="Refresh the full audit view"
-            aria-busy={loading}
-            disabled={loading}
-            onClick={() => loadAll()}
-            style={{ marginLeft: "auto" }}
-          >
-            {loading ? "Refreshing…" : "Refresh all"}
-          </button>
+
         </div>
         {firstLoad ? (
           <div data-testid="bots-loading" aria-busy="true">

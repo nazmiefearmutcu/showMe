@@ -33,11 +33,7 @@ import {
   formatMissing,
   formatPercent,
 } from "@/lib/format";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 
@@ -177,12 +173,7 @@ export function FAPane({ code, symbol }: FunctionPaneProps) {
                 onChange={(id) => setTab(id as TabId)}
               />
               <LoadStatePill state={state} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                disabled={!symbol}
-                title="Refresh fundamentals"
-              />
+
             </FunctionControlGroup>
           }
         />

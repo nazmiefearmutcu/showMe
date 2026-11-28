@@ -26,10 +26,9 @@ import {
 } from "@/design-system";
 import { useAssistantStore } from "@/lib/assistant-store";
 import { useStrategyStore } from "@/lib/strategy-store";
+import { useStrategyListPolling } from "@/lib/useStrategyListPolling";
 import { toast } from "@/lib/toast";
-import {
-  FunctionControlGroup, LoadStatePill, RefreshButton,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { LoadState } from "./function-control-state";
 
 /** Indicators the keyword parser actually recognises (mirrors the backend
@@ -211,15 +210,12 @@ export function BDAPane() {
 
   const strategies = useStrategyStore((s) => s.strategies);
   const strategiesLoading = useStrategyStore((s) => s.loading);
-  const loadStrategies = useStrategyStore((s) => s.loadList);
+  useStrategyListPolling();
 
   const [selectedStrategy, setSelectedStrategy] = useState("");
   // Track the last result we cleared the box for, so the post-save clear
   // (and the save toast) fires exactly once per successful save.
   const lastClearedSavedId = useRef<string | null>(null);
-
-  useEffect(() => { if (strategies.length === 0) loadStrategies(); },
-            [strategies.length, loadStrategies]);
 
   // F3 — clear the textarea after a successful save (saved_id set) and
   // confirm the persist with a toast (same single-fire guard as the clear).
@@ -297,11 +293,7 @@ export function BDAPane() {
                 keyword parser
               </Pill>
               <LoadStatePill state={listState} status={error ? "error" : "ok"} />
-              <RefreshButton
-                loading={strategiesLoading}
-                onClick={() => void loadStrategies()}
-                title="Reload strategy list"
-              />
+
             </FunctionControlGroup>
           }
         />

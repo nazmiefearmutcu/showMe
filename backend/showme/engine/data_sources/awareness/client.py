@@ -19,6 +19,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +32,8 @@ REQUEST_TIMEOUT = 6.0
 AUTOSTART_WAIT_S = 20.0
 AUTOSTART_COOLDOWN_S = 120.0
 PROVIDER_NAME = "awareness"
+ECONOMIC_WINDOW_DAYS = 120
+STALE_STATES = frozenset({"down", "degraded", "never"})
 
 
 def awareness_base_url() -> str:
@@ -91,7 +94,7 @@ class AwarenessResponse:
 
     @property
     def stale_providers(self) -> list[str]:
-        return [p.get("provider", "?") for p in self.providers if p.get("status") in {"down", "degraded"}]
+        return list(dict.fromkeys(p.get("provider", "?") for p in self.providers if p.get("status") in STALE_STATES))
 
     @property
     def generated_at(self) -> str | None:
@@ -153,11 +156,86 @@ class AwarenessClient:
             raise AwarenessUnavailable(f"awareness returned non-JSON for {path}") from exc
         if not isinstance(payload, dict) or "data" not in payload:
             raise AwarenessUnavailable(f"awareness returned an unexpected payload for {path}")
-        return AwarenessResponse(data=payload["data"], meta=payload.get("meta") or {}, url=str(response.url), elapsed_ms=elapsed)
+        meta = payload.get("meta")
+        if meta is None:
+            meta = {}
+        if (not isinstance(meta, dict)
+                or not isinstance(meta.get("providers", []), list)
+                or any(not isinstance(p, dict) for p in meta.get("providers", []))
+                or not isinstance(meta.get("notes", []), list)):
+            raise AwarenessUnavailable(f"awareness returned invalid metadata for {path}")
+        return AwarenessResponse(data=payload["data"], meta=meta, url=str(response.url), elapsed_ms=elapsed)
 
     async def get(self, path: str, params: dict[str, Any] | None = None) -> AwarenessResponse:
         """GET ``/v1/markets{path}``; autostarts the service once if it is not running."""
         full = f"/v1/markets{path}" if not path.startswith("/v1/") else path
+        query = dict(params or {})
+        if full == "/v1/markets/calendar/economic":
+            try:
+                start = date.fromisoformat(str(query.get("from", "")))
+                end = date.fromisoformat(str(query.get("to", "")))
+            except ValueError:
+                pass  # Invalid/missing dates remain the service's validation responsibility.
+            else:
+                if (end - start).days > ECONOMIC_WINDOW_DAYS:
+                    return await self._economic_windows(full, query, start, end)
+        return await self._get(full, query)
+
+    async def _economic_windows(self, path: str, query: dict[str, Any], start: date, end: date) -> AwarenessResponse:
+        """Read the entire requested window, respecting the service's inclusive date bounds.
+
+        All chunks must answer; a failed chunk must never look like complete coverage.
+        Calls are sequential to bound local-service load even for a large requested range.
+        """
+        started = time.perf_counter()
+        responses: list[AwarenessResponse] = []
+        windows: list[dict[str, Any]] = []
+        cursor = start
+        while cursor <= end:
+            stop = min(cursor + timedelta(days=ECONOMIC_WINDOW_DAYS), end)
+            params = {**query, "from": cursor.isoformat(), "to": stop.isoformat()}
+            try:
+                resp = await self._get(path, params)
+            except AwarenessUnavailable as exc:
+                raise AwarenessUnavailable(
+                    f"{exc.reason} (window {cursor.isoformat()} to {stop.isoformat()})",
+                    status_code=exc.status_code,
+                ) from exc
+            if not isinstance(resp.data, list):
+                raise AwarenessUnavailable(f"awareness returned an invalid economic calendar for {path}")
+            responses.append(resp)
+            windows.append({"from": cursor.isoformat(), "to": stop.isoformat()})
+            if stop == end:
+                break
+            cursor = stop + timedelta(days=1)
+
+        rows: list[Any] = []
+        ids: set[str] = set()
+        providers: dict[tuple[str, str], dict[str, Any]] = {}
+        notes: list[str] = []
+        generated: list[str] = []
+        for resp in responses:
+            for row in resp.data:
+                key = str(row.get("id") or "") if isinstance(row, dict) else ""
+                if key and key in ids:
+                    continue
+                if key:
+                    ids.add(key)
+                rows.append(row)
+            for provider in resp.providers:
+                # Retain failing health from any chunk instead of overwriting it with a later OK.
+                providers[(str(provider.get("provider")), str(provider.get("status")))] = provider
+            notes.extend(n for n in resp.notes if n not in notes)
+            if resp.generated_at:
+                generated.append(resp.generated_at)
+        rows.sort(key=lambda row: str(row.get("scheduled_at") or "") if isinstance(row, dict) else "")
+        meta = {**responses[0].meta, "count": len(rows), "providers": list(providers.values()),
+                "notes": notes, "filters": query, "request_windows": windows,
+                "generated_at": min(generated) if generated else None}
+        return AwarenessResponse(rows, meta, url=f"{self.base_url}{path}",
+                                 elapsed_ms=(time.perf_counter() - started) * 1000)
+
+    async def _get(self, full: str, params: dict[str, Any] | None = None) -> AwarenessResponse:
         try:
             return await self._request("GET", full, params=params)
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:

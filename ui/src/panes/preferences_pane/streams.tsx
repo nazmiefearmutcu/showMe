@@ -9,6 +9,7 @@ import {
 } from "@/design-system";
 import { t } from "@/i18n";
 import { useAppStore } from "@/lib/store";
+import { usePaneIsVisible } from "@/lib/pane-visibility";
 import {
   fetchStreamStats,
   type StreamChannelStats,
@@ -20,25 +21,29 @@ export function StreamsSection() {
   const [stats, setStats] = useState<Awaited<ReturnType<typeof fetchStreamStats>> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [tick, setTick] = useState(0);
+  const visible = usePaneIsVisible();
 
   useEffect(() => {
+    if (!visible) return;
     let cancelled = false;
-    setError(null);
-    setLoading(true);
-    fetchStreamStats()
-      .then((res) => !cancelled && setStats(res))
-      .catch((err) => !cancelled && setError(String(err)))
-      .finally(() => !cancelled && setLoading(false));
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      setLoading(true);
+      try {
+        const result = await fetchStreamStats();
+        if (!cancelled) { setStats(result); setError(null); }
+      } catch (err) {
+        if (!cancelled) setError(String(err));
+      } finally {
+        if (!cancelled) { setLoading(false); timer = setTimeout(() => void poll(), 2_500); }
+      }
+    };
+    void poll();
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
-  }, [port, tick]);
-
-  useEffect(() => {
-    const id = setInterval(() => setTick((t) => t + 1), 2500);
-    return () => clearInterval(id);
-  }, []);
+  }, [port, visible]);
 
   const rows = stats?.channels ?? [];
   const subscribers = rows.reduce((sum, row) => sum + row.subscribers, 0);
@@ -81,15 +86,7 @@ export function StreamsSection() {
             <Pill tone={subscribers > 0 ? "positive" : "muted"} withDot={subscribers > 0}>
               {subscribers} subs
             </Pill>
-            <button
-              type="button"
-              onClick={() => setTick((t) => t + 1)}
-              className="btn btn--ghost u-btn-24"
-              aria-label="Refresh stream stats"
-              aria-busy={loading}
-            >
-              Refresh
-            </button>
+
           </span>
         }
       >

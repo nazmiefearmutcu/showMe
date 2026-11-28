@@ -36,6 +36,9 @@ from . import AppDeps
 LOG = logging.getLogger("showme.server_routes.bars")
 
 BINANCE_KLINES_URL = "https://api.binance.com/api/v3/klines"
+# USD-M futures klines share the spot row layout. Used only when spot
+# does not list the pair (perpetual-only instruments).
+BINANCE_FUTURES_KLINES_URL = "https://fapi.binance.com/fapi/v1/klines"
 YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
 USER_AGENT = "showMe/1.0"
 
@@ -116,7 +119,7 @@ _BARS_CACHE_TTL_S = 5.0
 _BARS_CACHE_TTL_FAST_S = 0.25
 _BARS_CACHE_TTL_MID_S = 1.0
 _BARS_CACHE_MAX_ENTRIES = 256
-_bars_cache: OrderedDict[tuple[str, str, int], tuple[float, dict[str, Any]]] = OrderedDict()
+_bars_cache: OrderedDict[tuple[Any, ...], tuple[float, dict[str, Any]]] = OrderedDict()
 _bars_cache_lock = threading.Lock()
 
 
@@ -139,7 +142,7 @@ def bars_cache_clear() -> None:
         _bars_cache.clear()
 
 
-def _cache_get(key: tuple[str, str, int], ttl: float = _BARS_CACHE_TTL_S) -> dict[str, Any] | None:
+def _cache_get(key: tuple[Any, ...], ttl: float = _BARS_CACHE_TTL_S) -> dict[str, Any] | None:
     now = time.monotonic()
     with _bars_cache_lock:
         entry = _bars_cache.get(key)
@@ -154,7 +157,7 @@ def _cache_get(key: tuple[str, str, int], ttl: float = _BARS_CACHE_TTL_S) -> dic
         return dict(payload)
 
 
-def _cache_set(key: tuple[str, str, int], payload: dict[str, Any]) -> None:
+def _cache_set(key: tuple[Any, ...], payload: dict[str, Any]) -> None:
     with _bars_cache_lock:
         if key in _bars_cache:
             _bars_cache.pop(key, None)
@@ -183,20 +186,38 @@ def _bar(ts_ms: Any, o: Any, h: Any, l: Any, c: Any, v: Any) -> dict[str, Any] |
     return bar
 
 
-async def fetch_binance_bars(symbol: str, interval: str, limit: int) -> list[dict[str, Any]]:
+async def fetch_binance_bars(
+    symbol: str, interval: str, limit: int, end_time_ms: int | None = None
+) -> list[dict[str, Any]]:
     """Fetch spot klines for ``symbol`` at the already-mapped Binance id.
 
     ``interval`` is the Binance kline id (``1d``/``1w``/``1mo``), not a showMe
-    id. Module-level on purpose — tests monkeypatch this seam.
+    id. ``end_time_ms`` (history paging) asks for the ``limit`` klines that
+    open at or before that instant. Module-level on purpose — tests
+    monkeypatch this seam.
     """
 
     def _fetch() -> list[dict[str, Any]]:
+        params: dict[str, Any] = {"symbol": symbol, "interval": interval, "limit": int(limit)}
+        if end_time_ms is not None:
+            params["endTime"] = int(end_time_ms)
         response = requests.get(
             BINANCE_KLINES_URL,
-            params={"symbol": symbol, "interval": interval, "limit": int(limit)},
+            params=params,
             headers={"User-Agent": USER_AGENT},
             timeout=6.0,
         )
+        if response.status_code == 400:
+            # Spot rejects a symbol it does not list. A pair that trades
+            # only as a USD-M perpetual is served from the futures klines
+            # instead of an empty chart; a symbol unknown to both still
+            # raises and is reported as the provider's failure.
+            response = requests.get(
+                BINANCE_FUTURES_KLINES_URL,
+                params=params,
+                headers={"User-Agent": USER_AGENT},
+                timeout=6.0,
+            )
         response.raise_for_status()
         payload = response.json() or []
         bars: list[dict[str, Any]] = []
@@ -301,10 +322,14 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         symbol: str = Query(..., min_length=1, max_length=32, pattern=r"^[A-Za-z0-9._:=\-^]+$"),
         interval: str = Query("1m", max_length=12),
         limit: int = Query(DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
+        before: int | None = Query(None, ge=1),
     ) -> dict[str, Any]:
         """OHLCV bars for the chart engine (last ``limit``, ascending).
 
-        ``t`` is the bar OPEN time in epoch milliseconds. Unsupported pairs
+        ``t`` is the bar OPEN time in epoch milliseconds. ``before`` (epoch
+        ms) pages back through history: the response holds the last
+        ``limit`` bars that open strictly before it, and an empty list with
+        a ``reason`` once the provider has nothing older. Unsupported pairs
         and provider failures both return 200 with ``bars: []`` plus a
         ``reason`` the chart renders — never fabricated candles.
         """
@@ -324,7 +349,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             "asOf": datetime.now(UTC).isoformat(),
         }
 
-        key = (target, interval_id, int(limit))
+        key = (target, interval_id, int(limit), int(before or 0))
         cached = _cache_get(key, bars_cache_ttl_for(interval_id, source))
         if cached is not None:
             return cached
@@ -345,9 +370,14 @@ def register(app: FastAPI, deps: AppDeps) -> None:
 
         try:
             if crypto:
+                binance_interval = BINANCE_INTERVAL_MAP[interval_id]
                 fetched = await asyncio.wait_for(
-                    fetch_binance_bars(
-                        target, BINANCE_INTERVAL_MAP[interval_id], int(limit)
+                    # The paging argument is only passed when asked for, so
+                    # the plain call keeps its three-argument shape.
+                    fetch_binance_bars(target, binance_interval, int(limit))
+                    if before is None
+                    else fetch_binance_bars(
+                        target, binance_interval, int(limit), int(before) - 1
                     ),
                     timeout=_FETCH_TIMEOUT_S,
                 )
@@ -357,7 +387,17 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                     fetch_yahoo_bars(target, yahoo_interval, yahoo_range),
                     timeout=_FETCH_TIMEOUT_S,
                 )
+            if before is not None:
+                # Yahoo serves its whole range in one payload; Binance may
+                # still return the bar that opens exactly at the boundary.
+                fetched = [
+                    row
+                    for row in fetched or []
+                    if isinstance(row, dict) and int(row.get("t") or 0) < int(before)
+                ]
             payload["bars"] = _finalize_bars(fetched, int(limit))
+            if before is not None and not payload["bars"]:
+                payload["reason"] = f"no earlier {interval_id} bars from {source}"
         except Exception as exc:  # noqa: BLE001 — honest empty on any provider failure
             LOG.warning(
                 "bars: %s fetch failed for %s/%s: %r", source, target, interval_id, exc

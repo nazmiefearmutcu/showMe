@@ -25,12 +25,7 @@ import {
 } from "@/design-system";
 import { formatNumberFixed } from "@/lib/format";
 import { useFunction } from "@/lib/useFunction";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import {
   usePersistentNumber,
   usePersistentOption,
@@ -517,11 +512,7 @@ export function FXHPane({ code, symbol }: FunctionPaneProps) {
                 onChange={setShock}
               />
               <LoadStatePill state={state} status={payload?.status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                title="Refresh hedge book"
-              />
+
             </FunctionControlGroup>
           }
         />

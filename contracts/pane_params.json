@@ -815,18 +815,24 @@
     },
     "MAP": {
       "keys": [
+        "coin_id",
+        "days",
+        "index",
         "live",
         "live_screen",
+        "market",
         "period",
         "quote_timeout",
-        "screen_timeout"
+        "screen_timeout",
+        "view"
       ],
       "conditional": [
-        "period"
+        "index"
       ],
       "dynamic": false,
       "files": [
-        "ui/src/functions/MarketHeatmap.tsx"
+        "ui/src/functions/MarketHeatmap.tsx",
+        "ui/src/functions/MarketMapHistory.tsx"
       ]
     },
     "MARS": {
@@ -1211,22 +1217,6 @@
         "ui/src/functions/SECF.tsx"
       ]
     },
-    "SECT": {
-      "keys": [
-        "live",
-        "live_screen",
-        "period",
-        "quote_timeout",
-        "screen_timeout"
-      ],
-      "conditional": [
-        "period"
-      ],
-      "dynamic": false,
-      "files": [
-        "ui/src/functions/MarketHeatmap.tsx"
-      ]
-    },
     "SOSC": {
       "keys": [
         "window"
@@ -1424,7 +1414,6 @@
         "end_year",
         "financing_scope",
         "geographies",
-        "refresh",
         "source_ids",
         "start_year",
         "unit"
@@ -1541,7 +1530,7 @@
   },
   "unresolved": [
     {
-      "where": "ui/src/functions/anr_pane/index.tsx:125",
+      "where": "ui/src/functions/anr_pane/index.tsx:120",
       "why": "code not resolvable to a registry entry"
     },
     {
@@ -1553,23 +1542,23 @@
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/CDE.tsx:81",
+      "where": "ui/src/functions/CDE.tsx:77",
       "why": "params expression not resolvable (AsExpression)"
     },
     {
-      "where": "ui/src/functions/commodity-spot.tsx:133",
+      "where": "ui/src/functions/commodity-spot.tsx:128",
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/CRVF.tsx:97",
+      "where": "ui/src/functions/CRVF.tsx:93",
       "why": "params expression not resolvable (Identifier)"
     },
     {
-      "where": "ui/src/functions/DEBT.tsx:130",
+      "where": "ui/src/functions/DEBT.tsx:126",
       "why": "params expression not resolvable (ConditionalExpression)"
     },
     {
-      "where": "ui/src/functions/portfolio/PerformanceAttribution.tsx:228",
+      "where": "ui/src/functions/portfolio/PerformanceAttribution.tsx:224",
       "why": "params expression not resolvable (Identifier)"
     },
     {
@@ -1581,7 +1570,7 @@
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/lib/useFunction.ts:122",
+      "where": "ui/src/lib/useFunction.ts:141",
       "why": "code not resolvable to a registry entry"
     },
     {
@@ -1589,7 +1578,7 @@
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/panes/function_stub/index.tsx:308",
+      "where": "ui/src/panes/function_stub/index.tsx:315",
       "why": "code not resolvable to a registry entry"
     },
     {

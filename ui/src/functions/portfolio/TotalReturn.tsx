@@ -19,11 +19,7 @@ import {
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
 import { formatNumber, formatPercent, formatPrice } from "@/lib/format";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-} from "../function-controls";
+import { FunctionControlGroup, LoadStatePill } from "../function-controls";
 import type { FunctionPaneProps } from "../registry-types";
 import {
   asRows,
@@ -285,11 +281,7 @@ export function TotalReturnPane({ code, symbol }: FunctionPaneProps) {
                 />
               </label>
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                busy={state === "refreshing" || state === "loading"}
-                onClick={refetch}
-              />
+
             </FunctionControlGroup>
           }
         />

@@ -453,12 +453,7 @@ interface MostMoverPayload {
 export function Welcome() {
   const status = useAppStore((s) => s.sidecarStatus);
   const engineRoot = useAppStore((s) => s.engineRoot);
-  const port = useAppStore((s) => s.sidecarPort);
   const index = useAppStore((s) => s.functionIndex);
-  // Command entry is the hero affordance of the landing pane: the global
-  // ⌘K palette already exists, so the masthead surfaces it as a clickable
-  // hairline field instead of building a second input to keep in sync.
-  const openPalette = useAppStore((s) => s.togglePalette);
   const nativeCodes = useMemo(() => new Set(index.map((e) => e.code)), [index]);
   const functionByCode = useMemo(
     () => new Map(index.map((entry) => [entry.code, entry])),
@@ -770,29 +765,10 @@ export function Welcome() {
             OVERVIEW / {dateStamp} / {localTime} {tzLabel.toUpperCase()} /{" "}
             {session.toUpperCase()}
           </p>
-          <button
-            type="button"
-            className="terminal-command-entry"
-            aria-label="Open command palette"
-            title="Open the command palette (⌘K)"
-            onClick={() => openPalette(true)}
-          >
-            <span className="terminal-command-entry__glyph" aria-hidden>
-              &gt;_
-            </span>
-            <span className="terminal-command-entry__text">
-              Type a function code or company name…
-            </span>
-            <kbd className="terminal-command-entry__kbd">⌘K</kbd>
-          </button>
         </div>
+        {/* The command line lives in the titlebar and runtime health in the
+            status bar — repeating both here made three copies on one screen. */}
         <div className="terminal-home__runtime">
-          <Pill tone={status === "healthy" ? "positive" : "warn"} variant="soft">
-            {status}
-          </Pill>
-          <Pill tone="muted" variant="soft" withDot={false}>
-            {port ? `:${port}` : "sidecar pending"}
-          </Pill>
           <button
             type="button"
             className="terminal-action terminal-action--solid"
@@ -916,8 +892,8 @@ export function Welcome() {
           className="terminal-panel terminal-panel--sentiment aw-mood"
           data-testid="market-mood"
         >
-          <div className="aw-mood__head">
-            <span className="aw-mood__title">Market mood</span>
+          <div className="terminal-panel__header">
+            <h3>Market mood</h3>
             <button
               type="button"
               className="aw-link aw-mood__jump"

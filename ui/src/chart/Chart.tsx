@@ -16,11 +16,14 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { sidecarFetch } from "@/lib/sidecar";
+import { usePaneIsVisible } from "@/lib/pane-visibility";
 import { toast } from "@/lib/toast";
 import { Pill } from "@/design-system";
+import { copyTextToClipboard } from "@/design-system/clipboard";
 import { INDICATORS, indicatorById } from "./indicators";
 import {
   TIMEFRAMES,
@@ -33,13 +36,30 @@ import { createPriceScale, createTimeScale } from "./scales";
 import {
   drawChart,
   fitPriceToVisible,
+  mainPaneBottom,
   normalizeCompareSeries,
   priceMapperFor,
+  priceViewportFor,
   resolveCssColor,
   resolvePalette,
 } from "./renderer";
-import { addFib, addHline, addTrend, hitTestDrawing, removeDrawing } from "./drawings";
-import type { Drawing, DrawTool } from "./drawings";
+import {
+  DRAWING_TEXT_MAX,
+  addDrawing,
+  drawToolById,
+  drawToolGroups,
+  hitTestDrawing,
+  hitTestHandle,
+  mapDrawingPoints,
+  reindexDrawings,
+  shiftDrawingIndices,
+  stampDrawing,
+  stampPoints,
+  previewDrawing,
+  removeDrawing,
+  setDrawingPoint,
+} from "./drawings";
+import type { DrawPoint, Drawing, DrawingKind, DrawTool, PixelBounds } from "./drawings";
 import {
   ALERT_COOLDOWN_MS,
   alertRuleId,
@@ -50,6 +70,15 @@ import {
 import type { AlertFireState, AlertRule } from "./chart-alerts";
 import { lastBarObservedIso } from "./chart-asof";
 import { clearLayout, loadLayout, saveLayout } from "./chart-layout";
+import {
+  HISTORY_EDGE_BARS,
+  HISTORY_MAX_BARS,
+  HISTORY_PAGE,
+  clampPanRange,
+  followShift,
+  mergeLatestBars,
+  prependOlderBars,
+} from "./history";
 import type {
   Bar,
   BarsResponse,
@@ -57,6 +86,7 @@ import type {
   CompareSeriesInput,
   IndicatorDef,
   IndicatorInstance,
+  PositionLine,
   PriceMode,
   ThemePalette,
   Viewport,
@@ -84,13 +114,21 @@ const SCALE_MODES: { id: PriceMode; label: string; title: string }[] = [
   {
     id: "log",
     label: "LOG",
-    title: "Logarithmic price scale (falls back to linear while the visible range is not positive)",
+    title:
+      "Logarithmic price scale (falls back to linear while the visible range is not positive)",
   },
   { id: "percent", label: "%", title: "Percent change from first visible bar" },
 ];
 
+/** Vertical pixels a plot drag may drift before it starts moving the price axis. */
+const PRICE_DRAG_SLACK_PX = 6;
+/** Toolbar zoom-button step (matches the keyboard +/- step). */
+const ZOOM_STEP = 1.2;
+
 const CHART_TYPES: { id: ChartType; label: string }[] = [
   { id: "candles", label: "Candles" },
+  { id: "hollow", label: "Hollow candles" },
+  { id: "hollow-up", label: "Hollow up / solid down" },
   { id: "line", label: "Line" },
   { id: "area", label: "Area" },
   { id: "bars", label: "OHLC" },
@@ -127,7 +165,27 @@ export interface ChartProps {
   refreshMs?: number;
   /** Multi-symbol compare overlay (percent-normalized lines). Default []. */
   compareSymbols?: string[];
+  /** Locked reference lines (e.g. an open position's entry price). */
+  positionLines?: PositionLine[];
+  /**
+   * Enables "Buy / Sell at this price" in the chart's right-click menu. The
+   * host decides what a request does (open a ticket, stage an order); the
+   * chart itself never places anything.
+   */
+  onTradeAtPrice?: (side: "buy" | "sell", price: number) => void;
+  /** Enables "Add to watchlist" in the right-click menu. */
+  onAddToWatchlist?: (symbol: string) => void;
   className?: string;
+}
+
+/** Compact price for menu labels (precision follows the magnitude). */
+function fmtMenuPrice(v: number): string {
+  const abs = Math.abs(v);
+  const digits = abs >= 1 ? 2 : abs >= 0.01 ? 4 : 6;
+  return v.toLocaleString("en-US", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: digits,
+  });
 }
 
 /** Most recent finite plot value (alert default when the indicator has no levels). */
@@ -150,20 +208,50 @@ export function Chart({
   onIntervalChange,
   refreshMs = 30_000,
   compareSymbols = [],
+  positionLines,
+  onTradeAtPrice,
+  onAddToWatchlist,
   className,
 }: ChartProps) {
+  const visible = usePaneIsVisible();
+  const wasVisible = useRef(visible);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  /* The box the canvas actually fills. Sizing from the host (toolbar and
+     indicator tabs included) made the backing store taller than the box in
+     fill mode, so the browser squeezed the bitmap and the crosshair, the
+     price under the pointer and every drawing sat off the cursor. */
+  const wrapRef = useRef<HTMLDivElement | null>(null);
   const timeRef = useRef(createTimeScale());
   const priceRef = useRef(createPriceScale());
   const barsRef = useRef<Bar[]>([]);
   const paletteRef = useRef<ThemePalette | null>(null);
   const crosshairRef = useRef<{ x: number; y: number; index: number | null } | null>(null);
-  const dragRef = useRef<{
-    mode: "both" | "time" | "price";
-    lastX: number;
-    lastY: number;
-  } | null>(null);
+  const dragRef = useRef<
+    | {
+        mode: "both" | "time" | "price";
+        lastX: number;
+        lastY: number;
+        /* Vertical travel of a plot drag that has not yet engaged the price
+           axis — a sideways pan with a few stray pixels of drift must not
+           switch price auto-fit off. */
+        slackY: number;
+      }
+    | {
+        /* Moving a drawing (handle 0 = the whole shape) from a snapshot, so
+           the move never accumulates rounding drift. */
+        mode: "drawing";
+        id: string;
+        handle: 0 | 1 | 2 | 3;
+        startX: number;
+        startY: number;
+        origin: Drawing;
+      }
+    | null
+  >(null);
+  /* var(--token) -> literal cache for indicator plot colors; cleared with
+     the palette on theme switches. */
+  const colorCacheRef = useRef(new Map<string, string>());
   const rafRef = useRef(0);
 
   /* Layout restore (milestone 3): one snapshot read at mount; only fields
@@ -194,11 +282,23 @@ export function Chart({
   const [settingsFor, setSettingsFor] = useState<string | null>(null);
   const [tfOpen, setTfOpen] = useState(false);
   const [typeOpen, setTypeOpen] = useState(false);
-  const [autoRefresh, setAutoRefresh] = useState(true);
   const [priceMode, setPriceMode] = useState<PriceMode>(restored?.priceMode ?? "linear");
   const [showVolume, setShowVolume] = useState(restored?.showVolume ?? true);
   const [drawings, setDrawings] = useState<Drawing[]>(restored?.drawings ?? []);
   const [drawTool, setDrawTool] = useState<DrawTool>(null);
+  const [drawMenuOpen, setDrawMenuOpen] = useState(false);
+  const [viewMenuOpen, setViewMenuOpen] = useState(false);
+  const [drawText, setDrawText] = useState("");
+  const [selectedDrawing, setSelectedDrawing] = useState<string | null>(null);
+  const [showLastPrice, setShowLastPrice] = useState(restored?.showLastPrice ?? true);
+  const [showHighLow, setShowHighLow] = useState(restored?.showHighLow ?? true);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    price: number;
+    index: number;
+    drawingId: string | null;
+  } | null>(null);
   const [compare, setCompare] = useState<string[]>(() => {
     const seen = new Set<string>();
     const out: string[] = [];
@@ -218,9 +318,16 @@ export function Chart({
   const [replayIndex, setReplayIndex] = useState(0);
   const [replayPlaying, setReplayPlaying] = useState(false);
   const [replaySpeed, setReplaySpeed] = useState<1 | 2 | 5>(1);
-  const [alertRules, setAlertRules] = useState<AlertRule[]>(() => loadAlertStore(symbol).rules);
-  const [alertLog, setAlertLog] = useState<{ id: string; text: string; title: string }[]>([]);
-  const pendingTrendRef = useRef<{ index: number; price: number } | null>(null);
+  const [alertRules, setAlertRules] = useState<AlertRule[]>(
+    () => loadAlertStore(symbol).rules,
+  );
+  const [alertLog, setAlertLog] = useState<{ id: string; text: string; title: string }[]>(
+    [],
+  );
+  /* Anchors committed so far for the drawing in progress + the live cursor
+     point (the renderer paints the two as a translucent preview). */
+  const pendingPointsRef = useRef<DrawPoint[]>([]);
+  const cursorPointRef = useRef<DrawPoint | null>(null);
   const priceTouchedRef = useRef(false);
   /* "symbol|interval" keys already auto-corrected to a supported timeframe. */
   const autoTfFixRef = useRef<string>("");
@@ -234,6 +341,12 @@ export function Chart({
   /* HNT-02: request sequence for `load` — a slower response for a previous
      symbol/interval must never overwrite a newer request's state. */
   const loadSeqRef = useRef(0);
+  /* History paging: which series the loaded bars belong to, whether a page
+     is in flight, and whether the provider has run out of older bars. */
+  const seriesKeyRef = useRef("");
+  const historyBusyRef = useRef(false);
+  const historyDoneRef = useRef(false);
+  const loadOlderRef = useRef<() => Promise<void>>(async () => undefined);
   /* HNT-01: one-shot skips for the alert effects on the flush where the
      symbol prop changed — that render still holds the previous symbol's
      rules/bars, and firedRef already carries the new symbol's dedupe state
@@ -243,7 +356,9 @@ export function Chart({
   const skipAlertPersistRef = useRef(false);
 
   const settingsInstance = instances.find((i) => i.id === settingsFor) ?? null;
-  const settingsDef = settingsInstance ? indicatorById(settingsInstance.indicator) : undefined;
+  const settingsDef = settingsInstance
+    ? indicatorById(settingsInstance.indicator)
+    : undefined;
 
   /* HNT-01: the workspace swaps a leaf's symbol WITHOUT remounting the pane
      (the leaf id is kept), so symbol-bound state must be re-read from the
@@ -267,8 +382,13 @@ export function Chart({
     setChartType(next?.chartType ?? initialType);
     setPriceMode(next?.priceMode ?? "linear");
     setShowVolume(next?.showVolume ?? true);
+    setShowLastPrice(next?.showLastPrice ?? true);
+    setShowHighLow(next?.showHighLow ?? true);
     setInstances(next?.indicators ?? []);
     setDrawings(next?.drawings ?? []);
+    setSelectedDrawing(null);
+    setContextMenu(null);
+    pendingPointsRef.current = [];
     const seen = new Set<string>();
     const restoredCompare: string[] = [];
     for (const raw of next?.compareSymbols ?? compareSymbols) {
@@ -288,9 +408,9 @@ export function Chart({
   /* -- rendering primitives (declared before every consumer) ------ */
 
   const viewport = useCallback((): Viewport => {
-    const el = hostRef.current;
+    const el = wrapRef.current ?? hostRef.current;
     const w = el?.clientWidth ?? 600;
-    const h = fill ? el?.clientHeight ?? height : height;
+    const h = fill ? (el?.clientHeight ?? height) : height;
     return {
       width: w,
       height: Math.max(120, h),
@@ -299,18 +419,27 @@ export function Chart({
     };
   }, [height, fill]);
 
+  const separatePaneCount = instances.filter(
+    (i) => i.visible && i.pane === "separate",
+  ).length;
+
   const draw = useCallback(() => {
     const canvas = canvasRef.current;
     const host = hostRef.current;
     if (!canvas || !host) return;
     const vp = viewport();
     const dpr = Math.min(2, window.devicePixelRatio || 1);
-    if (canvas.width !== Math.round(vp.width * dpr) || canvas.height !== Math.round(vp.height * dpr)) {
+    if (
+      canvas.width !== Math.round(vp.width * dpr) ||
+      canvas.height !== Math.round(vp.height * dpr)
+    ) {
       canvas.width = Math.round(vp.width * dpr);
       canvas.height = Math.round(vp.height * dpr);
     }
     timeRef.current.setViewport(vp);
-    priceRef.current.setViewport(vp);
+    /* The price scale maps into the main pane only — open oscillator panes
+       take their height from the bottom of the plot. */
+    priceRef.current.setViewport(priceViewportFor(vp, separatePaneCount));
     /* Observable view state for tests/E2E (and debugging): the visible bar
        index window + price range, written even when the canvas context is
        unavailable (jsdom). */
@@ -324,7 +453,19 @@ export function Chart({
     canvas.dataset.priceMax = pr.max.toFixed(6);
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-    if (!paletteRef.current) paletteRef.current = resolvePalette(host);
+    if (!paletteRef.current) {
+      paletteRef.current = resolvePalette(host);
+      colorCacheRef.current.clear();
+    }
+    const resolveColor = (color: string): string => {
+      const cache = colorCacheRef.current;
+      let out = cache.get(color);
+      if (out === undefined) {
+        out = resolveCssColor(host, color);
+        cache.set(color, out);
+      }
+      return out;
+    };
     const computed = instances.map((inst) => {
       const def = indicatorById(inst.indicator) as IndicatorDef;
       return { instance: inst, def, result: def.compute(barsRef.current, inst.params) };
@@ -335,10 +476,7 @@ export function Chart({
     const comparePaint: CompareSeriesInput[] = [];
     if (compare.length > 0 && compareData) {
       const mainBars = barsRef.current;
-      const anchorIdx = Math.max(
-        0,
-        Math.min(mainBars.length - 1, Math.floor(view.from)),
-      );
+      const anchorIdx = Math.max(0, Math.min(mainBars.length - 1, Math.floor(view.from)));
       const mainT = mainBars[anchorIdx]?.t ?? null;
       for (let ci = 0; ci < compare.length; ci++) {
         const sym = compare[ci];
@@ -359,7 +497,10 @@ export function Chart({
         for (let i = 0; i < entry.bars.length; i++) byTime.set(entry.bars[i].t, values[i]);
         comparePaint.push({
           symbol: sym,
-          color: resolveCssColor(host, COMPARE_COLOR_TOKENS[ci % COMPARE_COLOR_TOKENS.length]),
+          color: resolveCssColor(
+            host,
+            COMPARE_COLOR_TOKENS[ci % COMPARE_COLOR_TOKENS.length],
+          ),
           values: mainBars.map((b) => (byTime.has(b.t) ? (byTime.get(b.t) ?? null) : null)),
         });
       }
@@ -382,9 +523,26 @@ export function Chart({
       drawings,
       replayIndex: replayOn ? replayIndex : undefined,
       compare: comparePaint,
+      resolveColor,
+      showLastPrice,
+      showHighLow,
+      selectedDrawingId: selectedDrawing,
+      pendingDrawing: drawTool
+        ? previewDrawing(
+            drawTool,
+            pendingPointsRef.current,
+            cursorPointRef.current,
+            drawText,
+          )
+        : null,
+      positionLines: positionLines?.map((line) => ({
+        ...line,
+        color: line.color ? resolveColor(line.color) : undefined,
+      })),
     });
   }, [
     instances,
+    separatePaneCount,
     chartType,
     source,
     asOf,
@@ -397,6 +555,12 @@ export function Chart({
     compareData,
     replayOn,
     replayIndex,
+    showLastPrice,
+    showHighLow,
+    selectedDrawing,
+    drawTool,
+    drawText,
+    positionLines,
   ]);
 
   /* Latest-closure indirection: rAF callbacks must paint with the CURRENT
@@ -411,6 +575,7 @@ export function Chart({
     rafRef.current = requestAnimationFrame(() => {
       rafRef.current = 0;
       drawRef.current();
+      void loadOlderRef.current();
     });
   }, []);
 
@@ -456,7 +621,16 @@ export function Chart({
           )}&limit=${DEFAULT_BARS}`,
         );
         if (seq !== loadSeqRef.current) return;
-        const next = Array.isArray(res.bars) ? res.bars : [];
+        const fresh = Array.isArray(res.bars) ? res.bars : [];
+        /* A silent poll of the series already on screen only refreshes its
+           tail: older pages the user scrolled back to are kept. Anything
+           else (new symbol / timeframe, manual reload) starts over. */
+        const seriesKey = `${symbol}|${interval}`;
+        const prevBars = barsRef.current;
+        const sameSeries = !!opts?.silent && seriesKeyRef.current === seriesKey;
+        const next = sameSeries ? mergeLatestBars(prevBars, fresh) : fresh;
+        if (!sameSeries) historyDoneRef.current = false;
+        seriesKeyRef.current = seriesKey;
         setBars(next);
         barsRef.current = next;
         setSource(res.source ?? "");
@@ -482,20 +656,16 @@ export function Chart({
             setInterval(fallback);
           }
         }
-        if (next.length > 0) {
-          /* Live tail: when the view extends PAST the newest bar — after an
-             unlimited zoom-out or a pan into the future — the right region
-             stays empty forever because fetches are capped at the newest
-             bar. Pin the right edge to the newest bar (span preserved) so
-             fresh data keeps arriving at the visible edge; a view panned
-             into history keeps its window. */
+        if (sameSeries && next.length > 0) {
+          /* New bars arrived. If the newest bar was on screen the view
+             advances with it, so the right margin the user set (dragging
+             the chart toward the future) is kept. The last candle is never
+             re-pinned to the right edge, and a view parked in history does
+             not move. */
           const time = timeRef.current;
           const r = time.range();
-          const last = next.length - 1;
-          if (r.to > last) {
-            const span = r.to - r.from;
-            time.setRange(last - span, last);
-          }
+          const shift = followShift(prevBars.length - 1, next.length - 1, r.to);
+          if (shift > 0) time.setRange(r.from + shift, r.to + shift);
         }
         if (opts?.silent) {
           if (!priceTouchedRef.current) {
@@ -511,6 +681,10 @@ export function Chart({
         } else {
           fitAll(false);
         }
+        /* Paging is also checked here, not only after a painted frame: a
+           window that is not being rendered (throttled, in the background)
+           still polls, and its view may already sit on the oldest bar. */
+        void loadOlderRef.current();
       } catch (err) {
         if (seq !== loadSeqRef.current) return;
         setFetchError(err instanceof Error ? err.message : String(err));
@@ -528,8 +702,109 @@ export function Chart({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [symbol, interval]);
 
+  /* -- drawings follow time, not bar position --------------------------- */
+
+  /* Whenever the loaded bars change — a reload brings a different window,
+     an older page is spliced in, the timeframe changes — every anchor's
+     index is recomputed from the time it remembers. Without this a drawing
+     kept its old bar NUMBER and slid a few candles on every reopen.
+     `reindexDrawings` returns the same array when nothing moved, so this is
+     free on the ordinary poll. */
   useEffect(() => {
-    if (!refreshMs || !autoRefresh) return;
+    if (bars.length === 0) return;
+    setDrawings((prev) => reindexDrawings(prev, bars));
+  }, [bars]);
+
+  /* -- history paging --------------------------------------------------- */
+
+  /** Bars were inserted in front of the series: move everything that is
+   *  addressed by bar index (the view, drawings, the replay cursor, a
+   *  drawing in progress) by the same amount so nothing jumps on screen. */
+  const shiftBarIndices = useCallback((added: number) => {
+    if (!added) return;
+    const r = timeRef.current.range();
+    timeRef.current.setRange(r.from + added, r.to + added);
+    setDrawings((prev) => prev.map((d) => shiftDrawingIndices(d, added)));
+    pendingPointsRef.current = pendingPointsRef.current.map((pt) => ({
+      index: pt.index + added,
+      price: pt.price,
+    }));
+    replayIdxRef.current += added;
+    setReplayIndex((v) => v + added);
+  }, []);
+
+  /** Load the page of bars before the oldest one when the view reaches it. */
+  const loadOlder = useCallback(async () => {
+    const current = barsRef.current;
+    if (historyBusyRef.current || historyDoneRef.current) return;
+    if (current.length === 0 || current.length >= HISTORY_MAX_BARS) return;
+    if (timeRef.current.range().from > HISTORY_EDGE_BARS) return;
+    const key = `${symbol}|${interval}`;
+    if (seriesKeyRef.current !== key) return;
+    historyBusyRef.current = true;
+    try {
+      const res = await sidecarFetch<BarsResponse>(
+        `/api/bars?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(
+          interval,
+        )}&limit=${HISTORY_PAGE}&before=${current[0].t}`,
+      );
+      if (seriesKeyRef.current !== key) return;
+      const { bars: merged, added } = prependOlderBars(
+        barsRef.current,
+        Array.isArray(res.bars) ? res.bars : [],
+      );
+      if (added === 0) {
+        /* Nothing older (or a server without paging): stop asking. */
+        historyDoneRef.current = true;
+        return;
+      }
+      barsRef.current = merged;
+      setBars(merged);
+      shiftBarIndices(added);
+      if (!priceTouchedRef.current) {
+        fitPriceToVisible(
+          priceRef.current,
+          merged,
+          timeRef.current,
+          0.08,
+          replayOn ? replayIdxRef.current : undefined,
+        );
+      }
+    } catch {
+      /* transient provider error — the next pan toward the edge retries */
+    } finally {
+      historyBusyRef.current = false;
+    }
+  }, [symbol, interval, replayOn, shiftBarIndices]);
+
+  loadOlderRef.current = loadOlder;
+
+  /** Re-fit the price scale to the bars in view — unless the user has taken
+   *  the price axis over (dragged or zoomed it); Fit / double-click hands it
+   *  back. */
+  const autoFitPrice = useCallback(() => {
+    if (priceTouchedRef.current) return;
+    fitPriceToVisible(
+      priceRef.current,
+      barsRef.current,
+      timeRef.current,
+      0.08,
+      replayOn ? replayIdxRef.current : undefined,
+    );
+  }, [replayOn]);
+
+  /** A pan may run into the future or the past, never off the series. */
+  const clampPan = useCallback(() => {
+    const r = timeRef.current.range();
+    const fixed = clampPanRange(r.from, r.to, barsRef.current.length);
+    if (fixed) timeRef.current.setRange(fixed.from, fixed.to);
+  }, []);
+
+  useEffect(() => {
+    const resumed = visible && !wasVisible.current;
+    wasVisible.current = visible;
+    if (!refreshMs || !visible) return;
+    if (resumed) void load({ silent: true });
     /* Real-time cadence for EVERY interval (owner requirement): 500 ms polls
        with a per-poll in-flight guard; the backend's interval/source-aware
        cache keeps upstream polite (250 ms Binance, 1 s Yahoo). */
@@ -539,7 +814,7 @@ export function Chart({
       void load({ silent: true });
     }, cadence);
     return () => window.clearInterval(id);
-  }, [refreshMs, autoRefresh, load, interval]);
+  }, [refreshMs, visible, load, interval]);
 
   /* -- compare overlay data (milestone 3) ------------------------------ */
 
@@ -740,11 +1015,25 @@ export function Chart({
         indicators: instances,
         drawings,
         compareSymbols: compare,
+        showLastPrice,
+        showHighLow,
       },
       undefined,
       layoutScope,
     );
-  }, [symbol, interval, chartType, priceMode, showVolume, instances, drawings, compare, layoutScope]);
+  }, [
+    symbol,
+    interval,
+    chartType,
+    priceMode,
+    showVolume,
+    instances,
+    drawings,
+    compare,
+    showLastPrice,
+    showHighLow,
+    layoutScope,
+  ]);
 
   const resetLayout = useCallback(() => {
     clearLayout(symbol, undefined, layoutScope);
@@ -753,12 +1042,17 @@ export function Chart({
     setChartType(initialType);
     setPriceMode("linear");
     setShowVolume(true);
+    setShowLastPrice(true);
+    setShowHighLow(true);
     setInstances([]);
     setDrawings([]);
+    setSelectedDrawing(null);
+    setContextMenu(null);
     setCompare([]);
     setCompareInput("");
     setDrawTool(null);
-    pendingTrendRef.current = null;
+    setDrawText("");
+    pendingPointsRef.current = [];
     setSettingsFor(null);
     setReplayOn(false);
     setReplayPlaying(false);
@@ -782,6 +1076,7 @@ export function Chart({
       schedule();
     });
     ro.observe(host);
+    if (wrapRef.current) ro.observe(wrapRef.current);
     return () => ro.disconnect();
   }, [schedule]);
 
@@ -801,16 +1096,18 @@ export function Chart({
   /* Esc cancels an active drawing tool — the window listener keeps it working
      even while focus sits on the toolbar button that armed the tool. */
   useEffect(() => {
-    if (!drawTool) return;
+    if (!drawTool && !contextMenu) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        pendingTrendRef.current = null;
+        pendingPointsRef.current = [];
+        cursorPointRef.current = null;
         setDrawTool(null);
+        setContextMenu(null);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [drawTool]);
+  }, [drawTool, contextMenu]);
 
   /* -- interactions -------------------------------------------------- */
 
@@ -843,9 +1140,10 @@ export function Chart({
       } else {
         timeRef.current.zoomAt(x, factor);
       }
+      autoFitPrice();
       schedule();
     },
-    [schedule, viewport],
+    [schedule, viewport, autoFitPrice],
   );
 
   useEffect(() => {
@@ -856,72 +1154,127 @@ export function Chart({
     return () => el.removeEventListener("wheel", handler);
   }, [onWheel]);
 
+  /** Plot rectangle + the live mode-aware mappers (same ones the renderer
+   *  painted with, so hit regions match the pixels). */
+  const plotGeometry = () => {
+    const vp = viewport();
+    const plotW = vp.width - vp.priceAxisWidth;
+    /* Drawings live on the price pane: its bottom edge, not the plot's. */
+    const plotH = mainPaneBottom(vp, separatePaneCount);
+    const mapper = priceMapperFor(priceRef.current, priceMode);
+    const bounds: PixelBounds = { left: 0, right: plotW, top: 0, bottom: plotH };
+    return {
+      plotW,
+      plotH,
+      bounds,
+      toX: (i: number) => timeRef.current.toX(i),
+      toY: (v: number) => mapper.toY(v),
+      toIndex: (x: number) => timeRef.current.toIndex(x),
+      toPrice: (y: number) => mapper.toPrice(y),
+    };
+  };
+
+  /** Topmost drawing under the pointer (last drawn wins), or null. */
+  const drawingAt = (x: number, y: number): Drawing | null => {
+    if (drawings.length === 0) return null;
+    const g = plotGeometry();
+    for (let i = drawings.length - 1; i >= 0; i--) {
+      if (hitTestDrawing(drawings[i], x, y, g.toX, g.toY, DRAW_HIT_TOLERANCE, g.bounds)) {
+        return drawings[i];
+      }
+    }
+    return null;
+  };
+
   const onPointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     const el = canvasRef.current;
     if (!el) return;
+    if (contextMenu) setContextMenu(null);
+    /* Secondary button opens the context menu (onContextMenu) — it must not
+       start a pan or commit a drawing anchor. */
+    if (e.button === 2) return;
     const { x, y } = localXY(e);
-    const vp = viewport();
-    const plotW = vp.width - vp.priceAxisWidth;
-    const plotH = vp.height - vp.timeAxisHeight;
-    const inPlot = x >= 0 && x <= plotW && y >= 0 && y <= plotH;
+    const g = plotGeometry();
+    const inPlot = x >= 0 && x <= g.plotW && y >= 0 && y <= g.plotH;
 
-    /* A draw tool owns the pointer: clicks commit points instead of panning.
-       Hline commits on the first click; trend/fib commit on the second. */
+    /* A draw tool owns the pointer: clicks commit anchors instead of panning.
+       The drawing commits once the tool has all its anchors (1, 2 or 3). */
     if (drawTool) {
       if (inPlot) {
-        const index = timeRef.current.toIndex(x);
-        const price = priceMapperFor(priceRef.current, priceMode).toPrice(y);
-        if (Number.isFinite(index) && Number.isFinite(price)) {
-          if (drawTool === "hline") {
-            setDrawings((prev) => addHline(prev, price));
+        const index = g.toIndex(x);
+        const price = g.toPrice(y);
+        const def = drawToolById(drawTool);
+        if (def && Number.isFinite(index) && Number.isFinite(price)) {
+          const points = [...pendingPointsRef.current, { index, price }];
+          if (points.length >= def.points) {
+            pendingPointsRef.current = [];
+            /* Each anchor is stamped with the time it sits on, so the
+               drawing stays on those candles after a reload, a history
+               page or a timeframe change. */
+            const anchored = stampPoints(points, barsRef.current);
+            setDrawings((prev) => addDrawing(prev, drawTool, anchored, drawText));
           } else {
-            const p1 = pendingTrendRef.current;
-            if (!p1) {
-              pendingTrendRef.current = { index, price };
-            } else {
-              pendingTrendRef.current = null;
-              setDrawings((prev) =>
-                drawTool === "fib"
-                  ? addFib(prev, p1, { index, price })
-                  : addTrend(prev, p1, { index, price }),
-              );
-            }
+            pendingPointsRef.current = points;
+            schedule();
           }
         }
       }
       return;
     }
 
-    /* No tool active: clicking an existing drawing deletes it (documented in
-       the canvas aria-label). Anything else pans as before. */
+    /* No tool active: a press on a drawing selects it and starts a move
+       (an anchor handle of the selected drawing reshapes it instead).
+       Delete / Backspace or the right-click menu removes the selection. */
     if (inPlot && drawings.length > 0) {
-      const mapper = priceMapperFor(priceRef.current, priceMode);
-      const hit = [...drawings]
-        .reverse()
-        .find((d) =>
-          hitTestDrawing(
-            d,
-            x,
-            y,
-            (i) => timeRef.current.toX(i),
-            (v) => mapper.toY(v),
-            DRAW_HIT_TOLERANCE,
-          ),
-        );
+      const selected = drawings.find((d) => d.id === selectedDrawing);
+      const handle = selected
+        ? hitTestHandle(selected, x, y, g.toX, g.toY, DRAW_HIT_TOLERANCE + 2)
+        : 0;
+      const hit = handle && selected ? selected : drawingAt(x, y);
       if (hit) {
-        setDrawings((prev) => removeDrawing(prev, hit.id));
+        setSelectedDrawing(hit.id);
+        dragRef.current = {
+          mode: "drawing",
+          id: hit.id,
+          handle,
+          startX: x,
+          startY: y,
+          origin: hit,
+        };
+        el.setPointerCapture?.(e.pointerId);
+        el.focus?.();
         return;
       }
     }
+    if (selectedDrawing) setSelectedDrawing(null);
 
-    const mode = x > plotW ? "price" : y > plotH ? "time" : "both";
-    dragRef.current = { mode, lastX: x, lastY: y };
+    const mode = x > g.plotW ? "price" : y > g.plotH ? "time" : "both";
+    dragRef.current = { mode, lastX: x, lastY: y, slackY: 0 };
     el.setPointerCapture?.(e.pointerId);
   };
 
   const onPointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     const { x, y } = localXY(e);
     const drag = dragRef.current;
+    if (drag && drag.mode === "drawing") {
+      const g = plotGeometry();
+      const dx = x - drag.startX;
+      const dy = y - drag.startY;
+      const moved =
+        drag.handle === 0
+          ? mapDrawingPoints(drag.origin, (pt) => ({
+              index: g.toIndex(g.toX(pt.index) + dx),
+              price: g.toPrice(g.toY(pt.price) + dy),
+            }))
+          : setDrawingPoint(drag.origin, drag.handle, {
+              index: g.toIndex(x),
+              price: g.toPrice(y),
+            });
+      /* The anchors moved: their remembered times move with them. */
+      const next = stampDrawing(moved, barsRef.current);
+      setDrawings((prev) => prev.map((d) => (d.id === drag.id ? next : d)));
+      return;
+    }
     if (drag) {
       const dx = x - drag.lastX;
       const dy = y - drag.lastY;
@@ -930,11 +1283,29 @@ export function Chart({
       /* Content follows the gesture (TradingView grab behavior): the scales'
          panBy(+d) shifts content by +d px, so the pointer delta maps 1:1 —
          passing -dx here inverted the horizontal pan (user report). */
-      if (drag.mode === "both" || drag.mode === "time") timeRef.current.panBy(dx);
-      if (drag.mode === "both" || drag.mode === "price") {
+      if (drag.mode === "both" || drag.mode === "time") {
+        timeRef.current.panBy(dx);
+        clampPan();
+      }
+      if (drag.mode === "price") {
         priceRef.current.panBy(dy);
         priceTouchedRef.current = true;
+      } else if (drag.mode === "both") {
+        /* The price axis engages only after a deliberate vertical move.
+           Until then the scale keeps fitting itself to the bars in view, so
+           scrolling through history never leaves candles above or below
+           the pane. */
+        if (!priceTouchedRef.current) {
+          drag.slackY += dy;
+          if (Math.abs(drag.slackY) > PRICE_DRAG_SLACK_PX) {
+            priceRef.current.panBy(drag.slackY);
+            priceTouchedRef.current = true;
+          }
+        } else {
+          priceRef.current.panBy(dy);
+        }
       }
+      autoFitPrice();
       schedule();
       return;
     }
@@ -945,16 +1316,50 @@ export function Chart({
       y,
       index: idx >= Math.floor(rng.from) && idx <= Math.ceil(rng.to) ? idx : null,
     };
+    if (drawTool) {
+      const g = plotGeometry();
+      const index = g.toIndex(x);
+      const price = g.toPrice(y);
+      cursorPointRef.current =
+        x <= g.plotW && y <= g.plotH && Number.isFinite(index) && Number.isFinite(price)
+          ? { index, price }
+          : null;
+    }
     schedule();
   };
 
   const onPointerUp = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     dragRef.current = null;
-    canvasRef.current?.releasePointerCapture?.(e.pointerId);
+    /* Release only a capture this canvas actually holds: a tool click never
+       captured, and releasing an unknown pointer id throws NotFoundError. */
+    const el = canvasRef.current;
+    if (el?.hasPointerCapture?.(e.pointerId)) el.releasePointerCapture(e.pointerId);
+  };
+
+  /** Right-click: a menu anchored at the cursor price (drawing-aware). */
+  const onContextMenu = (e: ReactMouseEvent<HTMLCanvasElement>) => {
+    e.preventDefault();
+    if (drawTool) {
+      /* right-click cancels the gesture in progress, like Esc */
+      pendingPointsRef.current = [];
+      cursorPointRef.current = null;
+      setDrawTool(null);
+      return;
+    }
+    const { x, y } = localXY(e);
+    const g = plotGeometry();
+    if (x < 0 || x > g.plotW || y < 0 || y > g.plotH) return;
+    const price = g.toPrice(y);
+    const index = g.toIndex(x);
+    if (!Number.isFinite(price) || !Number.isFinite(index)) return;
+    const hit = drawingAt(x, y);
+    if (hit) setSelectedDrawing(hit.id);
+    setContextMenu({ x, y, price, index, drawingId: hit?.id ?? null });
   };
 
   const onPointerLeave = () => {
     crosshairRef.current = null;
+    cursorPointRef.current = null;
     schedule();
   };
 
@@ -966,9 +1371,11 @@ export function Chart({
     const step = e.shiftKey ? 40 : 8;
     if (e.key === "ArrowLeft") {
       timeRef.current.panBy(step);
+      clampPan();
       e.preventDefault();
     } else if (e.key === "ArrowRight") {
       timeRef.current.panBy(-step);
+      clampPan();
       e.preventDefault();
     } else if (e.key === "ArrowUp") {
       priceRef.current.panBy(step);
@@ -984,7 +1391,14 @@ export function Chart({
     } else if (e.key === "-") {
       timeRef.current.zoomAt(viewport().width / 2, 1 / 1.2);
       e.preventDefault();
+    } else if ((e.key === "Delete" || e.key === "Backspace") && selectedDrawing) {
+      setDrawings((prev) => removeDrawing(prev, selectedDrawing));
+      setSelectedDrawing(null);
+      e.preventDefault();
+    } else if (e.key === "Escape" && selectedDrawing) {
+      setSelectedDrawing(null);
     }
+    autoFitPrice();
     schedule();
   };
 
@@ -1020,12 +1434,42 @@ export function Chart({
     );
 
   /** Arm/disarm a drawing tool; starting one cancels any pending point. */
-  const toggleTool = (tool: "hline" | "trend" | "fib") => {
-    pendingTrendRef.current = null;
+  const toggleTool = (tool: DrawingKind) => {
+    pendingPointsRef.current = [];
+    cursorPointRef.current = null;
+    setSelectedDrawing(null);
     setDrawTool((cur) => (cur === tool ? null : tool));
     setTfOpen(false);
     setTypeOpen(false);
+    setDrawMenuOpen(false);
+    setViewMenuOpen(false);
   };
+
+  /** Jump to the newest bar keeping the current zoom (span preserved). */
+  const scrollToLatest = () => {
+    const last = barsRef.current.length - 1;
+    if (last < 0) return;
+    const r = timeRef.current.range();
+    timeRef.current.setRange(last - (r.to - r.from), last);
+    priceTouchedRef.current = false;
+    fitPriceToVisible(
+      priceRef.current,
+      barsRef.current,
+      timeRef.current,
+      0.08,
+      replayOn ? replayIdxRef.current : undefined,
+    );
+    schedule();
+  };
+
+  const zoomBy = (factor: number) => {
+    const vp = viewport();
+    timeRef.current.zoomAt((vp.width - vp.priceAxisWidth) / 2, factor);
+    autoFitPrice();
+    schedule();
+  };
+
+  const activeTool = drawTool ? drawToolById(drawTool) : undefined;
 
   /* -- compare + alert handlers ---------------------------------------- */
 
@@ -1036,14 +1480,18 @@ export function Chart({
     setCompareInput("");
   };
 
-  const removeCompare = (s: string) =>
-    setCompare((prev) => prev.filter((x) => x !== s));
+  const removeCompare = (s: string) => setCompare((prev) => prev.filter((x) => x !== s));
 
   const settingsResult = useMemo(
-    () => (settingsInstance && settingsDef ? settingsDef.compute(bars, settingsInstance.params) : null),
+    () =>
+      settingsInstance && settingsDef
+        ? settingsDef.compute(bars, settingsInstance.params)
+        : null,
     [settingsInstance, settingsDef, bars],
   );
-  const settingsRules = alertRules.filter((r) => r.instanceId === (settingsInstance?.id ?? ""));
+  const settingsRules = alertRules.filter(
+    (r) => r.instanceId === (settingsInstance?.id ?? ""),
+  );
 
   const addAlertRule = () => {
     if (!settingsInstance || !settingsResult) return;
@@ -1051,7 +1499,7 @@ export function Chart({
     if (!plot) return;
     const levels = settingsResult.levels ?? [];
     const fallback =
-      levels.length > 0 ? levels[levels.length - 1] : lastFinite(plot.data) ?? 0;
+      levels.length > 0 ? levels[levels.length - 1] : (lastFinite(plot.data) ?? 0);
     setAlertRules((prev) => [
       ...prev,
       {
@@ -1076,7 +1524,8 @@ export function Chart({
     const q = foldSearchText(pickerQuery.trim());
     const list = q
       ? INDICATORS.filter(
-          (d) => foldSearchText(d.name).includes(q) || foldSearchText(d.category).includes(q),
+          (d) =>
+            foldSearchText(d.name).includes(q) || foldSearchText(d.category).includes(q),
         )
       : INDICATORS;
     const byCat = new Map<string, IndicatorDef[]>();
@@ -1115,40 +1564,46 @@ export function Chart({
             {tf?.label ?? interval.toUpperCase()} <span aria-hidden>▾</span>
           </button>
           {tfOpen && (
-            <div className="sm-chart__menu sm-chart__menu--tf" role="listbox" aria-label="Timeframe">
-              {(["seconds", "minutes", "hours", "days", "weeks", "months"] as const).map((group) => (
-                <div key={group} className="sm-chart__menu-group">
-                  <span className="sm-chart__menu-title">{group}</span>
-                  <div className="sm-chart__menu-grid">
-                    {TIMEFRAMES.filter((t) => t.group === group).map((t) => {
-                      const unsupported = !!source && !intervalSupported(source, t.id);
-                      return (
-                        <button
-                          key={t.id}
-                          type="button"
-                          role="option"
-                          aria-selected={t.id === interval}
-                          disabled={unsupported}
-                          title={
-                            unsupported
-                              ? `${t.label} bars are not available for ${source} instruments`
-                              : undefined
-                          }
-                          className={`sm-chart__menu-item${t.id === interval ? " is-active" : ""}${
-                            unsupported ? " is-disabled" : ""
-                          }`}
-                          onClick={() => {
-                            setInterval(t.id);
-                            setTfOpen(false);
-                          }}
-                        >
-                          {t.label}
-                        </button>
-                      );
-                    })}
+            <div
+              className="sm-chart__menu sm-chart__menu--tf"
+              role="listbox"
+              aria-label="Timeframe"
+            >
+              {(["seconds", "minutes", "hours", "days", "weeks", "months"] as const).map(
+                (group) => (
+                  <div key={group} className="sm-chart__menu-group">
+                    <span className="sm-chart__menu-title">{group}</span>
+                    <div className="sm-chart__menu-grid">
+                      {TIMEFRAMES.filter((t) => t.group === group).map((t) => {
+                        const unsupported = !!source && !intervalSupported(source, t.id);
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            role="option"
+                            aria-selected={t.id === interval}
+                            disabled={unsupported}
+                            title={
+                              unsupported
+                                ? `${t.label} bars are not available for ${source} instruments`
+                                : undefined
+                            }
+                            className={`sm-chart__menu-item${t.id === interval ? " is-active" : ""}${
+                              unsupported ? " is-disabled" : ""
+                            }`}
+                            onClick={() => {
+                              setInterval(t.id);
+                              setTfOpen(false);
+                            }}
+                          >
+                            {t.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
-              ))}
+                ),
+              )}
             </div>
           )}
         </div>
@@ -1168,7 +1623,11 @@ export function Chart({
             <span aria-hidden>▾</span>
           </button>
           {typeOpen && (
-            <div className="sm-chart__menu sm-chart__menu--type" role="listbox" aria-label="Chart type">
+            <div
+              className="sm-chart__menu sm-chart__menu--type"
+              role="listbox"
+              aria-label="Chart type"
+            >
               {CHART_TYPES.map((c) => (
                 <button
                   key={c.id}
@@ -1268,6 +1727,75 @@ export function Chart({
           >
             FIB
           </button>
+          <button
+            type="button"
+            className={`sm-chart__btn${
+              activeTool && !["hline", "trend", "fib"].includes(activeTool.id)
+                ? " is-active"
+                : ""
+            }`}
+            data-testid="sm-chart-draw-menu"
+            aria-haspopup="menu"
+            aria-expanded={drawMenuOpen}
+            title="All drawing tools"
+            onClick={() => {
+              setDrawMenuOpen((v) => !v);
+              setViewMenuOpen(false);
+              setTfOpen(false);
+              setTypeOpen(false);
+            }}
+          >
+            {activeTool && !["hline", "trend", "fib"].includes(activeTool.id)
+              ? `${activeTool.glyph} ${activeTool.label}`
+              : "Draw"}{" "}
+            <span aria-hidden>▾</span>
+          </button>
+          {drawMenuOpen && (
+            <div
+              className="sm-chart__menu sm-chart__menu--type sm-chart__menu--draw"
+              role="menu"
+              aria-label="Drawing tools"
+            >
+              {drawToolGroups().map(({ group, tools }) => (
+                <div key={group} className="sm-chart__menu-group">
+                  <span className="sm-chart__menu-title">{group}</span>
+                  {tools.map((tool) => (
+                    <button
+                      key={tool.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={drawTool === tool.id}
+                      data-testid={`sm-chart-draw-item-${tool.id}`}
+                      className={`sm-chart__menu-item${drawTool === tool.id ? " is-active" : ""}`}
+                      title={`${tool.label} — ${tool.hint}; Esc cancels`}
+                      onClick={() => toggleTool(tool.id)}
+                    >
+                      <span className="sm-chart__menu-glyph" aria-hidden>
+                        {tool.glyph}
+                      </span>
+                      {tool.label}
+                    </button>
+                  ))}
+                </div>
+              ))}
+              <div className="sm-chart__menu-group">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="sm-chart__menu-item"
+                  data-testid="sm-chart-draw-clear"
+                  disabled={drawings.length === 0}
+                  onClick={() => {
+                    setDrawings([]);
+                    setSelectedDrawing(null);
+                    setDrawMenuOpen(false);
+                  }}
+                >
+                  Clear all drawings ({drawings.length})
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="sm-chart__seg sm-chart__compare">
@@ -1348,18 +1876,128 @@ export function Chart({
           Fit
         </button>
 
-        <button
-          type="button"
-          className={`sm-chart__btn${autoRefresh ? " is-active" : ""}`}
-          aria-pressed={autoRefresh}
-          onClick={() => setAutoRefresh((v) => !v)}
-          title="Auto refresh"
+        <div className="sm-chart__seg" role="group" aria-label="Navigation">
+          <button
+            type="button"
+            className="sm-chart__btn"
+            data-testid="sm-chart-latest"
+            title="Scroll to the newest bar"
+            onClick={scrollToLatest}
+          >
+            ⇥ Latest
+          </button>
+          <button
+            type="button"
+            className="sm-chart__btn sm-chart__btn--tool"
+            data-testid="sm-chart-zoom-in"
+            aria-label="Zoom in"
+            title="Zoom in (+)"
+            onClick={() => zoomBy(ZOOM_STEP)}
+          >
+            +
+          </button>
+          <button
+            type="button"
+            className="sm-chart__btn sm-chart__btn--tool"
+            data-testid="sm-chart-zoom-out"
+            aria-label="Zoom out"
+            title="Zoom out (−)"
+            onClick={() => zoomBy(1 / ZOOM_STEP)}
+          >
+            −
+          </button>
+        </div>
+
+        <div className="sm-chart__seg">
+          <button
+            type="button"
+            className="sm-chart__btn"
+            data-testid="sm-chart-view-menu"
+            aria-haspopup="menu"
+            aria-expanded={viewMenuOpen}
+            title="Price marks and clean-up"
+            onClick={() => {
+              setViewMenuOpen((v) => !v);
+              setDrawMenuOpen(false);
+              setTfOpen(false);
+              setTypeOpen(false);
+            }}
+          >
+            View <span aria-hidden>▾</span>
+          </button>
+          {viewMenuOpen && (
+            <div
+              className="sm-chart__menu sm-chart__menu--type sm-chart__menu--view"
+              role="menu"
+              aria-label="View options"
+            >
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={showLastPrice}
+                data-testid="sm-chart-toggle-last-price"
+                className={`sm-chart__menu-item${showLastPrice ? " is-active" : ""}`}
+                onClick={() => setShowLastPrice((v) => !v)}
+              >
+                {showLastPrice ? "✓ " : ""}Last price line
+              </button>
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={showHighLow}
+                data-testid="sm-chart-toggle-high-low"
+                className={`sm-chart__menu-item${showHighLow ? " is-active" : ""}`}
+                onClick={() => setShowHighLow((v) => !v)}
+              >
+                {showHighLow ? "✓ " : ""}High / low marks
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="sm-chart-clear-indicators"
+                className="sm-chart__menu-item"
+                disabled={instances.length === 0}
+                onClick={() => {
+                  setInstances([]);
+                  setAlertRules([]);
+                  setSettingsFor(null);
+                  setViewMenuOpen(false);
+                }}
+              >
+                Clear all indicators ({instances.length})
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="sm-chart-clear-drawings"
+                className="sm-chart__menu-item"
+                disabled={drawings.length === 0}
+                onClick={() => {
+                  setDrawings([]);
+                  setSelectedDrawing(null);
+                  setViewMenuOpen(false);
+                }}
+              >
+                Clear all drawings ({drawings.length})
+              </button>
+            </div>
+          )}
+        </div>
+
+        <span
+          className="sm-chart__btn is-active"
+          role="status"
+          title="Automatic live updates"
         >
-          {autoRefresh ? "LIVE" : "PAUSED"}
-        </button>
+          LIVE
+        </span>
 
         <div className="sm-chart__spacer" />
-        {loading && <Pill tone="muted" variant="soft" withDot={false}>loading…</Pill>}
+        {loading && (
+          <Pill tone="muted" variant="soft" withDot={false}>
+            loading…
+          </Pill>
+        )}
         {source && (
           <Pill tone="muted" variant="soft" withDot={false}>
             {source}
@@ -1492,17 +2130,27 @@ export function Chart({
               </div>
             ))}
             {pickerResults.length === 0 && (
-              <div className="sm-chart__picker-empty">No indicators match “{pickerQuery}”.</div>
+              <div className="sm-chart__picker-empty">
+                No indicators match “{pickerQuery}”.
+              </div>
             )}
           </div>
-          <button type="button" className="sm-chart__btn sm-chart__picker-close" onClick={() => setPickerOpen(false)}>
+          <button
+            type="button"
+            className="sm-chart__btn sm-chart__picker-close"
+            onClick={() => setPickerOpen(false)}
+          >
             Done
           </button>
         </div>
       )}
 
       {settingsInstance && settingsDef && (
-        <div className="sm-chart__settings" role="dialog" aria-label={`${settingsDef.name} settings`}>
+        <div
+          className="sm-chart__settings"
+          role="dialog"
+          aria-label={`${settingsDef.name} settings`}
+        >
           <div className="sm-chart__settings-head">
             <strong>{settingsDef.name}</strong>
             <button
@@ -1568,7 +2216,9 @@ export function Chart({
                   value={rule.plotKey}
                   aria-label="Alert plot"
                   onChange={(e) => {
-                    const plot = settingsResult?.plots.find((p) => p.key === e.target.value);
+                    const plot = settingsResult?.plots.find(
+                      (p) => p.key === e.target.value,
+                    );
                     setAlertRule(rule.id, {
                       plotKey: e.target.value,
                       plotLabel: plot?.label ?? e.target.value,
@@ -1627,6 +2277,7 @@ export function Chart({
       )}
 
       <div
+        ref={wrapRef}
         className="sm-chart__canvas-wrap"
         style={fill ? { flex: 1, minHeight: 0 } : { height }}
       >
@@ -1637,20 +2288,174 @@ export function Chart({
           role="img"
           aria-label={`Price chart for ${symbol}, ${tf?.label ?? interval}, ${chartType}, ${
             priceMode === "percent" ? "percent scale" : `${priceMode} scale`
-          }${drawTool ? `; ${drawTool} tool active — Esc cancels` : ""}${
+          }${drawTool ? `; ${activeTool?.label ?? drawTool} tool active — Esc cancels` : ""}${
             replayOn ? "; bar replay active — loaded window only" : ""
-          }. Click a drawing to delete it when no drawing tool is active.`}
+          }. Click a drawing to select it, drag to move it, press Delete to remove it; right-click for the chart menu.`}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
           onPointerLeave={onPointerLeave}
           onDoubleClick={onDoubleClick}
           onKeyDown={onKeyDown}
+          onContextMenu={onContextMenu}
         />
+        {contextMenu && (
+          <div
+            className="sm-chart__context"
+            role="menu"
+            aria-label="Chart menu"
+            data-testid="sm-chart-context-menu"
+            style={{ left: contextMenu.x, top: contextMenu.y }}
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <span className="sm-chart__menu-title">{fmtMenuPrice(contextMenu.price)}</span>
+            {contextMenu.drawingId && (
+              <button
+                type="button"
+                role="menuitem"
+                className="sm-chart__menu-item"
+                data-testid="sm-chart-context-delete"
+                onClick={() => {
+                  const id = contextMenu.drawingId as string;
+                  setDrawings((prev) => removeDrawing(prev, id));
+                  setSelectedDrawing(null);
+                  setContextMenu(null);
+                }}
+              >
+                Delete drawing
+              </button>
+            )}
+            {onTradeAtPrice && (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="sm-chart__menu-item sm-chart__menu-item--buy"
+                  data-testid="sm-chart-context-buy"
+                  onClick={() => {
+                    onTradeAtPrice("buy", contextMenu.price);
+                    setContextMenu(null);
+                  }}
+                >
+                  Buy @ {fmtMenuPrice(contextMenu.price)}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="sm-chart__menu-item sm-chart__menu-item--sell"
+                  data-testid="sm-chart-context-sell"
+                  onClick={() => {
+                    onTradeAtPrice("sell", contextMenu.price);
+                    setContextMenu(null);
+                  }}
+                >
+                  Sell @ {fmtMenuPrice(contextMenu.price)}
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              role="menuitem"
+              className="sm-chart__menu-item"
+              data-testid="sm-chart-context-hline"
+              onClick={() => {
+                setDrawings((prev) =>
+                  addDrawing(prev, "hline", [
+                    { index: contextMenu.index, price: contextMenu.price },
+                  ]),
+                );
+                setContextMenu(null);
+              }}
+            >
+              Horizontal line here
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="sm-chart__menu-item"
+              data-testid="sm-chart-context-vline"
+              onClick={() => {
+                setDrawings((prev) =>
+                  addDrawing(
+                    prev,
+                    "vline",
+                    stampPoints(
+                      [{ index: contextMenu.index, price: contextMenu.price }],
+                      barsRef.current,
+                    ),
+                  ),
+                );
+                setContextMenu(null);
+              }}
+            >
+              Vertical line here
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="sm-chart__menu-item"
+              data-testid="sm-chart-context-copy"
+              onClick={() => {
+                const ok = copyTextToClipboard(String(contextMenu.price));
+                if (ok) toast.info("Price copied", fmtMenuPrice(contextMenu.price));
+                setContextMenu(null);
+              }}
+            >
+              Copy price
+            </button>
+            {onAddToWatchlist && (
+              <button
+                type="button"
+                role="menuitem"
+                className="sm-chart__menu-item"
+                data-testid="sm-chart-context-watch"
+                onClick={() => {
+                  onAddToWatchlist(symbol);
+                  setContextMenu(null);
+                }}
+              >
+                Add {symbol.toUpperCase()} to watchlist
+              </button>
+            )}
+            <button
+              type="button"
+              role="menuitem"
+              className="sm-chart__menu-item"
+              onClick={() => {
+                scrollToLatest();
+                setContextMenu(null);
+              }}
+            >
+              Scroll to latest
+            </button>
+          </div>
+        )}
+        {activeTool && !compact && (
+          /* Overlay (not a toolbar row): arming a tool must not reflow the
+             toolbar and slide the canvas out from under the pointer. */
+          <div className="sm-chart__tool-strip">
+            <span data-testid="sm-chart-tool-hint" role="status">
+              {activeTool.label} — {activeTool.hint} · Esc cancels
+            </span>
+            {activeTool.needsText && (
+              <input
+                value={drawText}
+                onChange={(e) => setDrawText(e.target.value.slice(0, DRAWING_TEXT_MAX))}
+                placeholder={activeTool.id === "note" ? "Note text…" : "Tag label…"}
+                aria-label={`${activeTool.label} text`}
+                data-testid="sm-chart-draw-text"
+                className="sm-chart__compare-input sm-chart__draw-text"
+                spellCheck={false}
+              />
+            )}
+          </div>
+        )}
         {bars.length === 0 && !loading && (
           <div className="sm-chart__empty" role="status">
             <strong>No bars</strong>
-            <span>{fetchError ?? reason ?? "The provider returned no data for this interval."}</span>
+            <span>
+              {fetchError ?? reason ?? "The provider returned no data for this interval."}
+            </span>
           </div>
         )}
         {alertLog.length > 0 && (

@@ -13,6 +13,7 @@ import type {
   Bar,
   CrosshairState,
   IndicatorResult,
+  PositionLine,
   PriceMode,
   RenderInput,
   ThemePalette,
@@ -20,8 +21,8 @@ import type {
   PriceScale,
   Viewport,
 } from "./types";
-import type { Drawing } from "./drawings";
-import { fibLevels } from "./drawings";
+import type { Drawing, DrawingShape, PixelBounds } from "./drawings";
+import { drawingHandles, drawingShapes } from "./drawings";
 
 /* ── palette ────────────────────────────────────────────────────────── */
 
@@ -107,11 +108,10 @@ export function percentFromBase(v: number, base: number): number {
  * a fake line. Values before `firstIndex` are still computed once the base
  * is known (the visible window clips them anyway).
  */
-export function normalizeCompareSeries(
-  bars: Bar[],
-  firstIndex: number,
-): (number | null)[] {
-  const out: (number | null)[] = new Array(Array.isArray(bars) ? bars.length : 0).fill(null);
+export function normalizeCompareSeries(bars: Bar[], firstIndex: number): (number | null)[] {
+  const out: (number | null)[] = new Array(Array.isArray(bars) ? bars.length : 0).fill(
+    null,
+  );
   if (!Array.isArray(bars) || bars.length === 0) return out;
   const start = Number.isFinite(firstIndex) ? Math.max(0, Math.floor(firstIndex)) : 0;
   let base: number | null = null;
@@ -125,7 +125,8 @@ export function normalizeCompareSeries(
   if (base === null) return out;
   for (let i = 0; i < bars.length; i++) {
     const c = bars[i]?.c;
-    if (typeof c === "number" && Number.isFinite(c) && c !== 0) out[i] = percentFromBase(c, base);
+    if (typeof c === "number" && Number.isFinite(c) && c !== 0)
+      out[i] = percentFromBase(c, base);
   }
   return out;
 }
@@ -168,7 +169,12 @@ export function priceMapperFor(price: PriceScale, mode: PriceMode = "linear"): P
   };
   if (mode !== "log") return linear;
   const r = price.range();
-  if (!(r.min > 0) || !Number.isFinite(r.min) || !Number.isFinite(r.max) || !(r.max > r.min)) {
+  if (
+    !(r.min > 0) ||
+    !Number.isFinite(r.min) ||
+    !Number.isFinite(r.max) ||
+    !(r.max > r.min)
+  ) {
     return linear;
   }
   const yBottom = price.toY(r.min);
@@ -176,7 +182,12 @@ export function priceMapperFor(price: PriceScale, mode: PriceMode = "linear"): P
   const lmin = Math.log10(r.min);
   const lmax = Math.log10(r.max);
   const lspan = lmax - lmin;
-  if (!Number.isFinite(yBottom) || !Number.isFinite(yTop) || yBottom === yTop || !(lspan > 0)) {
+  if (
+    !Number.isFinite(yBottom) ||
+    !Number.isFinite(yTop) ||
+    yBottom === yTop ||
+    !(lspan > 0)
+  ) {
     return linear;
   }
   return {
@@ -216,7 +227,20 @@ function fmtTime(tMs: number, spanMs: number, stepMs: number): string {
   const d = new Date(tMs);
   const p2 = (n: number) => String(n).padStart(2, "0");
   const time = `${p2(d.getHours())}:${p2(d.getMinutes())}`;
-  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const months = [
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+  ];
   const dateLabel = `${d.getDate()} ${months[d.getMonth()]}`;
   if (spanMs <= 5 * 60_000) return `${time}:${p2(d.getSeconds())}`;
   /* Label granularity follows the TICK STEP (not the whole span), so
@@ -261,15 +285,29 @@ function layout(vp: Viewport, separateCount: number): PaneLayout {
   const plotW = Math.max(10, vp.width - vp.priceAxisWidth);
   const plotH = Math.max(10, vp.height - vp.timeAxisHeight);
   const paneH =
-    separateCount === 0
-      ? 0
-      : Math.max(52, Math.min(120, (plotH * 0.42) / separateCount));
+    separateCount === 0 ? 0 : Math.max(52, Math.min(120, (plotH * 0.42) / separateCount));
   const mainBottom = plotH - paneH * separateCount;
   const panes: { top: number; bottom: number }[] = [{ top: 0, bottom: mainBottom }];
   for (let i = 0; i < separateCount; i++) {
     panes.push({ top: mainBottom + i * paneH, bottom: mainBottom + (i + 1) * paneH });
   }
   return { panes, plotW, priceTop: 0, priceBottom: mainBottom, timeTop: plotH };
+}
+
+/**
+ * Viewport the PRICE scale must map into: the main pane only. Separate
+ * indicator panes take their height from the bottom of the plot, so a price
+ * scale left on the full plot height would paint candles straight through
+ * the oscillator panes. The shell uses the same viewport for its pointer
+ * math, so a click maps to the price that is painted under it.
+ */
+export function priceViewportFor(vp: Viewport, separateCount: number): Viewport {
+  return { ...vp, height: layout(vp, separateCount).priceBottom + vp.timeAxisHeight };
+}
+
+/** Bottom edge (px) of the main price pane for `separateCount` open panes. */
+export function mainPaneBottom(vp: Viewport, separateCount: number): number {
+  return layout(vp, separateCount).priceBottom;
 }
 
 /** Pane-local numeric range across every finite plot value. */
@@ -297,7 +335,12 @@ function resultRange(result: IndicatorResult): { min: number; max: number } | nu
   return { min: min - pad, max: max + pad };
 }
 
-function paneY(value: number, range: { min: number; max: number }, top: number, bottom: number): number {
+function paneY(
+  value: number,
+  range: { min: number; max: number },
+  top: number,
+  bottom: number,
+): number {
   const span = range.max - range.min || 1;
   return bottom - ((value - range.min) / span) * (bottom - top);
 }
@@ -356,109 +399,80 @@ interface DrawingPaintCtx {
   axisLabel: (v: number) => string;
 }
 
-/** Hlines: dashed across the plot + an axis tag; trendlines: 2 px line with
- *  round handles. Lines are clipped to the main pane; tags live in the
- *  gutter. Unmappable values (e.g. non-positive price in log mode) skip. */
+/**
+ * Paint user drawings from the shared pixel geometry (`drawingShapes`), so
+ * the painted outline is exactly what the hit test measures. Lines are
+ * clipped to the main pane; hline / tag price tags live in the gutter.
+ * The selected drawing gets emphasised anchor handles and a heavier stroke;
+ * the in-progress preview is painted translucent. Unmappable values (e.g. a
+ * non-positive price in log mode) produce no shapes and are skipped.
+ */
 function drawDrawings(
   ctx: CanvasRenderingContext2D,
   drawings: Drawing[] | undefined,
   d: DrawingPaintCtx,
+  opts: { selectedId?: string | null; pending?: Drawing | null } = {},
 ): void {
-  if (!drawings || drawings.length === 0) return;
+  const list: { drawing: Drawing; ghost: boolean }[] = (drawings ?? []).map((drawing) => ({
+    drawing,
+    ghost: false,
+  }));
+  if (opts.pending) list.push({ drawing: opts.pending, ghost: true });
+  if (list.length === 0) return;
+  const bounds: PixelBounds = {
+    left: 0,
+    right: d.plotW,
+    top: d.pane.top,
+    bottom: d.pane.bottom,
+  };
+  const toX = (i: number) => d.time.toX(i);
+  const toY = (v: number) => d.pm.toY(v);
   const tags: { y: number; label: string }[] = [];
   ctx.save();
   ctx.beginPath();
   ctx.rect(0, d.pane.top, d.plotW, d.pane.bottom - d.pane.top);
   ctx.clip();
-  for (const drawing of drawings) {
-    if (drawing.kind === "hline") {
-      if (typeof drawing.price !== "number") continue;
-      const y = d.pm.toY(drawing.price);
-      if (!Number.isFinite(y) || y < d.pane.top || y > d.pane.bottom) continue;
-      const yy = Math.round(y) + 0.5;
-      ctx.save();
-      ctx.setLineDash([5, 4]);
-      ctx.strokeStyle = withAlpha(d.palette.accent, 0.85);
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(0, yy);
-      ctx.lineTo(d.plotW, yy);
-      ctx.stroke();
-      ctx.restore();
-      tags.push({ y: yy, label: d.axisLabel(drawing.price) });
-      continue;
+  for (const { drawing, ghost } of list) {
+    const shapes = drawingShapes(drawing, toX, toY, bounds);
+    if (shapes.length === 0) continue;
+    const selected = !ghost && opts.selectedId === drawing.id;
+    const alpha = ghost ? 0.55 : 1;
+    const thin =
+      drawing.kind === "hline" || drawing.kind === "vline" || drawing.kind === "fib";
+    const mainW = (thin ? 1 : 2) + (selected ? 0.75 : 0);
+    for (const shape of shapes) {
+      paintShape(ctx, shape, d.palette, alpha, mainW);
     }
-    if (drawing.kind === "trend") {
-      const { p1, p2 } = drawing;
-      if (!p1 || !p2) continue;
-      const x1 = d.time.toX(p1.index);
-      const y1 = d.pm.toY(p1.price);
-      const x2 = d.time.toX(p2.index);
-      const y2 = d.pm.toY(p2.price);
-      if (![x1, y1, x2, y2].every(Number.isFinite)) continue;
-      ctx.setLineDash([]);
-      ctx.strokeStyle = d.palette.accent;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(x1, y1);
-      ctx.lineTo(x2, y2);
-      ctx.stroke();
-      for (const [hx, hy] of [
-        [x1, y1],
-        [x2, y2],
-      ] as const) {
+    /* anchor handles: the grab affordance on every anchored drawing,
+       filled when the drawing is selected */
+    if (!ghost) {
+      for (const [hx, hy] of drawingHandles(drawing, toX, toY)) {
+        ctx.setLineDash([]);
         ctx.beginPath();
-        ctx.arc(hx, hy, 3.5, 0, Math.PI * 2);
-        ctx.fillStyle = d.palette.background;
+        ctx.arc(hx, hy, selected ? 4.5 : 3.5, 0, Math.PI * 2);
+        ctx.fillStyle = selected ? d.palette.accent : d.palette.background;
         ctx.fill();
-        ctx.strokeStyle = d.palette.accent;
+        ctx.strokeStyle = selected ? d.palette.textPrimary : d.palette.accent;
         ctx.lineWidth = 1.5;
         ctx.stroke();
       }
-      continue;
     }
-    if (drawing.kind === "fib") {
-      const { p1, p2 } = drawing;
-      if (!p1 || !p2) continue;
-      const x1 = d.time.toX(p1.index);
-      const x2 = d.time.toX(p2.index);
-      const levels = fibLevels(p1.price, p2.price);
-      if (!Number.isFinite(x1) || !Number.isFinite(x2) || levels.length === 0) continue;
-      const loX = Math.min(x1, x2);
-      const hiX = Math.max(x1, x2);
-      ctx.setLineDash([]);
-      ctx.lineWidth = 1;
-      for (const { ratio, price } of levels) {
-        const y = d.pm.toY(price);
-        if (!Number.isFinite(y)) continue;
-        const yy = Math.round(y) + 0.5;
-        ctx.strokeStyle = withAlpha(d.palette.accent, ratio === 0 || ratio === 1 ? 0.9 : 0.55);
-        ctx.beginPath();
-        ctx.moveTo(loX, yy);
-        ctx.lineTo(hiX, yy);
-        ctx.stroke();
-        ctx.fillStyle = withAlpha(d.palette.accent, 0.95);
-        ctx.textAlign = "left";
-        ctx.fillText(`${(ratio * 100).toFixed(1)}% ${fmtPrice(price)}`, hiX + 4, yy);
-      }
-      /* anchor handles mirror the trendline affordance */
-      for (const [hx, hy] of [
-        [x1, d.pm.toY(p1.price)],
-        [x2, d.pm.toY(p2.price)],
-      ] as const) {
-        if (!Number.isFinite(hx) || !Number.isFinite(hy)) continue;
-        ctx.beginPath();
-        ctx.arc(hx, hy, 3.5, 0, Math.PI * 2);
-        ctx.fillStyle = d.palette.background;
-        ctx.fill();
-        ctx.strokeStyle = d.palette.accent;
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
+    const tagPrice =
+      drawing.kind === "hline"
+        ? drawing.price
+        : drawing.kind === "tag"
+          ? drawing.p1?.price
+          : undefined;
+    if (typeof tagPrice === "number") {
+      const y = d.pm.toY(tagPrice);
+      if (Number.isFinite(y) && y >= d.pane.top && y <= d.pane.bottom) {
+        tags.push({ y: Math.round(y) + 0.5, label: d.axisLabel(tagPrice) });
       }
     }
   }
   ctx.restore();
 
+  ctx.setLineDash([]);
   for (const tag of tags) {
     ctx.fillStyle = d.palette.accent;
     ctx.fillRect(d.plotW + 1, tag.y - 8, Math.max(0, d.axisWidth - 2), 16);
@@ -468,8 +482,238 @@ function drawDrawings(
   }
 }
 
+function paintShape(
+  ctx: CanvasRenderingContext2D,
+  shape: DrawingShape,
+  palette: ThemePalette,
+  alpha: number,
+  mainW: number,
+): void {
+  if (shape.type === "segment") {
+    const minor = shape.weight === "minor";
+    const horizontal = shape.y1 === shape.y2;
+    const vertical = shape.x1 === shape.x2;
+    const fx = (v: number) => (vertical ? Math.round(v) + 0.5 : v);
+    const fy = (v: number) => (horizontal ? Math.round(v) + 0.5 : v);
+    ctx.save();
+    ctx.setLineDash(shape.dashed ? [5, 4] : []);
+    ctx.strokeStyle = withAlpha(
+      palette.accent,
+      (minor ? 0.55 : shape.dashed ? 0.85 : 1) * alpha,
+    );
+    ctx.lineWidth = minor ? 1 : mainW;
+    ctx.beginPath();
+    ctx.moveTo(fx(shape.x1), fy(shape.y1));
+    ctx.lineTo(fx(shape.x2), fy(shape.y2));
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+  if (shape.type === "polygon") {
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    shape.points.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
+    ctx.closePath();
+    ctx.fillStyle = withAlpha(palette.accent, 0.1 * alpha);
+    ctx.fill();
+    ctx.strokeStyle = withAlpha(palette.accent, alpha);
+    ctx.lineWidth = Math.min(mainW, 1.5);
+    ctx.stroke();
+    return;
+  }
+  if (shape.type === "circle") {
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.arc(shape.cx, shape.cy, shape.r, 0, Math.PI * 2);
+    ctx.fillStyle = withAlpha(palette.accent, 0.1 * alpha);
+    ctx.fill();
+    ctx.strokeStyle = withAlpha(palette.accent, alpha);
+    ctx.lineWidth = Math.min(mainW, 1.5);
+    ctx.stroke();
+    return;
+  }
+  if (shape.type === "marker") {
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.arc(shape.x, shape.y, 3, 0, Math.PI * 2);
+    ctx.fillStyle = withAlpha(palette.accent, alpha);
+    ctx.fill();
+    return;
+  }
+  /* label */
+  ctx.textAlign = shape.align;
+  if (shape.boxed) {
+    const w = ctx.measureText(shape.text).width + 10;
+    const x0 =
+      shape.align === "center"
+        ? shape.x - w / 2
+        : shape.align === "right"
+          ? shape.x - w
+          : shape.x;
+    ctx.fillStyle = withAlpha(palette.accent, alpha);
+    ctx.fillRect(x0, shape.y - 8, w, 16);
+    ctx.fillStyle = palette.background;
+    ctx.fillText(shape.text, shape.x, shape.y);
+    ctx.textAlign = "left";
+    return;
+  }
+  ctx.fillStyle = withAlpha(palette.accent, 0.95 * alpha);
+  ctx.fillText(shape.text, shape.x, shape.y);
+  ctx.textAlign = "left";
+}
+
+/* ── last price, high / low marks, position lines ───────────────────── */
+
+/** Dashed line at the last painted close + a filled axis tag in the bar's
+ *  direction color (close vs. its own open). */
+function drawLastPrice(
+  ctx: CanvasRenderingContext2D,
+  bar: Bar | undefined,
+  d: DrawingPaintCtx,
+): void {
+  if (!bar || !Number.isFinite(bar.c)) return;
+  const y = d.pm.toY(bar.c);
+  if (!Number.isFinite(y) || y < d.pane.top || y > d.pane.bottom) return;
+  const color = bar.c >= bar.o ? d.palette.positive : d.palette.negative;
+  const yy = Math.round(y) + 0.5;
+  ctx.save();
+  ctx.setLineDash([2, 3]);
+  ctx.strokeStyle = withAlpha(color, 0.8);
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(0, yy);
+  ctx.lineTo(d.plotW, yy);
+  ctx.stroke();
+  ctx.restore();
+  ctx.fillStyle = color;
+  ctx.fillRect(d.plotW + 1, yy - 8, Math.max(0, d.axisWidth - 2), 16);
+  ctx.fillStyle = d.palette.background;
+  ctx.textAlign = "left";
+  ctx.fillText(d.axisLabel(bar.c), d.plotW + 6, yy);
+}
+
+/** Highest high / lowest low of the visible window, each with a short
+ *  leader and its price — the label flips sides near the plot edges. */
+function drawHighLowMarks(
+  ctx: CanvasRenderingContext2D,
+  bars: Bar[],
+  i0: number,
+  i1: number,
+  d: DrawingPaintCtx,
+): void {
+  let hi = -1;
+  let lo = -1;
+  for (let i = i0; i <= i1; i++) {
+    const b = bars[i];
+    if (!b || !Number.isFinite(b.h) || !Number.isFinite(b.l)) continue;
+    if (hi < 0 || b.h > bars[hi].h) hi = i;
+    if (lo < 0 || b.l < bars[lo].l) lo = i;
+  }
+  if (hi < 0 || lo < 0 || bars[hi].h === bars[lo].l) return;
+  const mark = (index: number, value: number, tag: string) => {
+    const x = d.time.toX(index);
+    const y = d.pm.toY(value);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (x < 0 || x > d.plotW || y < d.pane.top || y > d.pane.bottom) return;
+    const toRight = x < d.plotW / 2;
+    const x2 = x + (toRight ? 14 : -14);
+    ctx.save();
+    ctx.setLineDash([]);
+    ctx.strokeStyle = withAlpha(d.palette.textSecondary, 0.9);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x, Math.round(y) + 0.5);
+    ctx.lineTo(x2, Math.round(y) + 0.5);
+    ctx.stroke();
+    ctx.restore();
+    ctx.fillStyle = d.palette.textSecondary;
+    ctx.textAlign = toRight ? "left" : "right";
+    ctx.fillText(`${tag} ${fmtPrice(value)}`, x2 + (toRight ? 3 : -3), y);
+  };
+  mark(hi, bars[hi].h, "H");
+  mark(lo, bars[lo].l, "L");
+  ctx.textAlign = "left";
+}
+
+/** Locked reference lines (open position entry, working order levels). */
+function drawPositionLines(
+  ctx: CanvasRenderingContext2D,
+  lines: PositionLine[] | undefined,
+  d: DrawingPaintCtx,
+): void {
+  if (!lines || lines.length === 0) return;
+  for (const line of lines) {
+    if (!Number.isFinite(line.price)) continue;
+    const y = d.pm.toY(line.price);
+    if (!Number.isFinite(y) || y < d.pane.top || y > d.pane.bottom) continue;
+    const yy = Math.round(y) + 0.5;
+    const color = line.color || d.palette.accent;
+    ctx.save();
+    ctx.setLineDash([6, 3]);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, yy);
+    ctx.lineTo(d.plotW, yy);
+    ctx.stroke();
+    ctx.restore();
+    const text = `${line.label} ${fmtPrice(line.price)}`;
+    const w = ctx.measureText(text).width + 10;
+    ctx.fillStyle = color;
+    ctx.fillRect(6, yy - 8, w, 16);
+    ctx.fillStyle = d.palette.background;
+    ctx.textAlign = "left";
+    ctx.fillText(text, 11, yy);
+  }
+}
+
+/** Overlay-pane reference levels (pivots, auto S/R): dashed line + a
+ *  right-aligned label inside the plot. */
+function drawOverlayLevels(
+  ctx: CanvasRenderingContext2D,
+  result: IndicatorResult,
+  d: DrawingPaintCtx,
+  /** Label rows already taken (shared across studies) — a level whose label
+   *  would collide keeps its line and drops the text. */
+  usedLabelYs: number[] = [],
+): void {
+  const levels = result.levels ?? [];
+  if (levels.length === 0) return;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, d.pane.top, d.plotW, d.pane.bottom - d.pane.top);
+  ctx.clip();
+  levels.forEach((level, i) => {
+    const y = d.pm.toY(level);
+    if (!Number.isFinite(y) || y < d.pane.top || y > d.pane.bottom) return;
+    const yy = Math.round(y) + 0.5;
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = withAlpha(d.palette.textSecondary, 0.6);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, yy);
+    ctx.lineTo(d.plotW, yy);
+    ctx.stroke();
+    const labelY = yy - 7;
+    if (labelY < d.pane.top + 6 || usedLabelYs.some((u) => Math.abs(u - labelY) < 11))
+      return;
+    usedLabelYs.push(labelY);
+    const name = result.levelLabels?.[i];
+    ctx.setLineDash([]);
+    ctx.fillStyle = d.palette.textSecondary;
+    ctx.textAlign = "right";
+    ctx.fillText(`${name ? `${name} ` : ""}${fmtPrice(level)}`, d.plotW - 4, labelY);
+  });
+  ctx.restore();
+  ctx.textAlign = "left";
+}
+
 /** Grid tick values; log mode generates decades evenly spaced in log space. */
-function priceTicks(range: { min: number; max: number }, plotH: number, mode: PriceMode): number[] {
+function priceTicks(
+  range: { min: number; max: number },
+  plotH: number,
+  mode: PriceMode,
+): number[] {
   const count = Math.max(2, plotH / 64);
   const out: number[] = [];
   if (mode === "log") {
@@ -553,10 +797,28 @@ function drawCompareSeries(
 /* ── main draw ──────────────────────────────────────────────────────── */
 
 export function drawChart(input: RenderInput): void {
-  const { ctx, dpr, viewport: vp, palette: p, bars, chartType, time, price, indicators, crosshair, symbol } = input;
-  const overlays = indicators.filter((i) => i.instance.visible && i.instance.pane === "overlay");
-  const separates = indicators.filter((i) => i.instance.visible && i.instance.pane === "separate");
+  const {
+    ctx,
+    dpr,
+    viewport: vp,
+    palette: p,
+    bars,
+    chartType,
+    time,
+    price,
+    indicators,
+    crosshair,
+    symbol,
+  } = input;
+  const overlays = indicators.filter(
+    (i) => i.instance.visible && i.instance.pane === "overlay",
+  );
+  const separates = indicators.filter(
+    (i) => i.instance.visible && i.instance.pane === "separate",
+  );
   const L = layout(vp, separates.length);
+  /* The price scale maps into the main pane only (see priceViewportFor). */
+  price.setViewport(priceViewportFor(vp, separates.length));
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, vp.width, vp.height);
@@ -629,8 +891,7 @@ export function drawChart(input: RenderInput): void {
     const n = idxStep / pow;
     idxStep = Math.round((n >= 5 ? 5 : n >= 2 ? 2 : 1) * pow);
   }
-  const barSpacingMs =
-    bars.length > 1 ? Math.max(1, bars[1].t - bars[0].t) : 60_000;
+  const barSpacingMs = bars.length > 1 ? Math.max(1, bars[1].t - bars[0].t) : 60_000;
   const stepMs = idxStep * barSpacingMs;
   const first = Math.ceil(i0 / idxStep) * idxStep;
   for (let i = first; i <= i1; i += idxStep) {
@@ -660,9 +921,19 @@ export function drawChart(input: RenderInput): void {
   ctx.lineTo(vp.width, L.timeTop + 0.5);
   ctx.stroke();
 
-  /* series */
+  /* series (clipped to the main pane — a manually panned / zoomed price
+     scale must never paint candles over an indicator pane) */
   const drawBars = chartType === "heikin" ? heikinAshi(bars) : bars;
-  if (chartType === "candles" || chartType === "heikin") {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, L.panes[0].top, L.plotW, L.panes[0].bottom - L.panes[0].top);
+  ctx.clip();
+  if (
+    chartType === "candles" ||
+    chartType === "heikin" ||
+    chartType === "hollow" ||
+    chartType === "hollow-up"
+  ) {
     for (let i = i0; i <= i1; i++) {
       const b = drawBars[i];
       if (!b) continue;
@@ -690,7 +961,20 @@ export function drawChart(input: RenderInput): void {
       const yC = pm.toY(b.c);
       const top = Math.min(yO, yC);
       const h = Math.max(1, Math.abs(yC - yO));
-      ctx.fillRect(x - bodyW / 2, top, bodyW, h);
+      const hollow = chartType === "hollow" || (chartType === "hollow-up" && up);
+      if (hollow && bodyW >= 3) {
+        /* stroked body: clear the wick behind it so the candle reads hollow */
+        ctx.fillStyle = p.background;
+        ctx.fillRect(x - bodyW / 2, top, bodyW, h);
+        ctx.strokeRect(
+          x - bodyW / 2 + 0.5,
+          top + 0.5,
+          Math.max(1, bodyW - 1),
+          Math.max(1, h - 1),
+        );
+      } else {
+        ctx.fillRect(x - bodyW / 2, top, bodyW, h);
+      }
     }
   } else if (chartType === "bars") {
     for (let i = i0; i <= i1; i++) {
@@ -765,6 +1049,7 @@ export function drawChart(input: RenderInput): void {
   if (input.showVolume) {
     drawVolumeStrip(ctx, drawBars, i0, i1, time, bw, L.panes[0], L.plotW, p);
   }
+  ctx.restore();
 
   /* compare overlay lines — painted across the whole plot up to the replay
      cursor, anchored to the main series' first visible close */
@@ -778,7 +1063,23 @@ export function drawChart(input: RenderInput): void {
     i1,
   });
 
-  /* overlay indicators on the main pane */
+  const paintCtx: DrawingPaintCtx = {
+    time,
+    pm,
+    pane: L.panes[0],
+    plotW: L.plotW,
+    axisWidth: vp.priceAxisWidth,
+    palette: p,
+    axisLabel,
+  };
+  const resolveColor = input.resolveColor ?? ((c: string) => c);
+
+  /* overlay indicators on the main pane (clipped so a line never bleeds
+     into an oscillator pane below) */
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, L.panes[0].top, L.plotW, L.panes[0].bottom - L.panes[0].top);
+  ctx.clip();
   for (const { def, result } of overlays) {
     drawResult(ctx, result, {
       toX: (i) => time.toX(i),
@@ -787,21 +1088,37 @@ export function drawChart(input: RenderInput): void {
       i1,
       palette: p,
       dotsOnly: def.id === "psar",
+      resolveColor,
     });
   }
+  ctx.restore();
+  const levelLabelYs: number[] = [];
+  for (const { result } of overlays) drawOverlayLevels(ctx, result, paintCtx, levelLabelYs);
+
+  /* high / low marks + last price line. The last price is the NEWEST bar
+     (or the replay cursor), not the last visible one — scrolling back in
+     history must not relabel an old close as "last". */
+  if (input.showHighLow) drawHighLowMarks(ctx, drawBars, i0, i1, paintCtx);
+  if (input.showLastPrice) {
+    const newest =
+      input.replayIndex != null && Number.isFinite(input.replayIndex)
+        ? Math.min(bars.length - 1, Math.max(0, Math.floor(input.replayIndex)))
+        : bars.length - 1;
+    drawLastPrice(ctx, drawBars[newest], paintCtx);
+  }
+  drawPositionLines(ctx, input.positionLines, paintCtx);
 
   /* user drawings (clipped to the main pane; tags in the gutter) */
-  drawDrawings(ctx, input.drawings, {
-    time,
-    pm,
-    pane: L.panes[0],
-    plotW: L.plotW,
-    axisWidth: vp.priceAxisWidth,
-    palette: p,
-    axisLabel,
+  drawDrawings(ctx, input.drawings, paintCtx, {
+    selectedId: input.selectedDrawingId,
+    pending: input.pendingDrawing,
   });
 
   /* separate panes */
+  const readoutIndex =
+    crosshair && crosshair.index != null && bars[crosshair.index] && crosshair.index <= i1
+      ? crosshair.index
+      : i1;
   separates.forEach((entry, paneIdx) => {
     const pane = L.panes[paneIdx + 1];
     if (!pane) return;
@@ -818,7 +1135,9 @@ export function drawChart(input: RenderInput): void {
       return;
     }
     /* pane price labels */
-    const step = niceStep((range.max - range.min) / Math.max(1, (pane.bottom - pane.top) / 40));
+    const step = niceStep(
+      (range.max - range.min) / Math.max(1, (pane.bottom - pane.top) / 40),
+    );
     const start = Math.ceil(range.min / step) * step;
     for (let v = start; v <= range.max; v += step) {
       const y = Math.round(paneY(v, range, pane.top, pane.bottom)) + 0.5;
@@ -855,6 +1174,10 @@ export function drawChart(input: RenderInput): void {
       ctx.stroke();
       ctx.restore();
     }
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, pane.top, L.plotW, pane.bottom - pane.top);
+    ctx.clip();
     drawResult(ctx, entry.result, {
       toX: (i) => time.toX(i),
       toY: (v) => paneY(v, range, pane.top, pane.bottom),
@@ -862,11 +1185,23 @@ export function drawChart(input: RenderInput): void {
       i1,
       palette: p,
       dotsOnly: false,
+      resolveColor,
     });
-    /* pane label */
-    ctx.fillStyle = p.textSecondary;
+    ctx.restore();
+    /* pane label + the value of every plot at the cursor bar */
+    let lx = 6;
     ctx.textAlign = "left";
-    ctx.fillText(entry.def.name, 6, pane.top + 10);
+    ctx.fillStyle = p.textSecondary;
+    ctx.fillText(entry.def.name, lx, pane.top + 10);
+    lx += ctx.measureText(entry.def.name).width + 10;
+    for (const plot of entry.result.plots) {
+      const v = plot.data[readoutIndex];
+      const text = `${plot.label} ${v == null || !Number.isFinite(v) ? "—" : fmtPrice(v)}`;
+      ctx.fillStyle = resolveColor(plot.color);
+      ctx.fillText(text, lx, pane.top + 10);
+      lx += ctx.measureText(text).width + 10;
+      if (lx > L.plotW - 40) break;
+    }
   });
 
   /* watermark */
@@ -921,12 +1256,16 @@ interface XY {
   i1: number;
   palette: ThemePalette;
   dotsOnly: boolean;
+  resolveColor?: (color: string) => string;
 }
 
 function drawResult(ctx: CanvasRenderingContext2D, result: IndicatorResult, xy: XY): void {
+  const resolve = xy.resolveColor ?? ((c: string) => c);
   for (const plot of result.plots) {
-    ctx.strokeStyle = plot.color;
-    ctx.fillStyle = plot.color;
+    const color = resolve(plot.color);
+    ctx.setLineDash([]);
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
     ctx.lineWidth = plot.width ?? 1.25;
     if (plot.type === "dots") {
       for (let i = xy.i0; i <= xy.i1; i++) {
@@ -945,7 +1284,18 @@ function drawResult(ctx: CanvasRenderingContext2D, result: IndicatorResult, xy: 
         const v = plot.data[i];
         if (v == null || !Number.isFinite(v)) continue;
         const y = xy.toY(v);
-        ctx.fillRect(xy.toX(i) - w / 2, Math.min(base, y), w, Math.max(1, Math.abs(y - base)));
+        const own = plot.colors?.[i];
+        ctx.fillStyle = own
+          ? resolve(own)
+          : v < 0 && plot.colorDown
+            ? resolve(plot.colorDown)
+            : color;
+        ctx.fillRect(
+          xy.toX(i) - w / 2,
+          Math.min(base, y),
+          w,
+          Math.max(1, Math.abs(y - base)),
+        );
       }
       continue;
     }
@@ -1003,12 +1353,12 @@ function drawLegend(
   ctx.fillText(chgText, x, y);
   x += ctx.measureText(chgText).width + 14;
   ctx.fillStyle = p.textSecondary;
-  ctx.fillText(
-    `O ${fmtPrice(bar.o)}  H ${fmtPrice(bar.h)}  L ${fmtPrice(bar.l)}  C ${fmtPrice(bar.c)}`,
-    x,
-    y,
-  );
-  if (input.legend) {
+  const ohlcText = `O ${fmtPrice(bar.o)}  H ${fmtPrice(bar.h)}  L ${fmtPrice(bar.l)}  C ${fmtPrice(bar.c)}`;
+  ctx.fillText(ohlcText, x, y);
+  const readoutEnd = x + ctx.measureText(ohlcText).width;
+  const legendRoom =
+    input.viewport.width - input.viewport.priceAxisWidth - 6 - readoutEnd - 12;
+  if (input.legend && ctx.measureText(input.legend).width <= legendRoom) {
     ctx.fillStyle = p.axisText;
     ctx.textAlign = "right";
     ctx.fillText(input.legend, input.viewport.width - input.viewport.priceAxisWidth - 6, y);

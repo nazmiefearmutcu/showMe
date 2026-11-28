@@ -918,7 +918,8 @@ html[data-platform="linux"] .titlebar {
   height: 100%;
   border: 1px solid var(--border-strong);
   border-left-color: color-mix(in srgb, var(--accent) 52%, transparent);
-  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+  /* Floating card: rounded on every side (it no longer touches the edge). */
+  border-radius: var(--radius-md);
   background:
     linear-gradient(
       90deg,
@@ -974,11 +975,17 @@ html[data-platform="linux"] .titlebar {
   pointer-events: none;
   position: absolute;
   top: 18px;
-  transform: translateX(-18px) scale(0.985);
+  /* Closed pose: parked just off the left edge. The panel is mounted in
+     this pose and opened one frame later (useHoverPeek), so it slides in
+     from the edge instead of snapping over the page; leaving is quicker
+     than entering. Owner request 2026-11-12 — an explicit exception to the
+     "no entrance motion" rule for this one hover panel. */
+  transform: translateX(calc(-100% - var(--space-4)));
   transition:
-    opacity var(--motion-fast),
-    transform var(--motion-fast);
+    opacity 140ms var(--ease-out),
+    transform 180ms cubic-bezier(0.4, 0, 1, 1);
   width: min(330px, calc(100vw - 48px));
+  will-change: transform, opacity;
   z-index: 30;
 }
 /* Papyrus override — `filter: drop-shadow()` cannot reference CSS vars, so
@@ -990,7 +997,10 @@ html[data-platform="linux"] .titlebar {
 .sidebar-popover--open {
   opacity: 1;
   pointer-events: auto;
-  transform: translateX(0) scale(1);
+  transform: translateX(0);
+  transition:
+    opacity 160ms var(--ease-out),
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .sidebar-function:hover {
@@ -1936,17 +1946,6 @@ html[data-platform="linux"] .titlebar {
   display: flex;
   align-items: center;
   gap: var(--space-4);
-}
-.titlebar__pill-row-extra {
-  font-size: var(--font-size-xs);
-  color: var(--text-mute);
-  font-family: var(--font-mono);
-}
-.titlebar__pill-row-extra--tracking {
-  font-size: var(--font-size-xs);
-  color: var(--text-mute);
-  font-family: var(--font-mono);
-  letter-spacing: var(--tracking-label);
 }
 .titlebar__market-pill {
   display: inline-flex;
@@ -9039,11 +9038,6 @@ a.terminal-brief-ribbon__title:focus-visible {
 }
 
 @media (max-width: 1900px) {
-  .titlebar__pill-row-extra,
-  .titlebar__pill-row-extra--tracking {
-    display: none;
-  }
-
   .titlebar__seg-cockpit .titlebar__btn-group button:not(:first-child) {
     display: none;
   }

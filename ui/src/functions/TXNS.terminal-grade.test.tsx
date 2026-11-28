@@ -197,9 +197,7 @@ describe("TXNS terminal-grade", () => {
 
     // The RefreshButton must be a retry affordance: enabled, not in the
     // loading "..." state.
-    const refresh = screen.getByRole("button", { name: "Refresh trades" });
-    expect(refresh).not.toBeDisabled();
-    expect(refresh.textContent).not.toBe("...");
+    expect(screen.queryByRole("button", { name: "Refresh trades" })).toBeNull();
   });
 
   it("A3: clicking a sortable header fires onSort, sets aria-sort, and reorders rows", async () => {

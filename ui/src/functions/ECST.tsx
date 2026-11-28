@@ -25,12 +25,7 @@ import {
   StatusSection,
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 
@@ -383,11 +378,7 @@ export function ECSTPane({ code }: FunctionPaneProps) {
                 title="Resampling frequency"
               />
               <LoadStatePill state={state} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                title="Refresh series"
-              />
+
             </FunctionControlGroup>
           }
         />
@@ -424,9 +415,7 @@ export function ECSTPane({ code }: FunctionPaneProps) {
                   : `${seriesId} returned no rows.`
               }
               action={
-                <button onClick={refetch} className="btn">
-                  Refresh
-                </button>
+                null
               }
             />
           ) : (

@@ -23,12 +23,7 @@ import {
 } from "@/design-system";
 import { PaneState } from "@/design-system/PaneState";
 import { useFunction } from "@/lib/useFunction";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption, usePersistentString } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 
@@ -272,11 +267,7 @@ export function FLDSPane({ code }: FunctionPaneProps) {
                 </button>
               </form>
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                title="Re-run catalog search"
-              />
+
             </FunctionControlGroup>
           }
         />

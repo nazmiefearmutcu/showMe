@@ -14,6 +14,8 @@ import {
   type FunctionCallResult,
 } from "@/lib/functions";
 import { useAppStore } from "@/lib/store";
+import { functionLiveInterval } from "@/lib/function-live-policy";
+import { usePaneIsVisible } from "@/lib/pane-visibility";
 import {
   assetClassForFunctionSymbol,
   defaultSymbolForFunction,
@@ -248,6 +250,9 @@ export function FunctionStub({
   );
   const internalSymbolSync = useRef<string | null>(null);
   const activeRequest = useRef<AbortController | null>(null);
+  const lastRun = useRef<{ symbol: string; params: Record<string, unknown> } | null>(null);
+  const paneVisible = usePaneIsVisible();
+  const wasVisible = useRef(paneVisible);
   const controlsReady = useRef(false);
   const lastFingerprintRef = useRef<string>("");
 
@@ -255,6 +260,7 @@ export function FunctionStub({
     signal?: AbortSignal,
     runSymbol = effectiveSymbol,
     paramsOverride?: Record<string, unknown>,
+    exactParams = false,
   ) => {
     const normalizedSymbol = symbolFirst
       ? compatibleRequestedSymbol(
@@ -273,7 +279,7 @@ export function FunctionStub({
     // discarded all user edits the moment the upstream symbol-change effect
     // re-ran with a fresh `initialControlParams`.
     const userEditedControls = controlsReady.current;
-    const params = {
+    const params = exactParams ? paramsOverride ?? {} : {
       ...defaultRuntimeParams(upperCode),
       ...(paramsOverride ?? {}),
       ...(userEditedControls || paramsOverride == null ? controlParams : {}),
@@ -297,6 +303,7 @@ export function FunctionStub({
     }
 
     lastFingerprintRef.current = fingerprint;
+    lastRun.current = { symbol: normalizedSymbol, params };
     if (symbolFirst) {
       setInputSymbol(normalizedSymbol);
       if (leafId && normalizedSymbol) {
@@ -356,6 +363,30 @@ export function FunctionStub({
       if (activeRequest.current === ac) activeRequest.current = null;
     });
   };
+
+  // Reuse the last applied read-only request; editing draft controls must not
+  // submit a trade, start a backtest or spend AI credits on an automatic tick.
+  useEffect(() => {
+    const resumed = paneVisible && !wasVisible.current;
+    wasVisible.current = paneVisible;
+    if (!paneVisible || state === "loading" || state === "refreshing" || !lastRun.current) return;
+    const interval = functionLiveInterval(upperCode, lastRun.current.params);
+    if (interval == null) return;
+    const timer = window.setTimeout(() => {
+      if (activeRequest.current || !lastRun.current) return;
+      const request = lastRun.current;
+      const ac = new AbortController();
+      activeRequest.current = ac;
+      void load(ac.signal, request.symbol, request.params, true).finally(() => {
+        if (activeRequest.current === ac) activeRequest.current = null;
+      });
+    }, resumed ? 0 : interval);
+    return () => window.clearTimeout(timer);
+    // The timer follows settled requests and reads their applied parameters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [upperCode, state, result, paneVisible]);
+
+  useEffect(() => () => activeRequest.current?.abort(), []);
 
   useEffect(() => {
     const runSymbol =

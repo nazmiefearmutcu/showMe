@@ -507,9 +507,9 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
   },
   {
     "code": "MAP",
-    "name": "World Market Heatmap",
+    "name": "Market Map",
     "category": "screen",
-    "description": "MSCI single-country ETF day-change heatmap (25+ countries)."
+    "description": "World markets, country equities, sectors, indices and crypto in one interactive treemap."
   },
   {
     "code": "MARS",

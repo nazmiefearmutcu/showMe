@@ -230,11 +230,9 @@ export function Titlebar() {
   // re-renders when the user switches language in Preferences.
   useLocale();
   const status = useAppStore((s) => s.sidecarStatus);
-  const port = useAppStore((s) => s.sidecarPort);
   // UI-INT-02 (extras): pull live count from store; backend may pass through
   // a `health.function_count` field but we already mirror that into
   // `functionIndex.length` via App.refreshFunctionIndex.
-  const total = useAppStore((s) => s.functionIndex.length);
   const togglePalette = useAppStore((s) => s.togglePalette);
   const sidebarVisible = useAppStore((s) => s.sidebarVisible);
   const toggleSidebar = useAppStore((s) => s.toggleSidebar);
@@ -509,20 +507,14 @@ export function Titlebar() {
       </TopbarSegment>
 
       <TopbarSegment className="titlebar__seg-status" withDivider>
-        <Pill tone={tone} variant="soft">
-          {status}
-        </Pill>
-        {port && (
-          <span className="titlebar__pill-row-extra" aria-label={`sidecar port ${port}`}>
-            :{port}
-          </span>
-        )}
-        {total > 0 && (
-          <span
-            className="titlebar__pill-row-extra--tracking"
-            aria-label={`${total} functions registered`}
-          >
-            {total} FN
+        {/* Quiet when fine: runtime health and its port live in the status
+            bar. Up here the pill appears only when the runtime needs
+            attention, so a healthy desk shows no second copy of it. */}
+        {status !== "healthy" && (
+          <span data-testid="titlebar-runtime-alert">
+            <Pill tone={tone} variant="soft">
+              {status}
+            </Pill>
           </span>
         )}
         {/* M1 fix: the session pill is bound to the ACTIVE security's venue

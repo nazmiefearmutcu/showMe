@@ -392,7 +392,6 @@ export function PERFPane() {
   const selected = usePerformanceStore((s) => s.selected);
   const loading = usePerformanceStore((s) => s.loading);
   const generatedAt = usePerformanceStore((s) => s.generatedAt);
-  const loadLeaderboard = usePerformanceStore((s) => s.loadLeaderboard);
   const loadBot = usePerformanceStore((s) => s.loadBot);
   const clearSelected = usePerformanceStore((s) => s.clearSelected);
   const error = usePerformanceStore((s) => s.error);
@@ -557,15 +556,7 @@ export function PERFPane() {
             ? `Last updated: ${formatTime(generatedAt, { seconds: true })}`
             : `Last updated: ${formatMissing}`}
         </span>
-        <button
-          data-testid="perf-refresh"
-          aria-label="Refresh performance data"
-          aria-busy={loading}
-          disabled={loading}
-          onClick={() => loadLeaderboard()}
-        >
-          {loading ? "Refreshing…" : "Refresh"}
-        </button>
+
       </div>
 
       {/* F4 — async error is an announced live region. role="status" already

@@ -9,7 +9,7 @@
  *       detail with the sample size N shown; "inf" → "∞"; small-N caveat.
  *  F3 — drawdown shown as a negative LOSS, red.
  *  F4 — both tables have caption + scope + aria-label; equity SVG has
- *       role="img" + aria-label; refresh button aria-busy/disabled; rows are
+ *       role="img" + aria-label; loading state aria-busy; rows are
  *       keyboard-operable + aria-selected; single pane-level role=status.
  *  F5 — Empty when no data; Skeleton when loading + empty; last-updated
  *       freshness indicator from generated_at (frozen clock).
@@ -210,13 +210,11 @@ describe("PERF F4 — a11y", () => {
     expect(svg.getAttribute("aria-label")).toMatch(/start/i);
   });
 
-  it("refresh button has aria-label, aria-busy + disabled while loading", () => {
-    usePerformanceStore.setState({ loading: true, leaderboard: [_entry({ bot_id: "a" })] });
+  it("exposes the initial loading state to assistive technology", () => {
+    usePerformanceStore.setState({ loading: true, leaderboard: [] });
     render(<PERFPane />);
-    const btn = screen.getByTestId("perf-refresh");
-    expect(btn.getAttribute("aria-label")).toBeTruthy();
-    expect(btn.getAttribute("aria-busy")).toBe("true");
-    expect((btn as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("perf-loading").getAttribute("aria-busy")).toBe("true");
+    expect(screen.queryByTestId("perf-refresh")).toBeNull();
   });
 
   it("KPI pills carry an accessible name", () => {

@@ -28,6 +28,7 @@ from showme.engine.core.base_data_source import (
 from showme.engine.core.instrument import Instrument
 from showme.engine.core.quote import Quote, utcnow
 from showme.engine.core.refdata import ReferenceData
+from showme.engine.reference.exchange_registry import EXCHANGES
 from showme.engine.utils.throttle import TokenBucket, CircuitBreaker
 
 
@@ -181,15 +182,23 @@ def _json_scalar(value: Any) -> Any:
 
 
 _YAHOO_CLASS_SHARE = re.compile(r"\.([A-Z])$")
+_YAHOO_EXCHANGE_SUFFIXES = frozenset(
+    exchange.yfinance_suffix for exchange in EXCHANGES.values() if exchange.yfinance_suffix
+)
 
 
 def _yahoo_batch_symbol(symbol: str) -> str:
     """Translate class-share dots (``BRK.B``) to Yahoo's dash form.
 
-    Exchange suffixes (``SAP.DE``, ``MC.PA``) keep their dot — only a single
-    trailing letter marks a share class on Yahoo's quote endpoint.
+    Registered exchange suffixes keep their dot, including one-letter .L,
+    .T and .V. A single trailing letter outside that registry is a class
+    suffix (BRK.B/BF.B), which Yahoo's quote endpoint spells with a dash.
     """
-    return _YAHOO_CLASS_SHARE.sub(r"-\1", str(symbol or "").strip().upper())
+    clean = str(symbol or "").strip().upper()
+    suffix = clean[clean.rfind("."):] if "." in clean else ""
+    if suffix in _YAHOO_EXCHANGE_SUFFIXES:
+        return clean
+    return _YAHOO_CLASS_SHARE.sub(r"-\1", clean)
 
 
 def _frame_records(frame: Any, *, limit: int | None = None) -> list[dict[str, Any]]:

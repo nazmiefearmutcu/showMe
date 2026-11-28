@@ -717,3 +717,108 @@
     left: 27%;
   }
 }
+
+/* ============================================================
+ * Home — settle pass (2026-11-13)
+ *
+ * The landing pane was forced to fit the window: its last grid row was
+ * `minmax(0, 1fr)`, so every panel in it was squeezed to the leftover
+ * height and silently clipped (quick functions showed 94 of 259 px, the
+ * first-run card lost its last 73 px). Rows are now content-sized and the
+ * pane scrolls instead — nothing is cut off at any window height.
+ * ============================================================ */
+
+/* `max-content`, not `auto`: these panels clip their overflow, so their
+   automatic minimum is zero and an `auto` row would still be squeezed. */
+.terminal-home.terminal-home {
+  grid-template-rows: max-content max-content max-content;
+  align-content: start;
+}
+
+/* Masthead: one quiet row — where/when on the left, the page action right. */
+.terminal-home .terminal-home__masthead {
+  align-items: center;
+}
+
+.terminal-home .terminal-home__eyebrow {
+  margin: 0;
+}
+
+.terminal-home .terminal-home__layout {
+  grid-template-rows: max-content max-content;
+}
+
+/* Right rail: a fixed, scrollable news window; the other panels take the
+   height their content needs. */
+.terminal-home .terminal-home__right-rail {
+  grid-template-rows: max-content max-content max-content;
+  align-content: start;
+}
+
+.terminal-home .terminal-panel--news {
+  height: 288px;
+}
+
+/* Every panel reads the same way: a header row, then the body. The mood
+   card used to put its title beside the gauge. */
+.terminal-home .terminal-panel--sentiment {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  min-height: 0;
+  padding: 0;
+}
+
+.terminal-home .terminal-panel--sentiment .aw-mood__body {
+  flex: 1 1 auto;
+  align-content: center;
+  padding: var(--space-4) var(--space-5);
+}
+
+.terminal-home .terminal-panel--sentiment .aw-mood__jump {
+  color: var(--accent);
+}
+
+/* Brief: no reserved height; an empty state sits centered like the others. */
+.terminal-home .terminal-panel--brief {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.terminal-home .terminal-brief-state {
+  flex: 1 1 auto;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  text-align: center;
+}
+
+/* First-run chooser: options side by side instead of six full-width bars. */
+.terminal-home .wx-firstrun {
+  text-align: left;
+}
+
+.terminal-home .wx-firstrun__actions {
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+}
+
+@media (max-width: 1420px) {
+  .terminal-home .terminal-home__layout {
+    grid-template-rows: max-content max-content max-content;
+  }
+}
+
+@media (max-width: 980px) {
+  .terminal-home .terminal-home__layout {
+    grid-template-rows: none;
+    grid-auto-rows: max-content;
+  }
+}
+
+/* Empty-state call to action: a button, not a full-width bar. */
+.terminal-home .terminal-empty > .terminal-action {
+  justify-self: center;
+  min-width: 220px;
+}

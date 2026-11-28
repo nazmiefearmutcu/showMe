@@ -35,11 +35,7 @@ import {
   gridCsvFilename,
   type GridCsvColumn,
 } from "@/design-system/grid-csv";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 
 interface WACCRow {
@@ -99,7 +95,7 @@ export function WACCPane({ code, symbol }: FunctionPaneProps) {
   const [rd, setRd] = useState<number | null>(null);
   const [taxOverride, setTaxOverride] = useState<number | null>(null);
 
-  const { state, data, error, refetch } = useFunction<unknown>({
+  const { state, data, error } = useFunction<unknown>({
     code,
     symbol: resolvedSymbol,
     params: {
@@ -233,7 +229,7 @@ export function WACCPane({ code, symbol }: FunctionPaneProps) {
                 CSV
               </button>
               <LoadStatePill state={state} />
-              <RefreshButton loading={state === "loading"} onClick={refetch} />
+
             </FunctionControlGroup>
           }
         />

@@ -1,13 +1,10 @@
 """MAP — World market heatmap (major country equity-index ETFs).
 
-Bloomberg ``MAP<GO>`` analogue over a curated set of single-country ETFs
-(EUSA, EWG, MCHI, …): each tile is colored by the delivered change and
-sized by |% change| magnitude (NOT market cap — the pane states this
-explicitly). Live mode quotes each ETF and computes the intraday change
-from last vs previous close; model mode lists the country ETF map with null
-prices and changes, labelled quote_type="model". ``chart_grammar.kind=HEATMAP`` per the wave2 spec
-and pinned by ``test_map_chart_grammar_is_heatmap``. UI hangs off the
-shared MarketHeatmapPane (same component as SECT).
+Explicit ``view`` selects World, Equities, Crypto, Sectors or Indices.
+World countries are equal-area ETF proxies alongside a crypto basket.
+Security area uses reported capitalization with original currencies, with
+explicit equal/volume alternatives. Calls without ``view`` retain the
+legacy country-ETF API. Model rows never contain invented values.
 """
 from __future__ import annotations
 
@@ -44,14 +41,45 @@ def market_map() -> FunctionManifest:
         name="World Market Heatmap",
         category=Category.SCREENING,
         intent=(
-            "Render a heat grid of MSCI single-country equity ETFs (US/DE/GB/JP/CN/IN/BR …) "
-            "colored by the delivered day change and sized by |% change| magnitude so an operator "
-            "can read global market breadth in one glance. Live mode uses quote-provider intraday "
-            "changes; model mode lists the country map with no prices or changes (labelled model) "
-            "— never a fabricated live print."
+            "Explore World, country Equities, Crypto, Sectors and Indices in one market map. "
+            "Country ETF proxies have equal area; security weights use reported capitalization "
+            "with explicit equal/volume alternatives. Coverage, currency, provider and delivered "
+            "return window remain visible. Calls without view retain the country ETF contract."
         ),
         asset_classes=[AssetClass.EQUITY, AssetClass.ETF],
         inputs=[
+            InputSpec(
+                name="view", label="View", control=ControlKind.SELECT, required=False,
+                options=["world", "equities", "crypto", "sectors", "indices", "history"],
+                description="Opt in to normalized market-map views; omitted keeps the legacy country ETF API.",
+            ),
+            InputSpec(
+                name="coin_id", label="CoinGecko ID", control=ControlKind.TEXT, required=False,
+                description="Exact CoinGecko coin ID for view=history, e.g. figure-heloc; never a ticker or equity alias.",
+            ),
+            InputSpec(
+                name="days", label="History range", control=ControlKind.SELECT, required=False,
+                options=["1", "7", "30", "90", "365", "1825", "max"],
+                description="USD price history: days (1825 = 5Y) or max available. Exact asset/source coverage is reported; default 30.",
+            ),
+            InputSpec(
+                name="screen_timeout", label="Provider deadline", control=ControlKind.TEXT, required=False,
+                description="Optional bounded provider budget in seconds (0.1–12, default 9).",
+            ),
+            InputSpec(
+                name="market", label="Market", control=ControlKind.TEXT, required=False,
+                description="Country ISO code or CRYPTO; a country without a bundled roster is unavailable, never replaced with US names.",
+            ),
+            InputSpec(
+                name="index", label="Index", control=ControlKind.SELECT, required=False,
+                options=["SPX", "NDX", "DJIA", "DAX", "CAC", "FTSE", "BIST", "STOXX"],
+                description="Bundled ICX constituent universe; curated subsets carry partial coverage.",
+            ),
+            InputSpec(
+                name="period", label="Window", control=ControlKind.SELECT, required=False,
+                options=["1D", "MTD", "QTD", "YTD"],
+                description="Sector ETF views support all windows. Other equity views deliver 1D and crypto rolling 24h, with explicit labels.",
+            ),
             InputSpec(
                 name="live",
                 label="Live quotes",
@@ -139,9 +167,18 @@ def market_map() -> FunctionManifest:
             "quote provider answered, 'unavailable' when a single ETF failed, and 'model' in the "
             "model branch, which also sets status='model' (or "
             "status='provider_unavailable' with a reason + next_actions when no live row was "
-            "usable). The pane colours tiles by the delivered change, sizes them by |% change| "
-            "magnitude (NOT market cap), shows a MODEL banner for fallback data and renders a "
-            "missing change as an explicit em-dash — never 0.00%."
+            "usable). Explicit view=world adds a rolling-24h cap-weighted top-coin basket "
+            "proxy and uses equal country areas. Equities reuse ICX rosters (curated subsets "
+            "are disclosed); batch Yahoo marketCap retains its currency. Crypto uses one cached "
+            "CoinGecko USD markets batch, falling back to Binance USDT quote-volume sizing with "
+            "no capitalization. Explicit view=history retrieves genuine USD CoinGecko market_chart "
+            "price observations for the exact coin_id, using 1/7/30/90/365-day ranges; points use "
+            "epoch seconds and require two usable observations. No ticker resolution, equity or "
+            "Binance fallback and no fabricated OHLC are used for that view. "
+            "Sector views use SECT; indices use the WEI reference universe. "
+            "Mixed-currency capitalization must not be aggregated. Unsupported return periods "
+            "are disclosed and delivered periods are labeled per row. A missing change renders "
+            "as an explicit em-dash — never 0.00%."
         ),
         field_dict={
             "rows[].country": FieldDef(description="ISO-style country key.", source="curated"),
@@ -150,6 +187,11 @@ def market_map() -> FunctionManifest:
             "rows[].change_pct": FieldDef(unit="%", description="Intraday change (last vs previous close); null when unavailable.", source="computed"),
             "rows[].period": FieldDef(description="Period the change covers (intraday 1D).", source="computed"),
             "rows[].quote_type": FieldDef(description="live | unavailable | model provenance flag.", source="computed"),
+            "rows[].market_cap": FieldDef(description="Reported security capitalization; null for country ETF proxies, indices or absent provider data.", source="provider"),
+            "rows[].market_cap_currency": FieldDef(description="Original capitalization currency; mixed currencies cannot be aggregated.", source="provider"),
+            "rows[].as_of": FieldDef(description="Provider observation timestamp, null when absent; never replaced with request time.", source="provider"),
+            "points[].time": FieldDef(unit="epoch_seconds", description="Unique UTC observation second for view=history, sorted ascending.", source="coingecko"),
+            "points[].value": FieldDef(unit="USD", description="Positive finite observed CoinGecko price; not a candle or synthetic OHLC.", source="coingecko"),
         },
         provenance=ProvenanceSpec(
             require_source_list=True,

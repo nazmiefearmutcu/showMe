@@ -6,7 +6,7 @@
  *     fetch has settled — otherwise the user sees "(1 SAMPLED)" briefly even
  *     though six other symbols are still mid-flight.
  */
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WATCHPane } from "./WATCH";
 import * as marketData from "@/lib/market-data";
@@ -74,7 +74,7 @@ afterEach(() => {
 });
 
 describe("WATCH stale-cap", () => {
-  it("renders STALE pill + per-row refresh button when freshness ≥ 5min", async () => {
+  it("renders an honest STALE pill without a manual refresh button when freshness ≥ 5min", async () => {
     const refetch = vi.fn();
     vi.spyOn(marketData, "useLiveQuotes").mockReturnValue({
       AAPL: makeView({
@@ -95,10 +95,8 @@ describe("WATCH stale-cap", () => {
     await screen.findByText("AAPL");
     const stale = screen.getByTestId("watch-row-stale-AAPL");
     expect(stale).toBeInTheDocument();
-    const refreshBtn = screen.getByTestId("watch-row-refresh-AAPL");
-    expect(refreshBtn).toBeInTheDocument();
-    fireEvent.click(refreshBtn);
-    expect(refetch).toHaveBeenCalled();
+    expect(screen.queryByTestId("watch-row-refresh-AAPL")).toBeNull();
+    expect(refetch).not.toHaveBeenCalled();
   });
 
   it("normal freshness < 5min does NOT show the STALE chip / refresh button", async () => {

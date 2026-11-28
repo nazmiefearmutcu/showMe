@@ -35,6 +35,7 @@ import {
   PaneFooter,
   PaneHeader,
   Pill,
+  ResizableChartFrame,
   Skeleton,
   StatCard,
   StatusDivider,
@@ -45,7 +46,7 @@ import { useFunction } from "@/lib/useFunction";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { defaultSymbolForFunction } from "@/lib/symbols";
 import { Chart } from "@/chart/Chart";
-import { FunctionControlGroup, LoadStatePill, RefreshButton } from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 
 /* ── payload types (probed live from /api/fn/TECH) ─────────────────── */
@@ -130,6 +131,9 @@ const FAMILIES_KEY = "showme.tech.families";
 
 /** Live adoption: visibility-paused 30s poll (campaign 2026-09-11). */
 const REFRESH_MS = 30_000;
+/** Default chart frame height (toolbar included): a share of the window. The
+ *  frame is resizable and the user's size is remembered per function. */
+const TECH_CHART_FIT = { vh: 0.45, max: 1000, min: 300 };
 
 /**
  * Persisted hidden-family set. Stores the DISABLED ids as a CSV under
@@ -296,12 +300,21 @@ export function TECHPane({ code, symbol }: FunctionPaneProps) {
             </span>
           </FlashValue>
         </div>
-        <Chart
-        symbol={effectiveSymbol}
-        height={280}
-        layoutScope={code.toUpperCase()}
-        initialInterval="1D"
-      />
+        <ResizableChartFrame
+          storageId={`${code.toUpperCase()}.price`}
+          defaultHeight={TECH_CHART_FIT}
+          minWidth={420}
+          minHeight={260}
+          style={techChartFrameStyle}
+          ariaLabel="Resize chart"
+        >
+          <Chart
+            symbol={effectiveSymbol}
+            fill
+            layoutScope={code.toUpperCase()}
+            initialInterval="1D"
+          />
+        </ResizableChartFrame>
       </section>
       {showRsiStudy ? (
         <RsiStudyPane values={rsiStudy} period={params.rsi_period ?? 14} />
@@ -357,12 +370,7 @@ export function TECHPane({ code, symbol }: FunctionPaneProps) {
                 {envelope?.data_state ?? status}
               </Pill>
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                disabled={!effectiveSymbol}
-                title="Refresh indicators"
-              />
+
             </FunctionControlGroup>
           }
         />
@@ -821,6 +829,13 @@ function fmtCompact(v: unknown): string {
 }
 
 /* ── styles (tokens only) ──────────────────────────────────────────── */
+
+/* Pure resize chrome — the chart engine paints its own surface. */
+const techChartFrameStyle: CSSProperties = {
+  position: "relative",
+  boxSizing: "border-box",
+  overflow: "hidden",
+};
 
 const chipRowStyle: CSSProperties = {
   display: "flex",

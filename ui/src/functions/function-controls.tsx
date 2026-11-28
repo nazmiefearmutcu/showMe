@@ -102,36 +102,6 @@ export function RowLimitControl({
   );
 }
 
-export function RefreshButton({
-  loading,
-  onClick,
-  disabled,
-  title = "Refresh",
-  label,
-  busy,
-}: {
-  loading?: boolean;
-  onClick: () => void;
-  disabled?: boolean;
-  title?: string;
-  label?: string;
-  busy?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      className={`btn btn--ghost fn-refresh-btn${label ? " fn-refresh-btn--labeled" : ""}`}
-      onClick={onClick}
-      disabled={disabled || loading}
-      title={title}
-      aria-label={title}
-      aria-busy={busy ?? undefined}
-    >
-      {loading ? "..." : label ?? "↻"}
-    </button>
-  );
-}
-
 export function LoadStatePill({
   state,
   status,

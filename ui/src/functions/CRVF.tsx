@@ -31,11 +31,7 @@ import {
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
 import { defaultSymbolForFunction } from "@/lib/symbols";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 
 interface CRVFRow {
@@ -307,11 +303,7 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
                     : "FRED live"}
               </Pill>
               <LoadStatePill state={state} status={sourceMode} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                title="Refresh yield curve"
-              />
+
             </FunctionControlGroup>
           }
         />

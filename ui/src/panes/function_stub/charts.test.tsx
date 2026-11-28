@@ -17,7 +17,7 @@
  *   6. Line color sign flips toggle via `series.applyOptions({ color })` —
  *      no rebuild.
  */
-import type { Time } from "lightweight-charts";
+import { createChart, type Time } from "lightweight-charts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
 import { SeriesChart } from "./charts";
@@ -164,6 +164,26 @@ function ohlcSeries(closes: number[]): ChartSeries {
 }
 
 describe("SeriesChart — chart instance lifecycle", () => {
+  it("constrains history pan and zoom to actual observations using both native edge bounds", () => {
+    const { rerender } = render(<SeriesChart chartId="HISTORY" series={lineSeries([1, 2, 3])} fitAll boundHistory />);
+    const options = vi.mocked(createChart).mock.calls.at(-1)?.[1];
+    expect(options?.timeScale).toMatchObject({ fixLeftEdge: true, fixRightEdge: true, rightOffset: 0 });
+    const chart = chartInstances[0];
+    rerender(<SeriesChart chartId="HISTORY" series={lineSeries([1, 2, 3, 4])} fitAll boundHistory />);
+    expect(chartInstances).toHaveLength(1);
+    expect(chart.__timeScale.fitContent).toHaveBeenCalledTimes(1);
+    expect(chart.__timeScale.setVisibleLogicalRange).not.toHaveBeenCalled();
+  });
+  it("fits the full requested history once and preserves the user's viewport on refresh", () => {
+    const { rerender } = render(<SeriesChart chartId="HISTORY" series={lineSeries([1.01, 1.02, 1.03])} fitAll />);
+    const chart = chartInstances[0];
+    expect(chart.__timeScale.fitContent).toHaveBeenCalledTimes(1);
+    expect(chart.__timeScale.setVisibleLogicalRange).not.toHaveBeenCalled();
+    rerender(<SeriesChart chartId="HISTORY" series={lineSeries([1.01, 1.02, 1.03, 1.04])} fitAll />);
+    expect(chartInstances).toHaveLength(1);
+    expect(chart.__timeScale.fitContent).toHaveBeenCalledTimes(1);
+  });
+
   it("creates the chart once and reuses it across line-series data refreshes", () => {
     const initial = lineSeries([100, 101, 102]);
     const refreshed = lineSeries([100, 101, 102, 103]);

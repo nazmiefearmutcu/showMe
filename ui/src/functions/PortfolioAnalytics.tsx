@@ -24,12 +24,7 @@ import {
   formatPercent,
   formatPrice,
 } from "@/lib/format";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 import { StrsPriceBasis } from "./strs-basis";
 
@@ -250,7 +245,9 @@ export function PortfolioAnalyticsPane({ code, symbol }: FunctionPaneProps) {
   const [symbolInput, setSymbolInput] = useState("");
   const [symbolTouched, setSymbolTouched] = useState(false);
   const symbolDisplay = symbolTouched ? symbolInput : (symbol || config.defaultSymbol || "");
-  const [live, setLive] = useState(false);
+  const [liveOverride, setLiveOverride] = useState<{ code: string; value: boolean } | null>(null);
+  const live = liveOverride?.code === upper ? liveOverride.value : ["REBA", "STRS", "PVAR", "PCAS"].includes(upper);
+  const setLive = (value: boolean) => setLiveOverride({ code: upper, value });
   const [mode, setMode] = useState(config.modes?.[0] ?? "all");
   // MLSIG label horizon in bars (sent as label_horizon). Default matches the
   // routed run (1 bar).
@@ -406,7 +403,7 @@ export function PortfolioAnalyticsPane({ code, symbol }: FunctionPaneProps) {
                 <button
                   type="button"
                   className={`btn btn--ghost portfolio-analytics-live${live ? " portfolio-analytics-live--on" : ""}`}
-                  onClick={() => setLive((v) => !v)}
+                  onClick={() => setLive(!live)}
                   aria-pressed={live}
                   title={
                     upper === "REBA"
@@ -426,11 +423,7 @@ export function PortfolioAnalyticsPane({ code, symbol }: FunctionPaneProps) {
                 />
               ) : null}
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                busy={state === "refreshing" || state === "loading"}
-                onClick={refetch}
-              />
+
             </FunctionControlGroup>
           }
         />

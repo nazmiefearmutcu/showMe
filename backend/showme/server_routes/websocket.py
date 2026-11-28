@@ -65,6 +65,18 @@ def _empty_stream_stats_envelope() -> dict[str, Any]:
     }
 
 
+def _authenticated_subprotocol(websocket: WebSocket) -> str | None:
+    """Echo an offered, authenticated protocol so browser negotiation succeeds.
+
+    Called only after the origin/token gate; query/header-only clients do not
+    offer a protocol and keep the existing plain websocket handshake.
+    """
+    token = _extract_ws_token(websocket)
+    offered = [value.strip() for value in websocket.headers.get("sec-websocket-protocol", "").split(",")]
+    protocol = f"showme.token.{token}" if token else None
+    return protocol if protocol in offered else None
+
+
 def register(app: FastAPI, deps: AppDeps) -> None:
     router = APIRouter()
 
@@ -150,7 +162,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                 # are reserved for application use per RFC 6455 §7.4.2).
                 await websocket.close(code=4401)
                 return
-        await websocket.accept()
+        await websocket.accept(subprotocol=_authenticated_subprotocol(websocket))
         hub = deps.get_stream_hub() if deps.get_stream_hub else None
         if hub is None:
             await websocket.send_json({"error": "stream hub unavailable"})
@@ -205,5 +217,44 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             finally:
                 watcher.cancel()
                 await asyncio.gather(watcher, return_exceptions=True)
+
+    # MAP receives one shared aggregate feed, rather than opening a connection
+    # and REST loop for every one of its hundred visible crypto instruments.
+    from ..market_map_stream import MarketMapStream
+    map_feed = MarketMapStream()
+    app.state.market_map_stream = map_feed
+
+    @router.websocket("/ws/market-map")
+    async def ws_market_map(websocket: WebSocket) -> None:
+        origin = websocket.headers.get("origin")
+        require_origin = os.environ.get("SHOWME_WS_REQUIRE_ORIGIN", "1").lower().strip() not in {"0", "false", "off", "no"}
+        if (require_origin and not origin) or (origin is not None and origin not in deps.ws_allowed_origins):
+            await websocket.close(code=1008)
+            return
+        token = os.environ.get("SHOWME_AUTH_TOKEN")
+        require_token = os.environ.get("SHOWME_WS_REQUIRE_TOKEN", "1").lower().strip() not in {"0", "false", "off", "no"}
+        if token and require_token and not hmac.compare_digest(_extract_ws_token(websocket) or "", token):
+            await websocket.close(code=4401)
+            return
+        await websocket.accept(subprotocol=_authenticated_subprotocol(websocket))
+        async with map_feed.subscribe() as queue:
+            watcher = asyncio.create_task(websocket.receive())
+            incoming = None
+            try:
+                while True:
+                    incoming = asyncio.create_task(queue.get())
+                    done, _ = await asyncio.wait({watcher, incoming}, return_when=asyncio.FIRST_COMPLETED)
+                    if watcher in done:
+                        incoming.cancel()
+                        await asyncio.gather(incoming, return_exceptions=True)
+                        return
+                    await websocket.send_json(incoming.result())
+            except (WebSocketDisconnect, RuntimeError):
+                return
+            finally:
+                watcher.cancel()
+                if incoming is not None:
+                    incoming.cancel()
+                await asyncio.gather(watcher, *([incoming] if incoming is not None else []), return_exceptions=True)
 
     app.include_router(router)
