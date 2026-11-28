@@ -12,6 +12,7 @@ import asyncio
 
 from showme.engine.core.base_function import FunctionResult
 from showme.engine.core.instrument import AssetClass, Instrument
+from showme.engine.functions.news import av as av_mod
 from showme.engine.functions.news.av import AVFunction
 
 BTC = Instrument(symbol="BTCUSD", asset_class=AssetClass.EQUITY)
@@ -20,9 +21,6 @@ BTC = Instrument(symbol="BTCUSD", asset_class=AssetClass.EQUITY)
 def test_unmapped_symbol_never_substitutes_podcast_rows(monkeypatch):
     fn = AVFunction()
     podcast_calls: list[tuple] = []
-
-    async def _no_cik(symbol, params):
-        return None
 
     async def _podcast_spy(self_, query, limit, params, **kwargs):
         podcast_calls.append((query, kwargs))
@@ -33,7 +31,9 @@ def test_unmapped_symbol_never_substitutes_podcast_rows(monkeypatch):
             sources=["podcast_rss"],
         )
 
-    monkeypatch.setattr(fn, "_resolve_cik", _no_cik)
+    from tests._awareness_fakes import aw_filings_stub
+
+    monkeypatch.setattr(av_mod, "aw_get", aw_filings_stub([]))
     monkeypatch.setattr(fn, "_podcast_archive", lambda *a, **k: _podcast_spy(fn, *a, **k))
 
     result = asyncio.run(fn.execute(instrument=BTC))
@@ -45,4 +45,4 @@ def test_unmapped_symbol_never_substitutes_podcast_rows(monkeypatch):
     assert payload["symbol"] == "BTCUSD"
     assert "BTCUSD" in payload["reason"]
     assert "global" in " ".join(payload["next_actions"]).lower()
-    assert result.sources == ["sec_edgar"]
+    assert result.sources == ["awareness:filings"]

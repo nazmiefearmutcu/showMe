@@ -120,36 +120,51 @@ def test_proxy_top_window_fallback_respects_threshold() -> None:
     assert unthresholded, "without a threshold the top windows still render"
 
 
-def test_sec_ticker_map_is_cached_between_calls() -> None:
+def test_whal_never_calls_sec_directly() -> None:
+    """Filing rows come from Awareness; WHAL keeps no SEC URL and sends no email contact."""
     import showme.engine.functions.misc.whal as whal_mod
 
-    class _FakeResponse:
-        def raise_for_status(self) -> None:
-            return None
+    source = open(whal_mod.__file__, encoding="utf-8").read()
+    assert "sec.gov" not in source
+    assert "data.sec.gov" not in source
+    assert "@" not in whal_mod.USER_AGENT
+    assert whal_mod.USER_AGENT == "showMe-WHAL/1.0"
 
-        def json(self) -> dict:
-            return {"0": {"cik_str": 320193, "ticker": "AAPL", "title": "Apple Inc."}}
 
-    class _FakeClient:
-        def __init__(self) -> None:
-            self.calls = 0
+def test_whal_filing_rows_come_from_awareness_filings(monkeypatch) -> None:
+    import showme.engine.functions.misc.whal as whal_mod
+    from tests._awareness_fakes import aw_filings_stub, filing_event
 
-        async def get(self, url, headers=None):
-            self.calls += 1
-            return _FakeResponse()
+    calls: list = []
+    events = [
+        filing_event("4", "2026-11-05", "0000320193-26-000001", "https://www.sec.gov/Archives/a.xml"),
+        filing_event("8-K", "2026-11-01", "0000320193-26-000003", "https://www.sec.gov/Archives/c.htm"),
+        filing_event("SC 13G", "2026-10-20", "0000320193-26-000009", "https://www.sec.gov/Archives/g.htm"),
+    ]
+    monkeypatch.setattr(whal_mod, "aw_get", aw_filings_stub(events, calls=calls))
 
-    async def _run():
-        whal_mod._SEC_TICKERS_CACHE["fetched_at"] = 0.0
-        whal_mod._SEC_TICKERS_CACHE["by_ticker"] = {}
-        client = _FakeClient()
-        first = await whal_mod._sec_ticker_map(client)
-        second = await whal_mod._sec_ticker_map(client)
-        return client.calls, first, second
+    rows = asyncio.run(whal_mod._fetch_awareness_filing_rows(object(), "AAPL", 25))
 
-    calls, first, second = asyncio.run(_run())
-    assert calls == 1, "the 800 KB SEC ticker file must not refetch per poll"
-    assert "AAPL" in first
-    assert second is first
+    path, params = calls[0]
+    assert path == "/filings"
+    assert params["symbols"] == "AAPL"
+    assert "8-K" not in params["forms"]
+    assert [r["form"] for r in rows] == ["4", "SC 13G"]
+    assert rows[0]["source_mode"] == "awareness_filings"
+    assert rows[1]["severity"] == "high"
+
+
+def test_whal_reports_awareness_outage_as_warning(monkeypatch) -> None:
+    import showme.engine.functions.misc.whal as whal_mod
+    from tests._awareness_fakes import aw_filings_stub
+
+    async def _no_bars(*_args, **_kwargs):
+        return []
+
+    monkeypatch.setattr(whal_mod, "_fetch_yahoo_bars", _no_bars)
+    monkeypatch.setattr(whal_mod, "aw_get", aw_filings_stub(reason="awareness service is not running"))
+    result = asyncio.run(whal_mod.WHALFunction(FunctionDeps()).execute(symbol="AAPL", market="EQUITY"))
+    assert any(w.startswith("awareness_filings:") for w in result.warnings), result.warnings
 
 
 def test_whal_route_keeps_its_own_interval_and_timeout() -> None:
@@ -174,7 +189,7 @@ def test_crypto_pair_on_equity_tab_reports_honest_warning(monkeypatch) -> None:
         return []
 
     monkeypatch.setattr(whal_mod, "_fetch_yahoo_bars", _no_bars)
-    monkeypatch.setattr(whal_mod, "_fetch_sec_filing_rows", _no_sec)
+    monkeypatch.setattr(whal_mod, "_fetch_awareness_filing_rows", _no_sec)
 
     fn = WHALFunction(FunctionDeps())
     result = asyncio.run(

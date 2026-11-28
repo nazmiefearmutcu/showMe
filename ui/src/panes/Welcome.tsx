@@ -635,7 +635,7 @@ export function Welcome() {
   const moverLosers = useMemo(() => moversRows.filter((m) => m.change < 0), [moversRows]);
 
   // BRIEF: compose the "Today's brief" ribbons from the live BRIEF function,
-  // which aggregates real TOP RSS/GDELT headlines (no LLM, no fabricated
+  // which aggregates real Awareness-sourced TOP headlines (no LLM, no fabricated
   // prose — see backend/showme/engine/functions/news/brief.py). The demo
   // banner + placeholder copy below render ONLY when BRIEF returns nothing,
   // so users never mistake a real outage for editorial content.

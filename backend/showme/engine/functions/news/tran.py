@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import asyncio
 import html
-import os
 import re
 from datetime import datetime, timezone
 from typing import Any
@@ -36,17 +35,13 @@ _SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik}.json"
 _TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 _ARCHIVE_BASE = "https://www.sec.gov/Archives/edgar/data/{cik}/{acc_nodash}/{doc}"
 _FILING_INDEX = "https://www.sec.gov/cgi-bin/browse-edgar"
-_SEC_UA_ENV = "SEC_EDGAR_USER_AGENT"
+# Our own generic client identity. No contact address is sent in any request.
+_SEC_USER_AGENT = "showMe-TRAN/1.0"
 
 
 def _sec_headers() -> dict[str, str]:
-    """SEC fair-access User-Agent: the operator's real contact, never a placeholder.
-
-    The contact comes from ``SEC_EDGAR_USER_AGENT``. When it is unset the request
-    still goes out with a bare product name and the run reports the missing contact.
-    """
-    contact = os.environ.get(_SEC_UA_ENV, "").strip()
-    return {"User-Agent": contact or "showMe research"}
+    """The generic showMe User-Agent used for the direct SEC EDGAR fallback."""
+    return {"User-Agent": _SEC_USER_AGENT}
 
 _METHODOLOGY = (
     "TRAN serves earnings-call / investor-event transcript text from real, keyless "
@@ -63,7 +58,10 @@ _METHODOLOGY = (
     "transcript in the local archive is served verbatim when present. For events with "
     "only an audio_url/audio_path, Whisper is attempted when configured; when Whisper "
     "is missing the pane reports data_mode='not_configured' and never fabricates text. "
-    "Section/speaker filters apply post-load. The pane is read-only."
+    "Section/speaker filters apply post-load. The pane is read-only. The SEC press-release "
+    "fallback is the one direct EDGAR read in TRAN, because Awareness serves filing metadata "
+    "but no filing document body; it is labelled data_path='sec_edgar_direct_fallback' and "
+    "sends only the generic showMe User-Agent."
 )
 
 _FIELD_DICT = {
@@ -212,11 +210,6 @@ class TRANFunction(BaseFunction):
         sec_error: str | None = None
         sec_unreachable = False
         if not utterances:
-            if not os.environ.get(_SEC_UA_ENV, "").strip():
-                warnings.append(
-                    f"sec_edgar: {_SEC_UA_ENV} is not set; SEC fair-access asks for a real "
-                    "contact address in the User-Agent."
-                )
             # Only pass the quarter when one was asked for, so the lookup keeps its
             # default (newest filing) signature otherwise.
             sec_kwargs: dict[str, Any] = {"quarter": requested_quarter} if requested_quarter else {}
@@ -234,6 +227,9 @@ class TRANFunction(BaseFunction):
                         document_type = "earnings_press_release"
                         sources.append("sec_edgar")
                         event.update(ev_meta)
+                        # Awareness has no filing document-body endpoint, so this release text
+                        # is the one direct SEC EDGAR read in TRAN. Say so in the provenance.
+                        event["data_path"] = "sec_edgar_direct_fallback"
                         warnings.append(_RELEASE_WARNING)
             except asyncio.TimeoutError:
                 sec_error = "SEC EDGAR request timed out"

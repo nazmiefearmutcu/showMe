@@ -62,7 +62,7 @@ def av() -> FunctionManifest:
                 label="Media type",
                 control=ControlKind.MULTISELECT,
                 required=False,
-                description="Filter by media kind: filing (SEC filing document) or podcast (RSS audio episode); empty = all.",
+                description="Filter by media kind: filing (filing document read via Awareness) or podcast (RSS audio episode); empty = all.",
                 options=["filing", "podcast"],
             ),
             InputSpec(
@@ -79,7 +79,7 @@ def av() -> FunctionManifest:
             "date_range": "last_90d",
         },
         provider_chain=ProviderChain(
-            primary="sec_edgar",
+            primary="awareness_filings",
             fallbacks=[],
             acceptable_modes=[
                 DataMode.LIVE_OFFICIAL,
@@ -119,13 +119,14 @@ def av() -> FunctionManifest:
             ],
         ),
         methodology=(
-            "AV is a playable archive built from two keyless public sources. With a symbol, the "
-            "default path reads the issuer's recent SEC EDGAR submissions "
-            "(data.sec.gov/submissions, descriptive User-Agent) and returns its investor-relevant "
-            "filings (8-K, 10-Q, 10-K, 6-K, 20-F, ARS, DEF 14A) as filing rows; event_date is the "
-            "SEC filing date and play_url is the HTTPS filing document. Without a symbol (global "
-            "scope) it reads public finance podcast RSS feeds (NPR Planet Money, The Indicator, "
-            "Up First, a finance interview feed) and returns real audio episodes whose play_url is "
+            "AV is a playable archive built from two sources. With a symbol, the default path reads "
+            "the Awareness /filings route (its SEC filing store, with provenance) and returns the "
+            "issuer's investor-relevant filings (8-K, 10-Q, 10-K, 6-K, 20-F) as filing rows; event_date "
+            "is the filing date and play_url is the filing link Awareness returns. AV never calls SEC "
+            "EDGAR directly, and ARS, DEF 14A and DEFA14A are not stored by Awareness. Without a symbol "
+            "(global scope) it reads public finance podcast RSS feeds (NPR Planet Money, The Indicator, "
+            "Up First, a finance interview feed) as a labelled media archive, not a news feed, and returns "
+            "real audio episodes whose play_url is "
             "the enclosure URL and duration_seconds comes from the feed's itunes:duration. The "
             "date_range window (default last_90d) is applied to every row. No transcript store is "
             "wired, so has_transcript is always false. The archive is not a placeholder list: empty "
@@ -135,7 +136,7 @@ def av() -> FunctionManifest:
         ),
         field_dict={
             "items[].event_date": FieldDef(unit="iso8601", description="SEC filing date (filings) or episode publish date (podcasts).", source="archive"),
-            "items[].period_end": FieldDef(unit="iso8601", description="SEC fiscal period end (filings only).", source="archive"),
+            "items[].period_end": FieldDef(unit="iso8601", description="Fiscal period end when Awareness provides it (filings only).", source="archive"),
             "items[].symbol": FieldDef(description="Primary ticker tag (filings only; empty for podcasts).", source="archive"),
             "items[].title": FieldDef(description="Display title.", source="archive"),
             "items[].media_type": FieldDef(description="filing (SEC filing document) or podcast (RSS audio episode).", source="archive"),

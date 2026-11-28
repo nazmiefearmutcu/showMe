@@ -36,7 +36,7 @@ def test_handler_emits_status_and_no_data_mode(monkeypatch) -> None:
         return []
 
     monkeypatch.setattr(whal_mod, "_fetch_yahoo_bars", _no_bars)
-    monkeypatch.setattr(whal_mod, "_fetch_sec_filing_rows", _no_sec)
+    monkeypatch.setattr(whal_mod, "_fetch_awareness_filing_rows", _no_sec)
     result = asyncio.run(WHALFunction(FunctionDeps()).execute(
         symbol="EURUSD", market="FX", threshold_usd=1_000_000))
     assert "status" in result.data, sorted(result.data)

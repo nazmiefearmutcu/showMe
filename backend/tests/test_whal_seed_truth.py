@@ -1,8 +1,8 @@
 """WHAL#6 — the manifest seed must describe what the handler actually ships.
 
 The seed is what the catalogue shows. It must name the alert types the handler
-emits, the SEC forms the handler reads (the `interesting` set in whal.py: 3, 4,
-5, 13F-HR, 13D, 13G; never 8-K), and the crypto lookback behaviour (latest 1000
+emits, the SEC forms the handler reads (the `_OWNERSHIP_FORMS` set in whal.py: 4,
+SC 13D, SC 13G, read from Awareness filings; never 8-K), and the crypto lookback behaviour (latest 1000
 Binance trades, filtered to the window).
 """
 from __future__ import annotations
@@ -61,14 +61,14 @@ def test_seed_has_no_stale_taxonomy_or_sources() -> None:
 
 def _handler_sec_forms() -> set[str]:
     source = HANDLER.read_text(encoding="utf-8")
-    match = re.search(r"interesting = \{([^}]*)\}", source)
+    match = re.search(r"_OWNERSHIP_FORMS = \(([^)]*)\)", source)
     assert match, "whal.py no longer declares the SEC form set"
     return set(re.findall(r'"([^"]+)"', match.group(1)))
 
 
 def test_seed_describes_the_shipped_sec_form_set() -> None:
     methodology = whal.methodology
-    for form in ("Forms 3, 4, 5", "13D", "13G", "13F-HR"):
+    for form in ("Forms 4", "SC 13D", "SC 13G", "Awareness"):
         assert form in methodology, f"methodology should name SEC {form}"
 
 

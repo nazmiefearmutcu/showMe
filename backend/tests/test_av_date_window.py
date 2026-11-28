@@ -16,6 +16,7 @@ import pytest
 from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.functions.news import av as av_mod
 from showme.engine.functions.news.av import AVFunction
+from tests._awareness_fakes import aw_from_sec_payload
 
 AAPL = Instrument(symbol="AAPL", asset_class=AssetClass.EQUITY)
 
@@ -42,14 +43,10 @@ def _sec_recent(days_ago_list):
 def _run_sec(monkeypatch, days_ago_list, **params):
     fn = AVFunction()
 
-    async def _cik(symbol, p):
-        return 320193
-
     async def _get_json(url, headers, timeout):
         return {"filings": {"recent": _sec_recent(days_ago_list)}}
 
-    monkeypatch.setattr(fn, "_resolve_cik", _cik)
-    monkeypatch.setattr(av_mod, "_get_json", _get_json)
+    monkeypatch.setattr(av_mod, "aw_get", aw_from_sec_payload(_get_json))
     return asyncio.run(fn.execute(instrument=AAPL, **params)).data
 
 

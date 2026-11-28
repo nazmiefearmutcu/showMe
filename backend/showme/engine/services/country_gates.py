@@ -1,5 +1,12 @@
 """Keyless per-country data gates for the MEET pane.
 
+Current MEET use: MEET reads holidays from Awareness and calls only
+``gate_window_counts`` and ``shortfall_warnings`` from this module. DEPRECATED, with no
+production caller: ``holiday_gate_rows`` (Nager/ICS), ``country_wire_articles`` (GDELT)
+and ``google_news_articles`` (Google News RSS). They stay only so the existing
+regression tests keep importing them; do not wire them back into MEET, since news and
+holidays come from Awareness.
+
 The shared calendar chain (ForexFactory weekly → FinanceCalendar supplement)
 only tags ~10 major currencies, so followed countries outside that set (TR,
 IN, BR, …) rendered an empty MEET pane even though keyless sources exist for
@@ -227,7 +234,7 @@ async def holiday_gate_rows(
     return rows, status
 
 
-async def country_wire_articles(
+async def country_wire_articles(  # DEPRECATED: GDELT leg, no production caller; news is Awareness-only.
     gdelt: Any,
     countries: list[str],
     *,
@@ -297,7 +304,7 @@ async def country_wire_articles(
     return articles, status
 
 
-async def google_news_articles(
+async def google_news_articles(  # DEPRECATED: Google News RSS leg, no production caller; news is Awareness-only.
     client: Any,
     countries: list[str],
     *,

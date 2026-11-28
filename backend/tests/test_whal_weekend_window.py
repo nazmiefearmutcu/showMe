@@ -90,7 +90,7 @@ def _patch_network(monkeypatch) -> None:
     async def _no_sec(*_args, **_kwargs):
         return []
 
-    monkeypatch.setattr(whal_mod, "_fetch_sec_filing_rows", _no_sec)
+    monkeypatch.setattr(whal_mod, "_fetch_awareness_filing_rows", _no_sec)
 
 
 def test_weekend_24h_window_keeps_the_last_session(monkeypatch) -> None:

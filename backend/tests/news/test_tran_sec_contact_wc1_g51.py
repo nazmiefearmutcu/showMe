@@ -1,7 +1,7 @@
 """Regression tests for TRAN#4: the SEC User-Agent carried a placeholder contact
-(``contact@example.com``). SEC fair-access asks for the operator's real contact
-address, so the value now comes from ``SEC_EDGAR_USER_AGENT`` and a missing
-value is reported rather than replaced by a made-up address. No network is used.
+(``contact@example.com``), and an operator env var could put an email address into
+every request. Owner policy: no contact address is ever sent, so TRAN always uses the
+generic showMe User-Agent and labels its direct SEC fallback. No network is used.
 """
 
 from __future__ import annotations
@@ -71,23 +71,22 @@ def _run_with_recorder(monkeypatch) -> _RecordingSecClient:
     return client
 
 
-def test_tran4_configured_sec_contact_is_sent(monkeypatch) -> None:
+def test_tran4_sec_requests_use_only_the_generic_user_agent(monkeypatch) -> None:
     monkeypatch.setenv("SEC_EDGAR_USER_AGENT", "showMe Research ops@showme-desk.org")
     client = _run_with_recorder(monkeypatch)
     assert client.user_agents, "SEC requests must be made"
-    assert set(client.user_agents) == {"showMe Research ops@showme-desk.org"}
+    assert set(client.user_agents) == {"showMe-TRAN/1.0"}
+    assert all("@" not in ua for ua in client.user_agents)
 
 
-def test_tran4_unconfigured_contact_never_sends_placeholder(monkeypatch) -> None:
+def test_tran4_no_placeholder_or_email_is_ever_sent(monkeypatch) -> None:
     monkeypatch.delenv("SEC_EDGAR_USER_AGENT", raising=False)
     client = _run_with_recorder(monkeypatch)
     assert client.user_agents
-    assert all("example.com" not in ua for ua in client.user_agents)
+    assert all("example.com" not in ua and "@" not in ua for ua in client.user_agents)
 
 
-def test_tran4_unconfigured_contact_is_reported_as_a_warning(monkeypatch) -> None:
-    monkeypatch.delenv("SEC_EDGAR_USER_AGENT", raising=False)
-
+def test_tran_sec_fallback_is_labelled_as_direct_edgar_read(monkeypatch) -> None:
     client = _RecordingSecClient()
 
     async def _fake_client():
@@ -101,7 +100,6 @@ def test_tran4_unconfigured_contact_is_reported_as_a_warning(monkeypatch) -> Non
     monkeypatch.setattr(tran_mod, "_http_client", _fake_client)
     monkeypatch.setattr(tran_mod, "_resolve_cik", _fake_cik)
     monkeypatch.setattr(archive, "list_for_symbol", lambda *a, **k: [])
-    result = asyncio.run(
-        TRANFunction().execute(Instrument(symbol="AAPL", asset_class=AssetClass.EQUITY))
-    )
-    assert any("SEC_EDGAR_USER_AGENT" in w for w in result.warnings)
+    result = asyncio.run(TRANFunction().execute(Instrument(symbol="AAPL", asset_class=AssetClass.EQUITY)))
+    assert result.data["event"]["data_path"] == "sec_edgar_direct_fallback"
+    assert "sec_edgar" in result.sources

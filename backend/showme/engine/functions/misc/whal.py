@@ -4,7 +4,8 @@ The native Whale Alert transfer feed requires an account API key. WHAL should
 still be useful without that key, so it now routes to no-key public data:
 
 * Crypto: Binance public aggregate trades, spot first then USD-M futures.
-* US equities: SEC EDGAR recent ownership/insider filing signals.
+* US equities: ownership/insider filing signals read from Awareness filings
+  (Awareness owns every SEC EDGAR filing feed; WHAL never calls EDGAR itself).
 * Equity/ETF/commodity/fx/index: Yahoo chart volume or price-impulse proxy.
 
 Rows always disclose the source mode. Non-crypto rows are explicitly labelled as
@@ -24,20 +25,18 @@ import httpx
 
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import AssetClass, Instrument
+from showme.engine.functions.calendar._common import aw_get
 
 
 BINANCE_SPOT = "https://api.binance.com"
 BINANCE_FUTURES = "https://fapi.binance.com"
 YAHOO_CHART = "https://query1.finance.yahoo.com/v8/finance/chart"
-SEC_TICKERS = "https://www.sec.gov/files/company_tickers.json"
-SEC_SUBMISSIONS = "https://data.sec.gov/submissions"
-# SEC fair-access policy requires a User-Agent in the form
-# "Company-or-App AdminContact@example.com". Without a parseable email,
-# SEC EDGAR has been seen to throttle or block the request silently. The
-# previous string ("contact: local-terminal") tripped that filter; keep
-# the showMe identity but expose a real-looking contact mailbox slot so
-# operators can override it via env without touching code if needed.
-USER_AGENT = "showMe-WHAL/1.0 contact@showme.local"
+# Our own generic client identity. No contact address is sent in any request.
+USER_AGENT = "showMe-WHAL/1.0"
+# Awareness filing forms WHAL reads for ownership and insider signals. Awareness stores
+# only the SEC forms in its FORMS set, so Forms 3, 5 and 13F-HR are not available here.
+_OWNERSHIP_FORMS = ("4", "SC 13D", "SC 13G")
+_OWNERSHIP_FILING_DAYS = 90
 
 
 @FunctionRegistry.register
@@ -84,6 +83,7 @@ class WHALFunction(BaseFunction):
             )
         else:
             payload, sources, warnings = await _market_flow_proxy(
+                fn=self,
                 symbol=symbol,
                 market=market,
                 threshold_usd=threshold_usd,
@@ -100,7 +100,7 @@ class WHALFunction(BaseFunction):
         if market != "CRYPTO" and symbol.endswith(("USDT", "USDC", "FDUSD")):
             warnings.append(
                 f"{symbol} looks like a crypto pair, but the {market} tab queries Yahoo chart / "
-                "SEC EDGAR. Switch to the Crypto tab for a real trade-flow view."
+                "Yahoo chart / Awareness filings. Switch to the Crypto tab for a real trade-flow view."
             )
 
         payload.update(
@@ -262,6 +262,7 @@ async def _crypto_whales(
 
 async def _market_flow_proxy(
     *,
+    fn: Any,
     symbol: str,
     market: str,
     threshold_usd: float,
@@ -274,8 +275,8 @@ async def _market_flow_proxy(
     warnings: list[str] = []
     async with httpx.AsyncClient(timeout=timeout, headers={"User-Agent": USER_AGENT}) as client:
         chart_task = asyncio.create_task(_fetch_yahoo_bars(client, yahoo_symbol, interval, lookback_hours))
-        sec_task = (
-            asyncio.create_task(_fetch_sec_filing_rows(client, symbol, row_limit))
+        filing_task = (
+            asyncio.create_task(_fetch_awareness_filing_rows(fn, symbol, row_limit))
             if market in {"EQUITY", "ETF", "REIT", "FUND"} and _looks_us_symbol(symbol)
             else None
         )
@@ -285,10 +286,10 @@ async def _market_flow_proxy(
             bars = []
             warnings.append(f"yahoo_chart: {str(exc) or type(exc).__name__}")
         try:
-            sec_rows = await sec_task if sec_task else []
+            filing_rows = await filing_task if filing_task else []
         except Exception as exc:
-            sec_rows = []
-            warnings.append(f"sec_edgar: {str(exc) or type(exc).__name__}")
+            filing_rows = []
+            warnings.append(f"awareness_filings: {str(exc) or type(exc).__name__}")
 
     flow_rows, history = _shape_market_bars(
         bars=bars,
@@ -298,12 +299,12 @@ async def _market_flow_proxy(
         threshold_usd=threshold_usd,
         row_limit=row_limit,
     )
-    rows = (sec_rows + flow_rows)[:row_limit]
+    rows = (filing_rows + flow_rows)[:row_limit]
     threshold_hits = sum(1 for row in rows if row.get("threshold_crossed"))
     status = "ok" if rows else "provider_unavailable"
     sources = ["yahoo_chart_public"]
-    if sec_rows:
-        sources.append("sec_edgar_public")
+    if filing_rows:
+        sources.append("awareness_filings")
     window = _covered_window(bars, lookback_hours)
     if window["covered_hours"] is not None and window["covered_hours"] < lookback_hours - 1:
         warnings.append(
@@ -321,7 +322,7 @@ async def _market_flow_proxy(
             "history": history,
             "window": window,
             "cards": [
-                {"label": "Provider", "value": "Yahoo chart + SEC" if sec_rows else "Yahoo chart"},
+                {"label": "Provider", "value": "Yahoo chart + Awareness filings" if filing_rows else "Yahoo chart"},
                 {"label": "Rows", "value": len(rows)},
                 {"label": "Threshold hits", "value": threshold_hits},
                 {"label": "Proxy mode", "value": _proxy_mode(market, bars)},
@@ -688,90 +689,45 @@ def _top_market_rows(
     return rows
 
 
-SEC_TICKERS_TTL_SECONDS = 6 * 3600.0
-# Module-level cache: {TICKER: company_tickers row}. The SEC file is ~800 KB
-# and WHAL polls every 30 s, so refetching it per call burned most of the
-# routed timeout budget for zero new information.
-_SEC_TICKERS_CACHE: dict[str, Any] = {"fetched_at": 0.0, "by_ticker": {}}
+async def _fetch_awareness_filing_rows(fn: Any, symbol: str, row_limit: int) -> list[dict[str, Any]]:
+    """Ownership and insider filing rows for ``symbol`` from Awareness ``/filings``.
 
-
-async def _sec_ticker_map(client: httpx.AsyncClient) -> dict[str, dict[str, Any]]:
-    """Fetch (or reuse) SEC company_tickers.json as a {TICKER: row} map."""
-    cached = _SEC_TICKERS_CACHE.get("by_ticker") or {}
-    fetched_at = float(_SEC_TICKERS_CACHE.get("fetched_at") or 0.0)
-    if cached and (time.time() - fetched_at) < SEC_TICKERS_TTL_SECONDS:
-        return cached
-    response = await client.get(SEC_TICKERS, headers={"User-Agent": USER_AGENT})
-    response.raise_for_status()
-    payload = response.json() or {}
-    by_ticker: dict[str, dict[str, Any]] = {}
-    for item in payload.values() if isinstance(payload, dict) else []:
+    Awareness serves the SEC submissions (corp.sec_filings / corp.sec_submissions) with
+    provenance, so WHAL does not call EDGAR. Raises when Awareness is unreachable; the caller
+    reports that as a warning. Returns [] when Awareness holds no matching filing.
+    """
+    resp, reason = await aw_get(
+        fn,
+        "/filings",
+        {"symbols": symbol, "forms": ",".join(_OWNERSHIP_FORMS), "days": _OWNERSHIP_FILING_DAYS, "limit": 200},
+    )
+    if resp is None:
+        raise RuntimeError(reason or "awareness returned no response")
+    wanted = {form.upper() for form in _OWNERSHIP_FORMS}
+    rows: list[dict[str, Any]] = []
+    for item in resp.data or []:
         if not isinstance(item, dict):
             continue
-        ticker = str(item.get("ticker") or "").upper()
-        if ticker:
-            by_ticker[ticker] = item
-    if by_ticker:
-        _SEC_TICKERS_CACHE["by_ticker"] = by_ticker
-        _SEC_TICKERS_CACHE["fetched_at"] = time.time()
-    return by_ticker
-
-
-async def _fetch_sec_filing_rows(
-    client: httpx.AsyncClient,
-    symbol: str,
-    row_limit: int,
-) -> list[dict[str, Any]]:
-    tickers = await _sec_ticker_map(client)
-    clean_symbol = symbol.upper().split(".")[0]
-    item = tickers.get(clean_symbol)
-    cik: int | None = None
-    company_name = ""
-    if item is not None:
-        # Session-14 fix: int(None) on a missing or non-numeric cik_str
-        # used to raise TypeError that surfaced as a 500. Skip the row
-        # gracefully so the wider WHAL call can still return crypto /
-        # yahoo proxy rows.
-        cik_raw = item.get("cik_str")
-        try:
-            cik = int(cik_raw) if cik_raw is not None else None
-        except (TypeError, ValueError):
-            cik = None
-        if cik is not None:
-            company_name = str(item.get("title") or "")
-    if not cik:
-        return []
-    sub = await client.get(f"{SEC_SUBMISSIONS}/CIK{cik:010d}.json", headers={"User-Agent": USER_AGENT})
-    sub.raise_for_status()
-    recent = (sub.json() or {}).get("filings", {}).get("recent", {})
-    forms = recent.get("form") or []
-    filing_dates = recent.get("filingDate") or []
-    accessions = recent.get("accessionNumber") or []
-    docs = recent.get("primaryDocument") or []
-    rows: list[dict[str, Any]] = []
-    interesting = {"3", "4", "5", "13F-HR", "SC 13D", "SC 13G", "13D", "13G"}
-    for idx, form in enumerate(forms):
-        form = str(form or "").upper()
-        if form not in interesting:
+        fields = item.get("fields") or {}
+        form = str(fields.get("form") or "").strip().upper()
+        url = str(fields.get("url") or "").strip() or None
+        if form not in wanted or not url:
             continue
-        accession = str(_nth(accessions, idx) or "").replace("-", "")
-        doc = str(_nth(docs, idx) or "")
-        url = f"https://www.sec.gov/Archives/edgar/data/{cik}/{accession}/{doc}" if accession and doc else None
         rows.append(
             {
                 "alert_type": "sec_ownership_filing",
                 "market": "EQUITY",
-                "symbol": clean_symbol,
-                "company": company_name,
-                "timestamp": _nth(filing_dates, idx),
+                "symbol": symbol,
+                "company": str(fields.get("company") or ""),
+                "timestamp": str(item.get("date") or "")[:10] or None,
                 "form": form,
                 "threshold_usd": None,
                 # A filing has no USD value, so the Min USD test does not apply.
                 "threshold_crossed": None,
-                "severity": "high" if form in {"SC 13D", "SC 13G", "13D", "13G"} else "medium",
-                "source_mode": "sec_edgar_submissions",
+                "severity": "high" if form in {"SC 13D", "SC 13G"} else "medium",
+                "source_mode": "awareness_filings",
                 "url": url,
-                "explanation": "Official SEC ownership/insider filing signal. It is a whale activity clue, not a live trade print.",
+                "explanation": "Official SEC ownership/insider filing signal, read through Awareness. It is a whale activity clue, not a live trade print.",
             }
         )
         if len(rows) >= max(3, row_limit // 2):
@@ -906,7 +862,8 @@ def _methodology(market: str) -> str:
     return (
         "WHAL uses no-key public market data outside crypto. Equity/ETF/commodity rows flag large bar notional "
         "or unusual volume versus the recent median; FX/index rows use price-impulse proxies when volume is missing. "
-        "US stocks may include SEC EDGAR ownership/insider filing signals. These rows are market-flow proxies, "
+        "US stocks may include ownership/insider filing signals (Forms 4, SC 13D, SC 13G, last 90 days) read from Awareness filings; "
+        "Forms 3, 5 and 13F-HR are not stored by Awareness and are not read. These rows are market-flow proxies, "
         "not licensed tape prints or on-chain transfers."
     )
 
