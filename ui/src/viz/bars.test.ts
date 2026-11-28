@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   axisLabelFormatter,
+  bandLabelPlan,
   barGeometry,
   barRects,
   barSegments,
+  boxesOverlap,
   estimateLabelWidth,
+  firstFreeBox,
   fitLabel,
   formatBarValue,
   labelStep,
@@ -14,6 +17,7 @@ import {
   resolveCategory,
   resolveMarkerPosition,
   segmentDomain,
+  stackedLabelRoom,
   stepDecimals,
   valueLabelFits,
 } from "./bars";
@@ -99,6 +103,14 @@ describe("barSegments", () => {
       [1, 1, -1, -5],
       [2, 0, 5, 6],
     ]);
+  });
+
+  it("lets the caller fix mirror sides, so hiding one row never flips the other", () => {
+    const rows = [[4], [2]];
+    expect(barSegments(rows, 1, "mirror", [-1, 1]).map((s) => s.v1)).toEqual([-4, 2]);
+    // A caller that drops row 0 and keeps row 1 as the right-hand side draws it upward.
+    expect(barSegments([[2]], 1, "mirror", [1]).map((s) => s.v1)).toEqual([2]);
+    expect(barSegments(rows, 1, "mirror").map((s) => s.v1)).toEqual([-4, 2]);
   });
 
   it("uses only the first series for diverging and the first two for mirror", () => {
@@ -313,6 +325,50 @@ describe("labels and formats", () => {
     expect(stepDecimals(0.5)).toBe(1);
     expect(stepDecimals(0.01)).toBe(2);
     expect(stepDecimals(0)).toBe(0);
+    expect(stepDecimals(Number.NaN)).toBe(0);
+  });
+
+  it("keeps 2.5 and 0.25 steps distinct instead of rounding them away", () => {
+    expect(stepDecimals(2.5)).toBe(1);
+    expect(stepDecimals(25)).toBe(0);
+    expect(stepDecimals(0.25)).toBe(2);
+    const fmt = axisLabelFormatter({ min: 0, max: 12.5 });
+    expect(fmt(2.5)).toBe("2.5");
+    expect(fmt(7.5)).toBe("7.5");
+    expect(axisLabelFormatter({ min: 0, max: 1 })(0.2)).toBe("0.2");
+  });
+
+  it("thins a band axis and never draws the active label on top of a neighbour", () => {
+    // 20px step, 30px labels: every 2nd label fits, and the active one is always drawn.
+    expect(bandLabelPlan([30, 30, 30], 20, -1)).toEqual([true, false, true]);
+    expect(bandLabelPlan([30, 30, 30], 20, 1)).toEqual([false, true, false]);
+    // Wide steps keep everything; a plan never leaves a label out that does not need it.
+    expect(bandLabelPlan([10, 10], 100, 0)).toEqual([true, true]);
+    expect(bandLabelPlan([], 20, 0)).toEqual([]);
+    // Horizontal labels: 12px line height on a 40px step draws every label.
+    expect(bandLabelPlan([12, 12, 12, 12], 40, 2, 2)).toEqual([true, true, true, true]);
+  });
+
+  it("gives a stacked segment a value label only when it leaves room for one", () => {
+    expect(stackedLabelRoom("vertical", 12, 30)).toBe(true);
+    expect(stackedLabelRoom("vertical", 11, 30)).toBe(false);
+    expect(stackedLabelRoom("horizontal", 32, 30)).toBe(true);
+    expect(stackedLabelRoom("horizontal", 31, 30)).toBe(false);
+  });
+
+  it("places boxes without overlap and reports a clash only when both overlap with padding", () => {
+    const a = { x: 0, y: 0, w: 10, h: 10 };
+    expect(boxesOverlap(a, { x: 10, y: 0, w: 5, h: 5 })).toBe(false);
+    expect(boxesOverlap(a, { x: 9, y: 0, w: 5, h: 5 })).toBe(true);
+    expect(boxesOverlap(a, { x: 11, y: 0, w: 5, h: 5 }, 2)).toBe(true);
+    const placed = [a];
+    expect(firstFreeBox([{ x: 1, y: 1, w: 4, h: 4 }, { x: 0, y: 20, w: 4, h: 4 }], placed)).toEqual({
+      x: 0,
+      y: 20,
+      w: 4,
+      h: 4,
+    });
+    expect(firstFreeBox([{ x: 1, y: 1, w: 4, h: 4 }], placed)).toBeNull();
   });
 
   it("thins labels so neighbours never collide", () => {

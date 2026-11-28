@@ -11,23 +11,27 @@
  */
 import { useMemo, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { isFiniteNumber } from "./format";
-import { drawBandAxis, drawRefLine, setFont, type Rect } from "./axes";
+import { setFont, type Rect } from "./axes";
 import { downloadCanvasPng, downloadCsv, fileSlug } from "./export";
 import {
   axisLabelFormatter,
+  bandLabelPlan,
   barGeometry,
   barRects,
   barSegments,
+  firstFreeBox,
   fitLabel,
   finiteOrNull,
   formatBarValue,
-  labelStep,
+  LABEL_LINE_PX,
   lineDomain,
+  lineRuns,
   resolveCategory,
   resolveMarkerPosition,
   segmentDomain,
+  stackedLabelRoom,
   valueLabelFits,
-  lineRuns,
+  type Box,
   type BarGeometry,
   type BarMode,
   type BarMarker,
@@ -106,12 +110,20 @@ function buildModel(
 ): Model {
   const all: Indexed[] = series.map((s, index) => ({ series: s, index }));
   const visible = all.filter((x) => !hidden.has(x.series.id));
-  const bars = visible.filter((x) => x.series.kind !== "line");
   const lines = visible.filter((x) => x.series.kind === "line");
+  // Mirror sides follow the bar series' position in the prop, so hiding one never flips the other.
+  const barRows = all.filter((x) => x.series.kind !== "line");
+  const firstBarIndex = barRows[0]?.index;
+  const bars =
+    mode === "mirror"
+      ? barRows.slice(0, 2).filter((x) => !hidden.has(x.series.id))
+      : barRows.filter((x) => !hidden.has(x.series.id));
+  const sides = mode === "mirror" ? bars.map((x) => (x.index === firstBarIndex ? -1 : 1)) : undefined;
   const segments = barSegments(
     bars.map((x) => x.series.values),
     categories.length,
     mode,
+    sides,
   );
   const vertical = orientation === "vertical";
   // Lines on the right get a secondary scale (vertical only); everything else shares the primary scale.
@@ -123,17 +135,26 @@ function buildModel(
   if (categories.length === 0) reason = "No categories to plot.";
   else if (series.length === 0) reason = "No series to plot.";
   else if (visible.length === 0) reason = "Every series is hidden. Show one from the legend.";
-  else if (segments.length === 0 && !hasFinite) reason = "No finite values to plot: every value is missing.";
+  else if (segments.length === 0 && !hasFinite) {
+    const anyFinite = series.some((s) => s.values.some((v) => finiteOrNull(v) != null));
+    reason = anyFinite
+      ? "No finite values in the series this mode draws."
+      : "No finite values to plot: every value is missing.";
+  }
 
-  const barDomain = segmentDomain(segments);
   const primaryLineDomain = lineDomain(primaryLines.map((x) => x.series.values));
+  // Bars need the zero baseline; a lines-only chart is scaled to its lines alone.
+  const primaryDomain =
+    segments.length > 0
+      ? mergeDomain(segmentDomain(segments), primaryLineDomain)
+      : (primaryLineDomain ?? { min: 0, max: 1 });
   return {
     reason,
     visible,
     bars,
     lines,
     segments,
-    primaryDomain: mergeDomain(barDomain, primaryLineDomain),
+    primaryDomain,
     secondaryDomain: lineDomain(secondaryLines.map((x) => x.series.values)),
   };
 }
@@ -230,27 +251,40 @@ function drawHorizontalTicks(
   }
 }
 
-function drawLeftCategoryLabels(
+/**
+ * Category labels on the band axis: bottom for vertical bars, left for
+ * horizontal ones. The thinning plan comes from bandLabelPlan, so the hovered
+ * or highlighted label (drawn bold, in the strong text colour) never overlaps
+ * a neighbour.
+ */
+function drawCategoryLabels(
   ctx: CanvasRenderingContext2D,
   band: BarGeometry["band"],
   categories: readonly string[],
   rect: Rect,
   theme: VizTheme,
   activeIdx: number,
+  vertical: boolean,
 ): void {
   setFont(ctx, theme, 10);
-  ctx.textAlign = "right";
-  ctx.textBaseline = "middle";
-  const every = labelStep(10, band.step, 2);
+  const extents = vertical
+    ? categories.map((label) => ctx.measureText(label).width)
+    : categories.map(() => LABEL_LINE_PX);
+  const plan = bandLabelPlan(extents, band.step, activeIdx, vertical ? 8 : 2);
+  ctx.textAlign = vertical ? "center" : "right";
+  ctx.textBaseline = vertical ? "top" : "middle";
   const maxPx = Math.max(0, rect.x - 12);
   categories.forEach((label, i) => {
+    if (!plan[i]) return;
     const active = i === activeIdx;
-    if (i % every !== 0 && !active) return;
+    ctx.font = `${active ? "bold " : ""}10px ${theme.fontMono}`;
     ctx.fillStyle = active ? theme.text : theme.textMute;
-    ctx.fillText(fitLabel(label, maxPx), rect.x - 6, band.center(i));
+    if (vertical) ctx.fillText(label, band.center(i), rect.y + rect.h + 6);
+    else ctx.fillText(fitLabel(label, maxPx), rect.x - 6, band.center(i));
   });
 }
 
+/** Reference line across a horizontal orientation's value axis (a vertical rule). */
 function drawVerticalRef(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -259,7 +293,7 @@ function drawVerticalRef(
   label: string | undefined,
   theme: VizTheme,
 ): void {
-  if (x < rect.x || x > rect.x + rect.w) return;
+  if (!Number.isFinite(x) || x < rect.x || x > rect.x + rect.w) return;
   const xx = Math.round(x) + 0.5;
   ctx.save();
   ctx.setLineDash([4, 3]);
@@ -277,6 +311,71 @@ function drawVerticalRef(
     ctx.textBaseline = "top";
     ctx.fillText(label, xx + 3, rect.y + 2);
   }
+}
+
+/**
+ * Reference line across a vertical orientation's value axis (a horizontal rule).
+ * Its tag sits inside the plot, above the line at the right, so it never
+ * collides with the secondary axis labels in the right gutter.
+ */
+function drawHorizontalRef(
+  ctx: CanvasRenderingContext2D,
+  y: number,
+  rect: Rect,
+  color: string,
+  label: string | undefined,
+  theme: VizTheme,
+): void {
+  if (!Number.isFinite(y) || y < rect.y || y > rect.y + rect.h) return;
+  const yy = Math.round(y) + 0.5;
+  ctx.save();
+  ctx.setLineDash([4, 3]);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(rect.x, yy);
+  ctx.lineTo(rect.x + rect.w, yy);
+  ctx.stroke();
+  ctx.restore();
+  if (label) {
+    setFont(ctx, theme, 10);
+    const w = ctx.measureText(label).width;
+    const lx = rect.x + rect.w - w - 6;
+    const ly = yy - LABEL_LINE_PX - 1;
+    if (ly < rect.y) return;
+    ctx.fillStyle = withAlpha(theme.bg, 0.8);
+    ctx.fillRect(lx - 2, ly, w + 4, LABEL_LINE_PX);
+    ctx.fillStyle = color;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+    ctx.fillText(label, lx, ly + 1);
+  }
+}
+
+/**
+ * Candidate boxes for a marker label, tried in order. Vertical markers are
+ * vertical rules, so labels stack in rows down the right of the rule; horizontal
+ * markers are horizontal rules, so labels sit just above, then just below.
+ * Only candidates that stay inside the plot are returned.
+ */
+function markerSlots(vertical: boolean, rect: Rect, p: number, textPx: number): Box[] {
+  const w = textPx + 4;
+  const h = LABEL_LINE_PX;
+  const slots: Box[] = [];
+  if (vertical) {
+    const x = p + 4 + w <= rect.x + rect.w ? p + 4 : Math.max(rect.x, p - 4 - w);
+    for (let row = 0; row < 4; row++) {
+      const y = rect.y + 2 + row * 13;
+      if (y + h <= rect.y + rect.h) slots.push({ x, y, w, h });
+    }
+    return slots;
+  }
+  const x = rect.x + rect.w - w - 2;
+  for (const dy of [-13, 2, -26, 15]) {
+    const y = p + dy;
+    if (y >= rect.y && y + h <= rect.y + rect.h) slots.push({ x, y, w, h });
+  }
+  return slots;
 }
 
 function paintBars(ctx: CanvasRenderingContext2D, size: CanvasSize, scene: Scene, theme: VizTheme): void {
@@ -328,8 +427,12 @@ function paintBars(ctx: CanvasRenderingContext2D, size: CanvasSize, scene: Scene
     ctx.fillStyle = theme.text;
     for (const r of rects) {
       const text = formatBarValue(r.value, fmt);
-      const fits = valueLabelFits(orientation, ctx.measureText(text).width, r.bandSize);
-      if (showValues === "auto" && !fits) continue;
+      const textPx = ctx.measureText(text).width;
+      if (showValues === "auto") {
+        if (!valueLabelFits(orientation, textPx, r.bandSize)) continue;
+        const segmentPx = Math.abs(r.val1 - r.val0);
+        if (scene.mode === "stacked" && !stackedLabelRoom(orientation, segmentPx, textPx)) continue;
+      }
       if (vertical) {
         const up = r.val1 <= r.val0;
         ctx.textAlign = "center";
@@ -387,12 +490,15 @@ function paintBars(ctx: CanvasRenderingContext2D, size: CanvasSize, scene: Scene
     if (!isFiniteNumber(ref.value)) continue;
     const color = ref.color ?? theme.textMute;
     const pos = value.toPx(ref.value);
-    if (vertical) drawRefLine(ctx, pos, rect, color, ref.label, theme);
+    if (vertical) drawHorizontalRef(ctx, pos, rect, color, ref.label, theme);
     else drawVerticalRef(ctx, pos, rect, color, ref.label, theme);
   }
 
-  // Markers at a category label or a numeric position between categories.
-  markers.forEach((m, k) => {
+  // Markers at a category label or a numeric position between categories. Each
+  // label takes the first free slot beside its line; if none is free it is omitted
+  // (the dashed line is still drawn).
+  const placedLabels: Box[] = [];
+  markers.forEach((m) => {
     const pos = resolveMarkerPosition(categories, m.at);
     if (pos == null) return;
     const c = band.center(0) + pos * band.step;
@@ -415,24 +521,19 @@ function paintBars(ctx: CanvasRenderingContext2D, size: CanvasSize, scene: Scene
     ctx.stroke();
     ctx.restore();
     setFont(ctx, theme, 10, false);
-    const w = ctx.measureText(m.label).width;
-    const row = k % 3;
-    const lx = vertical ? p + 4 : rect.x + rect.w - 4 - w;
-    const ly = vertical ? rect.y + 2 + row * 13 : p - 13 - row * 13;
+    const slot = firstFreeBox(markerSlots(vertical, rect, p, ctx.measureText(m.label).width), placedLabels);
+    if (!slot) return;
+    placedLabels.push(slot);
     ctx.fillStyle = withAlpha(theme.bg, 0.8);
-    ctx.fillRect(lx - 2, ly, w + 4, 12);
+    ctx.fillRect(slot.x, slot.y, slot.w, slot.h);
     ctx.fillStyle = color;
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
-    ctx.fillText(m.label, lx, ly + 1);
+    ctx.fillText(m.label, slot.x + 2, slot.y + 1);
   });
 
   // Category labels last so they sit over the grid.
-  if (vertical) {
-    drawBandAxis(ctx, band, categories, rect, theme, { highlight: activeIdx >= 0 ? activeIdx : null });
-  } else {
-    drawLeftCategoryLabels(ctx, band, categories, rect, theme, activeIdx);
-  }
+  drawCategoryLabels(ctx, band, categories, rect, theme, activeIdx, vertical);
 }
 
 export function BarChart({

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { BarChart, type BarChartProps } from "./BarChart";
 import { downloadCsv } from "./export";
 
@@ -245,5 +245,86 @@ describe("BarChart robustness", () => {
   it("keeps the frame and empty state working when categories are a single point", () => {
     renderChart({ categories: ["100"], series: [{ id: "a", label: "A", values: [7] }], mode: "grouped" });
     expect(screen.queryByRole("status")).toBeNull();
+  });
+});
+
+interface DrawCall {
+  fn: string;
+  args: unknown[];
+}
+
+/** A 2D context that records draw calls, enough to test the paint path under jsdom. */
+function recordingContext(): { ctx: CanvasRenderingContext2D; calls: DrawCall[] } {
+  const calls: DrawCall[] = [];
+  const state: Record<string, unknown> = {};
+  const ctx = new Proxy(state, {
+    get(target, prop) {
+      if (typeof prop !== "string") return undefined;
+      if (prop in target) return target[prop];
+      if (prop === "measureText") return (text: string) => ({ width: text.length * 6 });
+      return (...args: unknown[]) => {
+        calls.push({ fn: prop, args });
+      };
+    },
+    set(target, prop, value) {
+      if (typeof prop === "string") target[prop] = value;
+      return true;
+    },
+  });
+  return { ctx: ctx as unknown as CanvasRenderingContext2D, calls };
+}
+
+function bandRects(calls: DrawCall[]): { x: number; y: number; w: number; h: number }[] {
+  return calls
+    .filter((c) => c.fn === "fillRect")
+    .map((c) => {
+      const [x, y, w, h] = c.args as number[];
+      return { x, y, w, h };
+    });
+}
+
+describe("BarChart paint path", () => {
+  const mirrorSeries = [
+    { id: "call", label: "Call OI", values: [10, 40, null] },
+    { id: "put", label: "Put OI", values: [30, Number.POSITIVE_INFINITY, 5] },
+  ];
+
+  function mockCanvas(ctx: CanvasRenderingContext2D): void {
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
+      (() => ctx) as unknown as HTMLCanvasElement["getContext"],
+    );
+  }
+
+  it("draws one rectangle per drawable bar and only finite coordinates", async () => {
+    sizeHost(400, 220);
+    const { ctx, calls } = recordingContext();
+    mockCanvas(ctx);
+    renderChart({ mode: "mirror", showValues: "never", series: mirrorSeries });
+    await waitFor(() => expect(bandRects(calls).length).toBeGreaterThan(0));
+    // Call 10, Call 40, Put 30 and Put 5 are drawable; the infinite value and the null are gaps.
+    expect(bandRects(calls)).toHaveLength(4);
+    for (const c of calls) {
+      for (const a of c.args.flat()) {
+        if (typeof a === "number") expect(Number.isFinite(a)).toBe(true);
+      }
+    }
+    for (const r of bandRects(calls)) {
+      expect(r.w).toBeGreaterThan(0);
+      expect(r.h).toBeGreaterThanOrEqual(1);
+    }
+  });
+
+  it("keeps the remaining mirror series on its side when the other is hidden", async () => {
+    sizeHost(400, 220);
+    const { ctx, calls } = recordingContext();
+    mockCanvas(ctx);
+    renderChart({ mode: "mirror", showValues: "never", series: mirrorSeries });
+    await waitFor(() => expect(bandRects(calls).length).toBeGreaterThan(0));
+    calls.length = 0;
+    fireEvent.click(legendItem("Call OI"));
+    await waitFor(() => expect(bandRects(calls)).toHaveLength(2));
+    // Put is the only visible series. It keeps the upward side, so every bar rests on the zero baseline.
+    const bottoms = new Set(bandRects(calls).map((r) => r.y + r.h));
+    expect(bottoms.size).toBe(1);
   });
 });

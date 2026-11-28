@@ -56,6 +56,8 @@ export interface ValueFormat {
 
 /** Pixels per character for the label-width estimate (10px mono). */
 export const LABEL_CHAR_PX = 6.5;
+/** Height of one 10px label line, used for stacking labels and collision boxes. */
+export const LABEL_LINE_PX = 12;
 const VERTICAL_LEFT = 56;
 const SECONDARY_RIGHT = 56;
 const PLAIN_RIGHT = 8;
@@ -136,12 +138,14 @@ export interface BarSegment {
  * - grouped: each bar from zero to its value, side by side.
  * - stacked: positives stack up from zero, negatives stack down, separately.
  * - diverging: the first series only, from zero (colour by sign is the caller's choice).
- * - mirror: series 0 runs down / left (−|v|), series 1 up / right (+|v|); others ignored.
+ * - mirror: row 0 runs down / left (−|v|), row 1 up / right (+|v|), or the
+ *   direction given by `sides` (−1 / +1 per row); other rows are ignored.
  */
 export function barSegments(
   values: readonly (readonly (number | null)[])[],
   categoryCount: number,
   mode: BarMode,
+  sides?: readonly (-1 | 1)[],
 ): BarSegment[] {
   const used = mode === "diverging" ? values.slice(0, 1) : mode === "mirror" ? values.slice(0, 2) : values;
   const posTop = new Array<number>(categoryCount).fill(0);
@@ -164,7 +168,8 @@ export function barSegments(
           negTop[c] = v1;
         }
       } else if (mode === "mirror") {
-        v1 = s === 0 ? -Math.abs(raw) : Math.abs(raw);
+        const side = sides?.[s] ?? (s === 0 ? -1 : 1);
+        v1 = side * Math.abs(raw);
       }
       out.push({ series: s, category: c, value: raw, v0, v1 });
     }
@@ -348,10 +353,18 @@ export function formatBarValue(v: number | null | undefined, fmt?: ValueFormat):
   return `${formatCompact(scaled)}${suffix}`;
 }
 
-/** Decimals that keep neighbouring ticks of this step distinct (step 1 → 0, 0.5 → 1, 0.01 → 2). */
+/**
+ * Fewest decimals that print this step exactly: 1 → 0, 2.5 → 1, 0.5 → 1,
+ * 0.25 → 2, 0.01 → 2. Nice steps are 1, 2, 2.5 and 5 times a power of ten,
+ * so a log10 estimate alone would round 2.5 to "3" and 0.25 to "0.3".
+ */
 export function stepDecimals(step: number): number {
-  if (!Number.isFinite(step) || step <= 0 || step >= 1) return 0;
-  return Math.min(8, Math.ceil(-Math.log10(step) - 1e-9));
+  if (!Number.isFinite(step) || step <= 0) return 0;
+  for (let d = 0; d < 8; d++) {
+    const scaled = step * 10 ** d;
+    if (Math.abs(scaled - Math.round(scaled)) <= 1e-9 * Math.max(1, scaled)) return d;
+  }
+  return 8;
 }
 
 /**
@@ -375,4 +388,59 @@ export function axisLabelFormatter(domain: Domain, fmt?: ValueFormat): (v: numbe
  */
 export function valueLabelFits(orientation: BarOrientation, labelPx: number, bandSizePx: number): boolean {
   return orientation === "vertical" ? bandSizePx >= labelPx + 4 : bandSizePx >= 10;
+}
+
+/**
+ * Whether a stacked segment leaves room for its own value label. A vertical
+ * label sits above its segment and needs one line of height; a horizontal
+ * label sits past the segment's end and needs its own width. A segment that
+ * is too short is skipped, so no two drawn labels can touch.
+ */
+export function stackedLabelRoom(orientation: BarOrientation, segmentPx: number, labelPx: number): boolean {
+  return orientation === "vertical" ? segmentPx >= LABEL_LINE_PX : segmentPx >= labelPx + 2;
+}
+
+/**
+ * Which category labels to draw along a band axis. Every k-th label is drawn,
+ * k chosen from the widest label; the active (hovered or highlighted) label
+ * is always drawn, and any other label that would touch it is dropped.
+ * `extentsPx[i]` is label i's size along the axis (text width on a horizontal
+ * axis, line height on a vertical one).
+ */
+export function bandLabelPlan(
+  extentsPx: readonly number[],
+  stepPx: number,
+  activeIdx: number,
+  gapPx = 8,
+): boolean[] {
+  const n = extentsPx.length;
+  const widest = extentsPx.reduce((m, w) => Math.max(m, w), 0);
+  const every = labelStep(widest, stepPx, gapPx);
+  const plan = extentsPx.map((_, i) => i % every === 0);
+  if (activeIdx < 0 || activeIdx >= n) return plan;
+  plan[activeIdx] = true;
+  const activeHalf = extentsPx[activeIdx] / 2;
+  for (let i = 0; i < n; i++) {
+    if (i === activeIdx || !plan[i]) continue;
+    const need = activeHalf + extentsPx[i] / 2 + gapPx;
+    if (Math.abs(i - activeIdx) * stepPx < need) plan[i] = false;
+  }
+  return plan;
+}
+
+export interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Whether two boxes overlap once each is grown by `pad` pixels. */
+export function boxesOverlap(a: Box, b: Box, pad = 0): boolean {
+  return a.x < b.x + b.w + pad && b.x < a.x + a.w + pad && a.y < b.y + b.h + pad && b.y < a.y + a.h + pad;
+}
+
+/** The first candidate box that touches none of the placed boxes, or null. */
+export function firstFreeBox(candidates: readonly Box[], placed: readonly Box[], pad = 2): Box | null {
+  return candidates.find((c) => !placed.some((p) => boxesOverlap(c, p, pad))) ?? null;
 }
