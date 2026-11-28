@@ -185,3 +185,19 @@ describe("helpers", () => {
     expect(clampZoom(Number.NaN)).toBe(1);
   });
 });
+
+describe("degenerate inputs", () => {
+  it("falls back to a unit canvas when width or height is not finite", () => {
+    const sim = createSim([{ id: "A" }, { id: "B" }], [{ source: "A", target: "B" }], {
+      width: Number.NaN,
+      height: Number.POSITIVE_INFINITY,
+    });
+    expect(sim.width).toBe(1);
+    expect(sim.height).toBe(1);
+    const settled = layout([{ id: "A" }, { id: "B" }], [{ source: "A", target: "B" }], {
+      width: Number.NaN,
+      height: 300,
+    });
+    expect(settled.nodes.every((n) => Number.isFinite(n.x) && Number.isFinite(n.y))).toBe(true);
+  });
+});

@@ -127,4 +127,45 @@ describe("NetworkGraph", () => {
     fireEvent.keyDown(screen.getByRole("img"), { key: "Enter" });
     expect(onSelect).not.toHaveBeenCalled();
   });
+
+  it("walks nodes heaviest first with the arrow keys, hovering the one reached", () => {
+    render(<NetworkGraph nodes={NODES} edges={EDGES} />);
+    const host = screen.getByRole("img");
+    fireEvent.keyDown(host, { key: "ArrowRight" });
+    expect(screen.getByRole("tooltip").textContent).toContain("Apple");
+    fireEvent.keyDown(host, { key: "ArrowDown" });
+    expect(screen.getByRole("tooltip").textContent).toContain("Vanguard");
+    fireEvent.keyDown(host, { key: "ArrowLeft" });
+    expect(screen.getByRole("tooltip").textContent).toContain("Apple");
+  });
+
+  it("wraps the arrow walk and selects the reached node with Enter", () => {
+    const onSelect = vi.fn();
+    render(<NetworkGraph nodes={NODES} edges={EDGES} onSelect={onSelect} />);
+    const host = screen.getByRole("img");
+    // From nothing hovered, Left starts at the lightest node (TIM has no weight).
+    fireEvent.keyDown(host, { key: "ArrowLeft" });
+    expect(screen.getByRole("tooltip").textContent).toContain("Tim Cook");
+    fireEvent.keyDown(host, { key: "Enter" });
+    expect(onSelect).toHaveBeenCalledWith("TIM");
+  });
+
+  it("clears the hover tooltip on Escape", () => {
+    render(<NetworkGraph nodes={NODES} edges={EDGES} />);
+    const host = screen.getByRole("img");
+    fireEvent.keyDown(host, { key: "ArrowRight" });
+    expect(screen.queryByRole("tooltip")).not.toBeNull();
+    fireEvent.keyDown(host, { key: "Escape" });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("drops a hover left over from the previous layout when the data changes", () => {
+    const { rerender } = render(<NetworkGraph nodes={NODES} edges={EDGES} />);
+    fireEvent.keyDown(screen.getByRole("img"), { key: "ArrowRight" });
+    expect(screen.getByRole("tooltip").textContent).toContain("Apple");
+    rerender(
+      <NetworkGraph nodes={[...NODES, { id: "NEW", label: "New holder", type: "holder" }]} edges={EDGES} />,
+    );
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
 });

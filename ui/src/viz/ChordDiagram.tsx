@@ -23,6 +23,7 @@ import {
   chordLayout,
   groupAt,
   groupLabel,
+  polar,
   ribbonAt,
   ribbonSegments,
   type ChordLayout,
@@ -63,6 +64,13 @@ const RIBBON_WIDTH = 12;
 const LABEL_MAX_CHARS = 16;
 const LABEL_MIN_PX = 14;
 const TOP_PARTNERS = 3;
+/** Arrow keys and the direction each one steps around the ring. */
+const STEP_KEYS: Record<string, number> = {
+  ArrowRight: 1,
+  ArrowDown: 1,
+  ArrowLeft: -1,
+  ArrowUp: -1,
+};
 
 type HoverTarget = { kind: "group"; index: number } | { kind: "ribbon"; index: number };
 
@@ -219,13 +227,31 @@ export function ChordDiagram({
     if (target?.kind === "group") liveRef.current.onSelect?.(target.index);
   };
 
+  /** Keyboard: arrows step through the groups around the ring, Enter selects, Escape clears. */
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const { size: sz, layout: lay } = liveRef.current;
     if (e.key === "Enter" && hoverRef.current?.kind === "group") {
       e.preventDefault();
       liveRef.current.onSelect?.(hoverRef.current.index);
     } else if (e.key === "Escape") {
       hoverRef.current = null;
       setTip(null);
+      repaint();
+    } else if (STEP_KEYS[e.key] !== undefined) {
+      const ring = lay.groups.filter((g) => g.end > g.start).sort((a, b) => a.start - b.start);
+      if (ring.length === 0) return;
+      e.preventDefault();
+      const hovered = hoverRef.current;
+      const cur = hovered?.kind === "group" ? ring.findIndex((g) => g.index === hovered.index) : -1;
+      const dir = STEP_KEYS[e.key];
+      const pos = cur < 0 ? (dir > 0 ? 0 : ring.length - 1) : (cur + dir + ring.length) % ring.length;
+      const g = ring[pos];
+      if (!g) return;
+      const target: HoverTarget = { kind: "group", index: g.index };
+      hoverRef.current = target;
+      const { outer, inner } = radii(sz);
+      const anchor = polar((inner + outer) / 2, (g.start + g.end) / 2);
+      setTip({ target, x: anchor.x + sz.width / 2, y: anchor.y + sz.height / 2 });
       repaint();
     }
   };
@@ -263,13 +289,14 @@ export function ChordDiagram({
     const r = lay.ribbons[tip.target.index];
     if (!r) return null;
     const reverse = m[r.to]?.[r.from];
+    const hasReverse = typeof reverse === "number" && Number.isFinite(reverse) && reverse >= 0;
     return {
       title: `${name(r.from)} → ${name(r.to)}`,
       rows: [
         { label: `${name(r.from)} → ${name(r.to)}`, value: fmt(r.value) },
         {
           label: `${name(r.to)} → ${name(r.from)}`,
-          value: typeof reverse === "number" && Number.isFinite(reverse) ? fmt(reverse) : "no data",
+          value: hasReverse ? fmt(reverse) : "no data",
         },
         { label: "Share of flows", value: formatPct(lay.total > 0 ? r.value / lay.total : 0, 1, false) },
       ],

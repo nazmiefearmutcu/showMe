@@ -95,6 +95,13 @@ const LABEL_OTHERS = 18;
 const LABEL_H = 14;
 const NODE_ALPHA_ACTIVE = 0.85;
 const NODE_ALPHA_DIM = 0.15;
+/** Arrow keys and the direction each one steps through the nodes. */
+const ARROW_STEP: Record<string, number> = {
+  ArrowRight: 1,
+  ArrowDown: 1,
+  ArrowLeft: -1,
+  ArrowUp: -1,
+};
 
 interface GraphModel {
   sim: ForceSim;
@@ -391,11 +398,17 @@ export function NetworkGraph({
       hover: hoverRef.current,
     });
   };
-  const { hostRef, canvasRef, size, repaint } = useCanvas(paint, [model, meta, linkMeta, colorOf]);
+  const { hostRef, canvasRef, size, repaint } = useCanvas(paint, [model, meta, linkMeta, colorOf, theme]);
 
   // Live values for native and pointer handlers, so they never see stale props.
   const liveRef = useRef({ model, size, onSelect, edges });
   liveRef.current = { model, size, onSelect, edges };
+
+  // A relayout renumbers the nodes, so any hover index from the old layout is stale.
+  useEffect(() => {
+    hoverRef.current = -1;
+    setTip(null);
+  }, [model]);
 
   const refreshTip = useCallback(() => {
     const { model: m, size: sz } = liveRef.current;
@@ -577,6 +590,18 @@ export function NetworkGraph({
       }
     } else if (e.key === "Escape") {
       hoverRef.current = -1;
+      redraw();
+    } else if (ARROW_STEP[e.key] !== undefined) {
+      // Arrow keys walk the nodes heaviest first and hover the one reached, so Enter selects it.
+      const m = liveRef.current.model;
+      const count = m.heavy.length;
+      if (count === 0) return;
+      e.preventDefault();
+      const cur = hoverRef.current;
+      const pos = m.heavy.indexOf(cur);
+      const dir = ARROW_STEP[e.key];
+      const next = pos < 0 ? (dir > 0 ? 0 : count - 1) : (pos + dir + count) % count;
+      hoverRef.current = m.heavy[next] ?? -1;
       redraw();
     } else if (e.key === "0") {
       viewRef.current = DEFAULT_VIEW;

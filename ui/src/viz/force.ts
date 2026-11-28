@@ -149,8 +149,8 @@ export function createSim(
   edgesIn: readonly ForceEdgeInput[],
   opts: ForceOptions,
 ): ForceSim {
-  const width = Math.max(1, opts.width);
-  const height = Math.max(1, opts.height);
+  const width = Number.isFinite(opts.width) ? Math.max(1, opts.width) : 1;
+  const height = Number.isFinite(opts.height) ? Math.max(1, opts.height) : 1;
   const indexOf = new Map<string, number>();
   const unique: ForceNodeInput[] = [];
   for (const n of nodesIn) {

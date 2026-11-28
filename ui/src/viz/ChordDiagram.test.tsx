@@ -128,4 +128,35 @@ describe("ChordDiagram", () => {
     fireEvent.keyDown(screen.getByRole("img"), { key: "Enter" });
     expect(onSelect).not.toHaveBeenCalled();
   });
+
+  it("steps round the ring with the arrow keys, tooltip follows, and Enter selects the group", () => {
+    const onSelect = vi.fn();
+    render(<ChordDiagram labels={LABELS} matrix={MATRIX} onSelect={onSelect} />);
+    const host = screen.getByRole("img");
+    fireEvent.keyDown(host, { key: "ArrowRight" });
+    expect(screen.getByRole("tooltip").textContent).toContain("USA");
+    fireEvent.keyDown(host, { key: "ArrowRight" });
+    expect(screen.getByRole("tooltip").textContent).toContain("CHN");
+    fireEvent.keyDown(host, { key: "Enter" });
+    expect(onSelect).toHaveBeenCalledWith(1);
+  });
+
+  it("wraps backwards from nothing hovered to the last group", () => {
+    const onSelect = vi.fn();
+    render(<ChordDiagram labels={LABELS} matrix={MATRIX} onSelect={onSelect} />);
+    const host = screen.getByRole("img");
+    fireEvent.keyDown(host, { key: "ArrowUp" });
+    expect(screen.getByRole("tooltip").textContent).toContain("DEU");
+    fireEvent.keyDown(host, { key: "Enter" });
+    expect(onSelect).toHaveBeenCalledWith(2);
+  });
+
+  it("clears the tooltip on Escape", () => {
+    render(<ChordDiagram labels={LABELS} matrix={MATRIX} />);
+    const host = screen.getByRole("img");
+    fireEvent.keyDown(host, { key: "ArrowRight" });
+    expect(screen.queryByRole("tooltip")).not.toBeNull();
+    fireEvent.keyDown(host, { key: "Escape" });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
 });
