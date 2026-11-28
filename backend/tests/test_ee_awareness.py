@@ -285,7 +285,8 @@ def test_answered_calls_with_no_rows_are_empty() -> None:
 def test_calendar_failure_keeps_history_and_names_the_failed_leg() -> None:
     routes = Routes({HIST: [_history(_past(20), 2.1, 2.0)], "/calendar/corporate": AwarenessUnavailable("calendar timed out")})
     result = _run(_fn(routes).execute(instrument=AAPL))
-    assert result.data["status"] == "ok"
+    assert result.data["status"] == "partial"
+    assert "corporate calendar" in result.data["reason"]
     assert result.data["rows"]
     assert result.data["next_report"] is None
     assert any("corporate calendar: calendar timed out" in w for w in result.warnings)
@@ -298,14 +299,41 @@ def test_history_failure_other_than_404_is_named_not_hidden() -> None:
     result = _run(_fn(routes).execute(instrument=AAPL))
     assert result.data["rows"] == []
     assert result.data["next_report"]["date"] == _future(15)
+    assert result.data["status"] == "partial"
+    assert "earnings history" in result.data["reason"]
     assert any("HTTP 500" in w for w in result.warnings)
     assert "awareness:filings" not in result.sources  # no filing fallback on a non-404 failure
+
+
+def test_history_500_with_empty_calendar_is_provider_unavailable_not_empty() -> None:
+    routes = Routes({HIST: AwarenessUnavailable("awareness answered HTTP 500 for /v1/markets/earnings/history/AAPL", status_code=500),
+                     "/calendar/corporate": []})
+    result = _run(_fn(routes).execute(instrument=AAPL))
+    assert result.data["status"] == "provider_unavailable"
+    assert "No reported earnings" not in (result.data["reason"] or "")
+    assert "earnings history" in result.data["reason"]
+    assert result.metadata["data_mode"] == "provider_unavailable"
+    assert result.metadata["live"] is False
+    assert "awareness:earnings_history" not in result.sources  # the failed leg is not counted as a source
+
+
+def test_404_then_filings_failure_with_empty_calendar_is_provider_unavailable() -> None:
+    routes = Routes({HIST: NOT_DEPLOYED,
+                     "/filings": AwarenessUnavailable("filings timed out"),
+                     "/calendar/corporate": []})
+    result = _run(_fn(routes).execute(instrument=AAPL))
+    assert result.data["status"] == "provider_unavailable"
+    assert "filings" in result.data["reason"]
+    assert "No reported earnings" not in result.data["reason"]
+    assert result.metadata["data_mode"] == "provider_unavailable"
+    assert any("filings: filings timed out" in w for w in result.warnings)
 
 
 def test_unexpected_history_payload_is_named() -> None:
     routes = Routes({HIST: {"unexpected": True}, "/calendar/corporate": []})
     result = _run(_fn(routes).execute(instrument=AAPL))
     assert result.data["rows"] == []
+    assert result.data["status"] == "provider_unavailable"
     assert any("unexpected payload" in w for w in result.warnings)
 
 

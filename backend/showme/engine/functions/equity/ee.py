@@ -110,6 +110,7 @@ class EEFunction(BaseFunction):
         endpoint_state = "answered"
         fil_resp: AwarenessResponse | None = None
         fil_err: str | None = None
+        failed_legs: list[str] = []
 
         if hist_resp is not None:
             responses.append(hist_resp)
@@ -118,6 +119,7 @@ class EEFunction(BaseFunction):
                 rows = [_history_row(item, symbol) for item in hist_resp.data if isinstance(item, dict)]
             else:
                 warnings.append("earnings history: awareness returned an unexpected payload")
+                failed_legs.append("earnings history (unexpected payload)")
         elif hist_status == 404:
             endpoint_state = "not_deployed"
             warnings.append(
@@ -137,9 +139,11 @@ class EEFunction(BaseFunction):
                 rows = _filing_history_rows(fil_resp.data, symbol, today)
             else:
                 warnings.append(f"filings: {fil_err}")
+                failed_legs.append("filings")
         else:
             endpoint_state = "error"
             warnings.append(f"earnings history: {hist_err}")
+            failed_legs.append("earnings history")
 
         if cal_resp is None and hist_resp is None and fil_resp is None:
             return unavailable_result(
@@ -154,6 +158,7 @@ class EEFunction(BaseFunction):
             next_report = _next_report(cal_resp.data, symbol, today)
         else:
             warnings.append(f"corporate calendar: {cal_err}")
+            failed_legs.append("corporate calendar")
 
         rows = [row for row in rows if _is_reported(row["date"], today)]
         rows.sort(key=lambda row: row["date"], reverse=True)
@@ -170,10 +175,20 @@ class EEFunction(BaseFunction):
             sources.append(history_source)
         sources.extend(s for s in supplement_sources if s not in sources)
 
-        reason = None
-        if not rows and next_report is None:
+        # A failed leg is never reported as absence: with no data and a failed leg the answer is
+        # provider_unavailable; with some data and a failed leg it is partial and names the leg.
+        failed_text = ", ".join(failed_legs)
+        extra_meta: dict[str, Any] = {}
+        if rows or next_report is not None:
+            status = "partial" if failed_legs else "ok"
+            reason = f"{failed_text} failed; showing the legs that answered." if failed_legs else None
+        elif failed_legs:
+            status = "provider_unavailable"
+            reason = f"{failed_text} failed for {symbol}; no reported rows or upcoming report to show."
+            extra_meta = {"data_mode": "provider_unavailable", "live": False}
+        else:
+            status = "empty"
             reason = f"No reported earnings or upcoming report for {symbol} in Awareness."
-        status = "ok" if (rows or next_report) else "empty"
 
         data = {
             "status": status,
@@ -199,7 +214,7 @@ class EEFunction(BaseFunction):
                 responses,
                 provider_errors=warnings,
                 extra={"symbol": symbol, "history_source": history_source,
-                       "earnings_history_endpoint": endpoint_state},
+                       "earnings_history_endpoint": endpoint_state, **extra_meta},
             ),
         )
 
