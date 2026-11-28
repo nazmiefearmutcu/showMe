@@ -1,0 +1,102 @@
+/**
+ * showMe viz kit — DPR-aware canvas bound to its container's size.
+ *
+ * The canvas backing store always matches the CSS box × devicePixelRatio,
+ * so lines stay crisp and pointer coordinates map 1:1 to drawing
+ * coordinates (a squeezed bitmap puts the crosshair off the cursor). Paints
+ * are coalesced into one requestAnimationFrame. In jsdom (no 2D context)
+ * the paint callback is simply not called.
+ */
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+
+export interface CanvasSize {
+  width: number;
+  height: number;
+}
+
+export type PaintFn = (ctx: CanvasRenderingContext2D, size: CanvasSize) => void;
+
+export interface UseCanvasResult {
+  /** Attach to the element whose box the canvas fills (position: relative). */
+  hostRef: RefObject<HTMLDivElement>;
+  canvasRef: RefObject<HTMLCanvasElement>;
+  size: CanvasSize;
+  /** Request a repaint on the next frame. */
+  repaint: () => void;
+}
+
+const useIsoLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+export function useCanvas(paint: PaintFn, deps: readonly unknown[]): UseCanvasResult {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [size, setSize] = useState<CanvasSize>({ width: 0, height: 0 });
+  const paintRef = useRef(paint);
+  paintRef.current = paint;
+  const frame = useRef<number | null>(null);
+  const sizeRef = useRef(size);
+  sizeRef.current = size;
+
+  const flush = useCallback(() => {
+    frame.current = null;
+    const canvas = canvasRef.current;
+    const { width, height } = sizeRef.current;
+    if (!canvas || width <= 0 || height <= 0) return;
+    let ctx: CanvasRenderingContext2D | null = null;
+    try {
+      ctx = canvas.getContext("2d");
+    } catch {
+      ctx = null;
+    }
+    if (!ctx) return;
+    const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+    const w = Math.round(width * dpr);
+    const h = Math.round(height * dpr);
+    if (canvas.width !== w) canvas.width = w;
+    if (canvas.height !== h) canvas.height = h;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    paintRef.current(ctx, { width, height });
+  }, []);
+
+  const repaint = useCallback(() => {
+    if (frame.current != null) return;
+    if (typeof requestAnimationFrame === "function") frame.current = requestAnimationFrame(flush);
+    else flush();
+  }, [flush]);
+
+  useIsoLayoutEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    const measure = () => {
+      const rect = host.getBoundingClientRect();
+      const next = { width: Math.max(0, Math.floor(rect.width)), height: Math.max(0, Math.floor(rect.height)) };
+      setSize((prev) => (prev.width === next.width && prev.height === next.height ? prev : next));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(host);
+    return () => ro.disconnect();
+  }, []);
+
+  useEffect(() => {
+    repaint();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [size, repaint, ...deps]);
+
+  useEffect(
+    () => () => {
+      if (frame.current != null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame.current);
+    },
+    [],
+  );
+
+  return { hostRef, canvasRef, size, repaint };
+}
+
+/** Pointer position relative to an element's box. */
+export function localPoint(e: { clientX: number; clientY: number }, el: Element): { x: number; y: number } {
+  const r = el.getBoundingClientRect();
+  return { x: e.clientX - r.left, y: e.clientY - r.top };
+}

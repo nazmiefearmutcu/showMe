@@ -1,0 +1,245 @@
+/* showMe viz kit — one calm frame for every chart. */
+
+.viz-frame {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 6px;
+}
+
+.viz-frame--fill {
+  height: 100%;
+  min-height: 0;
+}
+
+.viz-frame--fill .viz-frame__body {
+  flex: 1;
+  min-height: 120px;
+}
+
+.viz-frame__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.viz-frame__titles {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.viz-frame__title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.viz-frame__subtitle {
+  font-size: 11px;
+  color: var(--text-mute);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.viz-frame__controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.viz-frame__body {
+  position: relative;
+  min-width: 0;
+}
+
+.viz-frame__body > canvas,
+.viz-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.viz-host {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+
+.viz-frame__foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  font-size: 10.5px;
+  color: var(--text-mute);
+}
+
+.viz-frame__note {
+  flex-basis: 100%;
+  line-height: 1.45;
+}
+
+.viz-btn {
+  font: 10.5px "JetBrains Mono", ui-monospace, monospace;
+  color: var(--text-mute);
+  background: transparent;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 2px 7px;
+  cursor: pointer;
+}
+
+.viz-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.viz-seg {
+  display: inline-flex;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.viz-seg__opt {
+  font-size: 10.5px;
+  color: var(--text-mute);
+  background: transparent;
+  border: 0;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+
+.viz-seg__opt + .viz-seg__opt {
+  border-left: 1px solid var(--border-subtle);
+}
+
+.viz-seg__opt.is-active {
+  color: var(--text-primary);
+  background: var(--surface-2);
+}
+
+.viz-seg__opt:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.viz-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+}
+
+.viz-legend__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-primary);
+  background: transparent;
+  border: 0;
+  padding: 1px 0;
+  cursor: pointer;
+}
+
+.viz-legend__item:disabled {
+  cursor: default;
+}
+
+.viz-legend__item.is-hidden {
+  opacity: 0.4;
+}
+
+.viz-legend__swatch {
+  width: 10px;
+  height: 3px;
+  border-radius: 2px;
+  border: 0 solid transparent;
+}
+
+.viz-legend__swatch.is-dashed {
+  height: 0;
+  border-top-width: 2px;
+  border-top-style: dashed;
+  background: transparent;
+}
+
+.viz-legend__value {
+  color: var(--text-mute);
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.viz-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-mute);
+  line-height: 1.5;
+}
+
+.viz-tooltip {
+  position: absolute;
+  z-index: 30;
+  pointer-events: none;
+  min-width: 120px;
+  max-width: 280px;
+  padding: 6px 8px;
+  background: var(--surface-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+  font-size: 11px;
+}
+
+.viz-tooltip__title {
+  color: var(--text-mute);
+  margin-bottom: 3px;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+}
+
+.viz-tooltip__row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  line-height: 1.5;
+}
+
+.viz-tooltip__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.viz-tooltip__label {
+  color: var(--text-primary);
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.viz-tooltip__value {
+  color: var(--text-primary);
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
