@@ -134,7 +134,7 @@ interface TradingStoreShape {
     accountLabel: string,
     symbol?: string,
   ) => void;
-  closePosition: (brokerName: string, symbol: string, currentSide: OrderSide | null, quantity: number, accountLabel?: string) => void;
+  closePosition: (brokerName: string, symbol: string, currentSide: OrderSide | null, quantity: number, accountLabel?: string, origin?: "ticket" | "chart") => void;
   confirm: (typedLabel: string) => Promise<void>;
   dismissConfirm: () => void;
   clearLastResult: () => void;
@@ -251,7 +251,7 @@ export const useTradingStore = create<TradingStoreShape>((set, get) => ({
     });
   },
 
-  closePosition: (brokerName, symbol, currentSide, quantity, accountLabel = "") => {
+  closePosition: (brokerName, symbol, currentSide, quantity, accountLabel = "", origin = "ticket") => {
     if (get().submitting) return;
     // HNT-03: an unrecognized position side must never be guessed into a
     // directional close order — surface the error and refuse to stage the
@@ -274,6 +274,7 @@ export const useTradingStore = create<TradingStoreShape>((set, get) => ({
         brokerName,
         accountLabel,
         symbol,
+        origin,
         payload: {
           broker: brokerName,
           symbol,

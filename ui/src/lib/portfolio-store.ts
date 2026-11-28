@@ -99,9 +99,9 @@ export const usePortfolioStore = create<PortfolioStoreShape>((set, get) => ({
       // If we were aborted while awaiting, do not overwrite newer state.
       if (ctl.signal.aborted) return;
       set({
-        groups: body.groups,
-        totals: body.totals ?? {},
-        lastFetchedAt: body.as_of,
+        groups: Array.isArray(body?.groups) ? body.groups : [],
+        totals: body?.totals ?? {},
+        lastFetchedAt: body?.as_of ?? null,
         loading: false,
       });
     } catch (e) {

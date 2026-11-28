@@ -42,6 +42,7 @@ import { Chart } from "@/chart/Chart";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
+import { useChartTrading } from "./useChartTrading";
 
 interface StudyPoint {
   time?: string;
@@ -173,6 +174,7 @@ export function CHGSPane({ code, symbol }: FunctionPaneProps) {
   );
   const effectiveSymbol =
     symbol || defaultSymbolForFunction(code, ["EQUITY", "ETF"]);
+  const chartTrading = useChartTrading(code.toUpperCase(), effectiveSymbol, null);
   // Default-polarity (2026-09-08): CHGS defers to the live TECH path with no
   // flag — the old `live_chart:true` param is inert and has been dropped.
   const { state, data, error, refetch } = useFunction<CHGSData>({
@@ -380,7 +382,9 @@ export function CHGSPane({ code, symbol }: FunctionPaneProps) {
           fill
           layoutScope={code.toUpperCase()}
           initialInterval="1D"
+          {...chartTrading.chartProps}
         />
+        {chartTrading.overlay}
       </ResizableChartFrame>
       {studyTableRows.length > 0 ? (
         <DataGrid

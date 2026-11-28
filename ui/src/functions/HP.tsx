@@ -45,6 +45,7 @@ import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 import { Chart } from "@/chart/Chart";
 import { formatPrice } from "@/lib/format";
+import { useChartTrading } from "./useChartTrading";
 
 const RANGES = [
   { id: "1M", label: "1M", days: 30 },
@@ -628,6 +629,7 @@ function ChartLayout({
   week52: { high: number; low: number } | null;
   symbol: string;
 }) {
+  const chartTrading = useChartTrading(chartId.toUpperCase(), symbol, null);
   return (
     <div style={chartLayoutStyle}>
       <div style={chartCanvasWrapStyle}>
@@ -650,7 +652,9 @@ function ChartLayout({
             layoutScope={chartId.toUpperCase()}
             initialInterval={mapInterval(interval)}
             initialType={mapStyle(HP_CHART_STYLE)}
+            {...chartTrading.chartProps}
           />
+          {chartTrading.overlay}
         </ResizableChartFrame>
       </div>
       <RightRail stats={stats} week52={week52} rows={rows} symbol={symbol} />

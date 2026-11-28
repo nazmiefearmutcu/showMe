@@ -41,6 +41,7 @@ import {
   formatCompactNumber,
 } from "@/lib/format";
 import { safeHref } from "@/lib/safe-href";
+import { useChartTrading } from "./useChartTrading";
 
 interface DESData {
   status?: string;
@@ -413,6 +414,11 @@ export function DESPane({ code, symbol }: FunctionPaneProps) {
     enabled: !!effectiveSymbol,
   });
   const transportState: TransportState = liveQuote.transportState;
+  const chartTrading = useChartTrading(
+    code.toUpperCase(),
+    effectiveSymbol,
+    liveQuote.lastTick?.price ?? liveQuote.snapshot?.price ?? null,
+  );
   const snapshotOnly = payloadStatus === "ok" && last != null && transportState === "idle";
   const indexInstrument = isIndexInstrument(effectiveSymbol, profile);
   const indexName = INDEX_PROFILES[effectiveSymbol.toUpperCase()]?.name;
@@ -537,7 +543,9 @@ export function DESPane({ code, symbol }: FunctionPaneProps) {
                   fill
                   layoutScope={code.toUpperCase()}
                   initialInterval="1D"
+                  {...chartTrading.chartProps}
                 />
+                {chartTrading.overlay}
               </ResizableChartFrame>
             </div>
           </div>

@@ -74,12 +74,15 @@ export function buildPositionLines(
   const key = symbolKey(symbol);
   if (!key) return [];
   const lines: PositionLine[] = [];
-  const multiAccount = groups.filter((g) => g.positions.length > 0 || g.orders.length > 0).length > 1;
+  const list = Array.isArray(groups) ? groups : [];
+  const positionsOf = (g: PortfolioGroup) => (Array.isArray(g.positions) ? g.positions : []);
+  const ordersOf = (g: PortfolioGroup) => (Array.isArray(g.orders) ? g.orders : []);
+  const multiAccount = list.filter((g) => positionsOf(g).length > 0 || ordersOf(g).length > 0).length > 1;
 
-  for (const group of groups) {
+  for (const group of list) {
     const account = multiAccount && group.account_label ? ` · ${group.account_label}` : "";
 
-    for (const pos of group.positions) {
+    for (const pos of positionsOf(group)) {
       if (symbolKey(pos.symbol) !== key) continue;
       const entry = finite(pos.entry_price);
       const qty = finite(pos.quantity);
@@ -98,7 +101,7 @@ export function buildPositionLines(
       });
     }
 
-    for (const raw of group.orders) {
+    for (const raw of ordersOf(group)) {
       if (typeof raw !== "object" || raw === null) continue;
       const order = raw as OrderLike;
       if (symbolKey(String(order.symbol ?? "")) !== key) continue;

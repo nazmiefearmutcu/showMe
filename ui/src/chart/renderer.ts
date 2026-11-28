@@ -1417,6 +1417,10 @@ export function fitPriceToVisible(
   time: TimeScale,
   padFrac = 0.08,
   lastIndex?: number,
+  /** Locked levels (position entries, working orders) the fit should keep in
+   *  view — only those within half the bar range of it, so a far-away order
+   *  never flattens the candles. */
+  extraLevels?: readonly number[],
 ): void {
   const rng = time.range();
   const i0 = Math.max(0, Math.floor(rng.from));
@@ -1433,5 +1437,13 @@ export function fitPriceToVisible(
     if (b.h > max) max = b.h;
   }
   if (min > max) return;
+  if (extraLevels && extraLevels.length > 0) {
+    const reach = Math.max((max - min) * 0.5, Math.abs(max) * 0.002);
+    for (const level of extraLevels) {
+      if (!Number.isFinite(level)) continue;
+      if (level < min && level >= min - reach) min = level;
+      else if (level > max && level <= max + reach) max = level;
+    }
+  }
   price.fit(min, max, padFrac);
 }

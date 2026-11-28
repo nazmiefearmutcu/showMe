@@ -21,6 +21,7 @@ import {
 } from "react";
 import { sidecarFetch } from "@/lib/sidecar";
 import { usePaneIsVisible } from "@/lib/pane-visibility";
+import { subscribeQuoteMultiplexed } from "@/lib/market-data";
 import { toast } from "@/lib/toast";
 import { Pill } from "@/design-system";
 import { copyTextToClipboard } from "@/design-system/clipboard";
@@ -236,6 +237,11 @@ export function Chart({
   const barsRef = useRef<Bar[]>([]);
   const paletteRef = useRef<ThemePalette | null>(null);
   const crosshairRef = useRef<{ x: number; y: number; index: number | null } | null>(null);
+  /* Position and order levels the price auto-fit keeps in view. */
+  const levelsRef = useRef<number[]>([]);
+  levelsRef.current = (positionLines ?? [])
+    .map((line) => line.price)
+    .filter((v) => Number.isFinite(v));
   const dragRef = useRef<
     | {
         mode: "both" | "time" | "price";
@@ -629,6 +635,7 @@ export function Chart({
         timeRef.current,
         0.08,
         replayOn ? replayIdxRef.current : undefined,
+        levelsRef.current,
       );
       draw();
     },
@@ -710,6 +717,7 @@ export function Chart({
               timeRef.current,
               0.08,
               replayOn ? replayIdxRef.current : undefined,
+              levelsRef.current,
             );
           }
           draw();
@@ -803,6 +811,7 @@ export function Chart({
           timeRef.current,
           0.08,
           replayOn ? replayIdxRef.current : undefined,
+          levelsRef.current,
         );
       }
     } catch {
@@ -825,8 +834,18 @@ export function Chart({
       timeRef.current,
       0.08,
       replayOn ? replayIdxRef.current : undefined,
+      levelsRef.current,
     );
   }, [replayOn]);
+
+  /* Position / order levels that arrive after the bars (the portfolio read
+     lands later) re-fit the price axis once, unless the user owns it. */
+  const levelsKey = (positionLines ?? []).map((line) => line.price).join(",");
+  useEffect(() => {
+    if (!levelsKey) return;
+    autoFitPrice();
+    schedule();
+  }, [levelsKey, autoFitPrice, schedule]);
 
   /** A pan may run into the future or the past, never off the series. */
   const clampPan = useCallback(() => {
@@ -850,6 +869,36 @@ export function Chart({
     }, cadence);
     return () => window.clearInterval(id);
   }, [refreshMs, visible, load, interval]);
+
+  /* -- tick fold: the forming candle moves with the tape ----------------- */
+
+  /* Between polls every streamed trade moves the forming bar's close and
+     stretches its high / low, so the last candle follows the tape instead of
+     the poll cadence. Only the bar the tick falls inside is touched; a tick
+     past it waits for the next poll, which also reconciles volume and the
+     server's own OHLC. Paused in bar replay and while the pane is hidden. */
+  useEffect(() => {
+    if (!visible || !symbol || replayOn) return;
+    const spanMs = (timeframeById(interval)?.seconds ?? 0) * 1000;
+    if (!spanMs) return;
+    const handle = subscribeQuoteMultiplexed(symbol, {
+      onTick: (tick) => {
+        const list = barsRef.current;
+        const last = list[list.length - 1];
+        const px = tick.price;
+        if (!last || !Number.isFinite(px) || px <= 0) return;
+        if (!(tick.ts >= last.t && tick.ts < last.t + spanMs)) return;
+        if (px === last.c && px <= last.h && px >= last.l) return;
+        const next = list.slice(0, -1);
+        next.push({ ...last, c: px, h: Math.max(last.h, px), l: Math.min(last.l, px) });
+        barsRef.current = next;
+        if (!priceTouchedRef.current && (px > last.h || px < last.l)) autoFitPrice();
+        schedule();
+      },
+      onTransportState: () => undefined,
+    });
+    return () => handle.close();
+  }, [visible, symbol, interval, replayOn, autoFitPrice, schedule]);
 
   /* -- compare overlay data (milestone 3) ------------------------------ */
 
@@ -907,7 +956,14 @@ export function Chart({
       const clamped = Math.max(0, Math.min(Math.max(0, len - 1), Math.floor(value)));
       replayIdxRef.current = clamped;
       setReplayIndex(clamped);
-      fitPriceToVisible(priceRef.current, barsRef.current, timeRef.current, 0.08, clamped);
+      fitPriceToVisible(
+        priceRef.current,
+        barsRef.current,
+        timeRef.current,
+        0.08,
+        clamped,
+        levelsRef.current,
+      );
       schedule();
     },
     [schedule],
@@ -918,7 +974,14 @@ export function Chart({
       setReplayOn(false);
       setReplayPlaying(false);
       priceTouchedRef.current = false;
-      fitPriceToVisible(priceRef.current, barsRef.current, timeRef.current);
+      fitPriceToVisible(
+        priceRef.current,
+        barsRef.current,
+        timeRef.current,
+        0.08,
+        undefined,
+        levelsRef.current,
+      );
       schedule();
       return;
     }
@@ -933,7 +996,14 @@ export function Chart({
     setReplayOn(true);
     if (len > 0) {
       priceTouchedRef.current = false;
-      fitPriceToVisible(priceRef.current, barsRef.current, timeRef.current, 0.08, start);
+      fitPriceToVisible(
+        priceRef.current,
+        barsRef.current,
+        timeRef.current,
+        0.08,
+        start,
+        levelsRef.current,
+      );
     }
     schedule();
   }, [replayOn, schedule]);
@@ -1493,6 +1563,7 @@ export function Chart({
       timeRef.current,
       0.08,
       replayOn ? replayIdxRef.current : undefined,
+      levelsRef.current,
     );
     schedule();
   };
@@ -2367,8 +2438,14 @@ export function Chart({
                   data-testid={`sm-chart-tz-${choice.id}`}
                   onClick={() => pickTimeZone(choice.id)}
                 >
-                  <span>{choice.id === "exchange" ? timeZoneLabel("exchange", symbol) : choice.label}</span>
-                  <span className="sm-chart__tz-offset">{timeZoneBadge(choice.id, symbol, Date.now())}</span>
+                  <span>
+                    {choice.id === "exchange"
+                      ? timeZoneLabel("exchange", symbol)
+                      : choice.label}
+                  </span>
+                  <span className="sm-chart__tz-offset">
+                    {timeZoneBadge(choice.id, symbol, Date.now())}
+                  </span>
                 </button>
               ))}
             </div>

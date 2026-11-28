@@ -927,6 +927,7 @@ export function PORTPane({ code }: FunctionPaneProps) {
   // — so the modal needs a host at the PORT level.
   const orphanedConfirm =
     pendingConfirm &&
+    pendingConfirm.origin !== "chart" &&
     (pendingConfirm.kind === "cancel" || pendingConfirm.kind === "close");
 
   return (

@@ -48,6 +48,7 @@ import { defaultSymbolForFunction } from "@/lib/symbols";
 import { Chart } from "@/chart/Chart";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
+import { useChartTrading } from "./useChartTrading";
 
 /* ── payload types (probed live from /api/fn/TECH) ─────────────────── */
 
@@ -169,6 +170,7 @@ function usePersistentFamilies(key: string): {
 
 export function TECHPane({ code, symbol }: FunctionPaneProps) {
   const effectiveSymbol = symbol || defaultSymbolForFunction(code, ["EQUITY", "ETF"]);
+  const chartTrading = useChartTrading(code.toUpperCase(), effectiveSymbol, null);
   const { hidden, toggle } = usePersistentFamilies(FAMILIES_KEY);
   const { state, data, error, refetch } = useFunction<TechData>({
     code,
@@ -313,7 +315,9 @@ export function TECHPane({ code, symbol }: FunctionPaneProps) {
             fill
             layoutScope={code.toUpperCase()}
             initialInterval="1D"
+            {...chartTrading.chartProps}
           />
+          {chartTrading.overlay}
         </ResizableChartFrame>
       </section>
       {showRsiStudy ? (
