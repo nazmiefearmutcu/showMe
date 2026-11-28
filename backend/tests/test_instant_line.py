@@ -70,7 +70,9 @@ async def test_events_come_from_awareness_news_with_standard_floor():
     assert row["published_at"] == "2026-11-29T09:00:00Z"
     assert row["quality_label"] == "standard"
     assert row["summary"] == "The Federal Reserve held its target range."
-    assert row["priority_score"] == 82.0
+    assert row["priority_score"] is None
+    assert row["importance_raw"] == 82.0
+    assert row["importance_scale"] == "unverified"
     assert "generated_summary" not in row
 
 

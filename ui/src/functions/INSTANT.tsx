@@ -135,7 +135,9 @@ export function INSTANTPane({ code }: FunctionPaneProps) {
     const seen = spokenRef.current;
     const now = Date.now();
     for (const event of audioEventsRef.current) {
-      const score = Number(event.priority_score ?? 0);
+      // Awareness importance is not a verified score: unscored rows are never spoken.
+      if (event.priority_score == null) continue;
+      const score = Number(event.priority_score);
       const key = event.dedupe_key ?? event.link ?? event.title ?? "";
       if (!key || seen.has(key) || score < audioThresholdRef.current) continue;
       seen.set(key, now);
@@ -207,7 +209,7 @@ export function INSTANTPane({ code }: FunctionPaneProps) {
 
   const sorted = useMemo(() => {
     return sortedAll.filter((event) => {
-      if (filterThreshold > 0 && Number(event.priority_score ?? 0) < filterThreshold) return false;
+      if (filterThreshold > 0 && event.priority_score != null && event.priority_score < filterThreshold) return false;
       if (categoryFilter !== "all" && (event.source_category ?? "") !== categoryFilter) return false;
       if (regionFilter !== "all" && (event.source_region ?? "") !== regionFilter) return false;
       if (sourceFilter !== "all" && (event.source_name ?? "") !== sourceFilter) return false;
@@ -215,11 +217,9 @@ export function INSTANTPane({ code }: FunctionPaneProps) {
     });
   }, [sortedAll, filterThreshold, categoryFilter, regionFilter, sourceFilter]);
 
-  const breakingShown = sorted.filter((e) => Number(e.priority_score ?? 0) >= 75).length;
-  const watchShown = sorted.filter((e) => {
-    const s = Number(e.priority_score ?? 0);
-    return s >= 58 && s < 75;
-  }).length;
+  // Quality tiers from Awareness (low rows are dropped upstream). Awareness importance is not used here.
+  const premiumShown = sorted.filter((e) => e.quality_label === "premium").length;
+  const standardShown = sorted.filter((e) => e.quality_label !== "premium").length;
 
   const metrics = status?.health?.metrics ?? status?.performance?.metrics;
   // Flow Speed honesty: only treat speedups as live-measured when the backend
@@ -265,13 +265,12 @@ export function INSTANTPane({ code }: FunctionPaneProps) {
   // Tail log: convert most recent events to LogEntry for the right-rail tail
   const recentTail = useMemo<LogEntry[]>(() => {
     return sorted.slice(0, 30).map((event) => {
-      const score = Number(event.priority_score ?? 0);
-      const level: LogEntry["level"] = score >= 75 ? "warn" : score >= 58 ? "info" : "debug";
+      const level: LogEntry["level"] = event.quality_label === "premium" ? "info" : "debug";
       return {
         ts: event.fetched_at ?? event.published_at ?? new Date().toISOString(),
         level,
         source: event.source_name ?? event.source_category ?? "instant",
-        message: `[${score.toFixed(0)}] ${event.title ?? "(untitled)"}`,
+        message: `[${event.quality_label ?? "unrated"}] ${event.title ?? "(untitled)"}`,
       };
     }).reverse();
   }, [sorted]);
@@ -431,8 +430,9 @@ export function INSTANTPane({ code }: FunctionPaneProps) {
                 CN, ECO, or other primary showMe news functions.
               </span>
               <span className="fn-help-grid__hint-mute">
-                Score thresholds split: a viewer-side filter (which events appear) and a separate
-                audio threshold (which trigger speech synthesis when Audio is on).
+                Awareness importance is shown as a raw value only, not a priority score. The score
+                filter and Audio threshold apply to rows that have a verified score, so they stay
+                inactive until the Awareness importance scale is confirmed.
               </span>
             </div>
           }
@@ -446,10 +446,10 @@ export function INSTANTPane({ code }: FunctionPaneProps) {
             tone="neutral"
           />
           <StatCard
-            label="Breaking ≥75"
-            value={String(breakingShown)}
-            caption={`watch ${watchShown}`}
-            tone={breakingShown > 0 ? "negative" : "neutral"}
+            label="Premium"
+            value={String(premiumShown)}
+            caption={`standard ${standardShown}`}
+            tone={premiumShown > 0 ? "negative" : "neutral"}
           />
           <StatCard
             label="Avg latency"
@@ -476,8 +476,8 @@ export function INSTANTPane({ code }: FunctionPaneProps) {
           sources={sources}
           source={sourceFilter}
           onSource={setSourceFilter}
-          breakingShown={breakingShown}
-          watchShown={watchShown}
+          premiumShown={premiumShown}
+          standardShown={standardShown}
           onClear={() => {
             setFilterThreshold(0);
             setCategoryFilter("all");
@@ -525,7 +525,7 @@ export function INSTANTPane({ code }: FunctionPaneProps) {
               </Panel>
               <Panel title="Counters">
                 <Metric label="total events" value={String(metrics?.total_events ?? sortedAll.length)} />
-                <Metric label="breaking (≥75)" value={String(metrics?.breaking_events ?? sortedAll.filter((event) => Number(event.priority_score ?? 0) >= 75).length)} />
+                <Metric label="premium quality" value={String(sortedAll.filter((event) => event.quality_label === "premium").length)} />
                 <Metric
                   label="filtered shown"
                   value={`${sorted.length} / ${sortedAll.length}`}
@@ -627,8 +627,8 @@ function FilterStrip({
   sources,
   source,
   onSource,
-  breakingShown,
-  watchShown,
+  premiumShown,
+  standardShown,
   onClear,
 }: {
   minScore: number;
@@ -642,8 +642,8 @@ function FilterStrip({
   sources: string[];
   source: string;
   onSource: (value: string) => void;
-  breakingShown: number;
-  watchShown: number;
+  premiumShown: number;
+  standardShown: number;
   onClear: () => void;
 }) {
   const filtersActive = minScore > 0 || category !== "all" || region !== "all" || source !== "all";
@@ -689,10 +689,10 @@ function FilterStrip({
       />
       <div style={filterGroup}>
         <Pill tone="warn" variant="soft" withDot={false}>
-          breaking · {breakingShown}
+          premium · {premiumShown}
         </Pill>
         <Pill tone="accent" variant="soft" withDot={false}>
-          watch · {watchShown}
+          standard · {standardShown}
         </Pill>
         {filtersActive ? (
           <button type="button" className="btn btn--ghost instant-btn-mini-8" onClick={onClear}>
@@ -795,7 +795,7 @@ function EventList({ events, newKeys }: { events: InstantEvent[]; newKeys: Set<s
             className={fresh ? "instant-event--fresh" : undefined}
           >
             <div style={scoreBoxStyle(score)}>
-              <strong className="instant-score-num">{score.toFixed(0)}</strong>
+              <strong className="instant-score-num">{event.priority_score == null ? "—" : score.toFixed(0)}</strong>
               <span className="instant-score-label">
                 {event.quality_label ?? "unrated"}
               </span>

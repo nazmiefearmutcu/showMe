@@ -46,10 +46,10 @@ def _sourced(row: dict[str, Any]) -> bool:
     return bool(row.get("url") and row.get("title") and row.get("publisher"))
 
 
-def _importance(row: dict[str, Any]) -> float:
+def _importance(row: dict[str, Any]) -> float | None:
     value = row.get("importance_score")
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return 0.0
+        return None
     return float(value)
 
 
@@ -68,7 +68,10 @@ def event_from_row(row: dict[str, Any]) -> dict[str, Any]:
         "title": row.get("title"),
         "summary": row.get("summary") or None,
         "excerpt": row.get("excerpt") or None,
-        "priority_score": _importance(row),
+        # Awareness importance has an unverified scale, so it is not a priority score.
+        "priority_score": None,
+        "importance_raw": _importance(row),
+        "importance_scale": "unverified",
         "priority_label": None,
         "quality_label": row.get("quality_label"),
         "quality_score": row.get("quality_score"),

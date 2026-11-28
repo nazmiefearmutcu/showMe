@@ -22,7 +22,9 @@ export interface InstantEvent {
   story_size?: number | null;
   sentiment?: string | null;
   sentiment_score?: number | null;
-  priority_score?: number;
+  priority_score?: number | null;
+  importance_raw?: number | null;
+  importance_scale?: string | null;
   priority_label?: string | null;
   matched_keywords?: string[];
   calendar_window?: string | null;
