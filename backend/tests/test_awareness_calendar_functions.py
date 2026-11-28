@@ -1056,3 +1056,66 @@ def test_n3_meet_world_rows_use_the_list_publisher_name():
     assert meet_mod._article_from_awareness(story_item)["source"] == "Reuters"
     bare = {**_geo_news_row(), "publisher": None, "publisher_name": None}
     assert meet_mod._article_from_awareness(bare)["source"] == "livemint"
+
+
+# ── KAP (Borsa Istanbul) in EVTS, CACT and ERN ──────────────────────────
+
+
+def _kap_filing(form: str, subject: str, offset: int, index: int) -> dict[str, Any]:
+    url = f"https://www.kap.org.tr/tr/Bildirim/{index}"
+    return {"id": f"kap{index}", "type": "filing", "symbol": "THYAO.IS", "company": "TÜRK HAVA YOLLARI A.O.",
+            "date": _day(offset), "status": "filed",
+            "fields": {"form": form, "subject": subject, "summary": "", "kap_index": index, "url": url, "material": form in {"ODA", "FR"}},
+            "sources": [{"provider": "corp.kap", "url": url, "fetched_at": None, "basis": "native"}]}
+
+
+def _kap_expected(symbol: str, offset: int) -> dict[str, Any]:
+    return {"id": "x" + symbol, "type": "earnings", "symbol": symbol, "company": symbol, "date": _day(offset),
+            "time_of_day": None, "status": "estimated",
+            "fields": {"source_kind": "kap_expected_report", "period": "9 Aylık", "window_start": _day(-50),
+                       "deadline": _day(offset), "url": "https://www.kap.org.tr/tr/beklenen-bildirim-sorgu"},
+            "sources": [{"provider": "corp.kap_expected", "url": None, "fetched_at": None, "basis": "native"}]}
+
+
+def test_evts_labels_kap_disclosures_and_report_deadlines():
+    fn = EVTSFunction(FunctionDeps())
+    fn._awareness = Routes({"/calendar/corporate": [_kap_expected("THYAO.IS", 10)],
+                            "/filings": [_kap_filing("ODA", "Özel Durum Açıklaması (Genel)", -3, 101)]})
+    rows = _run(fn.execute(symbol="THYAO.IS")).data["rows"]
+    labels = {r["event"] for r in rows}
+    assert "KAP disclosure ODA: Özel Durum Açıklaması (Genel)" in labels
+    assert "Financial report deadline (9 Aylık)" in labels
+    assert not any(label.startswith("SEC filing") for label in labels)
+    kap = next(r for r in rows if r["type"] == "filing")
+    assert kap["provider"] == "corp.kap" and kap["url"] == "https://www.kap.org.tr/tr/Bildirim/101"
+
+
+def test_cact_reads_kap_material_disclosures_for_bist_symbols():
+    fn = CACTFunction(FunctionDeps())
+    fn._awareness = Routes({"/calendar/corporate": [],
+                            "/filings": [_kap_filing("ODA", "Özel Durum Açıklaması (Genel)", -3, 101),
+                                         _kap_filing("FR", "Faaliyet Raporu (Konsolide)", -20, 102)]})
+    data = _run(fn.execute(symbol="THYAO.IS")).data
+    filings_call = next(params for path, params in fn._awareness.calls if path == "/filings")
+    assert filings_call["forms"] == "ODA,FR"
+    assert data["counts"]["KAP"] == 2 and data["counts"]["8-K"] == 0
+    assert {r["action_type"] for r in data["rows"]} == {"KAP"}
+    assert data["events_8k"] == []
+
+
+def test_cact_us_symbols_still_ask_for_8k():
+    fn = CACTFunction(FunctionDeps())
+    fn._awareness = Routes({"/calendar/corporate": [], "/filings": []})
+    _run(fn.execute(symbol="AAPL"))
+    filings_call = next(params for path, params in fn._awareness.calls if path == "/filings")
+    assert filings_call["forms"] == "8-K,8-K/A"
+
+
+def test_ern_marks_kap_rows_as_deadlines_not_report_dates():
+    fn = ern_mod.ERNFunction(FunctionDeps())
+    fn._awareness = Routes({"/calendar/corporate": [_earn("AAPL", _day(1), 3e12), _kap_expected("BTCIM.IS", 2)],
+                            "/watchlist": []})
+    rows = {r["symbol"]: r for r in _run(fn.execute(days=7)).data["rows"]}
+    assert rows["BTCIM.IS"]["date_kind"] == "deadline" and rows["BTCIM.IS"]["status"] == "estimated"
+    assert rows["BTCIM.IS"]["report_period"] == "9 Aylık"
+    assert rows["AAPL"]["date_kind"] == "report_date"

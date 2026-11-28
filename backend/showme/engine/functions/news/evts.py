@@ -36,11 +36,25 @@ _LABELS = {
 _FILING_WINDOW_MAX_DAYS = 90
 
 
+def _provider(item: dict[str, Any]) -> str:
+    sources = item.get("sources") or []
+    first = sources[0] if sources and isinstance(sources[0], dict) else {}
+    return str(first.get("provider") or "")
+
+
 def _event_row(item: dict[str, Any], symbol: str, event_type: str) -> dict[str, Any]:
     fields = item.get("fields") or {}
     label = _LABELS.get(event_type, event_type)
-    if event_type == "filing" and fields.get("form"):
+    provider = _provider(item)
+    if event_type == "filing" and provider == "corp.kap":
+        # Borsa Istanbul companies disclose on KAP, not to the SEC.
+        subject = str(fields.get("subject") or "").strip()
+        label = f"KAP disclosure {fields.get('form') or ''}".strip() + (f": {subject}" if subject else "")
+    elif event_type == "filing" and fields.get("form"):
         label = f"SEC filing {fields.get('form')}"
+    elif event_type == "earnings" and fields.get("source_kind") == "kap_expected_report":
+        period = str(fields.get("period") or "").strip()
+        label = f"Financial report deadline ({period})" if period else "Financial report deadline"
     return {
         "date": str(item.get("date") or "")[:10],
         "datetime_utc": item.get("datetime_utc"),
@@ -50,6 +64,8 @@ def _event_row(item: dict[str, Any], symbol: str, event_type: str) -> dict[str, 
         "company": item.get("company"),
         "time_of_day": item.get("time_of_day"),
         "status": item.get("status"),
+        "provider": provider or None,
+        "url": fields.get("url"),
         "details": fields,
         "sources": item.get("sources") or [],
     }
@@ -160,7 +176,9 @@ class EVTSFunction(BaseFunction):
                 "meta": data_meta(responses),
                 "methodology": (
                     "EVTS lists earnings, dividend, split, IPO and SEC filing rows for the symbol from the "
-                    "Awareness corporate calendar and filings index. Upcoming rows (date today or later) sort "
+                    "Awareness corporate calendar and filings index (SEC filings for US issuers, KAP disclosures for "
+                    "Borsa Istanbul symbols such as THYAO.IS; a KAP expected financial report is dated on its legal "
+                    "deadline, status estimated). Upcoming rows (date today or later) sort "
                     "ascending; recent rows sort descending; rows without a date are listed separately as undated "
                     "and never placed in recent. Nothing is estimated."
                 ),

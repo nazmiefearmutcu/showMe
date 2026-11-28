@@ -52,6 +52,11 @@ def _earning_row(item: dict[str, Any], watch: set[str]) -> dict[str, Any]:
         "market_cap": fields.get("market_cap"),
         "last_year_eps": fields.get("last_year_eps"),
         "last_year_report_date": fields.get("last_year_report_date"),
+        "status": item.get("status"),
+        # KAP (Borsa Istanbul) gives the legal filing deadline, not the day the company will report.
+        "date_kind": "deadline" if fields.get("source_kind") == "kap_expected_report" else "report_date",
+        "report_period": fields.get("period"),
+        "deadline_window_start": fields.get("window_start"),
         "in_watchlist": _norm_symbol(symbol) in watch,
         "sources": item.get("sources") or [],
     }
@@ -140,7 +145,10 @@ class ERNFunction(BaseFunction):
                     "unknown when the provider did not state it. Rows sort by date, then market cap "
                     "descending. in_watchlist marks symbols on the Awareness watchlist; if the watchlist call fails, "
                     "every in_watchlist is false and a warning says so. min_market_cap is an absolute USD floor; rows "
-                    "with no market cap are dropped by that filter and counted in a warning. Nothing is estimated."
+                    "with no market cap are dropped by that filter and counted in a warning. Nothing is estimated. "
+                    "Borsa Istanbul rows come from KAP's expected financial reports: date_kind=deadline means the "
+                    "row is dated on the legal filing deadline (status estimated), not a confirmed report day, "
+                    "and it carries no EPS consensus."
                 ),
                 "field_dictionary": {
                     "eps_estimate": "Consensus EPS estimate for the reported quarter.",

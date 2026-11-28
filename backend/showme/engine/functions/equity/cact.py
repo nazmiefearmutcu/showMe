@@ -32,7 +32,9 @@ _METHODOLOGY = (
     "supplement) with 8-K filings from the Awareness SEC index (up to the most recent 365 days). Rows carry "
     "their source. Dividends and splits are de-duplicated across providers on (action type, date, value); "
     "8-K filings are de-duplicated by accession, so distinct filings on one date all stay. Dividend and "
-    "split values are as published. events_8k carries one entry per 8-K filing with all of its item codes."
+    "split values are as published. events_8k carries one entry per 8-K filing with all of its item codes. "
+    "For Borsa Istanbul symbols (.IS) the filings leg reads KAP instead of the SEC: material event disclosures "
+    "(ODA) and financial reports (FR), one row per disclosure (action_type KAP) with its subject and KAP link."
 )
 
 
@@ -92,6 +94,26 @@ def _filing_row(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_KAP_SUFFIX = ".IS"  # Borsa Istanbul symbols disclose on KAP
+_KAP_MATERIAL_FORMS = "ODA,FR"  # material event disclosures and financial reports
+
+
+def _kap_row(item: dict[str, Any]) -> dict[str, Any]:
+    fields = item.get("fields") or {}
+    return {
+        "action_type": "KAP",
+        "event_date": str(item.get("date") or "")[:10],
+        "value": None,
+        "unit": None,
+        "form": fields.get("form"),
+        "subject": fields.get("subject"),
+        "summary": fields.get("summary"),
+        "kap_index": fields.get("kap_index"),
+        "url": fields.get("url"),
+        "source": "awareness:kap",
+    }
+
+
 def _events_8k(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """One entry per 8-K filing, carrying every decoded item code (consumed by LITM).
 
@@ -131,6 +153,9 @@ def _dedupe_key(row: dict[str, Any], index: int) -> tuple[Any, ...]:
     if row.get("action_type") == "8-K":
         identity = row.get("accession") or row.get("url")
         return ("8-K", identity) if identity else ("8-K", "row", index)
+    if row.get("action_type") == "KAP":
+        identity = row.get("kap_index") or row.get("url")
+        return ("KAP", identity) if identity else ("KAP", "row", index)
     value = row.get("value")
     return (row.get("action_type"), row.get("event_date"),
             round(value, 4) if isinstance(value, float) else value)
@@ -181,8 +206,9 @@ class CACTFunction(BaseFunction):
         corporate_call = aw_get(self, "/calendar/corporate", {**window, "types": "dividend,split", "symbols": symbol})
         filings_call = aw_get(self, "/filings", {
             "symbols": symbol,
-            # Amendments carry items too (an 8-K/A often reports the 5.02 officer change).
-            "forms": "8-K,8-K/A",
+            # Amendments carry items too (an 8-K/A often reports the 5.02 officer change). Borsa Istanbul
+            # symbols have no SEC filings: their material disclosures come from KAP.
+            "forms": _KAP_MATERIAL_FORMS if symbol.endswith(_KAP_SUFFIX) else "8-K,8-K/A",
             "days": min(max(days_back, 1), _FILINGS_MAX_DAYS),
             "limit": 200,
         })
@@ -207,7 +233,12 @@ class CACTFunction(BaseFunction):
         if filings is not None:
             responses.append(filings)
             for item in filings.data or []:
-                if isinstance(item, dict) and str(((item.get("fields") or {}).get("form")) or "").startswith("8-K"):
+                if not isinstance(item, dict):
+                    continue
+                provider = str(((item.get("sources") or [{}])[0] or {}).get("provider") or "")
+                if provider == "corp.kap":
+                    rows.append(_kap_row(item))
+                elif str(((item.get("fields") or {}).get("form")) or "").startswith("8-K"):
                     rows.append(_filing_row(item))
 
         yahoo_error: str | None = None
@@ -248,13 +279,18 @@ class CACTFunction(BaseFunction):
                     "dividend": sum(1 for r in unique if r["action_type"] == "dividend"),
                     "split": sum(1 for r in unique if r["action_type"] == "split"),
                     "8-K": sum(1 for r in unique if r["action_type"] == "8-K"),
+                    "KAP": sum(1 for r in unique if r["action_type"] == "KAP"),
                 },
                 "duplicates_dropped": dropped,
                 "meta": data_meta(responses),
                 "window": window,
                 "methodology": _METHODOLOGY,
                 "field_dictionary": FIELD_DICTIONARIES["corporate_actions"],
-                "reason": None if unique else f"No dividend, split or 8-K rows for {symbol} in this window.",
+                "reason": None if unique else (
+                    f"No dividend, split or KAP material disclosure rows for {symbol} in this window."
+                    if symbol.endswith(_KAP_SUFFIX)
+                    else f"No dividend, split or 8-K rows for {symbol} in this window."
+                ),
             },
             sources=sources or ["no_live_source"],
             warnings=warnings,
