@@ -18,7 +18,7 @@ import {
 } from "react";
 import { setFont } from "./axes";
 import { downloadCanvasPng, downloadCsv, fileSlug } from "./export";
-import { formatAxisValue, formatSurfaceValue, rampCss, rampGradient, zRampIndex } from "./surface3d";
+import { formatAxisValue, formatSurfaceValue, rampCss, rampGradient, zRampIndex } from "./surface-math";
 import {
   BOX_EDGES,
   VIEW_PRESETS,
@@ -43,7 +43,7 @@ import {
   type SurfaceModel,
   type SurfaceQuads,
   type ViewPreset,
-} from "./surface3d";
+} from "./surface-math";
 import { Segmented, VizEmpty, VizFrame, VizTooltip, type SegmentedOption, type TooltipRow } from "./VizFrame";
 import { localPoint, useCanvas, type CanvasSize } from "./useCanvas";
 import { withAlpha, type VizTheme, useVizTheme } from "./theme";

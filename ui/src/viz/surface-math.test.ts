@@ -29,7 +29,7 @@ import {
   viewProblem,
   zRampIndex,
   type SurfaceData,
-} from "./surface3d";
+} from "./surface-math";
 import { valueScale } from "./ticks";
 
 function grid(z: (number | null)[][], extra: Partial<SurfaceData> = {}): SurfaceData {

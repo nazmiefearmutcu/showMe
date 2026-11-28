@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { SurfaceView } from "./SurfaceView";
-import type { SurfaceData } from "./surface3d";
+import type { SurfaceData } from "./surface-math";
 
 class FakeResizeObserver {
   observe(): void {}

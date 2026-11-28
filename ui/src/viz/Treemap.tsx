@@ -16,7 +16,7 @@ import {
   type PointerEvent,
   type ReactNode,
 } from "react";
-import { useCanvas, localPoint, type PaintFn } from "./useCanvas";
+import { useCanvas, localPoint } from "./useCanvas";
 import { useVizTheme, divergingColor, mixColor, withAlpha, type VizTheme } from "./theme";
 import { setFont } from "./axes";
 import { downloadCanvasPng, downloadCsv, fileSlug } from "./export";

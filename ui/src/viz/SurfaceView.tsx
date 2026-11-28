@@ -34,7 +34,7 @@ import {
   type PointHit,
   type SurfaceData,
   type SurfaceModel,
-} from "./surface3d";
+} from "./surface-math";
 import { bandScale, niceDomain, valueScale, type Domain } from "./ticks";
 import { luminance, seriesColor, useVizTheme, withAlpha, type VizTheme } from "./theme";
 import { localPoint, useCanvas, type CanvasSize } from "./useCanvas";
