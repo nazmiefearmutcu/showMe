@@ -17,6 +17,7 @@ from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.functions.calendar._common import (
     aw_get,
     calendar_freshness,
+    relied_calendar_providers,
     calendar_metadata,
     calendar_status,
     data_meta,
@@ -259,7 +260,7 @@ class CACTFunction(BaseFunction):
         unique, dropped = _dedupe(in_window)
         unique.sort(key=lambda r: str(r.get("event_date") or ""), reverse=True)
         unique = unique[:200]
-        fresh = calendar_freshness(responses)
+        fresh = calendar_freshness(responses, providers=relied_calendar_providers(symbol))
         warnings.extend(fresh.warnings)
         status, outage_reason = calendar_status(bool(unique), fresh)
         sources = []

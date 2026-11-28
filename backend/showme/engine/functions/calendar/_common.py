@@ -227,11 +227,30 @@ def _instant(value: Any) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
+# Borsa Istanbul symbols get their company calendar from KAP; US symbols from Nasdaq and SEC.
+_KAP_PROVIDERS = frozenset({"corp.kap", "corp.kap_expected"})
+
+
+def relied_calendar_providers(symbol: str) -> frozenset[str] | None:
+    """Providers a symbol's company calendar depends on, or None for "all of them".
+
+    A KAP symbol (``.IS``) does not depend on Nasdaq, so a Nasdaq outage must not be reported
+    against it; a US symbol does not depend on KAP.
+    """
+    sym = str(symbol or "").strip().upper()
+    if not sym:
+        return None
+    if sym.endswith(".IS"):
+        return _KAP_PROVIDERS
+    return frozenset({"corp.nasdaq", "corp.sec_filings", "corp.sec_submissions"})
+
+
 def calendar_freshness(
     responses: Iterable[AwarenessResponse],
     *,
     now: datetime | None = None,
     stale_after_hours: float = CALENDAR_STALE_AFTER_HOURS,
+    providers: Iterable[str] | None = None,
 ) -> CalendarFreshness:
     """Inspect ``meta.providers`` of the calendar answers the function relies on.
 
@@ -240,10 +259,13 @@ def calendar_freshness(
     A provider with no ``last_ok_at`` gets no age warning (its age is unknown, not invented).
     """
     clock = now or datetime.now(timezone.utc)
+    wanted = frozenset(providers) if providers is not None else None
     by_name: dict[str, dict[str, Any]] = {}
     for resp in responses:
         for item in resp.providers:
             name = str(item.get("provider") or "").strip()
+            if wanted is not None and name not in wanted:
+                continue  # not a provider this answer depends on
             if name and name not in by_name:
                 by_name[name] = item
 

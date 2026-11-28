@@ -332,3 +332,18 @@ def test_eco_fresh_empty_window_stays_empty_not_provider_unavailable():
     result = _run(fn.execute(country="TR", days=3))
     assert result.data["status"] == "empty"
     assert result.data["freshness"][0]["stale"] is False
+
+
+def test_a_nasdaq_outage_is_not_reported_against_a_borsa_istanbul_symbol():
+    fn = CACTFunction(FunctionDeps())
+    fn._awareness = Routes({"/calendar/corporate": [], "/filings": []},
+                           providers=[NASDAQ_DOWN, _provider("corp.kap", "ok", _ago(1))])
+    result = _run(fn.execute(symbol="THYAO.IS"))
+    assert not any("corp.nasdaq" in w for w in result.warnings), result.warnings
+    assert result.data["status"] != "provider_unavailable"
+
+
+def test_relied_providers_follow_the_market_of_the_symbol():
+    assert common.relied_calendar_providers("THYAO.IS") == frozenset({"corp.kap", "corp.kap_expected"})
+    assert "corp.nasdaq" in common.relied_calendar_providers("AAPL")
+    assert common.relied_calendar_providers("") is None

@@ -16,6 +16,7 @@ from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.functions.calendar._common import (
     aw_get,
     calendar_freshness,
+    relied_calendar_providers,
     calendar_metadata,
     calendar_status,
     data_meta,
@@ -161,7 +162,7 @@ class EVTSFunction(BaseFunction):
         upcoming = sorted((r for r in dated if r["date"] >= today_text), key=lambda r: (r["date"], r["type"]))
         recent = sorted((r for r in dated if r["date"] < today_text), key=lambda r: (r["date"], r["type"]), reverse=True)
         ordered = upcoming + recent + undated
-        fresh = calendar_freshness(responses)
+        fresh = calendar_freshness(responses, providers=relied_calendar_providers(symbol))
         warnings.extend(fresh.warnings)
         status, outage_reason = calendar_status(bool(ordered), fresh)
         sources = [f"awareness:{area}" for area in (["corporate"] if corporate_types else []) + (["filings"] if filings_requested and days_back > 0 else [])]

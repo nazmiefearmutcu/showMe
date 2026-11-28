@@ -18,6 +18,7 @@ from showme.engine.functions.calendar._common import (
     aw_get,
     data_meta,
     calendar_freshness,
+    relied_calendar_providers,
     calendar_metadata,
     calendar_status,
     iso_day,
@@ -148,7 +149,7 @@ class DVDFunction(BaseFunction):
         upcoming.sort(key=lambda r: str(r.get("date") or ""))
         today_text = today.isoformat()
         has_rows = bool(upcoming or history)
-        fresh = calendar_freshness([corporate])
+        fresh = calendar_freshness([corporate], providers=relied_calendar_providers(symbol))
         warnings.extend(fresh.warnings)
         status, outage_reason = calendar_status(has_rows, fresh)
         return FunctionResult(

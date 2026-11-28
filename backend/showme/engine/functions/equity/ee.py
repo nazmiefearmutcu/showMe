@@ -301,7 +301,9 @@ def _filing_history_rows(items: Any, symbol: str, today: Any) -> list[dict[str, 
         if day is None or day > today:
             continue
         if kap:
-            if form != "FR":
+            # A KAP financial report day carries several FR disclosures (the report, the activity
+            # report, the responsibility statement): the report itself is the "Finansal Rapor".
+            if form != "FR" or "finansal rapor" not in str(fields.get("subject") or "").casefold():
                 continue
             source_mode = "awareness_kap_financial_report"
         else:
@@ -311,7 +313,7 @@ def _filing_history_rows(items: Any, symbol: str, today: Any) -> list[dict[str, 
             if "2.02" not in codes:
                 continue
             source_mode = "awareness_filing_8k_2_02"
-        key = str(fields.get("accession") or f"{day.isoformat()}|{fields.get('url')}")
+        key = day.isoformat() if kap else str(fields.get("accession") or f"{day.isoformat()}|{fields.get('url')}")
         if key in seen:
             continue
         seen.add(key)

@@ -123,12 +123,13 @@ def _cal(date_: str, *, symbol: str = "AAPL", kap: bool = False, estimate: float
     }
 
 
-def _filing(date_: str, form: str, codes: list[str], *, accession: str, provider: str = "corp.sec") -> dict[str, Any]:
-    return {
-        "date": date_, "symbol": "AAPL", "type": "filing", "sources": [{"provider": provider}],
-        "fields": {"form": form, "accession": accession, "url": f"https://x/{accession}",
-                   "items": [{"code": c, "label": "x"} for c in codes]},
-    }
+def _filing(date_: str, form: str, codes: list[str], *, accession: str, provider: str = "corp.sec",
+            subject: str | None = None) -> dict[str, Any]:
+    fields: dict[str, Any] = {"form": form, "accession": accession, "url": f"https://x/{accession}",
+                              "items": [{"code": c, "label": "x"} for c in codes]}
+    if subject is not None:
+        fields["subject"] = subject
+    return {"date": date_, "symbol": "AAPL", "type": "filing", "sources": [{"provider": provider}], "fields": fields}
 
 
 # ── Awareness history answers ─────────────────────────────────────────
@@ -240,8 +241,8 @@ def test_404_fallback_for_borsa_istanbul_uses_kap_financial_reports() -> None:
     routes = Routes({
         "/earnings/history/THYAO.IS": NOT_DEPLOYED,
         "/filings": [
-            _filing(_past(40), "FR", [], accession="k1", provider="corp.kap"),
-            _filing(_past(50), "ODA", [], accession="k2", provider="corp.kap"),
+            _filing(_past(40), "FR", [], accession="k1", provider="corp.kap", subject="Finansal Rapor"),
+            _filing(_past(50), "ODA", [], accession="k2", provider="corp.kap", subject="Özel Durum Açıklaması (Genel)"),
         ],
         "/calendar/corporate": [],
     })
@@ -430,3 +431,18 @@ def test_reference_mode_serves_no_figures_and_calls_no_provider() -> None:
     assert result.sources == []
     assert routes.calls == [] and finnhub.calls == 0
 
+
+def test_one_kap_financial_report_per_day_not_its_companion_statements() -> None:
+    # A KAP report day carries the report plus the activity report and the responsibility statement.
+    day = _past(25)
+    routes = Routes({
+        "/earnings/history/THYAO.IS": NOT_DEPLOYED,
+        "/filings": [
+            _filing(day, "FR", [], accession="a", provider="corp.kap", subject="Finansal Rapor"),
+            _filing(day, "FR", [], accession="b", provider="corp.kap", subject="Faaliyet Raporu (Konsolide)"),
+            _filing(day, "FR", [], accession="c", provider="corp.kap", subject="Sorumluluk Beyanı (Konsolide)"),
+        ],
+        "/calendar/corporate": [],
+    })
+    rows = _run(_fn(routes).execute(instrument=THY)).data["rows"]
+    assert [r["date"] for r in rows] == [day]
