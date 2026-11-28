@@ -100,6 +100,11 @@ describe("moments", () => {
   it("ignores non-finite values", () => {
     expect(moments([1, Number.NaN, 3]).n).toBe(2);
   });
+
+  it("signs skew by the long tail: a right tail is positive, a left tail negative", () => {
+    expect(moments([1, 1, 1, 10]).skew).toBeGreaterThan(0);
+    expect(moments([-10, -1, -1, -1]).skew).toBeLessThan(0);
+  });
 });
 
 describe("percentile", () => {
@@ -204,6 +209,15 @@ describe("Histogram component", () => {
     expect(screen.getByRole("button", { name: "PNG" })).toBeTruthy();
   });
 
+  it("stops reading out bins once the bars are hidden in the legend", () => {
+    mockBox();
+    const { container } = render(<Histogram values={[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]} bins={5} />);
+    const host = container.querySelector(".viz-hist") as HTMLElement;
+    fireEvent.click(screen.getByText("Observations").closest("button") as HTMLButtonElement);
+    fireEvent(host, new MouseEvent("pointermove", { bubbles: true, clientX: 41, clientY: 50 }));
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
   it("reports the hovered bin range, count and share", () => {
     mockBox();
     const { container } = render(<Histogram values={[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]} bins={5} />);
@@ -212,7 +226,7 @@ describe("Histogram component", () => {
     fireEvent(host, new MouseEvent("pointermove", { bubbles: true, clientX: 41, clientY: 50 }));
     const tip = screen.getByRole("tooltip");
     expect(tip.textContent).toContain("1.00 to 2.80");
-    expect(tip.textContent).toContain("2");
-    expect(tip.textContent).toContain("20.0%");
+    expect(tip.textContent).toContain("Count2");
+    expect(tip.textContent).toContain("Share20.0%");
   });
 });

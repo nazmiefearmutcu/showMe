@@ -108,6 +108,17 @@ describe("Heatmap screen-reader table", () => {
 });
 
 describe("Heatmap interaction", () => {
+  it("drops a keyboard focus that no longer exists after the data shrinks", () => {
+    const { rerender } = render(
+      <Heatmap rows={["2023", "2024"]} cols={["Jan", "Feb"]} values={[[0.1, 0.2], [0.3, 0.4]]} />,
+    );
+    const host = screen.getByRole("img", { name: /2 rows by 2 columns/ });
+    fireEvent.keyDown(host, { key: "ArrowDown" });
+    expect(document.querySelector('[aria-live="polite"]')?.textContent).toBe("2024 · Jan: 0.30");
+    rerender(<Heatmap rows={["2023"]} cols={["Jan", "Feb"]} values={[[0.1, 0.2]]} />);
+    expect(document.querySelector('[aria-live="polite"]')?.textContent).toBe("");
+  });
+
   it("moves a keyboard focus with the arrows and reports it, then selects with Enter", () => {
     const onSelect = vi.fn();
     render(

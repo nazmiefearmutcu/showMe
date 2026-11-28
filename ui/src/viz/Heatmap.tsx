@@ -281,8 +281,9 @@ export function Heatmap(props: HeatmapProps) {
     gapBefore,
     rowLabelWidth,
     highlight: hl,
-    hover: hover ? { r: hover.r, c: hover.c } : null,
-    focus,
+    // Hover and focus can outlive a shrink of the data: only paint cells that still exist.
+    hover: hover && inGrid(hover, nRows, nCols) ? { r: hover.r, c: hover.c } : null,
+    focus: focus && inGrid(focus, nRows, nCols) ? focus : null,
   };
   const { hostRef, canvasRef, size } = useCanvas((ctx, sz) => paintHeatmap(ctx, sz, model), [model]);
   const geo = geometryFor(size, model);
@@ -340,8 +341,8 @@ export function Heatmap(props: HeatmapProps) {
         : null;
   const emptyMessage = reason ? (emptyText ?? reason) : null;
 
-  const hoverValue = hover && grid[hover.r] ? grid[hover.r][hover.c] : null;
-  const hoverCell = hover && grid[hover.r] ? hover : null;
+  const hoverCell = hover && inGrid(hover, nRows, nCols) ? hover : null;
+  const hoverValue = hoverCell ? (grid[hoverCell.r]?.[hoverCell.c] ?? null) : null;
   const focusText =
     focus && grid[focus.r]
       ? `${rows[focus.r] ?? ""} · ${cols[focus.c] ?? ""}: ${formatHeatValue(

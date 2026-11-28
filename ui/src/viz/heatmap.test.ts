@@ -98,6 +98,39 @@ describe("monthlyReturnsMatrix", () => {
     expect(row[1]).toBeCloseTo(0.02, 10);
   });
 
+  it("makes the whole month a gap when one of its returns is at or below -100%", () => {
+    const points: TimedValue[] = [
+      { t: day(2024, 1, 2), v: 0.1 },
+      { t: day(2024, 1, 3), v: -1 },
+      { t: day(2024, 1, 4), v: 0.05 },
+      { t: day(2024, 2, 2), v: 0.02 },
+    ];
+    const row = monthlyReturnsMatrix(points, "returns").values[0];
+    expect(row[0]).toBeNull(); // a partial January would understate a wipe-out
+    expect(row[1]).toBeCloseTo(0.02, 10);
+  });
+
+  it("treats a negative equity level as a gap, not a ratio", () => {
+    const points: TimedValue[] = [
+      { t: day(2024, 1, 31), v: 10 },
+      { t: day(2024, 2, 29), v: 5 },
+      { t: day(2024, 3, 29), v: -3 },
+      { t: day(2024, 4, 30), v: 3 },
+    ];
+    const row = monthlyReturnsMatrix(points, "equity").values[0];
+    expect(row[1]).toBeCloseTo(-0.5, 10);
+    expect(row[2]).toBeNull(); // -3 is not a valid equity level
+    expect(row[3]).toBeNull(); // and April cannot be measured against it
+  });
+
+  it("reads a level that falls to exactly zero as a full loss", () => {
+    const points: TimedValue[] = [
+      { t: day(2024, 1, 31), v: 10 },
+      { t: day(2024, 2, 29), v: 0 },
+    ];
+    expect(monthlyReturnsMatrix(points, "equity").values[0][1]).toBeCloseTo(-1, 10);
+  });
+
   it("emits one row per calendar year, ascending, including empty years", () => {
     const points: TimedValue[] = [
       { t: day(2023, 6, 1), v: 0.01 },
@@ -182,6 +215,34 @@ describe("pearson and correlationMatrix", () => {
     ];
     const r = correlationMatrix(s, "returns").values[0][1];
     expect(r).toBeCloseTo(1, 10); // y is exactly 2x on the shared timestamps 0, 2, 3, 4
+  });
+
+  it("never stretches a price return across a missing price", () => {
+    // A is missing at t=1, so only t=3 and t=4 have a return; B has all of t=1..4.
+    // Only two timestamps overlap, below the minimum, so the pair must be null.
+    const a = [
+      { t: 0, v: 100 },
+      { t: 1, v: null },
+      { t: 2, v: 110 },
+      { t: 3, v: 121 },
+      { t: 4, v: 108.9 },
+    ];
+    const b = [
+      { t: 0, v: 10 },
+      { t: 1, v: 11 },
+      { t: 2, v: 12 },
+      { t: 3, v: 13 },
+      { t: 4, v: 14 },
+    ];
+    expect(
+      correlationMatrix(
+        [
+          { id: "A", points: a },
+          { id: "B", points: b },
+        ],
+        "prices",
+      ).values[0][1],
+    ).toBeNull();
   });
 
   it("is null for a constant series, which has no variance", () => {

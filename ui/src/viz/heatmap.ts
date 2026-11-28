@@ -121,16 +121,22 @@ export function monthlyReturnsMatrix(points: readonly TimedValue[], input: "equi
     for (const p of valid) level.set(monthIndex(p.t), p.v); // ascending, so the last write is the month end
     for (const [idx, end] of level) {
       const prev = level.get(idx - 1);
-      if (prev !== undefined && prev !== 0) monthReturn.set(idx, end / prev - 1);
+      // A ratio needs a positive predecessor; a negative level is not an equity value.
+      if (prev !== undefined && prev > 0 && end >= 0) monthReturn.set(idx, end / prev - 1);
     }
   } else {
     const growth = new Map<number, number>();
+    const invalid = new Set<number>();
     for (const p of valid) {
-      if (p.v <= -1) continue; // a return at or below -100% cannot be compounded
       const idx = monthIndex(p.t);
+      // A simple return at or below -100% is impossible: the month cannot be attributed, so it is a gap.
+      if (p.v <= -1) {
+        invalid.add(idx);
+        continue;
+      }
       growth.set(idx, (growth.get(idx) ?? 1) * (1 + p.v));
     }
-    for (const [idx, g] of growth) monthReturn.set(idx, g - 1);
+    for (const [idx, g] of growth) if (!invalid.has(idx)) monthReturn.set(idx, g - 1);
   }
 
   const firstYear = Math.floor(monthIndex(valid[0].t) / 12);
@@ -157,17 +163,23 @@ export function monthlyReturnsMatrix(points: readonly TimedValue[], input: "equi
   return { rows, cols, values };
 }
 
-/** Per-timestamp returns of one series (prices become returns between consecutive observations). */
+/**
+ * Per-timestamp returns of one series. Returns are used as given. Prices give
+ * a return only between two directly adjacent observations: a missing price
+ * breaks the chain, so no return is stretched across a gap and labelled as one period.
+ */
 function returnsByTime(points: readonly TimedValue[], input: "prices" | "returns"): Map<number, number> {
-  const valid = sortedValid(points);
   const out = new Map<number, number>();
-  for (let i = 0; i < valid.length; i++) {
-    const cur = valid[i];
-    if (input === "returns") {
-      if (cur.v > -1) out.set(cur.t, cur.v);
-      continue;
-    }
-    if (i > 0 && valid[i - 1].v > 0) out.set(cur.t, cur.v / valid[i - 1].v - 1);
+  if (input === "returns") {
+    for (const p of sortedValid(points)) if (p.v > -1) out.set(p.t, p.v);
+    return out;
+  }
+  const ordered = points.filter((p) => isFiniteNumber(p.t)).sort((a, b) => a.t - b.t);
+  for (let i = 1; i < ordered.length; i++) {
+    const prev = ordered[i - 1].v;
+    const cur = ordered[i].v;
+    if (!isFiniteNumber(prev) || !isFiniteNumber(cur) || prev <= 0) continue;
+    out.set(ordered[i].t, cur / prev - 1);
   }
   return out;
 }
