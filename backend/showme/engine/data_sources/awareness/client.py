@@ -2,9 +2,15 @@
 
 * Base URL: ``SHOWME_AWARENESS_URL`` (default ``http://127.0.0.1:8086``).
 * Autostart (default on, ``SHOWME_AWARENESS_AUTOSTART=0`` disables): when the
-  service is not reachable and an awareness checkout with a virtualenv exists
-  (``SHOWME_AWARENESS_HOME``, default ``~/awareness``), the client launches
-  ``python -m awareness.markets.app`` detached and waits briefly for it.
+  service is not reachable the client launches it detached and waits briefly:
+  - the installed app (a frozen sidecar) starts the ``awareness-markets`` bundle the
+    installer ships next to it (``SHOWME_AWARENESS_EXE`` overrides the path), with its
+    data and model cache in a per-user folder (``SHOWME_AWARENESS_DATA_DIR``, default
+    ``%LOCALAPPDATA%\showme\awareness``);
+  - a development setup starts ``python -m awareness.markets.app`` from an awareness
+    checkout with a virtualenv (``SHOWME_AWARENESS_HOME``, default ``~/awareness``).
+  When the service does not answer yet, the unavailable reason says whether it is
+  starting, not installed, or failed to start.
 * Honesty contract: the client never fabricates data. Failures raise
   :class:`AwarenessUnavailable` with a human-readable reason; functions turn that
   into a ``provider_unavailable`` status.
@@ -28,7 +34,7 @@ LOG = logging.getLogger("showme.awareness")
 
 DEFAULT_AWARENESS_URL = "http://127.0.0.1:8086"
 REQUEST_TIMEOUT = 6.0
-AUTOSTART_WAIT_S = 20.0
+AUTOSTART_WAIT_S = 8.0  # then report "starting" instead of stalling the caller
 AUTOSTART_COOLDOWN_S = 120.0
 PROVIDER_NAME = "awareness"
 
@@ -45,6 +51,71 @@ def _autostart_enabled() -> bool:
 def awareness_home() -> Path:
     override = os.environ.get("SHOWME_AWARENESS_HOME")
     return Path(override).expanduser() if override else Path.home() / "awareness"
+
+
+def awareness_data_dir() -> Path:
+    """Per-user, writable folder for the bundled service (its SQLite store and model cache)."""
+    override = os.environ.get("SHOWME_AWARENESS_DATA_DIR")
+    if override:
+        return Path(override).expanduser()
+    base = os.environ.get("LOCALAPPDATA")
+    root = Path(base) if base else Path.home() / ".local" / "share"
+    return root / "showme" / "awareness"
+
+
+def bundled_awareness_exe() -> Path | None:
+    """The awareness-markets sidecar the showme installer ships, if there is one.
+
+    ``SHOWME_AWARENESS_EXE`` overrides. A frozen showme sidecar runs from
+    ``<resources>/binaries/showme-backend/``; the Awareness bundle sits beside it in
+    ``<resources>/binaries/awareness-markets/``.
+    """
+    name = "awareness-markets.exe" if sys.platform == "win32" else "awareness-markets"
+    override = os.environ.get("SHOWME_AWARENESS_EXE")
+    if override:
+        path = Path(override).expanduser()
+        return path if path.exists() else None
+    if not getattr(sys, "frozen", False):
+        return None
+    exe_dir = Path(sys.executable).resolve().parent
+    for candidate in (exe_dir.parent / "awareness-markets" / name, exe_dir / "awareness-markets" / name):
+        if candidate.exists():
+            return candidate
+    return None
+
+
+@dataclass
+class _LaunchPlan:
+    argv: list[str]
+    cwd: Path
+    log_dir: Path
+    env: dict[str, str]
+    label: str
+
+
+def _launch_plan(port: str) -> _LaunchPlan | str:
+    """How to start Awareness here, or the reason it cannot be started.
+
+    The installed app prefers its bundled sidecar; a development setup prefers the
+    checkout (it is what the developer is editing).
+    """
+    home = awareness_home()
+    python = _awareness_python(home)
+    bundled = bundled_awareness_exe()
+    frozen = bool(getattr(sys, "frozen", False))
+    if bundled is not None and (frozen or python is None):
+        data_dir = awareness_data_dir()
+        env = {"AW_MARKETS_DATA_DIR": str(data_dir), "HF_HOME": str(data_dir / "hf")}
+        return _LaunchPlan([str(bundled), "--port", port], data_dir, data_dir, env, f"bundled {bundled}")
+    if python is not None:
+        return _LaunchPlan(
+            [str(python), "-m", "awareness.markets.app", "--port", port],
+            home, home / "data" / "markets", {}, f"checkout {home}",
+        )
+    return (
+        "Awareness is not installed: the installer's awareness-markets bundle was not found and there is no "
+        f"awareness checkout with a virtualenv at {home} (set SHOWME_AWARENESS_HOME or SHOWME_AWARENESS_EXE)"
+    )
 
 
 def _awareness_python(home: Path) -> Path | None:
@@ -124,6 +195,8 @@ class AwarenessClient:
         self._autostart = _autostart_enabled() if autostart is None else autostart
         self._last_autostart = 0.0
         self._autostart_lock = asyncio.Lock()
+        # Why the last autostart did not produce a running service (starting / not installed / failed).
+        self._autostart_note: str | None = None
 
     async def _request(self, method: str, path: str, *, params: dict[str, Any] | None = None, json: Any = None) -> AwarenessResponse:
         url = f"{self.base_url}{path}"
@@ -170,8 +243,8 @@ class AwarenessClient:
                         f"awareness service did not answer after autostart: {str(retry_exc) or type(retry_exc).__name__}"
                     ) from retry_exc
             raise AwarenessUnavailable(
-                f"awareness service is not running at {self.base_url} "
-                f"(start it with `awareness-markets` in {awareness_home()})"
+                self._autostart_note
+                or f"awareness service is not running at {self.base_url} (autostart is off or cooling down)"
             ) from exc
         except httpx.TimeoutException as exc:
             raise AwarenessUnavailable(f"awareness service timed out after {self.timeout:.0f}s for {full}") from exc
@@ -202,39 +275,42 @@ class AwarenessClient:
             if time.monotonic() - self._last_autostart < AUTOSTART_COOLDOWN_S:
                 return False
             self._last_autostart = time.monotonic()
-            home = awareness_home()
-            python = _awareness_python(home)
-            if python is None:
-                LOG.warning("awareness autostart skipped: no virtualenv under %s", home)
-                return False
             port = self.base_url.rsplit(":", 1)[-1].split("/")[0]
-            log_dir = home / "data" / "markets"
+            plan = _launch_plan(port)
+            if isinstance(plan, str):
+                LOG.warning("awareness autostart skipped: %s", plan)
+                self._autostart_note = plan
+                return False
             try:
-                log_dir.mkdir(parents=True, exist_ok=True)
-                log_file = open(log_dir / "service.log", "ab")  # noqa: SIM115 - handed to the child
+                plan.log_dir.mkdir(parents=True, exist_ok=True)
+                log_file = open(plan.log_dir / "service.log", "ab")  # noqa: SIM115 - handed to the child
                 kwargs: dict[str, Any] = {
-                    "cwd": str(home),
+                    "cwd": str(plan.cwd),
                     "stdout": log_file,
                     "stderr": subprocess.STDOUT,
                     "stdin": subprocess.DEVNULL,
+                    "env": {**os.environ, **plan.env},
                 }
                 if sys.platform == "win32":
                     kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS  # type: ignore[attr-defined]
                 else:
                     kwargs["start_new_session"] = True
-                subprocess.Popen(  # noqa: S603 - fixed argv, local interpreter
-                    [str(python), "-m", "awareness.markets.app", "--port", port],
-                    **kwargs,
-                )
-                LOG.info("awareness-markets autostarted from %s on port %s", home, port)
+                subprocess.Popen(plan.argv, **kwargs)  # noqa: S603 - fixed argv, local binaries
+                LOG.info("awareness-markets autostarted (%s) on port %s", plan.label, port)
             except OSError as exc:
                 LOG.warning("awareness autostart failed: %s", exc)
+                self._autostart_note = f"Awareness failed to start ({plan.label}): {exc}"
                 return False
             deadline = time.monotonic() + AUTOSTART_WAIT_S
             while time.monotonic() < deadline:
                 await asyncio.sleep(0.5)
                 if await self.healthz():
+                    self._autostart_note = None
                     return True
+            self._autostart_note = (
+                f"Awareness is starting ({plan.label}); its first run loads the language models, so data "
+                "appears within a minute or two. Retry shortly."
+            )
             return False
 
 

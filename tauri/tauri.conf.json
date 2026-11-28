@@ -77,7 +77,8 @@
     },
     "externalBin": [],
     "resources": [
-      "binaries/showme-backend/**/*"
+      "binaries/showme-backend/**/*",
+      "binaries/awareness-markets/**/*"
     ],
     "fileAssociations": []
   },

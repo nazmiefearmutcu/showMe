@@ -86,6 +86,23 @@ Adapters include **Binance, yfinance, FRED, SEC EDGAR, GDELT, OpenFIGI, Treasury
 
 The broker layer includes local paper trading, Alpaca paper trading and credential-based CCXT exchange adapters. Execution behavior depends on the configured connection and its permissions. Review the selected account and environment before using an execution function.
 
+### Awareness: news, sentiment and calendars
+
+News headlines, market and social sentiment, the economic calendar, company calendars (earnings, dividends, splits, IPOs), SEC filings, KAP disclosures (Borsa Istanbul), holidays and exchange sessions come from the **Awareness** markets service (`http://127.0.0.1:8086`, routes under `/v1/markets`). Every headline carries its publisher, publisher tier, quality verdict and the model that scored its sentiment; items below the standard quality floor are kept out of the news screens.
+
+- **Installed app (Windows):** the installer ships the `awareness-markets` sidecar and showMe starts it on demand. Its store and model cache live in `%LOCALAPPDATA%\showme\awareness`. The first run downloads the language models, so data appears after a minute or two; until then the panes say Awareness is starting.
+- **Development:** clone the Awareness repository next to your home folder and create its virtual environment; showMe starts `python -m awareness.markets.app` from `SHOWME_AWARENESS_HOME` (default `~/awareness`) when the service is not running.
+
+```bash
+git clone https://github.com/nazmiefearmutcu/awareness.git ~/awareness
+cd ~/awareness
+uv venv && uv pip install -e ".[ml]"
+.venv/Scripts/python -m awareness.markets.app --port 8086   # or let showMe start it
+curl http://127.0.0.1:8086/v1/markets/health
+```
+
+Settings: `SHOWME_AWARENESS_URL` (service address), `SHOWME_AWARENESS_AUTOSTART=0` (never start it), `SHOWME_AWARENESS_HOME` (development checkout), `SHOWME_AWARENESS_EXE` and `SHOWME_AWARENESS_DATA_DIR` (bundled sidecar path and its data folder). When a source is down, the panes say which provider and since when, instead of showing stale rows as current.
+
 FinBERT sentiment and Whisper transcription use local model inference and may download weights on first use. Optional cloud LLM features require provider credentials and send requests to the selected service. Resource needs vary substantially by model.
 
 ## Get started
@@ -136,6 +153,12 @@ Build the macOS sidecar and bundle with:
 ```bash
 bash packaging/build_sidecar.sh
 npm run tauri:build
+```
+
+Build the Windows installer, with the showme and Awareness sidecars, with:
+
+```powershell
+pwsh packaging/build_windows.ps1 -AwarenessRepo $HOME\awareness
 ```
 
 Signing, notarization and updater publishing require the corresponding credentials and release configuration. See [Contributing](CONTRIBUTING.md) and [Security](SECURITY.md) for project guidance.
