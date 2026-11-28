@@ -142,6 +142,17 @@ def test_ticker_with_only_rank_data_reports_mentions_without_polarity(
     assert "mention data only" in body["warning"]
 
 
+def test_ticker_during_awareness_outage_reports_the_error_not_x_off(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stub_social(monkeypatch, None, "connection refused")
+    body = client.post("/api/x/analyze", json={"query": "TSLA"}).json()
+    assert body["ok"] is False
+    assert "awareness unavailable" in body["error"]
+    assert "connection refused" in body["error"]
+    assert "X scraping is off" not in (body.get("warning") or "")
+
+
 def test_ticker_with_no_awareness_signal_fails_closed(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     _stub_social(monkeypatch, None, "connection refused")
     r = client.post("/api/x/analyze", json={"query": "TSLA"})
@@ -193,6 +204,8 @@ def test_symbol_chip_route_reports_awareness_outage(client: TestClient, monkeypa
 def test_no_stocktwits_or_impersonation_module_remains() -> None:
     with pytest.raises(ImportError):
         __import__("showme.engine.services.stocktwits_sentiment")
+    with pytest.raises(ImportError):
+        __import__("showme.engine.data_sources.alt.stocktwits_adapter")
     root = os.path.join(os.path.dirname(server.__file__))
     offenders = []
     for dirpath, _dirs, files in os.walk(root):

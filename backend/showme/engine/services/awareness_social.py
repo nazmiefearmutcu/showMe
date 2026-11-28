@@ -110,6 +110,7 @@ def find_symbol_entry(data: dict[str, Any] | None, symbol: str) -> dict[str, Any
                             "rank": row.get("rank"),
                             "mentions": row.get("mentions"),
                             "change_24h": row.get("mention_change_pct"),
+                            **({"rank_change": row["rank_change"]} if row.get("rank_change") is not None else {}),
                         },
                     },
                 }
@@ -175,6 +176,8 @@ def build_social_chip(
             "mentions": mentions,
             "change_24h": apewisdom.get("change_24h"),
         }
+        if apewisdom.get("rank_change") is not None:
+            providers["apewisdom"]["rank_change"] = apewisdom["rank_change"]
     elif (match or {}).get("kind") == "apewisdom_rank":
         inner = entry.get("apewisdom") or {}
         rank, mentions = inner.get("rank"), inner.get("mentions")
@@ -247,6 +250,9 @@ async def social_chip(symbol: str) -> dict[str, Any]:
         chip["ok"] = False
         chip["error"] = f"awareness unavailable: {error or 'no response'}"
         chip["warning"] = chip["error"]
+        chip["summary"] = chip["error"]
+        chip["summary_en"] = chip["error"]
+        chip["summary_tr"] = chip["error"]
         return chip
     return build_social_chip(symbol, find_symbol_entry(data, symbol), fetched_at=fetched_at)
 

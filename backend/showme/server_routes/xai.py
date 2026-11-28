@@ -99,12 +99,18 @@ def _awareness_chip_payload(
 async def _xsen_awareness_fallback(query: str) -> dict[str, Any] | None:
     """Serve a ticker-like query from Awareness social data.
 
-    Returns an analyze-shaped payload, or ``None`` when Awareness has no
-    signal for the symbol (fail-closed: never invent a verdict).
+    Returns an analyze-shaped payload. Returns ``None`` only when Awareness
+    answered and has no signal for the symbol (fail-closed: never invent a
+    verdict). An Awareness outage returns the payload with ``ok`` false and
+    the Awareness error.
     """
     started = time.monotonic()
     chip = await social_chip(query)
-    if chip.get("ok") is False or not has_any_signal(chip):
+    if chip.get("ok") is False:
+        # Awareness outage: report the Awareness error itself. Never present it
+        # as the X-off state, and never hide it behind the empty payload.
+        return _awareness_chip_payload(query, chip, started=started)
+    if not has_any_signal(chip):
         return None
     return _awareness_chip_payload(query, chip, started=started)
 

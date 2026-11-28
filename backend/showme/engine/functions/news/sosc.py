@@ -27,6 +27,7 @@ from showme.engine.data_sources.awareness import (
     awareness_base_url,
     get_awareness_client,
 )
+from showme.engine.services.awareness_social import build_social_chip, find_symbol_entry
 
 WINDOW_BUCKETS: dict[str, str] = {"1d": "1h", "7d": "1h", "30d": "1d"}
 DEFAULT_WINDOW = "7d"
@@ -103,20 +104,27 @@ def _headline(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _social_match(social: Any, base: str) -> dict[str, Any] | None:
-    if not isinstance(social, dict):
+def _social_for(social: Any, base: str) -> dict[str, Any] | None:
+    """Awareness social entry for ``base``: ``symbols[]`` when Awareness supplies it
+    (wsb / stocktwits / apewisdom with provider names), else the ApeWisdom rank rows.
+    Polarity comes only from provider-supplied numbers (see ``build_social_chip``)."""
+    match = find_symbol_entry(social, base)
+    if match is None:
         return None
-    for group in ("stocks", "crypto"):
-        for row in social.get(group) or []:
-            if isinstance(row, dict) and str(row.get("ticker", "")).upper() == base:
-                return {
-                    "rank": row.get("rank"),
-                    "mentions": row.get("mentions"),
-                    "mention_change_pct": row.get("mention_change_pct"),
-                    "rank_change": row.get("rank_change"),
-                    "as_of": row.get("as_of"),
-                }
-    return None
+    chip = build_social_chip(base, match)
+    apewisdom = chip["providers"].get("apewisdom") or {}
+    return {
+        "rank": chip["rank"],
+        "mentions": chip["mentions"],
+        "mention_change_pct": apewisdom.get("change_24h"),
+        "rank_change": apewisdom.get("rank_change"),
+        "as_of": chip["as_of"],
+        "source_kind": match["kind"],
+        "providers": chip["providers"],
+        "polarity_from": chip["polarity_from"],
+        "bullish_score": chip["bullish_score"],
+        "mood": chip["mood"],
+    }
 
 
 _MODEL_NAMES = {"finbert": "FinBERT", "lexicon": "lexicon"}
@@ -168,6 +176,7 @@ _FIELD_DICT = {
     "news.series": "Bucketed counts and means (hourly for 1d/7d, daily for 30d).",
     "headlines": "Newest items behind the sentiment, with their item-level label and score.",
     "social.mention_change_pct": "Change in ApeWisdom mentions versus 24 hours earlier.",
+    "social.polarity_from": "Providers whose numeric polarity went into social.bullish_score (wsb, stocktwits).",
     "gdelt_tone": "GDELT DOC tone series for the entity (native scale, roughly -10 to +10).",
     "rows": "Legacy platform table: News, Reddit (ApeWisdom) and GDELT tone rows when present.",
 }
@@ -274,13 +283,33 @@ class SOSCFunction(BaseFunction):
             "series": [s for s in (body.get("series") or []) if isinstance(s, dict)],
         }
         gdelt_tone = [t for t in (body.get("gdelt_tone") or []) if isinstance(t, dict)]
-        social = _social_match(social_resp.data if social_resp else None, base)
+        social = _social_for(social_resp.data if social_resp else None, base)
 
         rows: list[dict[str, Any]] = []
         if count > 0:
             platform = f"News ({model_name or 'model not reported'})"
             rows.append({"platform": platform, "mentions": count, "sentiment": mean, "trend": _trend(mean)})
         if social is not None:
+            providers = social.get("providers") or {}
+            # Provider-labelled polarity rows (only when Awareness supplied a number).
+            wsb = providers.get("wsb") or {}
+            if "wsb" in social.get("polarity_from", []):
+                rows.append({
+                    "platform": "WSB (via Awareness)",
+                    "mentions": wsb.get("comments"),
+                    "sentiment": wsb.get("sentiment"),
+                    "trend": _trend(wsb.get("sentiment")),
+                })
+            stocktwits = providers.get("stocktwits") or {}
+            if "stocktwits" in social.get("polarity_from", []):
+                # bull_share in [0, 1] mapped to [-1, 1]; only when Awareness supplied it.
+                polarity = round(float(stocktwits["bull_share"]) * 2.0 - 1.0, 3)
+                rows.append({
+                    "platform": "StockTwits (via Awareness)",
+                    "mentions": stocktwits.get("messages"),
+                    "sentiment": polarity,
+                    "trend": _trend(polarity),
+                })
             rows.append({
                 "platform": "Reddit (ApeWisdom)",
                 "mentions": social["mentions"],

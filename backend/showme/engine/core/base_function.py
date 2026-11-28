@@ -185,7 +185,6 @@ class FunctionDeps:
     stooq: Any = None
     openweather: Any = None
     open_meteo: Any = None
-    stocktwits: Any = None
     reddit: Any = None
     sentinelhub: Any = None
     cme_fedwatch: Any = None
