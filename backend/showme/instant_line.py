@@ -1,134 +1,180 @@
-"""Optional showMe bridge for the local ``instant`` news/squawk data line.
+"""INSTANT line: the secondary news screen, sourced from Awareness only.
 
-The bridge is intentionally secondary: if ``instant`` is not running, showMe
-still boots and the UI shows a degraded auxiliary-line state instead of taking
-over the normal news functions.
+INSTANT used to read a separate local firehose (its own HTTP service and a
+SQLite snapshot) and stamp generated summaries and FinBERT sentiment onto it.
+That path bypassed the Awareness quality gate, so it is gone. Every news row
+now comes from ``GET /v1/markets/news`` with ``min_quality=standard``, mapped by
+``mapping.news_row`` so each row carries its publisher, publisher tier, url,
+published_at and quality label.
+
+Rules enforced here:
+* Rows below ``standard`` quality, or rows without a url, title or publisher,
+  are dropped and counted; they never reach the screen.
+* No summary is generated. ``summary`` is the Awareness field for that row only.
+* When Awareness cannot answer, the result is ``provider_unavailable`` with the
+  client's reason. Nothing is read from a local store as a fallback.
 """
 from __future__ import annotations
 
-import os
-import sqlite3
-from pathlib import Path
 from typing import Any
 
-import httpx
+from showme.engine.data_sources.awareness import (
+    AwarenessClient,
+    AwarenessUnavailable,
+    get_awareness_client,
+)
+from showme.engine.data_sources.awareness.mapping import news_row
+
+NEWS_SOURCE = "awareness:news"
+PROVIDER = "awareness"
+MIN_QUALITY = "standard"
+WINDOW_HOURS = 48
+QUALITY_RANK = {"low": 0, "standard": 1, "premium": 2}
 
 
-DEFAULT_INSTANT_URL = "http://127.0.0.1:8787"
-REQUEST_TIMEOUT = 2.5
+def _client(client: AwarenessClient | None) -> AwarenessClient:
+    return client if client is not None else get_awareness_client()
 
 
-def instant_base_url() -> str:
-    return os.environ.get("SHOWME_INSTANT_URL", DEFAULT_INSTANT_URL).rstrip("/")
+def _meets_floor(row: dict[str, Any]) -> bool:
+    label = str(row.get("quality_label") or "").strip().lower()
+    rank = QUALITY_RANK.get(label)
+    return rank is not None and rank >= QUALITY_RANK[MIN_QUALITY]
 
 
-def _candidate_instant_roots() -> list[Path]:
-    candidates: list[Path] = []
-    seen: set[Path] = set()
-
-    def add(path: Path | None) -> None:
-        if path is None:
-            return
-        try:
-            resolved = path.expanduser().resolve()
-        except Exception:
-            return
-        if resolved in seen:
-            return
-        seen.add(resolved)
-        candidates.append(resolved)
-
-    override = os.environ.get("SHOWME_INSTANT_ROOT")
-    if override:
-        add(Path(override))
-
-    home = Path.home()
-    add(home / "Library" / "Application Support" / "showMe" / "instant")
-    add(home / "Desktop" / "Projeler" / "proje" / "instant")
-    add(home / "Desktop" / "Projeler" / "instant")
-    add(home / "Projeler" / "proje" / "instant")
-    add(home / "instant")
-
-    try:
-        source_root = Path(__file__).resolve().parents[3] / "instant"
-        add(source_root)
-    except Exception:
-        pass
-
-    return candidates
+def _sourced(row: dict[str, Any]) -> bool:
+    return bool(row.get("url") and row.get("title") and row.get("publisher"))
 
 
-def instant_root() -> Path:
-    for candidate in _candidate_instant_roots():
-        if (candidate / "data" / "instant.db").exists():
-            return candidate
-    candidates = _candidate_instant_roots()
-    return candidates[0] if candidates else Path.home() / "instant"
+def _importance(row: dict[str, Any]) -> float:
+    value = row.get("importance_score")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.0
+    return float(value)
 
 
-def instant_db_path() -> Path:
-    override = os.environ.get("SHOWME_INSTANT_DB")
-    if override:
-        return Path(override).expanduser().resolve()
-    for candidate in _candidate_instant_roots():
-        db = candidate / "data" / "instant.db"
-        if db.exists():
-            return db
-    return instant_root() / "data" / "instant.db"
+def event_from_row(row: dict[str, Any]) -> dict[str, Any]:
+    """Shape one Awareness news row for the INSTANT pane (sourced fields only)."""
+    url = row.get("url")
+    return {
+        "id": row.get("id"),
+        "dedupe_key": row.get("story_id") or row.get("id") or url,
+        "source_id": row.get("publisher_id"),
+        "source_name": row.get("publisher"),
+        "publisher_tier": row.get("publisher_tier"),
+        "publisher_domain": row.get("publisher_domain"),
+        "official_url": url,
+        "link": url,
+        "title": row.get("title"),
+        "summary": row.get("summary") or None,
+        "excerpt": row.get("excerpt") or None,
+        "priority_score": _importance(row),
+        "priority_label": None,
+        "quality_label": row.get("quality_label"),
+        "quality_score": row.get("quality_score"),
+        "quality_reasons": list(row.get("quality_reasons") or []),
+        "matched_keywords": list(row.get("topics") or []),
+        "symbols": list(row.get("symbols") or []),
+        "countries": list(row.get("countries") or []),
+        "sentiment": row.get("sentiment"),
+        "sentiment_score": row.get("sentiment_score"),
+        "sentiment_model": row.get("sentiment_model"),
+        "story_id": row.get("story_id"),
+        "story_size": row.get("story_size"),
+        "is_paywalled": row.get("is_paywalled"),
+        "published_at": row.get("published_at"),
+        "fetched_at": row.get("first_seen_at") or row.get("published_at"),
+        "source_category": None,
+        "source_region": None,
+        "calendar_window": None,
+        "latency_seconds": None,
+    }
 
 
-async def instant_status() -> dict[str, Any]:
-    base_url = instant_base_url()
-    try:
-        async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT) as client:
-            health = await _get_json(client, f"{base_url}/api/health")
-            performance = await _get_json(client, f"{base_url}/api/performance")
-        return {
-            "ok": True,
-            "mode": "secondary",
-            "primary": False,
-            "transport": "http",
-            "base_url": base_url,
-            "health": health,
-            "performance": performance,
-            "warning": None,
-        }
-    except Exception as exc:  # noqa: BLE001 - optional line must degrade cleanly.
-        db = instant_db_path()
-        fallback = await _sqlite_snapshot(db)
-        return {
-            "ok": bool(fallback["events"]),
-            "mode": "secondary",
-            "primary": False,
-            "transport": "sqlite-fallback" if fallback["events"] else "unavailable",
-            "base_url": base_url,
-            "db_path": str(db),
-            "health": fallback["health"],
-            "performance": fallback["performance"],
-            "warning": f"instant HTTP unavailable: {str(exc) or type(exc).__name__}",
-        }
+def _unavailable(reason: str) -> dict[str, Any]:
+    return {
+        "ok": False,
+        "status": "provider_unavailable",
+        "reason": reason,
+        "mode": "secondary",
+        "primary": False,
+        "transport": "provider_unavailable",
+        "source": NEWS_SOURCE,
+        "events": [],
+        "dropped": 0,
+        "warning": f"INSTANT news unavailable: {reason}",
+        "next_actions": ["Start awareness-markets (SHOWME_AWARENESS_HOME) and retry."],
+    }
 
 
-async def instant_events(limit: int = 100) -> dict[str, Any]:
+async def instant_events(limit: int = 100, client: AwarenessClient | None = None) -> dict[str, Any]:
     limit = max(1, min(int(limit), 500))
-    base_url = instant_base_url()
     try:
-        async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT) as client:
-            payload = await _get_json(client, f"{base_url}/api/events?limit={limit}")
-        return {"ok": True, "mode": "secondary", "transport": "http", **payload}
-    except Exception as exc:  # noqa: BLE001
-        fallback = await _sqlite_snapshot(instant_db_path(), limit=limit)
+        resp = await _client(client).get(
+            "/news",
+            {"hours": WINDOW_HOURS, "limit": limit, "min_quality": MIN_QUALITY, "story": True},
+        )
+    except AwarenessUnavailable as exc:
+        return _unavailable(exc.reason)
+
+    events: list[dict[str, Any]] = []
+    dropped = 0
+    for item in resp.data or []:
+        if not isinstance(item, dict):
+            dropped += 1
+            continue
+        row = news_row(item)
+        if not _sourced(row) or not _meets_floor(row):
+            dropped += 1
+            continue
+        events.append(event_from_row(row))
+
+    warnings = list(resp.notes)
+    if dropped:
+        warnings.append(f"{dropped} row(s) dropped: below {MIN_QUALITY} quality or missing source fields")
+    return {
+        "ok": True,
+        "status": "ok" if events else "empty",
+        "mode": "secondary",
+        "primary": False,
+        "transport": PROVIDER,
+        "source": NEWS_SOURCE,
+        "events": events,
+        "dropped": dropped,
+        "generated_at": resp.generated_at,
+        "providers": resp.providers,
+        "warning": "; ".join(warnings) if warnings else None,
+    }
+
+
+async def instant_status(client: AwarenessClient | None = None) -> dict[str, Any]:
+    health = await _client(client).healthz()
+    if health is None:
+        reason = "awareness service is not answering /healthz"
         return {
-            "ok": bool(fallback["events"]),
+            "ok": False,
             "mode": "secondary",
-            "transport": "sqlite-fallback" if fallback["events"] else "unavailable",
-            "events": fallback["events"],
-            "warning": f"instant HTTP unavailable: {str(exc) or type(exc).__name__}",
+            "primary": False,
+            "transport": "provider_unavailable",
+            "source": NEWS_SOURCE,
+            "health": {"status": "provider_unavailable", "sources": [], "metrics": {}},
+            "performance": {"metrics": {}, "speedups": []},
+            "warning": reason,
         }
+    return {
+        "ok": True,
+        "mode": "secondary",
+        "primary": False,
+        "transport": PROVIDER,
+        "source": NEWS_SOURCE,
+        "health": {"status": str(health.get("status", "ok")), "sources": [], "metrics": {}},
+        "performance": {"metrics": {}, "speedups": []},
+        "warning": None,
+    }
 
 
-async def instant_health() -> dict[str, Any]:
-    status = await instant_status()
+async def instant_health(client: AwarenessClient | None = None) -> dict[str, Any]:
+    status = await instant_status(client)
     return {
         "ok": status["ok"],
         "mode": "secondary",
@@ -139,8 +185,8 @@ async def instant_health() -> dict[str, Any]:
     }
 
 
-async def instant_performance() -> dict[str, Any]:
-    status = await instant_status()
+async def instant_performance(client: AwarenessClient | None = None) -> dict[str, Any]:
+    status = await instant_status(client)
     return {
         "ok": status["ok"],
         "mode": "secondary",
@@ -151,89 +197,18 @@ async def instant_performance() -> dict[str, Any]:
     }
 
 
-async def instant_backfill(limit: int = 15) -> dict[str, Any]:
+async def instant_backfill(limit: int = 15, client: AwarenessClient | None = None) -> dict[str, Any]:
+    """Re-read the Awareness feed. Nothing is ingested locally, so inserted is always 0."""
     limit = max(1, min(int(limit), 50))
-    base_url = instant_base_url()
-    try:
-        async with httpx.AsyncClient(timeout=max(REQUEST_TIMEOUT, 20.0)) as client:
-            payload = await _post_json(client, f"{base_url}/api/backfill?limit={limit}")
-        return {"ok": True, "mode": "secondary", "transport": "http", **payload}
-    except Exception as exc:  # noqa: BLE001
-        return {
-            "ok": False,
-            "mode": "secondary",
-            "transport": "unavailable",
-            "warning": f"instant backfill unavailable: {str(exc) or type(exc).__name__}",
-        }
-
-
-async def _get_json(client: httpx.AsyncClient, url: str) -> dict[str, Any]:
-    response = await client.get(url)
-    response.raise_for_status()
-    payload = response.json()
-    return payload if isinstance(payload, dict) else {"payload": payload}
-
-
-async def _post_json(client: httpx.AsyncClient, url: str) -> dict[str, Any]:
-    response = await client.post(url)
-    response.raise_for_status()
-    payload = response.json()
-    return payload if isinstance(payload, dict) else {"payload": payload}
-
-
-async def _sqlite_snapshot(db_path: Path, limit: int = 100) -> dict[str, Any]:
-    import asyncio
-
-    return await asyncio.to_thread(_sqlite_snapshot_sync, db_path, limit)
-
-
-def _sqlite_snapshot_sync(db_path: Path, limit: int) -> dict[str, Any]:
-    if not db_path.exists():
-        return {"events": [], "health": {"sources": [], "metrics": {}}, "performance": {"speedups": []}}
-    try:
-        conn = sqlite3.connect(db_path)
-        conn.row_factory = sqlite3.Row
-        events = [
-            _event_row(row)
-            for row in conn.execute(
-                "SELECT * FROM events ORDER BY fetched_at DESC, priority_score DESC LIMIT ?",
-                (limit,),
-            ).fetchall()
-        ]
-        sources = [dict(row) for row in conn.execute("SELECT * FROM source_health ORDER BY source_name").fetchall()]
-        metrics = dict(
-            conn.execute(
-                """
-                SELECT
-                    COUNT(*) AS total_events,
-                    SUM(CASE WHEN priority_score >= 75 THEN 1 ELSE 0 END) AS breaking_events,
-                    AVG(latency_seconds) AS avg_latency_seconds,
-                    MAX(fetched_at) AS newest_fetched_at
-                FROM events
-                """
-            ).fetchone()
-        )
-        conn.close()
-        return {
-            "events": events,
-            "health": {"status": "sqlite-fallback", "sources": sources, "metrics": metrics},
-            "performance": {"metrics": metrics, "speedups": []},
-        }
-    except Exception as exc:  # noqa: BLE001
-        return {
-            "events": [],
-            "health": {"sources": [], "metrics": {}, "error": str(exc)},
-            "performance": {"speedups": [], "error": str(exc)},
-        }
-
-
-def _event_row(row: sqlite3.Row) -> dict[str, Any]:
-    import json
-
-    out = dict(row)
-    for key in ("matched_keywords", "metadata"):
-        try:
-            out[key] = json.loads(out.get(key) or "[]")
-        except Exception:
-            out[key] = []
-    return out
+    payload = await instant_events(limit=limit, client=client)
+    return {
+        "ok": payload["ok"],
+        "mode": "secondary",
+        "transport": payload["transport"],
+        "checked_sources": 1,
+        "items_seen": len(payload["events"]),
+        "items_inserted": 0,
+        "items_duplicate": 0,
+        "not_modified_sources": 0,
+        "warning": payload.get("warning"),
+    }

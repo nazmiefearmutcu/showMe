@@ -57,7 +57,7 @@ describe("INSTANT pre-fetch pill — Bug #10d", () => {
       ok: true,
       mode: "secondary",
       primary: false,
-      transport: "http",
+      transport: "awareness",
       health: {
         metrics: { total_events: 50, newest_fetched_at: new Date().toISOString() },
         sources: [],

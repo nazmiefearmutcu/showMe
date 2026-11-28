@@ -10,10 +10,20 @@ export interface InstantEvent {
   official_url?: string;
   title?: string;
   link?: string;
-  summary?: string;
-  generated_summary?: string;
+  summary?: string | null;
+  excerpt?: string | null;
+  // Awareness provenance: every news row carries its publisher and quality.
+  publisher_tier?: number | null;
+  publisher_domain?: string | null;
+  quality_label?: "standard" | "premium" | string | null;
+  quality_score?: number | null;
+  quality_reasons?: string[];
+  story_id?: string | null;
+  story_size?: number | null;
+  sentiment?: string | null;
+  sentiment_score?: number | null;
   priority_score?: number;
-  priority_label?: string;
+  priority_label?: string | null;
   matched_keywords?: string[];
   calendar_window?: string | null;
   published_at?: string | null;
@@ -48,7 +58,7 @@ export interface InstantStatus {
   ok: boolean;
   mode: "secondary";
   primary: false;
-  transport: "http" | "sqlite-fallback" | "unavailable";
+  transport: "awareness" | "provider_unavailable";
   base_url?: string;
   warning?: string | null;
   health?: {
@@ -73,6 +83,9 @@ export interface InstantEventsPayload {
   ok?: boolean;
   mode?: "secondary";
   transport?: string;
+  status?: "ok" | "empty" | "provider_unavailable";
+  reason?: string;
+  dropped?: number;
   warning?: string | null;
   events: InstantEvent[];
 }

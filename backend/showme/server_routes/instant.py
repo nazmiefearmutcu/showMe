@@ -1,4 +1,4 @@
-"""Instant-line firehose routes."""
+"""INSTANT line routes. News rows come from Awareness only (see showme.instant_line)."""
 from __future__ import annotations
 
 from typing import Any
@@ -20,23 +20,8 @@ def register(app: FastAPI, deps: AppDeps) -> None:
     @router.get("/api/instant/events")
     async def instant_line_events(limit: int = Query(100, ge=1, le=1000)) -> dict[str, Any]:
         from showme.instant_line import instant_events
-        from showme.finbert_analyzer import stamp_items as _finbert_stamp_items
 
-        payload = await instant_events(limit=limit)
-        events = payload.get("events")
-        if isinstance(events, list) and events:
-            # Stamp FinBERT sentiment on every event title+summary.
-            # `stamp_items` preserves any sentiment field a downstream
-            # already set (e.g. xsen events carry their own classifier
-            # output), so this only fills the gaps. Failures are
-            # non-fatal — a warning is added to the payload.
-            _, finbert_warning = await _finbert_stamp_items(events)
-            if finbert_warning:
-                existing = payload.get("warning")
-                payload["warning"] = (
-                    f"{existing}; {finbert_warning}" if existing else finbert_warning
-                )
-        return payload
+        return await instant_events(limit=limit)
 
     @router.get("/api/instant/health")
     async def instant_line_health() -> dict[str, Any]:
