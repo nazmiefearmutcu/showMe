@@ -31,6 +31,7 @@ import {
 import { useFunction } from "@/lib/useFunction";
 import { defaultSymbolForFunction } from "@/lib/symbols";
 import { formatMissing } from "@/lib/format";
+import { safeHref } from "@/lib/safe-href";
 import { FunctionControlGroup, LoadStatePill, RefreshButton } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 import { AwarenessUnavailable } from "./awareness/AwarenessUnavailable";
@@ -48,6 +49,10 @@ export interface EvtsRow {
   time_of_day?: string | null;
   status?: string | null;
   details?: Record<string, unknown> | null;
+  /** Originating provider of the row, e.g. "corp.kap" for Borsa Istanbul disclosures. */
+  provider?: string | null;
+  /** Link to the source document (KAP disclosure page for corp.kap rows). */
+  url?: string | null;
   sources?: ProvenanceSource[] | null;
 }
 
@@ -131,7 +136,24 @@ export function EVTSPane({ code, symbol }: FunctionPaneProps) {
       {
         key: "event",
         header: "Event",
-        render: (r) => <span style={titleStyle}>{r.event ?? formatMissing}</span>,
+        render: (r) => {
+          const label = r.event ?? formatMissing;
+          const href = safeHref(r.url);
+          if (!href) return <span style={titleStyle}>{label}</span>;
+          // Filings link to their own source: KAP rows open the KAP disclosure page.
+          const onKap = (r.provider ?? "") === "corp.kap";
+          return (
+            <a
+              href={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              style={titleStyle}
+              title={onKap ? "Open disclosure on KAP" : "Open source document"}
+            >
+              {label}
+            </a>
+          );
+        },
       },
       {
         key: "time",

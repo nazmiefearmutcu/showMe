@@ -15,23 +15,53 @@ describe("ProviderHealthStrip", () => {
       />,
     );
     expect(screen.getByRole("status")).toHaveTextContent("84 feeds fresh");
-    expect(screen.getByRole("status")).toHaveTextContent("Updated 11:58 UTC");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Most recent successful fetch of any provider 11:58 UTC",
+    );
   });
 
-  it("switches to the warn variant and names the failing provider", () => {
+  it("switches to the warn variant and names the failing provider with its own last good fetch", () => {
     render(
       <ProviderHealthStrip
         nowMs={NOW}
         providers={[
           { provider: "econ.nasdaq", status: "ok", last_ok_at: "2026-11-08T11:30:00Z" },
-          { provider: "econ.forexfactory", status: "down", last_error: "429 rate limited" },
+          { provider: "econ.forexfactory", status: "down", last_error: "429 rate limited", last_ok_at: "2026-11-08T11:00:00Z" },
         ]}
       />,
     );
     const strip = screen.getByRole("status");
     expect(strip.className).toContain("aw-health--warn");
-    expect(strip).toHaveTextContent("Last good update 11:30 UTC, 30 min ago");
-    expect(strip).toHaveTextContent("econ.forexfactory failing: 429 rate limited");
+    expect(strip).toHaveTextContent("econ.forexfactory failing: 429 rate limited (last good 11:00 UTC, 60 min ago)");
+    expect(strip).not.toHaveTextContent("11:30");
+  });
+
+  it("does not show a global fresh timestamp for a failing provider with no successful fetch", () => {
+    render(
+      <ProviderHealthStrip
+        nowMs={NOW}
+        providers={[
+          { provider: "corp.nasdaq", status: "down", last_ok_at: "2026-11-07T12:55:00Z" },
+          { provider: "corp.kap", status: "ok", last_ok_at: "2026-11-08T11:59:00Z" },
+        ]}
+      />,
+    );
+    const strip = screen.getByRole("status");
+    expect(strip).toHaveTextContent("corp.nasdaq failing (last good 12:55 UTC, 1385 min ago)");
+    expect(strip).not.toHaveTextContent("11:59");
+  });
+
+  it("says when the failing provider never had a successful fetch", () => {
+    render(
+      <ProviderHealthStrip
+        nowMs={NOW}
+        providers={[
+          { provider: "econ.forexfactory", status: "down", last_error: "429" },
+          { provider: "news.feeds", status: "ok", last_ok_at: "2026-11-08T11:59:00Z" },
+        ]}
+      />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("econ.forexfactory failing: 429 (no successful fetch on record)");
   });
 });
 

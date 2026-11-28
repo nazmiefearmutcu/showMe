@@ -1,5 +1,5 @@
 /**
- * CACT — Corporate Actions (dividends / splits / 8-K timeline).
+ * CACT — Corporate Actions (dividends / splits / 8-K and KAP filings timeline).
  *
  * Header: TYPE filter chips (all / dividends / splits / 8-K & filings) +
  * WINDOW segmented control (all / past / upcoming) + status pill + refresh.
@@ -28,6 +28,7 @@ import {
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
 import { defaultSymbolForFunction } from "@/lib/symbols";
+import { safeHref } from "@/lib/safe-href";
 import {
   FunctionControlGroup,
   LoadStatePill,
@@ -51,6 +52,12 @@ interface CACTRow {
   accession?: string;
   document?: string;
   reason?: string;
+  /** SEC or KAP form code (KAP rows: DG, ODA, FR). */
+  form?: string | null;
+  /** KAP disclosure subject (KAP rows only). */
+  subject?: string | null;
+  /** Link to the source document (KAP disclosure page for KAP rows). */
+  url?: string | null;
 }
 
 interface CACTData {
@@ -73,7 +80,7 @@ const TYPE_OPTIONS = [
   { value: "all", label: "ALL" },
   { value: "dividend", label: "DIV" },
   { value: "split", label: "SPLIT" },
-  { value: "filings", label: "8-K" },
+  { value: "filings", label: "FILINGS" },
 ] as const satisfies readonly { value: TypeFilter; label: string }[];
 const TYPE_IDS = TYPE_OPTIONS.map((o) => o.value);
 
@@ -204,7 +211,25 @@ export function CACTPane({ code, symbol }: FunctionPaneProps) {
         key: "notes",
         header: "Notes",
         width: 320,
-        render: (r) => <span style={notesStyle}>{buildNotes(r)}</span>,
+        render: (r) => {
+          if (r.action_type !== "KAP") {
+            return <span style={notesStyle}>{buildNotes(r)}</span>;
+          }
+          // KAP disclosures: subject (or form) linked to the KAP disclosure page.
+          const label = [r.subject, r.form].filter(Boolean).join(" · ") || "KAP disclosure";
+          const href = safeHref(r.url);
+          return (
+            <span style={notesStyle}>
+              {href ? (
+                <a href={href} target="_blank" rel="noopener noreferrer" title="Open disclosure on KAP">
+                  {label}
+                </a>
+              ) : (
+                label
+              )}
+            </span>
+          );
+        },
       },
       {
         key: "source",
@@ -252,7 +277,7 @@ export function CACTPane({ code, symbol }: FunctionPaneProps) {
   ) : rows.length === 0 ? (
     <Empty
       title="No corporate actions returned"
-      body="No dividend, split, or dated 8-K corporate-action rows were returned. Nothing is estimated."
+      body="No dividend, split, or dated 8-K or KAP corporate-action rows were returned. Nothing is estimated."
       action={
         <button onClick={refetch} className="btn">
           Retry

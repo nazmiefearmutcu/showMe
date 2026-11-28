@@ -48,6 +48,12 @@ export interface ErnRow {
   last_year_report_date?: string | null;
   in_watchlist?: boolean;
   sources?: { provider: string }[] | null;
+  /** "deadline" for KAP expected-report windows (a legal deadline, not a confirmed date). */
+  date_kind?: "deadline" | "report_date" | string | null;
+  /** Row status from Awareness, e.g. "estimated" for KAP deadlines. */
+  status?: string | null;
+  /** Reporting period the deadline or report covers, e.g. "Q3 2026". */
+  report_period?: string | null;
 }
 
 interface ErnPayload {
@@ -368,10 +374,17 @@ export function ERNPane({ code }: FunctionPaneProps) {
 function ErnRowView({ row }: { row: ErnRow }) {
   const est = estVsLastYear(row.eps_estimate, row.last_year_eps);
   const symbol = row.symbol ?? "";
+  // KAP expected reports are legal deadline windows, never confirmed report dates.
+  const isDeadline = row.date_kind === "deadline";
   return (
-    <div className="aw-ern__row" role="row">
+    <div className="aw-ern__row" role="row" data-date-kind={row.date_kind ?? "report_date"}>
       <span role="cell">
         <TimeBadge time={row.time_of_day} />
+        {isDeadline ? (
+          <span className="aw-ern__deadline aw-ern__mute" title="Disclosure deadline, not a confirmed report date">
+            deadline {row.date}
+          </span>
+        ) : null}
       </span>
       <span role="cell">
         {row.in_watchlist ? (
@@ -396,9 +409,15 @@ function ErnRowView({ row }: { row: ErnRow }) {
       </span>
       <span className="aw-ern__company" role="cell">
         {row.company ?? formatMissing}
+        {row.status ? (
+          <span className="aw-ern__status aw-ern__mute" data-status={row.status}>
+            {" "}
+            {row.status}
+          </span>
+        ) : null}
       </span>
       <span className="aw-ern__fq" role="cell">
-        {row.fiscal_quarter ?? formatMissing}
+        {row.report_period ?? row.fiscal_quarter ?? formatMissing}
       </span>
       <span className="aw-num" role="cell">
         {fmtEps(row.eps_estimate)}

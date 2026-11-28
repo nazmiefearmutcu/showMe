@@ -146,6 +146,40 @@ describe("ERNPane ok payload", () => {
     expect(estVsLastYear(null, 1.8)).toBeNull();
   });
 
+  it("renders KAP deadline rows as a deadline with the period and status, never as a report date", () => {
+    const kapRow = {
+      date: day(3),
+      time_of_day: "unknown",
+      symbol: "BTCIM.IS",
+      company: "BTC Imaging",
+      eps_estimate: null,
+      num_estimates: null,
+      fiscal_quarter: null,
+      report_period: "Q3 2026",
+      market_cap: null,
+      last_year_eps: null,
+      in_watchlist: false,
+      date_kind: "deadline",
+      status: "estimated",
+      sources: [{ provider: "corp.kap_expected" }],
+    };
+    setMockFn({ state: "ok", data: { data: { status: "ok", rows: [kapRow], by_day: {} } } });
+    render(<ERNPane code="ERN" />);
+    const row = screen
+      .getByRole("button", { name: "Open BTCIM.IS description" })
+      .closest("[data-date-kind]") as HTMLElement;
+    expect(row.getAttribute("data-date-kind")).toBe("deadline");
+    expect(row.textContent).toContain(`deadline ${day(3)}`);
+    expect(row.textContent).toContain("estimated");
+    expect(row.textContent).toContain("Q3 2026");
+  });
+
+  it("does not label ordinary report rows as deadlines", () => {
+    setMockFn({ state: "ok", data: { data: { status: "ok", rows: ROWS, by_day: {} } } });
+    render(<ERNPane code="ERN" />);
+    expect(screen.queryByText(/^deadline /)).toBeNull();
+  });
+
   it("formats market caps in T, B or M", () => {
     expect(fmtCap(3.1e12)).toBe("$3.10T");
     expect(fmtCap(4e9)).toBe("$4.0B");

@@ -82,6 +82,48 @@ describe("EVTSPane", () => {
     expect(container.textContent).toContain("1.01, 9.01");
   });
 
+  it("renders KAP disclosures with their subject as a link to KAP, never as an SEC 8-K", () => {
+    const kap = {
+      date: past(2),
+      datetime_utc: null,
+      type: "filing",
+      event: "KAP disclosure ODA: Pay Dagitim Karari",
+      symbol: "THYAO.IS",
+      company: "Turk Hava Yollari",
+      status: "filed",
+      provider: "corp.kap",
+      url: "https://www.kap.org.tr/tr/Bildirim/1697886",
+      details: { form: "ODA", subject: "Pay Dagitim Karari", kap_index: 1697886 },
+      sources: [{ provider: "corp.kap" }],
+    };
+    setMockFn({
+      state: "ok",
+      data: { data: { status: "ok", rows: [kap], upcoming: [], recent: [kap] } },
+    });
+    const { container } = render(<EVTSPane code="EVTS" symbol="THYAO.IS" />);
+    expect(container.textContent).toContain("KAP disclosure ODA: Pay Dagitim Karari");
+    expect(container.textContent).not.toContain("8-K");
+    expect(container.textContent).not.toContain("SEC filing");
+    const link = screen.getByRole("link", { name: "KAP disclosure ODA: Pay Dagitim Karari" });
+    expect(link.getAttribute("href")).toBe("https://www.kap.org.tr/tr/Bildirim/1697886");
+  });
+
+  it("renders the event as plain text when the row has no safe http(s) url", () => {
+    const row = {
+      date: past(1),
+      type: "filing",
+      event: "KAP disclosure DG",
+      symbol: "THYAO.IS",
+      provider: "corp.kap",
+      url: "javascript:alert(1)",
+      sources: [{ provider: "corp.kap" }],
+    };
+    setMockFn({ state: "ok", data: { data: { status: "ok", rows: [row], upcoming: [], recent: [row] } } });
+    render(<EVTSPane code="EVTS" symbol="THYAO.IS" />);
+    expect(screen.getByText("KAP disclosure DG")).toBeTruthy();
+    expect(screen.queryByRole("link")).toBeNull();
+  });
+
   it("says so when the window holds no events and invents none", () => {
     setMockFn({ state: "ok", data: { data: { status: "empty", rows: [] } } });
     render(<EVTSPane code="EVTS" symbol="NVDA" />);

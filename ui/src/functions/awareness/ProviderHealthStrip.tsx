@@ -41,15 +41,21 @@ export function ProviderHealthStrip({
     .at(-1);
 
   if (failing.length > 0) {
+    // Staleness belongs to the failing provider: show its own last successful
+    // fetch, never the global max (which can be fresh while this one is down).
     const first = failing[0];
-    const ago = lastOk ? minutesAgo(lastOk, nowMs) : null;
+    const ownOk = first.last_ok_at ?? null;
+    const ago = ownOk ? minutesAgo(ownOk, nowMs) : null;
+    const since = ownOk
+      ? ` (last good ${hhmmUtc(ownOk)} UTC${ago !== null ? `, ${ago} min ago` : ""})`
+      : " (no successful fetch on record)";
     return (
       <div className="aw-health aw-health--warn" role="status">
         <span aria-hidden="true">⏱</span>
         <span>
-          {lastOk ? `Last good update ${hhmmUtc(lastOk)} UTC${ago !== null ? `, ${ago} min ago` : ""}. ` : ""}
           {first.provider} {first.status === "down" ? "failing" : "degraded"}
           {first.last_error ? `: ${first.last_error}` : ""}
+          {since}
           {failing.length > 1 ? ` (+${failing.length - 1} more)` : ""}
         </span>
       </div>
@@ -71,7 +77,9 @@ export function ProviderHealthStrip({
         </span>
       ) : null}
       {lastOk ? (
-        <span className="aw-health__updated">Updated {hhmmUtc(lastOk)} UTC</span>
+        <span className="aw-health__updated">
+          Most recent successful fetch of any provider {hhmmUtc(lastOk)} UTC
+        </span>
       ) : generatedAt ? (
         <span className="aw-health__updated">Generated {hhmmUtc(generatedAt)} UTC</span>
       ) : null}
