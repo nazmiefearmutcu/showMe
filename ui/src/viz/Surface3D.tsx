@@ -210,8 +210,13 @@ function drawScene(ctx: CanvasRenderingContext2D, s: Scene): void {
   ctx.fillStyle = theme.textMute;
   ctx.textBaseline = "top";
   ctx.textAlign = "center";
+  /* Thin x labels that would touch their neighbour (categorical labels can be wide). */
+  let lastRight = Number.NEGATIVE_INFINITY;
   for (const t of axisTicks(data, bounds, "x")) {
     const p = at([axisCube(t.value, bounds, "x"), -1, czC]);
+    const w = ctx.measureText(t.label).width;
+    if (p.sx - w / 2 < lastRight + 6) continue;
+    lastRight = p.sx + w / 2;
     ctx.fillText(t.label, p.sx, p.sy + 6);
   }
   ctx.textBaseline = "middle";
@@ -303,7 +308,7 @@ export function Surface3D({
       const layout = layoutFor(s.width, s.height, camera);
       const proj = projectGrid(model, camera, layout, projBuffer.current);
       projBuffer.current = proj;
-      const quads = buildQuads(model, proj);
+      const quads = buildQuads(model, proj, undefined, cache.current?.quads);
       cache.current = { quads, proj };
       drawScene(ctx, { model, data, cam: camera, layout, proj, quads, wire, hoverQuad, theme });
     },

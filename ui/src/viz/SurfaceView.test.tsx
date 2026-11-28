@@ -134,7 +134,7 @@ describe("SurfaceView empty and export", () => {
 
   it("explains why each view has nothing to draw", () => {
     render(<SurfaceView data={EMPTY} defaultView="lines" />);
-    expect(screen.getByRole("status")).toHaveTextContent(/No complete cell/);
+    expect(screen.getByRole("status")).toHaveTextContent(/No finite values/);
   });
 
   it("uses the caller's emptyText in the table view", () => {
@@ -149,5 +149,54 @@ describe("SurfaceView empty and export", () => {
     unmount();
     render(<SurfaceView data={EMPTY} defaultView="table" exportName="SPX vol" />);
     expect(screen.queryByRole("button", { name: "CSV" })).toBeNull();
+  });
+});
+
+describe("SurfaceView partly filled grids", () => {
+  it("lists the values of a grid with no complete cell in the table", () => {
+    render(
+      <SurfaceView
+        data={{
+          ...GRID,
+          z: [
+            [0.21, 0.2, null],
+            [null, null, null],
+          ],
+        }}
+        defaultView="table"
+      />,
+    );
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByText("21.0%")).toBeInTheDocument();
+  });
+
+  it("draws a single row in the heat grid", () => {
+    render(
+      <SurfaceView
+        data={{ ...GRID, y: [30], z: [[0.21, 0.2, null]], yTickLabels: ["1M"] }}
+        defaultView="heat"
+      />,
+    );
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(
+      screen.getByRole("img", { name: /Heat grid of Implied vol by Expiry and Strike, 3 by 1/ }),
+    ).toBeInTheDocument();
+  });
+});
+
+describe("SurfaceView hover after a data change", () => {
+  it("forgets a hovered point when the series under the pointer disappear", () => {
+    const { rerender } = render(<SurfaceView data={GRID} defaultView="lines" />);
+    const host = screen.getByRole("img", { name: /Lines of/ });
+    /* With no measured box the plot is 10 px square; (8, 11) sits on the second row's first point. */
+    fireEvent(host, new MouseEvent("pointermove", { bubbles: true, clientX: 8, clientY: 11 }));
+    expect(screen.getByRole("tooltip")).toBeInTheDocument();
+    rerender(
+      <SurfaceView
+        data={{ ...GRID, y: [30], z: [[0.21, 0.2, null]], yTickLabels: ["1M"] }}
+        defaultView="lines"
+      />,
+    );
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 });

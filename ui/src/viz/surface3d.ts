@@ -93,32 +93,70 @@ function vertexOk(data: SurfaceData, iy: number, ix: number): boolean {
   return isFiniteNumber(z) && isFiniteNumber(data.x[ix]) && isFiniteNumber(data.y[iy]);
 }
 
-/** Number of 2 × 2 blocks whose four corners all hold finite values. */
+/** True when every vertex of the inclusive index rectangle holds finite x, y and z. */
+function rectOk(data: SurfaceData, ia: number, ib: number, ja: number, jb: number): boolean {
+  for (let iy = ia; iy <= ib; iy++) {
+    for (let ix = ja; ix <= jb; ix++) {
+      if (!vertexOk(data, iy, ix)) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Number of 3D cells the surface will actually build: 2 × 2 blocks of the sampled
+ * lattice (the same lattice buildQuads uses) whose vertices are all finite. Counting
+ * on the full grid would promise cells that decimation then drops, leaving a blank view.
+ */
 export function usableCellCount(data: SurfaceData): number {
+  const iys = sampleIndices(data.y.length);
+  const ixs = sampleIndices(data.x.length);
   let n = 0;
-  for (let iy = 0; iy + 1 < data.y.length; iy++) {
-    for (let ix = 0; ix + 1 < data.x.length; ix++) {
-      const corners = [
-        vertexOk(data, iy, ix),
-        vertexOk(data, iy, ix + 1),
-        vertexOk(data, iy + 1, ix),
-        vertexOk(data, iy + 1, ix + 1),
-      ];
-      if (corners.every(Boolean)) n++;
+  for (let a = 0; a + 1 < iys.length; a++) {
+    for (let b = 0; b + 1 < ixs.length; b++) {
+      if (rectOk(data, iys[a], iys[a + 1], ixs[b], ixs[b + 1])) n++;
     }
   }
   return n;
 }
 
-/** Why the grid cannot be drawn at all, or null when it can. */
-export function surfaceProblem(data: SurfaceData): string | null {
+/** Shape and emptiness problems shared by every view, or null. */
+export function gridProblem(data: SurfaceData): string | null {
   if (data.x.length === 0 || data.y.length === 0) return "No surface loaded: the grid has no x or y values.";
-  if (data.x.length < 2 || data.y.length < 2) return "A surface needs at least two x and two y values.";
   if (data.z.length !== data.y.length || data.z.some((row) => row.length !== data.x.length)) {
     return "Grid shape mismatch: z needs one row per y value and one column per x value.";
   }
-  if (usableCellCount(data) === 0)
+  return null;
+}
+
+/**
+ * Why the flat views (heat, lines, table) have nothing to plot, or null. A single row
+ * or a grid with no complete 2 × 2 block still has values to show, so only shape and
+ * a total absence of finite values count here.
+ */
+export function viewProblem(data: SurfaceData): string | null {
+  const shape = gridProblem(data);
+  if (shape) return shape;
+  return anyFiniteVertex(data) ? null : "No finite values to draw: every z value is missing.";
+}
+
+function anyFiniteVertex(data: SurfaceData): boolean {
+  for (let iy = 0; iy < data.y.length; iy++) {
+    for (let ix = 0; ix < data.x.length; ix++) {
+      if (vertexOk(data, iy, ix)) return true;
+    }
+  }
+  return false;
+}
+
+/** Why the 3D surface cannot be drawn at all, or null when it can. */
+export function surfaceProblem(data: SurfaceData): string | null {
+  const shape = gridProblem(data);
+  if (shape) return shape;
+  if (data.x.length < 2 || data.y.length < 2) return "A surface needs at least two x and two y values.";
+  if (usableCellCount(data) === 0) {
     return "No complete cell: every 2 × 2 block of z contains a missing value.";
+  }
   return null;
 }
 
@@ -151,11 +189,23 @@ export function cubeCoord(v: number, d: Domain): number {
   return span > 0 ? ((v - d.min) / span) * 2 - 1 : 0;
 }
 
+/** z values at vertices whose x and y are finite too: the only ones any view can show. */
+function drawableZ(data: SurfaceData): number[] {
+  const out: number[] = [];
+  for (let iy = 0; iy < data.y.length; iy++) {
+    for (let ix = 0; ix < data.x.length; ix++) {
+      const z = data.z[iy][ix];
+      if (vertexOk(data, iy, ix) && isFiniteNumber(z)) out.push(z);
+    }
+  }
+  return out;
+}
+
 /** Normalise the grid into the unit cube. Null when no finite value exists. */
 export function prepareSurface(data: SurfaceData): SurfaceModel | null {
   const xs = extent(data.x);
   const ys = extent(data.y);
-  const zs = extent(data.z.flat());
+  const zs = extent(drawableZ(data));
   if (!xs || !ys || !zs) return null;
   const rows = data.y.length;
   const cols = data.x.length;
@@ -316,7 +366,7 @@ export interface SurfaceQuads {
   shade: Float64Array;
   /** Mean raw z of the four corners. */
   value: Float64Array;
-  /** Quad indices sorted farthest first, ready for painter's drawing. */
+  /** Quad indices in the first `count` slots, sorted farthest first for painter's drawing. */
   order: Uint32Array;
 }
 
@@ -359,20 +409,26 @@ function quadShade(d: Float64Array, v0: number, v1: number, v2: number, v3: numb
   return clamp(AMBIENT + (1 - AMBIENT) * lambert, AMBIENT, 1);
 }
 
-/** Build the drawable quads. A quad is skipped when any vertex it covers is missing. */
+/**
+ * Build the drawable quads. A quad is skipped when any vertex it covers is missing.
+ * Pass the previous frame's quads as `reuse` to refill its buffers when the grid's
+ * cell count is unchanged (no per-frame allocation in the paint path).
+ */
 export function buildQuads(
   model: SurfaceModel,
   proj: Projected,
   maxCells = MAX_CELLS_PER_AXIS,
+  reuse?: SurfaceQuads,
 ): SurfaceQuads {
   const iys = sampleIndices(model.rows, maxCells);
   const ixs = sampleIndices(model.cols, maxCells);
   const cap = Math.max(0, iys.length - 1) * Math.max(0, ixs.length - 1);
-  const verts = new Int32Array(cap * 4);
-  const depth = new Float64Array(cap);
-  const shade = new Float64Array(cap);
-  const value = new Float64Array(cap);
-  const order = new Uint32Array(cap);
+  const r = reuse && reuse.depth.length === cap ? reuse : null;
+  const verts = r ? r.verts : new Int32Array(cap * 4);
+  const depth = r ? r.depth : new Float64Array(cap);
+  const shade = r ? r.shade : new Float64Array(cap);
+  const value = r ? r.value : new Float64Array(cap);
+  const order = r ? r.order : new Uint32Array(cap);
   const cols = model.cols;
   const d = proj.data;
   let count = 0;
@@ -398,10 +454,11 @@ export function buildQuads(
       count++;
     }
   }
+  /* Only the first `count` slots are live; sort that view in place, farthest first. */
   const live = order.subarray(0, count);
   for (let k = 0; k < count; k++) live[k] = k;
   live.sort((p, q) => depth[q] - depth[p]);
-  return { count, verts, depth, shade, value, order: live };
+  return { count, verts, depth, shade, value, order };
 }
 
 function pointInQuad(px: number, py: number, quads: SurfaceQuads, quad: number, proj: Projected): boolean {

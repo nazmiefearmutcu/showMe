@@ -7,7 +7,13 @@
  * with a legend that hides series); Table lists every value with sticky headers,
  * formatted numbers and "—" for gaps. CSV exports the full grid in every view.
  */
-import { useMemo, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useMemo,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
 import { drawBandAxis, drawValueAxis, plotRect, setFont, type Rect } from "./axes";
 import { downloadCanvasPng, downloadCsv, fileSlug } from "./export";
 /* Explicit extension: on case-insensitive file systems "./Surface3D" would resolve to surface3d.ts. */
@@ -21,7 +27,7 @@ import {
   prepareSurface,
   rampCss,
   surfaceCsv,
-  surfaceProblem,
+  viewProblem,
   zRampIndex,
   type LineMode,
   type LineSeries,
@@ -30,7 +36,7 @@ import {
   type SurfaceModel,
 } from "./surface3d";
 import { bandScale, niceDomain, valueScale, type Domain } from "./ticks";
-import { seriesColor, useVizTheme, withAlpha, type VizTheme } from "./theme";
+import { luminance, seriesColor, useVizTheme, withAlpha, type VizTheme } from "./theme";
 import { localPoint, useCanvas, type CanvasSize } from "./useCanvas";
 import { Segmented, VizEmpty, VizFrame, VizTooltip, type LegendItem, type TooltipRow } from "./VizFrame";
 import "./Surface3D.css";
@@ -79,7 +85,7 @@ interface ViewProps {
 }
 
 function csvExporter(p: ViewProps): (() => void) | undefined {
-  if (!p.exportName || surfaceProblem(p.data)) return undefined;
+  if (!p.exportName || viewProblem(p.data)) return undefined;
   const exportName = p.exportName;
   return () => {
     const csv = surfaceCsv(p.data);
@@ -92,7 +98,7 @@ function csvExporter(p: ViewProps): (() => void) | undefined {
 }
 
 function pngExporter(p: ViewProps, canvas: { current: HTMLCanvasElement | null }): (() => void) | undefined {
-  if (!p.exportName || surfaceProblem(p.data)) return undefined;
+  if (!p.exportName || viewProblem(p.data)) return undefined;
   const exportName = p.exportName;
   return () => downloadCanvasPng(canvas.current, fileSlug(exportName, "view"));
 }
@@ -161,9 +167,12 @@ function drawHeat(
 
 function HeatView(props: ViewProps) {
   const theme = useVizTheme();
-  const problem = useMemo(() => surfaceProblem(props.data), [props.data]);
+  const problem = useMemo(() => viewProblem(props.data), [props.data]);
   const model = useMemo(() => (problem ? null : prepareSurface(props.data)), [props.data, problem]);
   const [hover, setHover] = useState<HeatHover | null>(null);
+  useEffect(() => {
+    setHover(null);
+  }, [props.data]);
   const hoverIy = hover?.iy ?? -1;
   const hoverIx = hover?.ix ?? -1;
   const { hostRef, canvasRef, size } = useCanvas(
@@ -346,10 +355,11 @@ function drawLines(
   });
 
   if (hover) {
-    const s = series[hover.hit.series];
-    const xv = s.xs[hover.hit.index];
-    const yv = s.ys[hover.hit.index];
-    if (yv != null && Number.isFinite(xv) && Number.isFinite(yv)) {
+    /* The hit can outlive the series it named (data or mode changed): skip, never throw. */
+    const s: LineSeries | undefined = series[hover.hit.series];
+    const xv = s?.xs[hover.hit.index];
+    const yv = s?.ys[hover.hit.index];
+    if (xv != null && yv != null && Number.isFinite(xv) && Number.isFinite(yv)) {
       ctx.strokeStyle = theme.text;
       ctx.lineWidth = 1.5;
       ctx.beginPath();
@@ -361,12 +371,15 @@ function drawLines(
 
 function LinesView(props: ViewProps) {
   const theme = useVizTheme();
-  const problem = useMemo(() => surfaceProblem(props.data), [props.data]);
+  const problem = useMemo(() => viewProblem(props.data), [props.data]);
   const model = useMemo(() => (problem ? null : prepareSurface(props.data)), [props.data, problem]);
   const [mode, setMode] = useState<LineMode>("row");
   const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set());
   const series = useMemo(() => (problem ? [] : lineSeries(props.data, mode)), [props.data, mode, problem]);
   const [hover, setHover] = useState<LinesHover | null>(null);
+  useEffect(() => {
+    setHover(null);
+  }, [props.data]);
   const hoverKey = hover ? `${hover.hit.series}:${hover.hit.index}` : "";
   const axisName = mode === "row" ? props.data.xLabel : props.data.yLabel;
   const unitName = mode === "row" ? "rows" : "columns";
@@ -393,6 +406,7 @@ function LinesView(props: ViewProps) {
       : undefined;
 
   const toggleSeries = (id: string) => {
+    setHover(null);
     setHidden((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
@@ -412,23 +426,21 @@ function LinesView(props: ViewProps) {
     setHover(hit ? { hit, px: p.x, py: p.y } : null);
   };
 
+  /* A hover can name a series that a data or mode change has removed: show nothing then. */
+  const hovered: LineSeries | undefined = hover && model ? series[hover.hit.series] : undefined;
   const hoverRows: TooltipRow[] | null =
-    hover && model
-      ? (() => {
-          const s = series[hover.hit.series];
-          const i = hover.hit.index;
-          return [
-            {
-              label: mode === "row" ? props.data.xLabel : props.data.yLabel,
-              value: pointText(props.data, mode, i),
-            },
-            {
-              label: props.data.zLabel,
-              value: formatSurfaceValue(s.ys[i] ?? null, props.data.zFormat),
-              color: seriesColor(theme, hover.hit.series),
-            },
-          ];
-        })()
+    hover && hovered
+      ? [
+          {
+            label: mode === "row" ? props.data.xLabel : props.data.yLabel,
+            value: pointText(props.data, mode, hover.hit.index),
+          },
+          {
+            label: props.data.zLabel,
+            value: formatSurfaceValue(hovered.ys[hover.hit.index] ?? null, props.data.zFormat),
+            color: seriesColor(theme, hover.hit.series),
+          },
+        ]
       : null;
 
   const modeControl = (
@@ -488,7 +500,7 @@ function LinesView(props: ViewProps) {
             y={hover.py}
             hostWidth={size.width}
             hostHeight={size.height}
-            title={series[hover.hit.series]?.label}
+            title={hovered?.label}
             rows={hoverRows}
           />
         )}
@@ -503,8 +515,16 @@ function cellText(v: number | null | undefined, data: SurfaceData): string {
   return formatSurfaceValue(v, data.zFormat);
 }
 
+/** Text colour with the better contrast on a cell fill, from the theme's background and text. */
+function inkOn(fill: string, theme: VizTheme): string {
+  const l = luminance(fill);
+  const ratio = (other: number) => (Math.max(l, other) + 0.05) / (Math.min(l, other) + 0.05);
+  return ratio(luminance(theme.bg)) >= ratio(luminance(theme.text)) ? theme.bg : theme.text;
+}
+
 function TableView(props: ViewProps) {
-  const problem = useMemo(() => surfaceProblem(props.data), [props.data]);
+  const theme = useVizTheme();
+  const problem = useMemo(() => viewProblem(props.data), [props.data]);
   const model = useMemo(() => (problem ? null : prepareSurface(props.data)), [props.data, problem]);
   const message = props.emptyText ?? problem ?? "No finite values to draw.";
   const data = props.data;
@@ -560,15 +580,9 @@ function TableView(props: ViewProps) {
                           </td>
                         );
                       }
-                      const t = zRampIndex(v, model.bounds.z) / 255;
+                      const fill = rampCss(zRampIndex(v, model.bounds.z));
                       return (
-                        <td
-                          key={`c-${ix}`}
-                          style={{
-                            background: rampCss(zRampIndex(v, model.bounds.z)),
-                            color: t > 0.6 ? "#101010" : "#f4f4f4",
-                          }}
-                        >
+                        <td key={`c-${ix}`} style={{ background: fill, color: inkOn(fill, theme) }}>
                           {cellText(v, data)}
                         </td>
                       );

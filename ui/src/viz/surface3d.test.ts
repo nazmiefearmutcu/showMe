@@ -26,6 +26,7 @@ import {
   surfaceProblem,
   tickDecimals,
   usableCellCount,
+  viewProblem,
   zRampIndex,
   type SurfaceData,
 } from "./surface3d";
@@ -453,5 +454,59 @@ describe("line series and export", () => {
     expect(csv.header).toEqual(["Expiry \\ Strike", "0", "1", "2"]);
     expect(csv.rows[0]).toEqual(["1M", 1, null, 3]);
     expect(csv.note).toContain("values: IV");
+  });
+});
+
+describe("view problems", () => {
+  it("lets the flat views plot a single row while the 3D surface still needs two", () => {
+    const row = grid([[1, 2, 3]]);
+    expect(viewProblem(row)).toBeNull();
+    expect(surfaceProblem(row)).toMatch(/at least two x and two y/);
+  });
+
+  it("keeps a grid with no complete cell drawable in the flat views", () => {
+    const data = grid([
+      [1, 2, 3],
+      [null, null, null],
+    ]);
+    expect(viewProblem(data)).toBeNull();
+    expect(surfaceProblem(data)).toMatch(/No complete cell/);
+  });
+
+  it("says when every value is missing, and reports shape problems in every view", () => {
+    expect(viewProblem(grid([[null, null], [null, null]]))).toMatch(/No finite values/);
+    expect(viewProblem(grid([[1, 2], [3]]))).toMatch(/Grid shape mismatch/);
+  });
+
+  it("counts 3D cells on the sampled lattice, so a non-empty status never hides a blank canvas", () => {
+    /* Every even column after the first is missing: the full-resolution block at the left
+       edge is complete, but each decimated block touches a gap and the surface draws nothing. */
+    const row = Array.from({ length: 201 }, (_, i) => (i > 0 && i % 2 === 0 ? null : i));
+    const data = grid([row, [...row]]);
+    expect(usableCellCount(data)).toBe(0);
+    expect(surfaceProblem(data)).toMatch(/No complete cell/);
+  });
+});
+
+describe("z range and buffers", () => {
+  it("takes the z range only from points whose x and y are finite", () => {
+    const data = { ...grid([[1, 100], [2, 200]]), x: [0, Number.NaN] };
+    expect(prepareSurface(data)?.bounds.z).toEqual({ min: 1, max: 2 });
+  });
+
+  it("refills the previous frame's quad buffers when the cell count is unchanged", () => {
+    const model = prepareSurface(
+      grid([
+        [1, 2, 3],
+        [4, 5, 6],
+      ]),
+    );
+    if (!model) throw new Error("expected a model");
+    const proj = projectGrid(model, VIEW_PRESETS.iso, FLAT_LAYOUT);
+    const first = buildQuads(model, proj);
+    const second = buildQuads(model, proj, undefined, first);
+    expect(second.verts).toBe(first.verts);
+    expect(second.order).toBe(first.order);
+    expect(second.count).toBe(first.count);
   });
 });
