@@ -250,6 +250,18 @@ function posOf(e: { clientX: number; clientY: number }, el: Element): Pos {
   return { x, y, width: r.width, height: r.height };
 }
 
+/**
+ * Keep delivering moves to the pane while a drag leaves its box, so a pan does
+ * not stop at the edge. Browsers without capture (and jsdom) simply skip it.
+ */
+function capturePointer(e: ReactPointerEvent<HTMLDivElement>): void {
+  try {
+    e.currentTarget.setPointerCapture(e.pointerId);
+  } catch {
+    /* no pointer capture support: the pan simply ends at the pane edge */
+  }
+}
+
 /** Value at which area fills and bars start: zero when it is on the axis, else the nearest edge. */
 function baselineOf(pd: PaneDomain): number {
   if (pd.log) return pd.domain.min;
@@ -505,9 +517,24 @@ function paintPane(
   ctx.restore();
 
   for (const r of spec.refLines) {
-    const sc = (r.axis ?? "right") === "left" ? left : right;
+    const onLeft = (r.axis ?? "right") === "left";
+    const sc = onLeft ? left : right;
     if (!sc || !Number.isFinite(r.value)) continue;
-    drawRefLine(ctx, sc.toPx(r.value), rect, r.color ?? theme.textMute, r.label, theme);
+    const y = sc.toPx(r.value);
+    const color = r.color ?? theme.textMute;
+    if (!onLeft) {
+      drawRefLine(ctx, y, rect, color, r.label, theme);
+      continue;
+    }
+    // Left-axis tags sit inside the plot: the right gutter belongs to the right axis labels.
+    drawRefLine(ctx, y, rect, color);
+    if (r.label && Number.isFinite(y) && y >= rect.y && y <= rect.y + rect.h) {
+      setFont(ctx, theme, 10);
+      ctx.fillStyle = color;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "bottom";
+      ctx.fillText(r.label, rect.x + 4, y - 2);
+    }
   }
 
   if (spec.caption) {
@@ -564,11 +591,13 @@ function PlotPane({ spec, label, handlers, grow = false, heightPx, exportCanvas 
       aria-label={label}
       data-pane={role}
       style={grow ? { flex: "1 1 0", height: "auto", minHeight: 96 } : { height: heightPx }}
-      onPointerDown={(e: ReactPointerEvent<HTMLDivElement>) =>
-        handlers.down(posOf(e, e.currentTarget), e.button)
-      }
+      onPointerDown={(e: ReactPointerEvent<HTMLDivElement>) => {
+        if (e.button === 0) capturePointer(e);
+        handlers.down(posOf(e, e.currentTarget), e.button);
+      }}
       onPointerMove={(e: ReactPointerEvent<HTMLDivElement>) => handlers.move(role, posOf(e, e.currentTarget))}
       onPointerUp={() => handlers.up()}
+      onPointerCancel={() => handlers.up()}
       onPointerLeave={() => handlers.leave()}
       onDoubleClick={() => handlers.reset()}
     >
@@ -660,8 +689,14 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
   const minSpan = Math.max(1, spacingAll * 3);
   const effRange: TsRange | null = bounds ? (range ? clampRange(range, bounds, minSpan) : bounds) : null;
 
-  const leftUsed = visible.some((e) => e.axis === "left");
-  const rightUsed = !leftUsed || visible.some((e) => e.axis === "right");
+  // A side is drawn when a visible series or a reference line sits on it, so a
+  // line on an axis with no series still gets its scale and gutter.
+  const sideHasRef = (side: Side): boolean =>
+    [...refLines, ...(lowerPane?.refLines ?? [])].some(
+      (r) => (r.axis ?? "right") === side && Number.isFinite(r.value),
+    );
+  const leftUsed = visible.some((e) => e.axis === "left") || sideHasRef("left");
+  const rightUsed = visible.some((e) => e.axis === "right") || sideHasRef("right") || !leftUsed;
   const gutters: Gutters = {
     left: leftUsed ? AXIS_GUTTER : EDGE_GUTTER,
     right: rightUsed ? AXIS_GUTTER : EDGE_GUTTER,
@@ -679,13 +714,10 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
     const inPane = visible.filter((e) => e.pane === pane);
     for (const side of ["left", "right"] as const) {
       const ofSide = inPane.filter((e) => e.axis === side);
-      if (ofSide.length === 0) continue;
+      const refsOnSide = lines.filter((r) => (r.axis ?? "right") === side && Number.isFinite(r.value));
+      if (ofSide.length === 0 && refsOnSide.length === 0) continue;
       const lists: TsPoint[][] = ofSide.map((e) => e.points);
-      for (const r of lines) {
-        if ((r.axis ?? "right") === side && Number.isFinite(r.value)) {
-          lists.push([{ t: effRange.t0, v: r.value }]);
-        }
-      }
+      for (const r of refsOnSide) lists.push([{ t: effRange.t0, v: r.value }]);
       out[side] = visibleDomain(lists, effRange, { log: yLog, includeZero: ofSide.some((e) => e.kind === "bar") });
     }
     return out;

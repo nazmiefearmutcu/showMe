@@ -8,6 +8,7 @@ import {
   lastFinite,
   medianSpacing,
   mergedTimes,
+  monthsBefore,
   nearestIndex,
   normalizeSeries,
   panRange,
@@ -46,6 +47,16 @@ describe("cleanPoints and normalizeSeries", () => {
       { t: 3, v: 50 },
     ]);
     expect(normalizeSeries(pts, "index100").map((p) => p.v)).toEqual([null, 100, 150]);
+  });
+
+  it("measures change against the base magnitude so a negative base still rises with its value", () => {
+    const pts = [
+      { t: 1, v: -100 },
+      { t: 2, v: -50 },
+      { t: 3, v: -200 },
+    ];
+    expect(normalizeSeries(pts, "percent").map((p) => p.v)).toEqual([0, 50, -100]);
+    expect(normalizeSeries(pts, "index100").map((p) => p.v)).toEqual([100, 50, 200]);
   });
 
   it("yields gaps, never zeros, when the base is zero or missing", () => {
@@ -107,6 +118,17 @@ describe("bounds, ranges and navigation", () => {
     expect(oneMonth.t0).toBe(Date.UTC(2026, 4, 10));
     // Five years back is before the data starts, so the preset clamps to the data.
     expect(presetRange("5Y", bounds).t0).toBe(bounds.t0);
+  });
+
+  it("clamps the day of month when a preset steps back into a shorter month", () => {
+    const bounds = { t0: Date.UTC(2025, 0, 1), t1: Date.UTC(2026, 2, 31, 12) };
+    // 31 March less one month is 28 February 2026 (not 3 March), keeping the time of day.
+    expect(presetRange("1M", bounds).t0).toBe(Date.UTC(2026, 1, 28, 12));
+    // 31 May less three months is 28 February 2026.
+    const may = { t0: Date.UTC(2025, 0, 1), t1: Date.UTC(2026, 4, 31) };
+    expect(presetRange("3M", may).t0).toBe(Date.UTC(2026, 1, 28));
+    expect(monthsBefore(Date.UTC(2024, 2, 31), 1)).toBe(Date.UTC(2024, 1, 29));
+    expect(monthsBefore(Date.UTC(2026, 0, 15), 13)).toBe(Date.UTC(2024, 11, 15));
   });
 });
 

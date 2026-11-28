@@ -218,3 +218,86 @@ describe("TimeSeriesChart interaction and lower pane", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 });
+
+/*
+ * Pointer maths needs a real box. A 400px pane with 56px gutters on both sides
+ * leaves a 288px plot, and the nine-day data window maps day d to 56 + 32d px.
+ */
+const dayX = (day: number) => 56 + (day / 9) * 288;
+
+function sizedPane(): HTMLElement {
+  const host = document.querySelector(".ts-pane") as HTMLElement;
+  vi.spyOn(host, "getBoundingClientRect").mockReturnValue({
+    left: 0,
+    top: 0,
+    right: 400,
+    bottom: 200,
+    width: 400,
+    height: 200,
+    x: 0,
+    y: 0,
+    toJSON: () => ({}),
+  } as DOMRect);
+  return host;
+}
+
+describe("TimeSeriesChart pointer maths", () => {
+  it("reads a gap as a dash in the tooltip and a real value as a number", () => {
+    renderChart();
+    const host = sizedPane();
+    // Beta has no value on day 3 (every third day is a gap), but does on day 4.
+    fireEvent.pointerMove(host, { clientX: dayX(3), clientY: 20 });
+    expect(screen.getByRole("tooltip").textContent).toContain("—");
+    fireEvent.pointerMove(host, { clientX: dayX(4), clientY: 20 });
+    expect(screen.getByRole("tooltip").textContent).not.toContain("—");
+  });
+
+  it("shows percent change from the first value in the tooltip when % is selected", () => {
+    renderChart();
+    const host = sizedPane();
+    const group = screen.getByRole("radiogroup", { name: "Value display" });
+    fireEvent.click(within(group).getByRole("radio", { name: "%" }));
+    fireEvent.pointerMove(host, { clientX: dayX(4), clientY: 20 });
+    // Alpha goes from 100 on day 0 to 108 on day 4.
+    expect(screen.getByRole("tooltip").textContent).toContain("+8.00%");
+  });
+
+  it("zooms about the cursor on wheel, leaving the ALL preset, and resets on double-click", () => {
+    renderChart();
+    const host = sizedPane();
+    const range = screen.getByRole("radiogroup", { name: "Time range" });
+    const all = within(range).getByRole("radio", { name: "ALL" });
+    expect(all.getAttribute("aria-checked")).toBe("true");
+    fireEvent.wheel(host, { clientX: dayX(4.5), clientY: 20, deltaY: -300 });
+    expect(all.getAttribute("aria-checked")).toBe("false");
+    fireEvent.doubleClick(host);
+    expect(all.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("pans a zoomed window by dragging, so the readout at the same pixel moves in time", () => {
+    renderChart();
+    const host = sizedPane();
+    fireEvent.wheel(host, { clientX: dayX(4.5), clientY: 20, deltaY: -300 });
+    fireEvent.pointerMove(host, { clientX: 200, clientY: 20 });
+    const before = screen.getByRole("tooltip").textContent;
+    fireEvent.pointerDown(host, { clientX: 200, clientY: 20, button: 0 });
+    fireEvent.pointerMove(host, { clientX: 100, clientY: 20 });
+    fireEvent.pointerUp(host, { clientX: 100, clientY: 20 });
+    fireEvent.pointerMove(host, { clientX: 200, clientY: 20 });
+    expect(screen.getByRole("tooltip").textContent).not.toBe(before);
+  });
+
+  it("ends a drag on pointer cancel so later moves do not pan", () => {
+    renderChart();
+    const host = sizedPane();
+    fireEvent.wheel(host, { clientX: dayX(4.5), clientY: 20, deltaY: -300 });
+    fireEvent.pointerMove(host, { clientX: 200, clientY: 20 });
+    const before = screen.getByRole("tooltip").textContent;
+    fireEvent.pointerDown(host, { clientX: 200, clientY: 20, button: 0 });
+    fireEvent.pointerCancel(host, { clientX: 200, clientY: 20 });
+    // A cancelled drag must not pan: the readout at the same pixel is unchanged after moving away and back.
+    fireEvent.pointerMove(host, { clientX: 100, clientY: 20 });
+    fireEvent.pointerMove(host, { clientX: 200, clientY: 20 });
+    expect(screen.getByRole("tooltip").textContent).toBe(before);
+  });
+});

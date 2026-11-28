@@ -90,8 +90,9 @@ export function cleanPoints(points: readonly TsPoint[]): TsPoint[] {
 
 /**
  * Rebase a clean series. "percent" gives % change from the first finite value,
- * "index100" rebases that value to 100. A zero or missing base yields gaps
- * rather than invented numbers.
+ * "index100" rebases that value to 100. The change is measured against the
+ * magnitude of the base, so a negative base (a loss-making line) still rises
+ * when its value rises. A zero or missing base yields gaps rather than invented numbers.
  */
 export function normalizeSeries(points: readonly TsPoint[], mode: TsNormalize): TsPoint[] {
   if (mode === "none") return points.map((p) => ({ t: p.t, v: isPlottable(p.v) ? p.v : null }));
@@ -99,8 +100,8 @@ export function normalizeSeries(points: readonly TsPoint[], mode: TsNormalize): 
   if (!isPlottable(base) || base === 0) return points.map((p) => ({ t: p.t, v: null }));
   return points.map((p) => {
     if (!isPlottable(p.v)) return { t: p.t, v: null };
-    const ratio = p.v / base;
-    return { t: p.t, v: mode === "percent" ? (ratio - 1) * 100 : ratio * 100 };
+    // Percent change divides by |base| so the sign follows the move; the index is a plain ratio to base.
+    return { t: p.t, v: mode === "percent" ? ((p.v - base) / Math.abs(base)) * 100 : (p.v / base) * 100 };
   });
 }
 
@@ -205,17 +206,31 @@ export function pointNear(points: readonly TsPoint[], t: number, tolMs: number):
   return Math.abs(p.t - t) <= tolMs ? p : null;
 }
 
+/**
+ * The instant `months` calendar months before t (UTC), keeping the time of day.
+ * The day of month is clamped to the target month's length, so 31 March less
+ * one month is 28 February rather than rolling over into March.
+ */
+export function monthsBefore(t: number, months: number): number {
+  const d = new Date(t);
+  const year = d.getUTCFullYear();
+  const month = d.getUTCMonth();
+  const firstOfTarget = new Date(Date.UTC(year, month - months, 1));
+  const tY = firstOfTarget.getUTCFullYear();
+  const tM = firstOfTarget.getUTCMonth();
+  const lastDay = new Date(Date.UTC(tY, tM + 1, 0)).getUTCDate();
+  const day = Math.min(d.getUTCDate(), lastDay);
+  const timeOfDay = t - Date.UTC(year, month, d.getUTCDate());
+  return Date.UTC(tY, tM, day) + timeOfDay;
+}
+
 /** Calendar presets measured back from the end of the data; YTD starts 1 January (UTC). */
 export function presetRange(preset: TsPreset, bounds: TsRange): TsRange {
   if (preset === "ALL") return { t0: bounds.t0, t1: bounds.t1 };
-  let start: number;
-  if (preset === "YTD") {
-    start = Date.UTC(new Date(bounds.t1).getUTCFullYear(), 0, 1);
-  } else {
-    const d = new Date(bounds.t1);
-    d.setUTCMonth(d.getUTCMonth() - PRESET_MONTHS[preset]);
-    start = d.getTime();
-  }
+  const start =
+    preset === "YTD"
+      ? Date.UTC(new Date(bounds.t1).getUTCFullYear(), 0, 1)
+      : monthsBefore(bounds.t1, PRESET_MONTHS[preset]);
   return clampRange({ t0: start, t1: bounds.t1 }, bounds);
 }
 
