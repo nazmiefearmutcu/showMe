@@ -225,14 +225,14 @@ def test_min_posts_for_verdict_env_override(monkeypatch: pytest.MonkeyPatch) -> 
 def _reset_x_chain_and_offline_fallback(monkeypatch: pytest.MonkeyPatch):
     """Keep these unit tests deterministic AND offline.
 
-    symbol_chip now cascades X → Stocktwits: the breaker state would leak
-    between tests, and the live fallback would hit the public endpoint. Reset
-    the breaker before/after every test and stub the fallback off.
+    The breaker state would leak between tests. Reset it before/after every
+    test. These tests stub ``analyze_topic`` (no network), so they opt into the
+    X chain explicitly; the scraper itself is default-off in production.
     """
     from showme import x_analysis
 
+    monkeypatch.setenv("SHOWME_ALLOW_SCRAPED_X", "1")
     x_analysis._reset_x_chain_breaker()
-    monkeypatch.setattr(x_analysis, "_stocktwits_fetch_chip", lambda symbol: None)
     yield
     x_analysis._reset_x_chain_breaker()
 
@@ -261,7 +261,7 @@ def test_symbol_chip_does_not_pretend_to_have_data_on_insufficient(
     chip = analyzer.symbol_chip("AAPL")
     assert chip["ok"] is False
     assert chip["post_count"] == 0
-    assert "stocktwits" in chip["error"]
+    assert "Awareness" in chip["error"]
 
 
 # ── Honest freshness — _aggregate stamps a served-time fetched_at ──────────

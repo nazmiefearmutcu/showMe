@@ -483,23 +483,7 @@ def home_swr_capture(code: str, params: dict[str, Any], key: str, task: Any) -> 
 
 async def warm_home_page_cache() -> None:
     """Boot prewarm for the dashboard payloads (non-fatal)."""
-    # Sentiment chips warm serially server-side (polite throttle); prewarm
-    # the dashboard's fallback deck so the gauge has a coverage-passing
-    # reading by the time the user looks at it (owner 2026-09-16).
-    # HNT-11: the chip warmer is fully synchronous (curl_cffi fetch +
-    # time.sleep throttle) — run it in a worker thread so a slow/unreachable
-    # Stocktwits can't stall the event loop (and boot) for the timeout
-    # window of every symbol.
-    def _prewarm_chips() -> None:
-        try:
-            from showme.engine.services.stocktwits_sentiment import warm_symbol_chip
-
-            for sym in ("AAPL", "MSFT", "GOOG", "BTC", "ETH"):
-                warm_symbol_chip(sym)
-        except Exception as exc:  # noqa: BLE001 - non-fatal
-            LOG.debug("sentiment prewarm skipped: %r", exc)
-
-    await asyncio.to_thread(_prewarm_chips)
+    # No StockTwits prewarm: social sentiment comes from Awareness (owner policy).
 
     for code, extra in HOME_PREWARM_PARAMS.items():
         try:

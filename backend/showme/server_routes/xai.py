@@ -10,10 +10,11 @@ from typing import Any
 
 from fastapi import APIRouter, FastAPI, HTTPException, Query
 
-from showme.engine.services.stocktwits_sentiment import (
-    fetch_symbol_chip,
-    to_stocktwits_symbol,
+from showme.engine.services.awareness_social import (
+    has_any_signal,
+    social_chip,
 )
+from showme.x_spontaneous import SCRAPED_X_DISABLED_WARNING, scraped_x_enabled
 
 from . import AppDeps
 from ._models import XAnalyzeBody, XClassifyBody
@@ -24,19 +25,15 @@ LOG = logging.getLogger("showme.server.xai")
 # can never hang the FastAPI worker indefinitely. Tunable via env for ops.
 XAI_HANDLER_TIMEOUT_SECONDS = float(os.environ.get("SHOWME_XAI_TIMEOUT_SECONDS", "30"))
 
-# ---- XSEN route-level Stocktwits fallback ---------------------------------
-# The X scraper chain (search-engine scrape + bundled RoBERTa model) can be
-# dead on a host while a live source still exists: Stocktwits' public
-# author-tagged Bullish/Bearish stream (see
-# ``showme.engine.services.stocktwits_sentiment``). Only ticker-shaped
-# queries may ride that fallback — free text ("solar stocks") keeps the
-# honest X empty/503 path unchanged.
+# ---- XSEN social fallback (Awareness only) ----------------------------------
+# X scraping is default-off (SHOWME_ALLOW_SCRAPED_X). Ticker-shaped queries
+# are answered from Awareness social data (provider-labelled); free text keeps
+# the honest X empty/503 path.
 _XSEN_TICKER_RE = re.compile(r"[A-Za-z0-9.^=-]{1,12}")
 
 _XSEN_FALLBACK_WARNING = (
-    "X scraper chain unavailable — live Stocktwits labels (author-tagged "
-    "Bullish/Bearish) shown instead; emotion/topic heads need the local "
-    "model bundle."
+    "X scraping is off — sentiment shown from Awareness social data; each "
+    "value names its provider (StockTwits / WSB / ApeWisdom)."
 )
 
 
@@ -46,32 +43,36 @@ def _xsen_ticker_like(query: str) -> bool:
 
 def _xsen_empty_payload(query: str) -> dict[str, Any]:
     """Honest zero-post shape for the dead-chain fast path."""
+    warning = (
+        SCRAPED_X_DISABLED_WARNING
+        if not scraped_x_enabled()
+        else "x sentiment chain cooling down — no posts fetched"
+    )
     return {
         "query": query,
         "post_count": 0,
         "scrape_seconds": 0.0,
-        "warning": "x sentiment chain cooling down — no posts fetched",
+        "scraped_x_enabled": scraped_x_enabled(),
+        "warning": warning,
     }
 
 
-def _stocktwits_chip_payload(
+def _awareness_chip_payload(
     query: str,
     chip: dict[str, Any],
     *,
     started: float | None = None,
 ) -> dict[str, Any]:
-    """Analyze-shaped payload from a Stocktwits chip (shared by callers)."""
+    """Analyze-shaped payload from an Awareness social chip (shared by callers)."""
     return {
         "query": query,
         "post_count": chip["post_count"],
         "scrape_seconds": round(time.monotonic() - started, 2) if started else 0.0,
         "fetched_at": chip.get("fetched_at"),
-        "device": "stocktwits",
+        "device": "awareness",
+        "source": "awareness",
+        "scraped_x_enabled": scraped_x_enabled(),
         "mood": chip["mood"],
-        # Top-level mirror of the aggregate score: the sentiment store reads
-        # ``chip.bullish_score`` directly and silently skipped every chip
-        # (gauge stuck on "unavailable") when only the nested scores carried
-        # it (owner 2026-09-16).
         "bullish_score": chip["bullish_score"],
         "scores": {
             "bullish_score_avg": chip["bullish_score"],
@@ -79,30 +80,33 @@ def _stocktwits_chip_payload(
             "confidence": chip["confidence"],
         },
         "distributions": chip["distributions"],
-        "dominant": {"sentiment": chip["mood"], "emotion": "", "topic": ""},
+        "dominant": chip["dominant"],
         "examples": chip["examples"],
         "summary": chip["summary"],
         "summary_en": chip["summary"],
         "summary_tr": chip.get("summary_tr", chip["summary"]),
-        "warning": _XSEN_FALLBACK_WARNING,
-        "source": "stocktwits",
+        "providers": chip.get("providers", {}),
+        "polarity_from": chip.get("polarity_from", []),
+        "mentions": chip.get("mentions"),
+        "rank": chip.get("rank"),
+        "as_of": chip.get("as_of"),
+        "ok": chip.get("ok", True),
+        "warning": chip.get("warning") or _XSEN_FALLBACK_WARNING,
+        "error": chip.get("error"),
     }
 
 
-async def _xsen_stocktwits_fallback(query: str) -> dict[str, Any] | None:
-    """Serve a ticker-like query from the live Stocktwits stream.
+async def _xsen_awareness_fallback(query: str) -> dict[str, Any] | None:
+    """Serve a ticker-like query from Awareness social data.
 
-    Returns an analyze-shaped payload the XSEN pane renders, or ``None``
-    when Stocktwits has no labelled posts (fail-closed — never fabricate a
-    verdict from noise).
+    Returns an analyze-shaped payload, or ``None`` when Awareness has no
+    signal for the symbol (fail-closed: never invent a verdict).
     """
-    if to_stocktwits_symbol(query) is None:
-        return None
     started = time.monotonic()
-    chip = await asyncio.to_thread(fetch_symbol_chip, query)
-    if not chip:
+    chip = await social_chip(query)
+    if chip.get("ok") is False or not has_any_signal(chip):
         return None
-    return _stocktwits_chip_payload(query, chip, started=started)
+    return _awareness_chip_payload(query, chip, started=started)
 
 
 def register(app: FastAPI, deps: AppDeps) -> None:
@@ -154,7 +158,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             # live Stocktwits labels; free text (never routed to the
             # fallback) gets the honest empty payload without the wait.
             if ticker_like:
-                fallback = await _xsen_stocktwits_fallback(query)
+                fallback = await _xsen_awareness_fallback(query)
                 if fallback is not None:
                     return fallback
             return _xsen_empty_payload(query)
@@ -188,7 +192,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                 cooldown=x_analysis.X_MODEL_MISSING_COOLDOWN_SECONDS,
             )
             if ticker_like:
-                fallback = await _xsen_stocktwits_fallback(query)
+                fallback = await _xsen_awareness_fallback(query)
                 if fallback is not None:
                     return fallback
             raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -205,7 +209,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             or result.get("verdict") == "insufficient_data"
         ):
             x_analysis._note_x_chain_failure(str(result.get("warning") or "no posts"))
-            fallback = await _xsen_stocktwits_fallback(query)
+            fallback = await _xsen_awareness_fallback(query)
             if fallback is not None:
                 return fallback
         return result
@@ -243,52 +247,15 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         since: str | None = Query(None, max_length=32),
         lang: str | None = Query("en", max_length=8),
     ) -> dict[str, Any]:
-        """Dashboard chip - cache-first and NEVER blocking on the scraper.
+        """Dashboard chip read from Awareness social data (ticker symbols).
 
-        Reported (2026-09-16): the seeded watchlist fired 8 chips, each
-        waiting on the polite throttled Stocktwits fan-out (~15 s), and the
-        home page took 20 s. The route now answers instantly from the chip
-        cache (fresh OR stale), warms misses on a daemon thread, and a cold
-        miss returns an honest ``warming`` placeholder that the next poll
-        replaces with real data. Non-ticker queries keep the X path.
+        Non-ticker queries keep the X path, which is default-off.
         """
-        from showme.engine.services.stocktwits_sentiment import (
-            peek_symbol_chip,
-            warm_symbol_chip,
-        )
-
-        chip, fresh = peek_symbol_chip(symbol)
-        if chip is not None and fresh:
-            return _stocktwits_chip_payload(symbol, chip)
-        if to_stocktwits_symbol(symbol) is not None:
-            warm_symbol_chip(symbol)
-            if chip is not None:
-                payload = _stocktwits_chip_payload(symbol, chip)
-                payload["stale"] = True
-                return payload
-            return {
-                "query": symbol,
-                "post_count": 0,
-                "scrape_seconds": 0.0,
-                "fetched_at": None,
-                "device": "stocktwits",
-                "mood": "unavailable",
-                "warming": True,
-                "bullish_score": None,
-                "scores": {
-                    "bullish_score_avg": None,
-                    "bullish_score_engagement_weighted": None,
-                    "confidence": 0,
-                },
-                "distributions": {},
-                "dominant": {"sentiment": "unavailable", "emotion": "", "topic": ""},
-                "examples": [],
-                "summary": "Sentiment warming up",
-                "summary_en": "Sentiment warming up",
-                "summary_tr": "Duygu analizi hazırlanıyor",
-                "warning": _XSEN_FALLBACK_WARNING,
-                "source": "stocktwits",
-            }
+        if _xsen_ticker_like(symbol):
+            # Awareness is the single social-sentiment source (no direct
+            # StockTwits calls, no boot prewarm). Honest "unavailable" on failure.
+            chip = await social_chip(symbol)
+            return _awareness_chip_payload(symbol, chip)
 
         from showme.x_analysis import XAnalyzer
 

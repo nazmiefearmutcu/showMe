@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import html
 import logging
+import os
 import random
 import re
 import threading
@@ -36,6 +37,20 @@ from urllib.parse import quote_plus
 import httpx
 
 LOG = logging.getLogger("showme.x_spontaneous")
+
+# Owner policy: no scraping of X (nitter, guest-token, jina reader, search-engine
+# result pages). The whole chain is OFF unless the operator opts in explicitly.
+ALLOW_SCRAPED_X_ENV = "SHOWME_ALLOW_SCRAPED_X"
+SCRAPED_X_DISABLED_WARNING = (
+    "X scraping is off (SHOWME_ALLOW_SCRAPED_X is not enabled) — no X posts "
+    "were fetched; sentiment comes from Awareness social data."
+)
+
+
+def scraped_x_enabled() -> bool:
+    """True only when the operator explicitly set SHOWME_ALLOW_SCRAPED_X."""
+    return os.environ.get(ALLOW_SCRAPED_X_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
+
 
 DEFAULT_TIMEOUT = 15.0
 GUEST_TTL_SECONDS = 60 * 25
@@ -395,18 +410,21 @@ class SpontaneousXScraper:
             "token_present": bool(_GUEST._token),
             "expires_at": _GUEST._expires_at,
         }
+        enabled = scraped_x_enabled()
         return {
+            "scraped_x_enabled": enabled,
+            "warning": None if enabled else SCRAPED_X_DISABLED_WARNING,
             "backends": {
-                "brave_syndication": True,
-                "ddg_syndication": True,
-                "bing_syndication": True,
-                "guest_token": token_snapshot["token_present"],
-                "nitter_pool_size": len(_NITTER.order()),
-                "jina_proxy": True,
+                "brave_syndication": enabled,
+                "ddg_syndication": enabled,
+                "bing_syndication": enabled,
+                "guest_token": enabled and token_snapshot["token_present"],
+                "nitter_pool_size": len(_NITTER.order()) if enabled else 0,
+                "jina_proxy": enabled,
             },
-            "guest_token_present": token_snapshot["token_present"],
-            "guest_token_snapshot": token_snapshot,
-            "nitter_mirrors_active": _NITTER.order(),
+            "guest_token_present": enabled and token_snapshot["token_present"],
+            "guest_token_snapshot": token_snapshot if enabled else {"token_present": False, "expires_at": None},
+            "nitter_mirrors_active": _NITTER.order() if enabled else [],
         }
 
     def search(
@@ -427,6 +445,10 @@ class SpontaneousXScraper:
         (``24h``, ``7d``, ``30d``); unparseable values are ignored with a
         single warning. ``lang`` is matched against ``Post.lang`` prefix.
         """
+        if not scraped_x_enabled():
+            # Default-off: never touch search engines, nitter, guest tokens or jina.
+            return []
+
         full_query = self._normalize_query(query)
         if not full_query:
             return []
