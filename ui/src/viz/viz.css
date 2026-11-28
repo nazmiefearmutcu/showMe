@@ -243,3 +243,18 @@
   font-family: "JetBrains Mono", ui-monospace, monospace;
   font-variant-numeric: tabular-nums;
 }
+
+.viz-colorbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: 10.5px "JetBrains Mono", ui-monospace, monospace;
+  color: var(--text-mute);
+}
+
+.viz-colorbar__ramp {
+  flex: 1;
+  max-width: 220px;
+  height: 6px;
+  border-radius: 3px;
+}

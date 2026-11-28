@@ -1,0 +1,480 @@
+/**
+ * showMe viz kit — WorldMap: choropleth + point markers on Natural Earth I.
+ *
+ * Countries are shaded by a value keyed by ISO alpha-3 (default), alpha-2,
+ * numeric code or name; markers are placed by latitude / longitude, sized by
+ * value and coloured by category, and dense marker sets cluster into count
+ * bubbles at low zoom. Wheel zooms at the cursor, drag pans, double-click
+ * resets. Countries without a value stay neutral — never shaded as zero.
+ */
+import { useCallback, useMemo, useRef, useState, type PointerEvent, type ReactNode, type WheelEvent } from "react";
+import {
+  countryKey,
+  fitWorld,
+  normalizeCountryKey,
+  unwrapRing,
+  worldCountries,
+  type Country,
+  type CountryKeyKind,
+  type ProjectionKind,
+} from "./geo";
+import { divergingColor, sequentialColor, seriesColor, useVizTheme, withAlpha, type VizTheme } from "./theme";
+import { useCanvas, localPoint } from "./useCanvas";
+import { VizEmpty, VizFrame, VizTooltip, type LegendItem, type TooltipRow } from "./VizFrame";
+import { downloadCanvasPng, downloadCsv } from "./export";
+import { formatCompact } from "./format";
+import { setFont } from "./axes";
+
+export interface MapMarker {
+  id: string;
+  lat: number;
+  lon: number;
+  label: string;
+  /** Sizes the dot (square-root scale) when given. */
+  value?: number | null;
+  category?: string;
+  color?: string;
+  /** Extra tooltip lines. */
+  detail?: string[];
+}
+
+export interface WorldMapProps {
+  /** Country values keyed per `keyBy`. Missing / null → neutral, never zero. */
+  values?: Record<string, number | null | undefined>;
+  keyBy?: CountryKeyKind;
+  scale?: "sequential" | "diverging";
+  domain?: { min: number; max: number };
+  valueFormat?: { suffix?: string; multiplier?: number; decimals?: number };
+  valueLabel?: string;
+  markers?: MapMarker[];
+  categoryColors?: Record<string, string>;
+  projection?: ProjectionKind;
+  antarctica?: boolean;
+  highlight?: string | null;
+  onSelectCountry?: (key: string, country: Country) => void;
+  onSelectMarker?: (id: string) => void;
+  title?: ReactNode;
+  subtitle?: ReactNode;
+  controls?: ReactNode;
+  height?: number;
+  fill?: boolean;
+  source?: string | null;
+  asOf?: string | null;
+  note?: ReactNode;
+  exportName?: string;
+  emptyText?: string;
+  testId?: string;
+}
+
+interface View {
+  zoom: number;
+  panX: number;
+  panY: number;
+}
+
+const RESET: View = { zoom: 1, panX: 0, panY: 0 };
+
+function fmtValue(v: number, f: WorldMapProps["valueFormat"]): string {
+  const x = v * (f?.multiplier ?? 1);
+  const s =
+    f?.decimals != null
+      ? x.toLocaleString("en-US", { minimumFractionDigits: f.decimals, maximumFractionDigits: f.decimals })
+      : formatCompact(x);
+  return `${s}${f?.suffix ?? ""}`;
+}
+
+/** Value → fill colour for the chosen scale (exported for tests). */
+export function choroplethColor(
+  v: number,
+  scale: "sequential" | "diverging",
+  domain: { min: number; max: number },
+  theme: Pick<VizTheme, "positive" | "negative">,
+): string {
+  if (scale === "diverging") {
+    const m = Math.max(Math.abs(domain.min), Math.abs(domain.max)) || 1;
+    return divergingColor(v / m, theme);
+  }
+  const span = domain.max - domain.min || 1;
+  return sequentialColor((v - domain.min) / span);
+}
+
+/** Grid clustering of projected markers (exported for tests). */
+export function clusterPoints<T extends { x: number; y: number }>(points: T[], cell: number): { x: number; y: number; items: T[] }[] {
+  const buckets = new Map<string, T[]>();
+  for (const p of points) {
+    const key = `${Math.floor(p.x / cell)}:${Math.floor(p.y / cell)}`;
+    const list = buckets.get(key);
+    if (list) list.push(p);
+    else buckets.set(key, [p]);
+  }
+  return Array.from(buckets.values()).map((items) => ({
+    x: items.reduce((s, p) => s + p.x, 0) / items.length,
+    y: items.reduce((s, p) => s + p.y, 0) / items.length,
+    items,
+  }));
+}
+
+export function WorldMap({
+  values,
+  keyBy = "iso3",
+  scale = "sequential",
+  domain,
+  valueFormat,
+  valueLabel = "Value",
+  markers = [],
+  categoryColors,
+  projection = "naturalEarth",
+  antarctica = false,
+  highlight = null,
+  onSelectCountry,
+  onSelectMarker,
+  title,
+  subtitle,
+  controls,
+  height = 360,
+  fill = false,
+  source,
+  asOf,
+  note,
+  exportName,
+  emptyText,
+  testId,
+}: WorldMapProps) {
+  const theme = useVizTheme();
+  const [view, setView] = useState<View>(RESET);
+  const [hover, setHover] = useState<{ x: number; y: number; rows: TooltipRow[]; title: string } | null>(null);
+  const [hoverKey, setHoverKey] = useState<string | null>(null);
+  const dragRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
+  const pathsRef = useRef<{ key: string | null; country: Country; path: Path2D | null }[]>([]);
+  const markerHitsRef = useRef<{ x: number; y: number; r: number; items: MapMarker[] }[]>([]);
+
+  const countries = useMemo(() => worldCountries().filter((c) => antarctica || c.iso3 !== "ATA"), [antarctica]);
+
+  const normValues = useMemo(() => {
+    const out = new Map<string, number>();
+    if (!values) return out;
+    for (const [k, v] of Object.entries(values)) {
+      if (typeof v === "number" && Number.isFinite(v)) out.set(normalizeCountryKey(k, keyBy), v);
+    }
+    return out;
+  }, [values, keyBy]);
+
+  const valueDomain = useMemo(() => {
+    if (domain) return domain;
+    let min = Number.POSITIVE_INFINITY;
+    let max = Number.NEGATIVE_INFINITY;
+    for (const v of normValues.values()) {
+      if (v < min) min = v;
+      if (v > max) max = v;
+    }
+    return Number.isFinite(min) ? { min, max } : { min: 0, max: 1 };
+  }, [domain, normValues]);
+
+  const validMarkers = useMemo(
+    () => markers.filter((m) => Number.isFinite(m.lat) && Number.isFinite(m.lon) && Math.abs(m.lat) <= 90),
+    [markers],
+  );
+  const categories = useMemo(() => {
+    const seen: string[] = [];
+    for (const m of validMarkers) if (m.category && !seen.includes(m.category)) seen.push(m.category);
+    return seen;
+  }, [validMarkers]);
+  const colorFor = useCallback(
+    (m: MapMarker) =>
+      m.color ??
+      (m.category ? (categoryColors?.[m.category] ?? seriesColor(theme, categories.indexOf(m.category))) : theme.accent),
+    [categoryColors, categories, theme],
+  );
+  const maxMarkerValue = useMemo(
+    () => validMarkers.reduce((mx, m) => (typeof m.value === "number" && Number.isFinite(m.value) ? Math.max(mx, Math.abs(m.value)) : mx), 0),
+    [validMarkers],
+  );
+
+  const paint = useCallback(
+    (ctx: CanvasRenderingContext2D, size: { width: number; height: number }) => {
+      const proj = fitWorld(size.width, size.height, projection, { antarctica, ...view });
+      const canPath = typeof Path2D !== "undefined";
+      const paths: typeof pathsRef.current = [];
+      /* ocean-less, calm: countries on the surface, thin separators */
+      for (const c of countries) {
+        const key = countryKey(c, keyBy);
+        const path = canPath ? new Path2D() : null;
+        for (const poly of c.polygons) {
+          for (const raw of poly) {
+            const { ring, offsets } = unwrapRing(raw);
+            for (const off of offsets) {
+              ring.forEach(([lon, lat], i) => {
+                const [x, y] = proj.project(lon + off, lat);
+                if (path) {
+                  if (i === 0) path.moveTo(x, y);
+                  else path.lineTo(x, y);
+                }
+              });
+              path?.closePath();
+            }
+          }
+        }
+        const v = key != null ? normValues.get(key) : undefined;
+        const isHi = key != null && (key === hoverKey || key === highlight);
+        if (path) {
+          ctx.fillStyle = v != null ? choroplethColor(v, scale, valueDomain, theme) : withAlpha(theme.text, 0.07);
+          ctx.fill(path, "evenodd");
+          ctx.strokeStyle = isHi ? theme.text : withAlpha(theme.bg, 0.9);
+          ctx.lineWidth = isHi ? 1.4 : 0.6;
+          ctx.stroke(path);
+        }
+        paths.push({ key, country: c, path });
+      }
+      pathsRef.current = paths;
+
+      /* markers, clustered when dense at the current zoom */
+      const projected = validMarkers.map((m) => {
+        const [x, y] = proj.project(m.lon, m.lat);
+        return { x, y, m };
+      });
+      const cell = validMarkers.length > 250 && view.zoom < 4 ? 22 : 0;
+      const groups = cell ? clusterPoints(projected, cell) : projected.map((p) => ({ x: p.x, y: p.y, items: [p] }));
+      const hits: typeof markerHitsRef.current = [];
+      setFont(ctx, theme, 10);
+      for (const g of groups) {
+        const items = g.items.map((p) => p.m);
+        let r: number;
+        if (items.length > 1) r = Math.min(18, 5 + Math.sqrt(items.length) * 1.6);
+        else {
+          const v = items[0].value;
+          r = typeof v === "number" && Number.isFinite(v) && maxMarkerValue > 0 ? 2.5 + 9 * Math.sqrt(Math.abs(v) / maxMarkerValue) : 3.5;
+        }
+        const color = items.length > 1 ? theme.accent : colorFor(items[0]);
+        ctx.beginPath();
+        ctx.arc(g.x, g.y, r, 0, Math.PI * 2);
+        ctx.fillStyle = withAlpha(color, items.length > 1 ? 0.55 : 0.75);
+        ctx.fill();
+        ctx.strokeStyle = withAlpha(theme.bg, 0.9);
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        if (items.length > 1) {
+          ctx.fillStyle = theme.text;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(String(items.length), g.x, g.y);
+        }
+        hits.push({ x: g.x, y: g.y, r: Math.max(r, 5), items });
+      }
+      markerHitsRef.current = hits;
+    },
+    [antarctica, colorFor, countries, highlight, hoverKey, keyBy, maxMarkerValue, normValues, projection, scale, theme, validMarkers, valueDomain, view],
+  );
+
+  const { hostRef, canvasRef, size } = useCanvas(paint, [paint]);
+
+  const pick = useCallback(
+    (x: number, y: number): { marker?: (typeof markerHitsRef.current)[number]; country?: (typeof pathsRef.current)[number] } => {
+      for (let i = markerHitsRef.current.length - 1; i >= 0; i--) {
+        const h = markerHitsRef.current[i];
+        if ((h.x - x) ** 2 + (h.y - y) ** 2 <= h.r * h.r) return { marker: h };
+      }
+      const ctx = canvasRef.current?.getContext?.("2d");
+      if (!ctx) return {};
+      for (const p of pathsRef.current) {
+        if (p.path && ctx.isPointInPath(p.path, x * (window.devicePixelRatio || 1), y * (window.devicePixelRatio || 1), "evenodd")) {
+          return { country: p };
+        }
+      }
+      return {};
+    },
+    [canvasRef],
+  );
+
+  const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    const host = hostRef.current;
+    if (!host) return;
+    const { x, y } = localPoint(e, host);
+    const drag = dragRef.current;
+    if (drag) {
+      const dx = x - drag.x;
+      const dy = y - drag.y;
+      if (Math.abs(dx) + Math.abs(dy) > 2) drag.moved = true;
+      dragRef.current = { x, y, moved: drag.moved };
+      setView((v) => ({ ...v, panX: v.panX + dx, panY: v.panY + dy }));
+      setHover(null);
+      return;
+    }
+    const hit = pick(x, y);
+    if (hit.marker) {
+      const items = hit.marker.items;
+      setHoverKey(null);
+      setHover({
+        x,
+        y,
+        title: items.length > 1 ? `${items.length} events` : items[0].label,
+        rows:
+          items.length > 1
+            ? items.slice(0, 6).map((m) => ({ label: m.label, value: m.category ?? "", color: colorFor(m) }))
+            : [
+                ...(items[0].category ? [{ label: "Type", value: items[0].category, color: colorFor(items[0]) }] : []),
+                ...(typeof items[0].value === "number" && Number.isFinite(items[0].value)
+                  ? [{ label: "Value", value: formatCompact(items[0].value) }]
+                  : []),
+                ...(items[0].detail ?? []).map((d) => ({ label: d, value: "" })),
+              ],
+      });
+      return;
+    }
+    if (hit.country) {
+      const key = hit.country.key;
+      const v = key != null ? normValues.get(key) : undefined;
+      setHoverKey(key);
+      setHover({
+        x,
+        y,
+        title: hit.country.country.name,
+        rows: [{ label: valueLabel, value: v != null ? fmtValue(v, valueFormat) : "no data" }],
+      });
+      return;
+    }
+    setHoverKey(null);
+    setHover(null);
+  };
+
+  const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    const host = hostRef.current;
+    if (!host) return;
+    const { x, y } = localPoint(e, host);
+    dragRef.current = { x, y, moved: false };
+    host.setPointerCapture?.(e.pointerId);
+  };
+
+  const onPointerUp = (e: PointerEvent<HTMLDivElement>) => {
+    const host = hostRef.current;
+    const drag = dragRef.current;
+    dragRef.current = null;
+    if (!host || !drag || drag.moved) return;
+    const { x, y } = localPoint(e, host);
+    const hit = pick(x, y);
+    if (hit.marker && onSelectMarker && hit.marker.items.length === 1) onSelectMarker(hit.marker.items[0].id);
+    else if (hit.marker && hit.marker.items.length > 1) {
+      /* zoom into a cluster */
+      setView((v) => zoomAt(v, x, y, size.width, size.height, 2));
+    } else if (hit.country?.key && onSelectCountry) onSelectCountry(hit.country.key, hit.country.country);
+  };
+
+  const onWheel = (e: WheelEvent<HTMLDivElement>) => {
+    const host = hostRef.current;
+    if (!host) return;
+    const { x, y } = localPoint(e, host);
+    setView((v) => zoomAt(v, x, y, size.width, size.height, e.deltaY < 0 ? 1.25 : 0.8));
+  };
+
+  const hasData = normValues.size > 0 || validMarkers.length > 0;
+  const legend: LegendItem[] = categories.map((c, i) => ({
+    id: c,
+    label: c,
+    color: categoryColors?.[c] ?? seriesColor(theme, i),
+  }));
+
+  const exportCsv = exportName
+    ? () => {
+        const rows: unknown[][] = [];
+        for (const c of countries) {
+          const key = countryKey(c, keyBy);
+          const v = key != null ? normValues.get(key) : undefined;
+          if (v != null) rows.push(["country", c.name, c.iso3 ?? "", "", "", v]);
+        }
+        for (const m of validMarkers) rows.push(["marker", m.label, m.category ?? "", m.lat, m.lon, m.value ?? ""]);
+        downloadCsv(exportName, ["kind", "name", "code_or_category", "lat", "lon", "value"], rows, { source, asOf });
+      }
+    : undefined;
+
+  return (
+    <VizFrame
+      title={title}
+      subtitle={subtitle}
+      controls={
+        <>
+          {controls}
+          {(view.zoom !== 1 || view.panX !== 0 || view.panY !== 0) && (
+            <button type="button" className="viz-btn" onClick={() => setView(RESET)} title="Reset zoom">
+              Reset
+            </button>
+          )}
+        </>
+      }
+      legend={legend.length > 0 ? legend : undefined}
+      onExportCsv={exportCsv}
+      onExportPng={exportName ? () => downloadCanvasPng(canvasRef.current, exportName) : undefined}
+      source={source}
+      asOf={asOf}
+      note={note}
+      height={height}
+      fill={fill}
+      testId={testId}
+    >
+      <div
+        ref={hostRef}
+        className="viz-host"
+        role="img"
+        aria-label={typeof title === "string" ? `${title} — world map` : "World map"}
+        onPointerMove={onPointerMove}
+        onPointerDown={onPointerDown}
+        onPointerUp={onPointerUp}
+        onPointerLeave={() => {
+          dragRef.current = null;
+          setHover(null);
+          setHoverKey(null);
+        }}
+        onWheel={onWheel}
+        onDoubleClick={() => setView(RESET)}
+      >
+        <canvas ref={canvasRef} className="viz-canvas" />
+        {!hasData && <VizEmpty>{emptyText ?? "No country values or locations to plot."}</VizEmpty>}
+        {hover && (
+          <VizTooltip x={hover.x} y={hover.y} hostWidth={size.width} hostHeight={size.height} title={hover.title} rows={hover.rows} />
+        )}
+      </div>
+      {normValues.size > 0 && (
+        <MapColorBar scale={scale} domain={valueDomain} theme={theme} format={valueFormat} label={valueLabel} />
+      )}
+    </VizFrame>
+  );
+}
+
+/** Zoom by `factor` keeping the point (x, y) fixed (exported for tests). */
+export function zoomAt(v: View, x: number, y: number, width: number, height: number, factor: number): View {
+  const zoom = Math.max(1, Math.min(24, v.zoom * factor));
+  const k = zoom / v.zoom;
+  if (k === 1) return v;
+  const cx = width / 2 + v.panX;
+  const cy = height / 2 + v.panY;
+  const panX = v.panX + (x - cx) * (1 - k);
+  const panY = v.panY + (y - cy) * (1 - k);
+  return zoom === 1 ? RESET : { zoom, panX, panY };
+}
+
+function MapColorBar({
+  scale,
+  domain,
+  theme,
+  format,
+  label,
+}: {
+  scale: "sequential" | "diverging";
+  domain: { min: number; max: number };
+  theme: VizTheme;
+  format: WorldMapProps["valueFormat"];
+  label: string;
+}) {
+  const stops = [0, 0.25, 0.5, 0.75, 1].map((t) => {
+    const v = scale === "diverging" ? -1 + 2 * t : t;
+    return scale === "diverging" ? divergingColor(v, theme) : sequentialColor(t);
+  });
+  const m = Math.max(Math.abs(domain.min), Math.abs(domain.max));
+  const lo = scale === "diverging" ? -m : domain.min;
+  const hi = scale === "diverging" ? m : domain.max;
+  return (
+    <div className="viz-colorbar" aria-label={`${label} colour scale`}>
+      <span>{fmtValue(lo, format)}</span>
+      <span className="viz-colorbar__ramp" style={{ background: `linear-gradient(90deg, ${stops.join(", ")})` }} />
+      <span>{fmtValue(hi, format)}</span>
+    </div>
+  );
+}

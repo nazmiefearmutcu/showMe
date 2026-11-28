@@ -13,3 +13,5 @@ export * from "./useCanvas";
 export * from "./export";
 export * from "./axes";
 export * from "./VizFrame";
+export * from "./geo";
+export * from "./WorldMap";
