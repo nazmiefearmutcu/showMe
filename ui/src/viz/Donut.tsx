@@ -13,7 +13,7 @@ import { useCanvas, localPoint } from "./useCanvas";
 import { useVizTheme, withAlpha, seriesColor, type VizTheme } from "./theme";
 import { setFont } from "./axes";
 import { downloadCanvasPng, downloadCsv, fileSlug } from "./export";
-import { formatShare, formatSize, isSizeable } from "./treemap";
+import { formatShare, formatSize, isSizeable } from "./treemap-layout";
 import { formatCompact, isFiniteNumber } from "./format";
 import { VizEmpty, VizFrame, VizTooltip } from "./VizFrame";
 import "./Donut.css";

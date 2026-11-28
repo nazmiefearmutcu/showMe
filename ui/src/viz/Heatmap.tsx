@@ -34,7 +34,7 @@ import {
   type HeatGeometry,
   type HeatScale,
   type ValueFormat,
-} from "./heatmap";
+} from "./heatmap-math";
 import { luminance, useVizTheme, withAlpha, type VizTheme } from "./theme";
 import { localPoint, useCanvas, type CanvasSize } from "./useCanvas";
 import { VizEmpty, VizFrame, VizTooltip } from "./VizFrame";

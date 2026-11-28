@@ -36,7 +36,7 @@ import {
   type TreemapLayout,
   type TreemapNode,
   type TreemapTile,
-} from "./treemap";
+} from "./treemap-layout";
 import "./Treemap.css";
 
 export interface TreemapProps {

@@ -13,7 +13,7 @@ import {
   type Rect,
   type TreemapNode,
   type TreemapTile,
-} from "./treemap";
+} from "./treemap-layout";
 
 const BOX: Rect = { x: 0, y: 0, w: 300, h: 200 };
 

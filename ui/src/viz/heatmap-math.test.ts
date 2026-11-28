@@ -14,7 +14,7 @@ import {
   pearson,
   showCellLabels,
   type TimedValue,
-} from "./heatmap";
+} from "./heatmap-math";
 
 const theme = { positive: "#00ff00", negative: "#ff0000" };
 

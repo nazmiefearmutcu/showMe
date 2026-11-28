@@ -21,7 +21,7 @@ import {
 } from "./distribution";
 import { downloadCanvasPng, downloadCsv, fileSlug } from "./export";
 import { decimalsForStep, formatPct } from "./format";
-import { formatHeatValue, type ValueFormat } from "./heatmap";
+import { formatHeatValue, type ValueFormat } from "./heatmap-math";
 import { niceDomain, valueScale } from "./ticks";
 import { seriesColor, useVizTheme, withAlpha, type VizTheme } from "./theme";
 import { localPoint, useCanvas, type CanvasSize } from "./useCanvas";

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 // Explicit extension: on case-insensitive file systems "./Treemap" resolves to treemap.ts first.
 import { Treemap } from "./Treemap.tsx";
-import type { TreemapNode } from "./treemap";
+import type { TreemapNode } from "./treemap-layout";
 
 const HOLDINGS: TreemapNode[] = [
   { id: "aapl", label: "AAPL", value: 4000, change: 0.012, group: "Tech", sublabel: "Apple" },
