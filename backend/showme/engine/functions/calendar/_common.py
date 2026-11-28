@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Any
 
@@ -187,6 +188,143 @@ def provenance_metadata(
     }
     if extra:
         out.update(extra)
+    return out
+
+
+CALENDAR_STALE_AFTER_HOURS = 36.0
+_DOWN_PROVIDER_STATUSES = frozenset({"down", "degraded"})
+
+
+@dataclass(frozen=True)
+class CalendarFreshness:
+    """Provider freshness of one calendar answer (see ``calendar_freshness``).
+
+    ``warnings`` name every provider that is down, degraded or older than the threshold, with its
+    ``last_ok_at``. ``freshness`` is the per-provider block for ``data.freshness``. ``outage`` is set
+    only when a provider is down or degraded; it is the reason an empty answer is ``provider_unavailable``.
+    """
+
+    warnings: list[str]
+    freshness: list[dict[str, Any]]
+    stale_providers: list[str]
+    outage: str | None
+
+    @property
+    def stale(self) -> bool:
+        return bool(self.stale_providers)
+
+
+def _instant(value: Any) -> datetime | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def calendar_freshness(
+    responses: Iterable[AwarenessResponse],
+    *,
+    now: datetime | None = None,
+    stale_after_hours: float = CALENDAR_STALE_AFTER_HOURS,
+) -> CalendarFreshness:
+    """Inspect ``meta.providers`` of the calendar answers the function relies on.
+
+    A provider is stale when its status is down or degraded, or when its ``last_ok_at`` is older than
+    ``stale_after_hours``. Rows are never dropped here; callers label them through ``calendar_metadata``.
+    A provider with no ``last_ok_at`` gets no age warning (its age is unknown, not invented).
+    """
+    clock = now or datetime.now(timezone.utc)
+    by_name: dict[str, dict[str, Any]] = {}
+    for resp in responses:
+        for item in resp.providers:
+            name = str(item.get("provider") or "").strip()
+            if name and name not in by_name:
+                by_name[name] = item
+
+    freshness: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    stale: list[str] = []
+    outage_parts: list[str] = []
+    for name, item in by_name.items():
+        status = str(item.get("status") or "").strip().lower() or "unknown"
+        last_ok_raw = item.get("last_ok_at")
+        last_ok = _instant(last_ok_raw)
+        age = round(max(0.0, (clock - last_ok).total_seconds() / 3600.0), 1) if last_ok else None
+        down = status in _DOWN_PROVIDER_STATUSES
+        aged = age is not None and age > stale_after_hours
+        freshness.append({
+            "provider": name,
+            "status": status,
+            "last_ok_at": str(last_ok_raw) if last_ok_raw else None,
+            "age_hours": age,
+            "stale": down or aged,
+        })
+        if not (down or aged):
+            continue
+        stale.append(name)
+        last_text = f"last_ok_at {last_ok_raw}" if last_ok_raw else "no last_ok_at recorded"
+        if down:
+            error = str(item.get("last_error") or "").strip()
+            warning = (
+                f"{name} is {status} ({last_text}): calendar rows from it are a stale snapshot, "
+                "not current."
+            )
+            if error:
+                warning += f" last_error: {error[:160]}"
+            warnings.append(warning)
+            outage_parts.append(f"{name} {status} ({last_text})")
+        else:
+            warnings.append(
+                f"{name} {last_text} is {age}h old (threshold {stale_after_hours:g}h): "
+                "its rows may be out of date."
+            )
+
+    outage = None
+    if outage_parts:
+        outage = (
+            "Awareness calendar provider unavailable: " + "; ".join(outage_parts)
+            + ". Empty results here reflect the outage, not a quiet calendar."
+        )
+    return CalendarFreshness(warnings=warnings, freshness=freshness, stale_providers=stale, outage=outage)
+
+
+def calendar_status(has_rows: bool, fresh: CalendarFreshness) -> tuple[str, str | None]:
+    """``(status, reason)``: ``ok`` with rows, ``provider_unavailable`` when a needed provider is down, else ``empty``."""
+    if has_rows:
+        return "ok", None
+    if fresh.outage:
+        return "provider_unavailable", fresh.outage
+    return "empty", None
+
+
+def calendar_metadata(
+    responses: Iterable[AwarenessResponse],
+    fresh: CalendarFreshness,
+    *,
+    has_rows: bool,
+    provider_errors: list[str] | None = None,
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """``provenance_metadata`` plus the freshness flags.
+
+    ``stale`` is true when a relied-on provider is down, degraded or aged out. Rows served while stale
+    are a ``cached_snapshot`` with ``live`` false. An empty answer caused by an outage is
+    ``provider_unavailable``.
+    """
+    out = provenance_metadata(responses, provider_errors=provider_errors, extra=extra)
+    out["stale"] = fresh.stale
+    out["freshness"] = fresh.freshness
+    if fresh.stale and has_rows:
+        out["data_mode"] = "cached_snapshot"
+        out["live"] = False
+    if not has_rows and fresh.outage:
+        out.update({"fallback": True, "live": False, "data_mode": "provider_unavailable"})
     return out
 
 

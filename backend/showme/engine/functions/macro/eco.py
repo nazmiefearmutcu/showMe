@@ -18,6 +18,9 @@ from showme.engine.core.base_function import BaseFunction, FunctionRegistry, Fun
 from showme.engine.core.instrument import Instrument
 from showme.engine.functions.calendar._common import (
     aw_get,
+    calendar_freshness,
+    calendar_metadata,
+    calendar_status,
     country_codes,
     data_meta,
     holiday_row,
@@ -26,7 +29,6 @@ from showme.engine.functions.calendar._common import (
     parse_bool,
     parse_day,
     parse_int,
-    provenance_metadata,
     unavailable_result,
     utc_today,
 )
@@ -176,7 +178,9 @@ class ECOFunction(BaseFunction):
             key = row["importance_label"]
             surface[key] = surface.get(key, 0) + 1
 
-        status = "ok" if rows else "empty"
+        fresh = calendar_freshness(responses)
+        warnings.extend(fresh.warnings)
+        status, outage_reason = calendar_status(bool(rows), fresh)
         return FunctionResult(
             code=self.code,
             instrument=None,
@@ -184,6 +188,7 @@ class ECOFunction(BaseFunction):
                 "status": status,
                 "rows": rows,
                 "events": rows,
+                "freshness": fresh.freshness,
                 "next_high_impact": next_high,
                 "holidays": holiday_rows,
                 "holidays_status": holidays_status,
@@ -207,11 +212,11 @@ class ECOFunction(BaseFunction):
                 "methodology": _METHODOLOGY,
                 "field_dictionary": _FIELD_DICTIONARY,
                 "as_of": datetime.now(UTC).isoformat(),
-                "reason": None if rows else "No economic events match the selected countries and importance.",
+                "reason": outage_reason or (None if rows else "No economic events match the selected countries and importance."),
             },
             sources=["awareness:econ"] + (["awareness:holidays"] if holidays is not None else []),
             warnings=warnings,
-            metadata=provenance_metadata(responses, provider_errors=warnings, extra={
+            metadata=calendar_metadata(responses, fresh, has_rows=bool(rows), provider_errors=warnings, extra={
                 "country": ",".join(countries) or "ALL",
                 "importance": _IMPORTANCE_LABEL[importance],
                 "days": days,

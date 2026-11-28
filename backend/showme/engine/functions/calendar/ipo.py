@@ -10,10 +10,12 @@ from showme.engine.core.base_function import BaseFunction, FunctionRegistry, Fun
 from showme.engine.core.instrument import Instrument
 from showme.engine.functions.calendar._common import (
     aw_get,
+    calendar_freshness,
+    calendar_metadata,
+    calendar_status,
     data_meta,
     iso_day,
     parse_int,
-    provenance_metadata,
     unavailable_result,
     utc_today,
 )
@@ -120,12 +122,17 @@ class IPOFunction(BaseFunction):
         if wanted:
             sections = {name: (rows if name == wanted else []) for name, rows in sections.items()}
         total = sum(len(rows) for rows in sections.values())
+        fresh = calendar_freshness(responses)
+        warnings.extend(fresh.warnings)
+        status, reason = calendar_status(bool(total), fresh)
 
         return FunctionResult(
             code=self.code,
             instrument=None,
             data={
-                "status": "ok" if total else "empty",
+                "status": status,
+                "reason": reason,
+                "freshness": fresh.freshness,
                 "sections": sections,
                 "counts": {name: len(rows) for name, rows in sections.items()},
                 "count": total,
@@ -148,5 +155,5 @@ class IPOFunction(BaseFunction):
             },
             sources=["awareness:corporate"],
             warnings=warnings,
-            metadata=provenance_metadata(responses, provider_errors=warnings),
+            metadata=calendar_metadata(responses, fresh, has_rows=bool(total), provider_errors=warnings),
         )
