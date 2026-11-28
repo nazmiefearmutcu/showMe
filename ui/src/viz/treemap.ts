@@ -203,17 +203,30 @@ export function squarify(items: readonly { id: string; value: number }[], rect: 
   return out;
 }
 
-/** Ungrouped layout: one squarified field over the whole rectangle. */
+/**
+ * Ungrouped layout: one squarified field over the whole rectangle. Items are
+ * matched back by position, not by id, so duplicate ids still each get a tile.
+ */
 export function flatTreemap(items: readonly TreemapItem[], rect: Rect): TreemapLayout {
   const total = items.reduce((acc, it) => acc + it.value, 0);
-  const byId = new Map(items.map((it) => [it.id, it] as const));
   const tiles: TreemapTile[] = [];
-  for (const placed of squarify(items, rect)) {
-    const it = byId.get(placed.id);
+  for (const placed of squarifyByIndex(items, rect)) {
+    const it = items[placed.index];
     if (!it) continue;
     tiles.push(toTile(it, placed.rect, total));
   }
   return { tiles, groups: [], dropped: 0, total };
+}
+
+/** Squarify keyed by array position, so duplicate ids cannot collide. */
+function squarifyByIndex(
+  items: readonly { value: number }[],
+  rect: Rect,
+): { index: number; rect: Rect }[] {
+  return squarify(
+    items.map((it, index) => ({ id: String(index), value: it.value })),
+    rect,
+  ).map((p) => ({ index: Number(p.id), rect: p.rect }));
 }
 
 function toTile(it: TreemapItem, rect: Rect, total: number): TreemapTile {
@@ -241,32 +254,33 @@ export function groupedTreemap(
 ): TreemapLayout {
   const { items, dropped } = cleanNodes(nodes);
   const total = items.reduce((acc, it) => acc + it.value, 0);
-  const groupMap = new Map<string, { name: string | null; items: TreemapItem[]; total: number }>();
+  // Keyed by the group name itself (null = ungrouped), so a group named "" and
+  // the ungrouped bucket never merge.
+  const groupMap = new Map<string | null, { name: string | null; items: TreemapItem[]; total: number }>();
   for (const it of items) {
-    const key = it.group ?? "";
-    let g = groupMap.get(key);
+    let g = groupMap.get(it.group);
     if (!g) {
       g = { name: it.group, items: [], total: 0 };
-      groupMap.set(key, g);
+      groupMap.set(it.group, g);
     }
     g.items.push(it);
     g.total += it.value;
   }
-  const groups = [...groupMap.entries()]
-    .map(([key, g]) => ({ key, ...g }))
+  const groups = [...groupMap.values()]
     .sort((a, b) => {
       if ((a.name == null) !== (b.name == null)) return a.name == null ? 1 : -1;
       return b.total - a.total;
-    });
+    })
+    .map((g, index) => ({ key: String(index), ...g }));
 
-  const boxes = squarify(
-    groups.map((g) => ({ id: g.key, value: g.total })),
+  const boxes = squarifyByIndex(
+    groups.map((g) => ({ value: g.total })),
     rect,
   );
   const tiles: TreemapTile[] = [];
   const groupBoxes: TreemapGroupBox[] = [];
   for (const box of boxes) {
-    const g = groups.find((gr) => gr.key === box.id);
+    const g = groups[box.index];
     if (!g) continue;
     const hasHeader = g.name != null && box.rect.h > headerHeight;
     const header: Rect | null = hasHeader ? { x: box.rect.x, y: box.rect.y, w: box.rect.w, h: headerHeight } : null;
@@ -281,8 +295,8 @@ export function groupedTreemap(
       rect: box.rect,
       header,
     });
-    for (const placed of squarify(g.items, inner)) {
-      const it = g.items.find((x) => x.id === placed.id);
+    for (const placed of squarifyByIndex(g.items, inner)) {
+      const it = g.items[placed.index];
       if (it) tiles.push(toTile(it, placed.rect, total));
     }
   }

@@ -200,3 +200,56 @@ describe("colour and text helpers", () => {
     expect(hitTile(tiles, 50, 50)).toBe(-1);
   });
 });
+
+describe("layout integrity", () => {
+  it("keeps a group named empty text apart from ungrouped nodes", () => {
+    const layout = groupedTreemap(
+      [
+        { id: "a", label: "A", value: 10, group: "" },
+        { id: "b", label: "B", value: 10 },
+      ],
+      BOX,
+      20,
+    );
+    expect(layout.groups).toHaveLength(2);
+    expect(layout.groups.filter((g) => g.name === "")).toHaveLength(1);
+    expect(layout.groups.filter((g) => g.name == null)).toHaveLength(1);
+    expect(layout.tiles.map((t) => t.id).sort()).toEqual(["a", "b"]);
+  });
+
+  it("gives every item its own tile even when ids repeat", () => {
+    const layout = flatTreemap(
+      [
+        { id: "dup", label: "one", sublabel: null, value: 3, change: null, group: null },
+        { id: "dup", label: "two", sublabel: null, value: 1, change: null, group: null },
+      ],
+      BOX,
+    );
+    expect(layout.tiles.map((t) => t.label).sort()).toEqual(["one", "two"]);
+    expect(layout.tiles.reduce((acc, t) => acc + area(t.rect), 0)).toBeCloseTo(area(BOX), 4);
+  });
+
+  it("produces only finite rectangles for a mixed, uneven input", () => {
+    const nodes: TreemapNode[] = Array.from({ length: 37 }, (_, i) => ({
+      id: `n${i}`,
+      label: `N${i}`,
+      value: (i % 7) + 0.5,
+      group: i % 3 === 0 ? undefined : `G${i % 4}`,
+    }));
+    const layout = groupedTreemap(nodes, { x: 0, y: 0, w: 640, h: 360 }, 20);
+    expect(layout.tiles).toHaveLength(37);
+    for (const t of layout.tiles) {
+      for (const v of [t.rect.x, t.rect.y, t.rect.w, t.rect.h, t.share]) expect(Number.isFinite(v)).toBe(true);
+      expect(t.rect.w).toBeGreaterThanOrEqual(0);
+      expect(t.rect.h).toBeGreaterThanOrEqual(0);
+    }
+  });
+
+  it("returns an empty layout rather than dividing by zero when nothing is sizeable", () => {
+    const layout = groupedTreemap([{ id: "z", label: "Z", value: 0 }], BOX, 20);
+    expect(layout.tiles).toEqual([]);
+    expect(layout.groups).toEqual([]);
+    expect(layout.total).toBe(0);
+    expect(layout.dropped).toBe(1);
+  });
+});

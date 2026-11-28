@@ -7,7 +7,15 @@
  * selects. Every tile is also listed as text for keyboard and screen-reader
  * users, so the map is never the only way in.
  */
-import { useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
+import {
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type MouseEvent,
+  type PointerEvent,
+  type ReactNode,
+} from "react";
 import { useCanvas, localPoint, type PaintFn } from "./useCanvas";
 import { useVizTheme, divergingColor, mixColor, withAlpha, type VizTheme } from "./theme";
 import { setFont } from "./axes";
@@ -70,7 +78,7 @@ function changeFill(change: number | null, domain: number, theme: VizTheme): str
 function paintTreemap(
   ctx: CanvasRenderingContext2D,
   layout: TreemapLayout,
-  hover: number,
+  hoverId: string | null,
   theme: VizTheme,
   domain: number,
 ): void {
@@ -106,8 +114,8 @@ function paintTreemap(
     ctx.strokeRect(g.rect.x + 0.5, g.rect.y + 0.5, g.rect.w - 1, g.rect.h - 1);
   }
 
-  const h = layout.tiles[hover];
-  if (hover >= 0 && h) {
+  const h = hoverId == null ? undefined : layout.tiles.find((t) => t.id === hoverId);
+  if (h) {
     ctx.strokeStyle = theme.text;
     ctx.lineWidth = 2;
     ctx.strokeRect(h.rect.x + 1, h.rect.y + 1, h.rect.w - 2, h.rect.h - 2);
@@ -149,15 +157,17 @@ export function Treemap({
   const theme = useVizTheme();
   const domain = usableColorDomain(colorDomain);
   const prepared = useMemo(() => cleanNodes(nodes), [nodes]);
-  const [pointer, setPointer] = useState<{ i: number; x: number; y: number } | null>(null);
+  // The pointer is remembered by tile id, not position in the layout, so the
+  // hover and tooltip follow the right tile when the layout is recomputed.
+  const [pointer, setPointer] = useState<{ id: string; x: number; y: number } | null>(null);
+  const hoverId = pointer?.id ?? null;
 
-  const hoverIndex = pointer?.i ?? -1;
   // The layout depends on the measured size, which only exists after useCanvas
   // runs; the paint callback reads it through this ref (paints run after render).
   const layoutRef = useRef<TreemapLayout>(EMPTY_LAYOUT);
   const { hostRef, canvasRef, size } = useCanvas(
-    (ctx) => paintTreemap(ctx, layoutRef.current, hoverIndex, theme, domain),
-    [nodes, groupHeaders, hoverIndex, theme, domain],
+    (ctx) => paintTreemap(ctx, layoutRef.current, hoverId, theme, domain),
+    [nodes, groupHeaders, hoverId, theme, domain],
   );
 
   const layout = useMemo(
@@ -173,21 +183,25 @@ export function Treemap({
   layoutRef.current = layout;
 
   const totalDrawn = prepared.items.reduce((acc, it) => acc + it.value, 0);
-  const pointerTile = pointer ? layout.tiles[pointer.i] : undefined;
+  const pointerTile = pointer ? layout.tiles.find((t) => t.id === pointer.id) : undefined;
   const sortedNodes = useMemo(() => [...prepared.items].sort((a, b) => b.value - a.value), [prepared]);
 
   const onMove = (e: PointerEvent<HTMLDivElement>) => {
     const p = localPoint(e, e.currentTarget);
-    const i = hitTile(layout.tiles, p.x, p.y);
-    if (i < 0) {
+    const tile = layout.tiles[hitTile(layout.tiles, p.x, p.y)];
+    if (!tile) {
       if (pointer) setPointer(null);
       return;
     }
-    setPointer({ i, x: p.x, y: p.y });
+    setPointer({ id: tile.id, x: p.x, y: p.y });
   };
 
-  const onClick = () => {
-    if (pointerTile && onSelect) onSelect(pointerTile.id);
+  // Hit-test on click too: touch input may never send a pointer move first.
+  const onClick = (e: MouseEvent<HTMLDivElement>) => {
+    if (!onSelect) return;
+    const p = localPoint(e, e.currentTarget);
+    const tile = layout.tiles[hitTile(layout.tiles, p.x, p.y)];
+    if (tile) onSelect(tile.id);
   };
 
   const exportCsv = () => {
@@ -219,7 +233,7 @@ export function Treemap({
       .join(", ")})`,
   };
   const scale = (
-    <span className="treemap-scale" aria-label={`Colour scale from ${lo} to ${hi}`}>
+    <span className="treemap-scale" role="img" aria-label={`Colour scale from ${lo} to ${hi}`}>
       <span>{lo}</span>
       <span className="treemap-scale__bar" style={scaleBar} />
       <span>{hi}</span>
@@ -256,7 +270,7 @@ export function Treemap({
       subtitle={subtitle}
       controls={
         <>
-          {scale}
+          {prepared.items.length > 0 && scale}
           {controls}
         </>
       }
@@ -299,7 +313,8 @@ export function Treemap({
               />
             )}
           </div>
-          <div className="treemap__sr">
+          {/* Focusable so keyboard users can reach the list; it reveals itself on focus. */}
+          <div className="treemap__sr" role="region" aria-label="Tile list" tabIndex={0}>
             <ul className="treemap__sr-list" aria-label="Tiles">
               {sortedNodes.map((n) => {
                 const text = `${n.label} — ${formatShare(totalDrawn > 0 ? n.value / totalDrawn : 0)}, ${formatChange(

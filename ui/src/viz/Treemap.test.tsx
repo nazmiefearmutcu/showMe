@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 // Explicit extension: on case-insensitive file systems "./Treemap" resolves to treemap.ts first.
 import { Treemap } from "./Treemap.tsx";
 import type { TreemapNode } from "./treemap";
@@ -29,7 +29,7 @@ describe("Treemap", () => {
 
   it("exposes the map as an image with a summary of the largest tile", () => {
     render(<Treemap nodes={HOLDINGS} />);
-    const host = screen.getByRole("img");
+    const host = screen.getByRole("img", { name: /^Treemap of/ });
     const label = host.getAttribute("aria-label") ?? "";
     expect(label).toContain("Treemap of 3 items");
     expect(label).toContain("largest AAPL");
@@ -84,5 +84,21 @@ describe("Treemap", () => {
   it("renders no tooltip until the pointer is over a tile", () => {
     render(<Treemap nodes={HOLDINGS} />);
     expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+});
+
+describe("Treemap keyboard and scale", () => {
+  it("makes the tile list reachable by keyboard and labels the colour scale as an image", () => {
+    render(<Treemap nodes={HOLDINGS} />);
+    const region = screen.getByRole("region", { name: "Tile list" });
+    expect(region.getAttribute("tabindex")).toBe("0");
+    expect(screen.getByRole("img", { name: "Colour scale from -3.00% to +3.00%" })).toBeTruthy();
+  });
+
+  it("lists tiles in size order, largest first", () => {
+    render(<Treemap nodes={HOLDINGS} />);
+    const items = within(screen.getByRole("list", { name: "Tiles" })).getAllByRole("listitem");
+    expect(items[0]?.textContent).toContain("AAPL");
+    expect(items[items.length - 1]?.textContent).toContain("XOM");
   });
 });

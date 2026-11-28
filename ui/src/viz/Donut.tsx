@@ -8,7 +8,7 @@
  * the effective number of holdings (10000 / HHI) and the top-3 share. Hover
  * lifts a slice in the ring and in the legend; click selects it.
  */
-import { useMemo, useState, type PointerEvent, type ReactNode } from "react";
+import { useMemo, useState, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import { useCanvas, localPoint } from "./useCanvas";
 import { useVizTheme, withAlpha, seriesColor, type VizTheme } from "./theme";
 import { setFont } from "./axes";
@@ -65,14 +65,19 @@ const HOLE_RATIO = 0.55;
 const LIFT_PX = 6;
 const TWO_PI = Math.PI * 2;
 
-/** Slices that can be drawn, largest first. Non-positive or non-finite values are left out. */
-function sortedValid(slices: readonly DonutSlice[]): DonutSlice[] {
-  return slices.filter((s) => isSizeable(s.value)).sort((a, b) => b.value - a.value);
+/**
+ * Slices that can be drawn. Non-positive or non-finite values are left out.
+ * Sorted largest first unless `sort` is false (the caller already ordered them).
+ */
+function sortedValid(slices: readonly DonutSlice[], sort = true): DonutSlice[] {
+  const valid = slices.filter((s) => isSizeable(s.value));
+  return sort ? valid.sort((a, b) => b.value - a.value) : valid;
 }
 
 /**
  * Keeps the largest `maxSlices - 1` slices and sums the rest into one "Other"
- * slice. Returns the slices unchanged (largest first) when they already fit.
+ * slice that always comes last, whatever its size. Returns the slices largest
+ * first when they already fit.
  */
 export function aggregateOther(slices: readonly DonutSlice[], maxSlices: number, otherLabel = "Other"): DonutSlice[] {
   const valid = sortedValid(slices);
@@ -84,9 +89,12 @@ export function aggregateOther(slices: readonly DonutSlice[], maxSlices: number,
   return [...head, { id: OTHER_ID, label: otherLabel, value: restTotal }];
 }
 
-/** Ring geometry: arcs from 12 o'clock clockwise, each share of the total. */
-export function donutArcs(slices: readonly DonutSlice[]): DonutArc[] {
-  const valid = sortedValid(slices);
+/**
+ * Ring geometry: arcs from 12 o'clock clockwise, each share of the total.
+ * Arcs follow the input order when `sort` is false, largest first otherwise.
+ */
+export function donutArcs(slices: readonly DonutSlice[], sort = true): DonutArc[] {
+  const valid = sortedValid(slices, sort);
   const total = valid.reduce((acc, s) => acc + s.value, 0);
   if (!(total > 0)) return [];
   let angle = -Math.PI / 2;
@@ -209,7 +217,7 @@ export function Donut({
   const dropped = slices.length - sortedValid(slices).length;
   const display = useMemo(() => {
     const kept = aggregateOther(slices, maxSlices);
-    const arcs = donutArcs(kept).map((a, i) => ({
+    const arcs = donutArcs(kept, false).map((a, i) => ({
       ...a,
       color: a.color ?? (a.id === OTHER_ID ? withAlpha(theme.text, 0.25) : seriesColor(theme, i)),
     }));
@@ -237,8 +245,12 @@ export function Donut({
     setPointer(null);
     setActive(-1);
   };
-  const onClick = () => {
-    if (hovered && onSelect) onSelect(hovered.id);
+  // Hit-test on click too: touch input may never send a pointer move first.
+  const onClick = (e: MouseEvent<HTMLDivElement>) => {
+    if (!onSelect) return;
+    const p = localPoint(e, e.currentTarget);
+    const arc = display.arcs[hitArc(display.arcs, donutGeometry(size), p.x, p.y)];
+    if (arc) onSelect(arc.id);
   };
 
   const exportCsv = () => {
@@ -272,7 +284,8 @@ export function Donut({
       </>
     ) : undefined;
 
-  const first = display.arcs[0];
+  // "Other" always sits last, so the largest named slice is the first one that is not Other.
+  const first = display.arcs.find((a) => a.id !== OTHER_ID) ?? display.arcs[0];
   const ariaLabel =
     `Allocation donut of ${display.arcs.length} ${display.arcs.length === 1 ? "slice" : "slices"}` +
     (first ? `; largest ${first.label} at ${formatShare(first.share)}` : "");
@@ -333,18 +346,23 @@ export function Donut({
                 </>
               );
               return (
+                // Focus highlights the slice like hover does, so the legend works from the keyboard.
                 <li
                   key={`${a.id}-${i}`}
                   className={`donut__row${highlight === i ? " is-active" : ""}`}
                   onMouseEnter={() => setActive(i)}
                   onMouseLeave={() => setActive(-1)}
+                  onFocus={() => setActive(i)}
+                  onBlur={() => setActive(-1)}
                 >
                   {onSelect ? (
                     <button type="button" onClick={() => onSelect(a.id)}>
                       {label}
                     </button>
                   ) : (
-                    <span className="donut__static">{label}</span>
+                    <span className="donut__static" tabIndex={0}>
+                      {label}
+                    </span>
                   )}
                 </li>
               );
