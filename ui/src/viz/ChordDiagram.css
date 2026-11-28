@@ -1,0 +1,9 @@
+/* Chord diagram: arcs and ribbons are hit-tested in code, so the host keeps the default pointer. */
+.viz-chord {
+  cursor: default;
+  outline: none;
+}
+
+.viz-chord:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--accent, #7c7aff);
+}
