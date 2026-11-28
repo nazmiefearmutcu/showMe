@@ -1,0 +1,62 @@
+/* showMe viz kit — matrix heatmap and histogram extras (shared by both components). */
+
+/* Screen-reader-only text and tables: every canvas chart mirrors its data for assistive tech. */
+.viz-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.viz-heat,
+.viz-hist {
+  outline: none;
+  cursor: crosshair;
+}
+
+.viz-heat:focus-visible,
+.viz-hist:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--accent, #7c7aff);
+}
+
+/* Footer distribution statistics row (n, mean, std, skew, kurtosis). */
+.viz-stats {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-mute);
+}
+
+.viz-stat b {
+  font-weight: 500;
+  opacity: 0.7;
+  margin-right: 4px;
+}
+
+/* Colour scale for matrix heatmaps: a CSS gradient in the footer, labelled at both ends. */
+.viz-heat-legend {
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 360px;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 10.5px;
+  color: var(--text-mute);
+}
+
+.viz-heat-legend__bar {
+  flex: 1;
+  height: 8px;
+  min-width: 80px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+}
