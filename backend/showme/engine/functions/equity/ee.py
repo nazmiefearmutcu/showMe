@@ -1,14 +1,66 @@
-"""EE — Earnings & Estimates."""
+"""EE — Earnings & Estimates, read from Awareness first.
+
+Reported history comes from ``GET /v1/markets/earnings/history/{symbol}``. While that endpoint
+is not deployed (HTTP 404) the reported dates come from the filing index instead: 8-K item 2.02
+filings for US symbols, KAP financial reports (form FR) for Borsa Istanbul symbols. Filings carry
+no EPS, so no EPS is invented on that path. The next report date comes from the Awareness
+corporate calendar; for ``.IS`` symbols it is a KAP deadline, not a confirmed report day.
+
+Finnhub and yfinance are optional supplements. They only fill a missing consensus EPS estimate on
+a reported row, every filled value names its source, and a failing supplement is a warning.
+"""
 
 from __future__ import annotations
 
 import asyncio
-from datetime import date
+from datetime import timedelta
 from typing import Any
+from urllib.parse import quote
 
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import AssetClass, Instrument
+from showme.engine.data_sources.awareness import AwarenessResponse, AwarenessUnavailable
+from showme.engine.functions.calendar._common import (
+    client_for,
+    data_meta,
+    iso_day,
+    parse_day,
+    parse_int,
+    provenance_metadata,
+    unavailable_result,
+    utc_today,
+)
 from showme.engine.functions.equity._common import date_label, finite, frame_rows
+
+_KAP_SUFFIX = ".IS"
+_CALENDAR_WINDOW_DAYS = 120
+_FILINGS_LOOKBACK_DAYS = 400
+_QUARTER_END_TO_REPORT_MAX_DAYS = 75
+_REPORT_DAY_TOLERANCE_DAYS = 3
+_TIME_OF_DAY = {"bmo": "bmo", "pre-market": "bmo", "premarket": "bmo", "amc": "amc", "after-hours": "amc", "afterhours": "amc"}
+
+_SRC_HISTORY = "awareness:earnings_history"
+_SRC_FILINGS = "awareness:filings"
+_SRC_CALENDAR = "awareness:corporate"
+
+_METHODOLOGY = (
+    "Reported rows come from the Awareness earnings history (newest first). Until that endpoint is "
+    "deployed, reported dates come from the Awareness filing index: 8-K item 2.02 filings for US "
+    "symbols and KAP financial reports (FR) for Borsa Istanbul symbols; those rows carry no EPS. "
+    "next_report is the earliest upcoming row of the Awareness corporate calendar; for .IS symbols "
+    "date_kind=deadline marks the legal KAP filing deadline, not a confirmed report day. Finnhub and "
+    "yfinance only fill a missing consensus estimate: a row takes a supplement estimate when its "
+    "quarter-end (Finnhub, report 0-75 days after the period end) or its report date (yfinance, within "
+    "3 days) matches. Every filled value is named in value_sources. Nothing is modelled or invented."
+)
+
+_FIELD_DICTIONARY = {
+    "eps_actual": "Reported EPS (Awareness earnings history only).",
+    "eps_estimate": "Consensus EPS before the report: Awareness first, else a labelled Finnhub or yfinance supplement.",
+    "eps_surprise_pct": "Provider surprise percent, or (actual - estimate) / abs(estimate) * 100 when computed.",
+    "value_sources": "Source of each filled value, keyed by field name.",
+    "date_kind": "report_date (confirmed by provider) or deadline (KAP legal filing deadline).",
+}
 
 
 @FunctionRegistry.register
@@ -17,16 +69,15 @@ class EEFunction(BaseFunction):
     name = "Earnings & Estimates"
     asset_classes = (AssetClass.EQUITY,)
     category = "equity"
-    description = "Historical earnings (actual vs consensus) + surprise % + next report date."
+    description = (
+        "Reported earnings history and next report date from the Awareness service (filing index "
+        "fallback); Finnhub and yfinance only supplement consensus estimates, labelled per value."
+    )
 
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
         if instrument is None:
             raise ValueError("EE requires instrument")
-        history = int(params.get("history", 8))
-        # Default-polarity flip (2026-09-08): EE pulls live earnings by
-        # default. ``reference=true`` used to serve an invented FY-quarter
-        # template; that is never shown as data (DATA POLICY). It now returns
-        # an explicit empty state with no figures.
+        # Default-polarity flip (2026-09-08): ``reference=true`` never serves invented figures.
         if _truthy(params.get("reference")):
             return FunctionResult(
                 code=self.code,
@@ -38,82 +89,127 @@ class EEFunction(BaseFunction):
                 ],
                 metadata={"live": False, "data_mode": "empty"},
             )
+
+        history = parse_int(params.get("history"), default=8, floor=1, ceiling=40)
+        symbol = str(instrument.symbol or "").strip().upper()
+        today = utc_today()
         warnings: list[str] = []
-        sources: list[str] = []
-        finnhub_data = None
-        try:
-            if self.deps.finnhub:
-                finnhub_data = await asyncio.wait_for(
-                    self.deps.finnhub._get("/stock/earnings", symbol=instrument.symbol),
-                    timeout=float(params.get("finnhub_timeout", 8)),
-                )
-        except Exception as e:
-            warnings.append(f"finnhub: {str(e) or type(e).__name__}")
-        yf_data = None
-        try:
-            if self.deps.yfinance:
-                from showme.engine.core.base_data_source import DataKind, DataRequest
-                yf_data = await asyncio.wait_for(
-                    self.deps.yfinance.fetch(DataRequest(
-                        kind=DataKind.EVENTS, instrument=instrument,
-                    )),
-                    timeout=float(params.get("yfinance_timeout", 8)),
-                )
-        except Exception as e:
-            warnings.append(f"yfinance: {str(e) or type(e).__name__}")
-        candidate_rows = _earnings_rows(instrument.symbol, finnhub_data, yf_data, history + 4)
-        # Honesty (EE#3/EE#4): the placeholder is decided by whether any real
-        # provider row exists. Provider errors are never cleared, and a
-        # provider is listed in ``sources`` only once it has returned rows.
-        placeholder = all(r.get("source_mode") == _UNAVAILABLE_MODE for r in candidate_rows)
-        # A provider is listed only when it contributed rows. A Finnhub payload
-        # that is not a row list (e.g. a bare object) contributes none.
-        if any(r.get("source_mode") == "finnhub_earnings" for r in candidate_rows):
-            sources.append("finnhub")
-        if _yf_has_data(yf_data):
-            sources.append("yfinance")
-        reported_rows, table_next = _split_upcoming(candidate_rows, date.today())
-        reported_rows = reported_rows[:history]
-        next_report = _reconcile_next_report(
-            instrument.symbol, table_next, yf_data, date.today(), warnings
-        )
-        if placeholder:
-            # The placeholder row carries no figures, so no model is named as
-            # a source (provenance: nothing modelled is served as data).
-            # Honesty (2026-09-08): never wipe provider errors on the
-            # fallback — the placeholder row must be visibly labelled, not
-            # passed off as reported figures.
+        responses: list[AwarenessResponse] = []
+
+        calendar_call = _aw_call(self, "/calendar/corporate", {
+            "types": "earnings",
+            "symbols": symbol,
+            "from": iso_day(today),
+            "to": iso_day(today + timedelta(days=_CALENDAR_WINDOW_DAYS)),
+        })
+        history_call = _aw_call(self, f"/earnings/history/{quote(symbol, safe='')}")
+        (cal_resp, cal_err, _), (hist_resp, hist_err, hist_status) = await asyncio.gather(calendar_call, history_call)
+
+        rows: list[dict[str, Any]] = []
+        history_source: str | None = None
+        endpoint_state = "answered"
+        fil_resp: AwarenessResponse | None = None
+        fil_err: str | None = None
+
+        if hist_resp is not None:
+            responses.append(hist_resp)
+            history_source = _SRC_HISTORY
+            if isinstance(hist_resp.data, list):
+                rows = [_history_row(item, symbol) for item in hist_resp.data if isinstance(item, dict)]
+            else:
+                warnings.append("earnings history: awareness returned an unexpected payload")
+        elif hist_status == 404:
+            endpoint_state = "not_deployed"
             warnings.append(
-                "No earnings history from any provider; rows are labelled "
-                "unavailable rather than reported figures."
+                "earnings history endpoint is not deployed yet (HTTP 404): reported dates come from the "
+                "Awareness filing index and carry no EPS"
             )
-        metadata = (
-            {"live": False, "fallback": True, "data_mode": "provider_unavailable"}
-            if placeholder
-            else {
-                "live": True,
-                "data_mode": "live_official" if "finnhub" in sources else "live_yfinance",
-            }
-        )
+            forms = "FR" if symbol.endswith(_KAP_SUFFIX) else "8-K"
+            fil_resp, fil_err, _ = await _aw_call(self, "/filings", {
+                "symbols": symbol,
+                "forms": forms,
+                "days": _FILINGS_LOOKBACK_DAYS,
+                "limit": 200,
+            })
+            if fil_resp is not None:
+                responses.append(fil_resp)
+                history_source = _SRC_FILINGS
+                rows = _filing_history_rows(fil_resp.data, symbol, today)
+            else:
+                warnings.append(f"filings: {fil_err}")
+        else:
+            endpoint_state = "error"
+            warnings.append(f"earnings history: {hist_err}")
+
+        if cal_resp is None and hist_resp is None and fil_resp is None:
+            return unavailable_result(
+                self.code, instrument,
+                cal_err or hist_err or fil_err or "awareness returned no response",
+                extra={"symbol": symbol},
+            )
+
+        next_report = None
+        if cal_resp is not None:
+            responses.append(cal_resp)
+            next_report = _next_report(cal_resp.data, symbol, today)
+        else:
+            warnings.append(f"corporate calendar: {cal_err}")
+
+        rows = [row for row in rows if _is_reported(row["date"], today)]
+        rows.sort(key=lambda row: row["date"], reverse=True)
+        rows = rows[:history]
+
+        supplement_sources: list[str] = []
+        if rows and any(row["estimate"] is None for row in rows):
+            await _supplement_estimates(self, instrument, rows, params, warnings, supplement_sources)
+
+        sources: list[str] = []
+        if cal_resp is not None:
+            sources.append(_SRC_CALENDAR)
+        if history_source:
+            sources.append(history_source)
+        sources.extend(s for s in supplement_sources if s not in sources)
+
+        reason = None
+        if not rows and next_report is None:
+            reason = f"No reported earnings or upcoming report for {symbol} in Awareness."
+        status = "ok" if (rows or next_report) else "empty"
+
+        data = {
+            "status": status,
+            "symbol": symbol,
+            "rows": rows,
+            "count": len(rows),
+            "next_report": next_report,
+            "history_source": history_source,
+            "earnings_history_endpoint": endpoint_state,
+            "supplement_sources": supplement_sources,
+            "reason": reason,
+            "meta": data_meta(responses),
+            "methodology": _METHODOLOGY,
+            "field_dictionary": _FIELD_DICTIONARY,
+        }
         return FunctionResult(
-            code=self.code, instrument=instrument,
-            data={
-                "status": "provider_unavailable" if placeholder else "ok",
-                "rows": reported_rows,
-                "next_report": next_report,
-                "earnings": (finnhub_data or [])[:history] if isinstance(finnhub_data, list) else [],
-                "calendar": (yf_data or {}).get("calendar") if yf_data else None,
-                "earnings_dates": (yf_data or {}).get("earnings_dates") if yf_data else None,
-                "methodology": "EE merges Finnhub historical earnings with Yahoo earnings-date tables. Visible rows show actual EPS, consensus/estimate EPS, surprise percent, and source mode when available.",
-                "field_dictionary": {
-                    "actual": "Reported EPS.",
-                    "estimate": "Consensus EPS estimate before report.",
-                    "surprisePercent": "(actual - estimate) / abs(estimate) * 100.",
-                    "next_report": "Next known earnings date or provider calendar item.",
-                },
-            },
-            sources=sources, warnings=warnings, metadata=metadata,
+            code=self.code,
+            instrument=instrument,
+            data=data,
+            sources=sources or ["no_live_source"],
+            warnings=warnings,
+            metadata=provenance_metadata(
+                responses,
+                provider_errors=warnings,
+                extra={"symbol": symbol, "history_source": history_source,
+                       "earnings_history_endpoint": endpoint_state},
+            ),
         )
+
+
+async def _aw_call(fn: Any, path: str, params: dict[str, Any] | None = None) -> tuple[AwarenessResponse | None, str | None, int | None]:
+    """``(response, None, None)`` or ``(None, reason, http_status)``. Never raises."""
+    try:
+        return await client_for(fn).get(path, params or {}), None, None
+    except AwarenessUnavailable as exc:
+        return None, exc.reason, exc.status_code
 
 
 def _truthy(value: Any) -> bool:
@@ -122,117 +218,256 @@ def _truthy(value: Any) -> bool:
     return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
-def _parse_period_date(period: Any) -> date | None:
-    text = str(period or "")[:10]
-    try:
-        return date.fromisoformat(text)
-    except ValueError:
-        return None
+def _is_reported(day: str | None, today: Any) -> bool:
+    """A history row counts only once its date has passed; a future-dated row is not a reported quarter."""
+    when = parse_day(day)
+    return when is not None and when <= today
 
 
-_UNAVAILABLE_MODE = "earnings_calendar_unavailable"
+def _provider_names(sources: Any) -> list[str]:
+    out: list[str] = []
+    for item in sources or []:
+        name = item.get("provider") if isinstance(item, dict) else item
+        text = str(name or "").strip()
+        if text and text not in out:
+            out.append(text)
+    return out
 
 
-def _yf_has_data(yf_data: Any) -> bool:
-    """True only when the yfinance leg returned a calendar or earnings table."""
-    if not isinstance(yf_data, dict):
-        return False
-    calendar = yf_data.get("calendar")
-    if isinstance(calendar, dict) and calendar:
-        return True
-    return bool(frame_rows(yf_data.get("earnings_dates"), limit=1))
-
-
-def _calendar_next_date(yf_data: Any, today: date) -> date | None:
-    """Earliest forward date in the yfinance calendar's ``Earnings Date``."""
-    if not isinstance(yf_data, dict) or not isinstance(yf_data.get("calendar"), dict):
-        return None
-    raw = yf_data["calendar"].get("Earnings Date")
-    if raw is None:
-        return None
-    values = raw if isinstance(raw, (list, tuple)) else [raw]
-    upcoming = [
-        when for when in (_parse_period_date(date_label(v)) for v in values)
-        if when is not None and when > today
-    ]
-    return min(upcoming) if upcoming else None
-
-
-def _reconcile_next_report(
-    symbol: str,
-    table_next: dict[str, Any] | None,
-    yf_data: Any,
-    today: date,
-    warnings: list[str],
-) -> dict[str, Any] | None:
-    """One next-report date, with its source.
-
-    The yfinance calendar's forward ``Earnings Date`` is the reconciled date
-    when present; the earnings-dates or Finnhub upcoming row supplies the
-    estimate only when both name the same day. A disagreement is a warning,
-    never a silently chosen date.
-    """
-    cal_day = _calendar_next_date(yf_data, today)
-    if cal_day is None:
-        return table_next
-    estimate = None
-    if table_next is not None:
-        if table_next.get("date") == cal_day.isoformat():
-            estimate = table_next.get("estimate")
-        else:
-            warnings.append(
-                f"yfinance calendar next report {cal_day.isoformat()} differs from "
-                f"the {table_next.get('source')} date {table_next.get('date')}; "
-                "showing the calendar date."
-            )
+def _history_row(item: dict[str, Any], symbol: str) -> dict[str, Any]:
+    """One planned ``/earnings/history`` row, mapped to the EE grid shape."""
+    day = str(item.get("date") or "")[:10] or None
+    actual = finite(item.get("eps_actual"))
+    estimate = finite(item.get("eps_estimate"))
+    surprise = finite(item.get("eps_surprise_pct"))
+    value_sources: dict[str, str] = {}
+    if actual is not None:
+        value_sources["eps_actual"] = _SRC_HISTORY
+    if estimate is not None:
+        value_sources["eps_estimate"] = _SRC_HISTORY
+    if surprise is not None:
+        value_sources["eps_surprise_pct"] = _SRC_HISTORY
+    if surprise is None and actual is not None and estimate not in (None, 0):
+        surprise = (actual - estimate) / abs(estimate) * 100
+        value_sources["eps_surprise_pct"] = "computed"
+    fiscal = item.get("fiscal_period")
     return {
         "symbol": symbol,
-        "date": cal_day.isoformat(),
+        "period": fiscal or day,
+        "date": day,
+        "reported_at": item.get("reported_at"),
+        "time_of_day": _TIME_OF_DAY.get(str(item.get("time_of_day") or "").strip().lower(), "unknown"),
+        "fiscal_period": fiscal,
+        "actual": actual,
         "estimate": estimate,
-        "actual": None,
-        "source_mode": "yfinance_calendar",
-        "source": "yfinance_calendar",
-        "status": "scheduled",
+        "surprisePercent": surprise,
+        "revenue_actual": finite(item.get("revenue_actual")),
+        "revenue_estimate": finite(item.get("revenue_estimate")),
+        "sec_url": item.get("sec_url"),
+        "sources": _provider_names(item.get("sources")) or [_SRC_HISTORY],
+        "value_sources": value_sources,
+        "source_mode": "awareness_earnings_history",
     }
 
 
-def _split_upcoming(rows: list[dict[str, Any]], today: date) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
-    """Separate the not-yet-reported quarter from the reported history.
-
-    A row with no actual EPS whose period lies after ``today`` is the next
-    scheduled report: it is surfaced as ``next_report`` and kept out of the
-    reported rows, so "last actual" can never read an unreported quarter.
-    """
-    reported: list[dict[str, Any]] = []
-    upcoming: list[tuple[date, dict[str, Any]]] = []
-    for row in rows:
-        when = _parse_period_date(row.get("period") or row.get("date"))
-        if row.get("actual") is None and when is not None and when > today:
-            upcoming.append((when, row))
+def _filing_history_rows(items: Any, symbol: str, today: Any) -> list[dict[str, Any]]:
+    """Reported dates from the filing index. US: 8-K item 2.02. KAP (.IS): financial reports, form FR."""
+    if not isinstance(items, list):
+        return []
+    kap = symbol.endswith(_KAP_SUFFIX)
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        fields = item.get("fields") or {}
+        form = str(fields.get("form") or "")
+        day = parse_day(item.get("date"))
+        if day is None or day > today:
+            continue
+        if kap:
+            if form != "FR":
+                continue
+            source_mode = "awareness_kap_financial_report"
         else:
-            reported.append(row)
+            if not form.startswith("8-K"):
+                continue
+            codes = {str(i.get("code")) for i in (fields.get("items") or []) if isinstance(i, dict) and i.get("code")}
+            if "2.02" not in codes:
+                continue
+            source_mode = "awareness_filing_8k_2_02"
+        key = str(fields.get("accession") or f"{day.isoformat()}|{fields.get('url')}")
+        if key in seen:
+            continue
+        seen.add(key)
+        rows.append({
+            "symbol": symbol,
+            "period": day.isoformat(),
+            "date": day.isoformat(),
+            "reported_at": day.isoformat(),
+            "time_of_day": "unknown",
+            "fiscal_period": None,
+            "actual": None,
+            "estimate": None,
+            "surprisePercent": None,
+            "revenue_actual": None,
+            "revenue_estimate": None,
+            "sec_url": fields.get("url"),
+            "sources": [_SRC_FILINGS],
+            "value_sources": {},
+            "source_mode": source_mode,
+        })
+    rows.sort(key=lambda row: row["date"], reverse=True)
+    return rows
+
+
+def _next_report(items: Any, symbol: str, today: Any) -> dict[str, Any] | None:
+    if not isinstance(items, list):
+        return None
+    upcoming: list[tuple[Any, dict[str, Any]]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("symbol") or symbol).strip().upper() != symbol:
+            continue
+        when = parse_day(item.get("date"))
+        if when is None or when < today:
+            continue
+        upcoming.append((when, item))
     if not upcoming:
-        return reported, None
-    when, row = min(upcoming, key=lambda item: item[0])
-    next_report = {
-        "symbol": row.get("symbol"),
+        return None
+    when, item = min(upcoming, key=lambda pair: pair[0])
+    fields = item.get("fields") or {}
+    kap = fields.get("source_kind") == "kap_expected_report"
+    return {
+        "symbol": symbol,
         "date": when.isoformat(),
-        "estimate": row.get("estimate"),
+        "time_of_day": _TIME_OF_DAY.get(str(item.get("time_of_day") or "").strip().lower(), "unknown"),
+        "estimate": finite(fields.get("eps_estimate")),
         "actual": None,
-        "source_mode": row.get("source_mode"),
-        "source": row.get("source_mode"),
-        "status": "scheduled",
+        "fiscal_quarter": fields.get("fiscal_quarter") or fields.get("period"),
+        "date_kind": "deadline" if kap else "report_date",
+        "status": "estimated" if kap else str(item.get("status") or "scheduled"),
+        "source_mode": "awareness_kap_deadline" if kap else "awareness_corporate_calendar",
+        "source": _SRC_CALENDAR,
     }
-    return reported, next_report
+
+
+async def _supplement_estimates(
+    fn: Any,
+    instrument: Instrument,
+    rows: list[dict[str, Any]],
+    params: dict[str, Any],
+    warnings: list[str],
+    supplement_sources: list[str],
+) -> None:
+    """Fill missing consensus estimates from Finnhub, then yfinance. Only estimates are taken."""
+    deps = getattr(fn, "deps", None)
+    finnhub = getattr(deps, "finnhub", None)
+    if finnhub is not None:
+        points, warning = await _finnhub_points(finnhub, instrument.symbol, float(params.get("finnhub_timeout", 8)))
+        if warning:
+            warnings.append(warning)
+        elif _fill_estimates(rows, points, "finnhub", _match_quarter_end):
+            supplement_sources.append("finnhub")
+    yfinance = getattr(deps, "yfinance", None)
+    if yfinance is not None and any(row["estimate"] is None for row in rows):
+        points, warning = await _yfinance_points(yfinance, instrument, float(params.get("yfinance_timeout", 8)))
+        if warning:
+            warnings.append(warning)
+        elif _fill_estimates(rows, points, "yfinance", _match_report_day):
+            supplement_sources.append("yfinance")
+
+
+async def _finnhub_points(client: Any, symbol: str, timeout: float) -> tuple[list[tuple[Any, float]], str | None]:
+    try:
+        payload = await asyncio.wait_for(client._get("/stock/earnings", symbol=symbol), timeout=timeout)
+    except asyncio.TimeoutError:
+        return [], f"finnhub: timed out after {timeout:.0f}s"
+    except Exception as exc:  # noqa: BLE001 - supplement only; surfaced as a warning
+        return [], f"finnhub: {str(exc) or type(exc).__name__}"
+    if not isinstance(payload, list):
+        return [], "finnhub: unexpected payload (no earnings rows)"
+    points: list[tuple[Any, float]] = []
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        when = parse_day(item.get("period"))
+        estimate = finite(item.get("estimate"))
+        if when is not None and estimate is not None:
+            points.append((when, estimate))
+    return points, None
+
+
+async def _yfinance_points(client: Any, instrument: Instrument, timeout: float) -> tuple[list[tuple[Any, float]], str | None]:
+    from showme.engine.core.base_data_source import DataKind, DataRequest
+
+    try:
+        payload = await asyncio.wait_for(
+            client.fetch(DataRequest(kind=DataKind.EVENTS, instrument=instrument)),
+            timeout=timeout,
+        )
+    except asyncio.TimeoutError:
+        return [], f"yfinance: timed out after {timeout:.0f}s"
+    except Exception as exc:  # noqa: BLE001 - supplement only; surfaced as a warning
+        return [], f"yfinance: {str(exc) or type(exc).__name__}"
+    frame = payload.get("earnings_dates") if isinstance(payload, dict) else None
+    points: list[tuple[Any, float]] = []
+    for item in frame_rows(frame, limit=40):
+        when = parse_day(date_label(item.get("Earnings Date") or item.get("index") or item.get("date")))
+        estimate = finite(item.get("EPS Estimate") or item.get("epsEstimate") or item.get("estimate"))
+        if when is not None and estimate is not None:
+            points.append((when, estimate))
+    return points, None
+
+
+def _match_quarter_end(report_day: Any, points: list[tuple[Any, float]]) -> float | None:
+    """Finnhub periods are quarter ends: the report follows the period end by 0-75 days (nearest wins)."""
+    best: tuple[int, float] | None = None
+    for period_day, value in points:
+        gap = (report_day - period_day).days
+        if 0 <= gap <= _QUARTER_END_TO_REPORT_MAX_DAYS and (best is None or gap < best[0]):
+            best = (gap, value)
+    return best[1] if best else None
+
+
+def _match_report_day(report_day: Any, points: list[tuple[Any, float]]) -> float | None:
+    """yfinance earnings dates are report days: match within a few days (nearest wins)."""
+    best: tuple[int, float] | None = None
+    for report_point, value in points:
+        gap = abs((report_day - report_point).days)
+        if gap <= _REPORT_DAY_TOLERANCE_DAYS and (best is None or gap < best[0]):
+            best = (gap, value)
+    return best[1] if best else None
+
+
+def _fill_estimates(rows: list[dict[str, Any]], points: list[tuple[Any, float]], source: str, match: Any) -> int:
+    """Fill ``estimate`` where Awareness had none. Returns how many rows were filled."""
+    if not points:
+        return 0
+    filled = 0
+    for row in rows:
+        if row["estimate"] is not None:
+            continue
+        report_day = parse_day(row["date"])
+        if report_day is None:
+            continue
+        estimate = match(report_day, points)
+        if estimate is None:
+            continue
+        row["estimate"] = estimate
+        row["value_sources"]["eps_estimate"] = source
+        if row["surprisePercent"] is None and row["actual"] is not None and estimate != 0:
+            row["surprisePercent"] = (row["actual"] - estimate) / abs(estimate) * 100
+            row["value_sources"]["eps_surprise_pct"] = f"computed from {source} estimate"
+        filled += 1
+    return filled
 
 
 def _reference_empty(instrument: Instrument) -> dict[str, Any]:
     return {
         "status": "empty",
         "rows": [],
-        "earnings": [],
-        "calendar": None,
-        "earnings_dates": None,
         "next_report": None,
         "methodology": (
             "Reference mode is kept for layout only and carries no earnings figures. "
@@ -242,49 +477,3 @@ def _reference_empty(instrument: Instrument) -> dict[str, Any]:
         "symbol": instrument.symbol,
         "next_actions": ["Switch MODE to live", "Pick another ticker"],
     }
-
-
-def _earnings_rows(symbol: str, finnhub_data: Any, yf_data: Any, history: int) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    if isinstance(finnhub_data, list):
-        for item in finnhub_data[:history]:
-            actual = finite(item.get("actual"))
-            estimate = finite(item.get("estimate"))
-            surprise = finite(item.get("surprisePercent"))
-            if surprise is None and actual is not None and estimate not in (None, 0):
-                surprise = (actual - estimate) / abs(estimate) * 100
-            rows.append({
-                "symbol": symbol,
-                "period": item.get("period") or item.get("quarter") or item.get("date"),
-                "date": item.get("period") or item.get("date"),
-                "actual": actual,
-                "estimate": estimate,
-                "surprisePercent": surprise,
-                "source_mode": "finnhub_earnings",
-            })
-    if not rows and yf_data:
-        for item in frame_rows((yf_data or {}).get("earnings_dates"), limit=history):
-            actual = finite(item.get("Reported EPS") or item.get("reportedEPS") or item.get("actual"))
-            estimate = finite(item.get("EPS Estimate") or item.get("epsEstimate") or item.get("estimate"))
-            # HNT-02 fix: the Yahoo ``Surprise(%)`` column is already in
-            # percent units. The old |v| <= 1 → *100 heuristic multiplied
-            # routine sub-1% EPS surprises by 100 (a %0.67 beat rendered as
-            # %67). The value is used exactly as the provider reports it.
-            surprise = finite(item.get("Surprise(%)") or item.get("surprisePercent"))
-            rows.append({
-                "symbol": symbol,
-                "period": date_label(item.get("Earnings Date") or item.get("index") or item.get("date")),
-                "date": date_label(item.get("Earnings Date") or item.get("index") or item.get("date")),
-                "actual": actual,
-                "estimate": estimate,
-                "surprisePercent": surprise,
-                "source_mode": "yfinance_earnings_dates",
-            })
-    return rows[:history] or [{
-        "symbol": symbol,
-        "period": "provider_unavailable",
-        "actual": None,
-        "estimate": None,
-        "surprisePercent": None,
-        "source_mode": "earnings_calendar_unavailable",
-    }]
