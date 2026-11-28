@@ -9,9 +9,9 @@
  * distance from mid in basis points.
  */
 import { useCallback, useMemo, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { decimalsForStep, niceDomain } from "./format";
+import { decimalsForStep } from "./format";
 import { drawCrosshairX, drawValueAxis, plotRect, setFont, type Rect } from "./axes";
-import { valueScale, type ValueScale } from "./ticks";
+import { niceDomain, valueScale, type ValueScale } from "./ticks";
 import {
   autoRangePct,
   bestAsk,
