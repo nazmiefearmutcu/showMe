@@ -118,14 +118,24 @@ def test_mars_default_is_live_and_failure_is_labelled():
     assert result.warnings
 
 
-def test_ee_default_failure_is_labelled_placeholder():
+def test_ee_default_failure_is_provider_unavailable():
+    # EE reads Awareness first: with Awareness down there is no figure and no placeholder row.
     from showme.engine.functions.equity.ee import EEFunction
-    result = _run(EEFunction(FunctionDeps()).execute(instrument=EQ))
-    assert result.warnings, "placeholder earnings row must be flagged"
+    from showme.engine.data_sources.awareness import AwarenessUnavailable
+
+    class _Down:
+        async def get(self, path, params=None):
+            raise AwarenessUnavailable("awareness service is not running")
+
+    fn = EEFunction(FunctionDeps())
+    fn._awareness = _Down()
+    result = _run(fn.execute(instrument=EQ))
+    assert result.data["status"] == "provider_unavailable"
+    assert result.data["rows"] == []
+    assert result.sources == ["no_live_source"]
     assert result.metadata.get("fallback") is True
     assert result.metadata.get("live") is False
-    rows = result.data["rows"]
-    assert rows and rows[0]["source_mode"] == "earnings_calendar_unavailable"
+    assert result.warnings
 
 
 def test_litm_default_failure_is_provider_unavailable():
@@ -237,39 +247,37 @@ def test_mars_default_live_with_mocked_provider():
     assert result.data["factor_loadings"]
 
 
-def test_ee_default_live_with_mocked_provider():
+def test_ee_default_live_with_mocked_awareness():
     from showme.engine.functions.equity.ee import EEFunction
+    from showme.engine.data_sources.awareness import AwarenessResponse
 
-    class _Finnhub:
-        async def _get(self, path: str, **kwargs: Any):
-            return [
-                {"period": "2026-Q2", "actual": 1.5, "estimate": 1.4, "surprisePercent": 7.1},
-                {"period": "2026-Q1", "actual": 1.3, "estimate": 1.35, "surprisePercent": -3.7},
-            ]
+    class _Aw:
+        async def get(self, path, params=None):
+            if path.startswith("/earnings/history/"):
+                data = [{"date": "2026-01-29", "eps_actual": 2.1, "eps_estimate": 1.99,
+                         "sources": [{"provider": "corp.nasdaq"}]}]
+            else:
+                data = []
+            return AwarenessResponse(data=data, meta={"providers": [{"provider": "corp.nasdaq", "status": "ok"}]})
 
-    result = _run(EEFunction(FunctionDeps(finnhub=_Finnhub())).execute(instrument=EQ))
+    fn = EEFunction(FunctionDeps())
+    fn._awareness = _Aw()
+    result = _run(fn.execute(instrument=EQ))
     assert result.metadata.get("live") is True
-    assert "finnhub" in result.sources
-    assert result.data["rows"][0]["actual"] == 1.5
+    assert "awareness:earnings_history" in result.sources
+    assert result.data["rows"][0]["actual"] == 2.1
 
 
-def test_ee_small_yahoo_surprise_is_not_inflated_100x():
-    """HNT-02: the Yahoo ``Surprise(%)`` column is already in percent units.
-    The old |v| <= 1 → *100 heuristic turned a routine %0.67 EPS beat into
-    %67; the value must now pass through exactly as reported."""
-    from showme.engine.functions.equity.ee import _earnings_rows
+def test_ee_computed_surprise_is_not_inflated_100x():
+    """HNT-02 carried forward: a routine sub-1% EPS beat must stay sub-1%, never x100."""
+    from showme.engine.functions.equity.ee import _fill_estimates, _match_report_day
+    from datetime import date
 
-    frame = pd.DataFrame({
-        "Earnings Date": ["2026-06-30", "2026-03-31"],
-        "EPS Estimate": [1.50, 1.40],
-        "Reported EPS": [1.51, 1.35],
-        "Surprise(%)": [0.67, -3.57],
-    })
-    rows = _earnings_rows("AAPL", None, {"earnings_dates": frame}, 8)
-    assert rows, "earnings_dates rows must be consumed"
-    by_period = {row["period"]: row for row in rows}
-    assert by_period["2026-06-30"]["surprisePercent"] == pytest.approx(0.67)
-    assert by_period["2026-03-31"]["surprisePercent"] == pytest.approx(-3.57)
+    rows = [{"date": "2026-06-30", "estimate": None, "actual": 1.51, "surprisePercent": None,
+             "value_sources": {}}]
+    filled = _fill_estimates(rows, [(date(2026, 6, 30), 1.50)], "yfinance", _match_report_day)
+    assert filled == 1
+    assert abs(rows[0]["surprisePercent"] - 0.6667) < 0.01, rows[0]["surprisePercent"]
 
 
 def test_appl_default_live_with_mocked_provider():
