@@ -50,7 +50,7 @@ const baseStatus = {
   ok: true,
   mode: "secondary",
   primary: false,
-  transport: "http",
+  transport: "awareness",
   health: {
     metrics: { total_events: 2, newest_fetched_at: new Date().toISOString() },
     sources: [
@@ -264,11 +264,11 @@ describe("INSTANT terminal-grade", () => {
   });
 
   it("distinguishes connected-but-empty speedups from an absent field", async () => {
-    // transport=http (connected) AND speedups present-but-empty → honest
+    // transport=awareness (connected) AND speedups present-but-empty → honest
     // "live feed connected · no active optimizations reported" caption.
     vi.spyOn(instant, "fetchInstantStatus").mockResolvedValue({
       ...baseStatus,
-      transport: "http",
+      transport: "awareness",
       performance: { speedups: [] },
     } as unknown as instant.InstantStatus);
     vi.spyOn(instant, "fetchInstantEvents").mockResolvedValue({ events: [] } as never);

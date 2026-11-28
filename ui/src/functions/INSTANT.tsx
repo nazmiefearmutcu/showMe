@@ -21,9 +21,7 @@ import {
   type InstantSourceHealth,
   type InstantStatus,
 } from "@/lib/instant";
-import { fetchXInstantEvents } from "@/lib/xai";
 import { toast } from "@/lib/toast";
-import { useXInjectStore } from "@/lib/xinject";
 import { readTimezone as readTz } from "@/lib/timezone";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import type { FunctionPaneProps } from "./registry-types";
@@ -41,7 +39,6 @@ const KNOWN_SPEEDUPS: Array<{ name: string; impact: string }> = [
 
 export function INSTANTPane({ code }: FunctionPaneProps) {
   const [events, setEvents] = useState<InstantEvent[]>([]);
-  const [xEvents, setXEvents] = useState<InstantEvent[]>([]);
   const [status, setStatus] = useState<InstantStatus | null>(null);
   const [state, setState] = useState<LoadState>("idle");
   const [error, setError] = useState<string | null>(null);
@@ -80,21 +77,6 @@ export function INSTANTPane({ code }: FunctionPaneProps) {
   const [sourceFilter, setSourceFilter] = useState<string>("all");
   const [expandedSource, setExpandedSource] = useState<string | null>(null);
   const [backfillBusy, setBackfillBusy] = useState(false);
-  const [xQueryDraft, setXQueryDraft] = useState<string>("");
-  const [xQuery, setXQuery] = useState<string>("");
-  const [xLoading, setXLoading] = useState(false);
-  const [xWarning, setXWarning] = useState<string | null>(null);
-
-  // Consume any pending XSEN→INSTANT injection on mount. XSEN's "→ INSTANT"
-  // button stages the active query in `useXInjectStore`; we apply it here so
-  // the X-merge query input lights up immediately. See FUNC-02 / UI-INT-09.
-  useEffect(() => {
-    const pending = useXInjectStore.getState().consumeInjection();
-    if (!pending) return;
-    setXQueryDraft(pending.symbol);
-    setXQuery(pending.symbol);
-    toast.info("INSTANT merge", `Injected "${pending.symbol}" from XSEN`);
-  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -119,36 +101,6 @@ export function INSTANTPane({ code }: FunctionPaneProps) {
 
   // Auto-refresh interval lives in `useVisibilityTick(REFRESH_MS)` above —
   // it pauses on hidden tabs and resumes on focus. No local setInterval.
-
-  // X sentiment merge: when the user pins a symbol/topic, fetch INSTANT-shaped
-  // events from /api/x/instant_events and refresh on the same cadence as the
-  // SQLite feed below. Failures are surfaced as a warning chip, not a toast.
-  useEffect(() => {
-    if (!xQuery) {
-      setXEvents([]);
-      setXWarning(null);
-      return;
-    }
-    let cancelled = false;
-    setXLoading(true);
-    fetchXInstantEvents(xQuery, { limit: 60 })
-      .then((response) => {
-        if (cancelled) return;
-        setXEvents(response.events ?? []);
-        setXWarning(response.warning ?? response.error ?? null);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setXEvents([]);
-        setXWarning(err instanceof Error ? err.message : String(err));
-      })
-      .finally(() => {
-        if (!cancelled) setXLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [xQuery, tick]);
 
   // Bundle D / AUDIO-01. Original effect listed `events` in its deps so every
   // 30-second poll cycle re-ran the cleanup, which called
@@ -183,7 +135,9 @@ export function INSTANTPane({ code }: FunctionPaneProps) {
     const seen = spokenRef.current;
     const now = Date.now();
     for (const event of audioEventsRef.current) {
-      const score = Number(event.priority_score ?? 0);
+      // Awareness importance is not a verified score: unscored rows are never spoken.
+      if (event.priority_score == null) continue;
+      const score = Number(event.priority_score);
       const key = event.dedupe_key ?? event.link ?? event.title ?? "";
       if (!key || seen.has(key) || score < audioThresholdRef.current) continue;
       seen.set(key, now);
@@ -203,7 +157,7 @@ export function INSTANTPane({ code }: FunctionPaneProps) {
         if (oldestKey) seen.delete(oldestKey);
       }
       const utterance = new SpeechSynthesisUtterance(
-        `${event.priority_label ?? "update"}. ${event.source_name ?? "instant"}. Score ${score}. ${event.title ?? ""}. ${event.generated_summary ?? ""}`,
+        `${event.source_name ?? "source n/a"}. Score ${score}. ${event.title ?? ""}. ${event.summary ?? ""}`,
       );
       utterance.rate = 1.02;
       window.speechSynthesis.speak(utterance);
@@ -237,7 +191,7 @@ export function INSTANTPane({ code }: FunctionPaneProps) {
   }, []);
 
   const sortedAll = useMemo(() => {
-    const merged = [...events, ...xEvents];
+    const merged = [...events];
     const seen = new Set<string>();
     const dedup: InstantEvent[] = [];
     for (const event of merged) {
@@ -247,7 +201,7 @@ export function INSTANTPane({ code }: FunctionPaneProps) {
       dedup.push(event);
     }
     return dedup.sort((a, b) => dateValue(b.fetched_at) - dateValue(a.fetched_at));
-  }, [events, xEvents]);
+  }, [events]);
 
   const categories = useMemo(() => uniqueValues(sortedAll, (e) => e.source_category), [sortedAll]);
   const regions = useMemo(() => uniqueValues(sortedAll, (e) => e.source_region), [sortedAll]);
@@ -255,7 +209,7 @@ export function INSTANTPane({ code }: FunctionPaneProps) {
 
   const sorted = useMemo(() => {
     return sortedAll.filter((event) => {
-      if (filterThreshold > 0 && Number(event.priority_score ?? 0) < filterThreshold) return false;
+      if (filterThreshold > 0 && event.priority_score != null && event.priority_score < filterThreshold) return false;
       if (categoryFilter !== "all" && (event.source_category ?? "") !== categoryFilter) return false;
       if (regionFilter !== "all" && (event.source_region ?? "") !== regionFilter) return false;
       if (sourceFilter !== "all" && (event.source_name ?? "") !== sourceFilter) return false;
@@ -263,11 +217,9 @@ export function INSTANTPane({ code }: FunctionPaneProps) {
     });
   }, [sortedAll, filterThreshold, categoryFilter, regionFilter, sourceFilter]);
 
-  const breakingShown = sorted.filter((e) => Number(e.priority_score ?? 0) >= 75).length;
-  const watchShown = sorted.filter((e) => {
-    const s = Number(e.priority_score ?? 0);
-    return s >= 58 && s < 75;
-  }).length;
+  // Quality tiers from Awareness (low rows are dropped upstream). Awareness importance is not used here.
+  const premiumShown = sorted.filter((e) => e.quality_label === "premium").length;
+  const standardShown = sorted.filter((e) => e.quality_label !== "premium").length;
 
   const metrics = status?.health?.metrics ?? status?.performance?.metrics;
   // Flow Speed honesty: only treat speedups as live-measured when the backend
@@ -313,13 +265,12 @@ export function INSTANTPane({ code }: FunctionPaneProps) {
   // Tail log: convert most recent events to LogEntry for the right-rail tail
   const recentTail = useMemo<LogEntry[]>(() => {
     return sorted.slice(0, 30).map((event) => {
-      const score = Number(event.priority_score ?? 0);
-      const level: LogEntry["level"] = score >= 75 ? "warn" : score >= 58 ? "info" : "debug";
+      const level: LogEntry["level"] = event.quality_label === "premium" ? "info" : "debug";
       return {
         ts: event.fetched_at ?? event.published_at ?? new Date().toISOString(),
         level,
         source: event.source_name ?? event.source_category ?? "instant",
-        message: `[${score.toFixed(0)}] ${event.title ?? "(untitled)"}`,
+        message: `[${event.quality_label ?? "unrated"}] ${event.title ?? "(untitled)"}`,
       };
     }).reverse();
   }, [sorted]);
@@ -473,13 +424,15 @@ export function INSTANTPane({ code }: FunctionPaneProps) {
             <div className="fn-help-grid">
               <strong>INSTANT · secondary market-moving news line</strong>
               <span className="fn-help-grid__hint">
-                Reads the auxiliary instant service through /api/instant/*. Falls back to the local
-                SQLite store when the HTTP service is offline. It does not replace NI, CN, ECO, or
-                other primary showMe news functions.
+                Sourced news only: every row comes from the Awareness service (quality standard or
+                better) with its publisher, tier, quality and link. No summaries are generated.
+                When Awareness is down the line shows provider_unavailable. It does not replace NI,
+                CN, ECO, or other primary showMe news functions.
               </span>
               <span className="fn-help-grid__hint-mute">
-                Score thresholds split: a viewer-side filter (which events appear) and a separate
-                audio threshold (which trigger speech synthesis when Audio is on).
+                Awareness importance is shown as a raw value only, not a priority score. The score
+                filter and Audio threshold apply to rows that have a verified score, so they stay
+                inactive until the Awareness importance scale is confirmed.
               </span>
             </div>
           }
@@ -493,10 +446,10 @@ export function INSTANTPane({ code }: FunctionPaneProps) {
             tone="neutral"
           />
           <StatCard
-            label="Breaking ≥75"
-            value={String(breakingShown)}
-            caption={`watch ${watchShown}`}
-            tone={breakingShown > 0 ? "negative" : "neutral"}
+            label="Premium"
+            value={String(premiumShown)}
+            caption={`standard ${standardShown}`}
+            tone={premiumShown > 0 ? "negative" : "neutral"}
           />
           <StatCard
             label="Avg latency"
@@ -523,26 +476,13 @@ export function INSTANTPane({ code }: FunctionPaneProps) {
           sources={sources}
           source={sourceFilter}
           onSource={setSourceFilter}
-          breakingShown={breakingShown}
-          watchShown={watchShown}
+          premiumShown={premiumShown}
+          standardShown={standardShown}
           onClear={() => {
             setFilterThreshold(0);
             setCategoryFilter("all");
             setRegionFilter("all");
             setSourceFilter("all");
-          }}
-        />
-        <XInjectStrip
-          draft={xQueryDraft}
-          onDraft={setXQueryDraft}
-          active={xQuery}
-          loading={xLoading}
-          mergedCount={xEvents.length}
-          warning={xWarning}
-          onApply={() => setXQuery(xQueryDraft.trim())}
-          onClear={() => {
-            setXQueryDraft("");
-            setXQuery("");
           }}
         />
         <PaneBody style={{ padding: 0, overflow: "hidden" }}>
@@ -558,7 +498,7 @@ export function INSTANTPane({ code }: FunctionPaneProps) {
                   body={
                     sortedAll.length
                       ? "Loosen the score / category / region filter to see more events."
-                      : "The auxiliary instant line has not produced events yet. Run Backfill to attempt a fresh pull."
+                      : "No Awareness news at standard quality or better in the last 48 hours. Backfill re-reads Awareness."
                   }
                 />
               ) : (
@@ -585,7 +525,7 @@ export function INSTANTPane({ code }: FunctionPaneProps) {
               </Panel>
               <Panel title="Counters">
                 <Metric label="total events" value={String(metrics?.total_events ?? sortedAll.length)} />
-                <Metric label="breaking (≥75)" value={String(metrics?.breaking_events ?? sortedAll.filter((event) => Number(event.priority_score ?? 0) >= 75).length)} />
+                <Metric label="premium quality" value={String(sortedAll.filter((event) => event.quality_label === "premium").length)} />
                 <Metric
                   label="filtered shown"
                   value={`${sorted.length} / ${sortedAll.length}`}
@@ -600,7 +540,7 @@ export function INSTANTPane({ code }: FunctionPaneProps) {
                 <div style={speedupCaption}>
                   {speedupsAreLive
                     ? "live-reported · active optimizations"
-                    : speedupsConnectedEmpty && transport === "http"
+                    : speedupsConnectedEmpty && transport === "awareness"
                       ? "live feed connected · no active optimizations reported"
                       : "documented optimizations · active when the live feed service is connected"}
                 </div>
@@ -612,7 +552,7 @@ export function INSTANTPane({ code }: FunctionPaneProps) {
                   ))}
                 </div>
                 {!speedupsAreLive ? (
-                  speedupsConnectedEmpty && transport === "http" ? (
+                  speedupsConnectedEmpty && transport === "awareness" ? (
                     <p style={mutedNote}>
                       The live feed reported no active optimizations right now. The chips above are
                       documented optimizations, not live-measured metrics.
@@ -687,8 +627,8 @@ function FilterStrip({
   sources,
   source,
   onSource,
-  breakingShown,
-  watchShown,
+  premiumShown,
+  standardShown,
   onClear,
 }: {
   minScore: number;
@@ -702,8 +642,8 @@ function FilterStrip({
   sources: string[];
   source: string;
   onSource: (value: string) => void;
-  breakingShown: number;
-  watchShown: number;
+  premiumShown: number;
+  standardShown: number;
   onClear: () => void;
 }) {
   const filtersActive = minScore > 0 || category !== "all" || region !== "all" || source !== "all";
@@ -749,10 +689,10 @@ function FilterStrip({
       />
       <div style={filterGroup}>
         <Pill tone="warn" variant="soft" withDot={false}>
-          breaking · {breakingShown}
+          premium · {premiumShown}
         </Pill>
         <Pill tone="accent" variant="soft" withDot={false}>
-          watch · {watchShown}
+          standard · {standardShown}
         </Pill>
         {filtersActive ? (
           <button type="button" className="btn btn--ghost instant-btn-mini-8" onClick={onClear}>
@@ -760,72 +700,6 @@ function FilterStrip({
           </button>
         ) : null}
       </div>
-    </div>
-  );
-}
-
-function XInjectStrip({
-  draft,
-  onDraft,
-  active,
-  loading,
-  mergedCount,
-  warning,
-  onApply,
-  onClear,
-}: {
-  draft: string;
-  onDraft: (value: string) => void;
-  active: string;
-  loading: boolean;
-  mergedCount: number;
-  warning: string | null;
-  onApply: () => void;
-  onClear: () => void;
-}) {
-  return (
-    <div style={xInjectStrip}>
-      <span style={xInjectLabel}>X sentiment merge</span>
-      <input
-        type="text"
-        value={draft}
-        spellCheck={false}
-        placeholder="symbol or query (e.g. AAPL, $TSLA, fed)"
-        onChange={(e) => onDraft(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") onApply();
-        }}
-        style={xInjectInput}
-      />
-      <button
-        type="button"
-        onClick={onApply}
-        disabled={loading || !draft.trim()}
-        className="btn btn--primary instant-btn-mini-10"
-      >
-        {loading ? "Pulling…" : active === draft.trim() && active ? "Refresh" : "Merge"}
-      </button>
-      {active ? (
-        <>
-          <Pill tone="accent" variant="soft" withDot={false}>
-            X · {active} · {mergedCount}
-          </Pill>
-          <button
-            type="button"
-            onClick={onClear}
-            className="btn btn--ghost instant-btn-mini-10"
-          >
-            Stop
-          </button>
-        </>
-      ) : null}
-      {warning ? (
-        <span title={warning} className="u-inline-flex">
-          <Pill tone="warn" variant="soft" withDot={false}>
-            warn
-          </Pill>
-        </span>
-      ) : null}
     </div>
   );
 }
@@ -921,9 +795,9 @@ function EventList({ events, newKeys }: { events: InstantEvent[]; newKeys: Set<s
             className={fresh ? "instant-event--fresh" : undefined}
           >
             <div style={scoreBoxStyle(score)}>
-              <strong className="instant-score-num">{score.toFixed(0)}</strong>
+              <strong className="instant-score-num">{event.priority_score == null ? "—" : score.toFixed(0)}</strong>
               <span className="instant-score-label">
-                {event.priority_label ?? "low"}
+                {event.quality_label ?? "unrated"}
               </span>
             </div>
             <div className="u-min-w-0">
@@ -937,11 +811,11 @@ function EventList({ events, newKeys }: { events: InstantEvent[]; newKeys: Set<s
                   {event.title ?? "(untitled)"}
                 </a>
               </div>
-              <p style={summary}>{event.generated_summary ?? event.summary}</p>
+              {event.summary ? <p style={summary}>{event.summary}</p> : null}
               <div style={metaLine}>
-                <span style={metaCell}>{event.source_category ?? "news"}</span>
+                <span style={metaCell}>{event.quality_label ? `quality ${event.quality_label}` : "quality n/a"}</span>
                 <span style={metaCellMute}>·</span>
-                <span style={metaCell}>{event.source_region ?? "global"}</span>
+                <span style={metaCell}>{event.publisher_tier != null ? `tier ${event.publisher_tier}` : "tier n/a"}</span>
                 <span style={metaCellMute}>·</span>
                 <span
                   className="terminal-grid-numeric"
@@ -1168,7 +1042,7 @@ function priorityTone(score: number): "neutral" | "accent" | "warn" | "muted" | 
 
 function transportTone(transport: string, ok: boolean): "positive" | "warn" | "negative" | "neutral" {
   if (transport === "http") return ok ? "positive" : "warn";
-  if (transport === "sqlite-fallback") return "warn";
+  if (transport === "awareness") return ok ? "positive" : "warn";
   if (transport === "loading") return "neutral";
   return "negative";
 }
@@ -1534,35 +1408,3 @@ const speedupCaption: CSSProperties = {
   letterSpacing: "0.06em",
 };
 
-const xInjectStrip: CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  gap: 8,
-  padding: "6px 14px 8px",
-  borderBottom: "1px solid var(--border-subtle)",
-  background: "var(--accent-soft)",
-  flexWrap: "wrap",
-};
-
-const xInjectLabel: CSSProperties = {
-  fontFamily: "JetBrains Mono, monospace",
-  fontSize: "var(--font-size-xs)",
-  color: "var(--accent)",
-  textTransform: "uppercase",
-  letterSpacing: "0.08em",
-};
-
-const xInjectInput: CSSProperties = {
-  height: 22,
-  minWidth: 220,
-  padding: "0 8px",
-  background: "var(--surface-1)",
-  border: "1px solid var(--border-subtle)",
-  borderRadius: "var(--radius-md)",
-  color: "var(--text-primary)",
-  fontFamily: "JetBrains Mono, monospace",
-  fontSize: "var(--font-size-sm)",
-  outline: "none",
-  flex: "1 1 240px",
-  maxWidth: 320,
-};

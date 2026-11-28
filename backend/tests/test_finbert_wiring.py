@@ -319,8 +319,8 @@ def test_stamp_items_uses_long_form_labels_per_manifest_contract():
 # --- Handler integration ----------------------------------------------------
 
 
-def test_instant_route_stamps_sentiment_on_events(monkeypatch):
-    """The /api/instant/events route post-processes events through FinBERT."""
+def test_instant_route_does_not_restamp_sentiment(monkeypatch):
+    """INSTANT news rows come from Awareness only: the route must not run FinBERT on them."""
     _install_stub(label="negative", score=0.74)
 
     from showme import instant_line
@@ -335,15 +335,8 @@ def test_instant_route_stamps_sentiment_on_events(monkeypatch):
                     "id": 1,
                     "title": "Major exchange hack reported",
                     "summary": "Hot wallet drained, withdrawals frozen.",
-                    "source_id": "rss_breaking",
-                    "published_at": _hours_ago_iso(2),
-                },
-                {
-                    "id": 2,
-                    "title": "Tesla up 4% pre-market",
-                    "summary": "Solid delivery numbers.",
-                    "source_id": "rss_breaking",
-                    "published_at": _hours_ago_iso(2.5),
+                    "sentiment": "neutral",
+                    "sentiment_model": "awareness",
                 },
             ],
         }
@@ -358,10 +351,6 @@ def test_instant_route_stamps_sentiment_on_events(monkeypatch):
     client = TestClient(app)
     response = client.get("/api/instant/events", params={"limit": 50})
     assert response.status_code == 200
-    payload = response.json()
-    events = payload["events"]
-    assert events
-    for event in events:
-        assert event["sentiment"] in {"positive", "negative", "neutral"}
-        assert "sentiment_score" in event
-        assert event["sentiment_model"] == "finbert"
+    event = response.json()["events"][0]
+    assert event["sentiment"] == "neutral"
+    assert event["sentiment_model"] == "awareness"
