@@ -218,6 +218,14 @@ export async function streamAsk(options: StreamAskOptions): Promise<AskStreamEnv
   return state.done;
 }
 
+/** Elapsed milliseconds for display. A missing value is an em dash, a reported 0 is "0ms". */
+export function formatElapsedMs(ms: number | null | undefined): string {
+  if (ms == null || !Number.isFinite(ms) || ms < 0) return "—";
+  if (ms === 0) return "0ms";
+  if (ms < 1) return "<1ms";
+  return `${Math.round(ms)}ms`;
+}
+
 function str(value: unknown): string {
   return typeof value === "string" ? value : "";
 }

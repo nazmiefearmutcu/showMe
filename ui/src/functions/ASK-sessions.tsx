@@ -6,7 +6,7 @@
  * Calm by design: no popups. Delete asks for an inline confirmation on the row,
  * and rename edits the row in place.
  */
-import { useEffect, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import type { AskSessionSummary } from "@/lib/ask";
 
 export interface ASKSessionsSidebarProps {
@@ -49,34 +49,43 @@ export function ASKSessionsSidebar(props: ASKSessionsSidebarProps) {
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [confirmId, setConfirmId] = useState<string | null>(null);
+  // A rename ends exactly once: Enter saves, Escape or a blur after either
+  // one must not save again (the input's blur can fire after it unmounts).
+  const renameSettledRef = useRef(true);
+
+  const beginRename = (id: string, title: string) => {
+    renameSettledRef.current = false;
+    setRenamingId(id);
+    setRenameDraft(title);
+  };
 
   // F2 from the pane: start renaming the requested session in place.
   useEffect(() => {
     if (!renameRequest) return;
     const target = sessions.find((s) => s.id === renameRequest.id);
     if (!target) return;
-    setRenamingId(target.id);
-    setRenameDraft(target.title);
+    beginRename(target.id, target.title);
     setConfirmId(null);
     // Only a new nonce should trigger; the sessions list is read at that moment.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [renameRequest?.nonce]);
 
-  const commitRename = () => {
-    if (!renamingId) return;
+  const finishRename = (save: boolean) => {
+    if (renameSettledRef.current || !renamingId) return;
+    renameSettledRef.current = true;
     const title = renameDraft.trim();
     const id = renamingId;
     setRenamingId(null);
-    if (title) onRename(id, title);
+    if (save && title) onRename(id, title);
   };
 
   const onRenameKey = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter") {
       e.preventDefault();
-      commitRename();
+      finishRename(true);
     } else if (e.key === "Escape") {
       e.preventDefault();
-      setRenamingId(null);
+      finishRename(false);
     }
   };
 
@@ -137,7 +146,7 @@ export function ASKSessionsSidebar(props: ASKSessionsSidebarProps) {
                   value={renameDraft}
                   onChange={(e) => setRenameDraft(e.target.value)}
                   onKeyDown={onRenameKey}
-                  onBlur={commitRename}
+                  onBlur={() => finishRename(true)}
                   aria-label="Rename conversation"
                   style={renameInput}
                   maxLength={120}
@@ -186,8 +195,7 @@ export function ASKSessionsSidebar(props: ASKSessionsSidebarProps) {
                         type="button"
                         style={smallButton}
                         onClick={() => {
-                          setRenamingId(s.id);
-                          setRenameDraft(s.title);
+                          beginRename(s.id, s.title);
                         }}
                         aria-label="Rename conversation"
                         title="Rename (F2)"

@@ -104,6 +104,41 @@ export function moveStep(
   return next;
 }
 
+/**
+ * Changes a step's function code. A destructive code is blocked here too, so
+ * editing a step's code field cannot turn it into a runnable step.
+ */
+export function setStepCode(
+  steps: readonly PlanStep[],
+  index: number,
+  code: string,
+): PlanStep[] {
+  const normalized = code.trim().toUpperCase();
+  return steps.map((s, i) => {
+    if (i !== index) return s;
+    if (isBlockedPlanCode(normalized)) {
+      return {
+        ...s,
+        code: normalized,
+        enabled: false,
+        status: "blocked",
+        elapsed_ms: null,
+        rows: null,
+        error: "Blocked in Ask: destructive or account-changing function",
+      };
+    }
+    return {
+      ...s,
+      code: normalized,
+      enabled: s.status === "blocked" ? true : s.enabled,
+      status: "idle",
+      elapsed_ms: null,
+      rows: null,
+      error: null,
+    };
+  });
+}
+
 export function removeStep(steps: readonly PlanStep[], index: number): PlanStep[] {
   return steps.filter((_, i) => i !== index);
 }
@@ -200,8 +235,18 @@ export async function runPlanSteps(
   signal?: AbortSignal,
   clock: () => number = () => Date.now(),
 ): Promise<PlanStep[]> {
-  let current = steps.map((s) =>
-    s.enabled && s.status !== "blocked"
+  // A destructive code is never run, whatever state the step is in (an edited
+  // code field can carry one in). Such steps are marked blocked here.
+  let current = steps.map((s): PlanStep => {
+    if (isBlockedPlanCode(s.code)) {
+      return {
+        ...s,
+        enabled: false,
+        status: "blocked",
+        error: "Blocked in Ask: destructive or account-changing function",
+      };
+    }
+    return s.enabled && s.status !== "blocked"
       ? {
           ...s,
           status: "idle" as PlanStepStatus,
@@ -209,8 +254,8 @@ export async function runPlanSteps(
           elapsed_ms: null,
           error: null,
         }
-      : s,
-  );
+      : s;
+  });
   onUpdate(current);
   for (let i = 0; i < current.length; i++) {
     const step = current[i];

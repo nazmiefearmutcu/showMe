@@ -12,6 +12,7 @@ import {
   moveStep,
   paramsToText,
   removeStep,
+  setStepCode,
   setStepParamsText,
   toggleStep,
   type PlanStep,
@@ -101,22 +102,7 @@ export function ASKPlanCard({
                     <input
                       value={step.code}
                       disabled={running}
-                      onChange={(e) =>
-                        onChange(
-                          steps.map((s, i) =>
-                            i === index
-                              ? {
-                                  ...s,
-                                  code: e.target.value.trim().toUpperCase(),
-                                  status: "idle",
-                                  rows: null,
-                                  elapsed_ms: null,
-                                  error: null,
-                                }
-                              : s,
-                          ),
-                        )
-                      }
+                      onChange={(e) => onChange(setStepCode(steps, index, e.target.value))}
                       aria-label={`Step ${index + 1} function code`}
                       style={codeInput}
                       spellCheck={false}

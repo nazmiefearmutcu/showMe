@@ -13,6 +13,7 @@ vi.mock("./sidecar", () => ({
 import {
   EMPTY_ASK_STREAM_STATE,
   envelopeToResponse,
+  formatElapsedMs,
   parseSseBuffer,
   reduceAskStream,
   storedTurnToResponse,
@@ -251,5 +252,23 @@ describe("envelopeToResponse and storedTurnToResponse", () => {
     expect(r.narrative).toBe("Stored text");
     expect(r.elapsed_ms).toBe(12);
     expect(r.search.evidence?.[0].code).toBe("DES");
+  });
+});
+
+describe("formatElapsedMs", () => {
+  it("shows a reported zero as 0ms, not as a 1ms floor", () => {
+    expect(formatElapsedMs(0)).toBe("0ms");
+  });
+
+  it("rounds measured values and marks sub-millisecond ones", () => {
+    expect(formatElapsedMs(0.4)).toBe("<1ms");
+    expect(formatElapsedMs(12.6)).toBe("13ms");
+  });
+
+  it("shows a dash for a missing or invalid value, never a number", () => {
+    expect(formatElapsedMs(null)).toBe("—");
+    expect(formatElapsedMs(undefined)).toBe("—");
+    expect(formatElapsedMs(Number.NaN)).toBe("—");
+    expect(formatElapsedMs(-3)).toBe("—");
   });
 });

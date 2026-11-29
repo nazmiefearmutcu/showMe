@@ -49,6 +49,7 @@ import {
 } from "@/lib/ask";
 import {
   envelopeToResponse,
+  formatElapsedMs as formatMs,
   storedTurnToResponse,
   streamAsk,
   type AskTraceCall,
@@ -1293,12 +1294,6 @@ function HighlightWithCitation({
   );
 }
 
-function formatMs(ms: number | null | undefined): string {
-  if (ms == null || !Number.isFinite(ms)) return "—";
-  if (ms > 0 && ms < 1) return "<1ms";
-  return `${Math.max(1, Math.round(ms))}ms`;
-}
-
 function VizPanel({
   result,
   onOpen,
@@ -1412,7 +1407,7 @@ function EvidenceTable({
               {item.status ?? "ok"}
             </span>
             <span className="u-text-secondary u-text-10">
-              {item.rows ?? 0} rows
+              {typeof item.rows === "number" ? `${item.rows} rows` : "— rows"}
             </span>
             <div className="ask-evidence-detail">
               <div className="ask-evidence-top" title={top.join(" · ")}>
@@ -1528,11 +1523,12 @@ function describeBranch(key: string, branch: AskFanoutBranch): BranchSummary {
             | Record<string, unknown>
             | undefined)
         : undefined;
-    const n = (totals?.n_positions as number | undefined) ?? 0;
+    const rawN = totals?.n_positions;
+    const n = typeof rawN === "number" && Number.isFinite(rawN) ? rawN : null;
     const mv = totals?.market_value as number | undefined;
     return {
-      tag: `${n} pos`,
-      tone: n > 0 ? "neutral" : "muted",
+      tag: n === null ? "— pos" : `${n} pos`,
+      tone: n !== null && n > 0 ? "neutral" : "muted",
       line: mv
         ? `Market value ≈ $${Math.round(mv).toLocaleString("en-US")}`
         : "No live market value (book may be empty).",
@@ -1554,8 +1550,8 @@ function describeBranch(key: string, branch: AskFanoutBranch): BranchSummary {
     const top = rows!.slice(0, 5).map((r) => {
       const sym = String(r.symbol ?? "?");
       const dir = String(r.direction ?? "?")[0] ?? "?";
-      const conf = typeof r.confidence === "number" ? r.confidence : 0;
-      return `${sym} (${dir} ${conf.toFixed(0)})`;
+      const conf = typeof r.confidence === "number" ? r.confidence.toFixed(0) : "—";
+      return `${sym} (${dir} ${conf})`;
     });
     return {
       tag: `${long}L / ${short}S`,

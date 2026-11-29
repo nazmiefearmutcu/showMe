@@ -150,4 +150,27 @@ describe("ASKSessionsSidebar", () => {
     }) as HTMLInputElement;
     expect(input.value).toBe("Crypto scan");
   });
+
+  it("Escape discards an edited title and saves nothing", () => {
+    const onRename = vi.fn();
+    setup({ activeId: "s1", onRename });
+    fireEvent.click(screen.getByRole("button", { name: "Rename conversation" }));
+    const input = screen.getByRole("textbox", { name: /rename conversation/i });
+    fireEvent.change(input, { target: { value: "Changed title" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(onRename).not.toHaveBeenCalled();
+    expect(screen.queryByRole("textbox", { name: /rename conversation/i })).toBeNull();
+  });
+
+  it("Enter saves the title exactly once", () => {
+    const onRename = vi.fn();
+    setup({ activeId: "s1", onRename });
+    fireEvent.click(screen.getByRole("button", { name: "Rename conversation" }));
+    const input = screen.getByRole("textbox", { name: /rename conversation/i });
+    fireEvent.change(input, { target: { value: "  Renamed  " } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.blur(input);
+    expect(onRename).toHaveBeenCalledTimes(1);
+    expect(onRename).toHaveBeenCalledWith("s1", "Renamed");
+  });
 });

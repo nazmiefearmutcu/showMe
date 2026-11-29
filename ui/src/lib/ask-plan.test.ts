@@ -11,6 +11,7 @@ import {
   removeStep,
   rowsOfResult,
   runPlanSteps,
+  setStepCode,
   setStepParamsText,
   stepsFromCalls,
   toggleStep,
@@ -188,5 +189,44 @@ describe("runPlanSteps", () => {
       clock,
     );
     expect(runner).not.toHaveBeenCalled();
+  });
+});
+
+describe("destructive codes cannot be run through an edited step", () => {
+  it("blocks a step whose code is edited to a destructive code", () => {
+    const next = setStepCode([step("QUOT")], 0, " emsx ");
+    expect(next[0].code).toBe("EMSX");
+    expect(next[0].status).toBe("blocked");
+    expect(next[0].enabled).toBe(false);
+  });
+
+  it("re-enables a previously blocked step once its code is a safe one", () => {
+    const blocked = setStepCode([step("QUOT")], 0, "EXEC");
+    const safe = setStepCode(blocked, 0, "QUOT");
+    expect(safe[0].status).toBe("idle");
+    expect(safe[0].enabled).toBe(true);
+    expect(safe[0].error).toBeNull();
+  });
+
+  it("the runner refuses a step that carries a destructive code even when enabled", async () => {
+    const ran: string[] = [];
+    const runner = async (code: string) => {
+      ran.push(code);
+      return {};
+    };
+    let t = 0;
+    const out = await runPlanSteps(
+      [step("QUOT"), step("EXEC")],
+      runner,
+      () => undefined,
+      undefined,
+      () => {
+        t += 5;
+        return t;
+      },
+    );
+    expect(ran).toEqual(["QUOT"]);
+    expect(out[1].status).toBe("blocked");
+    expect(out[1].enabled).toBe(false);
   });
 });
