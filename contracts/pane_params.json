@@ -1545,11 +1545,11 @@
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/awareness/StoryDrawer.tsx:49",
+      "where": "ui/src/functions/awareness/StoryDrawer.tsx:60",
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/awareness/StoryRow.tsx:83",
+      "where": "ui/src/functions/awareness/StoryRow.tsx:148",
       "why": "code not resolvable to a registry entry"
     },
     {
