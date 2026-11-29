@@ -252,6 +252,8 @@ def normalise_story(
         "sources": [dict(src) for src in sources if isinstance(src, dict)],
         "first_seen_at": story.get("first_seen_at"),
         "last_updated_at": story.get("last_updated_at"),
+        # Newest member's publication time: the time a reader should see (a rebuilt story is not "new").
+        "latest_published_at": story.get("latest_published_at"),
     }
 
 

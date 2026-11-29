@@ -439,7 +439,7 @@ def _row_id(kind: str, when: datetime, isos: list[str], title: str) -> str:
 
 # Awareness v2 economic-row fields that ride into ``details`` when a calendar row states them.
 _ECON_V2_DETAIL_KEYS = (
-    "status", "actual_state", "actual_note", "is_past", "surprise_z", "consensus_source", "market_implied",
+    "status", "actual_state", "actual_note", "is_past", "surprise_z", "consensus_source", "market_implied", "stale",
 )
 
 

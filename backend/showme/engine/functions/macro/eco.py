@@ -65,6 +65,7 @@ _FIELD_DICTIONARY = {
     "previous": "Prior-period value as published.",
     "surprise": "Actual minus forecast in the same unit; inline when zero.",
     "surprise_z": "Awareness z-score of the surprise, when stated.",
+    "stale": "True when only a paused provider backs the row with a copy older than 7 days (frozen source).",
     "consensus_source": "Provider of the forecast consensus, when stated.",
     "is_past": "Awareness flag: the release time is in the past.",
     "market_implied": "Prediction-market read (provider, series, median, url, as_of) when Awareness has one.",
@@ -104,6 +105,12 @@ def _econ_row(item: dict[str, Any]) -> dict[str, Any]:
         "surprise_z": item.get("surprise_z"),
         "consensus_source": item.get("consensus_source"),
         "market_implied": market_implied_view(item.get("market_implied")),
+        # Awareness marks rows backed only by a paused provider (Nasdaq) with a copy older than 7 days.
+        "stale": bool(item.get("stale")),
+        "stale_note": (
+            "frozen source: only a paused provider backs this row with a copy older than 7 days; values may be outdated"
+            if item.get("stale") else None
+        ),
         "description": item.get("description"),
         "sources": item.get("sources") or [],
         "is_central_bank": category.lower() == "central_bank" or bool(_CENTRAL_BANK_RE.search(title)),
@@ -204,6 +211,9 @@ class ECOFunction(BaseFunction):
         unavailable_actuals = sum(1 for row in rows if row["actual_state"] == "unavailable")
         if unavailable_actuals:
             warnings.append(f"{unavailable_actuals} row(s) have an unavailable actual (actual_state=unavailable)")
+        frozen = sum(1 for row in rows if row["stale"])
+        if frozen:
+            warnings.append(f"{frozen} row(s) come only from a frozen source (paused provider, copy older than 7 days)")
         market_implied_providers = sorted({
             str(row["market_implied"].get("provider")) for row in rows
             if row["market_implied"] and row["market_implied"].get("provider")

@@ -395,3 +395,17 @@ def test_economic_duplicate_with_released_actual_makes_merged_state_released():
     assert details["actual_state"] == "released"
     assert details["actual_note"] is None
     assert details["status"] == "released"  # not the first row's stale "scheduled"
+
+
+def test_eco_marks_frozen_source_rows_and_counts_them():
+    from showme.engine.functions.macro import eco as eco_mod
+    from showme.engine.services import world_events as we
+
+    row = {"id": "f1", "country": "US", "currency": "USD", "title": "Durable Goods", "category": "growth",
+           "scheduled_at": f"{_day(3)}T13:30:00Z", "importance": 2, "status": "scheduled", "stale": True,
+           "sources": [{"provider": "nasdaq"}]}
+    mapped = eco_mod._econ_row(row)
+    assert mapped["stale"] is True and "frozen source" in mapped["stale_note"]
+    assert eco_mod._econ_row({**row, "stale": False})["stale_note"] is None
+    assert "stale" in we._ECON_V2_DETAIL_KEYS
+
