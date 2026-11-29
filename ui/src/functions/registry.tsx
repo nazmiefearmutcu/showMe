@@ -227,6 +227,9 @@ const RMAPPane = lazy(() => import("./RMAP").then((m) => ({ default: m.RMAPPane 
 // Fincept parity
 const TRDFPane = lazy(() => import("./TRDF").then((m) => ({ default: m.TRDFPane })));
 
+// Fincept parity
+const GEOPane = lazy(() => import("./GEO").then((m) => ({ default: m.GEOPane })));
+
 const PANES: Record<string, PaneComponent> = {
   AGENT: AGENTPane,
   ANR: ANRPane,
@@ -404,6 +407,7 @@ const PANES: Record<string, PaneComponent> = {
   CDSW: CDSWPane,
   RMAP: RMAPPane,
   TRDF: TRDFPane,
+  GEO: GEOPane,
 };
 
 const NATIVE_FUNCTION_ENTRIES: FunctionEntry[] = [

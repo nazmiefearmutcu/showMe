@@ -794,6 +794,17 @@ def _function_usage(
             ],
             "example": {'exchanges': 'XNYS,XIST,XTKS', 'days': 14},
         }
+    if upper == "GEO":
+        return {
+            "purpose": "Geopolitical events on a world map: GDELT headlines by country, GDELT places with coordinates and optional ACLED conflict events, with country hotspots.",
+            "scope": "global",
+            "inputs": ["window", "category", "country", "city", "keyword"],
+            "steps": [
+                "Pick a window (24h, 7d, 30d), optionally a category, country, city or keyword, and Run.",
+                "Countries are shaded by event count; geocoded events are markers; select a row to highlight its marker.",
+                "ACLED needs SHOWME_ACLED_KEY and SHOWME_ACLED_EMAIL; without them its status says so and no events are sampled.",
+            ],
+        }
     if upper == "POLYD":
         return {
             "purpose": "Detail for one Polymarket market: stats, order book, outcome price history, trades, top holders and the leaderboard.",

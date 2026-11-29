@@ -646,6 +646,14 @@
         "ui/src/functions/GC3D.tsx"
       ]
     },
+    "GEO": {
+      "keys": [],
+      "conditional": [],
+      "dynamic": true,
+      "files": [
+        "ui/src/functions/GEO.tsx"
+      ]
+    },
     "GEX": {
       "keys": [
         "expiry_filter",

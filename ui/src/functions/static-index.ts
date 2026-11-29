@@ -410,6 +410,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": ""
   },
   {
+    "code": "GEO",
+    "name": "Geopolitical Events Map",
+    "category": "news",
+    "description": "Geopolitical events on a world map: GDELT DOC headlines tagged by country (country precision), GDELT GEO places with feed coordinates, optional ACLED conflict events behind SHOWME_ACLED_KEY and SHOWME_ACLED_EMAIL, country hotspot ranking with sparklines, KPIs, and per-source status. No sample data."
+  },
+  {
     "code": "GEX",
     "name": "Gamma Exposure",
     "category": "derivative",
