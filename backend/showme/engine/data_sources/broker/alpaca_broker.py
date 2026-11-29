@@ -72,6 +72,20 @@ class AlpacaBrokerAdapter(BaseBroker):
         except Exception:
             return []
 
+    async def get_closed_orders(self, limit: int = 200) -> list[dict[str, Any]]:
+        """Closed orders (filled, cancelled, expired) so fills can be recorded after an order leaves the open list."""
+        if not self._client:
+            return []
+        try:
+            from alpaca.trading.enums import QueryOrderStatus  # type: ignore
+            from alpaca.trading.requests import GetOrdersRequest  # type: ignore
+
+            request = GetOrdersRequest(status=QueryOrderStatus.CLOSED, limit=max(1, min(int(limit), 500)))
+            orders = await asyncio.to_thread(self._client.get_orders, request)
+            return [o.model_dump() for o in orders]
+        except Exception:
+            return []
+
     async def get_positions(self) -> list[BrokerPosition]:
         if not self._client:
             return []

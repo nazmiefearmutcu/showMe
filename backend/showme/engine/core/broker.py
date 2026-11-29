@@ -120,6 +120,14 @@ class BaseBroker(ABC):
     @abstractmethod
     async def get_open_orders(self) -> list[dict[str, Any]]: ...
 
+    async def get_closed_orders(self, limit: int = 200) -> list[dict[str, Any]]:
+        """Recently closed (filled, cancelled, expired) orders, for fill ingestion.
+
+        Optional: adapters that cannot list closed orders return an empty list,
+        and their fills stay unrecorded (TCA shows null, never a guess).
+        """
+        return []
+
     @abstractmethod
     async def get_positions(self) -> list[BrokerPosition]: ...
 
