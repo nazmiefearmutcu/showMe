@@ -906,6 +906,27 @@ def _function_usage(
             "inputs": ["action (only 'status' is supported; any other value returns input_error)"],
             "steps": ["Call with action=status (or no action).", "Read data.saved (bool), data.sheet_count, data.saved_at (UTC ISO) and data.limits (row_cap 10000, col_cap 200, import_max_bytes, export_max_sheets).", "Cell values are never returned: the workbook lives in the browser and the autosave file is state/sheet/workspace.json."],
         }
+    if upper == "VSL":
+        return {
+            "purpose": "Vessel positions and identity from AISStream (free key AISSTREAM_API_KEY), with views for fleet, IMO/MMSI lookup, bounding-box area, vessel track, port geocode and destination routes. Without the key it reports key_missing and never samples vessels.",
+            "scope": "Global by default; bbox narrows the fleet region count and area search; positions older than two hours are not shown as current.",
+            "inputs": ["view: fleet | lookup | area | track | ports | routes (default fleet)", "imo: comma list of 7-digit IMO numbers (lookup)", "mmsi: comma list of 9-digit MMSI numbers (lookup), or one MMSI for track", "bbox: lat_min,lon_min,lat_max,lon_max (area required; fleet optional region count)", "query: port or place name (ports)", "listen_seconds: 5 to 60, length of one AISStream session for fleet (default 20)"],
+            "steps": ["Read AISSTREAM_API_KEY; without it return status key_missing and no vessel for fleet.", "fleet: open one bounded websocket session (cached 60 s per box), write positions and static data to the local AIS store, return the latest fix per vessel in the last 2 hours with KPIs.", "lookup: match IMO or MMSI against the store; list not_found and rejected tokens.", "area: filter the store's latest fixes by bbox; no new connection.", "track: return locally recorded fixes for one MMSI, oldest first, with history_starts.", "ports: geocode '<query> port' via OpenStreetMap Nominatim (1 req/s, cached).", "routes: group the latest fixes by self-reported destination; progress is always null."],
+        }
+    if upper == "GTAI":
+        return {
+            "purpose": "Trade-policy interventions announced in the Global Trade Alert database, for a country or keyword. Requires GTA_API_KEY; missing key is reported, no row is invented.",
+            "scope": "Announcements in the last days window (1 to 365); the country filter matches the implementing jurisdiction text.",
+            "inputs": ["days: integer 1 to 365 (default 90)", "country: implementing country name (text)", "keyword: matched against intervention type and sector (text)"],
+            "steps": ["Read GTA_API_KEY; without it return status key_missing.", "POST the announcements window to the GTA v1 data endpoint with the APIKey header.", "Normalise each row; absent fields become null.", "Filter by country and keyword client-side and return rows with source links."],
+        }
+    if upper == "TPCL":
+        return {
+            "purpose": "Calculate tariff revenue, deadweight loss and removal gain for inputs the user sets, with each formula shown. No market data is fetched and no elasticity is assumed.",
+            "scope": "Small-country partial equilibrium; a single good at world price; no retaliation. Calculation only, no live refresh (live_seconds 0).",
+            "inputs": ["import_value_usd: baseline imports in USD (required, above 0)", "tariff_pct: ad valorem tariff in percent, 0 to 500 (required)", "elasticity: import demand elasticity above 0 and up to 20 (required, user assumption)", "pass_through: 0 to 1, default 1.0 labelled as assumption"],
+            "steps": ["Validate inputs; a missing elasticity or import value returns needs_input.", "Compute M1 = M0*(1 - e*p*t), revenue = t*M1, DWL = 0.5*t*(M0-M1), price rise = p*t.", "Compute the removal case (tariff zero) and the efficiency gain = DWL avoided.", "Return the 5x5 sensitivity grid and the formula list."],
+        }
     if upper == "GEO":
         return {
             "purpose": "Geopolitical events on a world map: GDELT headlines by country, GDELT places with coordinates and optional ACLED conflict events, with country hotspots.",

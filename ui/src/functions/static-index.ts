@@ -494,6 +494,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": "Sum delta/gamma/vega/theta/rho across an option book."
   },
   {
+    "code": "GTAI",
+    "name": "Trade Policy Interventions",
+    "category": "trade",
+    "description": "Global Trade Alert feed of tariff, subsidy and other trade-policy interventions, filtered by implementing country and keyword; needs a free GTA key and says so when it is missing."
+  },
+  {
     "code": "HDS",
     "name": "Holders",
     "category": "equity",
@@ -914,6 +920,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": ""
   },
   {
+    "code": "TPCL",
+    "name": "Trade Policy Calculator",
+    "category": "trade",
+    "description": "Tariff cost and benefit for a user-set import value, elasticity and tariff: tariff revenue, deadweight loss, barrier-removal efficiency gain and a sensitivity grid, with formulas shown."
+  },
+  {
     "code": "TRA",
     "name": "Total Return Analysis",
     "category": "portfolio",
@@ -960,6 +972,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "name": "Venture Capital Research",
     "category": "macro",
     "description": "Source-aware global, country, Turkey and crypto investment research, provenance and release history."
+  },
+  {
+    "code": "VSL",
+    "name": "Maritime",
+    "category": "news",
+    "description": "Live vessel positions from AISStream aggregated into a local store: fleet snapshot, IMO/MMSI lookup, bounding-box area search, per-vessel track, port place search and destination routes."
   },
   {
     "code": "WACC",

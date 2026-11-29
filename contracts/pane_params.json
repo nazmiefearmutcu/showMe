@@ -824,6 +824,18 @@
         "ui/src/functions/GREEKS.tsx"
       ]
     },
+    "GTAI": {
+      "keys": [
+        "country",
+        "days",
+        "keyword"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/GTAI.tsx"
+      ]
+    },
     "HDS": {
       "keys": [
         "live"
@@ -1567,6 +1579,14 @@
         "ui/src/panes/Welcome.tsx"
       ]
     },
+    "TPCL": {
+      "keys": [],
+      "conditional": [],
+      "dynamic": true,
+      "files": [
+        "ui/src/functions/TPCL.tsx"
+      ]
+    },
     "TRA": {
       "keys": [
         "years"
@@ -1664,6 +1684,16 @@
       "dynamic": true,
       "files": [
         "ui/src/functions/VCAP.tsx"
+      ]
+    },
+    "VSL": {
+      "keys": [
+        "view"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/VSL.tsx"
       ]
     },
     "WACC": {

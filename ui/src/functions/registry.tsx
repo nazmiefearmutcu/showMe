@@ -278,6 +278,15 @@ const RPTPane = lazy(() => import("./RPT").then((m) => ({ default: m.RPTPane }))
 // Fincept parity
 const SHEETPane = lazy(() => import("./SHEET").then((m) => ({ default: m.SHEETPane })));
 
+// Fincept parity
+const VSLPane = lazy(() => import("./VSL").then((m) => ({ default: m.VSLPane })));
+
+// Fincept parity
+const GTAIPane = lazy(() => import("./GTAI").then((m) => ({ default: m.GTAIPane })));
+
+// Fincept parity
+const TPCLPane = lazy(() => import("./TPCL").then((m) => ({ default: m.TPCLPane })));
+
 const PANES: Record<string, PaneComponent> = {
   AGENT: AGENTPane,
   ANR: ANRPane,
@@ -472,6 +481,9 @@ const PANES: Record<string, PaneComponent> = {
   DEXP: DEXP,
   RPT: RPTPane,
   SHEET: SHEETPane,
+  VSL: VSLPane,
+  GTAI: GTAIPane,
+  TPCL: TPCLPane,
 };
 
 const NATIVE_FUNCTION_ENTRIES: FunctionEntry[] = [

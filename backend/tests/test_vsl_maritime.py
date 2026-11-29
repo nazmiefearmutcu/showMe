@@ -65,6 +65,11 @@ def _seed_store(db: Path, *, now: datetime = NOW) -> None:
 
 
 def test_vsl_gtai_tpcl_are_registered_in_the_function_registry():
+    # Import the modules so the check does not depend on another test having
+    # triggered function discovery first.
+    import showme.engine.functions.trade.gtai  # noqa: F401
+    import showme.engine.functions.trade.tpcl  # noqa: F401
+
     for code in ("VSL", "GTAI", "TPCL"):
         assert FunctionRegistry.get(code) is not None, code
 

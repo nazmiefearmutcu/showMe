@@ -88,6 +88,14 @@ class GTAIFunction(BaseFunction):
             code=self.code,
             instrument=instrument,
             data={"as_of_fetch": now.isoformat(), **data},
-            sources=["global_trade_alert"],
-            metadata={"days": data.get("window_days")},
+            sources=["global_trade_alert"] if data.get("status") in ("ok", "empty") else [],
+            metadata={
+                "days": data.get("window_days"),
+                "live": data.get("status") in ("ok", "empty"),
+                "data_mode": {
+                    "ok": "live",
+                    "empty": "empty",
+                    "key_missing": "not_configured",
+                }.get(str(data.get("status")), "provider_unavailable"),
+            },
         )
