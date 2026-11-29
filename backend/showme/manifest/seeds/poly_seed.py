@@ -67,10 +67,22 @@ def poly() -> FunctionManifest:
                 min=0,
                 step=1000,
             ),
+            InputSpec(
+                name="exchange",
+                label="Exchange",
+                control=ControlKind.SELECT,
+                required=False,
+                description=(
+                    "Prediction-market venue. polymarket = Gamma (keyless); kalshi = Kalshi public "
+                    "markets (keyless read, dollar quotes normalised to 0-1)."
+                ),
+                options=["polymarket", "kalshi"],
+            ),
         ],
         defaults={
             "status": "open",
             "min_liquidity_usd": 10_000,
+            "exchange": "polymarket",
         },
         provider_chain=ProviderChain(
             primary="internal",

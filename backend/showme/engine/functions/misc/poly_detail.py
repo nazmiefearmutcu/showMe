@@ -19,7 +19,7 @@ from showme.engine.core.base_function import BaseFunction, FunctionRegistry, Fun
 from showme.engine.core.instrument import Instrument
 from showme.engine.data_sources.alt import polymarket_detail as pd
 
-SECTIONS = ("overview", "book", "history", "trades", "holders", "leaderboard")
+SECTIONS = ("overview", "book", "history", "trades", "holders", "leaderboard", "related", "comments")
 _NOT_CONFIGURED_STATUSES = frozenset({"provider_unavailable", "invalid_input", "not_found", "unavailable"})
 _SLUG_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789-_")
 
@@ -102,6 +102,24 @@ class POLYDFunction(BaseFunction):
             return {**base, "trades": trades, "status": "ok" if trades else "empty",
                     "reason": None if trades else "No recent trades were returned."}
 
+        if section in ("related", "comments"):
+            events = pd._as_list(market.get("events"))
+            first = events[0] if events and isinstance(events[0], dict) else {}
+            event_id = str(first.get("id")) if first.get("id") not in (None, "") else None
+            if not event_id:
+                return {**base, "status": "unavailable",
+                        "reason": "This market is not grouped under an event, so there are no related markets or comments."}
+            if section == "related":
+                event = await pd.fetch_event(client, event_id)
+                rows = pd.parse_related(event, slug)
+                return {**base, "event": {"id": event_id, "title": event.get("title") or None}, "related": rows,
+                        "status": "ok" if rows else "empty",
+                        "reason": None if rows else "No sibling markets are listed under this event."}
+            comments = await pd.fetch_comments(client, event_id)
+            return {**base, "event": {"id": event_id}, "comments": comments,
+                    "status": "ok" if comments else "empty",
+                    "reason": None if comments else "No comments were posted on this event."}
+
         # holders
         if not condition_id:
             return {**base, "status": "unavailable", "reason": "Market has no condition id for holders."}
@@ -153,7 +171,7 @@ def _result(section: str, slug: str | None, *, as_of: str, status: str = "ok", r
         code="POLYD",
         instrument=None,
         data=data,
-        sources=["polymarket"],
+        sources=[] if status in _NOT_CONFIGURED_STATUSES else ["polymarket"],
         warnings=warnings,
         metadata={"section": section, "slug": slug},
     )

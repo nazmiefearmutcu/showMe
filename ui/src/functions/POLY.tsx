@@ -53,9 +53,12 @@ interface PolyRow {
   liquidity_usd?: number | null;
   volume_usd?: number | null;
   end_date?: string | null;
-  source?: string;
   url?: string | null;
   category?: string | null;
+  /** polymarket_gamma | kalshi_trade_api. */
+  source?: string | null;
+  /** mid | last_trade | derived_from_yes (Kalshi); absent on Polymarket. */
+  price_basis?: string | null;
 }
 
 interface PolyCard {
@@ -69,6 +72,11 @@ interface PolyPayload {
   status?: string;
   reason?: string;
   data_mode?: string;
+  /** Venue that produced the rows (backend `exchange`). */
+  exchange?: string;
+  /** Markets hidden by the liquidity floor, so a filtered list never looks complete. */
+  liquidity_floor_removed?: number;
+  min_liquidity_usd?: number;
   rows?: PolyRow[];
   cards?: PolyCard[];
   market_count?: number;
@@ -89,6 +97,22 @@ interface PolyMarket {
   endDate?: string | null;
   liquidity: number;
   outcomes: { label: string; prob: number }[];
+  source?: string | null;
+}
+
+// Venue switch (manifest `exchange`). Kalshi rows carry dollar quotes that the
+// backend normalises to 0-1; the label per row says which venue priced them.
+const EXCHANGES = [
+  { id: "polymarket", label: "Polymarket" },
+  { id: "kalshi", label: "Kalshi" },
+] as const;
+type ExchangeId = (typeof EXCHANGES)[number]["id"];
+const EXCHANGE_IDS = EXCHANGES.map((e) => e.id);
+
+function sourceLabel(source: string | null | undefined): string {
+  if (source === "kalshi_trade_api") return "Kalshi";
+  if (source === "polymarket_gamma") return "Polymarket";
+  return source ?? "—";
 }
 
 const SORTS = [
@@ -134,6 +158,11 @@ export function POLYPane({ code }: FunctionPaneProps) {
     STATUS_IDS,
     "open",
   );
+  const [exchange, setExchange] = usePersistentOption<ExchangeId>(
+    "showme.poly-exchange",
+    EXCHANGE_IDS,
+    "polymarket",
+  );
   // The topic is a request parameter, so it is applied on submit only, not on
   // every keystroke.
   const [topicDraft, setTopicDraft] = useState("");
@@ -147,6 +176,8 @@ export function POLYPane({ code }: FunctionPaneProps) {
     code,
     params: {
       status,
+      // Polymarket is the backend default, so the default request stays unchanged.
+      ...(exchange !== "polymarket" ? { exchange } : {}),
       min_liquidity_usd: 10_000,
       ...(topic ? { query: topic } : {}),
     },
@@ -202,6 +233,7 @@ export function POLYPane({ code }: FunctionPaneProps) {
           endDate: r.end_date,
           liquidity: 0,
           outcomes: [],
+          source: r.source ?? null,
         };
         byQuestion.set(key, m);
       }
@@ -327,6 +359,12 @@ export function POLYPane({ code }: FunctionPaneProps) {
             "—"
           ),
       },
+      {
+        key: "source",
+        header: "Source",
+        width: 104,
+        render: (m) => <span style={mutedNumStyle}>{sourceLabel(m.source)}</span>,
+      },
     ],
     [],
   );
@@ -337,7 +375,7 @@ export function POLYPane({ code }: FunctionPaneProps) {
         <PaneHeader
           code={code}
           title="Prediction markets"
-          subtitle={`${marketCount} markets · ${status} · sort ${sort} · poll ${REFRESH_MS / 1000}s · ${dataMode}`}
+          subtitle={`${marketCount} markets · ${EXCHANGES.find((e) => e.id === exchange)?.label ?? exchange} · ${status} · sort ${sort} · poll ${REFRESH_MS / 1000}s · ${dataMode}`}
           trailing={
             <FunctionControlGroup>
               <Pill tone="muted" variant="soft" withDot={false}>
@@ -387,6 +425,13 @@ export function POLYPane({ code }: FunctionPaneProps) {
           </form>
         </div>
         <div style={tabBarStyle}>
+          <Tabs
+            variant="segmented"
+            ariaLabel="Prediction-market exchange"
+            items={EXCHANGES.map((e) => ({ id: e.id, label: e.label }))}
+            active={exchange}
+            onChange={(id) => setExchange(id as ExchangeId)}
+          />
           <Tabs
             variant="segmented"
             items={VIEWS.map((v) => ({ id: v.id, label: v.label }))}
@@ -447,6 +492,17 @@ export function POLYPane({ code }: FunctionPaneProps) {
                 </section>
               ) : null}
 
+              {typeof payload.liquidity_floor_removed === "number" &&
+              payload.liquidity_floor_removed > 0 ? (
+                <section style={noticeStyle} data-testid="poly-floor-removed">
+                  <span className="u-text-secondary">
+                    {payload.liquidity_floor_removed} markets below the{" "}
+                    {fmtUsd(payload.min_liquidity_usd ?? 10_000)} liquidity floor are hidden, so this
+                    list is not the full set.
+                  </span>
+                </section>
+              ) : null}
+
               <section style={kpiGrid} aria-label="POLY KPI ribbon">
                 <StatCard
                   label="Markets"
@@ -490,7 +546,9 @@ export function POLYPane({ code }: FunctionPaneProps) {
                     <MarketCard
                       key={`${m.id}-${m.question}`}
                       market={m}
-                      onDetails={isMarketSlug(m.id) ? setDetailId : undefined}
+                      onDetails={
+                        exchange === "polymarket" && isMarketSlug(m.id) ? setDetailId : undefined
+                      }
                       selected={m.id === detailId}
                     />
                   ))}
@@ -502,7 +560,7 @@ export function POLYPane({ code }: FunctionPaneProps) {
                   rowKey={(m) => `${m.id}-${m.question}`}
                   density="compact"
                   onRowClick={(m) => {
-                    if (isMarketSlug(m.id)) setDetailId(m.id);
+                    if (exchange === "polymarket" && isMarketSlug(m.id)) setDetailId(m.id);
                   }}
                   onRowDoubleClick={(m) => openMarket(m.url)}
                 />
@@ -576,11 +634,18 @@ function MarketCard({
       >
         <div style={cardTopStyle}>
           <span style={questionStyle}>{market.question}</span>
-          {market.category ? (
-            <Pill tone="accent" variant="soft" withDot={false}>
-              {market.category}
-            </Pill>
-          ) : null}
+          <span style={{ display: "inline-flex", gap: 4 }}>
+            {market.source ? (
+              <Pill tone="muted" variant="soft" withDot={false}>
+                {sourceLabel(market.source)}
+              </Pill>
+            ) : null}
+            {market.category ? (
+              <Pill tone="accent" variant="soft" withDot={false}>
+                {market.category}
+              </Pill>
+            ) : null}
+          </span>
         </div>
 
         <OddsBar label="YES" value={yes} tone="var(--positive)" />
