@@ -47,6 +47,8 @@ interface PvarPayload {
   parametric_var_dollar?: number | null;
   historical_var_dollar?: number | null;
   monte_carlo_var_dollar?: number | null;
+  monte_carlo_seed?: number | null;
+  monte_carlo_n_sims?: number | null;
   portfolio_total_notional?: number | null;
   portfolio_annualized_vol?: number | null;
   positions_analyzed?: number;
@@ -319,7 +321,10 @@ export function PositionVarPane({ code }: FunctionPaneProps) {
                   key: "monte_carlo",
                   label: "Monte Carlo VaR",
                   value: fmtMoney(payload?.monte_carlo_var_dollar),
-                  title: "Seeded Student-t simulation matched to the sample moments; shown when method is monte carlo",
+                  title:
+                    payload?.monte_carlo_seed != null && payload?.monte_carlo_n_sims != null
+                      ? `Seeded Student-t simulation matched to the sample moments (seed ${payload.monte_carlo_seed}, ${payload.monte_carlo_n_sims.toLocaleString("en-US")} draws)`
+                      : "Seeded Student-t simulation matched to the sample moments; shown when method is monte carlo",
                 },
                 {
                   key: "positions",

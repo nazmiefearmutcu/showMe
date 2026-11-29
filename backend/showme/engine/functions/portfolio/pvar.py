@@ -271,8 +271,8 @@ class PVARFunction(BaseFunction):
                     np.asarray(port_returns_h, dtype=float),
                     confidence=confidence,
                     horizon=1,
-                    n_sims=20000,
-                    seed=42,
+                    n_sims=_MC_SIMS,
+                    seed=_MC_SEED,
                 )
                 mc_var_pct = float(four["monte_carlo_var"])
             else:
@@ -367,6 +367,9 @@ class PVARFunction(BaseFunction):
                 "historical_var_dollar": hist_var_pct * total,
                 "historical_es_dollar": hist_es_pct * total,
                 "monte_carlo_var_dollar": (mc_var_pct * total) if mc_var_pct is not None else None,
+                # Reproducibility for the simulated estimate: the seed and draw count behind it.
+                "monte_carlo_seed": _MC_SEED if mc_var_pct is not None else None,
+                "monte_carlo_n_sims": _MC_SIMS if mc_var_pct is not None else None,
                 "portfolio_total_notional": total,
                 "portfolio_annualized_vol": port_vol,
                 # Legacy aliases kept for old bindings. PVAR#5: they use the same
@@ -444,6 +447,9 @@ _DEFAULT_CONFIDENCE = 0.99
 _SUPPORTED_METHODS = frozenset({"parametric", "historical", "monte_carlo"})
 # Must equal pvar_seed defaults["method"].
 _DEFAULT_METHOD = "historical"
+# Monte Carlo draws and seed; the seed is echoed in the result for reproducibility.
+_MC_SIMS = 20000
+_MC_SEED = 42
 # Minimum shared return dates before a covariance-based VaR is reported.
 _MIN_COMMON_SAMPLES = 20
 

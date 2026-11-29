@@ -184,6 +184,8 @@ interface TestsData {
       error?: string;
     };
     return_sample?: (number | null)[];
+    return_sample_n?: number;
+    return_sample_percentiles?: Record<string, number | null> | null;
     moments?: {
       mean?: number;
       std?: number;
@@ -1060,6 +1062,12 @@ function TestsTab({
     acfSeries.push({ id: "pacf", label: "PACF", values: cg.pacf.slice(1), kind: "line" });
   // Bartlett 95% band for the ACF, one value per lag (drawn as a pair of lines).
   const acfBand = cg?.acf_band ?? null;
+  // The PACF keeps the white-noise bound (1.96 / sqrt n), drawn per lag next to its own bars.
+  if (cg?.band != null && cg.pacf) {
+    const pacfBound = cg.pacf.slice(1).map(() => cg.band as number);
+    acfSeries.push({ id: "pacf_band_hi", label: "PACF 95% band", values: pacfBound, kind: "line" });
+    acfSeries.push({ id: "pacf_band_lo", label: "PACF 95% band (lower)", values: pacfBound.map((v) => -v), kind: "line" });
+  }
   if (acfBand) {
     acfSeries.push({
       id: "acf_band_hi",
@@ -1121,8 +1129,9 @@ function TestsTab({
   const returnValues = (t.return_sample ?? []).filter(
     (v): v is number => typeof v === "number" && Number.isFinite(v),
   );
+  // Markers come from the same capped sample the bars are drawn from (not the full-history moments).
   const pctLines = (["p5", "p25", "p75", "p95"] as const).flatMap((k) => {
-    const v = mom?.percentiles?.[k];
+    const v = t.return_sample_percentiles?.[k];
     return typeof v === "number" && Number.isFinite(v) ? [{ value: v, label: k }] : [];
   });
   return (
@@ -1169,11 +1178,6 @@ function TestsTab({
           height={220}
           title="Correlogram"
           subtitle={`on the series differenced ${cg.on_differenced_order ?? 0}×; suggested (p, q) = (${cg.suggested_order?.p ?? formatMissing}, ${cg.suggested_order?.q ?? formatMissing}), heuristic`}
-          refLines={
-            acfBand == null && cg.band != null
-              ? [{ value: cg.band, label: "95% band" }, { value: -cg.band }]
-              : undefined
-          }
           showValues="never"
           source={payload.series?.source ?? null}
           asOf={payload.series?.as_of ?? null}
@@ -1198,7 +1202,7 @@ function TestsTab({
         {returnValues.length > 0 ? (
           <Histogram
             title="Daily return distribution"
-            subtitle="Histogram with the fitted normal density; percentile markers at p5, p25, p75 and p95"
+            subtitle={`Last ${t.return_sample_n ?? returnValues.length} daily returns; fitted normal density; markers at p5, p25, p75 and p95 of this sample`}
             values={returnValues}
             normalOverlay
             refLines={pctLines}

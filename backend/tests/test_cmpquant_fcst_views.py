@@ -8,6 +8,7 @@ import asyncio
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from showme.engine.core.base_function import FunctionDeps
 from showme.engine.core.instrument import AssetClass, Instrument
@@ -60,3 +61,19 @@ def test_tests_view_correlogram_carries_the_bartlett_band_per_lag() -> None:
     assert "acf_band" in cg and len(cg["acf_band"]) == len(cg["acf"]) - 1
     assert cg["acf_band"][0] is not None
     assert "band_note" in cg
+
+
+def test_return_histogram_percentiles_come_from_the_returned_sample() -> None:
+    # Review fix: the histogram bars and its p5/p25/p75/p95 markers must describe the same sample.
+    data = _run("tests")
+    t = data["tests"]
+    sample = np.asarray([v for v in t["return_sample"] if v is not None], dtype=float)
+    assert t["return_sample_n"] == len(t["return_sample"])
+    for k in (5, 25, 75, 95):
+        assert t["return_sample_percentiles"][f"p{k}"] == pytest.approx(float(np.percentile(sample, k)))
+
+
+def test_correlogram_pacf_keeps_white_noise_bound_as_its_own_series() -> None:
+    data = _run("tests")
+    cg = data["tests"]["correlogram"]
+    assert cg["band"] == pytest.approx(1.96 / np.sqrt(cg["n"]), rel=0.03)

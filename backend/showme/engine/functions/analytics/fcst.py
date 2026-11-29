@@ -378,8 +378,14 @@ class FCSTFunction(BaseFunction):
             out["tests"]["jarque_bera"] = fx.jarque_bera(rets)
         except ValueError as exc:
             out["tests"]["jarque_bera"] = {"error": str(exc)}
-        # Sample for the return histogram (percentile markers are in moments).
-        out["tests"]["return_sample"] = _nan_list(rets[-_RETURN_SAMPLE_MAX:])
+        # Sample for the return histogram. Its percentile markers are computed on this same
+        # capped sample (the moments above use the full history), so the markers match the bars.
+        sample = np.asarray(rets[-_RETURN_SAMPLE_MAX:], dtype=float)
+        out["tests"]["return_sample"] = _nan_list(sample)
+        out["tests"]["return_sample_n"] = int(sample.size)
+        out["tests"]["return_sample_percentiles"] = (
+            {f"p{k}": float(np.percentile(sample, k)) for k in (5, 25, 75, 95)} if sample.size >= 8 else None
+        )
         try:
             out["tests"]["moments"] = fx.return_moments(rets)
             out["tests"]["distribution"] = fx.distribution_fits(rets)

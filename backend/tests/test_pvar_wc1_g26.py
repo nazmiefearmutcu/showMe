@@ -208,3 +208,21 @@ def test_missing_live_close_falls_back_to_cost_with_a_warning(monkeypatch) -> No
     # Red today: weights use MSFT avg_cost silently (no warning, no field).
     assert d.get("cost_basis_fallback_symbols") == ["MSFT"], d.get("cost_basis_fallback_symbols")
     assert any("MSFT" in w and "cost" in w.lower() for w in res.warnings), res.warnings
+
+
+def test_monte_carlo_result_echoes_seed_and_draw_count(monkeypatch) -> None:
+    # Review fix: the simulated estimate is reproducible only if the seed and draw count are in the result.
+    monkeypatch.setattr(pvar_mod, "PortfolioState", _Book)
+    monkeypatch.setattr(pvar_mod, "_download_returns", _fake_download)
+    res = _run(pvar_mod.PVARFunction().execute(method="monte_carlo", confidence=0.99))
+    assert res.data["status"] == "ok", res.data.get("reason")
+    assert res.data["monte_carlo_seed"] == pvar_mod._MC_SEED
+    assert res.data["monte_carlo_n_sims"] == pvar_mod._MC_SIMS
+
+
+def test_historical_result_has_no_monte_carlo_seed(monkeypatch) -> None:
+    monkeypatch.setattr(pvar_mod, "PortfolioState", _Book)
+    monkeypatch.setattr(pvar_mod, "_download_returns", _fake_download)
+    res = _run(pvar_mod.PVARFunction().execute(method="historical", confidence=0.99))
+    assert res.data["status"] == "ok", res.data.get("reason")
+    assert res.data["monte_carlo_seed"] is None
