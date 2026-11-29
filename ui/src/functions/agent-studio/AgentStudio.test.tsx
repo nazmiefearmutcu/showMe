@@ -1,0 +1,203 @@
+/**
+ * Agent studio panel: agents, memory and schedules. All sidecar calls are
+ * spied, so the suite never touches the backend.
+ */
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AgentStudio } from "./AgentStudio";
+import * as studio from "@/lib/agent-studio";
+
+const AGENT: studio.StudioAgent = {
+  id: "a1",
+  name: "Value scout",
+  description: "",
+  instructions: "Check {{TICKER}}",
+  functions: ["DES"],
+  model: "none",
+  created_at: "2026-11-01T00:00:00+00:00",
+  updated_at: "2026-11-01T00:00:00+00:00",
+};
+
+const MEMORY: studio.StudioMemoryEntry = {
+  id: "m1",
+  type: "preference",
+  text: "prefers EU banks",
+  enabled: true,
+  created_at: "2026-11-01T00:00:00+00:00",
+};
+
+beforeEach(() => {
+  vi.spyOn(studio, "listStudioAgents").mockResolvedValue([AGENT]);
+  vi.spyOn(studio, "listStudioMemory").mockResolvedValue([MEMORY]);
+  vi.spyOn(studio, "listStudioSchedules").mockResolvedValue([]);
+  vi.spyOn(studio, "listStudioScheduleRuns").mockResolvedValue([]);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("AgentStudio — agents", () => {
+  it("lists saved agents and shows the placeholder hint in the editor", async () => {
+    render(<AgentStudio hidden={false} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Value scout" }));
+    expect(await screen.findByRole("note")).toHaveTextContent(
+      "Placeholders in instructions: TICKER",
+    );
+  });
+
+  it("creates an agent with parsed function codes", async () => {
+    const save = vi
+      .spyOn(studio, "saveStudioAgent")
+      .mockResolvedValue({ ...AGENT, id: "a2", name: "New one" });
+    render(<AgentStudio hidden={false} />);
+    await screen.findByRole("button", { name: "Value scout" });
+    fireEvent.click(screen.getByRole("button", { name: "New agent" }));
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "New one" } });
+    fireEvent.change(screen.getByLabelText(/Allowed functions/), {
+      target: { value: "des, fa" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create agent" }));
+    await waitFor(() => expect(save).toHaveBeenCalled());
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "New one", functions: ["DES", "FA"] }),
+      undefined,
+    );
+  });
+
+  it("shows the server validation message instead of failing silently", async () => {
+    vi.spyOn(studio, "saveStudioAgent").mockRejectedValue(
+      new Error("unknown function code: NOPE"),
+    );
+    render(<AgentStudio hidden={false} />);
+    await screen.findByRole("button", { name: "Value scout" });
+    fireEvent.click(screen.getByRole("button", { name: "New agent" }));
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "x" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create agent" }));
+    expect(await screen.findByTestId("studio-error")).toHaveTextContent(
+      "unknown function code: NOPE",
+    );
+  });
+
+  it("renders the test trace with status and data mode, including failures", async () => {
+    vi.spyOn(studio, "testStudioAgent").mockResolvedValue({
+      agent_id: "a1",
+      agent_name: "Value scout",
+      query: "",
+      symbol: "MSFT",
+      trace: [
+        {
+          code: "DES",
+          status: "unavailable",
+          data_mode: "provider_unavailable",
+          rows: null,
+          elapsed_ms: 12,
+          reason: "provider did not answer",
+        },
+      ],
+      answered: 0,
+      failed: 1,
+      injected_memory: [{ id: "m1", type: "preference", text: "prefers EU banks" }],
+      narrative: "0 of 1 allowed functions answered; 1 did not (see trace).",
+      elapsed_ms: 30,
+      completed_at: "2026-11-29T12:00:00Z",
+    });
+    render(<AgentStudio hidden={false} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Value scout" }));
+    fireEvent.click(screen.getByRole("button", { name: "Run test" }));
+    expect(await screen.findByText("unavailable")).toBeInTheDocument();
+    expect(screen.getByTestId("studio-test-summary")).toHaveTextContent(
+      "memory injected: 1",
+    );
+    expect(screen.getByRole("table", { name: "Agent test trace" })).toBeInTheDocument();
+  });
+
+  it("deletes only after a confirmation click", async () => {
+    const remove = vi.spyOn(studio, "deleteStudioAgent").mockResolvedValue(undefined);
+    render(<AgentStudio hidden={false} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Value scout" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(remove).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm delete" }));
+    await waitFor(() => expect(remove).toHaveBeenCalledWith("a1"));
+  });
+});
+
+describe("AgentStudio — memory", () => {
+  it("adds an entry with its type", async () => {
+    const add = vi
+      .spyOn(studio, "addStudioMemory")
+      .mockResolvedValue({ ...MEMORY, id: "m2", text: "avoid penny stocks", type: "fact" });
+    render(<AgentStudio hidden={false} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Memory" }));
+    expect(await screen.findByRole("list", { name: "Memory entries" })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Type"), { target: { value: "fact" } });
+    fireEvent.change(screen.getByLabelText("Text"), {
+      target: { value: "avoid penny stocks" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add entry" }));
+    await waitFor(() => expect(add).toHaveBeenCalledWith("fact", "avoid penny stocks"));
+  });
+
+  it("clears all only after confirmation", async () => {
+    const clear = vi.spyOn(studio, "clearStudioMemory").mockResolvedValue(1);
+    render(<AgentStudio hidden={false} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Memory" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Clear all" }));
+    expect(clear).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /Confirm clear all/ }));
+    await waitFor(() => expect(clear).toHaveBeenCalled());
+  });
+});
+
+describe("AgentStudio — schedules", () => {
+  it("creates a schedule for the selected agent and interval", async () => {
+    const create = vi.spyOn(studio, "createStudioSchedule").mockResolvedValue({
+      id: "s1",
+      agent_id: "a1",
+      agent_name: "Value scout",
+      query: "",
+      interval_minutes: 240,
+      enabled: true,
+      created_at: "2026-11-01T00:00:00+00:00",
+      last_run_at: null,
+      run_count: 0,
+    });
+    render(<AgentStudio hidden={false} />);
+    await screen.findByRole("button", { name: "Value scout" });
+    fireEvent.click(screen.getByRole("tab", { name: "Schedules" }));
+    fireEvent.change(await screen.findByLabelText("Interval"), {
+      target: { value: "240" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add schedule" }));
+    await waitFor(() =>
+      expect(create).toHaveBeenCalledWith({
+        agent_id: "a1",
+        query: "",
+        interval_minutes: 240,
+      }),
+    );
+  });
+
+  it("shows the last run as never and the run count before the first run", async () => {
+    vi.spyOn(studio, "listStudioSchedules").mockResolvedValue([
+      {
+        id: "s1",
+        agent_id: "a1",
+        agent_name: "Value scout",
+        query: "",
+        interval_minutes: 60,
+        enabled: true,
+        created_at: "2026-11-01T00:00:00+00:00",
+        last_run_at: null,
+        run_count: 0,
+      },
+    ]);
+    render(<AgentStudio hidden={false} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Schedules" }));
+    const list = await screen.findByRole("list", { name: "Schedules" });
+    expect(list).toHaveTextContent("last never");
+    expect(list).toHaveTextContent("runs 0");
+  });
+});

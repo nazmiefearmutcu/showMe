@@ -1,0 +1,304 @@
+"""Agent studio: store validation, memory, schedules, test-run trace and routes.
+
+All function execution is faked; no network is touched.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from showme.agents import studio, studio_run
+from showme.engine.core.base_function import BaseFunction, FunctionRegistry
+
+
+class _TradeProbe(BaseFunction):
+    """Registered only for these tests: a trade-category function."""
+
+    code = "TSTTRADE"
+    name = "trade probe"
+    category = "trade"
+    description = "test-only trade function"
+
+
+FunctionRegistry.register(_TradeProbe)
+
+
+def _read_only_probe(code: str) -> type[BaseFunction]:
+    """Test-only read-only function classes (registered under unique codes)."""
+    cls = type(f"_Probe_{code}", (BaseFunction,), {
+        "code": code,
+        "name": f"probe {code}",
+        "category": "equity",
+        "description": "test-only read-only function",
+    })
+    return FunctionRegistry.register(cls)
+
+
+for _code in ("TSTOK", "TSTBOOM", "TSTSLOW", "TSTFA"):
+    _read_only_probe(_code)
+
+
+@pytest.fixture()
+def store(tmp_path, monkeypatch):
+    import showme.agents.studio as mod
+
+    fresh = studio.StudioStore(tmp_path / "agents" / "studio.json")
+    monkeypatch.setattr(mod, "_store", fresh)
+    return fresh
+
+
+def test_des_is_registered_for_studio():
+    import showme.engine.functions.equity.des  # noqa: F401
+
+    assert FunctionRegistry.get("DES") is not None
+
+
+def test_validate_agent_requires_name_and_known_read_only_functions(store):
+    import showme.engine.functions.equity.des  # noqa: F401
+
+    with pytest.raises(studio.StudioError, match="name is required"):
+        store.save_agent({"name": "  ", "functions": []})
+    with pytest.raises(studio.StudioError, match="unknown function code"):
+        store.save_agent({"name": "a", "functions": ["NOPE1"]})
+    with pytest.raises(studio.StudioError, match="not allowed for agents"):
+        store.save_agent({"name": "a", "functions": [_TradeProbe.code]})
+    with pytest.raises(studio.StudioError, match="model must be one of"):
+        store.save_agent({"name": "a", "model": "gpt-9000"})
+
+
+def test_agent_crud_roundtrip_and_name_collision(store):
+    import showme.engine.functions.equity.des  # noqa: F401
+
+    created = store.save_agent(
+        {"name": "Value scout", "instructions": "look at DES", "functions": ["des", "DES"]}
+    )
+    assert created["functions"] == ["DES"]  # normalised and de-duplicated
+    assert created["id"]
+
+    with pytest.raises(studio.StudioError, match="already exists"):
+        store.save_agent({"name": "value SCOUT"})
+
+    updated = store.save_agent(
+        {"name": "Value scout", "instructions": "changed", "functions": ["DES"]},
+        agent_id=created["id"],
+    )
+    assert updated["instructions"] == "changed"
+    assert updated["created_at"] == created["created_at"]
+
+    store.delete_agent(created["id"])
+    assert store.list_agents() == []
+    with pytest.raises(studio.NotFound):
+        store.get_agent(created["id"])
+
+
+def test_export_then_import_renames_clashing_names(store):
+    import showme.engine.functions.equity.des  # noqa: F401
+
+    original = store.save_agent({"name": "Scout", "functions": ["DES"], "instructions": "x"})
+    exported = store.export_agent(original["id"])
+    assert exported["format"] == "showme-agent"
+    assert exported["name"] == "Scout"
+
+    imported = store.import_agents([exported, exported])
+    assert [row["name"] for row in imported] == ["Scout (2)", "Scout (3)"]
+    with pytest.raises(studio.StudioError, match="nothing to import"):
+        store.import_agents([])
+
+
+def test_memory_add_toggle_delete_and_clear(store):
+    entry = store.add_memory({"type": "preference", "text": "prefers EU banks"})
+    assert entry["enabled"] is True
+    store.set_memory_enabled(entry["id"], False)
+    assert store.list_memory()[0]["enabled"] is False
+    with pytest.raises(studio.StudioError, match="memory type"):
+        store.add_memory({"type": "rumour", "text": "x"})
+    with pytest.raises(studio.StudioError, match="text is required"):
+        store.add_memory({"type": "note", "text": "   "})
+    store.delete_memory(entry["id"])
+    with pytest.raises(studio.NotFound):
+        store.delete_memory(entry["id"])
+    store.add_memory({"type": "note", "text": "a"})
+    store.add_memory({"type": "note", "text": "b"})
+    assert store.clear_memory() == 2
+    assert store.list_memory() == []
+
+
+def test_schedule_validation_counters_and_history(store):
+    import showme.engine.functions.equity.des  # noqa: F401
+
+    agent = store.save_agent({"name": "Daily", "functions": ["DES"]})
+    with pytest.raises(studio.StudioError, match="between"):
+        store.save_schedule({"agent_id": agent["id"], "interval_minutes": 1})
+    with pytest.raises(studio.NotFound):
+        store.save_schedule({"agent_id": "missing", "interval_minutes": 60})
+
+    sched = store.save_schedule({"agent_id": agent["id"], "interval_minutes": 30, "query": "q"})
+    assert sched["run_count"] == 0 and sched["last_run_at"] is None
+
+    store.record_run({"schedule_id": sched["id"], "status": "ok", "answered": 1, "failed": 0})
+    store.record_run({"schedule_id": sched["id"], "status": "error", "answered": 0, "failed": 1})
+    row = store.list_schedules()[0]
+    assert row["run_count"] == 2
+    assert row["last_run_at"] is not None
+    assert [r["status"] for r in store.list_runs(schedule_id=sched["id"])] == ["error", "ok"]
+
+    store.delete_schedule(sched["id"])
+    assert store.list_runs() == []
+
+
+def test_corrupt_store_file_is_treated_as_empty(tmp_path):
+    path = tmp_path / "studio.json"
+    path.write_text("{not json", encoding="utf-8")
+    store = studio.StudioStore(path)
+    assert store.list_agents() == []
+    assert store.list_memory() == []
+
+
+def test_outcome_classification_never_invents_values():
+    assert studio_run.summarise_outcome({"data": [1, 2]})["status"] == "ok"
+    assert studio_run.summarise_outcome({"data": [1, 2]})["rows"] == 2
+    unavailable = studio_run.summarise_outcome({"metadata": {"data_mode": "provider_unavailable"}})
+    assert unavailable["status"] == "unavailable"
+    assert studio_run.summarise_outcome({"error": "boom"})["status"] == "error"
+    assert studio_run.summarise_outcome(None)["status"] == "unavailable"
+
+
+def _agent(functions):
+    return {"id": "a1", "name": "A", "functions": functions}
+
+
+def test_run_agent_reports_every_outcome_and_injects_only_enabled_memory():
+    async def executor(code, params):
+        if code == "TSTBOOM":
+            raise RuntimeError("upstream exploded")
+        if code == "TSTSLOW":
+            await asyncio.sleep(5)
+        return {"data": [{"x": 1}], "metadata": {"data_mode": "live"}}
+
+    memory = [
+        {"id": "m1", "type": "fact", "text": "on", "enabled": True},
+        {"id": "m2", "type": "fact", "text": "off", "enabled": False},
+    ]
+    result = asyncio.run(
+        studio_run.run_agent(
+            _agent(["TSTOK", "TSTBOOM", "TSTSLOW"]),
+            query="q",
+            symbol="aapl",
+            memory=memory,
+            executor=executor,
+            per_function_timeout=0.05,
+        )
+    )
+    statuses = {row["code"]: row["status"] for row in result["trace"]}
+    assert statuses == {"TSTOK": "ok", "TSTBOOM": "error", "TSTSLOW": "error"}
+    assert result["answered"] == 1
+    assert result["failed"] == 2
+    assert [m["id"] for m in result["injected_memory"]] == ["m1"]
+    assert "No language model was called" in result["narrative"]
+
+
+def test_run_agent_marks_functions_skipped_when_budget_is_gone():
+    async def executor(code, params):
+        return {"data": []}
+
+    result = asyncio.run(
+        studio_run.run_agent(
+            _agent(["TSTOK", "TSTFA"]),
+            query="",
+            symbol=None,
+            memory=[],
+            executor=executor,
+            budget=0.0,
+        )
+    )
+    assert [row["status"] for row in result["trace"]] == ["skipped", "skipped"]
+
+
+def test_run_agent_with_no_functions_says_nothing_ran():
+    result = asyncio.run(
+        studio_run.run_agent(_agent([]), query="", symbol=None, memory=[], executor=None)
+    )
+    assert result["trace"] == []
+    assert "nothing was run" in result["narrative"]
+
+
+@pytest.fixture()
+def client(store):
+    from showme.server_routes import agent_studio
+
+    app = FastAPI()
+    agent_studio.register(app, None)  # the studio routes do not use deps
+    return TestClient(app)
+
+
+def test_routes_are_registered_and_crud_works(client):
+    import showme.engine.functions.equity.des  # noqa: F401
+
+    created = client.post("/api/agents/studio/agents", json={"name": "Scout", "functions": ["DES"]})
+    assert created.status_code == 200, created.text
+    agent_id = created.json()["agent"]["id"]
+
+    assert client.get("/api/agents/studio/agents").json()["agents"][0]["name"] == "Scout"
+    bad = client.post("/api/agents/studio/agents", json={"name": "Scout"})
+    assert bad.status_code == 400 and "already exists" in bad.json()["detail"]
+
+    exported = client.get(f"/api/agents/studio/agents/{agent_id}/export").json()
+    assert exported["functions"] == ["DES"]
+    assert client.delete(f"/api/agents/studio/agents/{agent_id}").status_code == 200
+    assert client.delete(f"/api/agents/studio/agents/{agent_id}").status_code == 404
+
+
+def test_test_route_runs_functions_through_the_runtime_executor(client, monkeypatch):
+    import showme.engine.functions.equity.des  # noqa: F401
+    from showme.server_routes import _agent_runtime
+
+    calls = []
+
+    async def fake_execute(code, params):
+        calls.append((code, params))
+        return {"data": [{"ok": True}], "metadata": {"data_mode": "live"}}
+
+    monkeypatch.setattr(_agent_runtime, "_execute_showme_function", fake_execute)
+    agent_id = client.post(
+        "/api/agents/studio/agents", json={"name": "Runner", "functions": ["DES"]}
+    ).json()["agent"]["id"]
+    client.post("/api/agents/studio/memory", json={"type": "note", "text": "ctx"})
+
+    resp = client.post(f"/api/agents/studio/agents/{agent_id}/test", json={"symbol": "msft"})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert calls == [("DES", {"symbol": "MSFT"})]
+    assert body["trace"][0]["status"] == "ok"
+    assert len(body["injected_memory"]) == 1
+
+
+def test_memory_and_schedule_routes(client):
+    import showme.engine.functions.equity.des  # noqa: F401
+
+    entry = client.post("/api/agents/studio/memory", json={"type": "fact", "text": "x"}).json()["entry"]
+    assert client.patch(f"/api/agents/studio/memory/{entry['id']}", json={"enabled": False}).json()["entry"]["enabled"] is False
+    assert client.post("/api/agents/studio/memory/clear").json()["cleared"] == 1
+
+    agent_id = client.post("/api/agents/studio/agents", json={"name": "S", "functions": []}).json()["agent"]["id"]
+    sched = client.post(
+        "/api/agents/studio/schedules", json={"agent_id": agent_id, "interval_minutes": 15}
+    ).json()["schedule"]
+    run = client.post(
+        f"/api/agents/studio/schedules/{sched['id']}/runs",
+        json={"status": "ok", "answered": 0, "failed": 0, "summary": "nothing"},
+    )
+    assert run.status_code == 200
+    runs = client.get(f"/api/agents/studio/schedules/{sched['id']}/runs").json()["runs"]
+    assert len(runs) == 1
+    assert client.post("/api/agents/studio/schedules", json={"agent_id": "nope", "interval_minutes": 15}).status_code == 404
+
+
+def test_store_file_is_valid_json_after_writes(store):
+    store.add_memory({"type": "note", "text": "persist me"})
+    raw = json.loads(store._path.read_text(encoding="utf-8"))
+    assert raw["memory"][0]["text"] == "persist me"

@@ -1,0 +1,348 @@
+/**
+ * Agent studio client: user-authored agents, memory entries and scheduled
+ * queries, all stored by the local backend (no login, no browser storage).
+ *
+ * HONESTY: a test run returns a per-function trace. Nothing here turns a
+ * failed or unavailable function into a value; callers render the status
+ * column as it comes back from the server.
+ */
+import { sidecarFetch } from "./sidecar";
+
+export const AGENT_MODELS = ["none", "claude-haiku", "gpt-4o-mini"] as const;
+export type AgentModel = (typeof AGENT_MODELS)[number];
+
+export const MEMORY_TYPES = ["preference", "fact", "note"] as const;
+export type MemoryType = (typeof MEMORY_TYPES)[number];
+
+export interface StudioAgent {
+  id: string;
+  name: string;
+  description: string;
+  instructions: string;
+  functions: string[];
+  model: AgentModel;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StudioAgentInput {
+  name: string;
+  description?: string;
+  instructions?: string;
+  functions: string[];
+  model?: AgentModel;
+}
+
+export interface StudioMemoryEntry {
+  id: string;
+  type: MemoryType;
+  text: string;
+  enabled: boolean;
+  created_at: string;
+}
+
+export interface StudioSchedule {
+  id: string;
+  agent_id: string;
+  agent_name: string;
+  query: string;
+  interval_minutes: number;
+  enabled: boolean;
+  created_at: string;
+  last_run_at: string | null;
+  run_count: number;
+}
+
+export interface StudioRun {
+  id: string;
+  schedule_id: string;
+  agent_id: string;
+  agent_name: string;
+  status: "ok" | "error";
+  answered: number;
+  failed: number;
+  summary: string;
+  started_at: string;
+  elapsed_ms: number;
+}
+
+export type TraceStatus = "ok" | "error" | "unavailable" | "skipped";
+
+export interface AgentTraceRow {
+  code: string;
+  status: TraceStatus;
+  data_mode: string;
+  rows: number | null;
+  elapsed_ms: number;
+  reason: string;
+}
+
+export interface AgentTestResult {
+  agent_id: string;
+  agent_name: string;
+  query: string;
+  symbol: string | null;
+  trace: AgentTraceRow[];
+  answered: number;
+  failed: number;
+  injected_memory: Array<{ id: string; type: MemoryType; text: string }>;
+  narrative: string;
+  elapsed_ms: number;
+  completed_at: string;
+}
+
+const BASE = "/api/agents/studio";
+
+function json(body: unknown): RequestInit {
+  return {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body ?? {}),
+  };
+}
+
+function send(method: string, body?: unknown): RequestInit {
+  return {
+    method,
+    headers: { "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  };
+}
+
+export async function listStudioAgents(): Promise<StudioAgent[]> {
+  const res = await sidecarFetch<{ agents: StudioAgent[] }>(`${BASE}/agents`);
+  return res.agents;
+}
+
+export async function saveStudioAgent(
+  input: StudioAgentInput,
+  id?: string,
+): Promise<StudioAgent> {
+  const res = id
+    ? await sidecarFetch<{ agent: StudioAgent }>(
+        `${BASE}/agents/${encodeURIComponent(id)}`,
+        send("PUT", input),
+      )
+    : await sidecarFetch<{ agent: StudioAgent }>(`${BASE}/agents`, json(input));
+  return res.agent;
+}
+
+export async function deleteStudioAgent(id: string): Promise<void> {
+  await sidecarFetch(`${BASE}/agents/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export async function exportStudioAgent(id: string): Promise<unknown> {
+  return sidecarFetch(`${BASE}/agents/${encodeURIComponent(id)}/export`);
+}
+
+export async function importStudioAgents(payload: unknown): Promise<StudioAgent[]> {
+  const res = await sidecarFetch<{ agents: StudioAgent[] }>(
+    `${BASE}/agents/import`,
+    json(payload),
+  );
+  return res.agents;
+}
+
+export async function testStudioAgent(
+  id: string,
+  body: { query?: string; symbol?: string },
+  signal?: AbortSignal,
+): Promise<AgentTestResult> {
+  return sidecarFetch<AgentTestResult>(`${BASE}/agents/${encodeURIComponent(id)}/test`, {
+    ...json(body),
+    signal,
+  });
+}
+
+export async function listStudioMemory(): Promise<StudioMemoryEntry[]> {
+  const res = await sidecarFetch<{ entries: StudioMemoryEntry[] }>(`${BASE}/memory`);
+  return res.entries;
+}
+
+export async function addStudioMemory(
+  type: MemoryType,
+  text: string,
+): Promise<StudioMemoryEntry> {
+  const res = await sidecarFetch<{ entry: StudioMemoryEntry }>(
+    `${BASE}/memory`,
+    json({ type, text }),
+  );
+  return res.entry;
+}
+
+export async function setStudioMemoryEnabled(
+  id: string,
+  enabled: boolean,
+): Promise<StudioMemoryEntry> {
+  const res = await sidecarFetch<{ entry: StudioMemoryEntry }>(
+    `${BASE}/memory/${encodeURIComponent(id)}`,
+    send("PATCH", { enabled }),
+  );
+  return res.entry;
+}
+
+export async function deleteStudioMemory(id: string): Promise<void> {
+  await sidecarFetch(`${BASE}/memory/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export async function clearStudioMemory(): Promise<number> {
+  const res = await sidecarFetch<{ cleared: number }>(`${BASE}/memory/clear`, json({}));
+  return res.cleared;
+}
+
+export async function listStudioSchedules(): Promise<StudioSchedule[]> {
+  const res = await sidecarFetch<{ schedules: StudioSchedule[] }>(`${BASE}/schedules`);
+  return res.schedules;
+}
+
+export async function createStudioSchedule(input: {
+  agent_id: string;
+  query: string;
+  interval_minutes: number;
+}): Promise<StudioSchedule> {
+  const res = await sidecarFetch<{ schedule: StudioSchedule }>(
+    `${BASE}/schedules`,
+    json(input),
+  );
+  return res.schedule;
+}
+
+export async function setStudioScheduleEnabled(
+  id: string,
+  enabled: boolean,
+): Promise<StudioSchedule> {
+  const res = await sidecarFetch<{ schedule: StudioSchedule }>(
+    `${BASE}/schedules/${encodeURIComponent(id)}`,
+    send("PATCH", { enabled }),
+  );
+  return res.schedule;
+}
+
+export async function deleteStudioSchedule(id: string): Promise<void> {
+  await sidecarFetch(`${BASE}/schedules/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export async function recordStudioScheduleRun(
+  id: string,
+  run: {
+    status: "ok" | "error";
+    answered: number;
+    failed: number;
+    summary: string;
+    started_at: string;
+    elapsed_ms: number;
+  },
+): Promise<StudioRun> {
+  const res = await sidecarFetch<{ run: StudioRun }>(
+    `${BASE}/schedules/${encodeURIComponent(id)}/runs`,
+    json(run),
+  );
+  return res.run;
+}
+
+export async function listStudioScheduleRuns(id: string): Promise<StudioRun[]> {
+  const res = await sidecarFetch<{ runs: StudioRun[] }>(
+    `${BASE}/schedules/${encodeURIComponent(id)}/runs?limit=50`,
+  );
+  return res.runs;
+}
+
+// ── Pure helpers (no I/O) ────────────────────────────────────────────────
+
+/** Parse a comma, space or newline separated list of function codes. */
+export function parseFunctionList(text: string): string[] {
+  const out: string[] = [];
+  for (const part of text.split(/[\s,;]+/)) {
+    const code = part.trim().toUpperCase();
+    if (code && !out.includes(code)) out.push(code);
+  }
+  return out;
+}
+
+/** Parse an imported JSON file; throws a user-facing message on bad input. */
+export function parseImportText(text: string): unknown {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error("The file is not valid JSON.");
+  }
+  if (parsed === null || typeof parsed !== "object") {
+    throw new Error("The file must contain an agent object or a list of agents.");
+  }
+  return parsed;
+}
+
+export function agentExportFilename(name: string): string {
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60);
+  return `${slug || "agent"}.showme-agent.json`;
+}
+
+const PLACEHOLDER_RE = /\{\{\s*([A-Z][A-Z0-9_]{0,31})\s*\}\}/g;
+
+/** Unique placeholder names (e.g. TICKER) in a workflow template, in order. */
+export function findPlaceholders(template: string): string[] {
+  const seen: string[] = [];
+  for (const match of template.matchAll(PLACEHOLDER_RE)) {
+    const name = match[1] ?? "";
+    if (name && !seen.includes(name)) seen.push(name);
+  }
+  return seen;
+}
+
+/**
+ * Fill a template. Returns the filled text and the placeholders that have no
+ * value; callers must refuse to run while `missing` is non-empty.
+ */
+export function fillTemplate(
+  template: string,
+  values: Record<string, string>,
+): { text: string; missing: string[] } {
+  const missing: string[] = [];
+  const text = template.replace(PLACEHOLDER_RE, (_whole, name: string) => {
+    const value = (values[name] ?? "").trim();
+    if (!value) {
+      if (!missing.includes(name)) missing.push(name);
+      return `{{${name}}}`;
+    }
+    return value;
+  });
+  return { text, missing };
+}
+
+export const SCHEDULE_PRESETS: Array<{ label: string; minutes: number }> = [
+  { label: "Every 5 min", minutes: 5 },
+  { label: "Every 15 min", minutes: 15 },
+  { label: "Hourly", minutes: 60 },
+  { label: "Every 4 hours", minutes: 240 },
+  { label: "Daily", minutes: 1440 },
+];
+
+/** True when an enabled schedule has never run, or its interval has elapsed. */
+export function isScheduleDue(schedule: StudioSchedule, nowMs: number): boolean {
+  if (!schedule.enabled) return false;
+  if (!schedule.last_run_at) return true;
+  const last = Date.parse(schedule.last_run_at);
+  if (Number.isNaN(last)) return true;
+  return nowMs - last >= schedule.interval_minutes * 60_000;
+}
+
+export function nextRunAt(schedule: StudioSchedule): string | null {
+  if (!schedule.enabled) return null;
+  if (!schedule.last_run_at) return "now";
+  const last = Date.parse(schedule.last_run_at);
+  if (Number.isNaN(last)) return "now";
+  return new Date(last + schedule.interval_minutes * 60_000).toISOString();
+}
+
+export function formatInterval(minutes: number): string {
+  const preset = SCHEDULE_PRESETS.find((p) => p.minutes === minutes);
+  if (preset) return preset.label;
+  if (minutes % 1440 === 0) return `Every ${minutes / 1440} d`;
+  if (minutes % 60 === 0) return `Every ${minutes / 60} h`;
+  return `Every ${minutes} min`;
+}

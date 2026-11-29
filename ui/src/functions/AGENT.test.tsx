@@ -187,36 +187,49 @@ describe("AGENT pane — honest confidence relabel (H2)", () => {
 });
 
 describe("AGENT pane — live/probe mode toggle (H3)", () => {
-  it("passes execute_functions:false by default", async () => {
-    const spy = vi
-      .spyOn(agent, "runBestSymbolAgent")
-      .mockResolvedValue(makeResult());
-    render(<AGENTPane code="AGENT" />);
-    fireEvent.click(screen.getByRole("button", { name: /run ranking/i }));
-    await waitFor(() => expect(spy).toHaveBeenCalled());
-    expect(spy).toHaveBeenLastCalledWith(
-      expect.objectContaining({ execute_functions: false }),
-      expect.anything(),
-    );
-  });
-
-  it("threads execute_functions:true once the live toggle is enabled", async () => {
+  it("passes execute_functions:true by default (live execution is the default)", async () => {
     const spy = vi
       .spyOn(agent, "runBestSymbolAgent")
       .mockResolvedValue(
         makeResult({ method: "all_function_symbol_agent_v1_live" }),
       );
     render(<AGENTPane code="AGENT" />);
-    const toggle = screen.getByRole("checkbox");
-    fireEvent.click(toggle);
     fireEvent.click(screen.getByRole("button", { name: /run ranking/i }));
     await waitFor(() => expect(spy).toHaveBeenCalled());
     expect(spy).toHaveBeenLastCalledWith(
       expect.objectContaining({ execute_functions: true }),
       expect.anything(),
     );
-    // The displayed mode reflects the live method.
     await screen.findByText(/live execution/i);
+  });
+
+  it("threads execute_functions:false once the synthetic dry run is chosen", async () => {
+    const spy = vi
+      .spyOn(agent, "runBestSymbolAgent")
+      .mockResolvedValue(makeResult());
+    render(<AGENTPane code="AGENT" />);
+    const toggle = screen.getByRole("checkbox");
+    expect(toggle).toBeChecked();
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole("button", { name: /run ranking/i }));
+    await waitFor(() => expect(spy).toHaveBeenCalled());
+    expect(spy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ execute_functions: false }),
+      expect.anything(),
+    );
+    await screen.findAllByText(/fast probe/i);
+  });
+});
+
+describe("AGENT pane — studio tab switch", () => {
+  it("switches between the ranker and the agent studio", () => {
+    const { container } = render(<AGENTPane code="AGENT" />);
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs.map((t) => t.textContent)).toEqual(["Ranker", "Agents"]);
+    expect(container.querySelector("#agent-candidates")).not.toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Agents" }));
+    expect(container.querySelector("#agent-candidates")).toBeNull();
+    expect(screen.getByRole("region", { name: /agent studio/i })).toBeInTheDocument();
   });
 });
 
