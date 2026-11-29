@@ -5,6 +5,55 @@ All notable changes to showMe are documented here. This project follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-29
+
+### Added
+- **The Windows installer ships Awareness.** It bundles the `awareness-markets`
+  sidecar, and the installed app starts it on demand on 127.0.0.1:8086 with its
+  store and model cache in `%LOCALAPPDATA%\showme\awareness`. The first run
+  downloads the language models; until then Awareness uses its rule-based
+  fallbacks and says so.
+- **CACS:** a market-wide dividend and split calendar (Zacks for US listings,
+  KAP for Borsa Istanbul), with a market-cap floor that says how many rows it
+  dropped.
+- **TOP quality gate panel:** how many news items of the last N hours passed,
+  were held back or were rejected, and why.
+- **News rows and the story drawer:** a substance badge, attributed summaries,
+  publisher tier and author, the number of independent sources and why a row
+  is shown. The drawer reads the story itself from Awareness.
+- **Sentiment:** MSENT shows the Awareness market regime with its components
+  and CFTC positioning; SOSC shows a symbol card.
+- **Calendars:** ECO shows each release's actual-vs-consensus state,
+  market-implied odds and rows whose source stopped updating; ERN shows date
+  status; IPO lists priced, filed and withdrawn deals and names deals whose
+  date passed. Borsa Istanbul (KAP) disclosures and report deadlines appear in
+  EVTS, CACT and ERN.
+- **Health strip:** each pane shows the freshness of its own datasets and warns
+  only about providers that back its rows; a down provider that backs none is
+  a coverage note.
+
+### Changed
+- INSTANT, SOSC and the SEC and podcast feed functions read Awareness only.
+  X scraping is off by default and the impersonation paths are gone.
+- Brief and the Home newsflow drop any line without a source.
+
+### Fixed
+- IPO read the filing feed, which KAP rows cut off at 2,000 rows; it now reads
+  the IPO calendar only.
+- CACT dropped every Zacks split; split ratios are read correctly now.
+- ERN's default $10B market-cap floor left the week empty because the Zacks
+  market cap (in millions) was not read.
+- MSENT froze the page: its watchlist listener reloaded the watchlist in an
+  endless loop.
+- Times no longer say "ago" twice, gate reasons are readable labels, counts
+  say "1 report", and a long provider error is one short line.
+
+### Known limits
+- The Borsa Istanbul dividend calendar stays sparse until KAP disclosures carry
+  payment dates.
+- Yahoo corporate data is down (HTTP 429) and is not worked around; no row
+  depends on it.
+
 ## [0.3.1] - 2026-11-11
 
 ### Fixed
