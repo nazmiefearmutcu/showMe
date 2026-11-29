@@ -17,6 +17,8 @@ from showme.engine.functions._fred_csv import (
     fred_with_keyless_fallback,
     keyless_ignored_request_params,
 )
+from showme.engine.data_sources.macro.explorer import dbnomics
+from showme.engine.data_sources.macro.explorer.common import ProviderError, utc_now_iso
 from showme.engine.functions.macro.ecst_overlays import (
     fetch_recessions,
     parse_compare_series,
@@ -138,6 +140,29 @@ class ECSTFunction(BaseFunction):
                 next_action="Use a frequency of native, daily, weekly, monthly, quarterly or annual.",
             )
 
+        # Source: FRED (default, keyed or keyless CSV) or DBnomics (keyless aggregator of
+        # official statistics, series id PROVIDER/DATASET/SERIES). The choice is explicit;
+        # there is no cross-source fallback when DBnomics is requested.
+        source_raw = str(params.get("source") or "fred").strip().lower()
+        if source_raw not in _SOURCES:
+            return _window_input_error(
+                self.code,
+                instrument,
+                sid,
+                f"unknown source {source_raw!r}",
+                next_action="Use source fred or dbnomics.",
+            )
+        use_dbnomics = source_raw == "dbnomics"
+        dbn_warnings: list[str] = []
+        if use_dbnomics and _split_dbnomics_id(sid) is None:
+            return _window_input_error(
+                self.code,
+                instrument,
+                sid,
+                f"DBnomics series id {sid!r} must be PROVIDER/DATASET/SERIES",
+                next_action="Enter a series id such as PROVIDER/DATASET/SERIES as shown on db.nomics.world.",
+            )
+
         # Several extra series for the compare overlay (comma separated FRED ids).
         try:
             extra_compare = parse_compare_series(
@@ -151,6 +176,13 @@ class ECSTFunction(BaseFunction):
                 str(exc),
                 next_action="Pass up to 4 FRED series ids, comma separated, e.g. GDPC1,UNRATE.",
             )
+        if use_dbnomics and (compare_sid or extra_compare):
+            # Overlays are FRED-only; they are dropped in DBnomics mode and the response says so.
+            dbn_warnings.append(
+                "ECST: compare overlays are FRED series and are not applied in the DBnomics source"
+            )
+            compare_sid = None
+            extra_compare = []
 
         # ECST#5: level (as published) or y/y % change. A y/y value needs the observation
         # one year earlier, so the fetch starts ~400 days before the window; the window
@@ -192,12 +224,12 @@ class ECSTFunction(BaseFunction):
         # Keyless FRED CSV (survey S2 c#3): without a keyed adapter the
         # series still comes live from fredgraph.csv (info() is keyed-only
         # and is skipped by the existing except guard).
-        fred = fred_with_keyless_fallback(
+        fred = None if use_dbnomics else fred_with_keyless_fallback(
             self.deps.fred, client=getattr(self, "_http_client", None)
         )
         # HNT-20: the keyless CSV serves native frequency and latest vintage
         # only. Record any other request so the response says it was not applied.
-        unhonoured = keyless_ignored_request_params(
+        unhonoured = [] if use_dbnomics else keyless_ignored_request_params(
             fred,
             frequency=params.get("frequency"),
             vintage=params.get("vintage"),
@@ -243,6 +275,21 @@ class ECSTFunction(BaseFunction):
                 except Exception as e:
                     provider_errors.append(f"fred (compare): {str(e) or type(e).__name__}")
 
+        # 1b. DBnomics: one explicit provider, no fallback mixing. Gaps stay gaps.
+        dbn_source_label: str | None = None
+        dbn_endpoint: str | None = None
+        if use_dbnomics:
+            dbn_frame, dbn_info, dbn_error, dbn_source_label, dbn_endpoint = await _fetch_dbnomics(
+                sid, timeout
+            )
+            if dbn_error is not None:
+                provider_errors.append(dbn_error)
+            else:
+                df = dbn_frame
+                sources.append("dbnomics")
+                source_mode = "dbnomics"
+                series_info = dbn_info
+
         # World Bank mapping dictionary
         wb_map = {
             "CPIAUCSL": "FP.CPI.TOTL",
@@ -250,8 +297,8 @@ class ECSTFunction(BaseFunction):
             "UNRATE": "SL.UEM.TOTL.ZS",
         }
 
-        # 2. Try fetching from World Bank if FRED is empty
-        if df.empty and self.deps.worldbank:
+        # 2. Try fetching from World Bank if FRED is empty (FRED mode only)
+        if df.empty and self.deps.worldbank and not use_dbnomics:
             wb_indicator = wb_map.get(sid)
             if wb_indicator:
                 try:
@@ -409,6 +456,12 @@ class ECSTFunction(BaseFunction):
         if transform == "yoy":
             label = f"{label} (y/y % change)"
             unit = YOY_UNIT
+        if source_mode == "dbnomics":
+            # DBnomics rows carry the series' own title, unit and frequency, not the FRED catalog's.
+            for row in rows:
+                row["series_name"] = label
+                row["unit"] = unit
+                row["frequency"] = frequency
 
         # ECST#5: only the keyed FRED adapter applies a frequency or pinned vintage; the keyless
         # CSV shim serves native-frequency latest-vintage data. Say so rather than imply it.
@@ -445,6 +498,7 @@ class ECSTFunction(BaseFunction):
                 )
         warnings: list[str] = [
             *provider_errors,
+            *dbn_warnings,
             *transform_warnings,
             *request_warnings,
             *compare_warnings,
@@ -528,16 +582,28 @@ class ECSTFunction(BaseFunction):
         }
         if reason is not None:
             data_res["reason"] = reason
-            data_res["next_actions"] = [
-                "Retry ECST — FRED and World Bank may be momentarily unreachable.",
-                f"Confirm '{sid}' is a valid FRED series id.",
-            ]
+            if use_dbnomics:
+                data_res["next_actions"] = [
+                    "Retry ECST: DBnomics may be momentarily unreachable or rate limited.",
+                    f"Confirm '{sid}' is PROVIDER/DATASET/SERIES on db.nomics.world.",
+                ]
+            else:
+                data_res["next_actions"] = [
+                    "Retry ECST — FRED and World Bank may be momentarily unreachable.",
+                    f"Confirm '{sid}' is a valid FRED series id.",
+                ]
         if unhonoured:
             data_res["unhonoured_params"] = unhonoured
         data_res["recessions"] = recessions
         data_res["comparisons"] = comparisons
         data_res["observations_total"] = main_total
         data_res["row_limit"] = ROW_LIMIT
+        # Provenance the panel states: which source, which endpoint, when it was read,
+        # and the newest observation date actually served (the "as of" of the data).
+        data_res["source_label"] = dbn_source_label
+        data_res["source_endpoint"] = dbn_endpoint
+        data_res["retrieved_at"] = utc_now_iso()
+        data_res["latest_observation"] = latest.get("date")
 
         if compare_sid:
             compare_catalog = _series_meta(compare_sid)
@@ -560,6 +626,54 @@ class ECSTFunction(BaseFunction):
 
 
 _TRANSFORMS = frozenset({"level", "yoy"})
+_SOURCES = frozenset({"fred", "dbnomics"})
+
+
+def _split_dbnomics_id(series_id: str) -> tuple[str, str, str] | None:
+    """``PROVIDER/DATASET/SERIES`` -> its three non-empty parts, or None when malformed."""
+    pieces = [piece.strip() for piece in str(series_id or "").split("/", 2)]
+    if len(pieces) != 3 or not all(pieces):
+        return None
+    return pieces[0], pieces[1], pieces[2]
+
+
+async def _fetch_dbnomics(
+    series_id: str, timeout: float
+) -> tuple[pd.DataFrame | None, dict[str, Any], str | None, str | None, str | None]:
+    """Read one DBnomics series for ECST.
+
+    Returns ``(frame, info, error, source_label, endpoint)``. Exactly one of ``frame``
+    and ``error`` is set. ``frame`` has ``date`` and ``value`` columns, with a missing
+    observation kept as NaN so it stays a gap.
+    """
+    parts = _split_dbnomics_id(series_id)
+    if parts is None:
+        return None, {}, f"DBnomics series id {series_id!r} must be PROVIDER/DATASET/SERIES", None, None
+    provider, dataset, code = parts
+    try:
+        result = await asyncio.wait_for(
+            dbnomics.fetch_series(provider, dataset, code), timeout=timeout
+        )
+    except ProviderError as exc:
+        hint = f" {exc.next_action}" if exc.next_action else ""
+        return None, {}, f"DBnomics {exc.state}: {exc.message}.{hint}", None, None
+    except Exception as exc:  # noqa: BLE001 - reported as a named provider error
+        return None, {}, f"dbnomics: {str(exc) or type(exc).__name__}", None, None
+    observations = result.series.get("observations") or []
+    frame = pd.DataFrame(
+        {
+            "date": [str(obs["date"]) for obs in observations],
+            "value": pd.to_numeric([obs.get("value") for obs in observations], errors="coerce"),
+        }
+    )
+    if frame.empty or frame["value"].notna().sum() == 0:
+        return None, {}, f"DBnomics returned no values for {series_id!r}", None, None
+    info = {
+        "title": result.series.get("title"),
+        "units": result.series.get("unit"),
+        "frequency": result.series.get("frequency"),
+    }
+    return frame, info, None, result.source, result.endpoint
 
 
 _WORLDBANK_NATIVE_FREQUENCY = "annual"

@@ -53,8 +53,22 @@ def ecst() -> FunctionManifest:
                 label="Series",
                 control=ControlKind.TEXT,
                 required=True,
-                description="FRED series id (e.g. CPIAUCSL, GDPC1, UNRATE, DGS10, DGS2).",
+                description=(
+                    "FRED series id (e.g. CPIAUCSL, GDPC1, UNRATE, DGS10, DGS2). With "
+                    "source=dbnomics the id is PROVIDER/DATASET/SERIES (db.nomics.world)."
+                ),
                 options=["CPIAUCSL", "GDPC1", "UNRATE", "DGS10", "DGS2"],
+            ),
+            InputSpec(
+                name="source",
+                label="Source",
+                control=ControlKind.SELECT,
+                required=False,
+                description=(
+                    "fred (default) reads the FRED series; dbnomics reads one keyless DBnomics "
+                    "series (no fallback between the two). Overlays and recession shading are FRED-only."
+                ),
+                options=["fred", "dbnomics"],
             ),
             InputSpec(
                 name="date_range",
@@ -127,6 +141,7 @@ def ecst() -> FunctionManifest:
         ],
         defaults={
             "series_id": "CPIAUCSL",
+            "source": "fred",
             "date_range": "10Y",
             "frequency": "native",
             "transform": "level",
