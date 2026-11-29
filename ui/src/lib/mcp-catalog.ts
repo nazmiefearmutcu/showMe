@@ -76,6 +76,45 @@ export const MCP_CATALOG: readonly McpCatalogEntry[] = [
     canWrite: true,
     sourceUrl: "https://github.com/modelcontextprotocol/servers",
   },
+  {
+    id: "sequential-thinking",
+    name: "Sequential thinking",
+    summary: "A tool that helps the model break a problem into numbered, revisable steps.",
+    transport: "stdio",
+    command: "npx",
+    args: ["-y", "@modelcontextprotocol/server-sequential-thinking"],
+    envKeys: [],
+    installNote:
+      "Needs Node.js with npx. It keeps reasoning steps in memory only and does not read or write files.",
+    canWrite: false,
+    sourceUrl: "https://github.com/modelcontextprotocol/servers",
+  },
+  {
+    id: "time",
+    name: "Time",
+    summary: "Current time and time-zone conversion for any IANA time zone.",
+    transport: "stdio",
+    command: "uvx",
+    args: ["mcp-server-time"],
+    envKeys: [],
+    installNote:
+      "Needs uv (which provides uvx) and Python. It reads the clock only and does not write anything.",
+    canWrite: false,
+    sourceUrl: "https://github.com/modelcontextprotocol/servers",
+  },
+  {
+    id: "brave-search",
+    name: "Brave Search",
+    summary: "Web and news search through the Brave Search API.",
+    transport: "stdio",
+    command: "npx",
+    args: ["-y", "@modelcontextprotocol/server-brave-search"],
+    envKeys: ["BRAVE_API_KEY"],
+    installNote:
+      "Needs Node.js with npx and your own Brave Search API key. Add BRAVE_API_KEY in the environment field; the value is saved in the OS keychain, not in the registry file. It sends search queries to Brave.",
+    canWrite: false,
+    sourceUrl: "https://github.com/modelcontextprotocol/servers",
+  },
 ];
 
 export function catalogEntryById(id: string): McpCatalogEntry | null {
