@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import math
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from showme.engine.core.base_data_source import DataKind, DataRequest
@@ -129,6 +131,24 @@ class PortOptFunction(BaseFunction):
         if not 0.0 < cvar_alpha < 0.5:
             return _input_error(f"cvar_alpha {cvar_alpha} must be in (0, 0.5).",
                                 next_actions=["Pass cvar_alpha between 0.01 and 0.25, e.g. 0.05."])
+        # Exponential decay of the scenarios, half-life in trading days. 0 or empty = off.
+        decay_half_life: float | None = None
+        raw_decay = params.get("decay_half_life")
+        if raw_decay not in (None, ""):
+            try:
+                decay_value = float(raw_decay)
+            except (TypeError, ValueError):
+                return _input_error("decay_half_life must be a number of trading days.",
+                                    next_actions=["Pass decay_half_life as a positive number such as 126, or 0 to turn decay off."])
+            if decay_value != 0.0:
+                if not (math.isfinite(decay_value) and decay_value > 0):
+                    return _input_error(f"decay_half_life {decay_value} must be a positive number of trading days.",
+                                        next_actions=["Pass decay_half_life as a positive number such as 126, or 0 to turn decay off."])
+                decay_half_life = decay_value
+        if decay_half_life is not None and mode not in _NEW_MODES_SET:
+            # Decay feeds the covariance and CVaR estimators only; the Markowitz
+            # solvers keep their sample estimates, so the input is reported as unapplied.
+            unapplied.append("decay_half_life")
         return_model = str(params.get("return_model") or "mean_historical").lower()
         if return_model not in _APPLIED_RETURN_MODELS:
             unapplied.append("return_model")
@@ -318,6 +338,7 @@ class PortOptFunction(BaseFunction):
                         "risk_parity did not reach equal risk contribution "
                         f"(max RC deviation {rp.max_rc_error:.2e}); weights are not ERC."
                     )
+        method_cov_for_rc: Any = None
         if mode in _NEW_MODES_SET:
             cov_wanted = mode == "methods" or mode in _COV_METHOD_SECTIONS
             wanted = list(_METHODS_SECTIONS) if mode == "methods" else [mode]
@@ -329,24 +350,28 @@ class PortOptFunction(BaseFunction):
                 cov_ann = daily_cov * 252.0
             else:
                 cov_ann = None
+            # Covariance the methods estimate from: the decayed one when decay is on.
+            base_cov = cov_ann if cov_ann is not None else rets.cov().to_numpy() * 252.0
+            method_cov_for_rc = om._scenario_inputs(rets, base_cov, decay_half_life)[1]
+            if decay_half_life is not None and cov_wanted:
+                out["covariance_model"] = "decay_weighted_sample"
             for name in wanted:
                 if name == "cvar":
                     try:
                         alloc = om.cvar_allocation(
-                            rets, cov_ann if cov_ann is not None else rets.cov().to_numpy() * 252.0, rf,
-                            alpha=cvar_alpha,
+                            rets, base_cov, rf, alpha=cvar_alpha, decay_half_life=decay_half_life,
                         )
                     except ValueError as exc:
                         warnings.append(f"cvar was not computed: {exc}.")
                         continue
                 elif name == "hrp":
-                    alloc = om.hrp_allocation(rets, cov_ann, rf)
+                    alloc = om.hrp_allocation(rets, base_cov, rf, decay_half_life=decay_half_life)
                 elif name == "inverse_vol":
-                    alloc = om.inverse_volatility_allocation(rets, cov_ann, rf)
+                    alloc = om.inverse_volatility_allocation(rets, base_cov, rf, decay_half_life=decay_half_life)
                 elif name == "max_diversification":
-                    alloc = om.max_diversification_allocation(rets, cov_ann, rf)
+                    alloc = om.max_diversification_allocation(rets, base_cov, rf, decay_half_life=decay_half_life)
                 else:
-                    alloc = om.equal_weight_allocation(rets, cov_ann, rf)
+                    alloc = om.equal_weight_allocation(rets, base_cov, rf, decay_half_life=decay_half_life)
                 section_payload: dict[str, Any] = {
                     "weights": alloc.weight_dict(), "return": alloc.expected_return,
                     "vol": alloc.volatility, "sharpe": alloc.sharpe,
@@ -360,10 +385,61 @@ class PortOptFunction(BaseFunction):
                 if alloc.converged is False:
                     warnings.append(f"{name} stopped before its tolerance; weights may be sub-optimal.")
                 if name == "cvar":
-                    warnings.append(
-                        "cvar is an approximate projected-subgradient solver of Rockafellar-Uryasev "
-                        "CVaR on historical daily scenarios, not a certified LP optimum."
-                    )
+                    if alloc.extra.get("solver") == "subgradient":
+                        warnings.append(
+                            "cvar fell back to the projected-subgradient cross-check because the exact LP "
+                            "did not reach tolerance; the weights are approximate."
+                        )
+                    else:
+                        warnings.append(
+                            "cvar is an exact Rockafellar-Uryasev linear programme solved by an interior-point "
+                            "method in numpy on historical daily scenarios; see lp_relative_gap for its certificate."
+                        )
+        # Sample size: short histories give noisy covariances and expected returns.
+        samples_used = int(len(rets))
+        sufficient = samples_used >= om.TRADING_DAYS
+        sample_size: dict[str, Any] = {
+            "samples": samples_used,
+            "recommended_minimum": om.TRADING_DAYS,
+            "sufficient": sufficient,
+        }
+        if decay_half_life is not None:
+            complete_n = int(len(rets.dropna()))
+            sample_size["decay_half_life"] = decay_half_life
+            sample_size["effective_scenarios"] = (
+                om.effective_scenarios(om.decay_scenario_weights(complete_n, decay_half_life))
+                if complete_n >= 1 else None
+            )
+        out["sample_size"] = sample_size
+        if not sufficient:
+            warnings.append(
+                f"Only {samples_used} trading-day returns were used (fewer than {om.TRADING_DAYS}). "
+                "Covariance and expected-return estimates are noisy, so the weights are less reliable; "
+                "use a longer lookback."
+            )
+
+        # Per-asset risk contribution (w_i (Sigma w)_i / w' Sigma w, sums to 1) for each section.
+        # Method sections use the covariance their solver saw (decayed when decay is on);
+        # the Markowitz sections use the sample covariance.
+        sample_cov = rets.cov().to_numpy(dtype=float) * om.TRADING_DAYS
+        cols = list(rets.columns)
+        for section in _SECTION_ORDER:
+            result = out.get(section)
+            if not isinstance(result, dict) or not isinstance(result.get("weights"), dict):
+                continue
+            weights_map = result["weights"]
+            if not all(c in weights_map for c in cols):
+                continue
+            w_vec = np.array([float(weights_map[c]) for c in cols], dtype=float)
+            if section in _METHODS_SECTIONS and method_cov_for_rc is not None:
+                cov_rc = method_cov_for_rc
+            else:
+                cov_rc = sample_cov
+            rc = om.risk_contributions(w_vec, cov_rc)
+            result["risk_contribution"] = {
+                str(c): (float(v) if math.isfinite(float(v)) else None) for c, v in zip(cols, rc)
+            }
+
         if _truthy(params.get("backtest")):
             out["backtest"] = _backtest_section(rets, out, params, rf)
         if params.get("allocation") is not None:
@@ -419,6 +495,12 @@ class PortOptFunction(BaseFunction):
             "converged": "Solver stationarity check for max_sharpe and min_volatility: true when one more "
                          "projected-gradient step moves no weight by more than 1e-4. A stationary point, not a proof of global optimality.",
             "solver_residual": "Largest weight move of one more projected-gradient step (0 at a stationary point).",
+            "risk_contribution": "Per-asset share of the section's portfolio variance, w_i (Sigma w)_i / w' Sigma w; sums to 1.",
+            "sample_size": "Trading-day returns used (samples), the recommended minimum (252) and whether it is met; "
+                           "with decay_half_life also the effective scenario count 1 / sum(p^2).",
+            "decay_half_life": "Half-life in trading days of the exponential scenario weights used by the method "
+                               "sections and cvar (0 or omitted = equal weights).",
+            "lp_relative_gap": "cvar only: relative duality gap of the interior-point solve; below 1e-8 the LP optimum is certified.",
         }
         return FunctionResult(code=self.code, instrument=None, data=out,
                               sources=sources,

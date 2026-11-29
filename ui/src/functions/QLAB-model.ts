@@ -36,6 +36,14 @@ export interface QlabForm {
   timeLeft: number;
   margin: number;
   confidence: number;
+  /** Factors sub-view: forward bars for the rank IC used to rank the factors. */
+  icHorizon: number;
+  /** Factors sub-view: how many of the ranked factors to select. */
+  topK: number;
+  /** Factors sub-view: 'library' (all documented factors) or comma-separated library names. */
+  selectFactors: string;
+  /** Factors sub-view: an optional user expression scored as the custom factor. Empty = none. */
+  selectExpression: string;
 }
 
 export const DEFAULT_QLAB_FORM: QlabForm = {
@@ -58,7 +66,40 @@ export const DEFAULT_QLAB_FORM: QlabForm = {
   timeLeft: 1,
   margin: 0.01,
   confidence: 0.95,
+  icHorizon: 5,
+  topK: 5,
+  selectFactors: "library",
+  selectExpression: "",
 };
+
+/** Factors sub-views: evaluate one expression, browse the documented library, or select by IC. */
+export type FactorViewKey = "evaluate" | "library" | "select";
+
+export const FACTOR_VIEWS: ReadonlyArray<{ id: FactorViewKey; label: string }> = [
+  { id: "evaluate", label: "Evaluate" },
+  { id: "library", label: "Library" },
+  { id: "select", label: "Select" },
+];
+
+/** Library browser: the backend lists every documented factor (no provider call). */
+export function buildQlabLibraryParams(): Record<string, unknown> {
+  return { mode: "library" };
+}
+
+/** Feature selection: score the chosen library factors (plus an optional expression) by rank IC. */
+export function buildQlabSelectParams(form: QlabForm): Record<string, unknown> {
+  const params: Record<string, unknown> = {
+    mode: "select",
+    universe: form.universe,
+    factors: form.selectFactors.trim() || "library",
+    ic_horizon: form.icHorizon,
+    top_k: form.topK,
+    processors: form.processors,
+  };
+  const custom = form.selectExpression.trim();
+  if (custom) params.expression = custom;
+  return params;
+}
 
 /** Build the backend params for one tool from the form. Only the keys that tool reads are sent. */
 export function buildQlabParams(tool: QlabTool, form: QlabForm): Record<string, unknown> {

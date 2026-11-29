@@ -3,16 +3,19 @@
  *
  * Six tools behind one segmented switch: Labels (triple barrier, fixed horizon,
  * trend scanning, with the purge length), Factors (safe expression over a
- * universe, processors, latest ranked scores), Rotation (TopK-Dropout equity and
+ * universe, processors with before and after statistics, latest ranked scores;
+ * a documented factor library to browse and fill; and feature selection by rank
+ * IC over an IC horizon with a top-K pick), Rotation (TopK-Dropout equity and
  * turnover), Statistics (trend, bootstrap, tests, sample size), Book walk
  * (slippage on the live Binance L2 ladder) and Quotes (Avellaneda-Stoikov).
  *
  * Payload keys consumed (data.data): status, mode, as_of, source, reason,
  * labels/dates/class_counts/class_share/warnings/purge_bars, scores/before/after/ic,
  * equity/dates/turnover/summary, result (cfa), walk (book), quotes (avs),
- * missing_symbols. Every panel names its source and as-of. Null is a gap.
+ * missing_symbols, library (factors), ranking/selected/unknown_factors (select),
+ * processor_stats. Every panel names its source and as-of. Null is a gap.
  */
-import { useMemo, useState, type ReactNode } from "react";
+import { Fragment, useMemo, useState, type ReactNode } from "react";
 import {
   Empty,
   Pane,
@@ -30,8 +33,11 @@ import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 import {
   DEFAULT_QLAB_FORM,
+  FACTOR_VIEWS,
   QLAB_TOOLS,
+  buildQlabLibraryParams,
   buildQlabParams,
+  buildQlabSelectParams,
   fmtBps,
   fmtNum,
   fmtPValue,
@@ -39,6 +45,7 @@ import {
   isComputed,
   labelName,
   statusText,
+  type FactorViewKey,
   type QlabForm,
   type QlabTool,
 } from "./QLAB-model";
@@ -62,6 +69,18 @@ interface QlabPayload {
   // factor
   scores?: { symbol: string; score: number; rank: number }[];
   ic?: { mean_ic: number | null; ic_ir: number | null; dates: number } | null;
+  processor_stats?: ProcessorStat[];
+  // factor library
+  count?: number;
+  families?: string[];
+  factors?: LibraryFactor[];
+  // feature selection
+  ranking?: SelectRow[];
+  selected?: string[];
+  unknown_factors?: string[];
+  ic_horizon?: number;
+  top_k?: number;
+  universe_size?: number;
   // topk
   equity?: (number | null)[];
   turnover?: number[];
@@ -95,7 +114,64 @@ interface QlabPayload {
   } | null;
 }
 
+interface ProcessorStep {
+  n: number | null;
+  mean: number | null;
+  std: number | null;
+  min: number | null;
+  max: number | null;
+}
+
+interface ProcessorStat {
+  processor: string;
+  before: ProcessorStep;
+  after: ProcessorStep;
+}
+
+interface LibraryFactor {
+  name: string;
+  family: string;
+  expression: string;
+  description: string;
+  citation: string;
+  valid?: boolean;
+  reason?: string | null;
+}
+
+interface SelectRow {
+  name: string;
+  expression: string;
+  description: string;
+  status: string;
+  reason: string | null;
+  mean_ic: number | null;
+  ic_ir: number | null;
+  dates: number;
+  direction: "positive" | "negative" | null;
+  rank: number | null;
+  selected: boolean;
+}
+
 const INPUT_STYLE = { minWidth: 0, width: "100%" } as const;
+const MUTED_TEXT = { fontSize: 12, color: "var(--text-mute)", margin: 0 } as const;
+const MONO_TEXT = {
+  fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+  fontVariantNumeric: "tabular-nums",
+  fontSize: 12,
+  wordBreak: "break-all",
+} as const;
+const PICK_BUTTON = {
+  background: "none",
+  border: "none",
+  padding: "6px 0",
+  textAlign: "left",
+  color: "var(--text-primary)",
+  cursor: "pointer",
+  width: "100%",
+  display: "flex",
+  flexDirection: "column",
+  gap: 2,
+} as const;
 const GRID_STYLE = {
   display: "grid",
   gap: 8,
@@ -207,10 +283,12 @@ function ToolForm({
   tool,
   form,
   setForm,
+  factorView,
 }: {
   tool: QlabTool;
   form: QlabForm;
   setForm: (f: QlabForm) => void;
+  factorView: FactorViewKey;
 }) {
   const patch = (p: Partial<QlabForm>) => setForm({ ...form, ...p });
   switch (tool) {
@@ -232,6 +310,49 @@ function ToolForm({
         </div>
       );
     case "factor":
+      if (factorView === "library") {
+        return (
+          <p style={MUTED_TEXT}>
+            Click a documented factor to fill it into the expression and score it on the Evaluate view.
+          </p>
+        );
+      }
+      if (factorView === "select") {
+        return (
+          <div style={GRID_STYLE}>
+            {textField(
+              "Universe",
+              form.universe,
+              (v) => patch({ universe: v }),
+              "AAPL, MSFT, NVDA",
+            )}
+            {textField(
+              "Factors",
+              form.selectFactors,
+              (v) => patch({ selectFactors: v }),
+              "library, or mom_20, rev_5",
+            )}
+            {textField(
+              "Extra expression",
+              form.selectExpression,
+              (v) => patch({ selectExpression: v }),
+              "optional, scored as custom",
+            )}
+            {numberField("IC horizon (bars)", form.icHorizon, (v) => patch({ icHorizon: v }), {
+              min: 1,
+              max: 250,
+              step: 1,
+            })}
+            {numberField("Top K", form.topK, (v) => patch({ topK: v }), { min: 1, max: 50, step: 1 })}
+            {textField(
+              "Processors",
+              form.processors,
+              (v) => patch({ processors: v }),
+              "zscore, winsorize",
+            )}
+          </div>
+        );
+      }
       return (
         <div style={GRID_STYLE}>
           {textField(
@@ -450,6 +571,148 @@ function FactorView({ payload }: { payload: QlabPayload }) {
           ))}
         </tbody>
       </table>
+      {payload.processor_stats?.length ? <ProcessorStatsTable steps={payload.processor_stats} /> : null}
+    </>
+  );
+}
+
+function stepCells(step: ProcessorStep) {
+  return (
+    <>
+      <td style={CELL_RIGHT}>{step.n ?? "—"}</td>
+      <td style={CELL_RIGHT}>{fmtNum(step.mean, 4)}</td>
+      <td style={CELL_RIGHT}>{fmtNum(step.std, 4)}</td>
+      <td style={CELL_RIGHT}>{fmtNum(step.min, 4)}</td>
+      <td style={CELL_RIGHT}>{fmtNum(step.max, 4)}</td>
+    </>
+  );
+}
+
+/** Before and after statistics of each processor, one row per side (n is the finite count). */
+function ProcessorStatsTable({ steps }: { steps: ProcessorStat[] }) {
+  return (
+    <table style={TABLE_STYLE} aria-label="Processor statistics">
+      <thead>
+        <tr>
+          <th style={CELL_LEFT}>Processor</th>
+          <th style={CELL_LEFT}>Side</th>
+          <th style={CELL_RIGHT}>n</th>
+          <th style={CELL_RIGHT}>Mean</th>
+          <th style={CELL_RIGHT}>Std</th>
+          <th style={CELL_RIGHT}>Min</th>
+          <th style={CELL_RIGHT}>Max</th>
+        </tr>
+      </thead>
+      <tbody>
+        {steps.map((step, index) => (
+          <Fragment key={`${step.processor}-${index}`}>
+            <tr>
+              <td style={CELL_LEFT} rowSpan={2}>{step.processor}</td>
+              <td style={CELL_LEFT}>before</td>
+              {stepCells(step.before)}
+            </tr>
+            <tr>
+              <td style={CELL_LEFT}>after</td>
+              {stepCells(step.after)}
+            </tr>
+          </Fragment>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+/** Factor library browser: every documented formula with its family, description and citation. */
+function LibraryView({ payload, onUse }: { payload: QlabPayload; onUse: (factor: LibraryFactor) => void }) {
+  const factors = payload.factors ?? [];
+  return (
+    <>
+      <p style={MUTED_TEXT}>
+        {payload.count ?? factors.length} documented factors across {(payload.families ?? []).join(", ") || "—"}.
+        Each formula is checked against the expression whitelist before it is offered.
+      </p>
+      <ul aria-label="Factor library" style={{ listStyle: "none", margin: 0, padding: 0 }}>
+        {factors.map((factor) => (
+          <li key={factor.name} style={{ borderBottom: "1px solid var(--border-subtle)" }}>
+            <button
+              type="button"
+              style={PICK_BUTTON}
+              aria-label={`Use ${factor.name}`}
+              disabled={factor.valid === false}
+              onClick={() => onUse(factor)}
+            >
+              <span style={{ fontSize: 13, color: "var(--text-primary)" }}>
+                <strong>{factor.name}</strong>{" "}
+                <span style={{ color: "var(--text-mute)", fontSize: 12 }}>{factor.family}</span>
+              </span>
+              <span style={MONO_TEXT}>{factor.expression}</span>
+              <span style={MUTED_TEXT}>{factor.description}</span>
+              <span style={{ ...MUTED_TEXT, fontStyle: "italic" }}>{factor.citation}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+/** Feature selection: factors ranked by |mean rank IC| over the IC horizon, with the top-K picked. */
+function SelectView({ payload }: { payload: QlabPayload }) {
+  const rows = payload.ranking ?? [];
+  const selected = payload.selected ?? [];
+  return (
+    <>
+      <div style={GRID_STYLE}>
+        <StatCard
+          label="Factors scored"
+          value={String(rows.length)}
+          caption={`IC horizon ${payload.ic_horizon ?? "—"} bars`}
+        />
+        <StatCard
+          label="Selected"
+          value={String(selected.length)}
+          caption={selected.length ? selected.join(", ") : `top ${payload.top_k ?? "—"} by |IC|`}
+        />
+        <StatCard
+          label="Missing symbols"
+          value={payload.missing_symbols?.length ? payload.missing_symbols.join(", ") : "none"}
+        />
+      </div>
+      {payload.unknown_factors?.length ? (
+        <p style={{ ...MUTED_TEXT, color: "var(--warn)" }}>
+          Unknown factor names: {payload.unknown_factors.join(", ")}
+        </p>
+      ) : null}
+      <table style={TABLE_STYLE} aria-label="Feature selection by IC">
+        <thead>
+          <tr>
+            <th style={CELL_RIGHT}>Rank</th>
+            <th style={CELL_LEFT}>Factor</th>
+            <th style={CELL_RIGHT}>Mean rank IC</th>
+            <th style={CELL_RIGHT}>IC IR</th>
+            <th style={CELL_RIGHT}>Dates</th>
+            <th style={CELL_LEFT}>Direction</th>
+            <th style={CELL_LEFT}>Selected</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.name} title={row.reason ?? row.description}>
+              <td style={CELL_RIGHT}>{row.rank ?? "—"}</td>
+              <td style={CELL_LEFT}>{row.name}</td>
+              <td style={CELL_RIGHT}>{fmtNum(row.mean_ic, 3)}</td>
+              <td style={CELL_RIGHT}>{fmtNum(row.ic_ir, 2)}</td>
+              <td style={CELL_RIGHT}>{row.status === "ok" ? row.dates : "—"}</td>
+              <td style={CELL_LEFT}>{row.direction ?? (row.reason ? labelName(row.status) : "—")}</td>
+              <td style={CELL_LEFT}>{row.selected ? "yes" : "no"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p style={MUTED_TEXT}>
+        Ranked by the absolute mean rank IC; a negative direction means the factor works when read the other way.
+        Factors with no measurable IC are listed last and not ranked.
+      </p>
     </>
   );
 }
@@ -592,11 +855,17 @@ function QuotesView({ payload }: { payload: QlabPayload }) {
 
 export function QLABPane({ symbol }: FunctionPaneProps) {
   const [tool, setTool] = useState<QlabTool>("labels");
+  const [factorView, setFactorView] = useState<FactorViewKey>("evaluate");
   const [form, setForm] = useState<QlabForm>({
     ...DEFAULT_QLAB_FORM,
     symbol: symbol ?? "",
   });
-  const params = useMemo(() => buildQlabParams(tool, form), [tool, form]);
+  const params = useMemo(() => {
+    if (tool !== "factor") return buildQlabParams(tool, form);
+    if (factorView === "library") return buildQlabLibraryParams();
+    if (factorView === "select") return buildQlabSelectParams(form);
+    return buildQlabParams(tool, form);
+  }, [tool, form, factorView]);
   const { state, data } = useFunction<QlabPayload>({ code: "QLAB", params, enabled: true });
   const payload = data?.data as QlabPayload | undefined;
   const meta = QLAB_TOOLS.find((t) => t.id === tool);
@@ -612,6 +881,18 @@ export function QLABPane({ symbol }: FunctionPaneProps) {
     body = <Unavailable payload={payload} />;
   } else if (tool === "labels") {
     body = <LabelsView payload={payload} />;
+  } else if (tool === "factor" && factorView === "library") {
+    body = (
+      <LibraryView
+        payload={payload}
+        onUse={(factor) => {
+          setForm((current) => ({ ...current, expression: factor.expression }));
+          setFactorView("evaluate");
+        }}
+      />
+    );
+  } else if (tool === "factor" && factorView === "select") {
+    body = <SelectView payload={payload} />;
   } else if (tool === "factor") {
     body = <FactorView payload={payload} />;
   } else if (tool === "topk") {
@@ -644,7 +925,15 @@ export function QLABPane({ symbol }: FunctionPaneProps) {
       />
       <PaneBody>
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          <ToolForm tool={tool} form={form} setForm={setForm} />
+          {tool === "factor" ? (
+            <Segmented
+              ariaLabel="Factor view"
+              options={FACTOR_VIEWS.map((view) => ({ id: view.id, label: view.label }))}
+              value={factorView}
+              onChange={(v) => setFactorView(v)}
+            />
+          ) : null}
+          <ToolForm tool={tool} form={form} setForm={setForm} factorView={factorView} />
           {body}
         </div>
       </PaneBody>

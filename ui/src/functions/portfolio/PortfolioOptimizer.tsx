@@ -100,7 +100,16 @@ const COV_MODEL_OPTIONS: Array<{ value: CovModelKey; label: string }> = [
 const COV_MODEL_NOTE: Record<string, string> = {
   sample_cov: "sample covariance",
   ledoit_wolf: "Ledoit-Wolf shrinkage",
+  decay_weighted_sample: "decay-weighted sample covariance",
 };
+/** Exponential scenario decay for the METHODS run; the value is the half-life in trading days. */
+type DecayKey = "off" | "63" | "126" | "252";
+const DECAY_OPTIONS: Array<{ value: DecayKey; label: string }> = [
+  { value: "off", label: "Equal" },
+  { value: "63", label: "63d" },
+  { value: "126", label: "126d" },
+  { value: "252", label: "252d" },
+];
 const WEIGHT_FORMAT = { multiplier: 100, suffix: "%", decimals: 1 } as const;
 
 interface BacktestStat {
@@ -117,6 +126,16 @@ interface BacktestStat {
 interface WeightCell {
   symbol: string;
   weights: Array<number | null>;
+  /** Fractional risk contribution per mode (sums to 1 across symbols), null when not reported. */
+  risk: Array<number | null>;
+}
+
+interface SampleSize {
+  samples?: number;
+  recommended_minimum?: number;
+  sufficient?: boolean;
+  effective_scenarios?: number | null;
+  decay_half_life?: number;
 }
 
 export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
@@ -143,6 +162,13 @@ export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
     "ledoit_wolf",
   );
 
+  // METHODS only: exponential decay of the scenario weights (half-life in trading days).
+  const [decay, setDecay] = usePersistentOption<DecayKey>(
+    "showme.port_opt.decay",
+    ["off", "63", "126", "252"],
+    "off",
+  );
+
   const symbols = useMemo(
     () =>
       symbolsInput
@@ -165,10 +191,11 @@ export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
     return {
       ...base,
       risk_model: covModel,
+      decay_half_life: decay === "off" ? 0 : Number(decay),
       backtest: true,
       allocation: { capital: Math.max(1, capital), section: allocSection },
     };
-  }, [symbols, mode, live, riskFreePct, capital, allocSection, covModel]);
+  }, [symbols, mode, live, riskFreePct, capital, allocSection, covModel, decay]);
   const { state, data, error, refetch } = useFunction<PortOptPayload>({ code, params });
   const payload = data?.data;
 
@@ -216,8 +243,47 @@ export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
         const value = weights?.[symbol];
         return typeof value === "number" && Number.isFinite(value) ? value : null;
       }),
+      risk: modeResults.map((entry) => {
+        const risk = asRecord(entry.result?.risk_contribution);
+        const value = risk?.[symbol];
+        return typeof value === "number" && Number.isFinite(value) ? value : null;
+      }),
     }));
   }, [payload, modeResults]);
+
+  const riskColumns = useMemo<DataGridColumn<WeightCell>[]>(
+    () => [
+      {
+        key: "symbol",
+        header: "Symbol",
+        width: 108,
+        render: (cell) => <span className="portfolio-analytics-num">{cell.symbol}</span>,
+      },
+      // Risk contribution only exists for the modes that returned a covariance (sample or decayed).
+      ...MODE_DEFS.flatMap((def, index) =>
+        availableKeys.has(def.key)
+          ? [
+              {
+                key: `risk-${def.key}`,
+                header: `${def.label} Risk`,
+                width: 108,
+                align: "right" as const,
+                numeric: true,
+                render: (cell: WeightCell) => (
+                  <span className="portfolio-analytics-num">
+                    {cell.risk[index] == null ? "—" : fmtPct(cell.risk[index], { fromFraction: true })}
+                  </span>
+                ),
+              },
+            ]
+          : [],
+      ),
+    ],
+    [availableKeys],
+  );
+
+  const sampleSize = asRecord(payload?.sample_size) as SampleSize | undefined;
+  const shortHistory = sampleSize?.sufficient === false;
 
   /** One bar series per method this run returned; bars are weights (fractions) per symbol. */
   const weightBarSeries = useMemo<BarSeries[]>(
@@ -316,6 +382,14 @@ export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
               <span>
                 {payload?.symbols?.length ?? weightCells.length} symbol(s) · {payload?.samples ?? "—"} samples
                 {allowShort ? " · short allowed" : " · long-only"}
+                {shortHistory ? (
+                  <span role="status" data-testid="port-sample-warning" style={{ color: "var(--warn)" }}>
+                    {" "}· under {sampleSize?.recommended_minimum ?? 252} bars: estimates are noisy
+                  </span>
+                ) : null}
+                {sampleSize?.effective_scenarios != null ? (
+                  <span> · effective scenarios {fmtNum(sampleSize.effective_scenarios, 0)}</span>
+                ) : null}
               </span>
             </div>
             <MetricStrip
@@ -375,6 +449,25 @@ export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
                   empty={
                     <span className="portfolio-analytics-muted">
                       FRONTIER mode returns the curve only — switch mode to ALL to fetch optimizer weights.
+                    </span>
+                  }
+                />
+              </section>
+
+              <section className="portfolio-table-panel">
+                <SectionHead
+                  title="Risk contribution"
+                  meta="share of each mode's portfolio variance (sums to 100%)"
+                />
+                <DataGrid
+                  columns={riskColumns}
+                  rows={weightCells}
+                  rowKey={(cell) => cell.symbol}
+                  density="compact"
+                  ariaLabel="PORT_OPT per-asset risk contribution"
+                  empty={
+                    <span className="portfolio-analytics-muted">
+                      Risk contribution appears once a run returns weights for a mode.
                     </span>
                   }
                 />
@@ -477,6 +570,12 @@ export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
                     value={covModel}
                     options={COV_MODEL_OPTIONS}
                     onChange={setCovModel}
+                  />
+                  <SegmentedControl
+                    label="DECAY"
+                    value={decay}
+                    options={DECAY_OPTIONS}
+                    onChange={setDecay}
                   />
                   <SegmentedControl
                     label="ALLOC"

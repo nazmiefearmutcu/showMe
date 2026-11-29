@@ -150,6 +150,22 @@ def port_opt() -> FunctionManifest:
                 step=1,
             ),
             InputSpec(
+                name="decay_half_life",
+                label="Decay half-life (days)",
+                control=ControlKind.NUMBER,
+                required=False,
+                description=(
+                    "Half-life in trading days of exponentially decayed scenario weights for HRP, "
+                    "inverse-vol, max-diversification, equal-weight, the covariance of METHODS, and "
+                    "min-CVaR. Recent days count more. 0 or empty keeps equal weights. Markowitz "
+                    "modes do not apply it and report it in unapplied_inputs."
+                ),
+                min=0,
+                max=2520,
+                step=1,
+                unit="trading days",
+            ),
+            InputSpec(
                 name="provider_mode",
                 label="Data mode",
                 control=ControlKind.PROVIDER_MODE,

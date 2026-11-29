@@ -236,13 +236,29 @@ def apply_processors(df: pd.DataFrame, names: list[str]) -> pd.DataFrame:
     return out
 
 
+def apply_processors_traced(df: pd.DataFrame, names: list[str]) -> tuple[pd.DataFrame, list[dict]]:
+    """Apply processors left to right and record before and after statistics per step.
+
+    Each step is {"processor", "before", "after"} with describe_frame statistics
+    (n, mean, std, min, max). The result equals apply_processors(df, names).
+    """
+    out = df
+    steps: list[dict] = []
+    for name in names:
+        before = describe_frame(out)
+        out = apply_processors(out, [name])
+        steps.append({"processor": name, "before": before, "after": describe_frame(out)})
+    return out, steps
+
+
 def describe_frame(df: pd.DataFrame) -> dict[str, float | int | None]:
-    """Pooled statistics for a frame, used for before and after processor comparison."""
+    """Pooled statistics for a frame (n = finite observations), for before and after processor comparison."""
     values = df.to_numpy(dtype=float).ravel()
     finite = values[np.isfinite(values)]
     if finite.size == 0:
-        return {"count": 0, "missing": int(values.size), "mean": None, "std": None, "min": None, "max": None}
+        return {"n": 0, "count": 0, "missing": int(values.size), "mean": None, "std": None, "min": None, "max": None}
     return {
+        "n": int(finite.size),
         "count": int(finite.size),
         "missing": int(values.size - finite.size),
         "mean": float(np.mean(finite)),
