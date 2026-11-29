@@ -161,7 +161,7 @@ describe("QLAB rotation holdings view", () => {
     expect(screen.getAllByText("Holdings over time").length).toBeGreaterThan(0);
   });
 
-  it("states the index universe and its bundled-list order", () => {
+  it("states the index universe and that it is ranked by market cap", () => {
     mockPayload = {
       mode: "topk",
       status: "ok",
@@ -175,8 +175,8 @@ describe("QLAB rotation holdings view", () => {
       index: "SPX",
       index_members_total: 503,
       index_members_used: 15,
-      index_source: "ICX bundled constituent table (keyless)",
-      universe_note: "First 15 of 503 SPX members in the bundled list order; not ranked by market cap.",
+      index_source: "ICX bundled constituent list + keyless Yahoo market caps",
+      universe_note: "Largest 15 of 503 SPX members by market cap (USD, keyless Yahoo quotes as of 2024-01-08).",
       summary,
     };
     render(<QLABPane code="QLAB" symbol="" />);
@@ -184,7 +184,8 @@ describe("QLAB rotation holdings view", () => {
 
     const note = screen.getByTestId("qlab-topk-universe");
     expect(note.textContent).toContain("15 of 503 members");
-    expect(note.textContent).toContain("not ranked by market cap");
+    expect(note.textContent).toContain("Largest 15 of 503");
+    expect(note.textContent).toContain("by market cap");
   });
 
   it("shows an index with no bundled list as not configured, with the user-universe alternative", () => {

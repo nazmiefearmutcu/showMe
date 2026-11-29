@@ -69,8 +69,10 @@ def qlab() -> FunctionManifest:
                 control=ControlKind.SELECT,
                 required=False,
                 description=(
-                    "TopK-Dropout only: rotate over an index's bundled constituent list instead of Universe. "
-                    "none uses Universe. Lists are bundled and keyless; they are not ranked by market cap."
+                    "TopK-Dropout only: rotate over the largest members of an index instead of Universe. "
+                    "Members come from the bundled constituent list and are ranked by keyless Yahoo market caps "
+                    "(dominant quote currency only); if no caps are available the run is not_configured. "
+                    "none uses Universe."
                 ),
                 options=["none", "SPX", "NDX", "DJIA"],
             ),

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
@@ -46,6 +47,7 @@ class _Runtime:
 
     ohlcv: Callable[[str, int, str], Awaitable[pd.DataFrame | None]] | None = None
     depth: Callable[[str], Awaitable[dict | None]] | None = None
+    marketcap: Callable[[list[str]], Awaitable[dict[str, dict[str, Any]]]] | None = None
 
 
 RUNTIME = _Runtime()
@@ -96,12 +98,48 @@ def _symbols(params: dict[str, Any]) -> list[str]:
     return out
 
 
-def _index_universe(raw: str, universe_size: int) -> tuple[list[str] | None, dict[str, Any]]:
-    """Members of an index for TopK, from ICX's bundled keyless constituent table.
+MARKETCAP_TIMEOUT_S = 20.0
 
-    The first ``universe_size`` members in the bundled list order are used. That order
-    is not market-cap ranked, and the payload's note says so. An index with no bundled
-    list returns None (a not_configured state), never an invented universe.
+
+async def _default_marketcap(deps: Any, symbols: list[str]) -> dict[str, dict[str, Any]]:
+    """Keyless market caps for index members, from the Yahoo batched quote endpoint.
+
+    Returns ``{symbol: {"market_cap": float, "currency": str | None}}`` for members that
+    report a positive, finite cap. Anything else is simply absent, never zero-filled.
+    """
+    if RUNTIME.marketcap is not None:
+        return await RUNTIME.marketcap(symbols)
+    provider = getattr(deps, "yfinance", None) if deps else None
+    batch = getattr(provider, "fetch_refdata_batch", None)
+    if not callable(batch):
+        return {}
+    payload = await asyncio.wait_for(batch(symbols, timeout=FETCH_TIMEOUT_S), timeout=MARKETCAP_TIMEOUT_S)
+    out: dict[str, dict[str, Any]] = {}
+    for sym, raw in payload.items() if isinstance(payload, dict) else ():
+        if not isinstance(raw, dict):
+            continue
+        cap = _finite(raw.get("marketCap"))
+        if cap is None or cap <= 0:
+            continue
+        currency = str(raw.get("currency") or "").strip().upper() or None
+        out[str(sym).strip().upper()] = {"market_cap": cap, "currency": currency}
+    return out
+
+
+async def _index_universe(
+    raw: str, universe_size: int, deps: Any = None
+) -> tuple[list[str] | None, dict[str, Any]]:
+    """Largest members of an index for TopK, ranked by keyless market cap.
+
+    The bundled ICX constituent table supplies the full member list. Market caps come
+    from the keyless Yahoo quote batch, and the ``universe_size`` largest members are
+    used. Caps are only comparable in one currency, so the ranking uses the dominant
+    quote currency of the index and reports how many members it had to leave out.
+
+    Honest states, never an invented universe:
+    - no bundled list for the index -> None (not_configured);
+    - the market-cap source returns no usable caps -> None (not_configured), so the
+      caller can point the user at the manual universe.
     """
     code = _icx._canonical_index(raw)
     if code is None:
@@ -112,15 +150,49 @@ def _index_universe(raw: str, universe_size: int) -> tuple[list[str] | None, dic
         return None, {"reason": f"No bundled constituent list for index '{code}'."}
     if not members:
         return None, {"reason": f"The bundled constituent list for {code} is empty."}
-    symbols = list(dict.fromkeys(sym.strip().upper() for sym, _name in members))[:universe_size]
+    symbols = list(dict.fromkeys(sym.strip().upper() for sym, _name in members))
     total = len(members)
-    return symbols, {
+    try:
+        caps = await _default_marketcap(deps, symbols)
+    except Exception:  # market-cap provider failure is a named state, not a crash
+        caps = {}
+    priced = {sym: row for sym, row in caps.items() if sym in symbols}
+    if not priced:
+        return None, {
+            "reason": (
+                f"Market-cap ranking for {code} is unavailable right now (the keyless quote source "
+                "returned no market caps)."
+            ),
+            "index": code,
+        }
+    currencies = Counter(row["currency"] for row in priced.values() if row.get("currency"))
+    dominant = currencies.most_common(1)[0][0] if currencies else None
+    eligible = [
+        sym for sym in symbols
+        if sym in priced and (dominant is None or priced[sym].get("currency") in (None, dominant))
+    ]
+    excluded = len([sym for sym in symbols if sym in priced]) - len(eligible)
+    ranked = sorted(eligible, key=lambda sym: (-priced[sym]["market_cap"], symbols.index(sym)))
+    chosen = ranked[:universe_size]
+    if not chosen:
+        return None, {"reason": f"No {code} member has a usable market cap to rank.", "index": code}
+    currency_label = dominant or "unlabelled"
+    as_of = _now_iso()
+    return chosen, {
         "index": code,
         "members_total": total,
-        "source": "ICX bundled constituent table (keyless)",
+        "source": "ICX bundled constituent list + keyless Yahoo market caps",
+        "as_of": as_of,
+        "currency": dominant,
+        "excluded_other_currency": excluded,
+        "ranking": [
+            {"symbol": sym, "market_cap": priced[sym]["market_cap"], "currency": priced[sym].get("currency")}
+            for sym in chosen
+        ],
         "note": (
-            f"First {len(symbols)} of {total} {code} members in the bundled list order; "
-            "not ranked by market cap."
+            f"Largest {len(chosen)} of {total} {code} members by market cap ({currency_label}, keyless "
+            f"Yahoo quotes as of {as_of}). {excluded} member(s) quoted in another currency or "
+            "without a market cap were left out of the ranking."
         ),
     }
 
@@ -335,7 +407,7 @@ class QLABFunction(BaseFunction):
                 universe_size = _int_param(params, "universe_size", 15, 5, 30)
             except ValueError as exc:
                 return _envelope("topk", "invalid_input", reason=str(exc), equity=None), []
-            members, index_meta = _index_universe(index_code, universe_size)
+            members, index_meta = await _index_universe(index_code, universe_size, getattr(self, "deps", None))
             if members is None:
                 return _envelope(
                     "topk",
@@ -387,6 +459,10 @@ class QLABFunction(BaseFunction):
                 "index_members_total": index_meta["members_total"],
                 "index_members_used": len(symbols),
                 "index_source": index_meta["source"],
+                "index_ranking_as_of": index_meta["as_of"],
+                "index_ranking_currency": index_meta["currency"],
+                "index_ranking": index_meta["ranking"],
+                "index_excluded_other_currency": index_meta["excluded_other_currency"],
                 "universe_note": index_meta["note"],
             }
         return _envelope(
