@@ -1221,11 +1221,12 @@ def _install_middlewares(app: FastAPI) -> None:
                     },
                 )
             cl = request.headers.get("content-length")
-            # SHEET: an XLSX import (10 MB file, base64 ~13.4 MB) and an autosaved
-            # workspace (6 MB) need more than the generic 256 KB limit. Only these
-            # two paths get a higher cap; everything else keeps the default.
+            # SHEET: an XLSX import (10 MB file, base64 ~13.4 MB), an XLSX export (JSON
+            # of up to 1M cells) and an autosaved workspace (6 MB) need more than the
+            # generic 256 KB limit. Only these SHEET paths get a higher cap.
             sheet_path = request.url.path.rstrip("/").upper()
-            if sheet_path == "/API/SHEET/XLSX/IMPORT":
+            # The export body carries every sheet as JSON (up to 1M cells), so it gets the same cap.
+            if sheet_path in ("/API/SHEET/XLSX/IMPORT", "/API/SHEET/XLSX/EXPORT"):
                 request_limit = 14_000_000
             elif sheet_path == "/API/SHEET/WORKSPACE":
                 request_limit = 7_000_000

@@ -109,3 +109,14 @@ def test_xlsx_export_then_import_round_trip(client):
 def test_xlsx_export_rejects_empty_workbook(client):
     r = client.post("/api/sheet/xlsx/export", json={"sheets": []})
     assert r.status_code == 422
+
+
+def test_xlsx_export_accepts_a_workbook_larger_than_the_generic_body_limit(client):
+    # The generic request cap is 256 KB; a 5,000-row export is well above it and must still work.
+    rows = [[f"row {i} label text", i * 1.5, f"note {i} " * 4] for i in range(5000)]
+    body = {"sheets": [{"name": "Big", "rows": rows}]}
+    raw = __import__("json").dumps(body)
+    assert len(raw.encode("utf-8")) > 262_144
+    r = client.post("/api/sheet/xlsx/export", json=body)
+    assert r.status_code == 200
+    assert r.json()["bytes"] > 0

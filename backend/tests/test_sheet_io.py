@@ -242,3 +242,14 @@ def test_handler_rejects_unknown_action():
 def test_json_export_is_serialisable():
     payload = write_xlsx([{"name": "S", "rows": [["a", 1]]}])
     json.dumps({"data_base64": base64.b64encode(payload).decode("ascii")})
+
+
+def test_xlsx_export_rejects_non_finite_numbers():
+    import pytest
+
+    from showme.sheet.xlsx_io import SheetIOError, write_xlsx
+
+    with pytest.raises(SheetIOError):
+        write_xlsx([{"name": "S", "rows": [[float("nan")]]}])
+    with pytest.raises(SheetIOError):
+        write_xlsx([{"name": "S", "rows": [[float("inf")]]}])

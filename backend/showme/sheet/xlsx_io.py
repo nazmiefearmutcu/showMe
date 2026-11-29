@@ -18,6 +18,7 @@ import binascii
 import datetime as _dt
 import io
 import json
+import math
 import os
 from typing import Any
 
@@ -159,6 +160,8 @@ def write_xlsx(sheets: list[dict[str, Any]]) -> bytes:
                 if cell is None:
                     continue
                 if isinstance(cell, bool) or isinstance(cell, (int, float)):
+                    if isinstance(cell, float) and not math.isfinite(cell):
+                        raise SheetIOError("A cell holds NaN or infinity, which XLSX cannot store.")
                     ws.cell(row=r_idx, column=c_idx, value=cell)
                 elif isinstance(cell, str):
                     try:

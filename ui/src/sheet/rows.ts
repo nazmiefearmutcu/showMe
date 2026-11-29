@@ -17,11 +17,17 @@ export function toEngineRows(
 ): string[][] {
   return rows.map((row) =>
     row.map((cell) => {
+      // NaN and Infinity are not values: they become blanks, never the text "NaN".
       if (cell === null) return "";
-      if (typeof cell === "number") return String(cell);
+      if (typeof cell === "number") return Number.isFinite(cell) ? String(cell) : "";
       if (typeof cell === "boolean") return cell ? "TRUE" : "FALSE";
       if (cell === "") return "";
-      return typed ? `'${cell}` : cell;
+      if (!typed) return cell;
+      // Typed text that starts with "=" must stay text. The engine reads a stored
+      // "=..." as a formula, so it is written as a string-literal formula that
+      // evaluates to the same text.
+      if (cell.startsWith("=")) return `="${cell.replace(/"/g, '""')}"`;
+      return `'${cell}`;
     }),
   );
 }

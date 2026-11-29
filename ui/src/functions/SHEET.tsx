@@ -216,7 +216,10 @@ export function SHEETPane({ code }: FunctionPaneProps) {
       setSave({ kind: "saving" });
       const doc = workbookToDoc(current.wb, { active, frozenTopRow, widths });
       saveWorkspaceRemote(doc)
-        .then(({ saved_at }) => setSave({ kind: "saved", at: saved_at }))
+        // An edit made while this save was in flight keeps the "unsaved" label until its own save lands.
+        .then(({ saved_at }) => {
+          if (!dirtyRef.current) setSave({ kind: "saved", at: saved_at });
+        })
         .catch((err: unknown) => {
           dirtyRef.current = true;
           setSave({ kind: "error", message: errorText(err) });
@@ -224,6 +227,21 @@ export function SHEETPane({ code }: FunctionPaneProps) {
     }, AUTOSAVE_DELAY_MS);
     return () => window.clearTimeout(handle);
   }, [load.kind, version, active, frozenTopRow, widths]);
+
+  // Closing the pane within the autosave delay must not lose the last edits: flush them on unmount.
+  const extrasRef = useRef({ active, frozenTopRow, widths });
+  useEffect(() => {
+    extrasRef.current = { active, frozenTopRow, widths };
+  }, [active, frozenTopRow, widths]);
+  useEffect(
+    () => () => {
+      const current = sessionRef.current;
+      if (!current || !dirtyRef.current) return;
+      dirtyRef.current = false;
+      saveWorkspaceRemote(workbookToDoc(current.wb, extrasRef.current)).catch(() => undefined);
+    },
+    [],
+  );
 
   const wb = sessionRef.current?.wb ?? null;
   const history = sessionRef.current?.history ?? null;
@@ -468,7 +486,8 @@ export function SHEETPane({ code }: FunctionPaneProps) {
         const ok = runMutation(`Send ${req.sourceCode} to sheet`, (w) => {
           created = uniqueSheetName(req.name, w.sheetNames);
           w.addSheet(created);
-          w.importRows(created, 0, 0, toEngineRows(req.rows, false));
+          // Sent tables are typed values: text stays text, so "=..." or "12" from a pane is not parsed.
+          w.importRows(created, 0, 0, toEngineRows(req.rows, true));
         });
         if (ok) last = created;
       }
