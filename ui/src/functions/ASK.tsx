@@ -32,6 +32,7 @@ import {
   Pill,
   StatusDivider,
   StatusSection,
+  Tabs,
 } from "@/design-system";
 import {
   ask,
@@ -71,12 +72,24 @@ import {
 import { ASKSessionsSidebar } from "./ASK-sessions";
 import { ASKPlanCard } from "./ASK-plan";
 import { ASKActivityTrace } from "./ASK-trace";
+import { AttachmentBar, type AttachedFile } from "./ask-extras/AttachmentBar";
+import { DictateButton } from "./ask-extras/DictateButton";
+import { PromptOptimizer } from "./ask-extras/PromptOptimizer";
+import { RunHistory } from "./ask-extras/RunHistory";
+import { ToolCatalog } from "./ask-extras/ToolCatalog";
+import { guardText } from "@/lib/ai-extras-api";
+import { composeQuery } from "@/lib/ask-attach";
+import { appendDictation } from "@/lib/ask-dictation";
+import { usePersistentOption } from "./function-control-state";
 import { useAbortableFetch } from "@/lib/useAbortableFetch";
 import { useWorkspace } from "@/lib/workspace";
 import { navigate } from "@/lib/router";
 import { formatCurrency } from "@/lib/format";
 import { sidecarFetch } from "@/lib/sidecar";
 import type { FunctionPaneProps } from "./registry-types";
+
+/** Views under the status strip: the chat, the tool catalogue and the run history. */
+type AskView = "chat" | "tools" | "history";
 
 const SUGGESTION_CHIPS = [
   "What's driving NVDA today?",
@@ -334,6 +347,15 @@ export function ASKPane({ code }: FunctionPaneProps) {
   const [planByTurn, setPlanByTurn] = useState<Record<string, PlanStep[]>>({});
   const [planRunningTurn, setPlanRunningTurn] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [view, setView] = useState<AskView>("chat");
+  const [attached, setAttached] = useState<AttachedFile[]>([]);
+  const [optimizerOpen, setOptimizerOpen] = useState(false);
+  // Compliance preset: off by default; when on, personalised-advice questions are declined before sending.
+  const [compliance, setCompliance] = usePersistentOption(
+    "showme.ask.compliance",
+    ["off", "on"] as const,
+    "off",
+  );
   const planAbortRef = useRef<AbortController | null>(null);
 
   const refreshSessions = useCallback(async () => {
@@ -560,12 +582,54 @@ export function ASKPane({ code }: FunctionPaneProps) {
     }
   };
 
-  const run = () => execute(draft.trim(), false);
+  // Guarded send: with the compliance preset on, advice-seeking questions are
+  // declined here, and a guard that cannot run fails closed (nothing is sent).
+  // Attachments travel as a bounded summary inside the question.
+  // Resolves true when the question may be sent. Used by every send path, so
+  // regenerate cannot re-send a question the preset would decline.
+  const passesCompliance = async (question: string): Promise<boolean> => {
+    if (compliance !== "on") return true;
+    let decision: Awaited<ReturnType<typeof guardText>> | null = null;
+    try {
+      decision = await guardText(question, "query");
+    } catch {
+      decision = null;
+    }
+    if (!decision) {
+      setNotice("The compliance check could not run, so the question was not sent.");
+      return false;
+    }
+    if (decision.advice_request) {
+      setNotice(decision.compliance_message ?? "The compliance preset declined this question.");
+      return false;
+    }
+    return true;
+  };
+
+  const run = async () => {
+    const question = draft.trim();
+    if (!question || running) return;
+    if (!(await passesCompliance(question))) return;
+    const { query, dropped } = composeQuery(
+      question,
+      attached.map((a) => a.attachment),
+    );
+    setNotice(
+      dropped.length > 0
+        ? `Not included, too long for one question: ${dropped.join(", ")}`
+        : null,
+    );
+    setAttached([]);
+    void execute(query, false);
+  };
 
   const regenerateLast = () => {
     if (running) return;
     const target = findRegenerateTarget(thread);
-    if (target) void execute(target.query, true);
+    if (!target) return;
+    void passesCompliance(target.query).then((ok) => {
+      if (ok) void execute(target.query, true);
+    });
   };
 
   const runPlan = async (turnId: string, steps: PlanStep[]) => {
@@ -761,6 +825,20 @@ export function ASKPane({ code }: FunctionPaneProps) {
           />
         </section>
 
+        <div style={viewTabsRow}>
+          <Tabs
+            items={[
+              { id: "chat", label: "Chat" },
+              { id: "tools", label: "Tools" },
+              { id: "history", label: "History" },
+            ]}
+            active={view}
+            onChange={(id) => setView(id as AskView)}
+            variant="segmented"
+            ariaLabel="Ask views"
+          />
+        </div>
+        {view === "chat" ? (
         <div style={bodyRow}>
           <ASKSessionsSidebar
             sessions={sessions}
@@ -894,12 +972,21 @@ export function ASKPane({ code }: FunctionPaneProps) {
             </p>
           ) : null}
 
+          {optimizerOpen ? (
+            <PromptOptimizer
+              draft={draft}
+              onUse={(text) => setDraft(text)}
+              onClose={() => setOptimizerOpen(false)}
+            />
+          ) : null}
+          <AttachmentBar items={attached} onChange={setAttached} disabled={running} />
+
           {/* Composer */}
           <form
             style={composer}
             onSubmit={(e) => {
               e.preventDefault();
-              if (!running && draft.trim()) run();
+              if (!running && draft.trim()) void run();
             }}
           >
             {/* A1 — visually-hidden but programmatically bound label. */}
@@ -913,7 +1000,7 @@ export function ASKPane({ code }: FunctionPaneProps) {
               onKeyDown={(e) => {
                 if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
                   e.preventDefault();
-                  if (!running && draft.trim()) run();
+                  if (!running && draft.trim()) void run();
                 } else if (e.key === "Escape" && running) {
                   // U2 — Esc cancels the in-flight query.
                   e.preventDefault();
@@ -926,6 +1013,29 @@ export function ASKPane({ code }: FunctionPaneProps) {
               style={composerInput}
             />
             <div style={composerActions}>
+              <DictateButton
+                onText={(spoken) => setDraft((prev) => appendDictation(prev, spoken))}
+                disabled={running}
+              />
+              <button
+                type="button"
+                className="btn btn--ghost"
+                aria-pressed={optimizerOpen}
+                onClick={() => setOptimizerOpen((open) => !open)}
+                disabled={running || !draft.trim()}
+                title="Review the draft and optimise it before you run it"
+              >
+                Optimise
+              </button>
+              <button
+                type="button"
+                className="btn btn--ghost"
+                aria-pressed={compliance === "on"}
+                onClick={() => setCompliance(compliance === "on" ? "off" : "on")}
+                title="Compliance preset: decline questions that ask for personalised investment advice"
+              >
+                {compliance === "on" ? "Compliance: on" : "Compliance: off"}
+              </button>
               {activeSessionId ? (
                 <span role="group" aria-label="Answer mode" style={modeGroup}>
                   {(["lite", "deep"] as const).map((m) => (
@@ -992,6 +1102,21 @@ export function ASKPane({ code }: FunctionPaneProps) {
         </PaneBody>
           </div>
         </div>
+        ) : view === "tools" ? (
+          <ToolCatalog
+            onUseInAsk={(code) => {
+              setDraft(`What does ${code} show for `);
+              setView("chat");
+            }}
+          />
+        ) : (
+          <RunHistory
+            onOpenSession={(id) => {
+              setView("chat");
+              void selectSession(id);
+            }}
+          />
+        )}
         <PaneFooter>
           <span>turns · {thread.filter((t) => t.role === "user").length}</span>
           <span>
@@ -1955,6 +2080,11 @@ const composerRun: CSSProperties = {
 };
 
 // Two-column body: saved-conversation sidebar beside the thread.
+const viewTabsRow: CSSProperties = {
+  padding: "4px 12px",
+  display: "flex",
+};
+
 const bodyRow: CSSProperties = {
   display: "flex",
   flex: 1,
