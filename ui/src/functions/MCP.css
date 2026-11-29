@@ -1,0 +1,245 @@
+/* MCP Servers pane. Theme tokens only; numbers use tabular figures. */
+.mcp-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.mcp-split {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(0, 2fr);
+  gap: 12px;
+  align-items: start;
+}
+
+@media (max-width: 760px) {
+  .mcp-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.mcp-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.mcp-list__item + .mcp-list__item {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.mcp-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: transparent;
+  border: 0;
+  color: var(--text-primary);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+
+.mcp-row[aria-pressed="true"] {
+  background: var(--surface-2);
+}
+
+.mcp-row:focus-visible,
+.mcp-btn:focus-visible,
+.mcp-input:focus-visible,
+.mcp-textarea:focus-visible,
+.mcp-select:focus-visible,
+.mcp-tab-host button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.mcp-lamp {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: var(--text-mute);
+}
+
+.mcp-lamp[data-tone="positive"] {
+  background: var(--positive);
+}
+
+.mcp-lamp[data-tone="warn"] {
+  background: var(--warn);
+}
+
+.mcp-lamp[data-tone="negative"] {
+  background: var(--negative);
+}
+
+.mcp-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mcp-meta {
+  color: var(--text-mute);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.mcp-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--surface-1);
+}
+
+.mcp-card h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.mcp-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.mcp-btn {
+  padding: 5px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.mcp-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.mcp-btn--primary {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.mcp-btn--danger {
+  color: var(--negative);
+}
+
+.mcp-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.mcp-field__label {
+  font-size: 12px;
+  color: var(--text-mute);
+}
+
+.mcp-field__hint {
+  font-size: 11px;
+  color: var(--text-mute);
+}
+
+.mcp-input,
+.mcp-textarea,
+.mcp-select {
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+}
+
+.mcp-textarea {
+  min-height: 56px;
+  resize: vertical;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+}
+
+.mcp-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.mcp-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 560px) {
+  .mcp-grid-2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.mcp-error {
+  color: var(--negative);
+  font-size: 12px;
+  margin: 0;
+}
+
+.mcp-note {
+  color: var(--text-mute);
+  font-size: 12px;
+  margin: 0;
+}
+
+.mcp-mono {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  margin: 0;
+}
+
+.mcp-scroll {
+  max-height: 260px;
+  overflow: auto;
+}
+
+.mcp-tool-name {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.mcp-num {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.mcp-empty {
+  padding: 16px;
+  color: var(--text-mute);
+  font-size: 13px;
+}

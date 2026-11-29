@@ -70,6 +70,8 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
         llm_config,
         integrations,
         manifest,
+        mcp,
+        mcp_export,
         market_gauge,
         mis,
         portfolio,
@@ -126,6 +128,8 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
     websocket.register(app, deps)
     flowmap_ws.register(app, deps)
     proxy.register(app, deps)
+    mcp.register(app, deps)
+    mcp_export.register(app, deps)
 
 
 __all__ = ["AppDeps", "register_routes"]
