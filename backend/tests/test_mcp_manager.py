@@ -13,7 +13,8 @@ import pytest
 from showme.mcp.client import PROTOCOL_VERSION
 from showme.mcp.jsonrpc import McpError
 from showme.mcp.manager import ManagerError, McpManager, is_write_like
-from showme.mcp.registry import MASK, ServerRegistry, validate_fields
+from showme import secret_store
+from showme.mcp.registry import MASK, ServerRegistry, resolve_secret_values, secret_account, validate_fields
 from showme.mcp.results import ResultStore
 from showme.mcp.transport import StdioTransport
 
@@ -111,14 +112,18 @@ def _stdio_record(registry, **overrides):
 
 # -- registry ------------------------------------------------------------
 
-def test_create_masks_env_and_persists_secret_file_only(registry, tmp_path):
+def test_create_masks_env_and_keeps_values_in_keychain_not_file(registry, tmp_path):
+    # Values moved from the registry file to the OS keychain: the file keeps names only.
     rec = registry.create({"name": "s", "command": "npx", "args": ["x"], "env": {"API_KEY": "secret-123"}})
     public = rec.to_public()
     assert public["env"] == {"API_KEY": MASK}
     assert public["env_keys"] == ["API_KEY"]
+    assert public["secret_storage"] == "keychain"
     assert "secret-123" not in str(public)
     text = (tmp_path / "state" / "mcp_servers.json").read_text(encoding="utf-8")
-    assert "secret-123" in text  # stored for process launch, never served
+    assert "secret-123" not in text
+    assert "API_KEY" in text
+    assert secret_store.read_mcp_secret(secret_account(rec.id, "env", "API_KEY")) == "secret-123"
 
 
 def test_reloading_registry_keeps_servers(registry, tmp_path):
@@ -131,7 +136,8 @@ def test_reloading_registry_keeps_servers(registry, tmp_path):
 def test_update_keeps_masked_secret_values(registry):
     rec = registry.create({"name": "s", "command": "node", "env": {"TOKEN": "abc"}})
     registry.update(rec.id, {"env": {"TOKEN": MASK, "EXTRA": "1"}})
-    assert registry.get(rec.id).env == {"TOKEN": "abc", "EXTRA": "1"}
+    env, _headers, missing = resolve_secret_values(registry.get(rec.id))
+    assert env == {"TOKEN": "abc", "EXTRA": "1"} and missing == []
 
 
 def test_update_partial_keeps_other_fields(registry):
@@ -139,7 +145,8 @@ def test_update_partial_keeps_other_fields(registry):
     updated = registry.update(rec.id, {"name": "renamed"})
     assert updated.name == "renamed"
     assert updated.args == ["a"]
-    assert updated.env == {"K": "v"}
+    env, _headers, _missing = resolve_secret_values(updated)
+    assert env == {"K": "v"}
 
 
 def test_delete_and_missing_ids(registry):

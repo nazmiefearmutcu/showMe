@@ -32,6 +32,12 @@ export interface McpServer {
   env_keys: string[];
   url: string;
   headers: Record<string, string>;
+  header_keys?: string[];
+  /**
+   * Where the env and header values live. "keychain": the OS keychain.
+   * "file_pending_keychain": an older registry still holds them in the file until the keychain accepts them.
+   */
+  secret_storage?: "keychain" | "file_pending_keychain";
   auto_start: boolean;
   enabled: boolean;
   created_at: string;

@@ -272,3 +272,22 @@ describe("formatElapsedMs", () => {
     expect(formatElapsedMs(-3)).toBe("—");
   });
 });
+
+describe("injected memory in answers", () => {
+  it("keeps the memory entries the backend reports, from the envelope or the trace", () => {
+    const row = { id: "m1", type: "fact", text: "holds 40 ACME", score: 2 };
+    const fromEnvelope = envelopeToResponse({ ...DONE, injected_memory: [row] }, "q");
+    expect(fromEnvelope.injected_memory).toEqual([row]);
+    const fromTrace = envelopeToResponse({ ...DONE, trace: { injected_memory: [row] } }, "q");
+    expect(fromTrace.injected_memory).toEqual([row]);
+  });
+
+  it("reports no memory when the backend sent none, and drops rows without text", () => {
+    const r = envelopeToResponse(
+      { ...DONE, injected_memory: [{ id: "x", type: "note", text: "" }, { id: "m2", type: "note", text: "kept" }] },
+      "q",
+    );
+    expect(r.injected_memory).toEqual([{ id: "m2", type: "note", text: "kept" }]);
+    expect(envelopeToResponse(DONE, "q").injected_memory).toEqual([]);
+  });
+});

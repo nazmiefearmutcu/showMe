@@ -39,6 +39,8 @@ export interface StudioMemoryEntry {
   text: string;
   enabled: boolean;
   created_at: string;
+  /** Shared words with the search query (set only by a search). */
+  score?: number;
 }
 
 export interface StudioSchedule {
@@ -160,8 +162,11 @@ export async function testStudioAgent(
   });
 }
 
-export async function listStudioMemory(): Promise<StudioMemoryEntry[]> {
-  const res = await sidecarFetch<{ entries: StudioMemoryEntry[] }>(`${BASE}/memory`);
+/** All memory entries; with `query`, ordered by relevance and scored (keyword overlap, no embeddings). */
+export async function listStudioMemory(query?: string): Promise<StudioMemoryEntry[]> {
+  const q = query?.trim();
+  const url = q ? `${BASE}/memory?q=${encodeURIComponent(q)}` : `${BASE}/memory`;
+  const res = await sidecarFetch<{ entries: StudioMemoryEntry[] }>(url);
   return res.entries;
 }
 

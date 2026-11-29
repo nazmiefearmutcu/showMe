@@ -143,6 +143,47 @@ describe("AgentStudio — memory", () => {
     await waitFor(() => expect(add).toHaveBeenCalledWith("fact", "avoid penny stocks"));
   });
 
+  it("searches memory through the backend and shows each score", async () => {
+    const other: studio.StudioMemoryEntry = {
+      ...MEMORY,
+      id: "m3",
+      text: "holds NVDA",
+      type: "fact",
+    };
+    const list = vi
+      .spyOn(studio, "listStudioMemory")
+      .mockResolvedValue([MEMORY, other]);
+    list.mockImplementation(async (query?: string) =>
+      query ? [{ ...MEMORY, score: 1 }, { ...other, score: 0 }] : [MEMORY, other],
+    );
+    render(<AgentStudio hidden={false} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Memory" }));
+    await screen.findByRole("list", { name: "Memory entries" });
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search memory" }), {
+      target: { value: "eu banks" },
+    });
+    await waitFor(() => expect(list).toHaveBeenCalledWith("eu banks"));
+    expect(await screen.findByLabelText("Score 1")).toBeInTheDocument();
+    expect(screen.getByLabelText("Score 0")).toBeInTheDocument();
+    const rows = screen.getByRole("list", { name: "Memory entries" }).querySelectorAll("li");
+    expect(rows[0]).toHaveTextContent("prefers EU banks");
+  });
+
+  it("returns to the full list when the search is cleared", async () => {
+    const list = vi.spyOn(studio, "listStudioMemory").mockResolvedValue([MEMORY]);
+    render(<AgentStudio hidden={false} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Memory" }));
+    await screen.findByRole("list", { name: "Memory entries" });
+    const box = screen.getByRole("searchbox", { name: "Search memory" });
+    fireEvent.change(box, { target: { value: "banks" } });
+    await waitFor(() => expect(list).toHaveBeenCalledWith("banks"));
+    fireEvent.change(box, { target: { value: "" } });
+    expect(screen.queryByLabelText(/^Score /)).not.toBeInTheDocument();
+    expect(screen.getByRole("list", { name: "Memory entries" })).toHaveTextContent(
+      "prefers EU banks",
+    );
+  });
+
   it("clears all only after confirmation", async () => {
     const clear = vi.spyOn(studio, "clearStudioMemory").mockResolvedValue(1);
     render(<AgentStudio hidden={false} />);

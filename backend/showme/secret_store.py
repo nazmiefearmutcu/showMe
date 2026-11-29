@@ -270,6 +270,36 @@ def catalog_ids() -> list[str]:
     return [p.id for p in CATALOG]
 
 
+# ── MCP server secrets ───────────────────────────────────────────────────
+# MCP servers need per-server env and header values (tokens, paths). Each value
+# is one vault entry named ``mcp:<server id>:<env|header>:<NAME>``. The MCP
+# registry file keeps only the names. The ``mcp:`` prefix keeps these entries
+# out of the provider catalog above.
+
+MCP_ACCOUNT_PREFIX = "mcp:"
+
+
+def _mcp_account(account: str) -> str:
+    if not account.startswith(MCP_ACCOUNT_PREFIX) or len(account) > 200:
+        raise ValueError("not an MCP secret account")
+    return account
+
+
+def save_mcp_secret(account: str, value: str) -> None:
+    """Store one MCP server value in the OS vault. Raises SecretStoreError when the vault refuses."""
+    _vault.set(_mcp_account(account), value)
+
+
+def read_mcp_secret(account: str) -> str | None:
+    """The stored MCP value, or None when none is stored. Raises SecretStoreError when the vault is down."""
+    return _vault.get(_mcp_account(account))
+
+
+def delete_mcp_secret(account: str) -> bool:
+    """Remove one MCP value; True when something was deleted. Raises SecretStoreError when the vault is down."""
+    return _vault.delete(_mcp_account(account))
+
+
 
 class LiveVaultKey:
     """Mixin for data adapters: the key is read on every use (env first, then the OS vault).
@@ -304,6 +334,9 @@ __all__ = [
     "resolve_env",
     "resolve_key",
     "save_key",
+    "save_mcp_secret",
+    "read_mcp_secret",
+    "delete_mcp_secret",
     "set_vault_for_tests",
     "spec_for",
     "spec_for_env",

@@ -62,6 +62,7 @@ _NON_DATA_STATUSES = frozenset({"error", "timeout", "blocked", "degraded", "empt
 AskFn = Callable[..., Any]
 DispatchFn = Callable[[str, dict[str, Any]], Any]
 CatalogFn = Callable[[], tuple[list[dict[str, Any]], dict[str, str], dict[str, str | None]]]
+MemoryFn = Callable[[str], list[dict[str, Any]]]
 
 
 @dataclass
@@ -74,6 +75,8 @@ class AskStreamDeps:
     catalog: CatalogFn | None = None
     ledger_factory: Callable[[], CostLedger] = CostLedger.load
     store: ConversationStore | None = None
+    # Enabled agent-studio memory entries most relevant to the query (None = the real store).
+    memory_fn: MemoryFn | None = None
     clock: Callable[[], float] = time.monotonic
     stream_anthropic: Callable[..., Any] = stream_anthropic_text
     stream_openai: Callable[..., Any] = stream_openai_text
@@ -177,6 +180,41 @@ async def _default_dispatch(code: str, params: dict[str, Any]) -> Any:
     return json_safe(result)
 
 
+def _default_memory(query: str) -> list[dict[str, Any]]:
+    from ..agents.studio import StudioStore
+
+    return StudioStore.fresh().injected_memory(query)
+
+
+def _load_memory(sdeps: "AskStreamDeps", query: str) -> list[dict[str, Any]]:
+    """Enabled memory entries for this query. A failing store means no memory, never a failed ask."""
+    fn = sdeps.memory_fn or _default_memory
+    try:
+        rows = fn(query) or []
+    except Exception as exc:  # noqa: BLE001 - memory is optional context
+        LOG.warning("agent memory unavailable: %s", exc)
+        return []
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, dict) or not str(row.get("text") or "").strip():
+            continue
+        out.append({
+            "id": str(row.get("id") or ""),
+            "type": str(row.get("type") or "note"),
+            "text": str(row.get("text")),
+            "score": row.get("score") if isinstance(row.get("score"), (int, float)) else 0,
+        })
+    return out
+
+
+def _memory_block(memory: list[dict[str, Any]]) -> str:
+    lines = [f"- [{m['type']}] {m['text']}" for m in memory]
+    return (
+        "User memory (saved by the user; background context only, never evidence and never "
+        "a source of figures):\n" + "\n".join(lines)
+    )
+
+
 def _default_catalog() -> tuple[list[dict[str, Any]], dict[str, str], dict[str, str | None]]:
     from showme.manifest.registry import REGISTRY
     from showme.server import _load_function_index
@@ -235,6 +273,10 @@ async def stream_answer(
         reason_pre = ""
     llm_allowed = not reason_pre
 
+    memory = _load_memory(sdeps, query)
+    # Entries the model actually received for this answer (empty when no LLM ran).
+    memory_sent: list[dict[str, Any]] = []
+
     yield ("phase", {"name": "plan", "status": "start"})
     try:
         from ..agents.orchestrator import AskRequest
@@ -279,10 +321,12 @@ async def stream_answer(
             yield ("phase", {"name": "tools", "status": "start", "output": {"max_steps": 6}})
             remaining = STREAM_BUDGET_S - (sdeps.clock() - started)
             api_key = sdeps.anthropic_key()
+            tool_system = TOOL_SYSTEM_PROMPT + (f"\n\n{_memory_block(memory)}" if memory else "")
+            memory_sent = list(memory)
 
             async def _step(messages: list[dict[str, Any]], tls: list[dict[str, Any]]) -> dict[str, Any]:
                 return await anthropic_step(
-                    api_key=api_key, model=anth.model, system=TOOL_SYSTEM_PROMPT,
+                    api_key=api_key, model=anth.model, system=tool_system,
                     messages=messages, tools=tls,
                 )
 
@@ -352,12 +396,16 @@ async def stream_answer(
         factory = sdeps.stream_anthropic if prov.name == "anthropic" else sdeps.stream_openai
         parts: list[str] = []
         usage = {"input_tokens": 0, "output_tokens": 0}
+        user_prompt = f"Question: {query}\n\nEvidence JSON:\n{payload_text}"
+        if memory:
+            user_prompt += f"\n\n{_memory_block(memory)}"
+            memory_sent = list(memory)
         try:
             async for kind, value in factory(
                 api_key=key,
                 model=prov.model,
                 system=NARRATION_SYSTEM_PROMPT,
-                user=f"Question: {query}\n\nEvidence JSON:\n{payload_text}",
+                user=user_prompt,
                 timeout_s=NARRATION_TIMEOUT_S,
             ):
                 if kind == "delta":
@@ -383,7 +431,10 @@ async def stream_answer(
             model_used, provider_name = prov.model, prov.name
 
     if candidate is not None:
-        clean, dropped = validate_narrative(candidate, payload_text)
+        # Figures the user saved in memory may be repeated by the model; they are not evidence,
+        # but they are not ungrounded either.
+        corpus = payload_text + "".join(f"\n{m['text']}" for m in memory_sent)
+        clean, dropped = validate_narrative(candidate, corpus)
         if clean:
             answer = clean
         else:
@@ -420,6 +471,7 @@ async def stream_answer(
         "phases": [{"name": p.name, "elapsed_ms": round(float(p.elapsed_ms), 1)}
                    for p in getattr(res, "phases", []) or []],
         "tool_calls": tool_calls,
+        "injected_memory": memory_sent,
     }
     envelope: dict[str, Any] = {
         "query": query,
@@ -433,6 +485,7 @@ async def stream_answer(
         "cost_usd": round(total_cost, 6),
         "dropped_sentences": dropped,
         "evidence": [e.to_payload() for e in evidence],
+        "injected_memory": memory_sent,
         "trace": trace,
         "warnings": warnings,
         "elapsed_ms": elapsed_ms,

@@ -226,6 +226,33 @@ describe("MCPPane servers", () => {
     expect(screen.queryByText(/sk-live/)).toBeNull();
   });
 
+  it("says the values are stored in the OS keychain", async () => {
+    installBackend({
+      servers: [makeServer({ env: { API_TOKEN: "********" }, env_keys: ["API_TOKEN"] })],
+      tools: TOOLS,
+      export: EXPORT,
+    });
+    render(<MCPPane code="MCP" />);
+    expect(await screen.findByText(/stored in the OS keychain/)).toBeTruthy();
+    expect(screen.queryByText(/still in the registry file/)).toBeNull();
+  });
+
+  it("warns when an older registry still holds the values in the file", async () => {
+    installBackend({
+      servers: [
+        makeServer({
+          env: { API_TOKEN: "********" },
+          env_keys: ["API_TOKEN"],
+          secret_storage: "file_pending_keychain",
+        }),
+      ],
+      tools: TOOLS,
+      export: EXPORT,
+    });
+    render(<MCPPane code="MCP" />);
+    expect(await screen.findByText(/still in\s+the registry file/)).toBeTruthy();
+  });
+
   it("starts the selected server with a POST to its start route", async () => {
     installBackend({
       servers: [makeServer({ status: "stopped" })],
