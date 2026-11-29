@@ -182,6 +182,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": ""
   },
   {
+    "code": "CONX",
+    "name": "Data Connectors",
+    "category": "misc",
+    "description": "Data connector catalogue with honest status, per-connector test, documented endpoint run with CSV export, five-step data mapping to saved datasets, read-only Python environment and stream-hub inspector."
+  },
+  {
     "code": "CORR",
     "name": "Correlation Matrix",
     "category": "portfolio",

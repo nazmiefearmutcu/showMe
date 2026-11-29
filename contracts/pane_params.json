@@ -254,6 +254,20 @@
         "ui/src/functions/CIDX.tsx"
       ]
     },
+    "CONX": {
+      "keys": [
+        "action",
+        "connector_id",
+        "mapping",
+        "payload_text",
+        "rows_path"
+      ],
+      "conditional": [],
+      "dynamic": true,
+      "files": [
+        "ui/src/functions/CONX.tsx"
+      ]
+    },
     "CORR": {
       "keys": [
         "impactor"

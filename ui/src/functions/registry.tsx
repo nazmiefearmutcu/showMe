@@ -321,6 +321,9 @@ const GOALPane = lazy(() => import("./GOAL").then((m) => ({ default: m.GOALPane 
 // Fincept parity
 const ASIAPane = lazy(() => import("./ASIA").then((m) => ({ default: m.ASIAPane })));
 
+// Fincept parity
+const CONXPane = lazy(() => import("./CONX").then((m) => ({ default: m.CONXPane })));
+
 const PANES: Record<string, PaneComponent> = {
   AGENT: AGENTPane,
   ANR: ANRPane,
@@ -530,6 +533,7 @@ const PANES: Record<string, PaneComponent> = {
   CIDX: CIDXPane,
   GOAL: GOALPane,
   ASIA: ASIAPane,
+  CONX: CONXPane,
 };
 
 const NATIVE_FUNCTION_ENTRIES: FunctionEntry[] = [
