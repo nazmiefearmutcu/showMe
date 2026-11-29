@@ -204,3 +204,60 @@ describe("AgentStudio — schedules", () => {
     expect(list).toHaveTextContent("runs 0");
   });
 });
+
+describe("AgentStudio — cron schedules", () => {
+  it("creates a cron schedule when the cron option is chosen", async () => {
+    const create = vi.spyOn(studio, "createStudioSchedule").mockResolvedValue({
+      id: "s2",
+      agent_id: "a1",
+      agent_name: "Value scout",
+      query: "",
+      interval_minutes: null,
+      cron: "30 8 * * 1-5",
+      kind: "cron",
+      enabled: true,
+      created_at: "2026-11-01T00:00:00+00:00",
+      last_run_at: null,
+      next_run_at: "2026-11-02T08:30:00+00:00",
+      run_count: 0,
+    });
+    render(<AgentStudio hidden={false} />);
+    await screen.findByRole("button", { name: "Value scout" });
+    fireEvent.click(screen.getByRole("tab", { name: "Schedules" }));
+    fireEvent.change(await screen.findByLabelText("Interval"), { target: { value: "cron" } });
+    const cron = screen.getByLabelText(/Cron \(minute hour/);
+    fireEvent.change(cron, { target: { value: " 30 8 * * 1-5 " } });
+    fireEvent.click(screen.getByRole("button", { name: "Add schedule" }));
+    await waitFor(() =>
+      expect(create).toHaveBeenCalledWith({
+        agent_id: "a1",
+        query: "",
+        cron: "30 8 * * 1-5",
+      }),
+    );
+  });
+
+  it("lists a cron schedule with its expression and backend next run", async () => {
+    vi.spyOn(studio, "listStudioSchedules").mockResolvedValue([
+      {
+        id: "s2",
+        agent_id: "a1",
+        agent_name: "Value scout",
+        query: "",
+        interval_minutes: null,
+        cron: "30 8 * * 1-5",
+        kind: "cron",
+        enabled: true,
+        created_at: "2026-11-01T00:00:00+00:00",
+        last_run_at: null,
+        next_run_at: "2026-11-02T08:30:00+00:00",
+        run_count: 0,
+      },
+    ]);
+    render(<AgentStudio hidden={false} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Schedules" }));
+    const list = await screen.findByRole("list", { name: "Schedules" });
+    expect(list).toHaveTextContent("Cron 30 8 * * 1-5");
+    expect(list).toHaveTextContent("last never");
+  });
+});

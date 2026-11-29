@@ -3,7 +3,7 @@
 Routes (all under /api, so the sidecar token applies whenever it is set):
 
   GET  /api/mcp/export                enabled categories, tool list, endpoints
-  PUT  /api/mcp/export                enable or disable export categories
+  PUT  /api/mcp/export                enable categories and/or disable single functions
   GET  /api/mcp/export/config         one-click client config (?client=claude_desktop|cursor|http)
   POST /api/mcp/export/http           MCP JSON-RPC over HTTP, one message per request
 
@@ -30,10 +30,14 @@ from showme.mcp.export import (
     category_counts,
     enabled_entries,
     ensure_manifests,
+    exportable_manifests,
     export_state_path,
     load_enabled_categories,
+    load_excluded_codes,
     save_enabled_categories,
+    save_excluded_codes,
     tool_name_for,
+    validate_excluded_codes,
 )
 from showme.mcp.jsonrpc import error_reply
 from showme.mcp.server import PARSE_ERROR, ShowMeMcpServer, backend_root
@@ -49,9 +53,12 @@ LOOPBACK_ORIGIN_PREFIXES = ("http://127.0.0.1:", "http://localhost:", "http://[:
 
 
 class ExportPatch(BaseModel):
+    """Partial update: send the categories, the per-function exclusions, or both."""
+
     model_config = ConfigDict(extra="ignore")
 
-    enabled_categories: list[str] = Field(..., max_length=32)
+    enabled_categories: list[str] | None = Field(default=None, max_length=32)
+    disabled_functions: list[str] | None = Field(default=None, max_length=256)
 
 
 def _now() -> str:
@@ -92,10 +99,26 @@ def _origin_allowed(origin: str | None, allowed: set[str]) -> bool:
 def _status(base_url: str) -> dict[str, Any]:
     ensure_manifests()
     enabled = load_enabled_categories()
+    excluded = load_excluded_codes()
     counts = category_counts()
-    tools = [tool_name_for(entry.manifest.code) for entry in enabled_entries(enabled)]
+    entries = enabled_entries(enabled, excluded)
+    tools = [tool_name_for(entry.manifest.code) for entry in entries]
+    # Every function in an enabled category, so the UI can switch single ones off.
+    listed = [
+        {
+            "code": m.code,
+            "tool": tool_name_for(m.code),
+            "name": m.name,
+            "category": m.category.value,
+            "disabled": m.code.upper() in excluded,
+        }
+        for m in exportable_manifests()
+        if m.category.value in set(enabled)
+    ]
     return {
         "enabled_categories": enabled,
+        "disabled_functions": excluded,
+        "functions": listed,
         "categories": [
             {
                 "id": cat,
@@ -126,8 +149,17 @@ def register(app: FastAPI, deps: AppDeps) -> None:
 
     @router.put("/api/mcp/export")
     async def set_export_categories(body: ExportPatch, request: Request) -> dict[str, Any]:
+        if body.enabled_categories is None and body.disabled_functions is None:
+            raise HTTPException(status_code=422, detail="send enabled_categories, disabled_functions or both")
+        # Validate both halves before writing either, so a bad function code
+        # cannot leave the category change half-saved.
         try:
-            await asyncio.to_thread(save_enabled_categories, body.enabled_categories)
+            if body.disabled_functions is not None:
+                validate_excluded_codes(body.disabled_functions)
+            if body.enabled_categories is not None:
+                await asyncio.to_thread(save_enabled_categories, body.enabled_categories)
+            if body.disabled_functions is not None:
+                await asyncio.to_thread(save_excluded_codes, body.disabled_functions)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         base = str(request.base_url).rstrip("/")

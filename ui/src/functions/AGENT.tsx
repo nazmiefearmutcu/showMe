@@ -3,11 +3,11 @@
  * and returns the best one with per-function evidence.
  *
  * HONESTY: the ranking engine is a DETERMINISTIC heuristic, NOT an LLM/AI.
- * The default "Hızlı probe" mode scores candidates using TRANSPARENT SYNTHETIC
- * `agent_fast_probe` payloads — it does NOT execute real per-symbol functions.
- * An opt-in "Canlı çalıştır" mode runs the real functions (slower). The backend
- * already returns honest `method`/`methodology` strings describing which path
- * produced the result; this UI surfaces them rather than overclaiming.
+ * The default mode is a live run: each candidate runs the real read-only
+ * functions. Turning the live run off gives a dry run that scores TRANSPARENT
+ * SYNTHETIC `agent_fast_probe` payloads, which is weak evidence and is labelled
+ * as such. The backend returns honest `method`/`methodology` strings describing
+ * which path produced the result; this UI surfaces them rather than overclaiming.
  *
  * The per-evidence `confidence` is signal DENSITY (keyword-match count, see
  * `_agent_runtime.py`), NOT model/probabilistic uncertainty — it is relabelled

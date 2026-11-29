@@ -1,7 +1,9 @@
 """Agent studio: user-authored agents, memory entries and scheduled queries.
 
 Everything is stored locally in ``$SHOWME_HOME/agents/studio.json`` (no
-account, no login). Writes are atomic (tmp file + ``os.replace``) and
+account, no login). A schedule runs on an interval or on a five-field cron
+expression; the backend scheduler (``showme.agents.scheduler``) runs due
+schedules while the app is open, whether or not the Agents pane is visible. Writes are atomic (tmp file + ``os.replace``) and
 guarded by a lock so the UI timer and route handlers cannot interleave.
 
 Honesty rules enforced here:
@@ -19,9 +21,11 @@ import os
 import re
 import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+
+from .cron import CronError, next_run_after, parse_cron
 
 MAX_NAME_CHARS = 80
 MAX_INSTRUCTIONS_CHARS = 4000
@@ -128,6 +132,71 @@ def validate_agent(payload: Any) -> dict[str, Any]:
         "functions": validate_function_codes(payload.get("functions")),
         "model": model,
     }
+
+
+_WORD_RE = re.compile(r"[a-z0-9]{3,}")
+MAX_MEMORY_INJECTED = 8
+
+
+def _tokens(text: str) -> set[str]:
+    return set(_WORD_RE.findall(text.lower()))
+
+
+def rank_memory(entries: list[dict[str, Any]], query: str | None) -> list[dict[str, Any]]:
+    """Order memory by word overlap with ``query`` (most relevant first).
+
+    Ties keep the stored order. Each returned row gets a ``score`` (shared
+    words) so the UI can show why an entry was picked. No embeddings, no model.
+    """
+    wanted = _tokens(query or "")
+    ranked = []
+    for index, entry in enumerate(entries):
+        score = len(wanted & _tokens(str(entry.get("text", "")))) if wanted else 0
+        ranked.append((-score, index, {**entry, "score": score}))
+    ranked.sort(key=lambda item: (item[0], item[1]))
+    return [row for _, _, row in ranked]
+
+
+def _parse_stamp(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def next_due_at(row: dict[str, Any], now: datetime) -> datetime | None:
+    """When an enabled schedule is next due, or None when disabled or invalid.
+
+    Interval schedules without a run are due at once (the first tick). Cron
+    schedules wait for their next matching minute after the last run, or
+    after creation when they have not run yet.
+    """
+    if not row.get("enabled"):
+        return None
+    last = _parse_stamp(row.get("last_run_at"))
+    if row.get("cron"):
+        # A stored cron that is invalid or never matches must not break listing
+        # or the scheduler tick for every other schedule: it simply has no next run.
+        try:
+            spec = parse_cron(str(row["cron"]))
+            base = last or _parse_stamp(row.get("created_at")) or now
+            return next_run_after(spec, base)
+        except CronError:
+            return None
+    minutes = row.get("interval_minutes")
+    if not isinstance(minutes, int) or minutes < 1:
+        return None
+    if last is None:
+        return now
+    return last + timedelta(minutes=minutes)
+
+
+def is_due(row: dict[str, Any], now: datetime) -> bool:
+    due = next_due_at(row, now)
+    return due is not None and due <= now
 
 
 class StudioStore:
@@ -320,22 +389,52 @@ class StudioStore:
     # -- schedules ---------------------------------------------------------
     def list_schedules(self) -> list[dict[str, Any]]:
         with self._lock:
-            return list(self._load()["schedules"])
+            rows = list(self._load()["schedules"])
+        return [self._with_next_run(row) for row in rows]
+
+    @staticmethod
+    def _with_next_run(row: dict[str, Any]) -> dict[str, Any]:
+        due = next_due_at(row, datetime.now(timezone.utc))
+        return {**row, "next_run_at": due.isoformat(timespec="seconds") if due else None}
+
+    def due_schedules(self, now: datetime | None = None) -> list[dict[str, Any]]:
+        moment = now or datetime.now(timezone.utc)
+        return [row for row in self.list_schedules() if is_due(row, moment)]
+
+    def search_memory(self, query: str | None) -> list[dict[str, Any]]:
+        """All memory entries, most relevant to ``query`` first."""
+        return rank_memory(self.list_memory(), query)
+
+    def injected_memory(self, query: str | None, limit: int = MAX_MEMORY_INJECTED) -> list[dict[str, Any]]:
+        """Enabled entries a run may use: the ``limit`` most relevant to ``query``."""
+        enabled = [m for m in self.list_memory() if m.get("enabled")]
+        return rank_memory(enabled, query)[:limit]
 
     def save_schedule(self, payload: Any) -> dict[str, Any]:
         if not isinstance(payload, dict):
             raise StudioError("schedule must be a JSON object")
         agent_id = str(payload.get("agent_id") or "")
         agent = self.get_agent(agent_id)  # raises NotFound for unknown agents
-        try:
-            minutes = int(payload.get("interval_minutes", 60))
-        except (TypeError, ValueError) as exc:
-            raise StudioError("interval_minutes must be a whole number") from exc
-        if not MIN_SCHEDULE_MINUTES <= minutes <= MAX_SCHEDULE_MINUTES:
-            raise StudioError(
-                f"interval_minutes must be between {MIN_SCHEDULE_MINUTES} and {MAX_SCHEDULE_MINUTES}"
-            )
         query = str(payload.get("query") or "").strip()[:500]
+        raw_cron = payload.get("cron")
+        cron_expr: str | None = None
+        if raw_cron not in (None, ""):
+            try:
+                spec = parse_cron(str(raw_cron))
+                next_run_after(spec, datetime.now(timezone.utc))  # refuse expressions that never fire
+            except CronError as exc:
+                raise StudioError(f"cron: {exc}") from exc
+            cron_expr = spec.expression
+        minutes: int | None = None
+        if cron_expr is None:
+            try:
+                minutes = int(payload.get("interval_minutes", 60))
+            except (TypeError, ValueError) as exc:
+                raise StudioError("interval_minutes must be a whole number") from exc
+            if not MIN_SCHEDULE_MINUTES <= minutes <= MAX_SCHEDULE_MINUTES:
+                raise StudioError(
+                    f"interval_minutes must be between {MIN_SCHEDULE_MINUTES} and {MAX_SCHEDULE_MINUTES}"
+                )
         with self._lock:
             data = self._load()
             row = {
@@ -343,6 +442,8 @@ class StudioStore:
                 "agent_id": agent_id,
                 "agent_name": agent["name"],
                 "query": query,
+                "kind": "cron" if cron_expr else "interval",
+                "cron": cron_expr,
                 "interval_minutes": minutes,
                 "enabled": bool(payload.get("enabled", True)),
                 "created_at": now_iso(),

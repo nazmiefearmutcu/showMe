@@ -6,8 +6,8 @@
  * returned (ok, error, unavailable, skipped). Every panel states where its
  * data comes from and when it was produced. No LLM is called by a test run.
  *
- * The scheduler is a pane-owned timer (non-useFunction data). It is on by
- * default for enabled schedules and only runs while the app is open.
+ * Schedules run in the backend (interval or cron) while the app is open, even
+ * when this pane is closed. The pane only refreshes what it shows, every 30 s.
  */
 import {
   type CSSProperties,
@@ -29,12 +29,11 @@ import {
   deleteStudioAgent,
   deleteStudioMemory,
   deleteStudioSchedule,
+  describeSchedule,
   exportStudioAgent,
   findPlaceholders,
   fillTemplate,
-  formatInterval,
   importStudioAgents,
-  isScheduleDue,
   listStudioAgents,
   listStudioMemory,
   listStudioScheduleRuns,
@@ -42,7 +41,6 @@ import {
   nextRunAt,
   parseFunctionList,
   parseImportText,
-  recordStudioScheduleRun,
   saveStudioAgent,
   setStudioMemoryEnabled,
   setStudioScheduleEnabled,
@@ -57,7 +55,15 @@ import {
   type StudioSchedule,
 } from "@/lib/agent-studio";
 
-const SCHEDULER_TICK_MS = 30_000;
+const SCHEDULE_REFRESH_MS = 30_000;
+const DEFAULT_CRON = "0 9 * * 1-5";
+
+/** Local, readable form of an ISO stamp; anything else (for example "now") is shown as it is. */
+function formatStamp(value: string | null): string {
+  if (!value) return "never";
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? value : new Date(parsed).toLocaleString();
+}
 
 type StudioView = "agents" | "memory" | "schedules";
 
@@ -107,8 +113,6 @@ export function AgentStudio({ hidden }: { hidden: boolean }) {
   const [schedules, setSchedules] = useState<StudioSchedule[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const schedulesRef = useRef<StudioSchedule[]>([]);
-  const runningRef = useRef<Set<string>>(new Set());
 
   const refreshAgents = useCallback(async () => {
     setAgents(await listStudioAgents());
@@ -117,9 +121,7 @@ export function AgentStudio({ hidden }: { hidden: boolean }) {
     setMemory(await listStudioMemory());
   }, []);
   const refreshSchedules = useCallback(async () => {
-    const rows = await listStudioSchedules();
-    schedulesRef.current = rows;
-    setSchedules(rows);
+    setSchedules(await listStudioSchedules());
   }, []);
 
   useEffect(() => {
@@ -137,44 +139,13 @@ export function AgentStudio({ hidden }: { hidden: boolean }) {
     };
   }, [refreshAgents, refreshMemory, refreshSchedules]);
 
-  // Scheduler: while the app is open, every enabled schedule that is due runs
-  // its agent once and the outcome (including failures) is stored as a run.
+  // The backend scheduler runs due schedules. This refresh only keeps the list
+  // (next run, last run, run count) current; it is on by default.
   useEffect(() => {
-    const tick = async () => {
-      const now = Date.now();
-      for (const sched of schedulesRef.current) {
-        if (!isScheduleDue(sched, now) || runningRef.current.has(sched.id)) continue;
-        runningRef.current.add(sched.id);
-        const started = new Date().toISOString();
-        const t0 = performance.now();
-        try {
-          const res = await testStudioAgent(sched.agent_id, { query: sched.query });
-          await recordStudioScheduleRun(sched.id, {
-            status: res.failed === 0 ? "ok" : "error",
-            answered: res.answered,
-            failed: res.failed,
-            summary: `${res.narrative} Memory used: ${
-              res.injected_memory.map((m) => m.text).join("; ") || "none"
-            }.`,
-            started_at: started,
-            elapsed_ms: Math.round(performance.now() - t0),
-          });
-        } catch (err) {
-          await recordStudioScheduleRun(sched.id, {
-            status: "error",
-            answered: 0,
-            failed: 0,
-            summary: `Run failed: ${errorText(err)}`,
-            started_at: started,
-            elapsed_ms: Math.round(performance.now() - t0),
-          }).catch(() => undefined);
-        } finally {
-          runningRef.current.delete(sched.id);
-        }
-        await refreshSchedules().catch(() => undefined);
-      }
-    };
-    const handle = window.setInterval(() => void tick(), SCHEDULER_TICK_MS);
+    const handle = window.setInterval(
+      () => void refreshSchedules().catch(() => undefined),
+      SCHEDULE_REFRESH_MS,
+    );
     return () => window.clearInterval(handle);
   }, [refreshSchedules]);
 
@@ -825,6 +796,8 @@ function SchedulesView({
   const [agentId, setAgentId] = useState("");
   const [query, setQuery] = useState("");
   const [minutes, setMinutes] = useState(60);
+  const [cronMode, setCronMode] = useState(false);
+  const [cronText, setCronText] = useState(DEFAULT_CRON);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [runs, setRuns] = useState<StudioRun[]>([]);
@@ -834,12 +807,12 @@ function SchedulesView({
   const create = async () => {
     setError(null);
     try {
-      await createStudioSchedule({
-        agent_id: effectiveAgent,
-        query,
-        interval_minutes: minutes,
-      });
-      onNotice("Schedule added. It runs while the app is open.");
+      await createStudioSchedule(
+        cronMode
+          ? { agent_id: effectiveAgent, query, cron: cronText.trim() }
+          : { agent_id: effectiveAgent, query, interval_minutes: minutes },
+      );
+      onNotice("Schedule added. The app runs it on time while it is open.");
       await onChanged();
     } catch (err) {
       setError(errorText(err));
@@ -931,14 +904,40 @@ function SchedulesView({
           </label>
           <label style={fieldStyle}>
             <span>Interval</span>
-            <select value={minutes} onChange={(e) => setMinutes(Number(e.target.value))}>
+            <select
+              value={cronMode ? "cron" : String(minutes)}
+              onChange={(e) => {
+                if (e.target.value === "cron") {
+                  setCronMode(true);
+                } else {
+                  setCronMode(false);
+                  setMinutes(Number(e.target.value));
+                }
+              }}
+            >
               {SCHEDULE_PRESETS.map((p) => (
                 <option key={p.minutes} value={p.minutes}>
                   {p.label}
                 </option>
               ))}
+              <option value="cron">Cron expression</option>
             </select>
           </label>
+          {cronMode && (
+            <label style={{ ...fieldStyle, flex: "1 1 180px" }}>
+              <span>Cron (minute hour day month weekday)</span>
+              <input
+                value={cronText}
+                onChange={(e) => setCronText(e.target.value)}
+                maxLength={100}
+                className="u-mono"
+                aria-describedby="cron-help"
+              />
+              <span id="cron-help" className="u-text-mute u-text-11">
+                Local time. Example: 0 9 * * 1-5 is 09:00 on weekdays.
+              </span>
+            </label>
+          )}
           <button
             type="submit"
             className="btn btn--accent u-btn-26"
@@ -965,6 +964,13 @@ function SchedulesView({
         >
           {schedules.map((s) => {
             const next = nextRunAt(s);
+            const nextLabel = !s.enabled
+              ? "paused"
+              : next === null
+                ? "no upcoming run"
+                : next === "now"
+                  ? "now"
+                  : formatStamp(next);
             return (
               <li
                 key={s.id}
@@ -973,10 +979,10 @@ function SchedulesView({
               >
                 <strong>{s.agent_name}</strong>
                 <span className="u-text-mute u-text-11">
-                  {formatInterval(s.interval_minutes)}
+                  {describeSchedule(s)}
                 </span>
                 <span className="u-text-mute u-text-11 u-mono">
-                  next {next ?? "paused"} · last {s.last_run_at ?? "never"} · runs{" "}
+                  next {nextLabel} · last {formatStamp(s.last_run_at)} · runs{" "}
                   {s.run_count}
                 </span>
                 <label className="u-flex u-items-center u-gap-4">

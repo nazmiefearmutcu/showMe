@@ -776,6 +776,7 @@ function CallPanel({ serverId, tools }: { serverId: string; tools: McpToolRow[] 
 function ExportPanel({ visible }: { visible: boolean }) {
   const [status, setStatus] = useState<McpExportStatus | null>(null);
   const [savingCategory, setSavingCategory] = useState(false);
+  const [showFunctions, setShowFunctions] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [client, setClient] = useState<McpExportClient>("claude_desktop");
   const [config, setConfig] = useState<McpExportConfig | null>(null);
@@ -836,6 +837,23 @@ function ExportPanel({ visible }: { visible: boolean }) {
     }
   };
 
+  const toggleFunction = async (code: string, exported: boolean) => {
+    if (!status || savingCategory) return;
+    const current = status.disabled_functions;
+    const next = exported
+      ? current.filter((c) => c !== code)
+      : [...current.filter((c) => c !== code), code];
+    setError(null);
+    setSavingCategory(true);
+    try {
+      setStatus(await mcpApi.setExportDisabledFunctions(next));
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setSavingCategory(false);
+    }
+  };
+
   const copy = () => {
     if (!config?.text) return;
     setCopyNote(
@@ -885,6 +903,40 @@ function ExportPanel({ visible }: { visible: boolean }) {
                 );
               })}
             </ul>
+            {status.functions.length > 0 ? (
+              <>
+                <button
+                  type="button"
+                  className="mcp-note"
+                  aria-expanded={showFunctions}
+                  onClick={() => setShowFunctions((open) => !open)}
+                >
+                  {showFunctions ? "Hide functions" : "Choose single functions"}
+                </button>
+                {showFunctions ? (
+                  <ul className="mcp-list" aria-label="Exported functions">
+                    {status.functions.map((fn) => {
+                      const id = `export-fn-${fn.code}`;
+                      return (
+                        <li className="mcp-list__item" key={fn.code}>
+                          <label htmlFor={id} className="mcp-row" style={{ cursor: "pointer" }}>
+                            <input
+                              id={id}
+                              type="checkbox"
+                              checked={!fn.disabled}
+                              disabled={savingCategory}
+                              onChange={(e) => void toggleFunction(fn.code, e.target.checked)}
+                            />
+                            <span className="mcp-name">{fn.name}</span>
+                            <span className="mcp-meta mcp-mono">{fn.tool}</span>
+                          </label>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : null}
+              </>
+            ) : null}
             <p className="mcp-note">
               {status.tool_count} tools exported as showme_&lt;code&gt;. Never exported:{" "}
               {status.never_exported_categories.join(", ")}.

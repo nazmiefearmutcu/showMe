@@ -5,6 +5,7 @@
 import { describe, expect, it } from "vitest";
 import {
   agentExportFilename,
+  describeSchedule,
   findPlaceholders,
   fillTemplate,
   formatInterval,
@@ -101,5 +102,47 @@ describe("schedule timing", () => {
     expect(formatInterval(2880)).toBe("Every 2 d");
     expect(formatInterval(90)).toBe("Every 90 min");
     expect(formatInterval(180)).toBe("Every 3 h");
+  });
+});
+
+describe("schedule timing helpers", () => {
+  const base = {
+    id: "s1",
+    agent_id: "a1",
+    agent_name: "Desk",
+    query: "",
+    enabled: true,
+    created_at: "2026-11-01T00:00:00+00:00",
+    run_count: 0,
+  };
+
+  it("describes a cron schedule by its expression", () => {
+    const row = { ...base, interval_minutes: null, cron: "0 9 * * 1-5", last_run_at: null };
+    expect(describeSchedule(row)).toBe("Cron 0 9 * * 1-5");
+  });
+
+  it("uses the backend next_run_at for due and next-run answers", () => {
+    const row = {
+      ...base,
+      interval_minutes: null,
+      cron: "0 9 * * 1-5",
+      last_run_at: null,
+      next_run_at: "2026-11-30T09:00:00+00:00",
+    };
+    expect(isScheduleDue(row, Date.parse("2026-11-30T08:59:00+00:00"))).toBe(false);
+    expect(isScheduleDue(row, Date.parse("2026-11-30T09:00:00+00:00"))).toBe(true);
+    expect(nextRunAt(row)).toBe("2026-11-30T09:00:00+00:00");
+  });
+
+  it("reports a cron schedule the backend cannot place as having no next run, never due", () => {
+    const row = { ...base, kind: "cron" as const, cron: "0 0 31 2 *", interval_minutes: null, enabled: true, last_run_at: null, next_run_at: null };
+    expect(nextRunAt(row)).toBeNull();
+    expect(isScheduleDue(row, Date.parse("2026-11-30T09:00:00+00:00"))).toBe(false);
+  });
+
+  it("reports a paused schedule as having no next run", () => {
+    const row = { ...base, enabled: false, interval_minutes: 60, last_run_at: null, next_run_at: null };
+    expect(nextRunAt(row)).toBeNull();
+    expect(isScheduleDue(row, Date.now())).toBe(false);
   });
 });

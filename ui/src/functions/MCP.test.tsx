@@ -100,6 +100,8 @@ const EXPORT: McpExportStatus = {
   ],
   tool_count: 0,
   tools: [],
+  functions: [],
+  disabled_functions: [],
   excluded_codes: [],
   never_exported_categories: ["trade_execution", "portfolio"],
   state_path: "C:/data/mcp_export.json",
@@ -153,8 +155,14 @@ function installBackend(backend: Backend): void {
     }
     if (path === "/api/mcp/export" && method === "GET") return backend.export;
     if (path === "/api/mcp/export" && method === "PUT") {
-      const enabled = JSON.parse(String(init?.body)).enabled_categories as string[];
-      return { ...backend.export, enabled_categories: enabled };
+      const body = JSON.parse(String(init?.body)) as {
+        enabled_categories?: string[];
+        disabled_functions?: string[];
+      };
+      if (body.disabled_functions) {
+        return { ...backend.export, disabled_functions: body.disabled_functions };
+      }
+      return { ...backend.export, enabled_categories: body.enabled_categories ?? [] };
     }
     if (path.startsWith("/api/mcp/export/config")) {
       return {
@@ -414,5 +422,56 @@ describe("MCPPane export saving", () => {
     await waitFor(() =>
       expect((screen.getAllByRole("checkbox")[0] as HTMLInputElement).disabled).toBe(false),
     );
+  });
+});
+
+describe("MCPPane export functions", () => {
+  const WITH_FUNCTIONS: McpExportStatus = {
+    ...EXPORT,
+    enabled_categories: ["equities"],
+    categories: [{ id: "equities", label: "Equities", function_count: 2, enabled: true }],
+    tool_count: 1,
+    tools: ["showme_quote"],
+    functions: [
+      { code: "QUOTE", tool: "showme_quote", name: "Quote", category: "equities", disabled: false },
+      { code: "HIST", tool: "showme_hist", name: "History", category: "equities", disabled: true },
+    ],
+    disabled_functions: ["HIST"],
+  };
+
+  it("keeps single functions hidden until the user asks for them", async () => {
+    installBackend({ servers: [makeServer()], tools: TOOLS, export: WITH_FUNCTIONS });
+    render(<MCPPane code="MCP" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Export" }));
+    expect(await screen.findByRole("button", { name: "Choose single functions" })).toBeTruthy();
+    expect(screen.queryByRole("list", { name: "Exported functions" })).toBeNull();
+  });
+
+  it("switches one function off with a PUT carrying the disabled list", async () => {
+    installBackend({ servers: [makeServer()], tools: TOOLS, export: WITH_FUNCTIONS });
+    render(<MCPPane code="MCP" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Export" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Choose single functions" }));
+
+    const quote = await screen.findByRole("checkbox", { name: /Quote/ });
+    expect((quote as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(quote);
+    await waitFor(() => expect(callsTo("PUT", "/api/mcp/export")).toHaveLength(1));
+    const [, init] = callsTo("PUT", "/api/mcp/export")[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({ disabled_functions: ["HIST", "QUOTE"] });
+  });
+
+  it("switches a disabled function back on", async () => {
+    installBackend({ servers: [makeServer()], tools: TOOLS, export: WITH_FUNCTIONS });
+    render(<MCPPane code="MCP" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Export" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Choose single functions" }));
+
+    const history = await screen.findByRole("checkbox", { name: /History/ });
+    expect((history as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(history);
+    await waitFor(() => expect(callsTo("PUT", "/api/mcp/export")).toHaveLength(1));
+    const [, init] = callsTo("PUT", "/api/mcp/export")[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({ disabled_functions: [] });
   });
 });

@@ -1,12 +1,18 @@
 """LLM Router — cheapest model that meets the reliability bar.
 
-Provider chain (try in order, skip if no API key):
+Provider chain (chosen per request by ``pick_model``; skip if no API key):
     Anthropic Haiku → Sonnet → Opus
     OpenAI    GPT-4o-mini → GPT-4o
-    Mistral   (docstring only: no client is implemented; never selected)
+Mistral is not offered: no client is implemented.
 
-Budget cap: per-day $X via env LLM_DAILY_BUDGET_USD.
-Logs every call to ``runtime/llm_calls.jsonl``.
+Keys come from the environment or the OS vault (``showme.secret_store``), the
+same lookup ``showme.llm`` uses. Prices come from ``showme.llm.PRICING`` via
+``cost_for``, so both paths price a call the same way.
+
+Budget cap: env ``LLM_DAILY_BUDGET_USD`` when set, otherwise the daily cap saved
+in Preferences (``showme.llm.daily_cap_usd``). Logs every call to
+``runtime/llm_calls.jsonl``. This router keeps its own JSONL spend ledger; the
+planner's ledger (``llm_costs.json``) is separate.
 """
 
 from __future__ import annotations
@@ -14,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import time
 from dataclasses import dataclass
@@ -23,6 +30,30 @@ from typing import Any
 from showme.app_paths import runtime_path
 
 LOG = logging.getLogger("showme.engine.agents.llm_router")
+
+# Router model names -> the provider model ids sent on the wire. The same ids
+# key ``showme.llm.PRICING``, so cost lookups agree with the planner.
+ANTHROPIC_MODEL_IDS: dict[str, str] = {
+    "claude-haiku": "claude-haiku-4-5-20251001",
+    "claude-sonnet": "claude-sonnet-4-6",
+    "claude-opus": "claude-opus-4-7",
+}
+
+
+def _router_budget() -> float:
+    """Daily USD cap: env ``LLM_DAILY_BUDGET_USD`` wins, else the Preferences cap."""
+    raw = os.environ.get("LLM_DAILY_BUDGET_USD")
+    if raw is not None and raw.strip() != "":
+        try:
+            value = float(raw)
+        except ValueError:
+            value = float("nan")
+        # NaN or infinity would make every spend comparison false and disable the cap.
+        if math.isfinite(value) and value >= 0:
+            return value
+    from showme.llm import daily_cap_usd
+
+    return daily_cap_usd()
 
 # HNT-16: module-singleton SDK clients. Every complete() call used to
 # construct a fresh AsyncAnthropic/AsyncOpenAI (a new httpx AsyncClient
@@ -111,17 +142,8 @@ class LLMResult:
 class LLMRouter:
     """Provider abstraction with cheapest-first routing."""
 
-    # Approximate USD/1k tokens (haiku much cheaper, opus expensive)
-    PRICING = {
-        "claude-haiku":  {"input": 0.00025, "output": 0.00125},
-        "claude-sonnet": {"input": 0.003,    "output": 0.015},
-        "claude-opus":   {"input": 0.015,    "output": 0.075},
-        "gpt-4o-mini":   {"input": 0.00015, "output": 0.0006},
-        "gpt-4o":        {"input": 0.0025,  "output": 0.01},
-    }
-
     def __init__(self) -> None:
-        self.daily_budget = float(os.environ.get("LLM_DAILY_BUDGET_USD", "5"))
+        self.daily_budget = _router_budget()
         self.spent_today = self._load_today_spend()
         self._anthropic_override: str | None = None
         self._openai_override: str | None = None
@@ -182,7 +204,7 @@ class LLMRouter:
             self._load_error = f"ledger_read_failed: {exc.__class__.__name__}: {str(exc) or type(exc).__name__}"
             # Fail-closed: pretend we already hit the budget so no LLM call
             # goes out until an operator investigates.
-            return float(os.environ.get("LLM_DAILY_BUDGET_USD", "5"))
+            return _router_budget()
         bad_lines = 0
         for idx, line in enumerate(text.splitlines(), start=1):
             stripped = line.strip()
@@ -244,8 +266,12 @@ class LLMRouter:
         except Exception as e:
             return LLMResult(text="", model=model, error=str(e),
                              elapsed_ms=(time.monotonic() - t0) * 1000)
-        pricing = self.PRICING.get(model, {"input": 0, "output": 0})
-        cost = (in_t * pricing["input"] + out_t * pricing["output"]) / 1000
+        from showme.llm import cost_for
+
+        if model.startswith("claude"):
+            cost = cost_for("anthropic", ANTHROPIC_MODEL_IDS[model], in_t, out_t)
+        else:
+            cost = cost_for("openai", model, in_t, out_t)
         self.spent_today += cost
         result = LLMResult(text=text, model=model, tokens_in=in_t, tokens_out=out_t,
                             cost_usd=cost, elapsed_ms=(time.monotonic() - t0) * 1000)
@@ -257,11 +283,7 @@ class LLMRouter:
             import anthropic  # type: ignore
         except Exception as e:
             raise RuntimeError(f"anthropic SDK missing: {str(e) or type(e).__name__}")
-        model_map = {
-            "claude-haiku":  "claude-haiku-4-5-20251001",
-            "claude-sonnet": "claude-sonnet-4-6",
-            "claude-opus":   "claude-opus-4-7",
-        }
+        model_map = ANTHROPIC_MODEL_IDS
         client = _get_anthropic_client(anthropic, self.anthropic_key)
         msg = await client.messages.create(
             model=model_map[model], max_tokens=req.max_tokens,

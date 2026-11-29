@@ -35,7 +35,10 @@ PRICING: dict[str, tuple[float, float]] = {
     # provider:model → (input, output)
     "anthropic:claude-haiku-4-5": (1.00, 5.00),
     "anthropic:claude-haiku-4-5-20251001": (1.00, 5.00),
+    "anthropic:claude-sonnet-4-6": (3.00, 15.00),
+    "anthropic:claude-opus-4-7": (15.00, 75.00),
     "openai:gpt-4o-mini": (0.15, 0.60),
+    "openai:gpt-4o": (2.50, 10.00),
 }
 
 DEFAULT_DAILY_CAP_USD = 1.00
