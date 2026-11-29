@@ -202,8 +202,9 @@ describe("FCST pane", () => {
     expect(latest.some((x) => x.id === "p10")).toBe(true);
     expect(hidden("p10")).toBe(false);
     expect(hidden("p90")).toBe(false);
-    expect(hidden("p25")).toBe(true);
-    expect(hidden("p75")).toBe(true);
+    // The inner 25/75 quantiles are on by default (fan visible without a toggle).
+    expect(hidden("p25")).toBe(false);
+    expect(hidden("p75")).toBe(false);
     expect(hidden("lo95")).toBe(true);
     expect(hidden("hi95")).toBe(true);
     expect(hidden("lo80")).toBe(false);
@@ -369,5 +370,66 @@ describe("FCST pane", () => {
     openTab("Decompose");
     expect(screen.getByText(/not trading signals/)).toBeInTheDocument();
     expect(screen.getByText("Flagged points")).toBeInTheDocument();
+  });
+});
+
+describe("FCST cmpquant completion", () => {
+  it("draws the Bartlett ACF band as a pair of line series, one value per lag", () => {
+    responses.forecast = forecastPayload();
+    responses.tests = {
+      status: "ok",
+      view: "tests",
+      series: SERIES,
+      tests: {
+        stationarity: {
+          adf: { statistic: -3.5, p_value: 0.01, critical: { "5%": -2.86 }, reject_5pct: true },
+          kpss: { statistic: 0.1, p_value: 0.1, critical: { "5%": 0.463 }, reject_5pct: false },
+          verdict: "stationary",
+        },
+        recommended_d: { d: 0 },
+        correlogram: {
+          acf: [1, 0.5, 0.2],
+          pacf: [1, 0.5, 0.05],
+          band: 0.1,
+          acf_band: [0.1, 0.12],
+          n: 300,
+          on_differenced_order: 0,
+          suggested_order: { p: 1, q: 0 },
+        },
+      },
+    };
+    render(<FCSTPane code="FCST" symbol="AAPL" />);
+    openTab("Tests");
+    const ids = chartSeries.flat().map((s) => s.id);
+    expect(ids).toContain("acf_band_hi");
+    expect(ids).toContain("acf_band_lo");
+  });
+
+  it("draws the return histogram from the returned sample", () => {
+    responses.forecast = forecastPayload();
+    responses.tests = {
+      status: "ok",
+      view: "tests",
+      series: SERIES,
+      tests: {
+        stationarity: {
+          adf: { statistic: -3.5, p_value: 0.01, critical: { "5%": -2.86 }, reject_5pct: true },
+          kpss: { statistic: 0.1, p_value: 0.1, critical: { "5%": 0.463 }, reject_5pct: false },
+          verdict: "stationary",
+        },
+        recommended_d: { d: 0 },
+        return_sample: [0.01, -0.02, 0.005, 0.0, 0.013, -0.007, 0.002, 0.004],
+        moments: {
+          mean: 0.001,
+          std: 0.01,
+          skew: 0,
+          excess_kurtosis: 0,
+          percentiles: { p5: -0.015, p25: -0.004, p50: 0.002, p75: 0.007, p95: 0.013 },
+        },
+      },
+    };
+    render(<FCSTPane code="FCST" symbol="AAPL" />);
+    openTab("Tests");
+    expect(screen.getAllByText("Daily return distribution").length).toBeGreaterThan(0);
   });
 });

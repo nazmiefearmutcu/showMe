@@ -1,7 +1,7 @@
 """PVAR — Portfolio Value-at-Risk and Expected Shortfall.
 
 Two computation methods (parametric / historical), each with its own model
-assumptions. monte_carlo is not implemented and is rejected (PVAR#3).
+assumptions. monte_carlo is a seeded Monte Carlo estimate shared with FCST risk (forecast.var_four_ways).
 confidence_level, horizon, and method ride MODEL_ASSUMPTION controls so the
 user owns the choice — VaR is notorious for hiding behind defaults.
 """
@@ -102,9 +102,10 @@ def pvar() -> FunctionManifest:
                 required=True,
                 description=(
                     "Computation method — each has different distributional assumptions. "
-                    "Monte Carlo is not implemented and is rejected with an input_error."
+                    "Monte Carlo draws seeded Student-t returns matched to the sample moments "
+                    "(expected shortfall stays historical)."
                 ),
-                options=["parametric", "historical"],
+                options=["parametric", "historical", "monte_carlo"],
             ),
             InputSpec(
                 name="lookback_window",

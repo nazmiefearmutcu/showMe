@@ -34,7 +34,9 @@ from showme.engine.core.base_function import BaseFunction, FunctionRegistry, Fun
 from showme.engine.core.instrument import AssetClass, Instrument
 
 VIEWS: tuple[str, ...] = ("forecast", "decompose", "tests", "risk")
-MODELS: tuple[str, ...] = ("auto", "arima", "holt_winters", "naive", "seasonal_naive", "drift")
+_RETURN_SAMPLE_MAX = 2000  # cap on the returns sent for the histogram
+MODELS: tuple[str, ...] = ("auto", "arima", "holt_winters", "naive", "seasonal_naive", "drift",
+                           "linear", "ridge", "lasso", "elastic_net", "knn")
 HISTORY_START = datetime(1999, 1, 1, tzinfo=timezone.utc)
 MIN_OBS = 60
 MAX_PORTFOLIO_POSITIONS = 12
@@ -231,6 +233,11 @@ class FCSTFunction(BaseFunction):
             reason = ("no origin where every model could be fitted, so no model can be named automatically; "
                       "choose a model explicitly." if not card["comparable"] else "no model could be fitted")
             return {"status": "insufficient_history", "view": "forecast", "reason": reason, "scorecard": card}
+        if chosen == "holt_winters" and len(y) < 2 * season + 5:
+            # Explicit refusal: a silent drop to non-seasonal smoothing would be presented as seasonal.
+            return {"status": "insufficient_history", "view": "forecast", "scorecard": card,
+                    "reason": f"Holt-Winters with season {season} needs at least {2 * season + 5} observations; "
+                              f"the series has {len(y)}. Use a shorter season or another model."}
         if model_req == "auto":
             notes.append(f"Model chosen as the lowest backtest MAE over {card['origins']} origins at {bt_horizon} steps.")
         future = _business_dates(series.index[-1], horizon)
@@ -262,11 +269,18 @@ class FCSTFunction(BaseFunction):
                 out["aic_table"] = table[:16]
                 out["model_note"] = "Model output: ARIMA fitted by conditional least squares; intervals are Gaussian from the fitted innovations."
             elif chosen == "holt_winters":
-                hw = fx.fit_holt_winters(y, season=season if len(y) >= 2 * season + 5 else 1)
+                hw = fx.fit_holt_winters(y, season=season)
                 pred = fx.forecast_holt_winters(hw, len(y), horizon)
                 fc_block["mean"] = _nan_list(pred)
                 fit_info = {"seasonal": hw.seasonal, "season": hw.season, "alpha": hw.alpha, "beta": hw.beta, "gamma": hw.gamma}
                 out["model_note"] = "Model output: Holt-Winters smoothing; no interval is produced."
+            elif chosen in fx.ML_MODEL_NAMES:
+                pred = fx.forecast_with(chosen, y, horizon, season=season, d=d)["mean"]
+                fc_block["mean"] = _nan_list(pred)
+                out["model_note"] = (
+                    f"Model output: {chosen.replace('_', ' ')} regression on {fx.ml_lag_count(season)} lagged values, "
+                    "forecast recursively; no interval is produced."
+                )
             else:
                 pred = fx.forecast_with(chosen, y, horizon, season=season, d=d)["mean"]
                 fc_block["mean"] = _nan_list(pred)
@@ -347,9 +361,11 @@ class FCSTFunction(BaseFunction):
             stat = np.diff(stat)
         try:
             cor = fx.acf_pacf(stat, nlags=20)
-            order = fx.suggested_order(cor["acf"], cor["pacf"], cor["band"])
+            order = fx.suggested_order(cor["acf"], cor["pacf"], cor["acf_band"], pacf_band=cor["band"])
             out["tests"]["correlogram"] = {"acf": _nan_list(cor["acf"]), "pacf": _nan_list(cor["pacf"]),
-                                           "band": cor["band"], "n": cor["n"], "on_differenced_order": d_use,
+                                           "band": cor["band"], "acf_band": _nan_list(cor["acf_band"]),
+                                           "band_note": "ACF: Bartlett standard error per lag; PACF: white-noise bound 1.96/sqrt(n).",
+                                           "n": cor["n"], "on_differenced_order": d_use,
                                            "suggested_order": order, "order_note": "Heuristic (p, q) from the significance band; not a model selection."}
         except ValueError as exc:
             out["tests"]["correlogram"] = {"error": str(exc)}
@@ -362,6 +378,8 @@ class FCSTFunction(BaseFunction):
             out["tests"]["jarque_bera"] = fx.jarque_bera(rets)
         except ValueError as exc:
             out["tests"]["jarque_bera"] = {"error": str(exc)}
+        # Sample for the return histogram (percentile markers are in moments).
+        out["tests"]["return_sample"] = _nan_list(rets[-_RETURN_SAMPLE_MAX:])
         try:
             out["tests"]["moments"] = fx.return_moments(rets)
             out["tests"]["distribution"] = fx.distribution_fits(rets)
@@ -396,7 +414,8 @@ class FCSTFunction(BaseFunction):
         confidence = self._confidence(params)
         if confidence is None:
             return self._envelope(instrument, {"status": "input_error", "view": "risk", "reason": "confidence must be 0.95 or 0.99."}, sources, warnings)
-        horizon = _truthy_int(params.get("horizon_days", params.get("horizon", 1)), 1, 1, 20)
+        # Risk horizon only: the forecast-steps "horizon" param is never read here.
+        horizon = _truthy_int(params.get("horizon_days", 1), 1, 1, 20)
         n_sims = _truthy_int(params.get("n_sims", 20000), 20000, 1000, 100000)
         seed = _truthy_int(params.get("seed", 42), 42, 0, 2**31 - 1)
         rets = level.pct_change().dropna()

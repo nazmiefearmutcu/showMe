@@ -121,7 +121,8 @@ def fcst() -> FunctionManifest:
                 control=ControlKind.SELECT,
                 required=False,
                 description="auto picks the lowest backtest MAE; or force one model.",
-                options=["auto", "arima", "holt_winters", "naive", "seasonal_naive", "drift"],
+                options=["auto", "arima", "holt_winters", "naive", "seasonal_naive", "drift",
+                         "linear", "ridge", "lasso", "elastic_net", "knn"],
             ),
             InputSpec(
                 name="d",
@@ -143,15 +144,15 @@ def fcst() -> FunctionManifest:
                 label="Anomaly method",
                 control=ControlKind.SELECT,
                 required=False,
-                description="residual_mad on the decomposition residual, or zscore / iqr on returns.",
-                options=["residual_mad", "zscore", "iqr"],
+                description="residual_mad on the decomposition residual, zscore / iqr on returns, or isolation_forest (seeded, univariate).",
+                options=["residual_mad", "zscore", "iqr", "isolation_forest"],
             ),
             InputSpec(
                 name="anomaly_threshold",
                 label="Anomaly threshold",
                 control=ControlKind.NUMBER,
                 required=False,
-                description="Robust z threshold (default 3.5), z-score (3) or IQR multiplier (1.5).",
+                description="Robust z threshold (default 3.5), z-score (3), IQR multiplier (1.5) or isolation score cut-off (0.6).",
             ),
             InputSpec(
                 name="granger_with",
