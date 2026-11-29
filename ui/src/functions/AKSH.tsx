@@ -1,7 +1,7 @@
 /**
  * AKSH — China and Hong Kong endpoint browser.
  *
- * A searchable list of the 20 curated, keyless Eastmoney and Sina endpoints (the list
+ * A searchable list of the 21 curated, keyless Eastmoney and Sina endpoints (the list
  * comes from the backend catalogue, so the pane and the server share one source), a
  * parameter form built from the chosen endpoint, and the answer as a table.
  *

@@ -11,6 +11,8 @@ import {
   mergeByDate,
   parseSavedSets,
   parseSelection,
+  resolvePresetTarget,
+  withEurostatSelection,
   removeSeries,
   seriesKey,
   serialiseSelection,
@@ -240,5 +242,90 @@ describe("axis plan by unit", () => {
     expect(Object.values(plan.axes)).toEqual(["left", "left", "left"]);
     expect(plan.sharedUnits).toEqual([]);
     expect(plan.rightUnit).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------- macro05: Eurostat filters and preset targets
+
+describe("withEurostatSelection", () => {
+  it("adds geo and freq and keeps the dimensions the user typed in order", () => {
+    expect(withEurostatSelection("unit=PC_ACT", { geo: "DE", freq: "M" })).toBe(
+      "unit=PC_ACT,geo=DE,freq=M",
+    );
+  });
+
+  it("replaces an existing geo but leaves other dimensions alone", () => {
+    expect(withEurostatSelection("geo=EA20,coicop=CP00", { geo: "FR" })).toBe("geo=FR,coicop=CP00");
+  });
+
+  it("keeps the text as it was when the selection is empty", () => {
+    expect(withEurostatSelection("geo=DE, unit=PC_ACT ;", { geo: "", freq: null })).toBe(
+      "geo=DE,unit=PC_ACT",
+    );
+    expect(withEurostatSelection(undefined, {})).toBe("");
+  });
+
+  it("keeps a bare word as written instead of dropping it", () => {
+    expect(withEurostatSelection("geo", { freq: "A" })).toBe("geo,freq=A");
+  });
+});
+
+describe("resolvePresetTarget", () => {
+  it("uses the preset's own series and filters when no selector is set", () => {
+    const target = resolvePresetTarget({
+      provider: "eurostat",
+      series_id: "demo_pjan",
+      label: "Population",
+      options: { filters: "freq=A,geo=EU27_2020" },
+    });
+    expect(target).toEqual({
+      seriesId: "demo_pjan",
+      label: "Population",
+      country: null,
+      filters: "freq=A,geo=EU27_2020",
+    });
+  });
+
+  it("replaces the Eurostat geo and labels the country when it differs from the preset", () => {
+    const target = resolvePresetTarget(
+      {
+        provider: "eurostat",
+        series_id: "demo_pjan",
+        label: "Population",
+        options: { filters: "freq=A,geo=EU27_2020" },
+      },
+      { eurostatGeo: "SE" },
+    );
+    expect(target?.filters).toBe("freq=A,geo=SE");
+    expect(target?.label).toBe("Population · SE");
+  });
+
+  it("swaps the StatCan vector for the chosen region and returns null for a missing one", () => {
+    const preset = {
+      provider: "statcan",
+      series_id: "v52300157",
+      label: "Housing starts",
+      options: { province_vectors: { Canada: "v52300157", Quebec: "v52300163" } },
+    };
+    expect(resolvePresetTarget(preset, { statcanRegion: "Quebec" })?.seriesId).toBe("v52300163");
+    expect(resolvePresetTarget(preset, { statcanRegion: "Canada" })?.label).toBe("Housing starts");
+    expect(resolvePresetTarget(preset, { statcanRegion: "Nunavut" })).toBeNull();
+  });
+
+  it("does not add a national-only StatCan preset under another region", () => {
+    const national = { provider: "statcan", series_id: "v41690973", label: "Canada CPI, all-items" };
+    expect(resolvePresetTarget(national, { statcanRegion: "Ontario" })).toBeNull();
+    expect(resolvePresetTarget(national, { statcanRegion: "Canada" })?.seriesId).toBe("v41690973");
+    expect(resolvePresetTarget(national, {})?.label).toBe("Canada CPI, all-items");
+  });
+
+  it("keeps World Bank country options on the target", () => {
+    const target = resolvePresetTarget({
+      provider: "worldbank",
+      series_id: "NY.GDP.MKTP.CD",
+      label: "GDP",
+      options: { country: "DEU" },
+    });
+    expect(target?.country).toBe("DEU");
   });
 });

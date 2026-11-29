@@ -1,6 +1,6 @@
 """Curated public China and Hong Kong market endpoints (Eastmoney and Sina), keyless.
 
-This is a minimal, generic endpoint browser: a fixed catalogue of 20 public
+This is a minimal, generic endpoint browser: a fixed catalogue of 21 public
 endpoints, each with typed parameters, a request builder and a parser. Nothing
 here is a template or demo value; a failed or changed answer is reported as a
 state with its reason, never as zero rows.
@@ -240,6 +240,12 @@ ENDPOINTS: tuple[Endpoint, ...] = (
         (("REPORT_DATE", "Report date"), ("TIME", "Period"), ("NATIONAL_SAME", "National YoY %"),
          ("CITY_SAME", "Urban YoY %"), ("RURAL_SAME", "Rural YoY %")),
         "China consumer price index by month, year-on-year rates.",
+    ),
+    _rpt_endpoint(
+        "em_rpt_cn_ppi", "China PPI (monthly)", "RPT_ECONOMY_PPI",
+        (("REPORT_DATE", "Report date"), ("TIME", "Period"), ("BASE_SAME", "YoY %"),
+         ("BASE", "Index (year earlier = 100)")),
+        "China producer price index by month: year-on-year rate and index level (year earlier = 100).",
     ),
     _rpt_endpoint(
         "em_rpt_cn_pmi", "China PMI (monthly)", "RPT_ECONOMY_PMI",

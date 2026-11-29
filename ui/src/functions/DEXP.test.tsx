@@ -736,3 +736,251 @@ describe("DEXP fifty-year window, World Bank countries and rank", () => {
     ).toBeInTheDocument();
   });
 });
+
+// ---------------------------------------------------------------- macro05 finish pass: Eurostat and StatCan selectors
+
+const PRESETS_WITH_SELECTORS = {
+  presets: [
+    ...PRESETS.presets,
+    {
+      key: "es-population",
+      group: "Eurostat",
+      label: "Population on 1 January, EU27 (persons)",
+      provider: "eurostat",
+      series_id: "demo_pjan",
+      unit: "persons",
+      options: { filters: "freq=A,unit=NR,sex=T,age=TOTAL,geo=EU27_2020" },
+    },
+    {
+      key: "statcan-labour-force",
+      group: "Statistics Canada",
+      label: "Labour force, population 15 and over (monthly)",
+      provider: "statcan",
+      series_id: "v2062810",
+      unit: "thousands of persons",
+      options: {
+        province_vectors: {
+          Canada: "v2062810",
+          Ontario: "v2063944",
+          Quebec: "v2063755",
+        },
+      },
+    },
+  ],
+};
+
+const SELECTOR_PROVIDERS = {
+  providers: [
+    ...PROVIDERS.providers,
+    { code: "eurostat", label: "Eurostat", key_required: false, key_present: false, searchable: false },
+    { code: "statcan", label: "Statistics Canada", key_required: false, key_present: false, searchable: false },
+  ],
+};
+
+function useSelectorPresets() {
+  const base = h.respond;
+  h.respond = (params) => {
+    if (params.mode === "presets") return { state: "ok", data: { data: PRESETS_WITH_SELECTORS } };
+    if (params.mode === "providers") return { state: "ok", data: { data: SELECTOR_PROVIDERS } };
+    return base(params);
+  };
+}
+
+describe("DEXP Eurostat and StatCan selectors", () => {
+  it("shows country and frequency selects only for Eurostat, and builds the filters for a typed series", async () => {
+    useSelectorPresets();
+    render(<DEXP code="DEXP" />);
+    expect(screen.queryByLabelText("Eurostat country")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Data source"), { target: { value: "eurostat" } });
+    fireEvent.change(screen.getByLabelText("Eurostat country"), { target: { value: "DE" } });
+    fireEvent.change(screen.getByLabelText("Eurostat frequency"), { target: { value: "Q" } });
+    fireEvent.change(screen.getByLabelText("Eurostat dimension filters"), {
+      target: { value: "unit=PC_ACT,sex=T" },
+    });
+    fireEvent.change(screen.getByLabelText("Series id"), { target: { value: "une_rt_m" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add by id" }));
+
+    await waitFor(() =>
+      expect(
+        fetchCalls().some(
+          (p) =>
+            p.provider === "eurostat" &&
+            p.series_id === "une_rt_m" &&
+            p.filters === "unit=PC_ACT,sex=T,geo=DE,freq=Q",
+        ),
+      ).toBe(true),
+    );
+  });
+
+  it("applies the chosen Eurostat country to a population preset and says which country it is", async () => {
+    useSelectorPresets();
+    render(<DEXP code="DEXP" />);
+    fireEvent.change(screen.getByLabelText("Data source"), { target: { value: "eurostat" } });
+    fireEvent.change(screen.getByLabelText("Eurostat country"), { target: { value: "DE" } });
+    openTab("Presets");
+    const button = await screen.findByRole("button", {
+      name: "Add Population on 1 January, EU27 (persons) · DE",
+    });
+    fireEvent.click(button);
+    await waitFor(() =>
+      expect(
+        fetchCalls().some(
+          (p) =>
+            p.provider === "eurostat" &&
+            p.series_id === "demo_pjan" &&
+            String(p.filters).includes("geo=DE") &&
+            String(p.filters).includes("freq=A"),
+        ),
+      ).toBe(true),
+    );
+  });
+
+  it("swaps a StatCan preset for the chosen province's vector", async () => {
+    useSelectorPresets();
+    render(<DEXP code="DEXP" />);
+    fireEvent.change(screen.getByLabelText("Data source"), { target: { value: "statcan" } });
+    fireEvent.change(screen.getByLabelText("Statistics Canada region"), {
+      target: { value: "Ontario" },
+    });
+    openTab("Presets");
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Add Labour force, population 15 and over (monthly) · Ontario",
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        fetchCalls().some((p) => p.provider === "statcan" && p.series_id === "v2063944"),
+      ).toBe(true),
+    );
+  });
+
+  it("disables a StatCan preset that has no vector for the chosen region instead of guessing one", async () => {
+    useSelectorPresets();
+    render(<DEXP code="DEXP" />);
+    fireEvent.change(screen.getByLabelText("Data source"), { target: { value: "statcan" } });
+    fireEvent.change(screen.getByLabelText("Statistics Canada region"), {
+      target: { value: "Yukon" },
+    });
+    openTab("Presets");
+    const button = await screen.findByRole("button", { name: /Labour force, population 15/ });
+    expect(button).toBeDisabled();
+    expect(button).toHaveTextContent("No series");
+  });
+});
+
+const ECB_PRESETS = {
+  presets: [
+    ...PRESETS.presets,
+    {
+      key: "ecb-dfr",
+      group: "ECB",
+      label: "ECB deposit facility rate",
+      provider: "ecb",
+      series_id: "FM/B.U2.EUR.4F.KR.DFR.LEV",
+      unit: "%",
+      options: {},
+    },
+    {
+      key: "ecb-gdp-growth",
+      group: "ECB",
+      label: "Euro area real GDP, change on the same quarter a year earlier (quarterly)",
+      provider: "ecb",
+      series_id: "MNA/Q.Y.I9.W2.S1.S1.B.B1GQ._Z._Z._Z.EUR.LR.GY",
+      unit: "%",
+      options: {},
+    },
+  ],
+};
+
+describe("DEXP ECB series picker", () => {
+  it("shows the ECB presets as a labelled picker and adds the chosen series by its SDMX key", async () => {
+    const base = h.respond;
+    h.respond = (params) => {
+      if (params.mode === "presets") return { state: "ok", data: { data: ECB_PRESETS } };
+      if (params.mode === "providers") {
+        return {
+          state: "ok",
+          data: {
+            data: {
+              providers: [
+                ...PROVIDERS.providers,
+                { code: "ecb", label: "ECB Data Portal (SDMX)", key_required: false, key_present: false, searchable: false },
+              ],
+            },
+          },
+        };
+      }
+      return base(params);
+    };
+    render(<DEXP code="DEXP" />);
+    expect(screen.queryByLabelText("ECB series")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Data source"), { target: { value: "ecb" } });
+    const picker = screen.getByRole("group", { name: "ECB series picker" });
+    expect(picker).toBeInTheDocument();
+    const add = within(picker).getByRole("button", { name: "Add series" });
+    expect(add).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("ECB series"), { target: { value: "ecb-gdp-growth" } });
+    expect(within(picker).getByText(/SDMX key: MNA\/Q\.Y\.I9/)).toBeInTheDocument();
+    fireEvent.click(add);
+    await waitFor(() =>
+      expect(
+        fetchCalls().some(
+          (p) =>
+            p.provider === "ecb" &&
+            p.series_id === "MNA/Q.Y.I9.W2.S1.S1.B.B1GQ._Z._Z._Z.EUR.LR.GY",
+        ),
+      ).toBe(true),
+    );
+  });
+});
+
+describe("DEXP Statistics Canada table search", () => {
+  it("searches a table number and adds the vector the finder resolved", async () => {
+    const base = h.respond;
+    h.respond = (params) => {
+      if (params.mode === "providers") {
+        return { state: "ok", data: { data: { providers: [...PROVIDERS.providers, { code: "statcan", label: "Statistics Canada", key_required: false, key_present: false, searchable: true }] } } };
+      }
+      if (params.mode === "search" && params.provider === "statcan") {
+        return {
+          state: "ok",
+          data: {
+            data: {
+              data_state: "ok",
+              results: [
+                {
+                  provider: "statcan",
+                  id: "v65201211",
+                  series_id: "v65201211",
+                  title: "Gross domestic product (GDP): Geography = Ontario",
+                  dataset: "36-10-0104",
+                  frequency: null,
+                  unit: null,
+                },
+              ],
+              count: 1,
+              truncated: false,
+              source: "Statistics Canada (WDS table metadata)",
+            },
+          },
+        };
+      }
+      return base(params);
+    };
+    render(<DEXP code="DEXP" />);
+    fireEvent.change(screen.getByLabelText("Data source"), { target: { value: "statcan" } });
+    openTab("Search");
+    const input = screen.getByRole("searchbox", { name: "Search series" });
+    expect(input).toHaveAttribute("placeholder", "table number and a word, e.g. 36-10-0104 Ontario");
+    fireEvent.change(input, { target: { value: "36-10-0104 Ontario" } });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Add Gross domestic product (GDP): Geography = Ontario" }),
+    );
+    await waitFor(() =>
+      expect(
+        fetchCalls().some((p) => p.provider === "statcan" && p.series_id === "v65201211"),
+      ).toBe(true),
+    );
+  });
+});

@@ -67,8 +67,8 @@ def test_aksh_is_registered_with_a_description() -> None:
 
 def test_catalogue_has_twenty_unique_endpoints_with_known_parsers() -> None:
     ids = [e.id for e in cn.ENDPOINTS]
-    assert len(ids) == 20
-    assert len(set(ids)) == 20
+    assert len(ids) == 21
+    assert len(set(ids)) == 21
     known = {"em_kline", "em_quote", "em_clist", "em_kamt", "em_report", "sina_kline", "sina_quote"}
     assert {e.parser for e in cn.ENDPOINTS} <= known
     assert {e.provider for e in cn.ENDPOINTS} == {"Eastmoney", "Sina"}
@@ -78,7 +78,7 @@ def test_empty_endpoint_returns_the_catalogue_without_any_request(monkeypatch: p
     _no_network(monkeypatch)
     data = _run(endpoint="")
     assert data["status"] == "ok"
-    assert len(data["catalogue"]) == 20
+    assert len(data["catalogue"]) == 21
     assert data["rows"] == []
     assert data["request"] is None
     first = data["catalogue"][0]
@@ -433,3 +433,137 @@ def test_sina_named_quote_keeps_its_verified_labels(monkeypatch: pytest.MonkeyPa
     keys = [c["key"] for c in data["columns"]]
     assert keys[:3] == ["symbol", "name", "price"]
     assert "change_pct" in keys
+
+
+# ── China PPI endpoint and CHMA (NBS macro series) ─────────────────────────
+
+
+def test_ppi_report_parses_year_on_year_rate_and_index_level() -> None:
+    endpoint = cn.ENDPOINTS_BY_ID["em_rpt_cn_ppi"]
+    rows, latest, reason = cn.parse_report(_json("em_rpt_ppi.json"), endpoint.columns)
+    assert reason is None
+    assert len(rows) == 12
+    assert latest == "2026-10-01"
+    assert isinstance(rows[0]["BASE_SAME"], float)
+    assert rows[0]["BASE"] == pytest.approx(105.7)
+
+
+def _chma_fake_fetch(monkeypatch: pytest.MonkeyPatch, failing: dict[str, str] | None = None) -> list[str]:
+    """Route each NBS report to its recorded fixture; ``failing`` maps an endpoint id to a provider error."""
+    fixtures = {
+        "em_rpt_cn_cpi": "em_rpt_cpi.json",
+        "em_rpt_cn_ppi": "em_rpt_ppi.json",
+        "em_rpt_cn_gdp": "em_rpt_gdp.json",
+        "em_rpt_cn_pmi": "em_rpt_pmi.json",
+    }
+    called: list[str] = []
+
+    async def fake(endpoint: cn.Endpoint, query: dict[str, Any], headers: dict[str, str]) -> tuple[Any, str | None]:
+        called.append(endpoint.id)
+        if failing and endpoint.id in failing:
+            return None, failing[endpoint.id]
+        return _json(fixtures[endpoint.id]), None
+
+    monkeypatch.setattr(cn, "_fetch", fake)
+    return called
+
+
+def _chma(**params: Any) -> dict[str, Any]:
+    from showme.engine.functions.macro.chma import CHMAFunction
+
+    return asyncio.run(CHMAFunction().execute(**params)).data
+
+
+def test_chma_is_registered_with_a_description() -> None:
+    from showme.engine.functions.macro.chma import CHMAFunction
+
+    assert FunctionRegistry.get("CHMA") is CHMAFunction
+    assert CHMAFunction.description
+
+
+def test_chma_gap_fills_monthly_series_and_keeps_missing_months_null() -> None:
+    from showme.engine.functions.macro.chma import SERIES_SPECS, build_series
+
+    spec = next(s for s in SERIES_SPECS if s["key"] == "cpi")
+    rows = [
+        {"REPORT_DATE": "2026-01-01", "NATIONAL_SAME": 0.2},
+        {"REPORT_DATE": "2026-03-01", "NATIONAL_SAME": -0.1},
+    ]
+    observations = build_series(spec, rows)
+    assert [o["period"] for o in observations] == ["2026-01", "2026-02", "2026-03"]
+    assert [o["value"] for o in observations] == [0.2, None, -0.1]
+
+
+def test_chma_quarterly_gdp_is_year_to_date_and_gaps_are_null() -> None:
+    from showme.engine.functions.macro.chma import SERIES_SPECS, build_series
+
+    spec = next(s for s in SERIES_SPECS if s["key"] == "gdp")
+    rows = [
+        {"REPORT_DATE": "2026-03-01", "SUM_SAME": 5.0},
+        {"REPORT_DATE": "2026-09-01", "SUM_SAME": 4.6},
+    ]
+    observations = build_series(spec, rows)
+    assert [o["period"] for o in observations] == [
+        "2026-Q1 (year to date)",
+        "2026-Q2 (year to date)",
+        "2026-Q3 (year to date)",
+    ]
+    assert [o["value"] for o in observations] == [5.0, None, 4.6]
+
+
+def test_chma_states_the_basis_of_each_series() -> None:
+    from showme.engine.functions.macro.chma import SERIES_SPECS
+
+    basis = {s["key"]: s["basis"] for s in SERIES_SPECS}
+    assert basis["cpi"] == "YoY"
+    assert basis["ppi"] == "YoY"
+    assert basis["gdp"].startswith("YoY, cumulative")
+    assert "diffusion" in basis["pmi_manufacturing"]
+
+
+def test_chma_returns_all_five_series_with_source_and_no_invented_release_date(monkeypatch: pytest.MonkeyPatch) -> None:
+    called = _chma_fake_fetch(monkeypatch)
+    data = _chma()
+    assert data["status"] == "ok"
+    assert [s["key"] for s in data["series"]] == ["cpi", "ppi", "gdp", "pmi_manufacturing", "pmi_non_manufacturing"]
+    assert sorted(called) == sorted(["em_rpt_cn_cpi", "em_rpt_cn_ppi", "em_rpt_cn_gdp", "em_rpt_cn_pmi"])
+    assert "National Bureau of Statistics" in data["source"]
+    assert data["rows"] and all(row["release_date"] is None for row in data["rows"])
+    assert data["as_of"] is not None
+    pmi = next(s for s in data["series"] if s["key"] == "pmi_manufacturing")
+    assert pmi["pmi_expansion_level"] == 50.0
+
+
+def test_chma_one_failing_report_is_a_named_state_and_the_rest_still_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    _chma_fake_fetch(monkeypatch, failing={"em_rpt_cn_gdp": "unreachable (ReadTimeout)"})
+    data = _chma()
+    assert data["status"] == "ok"
+    gdp = next(s for s in data["series"] if s["key"] == "gdp")
+    assert gdp["status"] == "provider_unavailable"
+    assert "ReadTimeout" in (gdp["reason"] or "")
+    assert gdp["observations"] == []
+    assert any(s["status"] == "ok" for s in data["series"])
+
+
+def test_chma_all_reports_failing_is_a_provider_state_with_no_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    failing = {eid: "unreachable (ConnectError)" for eid in ("em_rpt_cn_cpi", "em_rpt_cn_ppi", "em_rpt_cn_gdp", "em_rpt_cn_pmi")}
+    _chma_fake_fetch(monkeypatch, failing=failing)
+    data = _chma()
+    assert data["status"] == "provider_unavailable"
+    assert data["rows"] == []
+    assert data["as_of"] is None
+
+
+def test_chma_single_series_asks_only_its_report(monkeypatch: pytest.MonkeyPatch) -> None:
+    called = _chma_fake_fetch(monkeypatch)
+    data = _chma(series="pmi_non_manufacturing")
+    assert called == ["em_rpt_cn_pmi"]
+    assert [s["key"] for s in data["series"]] == ["pmi_non_manufacturing"]
+    assert data["status"] == "ok"
+
+
+def test_chma_unknown_series_is_an_input_error_without_a_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    _no_network(monkeypatch)
+    data = _chma(series="housing")
+    assert data["status"] == "input_error"
+    assert data["rows"] == []

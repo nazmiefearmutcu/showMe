@@ -174,6 +174,44 @@ describe("ECST recession shading", () => {
     ).toBeInTheDocument();
   });
 
+  it("labels the last peak and trough from the latest USREC period, and drops the label when shading is off", () => {
+    setMockFn({
+      state: "ok",
+      ...payload({
+        recessions: {
+          status: "ok",
+          as_of: "2026-04-01",
+          periods: [
+            { start: "2001-04-01", end: "2001-11-30" },
+            { start: "2020-02-01", end: "2020-04-30" },
+          ],
+        },
+      }),
+    });
+    const { unmount } = render(<ECSTPane code="ECST" />);
+    expect(screen.getByText(/Last peak: 2020-02 · Last trough: 2020-04/)).toBeInTheDocument();
+    unmount();
+    localStorage.setItem("showme.ecst.recessions", "off");
+    render(<ECSTPane code="ECST" />);
+    expect(screen.queryByText(/Last trough:/)).toBeNull();
+  });
+
+  it("says a recession is ongoing, not that it has a trough, when it runs to the as-of month", () => {
+    setMockFn({
+      state: "ok",
+      ...payload({
+        recessions: {
+          status: "ok",
+          as_of: "2026-04-01",
+          periods: [{ start: "2026-02-01", end: "2026-04-01" }],
+        },
+      }),
+    });
+    render(<ECSTPane code="ECST" />);
+    expect(screen.getByText(/Recession since 2026-02, ongoing \(no trough yet\)/)).toBeInTheDocument();
+    expect(screen.queryByText(/Last trough:/)).toBeNull();
+  });
+
   it("says plainly when recession dates are unavailable instead of hiding the gap", () => {
     setMockFn({
       state: "ok",

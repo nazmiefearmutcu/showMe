@@ -22,6 +22,7 @@ from showme.engine.data_sources.macro.explorer import (
     ilostat,
     owid,
     sdmx_ecb,
+    statcan_finder,
     unesco,
     wto,
     worldbank,
@@ -803,3 +804,159 @@ def test_every_preset_names_a_served_provider_and_the_new_groups_exist():
     health = [p for p in dispatch.PRESETS if p["group"] == "WB health"]
     assert health and all(p["series_id"].startswith("SH.") or p["series_id"].startswith("SP.") for p in health)
     assert all(p["provider"] == "worldbank" for p in health)
+
+
+# ---------------------------------------------------------------- finish pass: macro05 presets (offline)
+
+
+def test_eurostat_population_preset_fetches_one_value_per_dimension(monkeypatch):
+    from showme.engine.data_sources.macro.explorer import find as find_preset
+
+    preset = find_preset("es-population")
+    assert preset is not None and preset["series_id"] == "demo_pjan"
+    filters = eurostat.parse_filters(preset["options"]["filters"])
+    assert filters == {"freq": "A", "unit": "NR", "sex": "T", "age": "TOTAL", "geo": "EU27_2020"}
+    seen = _serve(monkeypatch, lambda request: _json_response(json.loads(_fx("eurostat_population.json"))))
+    result = _run(eurostat.fetch_dataset(preset["series_id"], filters))
+    assert seen[0].url.params.get("geo") == "EU27_2020"
+    assert seen[0].url.params.get("freq") == "A"
+    values = [item["value"] for item in result.series["observations"]]
+    assert values[-1] == 451284558
+    assert None in values and 0 not in values, "missing years are gaps (null), never zeros"
+
+
+def test_eurostat_unemployment_preset_uses_current_euro_area_code():
+    from showme.engine.data_sources.macro.explorer import find as find_preset
+
+    preset = find_preset("es-unemployment")
+    filters = eurostat.parse_filters(preset["options"]["filters"])
+    assert filters["geo"] == "EA21"
+    assert preset["series_id"] == "une_rt_m"
+
+
+@pytest.mark.parametrize("key", ["ecb-gdp-growth", "ecb-unemployment"])
+def test_new_ecb_presets_parse_through_sdmx_json(key):
+    from showme.engine.data_sources.macro.explorer import find as find_preset
+
+    preset = find_preset(key)
+    flow, sep, sdmx_key = preset["series_id"].partition("/")
+    assert sep and flow in {"MNA", "LFSI"} and sdmx_key
+    assert preset["unit"] == "%"
+    series, dropped = sdmx_ecb.parse_sdmx_json(json.loads(_fx("ecb_sdmx.json")), preset["series_id"])
+    assert series["observations"]
+    assert series["source"] == sdmx_ecb.SOURCE
+
+
+@pytest.mark.parametrize("key", ["statcan-gdp", "statcan-gdp-provincial", "statcan-labour-force", "statcan-housing-starts"])
+def test_statcan_new_presets_use_vector_ids(key):
+    import re as _re
+    from showme.engine.data_sources.macro.explorer import find as find_preset
+
+    preset = find_preset(key)
+    assert _re.fullmatch(r"v\d+", preset["series_id"])
+    for vector in (preset.get("options") or {}).get("province_vectors", {}).values():
+        assert _re.fullmatch(r"v\d+", vector)
+
+
+@pytest.mark.parametrize(
+    ("key", "expected_regions"),
+    [("statcan-gdp-provincial", 14), ("statcan-labour-force", 11), ("statcan-housing-starts", 11)],
+)
+def test_statcan_province_presets_map_canada_and_every_province(key, expected_regions):
+    from showme.engine.data_sources.macro.explorer import find as find_preset
+
+    preset = find_preset(key)
+    vectors = preset["options"]["province_vectors"]
+    assert len(vectors) == expected_regions
+    assert vectors["Canada"] == preset["series_id"]
+    assert len(set(vectors.values())) == expected_regions, "each region must have its own vector"
+
+
+def test_statcan_province_vector_fetches_the_chosen_province(monkeypatch):
+    from showme.engine.data_sources.macro.explorer import find as find_preset
+
+    preset = find_preset("statcan-labour-force")
+    ontario = preset["options"]["province_vectors"]["Ontario"]
+    seen = _serve(monkeypatch, lambda request: _json_response(json.loads(_fx("statcan_vector.json"))))
+    _run(national.fetch_statcan(ontario))
+    assert json.loads(seen[0].content)[0]["vectorId"] == 2063944
+
+
+# ---------------------------------------------------------------- Statistics Canada vector finder
+
+
+_ONTARIO_COORD = "2.1.0.0.0.0.0.0.0.0"
+_AGRI_COORD = "1.2.0.0.0.0.0.0.0.0"
+
+
+def _cube_responder(request: httpx.Request) -> httpx.Response:
+    """Serve the table metadata fixture; resolve only the Ontario coordinate to a vector."""
+    if request.url.path.endswith("/getCubeMetadata"):
+        return _json_response(json.loads(_fx("statcan_cube.json")))
+    if request.url.path.endswith("/getSeriesInfoFromCubePidCoord"):
+        coordinate = json.loads(request.content)[0]["coordinate"]
+        if coordinate == _ONTARIO_COORD:
+            return _json_response([{"status": "SUCCESS", "object": {"vectorId": 65201211, "coordinate": coordinate}}])
+        return _json_response([{"status": "FAILURE", "object": None}])
+    raise AssertionError(f"unexpected URL {request.url}")
+
+
+def test_statcan_table_number_parses_to_product_id():
+    assert statcan_finder.parse_table("36-10-0104 Ontario") == (36100104, "Ontario")
+    assert statcan_finder.parse_table("36100104 gdp") == (36100104, "gdp")
+    assert statcan_finder.parse_table("ontario gdp") is None
+    assert statcan_finder.table_number(36100104) == "36-10-0104"
+
+
+def test_statcan_finder_resolves_matching_member_to_vector(monkeypatch):
+    seen = _serve(monkeypatch, _cube_responder)
+    rows, notes = _run(statcan_finder.find_vectors("36-10-0104 Ontario"))
+    assert [row["id"] for row in rows] == ["v65201211"]
+    row = rows[0]
+    assert row["provider"] == "statcan" and row["series_id"] == "v65201211"
+    assert row["dataset"] == "36-10-0104"
+    assert row["title"].endswith("Geography = Ontario")
+    assert row["coordinate"] == _ONTARIO_COORD
+    assert any("first member" in note for note in notes)
+    cube_calls = [r for r in seen if r.url.path.endswith("/getCubeMetadata")]
+    assert len(cube_calls) == 1 and json.loads(cube_calls[0].content) == [{"productId": 36100104}]
+
+
+def test_statcan_finder_drops_unresolved_coordinates_and_says_so(monkeypatch):
+    _serve(monkeypatch, _cube_responder)
+    rows, notes = _run(statcan_finder.find_vectors("36-10-0104 agriculture"))
+    assert rows == []
+    assert any("left out" in note for note in notes)
+
+
+def test_statcan_finder_reports_no_matching_member(monkeypatch):
+    _serve(monkeypatch, _cube_responder)
+    rows, notes = _run(statcan_finder.find_vectors("36-10-0104 atlantis"))
+    assert rows == []
+    assert any("No member" in note for note in notes)
+
+
+def test_statcan_finder_needs_a_table_number_and_a_word(monkeypatch):
+    _serve(monkeypatch, _cube_responder)
+    with pytest.raises(ProviderError) as no_table:
+        _run(statcan_finder.find_vectors("ontario gdp"))
+    assert no_table.value.state == "input_error"
+    with pytest.raises(ProviderError) as no_word:
+        _run(statcan_finder.find_vectors("36-10-0104"))
+    assert no_word.value.state == "input_error"
+
+
+def test_statcan_unknown_table_is_not_found(monkeypatch):
+    _serve(monkeypatch, lambda request: _json_response([{"status": "FAILURE", "object": None}]))
+    with pytest.raises(ProviderError) as info:
+        _run(statcan_finder.find_vectors("99-99-9999 Ontario"))
+    assert info.value.state == "not_found"
+
+
+def test_statcan_search_goes_through_the_dispatcher(monkeypatch):
+    _serve(monkeypatch, _cube_responder)
+    rows, source, notes = _run(dispatch.search("statcan", "36-10-0104 Ontario"))
+    assert [row["series_id"] for row in rows] == ["v65201211"]
+    assert source == statcan_finder.SOURCE
+    provider = next(item for item in dispatch.PROVIDERS if item["code"] == "statcan")
+    assert provider["searchable"] is True

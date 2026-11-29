@@ -1,0 +1,28 @@
+[
+  {
+    "status": "SUCCESS",
+    "object": {
+      "productId": 36100104,
+      "cubeTitleEn": "Gross domestic product (GDP) at basic prices, by industry, monthly",
+      "dimension": [
+        {
+          "dimensionPositionId": 1,
+          "dimensionNameEn": "Geography",
+          "member": [
+            {"memberId": 1, "memberNameEn": "Canada"},
+            {"memberId": 2, "memberNameEn": "Ontario"},
+            {"memberId": 3, "memberNameEn": "Quebec"}
+          ]
+        },
+        {
+          "dimensionPositionId": 2,
+          "dimensionNameEn": "North American Industry Classification System (NAICS)",
+          "member": [
+            {"memberId": 1, "memberNameEn": "All industries"},
+            {"memberId": 2, "memberNameEn": "Agriculture"}
+          ]
+        }
+      ]
+    }
+  }
+]
