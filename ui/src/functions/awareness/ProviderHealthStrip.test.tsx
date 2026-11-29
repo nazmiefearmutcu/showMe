@@ -65,6 +65,52 @@ describe("ProviderHealthStrip", () => {
   });
 });
 
+describe("ProviderHealthStrip datasets", () => {
+  it("lists fresh datasets with the age of their newest row", () => {
+    render(
+      <ProviderHealthStrip
+        nowMs={NOW}
+        datasets={[{ dataset: "news", status: "fresh", newest_at: "2026-11-08T11:56:00Z" }]}
+        providers={[{ provider: "news.feeds", status: "ok", last_ok_at: "2026-11-08T11:58:00Z" }]}
+      />,
+    );
+    const strip = screen.getByRole("status");
+    expect(strip.className).not.toContain("aw-health--warn");
+    expect(screen.getByTestId("aw-health-datasets")).toHaveTextContent("news fresh (newest 4 min ago)");
+  });
+
+  it("warns with the dataset's own reason and newest row when a dataset is stale, even if every provider is ok", () => {
+    render(
+      <ProviderHealthStrip
+        nowMs={NOW}
+        datasets={[
+          { dataset: "econ", status: "stale", reason: "no new rows for 6 h", newest_at: "2026-11-08T06:00:00Z" },
+          { dataset: "corp", status: "fresh", newest_at: "2026-11-08T11:00:00Z" },
+        ]}
+        providers={[{ provider: "econ.mql5", status: "ok", last_ok_at: "2026-11-08T11:58:00Z" }]}
+      />,
+    );
+    const strip = screen.getByRole("status");
+    expect(strip.className).toContain("aw-health--warn");
+    expect(screen.getByTestId("aw-health-dataset")).toHaveTextContent(
+      "econ data stale: no new rows for 6 h (newest 06:00 UTC, 360 min ago)",
+    );
+  });
+
+  it("shows both the dataset problem and the failing provider", () => {
+    render(
+      <ProviderHealthStrip
+        nowMs={NOW}
+        datasets={[{ dataset: "corp", status: "down", reason: "all corporate providers failing" }]}
+        providers={[{ provider: "corp.yahoo", status: "down", last_error: "429" }]}
+      />,
+    );
+    const strip = screen.getByRole("status");
+    expect(strip).toHaveTextContent("corp data down: all corporate providers failing");
+    expect(strip).toHaveTextContent("corp.yahoo failing: 429 (no successful fetch on record)");
+  });
+});
+
 describe("AwarenessUnavailable", () => {
   it("renders the verbatim reason, never rows, and retries", () => {
     const retry = vi.fn();
