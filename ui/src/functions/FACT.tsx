@@ -510,7 +510,11 @@ function FactMiningPanel({ symbols, horizon }: { symbols: string[]; horizon: Hor
     enabled,
     autoRefreshMs: false,
   });
-  const payload = data?.data;
+  // Results belong to the inputs they were requested for. A disabled hook keeps its
+  // last data, so after an edit the old run is hidden rather than shown under new inputs.
+  const resultsCurrent = runKey !== null && runKey === paramsKey;
+  const payload = resultsCurrent ? data?.data : undefined;
+  const staleRun = !resultsCurrent && data?.data !== undefined;
   const status = typeof payload?.status === "string" ? payload.status : null;
   const candidates = asArray<MiningCandidate>(payload?.candidates);
   const selected = asArray<string>(payload?.selected);
@@ -578,8 +582,14 @@ function FactMiningPanel({ symbols, horizon }: { symbols: string[]; horizon: Hor
   return (
     <section aria-label="Factor mining" style={{ display: "grid", gap: 16 }}>
       <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
-        <button type="button" className="btn" onClick={onRun} disabled={state === "loading"}>
-          {runKey === paramsKey && payload ? "Mine factors again" : "Mine factors"}
+        {/* Disabled while a run is in flight: a second click would queue a second paid model call. */}
+        <button
+          type="button"
+          className="btn"
+          onClick={onRun}
+          disabled={state === "loading" || state === "refreshing"}
+        >
+          {resultsCurrent && payload ? "Mine factors again" : "Mine factors"}
         </button>
         <p style={{ color: "var(--text-mute)", fontSize: 12, margin: 0, maxWidth: 680 }}>
           Each run sends one request to the LLM provider set in Preferences. The model proposes {MINING_CANDIDATES}{" "}
@@ -591,6 +601,13 @@ function FactMiningPanel({ symbols, horizon }: { symbols: string[]; horizon: Hor
       {state === "loading" ? (
         <p role="status" aria-busy="true" style={{ color: "var(--text-mute)", fontSize: 12, margin: 0 }}>
           Asking the model for candidates, then scoring them on the price history.
+        </p>
+      ) : null}
+
+      {staleRun ? (
+        <p role="status" style={{ color: "var(--text-mute)", fontSize: 12, margin: 0 }}>
+          The universe or horizon changed since the last run, so its results are hidden. Choose Mine factors to run
+          on the current inputs.
         </p>
       ) : null}
 

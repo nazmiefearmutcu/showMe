@@ -30,6 +30,11 @@ LOG = logging.getLogger("showme.functions.factm")
 
 _MIN_NAMES = 5
 _MIN_HISTORY_ROWS = 300
+# runFunction aborts a request on the client after 50 s and shows a timeout, while the
+# server keeps running and the model call is still billed. Market data takes up to about
+# 8 s, so a 30 s model read keeps one run inside the client limit; a retry after a timeout
+# would otherwise pay for a second proposal.
+MODEL_TIMEOUT_SECONDS = 30.0
 _SUPPORTED_PROVIDERS = {"anthropic": "Anthropic", "openai": "OpenAI"}
 _DEFAULT_DAYS = 365 * 4
 _DEFAULT_HORIZON = 21
@@ -70,7 +75,7 @@ def make_llm_call(target: LlmTarget) -> fm.LlmCall:
             system,
             user,
             api_key=target.api_key,
-            timeout=60.0,
+            timeout=MODEL_TIMEOUT_SECONDS,
         )
         return fm.LlmOutput(
             text=reply.text,

@@ -397,3 +397,23 @@ def test_bars_normalise_and_keep_missing_fields_as_absent():
     frame = fd.normalise_bars(pd.DataFrame({"close": close["S0"].to_numpy()}, index=close.index))
     assert list(frame.columns) == ["close"]
     assert frame.index.tz is None  # naive calendar days, so symbols line up on one index
+
+
+def test_model_call_stays_inside_the_client_request_limit(monkeypatch):
+    """A model read longer than the client's 50 s request limit would show a timeout while the paid call still completes."""
+    from showme.engine.functions.portfolio import factm
+    from showme.engine.functions.quant import arena_llm
+
+    seen: dict = {}
+
+    async def fake_call(provider, model, system, user, *, api_key, timeout=30.0, transport=None):
+        seen["timeout"] = timeout
+        seen["api_key"] = api_key
+        return arena_llm.LlmReply('{"candidates": []}', 3, 4)
+
+    monkeypatch.setattr(arena_llm, "call_model", fake_call)
+    call = factm.make_llm_call(factm.LlmTarget(provider="anthropic", model="m", api_key="k"))
+    out = asyncio.run(call("sys", "user"))
+    assert seen["timeout"] == factm.MODEL_TIMEOUT_SECONDS
+    assert seen["timeout"] <= 30.0
+    assert out.tokens_in == 3 and out.tokens_out == 4

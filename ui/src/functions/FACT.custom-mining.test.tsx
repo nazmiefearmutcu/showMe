@@ -246,6 +246,7 @@ describe("factor mining panel", () => {
     } satisfies Partial<MiningPayload>);
     render(<FactorLabPane code="FACT" />);
     fireEvent.click(screen.getByRole("tab", { name: "Mining" }));
+    fireEvent.click(screen.getByRole("button", { name: "Mine factors" }));
     expect(screen.getByText("No LLM configured")).toBeTruthy();
     expect(screen.getByText(/No Anthropic API key is set/)).toBeTruthy();
     expect(screen.queryByRole("table", { name: "Mined factor candidates" })).toBeNull();
@@ -304,6 +305,7 @@ describe("factor mining panel", () => {
     } satisfies Partial<MiningPayload>);
     render(<FactorLabPane code="FACT" />);
     fireEvent.click(screen.getByRole("tab", { name: "Mining" }));
+    fireEvent.click(screen.getByRole("button", { name: "Mine factors" }));
     const grid = screen.getByRole("table", { name: "Mined factor candidates" });
     expect(within(grid).getByText("rank(close)")).toBeTruthy();
     expect(within(grid).getByText("short-term reversal")).toBeTruthy();
@@ -329,6 +331,7 @@ describe("factor mining panel", () => {
     } satisfies Partial<MiningPayload>);
     render(<FactorLabPane code="FACT" />);
     fireEvent.click(screen.getByRole("tab", { name: "Mining" }));
+    fireEvent.click(screen.getByRole("button", { name: "Mine factors" }));
     expect(screen.getByText("The model did not return usable candidates")).toBeTruthy();
     expect(screen.getByText("anthropic returned HTTP 500")).toBeTruthy();
   });
@@ -372,5 +375,53 @@ describe("candidate helpers", () => {
     expect(decayOf(base)).toBeCloseTo(-0.15, 12);
     expect(decayOf({ ...base, test: null })).toBeNull();
     expect(decayOf({ ...base, train: null })).toBeNull();
+  });
+});
+
+describe("mining panel result scope", () => {
+  const MINING_OK: MiningPayload = {
+    status: "ok",
+    as_of: "2026-11-27",
+    data_mode: "modeled",
+    llm: { provider: "anthropic", model: "anthropic:m", tokens_in: 1, tokens_out: 2 },
+    candidates: [
+      {
+        expression: "rank(close)",
+        rationale: "reversal",
+        parse_status: "ok",
+        parse_error: null,
+        fields: ["close"],
+        eval_error: null,
+        train: { samples: 20, ic: STAT(0.12, 20), rank_ic: STAT(0.1, 20), names_median: 20 },
+        test: { samples: 10, ic: STAT(0.05, 10), rank_ic: STAT(0.04, 10), names_median: 20 },
+        decay: -0.07,
+        selected: false,
+      },
+    ],
+    selected: [],
+  };
+
+  it("hides an earlier run after the universe changes and asks for a new run", () => {
+    setResult("FACT", FACT_OK_BASE);
+    setResult("FACM", MINING_OK);
+    render(<FactorLabPane code="FACT" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Mining" }));
+    fireEvent.click(screen.getByRole("button", { name: "Mine factors" }));
+    expect(screen.getAllByText("rank(close)").length).toBeGreaterThan(0);
+
+    fireEvent.change(screen.getByLabelText("Universe symbols"), {
+      target: { value: "AAA, BBB, CCC, DDD, EEE, FFF" },
+    });
+    expect(screen.queryAllByText("rank(close)").length).toBe(0);
+    expect(screen.getByText(/The universe or horizon changed since the last run/)).toBeTruthy();
+  });
+
+  it("disables the run button while a run is refreshing, so a double click cannot queue a second model call", () => {
+    setResult("FACT", FACT_OK_BASE);
+    setResult("FACM", MINING_OK, { state: "refreshing" });
+    render(<FactorLabPane code="FACT" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Mining" }));
+    const button = screen.getByRole("button", { name: /Mine factors/ }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
   });
 });
