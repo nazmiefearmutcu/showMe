@@ -285,6 +285,45 @@ describe("BRIEF pane — controls", () => {
   });
 });
 
+describe("BRIEF pane — publisher tier and author on article rows", () => {
+  it("renders the publisher tier and the author when the payload carries them", () => {
+    setMockFn({
+      state: "ok",
+      data: {
+        data: {
+          status: "ok",
+          articles: [
+            {
+              title: "Tiered row",
+              link: "https://ex.example/t",
+              source: "Reuters",
+              substance: "full",
+              section: "top_stories",
+              publisher_tier: 1,
+              author: "Jane Doe",
+              quality_reasons: [],
+            },
+            {
+              title: "Untiered row",
+              link: "https://ex.example/u",
+              source: "Blog",
+              substance: null,
+              section: "top_stories",
+              publisher_tier: null,
+              author: null,
+              quality_reasons: [],
+            },
+          ],
+        },
+      },
+    });
+    render(<BRIEFPane code="BRIEF" />);
+    expect(screen.getByLabelText("Tier 1")).toHaveTextContent("T1");
+    expect(screen.getByText("Jane Doe")).toBeInTheDocument();
+    expect(screen.getByLabelText("Tier unknown")).toHaveTextContent("T?");
+  });
+});
+
 describe("BRIEF pane — Awareness news fields on article rows", () => {
   it("a headline row shows 'Headline only' and no body; an attributed summary names its publisher", () => {
     setMockFn({

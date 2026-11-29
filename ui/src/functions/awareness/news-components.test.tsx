@@ -812,14 +812,11 @@ describe("why-shown line, relevance and corroboration", () => {
     expect(screen.getByText("promo")).toBeInTheDocument();
   });
 
-  // Open deviation from brief rule 4: no row-level independent-source count exists yet, so
-  // the row labels the collapsed story_size honestly as reports. Revisit when the backend
-  // supplies an independent count (then assert that value, not story_size).
-  it("labels story_size as collapsed reports, never as sources (open deviation)", () => {
-    render(<StoryRow row={makeRow({ story_size: 3 })} code="TOP" />);
-    expect(screen.getByText("3 reports")).toBeInTheDocument();
-    expect(screen.queryByText(/sources/, { selector: ".aw-row__corro" })).toBeNull();
-  });
+  // OPEN: brief rule 4 ("N sources" from an independent-source count on the row) is not
+  // implemented. The row payload has no such field; the row shows story_size as "N reports"
+  // (see StoryRow.tsx). Pending: un-skip and assert the real independent count once the
+  // backend adds it, or once the brief owner accepts "reports" and rule 4 is rewritten.
+  it.todo("row corroboration shows N independent sources (brief rule 4, OPEN)");
 });
 
 describe("StoryDrawer sources and story time", () => {

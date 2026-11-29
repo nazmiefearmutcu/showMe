@@ -29,6 +29,7 @@ import {
 import { useFunction } from "@/lib/useFunction";
 import { NewsBodyBlock, WhyShown } from "./awareness/StoryRow";
 import { SubstanceBadge } from "./awareness/SubstanceBadge";
+import { TierBadge } from "./awareness/TierBadge";
 import { resolveNewsBody } from "./awareness/format";
 import {
   FunctionControlGroup,
@@ -47,6 +48,8 @@ interface BRIEFArticle {
   /** Awareness v2 news fields (BRIEF articles are Awareness news rows). */
   excerpt?: string | null;
   substance?: string | null;
+  publisher_tier?: number | null;
+  author?: string | null;
   summary_source?: string | null;
   display_summary?: string | null;
   display_summary_publisher?: string | null;
@@ -366,6 +369,10 @@ function ArticleItem({ article }: { article: BRIEFArticle }) {
             </span>
           </>
         )}
+        <TierBadge tier={article.publisher_tier} />
+        {article.author?.trim() ? (
+          <span className="u-text-mute">{article.author.trim()}</span>
+        ) : null}
         <SubstanceBadge substance={article.substance} />
         {severity === "medium" && (
           <Pill tone="warn" variant="soft" withDot={false}>
