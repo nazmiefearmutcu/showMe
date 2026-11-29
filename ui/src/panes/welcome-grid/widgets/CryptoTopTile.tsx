@@ -65,6 +65,14 @@ export function CryptoTopTile() {
     ? data.sources.join(", ")
     : "CoinGecko markets (via MAP)";
   const asOf = typeof data?.metadata?.as_of === "string" ? data.metadata.as_of : null;
+  // The provider's ranking is by market cap only when it supplies caps; the
+  // Binance fallback has none, so the list is then in provider order and says so.
+  const rankedByCap = rows.some((r) => r.marketCap != null);
+  const rankNote =
+    payload.coverage_scope ??
+    (rankedByCap
+      ? "Top 100 provider coins, ranked by market cap"
+      : "Provider order: no market caps supplied, not ranked by cap");
 
   return (
     <div className="wgt" data-testid="widget-crypto-top">
@@ -120,7 +128,7 @@ export function CryptoTopTile() {
       <TileFooter
         source={source}
         asOf={asOf ?? "provider timestamp missing"}
-        note={payload.coverage_scope ?? "Top 100 provider coins by market cap"}
+        note={rankNote}
       />
     </div>
   );

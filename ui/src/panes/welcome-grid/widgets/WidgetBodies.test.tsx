@@ -330,6 +330,63 @@ describe("widget tiles", () => {
     expect(screen.getByText(/Top 100 provider coins/)).toBeInTheDocument();
   });
 
+  it("crypto top list says it is in provider order when no market caps are supplied", () => {
+    mockFunction({
+      state: "ok",
+      data: {
+        data: {
+          rows: [
+            {
+              symbol: "BTC",
+              name: "Bitcoin",
+              last: 90000,
+              change_pct: 1,
+              market_cap: null,
+            },
+            {
+              symbol: "ETH",
+              name: "Ethereum",
+              last: 3000,
+              change_pct: 2,
+              market_cap: null,
+            },
+          ],
+        },
+        sources: ["binance"],
+        metadata: { as_of: "2026-11-28T12:00:00Z" },
+      },
+    });
+    render(<>{renderHomeWidget("crypto-top")}</>);
+    expect(screen.getByText(/Provider order: no market caps supplied/)).toBeInTheDocument();
+    expect(screen.queryByText(/Top 100 provider coins/)).toBeNull();
+  });
+
+  it("quick ask stays clickable while a question is in flight and aborts the old one", async () => {
+    let firstSignal: AbortSignal | undefined;
+    vi.mocked(ask)
+      .mockImplementationOnce((_q: string, signal?: AbortSignal) => {
+        firstSignal = signal;
+        return new Promise(() => undefined);
+      })
+      .mockResolvedValueOnce({
+        query: "second",
+        narrative: "Second answer.",
+        warnings: [],
+      } as never);
+    render(<>{renderHomeWidget("ai-quick-ask")}</>);
+    const input = screen.getByPlaceholderText("Ask one question");
+    const button = screen.getByRole("button", { name: "Ask" });
+    fireEvent.change(input, { target: { value: "first" } });
+    fireEvent.click(button);
+    expect(screen.getByRole("button", { name: "Ask" })).not.toBeDisabled();
+    fireEvent.change(input, { target: { value: "second" } });
+    fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+    expect(firstSignal?.aborted).toBe(true);
+    expect(await screen.findByTestId("quick-ask-answer")).toHaveTextContent(
+      "Second answer.",
+    );
+  });
+
   it("status clock toggles between UTC and local and remembers the choice", () => {
     render(<>{renderHomeWidget("status-clock")}</>);
     fireEvent.click(screen.getByTestId("clock-zone-toggle"));

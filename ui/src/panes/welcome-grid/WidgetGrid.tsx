@@ -33,7 +33,7 @@ import {
 import { loadLayout, resetLayout, saveLayout } from "./layout-store";
 import { GRID_TEMPLATES, layoutFromTemplate, type GridTemplate } from "./templates";
 import { WIDGET_KINDS, nextInstanceId, widgetDef } from "./widget-registry";
-import { requestHomeRefresh, useHomeRefreshEpoch } from "./home-refresh";
+import { useHomeRefreshEpoch } from "./home-refresh";
 import "./WidgetGrid.css";
 
 const ROW_HEIGHT = 44;
@@ -257,17 +257,6 @@ export function WidgetGrid({ scope, renderWidget }: WidgetGridProps) {
             </button>
           </>
         ) : null}
-        <button
-          type="button"
-          className="wx-grid__btn"
-          onClick={() => {
-            const epoch = requestHomeRefresh();
-            setStatus(`Refreshing all widgets (epoch ${epoch}).`);
-          }}
-          data-testid="grid-refresh-all"
-        >
-          Refresh all
-        </button>
         <span
           className="wx-grid__status"
           role="status"

@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { WidgetGrid } from "./WidgetGrid";
-import { HOME_REFRESH_EVENT, currentHomeRefreshEpoch } from "./home-refresh";
 import { layoutStorageKey, loadLayout } from "./layout-store";
 
 function widgetEl(id: string): HTMLElement {
@@ -100,18 +99,10 @@ describe("WidgetGrid", () => {
     expect(screen.getByTestId("grid-widget-movers")).toBeInTheDocument();
   });
 
-  it("refresh all advances the epoch and broadcasts the refresh event", () => {
-    const listener = vi.fn();
-    window.addEventListener(HOME_REFRESH_EVENT, listener);
-    try {
-      render(<WidgetGrid scope="alice" />);
-      const before = currentHomeRefreshEpoch();
-      fireEvent.click(screen.getByTestId("grid-refresh-all"));
-      expect(currentHomeRefreshEpoch()).toBe(before + 1);
-      expect(listener).toHaveBeenCalledTimes(1);
-    } finally {
-      window.removeEventListener(HOME_REFRESH_EVENT, listener);
-    }
+  it("has no manual refresh control: data updates on its own cadence", () => {
+    render(<WidgetGrid scope="alice" />);
+    expect(screen.queryByTestId("grid-refresh-all")).toBeNull();
+    expect(screen.queryByRole("button", { name: /refresh/i })).toBeNull();
   });
 
   it("keeps widget labels and keyboard hints on each tile", () => {

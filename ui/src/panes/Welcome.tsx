@@ -415,22 +415,6 @@ function loadQuickCodes(): string[] {
     return [...QUICK_CODES];
   }
 }
-/**
- * Demo-only movers shown when the `/api/fn/MOST` endpoint isn't registered
- * yet or returns nothing. Every row is rendered with a per-row DEMO pill so
- * users can't confuse the placeholder with live tape.
- */
-const DEMO_MOVERS: { symbol: string; price: string; change: number; demo: true }[] = [
-  { symbol: "NVDA", price: "—", change: 0, demo: true },
-  { symbol: "AMD", price: "—", change: 0, demo: true },
-  { symbol: "COIN", price: "—", change: 0, demo: true },
-  { symbol: "AAPL", price: "—", change: 0, demo: true },
-  { symbol: "TSLA", price: "—", change: 0, demo: true },
-  { symbol: "BTC", price: "—", change: 0, demo: true },
-  { symbol: "INTC", price: "—", change: 0, demo: true },
-  { symbol: "AMZN", price: "—", change: 0, demo: true },
-];
-
 interface MoverRowData {
   symbol: string;
   price: string;
@@ -624,8 +608,8 @@ export function Welcome() {
     enabled: status === "healthy" && moversAvailable,
   });
   const liveMovers = useMemo(() => buildMovers(moversFn.data?.data), [moversFn.data]);
-  const moversRows: MoverRowData[] = liveMovers.length ? liveMovers : DEMO_MOVERS;
-  const moversAreDemo = liveMovers.length === 0;
+  // Never demo rows: with no live MOST rows the panel says so (see the banner).
+  const moversRows: MoverRowData[] = liveMovers;
   // Partition once per render instead of filtering four times in the JSX.
   const moverGainers = useMemo(() => moversRows.filter((m) => m.change > 0), [moversRows]);
   const moverLosers = useMemo(() => moversRows.filter((m) => m.change < 0), [moversRows]);
@@ -938,12 +922,14 @@ export function Welcome() {
           <div className="terminal-panel__header">
             <h3>Today's movers</h3>
             <span data-testid="movers-demo-banner">
-              {moversAreDemo ? (
+              {moversRows.length === 0 ? (
                 <>
                   <Pill tone="warn" variant="soft" withDot={false}>
-                    Demo data
+                    No live rows
                   </Pill>{" "}
-                  MOST endpoint unavailable
+                  {moversAvailable
+                    ? "MOST returned no live movers"
+                    : "MOST endpoint not registered"}
                 </>
               ) : (
                 <>
@@ -961,16 +947,18 @@ export function Welcome() {
               {moverGainers.map((mover) => (
                 <MoverRow key={`g-${mover.symbol}`} mover={mover} />
               ))}
-              {moverGainers.length === 0 && moversAreDemo && (
-                <DemoMoverRows kind="gainer" />
-              )}
+              {moverGainers.length === 0 && moversRows.length > 0 ? (
+                <p className="terminal-panel__meta">None up in the live list</p>
+              ) : null}
             </div>
             <div>
               <span className="terminal-panel__meta">Losers</span>
               {moverLosers.map((mover) => (
                 <MoverRow key={`l-${mover.symbol}`} mover={mover} />
               ))}
-              {moverLosers.length === 0 && moversAreDemo && <DemoMoverRows kind="loser" />}
+              {moverLosers.length === 0 && moversRows.length > 0 ? (
+                <p className="terminal-panel__meta">None down in the live list</p>
+              ) : null}
             </div>
           </div>
         </div>
@@ -1529,23 +1517,6 @@ function MoverRow({ mover }: { mover: MoverRowData }) {
         </span>
       )}
     </button>
-  );
-}
-
-/**
- * Renders the demo gainers/losers slot when MOST isn't registered. Splits the
- * DEMO_MOVERS array so users see both sides of the panel. Demo rows keep
- * `change: 0` (no fabricated tick); MoverRow renders the missing sentinel for
- * the change column so the placeholder never looks like a real move.
- */
-function DemoMoverRows({ kind }: { kind: "gainer" | "loser" }) {
-  const slice = kind === "gainer" ? DEMO_MOVERS.slice(0, 4) : DEMO_MOVERS.slice(4);
-  return (
-    <>
-      {slice.map((m) => (
-        <MoverRow key={`demo-${kind}-${m.symbol}`} mover={m} />
-      ))}
-    </>
   );
 }
 

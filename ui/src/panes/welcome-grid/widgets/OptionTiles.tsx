@@ -233,7 +233,7 @@ export function MaxPainOiTile() {
       <TileFooter
         source={source}
         asOf={asOf ?? "provider timestamp missing"}
-        note={`Strikes within ${PROFILE_HALF_WIDTH} of ATM`}
+        note={`${PROFILE_HALF_WIDTH} strikes either side of ATM`}
       />
     </div>
   );

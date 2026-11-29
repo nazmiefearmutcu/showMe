@@ -212,7 +212,8 @@ export function AiQuickAskTile() {
           maxLength={400}
           autoComplete="off"
         />
-        <button type="submit" className="wgt__btn" disabled={state.kind === "loading"}>
+        {/* Never disabled while a question is in flight: a new question aborts the old one. */}
+        <button type="submit" className="wgt__btn">
           Ask
         </button>
       </form>
