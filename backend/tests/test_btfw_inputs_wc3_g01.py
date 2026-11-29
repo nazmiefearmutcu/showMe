@@ -75,7 +75,11 @@ def test_declared_walk_steps_default_matches_the_handler(spy):
 def test_strategy_id_is_honoured(spy):
     res = _run(strategy_id="rsi_meanrev")
     assert spy.calls[0]["strategy"] == "rsi_meanrev"
-    assert res.data["status"] == "placeholder" or res.sources == ["local_backtest_model"]
+    # Updated in the w1 review: a live run whose engine fails is a named
+    # run_failed state. It used to return the no-run placeholder, which is now
+    # reserved for an explicit live=false.
+    assert res.data["status"] == "run_failed"
+    assert res.data["is_placeholder"] is False
 
 
 def test_legacy_strategy_name_still_works(spy):

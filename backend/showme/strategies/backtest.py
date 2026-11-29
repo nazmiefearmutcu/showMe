@@ -81,6 +81,9 @@ class BacktestResult:
     starting_equity: float = 0.0
     fee_rate: float = 0.0
     slippage_bps: float = 0.0
+    # Per-bar mark-to-market equity (unrealised PnL included), one point per
+    # evaluated bar: {"t": bar time, "equity": value, "position": -1|0|1}.
+    bar_equity_curve: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -92,6 +95,7 @@ class BacktestResult:
             "bars_evaluated": self.bars_evaluated,
             "trades": [t.to_dict() for t in self.trades],
             "equity_curve": self.equity_curve,
+            "bar_equity_curve": self.bar_equity_curve,
             "metrics": self.metrics,
         }
 
@@ -332,6 +336,7 @@ def backtest(
     # included while a position is open) — the per-bar return series the
     # Sharpe/Sortino annualisation runs over.
     bar_equities: list[float] = [float(starting_equity)]
+    bar_marks: list[dict[str, Any]] = []
 
     n = len(df)
     last_evaluable = n - 1  # we fill on i+1 so the last bar can't open a new pos
@@ -353,6 +358,11 @@ def backtest(
             else:
                 mark += (entry_fill_price - bar_close) * entry_qty
         bar_equities.append(mark)
+        bar_marks.append({
+            "t": timestamps[i],
+            "equity": round(mark, 6),
+            "position": (1 if side == "long" else -1) if in_position else 0,
+        })
 
         if in_position:
             # Accrue funding on this bar's notional (perp only).
@@ -465,6 +475,7 @@ def backtest(
         equity_curve.append({"t": trade.exit_time, "equity": round(running_equity, 6)})
 
     result.equity_curve = equity_curve
+    result.bar_equity_curve = bar_marks
     result.bars_evaluated = max(0, n - warmup_bars)
     result.metrics = _compute_metrics(
         result.trades, equity_curve, starting_equity,

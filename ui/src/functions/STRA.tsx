@@ -8,10 +8,11 @@
  *                 Save / Preview / Delete with honest disabled reasons.
  *
  * Data path: /api/strategies CRUD + POST /api/strategies/{id}/preview
- * (synthetic random-walk preview — disclosed in the UI), all via
+ * (preview on real bars; backtest on real bars via functions/backtest), all via
  * `@/lib/strategy-store`.
  */
 import { foldSearchText } from "@/lib/search-fold";
+import { StrategyBacktestPanel } from "./backtest/StrategyBacktestPanel";
 import {
   useEffect, useState,
   type CSSProperties, type KeyboardEvent, type ReactNode,
@@ -689,7 +690,9 @@ export function STRAPane() {
                         </li>
                       ))}
                       {lastPreview.events.length === 0 && (
-                        <li className="u-text-secondary">(no events)</li>
+                        <li className="u-text-secondary">
+                          {(lastPreview as { reason?: string | null }).reason ?? "(no events)"}
+                        </li>
                       )}
                     </ul>
                     {lastPreview.events.length > 30 && (
@@ -703,6 +706,13 @@ export function STRAPane() {
                     )}
                   </section>
                 )}
+                {/* Backtest on real bars: explicit run, saved rules only. */}
+                <section style={RULE_GROUP_STYLE} aria-label="Backtest">
+                  <div style={SECTION_HEADER_STYLE}>
+                    <span style={SECTION_TITLE_STYLE}>Backtest</span>
+                  </div>
+                  <StrategyBacktestPanel strategyId={draft.id} dirty={dirty} />
+                </section>
               </div>
             )}
           </div>

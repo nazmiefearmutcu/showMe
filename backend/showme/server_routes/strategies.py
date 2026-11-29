@@ -5,7 +5,6 @@ import logging
 import math
 from typing import Any
 
-import pandas as pd
 from fastapi import APIRouter, FastAPI, HTTPException, Query
 
 from . import AppDeps
@@ -288,51 +287,103 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             "bots_affected": len(cascade_results),
         }
 
-    @router.post("/api/strategies/{strategy_id}/preview")
-    async def preview_strategy(
+    @router.post("/api/strategies/{strategy_id}/backtest")
+    async def backtest_strategy(
         strategy_id: str,
-        symbol: str = "BTC/USDT",
-        timeframe: str = "1h",
-        # Faz 2 / S9 — bound the random-walk size at the FastAPI layer:
-        # FastAPI now answers ``limit=-5`` and ``limit=99999`` with 422
-        # instead of bubbling the ``np.random.normal`` ``ValueError`` /
-        # gigabyte allocations.
-        limit: int = Query(200, ge=1, le=10_000),
+        symbol: str = Query(..., min_length=1, max_length=32),
+        interval: str = Query("1d", max_length=12),
+        limit: int = Query(500, ge=60, le=1000),
+        starting_equity: float = Query(10_000.0, gt=0, le=1e12),
+        fee_bps: float = Query(8.0, ge=0, le=500),
+        slippage_bps: float = Query(0.0, ge=0, le=500),
+        benchmark: str = Query("SPY", max_length=32),
     ) -> dict[str, Any]:
-        """Run evaluate() against a synthetic price series of `limit` bars.
+        """Replay a saved strategy over REAL OHLCV bars and return the report.
 
-        For v1, the price series is a deterministic random walk seeded by the
-        strategy id so previews are reproducible. Live exchange OHLCV fetch
-        lands in a later sub-system (D bot runner already needs that path).
+        Bars come from the keyless bars providers (Binance for crypto, Yahoo
+        otherwise). When history cannot be loaded the response is a 200 with
+        ``status: "no_data"`` and the reason, never simulated numbers.
         """
-        from showme.strategies.evaluate import evaluate
+        from showme.strategies.backtest import backtest
+        from showme.strategies.backtest_report import build_report, unavailable_report
+        from showme.strategies.bars_loader import load_ohlcv
+        from showme.engine.services.backtest_analytics import periods_per_year
         from showme.strategies.store import UnknownStrategy
-        import numpy as np
         try:
             spec = _store().get(strategy_id)
         except UnknownStrategy:
             raise HTTPException(404, detail=f"unknown strategy: {strategy_id}")
         except ValueError:
             raise HTTPException(400, detail="invalid strategy id")
-        # Seeded random walk for reproducible previews.
-        seed = int.from_bytes(strategy_id.encode()[:8].ljust(8, b"\x00"), "big") % (2**31)
-        rng = np.random.default_rng(seed=seed)
-        close = 100 + np.cumsum(rng.normal(0, 1, limit))
-        high = close + np.abs(rng.normal(0, 0.5, limit))
-        low = close - np.abs(rng.normal(0, 0.5, limit))
-        open_ = close + rng.normal(0, 0.3, limit)
-        volume = (1000 + rng.normal(0, 100, limit)).clip(min=1)
-        idx = pd.date_range("2026-01-01", periods=limit, freq="h")
-        df = pd.DataFrame({"open": open_, "high": high, "low": low,
-                           "close": close, "volume": volume}, index=idx)
-        events = evaluate(spec, df)
+        load = await load_ohlcv(symbol, interval, limit)
+        if not load.ok:
+            return unavailable_report(spec_id=strategy_id, load=load,
+                                      reason=load.reason or "no bars")
+        crypto = load.source == "binance"
+        ppy = periods_per_year(load.interval, crypto=crypto)
+        result = backtest(
+            spec, load.df,
+            fee_rate=float(fee_bps) / 10_000.0,
+            slippage_bps=float(slippage_bps),
+            starting_equity=float(starting_equity),
+            bars_per_year=ppy,
+        )
+        bench_load = None
+        if benchmark.strip() and benchmark.strip().upper() not in ("NONE", "OFF"):
+            bench_load = await load_ohlcv(benchmark.strip(), interval, limit)
+        report = build_report(
+            spec_id=strategy_id, spec_name=spec.name, load=load, result=result,
+            periods_per_year=ppy, starting_equity=float(starting_equity),
+            fee_bps=float(fee_bps), slippage_bps=float(slippage_bps),
+            benchmark_load=bench_load,
+        )
+        return report
+
+    @router.post("/api/strategies/{strategy_id}/preview")
+    async def preview_strategy(
+        strategy_id: str,
+        symbol: str = Query("BTC/USDT", min_length=1, max_length=32),
+        timeframe: str = Query("1h", max_length=12),
+        limit: int = Query(200, ge=60, le=10_000),
+    ) -> dict[str, Any]:
+        """Rule events for the saved strategy over real recent bars.
+
+        The former synthetic random-walk preview is gone. When no real bars can
+        be loaded the response names the provider and the reason and returns no
+        events.
+        """
+        from showme.strategies.evaluate import evaluate
+        from showme.strategies.bars_loader import load_ohlcv
+        from showme.strategies.store import UnknownStrategy
+        try:
+            spec = _store().get(strategy_id)
+        except UnknownStrategy:
+            raise HTTPException(404, detail=f"unknown strategy: {strategy_id}")
+        except ValueError:
+            raise HTTPException(400, detail="invalid strategy id")
+        load = await load_ohlcv(symbol, timeframe, limit)
+        if not load.ok:
+            return {
+                "strategy_id": strategy_id,
+                "symbol": load.symbol,
+                "timeframe": load.interval,
+                "bars": 0,
+                "events": [],
+                "status": "no_data",
+                "reason": load.reason,
+                "source": load.source,
+                "as_of": load.as_of,
+            }
+        events = evaluate(spec, load.df)
         return {
             "strategy_id": strategy_id,
-            "symbol": symbol,
-            "timeframe": timeframe,
-            "bars": limit,
+            "symbol": load.symbol,
+            "timeframe": load.interval,
+            "bars": int(len(load.df)),
             "events": [e.to_dict() for e in events],
-            "source": "synthetic_random_walk",  # honest about the data source
+            "status": "ok",
+            "source": load.source,
+            "as_of": load.as_of,
         }
 
     app.include_router(router)
