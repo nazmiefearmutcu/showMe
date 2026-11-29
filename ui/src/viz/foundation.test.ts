@@ -35,8 +35,11 @@ describe("format", () => {
     expect(formatCompact(1_050_000_000)).toBe("1.05B");
     expect(formatPct(0.0123)).toBe("+1.23%");
     expect(formatPct(-0.5, 1)).toBe("-50.0%");
-    expect(decimalsForStep(0.25)).toBe(1);
+    expect(decimalsForStep(0.25)).toBe(2);
+    expect(decimalsForStep(2.5)).toBe(1);
+    expect(decimalsForStep(0.5)).toBe(1);
     expect(decimalsForStep(50)).toBe(0);
+    expect(decimalsForStep(0.0001)).toBe(4);
   });
 
   it("parses dates, epochs and ISO strings", () => {

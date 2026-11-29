@@ -29,11 +29,18 @@ export function unitFor(maxAbs: number): UnitScale {
   return { divisor: 1, suffix: "" };
 }
 
-/** Decimals that keep neighbouring ticks distinct for a given step. */
+/**
+ * Decimals that print a tick step exactly, so neighbouring ticks stay
+ * distinct and true (a 2.5 step needs 1 decimal: 0 / 2.5 / 5 / 7.5, never
+ * 0 / 3 / 5 / 8; a 0.25 step needs 2).
+ */
 export function decimalsForStep(step: number): number {
   if (!Number.isFinite(step) || step <= 0) return 2;
-  const d = Math.ceil(-Math.log10(step) + 1e-9);
-  return Math.max(0, Math.min(8, d));
+  for (let d = 0; d <= 8; d++) {
+    const scaled = step * Math.pow(10, d);
+    if (Math.abs(scaled - Math.round(scaled)) < 1e-6 * Math.max(1, scaled)) return d;
+  }
+  return 8;
 }
 
 export function isFiniteNumber(v: unknown): v is number {
