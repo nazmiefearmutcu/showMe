@@ -16,6 +16,8 @@ Modes (param ``mode``):
   cfa     trend (linear, quadratic), bootstrap interval, one-sample t-test, sample size
   book    walk a live Binance L2 ladder for a size (crypto only)
   avs     Avellaneda-Stoikov quotes from user inputs (pure model, no fetch)
+  signals ranked universe table: MLSIG model score, OOS hit rate with interval, last
+          bar time and a stale flag per symbol (null score when data is missing)
 
 Honesty rules: every payload carries status, as_of and sources. Missing prices
 or failed providers return a named status and null values, never zeros or
@@ -37,10 +39,11 @@ from showme.engine.core.base_data_source import DataKind, DataRequest
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.functions.screen import icx as _icx
-from showme.engine.quantlab import cfa, factor_expr, factor_library, labels, microstructure, topk
+from showme.engine.quantlab import cfa, factor_expr, factor_library, labels, microstructure, signals, topk
 
-MODES = ("labels", "factor", "topk", "cfa", "book", "avs", "library", "select")
+MODES = ("labels", "factor", "topk", "cfa", "book", "avs", "library", "select", "signals")
 _SELECT_MIN_NAMES = 3
+SIGNAL_LOOKBACK_DAYS = 1825
 MAX_UNIVERSE = 15
 FETCH_TIMEOUT_S = 10.0
 _BINANCE_DEPTH_URL = "https://api.binance.com/api/v3/depth"
@@ -276,6 +279,8 @@ class QLABFunction(BaseFunction):
             data, sources = await _run_book(symbol, params)
         elif mode == "cfa":
             data, sources = await self._run_cfa(symbol, params)
+        elif mode == "signals":
+            data, sources = await self._run_signals(params)
         elif mode == "labels":
             data, sources = await self._run_labels(symbol, params)
         elif mode == "factor":
@@ -498,6 +503,52 @@ class QLABFunction(BaseFunction):
             ranking=ranking,
             selected=selected,
             unknown_factors=unknown,
+        ), sources
+
+    async def _run_signals(self, params: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+        try:
+            symbols = _symbols(params)
+            horizon = _int_param(params, "signal_horizon", 1, 1, 60)
+        except ValueError as exc:
+            return _envelope("signals", "invalid_input", reason=str(exc), rows=None), []
+        if not symbols:
+            return _envelope("signals", "needs_input", reason="Enter a universe of symbols.", rows=None), []
+        interval = str(params.get("interval") or "1d")
+        load_params = dict(params)
+        load_params.setdefault("days", SIGNAL_LOOKBACK_DAYS)
+        loads = await asyncio.gather(*(self._load(s, load_params) for s in symbols))
+        now = datetime.now(tz=timezone.utc)
+
+        async def _score(symbol: str, df: pd.DataFrame | None, err: str | None) -> dict[str, Any]:
+            if err is not None or df is None:
+                return signals.build_row(symbol, None, horizon=horizon, interval=interval, now=now, load_state=err or "no_data")
+            try:
+                return await asyncio.to_thread(
+                    signals.build_row, symbol, df, horizon=horizon, interval=interval, now=now
+                )
+            except Exception:  # a model failure is a named row state, never a zero score
+                return signals.build_row(symbol, None, horizon=horizon, interval=interval, now=now, load_state="model_error")
+
+        rows = await asyncio.gather(*(_score(sym, df, err) for sym, (df, err) in zip(symbols, loads)))
+        ranked = signals.rank_rows(list(rows))
+        scored = sum(1 for r in ranked if r.get("score") is not None)
+        sources = ["yfinance"] if any(df is not None for df, _ in loads) else []
+        return _envelope(
+            "signals",
+            "ok" if scored else "empty",
+            source="yfinance" if sources else None,
+            interval=interval,
+            signal_horizon=horizon,
+            universe_size=len(symbols),
+            scored=scored,
+            missing_symbols=[r["symbol"] for r in ranked if r.get("status") in ("provider_unavailable", "no_data")],
+            backends=sorted({str(r["backend"]) for r in ranked if r.get("backend")}),
+            score_note=(
+                "Scores are signed and bounded to [-1, 1]. Each row names its model backend; scores from the "
+                "NumPy linear baseline are not strictly comparable with the tree-model backends."
+            ),
+            reason=None if scored else "No symbol in the universe had enough history to score.",
+            rows=ranked,
         ), sources
 
     async def _panel(self, symbols: list[str], params: dict[str, Any]) -> tuple[dict[str, pd.DataFrame], list[str], list[str]]:

@@ -380,6 +380,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": ""
   },
   {
+    "code": "EVALRPT",
+    "name": "Evaluation Report",
+    "category": "portfolio",
+    "description": "Evaluation report bundle: IC, factor quantiles, drawdown and net return, and holdout (OOS) sections, with data source, date range, costs and sample size on the cover, every metric carrying its method and n, and skipped sections listed with reasons."
+  },
+  {
     "code": "EVTS",
     "name": "Corporate Events",
     "category": "news",

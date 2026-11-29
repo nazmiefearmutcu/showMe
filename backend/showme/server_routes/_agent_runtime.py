@@ -1130,6 +1130,13 @@ def _function_usage(
             "inputs": ["benchmark (index ticker, default SPY)", "account (optional account label)", "yfinance_timeout (seconds, 1 to 12, default 8)"],
             "steps": ["Build dated contributions (buys) and distributions (sells) from the local ledger, optionally restricted to one account.", "Fetch benchmark daily closes through yfinance and value each flow at the close on or before its date.", "Value the open book at its latest close and compute the Kaplan-Schoar PME and the direct alpha.", "If cash flows are missing, timing is uncertain or a holding has no close, return the explicit warning and leave PME null."],
         }
+    if upper == "EVALRPT":
+        return {
+            "purpose": "Generate an on-demand research evaluation report for a universe and a factor expression: IC, quantile spreads, net-of-cost drawdown and return, and holdout IC, with honest skipped sections when data is thin.",
+            "scope": "Equity, ETF and index universes with daily OHLCV from the keyless yfinance provider; reached through the generic function-run route by code EVALRPT.",
+            "inputs": ["universe", "expression", "forward_bars", "quantiles", "cost_bps", "oos_fraction", "days"],
+            "steps": ["Enter a universe of symbols (universe) and a factor expression (expression).", "Set the forward-return horizon (forward_bars), the number of quantile buckets (quantiles), the flat cost per unit turnover (cost_bps) and the holdout fraction (oos_fraction).", "Run the function; the cover shows data source, date range, costs and sample size.", "Read each section's metrics with their method and n; check the skipped list for sections that lacked data.", "Export the bundle as HTML or CSV from the pane."],
+        }
     if upper == "GEO":
         return {
             "purpose": "Geopolitical events on a world map: GDELT headlines by country, GDELT places with coordinates and optional ACLED conflict events, with country hotspots.",

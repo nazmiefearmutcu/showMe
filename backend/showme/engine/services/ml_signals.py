@@ -804,6 +804,7 @@ def fit_predict(
         "signal": _SIGNAL_BY_DIRECTION[direction],
         "labelled_samples": n,
         "predictions": predictions,
+        "latest_score": _finite(2.0 * float(selected.latest_prob) - 1.0),
     }
 
 

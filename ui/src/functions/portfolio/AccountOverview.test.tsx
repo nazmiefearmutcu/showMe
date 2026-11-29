@@ -24,7 +24,9 @@ const { setFocusedTargetSpy, navigateSpy } = vi.hoisted(() => ({
   navigateSpy: vi.fn(),
 }));
 vi.mock("@/lib/router", () => ({ navigate: navigateSpy }));
-vi.mock("@/lib/workspace", () => ({
+vi.mock("@/lib/workspace", async (importOriginal) => ({
+  // Keep the real module (other stores subscribe to its reset hook at import).
+  ...(await importOriginal<typeof import("@/lib/workspace")>()),
   useWorkspace: (
     selector: (s: { setFocusedTarget: typeof setFocusedTargetSpy }) => unknown,
   ) => selector({ setFocusedTarget: setFocusedTargetSpy }),

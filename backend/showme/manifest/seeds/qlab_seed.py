@@ -37,7 +37,8 @@ def qlab() -> FunctionManifest:
             "Quant research tools: supervised label generators (fixed horizon, triple barrier, "
             "trend scanning) with purge length, a safe factor expression engine over a universe, "
             "TopK-Dropout rotation, CFA-style statistics (trend, bootstrap, t-test, sample size), "
-            "a level-by-level order-book slippage walk, and Avellaneda-Stoikov market-making quotes."
+            "a level-by-level order-book slippage walk, Avellaneda-Stoikov market-making quotes, and a ranked "
+            "universe signal table (MLSIG model score, OOS hit rate with interval, last bar, stale flag)."
         ),
         asset_classes=[AssetClass.EQUITY, AssetClass.ETF, AssetClass.CRYPTO, AssetClass.INDEX],
         inputs=[
@@ -47,7 +48,7 @@ def qlab() -> FunctionManifest:
                 control=ControlKind.SELECT,
                 required=True,
                 description="Which quant tool to run.",
-                options=["labels", "factor", "topk", "cfa", "book", "avs", "library", "select"],
+                options=["labels", "factor", "topk", "cfa", "book", "avs", "library", "select", "signals"],
             ),
             InputSpec(
                 name="symbol",
@@ -101,6 +102,17 @@ def qlab() -> FunctionManifest:
                 control=ControlKind.TEXT,
                 required=False,
                 description="Comma-separated: zscore, winsorize, rank, tanh, fillna (applied in order).",
+            ),
+            InputSpec(
+                name="signal_horizon",
+                label="Signal label horizon",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Forward bars the signal model is trained to predict (signals tool).",
+                min=1,
+                max=60,
+                step=1,
+                unit="bars",
             ),
             InputSpec(
                 name="ic_horizon",
@@ -302,6 +314,7 @@ def qlab() -> FunctionManifest:
             "margin": 0.01,
             "confidence": 0.95,
             "ic_horizon": 0,
+            "signal_horizon": 1,
         },
         provider_chain=ProviderChain(
             primary="yfinance",
@@ -364,6 +377,10 @@ def qlab() -> FunctionManifest:
             "equity[]": FieldDef(description="TopK-Dropout equity from 1.0 at the first rebalance.", source="computed"),
             "walk": FieldDef(description="Book walk: average fill, slippage bps, depth used.", source="provider"),
             "quotes": FieldDef(description="Avellaneda-Stoikov bid, ask, reservation price.", source="computed"),
+            "rows[]": FieldDef(
+                description="Signals: per symbol score in [-1, 1] (null when no model ran), OOS hit rate with 95% interval, last bar, stale flag.",
+                source="computed",
+            ),
         },
         provenance=ProvenanceSpec(
             require_source_list=True,
@@ -377,6 +394,12 @@ def qlab() -> FunctionManifest:
                 description="Label results carry purge_bars equal to their horizon.",
                 inputs={},
                 assertions=["purge_bars == horizon"],
+            ),
+            SemanticTest(
+                name="qlab_signals_null_score_when_data_missing",
+                description="A symbol without bars gets a null score and a named status, never zero.",
+                inputs={"mode": "signals"},
+                assertions=["score is null for provider_unavailable rows"],
             ),
             SemanticTest(
                 name="qlab_factor_expression_is_whitelisted",

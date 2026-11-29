@@ -5,7 +5,7 @@
  * and a status that is not "ok" is shown as its named state, never as zero.
  */
 
-export type QlabTool = "labels" | "factor" | "topk" | "cfa" | "book" | "avs";
+export type QlabTool = "labels" | "factor" | "topk" | "cfa" | "book" | "avs" | "signals";
 
 export type LabelMethod =
   | "triple_barrier"
@@ -33,6 +33,7 @@ export const QLAB_TOOLS: ReadonlyArray<{ id: QlabTool; label: string; note: stri
   { id: "cfa", label: "Statistics", note: "Trend, bootstrap, tests, sample size" },
   { id: "book", label: "Book walk", note: "Slippage on the live Binance ladder" },
   { id: "avs", label: "Quotes", note: "Avellaneda-Stoikov market-making model" },
+  { id: "signals", label: "Signals", note: "Ranked universe: model score, hit rate, freshness" },
 ];
 
 export interface QlabForm {
@@ -67,6 +68,7 @@ export interface QlabForm {
   selectFactors: string;
   /** Factors sub-view: an optional user expression scored as the custom factor. Empty = none. */
   selectExpression: string;
+  signalHorizon: number;
 }
 
 export const DEFAULT_QLAB_FORM: QlabForm = {
@@ -96,6 +98,7 @@ export const DEFAULT_QLAB_FORM: QlabForm = {
   topK: 5,
   selectFactors: "library",
   selectExpression: "",
+  signalHorizon: 1,
 };
 
 /** Factors sub-views: evaluate one expression, browse the documented library, or select by IC. */
@@ -173,6 +176,12 @@ export function buildQlabParams(tool: QlabTool, form: QlabForm): Record<string, 
         side: form.side,
         size: form.size,
       };
+    case "signals":
+      return {
+        mode: "signals",
+        universe: form.universe,
+        signal_horizon: form.signalHorizon,
+      };
     case "avs":
       return {
         mode: "avs",
@@ -229,6 +238,12 @@ export function statusText(status: unknown): string {
       return "Size exceeds displayed depth; only the filled part is priced";
     case "no_depth":
       return "No displayed depth on this side";
+    case "model_unavailable":
+      return "Model gave no score: nothing shown";
+    case "insufficient_history":
+      return "Not enough history to score this symbol";
+    case "model_error":
+      return "The model failed for this symbol: no score";
     default:
       return typeof status === "string" && status
         ? status.replace(/_/g, " ")
@@ -290,3 +305,29 @@ export function labelName(value: string): string {
   if (value === "0") return "Flat (0)";
   return value;
 }
+
+/** A signed model score in [-1, 1] with three decimals and an explicit sign. Null is a dash. */
+export function fmtScore(value: unknown): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "—";
+  return `${value >= 0 ? "+" : ""}${value.toFixed(3)}`;
+}
+
+/** A 95% interval as "[low, high]" with percentages. Missing bounds show a dash. */
+export function fmtInterval(value: unknown): string {
+  if (!Array.isArray(value) || value.length !== 2) return "—";
+  const [lo, hi] = value;
+  if (typeof lo !== "number" || typeof hi !== "number") return "—";
+  if (!Number.isFinite(lo) || !Number.isFinite(hi)) return "—";
+  return `[${(lo * 100).toFixed(1)}%, ${(hi * 100).toFixed(1)}%]`;
+}
+
+/** Age of the newest bar as a compact duration such as "3d 4h" or "12h". Null is a dash. */
+export function fmtAge(seconds: unknown): string {
+  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0) return "—";
+  const hours = Math.floor(seconds / 3600);
+  const days = Math.floor(hours / 24);
+  if (days >= 1) return `${days}d ${hours % 24}h`;
+  if (hours >= 1) return `${hours}h`;
+  return `${Math.max(1, Math.floor(seconds / 60))}m`;
+}
+

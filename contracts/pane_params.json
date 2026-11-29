@@ -684,7 +684,9 @@
     "FCST": {
       "keys": [
         "anomaly_method",
+        "anomaly_threshold",
         "confidence",
+        "decompose_method",
         "granger_lag",
         "granger_with",
         "horizon",
@@ -2184,6 +2186,10 @@
       "why": "params expression not resolvable (ConditionalExpression)"
     },
     {
+      "where": "ui/src/functions/EVALRPT.tsx:326",
+      "why": "params expression not resolvable (Identifier)"
+    },
+    {
       "where": "ui/src/functions/FILES.tsx:178",
       "why": "params expression not resolvable (Identifier)"
     },
@@ -2256,7 +2262,7 @@
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/QLAB.tsx:949",
+      "where": "ui/src/functions/QLAB.tsx:1098",
       "why": "params expression not resolvable (Identifier)"
     },
     {

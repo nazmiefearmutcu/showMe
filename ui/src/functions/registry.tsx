@@ -354,6 +354,9 @@ const OECD = lazy(() => import("./OECD").then((m) => ({ default: m.OECD })));
 // Fincept parity
 const TEYCPane = lazy(() => import("./TEYC").then((m) => ({ default: m.TEYCPane })));
 
+// Fincept parity
+const EVALRPTPane = lazy(() => import("./EVALRPT").then((m) => ({ default: m.EVALRPTPane })));
+
 const PANES: Record<string, PaneComponent> = {
   AGENT: AGENTPane,
   ANR: ANRPane,
@@ -574,6 +577,7 @@ const PANES: Record<string, PaneComponent> = {
   MKT: MKTPane,
   OECD: OECD,
   TEYC: TEYCPane,
+  EVALRPT: EVALRPTPane,
 };
 
 const NATIVE_FUNCTION_ENTRIES: FunctionEntry[] = [
