@@ -8,6 +8,7 @@ Sections Awareness returns as null stay null: this function never supplies a def
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -19,6 +20,7 @@ from showme.engine.data_sources.awareness import (
     awareness_base_url,
     get_awareness_client,
 )
+from showme.engine.data_sources.awareness.sentiment import fetch_positioning, fetch_regime
 
 DEFAULT_HISTORY_DAYS = 90
 MAX_HISTORY_DAYS = 365
@@ -67,6 +69,14 @@ def _has_content(section: Any) -> bool:
     )
 
 
+async def _market_or_reason(client: AwarenessClient) -> tuple[AwarenessResponse | None, str | None]:
+    """The market payload, or the reason Awareness could not provide it."""
+    try:
+        return await client.get("/sentiment/market"), None
+    except AwarenessUnavailable as exc:
+        return None, exc.reason
+
+
 def _social(data: dict[str, Any]) -> dict[str, Any] | None:
     social = data.get("social")
     if not isinstance(social, dict):
@@ -109,10 +119,21 @@ class MSENTFunction(BaseFunction):
                 metadata={"live": False},
             )
 
-        try:
-            response: AwarenessResponse = await self._client().get("/sentiment/market")
-        except AwarenessUnavailable as exc:
-            return self._unavailable(instrument, exc.reason)
+        client = self._client()
+        symbols = params.get("symbols")
+        symbols = str(symbols) if symbols not in (None, "") else None
+        (response, market_error), regime, positioning = await asyncio.gather(
+            _market_or_reason(client),
+            fetch_regime(client),
+            fetch_positioning(client, symbols),
+        )
+        extra_warnings = [
+            f"awareness {name}: {block['reason']}"
+            for name, block in (("regime", regime), ("positioning", positioning))
+            if block["status"] == "provider_unavailable"
+        ]
+        if market_error is not None:
+            return self._unavailable(instrument, market_error, regime=regime, positioning=positioning)
 
         raw = response.data if isinstance(response.data, dict) else {}
         cutoff = datetime.now(timezone.utc) - timedelta(days=history_days)
@@ -136,6 +157,8 @@ class MSENTFunction(BaseFunction):
                 "crypto": crypto,
                 "vix": vix,
                 "social": social,
+                "regime": regime,
+                "positioning": positioning,
                 "sources": raw.get("sources") if isinstance(raw.get("sources"), dict) else {},
                 "history_days": history_days,
                 "meta": {
@@ -146,7 +169,7 @@ class MSENTFunction(BaseFunction):
                 },
             },
             sources=["awareness:sentiment"],
-            warnings=list(dict.fromkeys(response.notes + errors)),
+            warnings=list(dict.fromkeys(response.notes + errors + extra_warnings)),
             metadata={
                 **response.provenance(),
                 "history_days": history_days,
@@ -158,7 +181,14 @@ class MSENTFunction(BaseFunction):
             },
         )
 
-    def _unavailable(self, instrument: Any, reason: str) -> FunctionResult:
+    def _unavailable(
+        self,
+        instrument: Any,
+        reason: str,
+        *,
+        regime: dict[str, Any] | None = None,
+        positioning: dict[str, Any] | None = None,
+    ) -> FunctionResult:
         return FunctionResult(
             code=self.code,
             instrument=instrument,
@@ -171,6 +201,8 @@ class MSENTFunction(BaseFunction):
                 "crypto": None,
                 "vix": None,
                 "social": None,
+                "regime": regime,
+                "positioning": positioning,
                 "meta": {"providers": [], "generated_at": None, "notes": [], "feed_health": None},
             },
             sources=["no_live_source"],

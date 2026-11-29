@@ -1,0 +1,913 @@
+{
+ "regime": {
+  "data": {
+   "market": {
+    "score": 11.2,
+    "label": "extreme fear",
+    "components_used": 2,
+    "components_total": 9,
+    "components": [
+     {
+      "key": "cnn_fng",
+      "label": "CNN Fear & Greed",
+      "indicator": "cnn_fear_greed",
+      "provider": "sent.cnn_fng",
+      "direction": 1,
+      "value": 24.885714,
+      "as_of": "2026-11-27T23:59:59+00:00",
+      "percentile_1y": 14.6,
+      "z_252": -1.1,
+      "score": 14.6,
+      "used": true,
+      "reason": null
+     },
+     {
+      "key": "vix_term",
+      "label": "VIX / VIX3M (term structure)",
+      "indicator": "vix",
+      "provider": "sent.cboe_vix",
+      "direction": -1,
+      "value": 0.99958,
+      "as_of": "2026-11-27T21:15:00+00:00",
+      "percentile_1y": 92.2,
+      "z_252": 2.3,
+      "score": 7.8,
+      "used": true,
+      "reason": null
+     },
+     {
+      "key": "pc_equity",
+      "label": "CBOE equity put/call",
+      "indicator": "cboe.pc.equity",
+      "provider": "sent.cboe_options",
+      "direction": -1,
+      "value": 0.58,
+      "as_of": "2026-11-27T21:15:00+00:00",
+      "percentile_1y": null,
+      "z_252": null,
+      "score": null,
+      "used": false,
+      "reason": "not enough history for a percentile (< 20 observations)"
+     },
+     {
+      "key": "pc_index",
+      "label": "CBOE index put/call",
+      "indicator": "cboe.pc.index",
+      "provider": "sent.cboe_options",
+      "direction": -1,
+      "value": 1.08,
+      "as_of": "2026-11-27T21:15:00+00:00",
+      "percentile_1y": null,
+      "z_252": null,
+      "score": null,
+      "used": false,
+      "reason": "not enough history for a percentile (< 20 observations)"
+     },
+     {
+      "key": "skew",
+      "label": "CBOE SKEW",
+      "indicator": "cboe.skew",
+      "provider": "sent.cboe_options",
+      "direction": -1,
+      "value": null,
+      "as_of": null,
+      "percentile_1y": null,
+      "z_252": null,
+      "score": null,
+      "used": false,
+      "reason": "no data collected"
+     },
+     {
+      "key": "vvix",
+      "label": "VVIX",
+      "indicator": "cboe.vvix",
+      "provider": "sent.cboe_options",
+      "direction": -1,
+      "value": null,
+      "as_of": null,
+      "percentile_1y": null,
+      "z_252": null,
+      "score": null,
+      "used": false,
+      "reason": "no data collected"
+     },
+     {
+      "key": "hy_oas",
+      "label": "US high-yield OAS",
+      "indicator": "fred.BAMLH0A0HYM2",
+      "provider": "sent.macro_risk",
+      "direction": -1,
+      "value": null,
+      "as_of": null,
+      "percentile_1y": null,
+      "z_252": null,
+      "score": null,
+      "used": false,
+      "reason": "no data collected"
+     },
+     {
+      "key": "nfci",
+      "label": "Chicago Fed NFCI",
+      "indicator": "fred.NFCI",
+      "provider": "sent.macro_risk",
+      "direction": -1,
+      "value": null,
+      "as_of": null,
+      "percentile_1y": null,
+      "z_252": null,
+      "score": null,
+      "used": false,
+      "reason": "no data collected"
+     },
+     {
+      "key": "stlfsi",
+      "label": "St. Louis Fed stress index",
+      "indicator": "fred.STLFSI4",
+      "provider": "sent.macro_risk",
+      "direction": -1,
+      "value": null,
+      "as_of": null,
+      "percentile_1y": null,
+      "z_252": null,
+      "score": null,
+      "used": false,
+      "reason": "no data collected"
+     }
+    ],
+    "method": "mean of sign-aligned 1-year percentiles of fresh components (0 = extreme fear, 100 = extreme greed)"
+   },
+   "crypto": {
+    "BTC": {
+     "score": 54.2,
+     "label": "neutral",
+     "components_used": 5,
+     "components_total": 6,
+     "components": [
+      {
+       "key": "crypto_fng",
+       "label": "Crypto Fear & Greed",
+       "indicator": "crypto_fear_greed",
+       "provider": "sent.crypto_fng",
+       "direction": 1,
+       "value": 10.0,
+       "as_of": "2026-11-28T00:00:00+00:00",
+       "percentile_1y": 2.5,
+       "z_252": -1.68,
+       "score": 2.5,
+       "used": true,
+       "reason": null
+      },
+      {
+       "key": "funding",
+       "label": "BTC funding (Binance)",
+       "indicator": "deriv.funding:BTC.binance",
+       "provider": "sent.crypto_derivs",
+       "direction": 1,
+       "value": 6.4e-05,
+       "as_of": "2026-11-28T23:50:02+00:00",
+       "percentile_1y": 53.0,
+       "z_252": 0.04,
+       "score": 53.0,
+       "used": true,
+       "reason": null
+      },
+      {
+       "key": "lsr_global",
+       "label": "BTC global long/short (Binance)",
+       "indicator": "deriv.lsr_global:BTC.binance",
+       "provider": "sent.crypto_derivs",
+       "direction": 1,
+       "value": 3.0209,
+       "as_of": "2026-11-28T23:00:00+00:00",
+       "percentile_1y": 91.5,
+       "z_252": 1.2,
+       "score": 91.5,
+       "used": true,
+       "reason": null
+      },
+      {
+       "key": "taker",
+       "label": "BTC taker buy/sell (Binance)",
+       "indicator": "deriv.taker:BTC.binance",
+       "provider": "sent.crypto_derivs",
+       "direction": 1,
+       "value": 1.4306,
+       "as_of": "2026-11-28T22:00:00+00:00",
+       "percentile_1y": 98.2,
+       "z_252": 2.81,
+       "score": 98.2,
+       "used": true,
+       "reason": null
+      },
+      {
+       "key": "dvol",
+       "label": "BTC implied vol (Deribit DVOL)",
+       "indicator": "deriv.dvol:BTC.deribit",
+       "provider": "sent.crypto_derivs",
+       "direction": -1,
+       "value": 54.39,
+       "as_of": "2026-11-28T23:00:00+00:00",
+       "percentile_1y": 74.0,
+       "z_252": 0.91,
+       "score": 26.0,
+       "used": true,
+       "reason": null
+      },
+      {
+       "key": "pc_oi",
+       "label": "BTC options put/call OI (Deribit)",
+       "indicator": "deriv.pc_oi:BTC.deribit",
+       "provider": "sent.crypto_derivs",
+       "direction": -1,
+       "value": 0.810152,
+       "as_of": "2026-11-28T23:00:00+00:00",
+       "percentile_1y": null,
+       "z_252": null,
+       "score": null,
+       "used": false,
+       "reason": "not enough history for a percentile (< 20 observations)"
+      }
+     ],
+     "method": "mean of sign-aligned 1-year percentiles of fresh components (0 = extreme fear, 100 = extreme greed)"
+    },
+    "ETH": {
+     "score": 62.3,
+     "label": "greed",
+     "components_used": 5,
+     "components_total": 6,
+     "components": [
+      {
+       "key": "crypto_fng",
+       "label": "Crypto Fear & Greed",
+       "indicator": "crypto_fear_greed",
+       "provider": "sent.crypto_fng",
+       "direction": 1,
+       "value": 10.0,
+       "as_of": "2026-11-28T00:00:00+00:00",
+       "percentile_1y": 2.5,
+       "z_252": -1.68,
+       "score": 2.5,
+       "used": true,
+       "reason": null
+      },
+      {
+       "key": "funding",
+       "label": "ETH funding (Binance)",
+       "indicator": "deriv.funding:ETH.binance",
+       "provider": "sent.crypto_derivs",
+       "direction": 1,
+       "value": 8e-05,
+       "as_of": "2026-11-28T23:50:11+00:00",
+       "percentile_1y": 79.7,
+       "z_252": 0.85,
+       "score": 79.7,
+       "used": true,
+       "reason": null
+      },
+      {
+       "key": "lsr_global",
+       "label": "ETH global long/short (Binance)",
+       "indicator": "deriv.lsr_global:ETH.binance",
+       "provider": "sent.crypto_derivs",
+       "direction": 1,
+       "value": 2.6738,
+       "as_of": "2026-11-28T23:00:00+00:00",
+       "percentile_1y": 93.2,
+       "z_252": 1.53,
+       "score": 93.2,
+       "used": true,
+       "reason": null
+      },
+      {
+       "key": "taker",
+       "label": "ETH taker buy/sell (Binance)",
+       "indicator": "deriv.taker:ETH.binance",
+       "provider": "sent.crypto_derivs",
+       "direction": 1,
+       "value": 1.3033,
+       "as_of": "2026-11-28T22:00:00+00:00",
+       "percentile_1y": 93.8,
+       "z_252": 1.69,
+       "score": 93.8,
+       "used": true,
+       "reason": null
+      },
+      {
+       "key": "dvol",
+       "label": "ETH implied vol (Deribit DVOL)",
+       "indicator": "deriv.dvol:ETH.deribit",
+       "provider": "sent.crypto_derivs",
+       "direction": -1,
+       "value": 66.3,
+       "as_of": "2026-11-28T23:00:00+00:00",
+       "percentile_1y": 57.7,
+       "z_252": 0.27,
+       "score": 42.3,
+       "used": true,
+       "reason": null
+      },
+      {
+       "key": "pc_oi",
+       "label": "ETH options put/call OI (Deribit)",
+       "indicator": "deriv.pc_oi:ETH.deribit",
+       "provider": "sent.crypto_derivs",
+       "direction": -1,
+       "value": 0.648498,
+       "as_of": "2026-11-28T23:00:00+00:00",
+       "percentile_1y": null,
+       "z_252": null,
+       "score": null,
+       "used": false,
+       "reason": "not enough history for a percentile (< 20 observations)"
+      }
+     ],
+     "method": "mean of sign-aligned 1-year percentiles of fresh components (0 = extreme fear, 100 = extreme greed)"
+    }
+   }
+  },
+  "meta": {
+   "generated_at": "2026-11-28T23:50:32.770058+00:00",
+   "count": null,
+   "providers": [
+    {
+     "provider": "sent.cboe_options",
+     "status": "never",
+     "last_ok_at": null,
+     "last_error": null,
+     "items_last_ok": 0
+    },
+    {
+     "provider": "sent.cboe_vix",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T20:51:24.724945+00:00",
+     "last_error": null,
+     "items_last_ok": 1200
+    },
+    {
+     "provider": "sent.cnn_fng",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T23:22:35.298633+00:00",
+     "last_error": null,
+     "items_last_ok": 2012
+    },
+    {
+     "provider": "sent.crypto_derivs",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T23:50:27.756123+00:00",
+     "last_error": null,
+     "items_last_ok": 4543
+    },
+    {
+     "provider": "sent.crypto_fng",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T22:51:43.302309+00:00",
+     "last_error": null,
+     "items_last_ok": 60
+    },
+    {
+     "provider": "sent.macro_risk",
+     "status": "never",
+     "last_ok_at": null,
+     "last_error": null,
+     "items_last_ok": 0
+    }
+   ],
+   "filters": {},
+   "notes": [
+    "only 2 fresh market components; the index is indicative",
+    "providers not collected yet: sent.cboe_options, sent.macro_risk"
+   ]
+  }
+ },
+ "positioning": {
+  "data": {
+   "cot": [
+    {
+     "market": "6A",
+     "net": 37980.0,
+     "net_pct_oi": 10.147456055744215,
+     "percentile_3y": 74.5,
+     "report_date": "2026-11-17",
+     "group": "lev_money",
+     "report": "tff",
+     "provider": "sent.cftc_cot"
+    },
+    {
+     "market": "6B",
+     "net": 28790.0,
+     "net_pct_oi": 12.329817258318023,
+     "percentile_3y": 38.4,
+     "report_date": "2026-11-17",
+     "group": "lev_money",
+     "report": "tff",
+     "provider": "sent.cftc_cot"
+    },
+    {
+     "market": "6C",
+     "net": -72118.0,
+     "net_pct_oi": -20.134231935363193,
+     "percentile_3y": 28.1,
+     "report_date": "2026-11-17",
+     "group": "lev_money",
+     "report": "tff",
+     "provider": "sent.cftc_cot"
+    },
+    {
+     "market": "6E",
+     "net": -76587.0,
+     "net_pct_oi": -8.843437655883385,
+     "percentile_3y": 1.0,
+     "report_date": "2026-11-17",
+     "group": "lev_money",
+     "report": "tff",
+     "provider": "sent.cftc_cot"
+    }
+   ],
+   "put_call": [
+    {
+     "id": "equity",
+     "value": 0.58,
+     "as_of": "2026-11-27T21:15:00+00:00",
+     "meta": {},
+     "provider": "cboe"
+    },
+    {
+     "id": "etp",
+     "value": 0.81,
+     "as_of": "2026-11-27T21:15:00+00:00",
+     "meta": {},
+     "provider": "cboe"
+    },
+    {
+     "id": "index",
+     "value": 1.08,
+     "as_of": "2026-11-27T21:15:00+00:00",
+     "meta": {},
+     "provider": "cboe"
+    },
+    {
+     "id": "spx",
+     "value": 1.09,
+     "as_of": "2026-11-27T21:15:00+00:00",
+     "meta": {},
+     "provider": "cboe"
+    }
+   ],
+   "short_volume": [
+    {
+     "symbol": "NVDA",
+     "ratio": 0.3161,
+     "mean_20d": 0.3146,
+     "z": null,
+     "as_of": "2026-11-27T21:00:00+00:00",
+     "provider": "sent.finra_shvol"
+    },
+    {
+     "symbol": "SPY",
+     "ratio": 0.5084,
+     "mean_20d": 0.5106,
+     "z": null,
+     "as_of": "2026-11-27T21:00:00+00:00",
+     "provider": "sent.finra_shvol"
+    }
+   ],
+   "crypto_derivatives": [
+    {
+     "id": "dvol:BTC.deribit",
+     "value": 54.39,
+     "as_of": "2026-11-28T23:00:00+00:00",
+     "meta": {
+      "open": 54.35,
+      "high": 54.4,
+      "low": 54.27
+     },
+     "provider": "deribit"
+    },
+    {
+     "id": "dvol:ETH.deribit",
+     "value": 66.3,
+     "as_of": "2026-11-28T23:00:00+00:00",
+     "meta": {
+      "open": 66.34,
+      "high": 66.34,
+      "low": 66.25
+     },
+     "provider": "deribit"
+    },
+    {
+     "id": "funding:BTC.binance",
+     "value": 6.36e-05,
+     "as_of": "2026-11-28T23:50:02+00:00",
+     "meta": {
+      "mark_price": 59337.0,
+      "index_price": 59365.17608696,
+      "next_funding_time": "2026-11-29T00:00:00+00:00"
+     },
+     "provider": "binance"
+    },
+    {
+     "id": "funding:BTC.bybit",
+     "value": -1.516e-05,
+     "as_of": "2026-11-28T16:00:00+00:00",
+     "meta": {},
+     "provider": "bybit"
+    }
+   ]
+  },
+  "meta": {
+   "generated_at": "2026-11-28T23:50:35.652928+00:00",
+   "count": null,
+   "providers": [
+    {
+     "provider": "sent.cftc_cot",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T23:50:03.104780+00:00",
+     "last_error": null,
+     "items_last_ok": 5580
+    },
+    {
+     "provider": "sent.cboe_options",
+     "status": "never",
+     "last_ok_at": null,
+     "last_error": null,
+     "items_last_ok": 0
+    },
+    {
+     "provider": "sent.finra_shvol",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T23:50:24.728487+00:00",
+     "last_error": null,
+     "items_last_ok": 10302
+    },
+    {
+     "provider": "sent.crypto_derivs",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T23:50:27.756123+00:00",
+     "last_error": null,
+     "items_last_ok": 4543
+    }
+   ],
+   "filters": {},
+   "notes": [
+    "providers not collected yet: sent.cboe_options"
+   ]
+  }
+ },
+ "symbol": {
+  "data": {
+   "symbol": "NVDA",
+   "variants": [
+    "NVDA"
+   ],
+   "as_of": "2026-11-28T23:50:33.497261+00:00",
+   "composite": {
+    "score": -0.143,
+    "label": "neutral",
+    "used": [
+     "news",
+     "social"
+    ],
+    "method": "mean of available directional signals in [-1, 1]"
+   },
+   "sections": {
+    "news": {
+     "entity_id": "NVDA",
+     "window_start": "2026-11-21T23:50:33.497261+00:00",
+     "window_end": "2026-11-28T23:50:33.497261+00:00",
+     "bucket": "1d",
+     "count": 89,
+     "mean": -0.23461199459886817,
+     "weighted_mean": -0.285519883387475,
+     "positive_share": 0.21348314606741572,
+     "negative_share": 0.4943820224719101,
+     "momentum_z": 0.49660806124887824,
+     "dispersion": 0.6157142605876356,
+     "latest_at": "2026-11-28T20:05:02+00:00",
+     "publishers": 27,
+     "available": true,
+     "low_sample": false,
+     "signal": -0.286,
+     "headlines": [
+      {
+       "id": "56b8431e4af6b35084c9c0f2c6d4bc88",
+       "title": "A New Figure Emerges in the Nvidia Chip-Smuggling Saga",
+       "publisher_name": "The Wall Street Journal",
+       "url": "https://news.google.com/rss/articles/CBMilwFBVV95cUxQUlhNXzR5WjJQLVh5WHE1dW1mdFE4MmZreUtrNHRhOVh1NEd5d2p5cjNkSlZRYzY0eU9wZUlfNms4NXM2Z1VnUDdUdnZkR20tekRUX1B4Mm01ZEJTVmFyMWdEdnFjVWFiMkFNZm5tTWtPVmJZV3ktMmdjQjdKQWY0blA1V210MGl3Q0ExTnRsZHpiakQyNWEw?oc=5",
+       "published_at": "2026-11-28T18:04:34+00:00",
+       "substance": null,
+       "sentiment": {
+        "label": "neutral",
+        "score": 0.037997886538505554,
+        "confidence": 0.7974256277084351,
+        "model": "finbert:ProsusAI/finbert"
+       }
+      },
+      {
+       "id": "e3ac53d4adb9baf32056c24fdd3b55e0",
+       "title": "AI Usage Is Soaring But Spending Has Stalled. Here's What It Means",
+       "publisher_name": "Decrypt",
+       "url": "https://decrypt.co/384204/ai-usage-soaring-spending-stalled-openrouter",
+       "published_at": "2026-11-28T18:01:02+00:00",
+       "substance": null,
+       "sentiment": {
+        "label": "negative",
+        "score": -0.6122996360063553,
+        "confidence": 0.7451821565628052,
+        "model": "finbert:ProsusAI/finbert"
+       }
+      }
+     ],
+     "provider": "news.feeds"
+    },
+    "social": {
+     "available": true,
+     "wsb": {
+      "score": 0.0,
+      "comments": 74,
+      "sentiment": null,
+      "as_of": "2026-11-27T00:00:00+00:00",
+      "provider": "sent.tradestie"
+     },
+     "apewisdom": {
+      "rank": 1,
+      "mentions": 76,
+      "mentions_24h_ago": 343,
+      "as_of": "2026-11-28T23:00:00+00:00",
+      "provider": "sent.apewisdom"
+     },
+     "signal": 0.0
+    },
+    "short_volume": {
+     "available": true,
+     "ratio": 0.3161,
+     "mean_20d": 0.3146,
+     "z": null,
+     "as_of": "2026-11-27T21:00:00+00:00",
+     "provider": "sent.finra_shvol",
+     "signal": null
+    },
+    "insider": {
+     "available": false,
+     "reason": "no open-market Form 4 transactions in 90 days (or symbol not tracked)"
+    },
+    "attention": {
+     "available": true,
+     "views_7d_avg": 39413.0,
+     "z": 27.64,
+     "as_of": "2026-11-27T00:00:00+00:00",
+     "provider": "sent.wiki_attention",
+     "signal": null
+    }
+   },
+   "available_sections": 4
+  },
+  "meta": {
+   "generated_at": "2026-11-28T23:50:33.796225+00:00",
+   "count": null,
+   "providers": [
+    {
+     "provider": "news.feeds",
+     "status": "degraded",
+     "last_ok_at": "2026-11-28T23:47:28.776027+00:00",
+     "last_error": "TimeoutError: ",
+     "items_last_ok": 0
+    },
+    {
+     "provider": "news.gnews",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T23:39:29.161765+00:00",
+     "last_error": null,
+     "items_last_ok": 1
+    },
+    {
+     "provider": "sent.tradestie",
+     "status": "never",
+     "last_ok_at": null,
+     "last_error": null,
+     "items_last_ok": 0
+    },
+    {
+     "provider": "sent.stocktwits",
+     "status": "never",
+     "last_ok_at": null,
+     "last_error": null,
+     "items_last_ok": 0
+    },
+    {
+     "provider": "sent.apewisdom",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T23:23:07.484563+00:00",
+     "last_error": null,
+     "items_last_ok": 300
+    },
+    {
+     "provider": "sent.finra_shvol",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T23:50:24.728487+00:00",
+     "last_error": null,
+     "items_last_ok": 10302
+    },
+    {
+     "provider": "sent.insider_form4",
+     "status": "never",
+     "last_ok_at": null,
+     "last_error": null,
+     "items_last_ok": 0
+    },
+    {
+     "provider": "sent.crypto_derivs",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T23:50:27.756123+00:00",
+     "last_error": null,
+     "items_last_ok": 4543
+    },
+    {
+     "provider": "sent.wiki_attention",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T23:50:23.636706+00:00",
+     "last_error": null,
+     "items_last_ok": 1560
+    }
+   ],
+   "filters": {},
+   "notes": [
+    "insider: no open-market Form 4 transactions in 90 days (or symbol not tracked)",
+    "stale or failing providers: news.feeds",
+    "providers not collected yet: sent.tradestie, sent.stocktwits, sent.insider_form4"
+   ]
+  }
+ },
+ "social": {
+  "data": {
+   "symbols": [
+    {
+     "symbol": "AAPL",
+     "wsb": {
+      "score": 0.084,
+      "comments": 7,
+      "sentiment": "Bullish",
+      "as_of": "2026-11-27T00:00:00+00:00",
+      "provider": "sent.tradestie"
+     },
+     "apewisdom": {
+      "rank": 14,
+      "mentions": 13,
+      "mentions_24h_ago": 21,
+      "as_of": "2026-11-28T23:00:00+00:00",
+      "provider": "sent.apewisdom"
+     },
+     "signal": 0.168
+    },
+    {
+     "symbol": "BTC",
+     "apewisdom": {
+      "rank": 1,
+      "mentions": 134,
+      "mentions_24h_ago": 133,
+      "as_of": "2026-11-28T23:00:00+00:00",
+      "provider": "sent.apewisdom"
+     },
+     "signal": null
+    },
+    {
+     "symbol": "META",
+     "wsb": {
+      "score": 0.0,
+      "comments": 1,
+      "sentiment": null,
+      "as_of": "2026-11-26T00:00:00+00:00",
+      "provider": "sent.tradestie"
+     },
+     "signal": 0.0
+    },
+    {
+     "symbol": "MSFT",
+     "wsb": {
+      "score": -0.102,
+      "comments": 8,
+      "sentiment": "Bearish",
+      "as_of": "2026-11-27T00:00:00+00:00",
+      "provider": "sent.tradestie"
+     },
+     "apewisdom": {
+      "rank": 40,
+      "mentions": 5,
+      "mentions_24h_ago": 25,
+      "as_of": "2026-11-28T23:00:00+00:00",
+      "provider": "sent.apewisdom"
+     },
+     "signal": -0.204
+    },
+    {
+     "symbol": "NVDA",
+     "wsb": {
+      "score": 0.0,
+      "comments": 74,
+      "sentiment": null,
+      "as_of": "2026-11-27T00:00:00+00:00",
+      "provider": "sent.tradestie"
+     },
+     "apewisdom": {
+      "rank": 1,
+      "mentions": 76,
+      "mentions_24h_ago": 343,
+      "as_of": "2026-11-28T23:00:00+00:00",
+      "provider": "sent.apewisdom"
+     },
+     "signal": 0.0
+    }
+   ],
+   "stocks": [
+    {
+     "ticker": "NVDA",
+     "name": "NVIDIA",
+     "rank": 1,
+     "mentions": 76,
+     "upvotes": 289,
+     "mentions_24h_ago": 343,
+     "mention_change_pct": -77.8,
+     "rank_change": 0,
+     "as_of": "2026-11-28T23:00:00+00:00"
+    },
+    {
+     "ticker": "SPY",
+     "name": "SPDR S&P 500 ETF Trust",
+     "rank": 2,
+     "mentions": 70,
+     "upvotes": 1177,
+     "mentions_24h_ago": 206,
+     "mention_change_pct": -66.0,
+     "rank_change": 0,
+     "as_of": "2026-11-28T23:00:00+00:00"
+    }
+   ],
+   "crypto": [
+    {
+     "ticker": "BTC",
+     "name": "Bitcoin",
+     "rank": 1,
+     "mentions": 134,
+     "upvotes": 515,
+     "mentions_24h_ago": 133,
+     "mention_change_pct": 0.8,
+     "rank_change": 0,
+     "as_of": "2026-11-28T23:00:00+00:00"
+    },
+    {
+     "ticker": "ETH",
+     "name": "Ethereum",
+     "rank": 2,
+     "mentions": 37,
+     "upvotes": 114,
+     "mentions_24h_ago": 27,
+     "mention_change_pct": 37.0,
+     "rank_change": 0,
+     "as_of": "2026-11-28T23:00:00+00:00"
+    }
+   ],
+   "reddit_24h": {
+    "posts": 0,
+    "top_symbols": []
+   }
+  },
+  "meta": {
+   "generated_at": "2026-11-28T23:50:37.235020+00:00",
+   "count": null,
+   "providers": [
+    {
+     "provider": "sent.apewisdom",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T23:23:07.484563+00:00",
+     "last_error": null,
+     "items_last_ok": 300
+    },
+    {
+     "provider": "sent.tradestie",
+     "status": "never",
+     "last_ok_at": null,
+     "last_error": null,
+     "items_last_ok": 0
+    },
+    {
+     "provider": "sent.stocktwits",
+     "status": "never",
+     "last_ok_at": null,
+     "last_error": null,
+     "items_last_ok": 0
+    },
+    {
+     "provider": "news.feeds",
+     "status": "degraded",
+     "last_ok_at": "2026-11-28T23:47:28.776027+00:00",
+     "last_error": "TimeoutError: ",
+     "items_last_ok": 0
+    }
+   ],
+   "filters": {},
+   "notes": [
+    "stale or failing providers: news.feeds",
+    "providers not collected yet: sent.tradestie, sent.stocktwits"
+   ]
+  }
+ }
+}

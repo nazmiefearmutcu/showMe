@@ -139,10 +139,17 @@ def build_social_chip(
     wsb = entry.get("wsb")
     if isinstance(wsb, dict):
         comments = _finite(wsb.get("comments"))
+        # Awareness v2 sends wsb.sentiment as a label ("Bullish"/"Bearish") and the signed
+        # polarity in wsb.score (in [-1, 1]). The label confirms the score; a null label with
+        # score 0.0 means no provider polarity, so it is not used.
+        label = wsb.get("sentiment").strip() if isinstance(wsb.get("sentiment"), str) and wsb.get("sentiment").strip() else None
         score = _finite(wsb.get("sentiment"))
+        if score is None and label is not None:
+            score = _finite(wsb.get("score"))
         providers["wsb"] = {
             "comments": comments,
             "sentiment": score,
+            "label": label,
             "score": _finite(wsb.get("score")),
         }
         if score is not None and -1.0 <= score <= 1.0 and (comments is None or comments >= MIN_SAMPLE_FOR_VERDICT):
@@ -171,10 +178,15 @@ def build_social_chip(
     if isinstance(apewisdom, dict):
         rank = apewisdom.get("rank")
         mentions = apewisdom.get("mentions")
+        # v2 rows carry mentions_24h_ago instead of a change; the change is derived from those two counts.
+        prior = _finite(apewisdom.get("mentions_24h_ago"))
+        change = apewisdom.get("change_24h")
+        if change is None and _finite(mentions) is not None and prior:
+            change = round((float(mentions) - prior) / prior * 100.0, 1)
         providers["apewisdom"] = {
             "rank": rank,
             "mentions": mentions,
-            "change_24h": apewisdom.get("change_24h"),
+            "change_24h": change,
         }
         if apewisdom.get("rank_change") is not None:
             providers["apewisdom"]["rank_change"] = apewisdom["rank_change"]
@@ -183,7 +195,7 @@ def build_social_chip(
         rank, mentions = inner.get("rank"), inner.get("mentions")
         providers["apewisdom"] = dict(inner)
 
-    as_of = entry.get("as_of")
+    as_of = entry.get("as_of") or (apewisdom.get("as_of") if isinstance(apewisdom, dict) else None)
     score = round(sum(polarities) / len(polarities), 3) if polarities else None
     mood = _mood(score) if score is not None else "unavailable"
     confidence = round(min(1.0, sample / CONFIDENCE_FULL_AT), 3) if polarities else 0.0
