@@ -8,7 +8,7 @@
  * owning pane. useFunction and palette-actions are mocked; no network.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 const { byKey, calls, openFunctionTarget } = vi.hoisted(() => ({
   byKey: {} as Record<string, { state: string; data?: unknown; error?: Error | null }>,
@@ -264,5 +264,51 @@ describe("back navigation", () => {
     render(<SURFPane code="SURF" />);
     fireEvent.click(screen.getByRole("button", { name: "All surfaces" }));
     expect(screen.getByTestId("surf-catalogue")).toBeTruthy();
+  });
+});
+
+describe("user CSV", () => {
+  it("lists the lines it did not import, with their line numbers", async () => {
+    byKey.custom_csv = {
+      state: "ok",
+      data: {
+        data: {
+          status: "ok",
+          surface: "custom_csv",
+          title: "Your CSV surface (USER CSV)",
+          unit: "",
+          surface_grid: {
+            x: [0],
+            y: [0],
+            x_labels: ["100"],
+            y_labels: ["30"],
+            z: [[0.2]],
+          },
+          missing: [],
+          lineage: {
+            sources: ["user_csv"],
+            source_label: "USER CSV (imported, not market data)",
+            as_of: null,
+            rows: 1,
+            cells: 1,
+            fetch_log: [],
+          },
+          summary: { source_mode: "computed", as_of: null, points: 1, cells: 1 },
+          errors: [{ line: 3, message: "z is not a finite number: 'abc'." }],
+        },
+      },
+    };
+    localStorage.setItem("showme.surf.surface", "custom_csv");
+    render(<SURFPane code="SURF" />);
+    const input = screen.getByLabelText("Choose CSV") as HTMLInputElement;
+    const file = new File(["strike,dte,iv\n100,30,0.2\n100,60,abc\n"], "smile.csv", {
+      type: "text/csv",
+    });
+    fireEvent.change(input, { target: { files: [file] } });
+    await waitFor(() =>
+      expect(screen.getByRole("note", { name: "CSV lines not imported" })).toBeTruthy(),
+    );
+    expect(screen.getByText(/Line 3: z is not a finite number/)).toBeTruthy();
+    expect(screen.getByText(/smile\.csv/)).toBeTruthy();
   });
 });

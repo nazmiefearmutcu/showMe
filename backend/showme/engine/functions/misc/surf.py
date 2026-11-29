@@ -42,6 +42,7 @@ from showme.engine.functions.misc import _surf_math as m
 DEFAULT_SURFACE = "catalogue"
 DEFAULT_DAYS = 756
 DEFAULT_TIMEOUT = 12.0
+_FETCH_CONCURRENCY = 4
 
 # FRED ICE BofA US corporate option-adjusted spread (percent), by rating.
 OAS_SERIES: dict[str, str] = {
@@ -130,7 +131,7 @@ _METHOD = {
     "fx_forward_points": "Covered interest parity with money-market ACT/360 for 3M: F = S x (1 + r_quote x t) / (1 + r_base x t); points = (F - S) / pip. Rates are the latest value no older than 45 days.",
     "basket_var": "Equal-weight daily basket. Historical: quantile of overlapping h-day compounded returns. Parametric: normal approximation. Loss shown as a positive percent of value.",
     "rolling_beta": "OLS beta = cov(asset, benchmark) / var(benchmark) over each trailing window of daily returns.",
-    "rolling_drawdown": "Worst peak-to-trough fall ending inside each trailing window of adjusted closes (dividends and splits applied).",
+    "rolling_drawdown": "Worst peak-to-trough fall ending inside each trailing window, measured on the equal-weight daily-rebalanced basket index built from adjusted closes (dividends and splits applied).",
     "pca": "Eigen-decomposition of the correlation matrix of complete-case daily returns.",
     "stress_pnl": "P&L = position value x beta x benchmark move. Betas from the lookback regression; a position without a beta is a gap.",
     "custom_csv": "User-supplied grid, validated per line. Shown as USER CSV, never as market data.",
@@ -349,6 +350,10 @@ class SURFFunction(BaseFunction):
             "field_dictionary": _FIELDS,
             "next_actions": ["Gaps are missing observations; they are not zeros."] if missing else [],
         }
+        # Top-level as_of and points mirror summary so the card slots and the
+        # pane header read the same observation time as the lineage block.
+        payload["as_of"] = as_of
+        payload["points"] = finite
         if extra:
             payload.update(extra)
         if not finite:
@@ -384,16 +389,33 @@ class SURFFunction(BaseFunction):
         return {name: values for name, values in results if values}
 
     async def _fetch_closes(self, symbols: list[str], days: int, timeout: float, log: list[dict[str, Any]]) -> dict[str, pd.Series]:
-        began = time.perf_counter()
-        try:
-            series = await asyncio.to_thread(download_closes, symbols, days, timeout)
-        except Exception as exc:  # noqa: BLE001
-            series, err = {}, type(exc).__name__
-        else:
-            err = None
-        for sym in symbols:
+        """Fetch each symbol on its own (bounded concurrency) with its own timing.
+
+        One symbol per download keeps the fetch log honest: every row carries
+        the time that symbol took, and a slow or failed symbol cannot hide
+        the others.
+        """
+        gate = asyncio.Semaphore(_FETCH_CONCURRENCY)
+
+        async def one(sym: str) -> tuple[str, pd.Series | None, float, str | None]:
+            began = time.perf_counter()
+            async with gate:
+                try:
+                    got = await asyncio.to_thread(download_closes, [sym], days, timeout)
+                    err = None
+                except Exception as exc:  # noqa: BLE001
+                    got, err = {}, type(exc).__name__
+            ms = round((time.perf_counter() - began) * 1000, 1)
+            return sym, (got.get(sym) if isinstance(got, dict) else None), ms, err
+
+        results = await asyncio.gather(*(one(s) for s in symbols))
+        series: dict[str, pd.Series] = {}
+        for sym, found, _ms, _err in results:
+            if found is not None and len(found):
+                series[sym] = found
+        for sym, found, ms, err in results:
             log.append({"source": "yfinance", "target": sym, "ok": sym in series,
-                        "rows": int(len(series.get(sym, []))), "ms": round((time.perf_counter() - began) * 1000, 1),
+                        "rows": int(len(series[sym])) if sym in series else 0, "ms": ms,
                         "error": None if sym in series else (err or "no data")})
         return series
 
@@ -617,7 +639,7 @@ class SURFFunction(BaseFunction):
         return self._ok("rolling_drawdown", "Rolling worst drawdown (%, window x date)", "%", result["surface"],
                         sources=["yfinance"], as_of=dates[-1] if dates else None, missing=missing, fetch_log=log,
                         warnings=[], extra={"worst": result["worst"], "basket": symbols,
-                                            "price_basis": "adjusted closes (dividends and splits applied)"},
+                                            "price_basis": "equal-weight daily-rebalanced basket index from adjusted closes (dividends and splits applied)"},
                         source_label="Yahoo adjusted daily history (keyless)")
 
     async def _pca(self, params: dict[str, Any], timeout: float) -> FunctionResult:
@@ -635,7 +657,7 @@ class SURFFunction(BaseFunction):
         loadings = {a: {c: result["loadings"][i][j] for j, c in enumerate(comps)} for i, a in enumerate(assets)}
         surface = m.grid(comps, assets, loadings)
         return self._ok("pca", "Basket PCA: loadings by asset and component", "loading", surface,
-                        sources=["yfinance"], as_of=None, missing=missing, fetch_log=log, warnings=[],
+                        sources=["yfinance"], as_of=str(rets.index[-1].date()), missing=missing, fetch_log=log, warnings=[],
                         extra={"explained": result["explained"], "cumulative": result["cumulative"],
                                "observations": result["observations"], "assets": assets, "components": comps},
                         source_label="Yahoo daily history (keyless)")

@@ -348,3 +348,31 @@ def test_provider_exception_becomes_provider_unavailable(monkeypatch):
     monkeypatch.setattr(surf_mod, "download_closes", boom)
     result = _run(surface="realised_vol", root="CL")
     assert result.data["status"] == "provider_unavailable"
+
+
+def test_pca_reports_the_as_of_date_of_its_returns(fake_download):
+    base = _closes(300, seed=6)
+    fake_download({"A": base, "B": base * 1.01, "C": _closes(300, seed=7)})
+    payload = _run(surface="pca", symbols="A,B,C").data
+    assert payload["lineage"]["as_of"] == str(base.index[-1].date())
+
+
+def test_each_symbol_is_fetched_alone_with_its_own_log_row(fake_download):
+    base = _closes(120, seed=3)
+    downloader = fake_download({"A": base, "B": base * 1.02})
+    payload = _run(surface="pca", symbols="A,B,ZZZ").data
+    # One download per symbol, so each log row times only its own fetch.
+    assert sorted(call[0] for call in downloader.calls) == ["A", "B", "ZZZ"]
+    log = {row["target"]: row for row in payload["lineage"]["fetch_log"]}
+    assert set(log) == {"A", "B", "ZZZ"}
+    assert log["A"]["ok"] is True and log["A"]["rows"] == len(base)
+    assert log["ZZZ"]["ok"] is False and log["ZZZ"]["rows"] == 0
+    assert log["ZZZ"]["error"] == "no data"
+
+
+def test_payload_mirrors_as_of_and_points_at_top_level(fake_download):
+    base = _closes(300, seed=6)
+    fake_download({"A": base, "B": base * 1.01, "C": _closes(300, seed=7)})
+    payload = _run(surface="pca", symbols="A,B,C").data
+    assert payload["as_of"] == payload["lineage"]["as_of"]
+    assert payload["points"] == payload["lineage"]["rows"]

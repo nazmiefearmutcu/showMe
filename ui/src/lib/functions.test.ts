@@ -70,6 +70,23 @@ describe("runFunction", () => {
     expect(body).toEqual({ symbol_shocks: { BTCUSDT: -0.5 } });
   });
 
+  it("uses POST when a string param is too long for a query string", async () => {
+    mockHealth();
+    (globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => successPayload,
+    } as unknown as Response);
+    const csv = `x,y,z\n${"1,1,0.2\n".repeat(400)}`;
+    await runFunction("SURF", { params: { surface: "custom_csv", csv_text: csv } });
+    const call = functionFetchCall();
+    expect(call[1]?.method).toBe("POST");
+    expect(JSON.parse(call[1]?.body as string)).toEqual({
+      surface: "custom_csv",
+      csv_text: csv,
+    });
+  });
+
   it("fills elapsed_ms when the backend leaves it empty", async () => {
     mockHealth();
     (globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({

@@ -245,3 +245,12 @@ def test_csv_import_empty_is_input_error():
 def test_grid_cell_count_counts_gaps():
     surface = m.grid(["a", "b"], ["r"], {"r": {"a": 1.0, "b": None}})
     assert m.cell_count(surface) == (1, 2)
+
+
+def test_csv_with_utf8_bom_header_is_still_validated():
+    # Excel's UTF-8 export prefixes the first header with a byte-order mark.
+    text = "﻿strike,dte,iv\n100,30,0.20\n110,30,0.22\n"
+    parsed = m.parse_surface_csv(text)
+    assert parsed["status"] == "ok"
+    assert parsed["surface"]["x_labels"] == ["100", "110"]
+    assert parsed["errors"] == []

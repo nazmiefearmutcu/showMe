@@ -505,7 +505,9 @@ def parse_surface_csv(text: str) -> dict[str, Any]:
     is coerced to zero.
     """
     result: dict[str, Any] = {"status": "ok", "errors": [], "surface": None, "preview": [], "rows": 0}
-    lines = [line for line in (text or "").splitlines() if line.strip()]
+    # Excel writes a UTF-8 byte-order mark; without stripping it the first
+    # header name is "﻿x" and the x column is reported as missing.
+    lines = [line for line in (text or "").lstrip("﻿").splitlines() if line.strip()]
     if not lines:
         result.update(status="input_error", errors=[{"line": 0, "message": "The file is empty."}])
         return result

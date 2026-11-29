@@ -526,21 +526,24 @@ export function SURFPane({ code }: FunctionPaneProps) {
               {grid
                 ? grid.z
                     .flatMap((row, iy) =>
-                      row.map((v, ix) =>
-                        typeof v === "number" ? (
-                          <tr key={`${iy}-${ix}`}>
-                            <td>{grid.y_labels[iy]}</td>
-                            <td>{grid.x_labels[ix]}</td>
-                            <td
-                              style={{
-                                textAlign: "right",
-                                fontVariantNumeric: "tabular-nums",
-                              }}
-                            >
-                              {v.toFixed(4)}
-                            </td>
-                          </tr>
-                        ) : null,
+                      row.flatMap((v, ix) =>
+                        // Gaps are not rows: only finite cells are listed.
+                        typeof v === "number"
+                          ? [
+                              <tr key={`${iy}-${ix}`}>
+                                <td>{grid.y_labels[iy]}</td>
+                                <td>{grid.x_labels[ix]}</td>
+                                <td
+                                  style={{
+                                    textAlign: "right",
+                                    fontVariantNumeric: "tabular-nums",
+                                  }}
+                                >
+                                  {v.toFixed(4)}
+                                </td>
+                              </tr>,
+                            ]
+                          : [],
                       ),
                     )
                     .slice(0, 500)
@@ -685,6 +688,9 @@ export function SURFPane({ code }: FunctionPaneProps) {
                 csvName={csvName}
                 csvError={csvError}
               />
+              {userCsv && payload?.errors?.length ? (
+                <CsvErrorList errors={payload.errors} />
+              ) : null}
               {surfaceBody}
               <div>
                 <button
@@ -868,14 +874,15 @@ function SurfaceControls({
   if (surface === "custom_csv") {
     return (
       <div style={formStyle}>
-        <label className="btn" style={{ cursor: "pointer" }}>
+        <label className="btn" style={{ cursor: "pointer", position: "relative" }}>
           Choose CSV
+          {/* Visually hidden but focusable, so keyboard users can open the picker. */}
           <input
             type="file"
             accept=".csv,.tsv,.txt"
             onChange={onPickFile}
             aria-label="Choose CSV"
-            style={{ display: "none" }}
+            style={visuallyHiddenStyle}
           />
         </label>
         <span style={{ fontSize: 12, color: "var(--text-mute)" }}>
@@ -892,6 +899,22 @@ function SurfaceControls({
     );
   }
   return null;
+}
+
+function CsvErrorList({ errors }: { errors: Array<{ line: number; message: string }> }) {
+  return (
+    <section role="note" aria-label="CSV lines not imported" style={noteStyle}>
+      <strong>Lines not imported ({errors.length})</strong>
+      <ul style={errorListStyle}>
+        {errors.slice(0, 10).map((e, i) => (
+          <li key={`${e.line}-${i}`}>
+            Line {e.line}: {e.message}
+          </li>
+        ))}
+      </ul>
+      {errors.length > 10 ? <span>and {errors.length - 10} more</span> : null}
+    </section>
+  );
 }
 
 /* ── styles (theme tokens only) ─────────────────────────────────────── */
@@ -939,6 +962,22 @@ const noteStyle: CSSProperties = {
   margin: 0,
   fontSize: 12,
   color: "var(--text-mute)",
+};
+
+const errorListStyle: CSSProperties = {
+  margin: "4px 0 0",
+  paddingLeft: 18,
+  fontVariantNumeric: "tabular-nums",
+};
+
+const visuallyHiddenStyle: CSSProperties = {
+  position: "absolute",
+  width: 1,
+  height: 1,
+  opacity: 0,
+  overflow: "hidden",
+  clip: "rect(0 0 0 0)",
+  pointerEvents: "none",
 };
 
 const inspectorStyle: CSSProperties = {
