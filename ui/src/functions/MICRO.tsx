@@ -43,6 +43,7 @@ import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 import { MicroImbalancePanel } from "./MICRO-imbalance";
+import { MicroDepthFooter, MicroL1Card } from "./MICRO-l1";
 import { MicroTapePanel } from "./MICRO-tape";
 import {
   IMB_DEFAULT_THRESHOLD,
@@ -99,6 +100,10 @@ interface MicroPayload {
   kyle_lambda_r2?: number | null;
   kyle_lambda_points?: number | null;
   methodology?: string;
+  /** Quote provider behind an L1 (top-of-book only) payload. */
+  quote_source?: string | null;
+  /** When showMe retrieved the L1 quote (not the provider's quote time). */
+  retrieved_at?: string | null;
 }
 
 interface LadderLevel {
@@ -282,9 +287,13 @@ export function MICROPane({ code, symbol }: FunctionPaneProps) {
     [asks],
   );
 
+  // L1: equity top-of-book from the live quote (no sizes, no ladder).
+  const isL1 = sourceMode === "l1_quote_only";
   const pillLabel = isLive
     ? "live"
-    : isProviderDown
+    : isL1
+      ? "L1 quote"
+      : isProviderDown
       ? "provider down"
       : isUnavailable
         ? "unavailable"
@@ -369,7 +378,20 @@ export function MICROPane({ code, symbol }: FunctionPaneProps) {
                 <MethodologyBox text={payload.methodology} />
               ) : null}
             </div>
-          ) : bids.length === 0 && asks.length === 0 ? (
+          ) : isL1 ? (
+            <MicroL1Card
+              symbol={sym}
+              bestBid={bestBid}
+              bestAsk={bestAsk}
+              mid={mid}
+              spread={spread}
+              spreadBps={spreadBps}
+              asOf={sampleAsOf}
+              retrievedAt={typeof payload.retrieved_at === "string" ? payload.retrieved_at : null}
+              source={data?.sources?.join(", ") ?? payload.quote_source ?? null}
+              methodology={payload.methodology}
+            />
+          ) : bids.length === 0 && asks.length === 0 && view !== "imbalance" ? (
             <Empty title="Empty book" body={`No depth levels returned for ${sym}.`} />
           ) : (
             <div className="u-grid-gap-14">
@@ -491,6 +513,15 @@ export function MICROPane({ code, symbol }: FunctionPaneProps) {
                   asOf={sampleAsOf}
                   exportName={`micro-depth-${sym}`}
                   emptyText="No depth levels on one side of the book."
+                />
+              ) : null}
+              {view === "depth" ? (
+                <MicroDepthFooter
+                  spreadBps={spreadBps}
+                  bestBid={bestBid}
+                  bestAsk={bestAsk}
+                  bidQty={totalBid > 0 ? totalBid : null}
+                  askQty={totalAsk > 0 ? totalAsk : null}
                 />
               ) : null}
 
