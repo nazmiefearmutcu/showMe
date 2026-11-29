@@ -247,3 +247,48 @@ def test_nsig_seed_is_declared() -> None:
 def test_module_exposes_pure_helpers() -> None:
     assert nsig_module._signed_tone({"sentiment": "negative", "sentiment_score": 0.3}) == pytest.approx(-0.3)
     assert nsig_module._countries({"countries": ["us", "USA", "de"]}) == ["US", "DE"]
+
+
+def test_pair_overlap_uses_full_window_counts_beyond_the_trending_board() -> None:
+    """AAPL and MSFT rank below 25 fillers, so they are off the board; overlap must still be 2/2."""
+    rows = [_row("p1", hours_ago=1, symbols=["AAPL", "MSFT"]), _row("p2", hours_ago=2, symbols=["MSFT", "AAPL"])]
+    for i in range(25):
+        for k in range(3):
+            rows.append(_row(f"f{i}-{k}", hours_ago=1.5, symbols=[f"ZZ{i:02d}"], sentiment="positive", score=0.6))
+    result = _run(_client(rows), hours="24")
+    board = {r["symbol"] for r in result.data["trending"]["rows"]}
+    assert "AAPL" not in board and "MSFT" not in board
+    pair = next(s for s in result.data["signals"]["rows"] if s["kind"] == "co_coverage")
+    assert pair["symbols"] == ["AAPL", "MSFT"]
+    assert pair["strength"] == pytest.approx(1.0)
+
+
+def test_poly_reported_outage_is_not_shown_as_an_empty_market_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    """POLY returns provider_unavailable in its data instead of raising; NSIG must say so."""
+
+    async def _down(self: Any, **params: Any) -> FunctionResult:
+        data = {"status": "provider_unavailable", "markets": [], "rows": [], "reason": "Gamma feed unavailable: boom"}
+        return FunctionResult(code="POLY", instrument=None, data=data, sources=[])
+
+    monkeypatch.setattr(poly_module.POLYFunction, "execute", _down)
+    rows = [_row("x1", hours_ago=1, symbols=["NVDA"])]
+    markets = _run(_client(rows), hours="24").data["markets"]
+    assert markets["status"] == "provider_unavailable"
+    assert markets["rows"] == []
+    assert "boom" in markets["reason"]
+
+
+def test_markets_keep_rows_from_healthy_tickers_when_one_lookup_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _partial(self: Any, **params: Any) -> FunctionResult:
+        if params.get("query") == "AMD":
+            raise RuntimeError("timeout")
+        market = {"question": "Will NVDA rise?", "yes_price": 0.5, "volume": 10.0, "liquidity": 1.0,
+                  "end_date": "2027-01-01", "slug": "nv"}
+        return FunctionResult(code="POLY", instrument=None, data={"status": "ok", "markets": [market]}, sources=[])
+
+    monkeypatch.setattr(poly_module.POLYFunction, "execute", _partial)
+    rows = [_row("m1", hours_ago=1, symbols=["NVDA"]), _row("m2", hours_ago=1, symbols=["AMD"])]
+    markets = _run(_client(rows), hours="24").data["markets"]
+    assert markets["status"] == "ok"
+    assert [r["keyword"] for r in markets["rows"]] == ["NVDA"]
+    assert markets["reason"] is None

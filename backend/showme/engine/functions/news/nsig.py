@@ -349,7 +349,9 @@ class NewsSignalsFunction(BaseFunction):
         previous = [r for r, a in items if hours <= a < 2 * hours]
 
         trending = _trending(window, previous)
-        mentions = {row["symbol"]: row["mentions"] for row in trending}
+        # Overlap needs every ticker's full-window count, not just the top-ranked board:
+        # a truncated board would shrink the union and inflate pair overlap.
+        mentions = dict(Counter(sym for row in window_rows for sym in _symbols(row)))
         spikes = _spikes(items)
         signals = _signals(window_rows, mentions)
         geography = _geography(window_rows)
@@ -382,6 +384,21 @@ class NewsSignalsFunction(BaseFunction):
         }
         return ok_result(self.code, instrument, data, [response])
 
+    async def _poly(self, keyword: str) -> tuple[list[dict[str, Any]], str | None]:
+        """One POLY lookup. Returns (markets, error); POLY reports outages in its data, not by raising."""
+        try:
+            result = await asyncio.wait_for(
+                POLYFunction(self.deps).execute(query=keyword, limit=MARKETS_PER_KEYWORD, timeout=MARKET_TIMEOUT_S),
+                timeout=MARKET_TIMEOUT_S + 2,
+            )
+        except Exception as exc:  # noqa: BLE001 - reported per keyword, never invented
+            return [], str(exc) or type(exc).__name__
+        data = result.data if isinstance(result.data, dict) else {}
+        if data.get("status") == "provider_unavailable":
+            return [], str(data.get("reason") or "Prediction market feed unavailable")
+        markets = data.get("markets")
+        return [m for m in (markets or []) if isinstance(m, dict)], None
+
     async def _markets(self, trending: list[dict[str, Any]]) -> dict[str, Any]:
         keywords = [row["symbol"] for row in trending[:MARKET_KEYWORDS] if row.get("mentions")]
         if not keywords:
@@ -392,19 +409,14 @@ class NewsSignalsFunction(BaseFunction):
                 "reason": "No tickers are trending in this window, so there is nothing to match.",
                 "note": "Market-implied odds from Polymarket public markets, not a forecast of record.",
             }
+        lookups = await asyncio.gather(*(self._poly(keyword) for keyword in keywords))
         rows: list[dict[str, Any]] = []
         errors: list[str] = []
-        for keyword in keywords:
-            try:
-                result = await asyncio.wait_for(
-                    POLYFunction(self.deps).execute(query=keyword, limit=MARKETS_PER_KEYWORD, timeout=MARKET_TIMEOUT_S),
-                    timeout=MARKET_TIMEOUT_S + 2,
-                )
-            except Exception as exc:  # noqa: BLE001 - reported per keyword, never invented
-                errors.append(f"{keyword}: {str(exc) or type(exc).__name__}")
+        for keyword, (markets, error) in zip(keywords, lookups, strict=True):
+            if error is not None:
+                errors.append(f"{keyword}: {error}")
                 continue
-            markets = result.data.get("markets") if isinstance(result.data, dict) else None
-            for market in (markets or [])[:MARKETS_PER_KEYWORD]:
+            for market in markets[:MARKETS_PER_KEYWORD]:
                 yes = market.get("yes_price")
                 rows.append(
                     {

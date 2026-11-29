@@ -6,7 +6,7 @@
  * shown as "—" (never zero), the spike detector reports its warm-up honestly, and
  * each view names its source and as-of time.
  */
-import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import {
   DataGrid,
   Empty,
@@ -20,7 +20,6 @@ import {
 } from "@/design-system";
 import type { DataGridColumn } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
-import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import {
   WorldMap,
   countryCentroid,
@@ -34,7 +33,6 @@ import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./functio
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 
-const REFRESH_MS = 60_000;
 const WINDOWS: readonly number[] = [6, 24, 72];
 const TABS = ["trending", "spikes", "signals", "geography", "markets"] as const;
 type TabId = (typeof TABS)[number];
@@ -417,8 +415,9 @@ function SignalsView({ payload }: { payload: NSIGPayload }) {
   return (
     <>
       <p className="nsig-note">
-        Co-coverage: two tickers named in two or more stories, overlap is the share of their
-        stories that name both. Corroborated: a story picked up by three or more publishers.
+        Co-coverage: two tickers named together in two or more stories. Overlap is the stories
+        naming both divided by the stories naming either (Jaccard, full window). Corroborated:
+        a story picked up by three or more publishers.
       </p>
       {payload.signals.rows.length === 0 ? (
         <Empty
@@ -566,16 +565,8 @@ export function NSIGPane({ code }: FunctionPaneProps) {
   const [hours, setHours] = usePersistentOption("nsig.hours", WINDOWS, 24);
   const [tab, setTab] = usePersistentOption<TabId>("nsig.tab", TABS, "trending");
   const params = useMemo(() => ({ hours, limit: 200 }), [hours]);
+  // Live cadence comes from the function live policy (60 s, visible tab only), not a pane timer.
   const { state, data, error, refetch } = useFunction<NSIGPayload>({ code, params });
-
-  const tick = useVisibilityTick(REFRESH_MS);
-  const refetchRef = useRef(refetch);
-  useEffect(() => {
-    refetchRef.current = refetch;
-  });
-  useEffect(() => {
-    if (tick > 0) refetchRef.current();
-  }, [tick]);
 
   const payload = data?.data;
   const status = payload?.status ?? data?.status;
