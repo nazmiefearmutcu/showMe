@@ -94,7 +94,11 @@ export function MacroSeriesTile() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- epoch is the trigger
   }, [epoch]);
 
-  const payload: MacroPayload = data?.data ?? {};
+  // With no DBnomics id loaded the hook is disabled but still holds the last payload
+  // (FRED or an earlier id). That payload must not be shown under the empty DBnomics state.
+  const idle = isDbnomics && !dbnomicsValid;
+  const current = idle ? undefined : data;
+  const payload: MacroPayload = current?.data ?? {};
   const rawRows = payload.rows ?? payload.history;
   const points = useMemo(() => macroPoints(rawRows), [rawRows]);
   const latest = useMemo(() => latestAndChange(points), [points]);
@@ -107,16 +111,14 @@ export function MacroSeriesTile() {
       points,
     },
   ];
+  // A failed source reports no label; name the requested source, never an internal code.
+  const answeredBy = (current?.sources ?? []).filter((s) => s !== "no_live_source");
   const source =
     payload.source_label ??
-    (data?.sources?.length
-      ? data.sources.join(", ")
-      : isDbnomics
-        ? DBNOMICS_SOURCE
-        : "FRED via ECST");
+    (isDbnomics ? DBNOMICS_SOURCE : answeredBy.length ? answeredBy.join(", ") : "FRED via ECST");
   const retrieved =
     formatRetrieved(payload.retrieved_at) ??
-    (typeof data?.metadata?.as_of === "string" ? data.metadata.as_of : null);
+    (typeof current?.metadata?.as_of === "string" ? current.metadata.as_of : null);
   const notes = [
     payload.unit ? `Unit: ${payload.unit}` : null,
     payload.latest_observation ? `Latest observation: ${payload.latest_observation}` : null,
@@ -126,7 +128,6 @@ export function MacroSeriesTile() {
         : `Vintage: ${payload.vintage_requested}`
       : null,
   ].filter((note): note is string => note !== null);
-  const idle = isDbnomics && !dbnomicsValid;
   const draftInvalid = isDbnomics && draft.trim() !== "" && !DBNOMICS_ID.test(draft.trim());
 
   const applyDbnomics = (event: FormEvent<HTMLFormElement>): void => {

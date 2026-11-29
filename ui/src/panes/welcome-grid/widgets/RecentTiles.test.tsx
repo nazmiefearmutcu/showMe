@@ -224,3 +224,41 @@ describe("stampLabel", () => {
     expect(stampLabel("garbage")).toBe("—");
   });
 });
+
+describe("recent tiles keep their rows while refreshing", () => {
+  beforeEach(() => {
+    mockFunction({ state: "idle", data: undefined, error: undefined });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  it("keeps the notes on screen during a refresh instead of showing Loading", () => {
+    mockFunction({ state: "refreshing", data: NOTES_PAYLOAD });
+    render(<NotesRecentTile />);
+    expect(screen.queryByText("Loading notes")).toBeNull();
+    expect(screen.getByRole("list", { name: "Recent notes" })).toBeTruthy();
+  });
+
+  it("keeps the files on screen during a refresh instead of showing Loading", () => {
+    mockFunction({
+      state: "refreshing",
+      data: { data: { status: "ok", rows: FILES_ROWS, total_files: 10 } },
+    });
+    render(<RecentFilesTile />);
+    expect(screen.queryByText("Loading files")).toBeNull();
+    expect(screen.getByRole("table", { name: "Recent files" })).toBeTruthy();
+  });
+
+  it("says when every note is archived instead of reporting no notes", () => {
+    mockFunction({
+      state: "ok",
+      data: { data: { status: "ok", rows: [], as_of: null, totals: { total: 2, active: 0 } } },
+    });
+    render(<NotesRecentTile />);
+    expect(screen.getByText("All notes are archived")).toBeTruthy();
+    expect(screen.queryByText("No notes yet")).toBeNull();
+  });
+});

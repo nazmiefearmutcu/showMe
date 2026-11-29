@@ -81,8 +81,9 @@ def test_dbnomics_series_keeps_gaps_and_reports_provenance(monkeypatch):
     assert result.data["source_mode"] == "dbnomics"
     assert result.sources == ["dbnomics"]
     dates = [row["date"] for row in result.data["rows"]]
-    assert dates == ["2026-01-01", "2026-03-01"], "a missing observation is a gap, not a zero row"
-    assert [row["value"] for row in result.data["rows"]] == [100.0, 103.0]
+    assert dates == ["2026-01-01", "2026-02-01", "2026-03-01"]
+    # The missing February is kept as a null row: a chart breaks there, it never draws a zero or a line across it.
+    assert [row["value"] for row in result.data["rows"]] == [100.0, None, 103.0]
     row = result.data["rows"][0]
     assert row["series_name"] == "Test consumer prices"
     assert row["unit"] == "Index 2015=100"
@@ -187,3 +188,59 @@ def test_fred_default_source_is_unchanged_and_does_not_touch_dbnomics(monkeypatc
     result = _run(series_id="UNRATE", date_range="1Y")
     assert result.data["source_mode"] != "dbnomics"
     assert not any("db.nomics" in url for url in seen)
+
+
+def _monthly_payload(values: list[float | None]) -> dict:
+    periods = [f"{2025 + i // 12}-{i % 12 + 1:02d}" for i in range(len(values))]
+    return {
+        "series": {
+            "docs": [
+                {
+                    "code": "CPI_TEST",
+                    "series_name": "Test consumer prices",
+                    "frequency": "monthly",
+                    "unit": "Index 2015=100",
+                    "period": periods,
+                    "value": values,
+                }
+            ],
+            "num_found": 1,
+        }
+    }
+
+
+def test_dbnomics_latest_is_the_newest_real_value_not_a_trailing_gap(monkeypatch):
+    _serve(monkeypatch, lambda request: _json(_monthly_payload([100.0, 102.0, None])))
+    result = _run(source="dbnomics", series_id="IMF/TEST/CPI_TEST", date_range="MAX")
+
+    assert result.data["status"] == "ok"
+    # _monthly_payload starts in 2025-01, so the last real value (100 -> 102) is 2025-02.
+    assert result.data["latest_observation"] == "2025-02-01"
+    cards ={card["label"]: card["value"] for card in result.data["cards"]}
+    assert cards["Latest"] == 102.0
+    assert result.data["rows"][-1]["value"] is None
+
+
+def test_dbnomics_yoy_keeps_a_gap_where_no_yoy_value_can_be_formed(monkeypatch):
+    values: list[float | None] = [100.0 + i for i in range(15)]
+    values[13] = None  # 2026-02 is missing in the source
+    _serve(monkeypatch, lambda request: _json(_monthly_payload(values)))
+    result = _run(
+        source="dbnomics",
+        series_id="IMF/TEST/CPI_TEST",
+        transform="yoy",
+        date_range="MAX",
+    )
+
+    by_date = {row["date"]: row["value"] for row in result.data["rows"]}
+    assert by_date["2026-02-01"] is None, "no invented y/y for a missing month"
+    assert by_date["2026-01-01"] == pytest.approx(12.0)  # 112 against 100 a year earlier
+    assert by_date["2026-03-01"] == pytest.approx((114.0 / 102.0 - 1.0) * 100.0)
+    assert "2026-02-01" in by_date, "the gap stays on its own date"
+
+
+def test_dbnomics_unavailable_series_states_no_read_time(monkeypatch):
+    _serve(monkeypatch, lambda request: httpx.Response(404))
+    result = _run(source="dbnomics", series_id="IMF/TEST/MISSING")
+    assert result.data["retrieved_at"] is None
+    assert result.data["source_label"] is None

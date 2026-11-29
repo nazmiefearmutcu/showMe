@@ -359,7 +359,11 @@ class ECSTFunction(BaseFunction):
                 df["date"] = pd.to_datetime(df["date"]).dt.strftime("%Y-%m-%d")
             df = df.set_index("date")
             if transform == "yoy":
+                source_dates = df.index
                 df = _yoy_frame(df)
+                if source_mode == "dbnomics":
+                    # A y/y value that cannot be formed stays a gap on its own date.
+                    df = df.reindex(source_dates)
             if start_date:
                 df = df[df.index >= start_date]
 
@@ -434,18 +438,23 @@ class ECSTFunction(BaseFunction):
         # catalog frequency of the FRED series says, so the rows must not claim monthly.
         served_native_frequency = _WORLDBANK_NATIVE_FREQUENCY if source_mode == "worldbank" else None
         main_total = int(df["value"].notna().sum()) if (not df.empty and "value" in df.columns) else 0
+        # DBnomics keeps its gaps as rows with a null value, so the row total is the frame size.
+        row_total = len(df) if source_mode == "dbnomics" else main_total
         rows = _normalize_rows(
             df,
             sid,
             source_mode,
             compare_sid,
             frequency=requested_frequency if applied_by_fred else served_native_frequency,
+            keep_gaps=source_mode == "dbnomics",
         )
         if transform == "yoy":
             for row in rows:
                 row["unit"] = YOY_UNIT
                 row["transform"] = "yoy"
-        latest = rows[-1] if rows else {}
+        # The latest value is the newest observation that has a value; a trailing gap is not "latest".
+        latest = next((row for row in reversed(rows) if row.get("value") is not None), {})
+        has_values = latest != {}
 
         catalog = _series_meta(sid)
         label = series_info.get("title") or catalog["label"]
@@ -484,9 +493,9 @@ class ECSTFunction(BaseFunction):
                 f"ECST: vintage {raw_vintage} not applied: {_not_applied_reason(keyless_fred, source_mode)}"
             )
         truncation_warnings: list[str] = []
-        if main_total > len(rows):
+        if row_total > len(rows):
             truncation_warnings.append(
-                f"ECST: {sid} shows the latest {len(rows)} of {main_total} observations "
+                f"ECST: {sid} shows the latest {len(rows)} of {row_total} observations "
                 f"(row limit {ROW_LIMIT})"
             )
         for comp in comparisons:
@@ -515,11 +524,13 @@ class ECSTFunction(BaseFunction):
                 warnings.append(f"ECST: {reason}")
         # Observations existed but none fall inside the requested window: an
         # explicit empty state, not an ok live series with zero rows.
-        main_in_window = main_available and bool(rows)
-        if main_available and not rows:
+        main_in_window = main_available and has_values
+        if main_available and not has_values:
             reason = (
                 f"provider returned observations for {sid!r}, but none fall on or "
                 f"after the requested window start {start_date or 'MAX'}"
+                if not rows
+                else f"provider returned only missing values for {sid!r} in the requested window"
             )
         if compare_sid and compare_source_mode == "provider_unavailable":
             warnings.append(
@@ -602,7 +613,8 @@ class ECSTFunction(BaseFunction):
         # and the newest observation date actually served (the "as of" of the data).
         data_res["source_label"] = dbn_source_label
         data_res["source_endpoint"] = dbn_endpoint
-        data_res["retrieved_at"] = utc_now_iso()
+        # Only a live answer has a read time; an unavailable series states no time it was read.
+        data_res["retrieved_at"] = utc_now_iso() if main_available else None
         data_res["latest_observation"] = latest.get("date")
 
         if compare_sid:
@@ -851,9 +863,12 @@ def _normalize_rows(
     compare_sid: str | None = None,
     limit: int = ROW_LIMIT,
     frequency: str | None = None,
+    keep_gaps: bool = False,
 ) -> list[dict[str, Any]]:
     """Build the row list. ``frequency`` is the applied aggregation (keyed FRED
-    only); when absent each row keeps the series' native catalog frequency."""
+    only); when absent each row keeps the series' native catalog frequency.
+    ``keep_gaps`` keeps a missing observation as a row with ``value`` None, so the
+    chart draws a break there instead of a line across the missing date."""
     meta = _series_meta(series_id)
     compare_meta = _series_meta(compare_sid) if compare_sid else None
     rows: list[dict[str, Any]] = []
@@ -869,12 +884,15 @@ def _normalize_rows(
             date_value = item.get("index")
         value = item.get("value")
         if value is None or pd.isna(value):
-            continue
-        try:
-            numeric_value = round(float(value), 6)
-        except (TypeError, ValueError):
-            continue
-            
+            if not keep_gaps:
+                continue
+            numeric_value = None
+        else:
+            try:
+                numeric_value = round(float(value), 6)
+            except (TypeError, ValueError):
+                continue
+
         row = {
             "date": str(date_value)[:10],
             "series_id": series_id,

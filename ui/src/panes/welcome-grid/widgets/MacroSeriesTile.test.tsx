@@ -173,3 +173,79 @@ describe("MacroSeriesTile source picker", () => {
     expect(screen.getByTestId("macro-latest-value")).toHaveTextContent("—");
   });
 });
+
+describe("MacroSeriesTile honesty", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    mockFunction({ state: "idle", data: undefined, error: undefined });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    window.localStorage.clear();
+  });
+
+  it("does not show a FRED value under an empty DBnomics state", () => {
+    mockFunction({
+      state: "ok",
+      data: { data: { rows: [{ date: "2026-01-01", value: 300 }] }, sources: ["fred"] },
+    });
+    render(<MacroSeriesTile />);
+    fireEvent.click(screen.getByRole("radio", { name: "DBnomics" }));
+    expect(screen.getByText("No DBnomics series")).toBeInTheDocument();
+    expect(screen.getByTestId("macro-latest-value")).toHaveTextContent("—");
+    expect(screen.getByTestId("macro-change")).toHaveTextContent("—");
+    expect(screen.queryByText("300")).toBeNull();
+  });
+
+  it("names DBnomics as the source of a failed load, never an internal code", () => {
+    mockFunction({
+      state: "ok",
+      data: {
+        data: {
+          rows: [],
+          status: "provider_unavailable",
+          reason: "DBnomics not_found: DBnomics has no series IMF/TEST/NOPE.",
+        },
+        sources: ["no_live_source"],
+      },
+    });
+    window.localStorage.setItem(widgetStorageKey("macro-source"), JSON.stringify("dbnomics"));
+    window.localStorage.setItem(
+      widgetStorageKey("macro-dbnomics-id"),
+      JSON.stringify("IMF/TEST/NOPE"),
+    );
+    render(<MacroSeriesTile />);
+    const footer = document.querySelector(".wgt__foot");
+    expect(footer?.textContent).toContain("DBnomics (db.nomics.world)");
+    expect(footer?.textContent).not.toContain("no_live_source");
+  });
+
+  it("passes a DBnomics gap to the chart as a point with no value and keeps the change honest", () => {
+    mockFunction({
+      state: "ok",
+      data: {
+        data: {
+          ...DBNOMICS_PAYLOAD.data,
+          rows: [
+            { date: "2026-01-01", value: 100 },
+            { date: "2026-02-01", value: null },
+            { date: "2026-03-01", value: 103 },
+          ],
+        },
+        sources: ["dbnomics"],
+      },
+    });
+    window.localStorage.setItem(widgetStorageKey("macro-source"), JSON.stringify("dbnomics"));
+    window.localStorage.setItem(
+      widgetStorageKey("macro-dbnomics-id"),
+      JSON.stringify("IMF/TEST/CPI"),
+    );
+    render(<MacroSeriesTile />);
+    expect(screen.getByTestId("ts-stub")).toHaveTextContent("3");
+    expect(screen.getByTestId("macro-latest-value")).toHaveTextContent("103");
+    // The change is against the previous real value (100), not against the gap.
+    expect(screen.getByTestId("macro-change")).toHaveTextContent("+3");
+  });
+});

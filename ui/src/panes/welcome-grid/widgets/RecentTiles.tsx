@@ -86,15 +86,22 @@ export function NotesRecentTile() {
         body={payload.reason ?? "The notes file could not be read. Nothing was changed."}
       />
     );
-  } else if (state !== "ok") {
+  } else if (state !== "ok" && state !== "refreshing") {
+    // A refresh keeps the rows on screen; only the first load shows this line.
     body = <p className="wgt__empty">Loading notes</p>;
   } else if (rows.length === 0) {
-    body = (
-      <Empty
-        title="No notes yet"
-        body="Create a note in Notes. Favourites are listed first."
-      />
-    );
+    body =
+      (payload.totals?.total ?? 0) > 0 ? (
+        <Empty
+          title="All notes are archived"
+          body="Unarchive a note in Notes to list it here."
+        />
+      ) : (
+        <Empty
+          title="No notes yet"
+          body="Create a note in Notes. Favourites are listed first."
+        />
+      );
   } else {
     body = (
       <ul className="wgt__list" aria-label="Recent notes">
@@ -167,7 +174,7 @@ export function RecentFilesTile() {
         body={payload.reason ?? "The file store could not be read."}
       />
     );
-  } else if (state !== "ok") {
+  } else if (state !== "ok" && state !== "refreshing") {
     body = <p className="wgt__empty">Loading files</p>;
   } else if (rows.length === 0) {
     body = (
