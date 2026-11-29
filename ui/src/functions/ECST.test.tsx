@@ -208,3 +208,36 @@ describe("ECST pane — compare_with control", () => {
     expect(screen.getByText(/labelled baseline \(not live\)/)).toBeInTheDocument();
   });
 });
+
+describe("ECST pane — overlay series (shared helper)", () => {
+  it("toggles overlays on and off through compare_series and excludes the main and compare series", () => {
+    setMockFn({ state: "ok", ...seriesPayload("fred") });
+    render(<ECSTPane code="ECST" />);
+    const overlayGroup = screen.getByRole("group", { name: "Overlay series" });
+    // Main series is CPI, so it is never offered as an overlay.
+    expect(within(overlayGroup).queryByRole("button", { name: "CPI" })).toBeNull();
+
+    fireEvent.click(within(overlayGroup).getByRole("button", { name: "UNRATE" }));
+    fireEvent.click(within(overlayGroup).getByRole("button", { name: "10Y" }));
+    expect(lastFnArgs?.params).toEqual({
+      series_id: "CPIAUCSL",
+      compare_series: "UNRATE,DGS10",
+    });
+
+    fireEvent.click(within(overlayGroup).getByRole("button", { name: "UNRATE" }));
+    expect(lastFnArgs?.params).toEqual({
+      series_id: "CPIAUCSL",
+      compare_series: "DGS10",
+    });
+  });
+
+  it("drops the compare series from the overlay choices so each id is plotted once", () => {
+    setMockFn({ state: "ok", ...seriesPayload("fred") });
+    render(<ECSTPane code="ECST" />);
+    const compareGroup = screen.getByLabelText("Compare with another series");
+    fireEvent.click(within(compareGroup).getByRole("button", { name: "GDP" }));
+    const overlayGroup = screen.getByRole("group", { name: "Overlay series" });
+    expect(within(overlayGroup).queryByRole("button", { name: "GDP" })).toBeNull();
+    expect(within(overlayGroup).getByRole("button", { name: "UNRATE" })).toBeInTheDocument();
+  });
+});
