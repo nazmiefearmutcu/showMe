@@ -594,13 +594,22 @@ class PORTFunction(BaseFunction):
         if any(rate is not None and rate != 1.0 for rate in fx_rates.values()):
             used_sources.add("yfinance")
 
+        as_of_iso = datetime.now(timezone.utc).isoformat()
+        # Risk KPIs, income and per-holding sparklines come from one cached
+        # one-year history pull. A provider problem is a reason, never a zero.
+        risk, income = await _history_extras(self.deps, positions, rows, as_of_iso, warnings)
+        if risk["covered_symbols"] or income["by_symbol"]:
+            used_sources.add("yfinance")
+
         # VaR / ETL on (legacy) returns from state.json trade_history if available
         return FunctionResult(
             code=self.code, instrument=None,
             data={
                 "positions": rows,
                 "ccy": ccy,
-                "as_of": datetime.now(timezone.utc).isoformat(),
+                "as_of": as_of_iso,
+                "risk": risk,
+                "income": income,
                 "group_by": group_by,
                 "groups": groups,
                 "fx_rates": dict(fx_rates),
@@ -627,6 +636,72 @@ class PORTFunction(BaseFunction):
             sources=sorted(used_sources),
             warnings=warnings,
         )
+
+
+_HISTORY_TIMEOUT = 6.0
+
+
+async def _history_extras(deps: FunctionDeps, positions: list[Any], rows: list[dict[str, Any]],
+                          as_of: str, warnings: list[str]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Risk KPIs and income for the book, and a one-year sparkline on every row.
+
+    Holdings are aggregated by symbol across accounts. Each row gets ``spark_1y``
+    (its own closes, or the reason there are none). Returns ``(risk, income)``.
+    """
+    from showme.engine.services import portfolio_history as ph
+
+    benchmark = Instrument(symbol=ph.BENCHMARK, asset_class=AssetClass.EQUITY,
+                           exchange="ARCA", currency="USD")
+    instruments = [pos.instrument for pos in positions] + [benchmark]
+    frames, errors = await ph.fetch_histories(deps, instruments, timeout=_HISTORY_TIMEOUT)
+
+    weights: dict[str, float] = {}
+    holdings: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        sym = str(row["symbol"]).upper()
+        rate = row.get("fx_rate")
+        mv = row.get("market_value")
+        if mv is not None:
+            weights[sym] = weights.get(sym, 0.0) + float(mv)
+        if sym not in holdings:
+            holdings[sym] = {"quantity": float(row["quantity"]), "fx": rate,
+                             "cost_basis": 0.0, "market_value": 0.0}
+        else:
+            holdings[sym]["quantity"] += float(row["quantity"])
+        info = holdings[sym]
+        if rate is not None:
+            info["cost_basis"] += float(row["avg_cost"]) * float(row["quantity"]) * rate
+        if mv is not None:
+            info["market_value"] += float(mv)
+    for row in rows:
+        sym = str(row["symbol"]).upper()
+        spark = ph.sparkline_for(frames.get(sym))
+        if spark["values"] is None and sym in errors:
+            spark["reason"] = errors[sym]
+        row["spark_1y"] = spark
+    # Holdings without a rate or a value cannot be converted to base currency, so
+    # they are left out of the income total (which then reads as unknown).
+    income_holdings = {sym: info for sym, info in holdings.items() if info["fx"] is not None}
+    risk = ph.risk_block(weights=weights, gross_mv=weights, frames=frames,
+                         benchmark=frames.get(ph.BENCHMARK), as_of=as_of)
+    risk["history_errors"] = dict(errors)
+    income = ph.income_block(holdings=income_holdings, frames=frames, as_of=as_of)
+    if len(income_holdings) < len(holdings):
+        # A partial total would be understated, and yields built on it would be too: all of them are unknown.
+        income["reason"] = (
+            "a holding has no FX rate, so base-currency income is unknown"
+            if income_holdings else "no holding has an FX rate, so base-currency income is unknown"
+        )
+        income["income_ttm"] = None
+        income["yield_on_cost_pct"] = None
+        income["yield_on_market_pct"] = None
+    unresolved = sorted(sym for sym in holdings if sym in errors)
+    if unresolved:
+        warnings.append("price history unavailable for " + ", ".join(unresolved)
+                        + "; sparklines and risk KPIs exclude them")
+    if risk["benchmark"] and ph.BENCHMARK in errors:
+        warnings.append(f"benchmark {ph.BENCHMARK} history unavailable; beta is withheld")
+    return risk, income
 
 
 def _sector_of(pos: Any) -> str | None:

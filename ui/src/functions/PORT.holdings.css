@@ -77,3 +77,31 @@
   box-shadow: inset 2px 0 0 var(--accent);
   background: var(--surface-2);
 }
+
+.port-concentration-badges {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.port-concentration-badges__item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--surface-1);
+}
+
+.port-concentration-badges__item dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.port-concentration-badges__item dt {
+  margin: 0;
+}

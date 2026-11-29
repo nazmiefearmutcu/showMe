@@ -200,3 +200,36 @@ def realized_summary(*, year: int | None = None) -> dict[str, Any]:
         out[term] = {"pnl": float(pnl or 0), "qty": float(qty or 0), "n": int(n or 0)}
     out["total_pnl"] = out["long"]["pnl"] + out["short"]["pnl"]
     return out
+
+
+def realized_rows(*, year: int | None = None) -> list[dict[str, Any]]:
+    """Every recorded sale (one row per lot consumed), oldest first, optionally for one UTC year."""
+    con = _db()
+    sql = ("SELECT id, ts, symbol, sold_lot, qty, sale_price, cost_basis, realized_pnl, "
+           "holding_days, term FROM realized WHERE 1=1")
+    params: list[Any] = []
+    if year:
+        start = datetime(year, 1, 1, tzinfo=timezone.utc).timestamp()
+        end = datetime(year + 1, 1, 1, tzinfo=timezone.utc).timestamp()
+        sql += " AND ts >= ? AND ts < ?"
+        params += [int(start), int(end)]
+    sql += " ORDER BY ts, id"
+    rows = con.execute(sql, params).fetchall()
+    con.close()
+    return [
+        {"id": r[0], "ts": int(r[1]), "symbol": r[2], "lot_id": r[3], "qty": float(r[4]),
+         "sale_price": float(r[5]), "cost_basis": float(r[6]), "realized_pnl": float(r[7]),
+         "holding_days": int(r[8]), "term": r[9]}
+        for r in rows
+    ]
+
+
+def lot_purchases(symbol: str) -> list[dict[str, Any]]:
+    """Every ledger lot of one symbol (open or closed) with its acquisition time, for wash-sale checks."""
+    con = _db()
+    rows = con.execute(
+        "SELECT lot_id, opened_at, quantity, account FROM lots WHERE symbol = ? ORDER BY opened_at",
+        [symbol.upper()],
+    ).fetchall()
+    con.close()
+    return [{"lot_id": r[0], "opened_at": int(r[1]), "quantity": float(r[2]), "account": r[3]} for r in rows]
