@@ -175,11 +175,11 @@ def vpin(prices: Sequence[float], volumes: Sequence[float], buckets: int = 20) -
         raise ToxicityError("VPIN needs at least two priced trades")
     dp = np.diff(p)
     sigma = float(np.std(dp, ddof=1)) if dp.size > 1 else 0.0
-    if sigma > 0:
-        buy_share = _norm_cdf(np.concatenate([[0.0], dp]) / sigma)
-    else:
-        # No price movement: the classification is uninformative, so split evenly and say so.
-        buy_share = np.full(n, 0.5)
+    if not sigma > 0:
+        # Without price movement the bulk classification has no information. An even split
+        # would print a VPIN of 0.000, which reads as data, so the estimate is refused instead.
+        raise ToxicityError("prices did not move in this window, so buy and sell volume cannot be classified")
+    buy_share = _norm_cdf(np.concatenate([[0.0], dp]) / sigma)
     total = float(v.sum())
     cap = total / buckets
     if cap <= 0:
@@ -210,7 +210,6 @@ def vpin(prices: Sequence[float], volumes: Sequence[float], buckets: int = 20) -
         "bucket_volume": cap,
         "trades": n,
         "sigma_price_change": sigma,
-        "sigma_zero": sigma == 0.0,
         "formula": "VPIN = mean over buckets of |V_buy - V_sell| / V; V_buy = V * Phi(dP / sigma) per trade",
     }
 

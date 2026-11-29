@@ -95,7 +95,6 @@ interface QlabPayload {
     buckets_requested: number;
     bucket_volume: number;
     trades: number;
-    sigma_zero: boolean;
     formula: string;
   } | null;
   pin?: {
@@ -610,8 +609,6 @@ function StatsTable({ caption, rows }: { caption: string; rows: [string, unknown
   );
 }
 
-/** Flat results (t-test, bootstrap, permutation, sample size) form one table; the trend
- *  result nests a model per section (linear, quadratic), each rendered as its own table. */
 function AnalysisNote({ analysis }: { analysis: string | undefined }) {
   const note = analysis ? CFA_NOTES[analysis] : undefined;
   if (!note) return null;
@@ -624,6 +621,8 @@ function AnalysisNote({ analysis }: { analysis: string | undefined }) {
   );
 }
 
+/** Flat results (t-test, bootstrap, permutation, sample size) form one table; the trend
+ *  result nests a model per section (linear, quadratic), each rendered as its own table. */
 function StatsView({ payload }: { payload: QlabPayload }) {
   const result = payload.result;
   if (!isRecord(result)) return <Unavailable payload={payload} />;

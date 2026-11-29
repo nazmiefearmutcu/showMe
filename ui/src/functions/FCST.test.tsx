@@ -473,6 +473,17 @@ describe("FCST return distribution overlays", () => {
     expect(Number.isNaN(studentTPdf(0, 0, 0, 4))).toBe(true);
   });
 
+  it("asks for the 1-day risk basis on the Tests tab, whatever horizon the risk tab uses", () => {
+    responses.forecast = forecastPayload();
+    responses.tests = { status: "ok", view: "tests", series: SERIES, tests: {} };
+    responses.risk = riskPayload();
+    render(<FCSTPane code="FCST" symbol="AAPL" />);
+    openTab("Tests");
+    const riskCalls = calls.filter((c) => c.params?.view === "risk");
+    expect(riskCalls.some((c) => c.enabled !== false && c.params?.horizon_days === 1)).toBe(true);
+    expect(riskCalls.filter((c) => c.enabled !== false).every((c) => c.params?.horizon_days === 1)).toBe(true);
+  });
+
   it("draws the Student-t fit and the VaR and ES lines from the risk payload on the Tests tab", () => {
     responses.forecast = forecastPayload();
     responses.tests = {
@@ -518,6 +529,6 @@ describe("FCST return distribution overlays", () => {
     expect(screen.getByText("Student-t fit")).toBeTruthy();
     expect(screen.getAllByText(/VaR 95%/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/ES 95%/).length).toBeGreaterThan(0);
-    expect(screen.getByText(/VaR and ES lines from the risk panel/)).toBeTruthy();
+    expect(screen.getByText(/1-day VaR and ES lines use full history/)).toBeTruthy();
   });
 });

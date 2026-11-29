@@ -52,17 +52,14 @@ def test_vpin_is_higher_for_a_one_sided_trend_than_for_a_balanced_walk():
     assert 0.0 <= balanced["value"] <= trend["value"] <= 1.0
     assert trend["value"] > 0.5
     assert trend["buckets_completed"] >= 15
-    assert trend["sigma_zero"] is False
 
 
-def test_vpin_reports_its_sample_and_splits_evenly_without_price_movement():
+def test_vpin_refuses_a_window_without_price_movement_instead_of_a_zero():
+    # An even split would print VPIN 0.000 as if it were measured; the estimate is a gap instead.
     prices = np.full(60, 100.0)
     sizes = np.full(60, 2.0)
-    res = ms.vpin(prices, sizes, buckets=10)
-    assert res["trades"] == 60
-    assert res["sigma_zero"] is True
-    # No movement means an even split in every bucket: the imbalance is zero.
-    assert res["value"] == pytest.approx(0.0, abs=1e-9)
+    with pytest.raises(ms.ToxicityError, match="did not move"):
+        ms.vpin(prices, sizes, buckets=10)
 
 
 def test_vpin_refuses_a_window_without_two_trades():
@@ -209,3 +206,21 @@ def test_toxicity_rejects_out_of_range_inputs():
     qlab.RUNTIME.trades = _never
     data = _run(mode="toxicity", symbol="BTCUSDT", periods=2)
     assert data["status"] == "invalid_input"
+
+
+def test_toxicity_flat_price_tape_leaves_vpin_empty_with_a_note_and_keeps_pin():
+    n = 200
+    prices = np.full(n, 100.0)
+    sizes = np.full(n, 1.0)
+    is_buy = np.random.default_rng(4).random(n) < 0.5
+
+    async def _trades(symbol, limit):
+        return _rows(prices, sizes, [not b for b in is_buy])
+
+    qlab.RUNTIME.trades = _trades
+    data = _run(mode="toxicity", symbol="BTCUSDT", trade_limit=1000, periods=12, buckets=20)
+    # A flat window must not print VPIN 0.000: the estimate is a gap with a named reason.
+    assert data["vpin"] is None
+    assert any("did not move" in note for note in data["notes"])
+    assert data["pin"] is not None
+    assert data["status"] == "ok"

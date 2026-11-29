@@ -478,8 +478,22 @@ export function FCSTPane({ code, symbol }: FunctionPaneProps) {
       n_sims: 20000,
       seed: 42,
     },
-    // The Tests tab reads the same risk payload for its VaR and ES reference lines.
-    enabled: (tab === "risk" || tab === "tests") && hasTarget,
+    enabled: tab === "risk" && hasTarget,
+  });
+  // The Tests tab draws VaR and ES on the daily-return histogram, so it always asks for the
+  // 1-day basis, whatever horizon the risk tab shows.
+  const dailyRiskReq = useFunction<RiskData>({
+    code,
+    symbol: effectiveSymbol,
+    params: {
+      view: "risk",
+      scope,
+      confidence,
+      horizon_days: 1,
+      n_sims: 20000,
+      seed: 42,
+    },
+    enabled: tab === "tests" && hasTarget,
   });
 
   const activeReq =
@@ -540,7 +554,7 @@ export function FCSTPane({ code, symbol }: FunctionPaneProps) {
         ) : tab === "tests" ? (
           <TestsTab
             req={testsReq}
-            risk={riskReq}
+            risk={dailyRiskReq}
             draft={grangerDraft}
             setDraft={setGrangerDraft}
             onApply={() => setGranger(grangerDraft.trim().toUpperCase())}
@@ -1261,7 +1275,7 @@ function TestsTab({
         {returnValues.length > 0 ? (
           <Histogram
             title="Daily return distribution"
-            subtitle={`Last ${t.return_sample_n ?? returnValues.length} daily returns; fitted normal and Student-t densities; markers at p5, p25, p75 and p95 of this sample; VaR and ES lines from the risk panel (full history)`}
+            subtitle={`Last ${t.return_sample_n ?? returnValues.length} daily returns: bars, normal overlay and p5 to p95 markers of this sample. Student-t fit and 1-day VaR and ES lines use full history.`}
             values={returnValues}
             normalOverlay
             densities={densities}
