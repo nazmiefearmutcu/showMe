@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ScraperTile, sourceHost } from "./ScraperTile";
+import { ScraperTile, isNumericCell, sourceHost } from "./ScraperTile";
 
 const useFunctionMock = vi.fn();
 
@@ -99,5 +99,16 @@ describe("ScraperTile", () => {
   it("derives a host for the source line and tolerates unparseable text", () => {
     expect(sourceHost("https://feeds.example.com/rss")).toBe("feeds.example.com");
     expect(sourceHost("not a url")).toBe("not a url");
+  });
+
+  it("right-aligns numeric cells, including number-like text from HTML and CSV", () => {
+    expect(isNumericCell(3.5)).toBe(true);
+    expect(isNumericCell("1,234.5")).toBe(true);
+    expect(isNumericCell("−2%")).toBe(true);
+    expect(isNumericCell("3.1e2")).toBe(true);
+    expect(isNumericCell("AAPL")).toBe(false);
+    expect(isNumericCell("12 Oak St")).toBe(false);
+    expect(isNumericCell(null)).toBe(false);
+    expect(isNumericCell(Number.NaN)).toBe(false);
   });
 });

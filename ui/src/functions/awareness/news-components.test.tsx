@@ -142,6 +142,12 @@ describe("SentimentChip", () => {
     expect(title).toMatch(/Neutral band: within 0\.15/);
   });
 
+  it("calls a score inside the neutral band Neutral when no label is given", () => {
+    const { container } = render(<SentimentChip score={0.05} />);
+    const chip = container.querySelector(".aw-sent--neu") as HTMLElement;
+    expect(chip.getAttribute("title")?.split("\n")[0]).toBe("Neutral +0.05, unknown model");
+  });
+
   it("renders nothing when the score is missing (no default value)", () => {
     const { container } = render(<SentimentChip score={null} />);
     expect(container).toBeEmptyDOMElement();

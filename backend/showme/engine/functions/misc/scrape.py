@@ -43,6 +43,9 @@ class RejectedUrl(ValueError):
 
 
 def _is_reserved_address(addr: ipaddress._BaseAddress) -> bool:
+    # ::ffff:127.0.0.1 and friends reach the IPv4 host, so judge the embedded address.
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
     return (
         addr.is_loopback
         or addr.is_private
@@ -102,30 +105,50 @@ class _TableParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.tables: list[list[list[str]]] = []
         self._table_depth = 0
+        # Whether the top-level table being read is kept (tables past MAX_TABLES are not).
+        self._keeping = False
         self._row: list[str] | None = None
         self._cell: list[str] | None = None
+
+    def _close_cell(self) -> None:
+        # HTML lets </td> and </tr> be omitted, so a new cell or row closes the open one.
+        if self._cell is not None and self._row is not None:
+            self._row.append(" ".join("".join(self._cell).split()))
+        self._cell = None
+
+    def _close_row(self) -> None:
+        self._close_cell()
+        if self._row is not None and self._keeping and self._row:
+            self.tables[-1].append(self._row)
+        self._row = None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         del attrs
         if tag == "table":
             self._table_depth += 1
-            if self._table_depth == 1 and len(self.tables) < MAX_TABLES:
-                self.tables.append([])
-        elif tag == "tr" and self._table_depth == 1 and self.tables:
+            if self._table_depth == 1:
+                self._keeping = len(self.tables) < MAX_TABLES
+                if self._keeping:
+                    self.tables.append([])
+        elif self._table_depth == 1 and tag == "tr":
+            self._close_row()
             self._row = []
-        elif tag in ("td", "th") and self._row is not None and self._table_depth == 1:
+        elif self._table_depth == 1 and tag in ("td", "th"):
+            if self._row is None:
+                self._row = []
+            self._close_cell()
             self._cell = []
 
     def handle_endtag(self, tag: str) -> None:
-        if tag in ("td", "th") and self._cell is not None and self._row is not None:
-            self._row.append(" ".join("".join(self._cell).split()))
-            self._cell = None
-        elif tag == "tr" and self._row is not None:
-            if self.tables and self._row:
-                self.tables[-1].append(self._row)
-            self._row = None
-        elif tag == "table" and self._table_depth:
-            self._table_depth -= 1
+        if tag == "table":
+            if self._table_depth == 1:
+                self._close_row()
+            if self._table_depth:
+                self._table_depth -= 1
+        elif self._table_depth == 1 and tag in ("td", "th"):
+            self._close_cell()
+        elif self._table_depth == 1 and tag == "tr":
+            self._close_row()
 
     def handle_data(self, data: str) -> None:
         if self._cell is not None:
@@ -315,7 +338,16 @@ class SCRAPEFunction(BaseFunction):
 
         try:
             client = await get_client()
-            status_code, ctype, text, truncated = await _fetch(client, checked, timeout)
+            # The whole read (headers and body) is capped, not just each socket wait.
+            status_code, ctype, text, truncated = await asyncio.wait_for(
+                _fetch(client, checked, timeout), timeout=timeout
+            )
+        except TimeoutError:
+            return self._result(
+                url,
+                _envelope(url, "fetch_failed", reason=f"The site did not answer within {timeout:g} s.", as_of=as_of),
+                warn="The page timed out.",
+            )
         except Exception as e:  # noqa: BLE001 - any transport failure is reported as such
             reason = str(e) or type(e).__name__
             return self._result(
@@ -341,6 +373,8 @@ class SCRAPEFunction(BaseFunction):
             out_fmt, columns, rows, table_count = detected, [], [], 0
             reason = f"Could not parse the body: {str(e) or type(e).__name__}"
         if reason is not None:
+            if truncated:
+                reason = f"{reason} The page was cut at 2 MB, so the content may be incomplete."
             return self._result(
                 url,
                 _envelope(url, "unsupported" if table_count == 0 else "empty", format=out_fmt,

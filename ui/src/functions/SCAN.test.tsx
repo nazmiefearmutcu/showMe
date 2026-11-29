@@ -373,4 +373,17 @@ describe("SCAN pane — score magnitude is not a trend", () => {
     expect(bars[0]).toHaveAttribute("role", "img");
     expect(bars[0].getAttribute("aria-label")).toMatch(/Score magnitude 100% of the largest score/);
   });
+
+  it("shows a missing score as a gap, not a zero-magnitude bar", async () => {
+    vi.spyOn(scanner, "runScan").mockResolvedValue(
+      makeResult([
+        makeRow({ symbol: "BIG", score: 2 }),
+        makeRow({ symbol: "NOSCORE", score: null as unknown as number }),
+      ]),
+    );
+    const { container } = render(<SCANPane code="SCAN" />);
+    fireEvent.click(screen.getByRole("button", { name: /run scan with current filters/i }));
+    await screen.findByText("NOSCORE");
+    expect(container.querySelectorAll(".scan-score-bar").length).toBe(1);
+  });
 });

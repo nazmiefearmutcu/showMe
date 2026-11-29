@@ -261,12 +261,56 @@ def test_transport_error_is_reported_with_its_reason(monkeypatch: pytest.MonkeyP
 
 
 def test_body_is_capped_and_the_cap_is_disclosed(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The cut lands mid-object, so the JSON cannot parse and the cap must be named as the cause.
     big = b"[" + b'{"a": 1},' * 400_000 + b'{"a": 2}]'
     assert len(big) > scrape_mod.MAX_BYTES
     _use_client(monkeypatch, _FakeClient(_FakeResponse(200, big, "application/json")))
     res = _execute(url="https://example.com/big.json")
     assert res.data["truncated"] is True
-    assert res.data["status"] in {"fetch_failed", "unsupported", "ok", "empty"}
+    assert res.data["status"] == "unsupported"
+    assert "cut at 2 MB" in res.data["reason"]
+    assert "rows" not in res.data
+
+
+def test_slow_page_is_cut_at_the_wall_clock_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def slow_fetch(client: Any, url: str, timeout: float) -> tuple[int, str, str, bool]:
+        await asyncio.sleep(5)
+        return 200, "text/html", "", False
+
+    monkeypatch.setattr(scrape_mod, "_fetch", slow_fetch)
+    _use_client(monkeypatch, _FakeClient(_FakeResponse(200, b"")))
+    res = _execute(url="https://example.com/slow", timeout=1)
+    assert res.data["status"] == "fetch_failed"
+    assert "did not answer within 1 s" in res.data["reason"]
+
+
+def test_ipv4_mapped_ipv6_loopback_is_refused() -> None:
+    with pytest.raises(scrape_mod.RejectedUrl):
+        _run(scrape_mod.check_url("http://[::ffff:127.0.0.1]/x"))
+
+
+def test_rows_of_a_table_past_the_cap_never_leak_into_the_last_kept_table() -> None:
+    kept = "".join(
+        f"<table><tr><th>n</th></tr><tr><td>t{i}</td></tr></table>"
+        for i in range(scrape_mod.MAX_TABLES)
+    )
+    overflow = "<table><tr><th>n</th></tr><tr><td>LEAK</td></tr></table>"
+    _, _, rows, count, reason = scrape_mod.parse_body(kept + overflow, "html", scrape_mod.MAX_TABLES - 1)
+    assert reason is None
+    assert count == scrape_mod.MAX_TABLES
+    assert rows == [{"n": f"t{scrape_mod.MAX_TABLES - 1}"}]
+
+
+def test_rows_without_closing_tags_are_all_kept() -> None:
+    html = (
+        "<table><tr><th>Sym<th>Px"
+        "<tr><td>AAA<td>1.5"
+        "<tr><td>BBB<td>2.5</table>"
+    )
+    _, columns, rows, _, reason = scrape_mod.parse_body(html, "html", 0)
+    assert reason is None
+    assert columns == ["Sym", "Px"]
+    assert rows == [{"Sym": "AAA", "Px": "1.5"}, {"Sym": "BBB", "Px": "2.5"}]
 
 
 def test_unsupported_page_is_named(monkeypatch: pytest.MonkeyPatch) -> None:

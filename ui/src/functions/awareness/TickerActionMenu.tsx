@@ -1,5 +1,4 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
-import { copyTextToClipboard } from "@/design-system/clipboard";
 import { addSymbol, isWatched, useWatchlistStore } from "@/lib/watchlist";
 import { useWorkspace } from "@/lib/workspace";
 import {
@@ -59,8 +58,17 @@ export function TickerActionMenu({
     buttonRef.current?.focus();
   };
 
+  // Reports success only after the clipboard write resolves; a rejected write is "Copy failed".
   const copy = (text: string, ok: string) => {
-    setNotice(copyTextToClipboard(text) ? ok : "Copy failed");
+    const clip = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
+    if (!clip || typeof clip.writeText !== "function") {
+      setNotice("Copy failed");
+      return;
+    }
+    clip.writeText(text).then(
+      () => setNotice(ok),
+      () => setNotice("Copy failed"),
+    );
   };
 
   const run = async (id: TickerActionId, symbol: string) => {
@@ -75,7 +83,11 @@ export function TickerActionMenu({
         result = "duplicate";
       } else {
         try {
-          await addSymbol(symbol);
+          // addSymbol resolves with the active list even when it refused the symbol, so
+          // success is confirmed by finding the symbol in the returned rows.
+          const rows = await addSymbol(symbol);
+          const wanted = symbol.trim().toUpperCase();
+          if (!rows.some((r) => r.symbol.trim().toUpperCase() === wanted)) result = "failed";
         } catch {
           result = "failed";
         }

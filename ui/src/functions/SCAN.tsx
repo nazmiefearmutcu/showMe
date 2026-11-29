@@ -234,7 +234,11 @@ function buildColumns(
       numeric: true,
       width: 96,
       render: (r) => {
-        const v = r.score ?? 0;
+        // A missing score is a gap: no bar and a dash, never a zero-magnitude bar.
+        if (r.score === null || r.score === undefined || !Number.isFinite(r.score)) {
+          return <span className="u-text-mute">—</span>;
+        }
+        const v = r.score;
         const ratio = maxScore > 0 ? Math.min(1, Math.abs(v) / maxScore) : 0;
         const tone = v > 0 ? "positive" : v < 0 ? "negative" : "neutral";
         return (

@@ -187,7 +187,9 @@ describe("TickerActionMenu", () => {
     expect(addSymbolMock).not.toHaveBeenCalled();
   });
 
-  it("adds an unwatched ticker to the watchlist", async () => {
+  it("adds an unwatched ticker to the watchlist and reports it once the list confirms it", async () => {
+    // The watchlist resolves with the active rows; the add is confirmed only if the symbol is there.
+    addSymbolMock.mockResolvedValue([{ symbol: "AMD" }]);
     render(<TickerActionMenu symbols={["AMD"]} articleUrl={null} storyLabel="Story" />);
     fireEvent.click(screen.getByRole("button", { name: "Actions for Story" }));
     fireEvent.click(
@@ -199,6 +201,37 @@ describe("TickerActionMenu", () => {
     expect(await screen.findByRole("status")).toHaveTextContent(
       "Added AMD to the watchlist",
     );
+  });
+
+  it("does not claim an add when the watchlist refused the symbol", async () => {
+    addSymbolMock.mockResolvedValue([]);
+    render(<TickerActionMenu symbols={["AMD"]} articleUrl={null} storyLabel="Story" />);
+    fireEvent.click(screen.getByRole("button", { name: "Actions for Story" }));
+    fireEvent.click(
+      within(screen.getByRole("group", { name: "Ticker AMD" })).getByRole("menuitem", {
+        name: "Add AMD to watchlist",
+      }),
+    );
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Could not add AMD to the watchlist",
+    );
+  });
+
+  it("reports a copy only after the clipboard write resolves", async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error("denied"));
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    render(
+      <TickerActionMenu
+        symbols={["AMD"]}
+        articleUrl="https://news.example.com/a"
+        storyLabel="Story"
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Actions for Story" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy link" }));
+    expect(writeText).toHaveBeenCalledWith("https://news.example.com/a");
+    expect(await screen.findByRole("status")).toHaveTextContent("Copy failed");
+    Reflect.deleteProperty(navigator, "clipboard");
   });
 
   it("closes on Escape", () => {

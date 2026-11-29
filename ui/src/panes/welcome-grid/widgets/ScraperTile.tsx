@@ -52,6 +52,13 @@ export function sourceHost(url: string): string {
   }
 }
 
+/** Numbers and number-like text (1,234.5, -2%, 3.1e2) right-align; other text stays left. */
+export function isNumericCell(v: unknown): boolean {
+  if (typeof v === "number") return Number.isFinite(v);
+  if (typeof v !== "string") return false;
+  return /^[+\-−]?\d[\d,_ ]*(\.\d+)?(e[+-]?\d+)?%?$/i.test(v.trim());
+}
+
 function cellText(v: unknown): string {
   if (v === null || v === undefined) return "—";
   if (typeof v === "object") return JSON.stringify(v);
@@ -129,7 +136,7 @@ export function ScraperTile() {
               <tr key={i}>
                 {payload.columns?.map((c) => {
                   const v = row[c];
-                  const numeric = typeof v === "number";
+                  const numeric = isNumericCell(v);
                   return (
                     <td key={c} className={numeric ? "wgt__num" : undefined}>
                       {cellText(v)}
