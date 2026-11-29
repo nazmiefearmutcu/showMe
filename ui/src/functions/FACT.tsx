@@ -1,28 +1,32 @@
 /**
  * FACT — Factor Lab.
  *
- * Tests whether a cross-sectional factor ranks future returns. Four tabs
- * share one request (the backend computes everything in a single call):
+ * Tests whether a cross-sectional factor ranks future returns. The tabs share
+ * one backend request (the backend computes everything in a single call):
  *
  *   Factors   per-factor IC / ICIR / t / p table and the current snapshot
  *   IC        per-date information coefficient, Pearson and rank, with a zero line
  *   Quantiles mean forward return per signal bucket and the top-minus-bottom spread
  *   Exposure  OLS of the target's returns on regressor ETFs, Newey-West t-stats
+ *   Custom    one user expression (safe grammar) scored like the built-in factors
+ *   Mining    LLM-proposed expressions, screened on a train window and re-tested out of sample
  *
  * Honesty: a missing value is shown as an em dash, never as zero. Value and
  * size are a single fundamentals snapshot (look-ahead biased) and quality is
- * reported as unavailable, both stated next to the numbers. The backend
- * decides the status; the pane only renders it.
+ * reported as unavailable, both stated next to the numbers. Mining is a user
+ * action: it calls a model the user configured, so it never runs on a timer.
+ * The backend decides the status; the pane only renders it.
  */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   DataGrid,
   type DataGridColumn,
+  Empty,
   Pane,
   PaneBody,
   PaneHeader,
+  StatCard,
   Tabs,
-  Empty,
 } from "@/design-system";
 import { BarChart, TimeSeriesChart, type BarSeries, type TsSeries } from "@/viz";
 import { useFunction } from "@/lib/useFunction";
@@ -57,13 +61,24 @@ const DEFAULT_UNIVERSE = [
   "ORCL",
 ].join(", ");
 const MIN_NAMES = 5;
+const MINING_CANDIDATES = 6;
+const MINING_TOP_K = 3;
+const MINING_DAYS = 1460;
 
-type TabId = "factors" | "ic" | "quantiles" | "exposure";
+/** Grammar hint shown under the custom-factor input. Kept in step with the backend grammar. */
+export const CUSTOM_GRAMMAR_HINT =
+  "Fields: open, high, low, close, volume, returns. Functions: rank, zscore, delay, delta, ts_mean, " +
+  "ts_std, ts_min, ts_max, ts_rank, corr(x, y, n), log, abs, sign. Windows are whole numbers from 1 to 252. " +
+  "Example: -delta(close, 5) / ts_std(returns, 20).";
+
+type TabId = "factors" | "ic" | "quantiles" | "exposure" | "custom" | "mining";
 const TABS: Array<{ id: TabId; label: string }> = [
   { id: "factors", label: "Factors" },
   { id: "ic", label: "IC" },
   { id: "quantiles", label: "Quantiles" },
   { id: "exposure", label: "Exposure" },
+  { id: "custom", label: "Custom" },
+  { id: "mining", label: "Mining" },
 ];
 
 export interface FactStat {
@@ -145,6 +160,20 @@ export interface IcPoint {
   n: number;
 }
 
+export interface CustomFactorPayload {
+  status?: string;
+  reason?: string | null;
+  expression?: string;
+  fields?: string[];
+  horizon_days?: number;
+  samples?: number;
+  ic?: FactStat | null;
+  rank_ic?: FactStat | null;
+  names_median?: number | null;
+  quantiles?: QuantilesPayload;
+  ic_series?: IcPoint[];
+}
+
 export interface FactPayload {
   status?: string;
   reason?: string;
@@ -161,6 +190,54 @@ export interface FactPayload {
   quantiles?: QuantilesPayload;
   exposure?: ExposurePayload;
   snapshot?: SnapshotRow[];
+  custom?: CustomFactorPayload | null;
+  [key: string]: unknown;
+}
+
+export interface MiningStat {
+  samples: number;
+  ic: FactStat;
+  rank_ic: FactStat;
+  names_median: number | null;
+}
+
+export interface MiningCandidate {
+  expression: string;
+  rationale: string;
+  parse_status: "ok" | "invalid";
+  parse_error: string | null;
+  fields: string[];
+  eval_error: string | null;
+  train: MiningStat | null;
+  test: MiningStat | null;
+  decay: number | null;
+  selected: boolean;
+}
+
+export interface MiningPayload {
+  status?: string;
+  reason?: string | null;
+  as_of?: string | null;
+  data_mode?: string;
+  llm?: {
+    provider: string | null;
+    model: string | null;
+    tokens_in: number | null;
+    tokens_out: number | null;
+  };
+  windows?: {
+    train_start: string | null;
+    train_end: string | null;
+    test_start: string | null;
+    test_end: string | null;
+    train_samples: number;
+    test_samples: number;
+    embargo_days: number;
+  } | null;
+  candidates?: MiningCandidate[];
+  selected?: string[];
+  summary?: { universe: number; proposed: number; parsed: number; evaluated: number; selected: number };
+  next_actions?: string[];
   [key: string]: unknown;
 }
 
@@ -217,6 +294,28 @@ export function rollingMean(
   });
 }
 
+/**
+ * One line that says whether a candidate parsed and evaluated. A parse failure
+ * or a missing field is stated, never shown as a number.
+ */
+export function describeCandidate(candidate: MiningCandidate): string {
+  if (candidate.parse_status !== "ok") {
+    return `Not parsed: ${candidate.parse_error ?? "invalid expression"}`;
+  }
+  if (candidate.eval_error) {
+    return `Not evaluated: ${candidate.eval_error}`;
+  }
+  return "Parsed and evaluated";
+}
+
+/** Held-out minus train IC, or a gap when either side is missing. */
+export function decayOf(candidate: MiningCandidate): number | null {
+  const train = num(candidate.train?.ic?.mean ?? null);
+  const test = num(candidate.test?.ic?.mean ?? null);
+  if (train == null || test == null) return null;
+  return test - train;
+}
+
 function parseUniverse(text: string): string[] {
   const seen = new Set<string>();
   for (const raw of text.split(/[,\s;]+/)) {
@@ -244,6 +343,331 @@ function StatCell({
   return <span>{fmt(value)}</span>;
 }
 
+function CustomFactorTab({
+  committed,
+  draft,
+  onDraftChange,
+  onCommit,
+  payload,
+  asOf,
+  source,
+  horizon,
+}: {
+  committed: string;
+  draft: string;
+  onDraftChange: (text: string) => void;
+  onCommit: () => void;
+  payload: FactPayload | undefined;
+  asOf: string | null;
+  source: string;
+  horizon: HorizonDays;
+}) {
+  const custom = payload?.custom ?? null;
+  const icSeries = asArray<IcPoint>(custom?.ic_series);
+  const tsSeries: TsSeries[] = useMemo(() => {
+    const times = icSeries.map((p) => (p.date ? Date.parse(p.date) : NaN));
+    const build = (values: Array<number | null>) =>
+      times
+        .map((t, i) => ({ t, v: values[i] ?? null }))
+        .filter((pt) => Number.isFinite(pt.t));
+    return [
+      { id: "custom_ic", label: "Pearson IC", points: build(icSeries.map((p) => num(p.ic))) },
+      { id: "custom_rank", label: "Rank IC", points: build(icSeries.map((p) => num(p.rank_ic))), dashed: true },
+    ];
+  }, [icSeries]);
+
+  const bucketRows = asArray<QuantileBucket>(custom?.quantiles?.bucket_rows);
+  const bucketSeries: BarSeries[] = useMemo(
+    () => [
+      {
+        id: "custom_mean",
+        label: "Mean forward return",
+        values: bucketRows.map((r) => num(r.mean_return)),
+      },
+    ],
+    [bucketRows],
+  );
+
+  const onSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    onCommit();
+  };
+
+  return (
+    <section aria-label="Custom factor" style={{ display: "grid", gap: 16 }}>
+      <form onSubmit={onSubmit} style={{ display: "flex", gap: 8, alignItems: "flex-end", flexWrap: "wrap" }}>
+        <label style={{ display: "flex", flexDirection: "column", gap: 4, flex: "1 1 320px" }}>
+          <span style={{ color: "var(--text-mute)", fontSize: 12 }}>Expression</span>
+          <input
+            aria-label="Custom factor expression"
+            type="text"
+            value={draft}
+            onChange={(event) => onDraftChange(event.target.value)}
+            spellCheck={false}
+            placeholder="-delta(close, 5) / ts_std(returns, 20)"
+            style={{ fontFamily: "var(--font-mono, monospace)", fontVariantNumeric: "tabular-nums" }}
+          />
+        </label>
+        <button type="submit" className="btn" disabled={draft.trim() === committed}>
+          Evaluate
+        </button>
+      </form>
+      <p style={{ color: "var(--text-mute)", fontSize: 12, margin: 0 }}>{CUSTOM_GRAMMAR_HINT}</p>
+
+      {!payload ? (
+        <Empty
+          title="No factor data yet"
+          body="Factor Lab has not returned a result for this universe. The custom factor is scored with the same universe and dates."
+          icon="?"
+        />
+      ) : null}
+
+      {payload && !committed ? (
+        <Empty
+          title="No custom factor"
+          body="Enter an expression and choose Evaluate. It is scored on the same universe and sampled dates as the built-in factors."
+          icon="?"
+        />
+      ) : null}
+
+      {payload && committed && custom?.status === "invalid" ? (
+        <Empty title="Expression not accepted" body={custom.reason ?? "The expression could not be parsed."} icon="!" />
+      ) : null}
+
+      {payload && committed && custom?.status === "unavailable" ? (
+        <Empty title="Expression could not be evaluated" body={custom.reason ?? DASH} icon="!" />
+      ) : null}
+
+      {payload && committed && custom?.status === "ok" ? (
+        <>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 12 }}>
+            <StatCard label="IC mean" value={fmt(num(custom.ic?.mean ?? null))} caption={`${custom.ic?.n ?? DASH} dates`} />
+            <StatCard label="ICIR" value={fmt(num(custom.ic?.icir ?? null))} />
+            <StatCard label="t-stat" value={fmt(num(custom.ic?.t_stat ?? null), 2)} caption={`p ${fmtP(num(custom.ic?.p_value ?? null))}`} />
+            <StatCard label="Rank IC" value={fmt(num(custom.rank_ic?.mean ?? null))} />
+            <StatCard label="Spread" value={fmtPct(num(custom.quantiles?.spread?.mean ?? null))} caption="top minus bottom bucket" />
+            <StatCard label="Names (median)" value={fmt(num(custom.names_median ?? null), 0)} />
+          </div>
+          <TimeSeriesChart
+            title="Custom factor information coefficient"
+            subtitle={`Per sampled date, ${horizon}-day forward return`}
+            series={tsSeries}
+            refLines={[{ value: 0, label: "0" }]}
+            hidePresets
+            hideValueModes
+            height={260}
+            source={source}
+            asOf={asOf}
+            exportName="fact-custom-ic"
+            emptyText="No IC series for this expression."
+          />
+          {custom.quantiles?.status === "ok" ? (
+            <BarChart
+              title="Custom factor: mean forward return by bucket"
+              subtitle={`Monotonicity ${fmt(num(custom.quantiles.monotonicity ?? null), 2)}`}
+              categories={bucketRows.map((r) => r.bucket)}
+              series={bucketSeries}
+              valueFormat={{ suffix: "%", multiplier: 100, decimals: 2 }}
+              height={220}
+              source={source}
+              asOf={asOf}
+              exportName="fact-custom-quantiles"
+              emptyText="No bucket returns for this expression."
+            />
+          ) : null}
+          <p style={{ color: "var(--text-mute)", fontSize: 12, margin: 0 }}>
+            Fields read: {asArray<string>(custom.fields).join(", ") || DASH}. Samples: {custom.samples ?? DASH}.
+            Higher values are read as a stronger expected forward return.
+          </p>
+        </>
+      ) : null}
+    </section>
+  );
+}
+
+function FactMiningPanel({ symbols, horizon }: { symbols: string[]; horizon: HorizonDays }) {
+  const params = useMemo(
+    () => ({
+      universe: symbols,
+      horizon,
+      candidates: MINING_CANDIDATES,
+      top_k: MINING_TOP_K,
+      days: MINING_DAYS,
+    }),
+    [symbols, horizon],
+  );
+  const paramsKey = JSON.stringify(params);
+  // A run is tied to the inputs it was asked for. Editing the universe or horizon
+  // does not start a paid model call; the user asks again.
+  const [runKey, setRunKey] = useState<string | null>(null);
+  useEffect(() => {
+    setRunKey((current) => (current === paramsKey ? current : null));
+  }, [paramsKey]);
+  const enabled = runKey !== null && runKey === paramsKey;
+  const { state, data, error, refetch } = useFunction<MiningPayload>({
+    code: "FACM",
+    params,
+    enabled,
+    autoRefreshMs: false,
+  });
+  const payload = data?.data;
+  const status = typeof payload?.status === "string" ? payload.status : null;
+  const candidates = asArray<MiningCandidate>(payload?.candidates);
+  const selected = asArray<string>(payload?.selected);
+  const asOf = typeof payload?.as_of === "string" ? payload.as_of : null;
+  const llmModel = payload?.llm?.model ?? null;
+
+  const onRun = () => {
+    if (runKey === paramsKey) {
+      refetch();
+    } else {
+      setRunKey(paramsKey);
+    }
+  };
+
+  const candidateColumns: DataGridColumn<MiningCandidate>[] = [
+    {
+      key: "expr",
+      header: "Expression",
+      render: (r) => <code style={{ whiteSpace: "normal", wordBreak: "break-all" }}>{r.expression || DASH}</code>,
+    },
+    {
+      key: "parse",
+      header: "Parse",
+      render: (r) => <span style={{ whiteSpace: "normal", lineHeight: 1.3 }}>{describeCandidate(r)}</span>,
+    },
+    {
+      key: "train",
+      header: "Train IC",
+      align: "right",
+      numeric: true,
+      render: (r) => fmt(num(r.train?.ic?.mean ?? null)),
+    },
+    {
+      key: "test",
+      header: "Test IC",
+      align: "right",
+      numeric: true,
+      render: (r) => fmt(num(r.test?.ic?.mean ?? null)),
+    },
+    {
+      key: "decay",
+      header: "Decay",
+      align: "right",
+      numeric: true,
+      render: (r) => fmt(decayOf(r)),
+    },
+    {
+      key: "selected",
+      header: "Carried forward",
+      render: (r) => (r.selected ? "yes" : DASH),
+    },
+    {
+      key: "why",
+      header: "Model rationale",
+      render: (r) => <span style={{ whiteSpace: "normal", lineHeight: 1.3 }}>{r.rationale || DASH}</span>,
+    },
+  ];
+
+  const selectedRows = candidates.filter((c) => c.selected && c.train && c.test);
+  const chartSeries: BarSeries[] = [
+    { id: "train", label: "Train IC", values: selectedRows.map((c) => num(c.train?.ic?.mean ?? null)) },
+    { id: "test", label: "Held-out IC", values: selectedRows.map((c) => num(c.test?.ic?.mean ?? null)) },
+  ];
+
+  return (
+    <section aria-label="Factor mining" style={{ display: "grid", gap: 16 }}>
+      <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
+        <button type="button" className="btn" onClick={onRun} disabled={state === "loading"}>
+          {runKey === paramsKey && payload ? "Mine factors again" : "Mine factors"}
+        </button>
+        <p style={{ color: "var(--text-mute)", fontSize: 12, margin: 0, maxWidth: 680 }}>
+          Each run sends one request to the LLM provider set in Preferences. The model proposes {MINING_CANDIDATES}{" "}
+          candidate expressions; they are scored on the first 60% of dates and the top {MINING_TOP_K} are re-tested
+          on the later dates after an embargo of one horizon. Nothing runs on a timer.
+        </p>
+      </div>
+
+      {state === "loading" ? (
+        <p role="status" aria-busy="true" style={{ color: "var(--text-mute)", fontSize: 12, margin: 0 }}>
+          Asking the model for candidates, then scoring them on the price history.
+        </p>
+      ) : null}
+
+      {state === "error" ? (
+        <Empty
+          title="Factor mining could not run"
+          body={error?.message ?? "The request failed. Try again in a moment."}
+          icon="!"
+        />
+      ) : null}
+
+      {state !== "error" && status === "llm_not_configured" ? (
+        <Empty
+          title="No LLM configured"
+          body={payload?.reason ?? "Choose an Anthropic or OpenAI provider and save its key in Preferences."}
+          icon="?"
+        />
+      ) : null}
+
+      {state !== "error" && status === "llm_error" ? (
+        <Empty
+          title="The model did not return usable candidates"
+          body={payload?.reason ?? "No candidate list was returned."}
+          icon="!"
+        />
+      ) : null}
+
+      {state !== "error" && status === "insufficient_history" ? (
+        <Empty title="Not enough history" body={payload?.reason ?? DASH} icon="!" />
+      ) : null}
+
+      {state !== "error" && status === "provider_unavailable" ? (
+        <Empty title="Price data unavailable" body={payload?.reason ?? DASH} icon="!" />
+      ) : null}
+
+      {state !== "error" && status === "input_error" ? (
+        <Empty title="Check the inputs" body={payload?.reason ?? DASH} icon="?" />
+      ) : null}
+
+      {state !== "error" && (status === "ok" || status === "no_valid_candidates") ? (
+        <>
+          {status === "no_valid_candidates" ? (
+            <Empty title="No candidate was usable" body={payload?.reason ?? DASH} icon="!" />
+          ) : null}
+          {status === "ok" && selectedRows.length > 0 ? (
+            <BarChart
+              title="Carried-forward candidates: train and held-out IC"
+              subtitle="Mean per-date cross-sectional IC on each window"
+              categories={selectedRows.map((c) => c.expression)}
+              series={chartSeries}
+              valueFormat={{ decimals: 3 }}
+              height={240}
+              source="yfinance daily bars and the configured LLM"
+              asOf={asOf}
+              exportName="facm-candidates"
+              emptyText="No carried-forward candidate."
+            />
+          ) : null}
+          <DataGrid
+            ariaLabel="Mined factor candidates"
+            columns={candidateColumns}
+            rows={candidates}
+            rowKey={(r) => `${r.expression}|${r.parse_error ?? ""}|${r.rationale}`}
+            empty="The model proposed no candidates."
+          />
+          <p style={{ color: "var(--text-mute)", fontSize: 12, margin: 0 }}>
+            Source: yfinance daily bars and {llmModel ?? "the configured model"}. As of {asOf ?? DASH}. Modeled:
+            expressions proposed by the model and scored on this universe. Tokens in{" "}
+            {payload?.llm?.tokens_in ?? DASH}, out {payload?.llm?.tokens_out ?? DASH}. Carried forward:{" "}
+            {selected.join("; ") || DASH}. This is an estimate for research, not a trading recommendation.
+          </p>
+        </>
+      ) : null}
+    </section>
+  );
+}
+
 export function FactorLabPane({ code }: FunctionPaneProps) {
   const [universeText, setUniverseText] = usePersistentString(
     "showme.fact.universe",
@@ -259,12 +683,14 @@ export function FactorLabPane({ code }: FunctionPaneProps) {
     HORIZON_OPTIONS,
     21,
   );
+  const [expression, setExpression] = usePersistentString("showme.fact.expression", "");
+  const [expressionDraft, setExpressionDraft] = useState(expression);
   const [tab, setTab] = useState<TabId>("factors");
 
   const symbols = useMemo(() => parseUniverse(universeText), [universeText]);
   const params = useMemo(
-    () => ({ symbols, factor, horizon, buckets: 5, days: 1460 }),
-    [symbols, factor, horizon],
+    () => ({ symbols, factor, horizon, buckets: 5, days: 1460, expression: expression.trim() }),
+    [symbols, factor, horizon, expression],
   );
   const { state, data, error, refetch } = useFunction<FactPayload>({ code, params });
   const payload = data?.data;
@@ -512,12 +938,14 @@ export function FactorLabPane({ code }: FunctionPaneProps) {
     `Source: ${source}. As of ${asOf ?? DASH}. Samples every ${horizon} trading days (non-overlapping). ` +
     "Value and size use one current fundamentals snapshot (look-ahead biased); quality is not estimated.";
 
+  const commitExpression = () => setExpression(expressionDraft.trim());
+
   return (
     <Pane>
       <PaneHeader
         code={code.toUpperCase()}
         title="Factor Lab"
-        subtitle="Cross-sectional factor IC, quantile spread and OLS exposure"
+        subtitle="Cross-sectional factor IC, quantile spread, OLS exposure, custom factors and mining"
       />
       <PaneBody>
         <FunctionControlGroup>
@@ -610,144 +1038,155 @@ export function FactorLabPane({ code }: FunctionPaneProps) {
           </p>
         ) : null}
 
-        {hasResult ? (
-          <>
-            <Tabs
-              ariaLabel="Factor Lab views"
-              variant="underline"
-              items={TABS.map((t) => ({ id: t.id, label: t.label }))}
-              active={tab}
-              onChange={(id) => setTab(id as TabId)}
+        <Tabs
+          ariaLabel="Factor Lab views"
+          variant="underline"
+          items={TABS.map((t) => ({ id: t.id, label: t.label }))}
+          active={tab}
+          onChange={(id) => setTab(id as TabId)}
+        />
+
+        {tab === "factors" && hasResult ? (
+          <section aria-label="Factor summary" style={{ display: "grid", gap: 16 }}>
+            <DataGrid
+              ariaLabel="Factor information coefficients"
+              columns={factorColumns}
+              rows={factors}
+              rowKey={(r) => r.key}
+              empty={DASH}
             />
+            <DataGrid
+              ariaLabel="Current factor snapshot"
+              columns={snapshotColumns}
+              rows={snapshot}
+              rowKey={(r) => r.symbol}
+              empty="No snapshot"
+            />
+          </section>
+        ) : null}
 
-            {tab === "factors" ? (
-              <section aria-label="Factor summary" style={{ display: "grid", gap: 16 }}>
-                <DataGrid
-                  ariaLabel="Factor information coefficients"
-                  columns={factorColumns}
-                  rows={factors}
-                  rowKey={(r) => r.key}
-                  empty={DASH}
-                />
-                <DataGrid
-                  ariaLabel="Current factor snapshot"
-                  columns={snapshotColumns}
-                  rows={snapshot}
-                  rowKey={(r) => r.symbol}
-                  empty="No snapshot"
-                />
-              </section>
-            ) : null}
+        {tab === "ic" && hasResult ? (
+          <TimeSeriesChart
+            title={`${payload?.factor_label ?? factor} information coefficient`}
+            subtitle={`Per sampled date, ${horizon}-day forward return`}
+            series={tsSeries}
+            refLines={[{ value: 0, label: "0" }]}
+            hidePresets
+            hideValueModes
+            height={300}
+            source={source}
+            asOf={asOf}
+            note={
+              selectedFactor?.available
+                ? undefined
+                : (selectedFactor?.reason ?? undefined)
+            }
+            exportName="fact-ic"
+            emptyText={selectedFactor?.reason ?? "No IC series for this factor."}
+          />
+        ) : null}
 
-            {tab === "ic" ? (
+        {tab === "quantiles" && hasResult ? (
+          quantiles?.status === "unavailable" ? (
+            <Empty
+              title="Quantiles unavailable"
+              body={quantiles.reason ?? DASH}
+              icon="!"
+            />
+          ) : (
+            <section style={{ display: "grid", gap: 16 }}>
+              <BarChart
+                title={`${payload?.factor_label ?? factor}: mean forward return by bucket`}
+                subtitle={`Spread (top minus bottom): ${fmtPct(num(quantiles?.spread?.mean ?? null))}; monotonicity ${fmt(num(quantiles?.monotonicity ?? null), 2)}`}
+                categories={bucketRows.map((r) => r.bucket)}
+                series={bucketSeries}
+                valueFormat={{ suffix: "%", multiplier: 100, decimals: 2 }}
+                height={260}
+                source={source}
+                asOf={asOf}
+                exportName="fact-quantiles"
+                emptyText="No bucket returns for this factor."
+              />
+              <DataGrid
+                ariaLabel="Quantile bucket summary"
+                columns={bucketColumns}
+                rows={bucketRows}
+                rowKey={(r) => r.bucket}
+                empty={DASH}
+              />
+              <p style={{ color: "var(--text-mute)", fontSize: 12, margin: 0 }}>
+                Spread p-value {fmtP(num(quantiles?.spread?.p_value ?? null))} over{" "}
+                {quantiles?.spread?.n ?? DASH} dates. Bucket 1 holds the lowest signal.
+              </p>
+            </section>
+          )
+        ) : null}
+
+        {tab === "exposure" && hasResult ? (
+          exposure?.status === "ok" ? (
+            <section style={{ display: "grid", gap: 16 }}>
+              <BarChart
+                title={`${exposure.target ?? DASH} exposure to regressor ETFs`}
+                subtitle={`R² ${fmt(num(exposure.r2 ?? null), 3)}, adjusted R² ${fmt(num(exposure.adj_r2 ?? null), 3)}, n = ${exposure.n ?? DASH}`}
+                categories={exposureRows.map((c) => c.name)}
+                series={exposureSeries}
+                height={240}
+                source={source}
+                asOf={asOf}
+                exportName="fact-exposure"
+              />
+              <DataGrid
+                ariaLabel="OLS coefficient table"
+                columns={coefColumns}
+                rows={exposureRows}
+                rowKey={(r) => r.name}
+                empty={DASH}
+              />
               <TimeSeriesChart
-                title={`${payload?.factor_label ?? factor} information coefficient`}
-                subtitle={`Per sampled date, ${horizon}-day forward return`}
-                series={tsSeries}
+                title="Regression residuals"
+                subtitle="Target daily return minus the fitted regressor return"
+                series={residualSeries}
                 refLines={[{ value: 0, label: "0" }]}
                 hidePresets
                 hideValueModes
-                height={300}
+                height={200}
                 source={source}
                 asOf={asOf}
-                note={
-                  selectedFactor?.available
-                    ? undefined
-                    : (selectedFactor?.reason ?? undefined)
-                }
-                exportName="fact-ic"
-                emptyText={selectedFactor?.reason ?? "No IC series for this factor."}
+                exportName="fact-residuals"
+                emptyText="No residuals for this regression."
               />
-            ) : null}
-
-            {tab === "quantiles" ? (
-              quantiles?.status === "unavailable" ? (
-                <Empty
-                  title="Quantiles unavailable"
-                  body={quantiles.reason ?? DASH}
-                  icon="!"
-                />
-              ) : (
-                <section style={{ display: "grid", gap: 16 }}>
-                  <BarChart
-                    title={`${payload?.factor_label ?? factor}: mean forward return by bucket`}
-                    subtitle={`Spread (top minus bottom): ${fmtPct(num(quantiles?.spread?.mean ?? null))}; monotonicity ${fmt(num(quantiles?.monotonicity ?? null), 2)}`}
-                    categories={bucketRows.map((r) => r.bucket)}
-                    series={bucketSeries}
-                    valueFormat={{ suffix: "%", multiplier: 100, decimals: 2 }}
-                    height={260}
-                    source={source}
-                    asOf={asOf}
-                    exportName="fact-quantiles"
-                    emptyText="No bucket returns for this factor."
-                  />
-                  <DataGrid
-                    ariaLabel="Quantile bucket summary"
-                    columns={bucketColumns}
-                    rows={bucketRows}
-                    rowKey={(r) => r.bucket}
-                    empty={DASH}
-                  />
-                  <p style={{ color: "var(--text-mute)", fontSize: 12, margin: 0 }}>
-                    Spread p-value {fmtP(num(quantiles?.spread?.p_value ?? null))} over{" "}
-                    {quantiles?.spread?.n ?? DASH} dates. Bucket 1 holds the lowest signal.
-                  </p>
-                </section>
-              )
-            ) : null}
-
-            {tab === "exposure" ? (
-              exposure?.status === "ok" ? (
-                <section style={{ display: "grid", gap: 16 }}>
-                  <BarChart
-                    title={`${exposure.target ?? DASH} exposure to regressor ETFs`}
-                    subtitle={`R² ${fmt(num(exposure.r2 ?? null), 3)}, adjusted R² ${fmt(num(exposure.adj_r2 ?? null), 3)}, n = ${exposure.n ?? DASH}`}
-                    categories={exposureRows.map((c) => c.name)}
-                    series={exposureSeries}
-                    height={240}
-                    source={source}
-                    asOf={asOf}
-                    exportName="fact-exposure"
-                  />
-                  <DataGrid
-                    ariaLabel="OLS coefficient table"
-                    columns={coefColumns}
-                    rows={exposureRows}
-                    rowKey={(r) => r.name}
-                    empty={DASH}
-                  />
-                  <TimeSeriesChart
-                    title="Regression residuals"
-                    subtitle="Target daily return minus the fitted regressor return"
-                    series={residualSeries}
-                    refLines={[{ value: 0, label: "0" }]}
-                    hidePresets
-                    hideValueModes
-                    height={200}
-                    source={source}
-                    asOf={asOf}
-                    exportName="fact-residuals"
-                    emptyText="No residuals for this regression."
-                  />
-                  <p style={{ color: "var(--text-mute)", fontSize: 12, margin: 0 }}>
-                    Standard errors:{" "}
-                    {exposure.cov_type === "newey_west"
-                      ? `Newey-West, ${exposure.hac_lags} lags`
-                      : "classical"}
-                    . p-values use the Student-t distribution with {exposure.dof ?? DASH}{" "}
-                    degrees of freedom.
-                  </p>
-                </section>
-              ) : (
-                <Empty
-                  title="Exposure unavailable"
-                  body={exposure?.reason ?? DASH}
-                  icon="!"
-                />
-              )
-            ) : null}
-          </>
+              <p style={{ color: "var(--text-mute)", fontSize: 12, margin: 0 }}>
+                Standard errors:{" "}
+                {exposure.cov_type === "newey_west"
+                  ? `Newey-West, ${exposure.hac_lags} lags`
+                  : "classical"}
+                . p-values use the Student-t distribution with {exposure.dof ?? DASH}{" "}
+                degrees of freedom.
+              </p>
+            </section>
+          ) : (
+            <Empty
+              title="Exposure unavailable"
+              body={exposure?.reason ?? DASH}
+              icon="!"
+            />
+          )
         ) : null}
+
+        {tab === "custom" ? (
+          <CustomFactorTab
+            committed={expression.trim()}
+            draft={expressionDraft}
+            onDraftChange={setExpressionDraft}
+            onCommit={commitExpression}
+            payload={hasResult ? payload : undefined}
+            asOf={asOf}
+            source={source}
+            horizon={horizon}
+          />
+        ) : null}
+
+        {tab === "mining" ? <FactMiningPanel symbols={symbols} horizon={horizon} /> : null}
       </PaneBody>
       <footer style={{ color: "var(--text-mute)", fontSize: 12, padding: "8px 16px" }}>
         {noteText}

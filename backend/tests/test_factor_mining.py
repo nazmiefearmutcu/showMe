@@ -1,0 +1,399 @@
+"""Factor mining: candidate parsing, train/test windows, the mining loop with a stub LLM, and the FACM handler.
+
+Market data is an offline fake; the model is a stub. No test touches the network.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import datetime, timezone
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from showme.engine.core.base_function import FunctionDeps, FunctionRegistry
+from showme.engine.services import factor_data as fd
+from showme.engine.services import factor_lab as fl
+from showme.engine.services import factor_mining as fm
+
+
+# ------------------------------------------------------------------ fixtures
+
+
+def _growth_panel(n_dates: int = 420, n_names: int = 6) -> pd.DataFrame:
+    """Each name grows at its own constant rate, so its rank is the same every date (after day 0)."""
+    dates = pd.bdate_range(end=datetime(2026, 10, 30, tzinfo=timezone.utc).date(), periods=n_dates)
+    t = np.arange(n_dates, dtype=float)
+    cols = {}
+    for i in range(n_names):
+        k = 0.002 + 0.0007 * i
+        cols[f"S{i}"] = 100.0 * (1.0 + k) ** t
+    return pd.DataFrame(cols, index=dates)
+
+
+class _BarsAdapter:
+    """Offline stand-in for the yfinance adapter: OHLCV bars per symbol."""
+
+    def __init__(self, frames: dict[str, pd.DataFrame]) -> None:
+        self._frames = frames
+        self.calls = 0
+
+    async def fetch(self, request):
+        self.calls += 1
+        sym = request.instrument.symbol
+        if sym not in self._frames:
+            raise RuntimeError(f"no data for {sym}")
+        return self._frames[sym]
+
+
+def _bars_for(close: pd.DataFrame, *, volume: bool = True) -> dict[str, pd.DataFrame]:
+    frames = {}
+    for col in close.columns:
+        frame = pd.DataFrame(
+            {
+                "open": close[col] * 0.99,
+                "high": close[col] * 1.01,
+                "low": close[col] * 0.98,
+                "close": close[col],
+            },
+            index=close.index,
+        )
+        if volume:
+            frame["volume"] = 1_000_000.0
+        frames[col] = frame
+    return frames
+
+
+def _stub(text: str | None = None, *, expressions: list[str] | None = None, raise_exc: Exception | None = None,
+          calls: list | None = None, tokens=(123, 45)) -> fm.LlmCall:
+    if text is None:
+        items = [{"expression": e, "rationale": f"rationale for {e}"} for e in (expressions or [])]
+        text = json.dumps({"candidates": items})
+
+    async def call(system: str, user: str) -> fm.LlmOutput:
+        if calls is not None:
+            calls.append((system, user))
+        if raise_exc is not None:
+            raise raise_exc
+        return fm.LlmOutput(text=text, model="stub:model", tokens_in=tokens[0], tokens_out=tokens[1])
+
+    return call
+
+
+# ------------------------------------------------------------ reply parsing
+
+
+def test_parse_candidates_reads_a_fenced_json_reply():
+    reply = "```json\n" + json.dumps({"candidates": [{"expression": "rank(close)", "rationale": "momentum"}]}) + "\n```"
+    items, error = fm.parse_candidates(reply, 5)
+    assert error is None
+    assert items == [{"expression": "rank(close)", "rationale": "momentum", "malformed": ""}]
+
+
+def test_parse_candidates_keeps_malformed_entries_visible():
+    reply = json.dumps({"candidates": [
+        {"expression": "rank(close)", "rationale": "ok"},
+        "not an object",
+        {"expression": 5, "rationale": "x"},
+    ]})
+    items, error = fm.parse_candidates(reply, 10)
+    assert error is None
+    assert [i["malformed"] for i in items] == ["", "candidate is not an object", "expression is not text"]
+
+
+def test_parse_candidates_respects_the_limit_and_truncates_rationale():
+    reply = json.dumps({"candidates": [
+        {"expression": f"close + {i}", "rationale": "r" * 1000} for i in range(9)
+    ]})
+    items, _ = fm.parse_candidates(reply, 3)
+    assert len(items) == 3
+    assert len(items[0]["rationale"]) == fm.MAX_RATIONALE_CHARS
+
+
+@pytest.mark.parametrize(
+    "reply, fragment",
+    [
+        ("sorry, I cannot help", "no JSON object"),
+        ("{not json}", "does not parse"),
+        (json.dumps({"other": []}), "candidates list"),
+        (json.dumps({"candidates": []}), "empty"),
+    ],
+)
+def test_parse_candidates_reports_unusable_replies(reply, fragment):
+    items, error = fm.parse_candidates(reply, 5)
+    assert items == []
+    assert error and fragment in error
+
+
+def test_prompt_carries_the_grammar_and_no_market_data():
+    system, user = fm.build_prompt(4, ["AAA", "BBB", "CCC", "DDD", "EEE"], 21)
+    assert "rank(x)" in system and "corr(x,y,n)" in system and "JSON" in system
+    assert "exactly 4" in user and "21-trading-day" in user
+    assert "close" not in user.lower().replace("close:", "")  # the user text names no prices or values
+
+
+# ------------------------------------------------------------------ windows
+
+
+def test_windows_are_disjoint_with_an_embargo_of_one_horizon():
+    index = pd.bdate_range("2024-01-01", periods=400)
+    train, test = fm.split_windows(index, 21)
+    assert train[-1] < test[0]
+    # The last train sample's forward return ends before the first test date.
+    gap = index.get_loc(test[0]) - index.get_loc(train[-1])
+    assert gap >= 21
+    assert len(train) > len(test) > 0
+
+
+def test_short_history_has_no_windows():
+    assert fm.split_windows(pd.bdate_range("2024-01-01", periods=30), 21) is None
+
+
+# ------------------------------------------------------------- mining loop
+
+
+def _run(panel_close: pd.DataFrame, llm, *, n=5, top_k=2, horizon=21):
+    fields = {"close": panel_close, "returns": panel_close.pct_change(fill_method=None)}
+    forward = fl.forward_returns(panel_close, horizon)
+    return asyncio.run(fm.run_mining(
+        field_panels=fields,
+        forward=forward,
+        index=panel_close.index,
+        horizon=horizon,
+        n_candidates=n,
+        top_k=top_k,
+        llm_call=llm,
+        universe=list(panel_close.columns),
+    ))
+
+
+def test_mining_loop_screens_parses_evaluates_and_retests_out_of_sample():
+    close = _growth_panel()
+    calls: list = []
+    llm = _stub(
+        expressions=[
+            "rank(close)",
+            "rank(-close)",
+            "close +",
+            "rank(volume)",
+            "ts_mean(returns, 3)",
+        ],
+        calls=calls,
+    )
+    out = _run(close, llm, n=5, top_k=2)
+
+    assert out["status"] == "ok"
+    assert len(calls) == 1  # one proposal request
+    assert out["llm"] == {"model": "stub:model", "tokens_in": 123, "tokens_out": 45}
+
+    rows = out["candidates"]
+    assert [r["expression"] for r in rows] == [
+        "rank(close)", "rank(-close)", "close +", "rank(volume)", "ts_mean(returns, 3)",
+    ]
+    # Parse status is explicit: the malformed one is invalid and was never evaluated.
+    assert rows[2]["parse_status"] == "invalid" and rows[2]["train"] is None
+    assert rows[2]["parse_error"]
+    # A parsed candidate that needs a missing field reports the field, with no numbers.
+    assert rows[3]["parse_status"] == "ok" and "volume" in rows[3]["eval_error"]
+    assert rows[3]["train"] is None and rows[3]["test"] is None
+
+    scored = [r for r in rows if r["train"] is not None]
+    assert len(scored) == 3
+    for row in scored:
+        assert row["test"] is not None
+        assert row["decay"] == pytest.approx(row["test"]["ic"]["mean"] - row["train"]["ic"]["mean"])
+
+    # Planted structure: rank(close) ranks names the way their forward return does; rank(-close) is the opposite.
+    by_expr = {r["expression"]: r for r in rows}
+    assert by_expr["rank(close)"]["train"]["ic"]["mean"] > 0.5
+    assert by_expr["rank(-close)"]["train"]["ic"]["mean"] < -0.5
+
+    # Selection uses train |IC| only, and takes the top two of the scored candidates.
+    ranked = sorted(scored, key=lambda r: -abs(r["train"]["ic"]["mean"]))
+    assert out["selected"] == [ranked[0]["expression"], ranked[1]["expression"]]
+    assert sum(1 for r in rows if r["selected"]) == 2
+    assert {r["expression"] for r in rows if r["selected"]} == set(out["selected"])
+
+    windows = out["windows"]
+    assert windows["embargo_days"] == 21
+    assert windows["train_end"] < windows["test_start"]
+
+
+def test_selection_never_uses_the_test_window():
+    """Two candidates tied on test IC are ranked by train IC alone."""
+    close = _growth_panel()
+    out = _run(close, _stub(expressions=["rank(close)", "rank(-close)"]), n=2, top_k=1)
+    scored = [r for r in out["candidates"] if r["train"] is not None]
+    best_train = max(scored, key=lambda r: abs(r["train"]["ic"]["mean"]))
+    assert out["selected"] == [best_train["expression"]]
+
+
+def test_model_failure_is_a_reported_state():
+    out = _run(_growth_panel(), _stub(raise_exc=RuntimeError("anthropic returned HTTP 500")))
+    assert out["status"] == "llm_error"
+    assert "HTTP 500" in out["reason"]
+    assert out["candidates"] == [] and out["selected"] == []
+
+
+def test_unparseable_model_reply_is_a_reported_state():
+    out = _run(_growth_panel(), _stub(text="I refuse"))
+    assert out["status"] == "llm_error"
+    assert "no JSON object" in out["reason"]
+
+
+def test_all_candidates_invalid_is_no_valid_candidates():
+    out = _run(_growth_panel(), _stub(expressions=["close +", "os.system('x')"]), n=2)
+    assert out["status"] == "no_valid_candidates"
+    assert out["selected"] == []
+    assert all(r["train"] is None for r in out["candidates"])
+
+
+def test_short_history_skips_the_model_entirely():
+    calls: list = []
+    out = _run(_growth_panel(n_dates=30), _stub(expressions=["rank(close)"], calls=calls))
+    assert out["status"] == "insufficient_history"
+    assert calls == []  # no tokens spent on a run that cannot be scored
+    assert out["windows"] is None
+
+
+# ----------------------------------------------------------- FACM handler
+
+
+def _fake_target():
+    from showme.engine.functions.portfolio.factm import LlmTarget
+
+    return LlmTarget(provider="anthropic", model="claude-haiku-4-5", api_key="test-key-not-real")
+
+
+def _run_facm(adapter, **params):
+    from showme.engine.functions.portfolio.factm import FactorMiningFunction
+
+    fn = FactorMiningFunction(deps=FunctionDeps(yfinance=adapter))
+    return asyncio.run(fn.execute(**params))
+
+
+def test_facm_is_registered_and_its_declared_inputs_are_read():
+    import showme.engine.functions.portfolio.factm  # noqa: F401
+    import showme.manifest.seeds.factm_seed  # noqa: F401
+    from showme.manifest.registry import REGISTRY
+
+    assert FunctionRegistry.get("FACM") is not None
+    manifest = REGISTRY.get("FACM")
+    names = {spec.name for spec in manifest.inputs}
+    assert {"universe", "horizon", "days", "candidates", "top_k"} <= names
+    assert manifest.caching.ttl_seconds == 0  # a paid call is never cached or re-run on a timer
+
+
+def test_facm_rejects_a_short_universe_without_calling_anything(monkeypatch):
+    from showme.engine.functions.portfolio.factm import FactorMiningFunction
+
+    adapter = _BarsAdapter({})
+    monkeypatch.setattr(FactorMiningFunction, "resolve_target", staticmethod(lambda: (None, "unused")))
+    result = _run_facm(adapter, universe=["AAA", "BBB"])
+    assert result.data["status"] == "input_error"
+    assert adapter.calls == 0
+
+
+def test_facm_without_a_configured_llm_sends_nothing(monkeypatch):
+    from showme.engine.functions.portfolio.factm import FactorMiningFunction
+
+    close = _growth_panel(n_names=6)
+    adapter = _BarsAdapter(_bars_for(close))
+    reason = "No Anthropic API key is set. Add one in Preferences to enable factor mining."
+    monkeypatch.setattr(FactorMiningFunction, "resolve_target", staticmethod(lambda: (None, reason)))
+
+    result = _run_facm(adapter, universe=list(close.columns))
+    data = result.data
+    assert data["status"] == "llm_not_configured"
+    assert data["reason"] == reason
+    assert data["data_mode"] == "unavailable"
+    assert data["candidates"] == [] and data["selected"] == []
+    assert result.sources == []
+    assert adapter.calls == 0  # the market-data provider is not touched either
+
+
+def test_facm_runs_the_loop_with_a_configured_stub_and_labels_results_modeled(monkeypatch):
+    from showme.engine.functions.portfolio.factm import FactorMiningFunction
+
+    close = _growth_panel(n_names=6)
+    adapter = _BarsAdapter(_bars_for(close))
+    calls: list = []
+    stub = _stub(
+        expressions=["rank(close)", "rank(-close)", "close +", "ts_mean(returns, 5)", "rank(volume)"],
+        calls=calls,
+    )
+    monkeypatch.setattr(FactorMiningFunction, "resolve_target", staticmethod(lambda: (_fake_target(), None)))
+    monkeypatch.setattr(FactorMiningFunction, "make_call", staticmethod(lambda target: stub))
+
+    result = _run_facm(adapter, universe=list(close.columns), candidates=5, top_k=2)
+    data = result.data
+    assert data["status"] == "ok"
+    assert data["data_mode"] == "modeled"
+    assert data["as_of"]
+    assert len(calls) == 1
+    assert data["llm"]["provider"] == "anthropic"
+    assert data["llm"]["tokens_in"] == 123 and data["llm"]["tokens_out"] == 45
+    assert data["summary"]["proposed"] == 5
+    assert data["summary"]["parsed"] == 4  # the malformed expression is counted out
+    assert len(data["selected"]) == 2
+    assert any("did not parse" in w for w in result.warnings)
+    assert "llm:anthropic" in result.sources
+    assert data["field_dictionary"]["decay"]
+
+
+def test_facm_reports_a_model_error_without_crashing(monkeypatch):
+    from showme.engine.functions.portfolio.factm import FactorMiningFunction
+
+    close = _growth_panel(n_names=6)
+    adapter = _BarsAdapter(_bars_for(close))
+    stub = _stub(raise_exc=RuntimeError("openai returned HTTP 401"))
+    monkeypatch.setattr(FactorMiningFunction, "resolve_target", staticmethod(lambda: (_fake_target(), None)))
+    monkeypatch.setattr(FactorMiningFunction, "make_call", staticmethod(lambda target: stub))
+
+    result = _run_facm(adapter, universe=list(close.columns))
+    assert result.data["status"] == "llm_error"
+    assert "HTTP 401" in result.data["reason"]
+    assert result.data["data_mode"] == "unavailable"
+
+
+def test_resolve_llm_target_names_the_missing_key(monkeypatch):
+    from showme import llm_settings, secret_store
+    from showme.engine.functions.portfolio import factm
+
+    monkeypatch.setattr(llm_settings, "load", lambda: llm_settings.LlmSettings(provider="anthropic"))
+    monkeypatch.setattr(secret_store, "resolve_key", lambda provider_id: (None, None))
+    target, reason = factm.resolve_llm_target()
+    assert target is None and "Anthropic API key" in reason
+
+
+def test_resolve_llm_target_returns_the_saved_model_and_key(monkeypatch):
+    from showme import llm_settings, secret_store
+    from showme.engine.functions.portfolio import factm
+
+    monkeypatch.setattr(llm_settings, "load", lambda: llm_settings.LlmSettings(provider="openai", model="gpt-4o-mini"))
+    monkeypatch.setattr(secret_store, "resolve_key", lambda provider_id: ("test-key-not-real", "environment"))
+    target, reason = factm.resolve_llm_target()
+    assert reason is None
+    assert (target.provider, target.model) == ("openai", "gpt-4o-mini")
+
+
+def test_resolve_llm_target_refuses_providers_the_feature_does_not_call(monkeypatch):
+    from showme import llm_settings
+    from showme.engine.functions.portfolio import factm
+
+    monkeypatch.setattr(
+        llm_settings,
+        "load",
+        lambda: llm_settings.LlmSettings(provider="openai_compatible", model="local", base_url="http://localhost:11434/v1"),
+    )
+    target, reason = factm.resolve_llm_target()
+    assert target is None and "openai_compatible" in reason
+
+
+def test_bars_normalise_and_keep_missing_fields_as_absent():
+    close = _growth_panel(n_names=2)
+    frame = fd.normalise_bars(pd.DataFrame({"close": close["S0"].to_numpy()}, index=close.index))
+    assert list(frame.columns) == ["close"]
+    assert frame.index.tz is None  # naive calendar days, so symbols line up on one index

@@ -13,15 +13,15 @@ Missing values stay missing: a factor, symbol or date without data is a gap.
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
-from showme.engine.core.base_data_source import DataKind, DataRequest
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
-from showme.engine.core.instrument import AssetClass, Instrument
+from showme.engine.core.instrument import Instrument
+from showme.engine.services import factor_data as fd
+from showme.engine.services import factor_expr as fx
 from showme.engine.services import factor_lab as fl
 
 _FACTOR_KEYS = ("momentum", "low_vol", "value", "size", "quality")
@@ -99,18 +99,6 @@ def _input_error(reason: str, next_actions: list[str]) -> FunctionResult:
     )
 
 
-def _close_series(df: pd.DataFrame | None) -> pd.Series:
-    if df is None or df.empty or "close" not in df:
-        return pd.Series(dtype=float)
-    close = pd.to_numeric(df["close"], errors="coerce").dropna()
-    if close.empty:
-        return pd.Series(dtype=float)
-    idx = pd.to_datetime(close.index, utc=True, errors="coerce")
-    close = pd.Series(close.to_numpy(dtype=float), index=idx.tz_localize(None).normalize())
-    close = close[~close.index.isna()]
-    return close.groupby(level=0).last().sort_index()
-
-
 def _iso(value: Any) -> str | None:
     if value is None:
         return None
@@ -182,8 +170,11 @@ class FactFunction(BaseFunction):
             return _input_error(f"factor {factor!r} is not supported.",
                                 [f"Choose one of: {', '.join(_FACTOR_KEYS)}."])
 
+        expression = str(params.get("expression") or "").strip()
+
         fetch_symbols = list(dict.fromkeys([*symbols, *regressors, target]))
-        closes = await self._fetch_closes(fetch_symbols, days)
+        bars = await fd.fetch_bars(self.deps, fetch_symbols, days)
+        closes = fd.close_series(bars)
         warnings: list[str] = []
         sources = ["yfinance"]
 
@@ -265,6 +256,14 @@ class FactFunction(BaseFunction):
 
         exposure = self._exposure(returns, target, regressors, hac_lags, closes, warnings)
 
+        custom: dict[str, Any] | None = None
+        if expression:
+            custom = self._custom_block(
+                expression, prices, bars, usable, forward, sample_index, buckets=buckets, horizon=horizon,
+            )
+            if custom["status"] != "ok":
+                warnings.append(f"Custom factor was not computed: {custom['reason']}")
+
         as_of = _iso(prices.index[-1])
         status = "partial" if dropped else "ok"
         if not any(meta["available"] for meta in factor_meta.values()):
@@ -287,6 +286,7 @@ class FactFunction(BaseFunction):
             "quantiles": quantiles,
             "exposure": exposure,
             "snapshot": snapshot,
+            "custom": custom,
             "unapplied_inputs": [],
             "summary": {
                 "universe": len(usable),
@@ -329,27 +329,73 @@ class FactFunction(BaseFunction):
             metadata={"days": days, "horizon": horizon, "as_of": as_of, "live": True, "fallback": False},
         )
 
-    async def _fetch_closes(self, symbols: list[str], days: int) -> dict[str, pd.Series]:
-        adapter = self.deps.yfinance
-        if not adapter:
-            return {}
-        start = datetime.now(timezone.utc) - timedelta(days=days)
+    @staticmethod
+    def _custom_block(
+        expression: str,
+        prices: pd.DataFrame,
+        bars: dict[str, pd.DataFrame],
+        usable: list[str],
+        forward: pd.DataFrame,
+        sample_index: pd.Index,
+        *,
+        buckets: int,
+        horizon: int,
+    ) -> dict[str, Any]:
+        """IC, rank IC and quantile spread of one user expression, on the same sampled dates as the built-ins.
 
-        async def one(sym: str) -> tuple[str, pd.Series]:
-            try:
-                inst = await self.deps.symbol_registry.resolve(sym) if self.deps.symbol_registry else None
-                if not inst:
-                    inst = Instrument(symbol=sym, asset_class=AssetClass.EQUITY)
-                df = await asyncio.wait_for(
-                    adapter.fetch(DataRequest(kind=DataKind.OHLCV, instrument=inst, start=start, interval="1d")),
-                    timeout=_SYMBOL_TIMEOUT,
-                )
-                return sym, _close_series(df)
-            except Exception:  # noqa: BLE001 - a failed symbol is a gap, not a stop
-                return sym, pd.Series(dtype=float)
+        Parse and evaluation errors come back as a status with the reason, never
+        as numbers. Only trailing windows and same-date cross sections are used,
+        so the expression sees no future data.
+        """
+        block: dict[str, Any] = {
+            "expression": expression,
+            "status": "invalid",
+            "reason": None,
+            "fields": [],
+            "horizon_days": horizon,
+            "samples": 0,
+            "ic": None,
+            "rank_ic": None,
+            "names_median": None,
+            "quantiles": {"status": "unavailable", "reason": "Custom factor did not evaluate."},
+            "ic_series": [],
+        }
+        try:
+            node = fx.parse(expression)
+        except fx.FactorExprError as exc:
+            block["reason"] = str(exc)
+            return block
+        block["fields"] = sorted(fx.referenced_fields(node))
+        panels = fd.field_panels(bars, usable, prices.index, prices)
+        try:
+            panel = fx.evaluate(node, panels)
+        except fx.FactorExprError as exc:
+            block["status"] = "unavailable"
+            block["reason"] = str(exc)
+            return block
 
-        results = await asyncio.gather(*(one(s) for s in symbols))
-        return {sym: series for sym, series in results if not series.empty}
+        scored = fd.score_block(panel, forward, sample_index, buckets=buckets)
+        ic_df = scored["ic_df"]
+        if scored["ic"]["n"] == 0:
+            block["status"] = "unavailable"
+            block["reason"] = "No sampled date had enough names with a finite value for this expression."
+            return block
+        block["status"] = "ok"
+        block["samples"] = int(scored["ic"]["n"])
+        block["ic"] = scored["ic"]
+        block["rank_ic"] = scored["rank_ic"]
+        block["names_median"] = scored["names_median"]
+        quant = scored["quantiles"]
+        block["quantiles"] = {
+            **quant,
+            "status": "ok" if quant.get("periods") else "unavailable",
+            "reason": None if quant.get("periods") else "No sampled date split into buckets.",
+        }
+        block["ic_series"] = _downsample([
+            {"date": _iso(d), "ic": _clean(r.ic), "rank_ic": _clean(r.rank_ic), "n": int(r.n)}
+            for d, r in ic_df.iterrows()
+        ])
+        return block
 
     async def _fetch_fundamentals(self, symbols: list[str]) -> dict[str, dict[str, Any]] | None:
         adapter = self.deps.yfinance
