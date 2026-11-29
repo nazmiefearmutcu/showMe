@@ -262,7 +262,7 @@ export function buildMapMarkers(
       category: "location",
       detail: [
         loc.count == null ? "Document count not reported" : `${loc.count} documents`,
-        "Source: GDELT GEO (feed coordinates)",
+        "Source: GDELT event export (coordinates, last 2 h)",
       ],
     });
   }
@@ -330,7 +330,7 @@ export function sourceLabel(id: string): string {
     case "gdelt_doc":
       return "GDELT DOC headlines";
     case "gdelt_geo":
-      return "GDELT GEO places";
+      return "GDELT event places";
     case "acled":
       return "ACLED coded events";
     default:

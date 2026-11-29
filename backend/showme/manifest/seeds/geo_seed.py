@@ -1,6 +1,6 @@
 """GEO - Geopolitical Events Map.
 
-Country-tagged GDELT headlines, GDELT GEO 2.0 places with coordinates and optional ACLED
+Country-tagged GDELT headlines, GDELT event-export places with coordinates and optional ACLED
 coded events (free key). Each upstream is named with its status; nothing is sampled.
 """
 from __future__ import annotations
@@ -33,7 +33,7 @@ def geo() -> FunctionManifest:
         name="Geopolitical Events Map",
         category=Category.NEWS_INTEL,
         intent=(
-            "Geopolitical events on a world map: GDELT headlines tagged by country, GDELT GEO places "
+            "Geopolitical events on a world map: GDELT headlines tagged by country, GDELT event-export places "
             "with real coordinates, optional ACLED conflict events, a country hotspot ranking and KPIs. "
             "Every row names its source; a missing source is reported, never filled."
         ),
@@ -111,7 +111,7 @@ def geo() -> FunctionManifest:
         ),
         methodology=(
             "GEO reports three upstreams separately. GDELT DOC headlines are tagged to countries by a "
-            "keyword gazetteer (country precision, no coordinates). GDELT GEO 2.0 PointData lists places "
+            "keyword gazetteer (country precision, no coordinates). The GDELT 2.0 event export (last two hours) lists places "
             "with a document count and feed coordinates (point precision). ACLED coded events are shown "
             "only with a configured free key (SHOWME_ACLED_KEY and SHOWME_ACLED_EMAIL). Categories are "
             "keyword rules on the headline. Counts are the rows shown; nothing is estimated, and missing "
@@ -119,7 +119,7 @@ def geo() -> FunctionManifest:
         ),
         field_dict={
             "events": FieldDef(description="Headline and ACLED event rows with precision and source.", source="gdelt,acled"),
-            "locations": FieldDef(unit="count", description="GDELT GEO places with coordinates and document count.", source="gdelt_geo"),
+            "locations": FieldDef(unit="count", description="GDELT event-export places with coordinates and document count.", source="gdelt_geo"),
             "hotspots": FieldDef(description="Countries ranked by event count with a bucketed sparkline.", source="derived"),
             "kpis.geocoded_share": FieldDef(unit="ratio", description="Geocoded events divided by events shown; null when no events.", source="derived"),
             "sources": FieldDef(description="Per-upstream status: ok, error, skipped or key_missing.", source="gdelt,acled"),

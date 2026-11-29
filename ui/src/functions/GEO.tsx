@@ -2,7 +2,7 @@
  * GEO — Geopolitical Events Map.
  *
  * A world map of geopolitical events built on the viz kit WorldMap. Countries
- * are shaded by their event count; geocoded places (GDELT GEO) and conflict
+ * are shaded by their event count; geocoded places (GDELT event export) and conflict
  * events (ACLED, when a free key is configured) sit at their own coordinates;
  * country-level headlines sit at the country centroid and say so.
  *
@@ -184,7 +184,7 @@ export function GEOPane({ code }: FunctionPaneProps) {
   const asOf = payload?.as_of ?? data?.fetched_at ?? null;
   const sourceLine = sources.length
     ? sources.map((s) => sourceLabel(s.id)).join(" · ")
-    : "GDELT DOC · GDELT GEO · ACLED (optional key)";
+    : "GDELT DOC · GDELT events · ACLED (optional key)";
 
   const submitFilters = (e: FormEvent) => {
     e.preventDefault();
@@ -198,7 +198,7 @@ export function GEOPane({ code }: FunctionPaneProps) {
 
   const exportCsv = () => {
     downloadCsv(`geo-events-${filters.window}`, GEO_CSV_HEADER, eventsCsvRows(events), {
-      source: "GDELT DOC (country tags), GDELT GEO (places), ACLED (when configured)",
+      source: "GDELT DOC (country tags), GDELT event export (places, last 2 h), ACLED (when configured)",
       asOf,
       note: `window ${filters.window}; category ${filters.category}; ${events.length} rows shown`,
     });
@@ -341,7 +341,7 @@ export function GEOPane({ code }: FunctionPaneProps) {
         {selectedLocation.count == null
           ? "Document count not reported"
           : `${selectedLocation.count} documents`}{" "}
-        · GDELT GEO feed coordinates
+        · GDELT event-export coordinates (last 2 h)
       </span>
       {safeHttpUrl(selectedLocation.url) ? (
         <a href={safeHttpUrl(selectedLocation.url) ?? undefined} target="_blank" rel="noreferrer noopener">
@@ -574,7 +574,7 @@ export function GEOPane({ code }: FunctionPaneProps) {
             <StatCard
               label="Places"
               value={kpis ? kpis.locations.toLocaleString() : "—"}
-              caption="GDELT GEO, with coordinates"
+              caption="GDELT events · last 2 h"
             />
           </section>
 
@@ -594,7 +594,7 @@ export function GEOPane({ code }: FunctionPaneProps) {
                   if (values[iso] != null) selectMarker(markerId("country", iso));
                 }}
                 height={380}
-                source="GDELT DOC, GDELT GEO, ACLED (when configured)"
+                source="GDELT DOC, GDELT events, ACLED (when configured)"
                 asOf={asOf}
                 exportName="geo-map"
                 emptyText="No country or point has events in this window."

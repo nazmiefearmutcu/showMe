@@ -224,7 +224,7 @@ describe("sourceNotice", () => {
         count: null,
         reason: "rate limited",
       }),
-    ).toBe("GDELT GEO places: unavailable (rate limited)");
+    ).toBe("GDELT event places: unavailable (rate limited)");
     expect(sourceNotice({ id: "gdelt_doc", status: "ok", count: 12, reason: null })).toBe(
       "GDELT DOC headlines: 12 rows",
     );

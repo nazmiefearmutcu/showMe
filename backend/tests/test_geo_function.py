@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import pytest
 
-from showme.engine.data_sources.news import geo_feeds
+from showme.engine.data_sources.news import gdelt_events, geo_feeds
 from showme.engine.data_sources.news.gdelt_adapter import GDELTAdapter
 from showme.engine.functions.news.geo import GEOFunction
 
@@ -39,11 +39,13 @@ GEO_PAYLOAD = {
 @pytest.fixture(autouse=True)
 def _reset_feeds(monkeypatch):
     geo_feeds.reset_cache()
+    gdelt_events._file_cache.clear()
     monkeypatch.setattr(geo_feeds, "_next_gdelt_call", 0.0)
     monkeypatch.setenv("SHOWME_ACLED_KEY", "")
     monkeypatch.setenv("SHOWME_ACLED_EMAIL", "")
     yield
     geo_feeds.reset_cache()
+    gdelt_events._file_cache.clear()
 
 
 def _router(routes: dict[str, httpx.Response | Exception], calls: list[str] | None = None):
@@ -77,7 +79,34 @@ def _run(fn: GEOFunction, **params):
 
 
 DOC_OK = {"api.gdeltproject.org/api/v2/doc/doc": httpx.Response(200, json=_articles())}
-GEO_OK = {"api.gdeltproject.org/api/v2/geo/geo": httpx.Response(200, json=GEO_PAYLOAD)}
+def _export_row(root: str, lat: str, lon: str, name: str, url: str) -> str:
+    cols = [""] * 61
+    cols[1], cols[28], cols[30], cols[31], cols[34] = "20261128", root, "-5.0", "7", "-2.0"
+    cols[52], cols[56], cols[57], cols[59], cols[60] = name, lat, lon, "20261129033000", url
+    return "\t".join(cols)
+
+
+def _export_zip(rows: list[str]) -> bytes:
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("20261129033000.export.CSV", "\n".join(rows))
+    return buf.getvalue()
+
+
+LASTUPDATE = "data.gdeltproject.org/gdeltv2/lastupdate.txt"
+EXPORT = ".export.CSV.zip"
+_LASTUPDATE_BODY = "21686 x https://data.gdeltproject.org/gdeltv2/20261129033000.export.CSV.zip\n"
+GEO_OK = {
+    LASTUPDATE: httpx.Response(200, text=_LASTUPDATE_BODY),
+    EXPORT: httpx.Response(200, content=_export_zip([
+        _export_row("19", "39.93", "32.85", "Ankara, Turkey", "https://news.example/geo"),
+        _export_row("04", "38.9", "-77.03", "Washington, District of Columbia, United States", "https://news.example/dc"),
+        _export_row("19", "0", "200", "bad", "https://news.example/bad"),
+    ])),
+}
 
 
 def test_geo_returns_country_events_locations_and_hotspots():
@@ -87,9 +116,13 @@ def test_geo_returns_country_events_locations_and_hotspots():
     assert data["window"] == "7d"
     assert len(data["events"]) == 2
     assert all(e["precision"] == "country" for e in data["events"])
-    assert len(data["locations"]) == 1
-    assert data["locations"][0]["count"] == 7
-    assert data["locations"][0]["precision"] == "point"
+    assert {loc["name"] for loc in data["locations"]} == {
+        "Ankara, Turkey", "Washington, District of Columbia, United States"}
+    # the mock answers every one of the eight 15-minute files with the same rows
+    assert all(loc["precision"] == "point" and loc["count"] == gdelt_events.DEFAULT_FILES for loc in data["locations"])
+    assert data["places_window"]["files_read"] == gdelt_events.DEFAULT_FILES
+    ankara = next(loc for loc in data["locations"] if loc["name"] == "Ankara, Turkey")
+    assert ankara["category"] == "conflict" and ankara["url"] == "https://news.example/geo"
     assert data["kpis"]["geocoded_share"] == 0.0
     assert data["hotspots"], "hotspots derived from the event rows"
     assert {s["id"]: s["status"] for s in data["sources"]}["gdelt_geo"] == "ok"
@@ -123,7 +156,7 @@ def test_geo_acled_events_are_used_when_configured(monkeypatch):
 def test_geo_all_upstreams_down_is_provider_unavailable_not_sample():
     routes = {
         "api.gdeltproject.org/api/v2/doc/doc": httpx.Response(429, json={}),
-        "api.gdeltproject.org/api/v2/geo/geo": httpx.ConnectError("offline"),
+        LASTUPDATE: httpx.ConnectError("offline"),
     }
     res = _run(_fn(routes), window="24h")
     assert res.data["status"] == "provider_unavailable"
@@ -136,7 +169,7 @@ def test_geo_all_upstreams_down_is_provider_unavailable_not_sample():
 
 
 def test_geo_one_upstream_down_keeps_the_other():
-    routes = {**DOC_OK, "api.gdeltproject.org/api/v2/geo/geo": httpx.ConnectError("offline")}
+    routes = {**DOC_OK, LASTUPDATE: httpx.ConnectError("offline")}
     res = _run(_fn(routes), window="7d")
     assert res.data["status"] == "ok"
     assert res.data["locations"] == []
@@ -148,7 +181,8 @@ def test_geo_one_upstream_down_keeps_the_other():
 def test_geo_empty_when_upstreams_answer_with_no_rows():
     routes = {
         "api.gdeltproject.org/api/v2/doc/doc": httpx.Response(200, json={"articles": []}),
-        "api.gdeltproject.org/api/v2/geo/geo": httpx.Response(200, json={"features": []}),
+        LASTUPDATE: httpx.Response(200, text=_LASTUPDATE_BODY),
+        EXPORT: httpx.Response(200, content=_export_zip([])),
     }
     res = _run(_fn(routes), window="7d")
     assert res.data["status"] == "empty"
@@ -167,18 +201,20 @@ def test_geo_country_filter_hides_locations_and_is_reported():
     calls: list[str] = []
     res = _run(_fn({**DOC_OK, **GEO_OK}, calls), window="7d", country="Turkey")
     assert res.data["locations"] == []
-    assert not any("/geo/geo" in c for c in calls)
+    assert not any("gdeltv2" in c for c in calls)
     geo_row = next(s for s in res.data["sources"] if s["id"] == "gdelt_geo")
     assert geo_row["status"] == "skipped"
     assert all("TR" in e["countries"] for e in res.data["events"])
 
 
-def test_geo_category_changes_the_gdelt_query():
+def test_geo_category_filters_event_pins_by_cameo_root():
     calls: list[str] = []
-    _run(_fn({**DOC_OK, **GEO_OK}, calls), window="7d", category="conflict", keyword="gas")
-    geo_urls = [c for c in calls if "/geo/geo" in c]
-    assert geo_urls and "airstrike" in geo_urls[0]
-    assert "gas" in geo_urls[0]
+    res = _run(_fn({**DOC_OK, **GEO_OK}, calls), window="7d", category="conflict", keyword="gas")
+    assert any(EXPORT in c for c in calls)
+    assert [loc["name"] for loc in res.data["locations"]] == ["Ankara, Turkey"]
+    assert all(loc["category"] == "conflict" for loc in res.data["locations"])
+    doc_urls = [c for c in calls if "/doc/doc" in c]
+    assert doc_urls and "gas" in doc_urls[0]
 
 
 def test_geo_city_filter_applies_to_events():
@@ -188,7 +224,7 @@ def test_geo_city_filter_applies_to_events():
 
 
 def test_geo_rate_limited_geo_feed_is_reported_with_reason():
-    routes = {**DOC_OK, "api.gdeltproject.org/api/v2/geo/geo": httpx.Response(429, json={})}
+    routes = {**DOC_OK, LASTUPDATE: httpx.Response(429, text="")}
     res = _run(_fn(routes), window="7d")
     geo_row = next(s for s in res.data["sources"] if s["id"] == "gdelt_geo")
     assert "rate limited" in geo_row["reason"]
@@ -212,8 +248,9 @@ def test_geo_methodology_and_as_of_present():
 
 def test_geo_parse_points_drops_invalid_coordinates_in_function():
     res = _run(_fn({**DOC_OK, **GEO_OK}), window="7d")
-    assert len(res.data["locations"]) == 1
-    assert res.data["locations"][0]["lon"] == 32.85
+    names = [loc["name"] for loc in res.data["locations"]]
+    assert "bad" not in names and len(names) == 2
+    assert 32.85 in {loc["lon"] for loc in res.data["locations"]}
 
 
 def _acled_event(event_id: str, notes: str, lat: str = "37.0", lon: str = "38.0") -> dict:

@@ -4,7 +4,7 @@ One response feeds the map pane, its filters, KPIs, hotspot ranking and linked t
 
 * ``events``: GDELT DOC headlines tagged by country (no coordinates, country-level precision),
   plus ACLED coded events with coordinates when a free key is configured.
-* ``locations``: GDELT GEO 2.0 places with a document count (real coordinates from the feed).
+* ``locations``: places from the GDELT 2.0 event export (last two hours, CAMEO-coded, real coordinates).
 * ``hotspots``: countries ranked by event count with a bucketed sparkline.
 * ``kpis``: counts derived from the rows shown, including the geocoded share.
 * ``sources``: one entry per upstream with its status and reason. A failed or unconfigured
@@ -24,7 +24,7 @@ import httpx
 
 from showme.engine.core.base_function import BaseFunction, FunctionDeps, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import Instrument
-from showme.engine.data_sources.news import geo_feeds
+from showme.engine.data_sources.news import gdelt_events, geo_feeds
 from showme.engine.data_sources.news.gdelt_adapter import GDELTAdapter
 from showme.engine.services import geo_events as ge
 from showme.engine.services import world_events as we
@@ -41,7 +41,7 @@ UNAVAILABLE_NEXT_ACTIONS = [
 METHODOLOGY = (
     "GEO combines three upstreams, each labelled with its own source. GDELT DOC headlines are "
     "matched to countries by a keyword gazetteer and carry country-level precision only. "
-    "GDELT GEO 2.0 PointData lists places with a document count and real coordinates from the feed. "
+    "Map pins come from the GDELT 2.0 event export (the newest eight 15-minute files, about two hours): CAMEO-coded events with the action's place and coordinates, grouped by place with event count, mentions, mean Goldstein scale and tone. Economy, regulation and crypto are not CAMEO concepts, so those categories have no pins. "
     "ACLED coded events are shown only when the user configured a free key. Categories come from "
     "keyword rules on the headline; a category filter also changes the GEO query. Counts are the "
     "number of rows shown, never estimated. Undated headlines count toward totals but not the "
@@ -92,6 +92,12 @@ def _location_public(row: dict[str, Any]) -> dict[str, Any]:
         "url": row.get("url"),
         "precision": "point",
         "source": "gdelt_geo",
+        "category": row.get("category"),
+        "event_type": (row.get("details") or {}).get("event_type"),
+        "mentions": (row.get("details") or {}).get("mentions"),
+        "goldstein": (row.get("details") or {}).get("goldstein"),
+        "tone": (row.get("details") or {}).get("tone"),
+        "when_utc": row.get("when_utc"),
     }
 
 
@@ -101,13 +107,14 @@ class GEOFunction(BaseFunction):
     name = "Geopolitical Events Map"
     category = "news"
     description = (
-        "Geopolitical events on a world map: GDELT headlines tagged by country, GDELT GEO places "
+        "Geopolitical events on a world map: GDELT headlines tagged by country, GDELT event-export places "
         "with coordinates and optional ACLED conflict events, with hotspot ranking."
     )
 
     def __init__(self, deps: FunctionDeps | None = None) -> None:
         super().__init__(deps)
         self._gdelt: GDELTAdapter | None = None
+        self._events_coverage: dict[str, Any] | None = None
         self._http: httpx.AsyncClient | None = None
 
     def _doc(self) -> GDELTAdapter:
@@ -124,9 +131,41 @@ class GEOFunction(BaseFunction):
         articles = await self._doc().search(query, start=start, end=now, max_records=DOC_MAX_RECORDS)
         return ge.normalize_world_rows(we.world_rows(articles, now=now, source="gdelt", limit=limit))
 
-    async def _geo_rows(self, query: str, timespan: str) -> list[dict[str, Any]]:
-        payload = await geo_feeds.fetch_gdelt_points(query, timespan, client=self._client())
-        return ge.parse_geo_points(payload)
+    async def _geo_rows(self, category: str) -> list[dict[str, Any]]:
+        # GDELT GEO 2.0 (api/v2/geo/geo) now answers 404; the pins come from the
+        # keyless 15-minute GDELT event export (last two hours, CAMEO-coded,
+        # with the action's coordinates).
+        rows, coverage = await gdelt_events.latest_rows(self._client())
+        self._events_coverage = coverage
+        out: list[dict[str, Any]] = []
+        for place in gdelt_events.aggregate_places(rows, category=category):
+            name = place["name"]
+            out.append({
+                "id": f"evt:{place['lat']}:{place['lon']}:{name or ''}",
+                "kind": "location",
+                "title": name or "Unnamed place",
+                "name": name,
+                "summary": f"{place['count']} {place['event_type'].lower()} event(s), {place['mentions']} mentions",
+                "lat": place["lat"],
+                "lon": place["lon"],
+                "count": place["count"],
+                "url": place["url"],
+                "precision": "point",
+                "countries": [],
+                "country_names": [],
+                "when_utc": place["when_utc"],
+                "category": place["category"],
+                "details": {
+                    "url": place["url"],
+                    "publisher": None,
+                    "event_type": place["event_type"],
+                    "goldstein": place["goldstein"],
+                    "tone": place["tone"],
+                    "mentions": place["mentions"],
+                },
+                "spot": False,
+            })
+        return out
 
     async def _acled_rows(self, start: datetime, now: datetime) -> tuple[list[dict[str, Any]], bool]:
         payload = await geo_feeds.fetch_acled(start, now, client=self._client())
@@ -168,7 +207,7 @@ class GEOFunction(BaseFunction):
             "gdelt_doc": self._doc_rows(doc_query, start, now, limit=DOC_MAX_RECORDS),
         }
         if want_geo:
-            tasks["gdelt_geo"] = self._geo_rows(geo_query, timespan)
+            tasks["gdelt_geo"] = self._geo_rows(category)
         if want_acled:
             tasks["acled"] = self._acled_rows(start, now)
         results = await asyncio.gather(*tasks.values(), return_exceptions=True)
@@ -252,6 +291,7 @@ class GEOFunction(BaseFunction):
                 "events": [_event_public(r) for r in shown_events],
                 "events_total": len(events),
                 "locations": [_location_public(r) for r in locations[:limit]],
+                "places_window": self._events_coverage,
                 "hotspots": hotspots,
                 "country_counts": ge.country_counts(events),
                 "sources": sources,
