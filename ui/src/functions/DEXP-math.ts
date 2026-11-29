@@ -43,7 +43,7 @@ export const PROVIDER_FALLBACK_LABELS: Record<DexpProvider, string> = {
 };
 
 /** Providers that answer a free-text search in the backend explorer. */
-export const SEARCHABLE_PROVIDERS: readonly string[] = ["dbnomics", "worldbank", "fred"];
+export const SEARCHABLE_PROVIDERS: readonly string[] = ["dbnomics", "worldbank", "fred", "statcan"];
 
 export interface DexpObservation {
   date: string;

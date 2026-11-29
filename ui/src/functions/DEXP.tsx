@@ -320,6 +320,7 @@ export function DEXP({ code }: FunctionPaneProps) {
 
   const [query, setQuery] = useState("");
   const [seriesIdText, setSeriesIdText] = useState("");
+  const [ecbPick, setEcbPick] = useState("");
   const [dbnProvider, setDbnProvider] = useState("");
   const [dbnDataset, setDbnDataset] = useState("");
   const [sets, setSets] = useState<SavedSet[]>(() => parseSavedSets(readStorage(SETS_KEY)));
@@ -519,6 +520,7 @@ export function DEXP({ code }: FunctionPaneProps) {
   };
 
   const presets = useMemo(() => presetsQ.data?.data?.presets ?? [], [presetsQ.data]);
+  const ecbPresets = useMemo(() => presets.filter((p) => p.provider === "ecb"), [presets]);
   const presetGroups = useMemo(() => {
     const groups = new Map<string, PresetRow[]>();
     for (const preset of presets) {
@@ -617,6 +619,41 @@ export function DEXP({ code }: FunctionPaneProps) {
             </label>
           </>
         ) : null}
+        {provider === "ecb" && ecbPresets.length > 0 ? (
+          <div className="dexp-field dexp-ecb-picker" role="group" aria-label="ECB series picker">
+            <label className="dexp-field">
+              <span className="dexp-field__label">ECB series</span>
+              <select
+                value={ecbPick}
+                onChange={(e) => setEcbPick(e.target.value)}
+                aria-label="ECB series"
+              >
+                <option value="">Choose a series</option>
+                {ecbPresets.map((p) => (
+                  <option key={p.key} value={p.key}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              className="dexp-btn"
+              disabled={atLimit || ecbPick === ""}
+              onClick={() => {
+                const preset = ecbPresets.find((p) => p.key === ecbPick);
+                if (preset) addPreset(preset);
+              }}
+            >
+              Add series
+            </button>
+            {ecbPick !== "" ? (
+              <p className="dexp-hint">
+                SDMX key: {ecbPresets.find((p) => p.key === ecbPick)?.series_id ?? ""}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
         {provider === "statcan" ? (
           <label className="dexp-field">
             <span className="dexp-field__label">Region for presets</span>
@@ -652,7 +689,11 @@ export function DEXP({ code }: FunctionPaneProps) {
                     type="search"
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
-                    placeholder="unemployment, Selic, inflation"
+                    placeholder={
+                      provider === "statcan"
+                        ? "table number and a word, e.g. 36-10-0104 Ontario"
+                        : "unemployment, Selic, inflation"
+                    }
                     aria-label="Search series"
                   />
                 </label>
@@ -710,7 +751,7 @@ export function DEXP({ code }: FunctionPaneProps) {
               </>
             ) : (
               <p className="dexp-hint">
-                Text search covers DBnomics, World Bank and FRED. For{" "}
+                Text search covers DBnomics, World Bank, FRED and Statistics Canada tables. For{" "}
                 {activeProvider?.label ?? provider}, use a preset or enter a series id
                 below.
               </p>

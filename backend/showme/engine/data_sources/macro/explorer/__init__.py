@@ -18,7 +18,7 @@ import re
 from datetime import date
 from typing import Any
 
-from showme.engine.data_sources.macro.explorer import bls, dbnomics, eurostat, fred, sdmx_ecb, worldbank
+from showme.engine.data_sources.macro.explorer import bls, dbnomics, eurostat, fred, sdmx_ecb, statcan_finder, worldbank
 from showme.engine.data_sources.macro.explorer import ons_statcan_bcb_eia as national
 from showme.engine.data_sources.macro.explorer.common import FetchResult, ProviderError
 from showme.engine.data_sources.macro.explorer.presets import PRESETS, find, preset_keys
@@ -40,7 +40,7 @@ PROVIDERS: tuple[dict[str, Any], ...] = (
     {"code": "ons", "label": "UK ONS", "key_env": None, "key_required": False,
      "searchable": False, "fetch_format": "CDID/DATASET"},
     {"code": "statcan", "label": "Statistics Canada", "key_env": None, "key_required": False,
-     "searchable": False, "fetch_format": "VECTOR ID"},
+     "searchable": True, "fetch_format": "VECTOR ID (or a table number to search)"},
     {"code": "bcb", "label": "Banco Central do Brasil (SGS)", "key_env": None, "key_required": False,
      "searchable": False, "fetch_format": "SGS CODE"},
     {"code": "eia", "label": "US EIA", "key_env": national.EIA_KEY_ENV, "key_required": True,
@@ -135,6 +135,9 @@ async def search(
             rows = [dict(row, provider="dbnomics", series_id=row["id"]) for row in rows]
             notes = [f"{fred.KEY_ENV} is not set: showing the DBnomics FRED mirror (provider FED) instead"]
             return rows, _DBN_SOURCE, notes
+    if provider == "statcan":
+        rows, notes = await statcan_finder.find_vectors(query, limit=limit)
+        return rows, statcan_finder.SOURCE, notes
     raise ProviderError(
         "input_error",
         f"{provider or 'this provider'} has no text search in the explorer",

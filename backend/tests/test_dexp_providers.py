@@ -19,6 +19,7 @@ from showme.engine.data_sources.macro.explorer import (
     eurostat,
     fred,
     sdmx_ecb,
+    statcan_finder,
     worldbank,
 )
 from showme.engine.data_sources.macro import explorer as dispatch
@@ -511,3 +512,83 @@ def test_statcan_province_vector_fetches_the_chosen_province(monkeypatch):
     seen = _serve(monkeypatch, lambda request: _json_response(json.loads(_fx("statcan_vector.json"))))
     _run(national.fetch_statcan(ontario))
     assert json.loads(seen[0].content)[0]["vectorId"] == 2063944
+
+
+# ---------------------------------------------------------------- Statistics Canada vector finder
+
+
+_ONTARIO_COORD = "2.1.0.0.0.0.0.0.0.0"
+_AGRI_COORD = "1.2.0.0.0.0.0.0.0.0"
+
+
+def _cube_responder(request: httpx.Request) -> httpx.Response:
+    """Serve the table metadata fixture; resolve only the Ontario coordinate to a vector."""
+    if request.url.path.endswith("/getCubeMetadata"):
+        return _json_response(json.loads(_fx("statcan_cube.json")))
+    if request.url.path.endswith("/getSeriesInfoFromCubePidCoord"):
+        coordinate = json.loads(request.content)[0]["coordinate"]
+        if coordinate == _ONTARIO_COORD:
+            return _json_response([{"status": "SUCCESS", "object": {"vectorId": 65201211, "coordinate": coordinate}}])
+        return _json_response([{"status": "FAILURE", "object": None}])
+    raise AssertionError(f"unexpected URL {request.url}")
+
+
+def test_statcan_table_number_parses_to_product_id():
+    assert statcan_finder.parse_table("36-10-0104 Ontario") == (36100104, "Ontario")
+    assert statcan_finder.parse_table("36100104 gdp") == (36100104, "gdp")
+    assert statcan_finder.parse_table("ontario gdp") is None
+    assert statcan_finder.table_number(36100104) == "36-10-0104"
+
+
+def test_statcan_finder_resolves_matching_member_to_vector(monkeypatch):
+    seen = _serve(monkeypatch, _cube_responder)
+    rows, notes = _run(statcan_finder.find_vectors("36-10-0104 Ontario"))
+    assert [row["id"] for row in rows] == ["v65201211"]
+    row = rows[0]
+    assert row["provider"] == "statcan" and row["series_id"] == "v65201211"
+    assert row["dataset"] == "36-10-0104"
+    assert row["title"].endswith("Geography = Ontario")
+    assert row["coordinate"] == _ONTARIO_COORD
+    assert any("first member" in note for note in notes)
+    cube_calls = [r for r in seen if r.url.path.endswith("/getCubeMetadata")]
+    assert len(cube_calls) == 1 and json.loads(cube_calls[0].content) == [{"productId": 36100104}]
+
+
+def test_statcan_finder_drops_unresolved_coordinates_and_says_so(monkeypatch):
+    _serve(monkeypatch, _cube_responder)
+    rows, notes = _run(statcan_finder.find_vectors("36-10-0104 agriculture"))
+    assert rows == []
+    assert any("left out" in note for note in notes)
+
+
+def test_statcan_finder_reports_no_matching_member(monkeypatch):
+    _serve(monkeypatch, _cube_responder)
+    rows, notes = _run(statcan_finder.find_vectors("36-10-0104 atlantis"))
+    assert rows == []
+    assert any("No member" in note for note in notes)
+
+
+def test_statcan_finder_needs_a_table_number_and_a_word(monkeypatch):
+    _serve(monkeypatch, _cube_responder)
+    with pytest.raises(ProviderError) as no_table:
+        _run(statcan_finder.find_vectors("ontario gdp"))
+    assert no_table.value.state == "input_error"
+    with pytest.raises(ProviderError) as no_word:
+        _run(statcan_finder.find_vectors("36-10-0104"))
+    assert no_word.value.state == "input_error"
+
+
+def test_statcan_unknown_table_is_not_found(monkeypatch):
+    _serve(monkeypatch, lambda request: _json_response([{"status": "FAILURE", "object": None}]))
+    with pytest.raises(ProviderError) as info:
+        _run(statcan_finder.find_vectors("99-99-9999 Ontario"))
+    assert info.value.state == "not_found"
+
+
+def test_statcan_search_goes_through_the_dispatcher(monkeypatch):
+    _serve(monkeypatch, _cube_responder)
+    rows, source, notes = _run(dispatch.search("statcan", "36-10-0104 Ontario"))
+    assert [row["series_id"] for row in rows] == ["v65201211"]
+    assert source == statcan_finder.SOURCE
+    provider = next(item for item in dispatch.PROVIDERS if item["code"] == "statcan")
+    assert provider["searchable"] is True
