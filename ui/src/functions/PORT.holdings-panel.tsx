@@ -24,7 +24,11 @@ const COLOR_OPTIONS: { id: HoldingsColorMode; label: string; title: string }[] =
     label: "Weight",
     title: "Tile size is the weight; tiles are not coloured",
   },
-  { id: "day", label: "Day", title: "Colour by change since the previous close" },
+  {
+    id: "day",
+    label: "Day",
+    title: "Colour by position move since the previous close (a short is flipped)",
+  },
   { id: "pnl", label: "P&L", title: "Colour by unrealized return on cost basis" },
 ];
 
@@ -86,7 +90,7 @@ export function HoldingsPanel({
 
   const colorLabel =
     colorMode === "day"
-      ? "change since previous close"
+      ? "position move since previous close"
       : colorMode === "pnl"
         ? "unrealized return on cost"
         : "weight only";
@@ -149,7 +153,11 @@ export function HoldingsPanel({
           slices={slices.map((s) => ({ id: s.id, label: s.label, value: s.value }))}
           maxSlices={8}
           centerLabel="Valued book"
-          onSelect={onSelectSector}
+          onSelect={(id) => {
+            // The kit's folded "Other" slice is not a sector on the book: ignore it
+            // rather than filtering the table to a sector that does not exist.
+            if (slices.some((s) => s.id === id)) onSelectSector(id);
+          }}
           height={220}
           source="PORT · sector from instrument profile"
           asOf={asOf}

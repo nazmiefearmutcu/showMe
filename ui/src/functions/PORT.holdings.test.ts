@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  activeSectorFilter,
   buildHoldingsTreemap,
   buildPerformers,
   buildSectorSlices,
   costBasis,
   dayReturn,
+  positionSign,
   positionsCsvRows,
   sectorKey,
   sectorOptions,
@@ -163,5 +165,63 @@ describe("positionsCsvRows", () => {
     expect(csv[0][9]).toBe("");
     expect(csv[1][1]).toBe("Technology");
     expect(csv[1][9]).toBe(2);
+  });
+});
+
+// A short has negative quantity, cost basis and market value. It is still book
+// exposure: it must be sized and sector-weighted, not dropped as unpriced.
+const short: HoldingLike = {
+  symbol: "SHRT",
+  quantity: -10,
+  avg_cost: 100,
+  market_value: -900,
+  unrealized_pnl: 50,
+  day_change_pct: -2,
+  sector: "Energy",
+};
+
+describe("short positions", () => {
+  it("sizes a short by its absolute exposure instead of excluding it", () => {
+    const map = buildHoldingsTreemap([short], "pnl");
+    expect(map.excluded).toBe(0);
+    expect(map.tiles).toHaveLength(1);
+    expect(map.tiles[0].value).toBe(900);
+  });
+
+  it("computes the unrealized return on the absolute cost basis", () => {
+    expect(costBasis(short)).toBe(-1000);
+    // P&L is already signed for the position: +50 on a 1000 cost base is +5%.
+    expect(unrealizedReturn(short)).toBeCloseTo(0.05, 6);
+  });
+
+  it("flips the day sign so a falling price reads as a gain for the short", () => {
+    expect(positionSign(short)).toBe(-1);
+    expect(dayReturn(short)).toBeCloseTo(0.02, 6);
+    expect(dayReturn({ ...short, quantity: 10 })).toBeCloseTo(-0.02, 6);
+  });
+
+  it("counts short exposure in sector slices", () => {
+    const slices = buildSectorSlices([short, rows[1]]);
+    const energy = slices.find((s) => s.id === "Energy");
+    expect(energy?.value).toBe(1900);
+    expect(energy?.count).toBe(2);
+  });
+
+  it("treats a zero cost basis as no return rather than dividing by it", () => {
+    expect(unrealizedReturn({ ...short, avg_cost: 0 })).toBeNull();
+  });
+});
+
+describe("activeSectorFilter", () => {
+  it("keeps a selected sector that is still on the book", () => {
+    expect(activeSectorFilter("Energy", ["Energy", "Technology"])).toBe("Energy");
+  });
+
+  it("drops a selection whose sector left the book", () => {
+    expect(activeSectorFilter("Energy", ["Technology"])).toBeNull();
+  });
+
+  it("returns null when nothing is selected", () => {
+    expect(activeSectorFilter(null, ["Energy"])).toBeNull();
   });
 });

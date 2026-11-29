@@ -28,10 +28,20 @@ export function finiteOrNull(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-/** Market value when it is a finite, positive number; otherwise null. */
+/**
+ * Exposure used for sizing and sector totals: the absolute market value. A short
+ * carries a negative market value but is still book exposure, so it is sized by
+ * its magnitude instead of being dropped as unpriced. Null when missing or zero.
+ */
 export function valuedMarketValue(p: HoldingLike): number | null {
   const mv = finiteOrNull(p.market_value);
-  return mv != null && mv > 0 ? mv : null;
+  return mv != null && mv !== 0 ? Math.abs(mv) : null;
+}
+
+/** +1 for a long (or unknown direction), -1 for a short (negative quantity). */
+export function positionSign(p: HoldingLike): 1 | -1 {
+  const qty = finiteOrNull(p.quantity);
+  return qty != null && qty < 0 ? -1 : 1;
 }
 
 /** Cost basis = quantity x average entry price; null when either is missing. */
@@ -43,18 +53,37 @@ export function costBasis(p: HoldingLike): number | null {
   return Number.isFinite(cost) ? cost : null;
 }
 
-/** Unrealized return as a ratio (0.12 = +12%); null without a positive cost basis. */
+/**
+ * Unrealized return as a ratio (0.12 = +12%) on the absolute cost basis. The
+ * backend P&L is already signed for the position, so a short reads correctly.
+ * Null without a non-zero cost basis.
+ */
 export function unrealizedReturn(p: HoldingLike): number | null {
   const pnl = finiteOrNull(p.unrealized_pnl);
   const cost = costBasis(p);
-  if (pnl == null || cost == null || cost <= 0) return null;
-  return pnl / cost;
+  if (pnl == null || cost == null || cost === 0) return null;
+  return pnl / Math.abs(cost);
 }
 
-/** Day change as a ratio (0.0123 = +1.23%); null when no previous close was available. */
+/**
+ * Day change as a ratio (0.0123 = +1.23%), seen from the position: a short gains
+ * when the price falls, so its sign is flipped. Null when no previous close was
+ * available.
+ */
 export function dayReturn(p: HoldingLike): number | null {
   const pct = finiteOrNull(p.day_change_pct);
-  return pct == null ? null : pct / 100;
+  return pct == null ? null : (positionSign(p) * pct) / 100;
+}
+
+/**
+ * The sector filter to apply: the selected sector while it still exists on the
+ * book, otherwise null. A stale selection must not silently empty the table.
+ */
+export function activeSectorFilter(
+  selected: string | null,
+  sectors: readonly string[],
+): string | null {
+  return selected != null && sectors.includes(selected) ? selected : null;
 }
 
 export interface HoldingsTile {

@@ -28,6 +28,8 @@ vi.mock("@/viz", async (importOriginal) => {
           ),
         ),
       ),
+    // The real donut folds the long tail into one "Other" slice (id "__other__");
+    // the stub mirrors that slice so the panel's click guard is exercised.
     Donut: (props: { slices: { id: string }[]; onSelect?: (id: string) => void }) =>
       createElement(
         "div",
@@ -38,6 +40,11 @@ vi.mock("@/viz", async (importOriginal) => {
             { key: s.id, type: "button", onClick: () => props.onSelect?.(s.id) },
             s.id,
           ),
+        ),
+        createElement(
+          "button",
+          { key: "__other__", type: "button", onClick: () => props.onSelect?.("__other__") },
+          "Other",
         ),
       ),
   };
@@ -108,6 +115,13 @@ describe("HoldingsPanel", () => {
     fireEvent.click(screen.getByRole("radio", { name: "Sectors" }));
     fireEvent.click(screen.getByRole("button", { name: "Energy" }));
     expect(props.onSelectSector).toHaveBeenCalledWith("Energy");
+  });
+
+  it("does not turn the folded Other slice into a sector filter", () => {
+    const props = renderPanel();
+    fireEvent.click(screen.getByRole("radio", { name: "Sectors" }));
+    fireEvent.click(screen.getByRole("button", { name: "Other" }));
+    expect(props.onSelectSector).not.toHaveBeenCalled();
   });
 
   it("shows n/a for performer slots that have no figure", () => {

@@ -44,6 +44,7 @@ import {
 import { toast } from "@/lib/toast";
 import { downloadCsv, fileSlug } from "@/viz";
 import {
+  activeSectorFilter,
   POSITIONS_CSV_HEADER,
   positionsCsvRows,
   sectorKey,
@@ -1088,21 +1089,24 @@ function PORTView({
   const [sectorFilter, setSectorFilter] = useState<string | null>(null);
   const [selectedSymbol, setSelectedSymbol] = useState<string | null>(null);
   const sectors = useMemo(() => sectorOptions(positions), [positions]);
+  // A selection whose sector left the book is dropped, so the table never goes
+  // silently empty behind a filter the user cannot see.
+  const activeSector = activeSectorFilter(sectorFilter, sectors);
   const visiblePositions = useMemo(
-    () => (sectorFilter ? sortedPositions.filter((p) => sectorKey(p) === sectorFilter) : sortedPositions),
-    [sortedPositions, sectorFilter],
+    () => (activeSector ? sortedPositions.filter((p) => sectorKey(p) === activeSector) : sortedPositions),
+    [sortedPositions, activeSector],
   );
   const onSelectSector = (sector: string) =>
     setSectorFilter((current) => (current === sector ? null : sector));
   const exportPositionsCsv = () => {
     downloadCsv(
-      fileSlug("port", "positions", sectorFilter ?? "all"),
+      fileSlug("port", "positions", activeSector ?? "all"),
       POSITIONS_CSV_HEADER,
       positionsCsvRows(visiblePositions),
       {
         source: "PORT · local book; marks as shown in the table",
         asOf: utcNow,
-        note: sectorFilter ? `sector filter: ${sectorFilter}` : "no sector filter",
+        note: activeSector ? `sector filter: ${activeSector}` : "no sector filter",
       },
     );
   };
@@ -1192,7 +1196,7 @@ function PORTView({
             <label className="port-blotter-tools__sector">
               <span className="port-label">Sector</span>
               <select
-                value={sectorFilter ?? ""}
+                value={activeSector ?? ""}
                 onChange={(e) => setSectorFilter(e.target.value || null)}
                 aria-label="Filter positions by sector"
               >
@@ -1243,7 +1247,7 @@ function PORTView({
             <HoldingsPanel
               positions={positions}
               selectedSymbol={selectedSymbol}
-              selectedSector={sectorFilter}
+              selectedSector={activeSector}
               onSelectSymbol={setSelectedSymbol}
               onSelectSector={onSelectSector}
               asOf={utcNow}
