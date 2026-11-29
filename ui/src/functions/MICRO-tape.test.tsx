@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MicroTapePanel, TAPE_POLL_MS } from "./MICRO-tape";
 
-const downloadCsvMock = vi.fn((..._args: unknown[]) => true);
+const downloadCsvMock = vi.fn<(...args: unknown[]) => boolean>(() => true);
 vi.mock("@/viz", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/viz")>();
   return { ...actual, downloadCsv: (...args: unknown[]) => downloadCsvMock(...args) };
