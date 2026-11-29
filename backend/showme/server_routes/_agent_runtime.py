@@ -815,6 +815,34 @@ def _function_usage(
             "inputs": ["none: the snapshot takes no parameters"],
             "steps": ["Call with no parameters (the function takes none).", "Read rows: one per registered server with id, name, transport, enabled, auto_start, status (stopped, starting, running or error), tool_count (null until the tools are loaded) and last_error.", "Read summary: servers, running, errored, export_categories_enabled, export_categories_total and export_categories.", "Quote status and tool counts as the registry state of this process; a null tool count means not loaded, not zero."],
         }
+    if upper == "NSIG":
+        return {
+            "purpose": "Shows which tickers the news is talking about, whether a topic's story volume is spiking against its own history, which tickers and stories are covered together, which countries the stories name, and the prediction markets linked to the top tickers.",
+            "scope": "global",
+            "inputs": ["hours", "limit"],
+            "steps": ["Set hours (6, 24 or 72) to choose the window; change is measured against the equal window before it.", "Read the Trending tab for tickers ranked by stories, with change, tone and latest headline.", "Read Volume spikes; it stays in warming until 24 hours with stories exist, then flags topics with z of 3 or more.", "Read Signals for ticker pairs covered together and stories picked up by three or more publishers.", "Read Geography for stories per country and the geocoded share; Markets lists Polymarket odds for the top tickers, labelled as market-implied."],
+        }
+    if upper == "MNA":
+        return {
+            "purpose": "Run one M&A analysis on deal terms the user enters, or scan SEC EDGAR for merger filings.",
+            "scope": "none: no instrument required; the analysis runs on user-entered terms",
+            "inputs": ["analysis", "payload", "query", "forms", "date_from", "date_to", "limit"],
+            "steps": ["Set analysis to lbo, accretion, exchange_ratio, synergies, premium, football_field, monte_carlo or deal_scan.", "For every analysis except deal_scan, pass payload as a JSON object of deal terms; percentages are fractions (0.25 for 25%); a missing field returns status input_error naming it.", "For deal_scan, optionally set query (EDGAR full-text phrase), forms (comma list, default 8-K, S-4, DEFM14A), date_from, date_to and limit (1-100). Rows carry null terms when the snippet does not state them.", "Read result for the analysis output, sources, as_of and warnings."],
+        }
+    if upper == "ALTV":
+        return {
+            "purpose": "Value or measure an alternative investment from user-entered inputs.",
+            "scope": "none: no instrument or portfolio state is read",
+            "inputs": ["analysis", "payload"],
+            "steps": ["Set analysis to startup, private_funds, hedge_fund or real_estate.", "Pass payload as a JSON object. startup takes vc, berkus, scorecard, first_chicago, risk_factor and required_exit blocks; private_funds takes cash_flows (date and amount, contributions negative) and nav {date, value}; hedge_fund takes monthly_returns as decimals plus management_fee, performance_fee and risk_free_rate; real_estate takes purchase_price, rent_lines, expense_lines, vacancy_pct and the hold, exit and loan inputs.", "Read result for the analysis output; a missing or invalid field returns status input_error naming it."],
+        }
+    if upper == "FCST":
+        return {
+            "purpose": "Model-based forecasts, forecast accuracy, decomposition and anomaly flags, stationarity and causality tests, and VaR for a symbol, a FRED series or the held portfolio, all computed from real history with gaps reported as gaps.",
+            "scope": "Symbol, FRED id or portfolio (risk view only). Daily closes from yfinance; FRED via the existing adapter. Panes call one view per tab.",
+            "inputs": ["view: forecast | decompose | tests | risk (default forecast)", "symbol (instrument) or fred_id", "scope: symbol | portfolio (risk only)", "target: level | return", "window: bars of history (default 756)", "horizon: forecast steps (default 30, max 120)", "season: seasonal period (default 5)", "model: auto | arima | holt_winters | naive | seasonal_naive | drift", "d: auto | 0 | 1 | 2", "period and anomaly_method (residual_mad | zscore | iqr) and anomaly_threshold (decompose)", "granger_with (symbol) and granger_lag (tests)", "confidence: 0.95 | 0.99, horizon_days, n_sims, seed (risk)"],
+            "steps": ["forecast: choose d by ADF+KPSS unless given; backtest naive, seasonal naive, drift, Holt-Winters and ARIMA at up to 10 steps over 8 origins; pick the lowest-MAE model under model=auto; return forecast, 80/95 bands (ARIMA), seeded fan, fitted values and scorecard", "decompose: classical additive decomposition with the given period; flag anomalies on the residual (residual_mad) or on returns (zscore, iqr)", "tests: ADF, KPSS, verdict, recommended d, ACF/PACF with suggested order, Ljung-Box, Jarque-Bera, moments, normal/Student-t/Laplace fits, optional Granger against granger_with", "risk: parametric, historical, Monte Carlo VaR and historical CVaR on the same return sample; nine dated stress windows over the real close history; portfolio scope rebuilds an index from current holdings"],
+        }
     if upper == "GEO":
         return {
             "purpose": "Geopolitical events on a world map: GDELT headlines by country, GDELT places with coordinates and optional ACLED conflict events, with country hotspots.",

@@ -26,6 +26,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": ""
   },
   {
+    "code": "ALTV",
+    "name": "Alternatives Analyser",
+    "category": "portfolio",
+    "description": "Alternatives analyser: startup valuation methods with consensus, private-fund IRR/TVPI/DPI/RVPI, hedge-fund gross vs net-of-fee statistics with fee drag, and real-estate NOI/cap rate/DCF/cash-on-cash."
+  },
+  {
     "code": "ANR",
     "name": "Analyst Recommendations",
     "category": "equity",
@@ -332,6 +338,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": "Income statement + balance sheet + cash flow, 5-year trend."
   },
   {
+    "code": "FCST",
+    "name": "Forecast Lab",
+    "category": "chart",
+    "description": "Forecast Lab: ARIMA and Holt-Winters with a rolling-origin scorecard, fan chart, decomposition with anomaly flags, stationarity and serial tests, and four-way VaR."
+  },
+  {
     "code": "FLDS",
     "name": "Field Lookup",
     "category": "api",
@@ -560,6 +572,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": "Train a classifier on technical features → predict next N-day direction."
   },
   {
+    "code": "MNA",
+    "name": "M&A Toolkit",
+    "category": "equity",
+    "description": "M&A toolkit: LBO returns with debt schedule, accretion/dilution, exchange ratio and collars, synergy NPV, offer premium and football field, seeded Monte Carlo simulation, and SEC merger-filing scan."
+  },
+  {
     "code": "MOSS",
     "name": "Most Volatile",
     "category": "screen",
@@ -600,6 +618,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "name": "News Search Engine",
     "category": "news",
     "description": ""
+  },
+  {
+    "code": "NSIG",
+    "name": "News Signals",
+    "category": "news",
+    "description": "Trending tickers from news mentions, category volume spikes against a 24-hour-minimum baseline, cross-story ticker signals, a country geography count and prediction markets matched to the top tickers, all derived from Awareness story leads."
   },
   {
     "code": "OMON",

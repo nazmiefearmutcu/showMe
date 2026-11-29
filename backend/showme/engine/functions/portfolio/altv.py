@@ -87,7 +87,7 @@ class ALTVFunction(BaseFunction):
                 "methodology": _METHODOLOGY,
             },
             sources=["user_input"],
-            metadata={"analysis": analysis, "data_mode": "modeled", "input_source": "user_input"},
+            metadata={"analysis": analysis, "data_mode": "modeled", "input_source": "user_input", "live": False},
         )
 
     def _error(self, analysis: str, instrument: Instrument | None, reason: str) -> FunctionResult:
@@ -98,5 +98,5 @@ class ALTVFunction(BaseFunction):
                   "as_of": datetime.now(timezone.utc).isoformat(), "methodology": _METHODOLOGY},
             sources=["user_input"],
             warnings=[reason],
-            metadata={"analysis": analysis, "data_mode": "modeled", "input_source": "user_input"},
+            metadata={"analysis": analysis, "data_mode": "modeled", "input_source": "user_input", "live": False},
         )

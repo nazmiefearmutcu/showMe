@@ -239,6 +239,18 @@ const ORDQPane = lazy(() => import("./ORDQ").then((m) => ({ default: m.ORDQPane 
 // Fincept parity
 const MCPPane = lazy(() => import("./MCP").then((m) => ({ default: m.MCPPane })));
 
+// Fincept parity
+const NSIGPane = lazy(() => import("./NSIG").then((m) => ({ default: m.NSIGPane })));
+
+// Fincept parity
+const MNAPane = lazy(() => import("./MNA").then((m) => ({ default: m.MNAPane })));
+
+// Fincept parity
+const ALTVPane = lazy(() => import("./ALTV").then((m) => ({ default: m.ALTVPane })));
+
+// Fincept parity
+const FCSTPane = lazy(() => import("./FCST").then((m) => ({ default: m.FCSTPane })));
+
 const PANES: Record<string, PaneComponent> = {
   AGENT: AGENTPane,
   ANR: ANRPane,
@@ -420,6 +432,10 @@ const PANES: Record<string, PaneComponent> = {
   PAPR: PAPRPane,
   ORDQ: ORDQPane,
   MCP: MCPPane,
+  NSIG: NSIGPane,
+  MNA: MNAPane,
+  ALTV: ALTVPane,
+  FCST: FCSTPane,
 };
 
 const NATIVE_FUNCTION_ENTRIES: FunctionEntry[] = [

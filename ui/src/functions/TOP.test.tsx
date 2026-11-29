@@ -11,9 +11,10 @@ const useFunctionMock = vi.fn();
 
 /** Calls made by the pane itself (row story-detail hooks carry story_id and are excluded). */
 function paneCalls() {
+  // The ticker strip reads NALRT on its own; only TOP's feed calls are checked here.
   return useFunctionMock.mock.calls
     .map((c) => c[0])
-    .filter((a) => a.params && !("story_id" in a.params));
+    .filter((a) => a.code === "TOP" && a.params && !("story_id" in a.params));
 }
 function paneCall() {
   return paneCalls().at(-1);

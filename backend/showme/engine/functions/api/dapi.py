@@ -191,6 +191,8 @@ DAPI_CURATED_ROUTES: list[dict[str, str]] = [
     {"method": "POST", "path": "/api/trading/queue/{item_id}/approve", "purpose": "Approve one queued order (re-types the account label, re-checks limits, then submits).", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/trading/queue/<item_id>/approve"},
     {"method": "POST", "path": "/api/trading/queue/{item_id}/reject", "purpose": "Reject one queued order with a reason.", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/trading/queue/<item_id>/reject"},
     {"method": "GET/PUT", "path": "/api/trading/risk-limits", "purpose": "Read or update pre-trade risk limits (null field = limit off).", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/trading/risk-limits"},
+    {"method": "GET/POST", "path": "/api/news/bookmarks", "purpose": "List saved news bookmarks (reading list), or save one.", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/news/bookmarks"},
+    {"method": "DELETE", "path": "/api/news/bookmarks/{article_id}", "purpose": "Remove one saved news bookmark.", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/news/bookmarks/<article_id>"},
 ]
 
 
