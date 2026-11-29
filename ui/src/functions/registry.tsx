@@ -271,6 +271,8 @@ const SURFPane = lazy(() => import("./SURF").then((m) => ({ default: m.SURFPane 
 
 // Fincept parity
 const DEXP = lazy(() => import("./DEXP").then((m) => ({ default: m.DEXP })));
+const IMFX = lazy(() => import("./IMFX").then((m) => ({ default: m.IMFX })));
+const OECD = lazy(() => import("./OECD").then((m) => ({ default: m.OECD })));
 
 // Fincept parity
 const RPTPane = lazy(() => import("./RPT").then((m) => ({ default: m.RPTPane })));
@@ -525,6 +527,8 @@ const PANES: Record<string, PaneComponent> = {
   SOVR: SOVRPane,
   SURF: SURFPane,
   DEXP: DEXP,
+  IMFX: IMFX,
+  OECD: OECD,
   RPT: RPTPane,
   SHEET: SHEETPane,
   VSL: VSLPane,
