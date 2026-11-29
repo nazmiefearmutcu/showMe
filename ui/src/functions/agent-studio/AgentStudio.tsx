@@ -20,6 +20,7 @@ import {
 import { DataGrid, type DataGridColumn, Empty, Pill, Tabs } from "@/design-system";
 import { useScheduleDoneNotices } from "@/lib/schedule-notices";
 import { WorkflowsView } from "./WorkflowsView";
+import { ToolCatalog, appendAgentFunction } from "../ask-extras/ToolCatalog";
 import {
   AGENT_MODELS,
   MEMORY_TYPES,
@@ -235,7 +236,25 @@ function AgentsView({
   const [testSymbol, setTestSymbol] = useState("");
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<AgentTestResult | null>(null);
+  const [browseTools, setBrowseTools] = useState(false);
+  const [toolNotice, setToolNotice] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+
+  // Adds a catalogue function to the allowed list. The studio backend still
+  // validates read-only status on save, so this is a convenience, not the gate.
+  const addToolToForm = (code: string) => {
+    const next = appendAgentFunction(form.functions, code);
+    if (next.error) {
+      setToolNotice(next.error);
+      return;
+    }
+    if (!next.added) {
+      setToolNotice(`${code} is already allowed for this agent.`);
+      return;
+    }
+    setForm({ ...form, functions: next.value });
+    setToolNotice(`${code} added. Save the agent to keep it.`);
+  };
 
   const selectAgent = (agent: StudioAgent) => {
     setForm(formFromAgent(agent));
@@ -442,6 +461,28 @@ function AgentsView({
               className="u-mono"
             />
           </label>
+          <div style={{ display: "grid", gap: 6 }}>
+            <div className="u-flex u-gap-6" style={{ flexWrap: "wrap", alignItems: "center" }}>
+              <button
+                type="button"
+                className="btn u-btn-26"
+                aria-expanded={browseTools}
+                onClick={() => setBrowseTools((open) => !open)}
+              >
+                {browseTools ? "Hide tool catalogue" : "Browse tools"}
+              </button>
+              {toolNotice ? (
+                <span role="status" className="u-text-mute u-text-11">
+                  {toolNotice}
+                </span>
+              ) : null}
+            </div>
+            {browseTools ? (
+              <div style={{ minHeight: 240, maxHeight: 380, display: "flex", minWidth: 0 }}>
+                <ToolCatalog onAddToAgent={addToolToForm} />
+              </div>
+            ) : null}
+          </div>
           <label style={fieldStyle}>
             <span>Model</span>
             <select

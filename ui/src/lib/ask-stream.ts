@@ -8,15 +8,17 @@
  * never coerced to zero.
  */
 import { loadSidecarAuthToken, waitForSidecarReady } from "./sidecar";
-import type {
-  AskEvidence,
-  AskHistoryTurn,
-  AskInjectedMemory,
-  AskIntent,
-  AskPhase,
-  AskPlan,
-  AskResponse,
-  AskStoredMessage,
+import {
+  parseAskUsage,
+  type AskEvidence,
+  type AskHistoryTurn,
+  type AskInjectedMemory,
+  type AskIntent,
+  type AskPhase,
+  type AskPlan,
+  type AskResponse,
+  type AskStoredMessage,
+  type AskUsage,
 } from "./ask";
 
 /** One tool/function call as the backend traces it (same shape for live and stored). */
@@ -87,6 +89,8 @@ export interface AskStreamEnvelope {
   model_used?: string | null;
   provider?: string | null;
   cost_usd?: number;
+  /** Token counts and the planner/answer cost split (absent on older envelopes). */
+  usage?: AskUsage | null;
   dropped_sentences?: number;
   evidence?: AskTraceCall[];
   trace?: AskStreamTrace;
@@ -337,6 +341,11 @@ function evidenceFromCall(call: AskTraceCall): AskEvidence {
 /** Maps the stream/stored envelope onto the AskResponse the answer card renders. */
 export function envelopeToResponse(env: AskStreamEnvelope, query: string): AskResponse {
   const llmWritten = env.method === "llm" || env.method === "llm_tools";
+  const usage = parseAskUsage(env.usage);
+  // With usage recorded, the planner's own provenance is authoritative for the
+  // plan card only. model_used, provider and was_llm_called keep describing the
+  // answer as a whole (the writer), which is what the answer card reports.
+  const planLlm = usage ? usage.plan.method === "llm" : llmWritten;
   const calls = env.trace?.calls ?? env.evidence ?? [];
   const phases: AskPhase[] = (env.trace?.phases ?? []).map((p) => ({
     name: p.name,
@@ -353,12 +362,13 @@ export function envelopeToResponse(env: AskStreamEnvelope, query: string): AskRe
     phases,
     elapsed_ms: env.elapsed_ms ?? 0,
     warnings: env.warnings ?? [],
-    plan_method: llmWritten ? "llm" : "deterministic",
+    plan_method: planLlm ? "llm" : "deterministic",
     model_used: env.model_used ?? null,
     provider: env.provider ?? null,
     cost_usd: env.cost_usd ?? 0,
     was_llm_called: llmWritten && Boolean(env.model_used),
     injected_memory: memoryFromEnvelope(env),
+    usage,
   };
 }
 
@@ -396,6 +406,7 @@ export function storedTurnToResponse(
     model_used: typeof meta.model === "string" ? meta.model : null,
     provider: typeof meta.provider === "string" ? meta.provider : null,
     cost_usd: typeof meta.cost_usd === "number" ? meta.cost_usd : 0,
+    usage: parseAskUsage(meta.usage),
     warnings: [],
     elapsed_ms: phaseSum,
     trace,

@@ -29,6 +29,11 @@ export interface AlertRow {
   /** Minimum minutes between two fires of this alert. Absent on rows saved
    *  before the setting existed; those keep the 5 minute default. */
   cooldown_minutes?: number;
+  /** Indicator condition, for example "BTC.RSI(1h) < 30". When set, the row is
+   *  a monitor the server checks; price fields above are then ignored. */
+  condition?: string;
+  /** How often the server checks a monitor, in seconds (30 minimum). */
+  interval_seconds?: number;
 }
 
 /** Cooldown used when a row carries no (or an invalid) setting. */

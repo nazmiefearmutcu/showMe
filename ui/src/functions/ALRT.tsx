@@ -14,9 +14,13 @@
  * above/below, or an actual crossing between the previous and current
  * observed value for cross_up / cross_down.
  * A per-alert cooldown (`FIRE_COOLDOWN_MS`, derived from `last_fired_at`)
- * blocks an immediate refire. This is NOT a server-side 24/7 engine: alerts
- * only evaluate while the app is running with this pane mounted, and the UI
- * says so.
+ * blocks an immediate refire.
+ *
+ * Monitors: indicator rules (BTC.RSI(1h) < 30) are synced to the backend
+ * (lib/alert-monitors.ts). The server checks them on each rule's own interval
+ * while showMe runs, also with this pane closed. Price levels and cross alerts
+ * are checked only by the pane while it is open, so a price alert never fires
+ * from both sides.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -53,6 +57,17 @@ import { invoke, isInTauri } from "@/lib/tauri";
 import { toastFor } from "@/lib/toast";
 import { useNotificationCenter } from "@/lib/notification-center";
 import { noteClientAlertFire } from "@/lib/alert-feed";
+import {
+  DEFAULT_MONITOR_INTERVAL_SECONDS,
+  MONITOR_INTERVAL_OPTIONS,
+  parseAlertCondition,
+  type ParsedAlertCondition,
+} from "@/lib/alert-condition";
+import {
+  monitorRules,
+  syncAlertMonitors,
+  type MonitorRule,
+} from "@/lib/alert-monitors";
 import { fetchQuote, type QuoteSnapshot } from "@/lib/quotes";
 import { normalizeSymbol, useLiveQuote, type QuoteView } from "@/lib/market-data";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
@@ -68,6 +83,9 @@ const DIRECTIONS: { id: AlertDirection; label: string }[] = [
   { id: "cross_up", label: "cross up" },
   { id: "cross_down", label: "cross down" },
 ];
+
+/** A price level (above/below, cross) or an indicator monitor such as BTC.RSI(1h) < 30. */
+type AlertKind = "level" | "indicator";
 
 /** Client-side evaluation cadence. Paused while the tab is hidden. */
 const POLL_MS = 45_000;
@@ -242,6 +260,14 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
   // setting `_addingAlert=true`. The store-level isAddingAlert() is the
   // canonical seal but a re-render is needed to pick it up.
   const [adding, setAdding] = useState(false);
+  const [kind, setKind] = useState<AlertKind>("level");
+  const [condition, setCondition] = useState("");
+  const [checkEvery, setCheckEvery] = useState<number>(DEFAULT_MONITOR_INTERVAL_SECONDS);
+  const [monitorStatus, setMonitorStatus] = useState("Background monitors: not synced yet");
+  const conditionParse = useMemo(
+    () => (kind === "indicator" ? parseAlertCondition(condition) : null),
+    [kind, condition],
+  );
   // Round 24 HIGH 9 — re-render trigger for per-row toggle pills. We
   // can't subscribe to the global Set from React directly without zustand,
   // but the toggle handler awaits, then we setRows — so the pill state
@@ -333,9 +359,43 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
     seededKeyRef.current = key;
   }, [routeSym, thresholdTouched, seed, field]);
 
+  const onAddMonitor = async () => {
+    if (adding || isAddingAlert()) return;
+    if (!conditionParse || !conditionParse.ok) {
+      alertToast.error("Condition not valid");
+      return;
+    }
+    if (cooldownInvalid) return;
+    const parsed: ParsedAlertCondition = conditionParse.parsed;
+    setAdding(true);
+    try {
+      await addAlert({
+        symbol: parsed.symbol,
+        field: "price",
+        direction: parsed.op.startsWith("<") ? "below" : "above",
+        threshold: parsed.value,
+        condition: condition.trim(),
+        note: note.trim() || undefined,
+        cooldown_minutes: cooldownNumber,
+        interval_seconds: checkEvery,
+      });
+      setCondition("");
+      setNote("");
+      setCooldown(String(DEFAULT_ALERT_COOLDOWN_MINUTES));
+      setRows(await loadAlerts());
+      alertToast.success("Monitor added", condition.trim());
+    } finally {
+      setAdding(false);
+    }
+  };
+
   const onAdd = async () => {
     // Round 24 HIGH 10 — local + store guards. Prevents Enter-spam from
     // queuing duplicate addAlert calls before the store flag flips.
+    if (kind === "indicator") {
+      await onAddMonitor();
+      return;
+    }
     if (adding || isAddingAlert()) return;
     const sym = symbol.trim().toUpperCase();
     // Round 24 HIGH 8 — parseDecimalSafe rejects "1e500" / "Infinity" /
@@ -365,6 +425,7 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
         threshold: parsed.value,
         note: note.trim() || undefined,
         cooldown_minutes: cooldownNumber,
+        interval_seconds: checkEvery,
       });
       setSymbol(routeSym || "");
       setThreshold("");
@@ -486,7 +547,8 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
     let cancelled = false;
     const current = rowsRef.current;
     if (!current) return;
-    const activeRows = current.filter((r) => r.active);
+    // Indicator monitors need bars the pane does not have, so only the server checks them.
+    const activeRows = current.filter((r) => r.active && !r.condition);
     if (activeRows.length === 0) return;
     const uniqueSymbols = Array.from(new Set(activeRows.map((r) => r.symbol)));
 
@@ -561,7 +623,7 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
       return { ...prev, [sym]: obs };
     });
     const rowsForSym = (rowsRef.current ?? []).filter(
-      (r) => r.active && r.symbol === sym,
+      (r) => r.active && !r.condition && r.symbol === sym,
     );
     if (rowsForSym.length === 0) return;
     void evaluateRef.current(
@@ -574,8 +636,44 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
   }, []);
 
   // Symbols that currently need a live feed for evaluation.
+  // Background monitors: push every rule the server can check whenever the set
+  // changes. The server keeps checking them while this pane is closed.
+  const monitorKey = rows === null ? null : JSON.stringify(monitorRules(rows));
+  useEffect(() => {
+    if (monitorKey === null) return;
+    const rules = JSON.parse(monitorKey) as MonitorRule[];
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      syncAlertMonitors(rules).then(
+        (res) => {
+          if (cancelled) return;
+          const refused = res.rejected.length > 0 ? `, ${res.rejected.length} refused` : "";
+          setMonitorStatus(
+            res.armed
+              ? `Background monitors: ${res.active} active${refused}. The server checks them while showMe runs.`
+              : `Background monitors: ${res.active} stored${refused}. The background evaluator is not running, so they will not fire yet.`,
+          );
+        },
+        (err: unknown) => {
+          if (!cancelled) {
+            setMonitorStatus(
+              `Background monitors not synced: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        },
+      );
+    }, 400);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [monitorKey]);
+
   const liveSymbols = useMemo(
-    () => Array.from(new Set((rows ?? []).filter((r) => r.active).map((r) => r.symbol))),
+    () =>
+      Array.from(
+        new Set((rows ?? []).filter((r) => r.active && !r.condition).map((r) => r.symbol)),
+      ),
     [rows],
   );
 
@@ -665,25 +763,35 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
           <span className="alrt-symbol">{r.symbol}</span>
         ),
       },
-      { key: "field", header: "Field", width: 90 },
+      {
+        key: "field",
+        header: "Field",
+        width: 90,
+        render: (r) => (r.condition ? "indicator" : r.field),
+      },
       {
         key: "direction",
         header: "Dir",
         width: 90,
-        render: (r) => (
-          <Pill
-            tone={
-              r.direction.startsWith("cross")
-                ? "accent"
-                : r.direction === "above"
-                  ? "positive"
-                  : "negative"
-            }
-            withDot={false}
-          >
-            {r.direction.replace("_", " ")}
-          </Pill>
-        ),
+        render: (r) =>
+          r.condition ? (
+            <Pill tone="accent" withDot={false}>
+              monitor
+            </Pill>
+          ) : (
+            <Pill
+              tone={
+                r.direction.startsWith("cross")
+                  ? "accent"
+                  : r.direction === "above"
+                    ? "positive"
+                    : "negative"
+              }
+              withDot={false}
+            >
+              {r.direction.replace("_", " ")}
+            </Pill>
+          ),
       },
       {
         key: "threshold",
@@ -696,7 +804,9 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
         // price formatting otherwise.
         render: (r) => (
           <span className="terminal-grid-numeric" style={numericCellStyle}>
-            {r.field === "change_pct"
+            {r.condition
+              ? r.condition
+              : r.field === "change_pct"
               ? formatPercent(r.threshold, { digits: 2 })
               : r.field === "volume"
                 ? formatCompactNumber(r.threshold)
@@ -710,6 +820,9 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
         numeric: true,
         width: 100,
         render: (r) => {
+          if (r.condition) {
+            return <span style={{ color: "var(--text-mute)" }}>{formatMissing}</span>;
+          }
           const value = observedValue(liveObs[r.symbol], quotes[r.symbol], r.field);
           return (
             <span className="terminal-grid-numeric" style={numericCellStyle}>
@@ -723,6 +836,13 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
         header: "Status",
         width: 90,
         render: (r) => {
+          if (r.condition) {
+            return (
+              <span style={{ color: "var(--text-mute)" }} title="Checked by the background evaluator">
+                server
+              </span>
+            );
+          }
           const value = observedValue(liveObs[r.symbol], quotes[r.symbol], r.field);
           const { status } = evaluateAlert(
             r.direction,
@@ -885,6 +1005,37 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
                 <option key={sym} value={sym} />
               ))}
             </datalist>
+            <label className="migration-mode-label" htmlFor="alrt-kind-select">
+              <span style={dtStyle}>Kind</span>
+              <select
+                id="alrt-kind-select"
+                aria-label="Alert kind"
+                value={kind}
+                onChange={(e) => setKind(e.target.value as AlertKind)}
+                style={selectStyle}
+              >
+                <option value="level">price level</option>
+                <option value="indicator">indicator (RSI)</option>
+              </select>
+            </label>
+            {kind === "indicator" ? (
+              <Field
+                label="Condition"
+                value={condition}
+                onChange={(e) => setCondition(e.target.value)}
+                placeholder="BTC.RSI(1h) < 30"
+                aria-invalid={conditionParse && !conditionParse.ok ? true : undefined}
+                hint={
+                  conditionParse === null
+                    ? undefined
+                    : conditionParse.ok
+                      ? "Valid. The server checks it on the interval below."
+                      : conditionParse.reason
+                }
+              />
+            ) : null}
+            {kind === "level" ? (
+            <>
             <label className="migration-mode-label" htmlFor="alrt-field-select">
               <span style={dtStyle}>Field</span>
               <select
@@ -930,6 +1081,8 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
               aria-invalid={thresholdInvalid || undefined}
               aria-describedby={thresholdInvalid ? "alrt-threshold-error" : undefined}
             />
+            </>
+            ) : null}
           </FieldRow>
           {/* B1b — mounts only when the pane is route-bound; unbound panes
               (sidebar `#/fn/ALRT`) pay no extra quote subscription. */}
@@ -969,11 +1122,12 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
                 : "enter symbol, threshold, then check quote"}
             </span>
             <span>
-              eval · live quote ticks plus a {Math.round(POLL_MS / 1000)}s REST
-              poll while this pane is open (foreground); each alert fires at
-              most once per its cooldown; an alert already past its level on
-              first observation does not fire until a new crossing
+              eval · the background evaluator checks indicator monitors on their own interval,
+              also while this pane is closed. Price levels and cross alerts are checked only while
+              this pane is open, on live quote ticks and a {Math.round(POLL_MS / 1000)}s REST poll. Each alert fires at most once per its cooldown; an
+              alert already past its level on first observation does not fire until a new crossing.
             </span>
+            <span data-testid="alrt-monitor-status">{monitorStatus}</span>
           </div>
           <FieldRow>
             <Field
@@ -991,6 +1145,22 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
                   : "minimum gap between fires"
               }
             />
+            <label className="migration-mode-label" htmlFor="alrt-interval-select">
+              <span style={dtStyle}>Check every</span>
+              <select
+                id="alrt-interval-select"
+                aria-label="Check interval"
+                value={checkEvery}
+                onChange={(e) => setCheckEvery(Number(e.target.value))}
+                style={selectStyle}
+              >
+                {MONITOR_INTERVAL_OPTIONS.map((o) => (
+                  <option key={o.seconds} value={o.seconds}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </label>
             <Field
               label="Note"
               value={note}
@@ -1007,9 +1177,9 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
                   // Local `adding` is the React-render flag; isAddingAlert()
                   // is the canonical store seal that survives across mounts.
                   adding ||
-                  !symbol.trim() ||
-                  !threshold ||
-                  thresholdInvalid ||
+                  (kind === "indicator"
+                    ? !conditionParse?.ok
+                    : !symbol.trim() || !threshold || thresholdInvalid) ||
                   cooldownInvalid
                 }
               >

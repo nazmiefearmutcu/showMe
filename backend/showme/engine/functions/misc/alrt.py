@@ -88,6 +88,10 @@ class Alert:
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     enabled: bool = True
     note: str | None = None   # operator rationale (alrt_seed.py "note" input)
+    # Monitor fields. Rules without an interval keep the evaluator's pass-by-pass check.
+    # ``source`` tells rules the ALRT pane syncs ("pane") apart from ones added here ("alrt").
+    interval_seconds: int | None = None
+    source: str = "alrt"
 
 
 # Condition grammar the evaluator in services/alert_engine.py understands:
@@ -310,7 +314,12 @@ def _condition_is_parseable(condition: str) -> bool:
     if _NEWS_RE.match(condition):
         return True
     m = _QUOTE_RE.match(condition)
-    return bool(m) and m.group(2).lower() in _QUOTE_FIELDS
+    if m and m.group(2).lower() in _QUOTE_FIELDS:
+        return True
+    # Indicator form, e.g. BTC.RSI(1h) < 30, shared with the evaluator.
+    from showme.engine.services.alert_dsl import is_supported
+
+    return is_supported(condition)
 
 
 def _format_threshold(value: float) -> str:

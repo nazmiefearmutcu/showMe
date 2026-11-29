@@ -15,10 +15,18 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from datetime import datetime, timezone
+import time
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 from showme.app_paths import runtime_path
+from showme.engine.services.alert_dsl import (
+    INDICATOR_TIMEFRAMES,
+    MIN_INTERVAL_SECONDS,
+    ParsedCondition,
+    parse_condition,
+    rsi_wilder,
+)
 
 
 def _alerts_path():
@@ -81,6 +89,27 @@ def _compare(value: float, op: str, threshold: float) -> bool:
     if op == "!=":
         return value != threshold
     return False
+
+
+def _close_values(frame: Any) -> list[float]:
+    """Closing prices from an OHLCV frame. Empty or unknown shapes give an empty list."""
+    try:
+        if frame is None or getattr(frame, "empty", True):
+            return []
+        col = "close" if "close" in frame.columns else ("Close" if "Close" in frame.columns else None)
+        if col is None:
+            return []
+        return [float(v) for v in frame[col].dropna().tolist()]
+    except Exception:  # noqa: BLE001 - malformed bars are treated as no bars
+        return []
+
+
+def _last_bar_time(frame: Any) -> str | None:
+    try:
+        last = frame.index[-1]
+        return last.isoformat() if hasattr(last, "isoformat") else str(last)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _utc_today_prefix() -> str:
@@ -152,6 +181,9 @@ class AlertEngine:
         self.notifiers = list(notifiers or [])
         self._tick = 0
         self._task: asyncio.Task | None = None
+        # Last evaluation per alert id (monotonic seconds). Only alerts that
+        # carry an interval_seconds are gated by it; the rest run every pass.
+        self._checked_at: dict[str, float] = {}
 
     def add_notifier(self, fn: Callable[[dict], Any]) -> None:
         self.notifiers.append(fn)
@@ -179,6 +211,10 @@ class AlertEngine:
         logic now sits in three named helpers so the public method's CC
         stays under 10.
         """
+        parsed, _why = parse_condition(condition)
+        if parsed is not None and parsed.kind == "rsi":
+            return await self._evaluate_rsi(parsed)
+
         news_match = re.match(
             r"\s*NEWS\(([^)]+)\)\.importance\s*([<>!=]=?|==)\s*(\d+(?:\.\d+)?)\s*",
             condition or "",
@@ -198,6 +234,57 @@ class AlertEngine:
         if quote is None:
             return (False, {"error": "no quote"})
         return self._compare_quote_field(sym, field, op, val, quote)
+
+    async def _evaluate_rsi(self, cond: ParsedCondition) -> tuple[bool, dict[str, Any]]:
+        """RSI(timeframe, period) of recent closes against the threshold.
+
+        Bars come from the same OHLCV source the factor engine uses. A missing
+        source, a failed fetch or too few bars is an error, never a value, so
+        the alert neither fires nor re-arms on missing data.
+        """
+        if not self.deps:
+            return (False, {"error": "no deps"})
+        adapter = getattr(self.deps, "yfinance", None)
+        if adapter is None:
+            return (False, {"error": "no OHLCV source configured"})
+        inst, err = await self._resolve_instrument(cond.symbol)
+        if err is not None:
+            return (False, err)
+        from showme.engine.core.base_data_source import DataKind, DataRequest
+
+        intraday = cond.timeframe != "1d"
+        lookback = timedelta(days=10) if intraday else timedelta(days=400)
+        start = datetime.now(timezone.utc) - lookback
+        timeout = float(getattr(adapter, "timeout_seconds", 10) or 10)
+        try:
+            frame = await asyncio.wait_for(
+                adapter.fetch(DataRequest(
+                    kind=DataKind.OHLCV,
+                    instrument=inst,
+                    start=start,
+                    interval=INDICATOR_TIMEFRAMES[cond.timeframe or "1d"],
+                )),
+                timeout=timeout,
+            )
+        except Exception as exc:  # noqa: BLE001 - a failed fetch is a gap, not a value
+            return (False, {"error": f"bars unavailable: {type(exc).__name__}"})
+        closes = _close_values(frame)
+        value = rsi_wilder(closes, cond.period or 14)
+        if value is None:
+            return (False, {"error": "not enough bars for RSI"})
+        as_of = _last_bar_time(frame)
+        ok = _compare(value, cond.op, cond.value)
+        return (ok, {
+            "value": round(value, 4),
+            "threshold": cond.value,
+            "op": cond.op,
+            "symbol": cond.symbol,
+            "field": f"RSI({cond.timeframe},{cond.period})",
+            "timeframe": cond.timeframe,
+            "period": cond.period,
+            "bars": len(closes),
+            "as_of": as_of,
+        })
 
     @staticmethod
     def _parse_quote_rule(condition: str) -> tuple[str, str, str, float] | None:
@@ -327,6 +414,8 @@ class AlertEngine:
             if not a.get("enabled", True):
                 continue
             aid = str(a.get("id"))
+            if not self._due(a, aid):
+                continue
             # Evaluate every pass (even inside cooldown) so the edge memory
             # reflects the real truth of the condition.
             ok, ctx = await self.evaluate(a.get("condition", ""))
@@ -357,6 +446,25 @@ class AlertEngine:
             self.save_state(state)
         self._tick += 1
         return fires
+
+    def _due(self, alert: dict[str, Any], aid: str) -> bool:
+        """True when a monitor with its own interval is due for a check.
+
+        Alerts without ``interval_seconds`` keep the pass-by-pass behaviour.
+        """
+        raw = alert.get("interval_seconds")
+        if raw is None:
+            return True
+        try:
+            interval = max(MIN_INTERVAL_SECONDS, int(raw))
+        except (TypeError, ValueError):
+            interval = MIN_INTERVAL_SECONDS
+        now = time.monotonic()
+        last = self._checked_at.get(aid)
+        if last is not None and now - last < interval:
+            return False
+        self._checked_at[aid] = now
+        return True
 
     def load_state(self) -> dict[str, Any]:
         try:

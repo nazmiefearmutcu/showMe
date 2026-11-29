@@ -6,6 +6,16 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentStudio } from "./AgentStudio";
 import * as studio from "@/lib/agent-studio";
+import { useAppStore } from "@/lib/store";
+
+const askMock = vi.hoisted(() => ({
+  fetchToolDetail: vi.fn(),
+  fetchToolUsage: vi.fn(),
+}));
+vi.mock("@/lib/ask", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/ask")>();
+  return { ...actual, fetchToolDetail: askMock.fetchToolDetail, fetchToolUsage: askMock.fetchToolUsage };
+});
 
 const AGENT: studio.StudioAgent = {
   id: "a1",
@@ -356,5 +366,51 @@ describe("AgentStudio — workflows and notify", () => {
     await waitFor(() => expect(setNotify).toHaveBeenCalledWith("s1", true));
     fireEvent.click(screen.getByRole("button", { name: "History" }));
     expect(await screen.findByText("no channel configured")).toBeInTheDocument();
+  });
+});
+
+describe("AgentStudio — tool catalogue", () => {
+  const CATALOG = [
+    { code: "DES", name: "Description", category: "equity", description: "Company profile" },
+    { code: "FA", name: "Fundamentals", category: "equity", description: "Statements" },
+    { code: "ALRT", name: "Alerts", category: "misc", description: "Writes alerts" },
+  ];
+
+  beforeEach(() => {
+    askMock.fetchToolUsage.mockResolvedValue({ usage: [], count: 0, source: "saved ASK conversations only", as_of: "t" });
+    askMock.fetchToolDetail.mockImplementation(async (code: string) => ({
+      code,
+      registered: true,
+      read_only: code !== "ALRT",
+      has_manifest: false,
+      name: null,
+      intent: null,
+      parameters: [],
+      provider: null,
+    }));
+    useAppStore.setState({ functionIndex: CATALOG as never });
+  });
+
+  it("adds a read-only function from the catalogue to the agent's allowed list", async () => {
+    vi.spyOn(studio, "saveStudioAgent").mockResolvedValue(AGENT);
+    render(<AgentStudio hidden={false} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Value scout" }));
+    fireEvent.click(screen.getByRole("button", { name: "Browse tools" }));
+    fireEvent.click(screen.getByRole("button", { name: /FA/ }));
+    const add = screen.getByRole("button", { name: "Add to agent" });
+    await waitFor(() => expect(add).toBeEnabled());
+    fireEvent.click(add);
+    expect(screen.getByLabelText(/Allowed functions/)).toHaveValue("DES, FA");
+    expect(screen.getByText("FA added. Save the agent to keep it.")).toBeInTheDocument();
+  });
+
+  it("does not offer a write-capable function to an agent", async () => {
+    render(<AgentStudio hidden={false} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Value scout" }));
+    fireEvent.click(screen.getByRole("button", { name: "Browse tools" }));
+    fireEvent.click(screen.getByRole("button", { name: /ALRT/ }));
+    await screen.findByText(/Agents can only use read-only functions/);
+    expect(screen.getByRole("button", { name: "Add to agent" })).toBeDisabled();
+    expect(screen.getByLabelText(/Allowed functions/)).toHaveValue("DES");
   });
 });

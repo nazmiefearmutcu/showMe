@@ -234,6 +234,38 @@ describe("envelopeToResponse and storedTurnToResponse", () => {
     expect(r.cost_usd).toBe(0);
   });
 
+  it("keeps the answer writer's model and provider when usage describes a rule-built plan", () => {
+    const r = envelopeToResponse(
+      {
+        ...DONE,
+        method: "llm",
+        model_used: "claude-haiku-4-5",
+        provider: "anthropic",
+        usage: {
+          input_tokens: 120,
+          output_tokens: 40,
+          answer_cost_usd: 0.0002,
+          plan: {
+            method: "deterministic",
+            model: null,
+            provider: null,
+            input_tokens: 0,
+            output_tokens: 0,
+            cost_usd: 0,
+          },
+        },
+      },
+      "q",
+    );
+    // The plan card reads the planner's own provenance from usage ...
+    expect(r.plan_method).toBe("deterministic");
+    expect(r.usage?.plan.method).toBe("deterministic");
+    // ... while the answer-level fields still describe the writer.
+    expect(r.model_used).toBe("claude-haiku-4-5");
+    expect(r.provider).toBe("anthropic");
+    expect(r.was_llm_called).toBe(true);
+  });
+
   it("rebuilds a stored answer and uses summed phase time as elapsed", () => {
     const r = storedTurnToResponse(
       {

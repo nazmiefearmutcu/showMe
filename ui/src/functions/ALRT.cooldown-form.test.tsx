@@ -17,6 +17,13 @@ vi.mock("@/lib/toast", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/toast")>()),
   toast: { info: vi.fn(), success: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
+// Background monitor sync is a network call; this spec drives the pane only.
+vi.mock("@/lib/alert-monitors", () => ({
+  syncAlertMonitors: vi.fn(async () => ({ synced: 0, active: 0, rejected: [], armed: false, evaluator: { running: false, interval_seconds: null, ticks: 0 }, as_of: "" })),
+  monitorRules: () => [],
+  isPaneOnly: () => true,
+  monitorCondition: () => null,
+}));
 vi.mock("@/lib/confirm", () => ({ confirmAction: vi.fn(async () => true) }));
 vi.mock("@/lib/market-data", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/market-data")>();

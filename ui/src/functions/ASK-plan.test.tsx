@@ -6,6 +6,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ASKPlanCard } from "./ASK-plan";
 import { planStateFromMessages, storedTurnNumber, type PlanStep } from "@/lib/ask-plan";
+import type { AskUsage } from "@/lib/ask";
 
 // The backend gate is mocked: EMSX is the one code it denies; everything else is allowed.
 const gateMock = vi.hoisted(() => vi.fn());
@@ -249,5 +250,67 @@ describe("turn ids for plan saves", () => {
     // Unsaved answers carry an "n-<Date.now()>" id; that must never parse as a stored turn.
     expect(storedTurnNumber("n-1732900000000")).toBeNull();
     expect(storedTurnNumber("u-7")).toBeNull();
+  });
+});
+
+describe("ASKPlanCard provenance", () => {
+  const llmUsage: AskUsage = {
+    input_tokens: 2300,
+    output_tokens: 90,
+    answer_cost_usd: 0.0003,
+    plan: {
+      method: "llm" as const,
+      model: "claude-haiku-4-5",
+      provider: "anthropic",
+      input_tokens: 2000,
+      output_tokens: 40,
+      cost_usd: 0.0012,
+    },
+  };
+
+  function mount(usage: AskUsage | null | undefined) {
+    render(
+      <ASKPlanCard
+        steps={steps}
+        rationale="user asked for a quote"
+        running={false}
+        onChange={vi.fn()}
+        onRun={vi.fn()}
+        usage={usage}
+      />,
+    );
+  }
+
+  it("shows the planner model, its token counts and the cost split for an LLM plan", () => {
+    mount(llmUsage);
+    const block = screen.getByTestId("ask-plan-provenance");
+    expect(block).toHaveTextContent("anthropic · claude-haiku-4-5");
+    expect(block).toHaveTextContent("2,000 in · 40 out");
+    expect(block).toHaveTextContent("2,300 in · 90 out");
+    expect(block).toHaveTextContent("planner $0.0012 · after plan $0.0003 · total $0.0015");
+  });
+
+  it("labels a deterministic plan as built by rules with no model called", () => {
+    mount({
+      input_tokens: 0,
+      output_tokens: 0,
+      answer_cost_usd: 0,
+      plan: { method: "deterministic", model: null, provider: null, input_tokens: 0, output_tokens: 0, cost_usd: 0 },
+    });
+    expect(screen.getByTestId("ask-plan-provenance")).toHaveTextContent(
+      /no model was called/i,
+    );
+  });
+
+  it("says usage was not recorded for an answer that predates usage", () => {
+    mount(null);
+    expect(screen.getByTestId("ask-plan-provenance")).toHaveTextContent(
+      /token usage was not recorded/i,
+    );
+  });
+
+  it("renders no provenance block when the caller passes no usage prop", () => {
+    setup();
+    expect(screen.queryByTestId("ask-plan-provenance")).not.toBeInTheDocument();
   });
 });

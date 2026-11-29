@@ -7,7 +7,7 @@
  * The card is a native <details> so it stays closed until asked for.
  */
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { fetchAskGate, type AskGateDecision } from "@/lib/ask";
+import { fetchAskGate, type AskGateDecision, type AskUsage } from "@/lib/ask";
 import {
   addStep,
   applyGateDecisions,
@@ -31,6 +31,11 @@ export interface ASKPlanCardProps {
   onRun: () => void;
   /** Finished runs of this plan, oldest first. Shown newest first. */
   runs?: PlanRun[];
+  /**
+   * Provider-reported usage for this answer. Undefined means the caller gave
+   * no provenance at all; null means the answer predates usage recording.
+   */
+  usage?: AskUsage | null;
 }
 
 type GateState =
@@ -83,6 +88,58 @@ export function PlanRunHistory({ runs }: { runs: PlanRun[] }) {
   );
 }
 
+function formatUsd(value: number): string {
+  return `$${value.toFixed(4)}`;
+}
+
+function formatTokens(value: number): string {
+  // Pinned locale: token counts read the same on every machine.
+  return value.toLocaleString("en-US");
+}
+
+/**
+ * What produced the plan, stated plainly. A deterministic plan says no model
+ * was called; an LLM plan shows the provider's own token counts and the cost
+ * split between the planner and everything after it.
+ */
+function PlanProvenance({ usage }: { usage: AskUsage | null }) {
+  if (usage === null) {
+    return (
+      <p style={hint} data-testid="ask-plan-provenance">
+        Token usage was not recorded for this answer.
+      </p>
+    );
+  }
+  if (usage.plan.method !== "llm") {
+    return (
+      <p style={hint} data-testid="ask-plan-provenance">
+        Plan built by rules: no model was called for the plan, so it has no tokens or cost.
+      </p>
+    );
+  }
+  const planModel = [usage.plan.provider, usage.plan.model].filter(Boolean).join(" · ");
+  const planTotal = usage.plan.cost_usd + usage.answer_cost_usd;
+  return (
+    <dl style={provenanceGrid} data-testid="ask-plan-provenance">
+      <dt style={provenanceKey}>Planned by</dt>
+      <dd style={provenanceValue}>{planModel || "model"}</dd>
+      <dt style={provenanceKey}>Planner tokens</dt>
+      <dd style={provenanceValue}>
+        {formatTokens(usage.plan.input_tokens)} in · {formatTokens(usage.plan.output_tokens)} out
+      </dd>
+      <dt style={provenanceKey}>Whole ask tokens</dt>
+      <dd style={provenanceValue}>
+        {formatTokens(usage.input_tokens)} in · {formatTokens(usage.output_tokens)} out
+      </dd>
+      <dt style={provenanceKey}>Cost</dt>
+      <dd style={provenanceValue}>
+        planner {formatUsd(usage.plan.cost_usd)} · after plan {formatUsd(usage.answer_cost_usd)} · total{" "}
+        {formatUsd(planTotal)}
+      </dd>
+    </dl>
+  );
+}
+
 export function ASKPlanCard({
   steps,
   rationale,
@@ -90,6 +147,7 @@ export function ASKPlanCard({
   onChange,
   onRun,
   runs = [],
+  usage,
 }: ASKPlanCardProps) {
   const [newCode, setNewCode] = useState("");
   const [addError, setAddError] = useState<string | null>(null);
@@ -157,6 +215,7 @@ export function ASKPlanCard({
       </summary>
       <div style={body}>
         {rationale ? <p style={hint}>{rationale}</p> : null}
+        {usage !== undefined ? <PlanProvenance usage={usage} /> : null}
 
         {steps.length === 0 ? (
           <p style={hint}>
@@ -489,3 +548,21 @@ const historySummary: CSSProperties = {
 };
 
 const historyBody: CSSProperties = { paddingTop: 6 };
+
+const provenanceGrid: CSSProperties = {
+  display: "grid",
+  gridTemplateColumns: "max-content 1fr",
+  columnGap: 12,
+  rowGap: 4,
+  margin: 0,
+  fontSize: 12,
+};
+
+const provenanceKey: CSSProperties = { color: "var(--text-mute)", margin: 0 };
+
+const provenanceValue: CSSProperties = {
+  margin: 0,
+  color: "var(--text-primary)",
+  fontVariantNumeric: "tabular-nums",
+  textAlign: "right",
+};

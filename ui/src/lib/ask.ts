@@ -67,6 +67,68 @@ export interface AskEvidence {
   data_mode?: string | null;
 }
 
+/**
+ * Provider-reported usage for one ask, stored with the answer. ``plan`` covers
+ * the planner call only; ``input_tokens``/``output_tokens`` cover the whole
+ * ask (planner, tool loop and narration). Null values are never coerced to 0.
+ */
+export interface AskUsagePlan {
+  method: "llm" | "deterministic";
+  model: string | null;
+  provider: string | null;
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: number;
+}
+
+export interface AskUsage {
+  input_tokens: number;
+  output_tokens: number;
+  plan: AskUsagePlan;
+  /** Cost of everything after the plan (tool loop and narration), in USD. */
+  answer_cost_usd: number;
+}
+
+/** Reads the usage object from an envelope or a stored message. Anything malformed is null. */
+export function parseAskUsage(value: unknown): AskUsage | null {
+  if (!value || typeof value !== "object") return null;
+  const v = value as Record<string, unknown>;
+  const plan = v.plan;
+  if (!plan || typeof plan !== "object") return null;
+  const p = plan as Record<string, unknown>;
+  const num = (x: unknown): number | null =>
+    typeof x === "number" && Number.isFinite(x) ? x : null;
+  const inTok = num(v.input_tokens);
+  const outTok = num(v.output_tokens);
+  const planIn = num(p.input_tokens);
+  const planOut = num(p.output_tokens);
+  const planCost = num(p.cost_usd);
+  const answerCost = num(v.answer_cost_usd);
+  if (
+    inTok === null ||
+    outTok === null ||
+    planIn === null ||
+    planOut === null ||
+    planCost === null ||
+    answerCost === null
+  ) {
+    return null;
+  }
+  return {
+    input_tokens: inTok,
+    output_tokens: outTok,
+    answer_cost_usd: answerCost,
+    plan: {
+      method: p.method === "llm" ? "llm" : "deterministic",
+      model: typeof p.model === "string" ? p.model : null,
+      provider: typeof p.provider === "string" ? p.provider : null,
+      input_tokens: planIn,
+      output_tokens: planOut,
+      cost_usd: planCost,
+    },
+  };
+}
+
 export interface AskResponse {
   query: string;
   plan: AskPlan;
@@ -103,6 +165,8 @@ export interface AskResponse {
    * no model ran). Shown under the answer so the user sees what was used.
    */
   injected_memory?: AskInjectedMemory[];
+  /** Token counts and cost split for the ask. Null when the answer predates usage recording. */
+  usage?: AskUsage | null;
 }
 
 /** One saved memory entry that was sent to a model for an answer. */
@@ -151,6 +215,11 @@ export interface AskSessionSummary {
   created_at: string;
   updated_at: string;
   message_count: number;
+  /**
+   * How the newest answer ended: "answered" or "failed". Null for conversations
+   * saved before outcomes were recorded, which the history reads by message count.
+   */
+  outcome?: "answered" | "failed" | null;
 }
 
 export interface AskSessionList {
@@ -168,6 +237,8 @@ export interface AskStoredMessage {
   /** Provenance persisted with the answer (method, model, provider, cost_usd...). */
   meta: Record<string, unknown> | null;
   created_at: string;
+  /** "answered" or "failed" on assistant turns recorded with an outcome; null otherwise. */
+  outcome?: "answered" | "failed" | null;
 }
 
 export interface AskSessionDetail extends AskSessionSummary {
@@ -254,4 +325,53 @@ export async function saveAskTurnPlan(
       body: JSON.stringify(plan),
     },
   );
+}
+
+// ── ASK tools browser (manifest detail and saved-conversation usage) ─────
+
+export interface AskToolParameter {
+  name: string;
+  label: string;
+  control: string;
+  required: boolean;
+  description: string;
+  unit: string | null;
+  options: unknown[];
+}
+
+export interface AskToolDetail {
+  code: string;
+  registered: boolean;
+  /** True only for functions the agent studio accepts (read-only categories, not ALRT). */
+  read_only: boolean;
+  has_manifest: boolean;
+  name: string | null;
+  intent: string | null;
+  parameters: AskToolParameter[];
+  provider: {
+    primary: string;
+    fallbacks: string[];
+    acceptable_modes: string[];
+  } | null;
+}
+
+export interface AskToolUsageRow {
+  code: string;
+  calls: number;
+  last_used_at: string | null;
+}
+
+export interface AskToolUsage {
+  usage: AskToolUsageRow[];
+  count: number;
+  source: string;
+  as_of: string;
+}
+
+export async function fetchToolDetail(code: string): Promise<AskToolDetail> {
+  return sidecarFetch<AskToolDetail>(`/api/ask/tools/${encodeURIComponent(code)}`);
+}
+
+export async function fetchToolUsage(): Promise<AskToolUsage> {
+  return sidecarFetch<AskToolUsage>("/api/ask/tools/usage");
 }
