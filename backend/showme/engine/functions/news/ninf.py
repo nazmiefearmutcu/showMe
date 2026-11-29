@@ -55,6 +55,7 @@ class NINFFunction(BaseFunction):
                 ),
             },
             sources=sources or ["showme_nearby_infra"],
-            metadata={"format": "json", "radius_km": data.get("radius_km")},
+            # Bundled public-domain dataset shipped with the app: reference data, never live.
+            metadata={"format": "json", "radius_km": data.get("radius_km"), "data_mode": "reference", "live": False},
             warnings=warnings,
         )
