@@ -55,6 +55,7 @@ _GAMMA_ORDER: dict[str, tuple[str, bool]] = {
     "prob": ("volume24hr", False),
 }
 _MODES = ("markets", "events")
+EVENT_LEADERS = 3       # sub-market outcomes listed per grouped event (the rest are counted)
 SCAN_CAP = 400          # one fixed scan window per request keeps pages consistent
 MAX_PAGE = 100
 _TAG_TTL_S = 3600.0
@@ -211,6 +212,11 @@ class POLYFunction(BaseFunction):
         if saturated:
             warnings.append(
                 f"Scan capped at {scan} markets: the total is a lower bound and markets beyond the cap are not listed."
+            )
+        if sort == "prob" and mode == "markets" and not query:
+            warnings.append(
+                f"Top odds ranks the {scan} highest-volume markets in the scan window; Gamma has no odds sort, "
+                "so markets outside that window cannot rank here."
             )
         if removed["liquidity_unknown"]:
             warnings.append(
@@ -445,6 +451,12 @@ async def _execute_kalshi(
     saturated = len(raw_rows) >= KALSHI_SCAN
 
     warnings: list[str] = [end_warning] if end_warning else []
+    # Kalshi's markets endpoint has no sort parameter, so every Kalshi sort orders
+    # the newest window fetched, never the whole venue. Say so on every response.
+    warnings.append(
+        f"Kalshi has no server-side sort: {sort!r} orders the {len(raw_rows)} newest markets fetched, "
+        "not every Kalshi market."
+    )
     if query:
         warnings.append(
             f"Kalshi has no text search: {query!r} was matched against the {len(raw_rows)} newest markets fetched."
@@ -649,7 +661,11 @@ def _shape_event(event: dict[str, Any]) -> dict[str, Any]:
             "no_price": shaped["no_price"],
             "volume": shaped["volume"],
         })
-    leader = max((s for s in subs if s["yes_price"] is not None), key=lambda s: s["yes_price"], default=None)
+    priced = [s for s in subs if s["yes_price"] is not None]
+    leader = max(priced, key=lambda s: s["yes_price"], default=None)
+    # Only the leading sub-markets travel with the event. A 100-outcome event
+    # would otherwise add 100 table rows; sub_market_count keeps the full size.
+    leaders = sorted(priced, key=lambda s: s["yes_price"], reverse=True)[:EVENT_LEADERS]
     tags = event.get("tags") if isinstance(event.get("tags"), list) else []
     category = next((t.get("label") for t in tags if isinstance(t, dict) and t.get("label")), None)
     slug = event.get("slug") or str(event.get("id") or "")
@@ -675,14 +691,19 @@ def _shape_event(event: dict[str, Any]) -> dict[str, Any]:
         "outcomes": "",
         "outcome_prices": "",
         "sub_market_count": len(subs),
-        "sub_markets": subs,
+        "sub_markets": leaders,
         "source_mode": "polymarket_gamma_event",
     }
 
 
 def _event_rows(event: dict[str, Any]) -> list[dict[str, Any]]:
-    """Outcome rows for an event: a binary event keeps Yes/No, a grouped event lists each sub-market's Yes price."""
+    """Outcome rows for an event: a binary event keeps Yes/No; a grouped event lists its leading sub-markets.
+
+    The rows carry ``sub_market_count`` (the event's full open size) so the table can
+    say how many outcomes were not listed.
+    """
     subs = event.get("sub_markets") or []
+    count = int(event.get("sub_market_count") or len(subs))
     rows: list[dict[str, Any]] = []
     base = {
         "market_id": event.get("slug"),
@@ -692,8 +713,9 @@ def _event_rows(event: dict[str, Any]) -> list[dict[str, Any]]:
         "end_date": event.get("end_date"),
         "source": "polymarket_gamma",
         "kind": "event",
+        "sub_market_count": count,
     }
-    if len(subs) == 1 and subs[0].get("yes_price") is not None:
+    if count == 1 and subs and subs[0].get("yes_price") is not None:
         sub = subs[0]
         for outcome, price in (("Yes", sub.get("yes_price")), ("No", sub.get("no_price"))):
             if price is None:

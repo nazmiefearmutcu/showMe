@@ -38,6 +38,7 @@ import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import { isMarketSlug, POLYMarketDetail } from "./POLY-detail";
+import { isKalshiTicker, KalshiMarketDetail } from "./POLY-kalshi-detail";
 import type { FunctionPaneProps } from "./registry-types";
 
 // ── Real backend payload shape (engine/functions/misc/poly.py + seed) ────
@@ -188,7 +189,6 @@ const END_WINDOWS = [
   { id: "365d", label: "Ends within 1 year", days: 365 },
 ] as const;
 type EndWindowId = (typeof END_WINDOWS)[number]["id"];
-const END_WINDOW_IDS = END_WINDOWS.map((w) => w.id);
 
 const PAGE_SIZE = 20;
 const TAG_CHIPS = 12;
@@ -417,7 +417,9 @@ export function POLYPane({ code }: FunctionPaneProps) {
         width: 90,
         render: (m) =>
           m.kind === "event" ? (
-            <span style={mutedNumStyle}>{m.outcomes.length} out</span>
+            <span style={mutedNumStyle} title="An event has no single NO price">
+              —
+            </span>
           ) : (
             <ProbCell value={outcomeProb(m, "no")} tone="var(--negative)" />
           ),
@@ -496,7 +498,9 @@ export function POLYPane({ code }: FunctionPaneProps) {
   };
 
   const tags = isPolymarket && Array.isArray(payload.tags) ? payload.tags.slice(0, TAG_CHIPS) : [];
-  const detailEnabled = (m: PolyMarket) => isPolymarket && m.kind === "market" && isMarketSlug(m.id);
+  // Polymarket rows open the Gamma/CLOB drawer; Kalshi rows open the Kalshi book and prints.
+  const detailEnabled = (m: PolyMarket) =>
+    m.kind === "market" && (isPolymarket ? isMarketSlug(m.id) : isKalshiTicker(m.id));
 
   return (
     <div className="u-pane-host">
@@ -798,12 +802,21 @@ export function POLYPane({ code }: FunctionPaneProps) {
                     </div>
                     {detailId ? (
                       <div style={detailColumnStyle}>
-                        <POLYMarketDetail
-                          key={detailId}
-                          slug={detailId}
-                          question={markets.find((m) => m.id === detailId)?.question}
-                          onClose={() => setDetailId(null)}
-                        />
+                        {isPolymarket ? (
+                          <POLYMarketDetail
+                            key={detailId}
+                            slug={detailId}
+                            question={markets.find((m) => m.id === detailId)?.question}
+                            onClose={() => setDetailId(null)}
+                          />
+                        ) : (
+                          <KalshiMarketDetail
+                            key={detailId}
+                            ticker={detailId}
+                            question={markets.find((m) => m.id === detailId)?.question}
+                            onClose={() => setDetailId(null)}
+                          />
+                        )}
                       </div>
                     ) : null}
                   </div>

@@ -331,3 +331,24 @@ def test_market_rows_carry_a_polymarket_url(gamma_client) -> None:
 
 def test_polyd_module_still_exposes_the_polymarket_sections() -> None:
     assert "book" in polyd_mod.SECTIONS and "trades" in polyd_mod.SECTIONS
+
+
+def test_grouped_event_lists_only_leading_outcomes_and_counts_the_rest(gamma_client) -> None:
+    subs = [{"question": f"Will {c} win?", "groupItemTitle": c, "slug": f"s-{c}", "closed": False,
+             "active": True, "outcomes": '["Yes", "No"]', "outcomePrices": f'["{p}", "{round(1 - p, 2)}"]',
+             "volume": "1"}
+            for c, p in (("A", 0.10), ("B", 0.50), ("C", 0.05), ("D", 0.30), ("E", 0.02))]
+    gamma_client(Gamma(events=[_event("big", subs)]))
+    result = _poly(status="open", mode="events")
+    market = result.data["markets"][0]
+    assert market["sub_market_count"] == 5
+    assert len(market["sub_markets"]) == 3
+    rows = [r for r in result.data["rows"] if r["market_id"] == "big"]
+    assert [r["outcome"] for r in rows] == ["B", "D", "A"]
+    assert all(r["sub_market_count"] == 5 for r in rows)
+
+
+def test_top_odds_discloses_that_it_ranks_the_scan_window(gamma_client) -> None:
+    gamma_client(Gamma(markets=[_market(1)]))
+    result = _poly(status="open", sort="prob")
+    assert any("Top odds ranks" in w for w in result.warnings)

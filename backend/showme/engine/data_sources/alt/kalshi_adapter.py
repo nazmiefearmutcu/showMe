@@ -62,6 +62,17 @@ def _dollar_price(market: dict[str, Any], base: str) -> float | None:
     return None if cents is None else cents / 100.0
 
 
+def _traded_price(market: dict[str, Any], base: str) -> float | None:
+    """A dollar price that someone actually quoted or traded.
+
+    Kalshi sends ``0.0000`` for a last trade or previous price that never
+    existed (a market with no prints yet). Zero there is a gap, not a price, so
+    it is dropped before it can become a fabricated 0 or a derived 100% NO.
+    """
+    value = _dollar_price(market, base)
+    return value if value is not None and value > 0 else None
+
+
 def _first(market: dict[str, Any], *keys: str) -> float | None:
     """First finite numeric value among ``keys`` (the *_fp fixed-point fields come first)."""
     for key in keys:
@@ -87,13 +98,18 @@ def normalize_market(raw: dict[str, Any]) -> dict[str, Any] | None:
     yes_ask = _dollar_price(raw, "yes_ask")
     no_bid = _dollar_price(raw, "no_bid")
     no_ask = _dollar_price(raw, "no_ask")
-    last = _dollar_price(raw, "last_price")
+    last = _traded_price(raw, "last_price")
     # 24h change of the YES quote, only when the venue publishes the prior price.
     # A missing prior price is a gap (None), never zero.
-    prev_yes = _dollar_price(raw, "previous_price")
+    prev_yes = _traded_price(raw, "previous_price")
 
     yes_mid = _mid(yes_bid, yes_ask)
-    yes_price, yes_basis = (yes_mid, "mid") if yes_mid is not None else (last, "last_trade")
+    if yes_mid is not None:
+        yes_price, yes_basis = yes_mid, "mid"
+    elif last is not None:
+        yes_price, yes_basis = last, "last_trade"
+    else:
+        yes_price, yes_basis = None, None
     no_mid = _mid(no_bid, no_ask)
     if no_mid is not None:
         no_price, no_basis = no_mid, "mid"

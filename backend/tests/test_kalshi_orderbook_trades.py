@@ -60,8 +60,10 @@ def test_zero_bid_is_not_a_mid_and_is_not_fabricated() -> None:
     row = kalshi.normalize_market({"ticker": "Z", "yes_bid_dollars": "0.0000", "yes_ask_dollars": "1.0000",
                                    "last_price_dollars": "0.0000"})
     assert row is not None
-    assert row["yes_price"] == pytest.approx(0.0)
-    assert row["price_basis"] == "last_trade"
+    # Updated 2026-11-29: a 0.0000 last price means no print happened, so it is a
+    # gap. The old expectation (a 0.0 last_trade price) turned silence into a price.
+    assert row["yes_price"] is None
+    assert row["price_basis"] is None
 
 
 def test_missing_volume_stays_null_not_zero() -> None:
@@ -291,3 +293,40 @@ def test_poly_kalshi_paging_slices_the_sorted_window(monkeypatch: pytest.MonkeyP
 def test_kalshi_registration_is_unchanged() -> None:
     assert FunctionRegistry.get("POLY") is not None
     assert FunctionRegistry.get("POLYD") is not None
+
+
+# ── Zero prices are gaps (live probe: untraded markets send 0.0000) ────────
+
+def test_zero_last_and_previous_price_are_gaps_not_prices() -> None:
+    row = kalshi.normalize_market({"ticker": "Z", "last_price_dollars": "0.0000",
+                                   "previous_price_dollars": "0.0000"})
+    assert row["yes_price"] is None
+    assert row["no_price"] is None
+    assert row["change_24h"] is None
+
+
+def test_last_trade_is_used_without_a_quote_and_no_change_without_prior_print() -> None:
+    row = kalshi.normalize_market({"ticker": "L", "last_price_dollars": "0.4200",
+                                   "previous_price_dollars": "0.0000"})
+    assert row["yes_price"] == 0.42
+    assert row["price_basis"] == "last_trade"
+    assert row["no_price"] == 0.58
+    assert row["no_price_basis"] == "derived_from_yes"
+    assert row["change_24h"] is None
+
+
+def test_poly_kalshi_sort_scope_is_disclosed(monkeypatch: pytest.MonkeyPatch) -> None:
+    markets = [kalshi.normalize_market({"ticker": "A", "title": "A", "yes_bid_dollars": "0.4",
+                                        "yes_ask_dollars": "0.5"})]
+
+    async def _fetch(client: Any, *, status: str | None, limit: int = 200):
+        return markets
+
+    monkeypatch.setattr(kalshi, "fetch_markets", _fetch)
+
+    async def _client():
+        return object()
+
+    monkeypatch.setattr(_http, "get_client", _client)
+    result = _run(poly_mod.POLYFunction(FunctionDeps()).execute(exchange="kalshi", status="open", sort="volume"))
+    assert any("no server-side sort" in w for w in result.warnings)
