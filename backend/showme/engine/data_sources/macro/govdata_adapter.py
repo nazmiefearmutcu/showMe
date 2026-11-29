@@ -102,6 +102,30 @@ CENSUS_VARIABLES: dict[str, dict[str, str]] = {
 }
 CENSUS_MIN_YEAR = 2009
 CENSUS_MAX_YEAR = 2024
+CENSUS_CBP_MIN_YEAR = 2017
+CENSUS_CBP_MAX_YEAR = 2022
+# County Business Patterns metrics (state rows for one NAICS 2017 sector).
+CBP_METRICS: dict[str, dict[str, str]] = {
+    "ESTAB": {"label": "Establishments", "unit": "establishments"},
+    "EMP": {"label": "Paid employees", "unit": "employees"},
+    "PAYANN": {"label": "Annual payroll", "unit": "USD thousands"},
+}
+CBP_NAICS: dict[str, str] = {
+    "23": "Construction",
+    "31-33": "Manufacturing",
+    "44-45": "Retail trade",
+    "52": "Finance and insurance",
+    "54": "Professional, scientific and technical services",
+    "62": "Health care and social assistance",
+    "72": "Accommodation and food services",
+}
+TRADE_BASE = "https://api.census.gov/data/timeseries/intltrade"
+TRADE_FLOWS: dict[str, dict[str, str]] = {
+    "exports": {"field": "ALL_VAL_MO", "label": "Exports"},
+    "imports": {"field": "GEN_VAL_MO", "label": "Imports"},
+}
+# Census country code for the all-countries total in the international trade API.
+TRADE_ALL_COUNTRIES = "0000"
 
 CONGRESS_BASE = "https://api.congress.gov/v3"
 
@@ -448,15 +472,34 @@ async def fiscal_rows(dataset: str, limit: int) -> tuple[list[dict[str, Any]] | 
     return rows, None, False
 
 
-# ── Census ACS 5-year (key optional) ────────────────────────────────────
+# ── Census ACS 5-year, County Business Patterns and trade (key optional) ──
 
 
-async def census_state_values(
-    year: int, variable: str, api_key: str | None
+def _census_number(raw: Any) -> float | None:
+    """A Census cell as a number. Suppressed or unavailable cells are gaps (null).
+
+    ACS uses large negative sentinels; County Business Patterns uses letter codes
+    such as "N" or "S" for suppressed cells. Both become None, never zero.
+    """
+    try:
+        number: float | None = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if number < 0:
+        return None
+    return number
+
+
+async def _census_state_rows(
+    dataset_path: str,
+    year: int,
+    variable: str,
+    extra: dict[str, str],
+    api_key: str | None,
 ) -> tuple[dict[str, Any] | None, str | None, bool]:
-    """ACS 5-year state estimates for one variable. Census sentinels become gaps."""
-    params: dict[str, Any] = {"get": f"NAME,{variable}", "for": "state:*"}
-    key = {"census": year, "variable": variable, "params": sorted(params.items())}
+    """One state-level Census query: ``{"rows": [{name, fips, value}]}``; suppressed cells are None."""
+    params: dict[str, Any] = {"get": f"NAME,{variable}", "for": "state:*", **extra}
+    key = {"census": dataset_path, "year": year, "variable": variable, "params": sorted(params.items())}
     cached = cache_get(key, STATIC_TTL_S)
     if cached is not None:
         payload: Any = cached
@@ -465,7 +508,7 @@ async def census_state_values(
         request_params = dict(params)
         if api_key:
             request_params["key"] = api_key
-        payload, error = await _get_json(f"{CENSUS_BASE}/{year}/acs/acs5", request_params)
+        payload, error = await _get_json(f"{CENSUS_BASE}/{year}/{dataset_path}", request_params)
         if error is not None:
             return None, error, False
         cache_hit = False
@@ -484,24 +527,79 @@ async def census_state_values(
     for record in payload[1:]:
         if not isinstance(record, list) or len(record) <= max(name_i, value_i, state_i):
             continue
-        raw = record[value_i]
-        try:
-            number: float | None = float(raw)
-        except (TypeError, ValueError):
-            number = None
-        if number is not None and number < 0:
-            # Census uses large negative sentinels for suppressed or unavailable cells.
-            number = None
-        rows.append({"name": record[name_i], "fips": record[state_i], "value": number})
+        rows.append({"name": record[name_i], "fips": record[state_i], "value": _census_number(record[value_i])})
     return {"rows": rows}, None, cache_hit
 
 
-async def census_variable_label(year: int, variable: str) -> str | None:
-    payload, error = await _get_json(f"{CENSUS_BASE}/{year}/acs/acs5/variables/{variable}.json")
+async def census_state_values(
+    year: int, variable: str, api_key: str | None
+) -> tuple[dict[str, Any] | None, str | None, bool]:
+    """ACS 5-year state estimates for one variable. Census sentinels become gaps."""
+    return await _census_state_rows("acs/acs5", year, variable, {}, api_key)
+
+
+async def census_cbp_states(
+    year: int, naics: str, metric: str, api_key: str | None
+) -> tuple[dict[str, Any] | None, str | None, bool]:
+    """County Business Patterns by state for one NAICS 2017 sector and one metric (ESTAB, EMP or PAYANN)."""
+    return await _census_state_rows("cbp", year, metric, {"NAICS2017": naics}, api_key)
+
+
+async def census_variable_label(year: int, variable: str, dataset_path: str = "acs/acs5") -> str | None:
+    payload, error = await _get_json(f"{CENSUS_BASE}/{year}/{dataset_path}/variables/{variable}.json")
     if error is not None or not isinstance(payload, dict):
         return None
     label = payload.get("label")
     return str(label) if label else None
+
+
+async def census_trade_series(
+    flow: str, start: str, end: str, api_key: str | None
+) -> tuple[list[dict[str, Any]] | None, str | None, bool]:
+    """Monthly all-country US trade value (``exports`` or ``imports``) between two YYYY-MM months.
+
+    Returns ``[{"period": "YYYY-MM", "value": float | None}]`` in USD. A month with no
+    usable total is a null value, never zero. Commodity-level rows are not summed:
+    the total-for-all-commodities row is the one kept.
+    """
+    cfg = TRADE_FLOWS[flow]
+    params: dict[str, Any] = {
+        "get": f"{cfg['field']},CTY_CODE,CTY_NAME",
+        "CTY_CODE": TRADE_ALL_COUNTRIES,
+        "time": f"from {start} to {end}",
+    }
+    key = {"trade": flow, "params": sorted((k, str(v)) for k, v in params.items())}
+    cached = cache_get(key, FISCAL_TTL_S)
+    if cached is not None:
+        return cached, None, True
+    request_params = dict(params)
+    if api_key:
+        request_params["key"] = api_key
+    payload, error = await _get_json(f"{TRADE_BASE}/{flow}/hs", request_params)
+    if error is not None:
+        return None, error, False
+    if not isinstance(payload, list) or len(payload) < 2 or not isinstance(payload[0], list):
+        return None, "Census trade answer had an unexpected shape", False
+    header = payload[0]
+    try:
+        value_i = header.index(cfg["field"])
+        time_i = header.index("time")
+    except ValueError:
+        return None, "Census trade answer is missing the requested field", False
+    commodity_i = next((header.index(name) for name in ("E_COMMODITY", "I_COMMODITY") if name in header), None)
+    by_period: dict[str, float | None] = {}
+    for record in payload[1:]:
+        if not isinstance(record, list) or len(record) <= max(value_i, time_i):
+            continue
+        if commodity_i is not None and len(record) > commodity_i and "TOTAL" not in str(record[commodity_i]).upper():
+            continue
+        period = str(record[time_i])
+        if period in by_period:
+            continue
+        by_period[period] = _census_number(record[value_i])
+    rows = [{"period": period, "value": value} for period, value in sorted(by_period.items())]
+    cache_put(key, rows)
+    return rows, None, False
 
 
 # ── Congress.gov (key required) ─────────────────────────────────────────
@@ -544,7 +642,12 @@ __all__ = [
     "ckan_organizations",
     "ckan_preview",
     "fiscal_rows",
+    "CBP_METRICS",
+    "CBP_NAICS",
+    "TRADE_FLOWS",
     "census_state_values",
+    "census_cbp_states",
+    "census_trade_series",
     "census_variable_label",
     "congress_bills",
 ]

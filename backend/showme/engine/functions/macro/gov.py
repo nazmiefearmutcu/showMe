@@ -405,41 +405,173 @@ async def _treasury(params: dict[str, Any]) -> tuple[dict[str, Any], list[str], 
 # ── Census ACS ──────────────────────────────────────────────────────────
 
 
-async def _census(params: dict[str, Any]) -> tuple[dict[str, Any], list[str], bool]:
-    year = parse_int(params.get("year"), default=CENSUS_DEFAULT_YEAR, floor=gd.CENSUS_MIN_YEAR, ceiling=gd.CENSUS_MAX_YEAR)
-    variable = str(params.get("variable") or "B01003_001E").strip().upper()
-    label = f"US Census ACS 5-year {year}"
-    if variable not in gd.CENSUS_VARIABLES:
-        msg = f"Variable must be one of {', '.join(gd.CENSUS_VARIABLES)}, got '{variable}'."
-        return _envelope(status="input_error", reason=msg, source=label, as_of=None,
-                         source_key="census_acs", view=variable), [msg], False
-    key = gd.census_key()
-    result, error, cached = await gd.census_state_values(year, variable, key)
-    if error is not None or result is None:
-        reason = f"Census API did not answer ({error})."
-        return _envelope(status="provider_unavailable", reason=reason, source=label, as_of=None,
-                         source_key="census_acs", view=variable), [reason], False
-    curated = gd.CENSUS_VARIABLES[variable]
-    variable_label = await gd.census_variable_label(year, variable) or curated["label"]
-    states = sorted(
+CENSUS_PRESETS = ("acs", "business", "trade")
+CENSUS_DEFAULT_CBP_YEAR = 2022
+
+
+def _shift_month(year: int, month: int, delta: int) -> tuple[int, int]:
+    index = year * 12 + (month - 1) + delta
+    return index // 12, index % 12 + 1
+
+
+def _states_from(result: dict[str, Any]) -> list[dict[str, Any]]:
+    return sorted(
         (
             {"name": _text(r["name"], 80), "fips": _text(r["fips"], 4), "value": r["value"]}
             for r in result["rows"]
         ),
         key=lambda r: (r["value"] is None, -(r["value"] or 0.0), r["name"] or ""),
     )
+
+
+async def _census(params: dict[str, Any]) -> tuple[dict[str, Any], list[str], bool]:
+    preset = str(params.get("preset") or "acs").strip().lower()
+    if preset == "business":
+        return await _census_business(params)
+    if preset == "trade":
+        return await _census_trade(params)
+    if preset != "acs":
+        msg = f"Preset must be one of {', '.join(CENSUS_PRESETS)}, got '{preset}'."
+        return _envelope(status="input_error", reason=msg, source="US Census", as_of=None,
+                         source_key="census_acs", view=preset, preset=preset), [msg], False
+    return await _census_acs(params)
+
+
+async def _census_acs(params: dict[str, Any]) -> tuple[dict[str, Any], list[str], bool]:
+    year = parse_int(params.get("year"), default=CENSUS_DEFAULT_YEAR, floor=gd.CENSUS_MIN_YEAR, ceiling=gd.CENSUS_MAX_YEAR)
+    variable = str(params.get("variable") or "B01003_001E").strip().upper()
+    label = f"US Census ACS 5-year {year}"
+    if variable not in gd.CENSUS_VARIABLES:
+        msg = f"Variable must be one of {', '.join(gd.CENSUS_VARIABLES)}, got '{variable}'."
+        return _envelope(status="input_error", reason=msg, source=label, as_of=None,
+                         source_key="census_acs", view=variable, preset="acs"), [msg], False
+    key = gd.census_key()
+    result, error, cached = await gd.census_state_values(year, variable, key)
+    if error is not None or result is None:
+        reason = f"Census API did not answer ({error})."
+        return _envelope(status="provider_unavailable", reason=reason, source=label, as_of=None,
+                         source_key="census_acs", view=variable, preset="acs"), [reason], False
+    curated = gd.CENSUS_VARIABLES[variable]
+    variable_label = await gd.census_variable_label(year, variable) or curated["label"]
+    states = _states_from(result)
     key_note = "API key used" if key else f"No {gd.CENSUS_KEY_ENV} set: light keyless use, may be rate limited"
     if not states:
         return _envelope(status="no_data", reason=f"Census returned no state rows for {variable}.",
-                         source=label, as_of=None, source_key="census_acs", view=variable), [], cached
+                         source=label, as_of=None, source_key="census_acs", view=variable, preset="acs"), [], cached
     if all(r["value"] is None for r in states):
         return _envelope(status="no_data", reason="Every state value is suppressed or unavailable for this vintage.",
                          source=label, as_of=f"ACS 5-year {year}", source_key="census_acs", view=variable,
-                         variable=variable, variable_label=variable_label, unit=curated["unit"],
+                         preset="acs", variable=variable, variable_label=variable_label, unit=curated["unit"],
                          key_note=key_note, states=states), [], cached
     return _envelope(status="ok", reason=None, source=label, as_of=f"ACS 5-year {year}",
-                     source_key="census_acs", view=variable, variable=variable, variable_label=variable_label,
-                     unit=curated["unit"], key_note=key_note, states=states, year=year), [], cached
+                     source_key="census_acs", view=variable, preset="acs", variable=variable,
+                     variable_label=variable_label, unit=curated["unit"], key_note=key_note, states=states,
+                     year=year), [], cached
+
+
+async def _census_business(params: dict[str, Any]) -> tuple[dict[str, Any], list[str], bool]:
+    """County Business Patterns: one NAICS sector and metric by state (establishments, employees, payroll)."""
+    year = parse_int(params.get("year"), default=CENSUS_DEFAULT_CBP_YEAR,
+                     floor=gd.CENSUS_CBP_MIN_YEAR, ceiling=gd.CENSUS_CBP_MAX_YEAR)
+    naics = str(params.get("naics") or "72").strip()
+    metric = str(params.get("metric") or "ESTAB").strip().upper()
+    label = f"County Business Patterns {year}"
+    if naics not in gd.CBP_NAICS:
+        msg = f"NAICS sector must be one of {', '.join(gd.CBP_NAICS)}, got '{naics}'."
+        return _envelope(status="input_error", reason=msg, source=label, as_of=None,
+                         source_key="census_cbp", view=metric, preset="business"), [msg], False
+    if metric not in gd.CBP_METRICS:
+        msg = f"Metric must be one of {', '.join(gd.CBP_METRICS)}, got '{metric}'."
+        return _envelope(status="input_error", reason=msg, source=label, as_of=None,
+                         source_key="census_cbp", view=metric, preset="business"), [msg], False
+    key = gd.census_key()
+    result, error, cached = await gd.census_cbp_states(year, naics, metric, key)
+    if error is not None or result is None:
+        reason = f"Census County Business Patterns did not answer ({error})."
+        return _envelope(status="provider_unavailable", reason=reason, source=label, as_of=None,
+                         source_key="census_cbp", view=metric, preset="business"), [reason], False
+    curated = gd.CBP_METRICS[metric]
+    metric_label = await gd.census_variable_label(year, metric, "cbp") or curated["label"]
+    sector = f"NAICS {naics} {gd.CBP_NAICS[naics]}"
+    states = _states_from(result)
+    key_note = "API key used" if key else f"No {gd.CENSUS_KEY_ENV} set: light keyless use, may be rate limited"
+    common: dict[str, Any] = {
+        "source": label,
+        "as_of": f"County Business Patterns {year}",
+        "source_key": "census_cbp",
+        "view": metric,
+        "preset": "business",
+        "variable": metric,
+        "variable_label": f"{metric_label} · {sector}",
+        "unit": curated["unit"],
+        "naics": naics,
+        "naics_label": gd.CBP_NAICS[naics],
+        "year": year,
+        "key_note": key_note,
+        "states": states,
+    }
+    if not states:
+        return _envelope(status="no_data", reason=f"Census returned no state rows for {sector}.",
+                         **{**common, "as_of": None}), [], cached
+    if all(r["value"] is None for r in states):
+        return _envelope(status="no_data",
+                         reason=f"Every state value for {sector} is suppressed or unavailable in {year}.",
+                         **common), [], cached
+    return _envelope(status="ok", reason=None, **common), [], cached
+
+
+async def _census_trade(params: dict[str, Any]) -> tuple[dict[str, Any], list[str], bool]:
+    """Monthly all-country US exports, imports and balance (USD, not seasonally adjusted)."""
+    months = parse_int(params.get("months"), default=12, floor=3, ceiling=60)
+    label = "US international trade (Census)"
+    today = datetime.now(UTC).date()
+    # Monthly trade is published with about a two-month lag.
+    end_year, end_month = _shift_month(today.year, today.month, -2)
+    start_year, start_month = _shift_month(end_year, end_month, -(months - 1))
+    start = f"{start_year:04d}-{start_month:02d}"
+    end = f"{end_year:04d}-{end_month:02d}"
+    key = gd.census_key()
+    exports, export_error, c1 = await gd.census_trade_series("exports", start, end, key)
+    imports, import_error, c2 = await gd.census_trade_series("imports", start, end, key)
+    common: dict[str, Any] = {
+        "source": label,
+        "source_key": "census_trade",
+        "view": "trade",
+        "preset": "trade",
+        "unit": "USD",
+        "window": {"start": start, "end": end},
+        "months": months,
+    }
+    if exports is None and imports is None:
+        reason = f"Census trade API did not answer (exports: {export_error}; imports: {import_error})."
+        return _envelope(status="provider_unavailable", reason=reason, as_of=None, **common), [reason], False
+    export_by = {r["period"]: r["value"] for r in exports or []}
+    import_by = {r["period"]: r["value"] for r in imports or []}
+    rows: list[dict[str, Any]] = []
+    for period in sorted(set(export_by) | set(import_by)):
+        exp = export_by.get(period)
+        imp = import_by.get(period)
+        rows.append({
+            "period": period,
+            "exports": exp,
+            "imports": imp,
+            "balance": (exp - imp) if exp is not None and imp is not None else None,
+        })
+    warnings: list[str] = []
+    partial: list[str] = []
+    if exports is None:
+        partial.append(f"exports unavailable ({export_error})")
+    if imports is None:
+        partial.append(f"imports unavailable ({import_error})")
+    if partial:
+        warnings.append("; ".join(partial))
+    observed = [r for r in rows if r["exports"] is not None or r["imports"] is not None]
+    if not observed:
+        return _envelope(status="no_data", reason=f"Census trade returned no monthly values for {start} to {end}.",
+                         as_of=None, rows=rows, **common), warnings, c1 and c2
+    as_of = observed[-1]["period"]
+    return _envelope(status="ok", reason=None, as_of=f"Trade through {as_of}", rows=rows,
+                     partial_reason="; ".join(partial) or None, **common), warnings, c1 and c2
 
 
 # ── Congress.gov ────────────────────────────────────────────────────────

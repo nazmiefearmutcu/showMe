@@ -342,4 +342,70 @@ describe("GOV pane — sources", () => {
     fireEvent.click(screen.getByRole("button", { name: "Treasury" }));
     expect(lastMain()?.source).toBe("treasury");
   });
+
+  it("sends the NAICS preset params and labels the sector and metric", () => {
+    window.localStorage.setItem(SOURCE, "census");
+    window.localStorage.setItem("showme.gov.census.preset", "business");
+    setMain("ok", {
+      status: "ok",
+      preset: "business",
+      source: "County Business Patterns 2022",
+      as_of: "County Business Patterns 2022",
+      variable_label: "Number of establishments · NAICS 72 Accommodation and food services",
+      unit: "establishments",
+      naics_label: "Accommodation and food services",
+      year: 2022,
+      key_note: "No CENSUS_API_KEY set: light keyless use, may be rate limited",
+      states: [
+        { name: "Arizona", fips: "04", value: 21000 },
+        { name: "Alaska", fips: "02", value: null },
+      ],
+    });
+    render(<GOVPane code="GOV" />);
+    expect(lastMain()).toEqual({ source: "census", preset: "business", naics: "72", metric: "ESTAB", year: 2022 });
+    expect(screen.getByLabelText("NAICS sector")).toBeTruthy();
+    expect(screen.getByTestId("bar-chart").getAttribute("data-categories")).toBe("1");
+    expect(screen.getByText("21,000")).toBeTruthy();
+    expect(screen.getByText("Alaska")).toBeTruthy();
+  });
+
+  it("switches the Census dataset to trade and shows exports, imports and gaps", () => {
+    window.localStorage.setItem(SOURCE, "census");
+    setMain("ok", {
+      status: "ok",
+      preset: "trade",
+      source: "US international trade (Census)",
+      as_of: "Trade through 2026-07",
+      unit: "USD",
+      partial_reason: null,
+      rows: [
+        { period: "2026-06", exports: 300e9, imports: 330e9, balance: -30e9 },
+        { period: "2026-07", exports: 310e9, imports: null, balance: null },
+      ],
+    });
+    render(<GOVPane code="GOV" />);
+    fireEvent.click(screen.getByRole("button", { name: "Trade" }));
+    expect(lastMain()).toEqual({ source: "census", preset: "trade", months: 12 });
+    expect(screen.getByTestId("ts-chart").getAttribute("data-series")).toBe("2");
+    expect(screen.getByText("2026-07")).toBeTruthy();
+    // The missing import side and the balance it implies are dashes, never zero.
+    const gapRow = screen.getByText("2026-07").closest("tr");
+    expect(gapRow?.textContent?.match(/—/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
+  });
+
+  it("returns to the ACS preset with the original variable params", () => {
+    window.localStorage.setItem(SOURCE, "census");
+    setMain("ok", {
+      status: "ok",
+      source: "US Census ACS 5-year 2023",
+      as_of: "ACS 5-year 2023",
+      variable: "B01003_001E",
+      variable_label: "Estimate!!Total population",
+      unit: "persons",
+      states: [{ name: "Arizona", fips: "04", value: 7400000 }],
+    });
+    render(<GOVPane code="GOV" />);
+    fireEvent.click(screen.getByRole("button", { name: "ACS" }));
+    expect(lastMain()).toEqual({ source: "census", variable: "B01003_001E", year: 2023 });
+  });
 });
