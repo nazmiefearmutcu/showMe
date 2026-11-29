@@ -20,6 +20,7 @@ from showme.engine.functions.news.awareness_news import (
     fetch_news,
     filters_echo,
     ok_result,
+    prefer_substantive,
     story_detail,
     text_param,
     unavailable_result,
@@ -81,6 +82,8 @@ class TOPFunction(BaseFunction):
         except AwarenessUnavailable as exc:
             return unavailable_result(self.code, instrument, exc.reason)
 
+        # Rows with full text or a summary lead; headline-only rows follow (kept, never dropped).
+        rows = prefer_substantive(rows)
         data = {
             "status": "ok" if rows else "empty",
             "rows": rows,

@@ -196,19 +196,48 @@ async def fetch_news(client: AwarenessClient, query: dict[str, Any]) -> tuple[Aw
     return resp, rows
 
 
+_SUBSTANCE_RANK = {"full": 0, "summary": 1, "headline": 3}
+
+
+def substance_rank(row: dict[str, Any]) -> int:
+    """Sort key: full text first, then summary, then unknown substance, headline-only last.
+
+    A row whose substance Awareness did not report sits between summary and headline: it is
+    neither promoted as substantive nor demoted as a bare headline.
+    """
+    return _SUBSTANCE_RANK.get(row.get("substance") or "", 2)
+
+
+def prefer_substantive(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Stable reorder: rows with full text or a summary come before headline-only rows.
+
+    Headline-only rows are kept (never dropped), only ordered after the substantive ones.
+    """
+    return sorted(rows, key=substance_rank)
+
+
 def filters_echo(**values: Any) -> dict[str, Any]:
     return {key: value for key, value in values.items() if value not in (None, "", [], ())}
 
 
-def normalise_story(story: dict[str, Any] | None) -> dict[str, Any] | None:
+def normalise_story(
+    story: dict[str, Any] | None, fallback_sources: Iterable[Any] | None = None
+) -> dict[str, Any] | None:
+    """A story brief. ``sources`` is the v2 per-outlet list (item_id, publisher, tier, url,
+    published_at, substance, quality_label), passed through unchanged; when the detail answer
+    carries none, the ``/stories`` row's sources are used."""
     if not isinstance(story, dict):
         return None
+    sources = story.get("sources")
+    if not isinstance(sources, list):
+        sources = list(fallback_sources or [])
     return {
         "id": story.get("id"),
         "title": story.get("title"),
         "corroboration": story.get("corroboration"),
         "publishers": list(story.get("publishers") or []),
         "items": list(story.get("items") or []),
+        "sources": [dict(src) for src in sources if isinstance(src, dict)],
         "first_seen_at": story.get("first_seen_at"),
         "last_updated_at": story.get("last_updated_at"),
     }
@@ -225,6 +254,7 @@ async def story_detail(
     """
     responses: list[AwarenessResponse] = []
     lead_id = story_id
+    fallback_sources: list[Any] = []
     try:
         detail = await client.get(f"/news/{quote(story_id, safe='')}")
     except AwarenessUnavailable as exc:
@@ -241,7 +271,8 @@ async def story_detail(
         lead_id = str(match.get("lead_item_id") or "")
         if not lead_id:
             return None, responses
+        fallback_sources = list(match.get("sources") or [])
         detail = await client.get(f"/news/{quote(lead_id, safe='')}")
     responses.append(detail)
     story = detail.data.get("story") if isinstance(detail.data, dict) else None
-    return normalise_story(story), responses
+    return normalise_story(story, fallback_sources), responses
