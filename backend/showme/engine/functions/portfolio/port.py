@@ -180,12 +180,20 @@ def _optional_text(value: Any) -> str | None:
     return text or None
 
 
-# Asset classes whose last price comes from the yfinance quote path. Other named
-# holdings (crypto pairs, FX, bonds, derivatives) are not quoted here and stay
-# unpriced rather than being marked at cost.
-_NAMED_QUOTE_CLASSES = {"equity": AssetClass.EQUITY, "etf": AssetClass.ETF,
-                        "index": AssetClass.INDEX, "fund": AssetClass.FUND, "reit": AssetClass.REIT}
+# Named holdings are quoted through the same yfinance path the legacy book uses
+# (crypto pairs map to Yahoo's BTC-USD form inside the data source). A holding
+# the provider cannot quote (bonds, most derivatives) stays unpriced and is
+# never marked at its cost basis.
+_NAMED_QUOTE_DEFAULT = AssetClass.EQUITY
 _NAMED_QUOTE_TIMEOUT_S = 8.0
+
+
+def _named_quote_class(raw: Any) -> AssetClass:
+    """Map a named-holding asset class label to an AssetClass; unknown labels quote as equity."""
+    try:
+        return AssetClass(str(raw or "").strip().upper())
+    except ValueError:
+        return _NAMED_QUOTE_DEFAULT
 
 
 async def _named_quotes(deps: FunctionDeps, rows: list[dict[str, Any]]) -> dict[str, float]:
@@ -196,10 +204,9 @@ async def _named_quotes(deps: FunctionDeps, rows: list[dict[str, Any]]) -> dict[
 
     targets: dict[str, AssetClass] = {}
     for row in rows:
-        klass = _NAMED_QUOTE_CLASSES.get(str(row.get("asset_class") or "equity").lower())
-        if klass is None or not row.get("symbol"):
+        if not row.get("symbol"):
             continue
-        targets.setdefault(str(row["symbol"]), klass)
+        targets.setdefault(str(row["symbol"]), _named_quote_class(row.get("asset_class")))
 
     async def _one(symbol: str, klass: AssetClass) -> tuple[str, float | None]:
         inst = Instrument(symbol=symbol, asset_class=klass)

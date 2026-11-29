@@ -376,6 +376,25 @@ def test_port_values_named_portfolio_from_stored_rows(client):
     assert any("NOPRICE" in w for w in result.warnings)
 
 
+def test_port_quotes_crypto_and_leaves_unquotable_bond_unpriced(client):
+    p = _create(client, "Mixed classes")
+    client.post(
+        f"/api/portfolio/named/{p['id']}/import",
+        json={"format": "json", "mode": "merge", "text": json.dumps({
+            "positions": [
+                {"symbol": "BTC", "quantity": 2, "avg_cost": 10000, "asset_class": "crypto"},
+                {"symbol": "US10Y", "quantity": 5, "avg_cost": 100, "asset_class": "bond"},
+            ]})},
+    )
+    fake = _FakeYf({"BTC": 60000.0})
+    result = asyncio.run(PORTFunction(FunctionDeps(yfinance=fake)).execute(portfolio_id=p["id"], ccy="USD"))
+    rows = {row["symbol"]: row for row in result.data["positions"]}
+    assert rows["BTC"]["market_value"] == pytest.approx(120000.0)
+    assert rows["BTC"]["price_source"] == "quote"
+    assert rows["US10Y"]["market_value"] is None  # provider cannot quote it: unpriced, not at cost
+    assert rows["US10Y"]["quote_missing"] is True
+
+
 def test_port_unknown_named_portfolio_is_input_error(tmp_path, monkeypatch):
     monkeypatch.setenv("SHOWME_HOME", str(tmp_path))
     result = asyncio.run(PORTFunction(FunctionDeps()).execute(portfolio_id="missing"))
