@@ -269,7 +269,9 @@ class PVARFunction(BaseFunction):
                 "cornish_fisher needs at least 30 daily return observations.",
                 "Use parametric or historical, or lengthen the lookback window.",
             )
-        grid = var_grid.build_grid(port_returns)
+        # The grid and back-test describe live history only. With live_risk=false the
+        # returns are simulated, so the grid is withheld rather than shown as data.
+        grid = var_grid.build_grid(port_returns) if live else None
 
         # Selected method drives the headline VaR/ES; every method is also reported.
         if method == "historical":
@@ -352,12 +354,12 @@ class PVARFunction(BaseFunction):
                 "es_method": es_method,
                 # SURFCMP: method x confidence x horizon grid and exceedance back-test.
                 # Gaps (null) mark cells the sample cannot support.
-                "var_grid": grid["rows"],
-                "grid_methods": grid["methods"],
-                "grid_confidences": grid["confidences"],
-                "grid_horizons": grid["horizons"],
-                "backtests": grid["backtests"],
-                "sample_warning": grid["sample_warning"],
+                "var_grid": grid["rows"] if grid else [],
+                "grid_methods": grid["methods"] if grid else [],
+                "grid_confidences": grid["confidences"] if grid else [],
+                "grid_horizons": grid["horizons"] if grid else [],
+                "backtests": grid["backtests"] if grid else [],
+                "sample_warning": grid["sample_warning"] if grid else None,
                 "portfolio_total_notional": total,
                 "portfolio_annualized_vol": port_vol,
                 # Legacy aliases kept for old bindings. PVAR#5: they use the same

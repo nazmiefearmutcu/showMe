@@ -67,6 +67,7 @@ interface BetaGrid {
   values?: (number | null)[][];
   step_days?: number;
   observations?: number;
+  as_of?: string | null;
 }
 
 interface BetaData {
@@ -472,6 +473,7 @@ function BetaHorizonGrid({ grid, benchmark }: { grid: BetaGrid | undefined; benc
         valueFormat={{ decimals: 2 }}
         height={180}
         source="Daily simple returns (Yahoo daily close)"
+        asOf={grid?.as_of ?? undefined}
         exportName="beta-horizon-grid"
       />
     </section>

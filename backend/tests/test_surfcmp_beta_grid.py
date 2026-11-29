@@ -52,3 +52,10 @@ def test_beta_grid_zero_variance_benchmark_is_a_gap():
     joined = beta_mod.pd.DataFrame({"t": np.arange(300.0), "b": np.ones(300)})
     grid = beta_mod._beta_horizon_grid(joined)
     assert all(v is None for row in grid["values"] for v in row)
+
+
+def test_beta_grid_states_its_as_of_date_from_the_last_joined_bar():
+    res = _execute(_RecordingYF())
+    grid = res.data["beta_grid"]
+    assert isinstance(grid["as_of"], str) and grid["as_of"]
+    assert grid["as_of"] >= grid["dates"][-1]

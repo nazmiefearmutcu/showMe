@@ -368,6 +368,7 @@ def _beta_horizon_grid(joined: pd.DataFrame, points: int = 24, step: int = 21) -
         "horizons": list(BETA_GRID_HORIZONS),
         "horizon_labels": list(BETA_GRID_LABELS),
         "dates": [date_label(joined.index[end - 1]) for end in ends],
+        "as_of": date_label(joined.index[-1]),
         "values": values,
         "step_days": step,
         "observations": int(n),

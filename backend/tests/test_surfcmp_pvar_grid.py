@@ -133,3 +133,17 @@ def test_pvar_short_history_warns_instead_of_pretending_precision(monkeypatch):
     res = _run(pvar_mod.PVARFunction().execute(confidence=0.95))
     assert res.data["sample_warning"] is not None
     assert res.data["backtests"][1]["status"] == "insufficient_history"
+
+
+def test_pvar_simulated_returns_withhold_the_grid_and_backtest(monkeypatch):
+    # live_risk=false feeds simulated template returns; the grid and exceedance
+    # back-test must not be published as if they came from market history.
+    monkeypatch.setattr(pvar_mod, "PortfolioState", _Book)
+    monkeypatch.setattr(pvar_mod, "_download_returns", _long_download)
+    res = _run(pvar_mod.PVARFunction().execute(confidence=0.95, live_risk=False))
+    d = res.data
+    assert d["status"] == "modeled"
+    assert d["var_grid"] == []
+    assert d["grid_horizons"] == []
+    assert d["backtests"] == []
+    assert d["sample_warning"] is None
