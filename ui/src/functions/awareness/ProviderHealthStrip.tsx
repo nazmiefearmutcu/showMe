@@ -20,6 +20,13 @@ export interface ProviderHealthStripProps {
 
 const DATASET_PROBLEM = new Set(["stale", "down", "empty"]);
 
+/** A provider error as one readable line: whitespace collapsed, capped at 140 characters (full text in the title). */
+const ERROR_MAX = 140;
+function shortError(raw: string): string {
+  const flat = raw.replace(/\s+/g, " ").trim();
+  return flat.length > ERROR_MAX ? `${flat.slice(0, ERROR_MAX - 1)}…` : flat;
+}
+
 function datasetLine(d: DatasetFreshness, nowMs: number): string {
   const newest = d.newest_at ?? null;
   const ago = newest ? minutesAgo(newest, nowMs) : null;
@@ -76,9 +83,9 @@ export function ProviderHealthStrip({
           </span>
         ) : null}
         {first ? (
-          <span>
+          <span title={first.last_error ?? undefined}>
             {first.provider} {first.status === "down" ? "failing" : "degraded"}
-            {first.last_error ? `: ${first.last_error}` : ""}
+            {first.last_error ? `: ${shortError(first.last_error)}` : ""}
             {since}
             {failing.length > 1 ? ` (+${failing.length - 1} more)` : ""}
           </span>

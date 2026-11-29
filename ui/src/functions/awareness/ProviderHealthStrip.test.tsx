@@ -65,6 +65,22 @@ describe("ProviderHealthStrip", () => {
   });
 });
 
+describe("ProviderHealthStrip long errors", () => {
+  it("caps a long provider error to one short line and keeps the full text in the title", () => {
+    const long = `FetchError: ERR https://api.example.org/doc: all queries failed: ${"429 rate limited; ".repeat(20)}`;
+    render(
+      <ProviderHealthStrip
+        nowMs={NOW}
+        providers={[{ provider: "sent.gdelt_tone", status: "degraded", last_error: long, last_ok_at: "2026-11-08T11:00:00Z" }]}
+      />,
+    );
+    const strip = screen.getByRole("status");
+    expect(strip.textContent!.length).toBeLessThan(260);
+    expect(strip).toHaveTextContent("…");
+    expect(strip.querySelector("[title]")?.getAttribute("title")).toBe(long);
+  });
+});
+
 describe("ProviderHealthStrip datasets", () => {
   it("lists fresh datasets with the age of their newest row", () => {
     render(
