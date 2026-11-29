@@ -47,7 +47,7 @@ def qlab() -> FunctionManifest:
                 control=ControlKind.SELECT,
                 required=True,
                 description="Which quant tool to run.",
-                options=["labels", "factor", "topk", "cfa", "book", "avs"],
+                options=["labels", "factor", "topk", "cfa", "book", "avs", "toxicity"],
             ),
             InputSpec(
                 name="symbol",
@@ -144,7 +144,63 @@ def qlab() -> FunctionManifest:
                 control=ControlKind.SELECT,
                 required=False,
                 description="CFA analysis type.",
-                options=["trend", "bootstrap_mean", "t_test", "permutation", "sample_size"],
+                options=[
+                    "trend",
+                    "bootstrap",
+                    "bootstrap_mean",
+                    "t_test",
+                    "permutation",
+                    "data_validation",
+                    "sample_size",
+                ],
+            ),
+            InputSpec(
+                name="statistic",
+                label="Bootstrap statistic",
+                control=ControlKind.SELECT,
+                required=False,
+                description="Statistic resampled by the bootstrap analysis.",
+                options=["mean", "median"],
+            ),
+            InputSpec(
+                name="min_n",
+                label="Minimum sample",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Finite observations below which data validation warns of a short sample.",
+                min=3,
+                max=100000,
+                step=1,
+            ),
+            InputSpec(
+                name="trade_limit",
+                label="Trades",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Latest Binance aggregate trades to read for toxicity (50 to 1000).",
+                min=50,
+                max=1000,
+                step=1,
+            ),
+            InputSpec(
+                name="periods",
+                label="PIN periods",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Equal time periods for the PIN buy and sell counts.",
+                min=5,
+                max=100,
+                step=1,
+            ),
+            InputSpec(
+                name="buckets",
+                label="VPIN buckets",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Equal-volume buckets for VPIN.",
+                min=2,
+                max=200,
+                step=1,
             ),
             InputSpec(
                 name="side",
@@ -231,6 +287,11 @@ def qlab() -> FunctionManifest:
             "n_drop": 1,
             "rebalance_every": 5,
             "analysis": "trend",
+            "statistic": "mean",
+            "min_n": 30,
+            "trade_limit": 1000,
+            "periods": 12,
+            "buckets": 20,
             "side": "buy",
             "size": 1,
             "mid": 100,
@@ -286,12 +347,24 @@ def qlab() -> FunctionManifest:
             "length. Factor expressions are parsed with a whitelist (no eval). TopK-Dropout keeps the top K "
             "names and sells at most n_drop laggards per rebalance. Book walks fill the published Binance "
             "ladder; a size above displayed depth is reported, not extrapolated. Avellaneda-Stoikov quotes "
-            "are a model output from user inputs; the arrival intensity k is an assumption."
+            "are a model output from user inputs; the arrival intensity k is an assumption. Toxicity: VPIN "
+            "classifies the volume of the latest Binance aggregate trades into buy and sell shares with the "
+            "normal CDF of standardised price changes (bulk volume classification) over equal-volume buckets. "
+            "PIN fits the Easley-Kiefer-O'Hara-Paperman mixture to buy and sell counts per time period by grid "
+            "maximum likelihood. Both are models of flow, not trading signals, and report their sample size."
         ),
         formula_dict={
             "TripleBarrier": Formula(
                 expression=r"y_t = \pm 1 \text{ if first touch of } \ln p_t \pm m\,\sigma_t \text{ within } H",
                 variables={"H": "horizon", "m": "profit_mult / stop_mult", "sigma_t": "rolling sd of log returns"},
+            ),
+            "VPIN": Formula(
+                expression=r"\text{VPIN} = \frac{1}{n}\sum_{\tau}\frac{|V^{B}_\tau - V^{S}_\tau|}{V}",
+                variables={"V": "volume per bucket", "V^B": "bulk-classified buy volume", "n": "completed buckets"},
+            ),
+            "PIN": Formula(
+                expression=r"\text{PIN} = \frac{\alpha\mu}{\alpha\mu + 2\varepsilon}",
+                variables={"alpha": "news probability", "mu": "informed arrival rate", "epsilon": "uninformed arrival rate"},
             ),
             "AvellanedaStoikov": Formula(
                 expression=r"r = s - q\gamma\sigma^2(T-t),\; \delta = \gamma\sigma^2(T-t) + \tfrac{2}{\gamma}\ln(1+\gamma/k)",

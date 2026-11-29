@@ -320,3 +320,69 @@ describe("TimeSeriesChart pointer maths", () => {
     expect(screen.getByRole("tooltip").textContent).toBe(before);
   });
 });
+
+describe("TimeSeriesChart fan bands", () => {
+  /** Counts canvas fill calls; every other method is a no-op so the paint path runs. */
+  function fillCounter(): { ctx: CanvasRenderingContext2D; fills: () => number } {
+    let fills = 0;
+    const state: Record<string, unknown> = {};
+    const ctx = new Proxy(state, {
+      get(target, prop) {
+        if (typeof prop !== "string") return undefined;
+        if (prop in target) return target[prop];
+        if (prop === "measureText") return (text: string) => ({ width: text.length * 6 });
+        if (prop === "fill")
+          return () => {
+            fills += 1;
+          };
+        return () => undefined;
+      },
+      set(target, prop, value) {
+        if (typeof prop === "string") target[prop] = value;
+        return true;
+      },
+    });
+    return { ctx: ctx as unknown as CanvasRenderingContext2D, fills: () => fills };
+  }
+
+  async function countFills(series: TsSeries[]): Promise<number> {
+    const { ctx, fills } = fillCounter();
+    HTMLCanvasElement.prototype.getContext = (() => ctx) as unknown as typeof originalGetContext;
+    const size = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      () =>
+        ({ x: 0, y: 0, left: 0, top: 0, right: 400, bottom: 200, width: 400, height: 200, toJSON: () => ({}) }) as DOMRect,
+    );
+    try {
+      render(<TimeSeriesChart series={series} title="Fan" testId="fan" />);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      return fills();
+    } finally {
+      size.mockRestore();
+      cleanup();
+    }
+  }
+
+  const upper: TsSeries = {
+    id: "p90",
+    label: "Fan 90%",
+    fillTo: "p10",
+    points: days(10).map((t, i) => ({ t, v: 110 + i })),
+  };
+  const lower: TsSeries = {
+    id: "p10",
+    label: "Fan 10%",
+    points: days(10).map((t, i) => ({ t, v: 90 + i })),
+  };
+
+  it("shades the area between a band edge and its partner when both are visible", async () => {
+    const withBand = await countFills([upper, lower]);
+    const withoutBand = await countFills([{ ...upper, fillTo: undefined }, lower]);
+    expect(withBand).toBeGreaterThan(withoutBand);
+  });
+
+  it("draws no band when the partner edge is hidden", async () => {
+    const hiddenPartner = await countFills([upper, { ...lower, hidden: true }]);
+    const noBand = await countFills([{ ...upper, fillTo: undefined }, { ...lower, hidden: true }]);
+    expect(hiddenPartner).toBe(noBand);
+  });
+});

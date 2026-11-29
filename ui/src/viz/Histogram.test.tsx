@@ -230,3 +230,18 @@ describe("Histogram component", () => {
     expect(tip.textContent).toContain("Share20.0%");
   });
 });
+
+describe("Histogram fitted densities", () => {
+  it("lists each extra density in the legend and skips non-finite density values", () => {
+    render(
+      <Histogram
+        values={[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]}
+        bins={5}
+        densities={[
+          { id: "student_t", label: "Student-t fit", pdf: (x) => (x > 9 ? Number.NaN : 0.1) },
+        ]}
+      />,
+    );
+    expect(screen.getByText("Student-t fit")).toBeTruthy();
+  });
+});

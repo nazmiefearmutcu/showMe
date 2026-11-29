@@ -1287,6 +1287,114 @@ def _student_t_cdf_vec(x: np.ndarray, mu: float, s: float, nu: float) -> np.ndar
     return np.array([t_cdf((float(v) - mu) / s, nu) for v in x])
 
 
+_ERFC_VEC = np.vectorize(math.erfc, otypes=[float])
+
+
+def _skew_normal_logpdf(x: np.ndarray, xi: float, omega: float, alpha: float) -> np.ndarray:
+    """Log density of the skew-normal: (2/omega) phi(z) Phi(alpha z), z = (x - xi) / omega.
+
+    log Phi is evaluated through erfc (no scipy) and floored so deep tails stay finite.
+    """
+    z = (x - xi) / omega
+    log_phi = -0.5 * z * z - 0.5 * math.log(2.0 * math.pi)
+    phi_cdf = 0.5 * _ERFC_VEC(-alpha * z / math.sqrt(2.0))
+    return math.log(2.0) - math.log(omega) + log_phi + np.log(np.maximum(phi_cdf, 1e-300))
+
+
+def _skew_normal_cdf(x: np.ndarray, xi: float, omega: float, alpha: float) -> np.ndarray:
+    """CDF by cumulative trapezoid integration of the density on a fine grid (no scipy)."""
+    lo = min(float(x.min()), xi) - 8.0 * omega
+    hi = max(float(x.max()), xi) + 8.0 * omega
+    grid = np.linspace(lo, hi, 6001)
+    pdf = np.exp(_skew_normal_logpdf(grid, xi, omega, alpha))
+    cum = np.concatenate([[0.0], np.cumsum((pdf[1:] + pdf[:-1]) / 2.0 * np.diff(grid))])
+    total = float(cum[-1])
+    if total <= 0.0 or not math.isfinite(total):
+        return np.full(x.shape, np.nan)
+    return np.interp(x, grid, cum / total)
+
+
+def _nelder_mead(f, x0: np.ndarray, steps: np.ndarray, max_iter: int = 1200, tol: float = 1e-9):
+    """Derivative-free simplex minimiser (numpy only). Returns (argmin, min value)."""
+    n = len(x0)
+    simplex = [np.asarray(x0, dtype=float)]
+    for i in range(n):
+        p = np.asarray(x0, dtype=float).copy()
+        p[i] += steps[i]
+        simplex.append(p)
+    fvals = [f(p) for p in simplex]
+    for _ in range(max_iter):
+        order = np.argsort(fvals)
+        simplex = [simplex[i] for i in order]
+        fvals = [fvals[i] for i in order]
+        spread = max(float(np.max(np.abs(p - simplex[0]))) for p in simplex[1:])
+        if spread < tol and abs(fvals[-1] - fvals[0]) < tol * (1.0 + abs(fvals[0])):
+            break
+        centroid = np.mean(simplex[:-1], axis=0)
+        xr = centroid + (centroid - simplex[-1])
+        fr = f(xr)
+        if fr < fvals[0]:
+            xe = centroid + 2.0 * (centroid - simplex[-1])
+            fe = f(xe)
+            if fe < fr:
+                simplex[-1], fvals[-1] = xe, fe
+            else:
+                simplex[-1], fvals[-1] = xr, fr
+        elif fr < fvals[-2]:
+            simplex[-1], fvals[-1] = xr, fr
+        else:
+            if fr < fvals[-1]:
+                xc = centroid + 0.5 * (xr - centroid)
+                fc = f(xc)
+                if fc <= fr:
+                    simplex[-1], fvals[-1] = xc, fc
+                    continue
+            else:
+                xc = centroid + 0.5 * (simplex[-1] - centroid)
+                fc = f(xc)
+                if fc < fvals[-1]:
+                    simplex[-1], fvals[-1] = xc, fc
+                    continue
+            simplex = [simplex[0]] + [simplex[0] + 0.5 * (p - simplex[0]) for p in simplex[1:]]
+            fvals = [fvals[0]] + [f(p) for p in simplex[1:]]
+    best = int(np.argmin(fvals))
+    return simplex[best], float(fvals[best])
+
+
+def fit_skew_normal(x: np.ndarray) -> dict[str, float]:
+    """Maximum likelihood skew-normal fit (location, scale, shape) by Nelder-Mead.
+
+    Starts from moment estimates: the sign of the sample skewness seeds the shape,
+    and the mean and sd seed location and scale. Scale is optimised on a log scale
+    so it stays positive.
+    """
+    x = np.asarray(x, dtype=float)
+    mean = float(x.mean())
+    sd = float(x.std(ddof=1))
+    m = x - mean
+    m2 = float(np.mean(m ** 2))
+    skew = float(np.mean(m ** 3) / m2 ** 1.5) if m2 > 0 else 0.0
+    alpha0 = 2.0 * math.copysign(1.0, skew) if skew != 0.0 else 0.5
+    delta0 = alpha0 / math.sqrt(1.0 + alpha0 * alpha0)
+    omega0 = sd / math.sqrt(max(1.0 - 2.0 * delta0 * delta0 / math.pi, 1e-6))
+    xi0 = mean - omega0 * delta0 * math.sqrt(2.0 / math.pi)
+
+    def nll(theta: np.ndarray) -> float:
+        xi, log_w, alpha = float(theta[0]), float(theta[1]), float(theta[2])
+        if not (math.isfinite(xi) and math.isfinite(log_w) and math.isfinite(alpha)) or abs(alpha) > 60.0:
+            return float("inf")
+        value = -float(np.sum(_skew_normal_logpdf(x, xi, math.exp(log_w), alpha)))
+        return value if math.isfinite(value) else float("inf")
+
+    best, _ = _nelder_mead(
+        nll,
+        np.array([xi0, math.log(omega0), alpha0]),
+        steps=np.array([0.1 * sd, 0.2, 0.5]),
+    )
+    xi, omega, alpha = float(best[0]), math.exp(float(best[1])), float(best[2])
+    return {"location": xi, "scale": omega, "shape": alpha}
+
+
 def distribution_fits(y: Any) -> dict[str, Any]:
     """Normal, Student-t (moments) and Laplace (MLE) fits ranked by AIC and
     BIC, each with a KS statistic. The KS p-value is asymptotic and optimistic
@@ -1327,6 +1435,10 @@ def distribution_fits(y: Any) -> dict[str, Any]:
     b = max(b_l, 1e-12)
     lap_cdf = np.where(xs < loc, 0.5 * np.exp((xs - loc) / b), 1 - 0.5 * np.exp(-(xs - loc) / b))
     add("laplace", {"loc": loc, "scale": b}, 2, -np.log(2 * b) - np.abs(xs - loc) / b, lap_cdf)
+    sn = fit_skew_normal(x)
+    add("skew_normal", dict(sn), 3,
+        _skew_normal_logpdf(xs, sn["location"], sn["scale"], sn["shape"]),
+        _skew_normal_cdf(xs, sn["location"], sn["scale"], sn["shape"]))
     specs.sort(key=lambda r: r["aic"])
     best_aic = specs[0]["name"]
     best_bic = min(specs, key=lambda r: r["bic"])["name"]

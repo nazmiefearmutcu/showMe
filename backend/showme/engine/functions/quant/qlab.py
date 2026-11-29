@@ -9,6 +9,7 @@ Modes (param ``mode``):
   cfa     trend (linear, quadratic), bootstrap interval, one-sample t-test, sample size
   book    walk a live Binance L2 ladder for a size (crypto only)
   avs     Avellaneda-Stoikov quotes from user inputs (pure model, no fetch)
+  toxicity  VPIN and PIN toxic-flow estimates on the latest Binance aggregate trades (crypto)
 
 Honesty rules: every payload carries status, as_of and sources. Missing prices
 or failed providers return a named status and null values, never zeros or
@@ -28,12 +29,15 @@ import pandas as pd
 from showme.engine.core.base_data_source import DataKind, DataRequest
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import AssetClass, Instrument
+from showme.engine.functions.screen.micro import parse_agg_trades
 from showme.engine.quantlab import cfa, factor_expr, labels, microstructure, topk
 
-MODES = ("labels", "factor", "topk", "cfa", "book", "avs")
+MODES = ("labels", "factor", "topk", "cfa", "book", "avs", "toxicity")
 MAX_UNIVERSE = 15
 FETCH_TIMEOUT_S = 10.0
 _BINANCE_DEPTH_URL = "https://api.binance.com/api/v3/depth"
+_BINANCE_AGG_TRADES_URL = "https://api.binance.com/api/v3/aggTrades"
+_TRADE_LIMIT_MAX = 1000
 _NEXT_ACTIONS = [
     "Choose a symbol the OHLCV provider covers, or retry when it is reachable.",
 ]
@@ -44,6 +48,7 @@ class _Runtime:
 
     ohlcv: Callable[[str, int, str], Awaitable[pd.DataFrame | None]] | None = None
     depth: Callable[[str], Awaitable[dict | None]] | None = None
+    trades: Callable[[str, int], Awaitable[list | None]] | None = None
 
 
 RUNTIME = _Runtime()
@@ -158,6 +163,8 @@ class QLABFunction(BaseFunction):
             data, sources = await _run_book(symbol, params)
         elif mode == "cfa":
             data, sources = await self._run_cfa(symbol, params)
+        elif mode == "toxicity":
+            data, sources = await _run_toxicity(symbol, params)
         elif mode == "labels":
             data, sources = await self._run_labels(symbol, params)
         elif mode == "factor":
@@ -364,14 +371,28 @@ class QLABFunction(BaseFunction):
         try:
             if analysis == "trend":
                 result = {"linear": cfa.linear_trend(log_close.tolist()), "quadratic": cfa.quadratic_trend(log_close.tolist())}
-            elif analysis == "bootstrap_mean":
-                result = cfa.bootstrap_interval(returns.tolist(), stat=lambda a: float(a.mean()))
+            elif analysis in ("bootstrap", "bootstrap_mean"):
+                # bootstrap_mean is kept for saved views; "bootstrap" takes the statistic choice.
+                stat_name = "mean" if analysis == "bootstrap_mean" else str(params.get("statistic") or "mean").lower()
+                result = cfa.bootstrap_interval(returns.tolist(), stat=cfa.statistic_fn(stat_name))
+                result["statistic"] = stat_name
             elif analysis == "t_test":
                 result = cfa.one_sample_t_test(returns.tolist())
             elif analysis == "permutation":
                 result = cfa.permutation_mean_test(returns.tolist())
+            elif analysis == "data_validation":
+                # Checks run on the raw closes, before any missing value is dropped.
+                raw_close = df["close"].tolist()
+                dates = [_date_label(d) for d in df.index]
+                result = cfa.data_validation(
+                    raw_close,
+                    dates=dates,
+                    min_n=_int_param(params, "min_n", 30, 3, 100000),
+                )
             else:
-                raise ValueError("analysis must be trend, bootstrap_mean, t_test, permutation or sample_size")
+                raise ValueError(
+                    "analysis must be trend, bootstrap, bootstrap_mean, t_test, permutation, data_validation or sample_size"
+                )
         except (cfa.CFAError, ValueError) as exc:
             return _envelope("cfa", "invalid_input", analysis=analysis, symbol=symbol, reason=str(exc), result=None), ["yfinance"]
         return _envelope(
@@ -458,6 +479,101 @@ async def _fetch_depth(symbol: str) -> dict | None:
         if resp.status_code != 200:
             raise RuntimeError(f"Binance depth returned HTTP {resp.status_code}")
         return resp.json()
+
+
+async def _fetch_agg_trades(symbol: str, limit: int) -> list | None:
+    """Latest Binance spot aggregate trades (keyless REST, the same endpoint MICRO's tape uses).
+
+    Returns None when Binance rejects the symbol (400); raises for any other failure so
+    an outage is never reported as "no trades".
+    """
+    if RUNTIME.trades is not None:
+        return await RUNTIME.trades(symbol, limit)
+    async with httpx.AsyncClient(timeout=FETCH_TIMEOUT_S) as client:
+        resp = await client.get(_BINANCE_AGG_TRADES_URL, params={"symbol": symbol, "limit": limit})
+        if resp.status_code == 400:
+            return None
+        if resp.status_code != 200:
+            raise RuntimeError(f"Binance aggTrades returned HTTP {resp.status_code}")
+        body = resp.json()
+        if not isinstance(body, list):
+            raise RuntimeError("Binance aggTrades returned a non-list body")
+        return body
+
+
+def _ms_iso(ms: float | None) -> str | None:
+    if ms is None:
+        return None
+    return datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc).isoformat()
+
+
+async def _run_toxicity(symbol: str, params: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """VPIN (bulk volume classification) and PIN (grid-search likelihood) on the latest trades."""
+    if not symbol:
+        return _envelope("toxicity", "needs_input", reason="Enter a crypto symbol such as BTCUSDT.", vpin=None, pin=None), []
+    try:
+        limit = _int_param(params, "trade_limit", _TRADE_LIMIT_MAX, microstructure.TOXICITY_MIN_TRADES, _TRADE_LIMIT_MAX)
+        periods = _int_param(params, "periods", 12, microstructure.TOXICITY_MIN_PERIODS, 100)
+        buckets = _int_param(params, "buckets", 20, 2, 200)
+    except ValueError as exc:
+        return _envelope("toxicity", "invalid_input", symbol=symbol, reason=str(exc), vpin=None, pin=None), []
+    try:
+        rows = await _fetch_agg_trades(symbol, limit)
+    except Exception:
+        return _envelope(
+            "toxicity", "provider_unavailable", symbol=symbol,
+            reason="Binance aggregate trades unavailable; no estimate was run.", vpin=None, pin=None,
+        ), []
+    if rows is None:
+        return _envelope(
+            "toxicity", "no_data", symbol=symbol,
+            reason="Binance returned no trades for this symbol. Crypto symbols only.", vpin=None, pin=None,
+        ), []
+    trades = parse_agg_trades(rows)
+    times = [float(t["t"]) for t in trades]
+    sample = {
+        "trades": len(trades),
+        "trade_limit": limit,
+        "window_start": _ms_iso(times[0]) if times else None,
+        "window_end": _ms_iso(times[-1]) if times else None,
+        "window_seconds": (times[-1] - times[0]) / 1000.0 if len(times) > 1 else None,
+        "periods_requested": periods,
+        "buckets_requested": buckets,
+    }
+    if len(trades) < microstructure.TOXICITY_MIN_TRADES:
+        return _envelope(
+            "toxicity", "insufficient_sample", symbol=symbol, source="binance", sample=sample,
+            reason=f"Only {len(trades)} trades in the latest window; at least "
+                   f"{microstructure.TOXICITY_MIN_TRADES} are needed.",
+            vpin=None, pin=None,
+        ), ["binance"]
+    notes: list[str] = []
+    vpin_res = None
+    pin_res = None
+    try:
+        vpin_res = microstructure.vpin(
+            [t["price"] for t in trades], [t["size"] for t in trades], buckets=buckets,
+        )
+    except microstructure.ToxicityError as exc:
+        notes.append(f"VPIN not estimated: {exc}")
+    try:
+        buys, sells = microstructure.period_counts(times, [t["side"] == "buy" for t in trades], periods)
+        pin_res = microstructure.pin(buys, sells)
+    except microstructure.ToxicityError as exc:
+        notes.append(f"PIN not estimated: {exc}")
+    status = "ok" if (vpin_res is not None or pin_res is not None) else "insufficient_sample"
+    return _envelope(
+        "toxicity",
+        status,
+        symbol=symbol,
+        source="binance",
+        sample=sample,
+        vpin=vpin_res,
+        pin=pin_res,
+        notes=notes,
+        reason=None if status == "ok" else "; ".join(notes),
+        disclaimer="Model estimates from public trades. Not trading advice.",
+    ), ["binance"]
 
 
 def _run_avs(params: dict[str, Any]) -> dict[str, Any]:

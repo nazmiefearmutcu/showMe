@@ -460,3 +460,44 @@ def test_dotcom_window_starts_on_the_nasdaq_peak() -> None:
     win = next(w for w in fc.DATED_WINDOWS if w["id"] == "dotcom_2000")
     assert win["start"] == "2000-03-10"
     assert "10 Mar 2000" in win["basis"]
+
+
+# ---------------------------------------------------------------- skew-normal fit (MLE, numpy only)
+
+
+def _skew_normal_sample(alpha: float, n: int, seed: int, xi: float = 0.01, omega: float = 0.02) -> np.ndarray:
+    rng = np.random.default_rng(seed)
+    delta = alpha / math.sqrt(1.0 + alpha * alpha)
+    z = delta * np.abs(rng.standard_normal(n)) + math.sqrt(1.0 - delta * delta) * rng.standard_normal(n)
+    return xi + omega * z
+
+
+def test_skew_normal_mle_recovers_a_known_skew() -> None:
+    x = _skew_normal_sample(alpha=4.0, n=3000, seed=31)
+    fit = fc.fit_skew_normal(x)
+    assert abs(fit["shape"] - 4.0) < 1.0
+    assert abs(fit["location"] - 0.01) < 0.003
+    assert abs(fit["scale"] - 0.02) < 0.003
+
+
+def test_skew_normal_density_and_cdf_are_consistent() -> None:
+    grid = np.linspace(-6.0, 6.0, 4001)
+    pdf = np.exp(fc._skew_normal_logpdf(grid, 0.0, 1.0, 2.0))
+    assert float(np.trapezoid(pdf, grid)) == pytest.approx(1.0, abs=1e-4)
+    cdf = fc._skew_normal_cdf(np.array([-1.0, 0.0, 1.0]), 0.0, 1.0, 2.0)
+    assert np.all(np.diff(cdf) > 0)
+    # Closed form at the location for shape 2: F(0) = 1/2 - atan(2) / pi (Owen T at zero).
+    assert float(cdf[1]) == pytest.approx(0.5 - math.atan(2.0) / math.pi, abs=0.005)
+
+
+def test_distribution_fits_rank_four_candidates_and_skew_normal_beats_normal_on_skewed_data() -> None:
+    x = _skew_normal_sample(alpha=4.0, n=2000, seed=32)
+    res = fc.distribution_fits(x)
+    names = [f["name"] for f in res["fits"]]
+    assert sorted(names) == ["laplace", "normal", "skew_normal", "student_t"]
+    by_name = {f["name"]: f for f in res["fits"]}
+    assert by_name["skew_normal"]["aic"] < by_name["normal"]["aic"]
+    assert sorted(f["rank_aic"] for f in res["fits"]) == [1, 2, 3, 4]
+    assert sorted(f["rank_bic"] for f in res["fits"]) == [1, 2, 3, 4]
+    assert res["best_aic"] in names
+    assert all(0.0 <= f["ks_statistic"] <= 1.0 for f in res["fits"])

@@ -1,4 +1,4 @@
-"""CFA-style quantitative analyses on a real series: trend test, resampling intervals, sample size.
+"""CFA-style quantitative analyses on a real series: trend test, resampling intervals, sample size, data checks.
 
 Everything here is computed on the caller's data. No synthetic populations are
 drawn (the CLT demonstrations in some curricula sample artificial exponential
@@ -143,6 +143,77 @@ def quadratic_trend(values) -> dict:
         "p_value": t_two_sided_p(t, dof),
         "n": int(n),
         "dof": int(dof),
+    }
+
+
+STATISTICS: dict[str, Callable[[np.ndarray], float]] = {
+    "mean": lambda a: float(np.mean(a)),
+    "median": lambda a: float(np.median(a)),
+}
+
+
+def statistic_fn(name: str | None) -> Callable[[np.ndarray], float]:
+    """Resolve a bootstrap statistic by name ("mean" or "median")."""
+    key = str(name or "mean").strip().lower()
+    if key not in STATISTICS:
+        raise CFAError("statistic must be mean or median")
+    return STATISTICS[key]
+
+
+def _to_float(value) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return math.nan
+
+
+def data_validation(values, dates=None, min_n: int = 30) -> dict:
+    """Quality checks on a raw series before any inference.
+
+    Counts missing (None, NaN or non-numeric) and infinite values, checks the
+    dates (when given) for duplicates and ordering, and flags a short sample.
+    Nothing is repaired or imputed: the caller sees the counts and the warnings.
+    """
+    if min_n < 3:
+        raise CFAError("min_n must be at least 3")
+    raw = [_to_float(v) for v in values]
+    n_total = len(raw)
+    n_missing = sum(1 for v in raw if math.isnan(v))
+    n_infinite = sum(1 for v in raw if math.isinf(v))
+    n_finite = n_total - n_missing - n_infinite
+    warnings: list[str] = []
+    n_duplicate_dates: int | None = None
+    dates_sorted: bool | None = None
+    if dates is not None:
+        labels = [str(d) for d in dates]
+        if len(labels) != n_total:
+            raise CFAError("dates must have the same length as values")
+        n_duplicate_dates = len(labels) - len(set(labels))
+        dates_sorted = all(a <= b for a, b in zip(labels, labels[1:]))
+        if n_duplicate_dates:
+            warnings.append(f"{n_duplicate_dates} duplicate date(s) in the series.")
+        if not dates_sorted:
+            warnings.append("Dates are not in ascending order.")
+    if n_total == 0:
+        warnings.append("The series is empty.")
+    if n_missing:
+        warnings.append(f"{n_missing} missing value(s) are excluded from every statistic.")
+    if n_infinite:
+        warnings.append(f"{n_infinite} infinite value(s) are excluded from every statistic.")
+    short = n_finite < min_n
+    if short:
+        warnings.append(f"Only {n_finite} finite observations; at least {min_n} are advised for inference.")
+    return {
+        "n_total": int(n_total),
+        "n_finite": int(n_finite),
+        "n_missing": int(n_missing),
+        "n_non_finite": int(n_infinite),
+        "n_duplicate_dates": n_duplicate_dates,
+        "dates_sorted": dates_sorted,
+        "min_n": int(min_n),
+        "short_sample": bool(short),
+        "passed": not warnings,
+        "warnings": warnings,
     }
 
 

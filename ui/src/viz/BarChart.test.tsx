@@ -327,4 +327,38 @@ describe("BarChart paint path", () => {
     const bottoms = new Set(bandRects(calls).map((r) => r.y + r.h));
     expect(bottoms.size).toBe(1);
   });
+
+  it("draws one whisker stem per bar with an interval and skips missing ends", async () => {
+    sizeHost(400, 220);
+    const { ctx, calls } = recordingContext();
+    mockCanvas(ctx);
+    renderChart({
+      mode: "grouped",
+      showValues: "never",
+      series: [
+        {
+          id: "coef",
+          label: "OLS coefficient",
+          values: [1, 2, 3],
+          interval: { low: [0.5, 1.5, null], high: [1.5, 2.5, 3.5] },
+        },
+      ],
+    });
+    await waitFor(() => expect(bandRects(calls).length).toBeGreaterThan(0));
+    // A stem is a moveTo followed by a lineTo on the same x (vertical bars). Caps are horizontal, so they are excluded.
+    const stems: { x: number; span: number }[] = [];
+    calls.forEach((c, i) => {
+      const next = calls[i + 1];
+      if (c.fn !== "moveTo" || !next || next.fn !== "lineTo") return;
+      const [x0, y0] = c.args as number[];
+      const [x1, y1] = next.args as number[];
+      if (x0 === x1 && y0 !== y1) stems.push({ x: x0, span: Math.abs(y1 - y0) });
+    });
+    // Category 2 has no high end, so only two bars get a whisker.
+    expect(stems).toHaveLength(2);
+    for (const stem of stems) {
+      expect(Number.isFinite(stem.x)).toBe(true);
+      expect(stem.span).toBeGreaterThan(0);
+    }
+  });
 });
