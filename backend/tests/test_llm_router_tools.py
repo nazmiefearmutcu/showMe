@@ -14,6 +14,7 @@ from types import SimpleNamespace as NS
 import pytest
 
 import showme.engine.agents.llm_router as router_mod
+from showme import llm
 from showme.engine.agents.llm_router import LLMRequest, LLMRouter, LLMToolResult
 
 TOOL = {
@@ -100,7 +101,9 @@ def test_anthropic_tool_call_is_parsed_and_priced(home, monkeypatch):
         "input_schema": TOOL["input_schema"],
     }]
     assert result.cost_usd > 0 and router.spent_today == pytest.approx(before + result.cost_usd)
-    assert list(home.rglob("llm_calls.jsonl")), "the call is written to the spend ledger"
+    # Spend goes to the one shared ledger (llm_costs.json); the legacy llm_calls.jsonl is read-only.
+    assert llm.default_ledger_path().is_file(), "the call is written to the shared spend ledger"
+    assert not list(home.rglob("llm_calls.jsonl"))
 
 
 def test_openai_tool_calls_keep_only_object_arguments(home, monkeypatch):
