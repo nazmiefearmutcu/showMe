@@ -649,6 +649,10 @@ class OSAFunction(BaseFunction):
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
         # T10 (honesty): OSA never invents a spot, a strike/expiry template or a
         # vol. Missing inputs return an explicit needs_input state.
+        if str(params.get("view") or "strategy") == "straddle_sim":
+            from showme.engine.functions.derivative.osa_straddle import straddle_sim_view
+
+            return await straddle_sim_view(instrument, params)
         legs = params.get("legs") or []
         if not isinstance(legs, list) or not legs:
             return _osa_needs_input(
