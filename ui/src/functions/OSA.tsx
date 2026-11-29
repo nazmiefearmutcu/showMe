@@ -36,6 +36,16 @@ import { useFunction } from "@/lib/useFunction";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentNumber, usePersistentString } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
+import { OsaRibbon } from "./OSA-ribbon";
+import {
+  buildTemplateLegs,
+  deleteStrategy,
+  maxTargetDays,
+  readLibrary,
+  saveStrategy,
+  type OsaAnalytics,
+  type SavedStrategy,
+} from "./OSA-model";
 
 /* ── model types ───────────────────────────────────────────────────── */
 
@@ -94,6 +104,22 @@ interface OsaData {
   curve?: OsaCurvePoint[];
   pnl_curve?: OsaCurvePoint[];
   summary?: OsaSummary;
+  analytics?: OsaAnalytics;
+}
+
+/** The target-day slider's stored value: a whole day count, or null for "off". */
+const TARGET_DAYS_KEY = "showme.osa.target_days";
+
+function readStoredTargetDays(): number | null {
+  if (typeof localStorage === "undefined") return null;
+  try {
+    const raw = localStorage.getItem(TARGET_DAYS_KEY);
+    if (raw == null || raw.trim() === "") return null;
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : null;
+  } catch {
+    return null;
+  }
 }
 
 interface PayoffRow {
@@ -256,11 +282,28 @@ export function OSAPane({ code }: FunctionPaneProps) {
   const [rate, setRate] = usePersistentNumber("showme.osa.rate", 4.5); // percent
   const [divPct, setDivPct] = usePersistentNumber("showme.osa.div", 0); // percent
   const [preset, setPreset] = useState<string>(() => readStoredPreset(PRESET_KEY));
+  // Template inputs (user-entered; blank width means no strikes are filled).
+  const [templateWidth, setTemplateWidth] = usePersistentString("showme.osa.width", "");
+  const [templateShift, setTemplateShift] = usePersistentString("showme.osa.shift", "0");
+  const [templateLots, setTemplateLots] = usePersistentNumber("showme.osa.lots", 1);
+  const [targetDays, setTargetDays] = useState<number | null>(() => readStoredTargetDays());
+  const [library, setLibrary] = useState<SavedStrategy[]>(() => readLibrary());
+  const [libraryName, setLibraryName] = useState("");
+  const [libraryMsg, setLibraryMsg] = useState<string | null>(null);
+
+  const templateInput = {
+    spot: positiveOrNull(spot),
+    width: positiveOrNull(templateWidth),
+    shift: Number.isFinite(Number(templateShift)) && templateShift.trim() !== "" ? Number(templateShift) : 0,
+    lots: Math.max(1, Math.round(templateLots)),
+  };
 
   const applyPreset = (id: string) => {
     const found = PRESETS.find((p) => p.id === id);
     if (!found) return;
-    setLegs(found.legs.map((l) => ({ ...l })));
+    // Strikes come from the entered spot, width and shift; expiry and vol stay blank.
+    const built = buildTemplateLegs(id, templateInput);
+    setLegs(built ?? found.legs.map((l) => ({ ...l })));
     setPreset(id);
     try {
       localStorage.setItem(PRESET_KEY, id);
@@ -305,6 +348,8 @@ export function OSAPane({ code }: FunctionPaneProps) {
       div_yield: divPct / 100,
       strategy: presetLabel,
       legs: legs.map((l) => ({ ...l })),
+      // The target-day curve is requested only when the user turns the slider on.
+      ...(targetDays != null ? { target_days: targetDays } : {}),
     },
   });
 
@@ -325,6 +370,53 @@ export function OSAPane({ code }: FunctionPaneProps) {
   const maxLoss = num(summary?.max_loss_visible);
   const gainState = summary?.max_gain_state;
   const lossState = summary?.max_loss_state;
+  const analytics = isOk ? payload?.analytics : undefined;
+  const targetCurve = analytics?.target_day?.curve ?? null;
+  const firstExpiry = legs.reduce<number | null>(
+    (m, l) => (l.expiry == null ? m : m == null ? l.expiry : Math.min(m, l.expiry)),
+    null,
+  );
+  const maxDays = maxTargetDays(firstExpiry);
+  const targetReason = analytics?.target_day?.reason ?? null;
+
+  const saveLibrary = () => {
+    const result = saveStrategy(
+      library,
+      libraryName,
+      legs.map((l) => ({ ...l })),
+      preset,
+    );
+    setLibrary(result.items);
+    setLibraryMsg(result.error ?? (result.persisted ? `Saved "${libraryName.trim()}" in this browser.` : null));
+    if (result.error == null) setLibraryName("");
+  };
+
+  const loadLibrary = (item: SavedStrategy) => {
+    setLegs(item.legs.map((l) => ({ ...l })));
+    setPreset(PRESET_IDS.includes(item.preset) ? item.preset : "custom");
+    setLibraryMsg(`Loaded "${item.name}".`);
+  };
+
+  const removeLibrary = (name: string) => {
+    const result = deleteStrategy(library, name);
+    setLibrary(result.items);
+    // A failed write means the entry returns on reload: say so rather than claim a delete.
+    setLibraryMsg(
+      result.persisted
+        ? `Deleted "${name}".`
+        : `Deleted "${name}" for this session only; browser storage is unavailable, so it may return on reload.`,
+    );
+  };
+
+  const setTarget = (days: number | null) => {
+    setTargetDays(days);
+    try {
+      if (days == null) localStorage.removeItem(TARGET_DAYS_KEY);
+      else localStorage.setItem(TARGET_DAYS_KEY, String(days));
+    } catch {
+      /* session-only */
+    }
+  };
 
   const profileRows = useMemo(
     () =>
@@ -466,7 +558,20 @@ export function OSAPane({ code }: FunctionPaneProps) {
         </section>
 
         {/* primary visual — expiration P&L profile */}
-        <PayoffChart curve={curve} breakevens={breakevens} spot={shownSpot} />
+        <TargetDayControl
+          days={targetDays}
+          maxDays={maxDays}
+          onChange={setTarget}
+          reason={targetReason}
+          requested={targetDays != null}
+        />
+        <PayoffChart
+          curve={curve}
+          breakevens={breakevens}
+          spot={shownSpot}
+          targetCurve={targetCurve}
+        />
+        {analytics && <OsaRibbon analytics={analytics} netDebit={netDebit} />}
       </div>
     </PaneState>
 
@@ -619,6 +724,102 @@ export function OSAPane({ code }: FunctionPaneProps) {
           />
         </section>
 
+        {/* templates (width / shift / lots from the entered spot) and the local library */}
+        <section aria-label="Templates and strategy library" style={assumptionRowStyle}>
+          <Field
+            label="Width"
+            type="text"
+            inputMode="decimal"
+            value={templateWidth}
+            width={92}
+            aria-label="Strike width in price units"
+            onChange={(e) => setTemplateWidth(e.target.value)}
+          />
+          <Field
+            label="Shift"
+            type="text"
+            inputMode="decimal"
+            value={templateShift}
+            width={92}
+            aria-label="Anchor shift from spot in price units"
+            onChange={(e) => setTemplateShift(e.target.value)}
+          />
+          <NumField
+            label="Lots"
+            value={Math.max(1, Math.round(templateLots))}
+            min={1}
+            step={1}
+            width={72}
+            ariaLabel="Lots per leg"
+            onChange={(v) => setTemplateLots(Math.max(1, Math.round(v)))}
+          />
+          <button
+            type="button"
+            className="btn btn--ghost"
+            disabled={preset === "custom" || spot == null || templateInput.width == null}
+            title={
+              spot == null
+                ? "Enter a spot price first"
+                : templateInput.width == null
+                  ? "Enter a strike width first"
+                  : "Refill the strikes of the current template from spot, width and shift"
+            }
+            onClick={() => applyPreset(preset)}
+          >
+            Refill strikes
+          </button>
+        </section>
+        <section aria-label="Strategy library" style={libraryStyle}>
+          <div style={libraryRowStyle}>
+            <Field
+              label="Strategy name"
+              type="text"
+              value={libraryName}
+              width={180}
+              aria-label="Name for the strategy to save"
+              onChange={(e) => setLibraryName(e.target.value)}
+            />
+            <button type="button" className="btn btn--ghost" onClick={saveLibrary} disabled={legs.length === 0}>
+              Save strategy
+            </button>
+            <span className="u-text-mute" style={noteTextStyle}>
+              saved in this browser only (local storage)
+            </span>
+          </div>
+          {library.length > 0 && (
+            <ul aria-label="Saved strategies" style={libraryListStyle}>
+              {library.map((item) => (
+                <li key={item.name} style={libraryItemStyle}>
+                  <button
+                    type="button"
+                    className="btn btn--ghost"
+                    onClick={() => loadLibrary(item)}
+                    aria-label={`Load ${item.name}`}
+                  >
+                    {item.name}
+                  </button>
+                  <span className="u-text-mute" style={noteTextStyle}>
+                    {item.legs.length} leg{item.legs.length === 1 ? "" : "s"}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn--ghost"
+                    onClick={() => removeLibrary(item.name)}
+                    aria-label={`Delete ${item.name}`}
+                  >
+                    Delete
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {libraryMsg && (
+            <span role="status" className="u-text-mute" style={noteTextStyle}>
+              {libraryMsg}
+            </span>
+          )}
+        </section>
+
         {/* secondary table — expiry P&L at the decision-relevant prices */}
         {isOk && (
           <section aria-label="Expiry P&L at key prices" style={tableWrapStyle}>
@@ -710,10 +911,12 @@ function PayoffChart({
   curve,
   breakevens,
   spot,
+  targetCurve,
 }: {
   curve: OsaCurvePoint[];
   breakevens: number[];
   spot: number | null;
+  targetCurve: Array<{ spot: number; pnl: number }> | null;
 }) {
   const geom = useMemo(() => {
     const xs: number[] = [];
@@ -726,9 +929,14 @@ function PayoffChart({
       pnl.push(y);
     }
     if (xs.length < 2) return null;
+    const targetPts = (targetCurve ?? []).flatMap((p) => {
+      const x = num(p.spot);
+      const y = num(p.pnl);
+      return x == null || y == null ? [] : [{ x, y }];
+    });
     let lo = 0;
     let hi = 0;
-    for (const v of pnl) {
+    for (const v of [...pnl, ...targetPts.map((p) => p.y)]) {
       if (v < lo) lo = v;
       if (v > hi) hi = v;
     }
@@ -737,14 +945,27 @@ function PayoffChart({
     const xMax = xs[xs.length - 1];
     const xSpan = xMax - xMin || 1;
     const plotH = CHART_H - CHART_PAD_TOP - CHART_PAD_BOTTOM;
-    const px = (x: number) =>
-      CHART_PAD_X + ((x - xMin) / xSpan) * (CHART_W - 2 * CHART_PAD_X);
+    const px = (x: number) => CHART_PAD_X + ((x - xMin) / xSpan) * (CHART_W - 2 * CHART_PAD_X);
     const py = (v: number) => CHART_PAD_TOP + (1 - (v - lo) / span) * plotH;
+    const zeroY = py(0);
     const path = pnl
       .map((v, i) => `${i === 0 ? "M" : "L"}${px(xs[i]).toFixed(1)},${py(v).toFixed(1)}`)
       .join(" ");
-    return { px, py, path, xMin, xMax, zeroY: py(0) };
-  }, [curve]);
+    // Profit / loss fills: the curve clamped to one side of the zero line, closed on it.
+    const fill = (clamp: (v: number) => number) =>
+      `M${px(xs[0]).toFixed(1)},${zeroY.toFixed(1)} ` +
+      xs.map((x, i) => `L${px(x).toFixed(1)},${py(clamp(pnl[i])).toFixed(1)}`).join(" ") +
+      ` L${px(xs[xs.length - 1]).toFixed(1)},${zeroY.toFixed(1)} Z`;
+    const profitPath = fill((v) => Math.max(v, 0));
+    const lossPath = fill((v) => Math.min(v, 0));
+    const targetPath =
+      targetPts.length >= 2
+        ? targetPts
+            .map((p, i) => `${i === 0 ? "M" : "L"}${px(p.x).toFixed(1)},${py(p.y).toFixed(1)}`)
+            .join(" ")
+        : null;
+    return { px, py, path, profitPath, lossPath, targetPath, xMin, xMax, zeroY };
+  }, [curve, targetCurve]);
 
   if (!geom) {
     return (
@@ -759,16 +980,19 @@ function PayoffChart({
   return (
     <section style={chartCardStyle} aria-label="Expiration payoff chart">
       <span className="u-text-mute" style={noteTextStyle}>
-        Expiration P&amp;L · visible grid
+        Expiration P&amp;L (solid) · target day (dashed, model) · visible grid
       </span>
       <svg
         width="100%"
         height={CHART_H}
         viewBox={`0 0 ${CHART_W} ${CHART_H}`}
         role="img"
-        aria-label={`Expiration P&L from spot ${fmtNum(geom.xMin)} to ${fmtNum(geom.xMax)} with ${breakevens.length} breakeven marker${breakevens.length === 1 ? "" : "s"}`}
+        aria-label={`Expiration P&L from spot ${fmtNum(geom.xMin)} to ${fmtNum(geom.xMax)} with ${breakevens.length} breakeven marker${breakevens.length === 1 ? "" : "s"}${geom.targetPath ? ", target-day curve" : ""}`}
         preserveAspectRatio="none"
       >
+        {/* profit / loss area fills, tokens only */}
+        <path d={geom.profitPath} fill="var(--positive)" fillOpacity={0.15} stroke="none" />
+        <path d={geom.lossPath} fill="var(--negative)" fillOpacity={0.15} stroke="none" />
         {/* zero P&L line — structural reference */}
         <line
           x1={CHART_PAD_X}
@@ -778,7 +1002,17 @@ function PayoffChart({
           stroke="var(--border-strong)"
           strokeWidth={1}
         />
-        {/* P&L at expiry — the only data series */}
+        {/* target-day P&L, dashed */}
+        {geom.targetPath && (
+          <path
+            d={geom.targetPath}
+            fill="none"
+            stroke="var(--warning, var(--accent))"
+            strokeWidth={1.25}
+            strokeDasharray="4 3"
+          />
+        )}
+        {/* P&L at expiry — the solid series */}
         <path d={geom.path} fill="none" stroke="var(--accent-2, var(--accent))" strokeWidth={1.5} />
         {/* breakeven markers, in-line on the zero line */}
         {breakevens.map((b) => (
@@ -826,6 +1060,67 @@ function PayoffChart({
         </text>
       </svg>
     </section>
+  );
+}
+
+/**
+ * Target-day slider (T+N). Off by default: the target curve is requested only
+ * when the user turns it on. The range runs from 0 to the first expiry in days.
+ */
+function TargetDayControl({
+  days,
+  maxDays,
+  onChange,
+  reason,
+  requested,
+}: {
+  days: number | null;
+  maxDays: number | null;
+  onChange: (days: number | null) => void;
+  reason: string | null;
+  requested: boolean;
+}) {
+  if (maxDays == null) {
+    return (
+      <div className="u-text-mute" style={noteTextStyle}>
+        Target day: enter each leg expiry to set the T+N range.
+      </div>
+    );
+  }
+  const value = days == null ? 0 : Math.min(days, maxDays);
+  return (
+    <div style={targetRowStyle}>
+      <span className="u-text-mute" style={noteTextStyle}>
+        TARGET DAY
+      </span>
+      <input
+        type="range"
+        min={0}
+        max={maxDays}
+        step={1}
+        value={value}
+        disabled={!requested}
+        aria-label="Target day offset in days"
+        aria-valuetext={`T plus ${value} days`}
+        onChange={(e) => onChange(Number(e.target.value))}
+        style={{ flex: 1, minWidth: 120 }}
+      />
+      <span style={targetValueStyle}>{requested ? `T+${value}d of ${maxDays}` : "off"}</span>
+      {requested ? (
+        <button type="button" className="btn btn--ghost" onClick={() => onChange(null)}>
+          Off
+        </button>
+      ) : (
+        <button type="button" className="btn btn--ghost" onClick={() => onChange(0)}>
+          On
+        </button>
+      )}
+      {requested && reason && (
+        <span className="u-text-mute" style={noteTextStyle}>
+          {reason}
+        </span>
+      )}
+    </div>
   );
 }
 
@@ -1144,6 +1439,37 @@ const editorFootStyle: CSSProperties = {
 };
 
 const tableWrapStyle: CSSProperties = { minWidth: 0 };
+
+const targetRowStyle: CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  flexWrap: "wrap",
+  gap: 8,
+};
+
+const targetValueStyle: CSSProperties = {
+  fontFamily: "var(--font-mono)",
+  fontVariantNumeric: "tabular-nums",
+  fontSize: "var(--font-size-sm)",
+  color: "var(--text-primary)",
+  minWidth: 96,
+  textAlign: "right",
+};
+
+const libraryStyle: CSSProperties = { display: "flex", flexDirection: "column", gap: 6, minWidth: 0 };
+
+const libraryRowStyle: CSSProperties = { display: "flex", alignItems: "flex-end", flexWrap: "wrap", gap: 10 };
+
+const libraryListStyle: CSSProperties = {
+  listStyle: "none",
+  margin: 0,
+  padding: 0,
+  display: "flex",
+  flexWrap: "wrap",
+  gap: 8,
+};
+
+const libraryItemStyle: CSSProperties = { display: "inline-flex", alignItems: "center", gap: 6 };
 
 const tableHeadStyle: CSSProperties = {
   display: "flex",

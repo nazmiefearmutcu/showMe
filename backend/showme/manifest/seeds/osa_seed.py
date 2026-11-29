@@ -204,8 +204,9 @@ def osa() -> FunctionManifest:
             ],
         ),
         methodology=(
-            "OSA prices each leg under the chosen model (BSM / Black76 / "
-            "Bachelier), then sums the leg-level premiums and Greeks "
+            "OSA prices each leg under Black-Scholes-Merton with its own IV "
+            "(entered, or solved from a market price), then sums the leg-level "
+            "premiums and per-share Greeks "
             "weighted by side (+1 for long, -1 for short) × quantity. "
             "The payoff at expiry is built by sampling underlying values "
             "across the chosen multiplier band of spot, computing the "

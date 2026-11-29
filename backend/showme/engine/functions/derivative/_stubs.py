@@ -12,6 +12,7 @@ import numpy as np
 from showme.engine.core.base_data_source import DataKind, DataRequest
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import AssetClass, Instrument
+from showme.engine.functions.derivative import osa as osa_helpers
 from showme.engine.functions.derivative.ovme import _bs_price
 from showme.engine.services.vol_surface import build_surface_analytics
 
@@ -528,6 +529,115 @@ def _osa_needs_input(
     )
 
 
+def _osa_analytics(
+    *,
+    S: float,
+    r: float,
+    q: float,
+    spots: list[float],
+    pnls: list[float],
+    step: float,
+    t_eval: float,
+    fv_debit: float,
+    net_debit: float,
+    leg_terms: list[tuple[float, float, float, str, float, float]],
+    initial_premiums: list[dict[str, Any]],
+    target_days: Any,
+) -> dict[str, Any]:
+    """Ribbon analytics for the strategy: Greeks, POP, margin, target-day curve.
+
+    Every field is a model output with its method named. A value that cannot be
+    computed honestly is None and carries a reason; nothing is zero-filled.
+    """
+    as_of = datetime.now(timezone.utc).isoformat()
+    breakevens = osa_helpers.zero_crossings(spots, pnls)
+    loss_state = _osa_extreme_state(pnls, step, want_max=False)
+    gain_state = _osa_extreme_state(pnls, step, want_max=True)
+
+    def expiry_pnl(x: float) -> float:
+        total = 0.0
+        for strike, qty, t_leg, opt_type, vol_leg, q_leg in leg_terms:
+            if t_leg <= t_eval + 1e-12:
+                value = max(x - strike, 0.0) if opt_type == "CALL" else max(strike - x, 0.0)
+            else:
+                value = _bs_price(x, strike, t_leg - t_eval, r, vol_leg, q_leg, opt_type == "CALL")["price"]
+            total += qty * value
+        return total - fv_debit
+
+    sigma = osa_helpers.weighted_vol(initial_premiums)
+    pop = None
+    pop_reason = None
+    if sigma is None:
+        pop_reason = "no finite leg vol to build the lognormal distribution"
+    else:
+        pop = osa_helpers.probability_of_profit(
+            S, breakevens, expiry_pnl, sigma=sigma, horizon_years=t_eval, rate=r, div_yield=q,
+        )
+        if pop is None:
+            pop_reason = "probability could not be evaluated for these inputs"
+
+    greeks = osa_helpers.net_greeks(initial_premiums, S, r, q)
+    max_loss = min(pnls) if pnls else None
+    margin = osa_helpers.margin_estimate(
+        initial_premiums,
+        net_debit=net_debit,
+        max_loss=max_loss,
+        max_loss_bounded=loss_state == "bounded",
+    )
+
+    target_days_value, target_reason = osa_helpers.parse_target_days(target_days, t_eval)
+    target_curve: list[dict[str, float]] | None = None
+    if target_days_value is not None:
+        target_leg_terms = [
+            (strike, qty, t_leg, opt_type, vol_leg)
+            for strike, qty, t_leg, opt_type, vol_leg, _q in leg_terms
+        ]
+        target_values = osa_helpers.target_day_curve(
+            spots,
+            target_leg_terms,
+            days_ahead=target_days_value,
+            net_debit=net_debit,
+            rate=r,
+            div_yield=q,
+        )
+        target_curve = [{"spot": s, "pnl": v} for s, v in zip(spots, target_values)]
+
+    return {
+        "as_of": as_of,
+        "source": "black_scholes_formula",
+        "pricing": "Black-Scholes-Merton at the spot used, per-leg IV; per share (x100 for one listed contract)",
+        "breakevens": breakevens,
+        "max_gain": {
+            "value": max(pnls) if pnls else None,
+            "state": gain_state,
+        },
+        "max_loss": {
+            "value": max_loss,
+            "state": loss_state,
+        },
+        "net_premium": net_debit,
+        "greeks": greeks,
+        "greeks_units": "per share; theta per day; vega per vol point",
+        "pop": {
+            "value": pop,
+            "sigma": sigma,
+            "reason": pop_reason,
+            "method": (
+                "risk-neutral lognormal probability that expiry P&L is positive; "
+                "sigma = quantity-weighted average leg IV"
+            ),
+        },
+        "margin": margin,
+        "target_day": {
+            "days": target_days_value,
+            "reason": target_reason or None,
+            "curve": target_curve,
+            "method": "each leg marked by Black-Scholes at its remaining time; expired legs at intrinsic",
+        },
+        "contract_multiplier": osa_helpers.CONTRACT_MULTIPLIER,
+    }
+
+
 @FunctionRegistry.register
 class OSAFunction(BaseFunction):
     """OSA — Option Strategy Analysis."""
@@ -688,9 +798,18 @@ class OSAFunction(BaseFunction):
                 "fv_debit": fv_debit,
             })
         pnls = [row["pnl"] for row in pnl_curve]
+        analytics = _osa_analytics(
+            S=S, r=r, q=q, spots=spots, pnls=pnls, step=step, t_eval=t_eval,
+            fv_debit=fv_debit, net_debit=net_debit, leg_terms=leg_terms,
+            initial_premiums=initial_premiums, target_days=params.get("target_days"),
+        )
         return FunctionResult(code=self.code, instrument=instrument,
                               data={
                                   "status": "ok",
+                                  "analytics": analytics,
+                                  # Seed card keys (aggregate_delta etc.): per-share sums, same
+                                  # source as analytics.greeks, None where a leg cannot be priced.
+                                  "aggregate_greeks": analytics["greeks"],
                                   "underlying": underlying,
                                   "spot": S,
                                   "spot_source": spot_source,
