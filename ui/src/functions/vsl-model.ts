@@ -48,7 +48,12 @@ export interface VslRoute {
   vessels: number;
   moving: number;
   avg_speed_kn: number | null;
+  /** Null unless both port ends are known; the AIS feed has no origin, so this is null today. */
   progress: number | null;
+  /** Port the self-reported destination resolves to (UN/LOCODE file installed); null otherwise. */
+  destination_port?: VslPort | null;
+  /** MMSI of one vessel bound for this destination, used by the row action. */
+  first_mmsi?: number | null;
 }
 
 export interface VslPort {
@@ -58,6 +63,10 @@ export interface VslPort {
   lon: number;
   class?: string | null;
   type?: string | null;
+  /** UN/LOCODE, present only for rows from the installed catalogue. */
+  locode?: string | null;
+  country?: string | null;
+  status?: string | null;
 }
 
 export interface VslTrackPoint {
@@ -85,6 +94,10 @@ export interface VslPayload {
   status: string;
   reason?: string | null;
   as_of?: string | null;
+  /** Area view: the window of the local store that was searched. */
+  store_window?: { hours: number; from_utc: string; to_utc: string } | null;
+  /** Area view: the newest stored position and its age; both null for an empty store. */
+  cache?: { newest_stored_utc: string | null; age_min: number | null } | null;
   vessels?: VslVessel[];
   not_found?: string[];
   rejected?: string[];

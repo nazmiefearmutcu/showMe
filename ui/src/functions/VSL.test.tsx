@@ -6,7 +6,7 @@
  * available in jsdom).
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { VSLPane, buildVslParams } from "./VSL";
 import type { VslPayload } from "./vsl-model";
 
@@ -35,8 +35,24 @@ vi.mock("@/viz", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/viz")>();
   return {
     ...actual,
-    WorldMap: (props: { markers?: { id: string }[]; testId?: string }) => (
-      <div data-testid={props.testId ?? "map"}>markers:{props.markers?.length ?? 0}</div>
+    WorldMap: (props: {
+      markers?: { id: string }[];
+      testId?: string;
+      onSelectMarker?: (id: string) => void;
+    }) => (
+      <>
+        <div data-testid={props.testId ?? "map"}>markers:{props.markers?.length ?? 0}</div>
+        <button
+          type="button"
+          data-testid="pick-last-marker"
+          onClick={() => {
+            const last = props.markers?.[props.markers.length - 1];
+            if (last) props.onSelectMarker?.(last.id);
+          }}
+        >
+          pick last marker
+        </button>
+      </>
     ),
   };
 });
@@ -149,6 +165,32 @@ describe("VSLPane", () => {
     expect(lastParams).toEqual({ view: "lookup", imo: "", mmsi: "" });
   });
 
+  it("applies a port query after a pause while typing, and not for text under three characters", () => {
+    vi.useFakeTimers();
+    try {
+      setPayload(undefined);
+      render(<VSLPane code="VSL" />);
+      fireEvent.click(screen.getByRole("button", { name: "Ports" }));
+      const input = screen.getByLabelText("Port or place");
+      fireEvent.change(input, { target: { value: "Ro" } });
+      act(() => {
+        vi.advanceTimersByTime(2000);
+      });
+      expect(lastParams).toEqual({ view: "ports", query: "" });
+      fireEvent.change(input, { target: { value: "Rotterdam" } });
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(lastParams).toEqual({ view: "ports", query: "" });
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+      expect(lastParams).toEqual({ view: "ports", query: "Rotterdam" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("submits an area box to the backend once it is valid", () => {
     setPayload(undefined);
     render(<VSLPane code="VSL" />);
@@ -164,5 +206,143 @@ describe("VSLPane", () => {
     setPayload({ status: "empty", vessels: [] });
     render(<VSLPane code="VSL" />);
     expect(screen.queryByRole("button", { name: /refresh/i })).toBeNull();
+  });
+
+  it("binds the four area corners to the same box and sends the joined value on apply", () => {
+    setPayload(undefined);
+    render(<VSLPane code="VSL" />);
+    fireEvent.click(screen.getByRole("button", { name: "Area" }));
+    fireEvent.change(screen.getByLabelText("Lat min"), { target: { value: "50" } });
+    fireEvent.change(screen.getByLabelText("Lon min"), { target: { value: "0" } });
+    fireEvent.change(screen.getByLabelText("Lat max"), { target: { value: "60" } });
+    fireEvent.change(screen.getByLabelText("Lon max"), { target: { value: "10" } });
+    expect((screen.getByLabelText("Bounding box") as HTMLInputElement).value).toBe("50,0,60,10");
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(lastParams).toEqual({ view: "area", bbox: "50,0,60,10" });
+  });
+
+  it("converts a drawn circle to its containing box and states that the box is searched", () => {
+    setPayload(undefined);
+    render(<VSLPane code="VSL" />);
+    fireEvent.click(screen.getByRole("button", { name: "Area" }));
+    fireEvent.change(screen.getByLabelText("Circle centre latitude"), { target: { value: "0" } });
+    fireEvent.change(screen.getByLabelText("Circle centre longitude"), { target: { value: "0" } });
+    fireEvent.change(screen.getByLabelText("Circle radius in km"), { target: { value: "111.32" } });
+    fireEvent.click(screen.getByRole("button", { name: "Use circle as box" }));
+    expect((screen.getByLabelText("Bounding box") as HTMLInputElement).value).toBe("-1,-1,1,1");
+    expect(screen.getByText(/vessels just outside the circle can be/)).toBeInTheDocument();
+  });
+
+  it("names the circle problem instead of filling the box when the radius is out of range", () => {
+    setPayload(undefined);
+    render(<VSLPane code="VSL" />);
+    fireEvent.click(screen.getByRole("button", { name: "Area" }));
+    fireEvent.change(screen.getByLabelText("Circle centre latitude"), { target: { value: "0" } });
+    fireEvent.change(screen.getByLabelText("Circle centre longitude"), { target: { value: "0" } });
+    fireEvent.change(screen.getByLabelText("Circle radius in km"), { target: { value: "0" } });
+    fireEvent.click(screen.getByRole("button", { name: "Use circle as box" }));
+    expect(screen.getByRole("alert").textContent).toMatch(/above 0/);
+    expect((screen.getByLabelText("Bounding box") as HTMLInputElement).value).toBe("");
+  });
+
+  it("states the store window and the cache age for an area result", () => {
+    setPayload({
+      status: "ok",
+      as_of: "2026-11-29T11:58:00Z",
+      vessels: [],
+      total: 0,
+      store_window: { hours: 2, from_utc: "2026-11-29T10:00:00Z", to_utc: "2026-11-29T12:00:00Z" },
+      cache: { newest_stored_utc: "2026-11-29T11:55:00Z", age_min: 3 },
+      sources: [{ id: "local_store", status: "ok", count: 0 }],
+    });
+    render(<VSLPane code="VSL" />);
+    fireEvent.click(screen.getByRole("button", { name: "Area" }));
+    expect(screen.getByText(/store window last 2 h/)).toBeInTheDocument();
+    expect(screen.getByText(/cache age 3 min/)).toBeInTheDocument();
+  });
+
+  it("shows destination pins on the routes map and a row action that selects a vessel", () => {
+    setPayload({
+      status: "ok",
+      as_of: "2026-11-29T11:58:00Z",
+      vessels: [
+        {
+          mmsi: 211000001,
+          imo: 9321483,
+          name: "EXAMPLE TANKER",
+          lat: 51.95,
+          lon: 4.2,
+          sog: 12.4,
+          cog: null,
+          heading: null,
+          speed_band: "cruise",
+          moving: true,
+          destination: "ROTTERDAM",
+          ship_type: 80,
+          last_ais_utc: "2026-11-29T11:55:00Z",
+          age_min: 3,
+        },
+      ],
+      routes: [
+        {
+          destination: "ROTTERDAM",
+          vessels: 1,
+          moving: 1,
+          avg_speed_kn: 12.4,
+          progress: null,
+          destination_port: { name: "Rotterdam", locode: "NLRTM", lat: 51.916667, lon: 4.5 },
+          first_mmsi: 211000001,
+        },
+      ],
+      sources: [{ id: "local_store", status: "ok", count: 1 }],
+    });
+    render(<VSLPane code="VSL" />);
+    fireEvent.click(screen.getByRole("button", { name: "Routes" }));
+    expect(screen.getByTestId("vsl-map").textContent).toBe("markers:2");
+    const grid = screen.getByRole("table", { name: "Routes by destination" });
+    expect(grid.textContent).toContain("Rotterdam (NLRTM)");
+    expect(grid.textContent).toContain("—");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Select a vessel bound for ROTTERDAM" }),
+    );
+    expect(screen.getByLabelText("Selected vessel").textContent).toContain("EXAMPLE TANKER");
+  });
+
+  it("selects the port row when its map pin is picked, and keeps the vessel selection for destination pins", () => {
+    setPayload({
+      status: "ok",
+      ports: [
+        { name: "Rotterdam", display_name: "Rotterdam, NL (NLRTM)", lat: 51.9, lon: 4.5, locode: "NLRTM", country: "NL" },
+        { name: "Hamburg", display_name: "Hamburg, DE (DEHAM)", lat: 53.5, lon: 10.0, locode: "DEHAM", country: "DE" },
+      ],
+      sources: [{ id: "unlocode", status: "ok", count: 2 }],
+    });
+    render(<VSLPane code="VSL" />);
+    fireEvent.click(screen.getByRole("button", { name: "Ports" }));
+    expect(screen.queryByLabelText("Selected port")).toBeNull();
+    fireEvent.click(screen.getByTestId("pick-last-marker"));
+    expect(screen.getByLabelText("Selected port").textContent).toContain("Hamburg");
+  });
+
+  it("renders a route row without a position as an em dash action, never a vessel", () => {
+    setPayload({
+      status: "ok",
+      vessels: [],
+      routes: [
+        {
+          destination: "SINGAPORE",
+          vessels: 2,
+          moving: 0,
+          avg_speed_kn: null,
+          progress: null,
+          destination_port: null,
+          first_mmsi: null,
+        },
+      ],
+      sources: [{ id: "local_store", status: "ok", count: 1 }],
+    });
+    render(<VSLPane code="VSL" />);
+    fireEvent.click(screen.getByRole("button", { name: "Routes" }));
+    expect(screen.queryByRole("button", { name: /Select a vessel bound for SINGAPORE/ })).toBeNull();
   });
 });

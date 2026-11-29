@@ -5,10 +5,14 @@ One handler, six views selected by ``view``:
 * ``fleet``: one bounded AISStream session (cached 60 s) writes positions to the local store;
   the fleet is the latest position per vessel seen in the last two hours.
 * ``lookup``: IMO and/or MMSI lookup against the store (repeat lookups cost nothing).
-* ``area``: bounding-box search against the store; no extra connection.
+* ``area``: bounding-box search against the store; no extra connection. The result states the
+  store window and the cache age (age of the newest stored position).
 * ``track``: locally recorded positions for one MMSI; history starts at the first fix kept.
-* ``ports``: OpenStreetMap Nominatim place search (a geocoder, not a UN/LOCODE catalogue).
-* ``routes``: vessels grouped by their self-reported AIS destination.
+* ``ports``: a UN/LOCODE catalogue the user installed (see ``data_sources/maritime/unlocode.py``),
+  then OpenStreetMap Nominatim place search when the catalogue has no match.
+* ``routes``: vessels grouped by their self-reported AIS destination. A destination is resolved to
+  port coordinates when the UN/LOCODE catalogue is installed; route progress is null because the
+  feed carries no origin.
 
 Without ``AISSTREAM_API_KEY`` no connection is made and no vessel is sampled: the result names
 the missing key. Missing values are null, never zero.
@@ -17,13 +21,13 @@ the missing key. Missing values are null, never zero.
 from __future__ import annotations
 
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from showme.engine.core.base_function import BaseFunction, FunctionDeps, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import Instrument
-from showme.engine.data_sources.maritime import aisstream, geocode
+from showme.engine.data_sources.maritime import aisstream, geocode, unlocode
 from showme.engine.services import maritime_model as mm
 from showme.engine.services import maritime_store as store
 
@@ -69,6 +73,26 @@ def _age_min(ts: str | None, now: datetime) -> float | None:
     except ValueError:
         return None
     return round((now - seen).total_seconds() / 60, 1)
+
+
+def _catalogue_source(catalogue: dict[str, Any]) -> dict[str, Any]:
+    """Source line for the UN/LOCODE catalogue: configured with a count, or the reason it is missing."""
+    if catalogue["status"] == "configured":
+        return {"id": "unlocode", "status": "ok", "count": catalogue.get("ports")}
+    return {"id": "unlocode", "status": "not_installed", "reason": catalogue.get("reason")}
+
+
+def _catalogue_port(port: dict[str, Any]) -> dict[str, Any]:
+    """A port row in the shape the ports view reads, built from a UN/LOCODE record."""
+    return {
+        "name": port["name"],
+        "display_name": f"{port['name']}, {port['country']} ({port['locode']})",
+        "lat": port["lat"],
+        "lon": port["lon"],
+        "class": "port",
+        "type": f"UN/LOCODE {port['locode']}",
+        "locode": port["locode"],
+    }
 
 
 def _vessel_public(row: dict[str, Any], now: datetime) -> dict[str, Any]:
@@ -131,7 +155,7 @@ class VSLFunction(BaseFunction):
     category = "news"
     description = (
         "Live vessel positions from AISStream aggregated into a local store: fleet snapshot, IMO/MMSI "
-        "lookup, bounding-box area search, per-vessel track, port place search and destination routes."
+        "lookup, bounding-box area search, per-vessel track, port search and destination routes."
     )
 
     def __init__(self, deps: FunctionDeps | None = None) -> None:
@@ -290,12 +314,19 @@ class VSLFunction(BaseFunction):
         rows = [r for r in store.latest_positions(conn, now=now, limit=FLEET_LIMIT)
                 if mm.in_bbox(r["lat"], r["lon"], bbox)]
         status = "ok" if rows else "empty"
+        newest = store.newest_position_ts(conn)
         return {
             "status": status,
             "vessels": [_vessel_public(r, now) for r in rows],
             "total": len(rows),
             "bbox": list(bbox),
             "window_hours": store.RECENT_HOURS,
+            "store_window": {
+                "hours": store.RECENT_HOURS,
+                "from_utc": store.utc_iso(now - timedelta(hours=store.RECENT_HOURS)),
+                "to_utc": store.utc_iso(now),
+            },
+            "cache": {"newest_stored_utc": newest, "age_min": _age_min(newest, now)},
             "as_of": max((r["ts"] for r in rows), default=None),
             "sources": [{"id": "local_store", "status": status, "count": len(rows)}],
             "notes": [
@@ -336,6 +367,21 @@ class VSLFunction(BaseFunction):
             return self._envelope(instrument, "ports", {
                 "status": "needs_input", "reason": "Enter a port or place name, for example Rotterdam.",
             }, now=now)
+        catalogue = unlocode.status()
+        if catalogue["status"] == "configured":
+            hits = [_catalogue_port(p) for p in unlocode.search(query, limit=PORT_LIMIT)]
+            if hits:
+                return self._envelope(instrument, "ports", {
+                    "status": "ok",
+                    "ports": hits,
+                    "as_of": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "sources": [{"id": "unlocode", "status": "ok", "count": len(hits)}],
+                    "notes": [
+                        "Ports from the UN/LOCODE catalogue installed on this computer. Coordinates are the "
+                        "catalogue's approximate location, rounded to the minute.",
+                    ],
+                    "next_actions": [],
+                }, now=now)
         try:
             rows = await geocode.search_places(f"{query} port", limit=PORT_LIMIT)
         except geocode.GeocodeError as exc:
@@ -343,55 +389,91 @@ class VSLFunction(BaseFunction):
                 "status": "provider_unavailable",
                 "reason": str(exc),
                 "ports": [],
-                "sources": [{"id": "openstreetmap_nominatim", "status": "error", "reason": str(exc)}],
+                "sources": [
+                    _catalogue_source(catalogue),
+                    {"id": "openstreetmap_nominatim", "status": "error", "reason": str(exc)},
+                ],
                 "notes": [],
                 "next_actions": ["Nominatim allows about one request per second; retry shortly."],
             }, now=now)
+        notes = [
+            "Places are geocoded from OpenStreetMap. This is not a UN/LOCODE port catalogue: "
+            "results can be a town, a waterway or a harbour, so check the class and type fields.",
+        ]
+        if catalogue["status"] != "configured":
+            notes.append(
+                "The UN/LOCODE catalogue is not bundled: its licence is checked by the user before they "
+                "install the official file in the app state folder. Until then ports come from OpenStreetMap.",
+            )
         return self._envelope(instrument, "ports", {
             "status": "ok" if rows else "empty",
             "ports": rows,
             "as_of": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "sources": [{"id": "openstreetmap_nominatim", "status": "ok", "count": len(rows)}],
-            "notes": [
-                "Places are geocoded from OpenStreetMap. This is not a UN/LOCODE port catalogue: "
-                "results can be a town, a waterway or a harbour, so check the class and type fields.",
+            "sources": [
+                _catalogue_source(catalogue),
+                {"id": "openstreetmap_nominatim", "status": "ok", "count": len(rows)},
             ],
+            "notes": notes,
             "next_actions": [],
         }, now=now)
 
     def _routes(self, conn: Any, now: datetime) -> dict[str, Any]:
         rows = store.latest_positions(conn, now=now, limit=FLEET_LIMIT)
+        catalogue = unlocode.status()
+        resolving = catalogue["status"] == "configured"
         groups: dict[str, dict[str, Any]] = {}
         for r in rows:
             dest = (r.get("destination") or "").strip()
             if not dest:
                 continue
-            g = groups.setdefault(dest, {"destination": dest, "vessels": 0, "moving": 0, "sogs": []})
+            g = groups.setdefault(dest, {"destination": dest, "vessels": 0, "moving": 0, "sogs": [], "first": r})
             g["vessels"] += 1
             if mm.is_moving(r.get("sog")):
                 g["moving"] += 1
             if r.get("sog") is not None:
                 g["sogs"].append(r["sog"])
         ordered = sorted(groups.values(), key=lambda g: (-g["vessels"], g["destination"]))[:ROUTE_LIMIT]
-        out = [
-            {
+        out = []
+        for g in ordered:
+            port = unlocode.resolve_destination(g["destination"]) if resolving else None
+            dest_point = (port["lat"], port["lon"]) if port and port["lat"] is not None else None
+            first = g["first"]
+            current = (
+                (first["lat"], first["lon"])
+                if first.get("lat") is not None and first.get("lon") is not None
+                else None
+            )
+            # The AIS feed carries no origin, so the origin end is always unknown and progress stays null.
+            progress = mm.route_progress(None, dest_point, current)
+            out.append({
                 "destination": g["destination"],
                 "vessels": g["vessels"],
                 "moving": g["moving"],
                 "avg_speed_kn": mm.average(g["sogs"]),
-                "progress": None,
-            }
-            for g in ordered
+                "progress": progress,
+                "destination_port": port,
+                "first_mmsi": first.get("mmsi"),
+            })
+        vessels = [_vessel_public(r, now) for r in rows if (r.get("destination") or "").strip()]
+        notes = [
+            "Destinations are self-reported in AIS and often stale. The feed has no origin, so route "
+            "progress is null rather than estimated.",
         ]
+        if not resolving:
+            notes.append(
+                "Destinations are not pinned to ports: the UN/LOCODE catalogue is not installed or could not be read "
+                "(see its source line)."
+            )
         return {
             "status": "ok" if out else "empty",
             "routes": out,
+            "vessels": vessels,
             "as_of": rows[0]["ts"] if rows else None,
-            "sources": [{"id": "local_store", "status": "ok" if out else "empty", "count": len(out)}],
-            "notes": [
-                "Destinations are self-reported in AIS and often stale. Origin is not in the feed, so "
-                "route progress is null rather than estimated.",
+            "sources": [
+                {"id": "local_store", "status": "ok" if out else "empty", "count": len(out)},
+                _catalogue_source(catalogue),
             ],
+            "notes": notes,
             "next_actions": [],
         }
 
