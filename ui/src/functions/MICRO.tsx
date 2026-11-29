@@ -1,10 +1,12 @@
 /**
  * MICRO — Market microstructure (L2 order-book depth ladder).
  *
- * Bloomberg-terminal style order-book microstructure pane. Renders a
- * two-sided cumulative depth ladder (bids green / asks red, bar width =
- * cumulative size), a mid / spread / microprice header and a full-book
- * imbalance gauge. Only Binance exposes a real L2 depth feed in the
+ * Bloomberg-terminal style order-book microstructure pane. Views (one book
+ * poll, Segmented switch): Ladder (two-sided cumulative bars + imbalance gauge),
+ * Depth (cumulative area curves on the shared DepthChart), Tape (Time & Sales
+ * from Binance aggTrades, MICRO-tape.tsx) and Imbalance (30-min top-of-book
+ * history + signal log, MICRO-imbalance.tsx). Mid / spread / microprice KPIs
+ * sit above every book view. Only Binance exposes a real L2 depth feed in the
  * showMe adapter list, so crypto symbols render the live ladder while
  * every other asset class surfaces an honest `explicit_unavailable`
  * state instead of a fabricated ladder.
@@ -20,7 +22,7 @@
  * shown as "insufficient flow data" when the signed-flow fit is unavailable).
  * Plus envelope: data.sources, data.warnings, data.elapsed_ms.
  */
-import { useEffect, useMemo, type CSSProperties } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import {
   Empty,
   Pane,
@@ -33,12 +35,23 @@ import {
   StatusDivider,
   StatusSection,
 } from "@/design-system";
+import { DepthChart, Segmented } from "@/viz";
 import { useFunction } from "@/lib/useFunction";
 import { useUtcStamp } from "@/lib/useUtcStamp";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
+import { MicroImbalancePanel } from "./MICRO-imbalance";
+import { MicroTapePanel } from "./MICRO-tape";
+import {
+  IMB_DEFAULT_THRESHOLD,
+  IMB_THRESHOLDS,
+  IMB_WINDOW_MS,
+  appendImbalanceSample,
+  type ImbThresholdId,
+  type ImbalanceSample,
+} from "./MICRO-model";
 
 interface MicroLevel {
   price?: number;
@@ -95,6 +108,8 @@ interface LadderLevel {
 }
 
 // Mirrors backend `_normalize_depth_limit` allowed set (Binance depth limits).
+const NO_SAMPLES: ImbalanceSample[] = [];
+
 const DEPTHS = [
   { id: "10", label: "10" },
   { id: "20", label: "20" },
@@ -107,11 +122,45 @@ const DEPTH_IDS = DEPTHS.map((d) => d.id);
 // Book moves fast — 5s visibility-aware poll (Bundle D / PERF-04).
 const REFRESH_MS = 5_000;
 
+// Views share one book poll: ladder (default), depth curves, time & sales
+// tape (its own 2 s trades poll), and the imbalance history + signal log.
+const VIEW_IDS = ["ladder", "depth", "tape", "imbalance"] as const;
+type MicroView = (typeof VIEW_IDS)[number];
+const VIEW_OPTIONS: { id: MicroView; label: string; title: string }[] = [
+  { id: "ladder", label: "Ladder", title: "Cumulative bid and ask ladder with imbalance gauge" },
+  {
+    id: "depth",
+    label: "Depth",
+    title: "Cumulative bid and ask curves on a price axis, with mid and spread",
+  },
+  { id: "tape", label: "Tape", title: "Time and sales: recent Binance spot prints" },
+  {
+    id: "imbalance",
+    label: "Imbalance",
+    title: `Top-of-book imbalance history (${IMB_WINDOW_MS / 60_000} min) and signal log`,
+  },
+];
+
 export function MICROPane({ code, symbol }: FunctionPaneProps) {
   const [depthOpt, setDepthOpt] = usePersistentOption<DepthId>(
     "showme.micro-depth",
     DEPTH_IDS,
     "20",
+  );
+  const [view, setView] = usePersistentOption<MicroView>(
+    "showme.micro-view",
+    VIEW_IDS,
+    "ladder",
+  );
+  const [imbThreshold, setImbThreshold] = usePersistentOption<ImbThresholdId>(
+    "showme.micro-imbalance-threshold",
+    IMB_THRESHOLDS,
+    IMB_DEFAULT_THRESHOLD,
+  );
+  // Samples are tagged with the symbol they were taken for, so a symbol switch
+  // never mixes one market's imbalance into another market's history.
+  const [imbHistory, setImbHistory] = useState<{ symbol: string; samples: ImbalanceSample[] }>(
+    { symbol: "", samples: [] },
   );
   const tick = useVisibilityTick(REFRESH_MS);
 
@@ -193,7 +242,8 @@ export function MICROPane({ code, symbol }: FunctionPaneProps) {
   const bookImbalance =
     totalBid + totalAsk > 0 ? (totalBid - totalAsk) / (totalBid + totalAsk) : 0;
 
-  const topImbalance = num(payload.imbalance) ?? 0;
+  // Null when the poll carried no top-of-book size: shown as a gap, never as 0.
+  const topImbalance = num(payload.imbalance);
   const kyleBps = num(payload.kyle_lambda_bps_per_1m_usd);
   const kyleR2 = num(payload.kyle_lambda_r2);
   const kylePoints = num(payload.kyle_lambda_points);
@@ -204,6 +254,33 @@ export function MICROPane({ code, symbol }: FunctionPaneProps) {
   const spreadBps = num(payload.spread_bps);
   const bestBid = num(payload.best_bid);
   const bestAsk = num(payload.best_ask);
+
+  // One imbalance sample per book poll (dedupe by as_of), kept for 30 min.
+  const sampleImbalance = num(payload.imbalance);
+  const sampleAsOf = typeof payload.as_of === "string" ? payload.as_of : null;
+  const histSymbol = payload.symbol ?? symbol ?? "";
+  useEffect(() => {
+    if (!isLive || sampleImbalance == null || sampleAsOf == null) return;
+    const t = Date.parse(sampleAsOf);
+    if (!Number.isFinite(t)) return;
+    setImbHistory((prev) => ({
+      symbol: histSymbol,
+      samples: appendImbalanceSample(
+        prev.symbol === histSymbol ? prev.samples : [],
+        { t, v: sampleImbalance },
+      ),
+    }));
+  }, [isLive, sampleImbalance, sampleAsOf, histSymbol]);
+  const imbSamples = imbHistory.symbol === histSymbol ? imbHistory.samples : NO_SAMPLES;
+
+  const depthBids = useMemo(
+    () => bids.map((l) => [l.price, l.size] as [number, number]),
+    [bids],
+  );
+  const depthAsks = useMemo(
+    () => asks.map((l) => [l.price, l.size] as [number, number]),
+    [asks],
+  );
 
   const pillLabel = isLive
     ? "live"
@@ -237,7 +314,15 @@ export function MICROPane({ code, symbol }: FunctionPaneProps) {
           }
         />
         <div style={tabBarStyle}>
-          <span style={tabLabelStyle}>Depth</span>
+          <Segmented<MicroView>
+            ariaLabel="MICRO view"
+            value={view}
+            onChange={setView}
+            options={VIEW_OPTIONS}
+          />
+          {view === "ladder" || view === "depth" ? (
+          <>
+          <span style={tabLabelStyle}>Levels</span>
           <div style={segWrapStyle} role="tablist" aria-label="Order-book depth">
             {DEPTHS.map((d) => {
               const on = d.id === depthOpt;
@@ -255,9 +340,13 @@ export function MICROPane({ code, symbol }: FunctionPaneProps) {
               );
             })}
           </div>
+          </>
+          ) : null}
         </div>
         <PaneBody>
-          {state === "loading" || state === "idle" ? (
+          {view === "tape" ? (
+            <MicroTapePanel key={symbol ?? ""} code={code} symbol={symbol} />
+          ) : state === "loading" || state === "idle" ? (
             <Skeleton height={360} />
           ) : state === "error" ? (
             <Empty title="Function error" body={error?.message ?? "—"} icon="!" />
@@ -327,20 +416,28 @@ export function MICROPane({ code, symbol }: FunctionPaneProps) {
                 />
                 <StatCard
                   label="Imbalance (TOB)"
-                  value={`${topImbalance >= 0 ? "+" : ""}${(topImbalance * 100).toFixed(1)}%`}
+                  value={
+                    topImbalance == null
+                      ? "—"
+                      : `${topImbalance >= 0 ? "+" : ""}${(topImbalance * 100).toFixed(1)}%`
+                  }
                   caption={
-                    topImbalance >= 0.005
-                      ? "bid-heavy"
-                      : topImbalance <= -0.005
-                        ? "ask-heavy"
-                        : "balanced"
+                    topImbalance == null
+                      ? "no top-of-book size"
+                      : topImbalance >= 0.005
+                        ? "bid-heavy"
+                        : topImbalance <= -0.005
+                          ? "ask-heavy"
+                          : "balanced"
                   }
                   tone={
-                    topImbalance > 0.04
-                      ? "positive"
-                      : topImbalance < -0.04
-                        ? "negative"
-                        : "neutral"
+                    topImbalance == null
+                      ? "neutral"
+                      : topImbalance > 0.04
+                        ? "positive"
+                        : topImbalance < -0.04
+                          ? "negative"
+                          : "neutral"
                   }
                 />
                 <StatCard
@@ -361,22 +458,52 @@ export function MICROPane({ code, symbol }: FunctionPaneProps) {
                 />
               </section>
 
-              <ImbalanceGauge
-                bookImbalance={bookImbalance}
-                totalBid={totalBid}
-                totalAsk={totalAsk}
-              />
+              {view === "ladder" ? (
+                <>
+                  <ImbalanceGauge
+                    bookImbalance={bookImbalance}
+                    totalBid={totalBid}
+                    totalAsk={totalAsk}
+                  />
 
-              <DepthLadder
-                asks={asks}
-                bids={bids}
-                maxCum={maxCum}
-                mid={mid}
-                spread={spread}
-                spreadBps={spreadBps}
-              />
+                  <DepthLadder
+                    asks={asks}
+                    bids={bids}
+                    maxCum={maxCum}
+                    mid={mid}
+                    spread={spread}
+                    spreadBps={spreadBps}
+                  />
 
-              {depthBuckets.length ? <DepthBuckets buckets={depthBuckets} /> : null}
+                  {depthBuckets.length ? <DepthBuckets buckets={depthBuckets} /> : null}
+                </>
+              ) : null}
+
+              {view === "depth" ? (
+                <DepthChart
+                  bids={depthBids}
+                  asks={depthAsks}
+                  title="Cumulative depth"
+                  subtitle={`${sym} · top ${depthOpt} levels per side`}
+                  rangePct="auto"
+                  sizeMode="base"
+                  source="Binance spot L2 (public REST)"
+                  asOf={sampleAsOf}
+                  exportName={`micro-depth-${sym}`}
+                  emptyText="No depth levels on one side of the book."
+                />
+              ) : null}
+
+              {view === "imbalance" ? (
+                <MicroImbalancePanel
+                  history={imbSamples}
+                  threshold={imbThreshold}
+                  onThresholdChange={setImbThreshold}
+                  symbol={sym}
+                  asOf={sampleAsOf}
+                  source="Binance spot L2 top of book (sampled per book poll)"
+                />
+              ) : null}
 
               {warnings.length ? <WarningBox warnings={warnings} /> : null}
               {payload.methodology ? (
