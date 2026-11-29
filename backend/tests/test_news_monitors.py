@@ -351,3 +351,15 @@ def test_analysis_cache_key_changes_with_text():
     assert same != news_ai.analysis_cache_lang("en", "Headline", "Edited summary")
     assert same != news_ai.analysis_cache_lang("en", "Other headline", "Summary")
     assert news_ai.analysis_cache_lang(None, "H", None).startswith("any#")
+
+
+
+def test_volume_spike_stays_quiet_for_a_topic_that_is_always_busy() -> None:
+    now = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
+    # Baseline: 3 stories an hour over the 23 hours before the last hour (per-hour baseline 3.0).
+    rows = [{"topics": ["ecb"], "published_at": (now - timedelta(hours=1.5 + h)).isoformat()}
+            for h in range(23) for _ in range(3)]
+    # Window: 5 stories in the last hour. 5 meets the floor but is not more than 3 * 3.0.
+    rows += [{"topics": ["ecb"], "published_at": (now - timedelta(hours=0.1 + i * 0.1)).isoformat()}
+             for i in range(5)]
+    assert nm.volume_spikes(rows, now=now) == []

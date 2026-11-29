@@ -357,3 +357,20 @@ def test_short_wire_list_is_complete_without_a_coverage_check() -> None:
     assert news_signals.wire_covers_prior_hour([_wire("s1", 1)] * 200, NOW, 200) is False
     capped_exact = [_wire("s1", 120.0)] + [_wire("s1", 1)] * 199
     assert news_signals.wire_covers_prior_hour(capped_exact, NOW, 200) is True
+
+
+def test_analyze_changed_headline_is_a_cache_miss(client, monkeypatch) -> None:
+    calls = {"n": 0}
+    text = '{"summary": "Fed held rates.", "key_points": ["Unchanged"]}'
+
+    async def counting(self, req):  # noqa: ARG001
+        calls["n"] += 1
+        return llm_router.LLMResult(text=text, model="claude-haiku")
+
+    monkeypatch.setattr(llm_router.LLMRouter, "complete", counting)
+    first = client.post("/api/news/analyze", json=ANALYZE).json()
+    assert first["cached"] is False
+    edited = dict(ANALYZE, title=ANALYZE["title"] + " (updated)")
+    second = client.post("/api/news/analyze", json=edited).json()
+    assert second["cached"] is False
+    assert calls["n"] == 2
