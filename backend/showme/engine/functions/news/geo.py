@@ -95,6 +95,7 @@ def _location_public(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+@FunctionRegistry.register
 class GEOFunction(BaseFunction):
     code = "GEO"
     name = "Geopolitical Events Map"
