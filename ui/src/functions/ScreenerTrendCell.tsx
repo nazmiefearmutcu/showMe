@@ -20,7 +20,7 @@ export function ScreenerTrendCell({
     return (
       <span
         className="u-text-mute"
-        title={loaded ? "No 30-day daily history" : "Trend loading"}
+        title={loaded ? "No 30-day daily closes yet (not loaded or unavailable)" : "Trend loading"}
         aria-label={`${symbol}: no 30-day trend`}
       >
         —

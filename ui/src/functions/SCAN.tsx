@@ -103,7 +103,6 @@ function sortableHeader(
 /** Symbols whose 30-day daily-close trend is fetched per scan (bounded cost). */
 const TREND_SYMBOL_CAP = 100;
 
-
 /** Per-row "add to watchlist" control; duplicate-safe and reflects watch state. */
 function WatchAddButton({ symbol }: { symbol: string }) {
   const watched = useIsWatched(symbol);

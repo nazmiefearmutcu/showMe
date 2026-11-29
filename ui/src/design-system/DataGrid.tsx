@@ -433,14 +433,24 @@ function DataGridImpl<T>({
     getScrollElement: () => scrollRef.current,
   });
 
-  // Keep the roving active cell inside the current row/column bounds.
+  // Keep the roving active cell inside the current row/column bounds. On a
+  // paged grid the active row must sit on the visible page, otherwise no
+  // rendered cell carries tabIndex=0 and keyboard users lose the grid after
+  // Next/Prev or a filter change.
   useEffect(() => {
     setActiveCell((c) => {
-      const row = Math.min(c.row, Math.max(0, viewRows.length - 1));
+      let row: number;
+      if (size > 0) {
+        const lo = pageStart;
+        const hi = Math.max(lo, lo + pagedRows.length - 1);
+        row = c.row < lo || c.row > hi ? lo : c.row;
+      } else {
+        row = Math.min(c.row, Math.max(0, viewRows.length - 1));
+      }
       const col = Math.min(c.col, Math.max(0, columns.length - 1));
       return row === c.row && col === c.col ? c : { row, col };
     });
-  }, [viewRows.length, columns.length]);
+  }, [viewRows.length, columns.length, size, pageStart, pagedRows.length]);
 
   const focusCellAfterMove = useRef(false);
   useEffect(() => {
