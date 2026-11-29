@@ -40,10 +40,21 @@ class PaperBroker(BaseBroker):
         starting_cash: float = 100_000.0,
         *,
         name: str = "paper",
+        fee_bps: float = 0.0,
+        slippage_bps: float = 0.0,
     ) -> None:
+        """``fee_bps`` / ``slippage_bps`` default to zero, which keeps the
+        original frictionless behaviour. When set, market fills pay the
+        slippage (adverse to the order side) and the fee on notional, which
+        is debited from cash and summed in ``fees_paid``."""
+        if fee_bps < 0 or slippage_bps < 0:
+            raise BrokerError("fee_bps and slippage_bps must be non-negative")
         self.name = name
         self.starting_cash = starting_cash
         self.cash = starting_cash
+        self.fee_bps = float(fee_bps)
+        self.slippage_bps = float(slippage_bps)
+        self.fees_paid = 0.0
         self._orders: dict[str, Order] = {}
         self._positions: dict[str, Position] = {}
 
@@ -117,7 +128,12 @@ class PaperBroker(BaseBroker):
                 raise BrokerError(
                     "paper market order requires a 'last:' price hint or limit_price"
                 )
-            self._fill(order, float(price))
+            fill_price = self._apply_slippage(s, float(price))
+            self._fill(order, fill_price)
+            if self.fee_bps > 0:
+                fee = order.quantity * fill_price * self.fee_bps / 10_000.0
+                self.cash -= fee
+                self.fees_paid += fee
         else:
             order.status = OrderStatus.ACCEPTED
         self._orders[order.id] = order
@@ -162,6 +178,13 @@ class PaperBroker(BaseBroker):
         return order
 
     # ── Internals ────────────────────────────────────────────────────────
+
+    def _apply_slippage(self, side: OrderSide, price: float) -> float:
+        """Adverse slippage: buys fill above the reference, sells below."""
+        if self.slippage_bps <= 0:
+            return price
+        factor = self.slippage_bps / 10_000.0
+        return price * (1.0 + factor) if side == OrderSide.BUY else price * (1.0 - factor)
 
     def _hint_price(self, symbol: str, notes: str) -> float | None:
         # Allow callers to pass price hints via notes for deterministic tests.
