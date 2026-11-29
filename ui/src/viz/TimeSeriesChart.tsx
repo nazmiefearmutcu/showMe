@@ -914,6 +914,15 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
       }
     : null;
 
+  /* Calm by default: range presets only when there is enough history to
+     choose from (a week or more), value modes only when two or more series
+     are compared. A
+     pane that owns these controls hides them outright. */
+  const spanDays = bounds ? (bounds.t1 - bounds.t0) / 86_400_000 : 0;
+  const mainSeriesCount = entries.filter((e) => e.pane === "main").length;
+  const showPresets = !hidePresets && spanDays >= 7;
+  const showValueModes = !hideValueModes && (mainSeriesCount >= 2 || props.normalize != null);
+
   const controlsNode = (
     <div className="ts-controls">
       {allowTypeSwitch && (
@@ -924,7 +933,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
           ariaLabel="Chart type"
         />
       )}
-      {!hideValueModes && (
+      {showValueModes && (
         <Segmented<TsNormalize>
           options={NORM_OPTIONS}
           value={normMode}
@@ -932,7 +941,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
           ariaLabel="Value display"
         />
       )}
-      {bounds && !hidePresets && (
+      {bounds && showPresets && (
         <Segmented<TsPreset | "">
           options={PRESET_OPTIONS}
           value={preset}
