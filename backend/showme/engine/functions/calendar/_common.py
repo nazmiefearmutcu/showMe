@@ -139,9 +139,14 @@ async def aw_get(fn: Any, path: str, params: dict[str, Any] | None = None) -> tu
         return None, exc.reason
 
 
-def merge_meta(responses: Iterable[AwarenessResponse]) -> dict[str, Any]:
-    """Merged provider health across answered awareness calls."""
-    providers: list[dict[str, Any]] = []
+def merge_meta(responses: Iterable[AwarenessResponse], providers: Iterable[str] | None = None) -> dict[str, Any]:
+    """Merged provider health across answered awareness calls.
+
+    ``providers`` limits which down or degraded providers count as stale (``stale_providers``);
+    the merged provider rows themselves are never filtered.
+    """
+    scope = frozenset(providers) if providers is not None else None
+    merged_providers: list[dict[str, Any]] = []
     seen: set[str] = set()
     notes: list[str] = []
     generated: list[str] = []
@@ -152,7 +157,7 @@ def merge_meta(responses: Iterable[AwarenessResponse]) -> dict[str, Any]:
             key = f"{item.get('provider')}|{item.get('status')}"
             if key not in seen:
                 seen.add(key)
-                providers.append(item)
+                merged_providers.append(item)
         for note in resp.notes:
             if note not in notes:
                 notes.append(note)
@@ -160,9 +165,9 @@ def merge_meta(responses: Iterable[AwarenessResponse]) -> dict[str, Any]:
             generated.append(resp.generated_at)
         if feed_health is None and resp.meta.get("feed_health") is not None:
             feed_health = resp.meta.get("feed_health")
-        stale.extend(resp.stale_providers)
+        stale.extend(name for name in resp.stale_providers if scope is None or name in scope)
     return {
-        "providers": providers,
+        "providers": merged_providers,
         "generated_at": max(generated) if generated else None,
         "notes": notes,
         "feed_health": feed_health,
@@ -181,9 +186,10 @@ def provenance_metadata(
     *,
     provider_errors: list[str] | None = None,
     extra: dict[str, Any] | None = None,
+    providers: Iterable[str] | None = None,
 ) -> dict[str, Any]:
     """FunctionResult.metadata for an answered awareness call (live or cached)."""
-    merged = merge_meta(responses)
+    merged = merge_meta(responses, providers)
     stale = bool(merged["stale_providers"])
     out: dict[str, Any] = {
         "data_mode": "cached_snapshot" if stale else "live_official",
@@ -236,22 +242,44 @@ def _instant(value: Any) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
-# Borsa Istanbul symbols get their company calendar from KAP; US symbols from Nasdaq and SEC.
-_KAP_PROVIDERS = frozenset({"corp.kap", "corp.kap_expected"})
+# Providers behind each event type, per market. Borsa Istanbul symbols (.IS) get their company
+# calendar from KAP; every other symbol from the US pipelines (Zacks, Yahoo, SEC, Nasdaq, ...).
+_US_PROVIDERS_BY_TYPE: dict[str, frozenset[str]] = {
+    "earnings": frozenset({"corp.zacks", "corp.yahoo", "corp.sec_earnings", "corp.reconcile", "corp.nasdaq",
+                           "corp.alphavantage", "corp.finnhub"}),
+    "dividend": frozenset({"corp.nasdaq", "corp.yahoo"}),
+    "split": frozenset({"corp.nasdaq"}),
+    "ipo": frozenset({"corp.sec_ipo", "corp.nasdaq"}),
+    "filing": frozenset({"corp.sec_filings", "corp.sec_submissions"}),
+}
+_KAP_PROVIDERS_BY_TYPE: dict[str, frozenset[str]] = {
+    "earnings": frozenset({"corp.kap_expected"}),
+    "dividend": frozenset({"corp.kap"}),
+    "split": frozenset({"corp.kap"}),
+    "filing": frozenset({"corp.kap"}),
+}
 
 
-def relied_calendar_providers(symbol: str) -> frozenset[str] | None:
-    """Providers a symbol's company calendar depends on, or None for "all of them".
+def relied_calendar_providers(symbol: str, types: Iterable[str] | None = None) -> frozenset[str] | None:
+    """Providers a symbol's calendar answer depends on for the given event types, or None for "all of them".
 
-    A KAP symbol (``.IS``) does not depend on Nasdaq, so a Nasdaq outage must not be reported
-    against it; a US symbol does not depend on KAP.
+    ``types`` are the event types the caller asked Awareness for; ``None`` means every type of the
+    symbol's market. Types a market does not carry (for example ``ipo`` for a ``.IS`` symbol) add no
+    provider. A KAP symbol (``.IS``) does not depend on Nasdaq or SEC, so their outage must not be
+    reported against it, and a US symbol does not depend on KAP. An empty symbol returns None.
     """
     sym = str(symbol or "").strip().upper()
     if not sym:
         return None
-    if sym.endswith(".IS"):
-        return _KAP_PROVIDERS
-    return frozenset({"corp.nasdaq", "corp.sec_filings", "corp.sec_submissions"})
+    table = _KAP_PROVIDERS_BY_TYPE if sym.endswith(".IS") else _US_PROVIDERS_BY_TYPE
+    if types is None:
+        wanted: Iterable[str] = table.keys()
+    else:
+        wanted = [types] if isinstance(types, str) else types
+    out: set[str] = set()
+    for event_type in wanted:
+        out |= table.get(str(event_type).strip().lower(), frozenset())
+    return frozenset(out)
 
 
 def calendar_freshness(
@@ -341,14 +369,16 @@ def calendar_metadata(
     has_rows: bool,
     provider_errors: list[str] | None = None,
     extra: dict[str, Any] | None = None,
+    providers: Iterable[str] | None = None,
 ) -> dict[str, Any]:
     """``provenance_metadata`` plus the freshness flags.
 
     ``stale`` is true when a relied-on provider is down, degraded or aged out. Rows served while stale
     are a ``cached_snapshot`` with ``live`` false. An empty answer caused by an outage is
-    ``provider_unavailable``.
+    ``provider_unavailable``. ``providers`` scopes the stale check to the providers the caller relies on
+    (as ``calendar_freshness`` does), so an unrelated provider's outage does not flip ``data_mode``.
     """
-    out = provenance_metadata(responses, provider_errors=provider_errors, extra=extra)
+    out = provenance_metadata(responses, provider_errors=provider_errors, extra=extra, providers=providers)
     out["stale"] = fresh.stale
     out["freshness"] = fresh.freshness
     if fresh.stale and has_rows:

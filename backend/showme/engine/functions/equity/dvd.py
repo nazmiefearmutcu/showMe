@@ -151,7 +151,7 @@ class DVDFunction(BaseFunction):
         upcoming.sort(key=lambda r: str(r.get("date") or ""))
         today_text = today.isoformat()
         has_rows = bool(upcoming or history)
-        fresh = calendar_freshness([corporate], providers=relied_calendar_providers(symbol))
+        fresh = calendar_freshness([corporate], providers=relied_calendar_providers(symbol, ("dividend",)))
         warnings.extend(fresh.warnings)
         status, outage_reason = calendar_status(has_rows, fresh)
         result = FunctionResult(

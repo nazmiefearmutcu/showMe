@@ -262,7 +262,7 @@ class CACTFunction(BaseFunction):
         unique, dropped = _dedupe(in_window)
         unique.sort(key=lambda r: str(r.get("event_date") or ""), reverse=True)
         unique = unique[:200]
-        fresh = calendar_freshness(responses, providers=relied_calendar_providers(symbol))
+        fresh = calendar_freshness(responses, providers=relied_calendar_providers(symbol, ("dividend", "split", "filing")))
         warnings.extend(fresh.warnings)
         status, outage_reason = calendar_status(bool(unique), fresh)
         sources = []

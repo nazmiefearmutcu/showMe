@@ -1,4 +1,4 @@
-"""HTTP client for the local ``awareness-markets`` service.
+r"""HTTP client for the local ``awareness-markets`` service.
 
 * Base URL: ``SHOWME_AWARENESS_URL`` (default ``http://127.0.0.1:8086``).
 * Autostart (default on, ``SHOWME_AWARENESS_AUTOSTART=0`` disables): when the

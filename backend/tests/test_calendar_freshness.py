@@ -347,3 +347,58 @@ def test_relied_providers_follow_the_market_of_the_symbol():
     assert common.relied_calendar_providers("THYAO.IS") == frozenset({"corp.kap", "corp.kap_expected"})
     assert "corp.nasdaq" in common.relied_calendar_providers("AAPL")
     assert common.relied_calendar_providers("") is None
+
+
+def test_relied_providers_per_type_for_us_symbols():
+    assert common.relied_calendar_providers("AAPL", ["earnings"]) == frozenset({
+        "corp.zacks", "corp.yahoo", "corp.sec_earnings", "corp.reconcile", "corp.nasdaq",
+        "corp.alphavantage", "corp.finnhub",
+    })
+    assert common.relied_calendar_providers("AAPL", ("dividend",)) == frozenset({"corp.nasdaq", "corp.yahoo"})
+    assert common.relied_calendar_providers("AAPL", ("split",)) == frozenset({"corp.nasdaq"})
+    assert common.relied_calendar_providers("AAPL", ("ipo",)) == frozenset({"corp.sec_ipo", "corp.nasdaq"})
+    assert common.relied_calendar_providers("AAPL", ("filing",)) == frozenset({"corp.sec_filings", "corp.sec_submissions"})
+    # A dividend answer does not depend on the SEC filing pipelines or on KAP.
+    dividend = common.relied_calendar_providers("AAPL", ("dividend",))
+    assert "corp.sec_filings" not in dividend and "corp.kap" not in dividend
+
+
+def test_relied_providers_per_type_for_is_symbols():
+    assert common.relied_calendar_providers("THYAO.IS", ["earnings"]) == frozenset({"corp.kap_expected"})
+    assert common.relied_calendar_providers("THYAO.IS", ["dividend"]) == frozenset({"corp.kap"})
+    assert common.relied_calendar_providers("THYAO.IS", ["split"]) == frozenset({"corp.kap"})
+    assert common.relied_calendar_providers("THYAO.IS", ["filing"]) == frozenset({"corp.kap"})
+    # A Nasdaq or SEC outage is never reported against a KAP symbol.
+    assert "corp.nasdaq" not in common.relied_calendar_providers("THYAO.IS", ["dividend", "split"])
+    assert "corp.sec_ipo" not in common.relied_calendar_providers("THYAO.IS", ["ipo"])
+
+
+def test_relied_providers_none_types_is_the_union_of_the_market():
+    us = common.relied_calendar_providers("AAPL")
+    us_union = common.relied_calendar_providers("AAPL", ["earnings", "dividend", "split", "ipo", "filing"])
+    assert us == us_union
+    assert {"corp.zacks", "corp.yahoo", "corp.sec_ipo", "corp.sec_filings", "corp.kap"} & us == {
+        "corp.zacks", "corp.yahoo", "corp.sec_ipo", "corp.sec_filings"}
+    assert "corp.kap" not in us
+    kap = common.relied_calendar_providers("THYAO.IS")
+    assert kap == frozenset({"corp.kap", "corp.kap_expected"})
+    assert common.relied_calendar_providers("", ["dividend"]) is None
+
+
+def test_relied_providers_ignore_types_the_market_does_not_carry():
+    assert common.relied_calendar_providers("THYAO.IS", ["ipo"]) == frozenset()
+    assert common.relied_calendar_providers("AAPL", ["unknown"]) == frozenset()
+
+
+def test_awareness_client_source_compiles_without_syntax_warning():
+    # Compiling (not reloading) keeps the awareness exception classes the rest of the suite holds.
+    import warnings
+
+    import showme.engine.data_sources.awareness.client as client_mod
+
+    source = Path(client_mod.__file__).read_text(encoding="utf-8")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        compile(source, client_mod.__file__, "exec")
+    syntax = [w for w in caught if issubclass(w.category, SyntaxWarning)]
+    assert syntax == [], [str(w.message) for w in syntax]
