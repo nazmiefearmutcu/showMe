@@ -685,7 +685,8 @@ export function ARENAPane({ code }: FunctionPaneProps) {
         <PaneEmpty
           title="No competition yet"
           body={
-            payload?.status_reason ??
+            // The backend reason repeats the title; show only what follows it.
+            (payload?.status_reason ?? "").replace(/^No competition yet\.\s*/, "") ||
             "Set up at least two agents to start a paper competition."
           }
           action={
