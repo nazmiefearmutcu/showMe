@@ -150,8 +150,14 @@ const PINNED_FIRST = ["symbol"];
 const PINNED_LAST = ["actions", "remove"];
 /** Columns the user can move, in declared order. Only OPTIONAL_COLUMNS can also be hidden. */
 const MOVABLE_COLUMNS = [
+  "name",
   "last",
   "change_pct",
+  "open",
+  "high",
+  "low",
+  "bid",
+  "ask",
   "label",
   "volume",
   "notional",
@@ -161,6 +167,12 @@ const MOVABLE_COLUMNS = [
   "source",
 ];
 const COLUMN_LABELS: Record<string, string> = {
+  name: "Name",
+  open: "Open",
+  high: "High",
+  low: "Low",
+  bid: "Bid",
+  ask: "Ask",
   label: "Tag",
   last: "Last",
   change_pct: "Δ %",
@@ -241,7 +253,15 @@ export function WATCHPane({ code }: FunctionPaneProps) {
   const [rows, setRows] = useState<WatchlistRow[]>([]);
   const [lists, setLists] = useState<WatchlistSummary[]>([]);
   const [activeListId, setActiveListId] = useState<string>("");
-  const [hiddenCols, setHiddenCols] = useState<string[]>([]);
+  // Hidden columns are read from storage for the active list during render (like the
+  // sort), so a list never renders once with every column before its saved choice applies.
+  const [hiddenState, setHiddenState] = useState<{ listId: string; cols: string[] }>({
+    listId: "",
+    cols: [],
+  });
+  const storedHidden = useMemo(() => readHiddenColumns(activeListId), [activeListId]);
+  const hiddenCols =
+    activeListId && hiddenState.listId === activeListId ? hiddenState.cols : storedHidden;
   const [gridEpoch, setGridEpoch] = useState(0);
   // Sort is read straight from storage for the active list during render. Keeping
   // it in state would lag one render behind a list switch, and the grid is
@@ -386,12 +406,6 @@ export function WATCHPane({ code }: FunctionPaneProps) {
   useEffect(() => {
     void refreshAll();
   }, [refreshAll]);
-
-  useEffect(() => {
-    if (activeListId) {
-      setHiddenCols(readHiddenColumns(activeListId));
-    }
-  }, [activeListId]);
 
   // Saved widths and order for the active list (read once per list change).
   const storedLayout = useMemo(() => readGridLayout(activeListId), [activeListId]);
@@ -567,7 +581,7 @@ export function WATCHPane({ code }: FunctionPaneProps) {
 
   /** Restore the default columns, order, widths and sort for the active list. */
   const onResetLayout = () => {
-    setHiddenCols([...DEFAULT_HIDDEN_COLUMNS]);
+    setHiddenState({ listId: activeListId, cols: [...DEFAULT_HIDDEN_COLUMNS] });
     writeHiddenColumns(activeListId, [...DEFAULT_HIDDEN_COLUMNS]);
     writeWatchSort(activeListId, null);
     layoutSaver.cancel();
@@ -599,10 +613,11 @@ export function WATCHPane({ code }: FunctionPaneProps) {
   };
 
   const onToggleColumn = (key: string) => {
-    setHiddenCols((prev) => {
-      const next = prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key];
+    setHiddenState((prev) => {
+      const base = prev.listId === activeListId ? prev.cols : storedHidden;
+      const next = base.includes(key) ? base.filter((k) => k !== key) : [...base, key];
       writeHiddenColumns(activeListId, next);
-      return next;
+      return { listId: activeListId, cols: next };
     });
   };
 
