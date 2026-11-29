@@ -199,16 +199,31 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         company list could be loaded — an empty result with
         ``unavailable`` means "could not look", not "no such company".
 
-        ``asset_class`` narrows the search to ``EQUITY`` or ``CRYPTO``. The
-        free listing sources hold no FX, ETF or index directory, so those
-        classes answer an empty result with ``scope: "not_listed"`` instead
-        of guessed matches.
+        ``asset_class`` narrows the search to ``EQUITY`` or ``CRYPTO`` (the
+        live company directory and coin table). ``FX``, ``ETF`` and ``INDEX``
+        search a reviewed catalog (``scope: "catalog"``); a text with no
+        catalog row answers ``scope: "not_listed"``. Catalog rows carry no
+        prices.
         """
         text = q.strip()
         directory = get_directory()
         wanted = (asset_class or "").strip().upper() or None
         if not text:
             return {"query": q, "results": [], "directory": directory.status}
+        if wanted in ("FX", "ETF", "INDEX"):
+            # No live directory exists for these classes: answer from the
+            # reviewed catalog and say so, or from nothing when no row matches.
+            from showme.symbol_catalog import catalog_matches
+
+            rows = catalog_matches(wanted, text, limit)
+            return {
+                "query": q,
+                "results": rows,
+                "directory": directory.status,
+                "asset_class": wanted,
+                "scope": "catalog" if rows else "not_listed",
+                "source": "curated catalog (no live directory)",
+            }
         if wanted not in (None, "EQUITY", "CRYPTO"):
             return {
                 "query": q,

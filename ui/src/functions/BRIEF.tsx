@@ -27,6 +27,7 @@ import {
   StatusSection,
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
+import { Markdown } from "@/design-system/Markdown";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
@@ -361,9 +362,9 @@ function ArticleItem({ article }: { article: BRIEFArticle }) {
         {citationParts(article).join(" · ")}
       </div>
       {article.summary ? (
-        <p className="u-text-mute" style={summaryStyle}>
-          {article.summary}
-        </p>
+        <div style={summaryStyle} data-testid="brief-summary">
+          <Markdown source={article.summary} />
+        </div>
       ) : null}
     </li>
   );

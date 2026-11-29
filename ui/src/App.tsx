@@ -29,6 +29,7 @@ import { STATIC_FUNCTION_INDEX } from "./functions/static-index";
 import { restoreWorkspace, startWorkspaceAutosave } from "./lib/workspace-persist";
 import { recordRecentCode } from "./lib/palette-recents";
 import { useCommandLineHotkey } from "./shell/CommandLine";
+import { matchAction, useKeymap } from "./lib/keybindings";
 
 function staticFunctionIndex() {
   return mergeNativeFunctionIndex(STATIC_FUNCTION_INDEX);
@@ -276,14 +277,15 @@ export default function App() {
       // edit; cmd+B inside the strategy editor toggled the sidebar
       // away from the workspace they were watching.
       if (isEditableTarget(e)) return;
-      const key = e.key.toLowerCase();
-      if (e.key === "\\") {
+      // The bindings are the user's own (Preferences > Keys), defaults otherwise.
+      const action = matchAction(e, useKeymap.getState().bindings)?.id;
+      if (action === "split-horizontal" || action === "split-vertical") {
         e.preventDefault();
-        splitFocused(e.shiftKey ? "v" : "h");
-      } else if (key === "b") {
+        splitFocused(action === "split-vertical" ? "v" : "h");
+      } else if (action === "toggle-sidebar") {
         e.preventDefault();
         useAppStore.getState().toggleSidebar();
-      } else if (key === "k") {
+      } else if (action === "command-palette") {
         // HIGH #6: structural lock keyed on the post-toggle paletteOpen
         // value (see `recordPaletteShortcutFire` above). Removes the
         // 50 ms timing window that intermittently double-flipped the
@@ -292,10 +294,10 @@ export default function App() {
         const willOpen = !useAppStore.getState().paletteOpen;
         recordPaletteShortcutFire(willOpen);
         togglePalette();
-      } else if (key === "j") {
+      } else if (action === "open-agent") {
         e.preventDefault();
         navigate("/fn/AGENT");
-      } else if (key === "w") {
+      } else if (action === "close-pane") {
         // Allow native close-window when no split exists.
         const tree = useWorkspace.getState().tree;
         if (tree.kind !== "leaf") {

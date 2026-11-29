@@ -25,6 +25,9 @@ import { StreamsSection } from "./streams";
 import { DataSection } from "./data";
 import { AboutSection } from "./about";
 import { LlmSection } from "./llm";
+import { LoggingSection } from "./logging";
+import { KeysSection } from "./keys";
+import { StorageSection } from "./storage";
 
 export function Preferences({ section }: { section?: string }) {
   const route = useRoute();
@@ -124,6 +127,9 @@ export function Preferences({ section }: { section?: string }) {
         {active === "migration" && <MigrationSection />}
 
         {active === "llm" && <LlmSection />}
+        {active === "keys" && <KeysSection />}
+        {active === "logging" && <LoggingSection />}
+        {active === "storage" && <StorageSection />}
 
         {active === "about" && <AboutSection info={info} />}
       </div>

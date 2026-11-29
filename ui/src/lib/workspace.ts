@@ -37,6 +37,30 @@ export interface LeafNode {
   symbol?: string;
   /** Symbol-link group: leaves sharing a non-empty group rebind in lockstep. */
   linkGroup?: string;
+  /**
+   * Stable per-pane key. Pane ids are regenerated whenever a layout is loaded,
+   * but the restore key travels with the pane through save, load and export,
+   * so per-pane state can be found again after a preset switch or a file import.
+   */
+  restoreKey?: string;
+}
+
+const RESTORE_KEY = /^r-[a-z0-9]{8,40}$/;
+
+/** A fresh restore key for a pane. */
+export function newRestoreKey(): string {
+  const body = nextId().replace(/^n-/, "").slice(0, 16);
+  return `r-${body}`;
+}
+
+/** A pane's restore key when it is well formed, otherwise undefined. */
+export function sanitizeRestoreKey(value: unknown): string | undefined {
+  return typeof value === "string" && RESTORE_KEY.test(value) ? value : undefined;
+}
+
+/** Storage key for state a pane keeps across layout changes (never shared between panes). */
+export function paneStateKey(restoreKey: string, name: string): string {
+  return `showme.pane.${restoreKey}.${name}`;
 }
 
 export interface SplitNode {
@@ -85,7 +109,13 @@ function nextId(): string {
 }
 
 export function leaf(code: string, symbol?: string): LeafNode {
-  return { id: nextId(), kind: "leaf", code: code.toUpperCase(), symbol };
+  return {
+    id: nextId(),
+    kind: "leaf",
+    code: code.toUpperCase(),
+    symbol,
+    restoreKey: newRestoreKey(),
+  };
 }
 
 export function split(
@@ -448,7 +478,10 @@ function remapIds(node: WorkspaceNode): WorkspaceNode {
     // real group; anything else is sanitized away rather than surviving
     // into linking behavior.
     const linkGroup = isLinkGroupId(node.linkGroup) ? node.linkGroup : undefined;
-    return { ...node, id: nextId(), symbol: symbol || undefined, linkGroup };
+    // The restore key is kept when it is well formed; a missing or malformed
+    // one gets a fresh key so the pane still has its own.
+    const restoreKey = sanitizeRestoreKey(node.restoreKey) ?? newRestoreKey();
+    return { ...node, id: nextId(), symbol: symbol || undefined, linkGroup, restoreKey };
   }
   return {
     ...node,

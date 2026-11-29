@@ -9,6 +9,9 @@ export const SECTIONS = [
   "secrets",
   "migration",
   "llm",
+  "keys",
+  "logging",
+  "storage",
   "about",
 ] as const;
 

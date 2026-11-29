@@ -100,12 +100,10 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             out["warnings"].append(f"portfolio: {str(exc) or type(exc).__name__}")
         try:
             ae = _safe_import("showme.engine.services.alert_engine")
-            if ae and hasattr(ae, "list_alerts"):
-                items = ae.list_alerts() or []
-                out["alerts"]["active"] = sum(1 for a in items if a.get("active"))
-                out["alerts"]["fired_today"] = sum(
-                    1 for a in items if a.get("fired_today")
-                )
+            if ae and hasattr(ae, "alert_summary"):
+                summary = ae.alert_summary()
+                out["alerts"]["active"] = int(summary.get("active", 0))
+                out["alerts"]["fired_today"] = int(summary.get("fired_today", 0))
         except Exception as exc:  # noqa: BLE001
             out["warnings"].append(f"alert_engine: {str(exc) or type(exc).__name__}")
         return out

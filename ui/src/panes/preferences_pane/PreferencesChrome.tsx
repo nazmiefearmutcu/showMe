@@ -17,6 +17,9 @@ const SECTION_LABELS: Record<SectionId, string> = {
   secrets: "Secrets",
   migration: "Migration",
   llm: "LLM",
+  keys: "Keys",
+  logging: "Logging",
+  storage: "Storage",
   about: "About",
 };
 

@@ -11,7 +11,13 @@
  * window.confirm() is banned project-wide.
  */
 import { useEffect, useRef, useState } from "react";
-import { listPresets, loadPreset, savePreset, deletePreset } from "@/lib/presets";
+import {
+  listPresets,
+  loadPreset,
+  savePreset,
+  deletePreset,
+  readPresetState,
+} from "@/lib/presets";
 import { loadBuiltinPreset } from "@/lib/builtinPresets";
 import { ConfirmDialog } from "@/design-system";
 import { toast } from "@/lib/toast";
@@ -176,6 +182,29 @@ export function PresetMenu() {
                 <span className="u-text-mute u-text-10">
                   {p.savedAt.slice(0, 10)}
                 </span>
+                <button
+                  type="button"
+                  className="preset-menu__export"
+                  aria-label={`Export preset ${p.name}`}
+                  title="Export this preset as a file"
+                  onClick={async () => {
+                    const state = await readPresetState(p.name);
+                    if (!state) {
+                      toast.error("Export failed", "The preset could not be read.");
+                      return;
+                    }
+                    const file = buildWorkspaceFile(p.name, state);
+                    const ok = downloadTextFile(
+                      workspaceFileName(p.name),
+                      JSON.stringify(file, null, 2),
+                      "application/json",
+                    );
+                    if (ok) toast.success("Preset exported", p.name);
+                    else toast.error("Export failed", "This host cannot save files.");
+                  }}
+                >
+                  Export
+                </button>
                 <button
                   type="button"
                   onClick={async () => {

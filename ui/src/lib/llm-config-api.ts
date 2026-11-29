@@ -124,9 +124,26 @@ export function deleteKey(id: string): Promise<{ deleted: boolean; status: KeySt
 export interface KeyTestResult {
   ok: boolean;
   latency_ms: number | null;
+  /** HTTP status of the provider's answer; null when no answer came back. */
+  http_status?: number | null;
+  /** The probe URL with the key masked as "***". Never contains the key. */
+  redacted_url?: string | null;
   error: string | null;
   message: string | null;
   status?: KeyStatus;
+}
+
+/** One line for the secrets row: the outcome, latency, HTTP status and the masked URL asked. */
+export function describeKeyTest(res: KeyTestResult): string {
+  const head = res.ok ? "Verified" : (res.message ?? res.error ?? "Test failed");
+  /* The failure message usually names the HTTP status already. */
+  const statusShown = res.http_status != null && head.startsWith(`HTTP ${res.http_status}`);
+  const stats = [
+    res.latency_ms != null ? `${res.latency_ms} ms` : null,
+    res.http_status != null && !statusShown ? `HTTP ${res.http_status}` : null,
+    res.redacted_url ?? null,
+  ];
+  return [head, ...stats].filter((part): part is string => Boolean(part)).join(" · ");
 }
 
 export function testKey(id: string): Promise<KeyTestResult> {

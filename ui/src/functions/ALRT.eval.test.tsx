@@ -26,9 +26,10 @@ vi.mock("@/lib/tauri", () => ({
   invoke: vi.fn(async () => undefined),
   isInTauri: vi.fn(() => false),
 }));
-vi.mock("@/lib/toast", () => ({
-  toast: { info: vi.fn(), success: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
+vi.mock("@/lib/toast", () => {
+  const toast = { info: vi.fn(), success: vi.fn(), warn: vi.fn(), error: vi.fn() };
+  return { toast, toastFor: () => toast, onToastPushed: () => () => {} };
+});
 vi.mock("@/lib/confirm", () => ({ confirmAction: vi.fn(async () => true) }));
 // ALRT#5: the pane now mounts a live feed per active alert symbol. Keep these
 // specs REST-only so the live hook never consumes the mocked fetchQuote

@@ -28,6 +28,7 @@ import { useEffect, useRef } from "react";
 import { t, useLocale } from "@/i18n";
 import { useEscape, useFocusTrap } from "@/lib/a11y";
 import { useAppStore } from "@/lib/store";
+import { formatBinding, useKeymap } from "@/lib/keybindings";
 
 interface Group {
   title: string;
@@ -39,7 +40,7 @@ function buildGroups(): Group[] {
     {
       title: t("shell.shortcuts.global"),
       rows: [
-        { keys: "⌘K", label: t("shell.shortcuts.palette_open") },
+        { keys: keyLabel("command-palette"), label: t("shell.shortcuts.palette_open") },
         {
           keys: "⌘1–9",
           label: t(
@@ -47,9 +48,9 @@ function buildGroups(): Group[] {
             "Jump to Nth palette result (palette open)",
           ),
         },
-        { keys: "⌘B", label: t("shell.shortcuts.toggle_sidebar") },
+        { keys: keyLabel("toggle-sidebar"), label: t("shell.shortcuts.toggle_sidebar") },
         {
-          keys: "⌘J",
+          keys: keyLabel("open-agent"),
           label: t("shell.shortcuts.agent_pane", "Open AGENT pane"),
         },
         { keys: "?", label: t("shell.shortcuts.toggle_help") },
@@ -58,9 +59,9 @@ function buildGroups(): Group[] {
     {
       title: t("shell.shortcuts.workspace"),
       rows: [
-        { keys: "⌘\\", label: t("shell.shortcuts.split_h") },
-        { keys: "⌘⇧\\", label: t("shell.shortcuts.split_v") },
-        { keys: "⌘W", label: t("shell.shortcuts.close_pane") },
+        { keys: keyLabel("split-horizontal"), label: t("shell.shortcuts.split_h") },
+        { keys: keyLabel("split-vertical"), label: t("shell.shortcuts.split_v") },
+        { keys: keyLabel("close-pane"), label: t("shell.shortcuts.close_pane") },
         {
           keys: "F6 / ⇧F6",
           label: t(
@@ -121,6 +122,12 @@ function buildGroups(): Group[] {
       ],
     },
   ];
+}
+
+/** The shown key for a shortcut action: the user's binding, in the panel's symbol style. */
+function keyLabel(actionId: string): string {
+  const binding = useKeymap.getState().bindings[actionId];
+  return binding ? formatBinding(binding, true) : "";
 }
 
 export function ShortcutsHelp() {

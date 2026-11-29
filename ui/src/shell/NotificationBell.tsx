@@ -12,6 +12,8 @@ import {
   type NotificationItem,
 } from "@/lib/notification-center";
 import { useEscape } from "@/lib/a11y";
+import { startAlertFeed } from "@/lib/alert-feed";
+import { isInTauri } from "@/lib/tauri";
 
 function formatTime(ts: number): string {
   try {
@@ -34,12 +36,17 @@ export function NotificationBell() {
   const markAllRead = useNotificationCenter((s) => s.markAllRead);
   const clear = useNotificationCenter((s) => s.clear);
   const setSwitch = useNotificationCenter((s) => s.setSwitch);
+  const desktop = useNotificationCenter((s) => s.desktop);
+  const setDesktop = useNotificationCenter((s) => s.setDesktop);
   const unread = unreadCount(items);
   const [open, setOpen] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
   useEscape(open, () => setOpen(false));
+
+  /* The bell is always mounted in the titlebar, so it owns the alert feed. */
+  useEffect(() => startAlertFeed(), []);
 
   useEffect(() => {
     if (!open) return;
@@ -142,20 +149,48 @@ export function NotificationBell() {
                 gap: 4,
               }}
             >
-              <legend className="u-text-mute">Record these in the history</legend>
-              <span className="u-text-mute" style={{ fontSize: "0.9em" }}>
-                Toasts are not tagged by category yet, so every toast counts as System.
-              </span>
-              {NOTIFICATION_CATEGORIES.map((c) => (
-                <label key={c} style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                  <input
-                    type="checkbox"
-                    checked={switches[c]}
-                    onChange={(e) => setSwitch(c, e.target.checked)}
-                  />
-                  {CATEGORY_LABELS[c]}
-                </label>
-              ))}
+              <legend className="u-text-mute">Notifications by category</legend>
+              <div
+                role="group"
+                aria-label="Keep in history"
+                style={{ display: "flex", flexDirection: "column", gap: 4 }}
+              >
+                <span className="u-text-mute" style={{ fontSize: "0.9em" }}>
+                  Keep in history
+                </span>
+                {NOTIFICATION_CATEGORIES.map((c) => (
+                  <label key={`h-${c}`} style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                    <input
+                      type="checkbox"
+                      checked={switches[c]}
+                      onChange={(e) => setSwitch(c, e.target.checked)}
+                    />
+                    {CATEGORY_LABELS[c]}
+                  </label>
+                ))}
+              </div>
+              <div
+                role="group"
+                aria-label="Desktop notification"
+                style={{ display: "flex", flexDirection: "column", gap: 4 }}
+              >
+                <span className="u-text-mute" style={{ fontSize: "0.9em" }}>
+                  {isInTauri()
+                    ? "Desktop notification while the window is in the background"
+                    : "Desktop notifications are available in the desktop app"}
+                </span>
+                {NOTIFICATION_CATEGORIES.map((c) => (
+                  <label key={`d-${c}`} style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                    <input
+                      type="checkbox"
+                      checked={desktop[c]}
+                      disabled={!isInTauri()}
+                      onChange={(e) => setDesktop(c, e.target.checked)}
+                    />
+                    {CATEGORY_LABELS[c]}
+                  </label>
+                ))}
+              </div>
             </fieldset>
           )}
           {items.length === 0 ? (

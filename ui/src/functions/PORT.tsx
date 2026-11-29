@@ -41,7 +41,7 @@ import {
   useTradingStore,
   type LastResult,
 } from "@/lib/trading-store";
-import { toast } from "@/lib/toast";
+import { toastFor } from "@/lib/toast";
 import { downloadCsv, fileSlug } from "@/viz";
 import {
   activeSectorFilter,
@@ -54,6 +54,8 @@ import { HoldingsPanel } from "./PORT.holdings-panel";
 import { OrderTicket, ConfirmModal as TradingConfirmModal } from "./OrderTicket";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
+
+const fillToast = toastFor("fills");
 
 interface Position {
   symbol: string;
@@ -341,11 +343,11 @@ function useTradingResultToasts() {
           r.kind === "close"
             ? `Position closed${r.symbol ? `: ${r.symbol}` : ""}`
             : `Order cancelled${r.symbol ? `: ${r.symbol}` : r.orderId ? ` (${r.orderId})` : ""}`;
-        toast.success(title);
+        fillToast.success(title);
       } else {
         const title =
           r.kind === "close" ? "Failed to close position" : "Failed to cancel order";
-        toast.error(title, r.error ?? "Unknown error");
+        fillToast.error(title, r.error ?? "Unknown error");
       }
     };
     // Fire immediately for any pre-existing state, then subscribe.

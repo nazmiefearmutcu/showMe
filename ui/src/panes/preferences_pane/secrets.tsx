@@ -20,6 +20,7 @@ import { capabilities, type BiometricCapabilities } from "@/lib/biometric";
 import "./llm-secrets.css";
 import {
   deleteKey,
+  describeKeyTest,
   fetchKeys,
   saveKey,
   testKey,
@@ -72,14 +73,7 @@ function ProviderKeyRow({ row, onChanged }: { row: KeyStatus; onChanged: (next: 
     try {
       const res = await testKey(row.id);
       if (res.status) onChanged(res.status);
-      setMessage(
-        res.ok
-          ? { tone: "ok", text: `Verified · ${res.latency_ms} ms` }
-          : {
-              tone: "fail",
-              text: `${res.message ?? res.error ?? "Test failed"}${res.latency_ms != null ? ` (${res.latency_ms} ms)` : ""}`,
-            },
-      );
+      setMessage({ tone: res.ok ? "ok" : "fail", text: describeKeyTest(res) });
     } catch (err) {
       setMessage({ tone: "fail", text: errorText(err) });
     } finally {

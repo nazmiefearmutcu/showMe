@@ -46,13 +46,16 @@ import {
 import { confirmAction } from "@/lib/confirm";
 import { parseDecimalSafe } from "@/lib/validators";
 import { invoke, isInTauri } from "@/lib/tauri";
-import { toast } from "@/lib/toast";
+import { toastFor } from "@/lib/toast";
+import { useNotificationCenter } from "@/lib/notification-center";
 import { fetchQuote, type QuoteSnapshot } from "@/lib/quotes";
 import { normalizeSymbol, useLiveQuote, type QuoteView } from "@/lib/market-data";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { formatPrice, formatMissing, formatPercent, formatCompactNumber } from "@/lib/format";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
+
+const alertToast = toastFor("alerts");
 
 const DIRECTIONS: { id: AlertDirection; label: string }[] = [
   { id: "above", label: "above" },
@@ -328,11 +331,11 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
     // "" instead of silently coercing to a non-finite number.
     const parsed = parseDecimalSafe(threshold);
     if (!sym) {
-      toast.error("Symbol required");
+      alertToast.error("Symbol required");
       return;
     }
     if (!parsed.ok) {
-      toast.error(
+      alertToast.error(
         parsed.reason === "empty"
           ? "Threshold required"
           : parsed.reason === "not_finite"
@@ -359,7 +362,7 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
       setThresholdTouched(false);
       seededKeyRef.current = "";
       setRows(await loadAlerts());
-      toast.success("Alert added", `${sym} ${direction} ${parsed.value}`);
+      alertToast.success("Alert added", `${sym} ${direction} ${parsed.value}`);
     } finally {
       setAdding(false);
     }
@@ -397,10 +400,17 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
           },
         });
       } catch (err) {
-        toast.warn("Native notify failed", String(err));
+        alertToast.warn("Native notify failed", String(err));
       }
+      /* The native banner is not in the app's history, so keep a copy there. */
+      useNotificationCenter.getState().notify({
+        tone: "warn",
+        title: `Alert · ${row.symbol}`,
+        body: `${row.field} ${row.direction} ${row.threshold}${tag}`,
+        category: "alerts",
+      });
     } else {
-      toast.info(
+      alertToast.info(
         `Alert${opts?.test ? " test" : ""} · ${row.symbol}`,
         `${row.field} ${row.direction} ${row.threshold}`,
       );
@@ -588,7 +598,7 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
     });
     if (!ok) return;
     setRows(await deleteAlert(row.id));
-    toast.warn("Alert deleted", row.symbol);
+    alertToast.warn("Alert deleted", row.symbol);
   };
 
   const onTestFire = async (row: AlertRow) => {
