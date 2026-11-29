@@ -3,7 +3,7 @@ const intervals = new Map<string, number>();
 function group(seconds: number, codes: string) {
   for (const code of codes.split(/\s+/)) intervals.set(code, seconds * 1_000);
 }
-group(15, "ALLQ AV FXGO GMM HDS MOST MICRO OMON OVME GP HP TECH WEI");
+group(15, "ALLQ AV FXGO GMM HDS MOST MICRO OMON OVME GP HP TECH WEI PAPR ORDQ");
 group(30, "AIM FXIP MEET TCA WB WCRS WHAL PORT ACCT READ LOTS");
 group(60, "MAP SECT NI CN TOP BRIEF NALRT NSE SAT OVDV IVOL GLCO FLY WETR WIRP ONCH SOSC MSENT TRDH POLY BGAS BOIL NGAS CHGS OSA GREEKS BQUANT");
 // Historical analytics and official calendars are read-only, but need a
@@ -21,6 +21,7 @@ export const LEGACY_LIVE_POLLERS = new Set(
 
 const safeActions = new Set(["list", "search", "get", "summary", "status"]);
 const readActions: Record<string, ReadonlySet<string>> = {
+  PAPR: new Set(["overview"]),
   VCAP: new Set(["query", "versions"]),
   TAUC: new Set(["upcoming", "recent"]),
   FXH: new Set(["calc"]),

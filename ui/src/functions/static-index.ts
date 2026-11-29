@@ -530,6 +530,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": ""
   },
   {
+    "code": "MCP",
+    "name": "MCP Servers",
+    "category": "api",
+    "description": "MCP Servers registry snapshot: external MCP servers with runtime status, tool counts and last errors, plus the showMe categories exported to MCP clients. Read-only; never starts a server."
+  },
+  {
     "code": "MEET",
     "name": "Meeting Briefings — World Events",
     "category": "comm",
@@ -608,6 +614,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": "Crypto on-chain: fees, hash rate, active addresses, gas, mempool."
   },
   {
+    "code": "ORDQ",
+    "name": "Order Queue & Kill Switch",
+    "category": "trade",
+    "description": "Approval queue, pre-trade risk limits, safety event log and per-order broker latency, read from the local trading-safety store. Mutations go through the typed-confirmation routes."
+  },
+  {
     "code": "OSA",
     "name": "Option Strategy Analysis",
     "category": "derivative",
@@ -624,6 +636,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "name": "Option Valuation",
     "category": "derivative",
     "description": ""
+  },
+  {
+    "code": "PAPR",
+    "name": "Paper Trading",
+    "category": "trade",
+    "description": "PAPER portfolios: persistent fills with slippage and fees, live marks, limit and stop fills, crypto leverage with liquidation estimates, replication, baskets, broadcast and target-position orders."
   },
   {
     "code": "PCAS",

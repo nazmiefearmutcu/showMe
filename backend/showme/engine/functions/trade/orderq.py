@@ -120,6 +120,9 @@ class ORDQFunction(BaseFunction):
             },
             sources=["trading_safety"],
             warnings=warnings,
+            # Local trading-safety store (the user's own queue, limits and log),
+            # not a market feed: never labelled live.
+            metadata={"data_mode": "user_supplied", "live": False},
         )
 
 

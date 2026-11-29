@@ -406,7 +406,8 @@
       "conditional": [],
       "dynamic": false,
       "files": [
-        "ui/src/functions/ECST.tsx"
+        "ui/src/functions/ECST.tsx",
+        "ui/src/panes/welcome-grid/widgets/FeedTiles.tsx"
       ]
     },
     "EE": {
@@ -856,7 +857,8 @@
       "dynamic": false,
       "files": [
         "ui/src/functions/MarketHeatmap.tsx",
-        "ui/src/functions/MarketMapHistory.tsx"
+        "ui/src/functions/MarketMapHistory.tsx",
+        "ui/src/panes/welcome-grid/widgets/CryptoTopTile.tsx"
       ]
     },
     "MARS": {
@@ -1006,7 +1008,8 @@
       "conditional": [],
       "dynamic": false,
       "files": [
-        "ui/src/functions/OMON.tsx"
+        "ui/src/functions/OMON.tsx",
+        "ui/src/panes/welcome-grid/widgets/OptionTiles.tsx"
       ]
     },
     "ONCH": {
@@ -1015,6 +1018,14 @@
       "dynamic": false,
       "files": [
         "ui/src/functions/ONCH.tsx"
+      ]
+    },
+    "ORDQ": {
+      "keys": [],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/ORDQ.tsx"
       ]
     },
     "OSA": {
@@ -1070,6 +1081,18 @@
       "dynamic": false,
       "files": [
         "ui/src/functions/OVME.tsx"
+      ]
+    },
+    "PAPR": {
+      "keys": [
+        "action",
+        "order_status",
+        "portfolio"
+      ],
+      "conditional": [],
+      "dynamic": true,
+      "files": [
+        "ui/src/functions/PAPR.tsx"
       ]
     },
     "PCAS": {

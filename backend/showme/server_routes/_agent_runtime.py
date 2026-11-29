@@ -794,6 +794,27 @@ def _function_usage(
             ],
             "example": {'exchanges': 'XNYS,XIST,XTKS', 'days': 14},
         }
+    if upper == "PAPR":
+        return {
+            "purpose": "Simulate trading in named PAPER portfolios: open a portfolio, see its positions, orders and fills marked to live quotes, place market, limit, stop or stop_limit orders with slippage and fees, copy a live account into paper, send basket or broadcast orders, and preview or submit a target-position order. Every figure is labelled PAPER.",
+            "scope": "PAPER portfolios stored in the app data folder; live accounts only through their broker adapters and typed confirmation.",
+            "inputs": ["action", "portfolio", "name", "new_name", "starting_cash", "amount", "slippage_bps", "fee_bps", "confirm", "symbol", "side", "quantity", "order_type", "limit_price", "stop_price", "leverage", "margin_mode", "reduce_only", "time_in_force", "client_id", "order_id", "order_status", "source", "legs", "previous", "accounts", "confirmations", "broker", "target_qty"],
+            "steps": ["action=create with name and optional starting_cash, slippage_bps, fee_bps to open a PAPER portfolio.", "action=overview with portfolio (name or pf_ id) to mark it to live quotes and read positions, orders, fills and account (cash, equity, margin, unrealized and realized P&L).", "action=order with portfolio, symbol, side, quantity and order_type (market, limit, stop, stop_limit) plus limit_price or stop_price; leverage above 1x only for crypto; margin_mode cross or isolated; reduce_only shrinks an existing position.", "action=cancel with portfolio and order_id; action=top_up with amount; action=reset; action=delete with confirm set to the exact portfolio name.", "action=replicate with source (account name) and new_name; cash is topped up when needed and skipped symbols are listed.", "action=basket_preview or basket_submit with legs (JSON array of broker, symbol, side, quantity, order_type); live legs need confirmations (JSON object of account name to typed label); previous retries only failed legs.", "action=broadcast_preview or broadcast_submit with accounts (JSON array) and the order fields symbol, side, quantity, order_type.", "action=target_preview or target_submit with broker, symbol and target_qty (signed); the delta to target is computed from a fail-closed position read."],
+        }
+    if upper == "ORDQ":
+        return {
+            "purpose": "Order queue and kill switch: pending approvals for bot, agent and workflow orders, pre-trade risk limits, safety events and broker round-trip latency. Approve, reject, kill switch, limit save and order cancel are separate typed-confirmation routes.",
+            "scope": "global",
+            "inputs": ["none: the read snapshot takes no parameters"],
+            "steps": ["Call ORDQ with no parameters to read queue.pending, queue.recent, risk_limits, events, latency and sources.", "Read risk_limits: a null field means the limit is OFF; risk_limits null means the limits file is unreadable and every new order is blocked.", "To approve a queued item, POST /api/trading/queue/{id}/approve with confirmation_token equal to the account label (paper is its own name).", "To reject, POST /api/trading/queue/{id}/reject with reason of at least 3 characters.", "To stop everything on selected accounts, POST /api/trading/kill-switch with accounts[], confirmation KILL, account_labels{} and optional flatten and stop_bots; read the per-account steps.", "To change limits, PUT /api/trading/risk-limits; open working orders with GET /api/broker/orders?name=, cancel with DELETE /api/broker/orders/{id}?name="],
+        }
+    if upper == "MCP":
+        return {
+            "purpose": "Read the status overview of registered external MCP servers and the showMe export categories, for an LLM or the pane.",
+            "scope": "Read-only. Never starts, stops, restarts or calls a server, and never toggles a tool or an export category. Use the /api/mcp routes for those actions.",
+            "inputs": ["none: the snapshot takes no parameters"],
+            "steps": ["Call with no parameters (the function takes none).", "Read rows: one per registered server with id, name, transport, enabled, auto_start, status (stopped, starting, running or error), tool_count (null until the tools are loaded) and last_error.", "Read summary: servers, running, errored, export_categories_enabled, export_categories_total and export_categories.", "Quote status and tool counts as the registry state of this process; a null tool count means not loaded, not zero."],
+        }
     if upper == "GEO":
         return {
             "purpose": "Geopolitical events on a world map: GDELT headlines by country, GDELT places with coordinates and optional ACLED conflict events, with country hotspots.",
