@@ -1,0 +1,364 @@
+"""GOV — Open Government Data (CKAN catalogues, US Treasury, Census ACS, Congress).
+
+One function, four sources selected by ``source``:
+
+* ``ckan``: dataset and organisation search on a curated CKAN portal (data.gov,
+  data.gov.uk, open.canada.ca, HDX) or a user CKAN base URL, plus a preview of
+  one CSV or JSON resource as a table.
+* ``treasury``: US Treasury Fiscal Data (keyless) average interest rates or the
+  Debt to the Penny series.
+* ``census``: Census ACS 5-year state estimates (API key optional).
+* ``congress``: Congress.gov bill list (API key required; without it the
+  answer is a ``needs_key`` state, never invented rows).
+
+A missing value is null, never zero. Every answer names its source and an
+as-of date (the fetch time for catalogues, the data date otherwise). A failed
+or unreachable provider is reported as ``provider_unavailable`` with the reason.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from datetime import UTC, datetime
+from typing import Any
+
+from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
+from showme.engine.core.instrument import Instrument
+from showme.engine.data_sources.macro import govdata_adapter as gd
+from showme.engine.functions.calendar._common import parse_int
+
+SOURCES = ("ckan", "treasury", "census", "congress")
+CENSUS_DEFAULT_YEAR = 2023
+
+_METHODOLOGY = (
+    "GOV reads public open-data APIs. CKAN answers list datasets, publishers and resources exactly as the portal "
+    "publishes them; the preview downloads one CSV or JSON resource (capped at 2 MB and 200 rows) and parses it "
+    "without inventing columns. Treasury values come from Fiscal Data as reported. Census ACS estimates are 5-year "
+    "vintages; suppressed or sentinel cells are gaps. Congress bills need a Congress.gov key. Cached answers last "
+    "15 minutes for catalogues and up to a day for static reference tables. Failures are reported, not filled."
+)
+_FIELD_DICTIONARY = {
+    "datasets[].resources[].format": "Resource format as the publisher labels it.",
+    "datasets[].modified": "Portal metadata_modified timestamp.",
+    "rows[].value": "Reported value in the dataset unit; null when the source has no value.",
+    "states[].value": "ACS estimate for the state; null when suppressed or unavailable.",
+    "bills[].latest_action_date": "Date of the latest recorded bill action.",
+}
+
+
+def _iso_now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _envelope(
+    *,
+    status: str,
+    reason: str | None,
+    source: str,
+    as_of: str | None,
+    source_key: str,
+    **extra: Any,
+) -> dict[str, Any]:
+    ok = status == "ok"
+    data: dict[str, Any] = {
+        "status": status,
+        "reason": reason,
+        "source": source,
+        "source_key": source_key,
+        "as_of": as_of if ok else None,
+        "fetched_at": _iso_now(),
+        "source_mode": "live_official" if ok else status,
+        "methodology": _METHODOLOGY,
+        "field_dictionary": _FIELD_DICTIONARY,
+    }
+    data.update(extra)
+    return data
+
+
+def _result(code: str, data: dict[str, Any], *, warnings: list[str], from_cache: bool) -> FunctionResult:
+    ok = data["status"] == "ok"
+    return FunctionResult(
+        code=code,
+        instrument=None,
+        data=data,
+        sources=[data["source_key"]] if ok else [],
+        warnings=warnings,
+        metadata={
+            "live": ok,
+            "data_mode": data["source_mode"],
+            "source": data["source"],
+            "cache_hit": from_cache,
+            "view": data.get("view"),
+        },
+    )
+
+
+def _text(value: Any, limit: int = 240) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text[:limit] if text else None
+
+
+# ── CKAN ────────────────────────────────────────────────────────────────
+
+
+def _dataset_row(pkg: dict[str, Any], portal: dict[str, str]) -> dict[str, Any]:
+    org = pkg.get("organization") if isinstance(pkg.get("organization"), dict) else {}
+    resources = []
+    for res in pkg.get("resources") or []:
+        if not isinstance(res, dict):
+            continue
+        size = res.get("size")
+        resources.append({
+            "id": _text(res.get("id"), 80),
+            "name": _text(res.get("name") or res.get("description") or res.get("id"), 160),
+            "format": (_text(res.get("format"), 20) or "").upper(),
+            "size_bytes": int(size) if isinstance(size, (int, float)) and not isinstance(size, bool) else None,
+            "url": _text(res.get("url"), 800),
+            "last_modified": _text(res.get("last_modified"), 40),
+        })
+    formats = sorted({r["format"] for r in resources if r["format"]})
+    slug = str(pkg.get("name") or pkg.get("id") or "")
+    dataset_url = portal["dataset_url"].format(name=slug, id=pkg.get("id") or slug)
+    return {
+        "id": _text(pkg.get("id"), 80),
+        "name": slug,
+        "title": _text(pkg.get("title") or slug, 240),
+        "organization": _text(org.get("title") or org.get("name"), 160),
+        "modified": _text(pkg.get("metadata_modified"), 40),
+        "tags": [str(t.get("name")) for t in (pkg.get("tags") or []) if isinstance(t, dict) and t.get("name")][:8],
+        "resource_count": len(resources),
+        "formats": formats,
+        "resources": resources,
+        "url": dataset_url,
+        "notes": _text(pkg.get("notes"), 400),
+    }
+
+
+async def _ckan(params: dict[str, Any]) -> tuple[dict[str, Any], list[str], bool]:
+    portal, error = gd.resolve_portal(str(params.get("portal") or "data_gov"), params.get("base_url"))
+    if portal is None:
+        return _envelope(status="input_error", reason=error, source="CKAN", as_of=None, source_key="ckan",
+                         view=None), [error or ""], False
+    label = f"CKAN · {portal['label']}"
+    view = str(params.get("view") or "datasets").strip().lower()
+    if view not in ("datasets", "organizations"):
+        msg = f"View must be datasets or organizations, got '{view}'."
+        return _envelope(status="input_error", reason=msg, source=label, as_of=None, source_key="ckan",
+                         view=view), [msg], False
+    limit = parse_int(params.get("rows"), default=20, floor=1, ceiling=100)
+
+    preview_url = str(params.get("resource_url") or "").strip()
+    if preview_url:
+        preview, perr = await gd.ckan_preview(preview_url)
+        if preview is None:
+            return _envelope(status="provider_unavailable", reason=perr, source=label, as_of=None,
+                             source_key="ckan", view="preview"), [perr or ""], False
+        return _envelope(status="ok", reason=None, source=label, as_of=_iso_now(), source_key="ckan",
+                         view="preview", preview=preview), [], False
+
+    if view == "organizations":
+        orgs, oerr, cached = await gd.ckan_organizations(portal["api"], limit)
+        if oerr is not None or orgs is None:
+            reason = f"{portal['label']} did not answer ({oerr})."
+            return _envelope(status="provider_unavailable", reason=reason, source=label, as_of=None,
+                             source_key="ckan", view=view), [reason], False
+        rows = [{
+            "name": _text(o.get("name"), 120),
+            "title": _text(o.get("title") or o.get("name"), 200),
+            "package_count": o.get("package_count") if isinstance(o.get("package_count"), int) else None,
+            "description": _text(o.get("description"), 300),
+        } for o in orgs]
+        status = "ok" if rows else "no_data"
+        reason = None if rows else f"{portal['label']} lists no publishers."
+        return _envelope(status=status, reason=reason, source=label, as_of=_iso_now(), source_key="ckan",
+                         view=view, organizations=rows), [], cached
+
+    query = str(params.get("query") or "").strip()[:200]
+    result, serr, cached = await gd.ckan_search(portal["api"], query, limit)
+    if serr is not None or not isinstance(result, dict):
+        reason = f"{portal['label']} did not answer ({serr})."
+        return _envelope(status="provider_unavailable", reason=reason, source=label, as_of=None,
+                         source_key="ckan", view=view, query=query), [reason], False
+    datasets = [_dataset_row(pkg, portal) for pkg in (result.get("results") or []) if isinstance(pkg, dict)]
+    count = result.get("count") if isinstance(result.get("count"), int) else len(datasets)
+    if not datasets:
+        reason = f"No datasets match '{query}' on {portal['label']}." if query else f"{portal['label']} returned no datasets."
+        return _envelope(status="no_data", reason=reason, source=label, as_of=_iso_now(), source_key="ckan",
+                         view=view, query=query, count=count, datasets=[]), [], cached
+    return _envelope(status="ok", reason=None, source=label, as_of=_iso_now(), source_key="ckan",
+                     view=view, query=query, count=count, datasets=datasets), [], cached
+
+
+# ── US Treasury Fiscal Data ─────────────────────────────────────────────
+
+
+async def _treasury(params: dict[str, Any]) -> tuple[dict[str, Any], list[str], bool]:
+    dataset = str(params.get("dataset") or "avg_interest_rates").strip().lower()
+    label = "US Treasury Fiscal Data"
+    if dataset not in gd.FISCAL_DATASETS:
+        msg = f"Dataset must be one of {', '.join(gd.FISCAL_DATASETS)}, got '{dataset}'."
+        return _envelope(status="input_error", reason=msg, source=label, as_of=None,
+                         source_key="treasury_fiscal_data", view=dataset), [msg], False
+    cfg = gd.FISCAL_DATASETS[dataset]
+    limit = parse_int(params.get("limit"), default=60, floor=1, ceiling=500)
+    raw, error, cached = await gd.fiscal_rows(dataset, limit)
+    title = f"{label} · {cfg['label']}"
+    if error is not None or raw is None:
+        reason = f"Fiscal Data did not answer ({error})."
+        return _envelope(status="provider_unavailable", reason=reason, source=title, as_of=None,
+                         source_key="treasury_fiscal_data", view=dataset), [reason], False
+    rows: list[dict[str, Any]] = []
+    for row in raw:
+        out: dict[str, Any] = {"date": _text(row.get("record_date"), 20), "unit": cfg["unit"]}
+        if cfg["group_field"]:
+            out["group"] = _text(row.get(cfg["group_field"]), 120)
+        for field in cfg["fields"].split(","):
+            if field in ("record_date", cfg["group_field"]):
+                continue
+            value = row.get(field)
+            try:
+                out[field] = float(value) if value not in (None, "", "null") else None
+            except (TypeError, ValueError):
+                out[field] = None
+        rows.append(out)
+    dates = [r["date"] for r in rows if r["date"]]
+    as_of = max(dates) if dates else None
+    if not rows:
+        return _envelope(status="no_data", reason=f"{cfg['label']} returned no rows.", source=title,
+                         as_of=None, source_key="treasury_fiscal_data", view=dataset), [], cached
+    return _envelope(status="ok", reason=None, source=title, as_of=as_of, source_key="treasury_fiscal_data",
+                     view=dataset, value_field=cfg["value_field"], unit=cfg["unit"], rows=rows), [], cached
+
+
+# ── Census ACS ──────────────────────────────────────────────────────────
+
+
+async def _census(params: dict[str, Any]) -> tuple[dict[str, Any], list[str], bool]:
+    year = parse_int(params.get("year"), default=CENSUS_DEFAULT_YEAR, floor=gd.CENSUS_MIN_YEAR, ceiling=gd.CENSUS_MAX_YEAR)
+    variable = str(params.get("variable") or "B01003_001E").strip().upper()
+    label = f"US Census ACS 5-year {year}"
+    if variable not in gd.CENSUS_VARIABLES:
+        msg = f"Variable must be one of {', '.join(gd.CENSUS_VARIABLES)}, got '{variable}'."
+        return _envelope(status="input_error", reason=msg, source=label, as_of=None,
+                         source_key="census_acs", view=variable), [msg], False
+    key = gd.census_key()
+    result, error, cached = await gd.census_state_values(year, variable, key)
+    if error is not None or result is None:
+        reason = f"Census API did not answer ({error})."
+        return _envelope(status="provider_unavailable", reason=reason, source=label, as_of=None,
+                         source_key="census_acs", view=variable), [reason], False
+    curated = gd.CENSUS_VARIABLES[variable]
+    variable_label = await gd.census_variable_label(year, variable) or curated["label"]
+    states = sorted(
+        (
+            {"name": _text(r["name"], 80), "fips": _text(r["fips"], 4), "value": r["value"]}
+            for r in result["rows"]
+        ),
+        key=lambda r: (r["value"] is None, -(r["value"] or 0.0), r["name"] or ""),
+    )
+    key_note = "API key used" if key else f"No {gd.CENSUS_KEY_ENV} set: light keyless use, may be rate limited"
+    if not states:
+        return _envelope(status="no_data", reason=f"Census returned no state rows for {variable}.",
+                         source=label, as_of=None, source_key="census_acs", view=variable), [], cached
+    if all(r["value"] is None for r in states):
+        return _envelope(status="no_data", reason="Every state value is suppressed or unavailable for this vintage.",
+                         source=label, as_of=f"ACS 5-year {year}", source_key="census_acs", view=variable,
+                         variable=variable, variable_label=variable_label, unit=curated["unit"],
+                         key_note=key_note, states=states), [], cached
+    return _envelope(status="ok", reason=None, source=label, as_of=f"ACS 5-year {year}",
+                     source_key="census_acs", view=variable, variable=variable, variable_label=variable_label,
+                     unit=curated["unit"], key_note=key_note, states=states, year=year), [], cached
+
+
+# ── Congress.gov ────────────────────────────────────────────────────────
+
+_CHAMBER_SLUG = {
+    "HR": "house-bill", "S": "senate-bill", "HRES": "house-resolution", "SRES": "senate-resolution",
+    "HJRES": "house-joint-resolution", "SJRES": "senate-joint-resolution",
+    "HCONRES": "house-concurrent-resolution", "SCONRES": "senate-concurrent-resolution",
+}
+
+
+def _ordinal(n: int) -> str:
+    if 10 <= n % 100 <= 20:
+        suffix = "th"
+    else:
+        suffix = {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
+
+
+def _bill_url(congress: Any, bill_type: str | None, number: Any) -> str | None:
+    slug = _CHAMBER_SLUG.get(str(bill_type or "").upper())
+    if not slug or not isinstance(congress, int) or number in (None, ""):
+        return None
+    return f"https://www.congress.gov/bill/{_ordinal(congress)}-congress/{slug}/{number}"
+
+
+async def _congress(params: dict[str, Any]) -> tuple[dict[str, Any], list[str], bool]:
+    label = "Congress.gov bills"
+    key = gd.congress_key()
+    if key is None:
+        reason = (
+            f"Congress.gov needs a free API key. Set {gd.CONGRESS_KEY_ENV} in the environment "
+            "(key from api.data.gov) and reopen this pane. No bill rows are shown without it."
+        )
+        return _envelope(status="needs_key", reason=reason, source=label, as_of=None,
+                         source_key="congress_gov", view="bills"), [], False
+    limit = parse_int(params.get("limit"), default=20, floor=1, ceiling=250)
+    payload, error, cached = await gd.congress_bills(limit, key)
+    if error is not None or payload is None:
+        reason = f"Congress.gov did not answer ({error})."
+        return _envelope(status="provider_unavailable", reason=reason, source=label, as_of=None,
+                         source_key="congress_gov", view="bills"), [reason], False
+    bills: list[dict[str, Any]] = []
+    for raw in payload.get("bills") or []:
+        if not isinstance(raw, dict):
+            continue
+        action = raw.get("latestAction") if isinstance(raw.get("latestAction"), dict) else {}
+        bill_type = _text(raw.get("type"), 16)
+        bills.append({
+            "congress": raw.get("congress") if isinstance(raw.get("congress"), int) else None,
+            "type": bill_type,
+            "number": _text(raw.get("number"), 16),
+            "title": _text(raw.get("title"), 300),
+            "origin_chamber": _text(raw.get("originChamber"), 40),
+            "latest_action_date": _text(action.get("actionDate"), 20),
+            "latest_action": _text(action.get("text"), 300),
+            "update_date": _text(raw.get("updateDate"), 40),
+            "url": _bill_url(raw.get("congress"), bill_type, raw.get("number")),
+        })
+    counts = Counter(b["type"] or "unknown" for b in bills)
+    type_summary = [{"type": t, "count": n} for t, n in counts.most_common()]
+    pagination = payload.get("pagination") if isinstance(payload.get("pagination"), dict) else {}
+    total = pagination.get("count") if isinstance(pagination.get("count"), int) else None
+    if not bills:
+        return _envelope(status="no_data", reason="Congress.gov returned no bills.", source=label, as_of=None,
+                         source_key="congress_gov", view="bills"), [], cached
+    return _envelope(status="ok", reason=None, source=label, as_of=_iso_now(), source_key="congress_gov",
+                     view="bills", bills=bills, type_summary=type_summary, total_count=total), [], cached
+
+
+@FunctionRegistry.register
+class GOVFunction(BaseFunction):
+    code = "GOV"
+    name = "Open Government Data"
+    category = "macro"
+    description = (
+        "Open government data: CKAN dataset and publisher search with CSV/JSON resource preview (data.gov, "
+        "data.gov.uk, open.canada.ca, HDX or a custom CKAN portal), US Treasury Fiscal Data series, Census ACS "
+        "state estimates and Congress.gov bills (key required)."
+    )
+
+    async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
+        source = str(params.get("source") or "ckan").strip().lower()
+        if source not in SOURCES:
+            msg = f"Source must be one of {', '.join(SOURCES)}, got '{source}'."
+            data = _envelope(status="input_error", reason=msg, source="Open Government Data", as_of=None,
+                             source_key="gov", view=source)
+            return _result(self.code, data, warnings=[msg], from_cache=False)
+        handler = {"ckan": _ckan, "treasury": _treasury, "census": _census, "congress": _congress}[source]
+        data, warnings, from_cache = await handler(params)
+        data["source_selector"] = source
+        return _result(self.code, data, warnings=[w for w in warnings if w], from_cache=from_cache)
