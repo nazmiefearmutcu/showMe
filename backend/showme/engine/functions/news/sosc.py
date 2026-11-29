@@ -7,6 +7,10 @@ Every number comes from the awareness-markets service (``/v1/markets/sentiment``
 * ``headlines``: the newest items behind that sentiment.
 * ``social``: the ApeWisdom rank / mention change for the ticker, when listed.
 * ``gdelt_tone``: the GDELT DOC timeline tone series Awareness stored for the entity.
+* ``symbol_card``: ``/sentiment/symbol/{symbol}`` composite and per-source sections, each
+  with ``available`` and the reason when it is not.
+* ``social.signal`` and the wsb / apewisdom provider blocks come from the ``symbols[]`` row
+  of ``/sentiment/social`` for the ticker.
 
 No legacy GDELT/FinBERT/StockTwits path remains here. When Awareness is down the
 function returns ``provider_unavailable``; it never invents a sentiment value.
@@ -27,6 +31,7 @@ from showme.engine.data_sources.awareness import (
     awareness_base_url,
     get_awareness_client,
 )
+from showme.engine.data_sources.awareness.sentiment import fetch_symbol_card, number
 from showme.engine.services.awareness_social import build_social_chip, find_symbol_entry
 
 WINDOW_BUCKETS: dict[str, str] = {"1d": "1h", "7d": "1h", "30d": "1d"}
@@ -113,17 +118,24 @@ def _social_for(social: Any, base: str) -> dict[str, Any] | None:
         return None
     chip = build_social_chip(base, match)
     apewisdom = chip["providers"].get("apewisdom") or {}
+    entry = match.get("entry") or {}
     return {
         "rank": chip["rank"],
         "mentions": chip["mentions"],
         "mention_change_pct": apewisdom.get("change_24h"),
+        # "provider" when Awareness sent change_24h, "derived" when computed from mentions vs mentions_24h_ago.
+        "mention_change_source": apewisdom.get("change_24h_source"),
         "rank_change": apewisdom.get("rank_change"),
         "as_of": chip["as_of"],
+        "polarity_as_of": chip["polarity_as_of"],
+        "mention_as_of": chip["mention_as_of"],
         "source_kind": match["kind"],
         "providers": chip["providers"],
         "polarity_from": chip["polarity_from"],
         "bullish_score": chip["bullish_score"],
         "mood": chip["mood"],
+        # Awareness's combined social signal in [-1, 1] for the ticker (null when the row has none).
+        "signal": number(entry.get("signal")) if match["kind"] == "symbols" else None,
     }
 
 
@@ -175,9 +187,18 @@ _FIELD_DICT = {
     "news.weighted_mean": "Confidence x source-quality weighted mean, computed by Awareness.",
     "news.series": "Bucketed counts and means (hourly for 1d/7d, daily for 30d).",
     "headlines": "Newest items behind the sentiment, with their item-level label and score.",
-    "social.mention_change_pct": "Change in ApeWisdom mentions versus 24 hours earlier.",
+    "social.mention_change_pct": (
+        "Change in ApeWisdom mentions versus 24 hours earlier. Awareness's own change_24h when "
+        "social.mention_change_source is 'provider'; computed here as (mentions - mentions_24h_ago) / "
+        "mentions_24h_ago when it is 'derived'."
+    ),
+    "social.as_of": "Age of the sentiment: the oldest polarity source's date when polarity is shown, else the mention date.",
+    "social.polarity_as_of": "Oldest as_of among the providers whose polarity went into bullish_score (WSB is often daily).",
+    "social.mention_as_of": "As_of of the ApeWisdom mention counts.",
     "social.polarity_from": "Providers whose numeric polarity went into social.bullish_score (wsb, stocktwits).",
     "gdelt_tone": "GDELT DOC tone series for the entity (native scale, roughly -10 to +10).",
+    "symbol_card": "Awareness symbol composite (score -1..1) and each source section with available / reason / provider / as_of.",
+    "social.signal": "Awareness combined social signal in [-1, 1] from its symbols[] row, null when absent.",
     "rows": "Legacy platform table: News, Reddit (ApeWisdom) and GDELT tone rows when present.",
 }
 
@@ -245,9 +266,10 @@ class SOSCFunction(BaseFunction):
         bucket = WINDOW_BUCKETS[window]
 
         client = self._client()
-        entity_result, social_result = await asyncio.gather(
+        entity_result, social_result, card = await asyncio.gather(
             client.get(f"/sentiment/entity/{quote(base, safe='.-')}", {"window": window, "bucket": bucket}),
             client.get("/sentiment/social"),
+            fetch_symbol_card(client, base),
             return_exceptions=True,
         )
         if isinstance(entity_result, AwarenessUnavailable):
@@ -255,6 +277,8 @@ class SOSCFunction(BaseFunction):
         if isinstance(entity_result, BaseException):
             raise entity_result
         entity: AwarenessResponse = entity_result
+        if isinstance(card, BaseException):
+            raise card
 
         errors: list[str] = []
         social_resp: AwarenessResponse | None = None
@@ -264,6 +288,8 @@ class SOSCFunction(BaseFunction):
             raise social_result
         else:
             social_resp = social_result
+        if card["status"] == "provider_unavailable":
+            errors.append(f"symbol card unavailable: {card['reason']}")
 
         body = entity.data if isinstance(entity.data, dict) else {}
         headlines = [_headline(h) for h in (body.get("headlines") or []) if isinstance(h, dict)][:HEADLINE_LIMIT]
@@ -344,6 +370,7 @@ class SOSCFunction(BaseFunction):
                 "news": news,
                 "headlines": headlines,
                 "social": social,
+                "symbol_card": card,
                 "gdelt_tone": gdelt_tone,
                 "rows": rows,
                 "methodology": _methodology(base, window, bucket, models),
@@ -385,6 +412,7 @@ class SOSCFunction(BaseFunction):
                 "headlines": [],
                 "gdelt_tone": [],
                 "social": None,
+                "symbol_card": None,
                 "next_actions": list(UNAVAILABLE_NEXT_ACTIONS),
                 "methodology": _methodology(base, window, bucket, []),
                 "field_dictionary": _FIELD_DICT,
