@@ -399,13 +399,35 @@ class AlertEngine:
             await asyncio.sleep(interval_seconds)
 
     def start(self, interval_seconds: int = 30) -> None:
+        global _ACTIVE
         if self._task is None or self._task.done():
+            self._interval = interval_seconds
             self._task = asyncio.create_task(self.loop(interval_seconds))
+        _ACTIVE = self
 
     async def stop(self) -> None:
+        global _ACTIVE
         if self._task and not self._task.done():
             self._task.cancel()
             self._task = None
+        if _ACTIVE is self:
+            _ACTIVE = None
+
+    def is_running(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+
+# The engine the server lifespan started (None in tests, audits and when
+# alerts are disabled), so ALRT can report the real evaluator state.
+_ACTIVE: "AlertEngine | None" = None
+
+
+def engine_status() -> dict[str, Any]:
+    """Running state of the background evaluator, for the ALRT status fields."""
+    eng = _ACTIVE
+    if eng is None or not eng.is_running():
+        return {"running": False, "interval_seconds": None, "ticks": 0}
+    return {"running": True, "interval_seconds": getattr(eng, "_interval", None), "ticks": eng._tick}
 
 
 # ── Built-in notifiers ──

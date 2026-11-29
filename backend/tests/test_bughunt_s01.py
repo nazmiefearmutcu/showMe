@@ -338,9 +338,9 @@ def test_alrt_unknown_action_returns_input_error() -> None:
 
 
 def test_alrt_list_response_includes_evaluator_status() -> None:
-    """Bug-hunt S01: list response now advertises that the background
-    evaluator is not wired, so the UI can show a clear banner instead of
-    pretending the DSL examples will fire."""
+    """Bug-hunt S01: the list response says whether the background evaluator
+    runs. In a bare test process (no server lifespan) it is not running, and
+    the response must say so instead of pretending rules will fire."""
     fn = ALRTFunction()
     fn.deps = FunctionDeps()
     result = _run(fn.execute(instrument=None))  # default action=list

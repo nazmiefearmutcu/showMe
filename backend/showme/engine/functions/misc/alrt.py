@@ -26,9 +26,50 @@ _STORE_LOCK = threading.Lock()
 
 _MUTATING_ACTIONS = frozenset({"add", "remove", "toggle"})
 
+def _evaluator_running() -> bool:
+    try:
+        from showme.engine.services.alert_engine import engine_status
+
+        return bool(engine_status().get("running"))
+    except Exception:  # noqa: BLE001 - status is advisory
+        return False
+
+
+def _evaluator_fields() -> dict:
+    """Honest evaluator state for the list response: running only when the
+    server lifespan actually started the background engine."""
+    if _evaluator_running():
+        from showme.engine.services.alert_engine import engine_status
+
+        st = engine_status()
+        return {
+            "evaluator_status": "running",
+            "evaluator_note": (
+                f"Enabled alerts are evaluated every {st.get('interval_seconds') or 30} s while showMe runs; "
+                "a rule fires on the false-to-true edge, then waits out its cooldown."
+            ),
+        }
+    return {
+        "evaluator_status": "not_running",
+        "evaluator_note": (
+            "Alerts are persisted, but the background evaluator is not running in this process "
+            "(disabled for audits, or the app is still starting), so rules will not fire yet."
+        ),
+    }
+
+
+def _armed_fields() -> dict:
+    running = _evaluator_running()
+    return {
+        "status": "armed" if running else "stored_not_armed",
+        "armed": running,
+        "evaluator_status": "running" if running else "not_running",
+    }
+
+
 _NOT_ARMED_WARNING = (
-    "Alert stored but not armed: no background evaluator is wired in this build, "
-    "so this rule will not fire."
+    "Alert stored but not armed: the background evaluator is not running in this process, "
+    "so this rule will not fire until it is."
 )
 
 
@@ -129,11 +170,7 @@ class ALRTFunction(BaseFunction):
                         "rows": [asdict(a) for a in alerts],
                         "count": len(alerts),
                         "actions": ["list", "add", "remove", "toggle"],
-                        "evaluator_status": "not_running",
-                        "evaluator_note": (
-                            "Alerts are persisted but a background evaluator "
-                            "that fires them is not wired in this build."
-                        ),
+                        **_evaluator_fields(),
                         "condition_examples": [
                             "AAPL.price > 200",
                             "BTCUSDT.price < 80000",
@@ -167,11 +204,9 @@ class ALRTFunction(BaseFunction):
                     instrument=None,
                     data={
                         **asdict(a),
-                        "status": "stored_not_armed",
-                        "armed": False,
-                        "evaluator_status": "not_running",
+                        **_armed_fields(),
                     },
-                    warnings=warnings + [_NOT_ARMED_WARNING],
+                    warnings=warnings + ([] if _evaluator_running() else [_NOT_ARMED_WARNING]),
                 )
             if action == "remove":
                 alert_id = params.get("id")

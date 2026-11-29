@@ -1620,6 +1620,24 @@ def build_app(engine_root: Path | None) -> FastAPI:
                 await bot_startup()
             except Exception as exc:  # noqa: BLE001 — non-fatal; log + continue
                 LOG.warning("bot runner startup skipped: %s", exc)
+        # Background alert evaluator: ALRT rules fire while the app runs.
+        # Same opt-out as the bots (audit and smoke sidecars stay inert).
+        alert_engine = None
+        disabled = {"1", "true", "yes"}
+        if (
+            os.environ.get("SHOWME_DISABLE_BOTS", "").strip().lower() in disabled
+            or os.environ.get("SHOWME_DISABLE_ALERTS", "").strip().lower() in disabled
+        ):
+            LOG.info("alert evaluator disabled by environment")
+        else:
+            try:
+                from showme.engine.services.alert_engine import AlertEngine
+                from showme.engine.services.function_factory import get_factory
+
+                alert_engine = AlertEngine(deps=getattr(get_factory(), "deps", None))
+                alert_engine.start(interval_seconds=30)
+            except Exception as exc:  # noqa: BLE001 — non-fatal
+                LOG.warning("alert evaluator startup skipped: %s", exc)
         try:
             yield
         finally:
@@ -1632,6 +1650,11 @@ def build_app(engine_root: Path | None) -> FastAPI:
                 await bot_shutdown()
             except Exception:  # noqa: BLE001
                 LOG.exception("bot runner shutdown failed")
+            if alert_engine is not None:
+                try:
+                    await alert_engine.stop()
+                except Exception:  # noqa: BLE001
+                    LOG.exception("alert evaluator shutdown failed")
             await _shutdown_cleanup(get_stream_hub, app)
 
     app = FastAPI(
