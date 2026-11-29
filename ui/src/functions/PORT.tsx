@@ -5,7 +5,7 @@
  * position table with DeltaChip P&L pills, accent symbol links, weight
  * progress fills, and ghost action buttons. All colors token-driven.
  */
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   ChangeText,
   DataGrid,
@@ -57,6 +57,8 @@ import { OpenInMenu } from "./PORT.open-menu";
 import type { PortIncome, PortRisk, SparkBlock } from "./PORT.risk";
 import { OrderTicket, ConfirmModal as TradingConfirmModal } from "./OrderTicket";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
+import { NamedPortfolioPanel } from "./PORT.named-portfolios";
+import { readActivePortfolio, writeActivePortfolio } from "./PORT.named-portfolios-model";
 import type { FunctionPaneProps } from "./registry-types";
 
 const fillToast = toastFor("fills");
@@ -688,7 +690,15 @@ export function PORTPane({ code }: FunctionPaneProps) {
 
   const hasAnyCredential = credentialsCount > 0;
 
-  const { state, data, error, refetch } = useFunction<PortData>({ code });
+  // The switcher scopes the pane: no id values the default broker book, an id
+  // values that named portfolio (PORT reads it from the local store).
+  const [namedId, setNamedIdState] = useState<string | null>(() => readActivePortfolio());
+  const setNamedId = useCallback((id: string | null) => {
+    writeActivePortfolio(id);
+    setNamedIdState(id);
+  }, []);
+  const portParams = useMemo(() => (namedId ? { portfolio_id: namedId } : undefined), [namedId]);
+  const { state, data, error, refetch } = useFunction<PortData>({ code, params: portParams });
   const positions = useMemo(() => data?.data?.positions ?? [], [data?.data?.positions]);
   const totals = data?.data?.totals;
   const payloadStatus = data?.status ?? data?.data?.status;
@@ -990,6 +1000,7 @@ export function PORTPane({ code }: FunctionPaneProps) {
           }
         />
         <PaneBody className="port-pane-body">
+          <NamedPortfolioPanel activeId={namedId} onSelect={setNamedId} />
           <PortfolioExchangeDeck hasAnyCredential={hasAnyCredential} />
           {body}
         </PaneBody>

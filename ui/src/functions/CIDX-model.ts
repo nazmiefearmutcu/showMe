@@ -82,6 +82,8 @@ export interface CidxMetrics {
   volatility: number | null;
   max_drawdown: number | null;
   benchmark_total_return: number | null;
+  /** Index minus benchmark total return on the overlapping dates only (newer backends). */
+  excess_total_return?: number | null;
   excess_cagr: number | null;
   tracking_error: number | null;
   beta: number | null;

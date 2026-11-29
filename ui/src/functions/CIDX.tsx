@@ -32,6 +32,8 @@ import { downloadCsv, TimeSeriesChart, type TsSeries } from "@/viz";
 import { formatMissing, formatNumberFixed, formatPercent, formatPrice } from "@/lib/format";
 import { useFunction } from "@/lib/useFunction";
 import { LoadStatePill, FunctionControlGroup } from "./function-controls";
+import { SavedIndexPanel } from "./CIDX.saved";
+import type { CidxFormState } from "./CIDX.saved-model";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 import {
@@ -53,12 +55,13 @@ import {
   type CidxReport,
 } from "./CIDX-model";
 
-const TAB_IDS = ["level", "constituents", "metrics"] as const;
+const TAB_IDS = ["level", "constituents", "metrics", "saved"] as const;
 type TabId = (typeof TAB_IDS)[number];
 const TABS: { id: TabId; label: string }[] = [
   { id: "level", label: "Level" },
   { id: "constituents", label: "Constituents" },
   { id: "metrics", label: "Metrics" },
+  { id: "saved", label: "Saved" },
 ];
 
 const DEFAULT_SYMBOLS = "AAPL, MSFT, JNJ, XOM";
@@ -240,6 +243,29 @@ export function CIDXPane({ code }: FunctionPaneProps) {
   const sourceLine = `${SOURCE_LINE}${asOf ? ` · as of ${asOf}` : ""}`;
   const showLevel = hasLevel(report);
 
+  const formState: CidxFormState = {
+    symbols,
+    method,
+    rebalance,
+    benchmark,
+    cap,
+    fundamentals,
+  };
+  // Loading a saved index sets the same controls the user would set by hand.
+  const onLoadSaved = (f: CidxFormState) => {
+    setMethod(f.method);
+    setRebalance(f.rebalance);
+    const bench = CIDX_BENCHMARKS.find((b) => b === f.benchmark);
+    if (bench) setBenchmark(bench);
+    const capOption = CIDX_CAPS.find((c) => Number(c) === Number(f.cap));
+    if (capOption) setCap(capOption);
+    setSymbolsDraft(f.symbols);
+    setSymbols(f.symbols);
+    setFundDraft(f.fundamentals);
+    setFundamentals(f.fundamentals);
+    setTab("level");
+  };
+
   const series: TsSeries[] = useMemo(() => {
     if (!report || !showLevel) return [];
     const out: TsSeries[] = [
@@ -282,7 +308,9 @@ export function CIDXPane({ code }: FunctionPaneProps) {
   const stateBody = (
     <StateBody state={state} report={report} onRetry={refetch} error={error} />
   );
-  if (!showLevel) {
+  if (tab === "saved") {
+    tabBody = <SavedIndexPanel form={formState} onLoad={onLoadSaved} />;
+  } else if (!showLevel) {
     tabBody = stateBody;
   } else if (tab === "level") {
     tabBody = (

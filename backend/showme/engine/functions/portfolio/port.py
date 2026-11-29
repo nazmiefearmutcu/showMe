@@ -180,6 +180,89 @@ def _optional_text(value: Any) -> str | None:
     return text or None
 
 
+# Named holdings are quoted through the same yfinance path the legacy book uses
+# (crypto pairs map to Yahoo's BTC-USD form inside the data source). A holding
+# the provider cannot quote (bonds, most derivatives) stays unpriced and is
+# never marked at its cost basis.
+_NAMED_QUOTE_DEFAULT = AssetClass.EQUITY
+_NAMED_QUOTE_TIMEOUT_S = 8.0
+
+
+_NAMED_QUOTE_ALIASES = {"FUTURE": AssetClass.DERIVATIVE, "OPTION": AssetClass.DERIVATIVE}
+
+
+def _named_quote_class(raw: Any) -> AssetClass:
+    """Map a named-holding asset class label to an AssetClass.
+
+    Options and futures map to DERIVATIVE so they are not quoted as equities.
+    Blank or unrecognised labels fall back to equity (the default book's rule).
+    """
+    label = str(raw or "").strip().upper()
+    if label in _NAMED_QUOTE_ALIASES:
+        return _NAMED_QUOTE_ALIASES[label]
+    try:
+        return AssetClass(label)
+    except ValueError:
+        return _NAMED_QUOTE_DEFAULT
+
+
+async def _named_quotes(deps: FunctionDeps, rows: list[dict[str, Any]]) -> dict[str, float]:
+    """Last prices for named-portfolio symbols. A symbol that fails is left out."""
+    if deps.yfinance is None:
+        return {}
+    from showme.engine.core.base_data_source import DataKind, DataRequest
+
+    targets: dict[str, AssetClass] = {}
+    for row in rows:
+        if not row.get("symbol"):
+            continue
+        targets.setdefault(str(row["symbol"]), _named_quote_class(row.get("asset_class")))
+
+    async def _one(symbol: str, klass: AssetClass) -> tuple[str, float | None]:
+        inst = Instrument(symbol=symbol, asset_class=klass)
+        try:
+            q = await asyncio.wait_for(
+                deps.yfinance.fetch(DataRequest(kind=DataKind.QUOTE, instrument=inst)),
+                timeout=_NAMED_QUOTE_TIMEOUT_S,
+            )
+        except Exception:  # noqa: BLE001 - a missing quote is reported per row
+            return symbol, None
+        return symbol, _finite_positive(getattr(q, "last", None))
+
+    pairs = await asyncio.gather(*(_one(s, k) for s, k in targets.items()))
+    return {s: v for s, v in pairs if v is not None}
+
+
+async def _named_portfolio_result(deps: FunctionDeps, portfolio_id: str, ccy: str,
+                                  accounts: set[str] | None, show_zero: bool,
+                                  group_by: str) -> FunctionResult:
+    """Value one named portfolio: its stored positions marked with live quotes."""
+    from showme.engine.services import portfolio_store
+
+    meta = await asyncio.to_thread(portfolio_store.get_portfolio, portfolio_id)
+    if meta is None:
+        return _input_error(
+            f"Named portfolio {portfolio_id!r} was not found.",
+            ["Pick a portfolio from the switcher, or choose Default book."],
+        )
+    stored = await asyncio.to_thread(portfolio_store.load_positions, portfolio_id)
+    quotes = await _named_quotes(deps, stored)
+    rows: list[dict[str, Any]] = []
+    for row in stored:
+        last = quotes.get(row["symbol"])
+        rows.append({**row, "last": last, "price_source": "quote" if last is not None else None})
+    result = await _supplied_rows_result(deps, rows, ccy, accounts, show_zero, None, None, {}, [], group_by)
+    data = result.data if isinstance(result.data, dict) else {}
+    for out in data.get("positions", []):
+        if isinstance(out, dict) and out.get("last") is not None and out.get("price_source") == "supplied":
+            out["price_source"] = "quote"
+    data["named_portfolio"] = {"id": meta["id"], "name": meta["name"], "base_ccy": meta["base_ccy"]}
+    data["cash_note"] = "Named portfolios do not track cash; cash totals are not shown."
+    result.data = data
+    result.sources = ["portfolio_store", "yfinance"] if quotes else ["portfolio_store"]
+    return result
+
+
 async def _supplied_rows_result(deps: FunctionDeps, rows: list[dict[str, Any]], ccy: str,
                                 accounts: set[str] | None, show_zero: bool,
                                 cash_base: float | None, cash_total_base: float | None,
@@ -212,7 +295,8 @@ async def _supplied_rows_result(deps: FunctionDeps, rows: list[dict[str, Any]], 
         if currency not in fx_rates:
             fx_rates[currency] = await _fx_rate(deps, currency, ccy)
         rate = fx_rates[currency]
-        avg = float(row["avg_cost"])
+        # No cost basis is unknown, not zero: the row is valued but its cost and P&L stay unset.
+        avg = _finite_number(row.get("avg_cost"))
         last = _finite_positive(row.get("last"))
         asset_class = (_optional_text(row.get("asset_class")) or "").lower() or None
         out: dict[str, Any] = {
@@ -237,17 +321,21 @@ async def _supplied_rows_result(deps: FunctionDeps, rows: list[dict[str, Any]], 
             n_unpriced += 1
             warnings.append(f"{sym}: no {currency}{ccy} FX rate; excluded from {ccy} totals")
             continue
-        total_cost += avg * qty * rate
+        if avg is not None:
+            total_cost += avg * qty * rate
+        else:
+            warnings.append(f"{sym}: no cost basis; cost and unrealized P&L are not computed")
         if last is None:
             n_unpriced += 1
             warnings.append(f"{sym}: no last price supplied; excluded from market value and P&L")
             continue
         mv = qty * last * rate
-        unrl = (last - avg) * qty * rate
+        unrl = (last - avg) * qty * rate if avg is not None else None
         out["market_value"] = mv
         out["unrealized_pnl"] = unrl
         total_mv += mv
-        total_unrl += unrl
+        if unrl is not None:
+            total_unrl += unrl
         class_key = asset_class or "unclassified"
         by_class[class_key] = by_class.get(class_key, 0.0) + mv
     for out in out_rows:
@@ -379,6 +467,12 @@ class PORTFunction(BaseFunction):
             )
         accounts = _parse_accounts(params.get("accounts"))
         show_zero = _truthy(params.get("show_zero"))
+
+        # A named portfolio (manual book kept in the local SQLite) is valued on
+        # its own: the default broker/legacy book is not read or mixed in.
+        named_id = _optional_text(params.get("portfolio_id"))
+        if named_id:
+            return await _named_portfolio_result(self.deps, named_id, ccy, accounts, show_zero, group_by)
 
         portfolio: PortfolioState = params.get("_portfolio_override") or PortfolioState()
         if params.get("_portfolio_override") is None:
@@ -724,7 +818,8 @@ def _groups(rows: list[dict[str, Any]], group_by: str, priced_total: float,
         bucket["n_positions"] += 1
         if row["market_value"] is not None:
             bucket["market_value"] += row["market_value"]
-            bucket["unrealized_pnl"] += row["unrealized_pnl"]
+            if row["unrealized_pnl"] is not None:
+                bucket["unrealized_pnl"] += row["unrealized_pnl"]
             bucket["n_priced"] += 1
     out = []
     for bucket in buckets.values():

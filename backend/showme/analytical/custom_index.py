@@ -458,6 +458,7 @@ def index_metrics(level: pd.Series, benchmark: pd.Series | None = None) -> dict[
         "volatility": None,
         "max_drawdown": None,
         "benchmark_total_return": None,
+        "excess_total_return": None,
         "excess_cagr": None,
         "tracking_error": None,
         "beta": None,
@@ -476,10 +477,13 @@ def index_metrics(level: pd.Series, benchmark: pd.Series | None = None) -> dict[
         if len(joined) >= 3:
             b_years = max((joined.index[-1] - joined.index[0]).days / 365.25, 1e-9)
             b_total = float(joined["b"].iloc[-1] / joined["b"].iloc[0] - 1.0)
+            i_total_joined = float(joined["i"].iloc[-1] / joined["i"].iloc[0] - 1.0)
             i_cagr = float((joined["i"].iloc[-1] / joined["i"].iloc[0]) ** (1.0 / b_years) - 1.0)
             b_cagr = float((joined["b"].iloc[-1] / joined["b"].iloc[0]) ** (1.0 / b_years) - 1.0)
             jr = joined.pct_change().dropna()
             out["benchmark_total_return"] = b_total
+            # Both totals on the same overlapping dates, so the excess is not skewed by a window mismatch.
+            out["excess_total_return"] = i_total_joined - b_total
             out["excess_cagr"] = i_cagr - b_cagr
             diff = jr["i"] - jr["b"]
             out["tracking_error"] = float(diff.std(ddof=1) * np.sqrt(TRADING_DAYS))
