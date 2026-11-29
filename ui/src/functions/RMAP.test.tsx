@@ -467,3 +467,87 @@ describe("RMAP pane — graph, chips and selection", () => {
     expect(within(group).getByText("Peers (RV) · provider unavailable")).toBeTruthy();
   });
 });
+
+describe("RMAP pane — review fixes", () => {
+  it("opens CACT only for an 8-K event and offers no related function for a 10-K", () => {
+    const payload = okPayload();
+    payload.data.data.nodes.push({
+      id: "event:10-K 2026-10-01",
+      label: "10-K 2026-10-01",
+      type: "event",
+      sublabel: "10-K",
+    });
+    payload.data.data.edges.push({
+      source: "event:10-K 2026-10-01",
+      target: "company:AAPL",
+      type: "event",
+      label: "10-K",
+      provenance: "SEC EDGAR",
+      as_of: "2026-10-01",
+      approximate: false,
+      metrics: { form: "10-K", accession: "0000320193-26-000001" },
+    });
+    setMockFn({ state: "ok", ...payload });
+    render(<RMAPPane code="RMAP" symbol="AAPL" />);
+
+    fireEvent.click(screen.getByRole("button", { name: "10-K 2026-10-01" }));
+    const panel = screen.getByRole("complementary", { name: "Selected relationship" });
+    expect(within(panel).queryByRole("button", { name: /^Open/ })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "8-K 2026-10-30" }));
+    fireEvent.click(within(panel).getByRole("button", { name: "Open CACT" }));
+    expect(navigateMock).toHaveBeenCalledWith("CACT", "AAPL");
+  });
+
+  it("shows the fiscal year a supply-chain share was disclosed for", () => {
+    const payload = okPayload();
+    (payload.data.data.edges[2] as { metrics: unknown }).metrics = {
+      disclosed_pct: 12.5,
+      fiscal_year: 2026,
+      confidence: 0.6,
+    };
+    setMockFn({ state: "ok", ...payload });
+    render(<RMAPPane code="RMAP" symbol="AAPL" />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Foundry Ltd" }));
+    const panel = screen.getByRole("complementary", { name: "Selected relationship" });
+    expect(within(panel).getByText("Fiscal year")).toBeTruthy();
+    expect(within(panel).getByText("2026")).toBeTruthy();
+    expect(within(panel).getByText("12.50%")).toBeTruthy();
+  });
+
+  it("shows each non-ok source's reason in the footer, not only its status", () => {
+    setMockFn({ state: "ok", ...okPayload() });
+    render(<RMAPPane code="RMAP" symbol="AAPL" />);
+
+    const group = screen.getByRole("group", { name: "Sources" });
+    expect(within(group).getByText("Peers (RV): yfinance refdata returned no multiples.")).toBeTruthy();
+    expect(within(group).queryByText(/Holders \(HDS\):/)).toBeNull();
+  });
+
+  it("keeps two rows that share a name and type as separate table rows", () => {
+    const payload = okPayload();
+    payload.data.data.rows.push({
+      type: "holder",
+      name: "Vanguard Group",
+      relation: "holds",
+      source: "yfinance",
+      as_of: "2026-06-30",
+      approximate: false,
+      metrics: {},
+    });
+    setMockFn({ state: "ok", ...payload });
+    render(<RMAPPane code="RMAP" symbol="AAPL" />);
+
+    fireEvent.click(screen.getByRole("button", { name: "TABLE" }));
+    const table = screen.getByRole("table", { name: "Relationship rows" });
+    expect(within(table).getAllByText("Vanguard Group").length).toBe(2);
+  });
+
+  it("labels approximate basis honestly and never claims every edge is filed", () => {
+    setMockFn({ state: "ok", ...okPayload() });
+    render(<RMAPPane code="RMAP" symbol="AAPL" />);
+    expect(screen.queryByText("Filed or reported")).toBeNull();
+    expect(screen.getByText("Supply-chain edges and sector-map peers are approximate.")).toBeTruthy();
+  });
+});

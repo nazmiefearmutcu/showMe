@@ -66,6 +66,7 @@ interface RMAPEdge extends NetworkEdge {
 }
 
 interface RMAPRow {
+  rowKey?: string;
   type: NodeType;
   name: string;
   relation?: string;
@@ -124,7 +125,8 @@ function relatedCode(type: NodeType, relation?: string): string | null {
   if (type === "officer") return relation === "CEO" ? "DES" : "FORM4";
   if (type === "peer") return "RV";
   if (type === "supplier" || type === "customer") return "SPLC";
-  if (type === "event") return "CACT";
+  // CACT decodes 8-K item codes; a 10-K or 10-Q has no related function here.
+  if (type === "event") return relation?.startsWith("8-K") ? "CACT" : null;
   return null;
 }
 
@@ -163,6 +165,7 @@ const METRIC_LABELS: Record<string, string> = {
   shares: "Shares",
   pct_outstanding: "% outstanding",
   disclosed_pct: "Disclosed %",
+  fiscal_year: "Fiscal year",
   confidence: "Confidence",
   holder_type: "Holder type",
   transaction_type: "Transaction",
@@ -231,8 +234,12 @@ export function RMAPPane({ code, symbol }: FunctionPaneProps) {
     () => edges.filter((e) => visibleTypes.has(e.type) && graphNodeIds.has(e.source)),
     [edges, visibleTypes, graphNodeIds],
   );
+  // Each backend row gets its position as a key: two holders can share a name and type.
   const tableRows = useMemo(
-    () => rows.filter((r) => visibleTypes.has(r.type)),
+    () =>
+      rows
+        .map((r, i) => ({ ...r, rowKey: String(i) }))
+        .filter((r) => visibleTypes.has(r.type)),
     [rows, visibleTypes],
   );
 
@@ -316,7 +323,7 @@ export function RMAPPane({ code, symbol }: FunctionPaneProps) {
               APPROXIMATE
             </Pill>
           ) : (
-            <span className="u-text-mute">Filed or reported</span>
+            <span className="u-text-mute">Direct source row</span>
           ),
       },
     ],
@@ -423,7 +430,7 @@ export function RMAPPane({ code, symbol }: FunctionPaneProps) {
         <span className="u-text-mute" style={approxNoteStyle}>
           {approximateVisible
             ? "Supply-chain edges and sector-map peers are approximate."
-            : "All edges come from filed or reported rows."}
+            : "No edge shown here is approximate."}
         </span>
       </div>
 
@@ -452,7 +459,7 @@ export function RMAPPane({ code, symbol }: FunctionPaneProps) {
             <DataGrid
               columns={COLS}
               rows={tableRows}
-              rowKey={(r) => `${r.type}:${r.name}:${r.relation ?? ""}`}
+              rowKey={(r) => r.rowKey ?? `${r.type}:${r.name}`}
               onRowClick={onRowSelect}
               density="compact"
               ariaLabel="Relationship rows"
@@ -483,7 +490,7 @@ export function RMAPPane({ code, symbol }: FunctionPaneProps) {
 
       <div role="group" aria-label="Sources" style={statusRowStyle}>
         {sourceStatus.map((s) => (
-          <span key={s.key} style={statusItemStyle}>
+          <span key={s.key} style={statusItemStyle} title={s.reason ?? undefined}>
             <Pill
               tone={s.status === "ok" ? "accent" : s.status === "empty" ? "muted" : "warn"}
               variant="soft"
@@ -495,6 +502,15 @@ export function RMAPPane({ code, symbol }: FunctionPaneProps) {
             </Pill>
           </span>
         ))}
+        {missing.length > 0 ? (
+          <ul className="u-text-mute" style={sourceReasonStyle}>
+            {missing.map((s) => (
+              <li key={s.key}>
+                {s.label}: {s.reason ?? s.status.replace("_", " ")}
+              </li>
+            ))}
+          </ul>
+        ) : null}
       </div>
     </div>
   );
@@ -611,7 +627,9 @@ const chipBase: CSSProperties = {
   borderRadius: "var(--radius-sm)",
   fontSize: "var(--font-size-xs)",
   cursor: "pointer",
-  border: "1px solid var(--border-subtle)",
+  borderWidth: 1,
+  borderStyle: "solid",
+  borderColor: "var(--border-subtle)",
 };
 
 const chipOnStyle: CSSProperties = {
@@ -687,3 +705,10 @@ const listStyle: CSSProperties = {
 const statusRowStyle: CSSProperties = { display: "flex", flexWrap: "wrap", gap: 6 };
 
 const statusItemStyle: CSSProperties = { display: "inline-flex" };
+
+const sourceReasonStyle: CSSProperties = {
+  flexBasis: "100%",
+  margin: "2px 0 0",
+  paddingLeft: 18,
+  fontSize: "var(--font-size-xs)",
+};

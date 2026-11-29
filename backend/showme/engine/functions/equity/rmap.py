@@ -82,6 +82,10 @@ def _iso(value: Any) -> str | None:
         return value.isoformat()
     if value is None or value == "":
         return None
+    if isinstance(value, float) and value != value:  # NaN from a pandas frame is missing, not "nan"
+        return None
+    if value is pd.NaT or value is pd.NA:
+        return None
     return str(value)
 
 
@@ -124,6 +128,30 @@ def _item(
     }
 
 
+def _budget_param(value: Any) -> float:
+    """Per-source budget in seconds; a missing or non-numeric value uses the default."""
+    out = _num(value)
+    return 12.0 if out is None else out
+
+
+def _latest_10k_date(payload: dict[str, Any]) -> str | None:
+    """Filing date of the most recent 10-K SPLC read, or None when SPLC named none.
+
+    The as-of of an extracted supply-chain share is the filing it was read from,
+    not the time RMAP ran.
+    """
+    filings = payload.get("filings")
+    if isinstance(filings, pd.DataFrame):
+        if filings.empty or "filingDate" not in filings.columns:
+            return None
+        return _iso(filings.iloc[0].get("filingDate"))
+    if isinstance(filings, list):
+        for item in filings:
+            if isinstance(item, dict) and item.get("form") == "10-K" and item.get("filingDate"):
+                return _iso(item.get("filingDate"))
+    return None
+
+
 def _sources_of(result: FunctionResult) -> list[str]:
     return [str(s) for s in (result.sources or [])]
 
@@ -158,7 +186,7 @@ class RMAPFunction(BaseFunction):
                 sources=[],
                 metadata={"live": False},
             )
-        budget = max(2.0, min(float(params.get("timeout", 12)), 20.0))
+        budget = max(2.0, min(_budget_param(params.get("timeout")), 20.0))
         outcomes = await asyncio.gather(
             self._guard("holders", self._holders(instrument, budget)),
             self._guard("officers", self._officers(instrument, budget)),
@@ -226,7 +254,8 @@ class RMAPFunction(BaseFunction):
             form4 = await asyncio.wait_for(FORM4Function(self.deps).execute(instrument), timeout=budget)
             form4_payload = form4.data if isinstance(form4.data, dict) else {}
             sources += _sources_of(form4)
-            seen: set[str] = set()
+            # The CEO is already a node; a Form 4 filer with the same name is the same person.
+            seen: set[str] = {ceo.upper()} if ceo else set()
             for row in (form4_payload.get("rows") or []):
                 if not isinstance(row, dict):
                     continue
@@ -278,6 +307,11 @@ class RMAPFunction(BaseFunction):
     async def _supply_chain(self, instrument: Instrument, budget: float) -> _Outcome:
         res = await asyncio.wait_for(SPLCFunction(self.deps).execute(instrument), timeout=budget)
         payload = res.data if isinstance(res.data, dict) else {}
+        if payload.get("status") == "provider_unavailable":
+            errors = [str(e) for e in ((res.metadata or {}).get("provider_errors") or []) if e]
+            return _Outcome("supply_chain", "provider_unavailable", [], _sources_of(res),
+                            reason="; ".join(errors) or "SEC EDGAR returned no 10-K to read.")
+        filed_as_of = _latest_10k_date(payload)
         items: list[dict[str, Any]] = []
         excluded = 0
         for row in (payload.get("rows") or []):
@@ -301,12 +335,16 @@ class RMAPFunction(BaseFunction):
                 kind=kind,
                 name=name,
                 relation=relationship,
-                as_of=_iso(row.get("filingDate")) or _iso(res.fetched_at),
+                # No fetch-time fallback: a share read from a 10-K is as of that filing.
+                as_of=_iso(row.get("filingDate")) or filed_as_of,
                 source="SPLC (10-K text mining)",
                 source_key="supply_chain",
                 approximate=True,
-                metrics={"disclosed_pct": _num(row.get("disclosed_pct")),
-                         "confidence": _num(row.get("confidence"))},
+                metrics={
+                    "disclosed_pct": _num(row.get("disclosed_pct")),
+                    "fiscal_year": row.get("fiscal_year"),
+                    "confidence": _num(row.get("confidence")),
+                },
             ))
         if items:
             outcome = _Outcome("supply_chain", "ok", items, _sources_of(res), total=len(items))

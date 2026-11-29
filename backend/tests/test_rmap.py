@@ -257,3 +257,95 @@ def test_rmap_is_registered_and_has_a_manifest() -> None:
     assert FunctionRegistry.get("RMAP") is RMAPFunction
     assert "RMAP" in REGISTRY
     assert REGISTRY.get("RMAP").code == "RMAP"
+
+
+def _splc_result(data: dict[str, Any], metadata: dict[str, Any] | None = None) -> FunctionResult:
+    return _result("SPLC", data, sources=["sec_edgar"], metadata=metadata)
+
+
+def test_splc_provider_outage_is_reported_as_unavailable_not_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    unavailable = {
+        "status": "provider_unavailable",
+        "rows": [{"symbol": "AAPL", "relationship": "provider_unavailable", "counterparty": None,
+                  "source_mode": "supply_chain_unavailable"}],
+        "filings": [{"symbol": "AAPL", "form": "10-K", "status": "provider_unavailable"}],
+        "customers": [],
+        "suppliers": [],
+    }
+    _fake_sources(monkeypatch, {"SPLC": _splc_result(
+        unavailable, metadata={"provider_errors": ["sec_edgar: edgar unreachable"]})})
+    data = _run().data
+    supply = next(s for s in data["source_status"] if s["key"] == "supply_chain")
+    assert supply["status"] == "provider_unavailable"
+    assert supply["reason"] == "sec_edgar: edgar unreachable"
+    assert supply["count"] == 0
+
+
+def test_supply_chain_as_of_is_the_10k_filing_date_not_the_fetch_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    splc = {
+        "status": "ok",
+        "filings": pd.DataFrame([{"form": "10-K", "filingDate": "2026-10-30"}]),
+        "rows": [
+            {"relationship": "customer", "counterparty": "Carrier Co", "source_mode": "sec_10k_customer_extraction",
+             "disclosed_pct": 12.5, "fiscal_year": 2026, "confidence": None},
+            {"relationship": "supplier", "counterparty": "Foundry Ltd", "source_mode": "sec_10k_supplier_extraction",
+             "disclosed_pct": None, "fiscal_year": None, "confidence": None},
+        ],
+    }
+    _fake_sources(monkeypatch, {"SPLC": _splc_result(splc)})
+    data = _run().data
+    carrier = next(e for e in data["edges"] if e["provenance"].startswith("SPLC") and e["type"] == "customer")
+    foundry = next(e for e in data["edges"] if e["type"] == "supplier")
+    assert carrier["as_of"] == "2026-10-30"
+    assert foundry["as_of"] == "2026-10-30"
+    assert carrier["metrics"]["fiscal_year"] == 2026
+    assert carrier["metrics"]["disclosed_pct"] == 12.5
+    assert FETCHED.isoformat() not in {carrier["as_of"], foundry["as_of"]}
+
+
+def test_supply_chain_without_a_10k_date_has_no_as_of(monkeypatch: pytest.MonkeyPatch) -> None:
+    splc = {
+        "status": "ok",
+        "filings": pd.DataFrame(),
+        "rows": [{"relationship": "customer", "counterparty": "Carrier Co",
+                  "source_mode": "sec_10k_customer_extraction", "disclosed_pct": None}],
+    }
+    _fake_sources(monkeypatch, {"SPLC": _splc_result(splc)})
+    edge = next(e for e in _run().data["edges"] if e["type"] == "customer")
+    assert edge["as_of"] is None
+    assert edge["approximate"] is True
+
+
+def test_ceo_who_also_files_form4_is_one_officer_and_one_edge(monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_sources(monkeypatch, {"FORM4": _result("FORM4", {
+        "status": "ok",
+        "rows": [{"filer": "Tim Cook", "role": "CEO", "transaction_type": "sale", "shares": 5.0,
+                  "filingDate": "2026-10-02"}],
+    }, sources=["sec_edgar"])})
+    data = _run().data
+    cook_nodes = [n for n in data["nodes"] if n["label"] == "Tim Cook"]
+    cook_edges = [e for e in data["edges"] if e["source"] == "officer:TIM COOK"]
+    assert len(cook_nodes) == 1
+    assert len(cook_edges) == 1
+    assert cook_edges[0]["label"] == "CEO"
+
+
+def test_nan_filing_date_is_missing_not_the_text_nan(monkeypatch: pytest.MonkeyPatch) -> None:
+    splc = {
+        "status": "ok",
+        "filings": pd.DataFrame([{"form": "10-K", "filingDate": float("nan")}]),
+        "rows": [{"relationship": "supplier", "counterparty": "Foundry Ltd",
+                  "source_mode": "sec_10k_supplier_extraction", "disclosed_pct": 3.0}],
+    }
+    _fake_sources(monkeypatch, {"SPLC": _splc_result(splc)})
+    edge = next(e for e in _run().data["edges"] if e["type"] == "supplier")
+    assert edge["as_of"] is None
+
+
+def test_non_numeric_timeout_falls_back_to_the_default_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_sources(monkeypatch)
+    res = _run(timeout="soon")
+    assert res.data["status"] == "ok"
+    assert rmap_mod._budget_param("soon") == 12.0
+    assert rmap_mod._budget_param(None) == 12.0
+    assert rmap_mod._budget_param(3) == 3.0
