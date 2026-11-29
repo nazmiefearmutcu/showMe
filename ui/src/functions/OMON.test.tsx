@@ -319,7 +319,8 @@ describe("OMON pane — sort, CSV, keyboard grid", () => {
     const grid = container.querySelector('[role="grid"]');
     expect(grid).not.toBeNull();
     expect(container.querySelectorAll("tbody tr").length).toBe(4);
-    expect(container.querySelectorAll("td[data-cell]").length).toBe(28);
+    // Seven market columns plus the Paper trade column, four strikes: 8 x 4 = 32 cells.
+    expect(container.querySelectorAll("td[data-cell]").length).toBe(32);
     // Roving tabindex: exactly one data cell is tabbable.
     expect(
       container.querySelectorAll('td[data-cell][tabindex="0"]').length,
@@ -390,5 +391,20 @@ describe("OMON pane — visibility poll + spot flash (live adoption)", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("OMON chain Trade action", () => {
+  it("opens the paper option ticket inline for the chosen strike, not a popup", () => {
+    setMockFn({ state: "ok", ...okPayload() });
+    render(<OMONPane code="OMON" symbol="AAPL" />);
+    expect(screen.queryByTestId("omon-ticket")).toBeNull();
+    const trades = screen.getAllByRole("button", { name: /Paper trade call at strike/ });
+    expect(trades.length).toBeGreaterThan(0);
+    fireEvent.click(trades[0]);
+    expect(screen.getByTestId("omon-ticket")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Paper option ticket" })).toBeTruthy();
+    // The ticket is paper-only: with no PAPR portfolio read it states that no broker is linked.
+    expect(screen.getByTestId("omon-ticket-gate").textContent).toMatch(/No broker linked, paper only/);
   });
 });

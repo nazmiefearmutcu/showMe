@@ -56,6 +56,16 @@ import {
 } from "./OMON-math";
 import { IntradayOiChart, MaxPainChart, OiProfileChart, fmtStrike, type MaxPainSummary, type OiHistorySummary } from "./OMON-charts";
 import { BuildupPanel, ScreenerPanel, type BuildupPayload } from "./OMON-panels";
+import { OmonOrderTicket, type OptionType } from "./OMON-ticket";
+
+/** A chain row picked for a PAPER trade; `key` ties it to one underlier and expiry. */
+interface TicketRow {
+  key: string;
+  strike: number;
+  optionType: OptionType;
+  bid: number | null;
+  ask: number | null;
+}
 
 const EXPIRY_KEY = "showme.omon.expiry";
 const MAX_STRIKES_PER_SIDE = 10; // ±10 strikes around spot
@@ -213,6 +223,7 @@ export function OMONPane({ code, symbol }: FunctionPaneProps) {
     symbol || defaultSymbolForFunction(code, ["EQUITY", "ETF", "DERIVATIVE"]);
 
   const [side, setSide] = useState<Side>("call");
+  const [ticketRow, setTicketRow] = useState<TicketRow | null>(null);
   const [expiryPref, setExpiryPref] = useExpiryPreference();
   const [tab, setTab] = useState<OmonTab>("chain");
   const [pinnedStrike, setPinnedStrike] = useState<number | null>(null);
@@ -464,6 +475,30 @@ export function OMONPane({ code, symbol }: FunctionPaneProps) {
         sortValue: (r) => sideValue(r, "delta"),
         render: (r) => tint(r, fmtNum(sideValue(r, "delta"), 3)),
       },
+      {
+        key: "trade",
+        header: "Paper",
+        width: 80,
+        render: (r) => (
+          <button
+            type="button"
+            className="btn btn--ghost"
+            aria-label={`Paper trade ${side === "call" ? "call" : "put"} at strike ${fmtNum(r.strike)}`}
+            onClick={() => {
+              if (r.strike == null) return;
+              setTicketRow({
+                key: `${effectiveSymbol}|${payload?.expiry ?? ""}`,
+                strike: r.strike,
+                optionType: side === "call" ? "CALL" : "PUT",
+                bid: sideValue(r, "bid"),
+                ask: sideValue(r, "ask"),
+              });
+            }}
+          >
+            Trade
+          </button>
+        ),
+      },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps -- sideValue and tint close over side, spot and maxOi
     [side, view.atmStrike, spot, maxOi, pinnedStrike],
@@ -655,6 +690,20 @@ export function OMONPane({ code, symbol }: FunctionPaneProps) {
                 {side === "call" ? "calls" : "puts"} view
               </div>
             </div>
+            {ticketRow && ticketRow.key === `${effectiveSymbol}|${payload?.expiry ?? ""}` && (
+              <OmonOrderTicket
+                contract={{
+                  underlier: payload?.underlier ?? effectiveSymbol,
+                  expiry: payload?.expiry ?? null,
+                  strike: ticketRow.strike,
+                  optionType: ticketRow.optionType,
+                  bid: ticketRow.bid,
+                  ask: ticketRow.ask,
+                  spot,
+                }}
+                onClose={() => setTicketRow(null)}
+              />
+            )}
             {smile.usable && (
               <section
                 aria-label="IV smile by strike"

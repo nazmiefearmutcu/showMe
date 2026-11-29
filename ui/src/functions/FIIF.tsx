@@ -21,7 +21,7 @@ import {
   StatCard,
   Tabs,
 } from "@/design-system";
-import { BarChart, downloadCsv, fileSlug } from "@/viz";
+import { BarChart, TimeSeriesChart, downloadCsv, fileSlug } from "@/viz";
 import { useFunction } from "@/lib/useFunction";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
@@ -32,6 +32,8 @@ import {
   DEFAULT_LOOKBACK,
   flowChartModel,
   formatCrore,
+  hasIndexOverlay,
+  indexReturnPoints,
   LOOKBACK_OPTIONS,
   netTone,
   newestFirst,
@@ -125,6 +127,10 @@ export function FIIFPane({ code }: FunctionPaneProps) {
   const rows = useMemo(() => payload.history ?? [], [payload.history]);
   const tableRows = useMemo(() => newestFirst(rows), [rows]);
   const chart = useMemo(() => flowChartModel(rows), [rows]);
+  const indexPoints = useMemo(() => indexReturnPoints(rows), [rows]);
+  const overlayOn = hasIndexOverlay(rows);
+  // The overlay's reason is shown whenever the overlay draws nothing, including an ok fetch with no paired returns.
+  const indexReason = payload.index?.reason ?? null;
   const latest = payload.latest ?? null;
   const rolling = payload.rolling;
   const sessions = rolling?.sessions_collected ?? 0;
@@ -263,6 +269,34 @@ export function FIIFPane({ code }: FunctionPaneProps) {
                   exportName={`fiif-net-${lookback}`}
                   testId="fiif-net-chart"
                 />
+                {overlayOn && (
+                  <TimeSeriesChart
+                    title="NIFTY 50 daily return"
+                    subtitle="Percent, close to close, on its own axis (not the crore scale)"
+                    series={[
+                      {
+                        id: "index_return",
+                        label: "NIFTY 50 daily return (%)",
+                        points: indexPoints,
+                        kind: "bar",
+                      },
+                    ]}
+                    height={150}
+                    valueFormat={{ suffix: "%", decimals: 2 }}
+                    refLines={[{ value: 0 }]}
+                    hidePresets
+                    hideValueModes
+                    source="Yahoo Finance daily close, ^NSEI"
+                    asOf={payload.index?.as_of ?? null}
+                    exportName={`fiif-nifty-return-${lookback}`}
+                    testId="fiif-index-chart"
+                  />
+                )}
+                {!overlayOn && indexReason && (
+                  <p className="fiif-note" role="note">
+                    NIFTY 50 overlay: {indexReason}
+                  </p>
+                )}
               </section>
             )}
 

@@ -7,6 +7,8 @@ import {
   csvRows,
   flowChartModel,
   formatCrore,
+  hasIndexOverlay,
+  indexReturnPoints,
   netTone,
   newestFirst,
   rollingCaption,
@@ -126,5 +128,38 @@ describe("newestFirst", () => {
     const input = [ROW_A, ROW_GAP];
     expect(newestFirst(input).map((r) => r.date)).toEqual(["2026-11-27", "2026-11-26"]);
     expect(input.map((r) => r.date)).toEqual(["2026-11-26", "2026-11-27"]);
+  });
+});
+
+describe("index return overlay", () => {
+  const WITH_INDEX_A: FiifRow = { ...ROW_A, index_return_pct: 0.42 };
+  const WITH_INDEX_GAP: FiifRow = { ...ROW_GAP, index_return_pct: null };
+
+  it("keeps the flow chart to the two bar legs and the FII cumulative line", () => {
+    const model = flowChartModel([WITH_INDEX_A, WITH_INDEX_GAP]);
+    expect(model.series.map((s) => s.id)).toEqual(["fii_net", "dii_net", "fii_cum"]);
+  });
+
+  it("leaves the flow chart identical whether or not an index return is present", () => {
+    expect(flowChartModel([WITH_INDEX_A, WITH_INDEX_GAP])).toEqual(flowChartModel([ROW_A, ROW_GAP]));
+  });
+
+  it("places each return on its own session date at UTC midnight", () => {
+    expect(indexReturnPoints([WITH_INDEX_A])).toEqual([
+      { t: Date.parse(`${ROW_A.date}T00:00:00Z`), v: 0.42 },
+    ]);
+  });
+
+  it("keeps a missing index return as a gap and never as zero", () => {
+    expect(indexReturnPoints([WITH_INDEX_A, WITH_INDEX_GAP]).map((p) => p.v)).toEqual([0.42, null]);
+  });
+
+  it("reports an overlay only when some session carries a return", () => {
+    expect(hasIndexOverlay([ROW_A, ROW_GAP])).toBe(false);
+    expect(hasIndexOverlay([WITH_INDEX_A, WITH_INDEX_GAP])).toBe(true);
+  });
+
+  it("drops a row whose date does not parse rather than plotting it at NaN", () => {
+    expect(indexReturnPoints([{ ...WITH_INDEX_A, date: "not-a-date" }])).toEqual([]);
   });
 });

@@ -13,12 +13,21 @@ Statuses:
 * ``input_error``: the lookback is not one of the offered windows.
 
 Values are rupee crore. A missing leg stays null, never zero.
+
+The index overlay aligns each stored session with the NIFTY 50 (``^NSEI``) daily
+close from the keyless Yahoo chart feed already used by the other panes: the
+session's return against the previous index close. A session whose index close or
+prior close is missing gets a null, never a zero.
 """
 
 from __future__ import annotations
 
+import asyncio
+import datetime as dt
+from bisect import bisect_left
 from typing import Any
 
+from showme.engine.core.base_data_source import DataKind, DataRequest
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.data_sources.equity.nse_fiidii_adapter import (
@@ -33,6 +42,19 @@ DEFAULT_LOOKBACK = "60D"
 LOOKBACK_ROWS: dict[str, int | None] = {"20D": 20, "60D": 60, "1Y": 260, "MAX": None}
 ROLLING_WINDOWS = (5, 20)
 UNIT = "INR crore"
+INDEX_SYMBOL = "^NSEI"
+INDEX_LABEL = "NIFTY 50"
+INDEX_SOURCE = "Yahoo Finance daily close (^NSEI) via the keyless chart feed"
+INDEX_TIMEOUT_S = 8.0
+# yfinance period buckets, smallest first; the overlay requests the smallest one that covers the stored sessions.
+_INDEX_PERIODS: tuple[tuple[int, str], ...] = (
+    (31, "1mo"),
+    (92, "3mo"),
+    (183, "6mo"),
+    (366, "1y"),
+    (731, "2y"),
+    (1826, "5y"),
+)
 
 _METHODOLOGY = (
     "Daily FII/FPI (foreign portfolio investors) and DII (domestic institutions) trading activity on "
@@ -41,7 +63,8 @@ _METHODOLOGY = (
     "stays null. Cumulative net is the running sum from the first session collected by showMe, not from "
     "a calendar date. The 5-day and 20-day sums need that many collected sessions and are null until then. "
     "NSE publishes only the latest session, so the history is built from the days this app saw. "
-    "Flows are a market-activity reading, not a forecast."
+    "The index overlay is the NIFTY 50 close-to-close return on each session (Yahoo Finance daily close, keyless); "
+    "it is null where either close is missing. Flows are a market-activity reading, not a forecast."
 )
 
 _FIELD_DICTIONARY: dict[str, str] = {
@@ -56,6 +79,7 @@ _FIELD_DICTIONARY: dict[str, str] = {
     "fii_cum": "Running FII/FPI net from the first collected session; null for a session with no FII net.",
     "dii_cum": "Running DII net from the first collected session; null for a session with no DII net.",
     "rolling.*_5d / *_20d": "Sum of the last 5 or 20 collected sessions; null until that many sessions exist or a leg is missing.",
+    "index_return_pct": "NIFTY 50 daily close-to-close return on that session, percent; null when the index close or the prior close is missing or the index feed failed.",
 }
 
 
@@ -92,12 +116,110 @@ def _running(nets: list[float | None]) -> list[float | None]:
     return out
 
 
-def _history_rows(stored: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Every stored session with cumulative sums, oldest first."""
+def _finite_positive(value: Any) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number or number in (float("inf"), float("-inf")) or number <= 0:
+        return None
+    return number
+
+
+def _date_key(index: Any) -> str:
+    strftime = getattr(index, "strftime", None)
+    return strftime("%Y-%m-%d") if callable(strftime) else str(index)[:10]
+
+
+def index_closes(frame: Any) -> dict[str, float]:
+    """Daily index closes keyed by ISO date; rows without a usable close are dropped."""
+    closes: dict[str, float] = {}
+    if frame is None or getattr(frame, "empty", True):
+        return closes
+    for index, row in frame.iterrows():
+        close = _finite_positive(row.get("close"))
+        if close is not None:
+            closes[_date_key(index)] = close
+    return closes
+
+
+def index_returns_for(dates: list[str], closes: dict[str, float]) -> dict[str, float | None]:
+    """Close-to-close percent return for each session date; a missing close or prior close is a gap."""
+    ordered = sorted(closes)
+    out: dict[str, float | None] = {}
+    for date in dates:
+        out[date] = None
+        if date not in closes:
+            continue
+        position = bisect_left(ordered, date)
+        if position == 0:
+            continue
+        prior = closes[ordered[position - 1]]
+        out[date] = round((closes[date] / prior - 1.0) * 100.0, 2)
+    return out
+
+
+def _index_period(stored: list[dict[str, Any]], today: dt.date) -> str:
+    oldest = dt.date.fromisoformat(stored[0]["date"])
+    span = (today - oldest).days + 10  # room for the prior close of the oldest session
+    for limit, period in _INDEX_PERIODS:
+        if span <= limit:
+            return period
+    return "max"
+
+
+async def _index_overlay(source: Any, stored: list[dict[str, Any]]) -> tuple[dict[str, float | None], dict[str, Any]]:
+    """Index daily returns for the stored sessions plus the overlay's own status block."""
+    dates = [day["date"] for day in stored]
+    meta: dict[str, Any] = {
+        "symbol": INDEX_SYMBOL,
+        "label": INDEX_LABEL,
+        "source": INDEX_SOURCE,
+        "status": "unavailable",
+        "reason": None,
+        "as_of": None,
+    }
+    empty = {date: None for date in dates}
+    if not stored:
+        meta["status"] = "no_sessions"
+        meta["reason"] = "No stored sessions to align with the index yet."
+        return {}, meta
+    if source is None:
+        meta["reason"] = "Index prices are not configured, so the index overlay is empty."
+        return empty, meta
+    today = dt.datetime.now(dt.timezone.utc).date()
+    request = DataRequest(
+        kind=DataKind.OHLCV,
+        instrument=Instrument(symbol=INDEX_SYMBOL, asset_class=AssetClass.INDEX),
+        extra={"period": _index_period(stored, today), "timeout": INDEX_TIMEOUT_S},
+    )
+    try:
+        frame = await asyncio.wait_for(source.fetch(request), timeout=INDEX_TIMEOUT_S + 2.0)
+    except Exception as exc:  # noqa: BLE001 — the overlay is optional; a failure is a gap, not an error
+        meta["reason"] = f"NIFTY 50 prices could not be fetched ({type(exc).__name__}); the overlay is empty."
+        return empty, meta
+    closes = index_closes(frame)
+    if not closes:
+        meta["reason"] = "No NIFTY 50 closes came back; the overlay is empty."
+        return empty, meta
+    returns = index_returns_for(dates, closes)
+    meta["status"] = "ok"
+    meta["as_of"] = max(closes)
+    if all(value is None for value in returns.values()):
+        meta["reason"] = "No stored session has both its own and the prior NIFTY 50 close yet."
+    return returns, meta
+
+
+def _history_rows(
+    stored: list[dict[str, Any]],
+    index_returns: dict[str, float | None] | None = None,
+) -> list[dict[str, Any]]:
+    """Every stored session with cumulative sums and the index return, oldest first."""
     fii_nets = [day["fii"]["net"] for day in stored]
     dii_nets = [day["dii"]["net"] for day in stored]
     fii_cum = _running(fii_nets)
     dii_cum = _running(dii_nets)
+    returns = index_returns or {}
     rows: list[dict[str, Any]] = []
     for index, day in enumerate(stored):
         rows.append(
@@ -112,6 +234,7 @@ def _history_rows(stored: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "combined_net": _combined(day["fii"]["net"], day["dii"]["net"]),
                 "fii_cum": fii_cum[index],
                 "dii_cum": dii_cum[index],
+                "index_return_pct": returns.get(day["date"]),
             }
         )
     return rows
@@ -127,7 +250,7 @@ def _rolling(stored: list[dict[str, Any]]) -> dict[str, Any]:
     return out
 
 
-def _envelope(
+async def _envelope(
     *,
     status: str,
     reason: str | None,
@@ -139,8 +262,11 @@ def _envelope(
     warnings: list[str] | None = None,
     next_actions: list[str] | None = None,
     provider_errors: list[str] | None = None,
+    index_source: Any = None,
 ) -> FunctionResult:
-    rows_all = _history_rows(stored or [])
+    stored_list = stored or []
+    index_returns, index_meta = await _index_overlay(index_source, stored_list)
+    rows_all = _history_rows(stored_list, index_returns)
     limit = LOOKBACK_ROWS.get(lookback)
     rows = rows_all if limit is None else rows_all[-limit:]
     latest = rows_all[-1] if rows_all else None
@@ -156,7 +282,8 @@ def _envelope(
         "history": rows,
         "history_sessions": len(rows_all),
         "collecting_since": rows_all[0]["date"] if rows_all else None,
-        "rolling": _rolling(stored or []),
+        "rolling": _rolling(stored_list),
+        "index": index_meta,
         "cache_state": cache_state,
         "fetched_at": fetched_at,
         "rolling_windows": list(ROLLING_WINDOWS),
@@ -164,11 +291,14 @@ def _envelope(
         "field_dictionary": _FIELD_DICTIONARY,
         "next_actions": list(next_actions or []),
     }
+    sources = ["nse:api/fiidiiTradeReact"] if rows_all else []
+    if index_meta["status"] == "ok":
+        sources.append("yahoo:^NSEI")
     return FunctionResult(
         code=FIIFFunction.code,
         instrument=None,
         data=data,
-        sources=["nse:api/fiidiiTradeReact"] if rows_all else [],
+        sources=sources,
         warnings=list(warnings or []),
         metadata={
             "fallback": data_mode != "live_official",
@@ -197,7 +327,8 @@ class FIIFFunction(BaseFunction):
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
         lookback = _lookback(params.get("lookback"))
         if lookback is None:
-            return _envelope(
+            return await _envelope(
+                index_source=self.deps.yfinance,
                 status="input_error",
                 reason=f"Lookback must be one of {', '.join(LOOKBACK_ROWS)}.",
                 lookback=DEFAULT_LOOKBACK,
@@ -211,7 +342,8 @@ class FIIFFunction(BaseFunction):
             stored = load_history()
             if stored:
                 last = stored[-1]["date"]
-                return _envelope(
+                return await _envelope(
+                    index_source=self.deps.yfinance,
                     status="ok",
                     reason=f"NSE could not be reached. Showing the sessions stored up to {last}.",
                     lookback=lookback,
@@ -222,7 +354,8 @@ class FIIFFunction(BaseFunction):
                     provider_errors=[str(exc)],
                     next_actions=["The feed is retried automatically; no action is needed."],
                 )
-            return _envelope(
+            return await _envelope(
+                index_source=self.deps.yfinance,
                 status="provider_unavailable",
                 reason=(
                     "The NSE FII/DII feed did not answer and no session is stored yet. "
@@ -237,7 +370,8 @@ class FIIFFunction(BaseFunction):
         if record is None:
             stored = load_history()
             reason = "NSE has not published the FII/DII report for the latest session yet (usually after the evening release)."
-            return _envelope(
+            return await _envelope(
+                index_source=self.deps.yfinance,
                 status="not_published",
                 reason=reason,
                 lookback=lookback,
@@ -259,7 +393,8 @@ class FIIFFunction(BaseFunction):
             # Serve this session from memory and say so, rather than failing the pane.
             stored = _with_session_in_memory(record, fetched_at)
             warnings.append("The session could not be saved to local history; the history shown may be incomplete.")
-        return _envelope(
+        return await _envelope(
+            index_source=self.deps.yfinance,
             status="ok",
             reason=None,
             lookback=lookback,

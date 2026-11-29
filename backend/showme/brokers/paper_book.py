@@ -114,6 +114,40 @@ def _is_crypto(symbol: str) -> bool:
     return bool(is_crypto_symbol(symbol))
 
 
+PRODUCTS = ("MIS", "NRML")
+
+
+def _product(value: Any) -> str | None:
+    """Optional intraday (MIS) or carry (NRML) tag, carried as order metadata."""
+    if value is None or str(value).strip() == "":
+        return None
+    text = str(value).strip().upper()
+    if text not in PRODUCTS:
+        raise BrokerError("product must be MIS or NRML")
+    return text
+
+
+def _lot_size(value: Any, qty: float) -> int | None:
+    """Contract lot size: a whole number of lots, so quantity must be a whole multiple of it.
+
+    Option orders are sized in lots (one lot is ``lot_size`` units of the contract),
+    so a quantity that is not a whole multiple of the lot is refused before anything
+    is recorded.
+    """
+    if value is None:
+        return None
+    try:
+        lot = int(value)
+    except (TypeError, ValueError) as exc:
+        raise BrokerError("lot_size must be a whole number") from exc
+    if lot < 1 or float(value) != float(lot):
+        raise BrokerError("lot_size must be a whole number of at least 1")
+    multiples = qty / lot
+    if round(multiples) < 1 or abs(multiples - round(multiples)) > 1e-9:
+        raise BrokerError(f"quantity must be a whole multiple of the lot size {lot}")
+    return lot
+
+
 class PaperBook:
     """Pure state machine for one PAPER portfolio. Never touches disk."""
 
@@ -209,6 +243,8 @@ class PaperBook:
         client_id: str | None = None,
         reference_price: Any = None,
         quote_ts: str | None = None,
+        product: Any = None,
+        lot_size: Any = None,
     ) -> dict[str, Any]:
         """Record and, when executable now, fill an order. Returns its dict.
 
@@ -223,6 +259,8 @@ class PaperBook:
         sym = _symbol(symbol)
         side_value = _side(side)
         qty = _positive(quantity, "quantity")
+        product_tag = _product(product)
+        lot = _lot_size(lot_size, qty)
         kind = str(getattr(order_type, "value", order_type) or "market").strip().lower()
         if kind not in ORDER_TYPES:
             raise BrokerError(f"order_type must be one of {', '.join(ORDER_TYPES)}")
@@ -266,6 +304,10 @@ class PaperBook:
             "notes": str(notes or ""),
             "label": PAPER_LABEL,
         }
+        if product_tag is not None:
+            order["product"] = product_tag
+        if lot is not None:
+            order["lot_size"] = lot
         self.state["orders"].append(order)
         self._touch()
         pos = self.state["positions"].get(sym)
@@ -781,6 +823,8 @@ class PaperPortfolioBroker(BaseBroker):
         reduce_only: bool = False,
         client_id: str | None = None,
         reference_price: float | None = None,
+        product: str | None = None,
+        lot_size: int | None = None,
     ) -> Order:
         # The reference is taken only from the explicit argument. Free-text
         # notes are the caller's words; a "last:" typed there must not become
@@ -802,6 +846,8 @@ class PaperPortfolioBroker(BaseBroker):
                 client_id=client_id,
                 reference_price=ref,
                 quote_ts=None if ref is None else _now(),
+                product=product,
+                lot_size=lot_size,
             )
         return _order_from_row(row)
 

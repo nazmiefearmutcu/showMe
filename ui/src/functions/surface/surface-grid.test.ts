@@ -289,3 +289,56 @@ describe("buildSurface", () => {
     expect(out.reason).toMatch(/No expiry in the selected range/);
   });
 });
+
+describe("sabr_local_vol surface (Dupire recomputed on the SABR grid)", () => {
+  it("maps the kind to its backend grid", () => {
+    expect(gridKeyFor("sabr_local_vol", "volume")).toBe("sabr_local_vol");
+  });
+
+  it("draws the backend grid, keeps its gaps as null and labels it as an approximation", () => {
+    const withGrid = parseSurfaceAnalytics(
+      analyticsFixture({
+        grids: {
+          sabr_local_vol: [
+            [null, 0.21, null],
+            [0.22, null, 0.2],
+          ],
+        },
+      }),
+    ) as SurfaceAnalytics;
+    const out = buildSurface({
+      analytics: withGrid,
+      cells: [],
+      spot: 100,
+      kind: "sabr_local_vol",
+      liquidity: "volume",
+      xAxis: "strike",
+      dte: "all",
+      windowPct: 0,
+      nowMs: NOW,
+    });
+    expect(out.reason).toBeNull();
+    expect(out.data?.z).toEqual([
+      [null, 0.21, null],
+      [0.22, null, 0.2],
+    ]);
+    expect(out.data?.zLabel).toMatch(/approx/);
+    expect(out.data?.zFormat).toEqual({ multiplier: 100, suffix: "%", decimals: 1 });
+  });
+
+  it("says the grid is missing rather than drawing anything when the backend did not return it", () => {
+    const out = buildSurface({
+      analytics: parseSurfaceAnalytics(analyticsFixture()) as SurfaceAnalytics,
+      cells: [],
+      spot: 100,
+      kind: "sabr_local_vol",
+      liquidity: "volume",
+      xAxis: "strike",
+      dte: "all",
+      windowPct: 0,
+      nowMs: NOW,
+    });
+    expect(out.data).toBeNull();
+    expect(out.reason).toMatch(/did not return/);
+  });
+});

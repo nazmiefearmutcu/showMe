@@ -270,3 +270,69 @@ describe("FIIF pane", () => {
     expect(seen.params).toEqual({ lookback: "1Y" });
   });
 });
+
+describe("FIIF pane index overlay", () => {
+  it("draws the NIFTY 50 return on its own percent chart, not on the crore axis", () => {
+    setCall(
+      "ok",
+      okPayload({
+        history: [
+          { ...ROW_1, index_return_pct: 0.5 },
+          { ...ROW_2, index_return_pct: null },
+        ],
+        index: {
+          symbol: "^NSEI",
+          status: "ok",
+          source: "Yahoo Finance daily close (^NSEI)",
+          reason: null,
+          as_of: "2026-11-27",
+        },
+      }),
+    );
+    renderPane();
+    expect(screen.getByTestId("fiif-index-chart")).toBeTruthy();
+    expect(screen.getByTestId("fiif-net-chart")).toBeTruthy();
+    expect(screen.queryByText(/Right axis is shared/)).toBeNull();
+    expect(screen.getAllByText(/NIFTY 50 daily return/).length).toBeGreaterThan(0);
+  });
+
+  it("says why the overlay is empty when the index fetched but no session has a return yet", () => {
+    setCall(
+      "ok",
+      okPayload({
+        history: [
+          { ...ROW_1, index_return_pct: null },
+          { ...ROW_2, index_return_pct: null },
+        ],
+        index: {
+          symbol: "^NSEI",
+          status: "ok",
+          reason: "No stored session has both its own and the prior NIFTY 50 close yet.",
+          as_of: "2026-11-27",
+        },
+      }),
+    );
+    renderPane();
+    expect(screen.queryByTestId("fiif-index-chart")).toBeNull();
+    expect(
+      screen.getByText(/NIFTY 50 overlay: No stored session has both its own and the prior NIFTY 50 close yet/),
+    ).toBeTruthy();
+  });
+
+  it("names why the overlay is empty instead of drawing zeros", () => {
+    setCall(
+      "ok",
+      okPayload({
+        index: {
+          symbol: "^NSEI",
+          status: "unavailable",
+          reason: "NIFTY 50 prices could not be fetched (TimeoutError); the overlay is empty.",
+          as_of: null,
+        },
+      }),
+    );
+    renderPane();
+    expect(screen.queryByTestId("fiif-index-chart")).toBeNull();
+    expect(screen.getByText(/NIFTY 50 overlay: NIFTY 50 prices could not be fetched/)).toBeTruthy();
+  });
+});

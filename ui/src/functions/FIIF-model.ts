@@ -31,6 +31,17 @@ export interface FiifRow {
   combined_net: number | null;
   fii_cum: number | null;
   dii_cum: number | null;
+  /** NIFTY 50 close-to-close return on the session, percent; absent or null is a gap. */
+  index_return_pct?: number | null;
+}
+
+export interface FiifIndexOverlay {
+  symbol?: string;
+  label?: string;
+  source?: string;
+  status?: string;
+  reason?: string | null;
+  as_of?: string | null;
 }
 
 export interface FiifRolling {
@@ -54,6 +65,7 @@ export interface FiifPayload {
   history_sessions?: number;
   collecting_since?: string | null;
   rolling?: FiifRolling;
+  index?: FiifIndexOverlay;
   cache_state?: string | null;
   fetched_at?: string | null;
   methodology?: string;
@@ -128,6 +140,11 @@ export interface FlowChartModel {
   series: BarSeries[];
 }
 
+/** True when at least one session carries a NIFTY 50 return, so the overlay line has data to draw. */
+export function hasIndexOverlay(rows: readonly FiifRow[]): boolean {
+  return rows.some((r) => r.index_return_pct != null && Number.isFinite(r.index_return_pct));
+}
+
 /**
  * Diverging net-flow bars (FII and DII side by side, negative below zero) with the
  * running FII cumulative as a line on the right axis. Gaps stay gaps.
@@ -152,6 +169,27 @@ export function flowChartModel(rows: readonly FiifRow[]): FlowChartModel {
       },
     ],
   };
+}
+
+/** One NIFTY 50 daily-return point on the session's own date (epoch ms, UTC midnight). */
+export interface IndexReturnPoint {
+  t: number;
+  /** Percent close to close, or null for a gap (never zero). */
+  v: number | null;
+}
+
+/**
+ * The NIFTY 50 daily return per session as time points for the index chart. It is a
+ * separate chart with its own percent axis: plotted on the flow chart's right axis it
+ * would sit on the crore scale and read as flat. A session with no return is a gap.
+ */
+export function indexReturnPoints(rows: readonly FiifRow[]): IndexReturnPoint[] {
+  return rows.flatMap((r) => {
+    const t = Date.parse(`${r.date}T00:00:00Z`);
+    if (!Number.isFinite(t)) return [];
+    const v = r.index_return_pct;
+    return [{ t, v: v != null && Number.isFinite(v) ? v : null }];
+  });
 }
 
 /** Table rows newest first, for reading; the export stays chronological. */
