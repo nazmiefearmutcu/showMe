@@ -1,19 +1,20 @@
 /**
- * POLY — Prediction markets (Polymarket-style).
+ * POLY — Prediction-market browser (Polymarket and Kalshi).
  *
- * Surfaces prediction-market questions on real-world events (elections,
- * policy, crypto milestones) as cards with YES/NO probability-fill bars,
- * reported volume / liquidity, and a close date. Click a card to open the
- * underlying market.
+ * Browse prediction markets with paging (20 per page, visible total), a sort
+ * (volume, liquidity, closes, date, top odds), a Gamma tag chip row, an
+ * events-or-markets mode, an end-date window and a minimum-liquidity slider.
+ * Search runs as you type (debounced) and on submit.
  *
- * The backend (engine/functions/misc/poly.py) reads the KEYLESS public
- * Polymarket Gamma /markets endpoint. Live rows carry
- * `data_mode='delayed_reference'` (the backend never emits `live`); an
- * empty success is `cached_snapshot`, and a real network outage returns
- * `status='provider_unavailable'` with `data_mode='not_configured'` and
- * empty rows — never synthetic markets. This pane surfaces those states
- * honestly, including the backend `reason` on an outage (no keyring
- * credential is involved on the keyless path).
+ * The backend (engine/functions/misc/poly.py) applies every filter, the sort
+ * and the page over one scan window, so the total is the size of the filtered
+ * window (a lower bound when the scan cap is reached). Rows that the liquidity
+ * floor or end-date window hid are disclosed, never silently dropped. A market
+ * with no published liquidity shows a dash, not zero.
+ *
+ * Live rows carry `data_mode='delayed_reference'`; an empty success is
+ * `cached_snapshot`; a network outage is `status='provider_unavailable'` with
+ * empty rows. No odds are ever fabricated.
  */
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import {
@@ -40,10 +41,7 @@ import { isMarketSlug, POLYMarketDetail } from "./POLY-detail";
 import type { FunctionPaneProps } from "./registry-types";
 
 // ── Real backend payload shape (engine/functions/misc/poly.py + seed) ────
-// One row per market outcome. The seed table_schema declares:
-//   market_id, question, outcome, price (0-1), implied_prob (%),
-//   liquidity_usd, end_date, source. card_schema: market_count,
-//   total_liquidity_usd, top_market, data_mode, as_of.
+// One row per market outcome (events: one row per sub-market outcome).
 interface PolyRow {
   market_id?: string | number;
   question?: string;
@@ -59,6 +57,19 @@ interface PolyRow {
   source?: string | null;
   /** mid | last_trade | derived_from_yes (Kalshi); absent on Polymarket. */
   price_basis?: string | null;
+  /** market | event. */
+  kind?: string | null;
+}
+
+/** One market or event as the backend shaped it (the page's `markets` list). */
+interface PolyApiMarket {
+  slug?: string | null;
+  question?: string | null;
+  kind?: string | null;
+  url?: string | null;
+  sub_market_count?: number | null;
+  best_outcome?: string | null;
+  best_price?: number | null;
 }
 
 interface PolyCard {
@@ -66,6 +77,12 @@ interface PolyCard {
   label?: string;
   value?: number | string | null;
   unit?: string;
+}
+
+interface PolyTag {
+  id: number | string;
+  label: string;
+  slug?: string | null;
 }
 
 interface PolyPayload {
@@ -76,8 +93,20 @@ interface PolyPayload {
   exchange?: string;
   /** Markets hidden by the liquidity floor, so a filtered list never looks complete. */
   liquidity_floor_removed?: number;
+  /** Markets kept by the floor because they publish no liquidity figure. */
+  liquidity_unknown?: number;
+  /** Markets hidden by the end-date window (or with no end date). */
+  end_window_removed?: number;
+  end_before?: string | null;
   min_liquidity_usd?: number;
+  total?: number;
+  total_is_lower_bound?: boolean;
+  has_more?: boolean;
+  offset?: number;
+  limit?: number;
+  tags?: PolyTag[];
   rows?: PolyRow[];
+  markets?: PolyApiMarket[];
   cards?: PolyCard[];
   market_count?: number;
   total_liquidity_usd?: number;
@@ -87,17 +116,19 @@ interface PolyPayload {
   warnings?: string[];
 }
 
-// A market groups its outcome rows (YES / NO / candidates) under one
-// question so each card renders a single question with stacked odds bars.
+// A market groups its outcome rows (YES / NO / candidates) under one question.
 interface PolyMarket {
   id: string;
   question: string;
+  kind: "market" | "event";
   category?: string | null;
   url?: string | null;
   endDate?: string | null;
-  liquidity: number;
+  /** Null when the venue publishes no liquidity figure: shown as a dash, never zero. */
+  liquidity: number | null;
   outcomes: { label: string; prob: number }[];
   source?: string | null;
+  subMarketCount?: number | null;
 }
 
 // Venue switch (manifest `exchange`). Kalshi rows carry dollar quotes that the
@@ -116,8 +147,10 @@ function sourceLabel(source: string | null | undefined): string {
 }
 
 const SORTS = [
-  { id: "volume", label: "Liquidity" },
+  { id: "volume", label: "Volume" },
+  { id: "liquidity", label: "Liquidity" },
   { id: "closes", label: "Closes" },
+  { id: "date", label: "Date" },
   { id: "prob", label: "Top odds" },
 ] as const;
 type SortId = (typeof SORTS)[number]["id"];
@@ -140,31 +173,49 @@ const STATUSES = [
 type StatusId = (typeof STATUSES)[number]["id"];
 const STATUS_IDS = STATUSES.map((s) => s.id);
 
+const MODES = [
+  { id: "markets", label: "Markets" },
+  { id: "events", label: "Events" },
+] as const;
+type ModeId = (typeof MODES)[number]["id"];
+const MODE_IDS = MODES.map((m) => m.id);
+
+const END_WINDOWS = [
+  { id: "any", label: "Any end date", days: null },
+  { id: "7d", label: "Ends within 7 days", days: 7 },
+  { id: "30d", label: "Ends within 30 days", days: 30 },
+  { id: "90d", label: "Ends within 90 days", days: 90 },
+  { id: "365d", label: "Ends within 1 year", days: 365 },
+] as const;
+type EndWindowId = (typeof END_WINDOWS)[number]["id"];
+const END_WINDOW_IDS = END_WINDOWS.map((w) => w.id);
+
+const PAGE_SIZE = 20;
+const TAG_CHIPS = 12;
+const LIQ_DEFAULT = 10_000;
+const LIQ_MAX = 100_000;
+const LIQ_STEP = 1_000;
+const TOPIC_DEBOUNCE_MS = 350;
+const SLIDER_DEBOUNCE_MS = 300;
 const REFRESH_MS = 60_000;
 
 export function POLYPane({ code }: FunctionPaneProps) {
-  const [sort, setSort] = usePersistentOption<SortId>(
-    "showme.poly-sort",
-    SORT_IDS,
-    "volume",
-  );
-  const [view, setView] = usePersistentOption<ViewId>(
-    "showme.poly-view",
-    VIEW_IDS,
-    "cards",
-  );
-  const [status, setStatus] = usePersistentOption<StatusId>(
-    "showme.poly-status",
-    STATUS_IDS,
-    "open",
-  );
+  const [sort, setSort] = usePersistentOption<SortId>("showme.poly-sort", SORT_IDS, "volume");
+  const [view, setView] = usePersistentOption<ViewId>("showme.poly-view", VIEW_IDS, "cards");
+  const [status, setStatus] = usePersistentOption<StatusId>("showme.poly-status", STATUS_IDS, "open");
   const [exchange, setExchange] = usePersistentOption<ExchangeId>(
     "showme.poly-exchange",
     EXCHANGE_IDS,
     "polymarket",
   );
-  // The topic is a request parameter, so it is applied on submit only, not on
-  // every keystroke.
+  const [mode, setMode] = usePersistentOption<ModeId>("showme.poly-mode", MODE_IDS, "markets");
+  const [endWindow, setEndWindow] = useState<EndWindowId>("any");
+  const [tagId, setTagId] = useState<number | null>(null);
+  const [offset, setOffset] = useState(0);
+  // The slider drags freely; the request commits after the pointer settles.
+  const [minLiq, setMinLiq] = useState(LIQ_DEFAULT);
+  const [minLiqDraft, setMinLiqDraft] = useState(LIQ_DEFAULT);
+  // The topic is debounced as you type; Search applies it at once.
   const [topicDraft, setTopicDraft] = useState("");
   const [topic, setTopic] = useState("");
   // Market (slug) whose detail panel is open below the list; null = closed.
@@ -172,13 +223,50 @@ export function POLYPane({ code }: FunctionPaneProps) {
   // Bundle D / PERF-04. Visibility-aware poll.
   const tick = useVisibilityTick(REFRESH_MS);
 
+  useEffect(() => {
+    const next = topicDraft.trim();
+    if (next === topic) return;
+    const handle = window.setTimeout(() => {
+      setTopic(next);
+      setOffset(0);
+    }, TOPIC_DEBOUNCE_MS);
+    return () => window.clearTimeout(handle);
+  }, [topicDraft, topic]);
+
+  useEffect(() => {
+    if (minLiqDraft === minLiq) return;
+    const handle = window.setTimeout(() => {
+      setMinLiq(minLiqDraft);
+      setOffset(0);
+    }, SLIDER_DEBOUNCE_MS);
+    return () => window.clearTimeout(handle);
+  }, [minLiqDraft, minLiq]);
+
+  // The end-date window is anchored when it is chosen, so polls keep one bound.
+  const endBefore = useMemo<string | undefined>(() => {
+    const days = END_WINDOWS.find((w) => w.id === endWindow)?.days ?? null;
+    if (days == null) return undefined;
+    return new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+  }, [endWindow]);
+
+  const isPolymarket = exchange === "polymarket";
   const { state, data, error, refetch } = useFunction<unknown>({
     code,
     params: {
       status,
-      // Polymarket is the backend default, so the default request stays unchanged.
-      ...(exchange !== "polymarket" ? { exchange } : {}),
-      min_liquidity_usd: 10_000,
+      limit: PAGE_SIZE,
+      offset,
+      sort,
+      min_liquidity_usd: minLiq,
+      // Polymarket is the backend default, so the default request stays small.
+      ...(isPolymarket
+        ? {
+            mode,
+            include_tags: true,
+            ...(tagId != null ? { tag_id: tagId } : {}),
+          }
+        : { exchange }),
+      ...(endBefore ? { end_before: endBefore } : {}),
       ...(topic ? { query: topic } : {}),
     },
   });
@@ -216,24 +304,37 @@ export function POLYPane({ code }: FunctionPaneProps) {
     [payload.rows],
   );
 
-  // Group outcome rows into one market per question, then sort.
+  const apiMarketBySlug = useMemo(() => {
+    const map = new Map<string, PolyApiMarket>();
+    for (const m of Array.isArray(payload.markets) ? payload.markets : []) {
+      if (m.slug) map.set(String(m.slug), m);
+    }
+    return map;
+  }, [payload.markets]);
+
+  // Group outcome rows into one market per question. The backend already sorted
+  // and paged the list, so the order here is the order it sent.
   const markets = useMemo<PolyMarket[]>(() => {
     const byQuestion = new Map<string, PolyMarket>();
     for (const r of rawRows) {
       const question = r.question ?? "Untitled market";
       const id = String(r.market_id ?? question);
       const key = `${id}::${question}`;
+      const kind: "market" | "event" = r.kind === "event" ? "event" : "market";
       let m = byQuestion.get(key);
       if (!m) {
+        const api = apiMarketBySlug.get(id);
         m = {
           id,
           question,
+          kind,
           category: r.category,
-          url: r.url,
+          url: r.url ?? api?.url ?? null,
           endDate: r.end_date,
-          liquidity: 0,
+          liquidity: null,
           outcomes: [],
           source: r.source ?? null,
+          subMarketCount: api?.sub_market_count ?? null,
         };
         byQuestion.set(key, m);
       }
@@ -252,10 +353,10 @@ export function POLYPane({ code }: FunctionPaneProps) {
       if (!m.category && r.category) m.category = r.category;
       if (!m.endDate && r.end_date) m.endDate = r.end_date;
     }
-    // Ensure each market shows a YES + NO pair (synthesize NO from YES only
-    // when the feed gave a single binary outcome — never fabricate a third).
-    const list = Array.from(byQuestion.values()).map((m) => {
-      if (m.outcomes.length === 1) {
+    // Ensure each binary market shows a YES + NO pair (synthesize NO from YES
+    // only when the feed gave a single binary outcome — never fabricate a third).
+    return Array.from(byQuestion.values()).map((m) => {
+      if (m.kind === "market" && m.outcomes.length === 1) {
         const yes = m.outcomes[0];
         const noLabel = /no/i.test(yes.label) ? "YES" : "NO";
         return {
@@ -265,29 +366,18 @@ export function POLYPane({ code }: FunctionPaneProps) {
       }
       return m;
     });
+  }, [rawRows, apiMarketBySlug]);
 
-    list.sort((a, b) => {
-      if (sort === "closes") {
-        const da = a.endDate ? Date.parse(a.endDate) : Infinity;
-        const db = b.endDate ? Date.parse(b.endDate) : Infinity;
-        return da - db;
-      }
-      if (sort === "prob") {
-        return topProb(b) - topProb(a);
-      }
-      return b.liquidity - a.liquidity;
-    });
-    return list;
-  }, [rawRows, sort]);
+  const total = typeof payload.total === "number" ? payload.total : markets.length;
+  const lowerBound = payload.total_is_lower_bound === true;
+  const hasMore = payload.has_more === true;
+  const pageFrom = markets.length ? offset + 1 : 0;
+  const pageTo = offset + markets.length;
 
   const totalLiquidity =
     typeof payload.total_liquidity_usd === "number"
       ? payload.total_liquidity_usd
-      : markets.reduce((acc, m) => acc + m.liquidity, 0);
-  const marketCount =
-    typeof payload.market_count === "number"
-      ? payload.market_count
-      : markets.length;
+      : markets.reduce((acc, m) => acc + (m.liquidity ?? 0), 0);
 
   const utcStamp = useUtcStamp(tick);
 
@@ -313,18 +403,24 @@ export function POLYPane({ code }: FunctionPaneProps) {
         header: "YES",
         numeric: true,
         width: 90,
-        render: (m) => (
-          <ProbCell value={outcomeProb(m, "yes")} tone="var(--positive)" />
-        ),
+        render: (m) =>
+          m.kind === "event" ? (
+            <span style={mutedNumStyle}>{m.subMarketCount ?? "—"} sub</span>
+          ) : (
+            <ProbCell value={outcomeProb(m, "yes")} tone="var(--positive)" />
+          ),
       },
       {
         key: "no",
         header: "NO",
         numeric: true,
         width: 90,
-        render: (m) => (
-          <ProbCell value={outcomeProb(m, "no")} tone="var(--negative)" />
-        ),
+        render: (m) =>
+          m.kind === "event" ? (
+            <span style={mutedNumStyle}>{m.outcomes.length} out</span>
+          ) : (
+            <ProbCell value={outcomeProb(m, "no")} tone="var(--negative)" />
+          ),
       },
       {
         key: "liquidity",
@@ -369,17 +465,50 @@ export function POLYPane({ code }: FunctionPaneProps) {
     [],
   );
 
+  // Every filter change returns to the first page, so a page never shows a
+  // stale offset under new filters.
+  const pickStatus = (next: StatusId) => {
+    setStatus(next);
+    setOffset(0);
+  };
+  const pickSort = (next: SortId) => {
+    setSort(next);
+    setOffset(0);
+  };
+  const pickMode = (next: ModeId) => {
+    setMode(next);
+    setOffset(0);
+    setDetailId(null);
+  };
+  const pickExchange = (next: ExchangeId) => {
+    setExchange(next);
+    setOffset(0);
+    setTagId(null);
+    setDetailId(null);
+  };
+  const pickEndWindow = (next: EndWindowId) => {
+    setEndWindow(next);
+    setOffset(0);
+  };
+  const pickTag = (next: number | null) => {
+    setTagId(next);
+    setOffset(0);
+  };
+
+  const tags = isPolymarket && Array.isArray(payload.tags) ? payload.tags.slice(0, TAG_CHIPS) : [];
+  const detailEnabled = (m: PolyMarket) => isPolymarket && m.kind === "market" && isMarketSlug(m.id);
+
   return (
     <div className="u-pane-host">
       <Pane>
         <PaneHeader
           code={code}
           title="Prediction markets"
-          subtitle={`${marketCount} markets · ${EXCHANGES.find((e) => e.id === exchange)?.label ?? exchange} · ${status} · sort ${sort} · poll ${REFRESH_MS / 1000}s · ${dataMode}`}
+          subtitle={`${total}${lowerBound ? "+" : ""} ${mode === "events" && isPolymarket ? "events" : "markets"} · ${EXCHANGES.find((e) => e.id === exchange)?.label ?? exchange} · ${status} · sort ${sort} · poll ${REFRESH_MS / 1000}s · ${dataMode}`}
           trailing={
             <FunctionControlGroup>
               <Pill tone="muted" variant="soft" withDot={false}>
-                {markets.length} mkt
+                {markets.length} shown
               </Pill>
               <Pill tone="accent" variant="soft" withDot={false}>
                 {utcStamp} UTC
@@ -388,14 +517,13 @@ export function POLYPane({ code }: FunctionPaneProps) {
                 {dataMode.replace(/_/g, " ")}
               </Pill>
               <LoadStatePill state={state} />
-
             </FunctionControlGroup>
           }
         />
         <div style={filterBarStyle}>
           <label style={filterFieldStyle}>
             <span style={sortLabelStyle}>Status</span>
-            <select value={status} onChange={(e) => setStatus(e.target.value as StatusId)}>
+            <select value={status} onChange={(e) => pickStatus(e.target.value as StatusId)}>
               {STATUSES.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.label}
@@ -408,6 +536,7 @@ export function POLYPane({ code }: FunctionPaneProps) {
             onSubmit={(e) => {
               e.preventDefault();
               setTopic(topicDraft.trim());
+              setOffset(0);
             }}
           >
             <label style={filterFieldStyle}>
@@ -423,6 +552,31 @@ export function POLYPane({ code }: FunctionPaneProps) {
               Search
             </button>
           </form>
+          <label style={filterFieldStyle}>
+            <span style={sortLabelStyle}>Ends</span>
+            <select value={endWindow} onChange={(e) => pickEndWindow(e.target.value as EndWindowId)}>
+              {END_WINDOWS.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label style={filterFieldStyle}>
+            <span style={sortLabelStyle}>Min liquidity</span>
+            <input
+              type="range"
+              aria-label="Minimum liquidity"
+              min={0}
+              max={LIQ_MAX}
+              step={LIQ_STEP}
+              value={minLiqDraft}
+              onChange={(e) => setMinLiqDraft(Number(e.target.value))}
+            />
+            <span style={mutedNumStyle} data-testid="poly-min-liquidity">
+              {fmtUsd(minLiqDraft)}
+            </span>
+          </label>
         </div>
         <div style={tabBarStyle}>
           <Tabs
@@ -430,10 +584,20 @@ export function POLYPane({ code }: FunctionPaneProps) {
             ariaLabel="Prediction-market exchange"
             items={EXCHANGES.map((e) => ({ id: e.id, label: e.label }))}
             active={exchange}
-            onChange={(id) => setExchange(id as ExchangeId)}
+            onChange={(id) => pickExchange(id as ExchangeId)}
           />
+          {isPolymarket ? (
+            <Tabs
+              variant="segmented"
+              ariaLabel="Browse markets or events"
+              items={MODES.map((m) => ({ id: m.id, label: m.label }))}
+              active={mode}
+              onChange={(id) => pickMode(id as ModeId)}
+            />
+          ) : null}
           <Tabs
             variant="segmented"
+            ariaLabel="Result layout"
             items={VIEWS.map((v) => ({ id: v.id, label: v.label }))}
             active={view}
             onChange={(id) => setView(id as ViewId)}
@@ -444,28 +608,9 @@ export function POLYPane({ code }: FunctionPaneProps) {
             <Skeleton height={320} />
           ) : state === "error" ? (
             <Empty title="Function error" body={error?.message ?? "—"} icon="!" />
-          ) : markets.length === 0 ? (
-            <Empty
-              title={
-                isOutage
-                  ? "Prediction market feed unavailable"
-                  : status === "all"
-                    ? "No markets"
-                    : `No ${status} markets`
-              }
-              body={
-                isOutage
-                  ? payload.reason ??
-                    warningsList[0] ??
-                    "The keyless Polymarket Gamma feed is unreachable — no odds are fabricated."
-                  : warningsList[0] ??
-                    "No prediction markets matched this status and topic."
-              }
-              icon="◇"
-            />
           ) : (
             <div className="u-grid-gap-14">
-              {!isDelayedLive ? (
+              {!isDelayedLive && markets.length > 0 ? (
                 <section style={noticeStyle}>
                   <strong className="u-text-warn">
                     {isOutage ? "feed unavailable" : dataMode.replace(/_/g, " ")}
@@ -497,89 +642,173 @@ export function POLYPane({ code }: FunctionPaneProps) {
                 <section style={noticeStyle} data-testid="poly-floor-removed">
                   <span className="u-text-secondary">
                     {payload.liquidity_floor_removed} markets below the{" "}
-                    {fmtUsd(payload.min_liquidity_usd ?? 10_000)} liquidity floor are hidden, so this
+                    {fmtUsd(payload.min_liquidity_usd ?? minLiq)} liquidity floor are hidden, so this
                     list is not the full set.
                   </span>
                 </section>
               ) : null}
 
-              <section style={kpiGrid} aria-label="POLY KPI ribbon">
-                <StatCard
-                  label="Markets"
-                  value={String(marketCount)}
-                  caption={`AS OF ${payload.as_of ?? `${utcStamp} UTC`}`}
-                  tone="neutral"
-                />
-                <StatCard
-                  label="Total liquidity"
-                  value={fmtUsd(totalLiquidity)}
-                  caption={`${markets.length} questions`}
-                  tone="neutral"
-                />
-                <StatCard
-                  label="Top market"
-                  value={
-                    payload.top_market ?? truncate(markets[0]?.question ?? "—", 22)
-                  }
-                  caption={
-                    markets[0]
-                      ? `${outcomeProb(markets[0], "yes").toFixed(0)}% YES · ${fmtUsd(markets[0].liquidity)}`
-                      : "—"
-                  }
-                  tone="positive"
-                />
-              </section>
-
-              <div style={sortBarStyle}>
-                <span style={sortLabelStyle}>Sort</span>
-                <Tabs
-                  variant="segmented"
-                  items={SORTS.map((s) => ({ id: s.id, label: s.label }))}
-                  active={sort}
-                  onChange={(id) => setSort(id as SortId)}
-                />
-              </div>
-
-              <div style={detailId ? splitStyle : undefined}>
-              <div style={{ minWidth: 0 }}>
-              {view === "cards" ? (
-                <div style={cardGridStyle}>
-                  {markets.map((m) => (
-                    <MarketCard
-                      key={`${m.id}-${m.question}`}
-                      market={m}
-                      onDetails={
-                        exchange === "polymarket" && isMarketSlug(m.id) ? setDetailId : undefined
-                      }
-                      selected={m.id === detailId}
-                    />
-                  ))}
-                </div>
-              ) : (
-                <DataGrid
-                  columns={cols}
-                  rows={markets}
-                  rowKey={(m) => `${m.id}-${m.question}`}
-                  density="compact"
-                  onRowClick={(m) => {
-                    if (exchange === "polymarket" && isMarketSlug(m.id)) setDetailId(m.id);
-                  }}
-                  onRowDoubleClick={(m) => openMarket(m.url)}
-                />
-              )}
-
-              </div>
-              {detailId ? (
-                <div style={detailColumnStyle}>
-                  <POLYMarketDetail
-                    key={detailId}
-                    slug={detailId}
-                    question={markets.find((m) => m.id === detailId)?.question}
-                    onClose={() => setDetailId(null)}
-                  />
-                </div>
+              {typeof payload.end_window_removed === "number" && payload.end_window_removed > 0 ? (
+                <section style={noticeStyle} data-testid="poly-end-removed">
+                  <span className="u-text-secondary">
+                    {payload.end_window_removed} markets are hidden by the end-date window
+                    {payload.end_before ? ` (ends after ${payload.end_before}, or no end date)` : ""}.
+                  </span>
+                </section>
               ) : null}
-              </div>
+
+              {markets.length === 0 ? (
+                <Empty
+                  title={
+                    isOutage
+                      ? "Prediction market feed unavailable"
+                      : status === "all"
+                        ? "No markets"
+                        : `No ${status} markets`
+                  }
+                  body={
+                    isOutage
+                      ? payload.reason ??
+                        warningsList[0] ??
+                        "The keyless Polymarket Gamma feed is unreachable — no odds are fabricated."
+                      : warningsList[0] ??
+                        "No prediction markets matched this status, topic and filters."
+                  }
+                  icon="◇"
+                />
+              ) : (
+                <>
+                  <section style={kpiGrid} aria-label="POLY KPI ribbon">
+                    <StatCard
+                      label="Markets"
+                      value={`${total}${lowerBound ? "+" : ""}`}
+                      caption={`AS OF ${payload.as_of ?? `${utcStamp} UTC`}`}
+                      tone="neutral"
+                    />
+                    <StatCard
+                      label="Total liquidity"
+                      value={fmtUsd(totalLiquidity)}
+                      caption={`${markets.length} on this page`}
+                      tone="neutral"
+                    />
+                    <StatCard
+                      label="Top market"
+                      value={payload.top_market ?? truncate(markets[0]?.question ?? "—", 22)}
+                      caption={
+                        markets[0] && markets[0].kind === "market"
+                          ? `${outcomeProb(markets[0], "yes").toFixed(0)}% YES · ${fmtUsd(markets[0].liquidity)}`
+                          : markets[0]
+                            ? `${markets[0].subMarketCount ?? 0} sub-markets`
+                            : "—"
+                      }
+                      tone="positive"
+                    />
+                  </section>
+
+                  {tags.length ? (
+                    <div style={chipRowStyle} role="group" aria-label="Tags">
+                      <span style={sortLabelStyle}>Tags</span>
+                      <button
+                        type="button"
+                        onClick={() => pickTag(null)}
+                        aria-pressed={tagId == null}
+                        style={cardActionStyle(tagId == null)}
+                      >
+                        All
+                      </button>
+                      {tags.map((t) => {
+                        const id = Number(t.id);
+                        const active = tagId === id;
+                        return (
+                          <button
+                            key={String(t.id)}
+                            type="button"
+                            onClick={() => pickTag(active ? null : id)}
+                            aria-pressed={active}
+                            style={cardActionStyle(active)}
+                          >
+                            {t.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+
+                  <div style={pagerBarStyle}>
+                    <div style={sortBarStyle}>
+                      <span style={sortLabelStyle}>Sort</span>
+                      <Tabs
+                        variant="segmented"
+                        items={SORTS.map((s) => ({ id: s.id, label: s.label }))}
+                        active={sort}
+                        onChange={(id) => pickSort(id as SortId)}
+                      />
+                    </div>
+                    <div style={pagerControlsStyle}>
+                      <span style={mutedNumStyle} data-testid="poly-page-range">
+                        {pageFrom}–{pageTo} of {total}
+                        {lowerBound ? "+" : ""}
+                      </span>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
+                        disabled={offset === 0}
+                        aria-label="Previous page"
+                      >
+                        Prev
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => setOffset(offset + PAGE_SIZE)}
+                        disabled={!hasMore}
+                        aria-label="Next page"
+                      >
+                        Next
+                      </button>
+                    </div>
+                  </div>
+
+                  <div style={detailId ? splitStyle : undefined}>
+                    <div style={{ minWidth: 0 }}>
+                      {view === "cards" ? (
+                        <div style={cardGridStyle}>
+                          {markets.map((m) => (
+                            <MarketCard
+                              key={`${m.id}-${m.question}`}
+                              market={m}
+                              onDetails={detailEnabled(m) ? setDetailId : undefined}
+                              selected={m.id === detailId}
+                            />
+                          ))}
+                        </div>
+                      ) : (
+                        <DataGrid
+                          columns={cols}
+                          rows={markets}
+                          rowKey={(m) => `${m.id}-${m.question}`}
+                          density="compact"
+                          onRowClick={(m) => {
+                            if (detailEnabled(m)) setDetailId(m.id);
+                          }}
+                          onRowDoubleClick={(m) => openMarket(m.url)}
+                        />
+                      )}
+                    </div>
+                    {detailId ? (
+                      <div style={detailColumnStyle}>
+                        <POLYMarketDetail
+                          key={detailId}
+                          slug={detailId}
+                          question={markets.find((m) => m.id === detailId)?.question}
+                          onClose={() => setDetailId(null)}
+                        />
+                      </div>
+                    ) : null}
+                  </div>
+                </>
+              )}
 
               {payload.methodology ? (
                 <section style={methodPanel}>
@@ -591,21 +820,15 @@ export function POLYPane({ code }: FunctionPaneProps) {
           )}
         </PaneBody>
         <PaneFooter>
-          <StatusSection
-            label="provider"
-            value={data?.sources?.join(", ") || "polymarket"}
-          />
+          <StatusSection label="provider" value={data?.sources?.join(", ") || "polymarket"} />
           <StatusDivider />
           <StatusSection label="mode" value={dataMode} tone={isDelayedLive ? "accent" : "warn"} />
           <StatusDivider />
           <StatusSection label="poll" value={`${REFRESH_MS / 1000}s`} />
           <StatusDivider />
-          <StatusSection label="markets" value={markets.length} />
+          <StatusSection label="markets" value={`${total}${lowerBound ? "+" : ""}`} />
           <StatusDivider />
-          <StatusSection
-            label="elapsed"
-            value={`${data?.elapsed_ms?.toFixed(0) ?? "—"} ms`}
-          />
+          <StatusSection label="elapsed" value={`${data?.elapsed_ms?.toFixed(0) ?? "—"} ms`} />
         </PaneFooter>
       </Pane>
     </div>
@@ -623,8 +846,13 @@ function MarketCard({
   selected?: boolean;
 }) {
   const days = daysLeft(market.endDate);
-  const yes = outcomeProb(market, "yes");
-  const no = outcomeProb(market, "no");
+  const isEvent = market.kind === "event";
+  // An event lists its leading outcomes, never a fabricated YES/NO pair.
+  const eventOutcomes = isEvent
+    ? [...market.outcomes].sort((a, b) => b.prob - a.prob).slice(0, 3)
+    : [];
+  const yes = isEvent ? 0 : outcomeProb(market, "yes");
+  const no = isEvent ? 0 : outcomeProb(market, "no");
   /* The card opens the in-app detail; the external market page is a
      separate, explicit action inside the card. */
   const primary = onDetails ? () => onDetails(market.id) : market.url ? () => openMarket(market.url) : undefined;
@@ -658,6 +886,11 @@ function MarketCard({
                 {sourceLabel(market.source)}
               </Pill>
             ) : null}
+            {isEvent ? (
+              <Pill tone="accent" variant="soft" withDot={false}>
+                {market.subMarketCount ?? market.outcomes.length} sub-markets
+              </Pill>
+            ) : null}
             {market.category ? (
               <Pill tone="accent" variant="soft" withDot={false}>
                 {market.category}
@@ -666,8 +899,16 @@ function MarketCard({
           </span>
         </div>
 
-        <OddsBar label="YES" value={yes} tone="var(--positive)" />
-        <OddsBar label="NO" value={no} tone="var(--negative)" />
+        {isEvent ? (
+          eventOutcomes.map((o) => (
+            <OddsBar key={o.label} label={truncate(o.label, 28)} value={o.prob} tone="var(--accent)" />
+          ))
+        ) : (
+          <>
+            <OddsBar label="YES" value={yes} tone="var(--positive)" />
+            <OddsBar label="NO" value={no} tone="var(--negative)" />
+          </>
+        )}
       </div>
 
       <div style={metaRowStyle}>
@@ -690,7 +931,7 @@ function MarketCard({
         ) : null}
         {market.url ? (
           <button type="button" onClick={() => openMarket(market.url)} style={cardActionStyle(false)} title="Open on Polymarket">
-            Polymarket ↗
+            {sourceLabel(market.source) === "Kalshi" ? "Kalshi ↗" : "Polymarket ↗"}
           </button>
         ) : null}
       </div>
@@ -759,10 +1000,6 @@ function ProbCell({ value, tone }: { value: number; tone: string }) {
 }
 
 // ── helpers ─────────────────────────────────────────────────────────────
-function topProb(m: PolyMarket): number {
-  return m.outcomes.reduce((max, o) => Math.max(max, o.prob), 0);
-}
-
 function outcomeProb(m: PolyMarket, side: "yes" | "no"): number {
   const wantYes = side === "yes";
   const match = m.outcomes.find((o) =>
@@ -833,6 +1070,9 @@ const filterFieldStyle: CSSProperties = {
 };
 
 const tabBarStyle: CSSProperties = {
+  display: "flex",
+  flexWrap: "wrap",
+  gap: 10,
   padding: "8px 14px",
   borderBottom: "1px solid var(--border-subtle)",
   background: "var(--surface-2)",
@@ -844,8 +1084,30 @@ const kpiGrid: CSSProperties = {
   gap: 10,
 };
 
+const chipRowStyle: CSSProperties = {
+  display: "flex",
+  flexWrap: "wrap",
+  alignItems: "center",
+  gap: 6,
+};
+
+const pagerBarStyle: CSSProperties = {
+  display: "flex",
+  flexWrap: "wrap",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: 10,
+};
+
+const pagerControlsStyle: CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  gap: 8,
+};
+
 const sortBarStyle: CSSProperties = {
   display: "flex",
+  flexWrap: "wrap",
   alignItems: "center",
   gap: 10,
 };

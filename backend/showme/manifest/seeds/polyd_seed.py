@@ -57,6 +57,14 @@ def polyd() -> FunctionManifest:
                 options=["overview", "book", "history", "trades", "holders", "leaderboard", "related", "comments"],
             ),
             InputSpec(
+                name="exchange",
+                label="Exchange",
+                control=ControlKind.SELECT,
+                required=False,
+                description="polymarket = Gamma/CLOB/Data API detail. kalshi = public book and trades for a Kalshi ticker (slug field).",
+                options=["polymarket", "kalshi"],
+            ),
+            InputSpec(
                 name="interval",
                 label="History window",
                 control=ControlKind.SELECT,
