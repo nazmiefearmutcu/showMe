@@ -130,8 +130,9 @@ async def guarded_submit(
     type_text = _text(order_type)
     origin = normalize_origin(origin)
 
-    def _outcome(outcome: str) -> None:
-        TRACKER.record(broker=broker_name, symbol=sym, origin=origin, outcome=outcome, watch=watch)
+    def _outcome(outcome: str, order_id: str | None = None) -> None:
+        TRACKER.record(broker=broker_name, symbol=sym, origin=origin, outcome=outcome, watch=watch,
+                       order_id=order_id)
 
     try:
         limits = load_limits()
@@ -194,7 +195,7 @@ async def guarded_submit(
         _outcome("failed")
         raise
     watch.mark("acknowledged")
-    _outcome("submitted")
+    _outcome("submitted", order_id=str(getattr(order, "id", "") or "") or None)
     events.record_event("submitted", broker=broker_name, symbol=sym, origin=origin, side=side_text,
                         quantity=float(quantity), order_id=getattr(order, "id", None))
     return order

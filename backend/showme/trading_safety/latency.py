@@ -40,6 +40,7 @@ class LatencyTracker:
         origin: str,
         outcome: str,
         watch: Stopwatch,
+        order_id: str | None = None,
     ) -> dict[str, Any]:
         entry = {
             "ts": watch.received_at.isoformat(),
@@ -47,6 +48,7 @@ class LatencyTracker:
             "symbol": symbol,
             "origin": origin,
             "outcome": outcome,
+            "order_id": order_id,
             "stages": dict(watch.stages),
             "round_trip_ms": _round_trip(watch.stages),
         }
