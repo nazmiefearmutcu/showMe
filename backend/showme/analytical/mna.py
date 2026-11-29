@@ -50,6 +50,22 @@ def optional_num(params: dict[str, Any], key: str) -> float | None:
     return num(params, key)
 
 
+def _ramp_fractions(raw: Any, label: str = "synergy_ramp") -> list[float]:
+    """A ramp list of fractions in [0, 1]. Non-numbers raise InputError naming the list."""
+    if not isinstance(raw, list):
+        raise InputError(f"'{label}' must be a list of fractions per year.")
+    out: list[float] = []
+    for i, x in enumerate(raw):
+        try:
+            v = float(x)
+        except (TypeError, ValueError):
+            raise InputError(f"'{label}' entry {i + 1} must be a number (got {x!r}).") from None
+        if not math.isfinite(v) or not 0.0 <= v <= 1.0:
+            raise InputError(f"'{label}' entry {i + 1} must be a fraction between 0 and 1.")
+        out.append(v)
+    return out
+
+
 # --------------------------------------------------------------------------- #
 # Cash-flow maths
 # --------------------------------------------------------------------------- #
@@ -150,6 +166,10 @@ def lbo(p: dict[str, Any], *, entry_multiple: float | None = None,
     ebitda0 = num(p, "entry_ebitda", lo=0.0, allow_zero=False)
     entry_x = entry_multiple if entry_multiple is not None else num(p, "entry_multiple", lo=0.0, allow_zero=False)
     exit_x = exit_multiple if exit_multiple is not None else num(p, "exit_multiple", lo=0.0, allow_zero=False)
+    # Sensitivity overrides bypass num(), so they are checked here too: a grid step
+    # that goes below zero must become a gap, never a negative multiple.
+    if not (entry_x > 0 and exit_x > 0 and math.isfinite(entry_x) and math.isfinite(exit_x)):
+        raise InputError("entry and exit multiples must be positive.")
     growth = num(p, "ebitda_growth", lo=-1.0, hi=5.0)
     years = int(num(p, "hold_years", lo=1, hi=10))
     tax = num(p, "tax_rate", lo=0.0, hi=1.0)
@@ -391,13 +411,19 @@ def accretion_projection(p: dict[str, Any], years: int) -> list[dict[str, Any]]:
     ramp_raw = p.get("synergy_ramp") or []
     if not isinstance(ramp_raw, list):
         raise InputError("'synergy_ramp' must be a list of fractions per year.")
-    ramp = [float(x) for x in ramp_raw]
+    ramp = _ramp_fractions(ramp_raw)
     base = accretion_dilution(p)
     rows: list[dict[str, Any]] = []
     tax = num(p, "tax_rate")
     syn = num(p, "run_rate_synergies")
+    # Without an explicit ramp the headline phase-in applies in every year, so year 1
+    # of the projection agrees with the headline result instead of assuming 100%.
+    phase_in = num(p, "synergy_phase_in_pct", lo=0.0, hi=1.0)
     for y in range(1, years + 1):
-        ramp_y = ramp[y - 1] if y - 1 < len(ramp) else (ramp[-1] if ramp else 1.0)
+        if ramp:
+            ramp_y = ramp[y - 1] if y - 1 < len(ramp) else ramp[-1]
+        else:
+            ramp_y = phase_in
         acq_ni = num(p, "acquirer_net_income") * (1 + acq_g) ** y
         tgt_ni = num(p, "target_net_income") * (1 + tgt_g) ** y
         shares = base["shares"]["pro_forma"]
@@ -562,7 +588,7 @@ def synergies(p: dict[str, Any]) -> dict[str, Any]:
             ramp_raw = row.get("ramp")
             if not isinstance(ramp_raw, list) or not ramp_raw:
                 raise InputError(f"{kind} item '{name}' needs a 'ramp' list (fraction per year).")
-            ramp = [float(x) for x in ramp_raw]
+            ramp = _ramp_fractions(ramp_raw, label=f"{kind} item '{name}' ramp")
             contrib = []
             for y in range(years):
                 frac = ramp[y] if y < len(ramp) else ramp[-1]
@@ -620,10 +646,17 @@ def synergies(p: dict[str, Any]) -> dict[str, Any]:
 def offer_premium(p: dict[str, Any]) -> dict[str, Any]:
     """Offer premium versus 1-day, 4-week average and 52-week high prices."""
     offer = num(p, "offer_price", lo=0.0, allow_zero=False)
+
+    def ref_price(key: str) -> float | None:
+        value = optional_num(p, key)
+        if value is not None and value <= 0:
+            raise InputError(f"'{key}' must be a positive price when given.")
+        return value
+
     refs = {
-        "one_day_prior": optional_num(p, "price_1d"),
-        "four_week_average": optional_num(p, "price_4w_avg"),
-        "week52_high": optional_num(p, "price_52w_high"),
+        "one_day_prior": ref_price("price_1d"),
+        "four_week_average": ref_price("price_4w_avg"),
+        "week52_high": ref_price("price_52w_high"),
     }
     premiums = {k: (offer / v - 1.0 if v else None) if v is not None else None for k, v in refs.items()}
     benchmarks = p.get("benchmark_premiums") or []
@@ -661,6 +694,8 @@ def process_scorecard(p: dict[str, Any]) -> dict[str, Any]:
     passes = fails = unknowns = 0
     for key in PROCESS_ITEMS:
         entry = raw.get(key) or {}
+        if not isinstance(entry, dict):
+            raise InputError(f"process item '{key}' must be an object with 'answer' and 'evidence'.")
         answer = str(entry.get("answer", "unknown")).strip().lower()
         if answer not in {"yes", "no", "unknown"}:
             raise InputError(f"process item '{key}' answer must be yes, no or unknown.")
@@ -738,7 +773,8 @@ def monte_carlo_valuation(p: dict[str, Any]) -> dict[str, Any]:
     rng = np.random.default_rng(seed)
     growth = rng.normal(g_mu, g_sd, size=(n, years))
     margin = np.clip(rng.normal(m_mu, m_sd, size=n), -1.0, 1.0)
-    revenue = base_rev * np.cumprod(1.0 + growth, axis=1)
+    # A draw below -100% growth would make revenue negative; revenue cannot go below zero.
+    revenue = base_rev * np.cumprod(np.maximum(1.0 + growth, 0.0), axis=1)
     fcf = revenue * margin[:, None] * (1.0 - tax) * (1.0 - reinv)
     disc = (1.0 + wacc) ** np.arange(1, years + 1)
     pv_explicit = (fcf / disc).sum(axis=1)

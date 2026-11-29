@@ -7,6 +7,7 @@ import {
   initialValues,
   payloadKey,
   splitList,
+  toNumber,
   tableRows,
   withField,
   withRows,
@@ -121,5 +122,54 @@ describe("helpers", () => {
     expect(payloadKey({ analysis: "lbo", payload: "{}" })).toBe(
       payloadKey({ analysis: "lbo", payload: "{}" }),
     );
+  });
+});
+
+describe("decimal and grouped numbers (review fix)", () => {
+  const commaSpec: FormSpec = {
+    fields: [
+      { id: "x", path: "x", label: "X", kind: "number", value: "" },
+      { id: "p", path: "p", label: "P", kind: "pct", value: "" },
+    ],
+    tables: [],
+  };
+
+  it("reads a decimal comma as a decimal, never as a thousands separator", () => {
+    const { payload, errors } = buildPayload(SCOPE, commaSpec, {
+      [formKey(SCOPE, "x")]: "2,5",
+      [formKey(SCOPE, "p")]: "2,5",
+    });
+    expect(errors).toEqual([]);
+    expect(payload.x).toBe(2.5);
+    expect(payload.p).toBe(0.025);
+  });
+
+  it("reads grouped thousands and dotted decimals", () => {
+    expect(toNumber("1,000")).toBe(1000);
+    expect(toNumber("1,000.5")).toBe(1000.5);
+    expect(toNumber("2.5")).toBe(2.5);
+  });
+
+  it("names text that mixes separators instead of guessing", () => {
+    const { payload, errors } = buildPayload(SCOPE, commaSpec, {
+      [formKey(SCOPE, "x")]: "2,5,6",
+      [formKey(SCOPE, "p")]: "",
+    });
+    expect(errors).toEqual(["X: must be a number"]);
+    expect(payload.x).toBeUndefined();
+  });
+
+  it("keeps decimal commas inside a percentage list", () => {
+    expect(splitList("2,5 10,25")).toEqual(["2,5", "10,25"]);
+    expect(splitList("1, 2")).toEqual(["1", "2"]);
+    const listSpec: FormSpec = {
+      fields: [{ id: "r", path: "r", label: "Ramp", kind: "pctlist", value: "" }],
+      tables: [],
+    };
+    const { payload, errors } = buildPayload(SCOPE, listSpec, {
+      [formKey(SCOPE, "r")]: "2,5 10",
+    });
+    expect(errors).toEqual([]);
+    expect(payload.r).toEqual([0.025, 0.1]);
   });
 });

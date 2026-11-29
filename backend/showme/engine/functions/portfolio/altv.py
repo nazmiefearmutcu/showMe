@@ -74,6 +74,8 @@ class ALTVFunction(BaseFunction):
                 result = _RUNNERS[analysis](payload)
         except InputError as exc:
             return self._error(analysis, instrument, str(exc))
+        except (ValueError, TypeError, ZeroDivisionError, KeyError) as exc:
+            return self._error(analysis, instrument, f"invalid input: {exc or type(exc).__name__}")
         return FunctionResult(
             code=self.code,
             instrument=instrument,

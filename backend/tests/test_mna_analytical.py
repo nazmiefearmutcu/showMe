@@ -271,3 +271,59 @@ def test_monte_carlo_rejects_discount_below_terminal_growth():
     bad = _mc(1) | {"discount_rate": 0.01, "terminal_growth": 0.02}
     with pytest.raises(InputError, match="discount_rate"):
         mna.monte_carlo_valuation(bad)
+
+
+# ---- review fixes -----------------------------------------------------------
+
+def test_lbo_rejects_non_positive_sensitivity_multiple_instead_of_negative_grid():
+    # A grid step below zero must not produce an IRR; the override is refused.
+    with pytest.raises(InputError, match="multiples must be positive"):
+        mna.lbo(_lbo_params(), entry_multiple=-0.5)
+    grid = mna.lbo_sensitivity(_lbo_params(), [-0.5, 8.0], [8.0])
+    assert grid["irr"][0][0] is None
+    assert grid["irr"][0][1] is not None
+
+
+def test_accretion_projection_year_one_matches_headline_when_phase_in_is_partial():
+    p = _acc_params(run_rate_synergies=20.0, synergy_phase_in_pct=0.5, tax_rate=0.25)
+    headline = mna.accretion_dilution(p)["accretion_dilution_pct"]
+    rows = mna.accretion_projection({**p, "acquirer_ni_growth": 0.0, "target_ni_growth": 0.0}, 1)
+    assert rows[0]["accretion_dilution_pct"] == pytest.approx(headline)
+
+
+def test_accretion_projection_explicit_ramp_overrides_phase_in():
+    p = _acc_params(run_rate_synergies=20.0, synergy_phase_in_pct=0.5)
+    rows = mna.accretion_projection({**p, "acquirer_ni_growth": 0.0, "target_ni_growth": 0.0,
+                                     "synergy_ramp": [1.0]}, 1)
+    assert rows[0]["synergy_ramp"] == 1.0
+
+
+def test_synergy_ramp_text_is_input_error_naming_item():
+    p = {"horizon_years": 3, "tax_rate": 0.25, "discount_rate": 0.1, "terminal_growth": 0.0,
+         "cost_synergies": [{"name": "Procurement", "run_rate": 10, "probability": 1,
+                             "ramp": ["half", 1]}]}
+    with pytest.raises(InputError, match="Procurement"):
+        mna.synergies(p)
+
+
+def test_synergy_ramp_outside_unit_interval_is_rejected():
+    p = {"horizon_years": 2, "tax_rate": 0.25, "discount_rate": 0.1, "terminal_growth": 0.0,
+         "cost_synergies": [{"name": "x", "run_rate": 10, "probability": 1, "ramp": [1.5]}]}
+    with pytest.raises(InputError, match="fraction"):
+        mna.synergies(p)
+
+
+def test_process_scorecard_non_object_item_is_input_error():
+    with pytest.raises(InputError, match="market_check"):
+        mna.process_scorecard({"process": {"market_check": "yes"}})
+
+
+def test_offer_premium_rejects_negative_reference_price():
+    with pytest.raises(InputError, match="price_1d"):
+        mna.offer_premium({"offer_price": 40.0, "price_1d": -30.0})
+
+
+def test_monte_carlo_growth_below_minus_one_gives_finite_nonnegative_revenue_path():
+    r = mna.monte_carlo_valuation(_mc(7) | {"growth_mean": -0.9, "growth_sd": 0.6})
+    assert all(v == v for v in r["per_share_percentiles"].values())  # no NaN
+    assert r["per_share_percentiles"]["p5"] <= r["per_share_percentiles"]["p95"]

@@ -21,8 +21,20 @@ def test_vc_method_discounts_exit_at_target_return():
 
 def test_berkus_uses_standard_max_and_scores():
     r = alt.berkus({"berkus_scores": {f: 0.5 for f in alt.BERKUS_FACTORS}})
-    assert r["pre_money"] == pytest.approx(5 * 0.5 * 500_000)
-    assert r["max_per_factor"] == 500_000
+    # Units are $m across the module: the Berkus standard maximum is $500k = 0.5 $m.
+    # (Previously this default was 500_000, which read as $500bn in $m units.)
+    assert r["pre_money"] == pytest.approx(5 * 0.5 * 0.5)
+    assert r["max_per_factor"] == 0.5
+
+
+def test_berkus_all_full_scores_equal_two_and_a_half_million_dollars():
+    r = alt.berkus({"berkus_scores": {f: 1.0 for f in alt.BERKUS_FACTORS}})
+    assert r["pre_money"] == pytest.approx(2.5)
+
+
+def test_berkus_rejects_non_positive_maximum():
+    with pytest.raises(InputError):
+        alt.berkus({"berkus_scores": {f: 1.0 for f in alt.BERKUS_FACTORS}, "max_per_factor": 0})
 
 
 def test_berkus_missing_factor_is_insufficient_not_zero():
@@ -77,7 +89,7 @@ def test_consensus_drops_methods_without_inputs():
     })
     used = r["consensus_pre_money"]
     assert used["methods_used"] == 1
-    assert used["median"] == pytest.approx(1_250_000)
+    assert used["median"] == pytest.approx(1.25)  # $m: 5 x 0.5 x $0.5m Berkus max
 
 
 # ---- Private capital -------------------------------------------------------
@@ -183,3 +195,30 @@ def test_real_estate_loan_amortises():
     r = alt.real_estate(_re(ltv=0.6))
     assert r["loan_amount"] == pytest.approx(600_000.0)
     assert r["schedule"][-1]["loan_balance"] < r["schedule"][0]["loan_balance"]
+
+
+def test_startup_required_exit_uses_post_money_when_investment_given():
+    consensus_inputs = {"berkus": {"berkus_scores": {f: 1.0 for f in alt.BERKUS_FACTORS}}}
+    # Berkus at full score = 2.5 ($m) pre-money. Post = 2.5 + 1.0 investment = 3.5.
+    r = alt.startup_consensus({**consensus_inputs,
+                               "required_exit": {"exit_metric": 1.0, "target_return": 0.2,
+                                                 "years_to_exit": 5, "investment": 1.0}})
+    assert r["required_exit"]["required_exit_value"] == pytest.approx(3.5 * 1.2 ** 5)
+    assert "post-money" in r["required_exit"]["basis"]
+
+
+def test_startup_required_exit_without_investment_is_labelled_lower_bound():
+    consensus_inputs = {"berkus": {"berkus_scores": {f: 1.0 for f in alt.BERKUS_FACTORS}}}
+    r = alt.startup_consensus({**consensus_inputs,
+                               "required_exit": {"exit_metric": 1.0, "target_return": 0.2,
+                                                 "years_to_exit": 5}})
+    assert r["required_exit"]["required_exit_value"] == pytest.approx(2.5 * 1.2 ** 5)
+    assert "lower bound" in r["required_exit"]["basis"]
+
+
+def test_startup_required_exit_retention_must_be_a_fraction():
+    consensus_inputs = {"berkus": {"berkus_scores": {f: 1.0 for f in alt.BERKUS_FACTORS}}}
+    with pytest.raises(InputError, match="retention"):
+        alt.startup_consensus({**consensus_inputs,
+                               "required_exit": {"exit_metric": 1.0, "target_return": 0.2,
+                                                 "years_to_exit": 5, "retention": 1.5}})

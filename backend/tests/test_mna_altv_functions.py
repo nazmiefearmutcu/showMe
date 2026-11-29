@@ -174,7 +174,7 @@ def test_altv_startup_consensus_runs():
                            "strategic_relationships", "product_rollout_sales")}}}
     res = _run(_altv_cls()().execute(None, analysis="startup", payload=payload))
     assert res.data["status"] == "ok"
-    assert res.data["result"]["consensus_pre_money"]["median"] == 1_250_000
+    assert res.data["result"]["consensus_pre_money"]["median"] == 1.25  # $m
 
 
 def test_altv_private_funds_undated_flow_is_input_error():
@@ -195,3 +195,32 @@ def test_altv_hedge_fund_and_real_estate_run():
         "loan_rate": 0.05, "amortisation_years": 25, "closing_cost_pct": 0.0}))
     assert re_.data["status"] == "ok"
     assert re_.data["result"]["going_in_cap_rate"] == 0.12
+
+
+# ---- review fixes: unexpected conversion errors become named input errors ----
+
+def test_mna_synergy_ramp_text_returns_input_error_not_server_error():
+    cls = _mna_cls()
+    payload = {"horizon_years": 3, "tax_rate": 0.25, "discount_rate": 0.1, "terminal_growth": 0.0,
+               "cost_synergies": [{"name": "Procurement", "run_rate": 10, "probability": 1,
+                                   "ramp": ["half"]}]}
+    res = _run(cls().execute(None, analysis="synergies", payload=json.dumps(payload)))
+    assert res.data["status"] == "input_error"
+    assert "Procurement" in res.data["reason"]
+
+
+def test_mna_process_item_as_text_returns_input_error():
+    cls = _mna_cls()
+    payload = {"offer_price": 40.0, "process": {"market_check": "yes"}}
+    res = _run(cls().execute(None, analysis="premium", payload=json.dumps(payload)))
+    assert res.data["status"] == "input_error"
+    assert "market_check" in res.data["reason"]
+
+
+def test_altv_berkus_text_score_returns_input_error_not_server_error():
+    cls = _altv_cls()
+    payload = {"berkus": {"berkus_scores": {f: "high" for f in
+                                             ("sound_idea", "prototype", "quality_management",
+                                              "strategic_relationships", "product_rollout_sales")}}}
+    res = _run(cls().execute(None, analysis="startup", payload=json.dumps(payload)))
+    assert res.data["status"] == "input_error"

@@ -72,10 +72,13 @@ export function initialValues(scope: string, spec: FormSpec): FormValues {
   return out;
 }
 
-/** Split "1, 2 3;4" into trimmed non-empty tokens. */
+/**
+ * Split "1, 2 3;4" into trimmed non-empty tokens. A comma separates items only
+ * when a space follows it, so a decimal comma ("2,5") stays inside one token.
+ */
 export function splitList(raw: string): string[] {
   return raw
-    .split(/[\s,;]+/)
+    .split(/\s*;\s*|\s+|,\s+/)
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
 }
@@ -97,18 +100,30 @@ function setPath(target: Record<string, unknown>, path: string, value: unknown):
   cursor[parts[parts.length - 1]] = value;
 }
 
+/**
+ * Reads one typed number. "1,000" and "1,000.5" are thousands groups; "2,5" is a
+ * decimal comma (2.5). Anything else must use a dot, so no comma is ever dropped
+ * silently (the old code read "2,5" as 25).
+ */
+export function toNumber(token: string): number {
+  const s = token.trim();
+  if (/^[+-]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(s)) return Number(s.replace(/,/g, ""));
+  if (/^[+-]?\d*,\d{1,2}$/.test(s)) return Number(s.replace(",", "."));
+  return Number(s);
+}
+
 /** Null for blank input, NaN for text that is not a number, else the number. */
 function parseNumber(raw: string): number | null {
   const s = raw.trim();
   if (s === "") return null;
-  const n = Number(s.replace(/,/g, ""));
+  const n = toNumber(s);
   return Number.isFinite(n) ? n : Number.NaN;
 }
 
 function parseNumberList(raw: string, pct: boolean, label: string): Parsed | null {
   const tokens = splitList(raw);
   if (tokens.length === 0) return null;
-  const nums = tokens.map((t) => Number(t));
+  const nums = tokens.map((t) => toNumber(t));
   if (nums.some((n) => !Number.isFinite(n))) {
     return { ok: false, message: `${label}: every entry must be a number` };
   }

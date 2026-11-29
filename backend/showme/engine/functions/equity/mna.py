@@ -107,6 +107,10 @@ class MNAFunction(BaseFunction):
             result = self._dispatch(analysis, payload)
         except m.InputError as exc:
             return self._error(analysis, instrument, str(exc))
+        except (ValueError, TypeError, ZeroDivisionError, KeyError) as exc:
+            # Malformed values that slip past a typed check are reported as input errors,
+            # never as a server failure with no reason.
+            return self._error(analysis, instrument, f"invalid input: {exc or type(exc).__name__}")
         return FunctionResult(
             code=self.code,
             instrument=instrument,

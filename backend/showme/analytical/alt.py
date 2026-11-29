@@ -57,7 +57,11 @@ def berkus(p: dict[str, Any]) -> dict[str, Any]:
     """Berkus method: five factors, each scored 0-1 against a per-factor maximum."""
     max_each = optional_num(p, "max_per_factor")
     if max_each is None:
-        max_each = 500_000.0  # Berkus method standard maximum; reported in the output
+        # Berkus standard maximum of $500k, expressed in $m like every other method
+        # in this module (the UI and the consensus are both in $m).
+        max_each = 0.5
+    if max_each <= 0:
+        raise InputError("'max_per_factor' must be positive (in $m).")
     scores = p.get("berkus_scores") or {}
     if not isinstance(scores, dict):
         raise InputError("'berkus_scores' must be an object keyed by factor.")
@@ -179,10 +183,26 @@ def startup_consensus(p: dict[str, Any]) -> dict[str, Any]:
     req = p.get("required_exit")
     if isinstance(req, dict) and consensus is not None:
         metric = num(req, "exit_metric", lo=0.0, allow_zero=False)
-        exit_value_needed = consensus["median"] * (1.0 + num(req, "target_return", lo=0.0)) ** num(req, "years_to_exit", lo=0.0)
+        target = num(req, "target_return", lo=0.0)
+        years = num(req, "years_to_exit", lo=0.0)
+        investment = optional_num(req, "investment")
+        retention = optional_num(req, "retention")
+        if retention is not None and not 0.0 < retention <= 1.0:
+            raise InputError("'retention' in required_exit must be in (0, 1].")
+        # VC method: exit = post-money x (1 + target)^years / retention. Post-money is the
+        # consensus median pre-money plus the investment when the investment is given.
+        # Without the investment the pre-money median is used, a lower bound on the need.
+        if investment is not None:
+            post_money = consensus["median"] + investment
+            basis = "consensus median post-money (pre-money plus investment) grown at target return"
+        else:
+            post_money = consensus["median"]
+            basis = ("consensus median pre-money grown at target return; no investment given, "
+                     "so this is a lower bound on the required post-money exit")
+        exit_value_needed = post_money * (1.0 + target) ** years / (retention or 1.0)
         required_multiple = {"required_exit_multiple_x": exit_value_needed / metric,
                              "required_exit_value": exit_value_needed,
-                             "basis": "consensus median pre-money grown at target return"}
+                             "basis": basis}
     return {"methods": results, "consensus_pre_money": consensus, "required_exit": required_multiple}
 
 
