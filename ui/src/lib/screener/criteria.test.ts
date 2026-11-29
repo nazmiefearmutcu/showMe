@@ -2,11 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
   CRITERION_FIELDS,
   SECTORS,
+  applyUniversePick,
   compileCriteria,
   compileCriterion,
   opsFor,
   parseCriterionNumber,
   fieldByKey,
+  readFacets,
+  universePickValue,
   type Criterion,
 } from "./criteria";
 
@@ -144,3 +147,95 @@ describe("field metadata", () => {
     expect(opsFor(fieldByKey("pe"))).toContain("between");
   });
 });
+
+describe("screener criteria — region and exchange fields", () => {
+  it("compiles a country row to a quoted DSL clause on the country column", () => {
+    const out = compileCriterion(
+      crit({ field: "country", op: "=", value: "United States" }),
+    );
+    expect(out.clause).toBe('country = "United States"');
+  });
+
+  it("compiles an exchange row and rejects a comparison operator for text fields", () => {
+    expect(
+      compileCriterion(crit({ field: "exchange", op: "=", value: "NYSE" })).clause,
+    ).toBe('exchange = "NYSE"');
+    expect(
+      compileCriterion(crit({ field: "country", op: ">", value: "France" })).error,
+    ).toMatch(/operator > is not valid/);
+  });
+
+  it("names the row when the region value is empty", () => {
+    expect(compileCriterion(crit({ field: "country", op: "=", value: " " })).error).toMatch(
+      /Region \(country\): enter a value/,
+    );
+  });
+
+  it("exposes country and exchange as criterion fields", () => {
+    expect(fieldByKey("country")?.dsl).toBe("country");
+    expect(fieldByKey("exchange")?.dsl).toBe("exchange");
+  });
+});
+
+describe("screener criteria — universe pickers", () => {
+  it("adds an equality row for a picked region", () => {
+    const next = applyUniversePick([], "country", "France");
+    expect(next).toHaveLength(1);
+    expect(next[0]).toMatchObject({ field: "country", op: "=", value: "France" });
+    expect(compileCriteria(next).dsl).toBe('country = "France"');
+  });
+
+  it("updates the existing picker row instead of adding a second one", () => {
+    const start = [crit({ id: "a", field: "country", op: "=", value: "France" })];
+    const next = applyUniversePick(start, "country", "Germany");
+    expect(next).toHaveLength(1);
+    expect(next[0].value).toBe("Germany");
+    expect(next[0].id).toBe("a");
+  });
+
+  it("clears the picker's equality rows when the choice is Any", () => {
+    const start = [
+      crit({ id: "a", field: "country", op: "=", value: "France" }),
+      crit({ id: "b", field: "pe", op: "<", value: "20" }),
+    ];
+    const next = applyUniversePick(start, "country", "");
+    expect(next.map((c) => c.id)).toEqual(["b"]);
+  });
+
+  it("never touches a country row that uses the != operator", () => {
+    const start = [crit({ id: "n", field: "country", op: "!=", value: "France" })];
+    expect(applyUniversePick(start, "country", "")).toEqual(start);
+    const next = applyUniversePick(start, "country", "Japan");
+    expect(next).toHaveLength(2);
+  });
+
+  it("reads the current picker value from the first equality row", () => {
+    const rows = [crit({ field: "sector", op: "=", value: "Energy" })];
+    expect(universePickValue(rows, "sector")).toBe("Energy");
+    expect(universePickValue(rows, "exchange")).toBe("");
+  });
+
+  it("uses the sector list for the sector picker through the same rows", () => {
+    expect(SECTORS).toContain("Energy");
+    const next = applyUniversePick([], "sector", "Energy");
+    expect(compileCriteria(next).dsl).toBe('sector = "Energy"');
+  });
+});
+
+describe("screener criteria — facets from response metadata", () => {
+  it("keeps only non-empty strings for each facet list", () => {
+    expect(
+      readFacets({
+        country: ["France", "", 3, "United States"],
+        exchange: ["NYSE"],
+        sector: null,
+      }),
+    ).toEqual({ country: ["France", "United States"], exchange: ["NYSE"], sector: [] });
+  });
+
+  it("reads empty facets when metadata is absent", () => {
+    expect(readFacets(undefined)).toEqual({ country: [], exchange: [], sector: [] });
+    expect(readFacets("not-an-object")).toEqual({ country: [], exchange: [], sector: [] });
+  });
+});
+
