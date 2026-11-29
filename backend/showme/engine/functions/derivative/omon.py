@@ -21,6 +21,8 @@ from showme.engine.core.base_function import (
     FunctionResult,
 )
 from showme.engine.core.instrument import AssetClass, Instrument
+from showme.engine.functions.derivative import omon_analytics as analytics
+from showme.engine.functions.derivative import omon_history as history
 from showme.engine.functions.derivative.ovme import _bs_price
 from showme.engine.functions.portfolio.greeks import _risk_free_rate
 from showme.engine.services import greeks as greeks_svc
@@ -428,6 +430,7 @@ class OMONFunction(BaseFunction):
                 row[f"{side}_oi"] = int(oi) if oi is not None else None
                 row[f"{side}_volume"] = int(vol) if vol is not None else None
                 row[f"{side}_iv"] = round(iv, 4) if iv is not None else None
+                row[f"{side}_last"] = _num(rec.get("lastPrice"))
                 delta = None
                 if spot and iv and iv > 0 and tau > 0 and strike > 0:
                     # _bs_price(S, K, T, r, sigma, q, is_call)
@@ -464,6 +467,8 @@ class OMONFunction(BaseFunction):
             row.setdefault("put_volume", None)
             row.setdefault("put_iv", None)
             row.setdefault("put_delta", None)
+            row.setdefault("call_last", None)
+            row.setdefault("put_last", None)
             row["moneyness"] = round(strike / spot, 4) if spot else None
             rows.append(row)
 
@@ -540,6 +545,101 @@ class OMONFunction(BaseFunction):
                 "(last session or delayed feed)."
             )
 
+        # Derived views over the same chain: PCR, max pain, ATM strike.
+        pcr_block = analytics.pcr(rows)
+        mp_block = analytics.max_pain(rows)
+        atm_k = analytics.atm_strike(rows, spot)
+        today = now_utc.date().isoformat()
+        live_chain = is_live and not spot_unavailable
+
+        # Local history (never back-filled): record this observation when the
+        # chain carries a real trade timestamp, then read the baselines.
+        history_block: dict[str, Any] = {"recorded": False, "intraday_appended": False}
+        if last_trade is not None:
+            try:
+                strike_map = {
+                    r["strike"]: [r.get("call_oi"), r.get("put_oi"), r.get("call_last"), r.get("put_last")]
+                    for r in rows
+                }
+                written = await asyncio.to_thread(
+                    history.record_snapshot,
+                    underlier,
+                    expiry,
+                    now=now_utc,
+                    spot=spot,
+                    atm_iv=atm_iv,
+                    strikes=strike_map,
+                    live=live_chain,
+                )
+                history_block.update(
+                    recorded=written["daily"], intraday_appended=written["intraday"]
+                )
+            except OSError as exc:
+                warnings.append(f"Local OMON history could not be written: {exc}")
+
+        # File-backed history is read off the event loop.
+        iv_hist = await asyncio.to_thread(history.daily_atm_iv, underlier, expiry)
+        iv_block = analytics.iv_rank(iv_hist, atm_iv, today)
+        prior = await asyncio.to_thread(history.prior_strikes, underlier, expiry, today)
+        if prior is None:
+            buildup_block: dict[str, Any] = {
+                "status": "collecting_since",
+                "baseline_date": None,
+                "collecting_since": await asyncio.to_thread(history.first_recorded_day, underlier, expiry),
+                "live": live_chain,
+                "rows": [],
+                "counts": analytics.buildup_counts([]),
+            }
+        else:
+            base_day, prev_map = prior
+            cur_map = {
+                r["strike"]: [r.get("call_oi"), r.get("put_oi"), r.get("call_last"), r.get("put_last")]
+                for r in rows
+            }
+            brows = analytics.buildup_rows(cur_map, prev_map)
+            buildup_block = {
+                "status": "ok" if brows else "no_common_strikes",
+                "baseline_date": base_day,
+                "collecting_since": None,
+                "live": live_chain,
+                "rows": brows,
+                "counts": analytics.buildup_counts(brows),
+            }
+
+        oi_strike_param = _num(params.get("oi_strike"))
+        focus_strike = oi_strike_param if oi_strike_param is not None else atm_k
+        points = (
+            await asyncio.to_thread(history.intraday_points, underlier, expiry, today)
+            if focus_strike is not None
+            else []
+        )
+        series_points: list[dict[str, Any]] = []
+        for p in points:
+            leg = p["strikes"].get(float(focus_strike)) if focus_strike is not None else None
+            if leg is None:
+                # Strike absent from this observation: a gap, never a zero.
+                series_points.append({"ts": p["ts"], "spot": p.get("spot"), "call_oi": None,
+                                      "put_oi": None, "call_last": None, "put_last": None})
+                continue
+            series_points.append({
+                "ts": p["ts"],
+                "spot": p.get("spot"),
+                "call_oi": leg[0],
+                "put_oi": leg[1],
+                "call_last": leg[2],
+                "put_last": leg[3],
+            })
+        oi_history_block = {
+            "day": today,
+            "expiry": expiry,
+            "strike": focus_strike,
+            "strike_source": "param" if oi_strike_param is not None else "atm",
+            "interval_s": history.INTRADAY_MIN_GAP_S,
+            "accumulating_since": points[0]["ts"] if points else None,
+            "points": series_points,
+            "strikes": [r["strike"] for r in rows],
+        }
+
         cards = [
             {
                 "underlier": underlier,
@@ -568,6 +668,13 @@ class OMONFunction(BaseFunction):
                 "rows": rows,
                 "series": series,
                 "cards": cards,
+                "pcr": pcr_block,
+                "max_pain": mp_block,
+                "atm_strike": atm_k,
+                "iv_rank": iv_block,
+                "buildup": buildup_block,
+                "oi_history": oi_history_block,
+                "history": history_block,
                 "summary": {
                     "underlier": underlier,
                     "expiry": expiry,
@@ -575,6 +682,11 @@ class OMONFunction(BaseFunction):
                     "atm_iv": atm_iv,
                     "total_call_oi": total_call_oi,
                     "total_put_oi": total_put_oi,
+                    "pcr_oi": pcr_block["pcr_oi"],
+                    "pcr_volume": pcr_block["pcr_volume"],
+                    "max_pain_strike": mp_block["max_pain_strike"],
+                    "iv_rank": iv_block["rank"],
+                    "iv_percentile": iv_block["percentile"],
                     "strike_count": len(rows),
                     "iv_undefined_count": iv_undefined["count"],
                     "last_trade_at": last_trade.isoformat() if last_trade else None,
