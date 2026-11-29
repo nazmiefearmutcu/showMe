@@ -6,6 +6,8 @@
   1. Freezes the showme backend (backend/showme-backend.spec) into tauri/binaries/showme-backend.
   2. Freezes the Awareness markets service (packaging/awareness-markets.spec in the Awareness
      repository) into tauri/binaries/awareness-markets.
+     Then runs the Awareness repo's packaging/check_bundle.py on it: a bundle missing a package's
+     runtime data fails the build.
   3. Runs `tauri build` with the Windows config to produce the NSIS installer.
 
   The installed app starts awareness-markets itself on 127.0.0.1:8086, with its store and model
@@ -55,6 +57,15 @@ if (-not $SkipAwareness) {
   $dest = Join-Path $Binaries 'awareness-markets'
   if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
   Copy-Item -Recurse (Join-Path $AwarenessRepo 'dist\awareness-markets') $dest
+  # A frozen bundle that lacks a package's runtime data (it happened with tld) behaves differently from a
+  # checkout. The Awareness repo's check compares the bundle with site-packages and must report OK.
+  $check = Join-Path $AwarenessRepo 'packaging\check_bundle.py'
+  if (Test-Path $check) {
+    & $awPy $check $dest --site-packages (Join-Path $AwarenessRepo '.venv\Lib\site-packages')
+    if ($LASTEXITCODE -ne 0) { throw 'awareness-markets bundle data check failed (see its output above)' }
+  } else {
+    Write-Warning "packaging\check_bundle.py not found in $AwarenessRepo; the bundle data check was skipped"
+  }
 }
 
 Push-Location $Root
