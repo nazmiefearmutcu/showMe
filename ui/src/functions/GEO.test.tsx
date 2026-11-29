@@ -330,13 +330,15 @@ describe("GEOPane filters and refresh", () => {
     expect(localStorage.getItem("showme.geo.window")).toBe("30d");
   });
 
-  it("persists the auto-refresh opt-in and keeps the hook timer off", () => {
+  it("is live by default, persists a pause and keeps the hook timer off", () => {
     render(<GEOPane code="GEO" />);
     expect(lastArgs?.autoRefreshMs).toBe(false);
-    fireEvent.click(screen.getByRole("checkbox", { name: "Auto-refresh every 5 min" }));
-    // The hook never gets a timer for GEO (the shared live policy has no entry); the pane runs its own 5-minute timer.
+    const live = screen.getByRole("checkbox", { name: "Live · every 5 min" });
+    expect(live).toBeChecked();
+    fireEvent.click(live);
+    // The hook never gets a timer for GEO; the pane runs its own 5-minute timer.
     expect(lastArgs?.autoRefreshMs).toBe(false);
-    expect(localStorage.getItem("showme.geo.autorefresh")).toBe("on");
+    expect(localStorage.getItem("showme.geo.autorefresh")).toBe("off");
   });
 
   it("exports the shown events with provenance", () => {
@@ -357,16 +359,11 @@ describe("GEOPane filters and refresh", () => {
 });
 
 describe("GEOPane refresh, shading and links", () => {
-  it("refetches every 5 minutes only after auto-refresh is switched on", () => {
+  it("refetches every 5 minutes by default and stops while paused", () => {
     vi.useFakeTimers();
     try {
       render(<GEOPane code="GEO" />);
       expect(lastArgs?.autoRefreshMs).toBe(false);
-      act(() => {
-        vi.advanceTimersByTime(GEO_AUTO_REFRESH_MS * 2);
-      });
-      expect(refetchSpy).not.toHaveBeenCalled();
-      fireEvent.click(screen.getByRole("checkbox"));
       act(() => {
         vi.advanceTimersByTime(GEO_AUTO_REFRESH_MS);
       });

@@ -87,7 +87,7 @@ export function GEOPane({ code }: FunctionPaneProps) {
   const [autoValue, setAutoValue] = usePersistentOption<(typeof AUTO_OPTIONS)[number]>(
     "showme.geo.autorefresh",
     AUTO_OPTIONS,
-    "off",
+    "on",
   );
   const [tab, setTab] = useState<Tab>("events");
   // Text filters: typed in `draft`, submitted to `applied` on Apply.
@@ -450,14 +450,6 @@ export function GEOPane({ code }: FunctionPaneProps) {
               <button
                 type="button"
                 className="btn"
-                onClick={() => refetch()}
-                aria-label="Refresh events"
-              >
-                Refresh
-              </button>
-              <button
-                type="button"
-                className="btn"
                 onClick={exportCsv}
                 disabled={events.length === 0}
                 title="Download the event table as CSV"
@@ -541,7 +533,7 @@ export function GEOPane({ code }: FunctionPaneProps) {
                 checked={autoOn}
                 onChange={(e) => setAutoValue(e.target.checked ? "on" : "off")}
               />
-              <span>Auto-refresh every 5 min</span>
+              <span>Live · every 5 min</span>
             </label>
           </form>
 
