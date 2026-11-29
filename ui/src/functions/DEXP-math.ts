@@ -9,7 +9,7 @@
 import type { TsPoint } from "@/viz/timeseries";
 import { formatCompact } from "@/viz/format";
 
-export const MAX_SERIES = 6;
+export const MAX_SERIES = 8;
 
 export const RANGE_OPTIONS = ["1Y", "3Y", "5Y", "10Y", "20Y", "50Y", "MAX"] as const;
 export type DexpRange = (typeof RANGE_OPTIONS)[number];
@@ -154,22 +154,50 @@ export function toTsPoints(
   return points.sort((a, b) => a.t - b.t);
 }
 
+export interface AxisPlan {
+  /** Axis per series key. */
+  axes: Record<string, "left" | "right">;
+  /** Units in order of first appearance, after the first two (they share the right axis). */
+  sharedUnits: string[];
+  /** The unit labelled on the right axis, when a second unit exists. */
+  rightUnit: string | null;
+}
+
 /**
- * Axis per series. With dual axes on, a series whose unit differs from the
- * first series' unit goes to the right axis; otherwise everything shares the
- * left axis. Series without a unit stay on the left.
+ * Axis per series, grouped by unit. With dual axes on, the first unit sits on
+ * the left axis and the second unit on the right. A third or later unit is also
+ * drawn on the right, and `sharedUnits` lists it so the pane can say so. Series
+ * without a unit stay on the left. With dual off, everything shares the left axis.
  */
+export function planAxes(
+  refs: readonly { key: string; unit: string | null }[],
+  dual: boolean,
+): AxisPlan {
+  const units: string[] = [];
+  for (const ref of refs) {
+    if (ref.unit != null && !units.includes(ref.unit)) units.push(ref.unit);
+  }
+  const axes: Record<string, "left" | "right"> = {};
+  const leftUnit = units[0] ?? null;
+  const rightUnit = dual ? (units[1] ?? null) : null;
+  for (const ref of refs) {
+    const onRight =
+      dual && ref.unit != null && ref.unit !== leftUnit && units.indexOf(ref.unit) >= 1;
+    axes[ref.key] = onRight ? "right" : "left";
+  }
+  return {
+    axes,
+    sharedUnits: dual ? units.slice(2) : [],
+    rightUnit,
+  };
+}
+
+/** Axis per series; see planAxes for the grouping rule. */
 export function assignAxes(
   refs: readonly { key: string; unit: string | null }[],
   dual: boolean,
 ): Record<string, "left" | "right"> {
-  const out: Record<string, "left" | "right"> = {};
-  const primary = refs[0]?.unit ?? null;
-  for (const ref of refs) {
-    const mixed = dual && primary != null && ref.unit != null && ref.unit !== primary;
-    out[ref.key] = mixed ? "right" : "left";
-  }
-  return out;
+  return planAxes(refs, dual).axes;
 }
 
 export interface ChangeRow {

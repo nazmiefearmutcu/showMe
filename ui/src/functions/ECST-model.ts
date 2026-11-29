@@ -248,10 +248,7 @@ export function buildChartSeries(input: ChartInput): TsSeries[] {
  * on the right axis they can have different scales, so the default rebases to 100
  * (index: first value of each series in view). The header switch can still show levels.
  */
-export function chooseNormalize(series: readonly TsSeries[]): "none" | "index100" {
-  const rightCount = series.filter((s) => s.axis === "right").length;
-  return rightCount > 1 ? "index100" : "none";
-}
+export { chooseNormalize } from "./series-overlays";
 
 /**
  * Recession bands for the chart. A period runs from the first day of its first month

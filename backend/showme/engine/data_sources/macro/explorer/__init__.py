@@ -89,8 +89,13 @@ async def fetch(
     start: str | None,
     options: dict[str, Any] | None = None,
     today: date | None = None,
+    bypass_cache: bool = False,
 ) -> FetchResult:
-    """Fetch one normalised series from ``provider``. Raises ``ProviderError``."""
+    """Fetch one normalised series from ``provider``. Raises ``ProviderError``.
+
+    ``bypass_cache`` forces a fresh provider call (DBnomics only; other adapters
+    keep their TTL caches).
+    """
     opts = options or {}
     today = today or date.today()
     start_year = int(start[:4]) if start else None
@@ -98,7 +103,7 @@ async def fetch(
     sid = (series_id or "").strip()
     if provider == "dbnomics":
         prov, dataset, code = _split_series(sid, 3, "DBnomics")
-        return await dbnomics.fetch_series(prov, dataset, code)
+        return await dbnomics.fetch_series(prov, dataset, code, bypass_cache=bypass_cache)
     if provider == "ecb":
         return await sdmx_ecb.fetch_series(sid)
     if provider == "worldbank":
@@ -134,10 +139,13 @@ async def fetch(
 
 async def search(
     provider: str, query: str, *, limit: int = 30, dbn_provider: str | None = None,
+    bypass_cache: bool = False,
 ) -> tuple[list[dict[str, Any]], str, list[str]]:
     """Return ``(rows, source, notes)``. FRED falls back to the DBnomics mirror without a key."""
     if provider == "dbnomics":
-        rows = await dbnomics.search(query, provider=dbn_provider or None, limit=limit)
+        rows = await dbnomics.search(
+            query, provider=dbn_provider or None, limit=limit, bypass_cache=bypass_cache,
+        )
         return rows, dbnomics.SOURCE, []
     if provider == "worldbank":
         return await worldbank.search_indicators(query, limit=limit), worldbank.SOURCE, []

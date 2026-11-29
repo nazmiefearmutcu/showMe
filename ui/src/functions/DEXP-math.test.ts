@@ -3,6 +3,7 @@ import {
   MAX_SERIES,
   addSeries,
   assignAxes,
+  planAxes,
   changeRows,
   formatCardValue,
   formatPercentPoints,
@@ -195,5 +196,49 @@ describe("saved sets", () => {
   it("returns no sets for unreadable storage", () => {
     expect(parseSavedSets("[")).toEqual([]);
     expect(parseSavedSets(null)).toEqual([]);
+  });
+});
+
+describe("axis plan by unit", () => {
+  it("puts the first unit left and the second unit right, and lists a third unit as shared", () => {
+    const plan = planAxes(
+      [
+        { key: "a", unit: "%" },
+        { key: "b", unit: "US$" },
+        { key: "c", unit: "EUR" },
+        { key: "d", unit: "%" },
+        { key: "e", unit: "US$" },
+      ],
+      true,
+    );
+    expect(plan.axes).toEqual({ a: "left", b: "right", c: "right", d: "left", e: "right" });
+    expect(plan.sharedUnits).toEqual(["EUR"]);
+    expect(plan.rightUnit).toBe("US$");
+  });
+
+  it("shares no unit when only two units exist", () => {
+    const plan = planAxes(
+      [
+        { key: "a", unit: "%" },
+        { key: "b", unit: "US$" },
+      ],
+      true,
+    );
+    expect(plan.sharedUnits).toEqual([]);
+    expect(plan.rightUnit).toBe("US$");
+  });
+
+  it("keeps everything left with dual off and reports no shared unit", () => {
+    const plan = planAxes(
+      [
+        { key: "a", unit: "%" },
+        { key: "b", unit: "US$" },
+        { key: "c", unit: "EUR" },
+      ],
+      false,
+    );
+    expect(Object.values(plan.axes)).toEqual(["left", "left", "left"]);
+    expect(plan.sharedUnits).toEqual([]);
+    expect(plan.rightUnit).toBeNull();
   });
 });
