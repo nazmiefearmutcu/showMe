@@ -114,7 +114,7 @@ describe("TOP quality gate panel", () => {
     render(<TOPPane code="TOP" />);
     expect(screen.getByText("Off-topic for markets")).toBeTruthy();
     expect(screen.getByText("Low-tier publisher cap")).toBeTruthy();
-    expect(screen.getByText("brand_new_reason")).toBeTruthy();
+    expect(screen.getByText("Brand new reason")).toBeTruthy();
     expect(gateReasonLabel("roundup_cap")).toBe("Roundup / listicle");
     expect(gateReasonLabel("learned_promo")).toBe("Promo / sponsored");
     expect(gateReasonLabel("substance")).toBe("Headline only, no summary");
@@ -123,7 +123,9 @@ describe("TOP quality gate panel", () => {
     expect(gateReasonLabel("future_timestamp")).toBe("Future timestamp");
     expect(gateReasonLabel("low_relevance_cap")).toBe("Low market relevance");
     expect(gateReasonLabel("learned_offtopic")).toBe("Off-topic (model)");
-    expect(gateReasonLabel("never_seen")).toBe("never_seen");
+    expect(gateReasonLabel("never_seen")).toBe("Never seen");
+    expect(gateReasonLabel("duplicate_of")).toBe("Duplicate of another item");
+    expect(gateReasonLabel("missing_timestamp")).toBe("Missing timestamp");
   });
 
   it("carries the board's explanatory sentence", () => {

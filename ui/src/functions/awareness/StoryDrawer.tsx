@@ -169,7 +169,7 @@ export function StoryDrawer({
             <span className="aw-mono">
               {hhmmUtc(row.published_at)} UTC
               {relativeTimeLabel(row.published_at, nowMs)
-                ? ` · ${relativeTimeLabel(row.published_at, nowMs)} ago`
+                ? ` · ${relativeTimeLabel(row.published_at, nowMs)}`
                 : ""}
             </span>
           </div>

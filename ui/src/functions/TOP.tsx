@@ -69,7 +69,7 @@ export interface QualityGate {
   reasons?: Array<{ key: string; count: number }> | null;
 }
 
-/** Friendly labels for the gate's reject and cap reasons. Unknown keys are shown as they come. */
+/** Friendly labels for the gate's reject and cap reasons. Unknown keys are shown as readable words. */
 export const GATE_REASON_LABEL: Record<string, string> = {
   non_finance: "Off-topic for markets",
   substance: "Headline only, no summary",
@@ -81,10 +81,18 @@ export const GATE_REASON_LABEL: Record<string, string> = {
   learned_offtopic: "Off-topic (model)",
   title_too_short: "Title too short",
   roundup_cap: "Roundup / listicle",
+  duplicate_of: "Duplicate of another item",
+  missing_timestamp: "Missing timestamp",
+  syndicated: "Syndicated copy",
+  auto_generated: "Auto-generated",
 };
 
+/** The friendly label, or the key made readable ("paywalled_no_summary" -> "Paywalled no summary"). */
 export function gateReasonLabel(key: string): string {
-  return GATE_REASON_LABEL[key] ?? key;
+  const known = GATE_REASON_LABEL[key];
+  if (known) return known;
+  const words = key.replace(/[_-]+/g, " ").trim();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : key;
 }
 
 const GATE_EXPLAINER =

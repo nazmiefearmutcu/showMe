@@ -219,6 +219,13 @@ describe("QualityPill", () => {
 });
 
 describe("StoryRow", () => {
+  it("says 'ago' once in the row time (the relative label already carries it)", () => {
+    const { container } = render(<StoryRow row={makeRow()} code="TOP" />);
+    const time = container.querySelector(".aw-row__time")?.textContent ?? "";
+    expect(time).not.toMatch(/ago\s+ago/);
+    expect(time).toMatch(/UTC/);
+  });
+
   it("shows publisher, tier, UTC time and the open-link button without hiding them", () => {
     render(<StoryRow row={makeRow()} code="TOP" />);
     expect(screen.getByText("Reuters")).toBeInTheDocument();
@@ -233,7 +240,7 @@ describe("StoryRow", () => {
     render(<StoryRow row={makeRow()} code="TOP" />);
     const article = screen.getByRole("article");
     expect(article.getAttribute("aria-label")).toMatch(
-      /^Reuters, .+ ago: Chip export rules tighten for Nvidia$/,
+      /^Reuters, (?:just now|\d+ \w+ ago): Chip export rules tighten for Nvidia$/,
     );
   });
 

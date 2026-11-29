@@ -153,7 +153,7 @@ export function StoryRow({
   });
   const detailItems: StoryItem[] = story.data?.data?.story?.items ?? [];
 
-  const label = `${row.publisher}, ${rel} ago: ${row.title}`;
+  const label = rel ? `${row.publisher}, ${rel}: ${row.title}` : `${row.publisher}: ${row.title}`;
 
   // One chip per entity: tickers/assets and countries come from the salient `symbols` /
   // `countries` lists; `entities` only adds what those cannot show (central banks, people).
@@ -191,7 +191,7 @@ export function StoryRow({
         {showBadge ? <span className="aw-row__badge">{row.content_type}</span> : null}
         {showLang ? <span className="aw-row__badge">{row.language}</span> : null}
         <span className="aw-row__time" title={`${abs} UTC`}>
-          {rel ? `${rel} ago` : ""} <span className="aw-mono">{abs} UTC</span>
+          {rel ? `${rel} ` : ""}<span className="aw-mono">{abs} UTC</span>
         </span>
         {row.is_paywalled ? (
           <span className="aw-row__lock" role="img" aria-label="Paywalled at source">
