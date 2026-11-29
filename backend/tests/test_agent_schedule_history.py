@@ -160,3 +160,22 @@ def test_patch_route_sets_notify_and_keeps_enabled_behaviour(client, store):
     assert off.json()["schedule"]["enabled"] is False
     assert off.json()["schedule"]["notify_on_done"] is True
     assert client.patch("/api/agents/studio/schedules/missing", json={"enabled": True}).status_code == 404
+
+
+def test_pagerduty_is_never_used_for_a_finished_run(monkeypatch):
+    """A successful scheduled run is news, not an incident: PagerDuty is not paged for it."""
+    slack_calls: list[dict] = []
+
+    def slack(event):
+        slack_calls.append(event)
+        return True
+
+    def pagerduty(event):  # pragma: no cover - must not be called
+        raise AssertionError("PagerDuty was paged for a finished scheduled run")
+
+    monkeypatch.setattr(notifiers, "slack_notifier", slack)
+    monkeypatch.setattr(notifiers, "pagerduty_notifier", pagerduty)
+    monkeypatch.setattr(notifiers, "all_configured_notifiers", lambda: [slack, pagerduty])
+    sent = notify_run({"id": "s", "agent_name": "a"}, {"status": "ok", "answered": 1, "failed": 0, "started_at": "t"})
+    assert sent == ["slack"]
+    assert len(slack_calls) == 1

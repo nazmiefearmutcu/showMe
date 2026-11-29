@@ -109,6 +109,9 @@ def notify_run(sched: dict[str, Any], run: dict[str, Any]) -> list[str]:
     }
     sent: list[str] = []
     for channel in notifiers.all_configured_notifiers():
+        # PagerDuty pages on-call as a warning; a finished run is news, not an incident.
+        if channel is notifiers.pagerduty_notifier:
+            continue
         try:
             if channel(event):
                 sent.append(getattr(channel, "__name__", "notifier"))

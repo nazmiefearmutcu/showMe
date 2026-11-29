@@ -30,6 +30,15 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+/** The per-holding problems the server lists when it refuses a run (HTTP 400 detail.problems). */
+function refusalProblems(err: unknown): string[] | null {
+  const detail = (err as { detail?: unknown } | null)?.detail;
+  if (!detail || typeof detail !== "object") return null;
+  const problems = (detail as { problems?: unknown }).problems;
+  if (!Array.isArray(problems)) return null;
+  return problems.map((p) => String(p));
+}
+
 function formatCost(value: number | null): string {
   return value === null ? "—" : `$${value.toFixed(4)}`;
 }
@@ -124,6 +133,7 @@ export function WorkflowsView({ onNotice }: { onNotice: (text: string | null) =>
   const [text, setText] = useState("");
   const [portfolioId, setPortfolioId] = useState("local");
   const [error, setError] = useState<string | null>(null);
+  const [refusal, setRefusal] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [running, setRunning] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -160,6 +170,7 @@ export function WorkflowsView({ onNotice }: { onNotice: (text: string | null) =>
 
   const pick = (workflow: StudioWorkflow) => {
     setSelectedId(workflow.id);
+    setRefusal([]);
     setName(workflow.name);
     setText(workflow.text);
     setError(null);
@@ -168,6 +179,7 @@ export function WorkflowsView({ onNotice }: { onNotice: (text: string | null) =>
   };
 
   const startNew = () => {
+    setRefusal([]);
     setSelectedId(null);
     setName("");
     setText("");
@@ -209,18 +221,32 @@ export function WorkflowsView({ onNotice }: { onNotice: (text: string | null) =>
     }
   };
 
+  // The run uses the saved template, so edits that are not saved yet must not be run silently.
+  const dirty = selected !== null && (text !== selected.text || name !== selected.name);
+
   const run = async () => {
     if (!selected) {
       setError("Save the workflow before running it.");
       return;
     }
+    if (dirty) {
+      setError("Save changes before running: the run uses the saved template.");
+      return;
+    }
     setError(null);
+    setRefusal([]);
     setRunning(true);
     try {
       setResult(await runStudioWorkflow(selected.id, portfolioId));
     } catch (err) {
       setResult(null);
-      setError(`Run refused or failed: ${errorText(err)}`);
+      const problems = refusalProblems(err);
+      if (problems) {
+        setRefusal(problems);
+        setError("Run refused: every placeholder needs a value for each holding.");
+      } else {
+        setError(`Run refused or failed: ${errorText(err)}`);
+      }
     } finally {
       setRunning(false);
     }
@@ -389,7 +415,7 @@ export function WorkflowsView({ onNotice }: { onNotice: (text: string | null) =>
         <button
           type="button"
           className="btn btn--accent u-btn-26"
-          disabled={!selected || running || Boolean(picked?.error)}
+          disabled={!selected || dirty || running || Boolean(picked?.error)}
           aria-busy={running}
           onClick={() => void run()}
         >
@@ -398,7 +424,22 @@ export function WorkflowsView({ onNotice }: { onNotice: (text: string | null) =>
         {picked?.error ? (
           <span className="u-text-negative u-text-11">{picked.error}</span>
         ) : null}
+        {dirty ? (
+          <span className="u-text-mute u-text-11">Save changes before running.</span>
+        ) : null}
       </div>
+      {refusal.length > 0 ? (
+        <ul
+          aria-label="Refused holdings"
+          data-testid="workflow-refusals"
+          className="u-text-negative u-text-11"
+          style={{ margin: 0, paddingLeft: 18 }}
+        >
+          {refusal.map((problem) => (
+            <li key={problem}>{problem}</li>
+          ))}
+        </ul>
+      ) : null}
 
       {result ? (
         <>

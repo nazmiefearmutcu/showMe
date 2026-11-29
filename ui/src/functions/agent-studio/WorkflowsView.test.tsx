@@ -236,3 +236,33 @@ describe("running against a portfolio", () => {
     );
   });
 });
+
+describe("refusals and unsaved edits", () => {
+  it("lists every holding the server refused, with the placeholder it lacks", async () => {
+    const refused = Object.assign(new Error("400: run refused"), {
+      detail: {
+        message: "run refused: the workflow cannot run against this portfolio",
+        problems: ["AAPL: {WEIGHT} has no value", "MSFT: {WEIGHT} has no value"],
+      },
+    });
+    vi.spyOn(studio, "runStudioWorkflow").mockRejectedValue(refused);
+    await openWorkflow();
+    fireEvent.click(await screen.findByRole("button", { name: "Run against portfolio" }));
+    const list = await screen.findByTestId("workflow-refusals");
+    expect(list).toHaveTextContent("AAPL: {WEIGHT} has no value");
+    expect(list).toHaveTextContent("MSFT: {WEIGHT} has no value");
+    expect(screen.getByTestId("workflow-error")).toHaveTextContent("Run refused:");
+  });
+
+  it("does not run an edited template that is not saved yet", async () => {
+    const run = vi.spyOn(studio, "runStudioWorkflow").mockResolvedValue(runResult());
+    await openWorkflow();
+    const template = screen.getByRole("textbox", { name: "Template" });
+    fireEvent.change(template, { target: { value: "Changed {TICKER} question" } });
+    const button = screen.getByRole("button", { name: "Run against portfolio" });
+    expect(button).toBeDisabled();
+    expect(screen.getByText("Save changes before running.", { selector: "span" })).toBeInTheDocument();
+    fireEvent.click(button);
+    expect(run).not.toHaveBeenCalled();
+  });
+});

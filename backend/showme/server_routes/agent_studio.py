@@ -304,7 +304,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         except workflows.WorkflowRefused as exc:
             raise HTTPException(
                 status_code=400,
-                detail={"message": "run refused: fill every placeholder first", "problems": exc.problems},
+                detail={"message": "run refused: the workflow cannot run against this portfolio", "problems": exc.problems},
             ) from exc
         engine_deps = _engine_deps(deps, _safe_import)
         from showme.agents import AskRequest, ask

@@ -5,7 +5,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ASKPlanCard } from "./ASK-plan";
-import { planStateFromMessages, type PlanStep } from "@/lib/ask-plan";
+import { planStateFromMessages, storedTurnNumber, type PlanStep } from "@/lib/ask-plan";
 
 // The backend gate is mocked: EMSX is the one code it denies; everything else is allowed.
 const gateMock = vi.hoisted(() => vi.fn());
@@ -240,5 +240,14 @@ describe("ASK plan run history and hydration", () => {
     expect(hydrated.runs["a-2"][0].steps[0]).toEqual({ code: "QUOT", status: "done", elapsed_ms: null, rows: 4 });
     // Messages without a saved plan (and user turns) produce no entry at all.
     expect(hydrated.steps["a-1"]).toBeUndefined();
+  });
+});
+
+describe("turn ids for plan saves", () => {
+  it("treats only a-<id> turns as stored, never an unsaved answer's timestamp id", () => {
+    expect(storedTurnNumber("a-42")).toBe(42);
+    // Unsaved answers carry an "n-<Date.now()>" id; that must never parse as a stored turn.
+    expect(storedTurnNumber("n-1732900000000")).toBeNull();
+    expect(storedTurnNumber("u-7")).toBeNull();
   });
 });

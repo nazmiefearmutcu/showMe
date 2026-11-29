@@ -662,7 +662,8 @@ export function ASKPane({ code }: FunctionPaneProps) {
       if (!askFetch.isMounted()) return;
       const agentTurn: ChatTurn = {
         // A saved answer takes its stored id, so its plan edits can be addressed.
-        id: outcome.turnId != null ? `a-${outcome.turnId}` : `a-${Date.now()}`,
+        // Unsaved answers use an "n-" id so they never look like a stored "a-<id>" turn.
+        id: outcome.turnId != null ? `a-${outcome.turnId}` : `n-${Date.now()}`,
         role: "agent",
         result: r,
         trace: outcome.calls,
@@ -1095,7 +1096,12 @@ export function ASKPane({ code }: FunctionPaneProps) {
                       running: planRunningTurn === turn.id,
                       onChange: (next) => {
                         setPlanByTurn((prev) => ({ ...prev, [turn.id]: next }));
-                        if (activeSessionId) schedulePlanSave(activeSessionId, turn.id);
+                        if (activeSessionId) {
+                          schedulePlanSave(activeSessionId, turn.id);
+                        } else if (storedTurnNumber(turn.id) !== null) {
+                          // Restored pane: the answer comes back without its conversation, so the edit cannot be saved yet.
+                          setNotice("Plan changes for a saved answer are kept only until you reopen its conversation from the sidebar.");
+                        }
                       },
                       onRun: () => void runPlan(turn.id, steps),
                     }}
