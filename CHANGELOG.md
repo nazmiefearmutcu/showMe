@@ -37,6 +37,9 @@ All notable changes to showMe are documented here. This project follows
   calendar panes (CACS, CACT, DVD, ECO, ERN, EVTS, IPO) it warns only about
   providers that back rows of the answer; a down provider that backs none is a
   coverage note.
+- **News language models:** when Awareness reports its news pipeline, FinBERT
+  sentiment or learned relevance models as degraded, the news panes warn with
+  Awareness's own reason; while the models load they show a muted note.
 
 ### Changed
 - INSTANT and SOSC read Awareness only, and the SEC filing archive reads
@@ -46,6 +49,12 @@ All notable changes to showMe are documented here. This project follows
   working link; the BRIEF pane marks a link-less item "no link provided".
 
 ### Fixed
+- When Awareness was not running yet (the first open of the app), the first
+  news pane could show "provider_unavailable" with an internal lock error
+  while showMe started Awareness: autostart now works from every event loop,
+  launches the service once, and makes concurrent callers wait for it.
+- An app started within two minutes of boot (for example at login) could not
+  autostart Awareness until that time had passed.
 - IPO also queried SEC filings without a row limit, so the calendar's default
   2,000-row cap cut them off; it now reads the IPO calendar only.
 - CACT dropped every Zacks split; split ratios are read correctly now.
