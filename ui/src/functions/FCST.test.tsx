@@ -6,7 +6,7 @@
  * shows: reasons, gaps, sources, controls and the request each tab makes.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 interface Call {
   code: string;
@@ -400,16 +400,23 @@ describe("FCST decomposition panes", () => {
     expect(screen.getByText(/STL seasonal-trend decomposition/)).toBeInTheDocument();
   });
 
-  it("re-requests the anomaly view with the threshold the slider sets", () => {
+  it("re-requests the anomaly view with the threshold the slider sets, once the drag settles", async () => {
     responses.decompose = decomposePayload;
     render(<FCSTPane code="FCST" symbol="AAPL" />);
     openTab("Decompose");
     const slider = screen.getByRole("slider", { name: "Anomaly threshold" });
     expect(calls.some((c) => c.params?.view === "decompose" && c.params?.anomaly_threshold === undefined)).toBe(true);
+    const before = calls.filter((c) => c.params?.view === "decompose").length;
+    fireEvent.change(slider, { target: { value: "4.1" } });
     fireEvent.change(slider, { target: { value: "4.2" } });
-    const last = [...calls].reverse().find((c) => c.params?.view === "decompose");
-    expect(last?.params?.anomaly_threshold).toBe(4.2);
+    // The value shown moves at once; the server is asked only after the drag pauses.
     expect(screen.getByText("4.2")).toBeInTheDocument();
+    expect(calls.filter((c) => c.params?.view === "decompose").length).toBe(before);
+    await waitFor(() => {
+      const last = [...calls].reverse().find((c) => c.params?.view === "decompose");
+      expect(last?.params?.anomaly_threshold).toBe(4.2);
+    });
+    expect(calls.filter((c) => c.params?.view === "decompose").length).toBe(before + 1);
     fireEvent.click(screen.getByRole("button", { name: /Default 3\.5/ }));
     const reset = [...calls].reverse().find((c) => c.params?.view === "decompose");
     expect(reset?.params?.anomaly_threshold).toBeUndefined();

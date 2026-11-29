@@ -181,7 +181,10 @@ def test_estimated_bars_scales_with_interval() -> None:
 
 def test_oos_window_records_measure_each_window_on_its_own_slice() -> None:
     rng = np.random.default_rng(4)
-    eq = pd.Series(100.0 * np.cumprod(1.0 + rng.normal(0.001, 0.01, 60)))
+    # Two folds of 30 bars each contribute 29 returns apiece, so the stitched curve
+    # has 1 + 29 + 29 = 59 points; fold 2 starts where fold 1 ended (index 29).
+    eq = pd.Series(100.0 * np.cumprod(np.r_[1.0, 1.0 + rng.normal(0.001, 0.01, 58)]))
+    assert eq.size == 59
     folds = [
         SimpleNamespace(fold=0, test_start="a", test_end="b", test_bars=30, metrics={"trades": 2}),
         SimpleNamespace(fold=1, test_start="c", test_end="d", test_bars=30, metrics={"trades": 1}),
@@ -189,9 +192,23 @@ def test_oos_window_records_measure_each_window_on_its_own_slice() -> None:
     recs = btfw_mod.oos_window_records(eq, folds, ppy=252.0)
     assert [r["window"] for r in recs] == [1, 2]
     assert all(r["measured"] for r in recs)
-    assert recs[1]["oos_return"] == pytest.approx(eq.iloc[59] / eq.iloc[29] - 1.0, abs=1e-5)
+    assert recs[0]["oos_return"] == pytest.approx(eq.iloc[29] / eq.iloc[0] - 1.0, abs=1e-6)
+    assert recs[1]["oos_return"] == pytest.approx(eq.iloc[58] / eq.iloc[29] - 1.0, abs=1e-6)
     assert recs[0]["sharpe"] is not None and np.isfinite(recs[0]["sharpe"])
     assert recs[1]["trades"] == 1
+
+
+def test_oos_window_records_tie_to_each_folds_own_return_on_real_walk_forward() -> None:
+    # Regression: the windows after the first used to slide one bar per window,
+    # so their returns no longer matched the fold's own out-of-sample total return.
+    res = WalkForwardBacktest(_bars(420), "sma_crossover", n_splits=5, train_pct=0.7,
+                              mode="anchored", warmup=30).run()
+    assert res.oos_equity_curve.size == 1 + sum(f.test_bars - 1 for f in res.folds)
+    recs = btfw_mod.oos_window_records(res.oos_equity_curve, res.folds, ppy=252.0)
+    assert len(recs) == len(res.folds)
+    for rec, fold in zip(recs, res.folds):
+        assert rec["measured"] is True
+        assert rec["oos_return"] == pytest.approx(fold.oos_return, abs=1e-6)
 
 
 def test_oos_window_record_with_one_bar_is_unmeasured_not_zero() -> None:

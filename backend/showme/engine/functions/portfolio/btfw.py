@@ -465,8 +465,13 @@ def oos_window_records(eq: Any, folds: Any, ppy: float) -> list[dict[str, Any]]:
     offset = 0
     for f in folds:
         n_bars = int(f.test_bars or 0)
-        lo, hi = min(offset, total), min(offset + n_bars, total)
-        offset += n_bars
+        # The stitched curve starts at the initial cash and gains one point per OOS
+        # return. A fold of n bars is scored from its first bar, so it contributes
+        # n - 1 returns: its equity path is the n points from where the previous
+        # fold ended (values[offset]) to values[offset + n - 1].
+        n_ret = max(n_bars - 1, 0)
+        lo, hi = min(offset, total), min(offset + n_ret + 1, total)
+        offset += n_ret
         base_rec: dict[str, Any] = {
             "window": int(f.fold) + 1,
             "test_start": f.test_start,
@@ -478,9 +483,8 @@ def oos_window_records(eq: Any, folds: Any, ppy: float) -> list[dict[str, Any]]:
             out.append({**base_rec, "measured": False, "oos_return": None, "sharpe": None,
                         "max_drawdown": None, "reason": "fewer than two out-of-sample bars in this window"})
             continue
-        seg = values[lo:hi]
-        base = values[lo - 1] if lo > 0 else seg[0]
-        path = np.concatenate([[base], seg])
+        path = values[lo:hi]
+        base = path[0]
         if not np.isfinite(path).all() or base <= 0:
             out.append({**base_rec, "measured": False, "oos_return": None, "sharpe": None,
                         "max_drawdown": None, "reason": "non-finite equity in this window"})

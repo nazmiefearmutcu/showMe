@@ -4,10 +4,11 @@
  * Three calm tabs over one walk-forward run:
  *   Drift     the incremental model's rolling prequential hit rate, with each
  *             ADWIN drift event marked on its bar date.
- *   Windows   out-of-sample Sharpe per walk-forward window for this run, and the
- *             same windows across the saved runs of a selected schedule.
+ *   Windows   out-of-sample Sharpe per walk-forward window for this run.
  *   Schedules rolling re-fit schedules: create, list, run now, run due, and the
- *             per-run history. Loaded only when this tab is opened.
+ *             Sharpe history of a selected schedule across its stored runs. The
+ *             schedule list is read with the pane (not only on this tab) so the
+ *             due-run timer keeps working whichever tab is open.
  *
  * Every panel states its source and as-of. A value that was not measured is a dash
  * with its reason, never a zero.

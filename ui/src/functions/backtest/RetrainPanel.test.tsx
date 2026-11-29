@@ -207,6 +207,44 @@ describe("RetrainPanel schedules", () => {
     expect(posted?.[1]).toMatchObject({ method: "POST" });
   });
 
+  it("lists the newest ten runs first when a schedule has more history", async () => {
+    // The history route returns newest first; the list must not show the oldest ten.
+    const runs = Array.from({ length: 12 }, (_, i) => {
+      const day = String(12 - i).padStart(2, "0");
+      return {
+        run_id: `r${day}`,
+        ran_at: `2026-11-${day}T00:00:00.000Z`,
+        status: "ok",
+        reason: null,
+        summary: { oos_sharpe: 0.5, oos_total_return: 0.1, oos_max_drawdown: -0.1,
+          sample_sufficient: true, window_count: 3, measured_windows: 3, as_of: null, source: "x" },
+        windows: [],
+        drift: {},
+      };
+    });
+    routeFetch({
+      "/api/btfw/schedules/abc123/history": { runs },
+      "/api/btfw/schedules": {
+        schedules: [scheduleRow()],
+        cadences: [],
+        window_lengths: [],
+        as_of: "",
+        source: "",
+      },
+      "/api/btfw/windows/preview": { status: "ok", folds: [], estimated: true },
+    });
+    await renderPanel();
+    openTab("Schedules");
+    await act(async () => {});
+    fireEvent.click(screen.getByText("AAPL"));
+    await act(async () => {});
+    const list = screen.getByRole("list", { name: "Run history" });
+    const items = within(list).getAllByRole("listitem");
+    expect(items).toHaveLength(10);
+    expect(items[0]).toHaveTextContent("2026-11-12 00:00");
+    expect(items[9]).toHaveTextContent("2026-11-03 00:00");
+  });
+
   it("creates a schedule with the typed symbol and cadence, not a default", async () => {
     routeFetch({
       "/api/btfw/schedules": {

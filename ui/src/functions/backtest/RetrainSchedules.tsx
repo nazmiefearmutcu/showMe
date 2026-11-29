@@ -5,7 +5,8 @@
  * cadence. Runs happen while the app is open: this component checks the
  * schedule list every minute and runs any schedule whose time has passed. Each
  * stored run keeps its per-window out-of-sample results, which chart here as a
- * Sharpe history. Nothing is fetched until the Schedules tab is opened.
+ * Sharpe history. The schedule list is read on mount and then every minute; the
+ * history of one schedule is read only when that schedule is selected.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { TimeSeriesChart, type TsSeries } from "@/viz";
@@ -502,7 +503,7 @@ export function RetrainSchedules({ defaults }: { defaults: RetrainScheduleDefaul
                 />
               ) : null}
               <ol aria-label="Run history" style={{ margin: 0, paddingLeft: 18 }}>
-                {runs.slice(0, 10).map((r) => (
+                {runs.slice(-10).reverse().map((r) => (
                   <li key={r.run_id} style={{ fontVariantNumeric: "tabular-nums" }}>
                     {when(r.ran_at)} · {r.status}
                     {r.summary?.oos_sharpe != null

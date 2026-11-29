@@ -15,7 +15,7 @@
  * never display intervals. The source and as-of date are always visible.
  * There is no refresh button: the function is live under the app's policy.
  */
-import { useId, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useId, useState, type CSSProperties, type ReactNode } from "react";
 import {
   DataGrid,
   type DataGridColumn,
@@ -921,6 +921,9 @@ const THRESHOLD_RANGE: Record<
   },
 };
 
+/** Quiet period after the last slider move before the anomaly view is re-requested. */
+const THRESHOLD_DEBOUNCE_MS = 350;
+
 function ThresholdControl({
   method,
   value,
@@ -932,7 +935,18 @@ function ThresholdControl({
 }) {
   const id = useId();
   const spec = THRESHOLD_RANGE[method] ?? THRESHOLD_RANGE.residual_mad;
-  const current = value ?? spec.fallback;
+  // The slider moves a local draft; the server is asked once the drag settles, so
+  // a drag does not run the decomposition once per step.
+  const [draft, setDraft] = useState<number | null>(value);
+  useEffect(() => {
+    setDraft(value);
+  }, [value]);
+  useEffect(() => {
+    if (draft === value) return undefined;
+    const timer = window.setTimeout(() => onChange(draft), THRESHOLD_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [draft, value, onChange]);
+  const current = draft ?? spec.fallback;
   return (
     <div className="fn-segmented" style={{ alignItems: "center" }}>
       <label htmlFor={id} style={controlLabelStyle}>
@@ -946,16 +960,19 @@ function ThresholdControl({
         step={spec.step}
         value={current}
         aria-label="Anomaly threshold"
-        onChange={(e) => onChange(Number(e.target.value))}
+        onChange={(e) => setDraft(Number(e.target.value))}
         style={{ width: 160 }}
       />
       <output htmlFor={id} aria-live="polite" style={{ fontVariantNumeric: "tabular-nums" }}>
         {current.toFixed(spec.decimals)}
       </output>
-      {value !== null ? (
+      {draft !== null ? (
         <button
           type="button"
-          onClick={() => onChange(null)}
+          onClick={() => {
+            setDraft(null);
+            onChange(null);
+          }}
           style={{
             background: "transparent",
             border: "1px solid var(--border-subtle)",
