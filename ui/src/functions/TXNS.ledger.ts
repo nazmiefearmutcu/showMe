@@ -123,20 +123,68 @@ export function ticketBody(form: LedgerTicketForm): Record<string, unknown> {
   return body;
 }
 
-/** Body for PUT /api/ledger/transactions/{id}: only the editable fields of the row kind. */
+/**
+ * Body for PUT /api/ledger/transactions/{id}: only the editable fields of the row kind.
+ * A sale's account is fixed when it is recorded (its lots belong to that account), so
+ * sale edits do not send one.
+ */
 export function editBody(form: LedgerTicketForm): Record<string, unknown> {
   const full = ticketBody(form);
   const picked: Record<string, unknown> = {
     date: full.date,
     notes: full.notes,
-    account: full.account,
   };
+  if (form.kind === "buy" || form.kind === "split") picked.account = full.account;
   if (form.kind === "split") picked.ratio = full.ratio;
   else {
-    picked.quantity = full.quantity;
+    if (full.quantity !== undefined) picked.quantity = full.quantity;
     picked.price = full.price;
   }
   return picked;
+}
+
+/**
+ * A ledger row as the grid shows it. A sale spread over several lots is one row here:
+ * quantity and realized P&L are summed across its journal rows, `lots` counts them and
+ * `rowIds` lists them. Edit and delete act on the whole sale (the backend resolves the
+ * group from any one of its rows).
+ */
+export interface LedgerDisplayRow extends LedgerEntry {
+  lots: number;
+  rowIds: number[];
+}
+
+function sumOrNull(a: number | null, b: number | null): number | null {
+  return a == null || b == null ? null : a + b;
+}
+
+export function collapseSaleGroups(entries: LedgerEntry[]): LedgerDisplayRow[] {
+  const out: LedgerDisplayRow[] = [];
+  const byGroup = new Map<string, LedgerDisplayRow>();
+  for (const entry of entries) {
+    const isSale = (entry.kind === "sell" || entry.kind === "close") && !!entry.group_id;
+    if (!isSale) {
+      out.push({ ...entry, lots: 1, rowIds: [entry.id] });
+      continue;
+    }
+    const groupId = entry.group_id as string;
+    const existing = byGroup.get(groupId);
+    if (!existing) {
+      const row: LedgerDisplayRow = { ...entry, lots: 1, rowIds: [entry.id] };
+      byGroup.set(groupId, row);
+      out.push(row);
+      continue;
+    }
+    existing.lots += 1;
+    existing.rowIds.push(entry.id);
+    existing.quantity = sumOrNull(existing.quantity, entry.quantity);
+    existing.realized_pnl = sumOrNull(existing.realized_pnl, entry.realized_pnl);
+    existing.open_remaining = null;
+    existing.lot_price = null;
+    existing.holding_days = null;
+    existing.term = existing.term === entry.term ? existing.term : null;
+  }
+  return out;
 }
 
 /** Ledger row to ticket values, for the edit flow. */

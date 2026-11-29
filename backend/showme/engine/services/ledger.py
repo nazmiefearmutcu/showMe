@@ -381,8 +381,14 @@ def _plan_sell(
     kind: str,
     notes: str,
     source: str,
+    prefer: list[str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], float]:
-    """Plan one sale against the open lots. Returns (journal rows, consumed detail, shortfall)."""
+    """Plan one sale against the open lots. Returns (journal rows, consumed detail, shortfall).
+
+    ``prefer`` (lot ids, in order) is used by group edits: those lots are consumed first,
+    so re-planning an existing sale keeps its original lots, and any extra quantity falls
+    through to the remaining open lots in FIFO order.
+    """
     m = (method or "FIFO").upper()
     if m not in METHODS:
         raise LedgerError(f"method must be one of {', '.join(METHODS)}", field_name="method")
@@ -408,6 +414,12 @@ def _plan_sell(
             candidates.sort(key=lambda l: (-l["price"], l["lot_id"]))
         else:
             candidates.sort(key=lambda l: (l["price"], l["lot_id"]))
+    if prefer:
+        rank = {lid: i for i, lid in enumerate(prefer)}
+        candidates = [l for l in lots.values()
+                      if l["symbol"] == symbol and (account is None or l["account"] == account)]
+        candidates.sort(key=lambda l: (0, rank[l["lot_id"]], 0, "") if l["lot_id"] in rank
+                        else (1, 0, l["opened_at"], l["lot_id"]))
     group = uuid.uuid4().hex
     remaining = quantity
     rows: list[dict[str, Any]] = []
@@ -632,9 +644,83 @@ def delete_row(con: sqlite3.Connection, row_id: int, *, dry_run: bool = False) -
     return _mutate(con, rows_now, deletes={row_id}, dry_run=dry_run)
 
 
+def group_members(rows: Iterable[dict[str, Any]], group_id: str) -> list[dict[str, Any]]:
+    return sorted((r for r in rows if r.get("group_id") == group_id), key=lambda r: r["id"])
+
+
+def update_group(con: sqlite3.Connection, group_id: str, changes: dict[str, Any], *,
+                 dry_run: bool = False) -> dict[str, Any]:
+    """Edit a whole sale (every journal row sharing ``group_id``) as one ticket.
+
+    Quantity, price, trade date and notes are re-planned against the book: the sale keeps
+    the lots it already consumed first, and any extra quantity falls through to FIFO. The
+    old rows are replaced in the same transaction, and the replay rejects the result when
+    it would break a later sale or sell more than is open.
+    """
+    rows_now = load_rows(con)
+    members = group_members(rows_now, group_id)
+    if not members:
+        raise LedgerError(f"ledger group {group_id} not found", status=404)
+    kind = members[0]["kind"]
+    if kind not in ("sell", "close"):
+        raise LedgerError("only a sale can be edited as a group", status=409)
+    if any(m["kind"] != kind for m in members):
+        raise LedgerError("the rows of this sale disagree on kind; repair them row by row", status=409)
+    clean: dict[str, Any] = {}
+    for name, value in changes.items():
+        if name == "quantity":
+            clean[name] = check_quantity(value)
+        elif name == "price":
+            clean[name] = check_price(value)
+        elif name == "ts":
+            clean[name] = parse_trade_date(value, name="date")
+        elif name == "notes":
+            clean[name] = check_notes(value)
+        else:
+            raise LedgerError(f"{name} cannot be edited on a {kind}", field_name=name)
+    if not clean:
+        raise LedgerError("no editable field was supplied", field_name="quantity")
+    symbol = members[0]["symbol"]
+    accounts = {m["account"] for m in members}
+    account = accounts.pop() if len(accounts) == 1 else None
+    qty = clean.get("quantity", sum(m["quantity"] for m in members))
+    price = clean.get("price", members[0]["price"])
+    ts = clean.get("ts", int(members[0]["ts"]))
+    notes = clean.get("notes", members[0]["notes"] or "")
+    threshold = members[0]["long_term_days"] or DEFAULT_LONG_TERM_DAYS
+    ids = {m["id"] for m in members}
+    prefix = replay([r for r in rows_now if r["id"] not in ids and int(r["ts"]) <= ts])
+    prefer = [m["lot_id"] for m in members if m["lot_id"]]
+    planned, consumed, short = _plan_sell(
+        prefix.lots, symbol=symbol, quantity=qty, price=price, ts=ts, method="FIFO",
+        account=account, lot_ids=None, threshold=threshold, kind=kind, notes=notes,
+        source=members[0]["source"], prefer=prefer,
+    )
+    if short > _EPS or not planned:
+        raise LedgerError(
+            f"{symbol} has only {qty - short:g} open on {_day(ts)}; the sale is {short:g} short. Nothing was saved.",
+            status=409, field_name="quantity",
+        )
+    result = _mutate(con, rows_now, adds=planned, deletes=ids, dry_run=dry_run)
+    return {**result, "consumed": consumed, "qty_requested": qty, "qty_filled": qty - short,
+            "qty_short": short, "group_id": group_id, "rows_replaced": len(ids)}
+
+
+def delete_group(con: sqlite3.Connection, group_id: str, *, dry_run: bool = False) -> dict[str, Any]:
+    rows_now = load_rows(con)
+    members = group_members(rows_now, group_id)
+    if not members:
+        raise LedgerError(f"ledger group {group_id} not found", status=404)
+    return _mutate(con, rows_now, deletes={m["id"] for m in members}, dry_run=dry_run)
+
+
 def list_entries(con: sqlite3.Connection, *, symbol: str | None = None, limit: int | None = None) -> dict[str, Any]:
     rows = load_rows(con)
     state = replay(rows)
+    group_sizes: dict[str, int] = {}
+    for row in rows:
+        if row["group_id"]:
+            group_sizes[row["group_id"]] = group_sizes.get(row["group_id"], 0) + 1
     entries: list[dict[str, Any]] = []
     for row in sorted(rows, key=lambda r: (int(r["ts"]), r["id"]), reverse=True):
         if symbol and row["symbol"] != symbol:
@@ -652,6 +738,7 @@ def list_entries(con: sqlite3.Connection, *, symbol: str | None = None, limit: i
             "ratio": row["ratio"],
             "lot_id": row["lot_id"],
             "group_id": row["group_id"],
+            "group_size": group_sizes.get(row["group_id"], 1) if row["group_id"] else 1,
             "notes": row["notes"] or "",
             "source": row["source"],
             "open_remaining": (lot["quantity"] - lot["closed_qty"]) if lot else None,

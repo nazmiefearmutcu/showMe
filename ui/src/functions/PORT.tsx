@@ -50,6 +50,7 @@ import {
   sectorKey,
   sectorOptions,
 } from "./PORT.holdings";
+import { describeCloseLedger, type CloseLedger } from "./PORT.close-ledger";
 import { HoldingsPanel } from "./PORT.holdings-panel";
 import { PortIncomeCard, PortRiskRibbon, SparkCell } from "./PORT.risk-view";
 import { OpenInMenu } from "./PORT.open-menu";
@@ -122,6 +123,7 @@ interface CloseResponse {
   ok: boolean;
   dry_run: boolean;
   record: CloseRecord;
+  ledger?: CloseLedger | null;
   remaining_positions: number;
   closed_symbols: string[];
 }
@@ -1624,6 +1626,11 @@ function ClosePreviewPanel({
           }
         />
       </div>
+      {describeCloseLedger(preview.ledger) ? (
+        <span className="port-close-panel__hint" data-testid="close-ledger-status">
+          {describeCloseLedger(preview.ledger)}
+        </span>
+      ) : null}
       {preview.dry_run ? (
         <span className="port-close-panel__hint">
           Preview is non-destructive. Close requires a confirmation dialog and writes a legacy skip marker.

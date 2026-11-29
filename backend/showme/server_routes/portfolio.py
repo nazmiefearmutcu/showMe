@@ -1,11 +1,16 @@
 """Portfolio mutation routes (manual position add / close).
 
 Read-only ``/api/state/positions`` lives in ``state.py``.
+
+Add and close write the paper book (``runtime/portfolio.json``, read by PORT and ACCT)
+and the tax-lot journal (the ledger behind TXNS and LOTS) in the same request. The
+journal is validated first, so a refused ledger write leaves the paper book untouched.
 """
 from __future__ import annotations
 
 import math
 import re
+import time
 from typing import Any
 
 from fastapi import APIRouter, FastAPI, HTTPException
@@ -40,6 +45,41 @@ def _resolve_asset_class(requested: str, symbol: str) -> Any:
         return AssetClass(default_asset_class_name(symbol))
     except ValueError:
         return AssetClass.EQUITY
+
+
+def _ledger_con() -> Any:
+    from showme.engine.services import tax_lots
+
+    return tax_lots._db()
+
+
+def _ledger_ts(raw: Any) -> int:
+    """Trade timestamp for a paper add: the optional ``date`` (ISO, not in the future), else now."""
+    from showme.engine.services import ledger as L
+
+    if raw in (None, ""):
+        return int(time.time())
+    return _ledger_step(lambda: L.parse_trade_date(raw))
+
+
+def _ledger_step(fn: Any) -> Any:
+    """Run one journal operation; a LedgerError becomes the HTTP status it carries."""
+    from showme.engine.services.ledger import LedgerError
+
+    try:
+        return fn()
+    except LedgerError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message) from exc
+
+
+def _record_buy(con: Any, symbol: str, quantity: float, avg_cost: float, ts: int,
+                account: str, notes: str, *, dry_run: bool) -> dict[str, Any]:
+    from showme.engine.services import ledger as L
+
+    return L.record_buy(
+        con, symbol=symbol, quantity=quantity, price=avg_cost, ts=ts, account=account,
+        notes=notes or "added from the paper book", source="paper", dry_run=dry_run,
+    )
 
 
 def register(app: FastAPI, deps: AppDeps) -> None:
@@ -131,13 +171,33 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             notes=notes,
             account=account,
         )
-        portfolio.add_position(position)
+        booked_ts = _ledger_ts(body.get("date"))
+        con = _ledger_con()
+        try:
+            # Validate the journal entry first so a refused write leaves the paper book untouched.
+            _ledger_step(lambda: _record_buy(con, symbol, quantity, avg_cost, booked_ts, account, notes, dry_run=True))
+            portfolio.add_position(position)
+            try:
+                booked = _ledger_step(
+                    lambda: _record_buy(con, symbol, quantity, avg_cost, booked_ts, account, notes, dry_run=False)
+                )
+            except HTTPException:
+                portfolio.remove_position(symbol)
+                raise
+        finally:
+            con.close()
         return {
             "ok": True,
             "position": position.to_dict(),
             "positions_count": len(portfolio.positions),
             "degraded": bool(portfolio.degraded),
             "degraded_reason": portfolio.degraded_reason or None,
+            "ledger": {
+                "booked": True,
+                "lot_id": booked.get("lot_id"),
+                "row_id": (booked.get("added") or [{}])[0].get("id"),
+                "source": "local_tax_lot_ledger",
+            },
         }
 
     @router.post("/api/portfolio/positions/{symbol}/close")
@@ -167,18 +227,65 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         portfolio = PortfolioState()
         if body.get("import_legacy", True):
             portfolio.import_legacy_crypto()
-        record = portfolio.close_position(
-            symbol,
-            exit_price=price,
-            reason=str(body.get("reason") or "manual_close"),
-            dry_run=dry_run,
-        )
-        if record is None:
+        reason = str(body.get("reason") or "manual_close")
+        preview = portfolio.close_position(symbol, exit_price=price, reason=reason, dry_run=True)
+        if preview is None:
             raise HTTPException(status_code=404, detail=f"position not found: {symbol.upper()}")
+        position = next(
+            p for p in portfolio.positions if p.instrument.symbol.upper() == symbol.upper()
+        )
+        if not dry_run and portfolio.degraded:
+            # The paper close would not persist; do not book the sale in the ledger alone.
+            raise HTTPException(
+                status_code=503,
+                detail=f"portfolio book is degraded: {portfolio.degraded_reason}",
+            )
+        from showme.engine.services import ledger as L
+        from showme.engine.services import paper_ledger
+
+        ledger_info: dict[str, Any]
+        con = _ledger_con()
+        try:
+            if dry_run:
+                gap = _ledger_step(lambda: paper_ledger.missing_quantity(con, position))
+                if gap > paper_ledger.EPS:
+                    ledger_info = {
+                        "status": "needs_import",
+                        "import_quantity": gap,
+                        "import_price": float(position.avg_cost),
+                        "detail": "the paper quantity is not in the ledger yet; it is imported at average cost before the sale is booked",
+                    }
+                else:
+                    try:
+                        impact = L.record_close(
+                            con, symbol=position.instrument.symbol.upper(), price=preview["exit_price"],
+                            ts=int(time.time()), account=position.account or "main",
+                            notes=reason, source=paper_ledger.PAPER_SOURCE, dry_run=True,
+                        )
+                        ledger_info = {"status": "ready", "impact": impact.get("impact")}
+                    except L.LedgerError as exc:
+                        ledger_info = {"status": "blocked", "reason": exc.message}
+            else:
+                imported = _ledger_step(lambda: paper_ledger.import_gap(con, position))
+                booked = _ledger_step(lambda: L.record_close(
+                    con, symbol=position.instrument.symbol.upper(), price=preview["exit_price"],
+                    ts=int(time.time()), account=position.account or "main",
+                    notes=reason, source=paper_ledger.PAPER_SOURCE, dry_run=False,
+                ))
+                ledger_info = {
+                    "status": "booked",
+                    "imported_quantity": imported["quantity"] if imported else 0.0,
+                    "sale_rows": [row.get("id") for row in booked.get("added", [])],
+                    "realized_pnl_delta": (booked.get("impact") or {}).get("realized_pnl_delta"),
+                }
+        finally:
+            con.close()
+        record = portfolio.close_position(symbol, exit_price=price, reason=reason, dry_run=dry_run)
         return {
             "ok": True,
             "dry_run": dry_run,
             "record": record,
+            "ledger": ledger_info,
             "remaining_positions": len(portfolio.positions),
             "closed_symbols": sorted(portfolio.closed_symbols),
             # F5: surface degraded state so callers know mutations are NOT

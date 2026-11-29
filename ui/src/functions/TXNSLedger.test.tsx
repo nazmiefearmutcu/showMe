@@ -14,6 +14,8 @@ const submitLedgerTicketMock = vi.fn();
 const updateLedgerRowMock = vi.fn();
 const deleteLedgerRowMock = vi.fn();
 const confirmActionMock = vi.fn();
+const listPaperGapMock = vi.fn();
+const syncPaperBookMock = vi.fn();
 
 vi.mock("@/lib/ledger", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/ledger")>();
@@ -23,6 +25,8 @@ vi.mock("@/lib/ledger", async (importOriginal) => {
     submitLedgerTicket: (...args: unknown[]) => submitLedgerTicketMock(...args),
     updateLedgerRow: (...args: unknown[]) => updateLedgerRowMock(...args),
     deleteLedgerRow: (...args: unknown[]) => deleteLedgerRowMock(...args),
+    listPaperGap: (...args: unknown[]) => listPaperGapMock(...args),
+    syncPaperBook: (...args: unknown[]) => syncPaperBookMock(...args),
   };
 });
 
@@ -78,6 +82,11 @@ beforeEach(() => {
   updateLedgerRowMock.mockReset().mockResolvedValue(previewResult());
   deleteLedgerRowMock.mockReset().mockResolvedValue({ ...previewResult(), impact: null });
   confirmActionMock.mockReset().mockResolvedValue(true);
+  listPaperGapMock.mockReset().mockResolvedValue({
+    ok: true, rows: [], total: 0, degraded: false, degraded_reason: null,
+    source: "paper_book_vs_local_tax_lot_ledger", as_of: "2026-11-30T00:00:00Z",
+  });
+  syncPaperBookMock.mockReset();
 });
 
 afterEach(() => cleanup());
@@ -190,5 +199,97 @@ describe("TXNSLedger", () => {
       name: "Export the full ledger as CSV",
     });
     expect((exportButton as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("shows a sale spread over two lots as one row with summed quantity and P&L", async () => {
+    const sale = (id: number, quantity: number, pnl: number): LedgerEntry => ({
+      ...ENTRY, id, kind: "sell", date: "2025-03-03", quantity, price: 130, lot_id: `lot${id}`,
+      group_id: "g1", open_remaining: null, realized_pnl: pnl, term: "long", lot_price: 100,
+    });
+    listLedgerMock.mockResolvedValueOnce({ ok: true, rows: [sale(3, 5, 150), sale(2, 10, 300), ENTRY], total: 3 });
+    render(<TXNSLedger />);
+    expect(await screen.findByText("3 total")).toBeTruthy();
+    expect(screen.getByText("sell · 2 lots")).toBeTruthy();
+    expect(screen.getByText("450")).toBeTruthy();
+    expect(screen.getByText("15")).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: /Edit sell across 2 lots for AAPL/ }).length).toBe(1);
+  });
+
+  it("deletes a whole sale in one confirmed action and says how many lots it touches", async () => {
+    const sale = (id: number): LedgerEntry => ({
+      ...ENTRY, id, kind: "sell", date: "2025-03-03", quantity: 5, price: 130, lot_id: `lot${id}`,
+      group_id: "g1", open_remaining: null, realized_pnl: 10, term: "long", lot_price: 100,
+    });
+    listLedgerMock.mockResolvedValueOnce({ ok: true, rows: [sale(3), sale(2)], total: 2 });
+    render(<TXNSLedger />);
+    await screen.findByText("2 total");
+    fireEvent.click(screen.getByRole("button", { name: "Delete sell across 2 lots for AAPL" }));
+    await waitFor(() => expect(confirmActionMock).toHaveBeenCalledTimes(1));
+    const body = String(confirmActionMock.mock.calls[0][0].body);
+    expect(body).toContain("all 2 lot rows");
+    expect(deleteLedgerRowMock).toHaveBeenCalledWith(3, true);
+    await waitFor(() => expect(deleteLedgerRowMock).toHaveBeenCalledWith(3, false));
+  });
+
+  it("lists paper positions the ledger does not hold and imports them only after a confirmed dry run", async () => {
+    const gap = {
+      symbol: "LEGA", account: "main", paper_quantity: 4, ledger_quantity: 0, missing_quantity: 4,
+      avg_cost: 10, opened_at: null, opened_at_known: false,
+    };
+    listPaperGapMock.mockResolvedValue({
+      ok: true, rows: [gap], total: 1, degraded: false, degraded_reason: null,
+      source: "paper_book_vs_local_tax_lot_ledger", as_of: "2026-11-30T00:00:00Z",
+    });
+    const imported = [{ symbol: "LEGA", account: "main", quantity: 4, avg_cost: 10, lot_id: null, dry_run: true, impact: null }];
+    syncPaperBookMock
+      .mockResolvedValueOnce({ ok: true, dry_run: true, imported, total: 1, source: "x" })
+      .mockResolvedValueOnce({ ok: true, dry_run: false, imported, total: 1, source: "x" });
+    render(<TXNSLedger />);
+    expect(await screen.findByText("1 paper position not in the ledger yet")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Import at average cost" }));
+    await waitFor(() => expect(confirmActionMock).toHaveBeenCalledTimes(1));
+    expect(syncPaperBookMock).toHaveBeenNthCalledWith(1, true);
+    expect(syncPaperBookMock).toHaveBeenNthCalledWith(2, false);
+    expect(await screen.findByText("Imported 1 paper position into the ledger.")).toBeTruthy();
+  });
+
+  it("does not import paper positions when the confirmation is declined", async () => {
+    listPaperGapMock.mockResolvedValue({
+      ok: true, rows: [{ symbol: "LEGA", account: "main", paper_quantity: 4, ledger_quantity: 0, missing_quantity: 4, avg_cost: 10, opened_at: null, opened_at_known: false }],
+      total: 1, degraded: false, degraded_reason: null, source: "x", as_of: "t",
+    });
+    syncPaperBookMock.mockResolvedValueOnce({ ok: true, dry_run: true, imported: [], total: 1, source: "x" });
+    confirmActionMock.mockResolvedValueOnce(false);
+    render(<TXNSLedger />);
+    await screen.findByText("1 paper position not in the ledger yet");
+    fireEvent.click(screen.getByRole("button", { name: "Import at average cost" }));
+    await waitFor(() => expect(confirmActionMock).toHaveBeenCalledTimes(1));
+    expect(syncPaperBookMock).toHaveBeenCalledTimes(1);
+    expect(syncPaperBookMock).toHaveBeenCalledWith(true);
+  });
+
+  it("Ctrl+S previews the ticket first and then saves exactly that preview", async () => {
+    render(<TXNSLedger />);
+    await screen.findByText("1 total");
+    fillBuy();
+    const section = screen.getByLabelText("Manual ledger");
+    fireEvent.keyDown(section, { key: "s", ctrlKey: true });
+    expect(await screen.findByLabelText("Lot impact preview")).toBeTruthy();
+    expect(submitLedgerTicketMock).toHaveBeenLastCalledWith(expect.anything(), true);
+    fireEvent.keyDown(section, { key: "s", ctrlKey: true });
+    await waitFor(() =>
+      expect(submitLedgerTicketMock).toHaveBeenLastCalledWith(expect.anything(), false),
+    );
+  });
+
+  it("Ctrl+B switches the ticket to a buy and moves focus to the symbol field", async () => {
+    render(<TXNSLedger />);
+    await screen.findByText("1 total");
+    fireEvent.click(screen.getByRole("radio", { name: "Sell" }));
+    expect(screen.getByLabelText("Lot method")).toBeTruthy();
+    fireEvent.keyDown(screen.getByLabelText("Manual ledger"), { key: "b", ctrlKey: true });
+    expect(screen.getByRole("radio", { name: "Buy" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.queryByLabelText("Lot method")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByLabelText("Symbol"));
   });
 });

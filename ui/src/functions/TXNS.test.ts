@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildTradeCsv } from "./TXNS.csv";
 import {
+  collapseSaleGroups,
   describeImpact,
   editBody,
   emptyTicket,
@@ -157,5 +158,49 @@ describe("TXNS ledger ticket validation", () => {
     expect(rows.map((r) => r[0])).toEqual([1, 2]);
     expect(rows[1][11]).toBe(80);
     expect(rows[0][11]).toBeNull();
+  });
+
+  it("collapses the journal rows of one sale into a single grid row with summed quantity and P&L", () => {
+    const base: LedgerEntry = {
+      id: 0, kind: "sell", date: "2025-03-03", symbol: "AAPL", account: "main", quantity: 0, price: 130,
+      ratio: null, lot_id: null, group_id: null, notes: "", source: "manual", open_remaining: null,
+      realized_pnl: 0, holding_days: 400, term: "long", lot_price: 100,
+    };
+    const rows = collapseSaleGroups([
+      { ...base, id: 5, quantity: 6, lot_id: "b", group_id: "g1", realized_pnl: 180, lot_price: 110 },
+      { ...base, id: 4, quantity: 4, lot_id: "a", group_id: "g1", realized_pnl: 120, lot_price: 100, term: "short", holding_days: 40 },
+      { ...base, id: 1, kind: "buy", quantity: 10, price: 100, group_id: null, realized_pnl: null, lot_price: null, holding_days: null, term: null, open_remaining: 0 },
+    ]);
+    expect(rows).toHaveLength(2);
+    const sale = rows[0];
+    expect(sale.lots).toBe(2);
+    expect(sale.rowIds).toEqual([5, 4]);
+    expect(sale.quantity).toBe(10);
+    expect(sale.realized_pnl).toBe(300);
+    expect(sale.term).toBeNull();
+    expect(sale.lot_price).toBeNull();
+    expect(rows[1]).toMatchObject({ id: 1, lots: 1, rowIds: [1] });
+  });
+
+  it("keeps realized P&L missing when any journal row of a sale has none", () => {
+    const base: LedgerEntry = {
+      id: 0, kind: "close", date: "2025-03-03", symbol: "AAPL", account: "main", quantity: 1, price: 130,
+      ratio: null, lot_id: null, group_id: "g2", notes: "", source: "manual", open_remaining: null,
+      realized_pnl: null, holding_days: null, term: null, lot_price: null,
+    };
+    const [row] = collapseSaleGroups([{ ...base, id: 7 }, { ...base, id: 6, realized_pnl: 5 }]);
+    expect(row.lots).toBe(2);
+    expect(row.realized_pnl).toBeNull();
+  });
+
+  it("sale edits never send an account, because a sale's lots belong to the account it was recorded in", () => {
+    const sale: LedgerEntry = {
+      id: 9, kind: "sell", date: "2025-03-03", symbol: "AAPL", account: "main", quantity: 4, price: 120,
+      ratio: null, lot_id: "lot1", group_id: "g1", notes: "old", source: "manual", open_remaining: null,
+      realized_pnl: 80, holding_days: 400, term: "long", lot_price: 100,
+    };
+    const body = editBody({ ...ticketFromEntry(sale), price: "125" });
+    expect(body).toEqual({ date: "2025-03-03", notes: "old", quantity: 4, price: 125 });
+    expect("account" in body).toBe(false);
   });
 });

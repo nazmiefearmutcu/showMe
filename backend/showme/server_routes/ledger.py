@@ -29,6 +29,20 @@ def _truthy(value: Any) -> bool:
     return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _scope(raw: Any) -> str:
+    """``group`` (default) edits or deletes a whole sale; ``row`` touches one journal row."""
+    text = str(raw or "").strip().lower()
+    if text in ("", "group"):
+        return "group"
+    if text == "row":
+        return "row"
+    raise HTTPException(status_code=400, detail="scope must be 'group' or 'row'")
+
+
+def _is_sale_group(row: dict[str, Any], scope: str) -> bool:
+    return scope == "group" and bool(row.get("group_id")) and row.get("kind") in ("sell", "close")
+
+
 def _symbol(raw: Any) -> str:
     text = str(raw or "").strip().upper()
     if not text or not _SYMBOL_RE.match(text):
@@ -296,6 +310,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
 
         body = payload or {}
         dry_run = _truthy(body.get("dry_run", False))
+        scope = _scope(body.get("scope"))
         changes: dict[str, Any] = {}
         for name, key in (("quantity", "quantity"), ("price", "price"), ("ratio", "ratio"),
                           ("date", "ts"), ("notes", "notes"), ("account", "account")):
@@ -310,22 +325,75 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                 raise HTTPException(status_code=400, detail="a ledger row's symbol cannot be changed; delete it and add a new one")
             if "kind" in body and str(body.get("kind") or "").strip().lower() != row["kind"]:
                 raise HTTPException(status_code=400, detail="a ledger row's kind cannot be changed; delete it and add a new one")
-            result = _ledger_call(L.update_row, con, row_id, changes, dry_run=dry_run)
+            if _is_sale_group(row, scope):
+                # A sale spread over several lots is one sale: the ticket edits all its rows.
+                result = _ledger_call(L.update_group, con, row["group_id"], changes, dry_run=dry_run)
+            else:
+                result = _ledger_call(L.update_row, con, row_id, changes, dry_run=dry_run)
         finally:
             con.close()
-        return _impact_or_rows(result, dry_run)
+        return {**_impact_or_rows(result, dry_run), "scope": "group" if _is_sale_group(row, scope) else "row"}
 
     @router.delete("/api/ledger/transactions/{row_id}")
-    def ledger_delete(row_id: int, dry_run: str | None = None) -> dict[str, Any]:
+    def ledger_delete(row_id: int, dry_run: str | None = None, scope: str | None = None) -> dict[str, Any]:
         from showme.engine.services import ledger as L
         from showme.engine.services import tax_lots
 
+        chosen = _scope(scope)
         con = tax_lots._db()
         try:
-            result = _ledger_call(L.delete_row, con, row_id, dry_run=_truthy(dry_run))
+            row = next((r for r in L.load_rows(con) if r["id"] == row_id), None)
+            if row is None:
+                raise HTTPException(status_code=404, detail=f"ledger row {row_id} not found")
+            if _is_sale_group(row, chosen):
+                result = _ledger_call(L.delete_group, con, row["group_id"], dry_run=_truthy(dry_run))
+            else:
+                result = _ledger_call(L.delete_row, con, row_id, dry_run=_truthy(dry_run))
         finally:
             con.close()
-        return _impact_or_rows(result, _truthy(dry_run))
+        return {**_impact_or_rows(result, _truthy(dry_run)), "scope": "group" if _is_sale_group(row, chosen) else "row"}
+
+    @router.get("/api/ledger/paper-gap")
+    def ledger_paper_gap() -> dict[str, Any]:
+        """Paper-book positions the journal does not fully hold (read-only)."""
+        from showme.engine.portfolio.state import PortfolioState
+        from showme.engine.services import paper_ledger
+        from showme.engine.services import tax_lots
+
+        book = PortfolioState()
+        book.import_legacy_crypto()
+        con = tax_lots._db()
+        try:
+            rows = _ledger_call(paper_ledger.gap_report, con, book.positions)
+        finally:
+            con.close()
+        return {
+            "ok": True, "rows": rows, "total": len(rows), "degraded": bool(book.degraded),
+            "degraded_reason": book.degraded_reason or None,
+            "source": "paper_book_vs_local_tax_lot_ledger",
+            "as_of": datetime.now(timezone.utc).isoformat(),
+        }
+
+    @router.post("/api/ledger/paper-sync")
+    def ledger_paper_sync(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Book every paper-only quantity into the journal at its average cost (explicit action)."""
+        from showme.engine.portfolio.state import PortfolioState
+        from showme.engine.services import paper_ledger
+        from showme.engine.services import tax_lots
+
+        body = payload or {}
+        dry_run = _truthy(body.get("dry_run", False))
+        book = PortfolioState()
+        book.import_legacy_crypto()
+        if book.degraded and not dry_run:
+            raise HTTPException(status_code=503, detail=f"portfolio book is degraded: {book.degraded_reason}")
+        con = tax_lots._db()
+        try:
+            booked = _ledger_call(paper_ledger.import_all, con, book.positions, dry_run=dry_run)
+        finally:
+            con.close()
+        return {"ok": True, "dry_run": dry_run, "imported": booked, "total": len(booked),
+                "source": "paper_book_vs_local_tax_lot_ledger"}
 
     @router.get("/api/ledger/dividends")
     def ledger_dividends() -> dict[str, Any]:

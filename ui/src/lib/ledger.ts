@@ -28,6 +28,46 @@ export interface LedgerEntry {
   holding_days: number | null;
   term: "long" | "short" | null;
   lot_price: number | null;
+  /** Journal rows that share this row's group_id (a sale spread over several lots). */
+  group_size?: number;
+}
+
+/** A paper-book position the journal does not fully hold yet (read-only check). */
+export interface PaperGapRow {
+  symbol: string;
+  account: string;
+  paper_quantity: number;
+  ledger_quantity: number;
+  missing_quantity: number;
+  avg_cost: number;
+  opened_at: string | null;
+  opened_at_known: boolean;
+}
+
+export interface PaperGapListing {
+  ok: boolean;
+  rows: PaperGapRow[];
+  total: number;
+  degraded: boolean;
+  degraded_reason: string | null;
+  source: string;
+  as_of: string;
+}
+
+export interface PaperSyncResult {
+  ok: boolean;
+  dry_run: boolean;
+  imported: {
+    symbol: string;
+    account: string;
+    quantity: number;
+    avg_cost: number;
+    lot_id: string | null;
+    dry_run: boolean;
+    impact: LedgerImpact | null;
+  }[];
+  total: number;
+  source: string;
 }
 
 export interface LedgerListing {
@@ -197,6 +237,17 @@ export const deleteLedgerRow = (id: number, dryRun: boolean): Promise<LedgerWrit
       method: "DELETE",
     },
   );
+
+export const listPaperGap = (): Promise<PaperGapListing> =>
+  sidecarFetch<PaperGapListing>("/api/ledger/paper-gap");
+
+/** Books paper-only quantity into the journal. Preview with dryRun first; the pane confirms before the real run. */
+export const syncPaperBook = (dryRun: boolean): Promise<PaperSyncResult> =>
+  sidecarFetch<PaperSyncResult>("/api/ledger/paper-sync", {
+    method: "POST",
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ dry_run: dryRun }),
+  });
 
 export const listManualDividends = (): Promise<{ rows: ManualDividend[]; total: number }> =>
   sidecarFetch<{ rows: ManualDividend[]; total: number }>("/api/ledger/dividends");
