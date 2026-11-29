@@ -29,6 +29,7 @@ import {
   StatusDivider,
   StatusSection,
 } from "@/design-system";
+import { BarChart, type BarMarker } from "@/viz";
 import { useFunction } from "@/lib/useFunction";
 import {
   buildGridCsv,
@@ -71,6 +72,24 @@ interface YASSummary {
   spread_vs_benchmark?: number;
   spread_bps?: number;
   as_of?: string;
+  clean_price?: number;
+  dirty_price?: number;
+  accrued_interest?: number;
+  accrued_days?: number | null;
+  days_to_next_coupon?: number | null;
+  next_coupon_date?: string | null;
+  last_coupon_date?: string | null;
+  settlement_date?: string | null;
+  maturity_date?: string | null;
+  day_count?: string | null;
+  price_mode?: string;
+}
+
+interface YASYieldPoint {
+  shift_bps?: number;
+  ytm_pct?: number;
+  clean_price?: number;
+  dirty_price?: number;
 }
 
 interface YASData {
@@ -78,9 +97,19 @@ interface YASData {
   reason?: string;
   rows?: YASMetricRow[];
   curve?: YASShockPoint[];
+  price_yield_curve?: YASYieldPoint[];
   summary?: YASSummary;
   methodology?: string;
 }
+
+const DAY_COUNT_OPTIONS = [
+  { value: "act/act", label: "ACT/ACT", title: "Actual days over the actual coupon period (ICMA)" },
+  { value: "30/360", label: "30/360", title: "US bond basis: 30-day months" },
+  { value: "act/360", label: "ACT/360", title: "Coupon x actual days / 360" },
+  { value: "act/365", label: "ACT/365", title: "Coupon x actual days / 365" },
+] as const;
+type DayCountId = (typeof DAY_COUNT_OPTIONS)[number]["value"];
+const DAY_COUNT_IDS = DAY_COUNT_OPTIONS.map((o) => o.value);
 
 const FREQ_OPTIONS = [
   { value: 1, label: "1x", title: "FREQ 1x" },
@@ -113,6 +142,16 @@ export function YASPane({ code, symbol }: FunctionPaneProps) {
   // YAS#2: the curve point the spread is measured against. null = the sidecar default
   // (the 10Y CMT), which the caption then says is the default.
   const [benchTenor, setBenchTenor] = useState<BenchTenor | null>(null);
+  // Dated analytics: a yield typed in place of the price, the settlement and maturity
+  // dates (ISO), and the day-count convention. Only valid dates are ever sent.
+  const [ytmPct, setYtmPct] = useState<number | null>(null);
+  const [settleText, setSettleText] = useState("");
+  const [maturityDateText, setMaturityDateText] = useState("");
+  const [dayCount, setDayCount] = usePersistentOption<DayCountId>(
+    "showme.yas.daycount",
+    DAY_COUNT_IDS,
+    "act/act",
+  );
   const [freq, setFreq] = usePersistentOption<number>(
     "showme.yas.freq",
     FREQ_IDS,
@@ -127,6 +166,9 @@ export function YASPane({ code, symbol }: FunctionPaneProps) {
     setMaturity(null);
     setBenchmarkPct(null);
     setBenchTenor(null);
+    setYtmPct(null);
+    setSettleText("");
+    setMaturityDateText("");
     setBondRaw(next);
   };
 
@@ -136,15 +178,24 @@ export function YASPane({ code, symbol }: FunctionPaneProps) {
     // EQUITY and is refused as unsupported_asset.
     const out: Record<string, string | number | boolean> = { asset_class: "BOND", freq };
     if (price != null) out.price = price;
+    // A typed yield prices the bond only when no price is typed (the sidecar ignores it otherwise).
+    if (price == null && ytmPct != null) out.ytm = pctToDecimal(ytmPct);
     if (couponPct != null) out.coupon = pctToDecimal(couponPct);
     if (maturity != null) out.maturity_years = maturity;
     if (benchmarkPct != null) out.benchmark_rate = pctToDecimal(benchmarkPct);
     else if (benchTenor != null) out.benchmark = benchTenor;
+    if (isIsoDate(maturityDateText)) {
+      out.maturity_date = maturityDateText;
+      out.day_count = dayCount;
+      if (isIsoDate(settleText)) out.settlement = settleText;
+    }
     // The pane always sends its rates as decimals, so it states the unit: the
     // sidecar would otherwise refuse a 20%-100% decimal as ambiguous (XCON-2).
-    if (couponPct != null || benchmarkPct != null) out.assume_decimal = true;
+    if (couponPct != null || benchmarkPct != null || (price == null && ytmPct != null)) {
+      out.assume_decimal = true;
+    }
     return out;
-  }, [price, couponPct, maturity, benchmarkPct, benchTenor, freq]);
+  }, [price, couponPct, maturity, benchmarkPct, benchTenor, freq, ytmPct, settleText, maturityDateText, dayCount]);
 
   const { state, data, error, refetch } = useFunction<YASData>({
     code,
@@ -155,6 +206,12 @@ export function YASPane({ code, symbol }: FunctionPaneProps) {
   const payload = data?.data;
   const summary = payload?.summary;
   const curve = useMemo(() => payload?.curve ?? [], [payload]);
+  const priceYield = useMemo(() => payload?.price_yield_curve ?? [], [payload]);
+  const priceYieldLabels = useMemo(() => priceYield.map((r) => fmtFixed(r.ytm_pct, 2)), [priceYield]);
+  const priceYieldMarkers = useMemo<BarMarker[]>(() => {
+    const at = priceYield.findIndex((r) => r.shift_bps === 0);
+    return at >= 0 ? [{ at: priceYieldLabels[at], label: "YTM" }] : [];
+  }, [priceYield, priceYieldLabels]);
   const overridden = price != null || couponPct != null || maturity != null;
   const liveCmt =
     !overridden && (data?.sources ?? []).includes("fred") && isGenericTreasury(bond);
@@ -324,6 +381,40 @@ export function YASPane({ code, symbol }: FunctionPaneProps) {
             tone="neutral"
           />
         </section>
+        <section style={kpiGridStyle} aria-label="YAS price ribbon">
+          <StatCard
+            label="Clean price"
+            value={fmtFixed(summary?.clean_price, 3)}
+            caption="per 100 face, quoted"
+            tone="neutral"
+          />
+          <StatCard
+            label="Dirty price"
+            value={fmtFixed(summary?.dirty_price, 3)}
+            caption="clean + accrued"
+            tone="neutral"
+          />
+          <StatCard
+            label="Accrued"
+            value={fmtFixed(summary?.accrued_interest, 4)}
+            caption={
+              summary?.accrued_days != null
+                ? `${summary.accrued_days} days · ${summary.day_count ?? "—"}`
+                : "per 100 face · no dates given"
+            }
+            tone="neutral"
+          />
+          <StatCard
+            label="Next coupon"
+            value={summary?.next_coupon_date ?? "—"}
+            caption={
+              summary?.days_to_next_coupon != null
+                ? `in ${summary.days_to_next_coupon} days`
+                : "needs a maturity date"
+            }
+            tone="neutral"
+          />
+        </section>
         <div>
           <div style={ladderTitleStyle}>±100bp shock ladder (duration + convexity)</div>
           <DataGrid
@@ -334,6 +425,30 @@ export function YASPane({ code, symbol }: FunctionPaneProps) {
             ariaLabel="YAS shock price ladder"
           />
         </div>
+        {priceYield.length > 1 ? (
+          <BarChart
+            title="Price vs yield"
+            subtitle={`${summary?.bond ?? bond} · ${summary?.day_count ?? "undated"} · ${summary?.price_mode === "yield_to_price" ? "price from yield" : "yield from price"}`}
+            categories={priceYieldLabels}
+            series={[
+              {
+                id: "clean",
+                label: "Clean price",
+                values: priceYield.map((r) => (typeof r.clean_price === "number" ? r.clean_price : null)),
+                kind: "line",
+                color: "var(--accent-2, var(--accent))",
+              },
+            ]}
+            markers={priceYieldMarkers}
+            showValues="never"
+            valueFormat={{ decimals: 2 }}
+            height={180}
+            source="Yield model from the bond terms, per 100 face"
+            asOf={summary?.settlement_date ?? null}
+            exportName={`yas-price-yield-${bond}`}
+            testId="yas-price-yield-chart"
+          />
+        ) : null}
       </div>
     );
 
@@ -419,6 +534,36 @@ export function YASPane({ code, symbol }: FunctionPaneProps) {
                 disabled={benchmarkPct != null}
               />
             </section>
+            <section style={inputsRowStyle} aria-label="YAS dated inputs">
+              <DateField
+                label="SETTLE"
+                ariaLabel="Settlement date"
+                value={settleText}
+                onCommit={setSettleText}
+              />
+              <DateField
+                label="MATURITY"
+                ariaLabel="Maturity date"
+                value={maturityDateText}
+                onCommit={setMaturityDateText}
+              />
+              <SegmentedControl
+                label="DAY CNT"
+                title="Day-count convention"
+                value={dayCount}
+                options={DAY_COUNT_OPTIONS}
+                onChange={setDayCount}
+              />
+              <NumField
+                label="YTM %"
+                ariaLabel="YTM percent"
+                value={ytmPct}
+                placeholder={summary?.ytm_pct}
+                onCommit={setYtmPct}
+                step={0.05}
+                min={-100}
+              />
+            </section>
             {body}
           </div>
         </PaneBody>
@@ -450,6 +595,52 @@ function blockedTitle(status: string | undefined): string {
   if (status === "input_error") return "Bond inputs needed";
   if (status === "unsupported_asset") return "Asset not supported";
   return "Live yield unavailable";
+}
+
+/** A calendar date typed as YYYY-MM-DD; anything else is not sent to the sidecar. */
+function isIsoDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const time = Date.parse(value);
+  return Number.isFinite(time);
+}
+
+/** Optional ISO date. Only a complete valid date is committed, so a half-typed
+ * date never clears or overwrites the value while the user is still typing. */
+function DateField({
+  label,
+  ariaLabel,
+  value,
+  onCommit,
+}: {
+  label: string;
+  ariaLabel: string;
+  value: string;
+  onCommit: (next: string) => void;
+}) {
+  const [draft, setDraft] = useState(value);
+  useEffect(() => {
+    setDraft(value);
+  }, [value]);
+  return (
+    <label style={fieldRowStyle}>
+      <span style={fieldLabelStyle}>{label}</span>
+      <input
+        type="text"
+        inputMode="numeric"
+        aria-label={ariaLabel}
+        placeholder="YYYY-MM-DD"
+        value={draft}
+        spellCheck={false}
+        onChange={(e) => {
+          setDraft(e.target.value);
+          if (isIsoDate(e.target.value)) onCommit(e.target.value);
+          else if (e.target.value.trim() === "") onCommit("");
+        }}
+        onBlur={() => setDraft(value)}
+        style={{ ...numInputStyle, width: 112 }}
+      />
+    </label>
+  );
 }
 
 function cleanBond(raw: string | undefined): string | null {

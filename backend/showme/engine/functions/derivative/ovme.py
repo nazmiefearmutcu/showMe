@@ -1,4 +1,11 @@
-"""OVME — Option Valuation (Black-Scholes + Greeks)."""
+"""OVME — Option Valuation (BSM, Black-76, Bachelier, American binomial, Garman-Kohlhagen FX).
+
+Prices a single option under the chosen model, or solves the implied
+volatility that reproduces a market price (Newton with a bisection fallback)
+and then reports the Greeks at that volatility. Every model reports its own
+provenance: the rate used, the forward or spot it was priced from, and any
+default that was assumed rather than supplied.
+"""
 
 from __future__ import annotations
 
@@ -7,6 +14,13 @@ from typing import Any
 
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import AssetClass, Instrument
+from showme.engine.functions.derivative.option_models import (
+    bachelier,
+    binomial_price,
+    black76,
+    crr_binomial,
+    implied_vol,
+)
 
 
 def _truthy(value: Any) -> bool:
@@ -30,6 +44,43 @@ _CMT_SERIES: tuple[tuple[float, str], ...] = (
     (20.0, "DGS20"),
     (30.0, "DGS30"),
 )
+
+# Model names the caller may use, mapped to the canonical model id. Anything else
+# is refused with an explicit input_error (never silently priced as BSM).
+_MODEL_ALIASES: dict[str, str] = {
+    "bs": "bsm",
+    "bsm": "bsm",
+    "black-scholes": "bsm",
+    "black_scholes": "bsm",
+    "black-scholes-merton": "bsm",
+    "gk": "bsm",
+    "garman-kohlhagen": "bsm",
+    "black76": "black76",
+    "black-76": "black76",
+    "black_76": "black76",
+    "bachelier": "bachelier",
+    "normal": "bachelier",
+    "american": "american",
+    "binomial": "american",
+    "crr": "american",
+    "heston": "heston",
+}
+_MODEL_LABELS: dict[str, str] = {
+    "bsm": "Black-Scholes-Merton",
+    "black76": "Black-76 (option on a forward or future)",
+    "bachelier": "Bachelier (normal volatility, absolute units)",
+    "american": "American binomial, Cox-Ross-Rubinstein tree",
+    "heston": "Heston Monte Carlo (parameters not calibrated)",
+}
+_MODE_ALIASES: dict[str, str] = {
+    "price": "price",
+    "value": "price",
+    "implied_vol": "implied_vol",
+    "implied": "implied_vol",
+    "iv": "implied_vol",
+}
+_DEFAULT_STEPS = 200
+_MAX_STEPS = 1000
 
 
 def _cmt_series_for(T: float) -> tuple[str, float]:
@@ -116,6 +167,31 @@ def _bs_price(S: float, K: float, T: float, r: float, sigma: float, q: float, is
             "d1": d1, "d2": d2}
 
 
+def _price_model(model: str, under: float, K: float, T: float, r: float, q: float,
+                 sigma: float, is_call: bool, steps: int) -> dict[str, Any]:
+    """Price and Greeks under one model. ``under`` is the spot, or the forward for Black-76 and Bachelier."""
+    if model == "black76":
+        return black76(under, K, T, r, sigma, is_call)
+    if model == "bachelier":
+        return bachelier(under, K, T, r, sigma, is_call)
+    if model == "american":
+        return crr_binomial(under, K, T, r, sigma, q, is_call, steps=steps, american=True)
+    return _bs_price(under, K, T, r, sigma, q, is_call)
+
+
+def _payoff(x: float, K: float, is_call: bool) -> float:
+    return max(x - K, 0.0) if is_call else max(K - x, 0.0)
+
+
+def _clean(value: Any) -> float | None:
+    """A finite float, or None (never a fabricated zero)."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
 _REQUIRED_INPUTS: tuple[tuple[str, str], ...] = (
     ("spot", "underlying spot price"),
     ("strike", "strike"),
@@ -148,7 +224,7 @@ def _input_result(
     """Honest empty envelope: no price, no Greeks, no curve."""
     if status == "needs_input":
         next_actions = [
-            "Enter the underlying spot price, the strike, the time to expiry in years and the volatility.",
+            "Enter the underlying spot price (or the forward for Black-76), the strike, the time to expiry in years and the volatility or market price.",
         ]
     else:
         next_actions = ["Enter spot, strike, expiry and volatility as plain numbers."]
@@ -163,10 +239,38 @@ def _input_result(
             "rows": [],
             "curve": [],
             "sensitivity": [],
+            "vol_curve": [],
             "methodology": _METHOD,
         },
         sources=["black_scholes_formula"],
         warnings=list(warnings),
+    )
+
+
+def _status_result(
+    instrument: Instrument | None,
+    *,
+    status: str,
+    reason: str,
+    next_action: str,
+) -> FunctionResult:
+    """Envelope for a refused request (unsupported model or mode, bad option setting)."""
+    return FunctionResult(
+        code="OVME",
+        instrument=instrument,
+        data={
+            "status": status,
+            "reason": reason,
+            "missing_inputs": [],
+            "next_actions": [next_action],
+            "rows": [],
+            "curve": [],
+            "sensitivity": [],
+            "vol_curve": [],
+            "methodology": _METHOD,
+        },
+        sources=["black_scholes_formula"],
+        warnings=[reason],
     )
 
 
@@ -196,10 +300,29 @@ class OVMEFunction(BaseFunction):
         # Spot, strike, expiry and volatility are the option itself: nothing
         # is assumed for them. A missing one is a needs_input state and a
         # non-numeric one is an input_error, so no demo price is ever priced.
+        model_raw = str(params.get("model") or "bs").strip().lower()
+        model = _MODEL_ALIASES.get(model_raw)
+        if model is None:
+            known = ", ".join(sorted({"bsm", "black76", "bachelier", "american", "heston"}))
+            reason = f"model {model_raw!r} is not supported; use one of {known}."
+            return _status_result(instrument, status="input_error", reason=reason,
+                                  next_action="Choose a supported pricing model.")
+        mode_raw = str(params.get("mode") or "price").strip().lower()
+        mode = _MODE_ALIASES.get(mode_raw)
+        if mode is None:
+            return _status_result(instrument, status="input_error",
+                                  reason=f"mode {mode_raw!r} is not supported; use price or implied_vol.",
+                                  next_action="Choose price or implied_vol.")
+        is_implied = mode == "implied_vol"
+
+        required: list[tuple[str, str]] = [("strike", "strike"), ("years_to_expiry", "time to expiry in years")]
+        required.append(("forward", "forward price") if model == "black76" else ("spot", "underlying spot price"))
+        if not is_implied:
+            required.append(("vol", "volatility"))
         missing: list[str] = []
         bad: list[str] = []
         numbers: dict[str, float] = {}
-        for key, label in _REQUIRED_INPUTS:
+        for key, _label in required:
             raw = params.get(key)
             if raw in (None, ""):
                 missing.append(key)
@@ -209,24 +332,50 @@ class OVMEFunction(BaseFunction):
                 bad.append(f"{key} is not a number ({raw!r})")
             else:
                 numbers[key] = value
+        # Implied-vol mode prices the option from a market quote: a mid price,
+        # or a bid and ask from which the mid is taken.
+        quotes: dict[str, float] = {}
+        if is_implied:
+            for key in ("market_price", "bid", "ask"):
+                raw = params.get(key)
+                if raw in (None, ""):
+                    continue
+                value = _finite(raw)
+                if value is None:
+                    bad.append(f"{key} is not a number ({raw!r})")
+                else:
+                    quotes[key] = value
+            if "market_price" not in quotes and not ("bid" in quotes and "ask" in quotes):
+                missing.append("market_price")
+            elif "market_price" not in quotes:
+                if quotes["ask"] < quotes["bid"]:
+                    bad.append(f"ask ({quotes['ask']:g}) is below bid ({quotes['bid']:g})")
+                quotes["market_price"] = 0.5 * (quotes["bid"] + quotes["ask"])
         if bad:
             return _input_result(instrument, status="input_error", reason=bad, missing=[], warnings=bad)
         if missing:
             reason = [f"{key} is not supplied" for key in missing]
             return _input_result(instrument, status="needs_input", reason=reason, missing=missing, warnings=[])
-        S = numbers["spot"]
         K = numbers["strike"]
         T = numbers["years_to_expiry"]
-        sigma = numbers["vol"]
+        S = numbers.get("spot", 0.0)
+        sigma_in = numbers.get("vol")
         # D03-2026-05-24 (H11): r used to be hardcoded 0.045; optional FRED
         # hook lets callers pass `live_rate=true` to pull the Treasury yield
         # matching the option's maturity (OVME#2). A rate that was not supplied
         # and not read live is the 0.045 default, and is labelled as such.
-        for key in ("rate", "div_yield", "r_domestic", "r_foreign"):
+        for key in ("rate", "div_yield", "r_domestic", "r_foreign", "notional"):
             if params.get(key) not in (None, "") and _finite(params.get(key)) is None:
                 message = f"{key} is not a number ({params.get(key)!r})"
                 return _input_result(instrument, status="input_error", reason=[message],
                                      missing=[], warnings=[message])
+        steps_given = params.get("steps") not in (None, "")
+        steps_value = _finite(params.get("steps")) if steps_given else float(_DEFAULT_STEPS)
+        if steps_value is None or steps_value != int(steps_value) or not 10 <= steps_value <= _MAX_STEPS:
+            return _status_result(instrument, status="input_error",
+                                  reason=f"steps must be a whole number from 10 to {_MAX_STEPS}.",
+                                  next_action="Enter a whole number of tree steps from 10 to 1000.")
+        steps = int(steps_value)
         r = float(params["rate"]) if params.get("rate") not in (None, "") else 0.045
         rate_source = "input" if params.get("rate") not in (None, "") else "default_0.045"
         rate_as_of: str | None = None
@@ -246,10 +395,13 @@ class OVMEFunction(BaseFunction):
             except Exception:
                 pass
         # D03-2026-05-24 (C4): Garman-Kohlhagen FX option mapping. For FX,
-        # q = foreign currency rate, r = domestic; the BS formula then
-        # accepts the same shape.
+        # q = foreign currency rate, r = domestic; the BSM formula then
+        # accepts the same shape, and the same mapping feeds every model.
         option_kind = (params.get("option_type") or params.get("opt_type") or "equity").lower()
-        if option_kind in {"fx", "currency"}:
+        kind_raw = str(params.get("kind") or params.get("asset_kind") or "").strip().lower()
+        is_fx = option_kind in {"fx", "currency"} or kind_raw in {"fx", "currency"}
+        foreign_rate_given = is_fx and params.get("r_foreign") not in (None, "")
+        if is_fx:
             r_dom = params.get("r_domestic")
             r_for = params.get("r_foreign")
             if r_dom is not None:
@@ -261,27 +413,122 @@ class OVMEFunction(BaseFunction):
         # nothing at all) is an assumption, and is reported as one.
         route_filled = set(params.get("__route_defaults") or ())
         type_given = params.get("type") not in (None, "") and "type" not in route_filled
-        opt_type = (params.get("type") or "CALL").upper()
+        opt_type = str(params.get("type") or "CALL").upper()
         is_call = opt_type == "CALL"
-        model = (params.get("model") or "bs").lower()
-        result = _bs_price(S, K, T, r, sigma, q, is_call)
-        # C2 fix: if S/K invalid, _bs_price now returns an ``error`` marker
-        # and NaN sensitivities. Skip the curve generation in that case so
-        # the caller still gets a structured envelope with the error.
-        input_error = result.get("error") if isinstance(result, dict) else None
-        sensitivity: list[dict[str, float]] = []
-        if not input_error:
+        under = S
+        forward_source: str | None = None
+        forward: float | None = None
+        if model == "black76":
+            under = numbers["forward"]
+            forward = under
+            forward_source = "input"
+        elif model == "bachelier":
+            # Normal model prices off the forward, which is the spot carried at r - q.
+            under = S * math.exp((r - q) * T)
+            forward = under
+            forward_source = "spot_carry"
+        sources_extra: list[str] = []
+        implied: dict[str, Any] | None = None
+        quote_vols: dict[str, dict[str, Any]] = {}
+
+        def lower_upper() -> tuple[float, float | None]:
+            if model == "american":
+                return _payoff(under, K, is_call), (under if is_call else K)
+            df_r = math.exp(-r * T)
+            if model == "black76" or model == "bachelier":
+                lower = df_r * _payoff(under, K, is_call)
+                if model == "bachelier":
+                    return lower, None
+                return lower, (df_r * under if is_call else df_r * K)
+            df_q = math.exp(-q * T)
+            if is_call:
+                return max(S * df_q - K * df_r, 0.0), S * df_q
+            return max(K * df_r - S * df_q, 0.0), K * df_r
+
+        def solve(target: float) -> dict[str, Any]:
+            lower, upper = lower_upper()
+            if model == "american":
+                def price_fn(sig: float) -> float:
+                    return binomial_price(under, K, T, r, sig, q, is_call, steps=steps, american=True)
+                vega_fn = None
+            else:
+                def price_fn(sig: float) -> float:
+                    return float(_price_model(model, under, K, T, r, q, sig, is_call, steps)["price"])
+
+                def vega_fn(sig: float) -> float:
+                    return float(_price_model(model, under, K, T, r, q, sig, is_call, steps)["vega"]) * 100.0
+            if model == "bachelier":
+                guess = target / (0.3989 * math.sqrt(T)) if T > 0 else 0.3
+                hi = max(5.0, 10.0 * max(abs(under), abs(K), 1.0))
+            else:
+                guess = math.sqrt(2 * math.pi / T) * target / under if (T > 0 and under > 0) else 0.3
+                hi = 5.0
+            return implied_vol(target, price_fn, lower_bound=lower, upper_bound=upper,
+                               vega_fn=vega_fn, guess=guess, hi=hi)
+
+        if is_implied:
+            market = quotes["market_price"]
+            implied = solve(market)
+            implied["market_price"] = market
+            if "bid" in quotes and "ask" in quotes:
+                quote_vols = {
+                    "bid": solve(quotes["bid"]),
+                    "ask": solve(quotes["ask"]),
+                }
+            if implied["converged"]:
+                sigma = float(implied["vol"])
+                vol_source = "implied_from_market_price"
+            else:
+                sigma = float("nan")
+                vol_source = "no_solution"
+        else:
+            sigma = sigma_in if sigma_in is not None else float("nan")
+            vol_source = "input"
+
+        input_error: str | None = None
+        result: dict[str, Any] = {}
+        if mode == "implied_vol" and not implied["converged"]:
+            result = {"price": float("nan"), "delta": float("nan"), "gamma": float("nan"),
+                      "theta": float("nan"), "vega": float("nan"), "rho": float("nan"),
+                      "d1": float("nan"), "d2": float("nan")}
+        elif model == "heston":
+            result = _bs_price(S, K, T, r, sigma, q, is_call)
+            input_error = result.get("error")
+        else:
+            result = _price_model(model, under, K, T, r, q, sigma, is_call, steps)
+            input_error = result.get("error")
+        boundary = result.pop("boundary", None) if isinstance(result, dict) else None
+        if model != "american":
+            boundary = None
+        no_solution = mode == "implied_vol" and not implied["converged"]
+
+        # The curves are only meaningful for a priced option. The Heston path
+        # keeps its historical BSM curve so existing consumers do not change.
+        curve_steps = min(steps, 100)
+        sensitivity: list[dict[str, Any]] = []
+        vol_curve: list[dict[str, Any]] = []
+        if not input_error and not no_solution:
             for step in range(51):
-                s = S * (0.75 + step * 0.01)
-                priced = _bs_price(s, K, T, r, sigma, q, is_call)
-                intrinsic = max(s - K, 0.0) if is_call else max(K - s, 0.0)
+                x = under * (0.75 + step * 0.01)
+                priced = _price_model("bsm" if model == "heston" else model,
+                                      x, K, T, r, q, sigma, is_call, curve_steps)
+                intrinsic = _payoff(x, K, is_call)
                 sensitivity.append({
-                    "spot": s,
+                    "spot": x,
                     "price": priced["price"],
                     "intrinsic": intrinsic,
                     "time_value": priced["price"] - intrinsic,
                     "delta": priced["delta"],
                 })
+            if model != "heston":
+                for pct in range(5, 101, 5):
+                    vol_point = pct / 100.0 * (under if model == "bachelier" else 1.0)
+                    priced = _price_model(model, under, K, T, r, q, vol_point, is_call, curve_steps)
+                    vol_curve.append({
+                        "vol_pct": float(pct),
+                        "vol": vol_point,
+                        "price": priced["price"],
+                    })
         rows = [
             {"metric": "price", "value": result["price"], "unit": "currency/share"},
             {"metric": "delta", "value": result["delta"], "unit": "price delta per 1 underlying unit"},
@@ -292,7 +539,12 @@ class OVMEFunction(BaseFunction):
             {"metric": "d1", "value": result.get("d1"), "unit": "standard deviations"},
             {"metric": "d2", "value": result.get("d2"), "unit": "standard deviations"},
         ]
-        if model == "heston" and not input_error:
+        if no_solution:
+            # Honest empty state: no price or Greeks are shown for an unsolved vol.
+            for row in rows:
+                row["value"] = None
+            sensitivity = []
+        if model == "heston" and not input_error and not no_solution:
             # OVME#2: the Heston parameters are echoed with the price. They are
             # not calibrated to market quotes; the source says whether the
             # caller supplied them or the handler's illustrative defaults apply.
@@ -353,16 +605,61 @@ class OVMEFunction(BaseFunction):
                 result["heston_price"] = hr["price"]
                 result["heston_stderr"] = hr["stderr"]
                 result["heston_paths"] = hr["paths"]
+                sources_extra.append("heston_formula")
             except Exception as e:
                 result["heston_error"] = str(e)
-        payload = {
-            "status": "error" if input_error else "ok",
+
+        # Model-specific outputs: the early-exercise boundary and tree convergence
+        # for the American tree, and the premium lines for FX.
+        model_outputs: dict[str, Any] = {}
+        if model == "american" and not input_error and not no_solution:
+            european_closed = _bs_price(S, K, T, r, sigma, q, is_call)["price"]
+            european_tree = binomial_price(S, K, T, r, sigma, q, is_call, steps=steps, american=False)
+            model_outputs = {
+                "boundary": boundary or [],
+                "boundary_note": ("Calls without a dividend yield are never exercised early, so no boundary exists."
+                                  if is_call and q == 0 else
+                                  "Spot at each tree step above which immediate exercise beats holding; "
+                                  "the set is empty where exercise is never optimal."),
+                "tree_steps": steps,
+                "european_closed_form": _clean(european_closed),
+                "european_tree": _clean(european_tree),
+                "tree_convergence_error": _clean(european_tree - european_closed),
+                "early_exercise_premium": _clean(result["price"] - european_tree),
+            }
+        if is_fx and not input_error and not no_solution:
+            notional = _finite(params.get("notional")) if params.get("notional") not in (None, "") else None
+            price = _clean(result["price"])
+            model_outputs["fx"] = {
+                "quote": "domestic currency per 1 unit of foreign currency",
+                "premium_per_foreign_unit": price,
+                "premium_pct_notional": _clean(price / S * 100.0) if price is not None and S > 0 else None,
+                "foreign_notional": notional,
+                "premium_domestic_total": _clean(price * notional) if price is not None and notional is not None else None,
+                "greek_units": "domestic currency per 1 unit of foreign currency",
+            }
+
+        # Assumed defaults are reported as assumptions, never as caller input.
+        warnings_list: list[str] = []
+        assumed: list[str] = []
+        if not type_given:
+            assumed.append(f"type={opt_type}")
+        if rate_source.startswith("default"):
+            assumed.append(f"rate={r:g}")
+        if params.get("div_yield") in (None, "") and not foreign_rate_given:
+            assumed.append("div_yield=0")
+        if model == "american" and not steps_given:
+            assumed.append(f"steps={steps}")
+
+        payload: dict[str, Any] = {
+            "status": ("no_solution" if no_solution else ("error" if input_error else "ok")),
             **result,
-            "spot": S,
+            "spot": S if model != "black76" else numbers.get("forward"),
             "strike": K,
             "T": T,
             "years_to_expiry": T,
-            "vol": sigma,
+            "vol": sigma if not math.isnan(sigma) else None,
+            "vol_source": vol_source,
             "rate": r,
             "rate_source": rate_source,
             "rate_as_of": rate_as_of,
@@ -370,9 +667,18 @@ class OVMEFunction(BaseFunction):
             "type": opt_type,
             "type_source": "input" if type_given else "default",
             "model": model,
+            "model_label": _MODEL_LABELS.get(model, model),
+            "mode": mode,
+            "underlying_label": "forward" if model in {"black76", "bachelier"} else "spot",
+            "forward": forward,
+            "forward_source": forward_source,
+            "implied_vol": implied,
+            "quote_vols": quote_vols or None,
+            "model_outputs": model_outputs,
             "rows": rows,
             "curve": sensitivity,
             "sensitivity": sensitivity,
+            "vol_curve": vol_curve,
             "summary": {
                 "price": result["price"],
                 "delta": result["delta"],
@@ -381,36 +687,68 @@ class OVMEFunction(BaseFunction):
                 "vega_per_vol_point": result["vega"],
                 "rho_per_rate_point": result["rho"],
             },
-            "methodology": (
-                "Black-Scholes-Merton: price = S*e^(-qT)*N(d1) - K*e^(-rT)*N(d2) for calls; "
-                "puts use put-call parity form. d1 = [ln(S/K) + (r-q+0.5*sigma^2)T] / (sigma*sqrt(T)); d2 = d1 - sigma*sqrt(T)."
-            ),
+            "methodology": _model_methodology(model),
             "field_dictionary": {
-                "spot": "Current underlying price used by the calculation.",
+                "spot": "Current underlying price used by the calculation (the forward for Black-76).",
                 "strike": "Option strike price.",
                 "years_to_expiry": "Time to expiry in years.",
-                "vol": "Annualized implied volatility as a decimal.",
+                "vol": "Volatility used: a lognormal decimal for BSM, American and Black-76; an absolute normal volatility in price units for Bachelier. Solved from the market price in implied_vol mode.",
                 "theta": "Per-day option decay under the current assumptions.",
-                "curve.price": "Option value across a spot sensitivity range.",
+                "curve.price": "Option value across an underlying sensitivity range.",
+                "vol_curve.price": "Option value across a volatility grid at the same underlying.",
             },
         }
-        warnings_list: list[str] = []
+        if no_solution:
+            # An unsolved volatility yields no price or Greeks: null, never NaN or zero.
+            for key in ("price", "delta", "gamma", "theta", "vega", "rho", "d1", "d2"):
+                payload[key] = None
+            payload["summary"] = {key: None for key in payload["summary"]}
+            payload["reason"] = implied["reason"]
+            payload["next_actions"] = ["Check that the market price lies between the no-arbitrage bounds and "
+                                       "that the strike, expiry and underlying are the quoted contract's."]
         if input_error:
             warnings_list.append(input_error)
-        assumed: list[str] = []
-        if not type_given:
-            assumed.append(f"type={opt_type}")
-        if rate_source.startswith("default"):
-            assumed.append(f"rate={r:g}")
-        foreign_rate_given = option_kind in {"fx", "currency"} and params.get("r_foreign") is not None
-        if params.get("div_yield") in (None, "") and not foreign_rate_given:
-            assumed.append("div_yield=0")
-        payload["assumed_defaults"] = assumed
+        if no_solution:
+            warnings_list.append(f"Implied volatility not solved: {implied['reason']}")
         if assumed:
             warnings_list.append("Not given, so assumed: " + ", ".join(assumed) + ".")
+        payload["assumed_defaults"] = assumed
+        if quote_vols and not no_solution:
+            payload["quote_vols"] = {
+                side: {"vol": res.get("vol"), "converged": res.get("converged"), "reason": res.get("reason")}
+                for side, res in quote_vols.items()
+            }
+            if quote_vols["bid"].get("converged") and quote_vols["ask"].get("converged"):
+                payload["quote_vols"]["spread_vol_points"] = (
+                    float(quote_vols["ask"]["vol"]) - float(quote_vols["bid"]["vol"])) * 100.0
+        if model == "american":
+            sources_extra.append("binomial_crr_tree")
+        if model == "black76":
+            sources_extra.append("black76_formula")
+        if model == "bachelier":
+            sources_extra.append("bachelier_formula")
+        if mode == "implied_vol":
+            sources_extra.append("implied_vol_solver")
+        if model == "heston":
+            sources_extra.append("heston_formula")
         return FunctionResult(
             code=self.code, instrument=instrument,
             data=payload,
-            sources=sources_list + (["heston_formula"] if model == "heston" else []),
+            sources=sources_list + [s for s in sources_extra if s not in sources_list],
             warnings=warnings_list,
         )
+
+
+def _model_methodology(model: str) -> str:
+    if model == "black76":
+        return ("Black-76: price = e^(-rT)[F*N(d1) - K*N(d2)] for calls, put by parity; "
+                "d1 = [ln(F/K) + 0.5*sigma^2*T]/(sigma*sqrt(T)). Theta holds the forward fixed.")
+    if model == "bachelier":
+        return ("Bachelier (normal): price = e^(-rT)[(F-K)*N(d) + sigma*sqrt(T)*n(d)] for calls, "
+                "d = (F-K)/(sigma*sqrt(T)); the volatility is absolute, in price units.")
+    if model == "american":
+        return ("American binomial (Cox-Ross-Rubinstein): u = e^(sigma*sqrt(dt)), d = 1/u, "
+                "p = (e^((r-q)dt) - d)/(u - d); the node value is max(exercise, continuation) at every step. "
+                "The European tree at the same steps is reported against Black-Scholes as a convergence check.")
+    return ("Black-Scholes-Merton: price = S*e^(-qT)*N(d1) - K*e^(-rT)*N(d2) for calls; "
+            "puts use put-call parity form. d1 = [ln(S/K) + (r-q+0.5*sigma^2)T] / (sigma*sqrt(T)); d2 = d1 - sigma*sqrt(T).")
