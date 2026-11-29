@@ -56,11 +56,11 @@ def test_licensed_only_surfaces_have_no_function_and_name_the_feed(sid):
     assert entry["needs"]  # names the licensed feed, never hidden
 
 
-def test_ois_basis_is_bill_yield_minus_sofr_in_bp_with_gap_rules(fake_fred):
+def test_ois_basis_is_treasury_yield_minus_sofr_in_bp_with_gap_rules(fake_fred):
     fake_fred({
         "SOFR": {"2026-01-05": 4.30, "2026-01-06": 4.31},
-        "DTB3": {"2026-01-02": 4.00, "2026-01-05": 4.02},
-        "DTB6": {"2025-12-01": 3.90},  # too old for 2026 dates: gap, not zero
+        "DGS3MO": {"2026-01-02": 4.00, "2026-01-05": 4.02},
+        "DGS6MO": {"2025-12-01": 3.90},  # too old for 2026 dates: gap, not zero
     })
     result = _run(surface="ois_basis", days=400)
     payload = result.data
@@ -78,8 +78,22 @@ def test_ois_basis_is_bill_yield_minus_sofr_in_bp_with_gap_rules(fake_fred):
     assert payload["lineage"]["as_of"] == "2026-01-06"
 
 
+def test_ois_basis_uses_constant_maturity_series_not_discount_basis_bills(monkeypatch):
+    requested: list[str] = []
+
+    class _Recorder(_FakeSeries):
+        async def series(self, sid, start=None):
+            requested.append(sid)
+            return await super().series(sid, start=start)
+
+    monkeypatch.setattr(surf_mod, "fred_with_keyless_fallback", lambda *a, **k: _Recorder({}))
+    _run(surface="ois_basis")
+    assert {"DGS1MO", "DGS3MO", "DGS6MO", "DGS1", "SOFR"} <= set(requested)
+    assert not any(s.startswith("DTB") for s in requested)
+
+
 def test_ois_basis_without_sofr_is_provider_unavailable(fake_fred):
-    fake_fred({"DTB3": {"2026-01-02": 4.0}})
+    fake_fred({"DGS3MO": {"2026-01-02": 4.0}})
     payload = _run(surface="ois_basis").data
     assert payload["status"] == "provider_unavailable"
     assert payload["surface_grid"] is None
@@ -100,6 +114,7 @@ def test_country_yields_monthly_grid_with_gaps_for_missing_countries(fake_fred):
     assert "Japan" in payload["missing"]
     assert "Japan" not in grid["y_labels"]  # a missing country is listed, not drawn as zeros
     assert payload["lineage"]["as_of"] == "2026-02-27"
+    assert payload["summary"]["source_mode"] == "fred"  # provider series, not a derived value
 
 
 def test_country_yields_without_any_series_is_provider_unavailable(fake_fred):
@@ -135,7 +150,9 @@ def test_xccy_implied_basis_is_zero_at_cip_forward():
 
 
 def test_xccy_basis_uses_fred_rates_and_labels_the_result_implied(fake_fred):
-    cip = 1.10 * (1 + 0.04 * 91 / 360) / (1 + 0.02 * 91 / 360)
+    # USD 3M is a bond-equivalent (ACT/365) rate: 4.0 is restated to ACT/360 before CIP.
+    usd_360 = 4.0 * 360 / 365
+    cip = 1.10 * (1 + usd_360 / 100 * 91 / 360) / (1 + 2.0 / 100 * 91 / 360)
     fake_fred({
         "DEXUSEU": {"2026-01-05": 1.10},
         "IR3TIB01EZM156N": {"2025-12-01": 2.0},
@@ -145,8 +162,43 @@ def test_xccy_basis_uses_fred_rates_and_labels_the_result_implied(fake_fred):
     assert payload["status"] == "ok"
     assert payload["market_forward"] == pytest.approx(cip * 1.0001)
     assert payload["basis_bp"] < 0  # a forward above CIP implies a negative base-leg basis
+    assert payload["basis_bp"] == pytest.approx(-3.96, abs=0.05)  # 1 bp of forward is about 4 bp of basis at 3M
     assert "implied" in payload["title"].lower() or "implied" in payload["lineage"]["source_label"].lower()
     assert payload["surface_grid"]["x_labels"] == ["2026-01-05"]
+
+
+def test_xccy_basis_restates_act365_usd_rate_before_computing_basis(fake_fred):
+    usd_360 = 4.0 * 360 / 365
+    # A forward built from the ACT/365 restated USD rate has zero basis; the raw rate would not.
+    forward_at_cip = 1.10 * (1 + usd_360 / 100 * 91 / 360) / (1 + 2.0 / 100 * 91 / 360)
+    fake_fred({
+        "DEXUSEU": {"2026-01-05": 1.10},
+        "IR3TIB01EZM156N": {"2025-12-01": 2.0},
+        "DGS3MO": {"2026-01-05": 4.0},
+    })
+    payload = _run(surface="xccy_basis", pair="EURUSD", forward=repr(forward_at_cip)).data
+    assert payload["basis_bp"] == pytest.approx(0.0, abs=1e-6)
+    assert payload["quote_rate_act360_pct"] == pytest.approx(usd_360)
+    assert payload["base_rate_act360_pct"] == pytest.approx(2.0)  # EUR money-market rate is ACT/360 already
+    assert any("ACT/365" in w for w in _run(surface="xccy_basis", pair="EURUSD", forward=repr(forward_at_cip)).warnings)
+
+
+def test_xccy_basis_for_usdjpy_puts_usd_on_the_base_leg(fake_fred):
+    # USD is the base currency here: the basis is added to the USD 3M leg (ACT/365 restated).
+    usd_360 = 4.0 * 360 / 365
+    jpy_rate = 0.5  # ACT/365 money-market rate, restated to ACT/360 as well
+    jpy_360 = jpy_rate * 360 / 365
+    t = 91 / 360
+    spot = 150.0
+    forward = spot * (1 + jpy_360 / 100 * t) / (1 + (usd_360 - 0.20) / 100 * t)  # -20 bp on USD leg
+    fake_fred({
+        "DEXJPUS": {"2026-01-05": spot},
+        "IR3TIB01JPM156N": {"2025-12-01": jpy_rate},
+        "DGS3MO": {"2026-01-05": 4.0},
+    })
+    payload = _run(surface="xccy_basis", pair="USDJPY", forward=repr(forward)).data
+    assert payload["status"] == "ok"
+    assert payload["basis_bp"] == pytest.approx(-20.0, abs=1e-6)
 
 
 def test_policy_path_reports_implied_move_against_the_front_contract(monkeypatch):

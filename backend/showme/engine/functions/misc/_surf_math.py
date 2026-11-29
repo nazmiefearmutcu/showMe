@@ -285,8 +285,9 @@ def xccy_implied_basis(
     Covered parity with a basis ``b`` on the base-currency leg reads
     F = S x (1 + r_quote x t) / (1 + (r_base + b) x t). Solving for ``b`` with
     the market forward gives the implied basis. A negative value means the
-    base-currency leg must carry a premium over FRED/ECB rates for parity to
-    hold, the usual reading of a USD-funding discount. Implied, not observed.
+    base-currency leg's effective rate sits below its FRED/ECB rate, which is
+    the same as a market forward above the CIP forward. Rates are ACT/360
+    simple rates. Implied, not observed.
     """
     t = tenor_days / float(basis)
     cip_forward = spot * (1.0 + quote_rate_pct / 100.0 * t) / (1.0 + base_rate_pct / 100.0 * t)
