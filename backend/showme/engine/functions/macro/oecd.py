@@ -32,6 +32,23 @@ MAX_COUNTRIES = 10
 _SEARCH_LIMIT = 40
 _COUNTRY = re.compile(r"[A-Za-z]{3}")
 _REST = re.compile(r"[A-Za-z0-9_.+\-*]{0,160}")
+_PAIR = re.compile(r"([A-Z][A-Z0-9_]{0,40})=([A-Za-z0-9_+\-*]{0,60})")
+
+
+def parse_dimension_values(rest: str) -> dict[str, str] | None:
+    """``DIM=VALUE`` pairs (comma separated) as a map, or None when ``rest`` is not in that form."""
+    text = rest.strip()
+    if "=" not in text:
+        return None
+    values: dict[str, str] = {}
+    for chunk in [c.strip() for c in text.split(",") if c.strip()]:
+        name, sep, value = chunk.partition("=")
+        candidate = f"{name.strip().upper()}={value.strip()}"
+        match = _PAIR.fullmatch(candidate) if sep else None
+        if not match:
+            raise ValueError(f"{chunk!r} is not DIMENSION=VALUE (for example TRANSACTION=B1GQ)")
+        values[match.group(1)] = match.group(2)
+    return values
 
 
 def parse_countries(raw: Any) -> list[str]:
@@ -141,15 +158,56 @@ class OECDFunction(BaseFunction):
                                next_action="Fix the country codes or years and try again.")
         rest = str(params.get("rest") or "").strip().strip(".")
         exact = str(params.get("key") or "").strip()
-        if not _REST.fullmatch(rest):
+        try:
+            pairs = parse_dimension_values(rest)
+        except ValueError as exc:
+            return self._state("data", instrument, "input_error", str(exc), series_id=flow,
+                               next_action="Write the other dimensions as DIMENSION=VALUE, separated by commas.")
+        if pairs is None and not _REST.fullmatch(rest):
             return self._state("data", instrument, "input_error", "the remaining key has characters SDMX does not allow",
                                series_id=flow, next_action="Use letters, digits, dots, plus, minus or wildcards.")
+        notes: list[str] = []
+        # A bare id (for example QNA) is resolved to the full AGENCY,ID,VERSION reference.
+        try:
+            resolved, structure_ref, flow_candidates = await oecd_adapter.resolve_flow(flow)
+        except ProviderError:
+            resolved, structure_ref, flow_candidates = flow, (flow if flow.count(",") == 2 else ""), []
+        if resolved != flow:
+            notes.append(f"Dataset {flow} resolved to {resolved}.")
+            flow = resolved
+        elif flow_candidates:
+            return self._state(
+                "data", instrument, "input_error",
+                f"{flow!r} matches {len(flow_candidates)} OECD datasets; choose one",
+                series_id=flow, next_action="Pick a dataset from the search results.",
+                extra={"flow_candidates": flow_candidates},
+            )
+        dimensions: list[str] = []
+        if not exact:
+            try:
+                dimensions = await oecd_adapter.flow_dimensions(structure_ref) if structure_ref else []
+            except ProviderError as exc:
+                notes.append(f"The dataset structure could not be read ({exc.message}); the key assumes FREQ.REF_AREA first.")
         if exact:
             sdmx_key = exact
-        elif countries:
-            sdmx_key = build_key(frequency, countries, rest)
+        elif dimensions and "FREQ" in dimensions:
+            values = pairs or {}
+            unknown = sorted(set(values) - set(dimensions))
+            if unknown:
+                return self._state(
+                    "data", instrument, "input_error",
+                    f"{', '.join(unknown)} is not a dimension of this dataset",
+                    series_id=flow, next_action=f"Dimensions: {'.'.join(dimensions)}.",
+                    extra={"dimensions": dimensions},
+                )
+            if pairs is None and rest:
+                # Positional values fill the dimensions after FREQ and REF_AREA, in order.
+                others = [d for d in dimensions if d not in ("FREQ", "REF_AREA")]
+                values = dict(zip(others, rest.split("."), strict=False))
+            sdmx_key = oecd_adapter.compose_key_for(dimensions, frequency, countries, values)
         else:
-            sdmx_key = build_key(frequency, [], rest)
+            legacy_rest = ".".join((pairs or {}).values()) if pairs is not None else rest
+            sdmx_key = build_key(frequency, countries, legacy_rest)
         try:
             result: FetchResult = await oecd_adapter.fetch_series(flow, sdmx_key)
         except ProviderError as exc:
@@ -157,10 +215,15 @@ class OECDFunction(BaseFunction):
             return self._state(
                 "data", instrument, exc.state, exc.message, next_action=exc.next_action,
                 series_id=flow, extra={"sdmx_key": sdmx_key, "candidates": candidates,
-                                       "series_count": exc.details.get("series_count")},
+                                       "series_count": exc.details.get("series_count"),
+                                       "dimensions": dimensions},
             )
-        return self._fetch_result(instrument, result, flow=flow, sdmx_key=sdmx_key,
-                                  frequency=frequency, start=start, end=end)
+        out = self._fetch_result(instrument, result, flow=flow, sdmx_key=sdmx_key,
+                                 frequency=frequency, start=start, end=end)
+        if isinstance(out.data, dict):
+            out.data["dimensions"] = dimensions
+        out.warnings = [*notes, *list(out.warnings or [])]
+        return out
 
     def _fetch_result(
         self,
@@ -246,6 +309,8 @@ class OECDFunction(BaseFunction):
             "as_of": None,
             "candidates": list(extra.get("candidates") or []),
             "series_count": extra.get("series_count"),
+            "dimensions": list(extra.get("dimensions") or []),
+            "flow_candidates": list(extra.get("flow_candidates") or []),
             "source": (sources or [oecd_adapter.SOURCE])[0],
             "next_actions": [next_action] if next_action else [],
         }

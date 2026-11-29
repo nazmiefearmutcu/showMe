@@ -54,11 +54,13 @@ const FREQUENCY_LABELS: Record<Frequency, string> = {
   Q: "Quarterly",
   M: "Monthly",
 };
-const DEFAULT_FLOW = "QNA";
+// Quarterly real GDP growth, OECD countries: one series per country with the default dimensions.
+const DEFAULT_FLOW = "DSD_NAMAIN1@DF_QNA_EXPENDITURE_GROWTH_OECD";
+const DEFAULT_REST = "TRANSACTION=B1GQ,TRANSFORMATION=G1";
 const DEBOUNCE_MS = 300;
 const FLOW_ROWS = 10;
 const TABLE_LIMIT = 60;
-const REST_PATTERN = /^[A-Za-z0-9_.+\-*]{0,160}$/;
+const REST_PATTERN = /^[A-Za-z0-9_.+\-*=, ]{0,200}$/;
 
 interface FlowRow {
   id: string;
@@ -98,6 +100,8 @@ interface DataPayload {
   source_mode?: string;
   candidates?: string[];
   series_count?: number | null;
+  /** The dataset's key dimensions, in key order (from its data structure). */
+  dimensions?: string[];
 }
 
 function composeKey(
@@ -120,7 +124,7 @@ export function OECD({ code }: FunctionPaneProps) {
     "showme.oecd-countries",
     "USA",
   );
-  const [rest, setRest] = usePersistentString("showme.oecd-rest", "");
+  const [rest, setRest] = usePersistentString("showme.oecd-rest", DEFAULT_REST);
   const [fromYear, setFromYear] = usePersistentString("showme.oecd-from", "");
   const [toYear, setToYear] = usePersistentString("showme.oecd-to", "");
   const [exactKey, setExactKey] = useState("");
@@ -244,7 +248,7 @@ export function OECD({ code }: FunctionPaneProps) {
               value={flow}
               onChange={(e) => setFlow(e.target.value)}
               aria-label="OECD dataset id"
-              placeholder="QNA"
+              placeholder="DSD_NAMAIN1@DF_QNA"
             />
           </label>
         </div>
@@ -293,13 +297,14 @@ export function OECD({ code }: FunctionPaneProps) {
               value={rest}
               onChange={(e) => setRest(e.target.value)}
               aria-label="Other SDMX key dimensions"
-              placeholder="blank means all values"
+              placeholder="DIMENSION=VALUE, e.g. TRANSACTION=B1GQ (blank = all)"
               aria-invalid={!restOk}
             />
           </label>
           {!restOk ? (
             <p className="oecd-state" role="status">
-              Use letters, digits, dots, plus, minus or wildcards in the other dimensions.
+              Use letters, digits, dots, plus, minus or wildcards in the other dimensions, or
+              DIMENSION=VALUE pairs separated by commas.
             </p>
           ) : null}
           <label className="oecd-field">
@@ -349,6 +354,11 @@ export function OECD({ code }: FunctionPaneProps) {
         SDMX key: <code className="oecd-key">{payload?.sdmx_key ?? previewKey}</code>
         {exact ? " (exact key in use)" : ""}
       </p>
+      {payload?.dimensions && payload.dimensions.length > 0 ? (
+        <p className="oecd-hint" data-testid="oecd-dimensions">
+          Key order for this dataset: <code className="oecd-key">{payload.dimensions.join(".")}</code>
+        </p>
+      ) : null}
 
       {!flow.trim() ? (
         <Empty

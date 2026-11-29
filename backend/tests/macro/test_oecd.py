@@ -210,7 +210,7 @@ def test_data_mode_shows_the_key_unit_gaps_and_cards(monkeypatch):
     assert [card["key"] for card in data["cards"]][0] == "latest"
     assert data["cards"][0]["value"] == 101.2
     assert data["frequency"] == "quarterly"
-    assert seen[-1].url.path.endswith("/data/QNA/Q.USA")
+    assert seen[-1].url.path.endswith("/data/OECD.SDD.NAD,QNA,1.1/Q.USA")
 
 
 def test_ambiguous_data_answers_input_error_with_candidate_keys(monkeypatch):
@@ -227,7 +227,7 @@ def test_exact_key_replaces_the_controls(monkeypatch):
     seen = _serve(monkeypatch)
     result = _run_fn(mode="data", dataflow="QNA", key="M.DEU.B1GQ", frequency="Q", countries="USA")
     assert result.data["sdmx_key"] == "M.DEU.B1GQ"
-    assert seen[-1].url.path.endswith("/data/QNA/M.DEU.B1GQ")
+    assert seen[-1].url.path.endswith("/data/OECD.SDD.NAD,QNA,1.1/M.DEU.B1GQ")
 
 
 def test_exact_key_names_its_own_frequency_and_warns_when_the_data_disagree(monkeypatch):

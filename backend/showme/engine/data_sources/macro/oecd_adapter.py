@@ -1,10 +1,15 @@
 """OECD SDMX adapter (keyless). Dataflow search and SDMX-JSON data to normalised rows.
 
-    GET https://sdmx.oecd.org/public/rest/dataflow/all?format=jsondata     dataflow catalogue
+    GET https://sdmx.oecd.org/public/rest/dataflow/all                     dataflow catalogue
+    GET https://sdmx.oecd.org/public/rest/dataflow/{agency}/{id}/{version}?references=datastructure
     GET https://sdmx.oecd.org/public/rest/data/{dataflow}/{key}?format=jsondata
 
-The data key is a dot-separated list of dimension values, one per dimension
-of the dataflow (for most OECD flows the first two are FREQ and REF_AREA).
+Structure queries are answered only for the SDMX structure JSON media type (the
+``format=`` parameter is refused with HTTP 406), so they send that Accept header.
+
+The data key is a dot-separated list of dimension values, one per dimension of
+the dataflow, in the order its data structure declares them (FREQ and REF_AREA
+are not always first: national accounts flows put ADJUSTMENT between them).
 Empty positions are wildcards. A key that matches several series is an
 input_error that lists the candidate keys; the adapter never picks one.
 """
@@ -22,6 +27,7 @@ BASE = "https://sdmx.oecd.org/public/rest"
 SOURCE = "OECD SDMX (sdmx.oecd.org)"
 MIN_GAP_S = 0.5
 FREQUENCIES = {"A": "annual", "Q": "quarterly", "M": "monthly"}
+STRUCTURE_ACCEPT = "application/vnd.sdmx.structure+json; version=1.0; charset=utf-8"
 _FLOW = r"[A-Za-z0-9_.,@\-+]{1,120}"
 _KEY = r"[A-Za-z0-9_.+\-*]{0,200}"
 
@@ -66,7 +72,9 @@ def parse_dataflows(payload: Any) -> list[dict[str, str]]:
 async def list_dataflows() -> list[dict[str, str]]:
     payload, _ = await common.cached(
         "oecd-dataflows", {}, common.TTL_LONG_CATALOG_S,
-        lambda: common.request_json("GET", f"{BASE}/dataflow/all", params={"format": "jsondata"}, min_gap_s=MIN_GAP_S),
+        lambda: common.request_json(
+            "GET", f"{BASE}/dataflow/all", headers={"Accept": STRUCTURE_ACCEPT}, min_gap_s=MIN_GAP_S,
+        ),
         usable=lambda value: isinstance(value, dict) and bool(parse_dataflows(value)),
     )
     return parse_dataflows(payload)
@@ -86,6 +94,75 @@ async def search_dataflows(query: str, *, limit: int = 30) -> list[dict[str, str
             if len(hits) >= limit:
                 break
     return hits
+
+
+def parse_dimensions(payload: Any) -> list[str]:
+    """Dimension ids of the first data structure in a structure message, in key order."""
+    block = payload.get("data") if isinstance(payload, dict) else None
+    structures = (block or {}).get("dataStructures") if isinstance(block, dict) else None
+    if not structures:
+        return []
+    components = (structures[0] or {}).get("dataStructureComponents") or {}
+    dims = ((components.get("dimensionList") or {}).get("dimensions")) or []
+    ordered = sorted(
+        (d for d in dims if isinstance(d, dict) and d.get("id")),
+        key=lambda d: d.get("position") if isinstance(d.get("position"), int) else 10_000,
+    )
+    return [str(d["id"]) for d in ordered]
+
+
+async def flow_dimensions(flow: str) -> list[str]:
+    """Key dimension ids for a full dataflow reference ``AGENCY,ID,VERSION`` (cached for days).
+
+    A bare id has no agency to ask about, so it returns an empty list.
+    """
+    parts = [part.strip() for part in flow.split(",")]
+    if len(parts) != 3 or not all(parts):
+        return []
+    agency, flow_id, version = (common.valid_code(p, _FLOW, "OECD dataflow") for p in parts)
+    payload, _ = await common.cached(
+        "oecd-dsd", {"flow": flow}, common.TTL_LONG_CATALOG_S,
+        lambda: common.request_json(
+            "GET", f"{BASE}/dataflow/{agency}/{flow_id}/{version}",
+            params={"references": "datastructure"}, headers={"Accept": STRUCTURE_ACCEPT}, min_gap_s=MIN_GAP_S,
+        ),
+        usable=lambda value: isinstance(value, dict) and bool(parse_dimensions(value)),
+    )
+    return parse_dimensions(payload)
+
+
+async def resolve_flow(flow: str) -> tuple[str, str, list[dict[str, str]]]:
+    """(flow for the data path, full reference for the structure query, candidate rows).
+
+    A full ``AGENCY,ID,VERSION`` reference is used as given. An id the catalogue holds verbatim is
+    replaced by its full reference (agency and version pinned), for data and structure alike. A legacy bare id such as ``QNA``, which the current catalogue no longer has, maps
+    to the one flow whose id ends in ``@DF_<id>``; several such flows are returned as candidates.
+    """
+    if flow.count(",") == 2:
+        return flow, flow, []
+    wanted = flow.strip().upper()
+    rows = await list_dataflows()
+    exact = [row for row in rows if row["id"].upper() == wanted]
+    if exact:
+        ref = exact[0]["ref"]
+        return (ref if ref.count(",") == 2 else flow), ref, []
+    suffix = [row for row in rows if row["id"].upper().endswith(f"@DF_{wanted}")]
+    if len(suffix) == 1:
+        return suffix[0]["ref"], suffix[0]["ref"], []
+    return flow, "", suffix[:12]
+
+
+def compose_key_for(dimensions: list[str], frequency: str, countries: list[str], values: dict[str, str]) -> str:
+    """The key in the flow's own dimension order: FREQ and REF_AREA from the controls, ``values`` by id."""
+    parts: list[str] = []
+    for dim in dimensions:
+        if dim == "FREQ":
+            parts.append(frequency)
+        elif dim == "REF_AREA":
+            parts.append("+".join(countries))
+        else:
+            parts.append(values.get(dim, ""))
+    return ".".join(parts)
 
 
 def compose_key(frequency: str, countries: str, rest: str = "") -> str:
@@ -137,6 +214,7 @@ class OECDAdapter(BaseDataSource):
 
 
 __all__ = [
-    "BASE", "FREQUENCIES", "OECDAdapter", "SOURCE", "compose_key", "fetch_series",
+    "BASE", "FREQUENCIES", "OECDAdapter", "SOURCE", "STRUCTURE_ACCEPT", "compose_key", "compose_key_for",
+    "fetch_series", "flow_dimensions", "parse_dimensions", "resolve_flow",
     "list_dataflows", "parse_dataflows", "search_dataflows",
 ]
