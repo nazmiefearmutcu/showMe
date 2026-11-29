@@ -251,7 +251,7 @@ def test_top_story_hash_resolves_through_stories_to_lead() -> None:
              "first_seen_at": None, "last_updated_at": None}
 
     def respond(path: str, params: dict[str, str], request: httpx.Request) -> tuple[int, Any]:
-        if path == "/v1/markets/news/s1":
+        if path in ("/v1/markets/news/s1", "/v1/markets/stories/s1"):
             return 404, {"detail": "news item not found"}
         if path == "/v1/markets/stories":
             return _envelope([{"id": "s1", "lead_item_id": "a1", "lead": _item("a1")}])
@@ -273,12 +273,15 @@ def test_story_detail_by_lead_item_id_skips_the_stories_lookup() -> None:
     def respond(path: str, params: dict[str, str], request: httpx.Request) -> tuple[int, Any]:
         if path == "/v1/markets/news/a1":
             return 200, {"data": {**_item("a1"), "story": story}, "meta": {"providers": OK_PROVIDERS, "notes": []}}
+        if path == "/v1/markets/stories/a1":
+            return 404, {"detail": "story not found"}
         raise AssertionError(path)
 
     client, seen = _client(respond)
     result = _run(_fn(TOPFunction, client).execute(story_id="a1"))
     assert result.data["status"] == "ok" and result.data["story"]["id"] == "s1"
-    assert [r.url.path for r in seen] == ["/v1/markets/news/a1"]
+    # The single-story route is asked first (404 here); the lead item lookup answers, and the /stories list is never scanned.
+    assert [r.url.path for r in seen] == ["/v1/markets/stories/a1", "/v1/markets/news/a1"]
 
 
 def test_story_detail_encodes_the_story_id_in_the_path() -> None:
@@ -290,7 +293,8 @@ def test_story_detail_encodes_the_story_id_in_the_path() -> None:
 
     client = AwarenessClient("http://aw.test", transport=httpx.MockTransport(handler), autostart=False)
     _run(_fn(TOPFunction, client).execute(story_id="a/b?x=1"))
-    assert raw_paths[0] == "/v1/markets/news/a%2Fb%3Fx%3D1"
+    assert raw_paths[0] == "/v1/markets/stories/a%2Fb%3Fx%3D1"
+    assert "/v1/markets/news/a%2Fb%3Fx%3D1" in raw_paths
 
 
 def test_bounded_int_rejects_non_finite_numbers_without_overflow() -> None:

@@ -243,12 +243,15 @@ def normalise_story(
     sources = story.get("sources")
     if not isinstance(sources, list):
         sources = list(fallback_sources or [])
+    lead = story.get("lead")
     return {
         "id": story.get("id"),
         "title": story.get("title"),
         "corroboration": story.get("corroboration"),
         "publishers": list(story.get("publishers") or []),
-        "items": list(story.get("items") or []),
+        # Members are /news-shaped rows, mapped like every news row (newest first, as Awareness sends them).
+        "items": [news_row(item) for item in (story.get("items") or []) if isinstance(item, dict)],
+        "lead": news_row(lead) if isinstance(lead, dict) else None,
         "sources": [dict(src) for src in sources if isinstance(src, dict)],
         "first_seen_at": story.get("first_seen_at"),
         "last_updated_at": story.get("last_updated_at"),
@@ -262,11 +265,20 @@ async def story_detail(
 ) -> tuple[dict[str, Any] | None, list[AwarenessResponse]]:
     """Resolve a drawer ``story_id`` to its story brief.
 
-    ``story_id`` is normally the lead item id (the row ``id`` of a collapsed story),
-    which ``GET /news/{id}`` answers directly. A story hash (the row ``story_id``
-    field) is resolved through ``GET /stories`` to its lead item first.
+    The single-story route ``GET /stories/{story_id}`` is asked first: its data is the story row with
+    ``latest_published_at``, ``lead`` and ``items`` (members, newest first). Unknown ids answer 404, and any
+    failure of that route falls back to the older lookups: ``GET /news/{id}`` for a lead item id, then the
+    ``/stories`` list scan for a story hash (resolved to its lead item).
     """
     responses: list[AwarenessResponse] = []
+    try:
+        single = await client.get(f"/stories/{quote(story_id, safe='')}")
+    except AwarenessUnavailable:
+        single = None  # 404 for an unknown id, or the route is unreachable: use the fallbacks
+    if single is not None and isinstance(single.data, dict) and single.data:
+        responses.append(single)
+        return normalise_story(single.data), responses
+
     lead_id = story_id
     fallback_sources: list[Any] = []
     try:
