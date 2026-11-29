@@ -43,12 +43,16 @@ def ema(series: pd.Series, period: int) -> pd.Series:
 
 
 def dema(close: pd.Series, period: int = 20) -> pd.Series:
-    """Double EMA: ``2 * EMA - EMA(EMA)``. Valid once the EMA warm-up has passed."""
+    """Double EMA: ``2 * EMA - EMA(EMA)``. Valid once two EMA warm-ups have passed.
+
+    The EMA of an EMA only settles after ``2 * (n - 1)`` bars (TA-Lib lookback),
+    so earlier positions are gaps, consistent with TEMA's ``3 * (n - 1)``.
+    """
     n = _check_period(period)
     e1 = ema(close, n)
     e2 = ema(e1, n)
     out = 2.0 * e1 - e2
-    return out.where(pd.Series(np.arange(len(out)) >= n - 1, index=out.index))
+    return out.where(pd.Series(np.arange(len(out)) >= 2 * (n - 1), index=out.index))
 
 
 def tema(close: pd.Series, period: int = 20) -> pd.Series:

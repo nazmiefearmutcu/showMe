@@ -150,3 +150,47 @@ def test_resolve_instrument_without_registry_detects_crypto():
 def test_resolve_instrument_without_deps_reports_error():
     inst, err = asyncio.run(AlertEngine(deps=None)._resolve_instrument("AAPL"))
     assert inst is None and err == {"error": "no deps"}
+
+
+def test_crossing_inside_cooldown_fires_once_cooldown_passes(paths, monkeypatch):
+    _script(monkeypatch, {"c": [True, True, True]})
+    recent = (datetime.now(timezone.utc) - timedelta(seconds=10)).isoformat()
+    _write_alerts(paths, [_alert(condition="c", cooldown=3600, last_fired=recent)])
+    engine = AlertEngine(notifiers=[])
+    # crossing happens during the cooldown: nothing fires, but the crossing is pending
+    assert asyncio.run(engine.tick()) == 0
+    assert json.loads(paths["state"].read_text())["a1"]["pending"] is True
+    # cooldown passes (last_fired moved back) while the condition still holds: fires once
+    stored = json.loads(paths["alerts"].read_text())
+    stored[0]["last_fired"] = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+    paths["alerts"].write_text(json.dumps(stored), encoding="utf-8")
+    assert asyncio.run(engine.tick()) == 1
+    assert asyncio.run(engine.tick()) == 0
+
+
+def test_pending_crossing_is_dropped_if_condition_falls_back(paths, monkeypatch):
+    _script(monkeypatch, {"c": [True, False]})
+    recent = (datetime.now(timezone.utc) - timedelta(seconds=10)).isoformat()
+    _write_alerts(paths, [_alert(condition="c", cooldown=3600, last_fired=recent)])
+    engine = AlertEngine(notifiers=[])
+    assert asyncio.run(engine.tick()) == 0
+    assert json.loads(paths["state"].read_text())["a1"]["pending"] is True
+    assert asyncio.run(engine.tick()) == 0
+    assert json.loads(paths["state"].read_text())["a1"]["pending"] is False
+
+
+def test_provider_error_does_not_rearm_edge(paths, monkeypatch):
+    seq = [(True, {"value": 1.0}), (False, {"error": "no quote"}), (True, {"value": 1.0})]
+    calls = {"i": 0}
+
+    async def fake_evaluate(self, condition):
+        i = calls["i"]
+        calls["i"] = i + 1
+        return seq[min(i, len(seq) - 1)]
+
+    monkeypatch.setattr(AlertEngine, "evaluate", fake_evaluate)
+    _write_alerts(paths, [_alert(condition="c")])
+    engine = AlertEngine(notifiers=[])
+    fired = [asyncio.run(engine.tick()) for _ in range(3)]
+    # the outage pass is neither a fire nor a re-arm: the alert stays armed as "above"
+    assert fired == [1, 0, 0]

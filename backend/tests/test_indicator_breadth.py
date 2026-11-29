@@ -55,9 +55,17 @@ def test_dema_matches_explicit_formula():
     e2 = ewm(e1)
     expected = [2 * a - b for a, b in zip(e1, e2)]
     got = dema(_s(values), n)
-    for i in range(n - 1, len(values)):
+    # TA-Lib lookback for DEMA is 2 * (n - 1): earlier bars are gaps, not partial values.
+    for i in range(2 * (n - 1), len(values)):
         assert got.iloc[i] == pytest.approx(expected[i])
     assert _is_gap(got.iloc[0])
+    assert _is_gap(got.iloc[2 * (n - 1) - 1])
+
+
+def test_dema_constant_series_is_constant_after_lookback():
+    out = dema(_s([7.0] * 10), 3)
+    assert _is_gap(out.iloc[3])
+    assert out.iloc[4] == pytest.approx(7.0)
 
 
 def test_tema_constant_series_returns_constant_after_warmup():
@@ -126,3 +134,8 @@ def test_registry_exposes_all_six():
 def test_invalid_period_rejected(bad):
     with pytest.raises(ValueError):
         wma(_s([1, 2, 3]), bad)
+
+
+def test_registry_functions_match_direct_calls():
+    s = _s([1.0, 2.0, 3.0, 4.0, 5.0])
+    assert BREADTH_INDICATORS["wma"](s, 2).tolist()[1:] == pytest.approx([1.6667, 2.6667, 3.6667, 4.6667], abs=1e-3)

@@ -270,16 +270,27 @@ class AlertEngine:
             # Evaluate every pass (even inside cooldown) so the edge memory
             # reflects the real truth of the condition.
             ok, ctx = await self.evaluate(a.get("condition", ""))
-            prev_ok = bool((state.get(aid) or {}).get("last_ok", False))
-            if (state.get(aid) or {}).get("last_ok") != bool(ok):
-                state[aid] = {"last_ok": bool(ok), "checked_at": now.isoformat()}
+            if ctx.get("error"):
+                # Missing data is not "condition false": keep the previous edge
+                # memory so a provider blip neither re-arms nor fires the alert.
+                continue
+            entry = state.get(aid) or {}
+            prev_ok = bool(entry.get("last_ok", False))
+            pending = bool(entry.get("pending", False))
+            # A crossing (or a still-pending crossing) that lands inside the
+            # cooldown is kept pending and fires once the cooldown has passed
+            # while the condition still holds. It is not silently dropped.
+            wants_fire = bool(ok) and (edge_should_fire(prev_ok, ok) or pending)
+            if wants_fire and not self._in_cooldown(a, now):
+                await self._fire(a, ctx, now)
+                fires += 1
+                pending = False
+            else:
+                pending = wants_fire
+            new_entry = {"last_ok": bool(ok), "pending": pending}
+            if entry != new_entry:
+                state[aid] = new_entry
                 dirty = True
-            if not edge_should_fire(prev_ok, ok):
-                continue
-            if self._in_cooldown(a, now):
-                continue
-            await self._fire(a, ctx, now)
-            fires += 1
         if fires:
             self.save_alerts(alerts)
         if dirty:
