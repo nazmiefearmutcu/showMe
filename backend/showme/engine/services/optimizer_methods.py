@@ -1,6 +1,6 @@
 """Additional long-only allocation methods for PORT_OPT (numpy / pandas only).
 
-* Hierarchical risk parity (Lopez de Prado 2016): average-linkage clustering
+* Hierarchical risk parity (Lopez de Prado 2016): single-linkage clustering
   on the correlation distance sqrt(0.5 (1 - rho)), quasi-diagonalisation of
   the dendrogram leaves, then recursive bisection with inverse-variance
   allocation inside each cluster.
@@ -79,8 +79,11 @@ def project_simplex(v: np.ndarray) -> np.ndarray:
 
 # ---------------------------------------------------------------- HRP ---
 
-def _average_linkage(dist: np.ndarray) -> list[tuple[int, int]]:
-    """Agglomerative average-linkage merges. Returns the merge order as pairs of cluster ids.
+def _single_linkage(dist: np.ndarray) -> list[tuple[int, int]]:
+    """Agglomerative single-linkage merges. Returns the merge order as pairs of cluster ids.
+
+    Single linkage (the minimum pairwise distance between two clusters) is the
+    linkage used by the original HRP paper.
 
     Cluster ids follow the scipy convention: leaves are 0..n-1 and the k-th
     merge creates id n + k.
@@ -96,7 +99,7 @@ def _average_linkage(dist: np.ndarray) -> list[tuple[int, int]]:
         for ai in range(len(active)):
             for bi in range(ai + 1, len(active)):
                 a, b = active[ai], active[bi]
-                d = float(np.mean(dist[np.ix_(members[a], members[b])]))
+                d = float(np.min(dist[np.ix_(members[a], members[b])]))
                 if d < best_d:
                     best_d = d
                     best = (a, b)
@@ -142,7 +145,7 @@ def hrp_weights(cov: np.ndarray) -> np.ndarray:
     corr = _cov_to_corr(cov)
     dist = np.sqrt(np.clip(0.5 * (1.0 - corr), 0.0, None))
     np.fill_diagonal(dist, 0.0)
-    merges = _average_linkage(dist)
+    merges = _single_linkage(dist)
     order = _leaf_order(merges, n)
     weights = np.ones(n)
     clusters: list[list[int]] = [order]

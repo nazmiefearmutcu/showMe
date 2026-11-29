@@ -402,6 +402,8 @@ class PortOptFunction(BaseFunction):
             "risk_free": rf,
             "allow_short": allow_short,
             "lookback_calendar_days": days,
+            # Estimator behind the covariance-driven methods (None when no such method ran).
+            "covariance_model": out.get("covariance_model"),
         }
         out["methodology"] = (
             "Estimate daily return covariance and annualized expected returns for the selected universe. "

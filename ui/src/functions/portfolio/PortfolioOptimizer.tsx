@@ -17,7 +17,7 @@ import {
   PaneFooter,
   PaneHeader,
 } from "@/design-system";
-import { TimeSeriesChart, type TsSeries } from "@/viz";
+import { BarChart, type BarSeries, TimeSeriesChart, type TsSeries } from "@/viz";
 import { useFunction } from "@/lib/useFunction";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "../function-controls";
 import { usePersistentNumber, usePersistentOption } from "../function-control-state";
@@ -52,6 +52,7 @@ interface PortOptPayload {
   risk_parity?: Row;
   rows?: Row[];
   summary?: Row;
+  covariance_model?: string;
   methodology?: string;
   [key: string]: unknown;
 }
@@ -90,6 +91,18 @@ const ALLOCATION_SECTION_OPTIONS = METHODS_SECTIONS.map((key) => ({
   label: MODE_DEFS.find((def) => def.key === key)?.label ?? key,
 }));
 
+/** Covariance estimators the METHODS run applies (backend `risk_model`). */
+type CovModelKey = "sample_cov" | "ledoit_wolf";
+const COV_MODEL_OPTIONS: Array<{ value: CovModelKey; label: string }> = [
+  { value: "sample_cov", label: "Sample" },
+  { value: "ledoit_wolf", label: "Ledoit-Wolf" },
+];
+const COV_MODEL_NOTE: Record<string, string> = {
+  sample_cov: "sample covariance",
+  ledoit_wolf: "Ledoit-Wolf shrinkage",
+};
+const WEIGHT_FORMAT = { multiplier: 100, suffix: "%", decimals: 1 } as const;
+
 interface BacktestStat {
   id: string;
   label: string;
@@ -123,6 +136,12 @@ export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
     METHODS_SECTIONS,
     "hrp",
   );
+  // METHODS only: covariance estimator for the covariance-driven methods.
+  const [covModel, setCovModel] = usePersistentOption<CovModelKey>(
+    "showme.port_opt.cov_model",
+    ["sample_cov", "ledoit_wolf"],
+    "ledoit_wolf",
+  );
 
   const symbols = useMemo(
     () =>
@@ -141,15 +160,15 @@ export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
       risk_free: riskFreePct / 100,
     };
     if (mode !== "methods") return base;
-    // Ledoit-Wolf shrinkage feeds the covariance methods; backtest and allocation
+    // The chosen estimator feeds the covariance methods; backtest and allocation
     // are computed for this run only.
     return {
       ...base,
-      risk_model: "ledoit_wolf",
+      risk_model: covModel,
       backtest: true,
       allocation: { capital: Math.max(1, capital), section: allocSection },
     };
-  }, [symbols, mode, live, riskFreePct, capital, allocSection]);
+  }, [symbols, mode, live, riskFreePct, capital, allocSection, covModel]);
   const { state, data, error, refetch } = useFunction<PortOptPayload>({ code, params });
   const payload = data?.data;
 
@@ -200,6 +219,25 @@ export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
     }));
   }, [payload, modeResults]);
 
+  /** One bar series per method this run returned; bars are weights (fractions) per symbol. */
+  const weightBarSeries = useMemo<BarSeries[]>(
+    () =>
+      modeResults
+        .filter((entry) => entry.result != null && asRecord(entry.result.weights) != null)
+        .map((entry) => {
+          const weights = asRecord(entry.result?.weights) ?? {};
+          return {
+            id: entry.key,
+            label: entry.label,
+            values: weightCells.map((cell) => {
+              const value = weights[cell.symbol];
+              return typeof value === "number" && Number.isFinite(value) ? value : null;
+            }),
+          };
+        }),
+    [modeResults, weightCells],
+  );
+
   const weightColumns = useMemo<DataGridColumn<WeightCell>[]>(
     () => [
       {
@@ -241,6 +279,12 @@ export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
       ),
     [frontier],
   );
+
+  const asOfText = str(asRecord(payload?.summary)?.as_of);
+  const covarianceModel =
+    str(payload?.covariance_model) ?? str(asRecord(payload?.summary)?.covariance_model);
+  const covarianceText = covarianceModel ? ` · ${COV_MODEL_NOTE[covarianceModel] ?? covarianceModel}` : "";
+  const modeSummaryMeta = `annualized${covarianceText} · as of ${asOfText ?? "—"}`;
 
   const warnings = data?.warnings ?? [];
   const status = str(payload?.status) ?? data?.status ?? "ok";
@@ -301,6 +345,25 @@ export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
 
           <div className="portfolio-analytics-grid">
             <div className="u-flex-col u-gap-5">
+              {weightBarSeries.length > 0 && weightCells.length > 0 ? (
+                <section className="portfolio-visual-panel" aria-label="Weights by method">
+                  <BarChart
+                    title="Weights by method"
+                    subtitle="each bar is one symbol's weight under one method"
+                    categories={weightCells.map((cell) => cell.symbol)}
+                    series={weightBarSeries}
+                    mode="grouped"
+                    valueFormat={WEIGHT_FORMAT}
+                    showValues="never"
+                    height={240}
+                    source="yfinance daily closes"
+                    asOf={asOfText}
+                    exportName="port-opt-weights"
+                    emptyText="No weights to plot."
+                  />
+                </section>
+              ) : null}
+
               <section className="portfolio-table-panel">
                 <SectionHead title="Optimizer weights" meta="per-symbol allocation by mode" />
                 <DataGrid
@@ -318,7 +381,7 @@ export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
               </section>
 
               <section className="portfolio-table-panel">
-                <SectionHead title="Mode summary" meta="annualized" />
+                <SectionHead title="Mode summary" meta={modeSummaryMeta} />
                 <DataGrid
                   columns={MODE_SUMMARY_COLUMNS}
                   rows={availableModeResults.map((entry) => ({
@@ -409,6 +472,12 @@ export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
                       title="Budget for the whole-share allocation (METHODS mode)"
                     />
                   </label>
+                  <SegmentedControl
+                    label="COV"
+                    value={covModel}
+                    options={COV_MODEL_OPTIONS}
+                    onChange={setCovModel}
+                  />
                   <SegmentedControl
                     label="ALLOC"
                     value={allocSection}
