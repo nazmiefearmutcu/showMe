@@ -196,6 +196,7 @@ DAPI_CURATED_ROUTES: list[dict[str, str]] = [
     {"method": "GET/PUT", "path": "/api/sheet/workspace", "purpose": "Read or save the autosaved spreadsheet workspace (sheets, cells, formulas) in the app data folder.", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/sheet/workspace"},
     {"method": "POST", "path": "/api/sheet/xlsx/export", "purpose": "Export spreadsheet sheets to an .xlsx file (values and formulas).", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/sheet/xlsx/export"},
     {"method": "POST", "path": "/api/sheet/xlsx/import", "purpose": "Import an .xlsx file into spreadsheet sheets (size and cell caps apply).", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/sheet/xlsx/import"},
+    {"method": "POST", "path": "/api/broker/order-preview", "purpose": "Read-only equity order preview: product types, lot size, margin.", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/broker/order-preview"},
 ]
 
 
