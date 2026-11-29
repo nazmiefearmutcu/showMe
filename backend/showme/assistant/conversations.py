@@ -1,0 +1,260 @@
+"""Persistent ASK conversations in the app data directory (SQLite).
+
+Conversations are local to the runtime (``<app_home>/state/``), never browser
+storage, and need no login. Tables:
+
+* ``sessions``  - id, title, created_at, updated_at
+* ``messages``  - id, session_id, role (user|assistant), content, trace_json,
+  meta_json, created_at
+
+Search is a case-insensitive LIKE over titles and message text. Each
+operation opens its own short-lived connection, so the store is safe to use
+from FastAPI worker threads.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+TITLE_MAX = 120
+QUERY_MAX = 2_000
+CONTENT_MAX = 20_000
+LIST_LIMIT_MAX = 500
+_TITLE_FALLBACK = "New conversation"
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    trace_json TEXT,
+    meta_json TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS messages_session_idx ON messages(session_id, id);
+"""
+
+
+def _now() -> str:
+    return datetime.now(tz=timezone.utc).isoformat(timespec="seconds")
+
+
+def _clip(text: str, limit: int) -> str:
+    return (text or "").strip()[:limit]
+
+
+def _like_escape(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+class ConversationStore:
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as conn:
+            conn.executescript(_SCHEMA)
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        """Connection that commits on success, rolls back on error, and always closes."""
+        conn = sqlite3.connect(self.path, timeout=5)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA foreign_keys = ON")
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
+    # -- sessions ---------------------------------------------------------
+
+    def create_session(self, title: str | None = None) -> dict[str, Any]:
+        now = _now()
+        session_id = uuid.uuid4().hex
+        clean = _clip(title or "", TITLE_MAX) or _TITLE_FALLBACK
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO sessions (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
+                (session_id, clean, now, now),
+            )
+        return self.get_session(session_id) or {}
+
+    def list_sessions(self, q: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        capped = max(1, min(int(limit or 100), LIST_LIMIT_MAX))
+        with self._connect() as conn:
+            if q and q.strip():
+                pattern = f"%{_like_escape(q.strip())}%"
+                rows = conn.execute(
+                    """
+                    SELECT s.id, s.title, s.created_at, s.updated_at,
+                           (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS message_count
+                    FROM sessions s
+                    WHERE s.title LIKE ? ESCAPE '\\'
+                       OR EXISTS (SELECT 1 FROM messages m
+                                  WHERE m.session_id = s.id AND m.content LIKE ? ESCAPE '\\')
+                    ORDER BY s.updated_at DESC LIMIT ?
+                    """,
+                    (pattern, pattern, capped),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT s.id, s.title, s.created_at, s.updated_at,
+                           (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS message_count
+                    FROM sessions s ORDER BY s.updated_at DESC LIMIT ?
+                    """,
+                    (capped,),
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_session(self, session_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, title, created_at, updated_at FROM sessions WHERE id = ?",
+                (session_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            msgs = conn.execute(
+                "SELECT id, role, content, trace_json, meta_json, created_at "
+                "FROM messages WHERE session_id = ? ORDER BY id",
+                (session_id,),
+            ).fetchall()
+        messages = []
+        for m in msgs:
+            messages.append({
+                "id": m["id"],
+                "role": m["role"],
+                "content": m["content"],
+                "trace": _loads(m["trace_json"]),
+                "meta": _loads(m["meta_json"]),
+                "created_at": m["created_at"],
+            })
+        return {**dict(row), "message_count": len(messages), "messages": messages}
+
+    def rename_session(self, session_id: str, title: str) -> dict[str, Any] | None:
+        clean = _clip(title, TITLE_MAX) or _TITLE_FALLBACK
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?",
+                (clean, _now(), session_id),
+            )
+            if cur.rowcount == 0:
+                return None
+        return self.get_session(session_id)
+
+    def delete_session(self, session_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+            return cur.rowcount > 0
+
+    # -- turns ------------------------------------------------------------
+
+    def append_turn(
+        self,
+        session_id: str,
+        query: str,
+        answer: str,
+        *,
+        trace: dict[str, Any] | None = None,
+        meta: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """Store one user question and its answer. Returns None for an unknown session."""
+        now = _now()
+        with self._connect() as conn:
+            exists = conn.execute("SELECT title FROM sessions WHERE id = ?", (session_id,)).fetchone()
+            if exists is None:
+                return None
+            conn.execute(
+                "INSERT INTO messages (session_id, role, content, trace_json, meta_json, created_at) "
+                "VALUES (?, 'user', ?, NULL, NULL, ?)",
+                (session_id, _clip(query, QUERY_MAX), now),
+            )
+            conn.execute(
+                "INSERT INTO messages (session_id, role, content, trace_json, meta_json, created_at) "
+                "VALUES (?, 'assistant', ?, ?, ?, ?)",
+                (session_id, _clip(answer, CONTENT_MAX), _dumps(trace), _dumps(meta), now),
+            )
+            title = exists["title"]
+            if title == _TITLE_FALLBACK and query.strip():
+                title = _clip(query, TITLE_MAX)
+            conn.execute(
+                "UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?",
+                (title, now, session_id),
+            )
+        return self.get_session(session_id)
+
+    def export_markdown(self, session_id: str) -> str | None:
+        session = self.get_session(session_id)
+        if session is None:
+            return None
+        lines = [
+            f"# {session['title']}",
+            "",
+            f"Exported from showMe ASK on {_now()}. Messages: {session['message_count']}.",
+            "",
+        ]
+        for msg in session["messages"]:
+            heading = "You" if msg["role"] == "user" else "showMe"
+            lines += [f"## {heading}", "", msg["content"], ""]
+            trace = msg.get("trace") or {}
+            calls = trace.get("calls") or []
+            if msg["role"] == "assistant" and calls:
+                lines += ["| Code | Status | Rows | Elapsed ms | As of |", "| --- | --- | --- | --- | --- |"]
+                for c in calls:
+                    lines.append(
+                        f"| {c.get('code', '')} | {c.get('status', '')} | "
+                        f"{'' if c.get('rows') is None else c['rows']} | "
+                        f"{'' if c.get('elapsed_ms') is None else c['elapsed_ms']} | "
+                        f"{c.get('as_of', '')} |"
+                    )
+                lines.append("")
+            meta = msg.get("meta") or {}
+            if msg["role"] == "assistant" and meta.get("method"):
+                lines += [f"_Method: {meta.get('method')}. Model: {meta.get('model') or 'none'}._", ""]
+        return "\n".join(lines).rstrip() + "\n"
+
+
+def _dumps(value: Any) -> str | None:
+    if value is None:
+        return None
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _loads(raw: str | None) -> Any:
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+
+
+_DEFAULT: ConversationStore | None = None
+
+
+def default_store() -> ConversationStore:
+    """Store under the app data directory, resolved at first use (honours SHOWME_HOME)."""
+    global _DEFAULT
+    from showme.app_paths import state_path
+
+    target = state_path("assistant_conversations.sqlite")
+    if _DEFAULT is None or _DEFAULT.path != target:
+        _DEFAULT = ConversationStore(target)
+    return _DEFAULT
+
+
+__all__ = ["ConversationStore", "CONTENT_MAX", "QUERY_MAX", "TITLE_MAX", "default_store"]

@@ -125,3 +125,71 @@ export async function ask(
     signal,
   });
 }
+
+// ── Saved conversations (backend SQLite store, /api/ask/sessions) ─────────
+// Sessions live in the local app data directory, never in browser storage and
+// never behind a login. Every call is a plain sidecar request.
+
+export interface AskSessionSummary {
+  id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+  message_count: number;
+}
+
+export interface AskSessionList {
+  sessions: AskSessionSummary[];
+  count: number;
+  query: string;
+}
+
+export interface AskStoredMessage {
+  id: number;
+  role: "user" | "assistant";
+  content: string;
+  /** Trace persisted with the answer: { calls, plan, phases, tool_calls }. */
+  trace: Record<string, unknown> | null;
+  /** Provenance persisted with the answer (method, model, provider, cost_usd...). */
+  meta: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export interface AskSessionDetail extends AskSessionSummary {
+  messages: AskStoredMessage[];
+}
+
+export async function listAskSessions(q?: string): Promise<AskSessionList> {
+  const term = (q ?? "").trim();
+  const suffix = term ? `?q=${encodeURIComponent(term)}` : "";
+  return sidecarFetch<AskSessionList>(`/api/ask/sessions${suffix}`);
+}
+
+export async function createAskSession(title?: string): Promise<AskSessionSummary> {
+  const body: { title?: string } = {};
+  if (title && title.trim()) body.title = title.trim();
+  return sidecarFetch<AskSessionSummary>("/api/ask/sessions", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+export async function getAskSession(id: string): Promise<AskSessionDetail> {
+  return sidecarFetch<AskSessionDetail>(`/api/ask/sessions/${encodeURIComponent(id)}`);
+}
+
+export async function renameAskSession(id: string, title: string): Promise<AskSessionSummary> {
+  return sidecarFetch<AskSessionSummary>(`/api/ask/sessions/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ title }),
+  });
+}
+
+export async function deleteAskSession(id: string): Promise<{ deleted: boolean; id: string }> {
+  return sidecarFetch<{ deleted: boolean; id: string }>(
+    `/api/ask/sessions/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+  );
+}

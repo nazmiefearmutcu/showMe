@@ -10,7 +10,15 @@
  * agent bubble left with reasoning trace expandable), suggestion chips,
  * and a sticky composer at the bottom.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
 import {
   Card,
   CardBody,
@@ -26,12 +34,42 @@ import {
 } from "@/design-system";
 import {
   ask,
+  createAskSession,
+  deleteAskSession,
+  getAskSession,
+  listAskSessions,
+  renameAskSession,
   type AskEvidence,
   type AskFanoutBranch,
   type AskHighlight,
   type AskHistoryTurn,
   type AskResponse,
+  type AskSessionSummary,
+  type AskStoredMessage,
 } from "@/lib/ask";
+import {
+  envelopeToResponse,
+  formatElapsedMs as formatMs,
+  storedTurnToResponse,
+  streamAsk,
+  type AskTraceCall,
+} from "@/lib/ask-stream";
+import {
+  downloadText,
+  copyText,
+  exportFileName,
+  messageMarkdown,
+  sessionMarkdown,
+} from "@/lib/ask-markdown";
+import {
+  runPlanSteps,
+  sidecarPlanRunner,
+  stepsFromCalls,
+  type PlanStep,
+} from "@/lib/ask-plan";
+import { ASKSessionsSidebar } from "./ASK-sessions";
+import { ASKPlanCard } from "./ASK-plan";
+import { ASKActivityTrace } from "./ASK-trace";
 import { useAbortableFetch } from "@/lib/useAbortableFetch";
 import { useWorkspace } from "@/lib/workspace";
 import { navigate } from "@/lib/router";
@@ -64,8 +102,86 @@ interface ChatTurn {
   role: "user" | "agent";
   query?: string;
   result?: AskResponse;
+  /** Per-call trace from the streamed/stored envelope (code, params, status, rows...). */
+  trace?: AskTraceCall[];
   error?: string;
   ts: number;
+}
+
+/** The user query an answer should be regenerated from: the last answered turn's question. */
+function findRegenerateTarget(turns: ChatTurn[]): { query: string; keepIndex: number } | null {
+  let agentIndex = -1;
+  for (let i = turns.length - 1; i >= 0; i--) {
+    if (turns[i].role === "agent") {
+      agentIndex = i;
+      break;
+    }
+  }
+  if (agentIndex < 0) return null;
+  for (let i = agentIndex - 1; i >= 0; i--) {
+    const turn = turns[i];
+    if (turn.role === "user" && turn.query) return { query: turn.query, keepIndex: i };
+  }
+  return null;
+}
+
+/** Trailing user/agent pairs sent as multi-turn history (bounded like the pane's own thread). */
+function historyOfTurns(turns: ChatTurn[]): AskHistoryTurn[] {
+  const out: AskHistoryTurn[] = [];
+  for (const turn of turns) {
+    if (turn.role === "user" && turn.query) out.push({ role: "user", content: turn.query });
+    else if (turn.role === "agent" && turn.result?.narrative) {
+      out.push({ role: "agent", content: turn.result.narrative });
+    }
+  }
+  return out.slice(-MAX_HISTORY_TURNS);
+}
+
+/** Rebuilds a conversation thread from the stored messages of a saved session. */
+function threadFromStored(messages: AskStoredMessage[]): ChatTurn[] {
+  const turns: ChatTurn[] = [];
+  let lastQuery = "";
+  for (const m of messages) {
+    const ts = Date.parse(m.created_at) || 0;
+    if (m.role === "user") {
+      lastQuery = m.content;
+      turns.push({ id: `u-${m.id}`, role: "user", query: m.content, ts });
+      continue;
+    }
+    const stored = m.trace && Array.isArray(m.trace.calls) ? (m.trace.calls as AskTraceCall[]) : [];
+    turns.push({
+      id: `a-${m.id}`,
+      role: "agent",
+      result: storedTurnToResponse(m, lastQuery),
+      trace: stored,
+      ts,
+    });
+  }
+  return turns;
+}
+
+/** Markdown for one answer turn, built from the same fields the card shows. */
+function answerMarkdown(turn: ChatTurn): string {
+  const r = turn.result;
+  if (!r) return "";
+  const calls: AskTraceCall[] =
+    turn.trace && turn.trace.length > 0
+      ? turn.trace
+      : (r.search.evidence ?? []).map((e) => ({
+          code: e.code ?? null,
+          status: e.status,
+          rows: typeof e.rows === "number" ? e.rows : null,
+          elapsed_ms: typeof e.elapsed_ms === "number" ? e.elapsed_ms : null,
+          sources: e.sources ?? [],
+        }));
+  return messageMarkdown({
+    id: 0,
+    role: "assistant",
+    content: r.narrative,
+    trace: { calls },
+    meta: { method: r.plan_method ?? "deterministic", cost_usd: r.cost_usd ?? 0 },
+    created_at: "",
+  });
 }
 
 /** Structural check for a rehydrated turn — a corrupted blob is dropped. */
@@ -204,6 +320,129 @@ export function ASKPane({ code }: FunctionPaneProps) {
     void reloadLlmCost();
   }, [reloadLlmCost]);
 
+  // ── Saved conversations (backend store). Without an active session the pane
+  // keeps the existing per-session thread and calls /api/ask, unchanged.
+  const [sessions, setSessions] = useState<AskSessionSummary[]>([]);
+  const [sessionsLoading, setSessionsLoading] = useState(true);
+  const [sessionsError, setSessionsError] = useState<string | null>(null);
+  const [sessionQuery, setSessionQuery] = useState("");
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [renameRequest, setRenameRequest] = useState<{ id: string; nonce: number } | null>(null);
+  const [streamingText, setStreamingText] = useState("");
+  const [streamMode, setStreamMode] = useState<"lite" | "deep">("lite");
+  const [planByTurn, setPlanByTurn] = useState<Record<string, PlanStep[]>>({});
+  const [planRunningTurn, setPlanRunningTurn] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const planAbortRef = useRef<AbortController | null>(null);
+
+  const refreshSessions = useCallback(async () => {
+    try {
+      const list = await listAskSessions(sessionQuery);
+      if (mountedRef.current) {
+        setSessions(list.sessions);
+        setSessionsError(null);
+      }
+    } catch (err) {
+      if (mountedRef.current) setSessionsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (mountedRef.current) setSessionsLoading(false);
+    }
+  }, [sessionQuery]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void refreshSessions();
+    }, sessionQuery ? 250 : 0);
+    return () => window.clearTimeout(timer);
+  }, [refreshSessions, sessionQuery]);
+
+  useEffect(() => {
+    return () => planAbortRef.current?.abort();
+  }, []);
+
+  const newSession = async () => {
+    if (running) return;
+    try {
+      const created = await createAskSession();
+      if (!mountedRef.current) return;
+      setActiveSessionId(created.id);
+      setThread([]);
+      setPlanByTurn({});
+      setNotice(null);
+      void refreshSessions();
+    } catch (err) {
+      if (mountedRef.current) {
+        setNotice(`Could not start a conversation: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  };
+
+  const selectSession = async (id: string) => {
+    if (running) return;
+    try {
+      const detail = await getAskSession(id);
+      if (!mountedRef.current) return;
+      setActiveSessionId(detail.id);
+      setThread(threadFromStored(detail.messages));
+      setPlanByTurn({});
+      setDraft("");
+      setNotice(null);
+    } catch (err) {
+      if (mountedRef.current) {
+        setNotice(`Could not open that conversation: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  };
+
+  const renameSession = async (id: string, title: string) => {
+    try {
+      await renameAskSession(id, title);
+      if (mountedRef.current) void refreshSessions();
+    } catch (err) {
+      if (mountedRef.current) {
+        setNotice(`Rename failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  };
+
+  const deleteSession = async (id: string) => {
+    try {
+      await deleteAskSession(id);
+      if (!mountedRef.current) return;
+      if (id === activeSessionId) {
+        setActiveSessionId(null);
+        setThread([]);
+        setPlanByTurn({});
+      }
+      void refreshSessions();
+    } catch (err) {
+      if (mountedRef.current) {
+        setNotice(`Delete failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  };
+
+  const exportSession = async (id: string) => {
+    try {
+      const detail = await getAskSession(id);
+      const ok = downloadText(exportFileName(detail.title), sessionMarkdown(detail, new Date()));
+      if (mountedRef.current) {
+        setNotice(ok ? `Exported “${detail.title}” as Markdown` : "Export is not available in this environment");
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setNotice(`Export failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  };
+
+  const copyAnswer = async (turn: ChatTurn) => {
+    const ok = await copyText(answerMarkdown(turn));
+    if (mountedRef.current) {
+      setNotice(ok ? "Answer copied as Markdown" : "Copy was blocked: select the text and copy it instead");
+    }
+  };
+
   // Auto-scroll to bottom when thread grows
   useEffect(() => {
     const el = threadRef.current;
@@ -226,30 +465,66 @@ export function ASKPane({ code }: FunctionPaneProps) {
     return turns.slice(-MAX_HISTORY_TURNS);
   }, [thread]);
 
-  const run = async () => {
+  // One answer. With an active saved session the answer streams over
+  // /api/ask/stream (the backend stores the turn); otherwise the existing
+  // one-shot /api/ask call runs, unchanged.
+  const runAskOnce = async (
+    q: string,
+    signal: AbortSignal,
+    history: AskHistoryTurn[],
+  ): Promise<{ response: AskResponse; calls?: AskTraceCall[] }> => {
+    if (!activeSessionId) {
+      return { response: await ask(q, signal, history) };
+    }
+    setStreamingText("");
+    const env = await streamAsk({
+      query: q,
+      mode: streamMode,
+      sessionId: activeSessionId,
+      history,
+      signal,
+      onFrame: (_frame, state) => {
+        if (mountedRef.current) setStreamingText(state.text);
+      },
+    });
+    return { response: envelopeToResponse(env, q), calls: env.trace?.calls ?? [] };
+  };
+
+  const execute = async (q: string, regenerate: boolean) => {
     // Round 24 MEDIUM 19 — Enter+Enter stale-closure used to spawn two
     // ChatTurns because the second Enter handler captured `running=false`
     // from the closure that fired right before setRunning(true) flushed.
     // Reading the React state inside run() short-circuits cleanly.
     if (running) return;
-    const q = draft.trim();
     if (!q) return;
-    const userTurn: ChatTurn = {
-      id: `u-${Date.now()}`,
-      role: "user",
-      query: q,
-      ts: Date.now(),
-    };
-    setThread((prev) => [...prev, userTurn]);
-    setDraft("");
+    let history: AskHistoryTurn[];
+    if (regenerate) {
+      // Regenerate replaces the last answer; the history is the turns before its question.
+      const target = findRegenerateTarget(thread);
+      if (!target) return;
+      history = historyOfTurns(thread.slice(0, target.keepIndex));
+      setThread((prev) => prev.slice(0, target.keepIndex + 1));
+    } else {
+      history = historyForRequest();
+      const userTurn: ChatTurn = {
+        id: `u-${Date.now()}`,
+        role: "user",
+        query: q,
+        ts: Date.now(),
+      };
+      setThread((prev) => [...prev, userTurn]);
+      setDraft("");
+    }
     setRunning(true);
     try {
-      const r = await askFetch.run((signal) => ask(q, signal, historyForRequest()));
+      const outcome = await askFetch.run((signal) => runAskOnce(q, signal, history));
+      const r = outcome.response;
       if (!askFetch.isMounted()) return;
       const agentTurn: ChatTurn = {
         id: `a-${Date.now()}`,
         role: "agent",
         result: r,
+        trace: outcome.calls,
         ts: Date.now(),
       };
       setThread((prev) => [...prev, agentTurn]);
@@ -260,6 +535,7 @@ export function ASKPane({ code }: FunctionPaneProps) {
       setCostSpentUsd((prev) => prev + Math.max(0, incr));
       // Refresh the real ledger after every completed ask.
       void reloadLlmCost();
+      if (activeSessionId) void refreshSessions();
     } catch (err) {
       if (!askFetch.isMounted()) return;
       // Don't surface AbortError as a chat-bubble error — the user already
@@ -276,7 +552,37 @@ export function ASKPane({ code }: FunctionPaneProps) {
         },
       ]);
     } finally {
-      if (askFetch.isMounted()) setRunning(false);
+      if (askFetch.isMounted()) {
+        setRunning(false);
+        setStreamingText("");
+      }
+    }
+  };
+
+  const run = () => execute(draft.trim(), false);
+
+  const regenerateLast = () => {
+    if (running) return;
+    const target = findRegenerateTarget(thread);
+    if (target) void execute(target.query, true);
+  };
+
+  const runPlan = async (turnId: string, steps: PlanStep[]) => {
+    planAbortRef.current?.abort();
+    const controller = new AbortController();
+    planAbortRef.current = controller;
+    setPlanRunningTurn(turnId);
+    try {
+      await runPlanSteps(
+        steps,
+        sidecarPlanRunner,
+        (next) => {
+          if (mountedRef.current) setPlanByTurn((prev) => ({ ...prev, [turnId]: next }));
+        },
+        controller.signal,
+      );
+    } finally {
+      if (mountedRef.current) setPlanRunningTurn(null);
     }
   };
 
@@ -336,8 +642,38 @@ export function ASKPane({ code }: FunctionPaneProps) {
 
   const isEmpty = thread.length === 0;
 
+  const lastAgentId = useMemo(() => {
+    for (let i = thread.length - 1; i >= 0; i--) {
+      if (thread[i].role === "agent") return thread[i].id;
+    }
+    return null;
+  }, [thread]);
+
+  // Keyboard: Ctrl/⌘+N new conversation, Ctrl/⌘+L clear thread, Ctrl/⌘+R regenerate
+  // last answer, F2 rename the open conversation. Ctrl/⌘+Enter and Esc stay on the textarea.
+  const onPaneKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!(e.ctrlKey || e.metaKey)) {
+      if (e.key === "F2" && activeSessionId) {
+        e.preventDefault();
+        setRenameRequest({ id: activeSessionId, nonce: Date.now() });
+      }
+      return;
+    }
+    const key = e.key.toLowerCase();
+    if (key === "n") {
+      e.preventDefault();
+      void newSession();
+    } else if (key === "l") {
+      e.preventDefault();
+      if (!running) setThread([]);
+    } else if (key === "r") {
+      e.preventDefault();
+      regenerateLast();
+    }
+  };
+
   return (
-    <div className="u-pane-host--bb">
+    <div className="u-pane-host--bb" onKeyDown={onPaneKeyDown}>
       <Pane>
         <PaneHeader
           code={code}
@@ -424,23 +760,70 @@ export function ASKPane({ code }: FunctionPaneProps) {
           />
         </section>
 
+        <div style={bodyRow}>
+          <ASKSessionsSidebar
+            sessions={sessions}
+            loading={sessionsLoading}
+            error={sessionsError}
+            query={sessionQuery}
+            activeId={activeSessionId}
+            renameRequest={renameRequest}
+            onQueryChange={setSessionQuery}
+            onSelect={(id) => void selectSession(id)}
+            onNew={() => void newSession()}
+            onRename={(id, title) => void renameSession(id, title)}
+            onDelete={(id) => void deleteSession(id)}
+            onExport={(id) => void exportSession(id)}
+          />
+          <div style={mainColumn}>
         <PaneBody className="ask-body">
           {/* Conversation thread */}
           <div ref={threadRef} style={threadColumn}>
             {isEmpty ? (
               <EmptyAskState />
             ) : (
-              thread.map((turn) => (
-                <ChatBubble
-                  key={turn.id}
-                  turn={turn}
-                  expanded={expanded.has(turn.id)}
-                  onToggle={() => toggleExpanded(turn.id)}
-                  onOpen={onOpenHint}
-                />
-              ))
+              thread.map((turn) => {
+                const planCalls = turn.trace ?? [];
+                const steps =
+                  planByTurn[turn.id] ??
+                  stepsFromCalls(
+                    planCalls.length > 0
+                      ? planCalls
+                      : (turn.result?.search.evidence ?? []).map((e) => ({
+                          code: e.code ?? null,
+                          params: undefined,
+                        })),
+                  );
+                return (
+                  <ChatBubble
+                    key={turn.id}
+                    turn={turn}
+                    expanded={expanded.has(turn.id)}
+                    onToggle={() => toggleExpanded(turn.id)}
+                    onOpen={onOpenHint}
+                    onRegenerate={turn.id === lastAgentId && !running ? regenerateLast : undefined}
+                    onCopy={() => void copyAnswer(turn)}
+                    plan={{
+                      steps,
+                      running: planRunningTurn === turn.id,
+                      onChange: (next) => setPlanByTurn((prev) => ({ ...prev, [turn.id]: next })),
+                      onRun: () => void runPlan(turn.id, steps),
+                    }}
+                  />
+                );
+              })
             )}
-            {running ? <ThinkingBubble /> : null}
+            {running && streamingText ? (
+              <div style={agentRow}>
+                <div style={agentBubble}>
+                  <p style={agentNarrative}>{streamingText}</p>
+                  <span className="u-text-mute" style={provisionalNote}>
+                    Streaming · provisional until the answer is complete
+                  </span>
+                </div>
+              </div>
+            ) : null}
+            {running && !streamingText ? <ThinkingBubble /> : null}
           </div>
 
           {/* Answer-vs-plan honesty disclosure (F3) */}
@@ -504,6 +887,12 @@ export function ASKPane({ code }: FunctionPaneProps) {
             ))}
           </div>
 
+          {notice ? (
+            <p role="status" style={noticeRow} data-testid="ask-notice">
+              {notice}
+            </p>
+          ) : null}
+
           {/* Composer */}
           <form
             style={composer}
@@ -536,6 +925,27 @@ export function ASKPane({ code }: FunctionPaneProps) {
               style={composerInput}
             />
             <div style={composerActions}>
+              {activeSessionId ? (
+                <span role="group" aria-label="Answer mode" style={modeGroup}>
+                  {(["lite", "deep"] as const).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      aria-pressed={streamMode === m}
+                      onClick={() => setStreamMode(m)}
+                      disabled={running}
+                      style={modeButton(streamMode === m)}
+                      title={
+                        m === "lite"
+                          ? "Lite: deterministic plan, no LLM cost"
+                          : "Deep: LLM plan and narration under the daily cap"
+                      }
+                    >
+                      {m === "lite" ? "Lite" : "Deep"}
+                    </button>
+                  ))}
+                </span>
+              ) : null}
               <span className="ask-run-hint">
                 <span className="kbd">⌘↵</span> run · <span className="kbd">Esc</span> stop
               </span>
@@ -579,6 +989,8 @@ export function ASKPane({ code }: FunctionPaneProps) {
             </div>
           </form>
         </PaneBody>
+          </div>
+        </div>
         <PaneFooter>
           <span>turns · {thread.filter((t) => t.role === "user").length}</span>
           <span>
@@ -628,11 +1040,23 @@ function ChatBubble({
   expanded,
   onToggle,
   onOpen,
+  onRegenerate,
+  onCopy,
+  plan,
 }: {
   turn: ChatTurn;
   expanded: boolean;
   onToggle: () => void;
   onOpen: (code: string, symbol?: string) => void;
+  /** Present only on the latest answer when the pane is idle. */
+  onRegenerate?: () => void;
+  onCopy: () => void;
+  plan: {
+    steps: PlanStep[];
+    running: boolean;
+    onChange: (steps: PlanStep[]) => void;
+    onRun: () => void;
+  };
 }) {
   if (turn.role === "user") {
     return (
@@ -657,6 +1081,18 @@ function ChatBubble({
   // Audit A8 L: resolved once per turn — was recomputed per highlight and
   // three more times in the reasoning trace.
   const evidence = collectEvidence(r);
+  // Activity rows: the streamed/stored trace when present, else the evidence refs.
+  const activityCalls: AskTraceCall[] =
+    turn.trace && turn.trace.length > 0
+      ? turn.trace
+      : evidence.map((e) => ({
+          code: e.code ?? null,
+          origin: e.branch,
+          status: e.status,
+          rows: typeof e.rows === "number" ? e.rows : null,
+          elapsed_ms: typeof e.elapsed_ms === "number" ? e.elapsed_ms : null,
+          sources: e.sources ?? [],
+        }));
   return (
     <div style={agentRow}>
       {/* A3 — a blocking request resolves once, so a single polite
@@ -691,6 +1127,28 @@ function ChatBubble({
 
         {/* Narrative */}
         <p style={agentNarrative}>{r.narrative}</p>
+        <div style={answerActions}>
+          <button
+            type="button"
+            style={answerActionButton}
+            onClick={onCopy}
+            aria-label="Copy answer as Markdown"
+            title="Copy this answer with its function trace as Markdown"
+          >
+            Copy as Markdown
+          </button>
+          {onRegenerate ? (
+            <button
+              type="button"
+              style={answerActionButton}
+              onClick={onRegenerate}
+              aria-label="Regenerate last answer"
+              title="Regenerate last answer (Ctrl+R)"
+            >
+              Regenerate
+            </button>
+          ) : null}
+        </div>
 
         {/* Highlights with ACTIONABLE citation chips (A4). Each [n] resolves
             to the matching evidence ref's function code (by index, then the
@@ -764,6 +1222,24 @@ function ChatBubble({
                 </CardBody>
               </Card>
             ) : null}
+            {/* Tool activity: per-call code, params, status, rows, elapsed, source. */}
+            <Card variant="elev-2" density="compact">
+              <CardHeader trailing={`${activityCalls.length} calls`}>Activity</CardHeader>
+              <CardBody>
+                <ASKActivityTrace calls={activityCalls} />
+              </CardBody>
+            </Card>
+
+            {/* Editable plan: edit, reorder, remove, then run the enabled steps. */}
+            {plan.steps.length > 0 || plan.running ? (
+              <ASKPlanCard
+                steps={plan.steps}
+                rationale={r.plan.rationale}
+                running={plan.running}
+                onChange={plan.onChange}
+                onRun={plan.onRun}
+              />
+            ) : null}
           </div>
         ) : null}
 
@@ -816,12 +1292,6 @@ function HighlightWithCitation({
       )}
     </span>
   );
-}
-
-function formatMs(ms: number | null | undefined): string {
-  if (ms == null || !Number.isFinite(ms)) return "—";
-  if (ms > 0 && ms < 1) return "<1ms";
-  return `${Math.max(1, Math.round(ms))}ms`;
 }
 
 function VizPanel({
@@ -937,7 +1407,7 @@ function EvidenceTable({
               {item.status ?? "ok"}
             </span>
             <span className="u-text-secondary u-text-10">
-              {item.rows ?? 0} rows
+              {typeof item.rows === "number" ? `${item.rows} rows` : "— rows"}
             </span>
             <div className="ask-evidence-detail">
               <div className="ask-evidence-top" title={top.join(" · ")}>
@@ -1053,11 +1523,12 @@ function describeBranch(key: string, branch: AskFanoutBranch): BranchSummary {
             | Record<string, unknown>
             | undefined)
         : undefined;
-    const n = (totals?.n_positions as number | undefined) ?? 0;
+    const rawN = totals?.n_positions;
+    const n = typeof rawN === "number" && Number.isFinite(rawN) ? rawN : null;
     const mv = totals?.market_value as number | undefined;
     return {
-      tag: `${n} pos`,
-      tone: n > 0 ? "neutral" : "muted",
+      tag: n === null ? "— pos" : `${n} pos`,
+      tone: n !== null && n > 0 ? "neutral" : "muted",
       line: mv
         ? `Market value ≈ $${Math.round(mv).toLocaleString("en-US")}`
         : "No live market value (book may be empty).",
@@ -1079,8 +1550,8 @@ function describeBranch(key: string, branch: AskFanoutBranch): BranchSummary {
     const top = rows!.slice(0, 5).map((r) => {
       const sym = String(r.symbol ?? "?");
       const dir = String(r.direction ?? "?")[0] ?? "?";
-      const conf = typeof r.confidence === "number" ? r.confidence : 0;
-      return `${sym} (${dir} ${conf.toFixed(0)})`;
+      const conf = typeof r.confidence === "number" ? r.confidence.toFixed(0) : "—";
+      return `${sym} (${dir} ${conf})`;
     });
     return {
       tag: `${long}L / ${short}S`,
@@ -1477,4 +1948,68 @@ const composerRun: CSSProperties = {
   height: 28,
   padding: "0 16px",
   fontWeight: 600,
+};
+
+// Two-column body: saved-conversation sidebar beside the thread.
+const bodyRow: CSSProperties = {
+  display: "flex",
+  flex: 1,
+  minHeight: 0,
+  minWidth: 0,
+};
+
+const mainColumn: CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
+  flex: 1,
+  minWidth: 0,
+  minHeight: 0,
+};
+
+const provisionalNote: CSSProperties = {
+  display: "block",
+  marginTop: 6,
+  fontSize: 11,
+};
+
+const noticeRow: CSSProperties = {
+  margin: "4px 0 0",
+  fontSize: 12,
+  color: "var(--text-mute)",
+};
+
+const modeGroup: CSSProperties = {
+  display: "inline-flex",
+  gap: 2,
+  padding: 2,
+  border: "1px solid var(--border-subtle)",
+  borderRadius: 6,
+};
+
+function modeButton(active: boolean): CSSProperties {
+  return {
+    padding: "2px 10px",
+    fontSize: 11,
+    color: active ? "var(--text-primary)" : "var(--text-mute)",
+    background: active ? "var(--surface-2)" : "transparent",
+    border: "none",
+    borderRadius: 4,
+    cursor: "pointer",
+  };
+}
+
+const answerActions: CSSProperties = {
+  display: "flex",
+  gap: 6,
+  marginTop: 6,
+};
+
+const answerActionButton: CSSProperties = {
+  padding: "2px 8px",
+  fontSize: 11,
+  color: "var(--text-mute)",
+  background: "transparent",
+  border: "1px solid var(--border-subtle)",
+  borderRadius: 4,
+  cursor: "pointer",
 };

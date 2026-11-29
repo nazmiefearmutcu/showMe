@@ -1,0 +1,274 @@
+/**
+ * ASK streaming client: SSE framing, the pure reducer, the streamed request
+ * (with an injected fetch, so the network is never touched) and the mapping of
+ * the final envelope onto the answer card.
+ */
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("./sidecar", () => ({
+  waitForSidecarReady: vi.fn(async () => "http://127.0.0.1:9"),
+  loadSidecarAuthToken: vi.fn(async () => "test-token"),
+}));
+
+import {
+  EMPTY_ASK_STREAM_STATE,
+  envelopeToResponse,
+  formatElapsedMs,
+  parseSseBuffer,
+  reduceAskStream,
+  storedTurnToResponse,
+  streamAsk,
+  type AskStreamEnvelope,
+} from "./ask-stream";
+
+const frame = (event: string, data: unknown) => ({ event, data });
+
+function sseBody(chunks: string[]): Response {
+  const encoder = new TextEncoder();
+  let i = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (i < chunks.length) controller.enqueue(encoder.encode(chunks[i++]));
+      else controller.close();
+    },
+  });
+  return new Response(body, {
+    status: 200,
+    headers: { "content-type": "text/event-stream" },
+  });
+}
+
+const DONE: AskStreamEnvelope = {
+  query: "q",
+  answer: "Final answer from the evidence.",
+  method: "llm_tools",
+  model_used: "claude-haiku-4-5",
+  provider: "anthropic",
+  cost_usd: 0.004,
+  elapsed_ms: 210,
+  warnings: [],
+  trace: {
+    calls: [
+      {
+        n: 1,
+        code: "QUOT",
+        origin: "root",
+        status: "ok",
+        rows: 3,
+        elapsed_ms: 12,
+        as_of: "2026-11-29",
+        sources: ["yahoo"],
+      },
+    ],
+    plan: {
+      intent: "lookup",
+      action: "quote",
+      rationale: "user asked for a quote",
+      args: {},
+      agents: ["search"],
+    },
+    phases: [{ name: "plan", elapsed_ms: 4 }],
+  },
+};
+
+describe("parseSseBuffer", () => {
+  it("parses complete frames and keeps the trailing partial block", () => {
+    const { frames, rest } = parseSseBuffer(
+      'event: delta\ndata: {"text":"Hel"}\n\nevent: delta\ndata: {"text":"lo"}\n\nevent: del',
+    );
+    expect(frames).toEqual([
+      frame("delta", { text: "Hel" }),
+      frame("delta", { text: "lo" }),
+    ]);
+    expect(rest).toBe("event: del");
+  });
+
+  it("skips malformed JSON and comment lines instead of rendering them", () => {
+    const { frames } = parseSseBuffer(
+      ": keep-alive\n\nevent: delta\ndata: {not json\n\nevent: reset\ndata: {}\n\n",
+    );
+    expect(frames).toEqual([frame("reset", {})]);
+  });
+
+  it("accepts CRLF line endings", () => {
+    const { frames } = parseSseBuffer('event: delta\r\ndata: {"text":"x"}\r\n\r\n');
+    expect(frames).toEqual([frame("delta", { text: "x" })]);
+  });
+});
+
+describe("reduceAskStream", () => {
+  it("accumulates deltas and resets on a reset frame", () => {
+    let s = reduceAskStream(EMPTY_ASK_STREAM_STATE, frame("delta", { text: "A" }));
+    s = reduceAskStream(s, frame("delta", { text: "B" }));
+    expect(s.text).toBe("AB");
+    s = reduceAskStream(s, frame("reset", {}));
+    expect(s.text).toBe("");
+  });
+
+  it("records phases and per-call trace events in order", () => {
+    let s = reduceAskStream(
+      EMPTY_ASK_STREAM_STATE,
+      frame("phase", { name: "plan", status: "start" }),
+    );
+    s = reduceAskStream(s, frame("function", { code: "DES", status: "ok", rows: 1 }));
+    s = reduceAskStream(
+      s,
+      frame("function", { code: "QUOT", status: "error", rows: null }),
+    );
+    expect(s.phase).toBe("plan");
+    expect(s.calls.map((c) => c.code)).toEqual(["DES", "QUOT"]);
+    expect(s.calls[1].rows).toBeNull();
+  });
+
+  it("the done envelope replaces provisional text", () => {
+    let s = reduceAskStream(
+      EMPTY_ASK_STREAM_STATE,
+      frame("delta", { text: "provisional" }),
+    );
+    s = reduceAskStream(s, frame("done", DONE));
+    expect(s.text).toBe(DONE.answer);
+    expect(s.done?.model_used).toBe("claude-haiku-4-5");
+  });
+
+  it("records an error frame and ignores unknown event names", () => {
+    let s = reduceAskStream(EMPTY_ASK_STREAM_STATE, frame("ping", {}));
+    expect(s).toEqual(EMPTY_ASK_STREAM_STATE);
+    s = reduceAskStream(s, frame("error", { code: "ask_failed", message: "planner down" }));
+    expect(s.error).toBe("planner down");
+  });
+});
+
+describe("streamAsk", () => {
+  it("posts with the auth token and resolves with the done envelope across split chunks", async () => {
+    const fetchImpl = vi.fn(async () =>
+      sseBody([
+        'event: phase\ndata: {"name":"plan","status":"start"}\n\nevent: del',
+        'ta\ndata: {"text":"Hi"}\n\n',
+        `event: done\ndata: ${JSON.stringify(DONE)}\n\n`,
+      ]),
+    );
+    const seen: string[] = [];
+    const env = await streamAsk({
+      query: "quote apple",
+      mode: "deep",
+      sessionId: "sess-1",
+      history: [{ role: "user", content: "earlier" }],
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      onFrame: (f) => seen.push(f.event),
+    });
+    expect(env.answer).toBe(DONE.answer);
+    expect(seen).toEqual(["phase", "delta", "done"]);
+
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("http://127.0.0.1:9/api/ask/stream");
+    expect((init.headers as Headers).get("X-ShowMe-Token")).toBe("test-token");
+    const body = JSON.parse(String(init.body));
+    expect(body).toEqual({
+      query: "quote apple",
+      mode: "deep",
+      session_id: "sess-1",
+      history: [{ role: "user", content: "earlier" }],
+    });
+  });
+
+  it("rejects with the error frame message", async () => {
+    const fetchImpl = vi.fn(async () =>
+      sseBody(['event: error\ndata: {"code":"ask_failed","message":"no planner"}\n\n']),
+    );
+    await expect(
+      streamAsk({ query: "x", fetchImpl: fetchImpl as unknown as typeof fetch }),
+    ).rejects.toThrow("no planner");
+  });
+
+  it("rejects when the stream ends before a done frame", async () => {
+    const fetchImpl = vi.fn(async () =>
+      sseBody(['event: delta\ndata: {"text":"partial"}\n\n']),
+    );
+    await expect(
+      streamAsk({ query: "x", fetchImpl: fetchImpl as unknown as typeof fetch }),
+    ).rejects.toThrow(/ended before the answer/);
+  });
+
+  it("reports an HTTP failure without a fake answer", async () => {
+    const fetchImpl = vi.fn(async () => new Response("nope", { status: 404 }));
+    await expect(
+      streamAsk({ query: "x", fetchImpl: fetchImpl as unknown as typeof fetch }),
+    ).rejects.toThrow("HTTP 404");
+  });
+});
+
+describe("envelopeToResponse and storedTurnToResponse", () => {
+  it("maps the envelope onto the answer card fields, keeping gaps as gaps", () => {
+    const r = envelopeToResponse(DONE, "quote apple");
+    expect(r.narrative).toBe(DONE.answer);
+    expect(r.plan_method).toBe("llm");
+    expect(r.was_llm_called).toBe(true);
+    expect(r.plan.intent).toBe("lookup");
+    expect(r.search.evidence?.[0]).toMatchObject({ code: "QUOT", rows: 3, elapsed_ms: 12 });
+    expect(r.search.evidence?.[0].sources).toEqual(["yahoo"]);
+  });
+
+  it("reports a missing rows count as undefined and a missing elapsed as null, never zero", () => {
+    const r = envelopeToResponse(
+      {
+        ...DONE,
+        trace: { calls: [{ code: "NEWS", status: "error", rows: null, elapsed_ms: null }] },
+      },
+      "q",
+    );
+    expect(r.search.evidence?.[0].rows).toBeUndefined();
+    expect(r.search.evidence?.[0].elapsed_ms).toBeNull();
+  });
+
+  it("marks a deterministic answer as not LLM-written", () => {
+    const r = envelopeToResponse(
+      { ...DONE, method: "lite", model_used: null, provider: null, cost_usd: 0 },
+      "q",
+    );
+    expect(r.plan_method).toBe("deterministic");
+    expect(r.was_llm_called).toBe(false);
+    expect(r.cost_usd).toBe(0);
+  });
+
+  it("rebuilds a stored answer and uses summed phase time as elapsed", () => {
+    const r = storedTurnToResponse(
+      {
+        id: 2,
+        role: "assistant",
+        content: "Stored text",
+        trace: {
+          calls: [{ code: "DES", status: "ok", rows: 1 }],
+          phases: [
+            { name: "plan", elapsed_ms: 5 },
+            { name: "fetch", elapsed_ms: 7 },
+          ],
+        },
+        meta: { method: "lite", cost_usd: 0 },
+        created_at: "2026-11-29T10:00:00Z",
+      },
+      "what is apple",
+    );
+    expect(r.query).toBe("what is apple");
+    expect(r.narrative).toBe("Stored text");
+    expect(r.elapsed_ms).toBe(12);
+    expect(r.search.evidence?.[0].code).toBe("DES");
+  });
+});
+
+describe("formatElapsedMs", () => {
+  it("shows a reported zero as 0ms, not as a 1ms floor", () => {
+    expect(formatElapsedMs(0)).toBe("0ms");
+  });
+
+  it("rounds measured values and marks sub-millisecond ones", () => {
+    expect(formatElapsedMs(0.4)).toBe("<1ms");
+    expect(formatElapsedMs(12.6)).toBe("13ms");
+  });
+
+  it("shows a dash for a missing or invalid value, never a number", () => {
+    expect(formatElapsedMs(null)).toBe("—");
+    expect(formatElapsedMs(undefined)).toBe("—");
+    expect(formatElapsedMs(Number.NaN)).toBe("—");
+    expect(formatElapsedMs(-3)).toBe("—");
+  });
+});
