@@ -200,13 +200,13 @@ export interface ChartInput {
 
 /**
  * Chart series in plotting order. A series whose unit matches the main series shares
- * the left axis; one in a different unit gets the right axis, so two scales never
- * share one line of numbers.
+ * the left axis; any other series (a different unit, or an unknown one) gets the right
+ * axis. An unknown unit is never assumed to match the main series' scale.
  */
 export function buildChartSeries(input: ChartInput): TsSeries[] {
   const mainUnit = input.main.unit;
   const axisFor = (unit: string): "left" | "right" =>
-    !unit || unit === mainUnit ? "left" : "right";
+    unit && unit === mainUnit ? "left" : "right";
   const out: TsSeries[] = [
     {
       id: input.main.id,
@@ -238,6 +238,19 @@ export function buildChartSeries(input: ChartInput): TsSeries[] {
     });
   }
   return out;
+}
+
+/**
+ * Default normalisation for the chart.
+ *
+ * The kit draws only two value axes. Levels stay exact (tooltips show the observed
+ * value) while at most one series sits on the right axis. When two or more series sit
+ * on the right axis they can have different scales, so the default rebases to 100
+ * (index: first value of each series in view). The header switch can still show levels.
+ */
+export function chooseNormalize(series: readonly TsSeries[]): "none" | "index100" {
+  const rightCount = series.filter((s) => s.axis === "right").length;
+  return rightCount > 1 ? "index100" : "none";
 }
 
 /**

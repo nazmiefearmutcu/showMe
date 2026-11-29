@@ -249,3 +249,56 @@ describe("ECST observation table export", () => {
     expect(valueHeader.getAttribute("aria-sort")).toBe("ascending");
   });
 });
+
+describe("ECST review fixes", () => {
+  it("never compares the main series with itself: the stored choice is off and not offered", () => {
+    localStorage.setItem("showme.ecst.compare", "CPIAUCSL");
+    setMockFn({ state: "ok", ...payload() });
+    render(<ECSTPane code="ECST" />);
+    expect(lastFnArgs?.params).toEqual({ series_id: "CPIAUCSL" });
+    const compareGroup = screen.getByLabelText("Compare with another series");
+    expect(within(compareGroup).queryByRole("button", { name: "CPI" })).toBeNull();
+    expect(within(compareGroup).getByRole("button", { name: "—" })).toBeInTheDocument();
+  });
+
+  it("says when the backend cut the rows to its limit, with the total", () => {
+    setMockFn({ state: "ok", ...payload({ observations_total: 2000 }) });
+    render(<ECSTPane code="ECST" />);
+    expect(
+      screen.getByText(/showing the latest 4 of 2000 observations/),
+    ).toBeInTheDocument();
+  });
+
+  it("states the unit in the chart subtitle next to the scaled values", () => {
+    setMockFn({ state: "ok", ...payload() });
+    render(<ECSTPane code="ECST" />);
+    expect(screen.getByText(/unit index · monthly/)).toBeInTheDocument();
+  });
+
+  it("keeps levels with a single right-axis overlay, and rebases when two share the right axis", () => {
+    const comparisons = (units: [string, string]) => [
+      {
+        series_id: "GDPC1",
+        series_name: "US real GDP",
+        unit: units[0],
+        status: "ok",
+        rows: [{ date: "2026-01-01", value: 23000 }, { date: "2026-02-01", value: 23100 }],
+      },
+      {
+        series_id: "UNRATE",
+        series_name: "US unemployment rate",
+        unit: units[1],
+        status: "ok",
+        rows: [{ date: "2026-01-01", value: 4.1 }, { date: "2026-02-01", value: 4.2 }],
+      },
+    ];
+    setMockFn({ state: "ok", ...payload({ comparisons: comparisons(["billions", "index"]).slice(0, 1) }) });
+    const { unmount } = render(<ECSTPane code="ECST" />);
+    expect(screen.queryByText(/index 100 = first value/)).toBeNull();
+    unmount();
+
+    setMockFn({ state: "ok", ...payload({ comparisons: comparisons(["billions", "%"]) }) });
+    render(<ECSTPane code="ECST" />);
+    expect(screen.getByText(/index 100 = first value of each series in view/)).toBeInTheDocument();
+  });
+});

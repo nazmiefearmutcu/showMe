@@ -114,12 +114,17 @@ def _unavailable(reason: str) -> dict[str, Any]:
 
 
 async def fetch_recessions(fred: Any, *, start_date: str | None, timeout: float) -> dict[str, Any]:
-    """Recession periods overlapping the window, or an explicit unavailable state."""
+    """Recession periods overlapping the window, or an explicit unavailable state.
+
+    USREC is read from its full history (about one thousand monthly rows, so cheap):
+    a recession that began before the window must keep its true start date, not the
+    window's first month. The window filter is applied to the periods afterwards.
+    """
     if fred is None:
         return _unavailable("no FRED source is configured, so recession dates are unavailable")
     try:
         frame = await asyncio.wait_for(
-            fred.series(RECESSION_SERIES_ID, start=start_date), timeout=timeout
+            fred.series(RECESSION_SERIES_ID, start=None), timeout=timeout
         )
     except Exception as exc:  # noqa: BLE001 - any failure is reported as unavailable
         return _unavailable(f"{RECESSION_SERIES_ID} unavailable: {str(exc) or type(exc).__name__}")

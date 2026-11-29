@@ -227,3 +227,102 @@ def test_compare_with_reports_its_unit_for_the_axis_choice():
     fred = _macro_fred()
     res = _run(fred, series_id="CPIAUCSL", date_range="5Y", compare_with="UNRATE")
     assert res.data["compare_unit"] == "Index"
+
+
+# --- review fixes: recession start and truncation honesty -------------------
+
+
+class _SpyStartFred(_FakeFred):
+    """Records the ``start`` each series was requested with."""
+
+    def __init__(self, frames):
+        super().__init__(frames)
+        self.starts: dict[str, object] = {}
+
+    async def series(self, sid, start=None, frequency=None, vintage=None, **kwargs):
+        self.starts[sid] = start
+        return await super().series(sid, start=start, frequency=frequency, vintage=vintage, **kwargs)
+
+
+def test_recession_request_reads_full_usrec_history_so_true_start_is_kept():
+    # A recession that began in 2001 must keep its 2001 start even when the chart
+    # window begins in 2009: USREC is fetched from its full history, the window is
+    # applied to the periods afterwards.
+    usrec = _monthly([0] * 12 + [1] * 8 + [0] * 12, start="2000-01-01")
+    fred = _SpyStartFred({"USREC": usrec})
+    result = asyncio.run(fetch_recessions(fred, start_date="2001-06-01", timeout=5))
+    assert fred.starts["USREC"] is None
+    assert result["status"] == "ok"
+    assert result["periods"] == [{"start": "2001-01-01", "end": "2001-08-31"}]
+
+
+def test_recession_period_ended_before_window_is_still_dropped():
+    usrec = _monthly([1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], start="2001-01-01")
+    fred = _SpyStartFred({"USREC": usrec})
+    result = asyncio.run(fetch_recessions(fred, start_date="2005-01-01", timeout=5))
+    assert result["periods"] == []
+
+
+def _long_fred(n: int) -> _FakeFred:
+    dates = pd.date_range(end=pd.Timestamp("2026-09-01"), periods=n, freq="D")
+    frame = pd.DataFrame({"date": dates, "value": [1.0 + i * 0.01 for i in range(n)]})
+    return _FakeFred({"DGS10": frame, "DGS2": frame.assign(value=2.0)})
+
+
+def test_main_series_over_row_limit_is_cut_and_says_so_with_the_total():
+    total = ecst_mod.ROW_LIMIT + 300
+    res = _run(_long_fred(total), series_id="DGS10", date_range="MAX")
+    assert len(res.data["rows"]) == ecst_mod.ROW_LIMIT
+    assert res.data["observations_total"] == total
+    assert res.data["row_limit"] == ecst_mod.ROW_LIMIT
+    assert any(
+        "shows the latest" in w and f"of {total} observations" in w for w in res.warnings
+    )
+
+
+def test_main_series_within_row_limit_has_no_truncation_warning():
+    res = _run(_long_fred(40), series_id="DGS10", date_range="MAX")
+    assert len(res.data["rows"]) == 40
+    assert res.data["observations_total"] == 40
+    assert not any("shows the latest" in w for w in res.warnings)
+
+
+def test_compare_series_over_row_limit_is_cut_and_warned_with_its_total():
+    total = ecst_mod.ROW_LIMIT + 50
+    fred = _long_fred(total)
+    fred.frames["DGS2"] = fred.frames["DGS2"]
+    res = _run(fred, series_id="DGS10", date_range="MAX", compare_series="DGS2")
+    comp = res.data["comparisons"][0]
+    assert len(comp["rows"]) == ecst_mod.ROW_LIMIT
+    assert any(
+        "compare series DGS2 shows the latest" in w and f"of {total} observations" in w
+        for w in res.warnings
+    )
+
+
+class _SlowFred(_FakeFred):
+    """Each series takes 0.2 s: sequential fetches of four would take 0.8 s or more."""
+
+    async def series(self, sid, start=None, frequency=None, vintage=None, **kwargs):
+        if sid in MAIN_OVERLAY_IDS:
+            await asyncio.sleep(0.2)
+        return await super().series(sid, start=start, frequency=frequency, vintage=vintage, **kwargs)
+
+
+MAIN_OVERLAY_IDS = {"GDPC1", "UNRATE", "DGS10", "DGS2"}
+
+
+def test_overlays_are_fetched_concurrently_not_one_after_another():
+    import time
+
+    base = _macro_fred().frames
+    frames = dict(base)
+    for sid in ("DGS10", "DGS2"):
+        frames[sid] = base["CPIAUCSL"]
+    fred = _SlowFred(frames)
+    started = time.monotonic()
+    res = _run(fred, series_id="CPIAUCSL", date_range="5Y", compare_series="GDPC1,UNRATE,DGS10,DGS2")
+    elapsed = time.monotonic() - started
+    assert [c["series_id"] for c in res.data["comparisons"]] == ["GDPC1", "UNRATE", "DGS10", "DGS2"]
+    assert all(c["status"] == "ok" for c in res.data["comparisons"])
+    assert elapsed < 0.7, f"four 0.2 s overlays took {elapsed:.2f}s: fetched one after another"

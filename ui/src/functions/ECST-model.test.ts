@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildChartSeries,
+  chooseNormalize,
   computeStats,
   dateMs,
   exportTable,
@@ -185,5 +186,46 @@ describe("toPoints", () => {
       { t: dateMs("2020-01-01"), v: 3.5 },
       { t: dateMs("2020-02-01"), v: null },
     ]);
+  });
+});
+
+describe("review fixes: unknown units and default normalisation", () => {
+  const rows = monthly([1, 2, 3]);
+
+  it("never assumes an unknown unit shares the main scale: it goes to the right axis", () => {
+    const out = buildChartSeries({
+      main: { id: "CPIAUCSL", label: "CPI", unit: "index", rows },
+      overlays: [{ id: "PAYEMS", label: "Payrolls", unit: "", rows: monthly([5, 6, 7]) }],
+    });
+    expect(out.find((s) => s.id === "PAYEMS")?.axis).toBe("right");
+  });
+
+  it("an unknown compare unit is not placed on the main left axis", () => {
+    const out = buildChartSeries({
+      main: { id: "CPIAUCSL", label: "CPI", unit: "index", rows },
+      compareWith: { id: "GDPC1", label: "GDP", unit: "", rows: [] },
+      overlays: [],
+    });
+    expect(out.find((s) => s.id === "GDPC1")?.axis).toBe("right");
+  });
+
+  it("keeps levels (no rebasing) when at most one series sits on the right axis", () => {
+    const series = buildChartSeries({
+      main: { id: "CPIAUCSL", label: "CPI", unit: "index", rows },
+      overlays: [{ id: "GDPC1", label: "GDP", unit: "billions", rows }],
+    });
+    expect(chooseNormalize(series)).toBe("none");
+    expect(chooseNormalize(buildChartSeries({ main: { id: "A", label: "A", unit: "x", rows }, overlays: [] }))).toBe("none");
+  });
+
+  it("rebases to 100 when two or more series would share the right axis", () => {
+    const series = buildChartSeries({
+      main: { id: "CPIAUCSL", label: "CPI", unit: "index", rows },
+      overlays: [
+        { id: "GDPC1", label: "GDP", unit: "billions", rows },
+        { id: "UNRATE", label: "UNRATE", unit: "%", rows },
+      ],
+    });
+    expect(chooseNormalize(series)).toBe("index100");
   });
 });

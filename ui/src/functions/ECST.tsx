@@ -30,6 +30,7 @@ import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 import {
   buildChartSeries,
+  chooseNormalize,
   computeStats,
   exportTable,
   numeric,
@@ -163,6 +164,8 @@ interface EcstPayload {
   // (or the request was native / latest). false names a request the backend did not apply.
   frequency_applied?: boolean;
   vintage_applied?: boolean;
+  // Observations the provider returned before the backend's row limit cut them.
+  observations_total?: number;
 }
 
 export function ECSTPane({ code }: FunctionPaneProps) {
@@ -201,9 +204,16 @@ export function ECSTPane({ code }: FunctionPaneProps) {
     FREQUENCY_NATIVE,
   );
 
+  // A series is never compared with itself: when the main series is also the stored
+  // compare choice, the compare leg is off (and is not offered in the picker).
+  const compareSel = compareWith === seriesId ? COMPARE_OFF : compareWith;
+  const compareOptions = COMPARE_OPTIONS.filter(
+    (o) => o.value === COMPARE_OFF || o.value !== seriesId,
+  );
+
   // Overlays exclude the main series and the compare series: each id is plotted once.
   const overlayCandidates = SERIES.filter(
-    (s) => s.value !== seriesId && s.value !== compareWith,
+    (s) => s.value !== seriesId && s.value !== compareSel,
   );
   const activeOverlays = overlays
     .filter((id) => overlayCandidates.some((c) => c.value === id))
@@ -219,13 +229,13 @@ export function ECSTPane({ code }: FunctionPaneProps) {
   const params = useMemo(
     () => ({
       series_id: seriesId,
-      ...(compareWith !== COMPARE_OFF ? { compare_with: compareWith } : {}),
+      ...(compareSel !== COMPARE_OFF ? { compare_with: compareSel } : {}),
       ...(overlayKey ? { compare_series: overlayKey } : {}),
       ...(dateRange !== RANGE_DEFAULT ? { date_range: dateRange } : {}),
       ...(transform !== TRANSFORM_LEVEL ? { transform } : {}),
       ...(requestFrequency !== FREQUENCY_NATIVE ? { frequency: requestFrequency } : {}),
     }),
-    [seriesId, compareWith, overlayKey, dateRange, transform, requestFrequency],
+    [seriesId, compareSel, overlayKey, dateRange, transform, requestFrequency],
   );
 
   const { state, data, error, refetch } = useFunction<EcstPayload>({
@@ -324,14 +334,18 @@ export function ECSTPane({ code }: FunctionPaneProps) {
     [recessionsOn, recession],
   );
 
-  // Plotted values are rebased to 100 whenever more than one series shares the chart,
-  // so series in different units compare on one scale.
-  const multi = chartSeries.length > 1;
-  const normalize: "none" | "index100" = multi ? "index100" : "none";
-  const chartKey = `${seriesId}|${compareWith}|${overlayKey}`;
+  // Levels by default (exact tooltips); rebased to 100 only when the right axis would
+  // carry two or more series (see chooseNormalize). The header switch can change it.
+  const normalize = chooseNormalize(chartSeries);
+  const chartKey = `${seriesId}|${compareSel}|${overlayKey}`;
 
   const noteParts: string[] = [];
-  if (multi) noteParts.push("index 100 = first value of each series in view");
+  if (normalize === "index100") noteParts.push("index 100 = first value of each series in view");
+  const observationsTotal =
+    typeof payload.observations_total === "number" ? payload.observations_total : sortedRows.length;
+  if (observationsTotal > sortedRows.length) {
+    noteParts.push(`showing the latest ${sortedRows.length} of ${observationsTotal} observations`);
+  }
   if (compareMode === "macro_series_baseline") noteParts.push("compare: labelled baseline (not live)");
   if (compareMode === "provider_unavailable") noteParts.push("compare series unavailable: overlay omitted");
   for (const c of unavailableOverlays) {
@@ -482,8 +496,8 @@ export function ECSTPane({ code }: FunctionPaneProps) {
               />
               <SegmentedControl
                 label="COMPARE"
-                value={compareWith}
-                options={COMPARE_OPTIONS}
+                value={compareSel}
+                options={compareOptions}
                 onChange={(next) => setCompareWith(next)}
                 title="Compare with another series"
               />
@@ -580,7 +594,7 @@ export function ECSTPane({ code }: FunctionPaneProps) {
                 series={chartSeries}
                 bands={bands}
                 title={seriesName}
-                subtitle={`${sortedRows.length} observations · ${frequency}`}
+                subtitle={`${sortedRows.length} observations · unit ${unit || "not stated"} · ${frequency}`}
                 height={260}
                 normalize={normalize}
                 allowTypeSwitch

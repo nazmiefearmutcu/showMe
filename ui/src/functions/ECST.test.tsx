@@ -193,7 +193,9 @@ describe("ECST pane — compare_with control", () => {
     );
     // Legend names both series; the chart (TimeSeriesChart) discloses the 100-rebasing.
     expect(screen.getAllByText(/US real GDP/).length).toBeGreaterThan(0);
-    expect(screen.getByText(/index 100 = first value of each series in view/)).toBeInTheDocument();
+    // One compare series on the right axis keeps levels (exact tooltips); rebasing is the
+    // default only when two or more series share the right axis (review fix).
+    expect(screen.queryByText(/index 100 = first value of each series in view/)).toBeNull();
     // Both series are shown on the kit chart (replaces the hand-drawn SVG overlay).
     expect(screen.getByLabelText(/2 of 2 series shown/)).toBeInTheDocument();
   });
