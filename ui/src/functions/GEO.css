@@ -1,0 +1,109 @@
+/* GEO pane — layout only; every colour is a theme token. */
+
+.geo-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 14px;
+  margin-bottom: 10px;
+}
+
+.geo-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 120px;
+  font-size: var(--font-size-xs);
+  color: var(--text-mute);
+}
+
+.geo-field input,
+.geo-field select {
+  font: inherit;
+  font-size: var(--font-size-sm);
+  color: var(--text-primary);
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 4px 6px;
+}
+
+.geo-field--inline {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.geo-notices {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--font-size-xs);
+  color: var(--text-mute);
+  margin-bottom: 8px;
+}
+
+.geo-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.geo-tabs {
+  margin: 10px 0 6px;
+}
+
+.geo-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font-size: var(--font-size-sm);
+  color: var(--text-primary);
+}
+
+.geo-detail p {
+  margin: 4px 0 0;
+  color: var(--text-secondary);
+}
+
+.geo-row-selected {
+  background: var(--line);
+}
+
+.geo-hotspots {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.geo-sources {
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+}
+
+.geo-sources ul {
+  margin: 0 0 8px;
+  padding-left: 18px;
+}
+
+.geo-filters .btn:focus-visible,
+.geo-field input:focus-visible,
+.geo-field select:focus-visible {
+  outline: 2px solid var(--line-strong);
+  outline-offset: 1px;
+}
+
+@media (max-width: 480px) {
+  .geo-filters {
+    gap: 8px;
+  }
+  .geo-field {
+    min-width: 100%;
+  }
+}
