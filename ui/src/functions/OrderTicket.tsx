@@ -31,6 +31,8 @@ import {
 } from "@/lib/trading-store";
 import { useQuote } from "@/lib/market-data";
 import { formatPrice } from "@/lib/format";
+import { isAlpacaBrokerName } from "@/lib/equity-order-preview";
+import { EquityOrderPreview } from "./EquityOrderPreview";
 
 interface Props {
   credentialId: string;
@@ -392,6 +394,17 @@ export function OrderTicket({ credentialId, brokerName, accountLabel }: Props) {
         <div className="order-ticket__hint" data-testid="order-ticket-margin-note">
           Leverage, margin mode and reduce-only are PAPER-only. This live order is sent without them.
         </div>
+      )}
+
+      {isAlpacaBrokerName(brokerName) && (
+        <EquityOrderPreview
+          brokerName={brokerName}
+          symbol={t.symbol}
+          side={t.side}
+          orderType={t.orderType}
+          quantity={t.quantity}
+          limitPrice={t.limitPrice}
+        />
       )}
 
       <button
