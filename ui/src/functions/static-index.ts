@@ -374,6 +374,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": "Forecast Lab: ARIMA and Holt-Winters with a rolling-origin scorecard, fan chart, decomposition with anomaly flags, stationarity and serial tests, and four-way VaR."
   },
   {
+    "code": "FIIF",
+    "name": "Institutional Flows",
+    "category": "equity",
+    "description": "India FII/FPI and DII daily net flows in rupee crore from NSE (keyless): buy, sell and net per session, cumulative and rolling 5/20-session sums, built from locally stored sessions."
+  },
+  {
     "code": "FILES",
     "name": "File Manager",
     "category": "misc",
@@ -786,6 +792,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "name": "Position-level VaR / MCR",
     "category": "portfolio",
     "description": "Per-symbol marginal contribution to portfolio risk + parametric VaR decomposition."
+  },
+  {
+    "code": "QLAB",
+    "name": "Quant Lab",
+    "category": "portfolio",
+    "description": "Quant lab: label generators, factor expressions, TopK-Dropout rotation, CFA statistics, order-book slippage walk and Avellaneda-Stoikov quotes."
   },
   {
     "code": "READ",

@@ -969,6 +969,20 @@ def _function_usage(
             "inputs": ["from_mint", "to_mint", "amount", "slippage_bps"],
             "steps": ["Pass from_mint and to_mint as base58 Solana token mint addresses.", "Pass amount as a positive number of whole input tokens.", "Set slippage_bps to 10, 50, 100 or 300 (default 50).", "Read quote.out_amount, quote.min_received, quote.price_impact_pct and quote.route.", "status empty means no route was found; a quote is never invented."],
         }
+    if upper == "FIIF":
+        return {
+            "purpose": "Read India institutional flows: daily FII/FPI and DII buy, sell and net in INR crore from the NSE trading activity report, with cumulative and rolling 5- and 20-session sums built from the sessions this app has stored.",
+            "scope": "global",
+            "inputs": ["lookback"],
+            "steps": ["Choose the history window: lookback 20D, 60D, 1Y or MAX (default 60D); rolling sums always use every stored session.", "Read the latest FII/FPI, DII and combined net; a missing leg shows as a dash, never zero.", "Open Table for buy, sell and net per session, or Rolling for the 5- and 20-session sums; Export CSV saves the stored sessions with source and as-of.", "If the status says NSE is unreachable or the session is not yet published, the stored sessions still show; the history grows one session per day the app sees NSE data."],
+        }
+    if upper == "QLAB":
+        return {
+            "purpose": "Run one quant research tool selected by mode: labels, factor, topk, cfa, book, avs.",
+            "scope": "Research output only. Nothing places an order. Missing data is null with a named status.",
+            "inputs": ["mode (labels|factor|topk|cfa|book|avs)", "symbol (labels, cfa, book)", "universe (comma-separated, max 15; factor, topk)", "expression (factor, topk score; whitelisted: ts_mean, ts_std, delay, delta, ts_max, ts_min, ts_corr, rank, zscore, abs, log, sign over open/high/low/close/volume)", "processors (factor; zscore, winsorize, rank, tanh, fillna)", "ic_horizon (factor; 0 disables)", "label_method (labels; triple_barrier|fixed_horizon|trend_scanning)", "horizon (labels, bars)", "k, n_drop, rebalance_every (topk)", "analysis (cfa; trend|bootstrap_mean|t_test|permutation|sample_size)", "sigma, margin, confidence (cfa sample_size)", "side, size (book; buy|sell, base units)", "mid, inventory, gamma, sigma, time_left (avs)"],
+            "steps": ["labels: fetch closes via yfinance, build labels with purge_bars = horizon, return labels, dates, class shares and warnings", "factor: validate expression, fetch each symbol, evaluate over the panel, apply processors, return latest ranked scores", "topk: rank universe on expression, run TopK-Dropout, return equity, turnover, holdings and summary", "cfa: trend, bootstrap, t-test or permutation on real closes; sample_size needs no provider", "book: fetch Binance keyless L2 depth and walk the ladder for the size", "avs: pure Avellaneda-Stoikov model from the inputs"],
+        }
     if upper == "GEO":
         return {
             "purpose": "Geopolitical events on a world map: GDELT headlines by country, GDELT places with coordinates and optional ACLED conflict events, with country hotspots.",

@@ -306,6 +306,12 @@ const WLTPane = lazy(() => import("./WLT").then((m) => ({ default: m.WLTPane }))
 // Fincept parity
 const SWQPane = lazy(() => import("./SWQ").then((m) => ({ default: m.SWQPane })));
 
+// Fincept parity
+const FIIFPane = lazy(() => import("./FIIF").then((m) => ({ default: m.FIIFPane })));
+
+// Fincept parity
+const QLABPane = lazy(() => import("./QLAB").then((m) => ({ default: m.QLABPane })));
+
 const PANES: Record<string, PaneComponent> = {
   AGENT: AGENTPane,
   ANR: ANRPane,
@@ -510,6 +516,8 @@ const PANES: Record<string, PaneComponent> = {
   SUPH: SUPHPane,
   WLT: WLTPane,
   SWQ: SWQPane,
+  FIIF: FIIFPane,
+  QLAB: QLABPane,
 };
 
 const NATIVE_FUNCTION_ENTRIES: FunctionEntry[] = [
