@@ -32,7 +32,8 @@ import httpx
 from showme.engine.data_sources.macro import govdata_adapter as gd
 
 USER_AGENT = "showme-terminal/1.0"
-TIMEOUT_S = 15.0
+# Under the server's 14 s function limit, so a slow endpoint fails with its own reason.
+TIMEOUT_S = 10.0
 
 EM_KLINE = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
 EM_QUOTE = "https://push2.eastmoney.com/api/qt/stock/get"
