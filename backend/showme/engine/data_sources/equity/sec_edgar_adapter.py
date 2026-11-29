@@ -128,6 +128,29 @@ class SECEdgarAdapter(BaseDataSource):
         r.raise_for_status()
         return r.json()
 
+    @throttle(rps=8.0)
+    async def _get_text(self, url: str) -> str:
+        """Plain-text EDGAR GET (Archives documents). Shares the 8 rps budget with JSON."""
+        client = await self._client_()
+        r = await client.get(url)
+        r.raise_for_status()
+        return r.text
+
+    async def form4_xml(self, cik: str, accession: str, primary_document: str) -> str:
+        """Raw Form 4 ownership XML for one filing.
+
+        The index's ``primaryDocument`` is often the XSL-rendered view
+        (``xslF345X03/wk-form4.xml``); the raw document is its basename inside the
+        accession folder, so only the basename is requested.
+        """
+        acc = (accession or "").replace("-", "")
+        name = (primary_document or "").split("/")[-1]
+        if not acc or not name.lower().endswith(".xml"):
+            raise DataSourceError(f"no Form 4 XML document for accession {accession!r}")
+        return await self._get_text(
+            f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{acc}/{name}"
+        )
+
     async def cik_for(self, ticker: str) -> str | None:
         table = await self._load_cik_table()
         return table.get(ticker.upper())

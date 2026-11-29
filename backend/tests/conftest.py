@@ -22,6 +22,8 @@ import pytest
 _TEST_HOME = tempfile.mkdtemp(prefix="showme-test-home-")
 os.environ["SHOWME_HOME"] = _TEST_HOME
 os.environ.setdefault("SHOWME_DISABLE_BOTS", "1")
+# Tests never spawn the awareness-markets service from a local virtualenv.
+os.environ.setdefault("SHOWME_AWARENESS_AUTOSTART", "0")
 # The in-memory credential backend is plaintext and needs this explicit opt-in
 # (SEC-6). Tests only; test_credential_plaintext_guard.py clears it itself.
 os.environ.setdefault("SHOWME_ALLOW_PLAINTEXT_VAULT", "1")
