@@ -13,6 +13,7 @@ import { CryptoTopTile } from "./CryptoTopTile";
 import { PredictionStripTile } from "./PredictionTiles";
 import { VideoStreamTile } from "./VideoStreamTile";
 import { ScraperTile } from "./ScraperTile";
+import { NotesRecentTile, RecentFilesTile } from "./RecentTiles";
 import { ApprovalQueueTile, KillSwitchTile, WorkingOrdersTile } from "./TradeDeskTiles";
 
 export function renderHomeWidget(kind: string): ReactNode | undefined {
@@ -51,6 +52,10 @@ export function renderHomeWidget(kind: string): ReactNode | undefined {
       return <WorkingOrdersTile />;
     case "kill-switch":
       return <KillSwitchTile />;
+    case "notes-recent":
+      return <NotesRecentTile />;
+    case "recent-files":
+      return <RecentFilesTile />;
     default:
       return undefined;
   }

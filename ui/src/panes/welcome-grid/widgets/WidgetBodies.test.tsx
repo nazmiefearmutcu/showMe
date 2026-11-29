@@ -97,6 +97,8 @@ describe("renderHomeWidget", () => {
   it("returns a body for every finished kind", () => {
     expect(renderHomeWidget("ticker-strip")).not.toBeUndefined();
     expect(renderHomeWidget("status-clock")).not.toBeUndefined();
+    expect(renderHomeWidget("notes-recent")).not.toBeUndefined();
+    expect(renderHomeWidget("recent-files")).not.toBeUndefined();
   });
 });
 
