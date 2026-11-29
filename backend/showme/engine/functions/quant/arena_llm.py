@@ -38,12 +38,19 @@ RULES = (
     "You are one agent in a paper-trading competition. No real orders are placed. "
     "Each round you receive a market snapshot and your current paper book. "
     "Reply with ONLY a JSON object of this exact shape and nothing else: "
-    '{"targets":[{"symbol":"<SYMBOL FROM THE SNAPSHOT>","weight":<number between -1 and 1>}],'
+    '{"actions":[{"symbol":"<SYMBOL FROM THE SNAPSHOT>","action":"hold"|"buy"|"sell",'
+    '"size":<number from 0 to 1, required for buy and sell>,"stop":<positive price or null>}],'
     '"rationale":"<one or two sentences>"}. '
-    "weight is the target position as a fraction of your current paper equity; "
-    "positive is long, negative is short, 0 or omitted symbols mean flat. "
-    "The absolute weights must sum to at most 1. An empty targets list means move to cash."
+    "buy sets your long exposure in that symbol to size, a fraction of your current paper equity; "
+    "sell sets short exposure to size; hold keeps the current position unchanged. "
+    "stop is an optional protective exit price for that position: if the next hourly close is at or "
+    "beyond it, the paper position is closed at the stop level. Omitted symbols are hold. "
+    "The sizes of all actions must sum to at most 1 in absolute value, counting held positions you hold. "
+    "An empty actions list means hold everything."
 )
+
+ACTION_NAMES = ("hold", "buy", "sell")
+MAX_SIZE = 1.0
 
 
 class LlmCallError(RuntimeError):
@@ -63,6 +70,12 @@ class Decision:
     targets: dict[str, float] = field(default_factory=dict)
     rationale: str = ""
     error: str | None = None
+    # Action form only: symbols the agent chose to hold, protective stop prices by symbol,
+    # and each symbol's validated action (action, size, stop) as the agent sent it.
+    holds: set[str] = field(default_factory=set)
+    stops: dict[str, float] = field(default_factory=dict)
+    actions: dict[str, dict[str, Any]] = field(default_factory=dict)
+    form: str = "targets"
 
 
 def api_key_for(provider: str) -> str | None:
@@ -182,6 +195,107 @@ def parse_targets(text: str, allowed: Iterable[str]) -> Decision:
 
     rationale = str(obj.get("rationale") or "").strip()[:MAX_RATIONALE_CHARS]
     return Decision(ok=True, targets={k: v for k, v in targets.items() if v != 0.0}, rationale=rationale)
+
+
+def _action_size(raw: Any, symbol: str) -> float:
+    if raw is None or raw == "":
+        raise ValueError(f"size for '{symbol}' must be above 0 and at most 1")
+    try:
+        size = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"size for '{symbol}' is not a number") from exc
+    if not math.isfinite(size) or size <= 0.0 or size > MAX_SIZE:
+        raise ValueError(f"size for '{symbol}' must be above 0 and at most 1")
+    return size
+
+
+def _action_stop(raw: Any, symbol: str) -> float | None:
+    if raw is None or raw == "":
+        return None
+    try:
+        stop = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"stop for '{symbol}' is not a number") from exc
+    if not math.isfinite(stop) or stop <= 0.0:
+        raise ValueError(f"stop for '{symbol}' must be a positive price")
+    return stop
+
+
+def parse_decision(text: str, allowed: Iterable[str]) -> Decision:
+    """Validate a model reply into a per-round decision. Never raises.
+
+    Two forms are accepted. The action form ``{"actions": [...]}`` carries, per symbol,
+    ``action`` (hold, buy or sell), ``size`` (a fraction of equity above 0 and at most 1,
+    needed for buy and sell) and an optional ``stop`` price. buy means long exposure
+    ``size``, sell means short exposure ``size``, hold keeps the position. The legacy
+    ``{"targets": [...]}`` form is parsed by :func:`parse_targets` and is still accepted.
+    """
+    allowed_list = [str(s).strip().upper() for s in allowed]
+    allowed_set = set(allowed_list)
+    raw = _FENCE.sub("", (text or "").strip()).strip()
+    start, end = raw.find("{"), raw.rfind("}")
+    if start < 0 or end <= start:
+        return Decision(ok=False, error="reply contains no JSON object", form="actions")
+    try:
+        obj = json.loads(raw[start : end + 1])
+    except json.JSONDecodeError:
+        return Decision(ok=False, error="reply JSON does not parse", form="actions")
+    if not isinstance(obj, dict):
+        return Decision(ok=False, error="reply must be a JSON object", form="actions")
+    if "actions" not in obj:
+        if isinstance(obj.get("targets"), list):
+            return parse_targets(text, allowed_list)
+        return Decision(ok=False, error="reply must contain an actions list", form="actions")
+    if not isinstance(obj["actions"], list):
+        return Decision(ok=False, error="actions must be a list", form="actions")
+
+    rationale = str(obj.get("rationale") or "").strip()[:MAX_RATIONALE_CHARS]
+    targets: dict[str, float] = {}
+    holds: set[str] = set()
+    stops: dict[str, float] = {}
+    actions: dict[str, dict[str, Any]] = {}
+    seen: set[str] = set()
+    for item in obj["actions"]:
+        if not isinstance(item, dict):
+            return Decision(ok=False, error="each action must be an object", form="actions")
+        symbol = str(item.get("symbol", "")).strip().upper()
+        if symbol not in allowed_set:
+            return Decision(ok=False, error=f"symbol '{symbol or '?'}' is not in the competition", form="actions")
+        if symbol in seen:
+            return Decision(ok=False, error=f"symbol '{symbol}' appears twice", form="actions")
+        seen.add(symbol)
+        action = str(item.get("action") or "").strip().lower()
+        if action not in ACTION_NAMES:
+            return Decision(
+                ok=False, error=f"action for '{symbol}' must be hold, buy or sell", form="actions"
+            )
+        try:
+            stop = _action_stop(item.get("stop"), symbol)
+            if action == "hold":
+                entry: dict[str, Any] = {"action": "hold", "size": None, "stop": stop}
+                holds.add(symbol)
+            else:
+                size = _action_size(item.get("size"), symbol)
+                signed = size if action == "buy" else -size
+                targets[symbol] = signed
+                entry = {"action": action, "size": size, "stop": stop}
+        except ValueError as exc:
+            return Decision(ok=False, error=str(exc), form="actions")
+        if stop is not None:
+            stops[symbol] = stop
+        actions[symbol] = entry
+
+    if sum(abs(w) for w in targets.values()) > 1.0 + 1e-9:
+        return Decision(ok=False, error="absolute sizes sum above 1", form="actions")
+    return Decision(
+        ok=True,
+        targets=targets,
+        rationale=rationale,
+        holds=holds,
+        stops=stops,
+        actions=actions,
+        form="actions",
+    )
 
 
 LlmCaller = Callable[[str, str, str, str], Awaitable[LlmReply]]

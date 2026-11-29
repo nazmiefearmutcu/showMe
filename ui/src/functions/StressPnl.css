@@ -1,0 +1,45 @@
+.stress-shock-table-wrap {
+  margin-top: 12px;
+  overflow-x: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+}
+
+.stress-shock-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.stress-shock-table th,
+.stress-shock-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  text-align: left;
+  vertical-align: top;
+}
+
+.stress-shock-table thead th {
+  color: var(--text-mute);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.stress-shock-table th.num,
+.stress-shock-table td.num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.stress-shock-table tbody th {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.stress-shock-table .stress-shock-source {
+  min-width: 220px;
+  color: var(--text-mute);
+  font-size: 11px;
+}

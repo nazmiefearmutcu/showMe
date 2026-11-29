@@ -22,9 +22,11 @@ import pandas as pd
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import Instrument
 from showme.engine.functions.portfolio.fact import _DEFAULT_UNIVERSE, _as_list
+from showme.engine.functions.quant import arena_llm
 from showme.engine.services import factor_data as fd
 from showme.engine.services import factor_lab as fl
 from showme.engine.services import factor_mining as fm
+from showme.engine.services import llm_pricing
 
 LOG = logging.getLogger("showme.functions.factm")
 
@@ -92,19 +94,27 @@ _METHODOLOGY = (
     "low, close, volume, returns; arithmetic; rank, zscore, delay, delta, ts_mean, ts_std, ts_min, "
     "ts_max, ts_rank, corr, log, abs, sign). Each candidate that parses is evaluated on daily bars for "
     "the universe. Its per-date cross-sectional Pearson IC against the forward return over the horizon "
-    "is measured on a train window (the first 60% of dates). The top candidates by absolute train IC "
-    "are reported with their IC on a held-out window that starts one horizon after the train window "
-    "ends. Every candidate's test IC is shown; selection used the train window only. Expressions that "
+    "is scored on purged, embargoed folds (purged_kfold): each fold's held-out block is scored, and its "
+    "training dates exclude the block, one horizon before it and one horizon after it. A candidate is "
+    "accepted only if it passes every gate on the held-out folds: enough held-out dates; a held-out mean "
+    "IC whose size exceeds the 95th percentile of the same statistic after shuffling the signal's dates "
+    "(the null baseline); a majority of held-out folds with the same IC sign; and the same sign for train "
+    "and held-out IC. Accepted candidates are listed; the top ones by absolute train IC are carried "
+    "forward. Rejected candidates are listed separately with the gate each one failed. Expressions that "
     "fail to parse are listed with the error and are not evaluated. Results are modeled estimates on "
     "one universe and date range, not a backtest and not a recommendation."
 )
 
 _FIELD_DICTIONARY = {
-    "candidates": "Every proposal in the order the model gave it, with parse status and errors.",
-    "train": "IC summary on the train window: mean, ICIR, t-stat, p-value and the sample count.",
-    "test": "The same summary on the held-out window, after an embargo of one horizon.",
+    "candidates": "Accepted candidates: every gate passed on the held-out folds. Rejected ones are in `rejected`.",
+    "rejected": "Candidates that failed a gate or did not parse or evaluate, with the failed gate names.",
+    "gates": "Each gate with its value and threshold: sample_size, null_baseline, fold_consistency, train_oos_sign.",
+    "train": "Pooled IC on the purged training dates: mean, ICIR, t-stat, p-value and the sample count.",
+    "test": "Pooled IC on the held-out folds, after the purge and embargo of one horizon.",
     "decay": "Held-out mean IC minus train mean IC. A large negative value means the signal faded out of sample.",
-    "selected": "Top candidates by absolute train IC, the only ones carried forward to the held-out check.",
+    "null_baseline": "The shuffled-date null: quantile, draws requested and draws used.",
+    "selected": "Top accepted candidates by absolute train IC, the only ones carried forward.",
+    "cost_estimate": "Estimated tokens and USD cost of the one model request, before any request is sent.",
     "tokens_in": "Input tokens the provider reported for this one proposal request.",
 }
 
@@ -119,6 +129,7 @@ def _payload(
     candidates_requested: int | None = None,
     top_k: int | None = None,
     llm: dict[str, Any] | None = None,
+    cost_estimate: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Every must-have key present; nothing estimated. Empty lists mean nothing was measured."""
     return {
@@ -132,13 +143,24 @@ def _payload(
         "candidates_requested": candidates_requested,
         "top_k": top_k,
         "llm": llm or {"provider": None, "model": None, "tokens_in": None, "tokens_out": None},
+        "cost_estimate": cost_estimate,
         "windows": None,
         "candidates": [],
+        "rejected": [],
+        "null_baseline": None,
         "selected": [],
         "methodology": _METHODOLOGY,
         "field_dictionary": _FIELD_DICTIONARY,
         "next_actions": next_actions,
     }
+
+
+def _as_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value == 1
+    return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _as_int(value: Any, default: int) -> int | None:
@@ -212,6 +234,40 @@ class FactorMiningFunction(BaseFunction):
                 warnings=["Factor mining was not run: no LLM is configured. No data was sent."],
             )
 
+        # The cost is shown before any request: without an explicit confirm_cost the
+        # handler returns the estimate and calls neither the model nor the data provider.
+        system, user = fm.build_prompt(candidates, symbols, horizon)
+        estimate = llm_pricing.estimate_cost(
+            target.provider,
+            target.model,
+            input_text=system + user,
+            output_tokens_max=arena_llm.MAX_OUTPUT_TOKENS,
+        ).as_dict()
+        if not _as_bool(params.get("confirm_cost")):
+            if estimate["price_known"]:
+                cost_text = f"about ${estimate['estimated_usd']:.4f} (upper bound, {estimate['price_vintage']})"
+            else:
+                cost_text = "not priced: this model is not in the price table, so only tokens are estimated"
+            return self._result(
+                _payload(
+                    "cost_confirmation_required",
+                    (
+                        f"One model request will be sent to {target.provider}:{target.model}, "
+                        f"estimated {estimate['input_tokens_est']} input tokens and up to "
+                        f"{estimate['output_tokens_max']} output tokens, cost {cost_text}. "
+                        "No market data or prompt has been sent yet."
+                    ),
+                    ["Confirm the estimated cost to run factor mining."],
+                    symbols=list(symbols),
+                    candidates_requested=candidates,
+                    top_k=top_k,
+                    llm={"provider": target.provider, "model": f"{target.provider}:{target.model}",
+                         "tokens_in": None, "tokens_out": None},
+                    cost_estimate=estimate,
+                ),
+                warnings=["Factor mining is waiting for cost confirmation. Nothing was sent."],
+            )
+
         bars = await fd.fetch_bars(self.deps, symbols, days)
         closes = fd.close_series(bars)
         usable = [s for s in symbols if s in closes and len(closes[s]) >= _MIN_HISTORY_ROWS]
@@ -260,12 +316,18 @@ class FactorMiningFunction(BaseFunction):
         warnings: list[str] = []
         if dropped:
             warnings.append(f"Symbols without enough price history were dropped: {', '.join(dropped)}.")
-        invalid = [c for c in result["candidates"] if c["parse_status"] != "ok"]
+        all_rows = [*result["candidates"], *result["rejected"]]
+        invalid = [c for c in all_rows if c["parse_status"] != "ok"]
         if invalid:
-            warnings.append(f"{len(invalid)} candidate(s) did not parse and were not evaluated.")
+            warnings.append(f"{len(invalid)} candidate(s) did not parse or evaluate and were not scored.")
+        gate_rejected = [c for c in result["rejected"] if c["parse_status"] == "ok" and c["failed_gates"]]
+        if gate_rejected:
+            warnings.append(f"{len(gate_rejected)} candidate(s) failed a held-out gate and were rejected.")
 
         if status == "ok":
             next_actions = ["Compare the held-out IC with the train IC before relying on any selected expression."]
+        elif status == "no_candidate_passed":
+            next_actions = ["No candidate passed every gate. Try more candidates or a longer lookback, then run again."]
         elif status == "llm_error":
             next_actions = ["Check the provider key and model in Preferences, then run mining again."]
         else:
@@ -280,19 +342,24 @@ class FactorMiningFunction(BaseFunction):
             candidates_requested=candidates,
             top_k=top_k,
             llm=llm_info,
+            cost_estimate=estimate,
         )
         payload.update({
-            "data_mode": "modeled" if status in ("ok", "no_valid_candidates") else "unavailable",
+            "data_mode": "modeled" if status in ("ok", "no_candidate_passed", "no_valid_candidates") else "unavailable",
             "as_of": as_of,
             "horizon_days": horizon,
             "windows": result["windows"],
             "candidates": result["candidates"],
+            "rejected": result["rejected"],
+            "null_baseline": result["null_baseline"],
             "selected": result["selected"],
             "summary": {
                 "universe": len(usable),
-                "proposed": len(result["candidates"]),
-                "parsed": sum(1 for c in result["candidates"] if c["parse_status"] == "ok"),
-                "evaluated": sum(1 for c in result["candidates"] if c["train"] is not None),
+                "proposed": len(all_rows),
+                "parsed": sum(1 for c in all_rows if c["parse_status"] == "ok"),
+                "evaluated": sum(1 for c in all_rows if c["train"] is not None),
+                "accepted": len(result["candidates"]),
+                "rejected": len(result["rejected"]),
                 "selected": len(result["selected"]),
                 "as_of": as_of,
                 "lookback_calendar_days": days,

@@ -52,6 +52,8 @@ class StressScenario:
     sector_shocks: dict[str, float] = field(default_factory=dict)
     symbol_shocks: dict[str, float] = field(default_factory=dict)
     factor_shocks: dict[str, float] = field(default_factory=dict)
+    # Period or rationale for the hand-set shocks. Every scenario must carry one.
+    source: str = ""
 
 
 # ─────────────────────────────────────────────────────────────────
@@ -64,6 +66,7 @@ SCENARIOS: dict[str, StressScenario] = {
     "GFC_2008": StressScenario(
         name="GFC 2008",
         description="Global Financial Crisis — Sep 2008 to Mar 2009.",
+        source="Window Sep 15 2008 to Mar 9 2009 (bond funds use the measured window); equity and sector shocks hand-set to that drawdown's magnitude.",
         horizon_days=180,
         asset_class_shocks={
             "EQUITY": -0.55, "ETF": -0.50, "CRYPTO": -0.65,
@@ -81,6 +84,7 @@ SCENARIOS: dict[str, StressScenario] = {
     "COVID_2020": StressScenario(
         name="COVID Crash 2020",
         description="Feb 19 - Mar 23 2020 pandemic crash.",
+        source="Window Feb 19 to Mar 23 2020 (bond funds use the measured window); equity and sector shocks hand-set to that drawdown's magnitude.",
         horizon_days=33,
         asset_class_shocks={
             "EQUITY": -0.34, "ETF": -0.32, "CRYPTO": -0.55,
@@ -98,6 +102,7 @@ SCENARIOS: dict[str, StressScenario] = {
     "CHINA_2015": StressScenario(
         name="China Devaluation 2015",
         description="Aug 11 2015 RMB devaluation + EM equity sell-off.",
+        source="Aug 11 2015 RMB devaluation and EM sell-off window; hand-set magnitudes, not a replay of returns.",
         horizon_days=30,
         asset_class_shocks={
             "EQUITY": -0.12, "ETF": -0.12, "CRYPTO": -0.20,
@@ -115,6 +120,7 @@ SCENARIOS: dict[str, StressScenario] = {
     "RATE_SHOCK_300BP": StressScenario(
         name="Rate Shock +300bp",
         description="Parallel +300bp shift on US Treasury curve over 6 months.",
+        source="Hypothetical parallel +300bp move over 6 months; hand-set rate-sensitivity assumptions.",
         horizon_days=180,
         asset_class_shocks={
             "EQUITY": -0.18, "ETF": -0.16, "BOND": -0.20,
@@ -130,6 +136,7 @@ SCENARIOS: dict[str, StressScenario] = {
     "TECH_BUST_2022": StressScenario(
         name="Tech Bust 2022",
         description="Nasdaq -33%, growth-quality factor crash.",
+        source="Calibrated to the 2022 Nasdaq drawdown of about a third; hand-set growth-factor assumptions.",
         horizon_days=300,
         asset_class_shocks={
             "EQUITY": -0.20, "ETF": -0.20, "CRYPTO": -0.65,
@@ -147,6 +154,7 @@ SCENARIOS: dict[str, StressScenario] = {
     "USD_STRENGTH": StressScenario(
         name="USD Spike +15%",
         description="Trade-weighted USD index rallies 15% (e.g. EM crisis trigger).",
+        source="Hypothetical +15% trade-weighted USD move; hand-set FX pass-through assumptions.",
         horizon_days=90,
         asset_class_shocks={
             "EQUITY": -0.08, "ETF": -0.08, "CRYPTO": -0.15,
@@ -157,6 +165,7 @@ SCENARIOS: dict[str, StressScenario] = {
     "OIL_SPIKE": StressScenario(
         name="Oil +60%",
         description="Brent rallies $60+ (geopolitical squeeze).",
+        source="Hypothetical Brent move of +60% (geopolitical squeeze); hand-set commodity pass-through.",
         horizon_days=60,
         asset_class_shocks={
             "COMMODITY": +0.25, "EQUITY": -0.07,
@@ -171,6 +180,7 @@ SCENARIOS: dict[str, StressScenario] = {
     "CRYPTO_WINTER": StressScenario(
         name="Crypto Winter",
         description="BTC -75%, broader alt drawdown >85%.",
+        source="Hypothetical BTC -75% drawdown with deeper alt shocks; symbol shocks hand-set.",
         horizon_days=365,
         asset_class_shocks={
             "CRYPTO": -0.75, "EQUITY": -0.05,
@@ -181,13 +191,135 @@ SCENARIOS: dict[str, StressScenario] = {
             "BTC-USD": -0.75, "ETH-USD": -0.82, "SOL-USD": -0.92,
         },
     ),
+    "DOTCOM_2000": StressScenario(
+        name="Dot-com Bust 2000-2002",
+        description="Mar 2000 to Oct 2002 tech bubble unwind and recession.",
+        horizon_days=900,
+        asset_class_shocks={
+            "EQUITY": -0.45, "ETF": -0.42, "CRYPTO": -0.60,
+            "COMMODITY": -0.10, "BOND": +0.10, "FX": -0.05,
+            "FUND": -0.35, "DERIVATIVE": -0.35,
+        },
+        sector_shocks={
+            "Information Technology": -0.70, "Communication Services": -0.65,
+            "Consumer Discretionary": -0.40, "Industrials": -0.35,
+            "Financials": -0.35, "Materials": -0.25, "Health Care": -0.20,
+            "Energy": -0.15, "Utilities": -0.30, "Consumer Staples": -0.10,
+            "Real Estate": +0.05,
+        },
+        source="Mar 2000 to Oct 2002 (S&P 500 roughly -49%, Nasdaq Composite roughly -78% peak to trough); hand-set to those magnitudes. REITs rose over the window, hence the positive real estate row.",
+    ),
+    "STAGFLATION": StressScenario(
+        name="Stagflation",
+        description="Supply-shock inflation with recession: real equity drawdown, rising yields, commodity gains.",
+        horizon_days=365,
+        asset_class_shocks={
+            "EQUITY": -0.25, "ETF": -0.25, "CRYPTO": -0.40,
+            "COMMODITY": +0.20, "BOND": -0.12, "FX": -0.05,
+            "FUND": -0.20, "DERIVATIVE": -0.20,
+        },
+        sector_shocks={
+            "Energy": +0.25, "Materials": +0.10,
+            "Consumer Staples": -0.05, "Health Care": -0.10,
+            "Utilities": -0.15, "Industrials": -0.20,
+            "Financials": -0.25, "Real Estate": -0.25,
+            "Communication Services": -0.25, "Consumer Discretionary": -0.35,
+            "Information Technology": -0.30,
+        },
+        source="1973-74 style oil-shock episode (equity drawdown near -40% in real terms); hand-set to a milder nominal equivalent. Assumption, not a replay.",
+    ),
+    "RISK_OFF": StressScenario(
+        name="Risk-off Flight to Quality",
+        description="Broad de-risking: equities and credit sold, government bonds and safe-haven currencies bid.",
+        horizon_days=60,
+        asset_class_shocks={
+            "EQUITY": -0.25, "ETF": -0.22, "CRYPTO": -0.45,
+            "COMMODITY": -0.15, "BOND": +0.08, "FX": +0.05,
+            "FUND": -0.18, "DERIVATIVE": -0.20,
+        },
+        sector_shocks={
+            "Financials": -0.35, "Energy": -0.30, "Real Estate": -0.25,
+            "Materials": -0.25, "Consumer Discretionary": -0.25,
+            "Industrials": -0.25, "Information Technology": -0.20,
+            "Communication Services": -0.20, "Utilities": -0.12,
+            "Health Care": -0.10, "Consumer Staples": -0.05,
+        },
+        source="Generic two-month risk-off episode (Aug 2011 or Feb-Mar 2020 type); hand-set assumption for a dated shock, not a replay.",
+    ),
+    "EM_CRISIS": StressScenario(
+        name="Emerging-Markets Crisis",
+        description="Emerging-market currency and equity collapse with capital outflows and commodity-exporter stress.",
+        horizon_days=180,
+        asset_class_shocks={
+            "EQUITY": -0.30, "ETF": -0.28, "CRYPTO": -0.50,
+            "COMMODITY": -0.25, "BOND": -0.10, "FX": -0.20,
+            "FUND": -0.25, "DERIVATIVE": -0.30,
+        },
+        sector_shocks={
+            "Materials": -0.35, "Financials": -0.35, "Energy": -0.30,
+            "Consumer Discretionary": -0.30, "Industrials": -0.25,
+            "Information Technology": -0.25, "Real Estate": -0.25,
+            "Communication Services": -0.20, "Utilities": -0.15,
+            "Health Care": -0.10, "Consumer Staples": -0.10,
+        },
+        source="Assumption modelled on the 1997-98 Asia and Russia episodes and the 2018 EM sell-off (EM equity drawdowns in the tens of percent); hand-set midpoint, not a replay.",
+    ),
+    "MILD_RECESSION": StressScenario(
+        name="Mild Recession",
+        description="Shallow recession with a roughly 15% equity drawdown and cyclical sectors leading the decline.",
+        horizon_days=365,
+        asset_class_shocks={
+            "EQUITY": -0.15, "ETF": -0.14, "CRYPTO": -0.35,
+            "COMMODITY": -0.15, "BOND": +0.05, "FX": -0.03,
+            "FUND": -0.12, "DERIVATIVE": -0.12,
+        },
+        sector_shocks={
+            "Consumer Discretionary": -0.20, "Financials": -0.18,
+            "Industrials": -0.17, "Materials": -0.15, "Energy": -0.15,
+            "Information Technology": -0.15, "Real Estate": -0.15,
+            "Communication Services": -0.13, "Utilities": -0.05,
+            "Health Care": -0.05, "Consumer Staples": -0.03,
+        },
+        source="Assumption: a roughly -15% equity peak-to-trough move typical of a shallow recession (1990-91 or 2001 magnitude range); hand-set.",
+    ),
+    "STRONG_RALLY": StressScenario(
+        name="Strong Rally",
+        description="Upside case: a roughly 25% equity year led by growth and cyclical sectors.",
+        horizon_days=365,
+        asset_class_shocks={
+            "EQUITY": +0.25, "ETF": +0.23, "CRYPTO": +0.50,
+            "COMMODITY": +0.10, "BOND": -0.03, "FX": -0.02,
+            "FUND": +0.20, "DERIVATIVE": +0.20,
+        },
+        sector_shocks={
+            "Information Technology": +0.35, "Consumer Discretionary": +0.30,
+            "Communication Services": +0.28, "Financials": +0.25,
+            "Industrials": +0.22, "Materials": +0.18, "Real Estate": +0.18,
+            "Energy": +0.10, "Health Care": +0.12, "Consumer Staples": +0.08,
+            "Utilities": +0.05,
+        },
+        source="Assumption: upside case for a strong bull year of about +25% in equities; hand-set, positive-shock case with no historical window.",
+    ),
 }
+
+
+def scenario_shock_table(scenario: StressScenario) -> dict[str, Any]:
+    """The hand-set shock values of a scenario, by bucket, for display beside results.
+
+    Each bucket maps to the decimal shock the engine applies (a measured bond window
+    is not in this table; it is reported per position by ``apply_scenario``).
+    """
+    return {
+        "asset_class": dict(scenario.asset_class_shocks),
+        "sector": dict(scenario.sector_shocks),
+        "symbol": dict(scenario.symbol_shocks),
+    }
 
 
 def list_scenarios() -> list[dict[str, Any]]:
     return [
         {"key": k, "name": s.name, "description": s.description,
-         "horizon_days": s.horizon_days}
+         "horizon_days": s.horizon_days, "source": s.source}
         for k, s in SCENARIOS.items()
     ]
 
@@ -437,6 +569,8 @@ def compare_scenarios(
         out.append({
             "key": k, "name": sc.name,
             "horizon_days": sc.horizon_days,
+            "source": sc.source,
+            "shocks": scenario_shock_table(sc),
             "total_pnl": r["total_pnl"],
             "total_return_pct": r["total_return_pct"],
             "unpriced_positions": r["unpriced_positions"],

@@ -1,19 +1,32 @@
-"""LLM-proposed factor expressions, screened on a train window and re-tested out of sample.
+"""LLM-proposed factor expressions, screened by purged walk-forward folds and null-baseline gates.
 
 The model proposes candidate expressions in the factor_expr grammar as JSON.
 Each candidate is parsed first; one that does not parse is listed with its
 error and never evaluated. A parsed candidate is evaluated on the bars and its
-per-date cross-sectional IC is measured on a train window. The top candidates by
-absolute train IC are then reported with their held-out test IC. Every
-candidate's test IC is shown so the selection is visible, but selection itself
-uses the train window only.
+per-date cross-sectional IC is measured on purged, embargoed folds
+(``purged_kfold.purged_kfold_splits``): for each fold the held-out block is
+scored, and the training bars of that fold are never allowed to overlap the
+held-out block, its label horizon, or the embargo after it.
 
-Windows: the sample is split at TRAIN_FRACTION of the dates. Train samples stop
-one horizon before the split and test samples start at it, so no forward return
-used for training overlaps the test window (an embargo of one horizon).
+A candidate is accepted only when it passes every gate on the held-out folds:
+
+* sample_size: enough non-overlapping held-out dates in total.
+* null_baseline: the absolute held-out mean IC exceeds the 95th percentile of the
+  absolute mean IC obtained when the candidate's signal dates are shuffled
+  against the forward returns (the null distribution of "no timing skill").
+* fold_consistency: a majority of held-out folds carry the same IC sign as the
+  pooled held-out IC.
+* train_oos_sign: the training IC and the held-out IC have the same non-zero sign.
+
+Only accepted candidates are listed as candidates; the top ``top_k`` of them by
+absolute training IC are carried forward. Rejected candidates are kept in a
+separate list that names the gate each one failed. Selection uses training IC
+only; the held-out gates decide acceptance, so the held-out numbers are never
+used to rank.
 
 The LLM is injected as a callable so tests never touch the network. Nothing in
-this module invents a number: a candidate without enough dates reports None.
+this module invents a number: a statistic without enough data is None, and a
+gate that cannot be evaluated fails and says why.
 """
 
 from __future__ import annotations
@@ -24,11 +37,12 @@ import re
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Mapping
 
+import numpy as np
 import pandas as pd
 
 from showme.engine.services import factor_expr as fx
 from showme.engine.services import factor_lab as fl
-from showme.engine.services.factor_data import score_block
+from showme.engine.services.purged_kfold import PurgedFold, assert_no_leakage, purged_kfold_splits
 
 LOG = logging.getLogger("showme.factor_mining")
 
@@ -38,9 +52,24 @@ MAX_CANDIDATES = 10
 DEFAULT_CANDIDATES = 6
 MAX_TOP_K = 5
 DEFAULT_TOP_K = 3
-TRAIN_FRACTION = 0.6
+DEFAULT_FOLDS = 4
+MIN_FOLDS = 2
+MAX_FOLDS = 6
 MIN_SAMPLES_PER_WINDOW = 4
 MAX_RATIONALE_CHARS = 300
+NULL_DRAWS = 50
+MIN_NULL_DRAWS = 10
+NULL_QUANTILE = 0.95
+NULL_SEED = 0
+
+GATE_LABELS: dict[str, str] = {
+    "parse": "Expression parses in the grammar",
+    "evaluation": "Expression evaluates on this universe",
+    "sample_size": "Enough held-out dates",
+    "null_baseline": "Beats the shuffled-date null",
+    "fold_consistency": "Majority of held-out folds agree",
+    "train_oos_sign": "Train and held-out IC share a sign",
+}
 
 
 @dataclass(frozen=True)
@@ -122,12 +151,14 @@ def parse_candidates(text: str, limit: int) -> tuple[list[dict[str, str]], str |
 
 
 def split_windows(index: pd.Index, horizon: int) -> tuple[pd.Index, pd.Index] | None:
-    """Non-overlapping train and test sample dates with an embargo of one horizon.
+    """A single train and held-out split with an embargo of one horizon.
 
+    Kept as a standalone helper for reporting. The mining loop uses
+    ``purged_walk_forward`` instead, which scores several folds.
     Returns None when either window would hold fewer than MIN_SAMPLES_PER_WINDOW samples.
     """
     horizon = max(1, int(horizon))
-    cut = int(len(index) * TRAIN_FRACTION)
+    cut = int(len(index) * 0.6)
     train_pool = index[: max(0, cut - horizon)]
     test_pool = index[cut : max(cut, len(index) - horizon)]
     train = fl.sample_every(train_pool, horizon)
@@ -137,13 +168,76 @@ def split_windows(index: pd.Index, horizon: int) -> tuple[pd.Index, pd.Index] | 
     return train, test
 
 
-def _window_stats(panel: pd.DataFrame, forward: pd.DataFrame, sample: pd.Index, buckets: int) -> dict[str, Any]:
-    block = score_block(panel, forward, sample, buckets=buckets)
+@dataclass(frozen=True)
+class WalkForwardFold:
+    fold: int
+    train: pd.Index
+    test: pd.Index
+    purged: int
+    embargoed: int
+
+
+def purged_walk_forward(
+    index: pd.Index, horizon: int, n_folds: int,
+) -> tuple[list[WalkForwardFold] | None, str | None]:
+    """Purged, embargoed folds over the sample dates, or the reason they cannot be built.
+
+    Each held-out block is ``n / n_folds`` contiguous dates. Its training dates drop
+    the ``horizon`` dates before the block (the label purge) and the ``horizon``
+    dates after it (the embargo). Within each block and each training set the
+    samples are taken every ``horizon`` dates, so no two samples share a forward
+    return. ``assert_no_leakage`` is run on the splits before any score is taken.
+    """
+    horizon = max(1, int(horizon))
+    n = len(index)
+    if not MIN_FOLDS <= int(n_folds) <= MAX_FOLDS:
+        return None, f"n_folds must be from {MIN_FOLDS} to {MAX_FOLDS}"
+    if n < int(n_folds) * MIN_SAMPLES_PER_WINDOW * horizon:
+        return None, "not enough dates for purged folds at this horizon"
+    try:
+        splits: list[PurgedFold] = purged_kfold_splits(
+            n, int(n_folds), purge_len=horizon, embargo_pct=min(0.2, horizon / n),
+        )
+    except ValueError as exc:
+        return None, str(exc)
+    assert_no_leakage(splits, n=n)
+    folds: list[WalkForwardFold] = []
+    for split in splits:
+        test = fl.sample_every(index[split.test_lo : split.test_hi], horizon)
+        train = fl.sample_every(index[split.train_idx], horizon)
+        if len(test) < MIN_SAMPLES_PER_WINDOW or len(train) < MIN_SAMPLES_PER_WINDOW:
+            return None, (
+                f"fold {split.fold + 1} has fewer than {MIN_SAMPLES_PER_WINDOW} non-overlapping "
+                "train or held-out dates"
+            )
+        folds.append(WalkForwardFold(
+            fold=split.fold + 1, train=train, test=test,
+            purged=split.purged, embargoed=split.embargoed,
+        ))
+    return folds, None
+
+
+def _pooled(
+    panel: pd.DataFrame, forward: pd.DataFrame, samples: list[pd.Index],
+) -> dict[str, Any]:
+    """Per-date IC pooled over the sample sets of every fold, plus each fold's mean IC."""
+    frames: list[pd.DataFrame] = []
+    fold_means: list[float | None] = []
+    for sample in samples:
+        dates = panel.index.intersection(sample)
+        ic_df = fl.cross_sectional_ic(panel.loc[dates], forward.loc[forward.index.intersection(dates)])
+        frames.append(ic_df)
+        fold_means.append(fl.ic_summary(ic_df["ic"])["mean"])
+    pooled = pd.concat(frames) if frames else pd.DataFrame(columns=["ic", "rank_ic", "n"])
+    # A date can sit in several folds' training sets; each date counts once.
+    pooled = pooled[~pooled.index.duplicated(keep="first")]
+    names = pooled.loc[pooled["n"] > 0, "n"]
     return {
-        "samples": int(block["ic"]["n"]),
-        "ic": block["ic"],
-        "rank_ic": block["rank_ic"],
-        "names_median": block["names_median"],
+        "samples": int(fl.ic_summary(pooled["ic"])["n"]),
+        "ic": fl.ic_summary(pooled["ic"]),
+        "rank_ic": fl.ic_summary(pooled["rank_ic"]),
+        "names_median": float(names.median()) if not names.empty else None,
+        "fold_ic_means": fold_means,
     }
 
 
@@ -152,6 +246,104 @@ def _mean(stats: dict[str, Any] | None) -> float | None:
         return None
     value = stats["ic"]["mean"]
     return float(value) if value is not None else None
+
+
+def _sign(value: float | None) -> int:
+    if value is None or value == 0:
+        return 0
+    return 1 if value > 0 else -1
+
+
+def _mean_ic_numpy(signal: np.ndarray, forward: np.ndarray, min_names: int = 5) -> float | None:
+    """Mean per-date Pearson IC over rows of (dates x names) arrays; the same statistic as ``_pooled``.
+
+    Vectorised so the null draws stay cheap. Dates with fewer than ``min_names`` joint
+    names, or a constant side, carry no IC and are skipped.
+    """
+    if signal.size == 0:
+        return None
+    mask = np.isfinite(signal) & np.isfinite(forward)
+    cnt = mask.sum(axis=1)
+    safe = np.maximum(cnt, 1)
+    s0 = np.where(mask, signal, 0.0)
+    f0 = np.where(mask, forward, 0.0)
+    ds = np.where(mask, signal - (s0.sum(axis=1) / safe)[:, None], 0.0)
+    df = np.where(mask, forward - (f0.sum(axis=1) / safe)[:, None], 0.0)
+    cov = (ds * df).sum(axis=1)
+    vs = (ds * ds).sum(axis=1)
+    vf = (df * df).sum(axis=1)
+    valid = (cnt >= min_names) & (vs > 0) & (vf > 0)
+    if not valid.any():
+        return None
+    ic = cov[valid] / np.sqrt(vs[valid] * vf[valid])
+    return float(np.mean(ic))
+
+
+def _null_threshold(
+    panel: pd.DataFrame,
+    forward: pd.DataFrame,
+    test_dates: list[pd.Index],
+    draws: int,
+    rng: np.random.Generator,
+) -> tuple[float | None, int]:
+    """95th percentile of |mean held-out IC| when the signal's dates are shuffled.
+
+    Each draw reassigns every date's signal row to a random date of the sample, which
+    destroys the timing link to the forward return and keeps the cross-section. Only
+    the held-out dates are scored. Returns (threshold, usable_draws); the threshold is
+    None when too few draws produced a value.
+    """
+    held = panel.index.intersection(pd.Index([d for block in test_dates for d in block]))
+    positions = panel.index.get_indexer(held)
+    positions = positions[positions >= 0]
+    signal_all = panel.to_numpy(dtype=float)
+    forward_held = forward.reindex(panel.index).to_numpy(dtype=float)[positions]
+    values: list[float] = []
+    for _ in range(max(0, int(draws))):
+        perm = rng.permutation(signal_all.shape[0])
+        mean = _mean_ic_numpy(signal_all[perm][positions], forward_held)
+        if mean is not None:
+            values.append(abs(mean))
+    if len(values) < MIN_NULL_DRAWS:
+        return None, len(values)
+    return float(np.quantile(values, NULL_QUANTILE)), len(values)
+
+
+def _gate(name: str, passed: bool, value: Any, threshold: Any) -> dict[str, Any]:
+    return {
+        "name": name,
+        "label": GATE_LABELS[name],
+        "passed": bool(passed),
+        "value": value,
+        "threshold": threshold,
+    }
+
+
+def _evaluate_gates(
+    train: dict[str, Any],
+    test: dict[str, Any],
+    null_threshold: float | None,
+    n_folds: int,
+) -> list[dict[str, Any]]:
+    oos_mean = _mean(test)
+    train_mean = _mean(train)
+    min_samples = MIN_SAMPLES_PER_WINDOW * n_folds
+    fold_signs = [_sign(m) for m in test["fold_ic_means"]]
+    same_sign_folds = sum(1 for s in fold_signs if s != 0 and s == _sign(oos_mean))
+    majority = n_folds // 2 + 1
+    null_ok = oos_mean is not None and null_threshold is not None and abs(oos_mean) > null_threshold
+    sign_ok = _sign(train_mean) != 0 and _sign(train_mean) == _sign(oos_mean)
+    return [
+        _gate("sample_size", test["samples"] >= min_samples, test["samples"], min_samples),
+        _gate(
+            "null_baseline",
+            null_ok,
+            abs(oos_mean) if oos_mean is not None else None,
+            null_threshold,
+        ),
+        _gate("fold_consistency", same_sign_folds >= majority, same_sign_folds, majority),
+        _gate("train_oos_sign", sign_ok, oos_mean, 0.0),
+    ]
 
 
 def _row(item: dict[str, str]) -> dict[str, Any]:
@@ -166,6 +358,9 @@ def _row(item: dict[str, str]) -> dict[str, Any]:
         "test": None,
         "decay": None,
         "selected": False,
+        "gates": [],
+        "failed_gates": [],
+        "reason": None,
     }
 
 
@@ -179,40 +374,62 @@ async def run_mining(
     top_k: int,
     llm_call: LlmCall | None,
     universe: list[str],
-    buckets: int = 5,
+    folds: int = DEFAULT_FOLDS,
+    null_draws: int = NULL_DRAWS,
+    seed: int = NULL_SEED,
 ) -> dict[str, Any]:
-    """Run one proposal, screening and out-of-sample pass. Pure apart from the awaited model call.
+    """Run one proposal, purged walk-forward scoring and the gates. Pure apart from the awaited model call.
 
-    Result keys: status, reason, candidates, selected, windows, llm (model and
-    token counts). ``status`` is one of ``ok``, ``insufficient_history``,
-    ``llm_error`` or ``no_valid_candidates``. The model is called only after the
-    windows check passes, so a short history costs nothing.
+    Result keys: status, reason, candidates (accepted), rejected (each with the
+    gates it failed), selected, windows, llm (model and token counts),
+    null_baseline. ``status`` is one of ``ok``, ``no_candidate_passed``,
+    ``insufficient_history``, ``llm_error`` or ``no_valid_candidates``. The model
+    is called only after the folds are built, so a short history costs nothing.
     """
     out: dict[str, Any] = {
         "status": "ok",
         "reason": None,
         "candidates": [],
+        "rejected": [],
         "selected": [],
         "windows": None,
+        "null_baseline": {"quantile": NULL_QUANTILE, "draws_requested": int(null_draws), "draws_used": None},
         "llm": {"model": None, "tokens_in": None, "tokens_out": None},
     }
-    windows = split_windows(index, horizon)
-    if windows is None:
+    walk, why = purged_walk_forward(index, horizon, folds)
+    if walk is None:
         out["status"] = "insufficient_history"
         out["reason"] = (
-            f"Not enough dates for a train and a held-out window at a {horizon}-day horizon "
-            f"(each needs at least {MIN_SAMPLES_PER_WINDOW} non-overlapping samples)."
+            f"Not enough dates for {folds} purged folds at a {horizon}-day horizon "
+            f"({why}). Each fold needs at least {MIN_SAMPLES_PER_WINDOW} non-overlapping "
+            "train and held-out dates."
         )
         return out
-    train_idx, test_idx = windows
+    test_all = [f.test for f in walk]
+    train_all = [f.train for f in walk]
     out["windows"] = {
-        "train_start": _iso(train_idx[0]),
-        "train_end": _iso(train_idx[-1]),
-        "test_start": _iso(test_idx[0]),
-        "test_end": _iso(test_idx[-1]),
-        "train_samples": int(len(train_idx)),
-        "test_samples": int(len(test_idx)),
+        "scheme": "purged_walk_forward",
+        "folds": len(walk),
+        "purge_days": int(horizon),
         "embargo_days": int(horizon),
+        "train_samples": int(sum(len(f.train) for f in walk)),
+        "test_samples": int(sum(len(f.test) for f in walk)),
+        "train_start": _iso(min(f.train[0] for f in walk)),
+        "train_end": _iso(max(f.train[-1] for f in walk)),
+        "test_start": _iso(min(f.test[0] for f in walk)),
+        "test_end": _iso(max(f.test[-1] for f in walk)),
+        "folds_detail": [
+            {
+                "fold": f.fold,
+                "train_samples": int(len(f.train)),
+                "test_samples": int(len(f.test)),
+                "test_start": _iso(f.test[0]),
+                "test_end": _iso(f.test[-1]),
+                "purged_days": int(f.purged),
+                "embargoed_days": int(f.embargoed),
+            }
+            for f in walk
+        ],
     }
 
     system, user = build_prompt(n_candidates, universe, horizon)
@@ -238,18 +455,26 @@ async def run_mining(
         out["reason"] = error
         return out
 
-    rows: list[dict[str, Any]] = []
+    rng = np.random.default_rng(seed)
+    accepted: list[dict[str, Any]] = []
+    rejected: list[dict[str, Any]] = []
+    scored: list[dict[str, Any]] = []
+    null_used: list[int] = []
     for item in items:
         row = _row(item)
         if item.get("malformed"):
             row["parse_error"] = item["malformed"]
-            rows.append(row)
+            row["failed_gates"] = ["parse"]
+            row["reason"] = item["malformed"]
+            rejected.append(row)
             continue
         try:
             node = fx.parse(row["expression"])
         except fx.FactorExprError as exc:
             row["parse_error"] = str(exc)
-            rows.append(row)
+            row["failed_gates"] = ["parse"]
+            row["reason"] = str(exc)
+            rejected.append(row)
             continue
         row["parse_status"] = "ok"
         row["fields"] = sorted(fx.referenced_fields(node))
@@ -257,25 +482,49 @@ async def run_mining(
             panel = fx.evaluate(node, field_panels)
         except fx.FactorExprError as exc:
             row["eval_error"] = str(exc)
-            rows.append(row)
+            row["failed_gates"] = ["evaluation"]
+            row["reason"] = str(exc)
+            rejected.append(row)
             continue
-        row["train"] = _window_stats(panel, forward, train_idx, buckets)
-        row["test"] = _window_stats(panel, forward, test_idx, buckets)
+        row["train"] = _pooled(panel, forward, train_all)
+        row["test"] = _pooled(panel, forward, test_all)
         train_mean, test_mean = _mean(row["train"]), _mean(row["test"])
         if train_mean is not None and test_mean is not None:
             row["decay"] = test_mean - train_mean
-        rows.append(row)
+        threshold, used = _null_threshold(panel, forward, test_all, int(null_draws), rng)
+        null_used.append(used)
+        row["null_threshold"] = threshold
+        row["gates"] = _evaluate_gates(row["train"], row["test"], threshold, len(walk))
+        row["failed_gates"] = [g["name"] for g in row["gates"] if not g["passed"]]
+        scored.append(row)
+        if row["failed_gates"]:
+            row["reason"] = "Failed: " + ", ".join(GATE_LABELS[name] for name in row["failed_gates"])
+            rejected.append(row)
+        else:
+            accepted.append(row)
 
-    scored = [r for r in rows if _mean(r["train"]) is not None]
-    scored.sort(key=lambda r: -abs(_mean(r["train"]) or 0.0))
-    chosen = scored[: max(1, min(int(top_k), MAX_TOP_K))]
+    if null_used:
+        out["null_baseline"]["draws_used"] = int(min(null_used))
+    if not scored:
+        out["candidates"] = []
+        out["rejected"] = rejected
+        out["status"] = "no_valid_candidates"
+        out["reason"] = "No candidate parsed and evaluated to a usable IC on the purged folds."
+        return out
+
+    accepted.sort(key=lambda r: -abs(_mean(r["train"]) or 0.0))
+    chosen = accepted[: max(1, min(int(top_k), MAX_TOP_K))] if accepted else []
     for row in chosen:
         row["selected"] = True
-    out["candidates"] = rows
+    out["candidates"] = accepted
+    out["rejected"] = rejected
     out["selected"] = [r["expression"] for r in chosen]
-    if not scored:
-        out["status"] = "no_valid_candidates"
-        out["reason"] = "No candidate parsed and evaluated to a usable IC on the train window."
+    if not accepted:
+        out["status"] = "no_candidate_passed"
+        out["reason"] = (
+            "No candidate passed every gate on the held-out folds. Each rejected candidate is listed "
+            "with the gate it failed."
+        )
     return out
 
 
@@ -288,13 +537,17 @@ def _iso(value: Any) -> str | None:
 
 __all__ = [
     "DEFAULT_CANDIDATES",
+    "DEFAULT_FOLDS",
     "DEFAULT_TOP_K",
+    "GATE_LABELS",
     "LlmCall",
     "LlmOutput",
     "MAX_CANDIDATES",
     "MAX_TOP_K",
+    "WalkForwardFold",
     "build_prompt",
     "parse_candidates",
+    "purged_walk_forward",
     "run_mining",
     "split_windows",
 ]

@@ -41,6 +41,7 @@ import numpy as np
 import pandas as pd
 
 from showme.strategies.compute import compute
+from showme.strategies.fee_funding import funding_payment
 from showme.strategies.evaluate import _combine, _eval_rule, _check_sl_tp_intrabar
 from showme.strategies.sizing import (
     DEFAULT_COMMISSION_RATE,
@@ -368,9 +369,9 @@ def backtest(
             # Accrue funding on this bar's notional (perp only).
             if funding_arr is not None and i < len(funding_arr):
                 rate = float(funding_arr[i]) if not math.isnan(funding_arr[i]) else 0.0
-                # 1 bar per row; sign aware (long pays positive rate).
-                sign = 1.0 if side == "long" else -1.0
-                open_position_funding += entry_fill_price * entry_qty * rate * sign
+                # 1 bar per row; sign aware (long pays positive rate). Shared with the
+                # Alpha Arena paper books: see strategies/fee_funding.py.
+                open_position_funding += funding_payment(entry_fill_price * entry_qty, rate, side)
 
             # SL/TP intrabar (precedence over rule exit).
             fill_px, sl_tp_reason = _check_sl_tp_intrabar(

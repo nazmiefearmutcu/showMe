@@ -15,10 +15,12 @@ from typing import Any, Mapping
 
 from showme.brokers.base import OrderSide, OrderType, Position
 from showme.brokers.paper import PaperBroker
+from showme.strategies.fee_funding import funding_payment, side_sign
 
 MIN_TRADE_NOTIONAL = 1.0
 MAX_TRADE_LOG = 500
 MAX_DECISION_LOG = 300
+MAX_FUNDING_LOG = 500
 
 
 def _signed(side: OrderSide, qty: float) -> float:
@@ -46,8 +48,106 @@ class AgentBook:
         self.traded_notional = 0.0
         self.tokens = 0
         self.realised_fills: list[float] = []
+        # Protective stops by symbol: {"price": level, "set_bar_ms": bar it was set on, "side": "buy"|"sell"}.
+        # A stop acts only on a bar newer than the one it was set on.
+        self.stops: dict[str, dict[str, Any]] = {}
+        self.funding_paid = 0.0
+        self.funding_log: list[dict[str, Any]] = []
 
     # ── Holdings ────────────────────────────────────────────────────────
+
+    def weight(self, symbol: str, prices: Mapping[str, float]) -> float:
+        """Signed holding of ``symbol`` as a fraction of current equity, at ``prices``."""
+        equity = self.mark(prices)
+        price = prices.get(symbol)
+        if equity <= 0 or price is None or not math.isfinite(price) or price <= 0:
+            return 0.0
+        return self.signed_qty(symbol) * float(price) / equity
+
+    def set_stop(self, symbol: str, price: float, *, bar_ms: int) -> None:
+        pos = self.broker._positions.get(symbol)
+        if pos is None:
+            return
+        self.stops[symbol] = {"price": float(price), "set_bar_ms": int(bar_ms), "side": pos.side.value}
+
+    def clear_stop(self, symbol: str) -> None:
+        self.stops.pop(symbol, None)
+
+    async def exit_stops(
+        self,
+        prices: Mapping[str, float],
+        bar_ms: Mapping[str, int],
+        *,
+        when_ms: int,
+        round_no: int,
+    ) -> list[dict[str, Any]]:
+        """Paper exits for stops the next bar has reached, filled at the stop level.
+
+        Only a bar newer than the bar a stop was set on can trigger it. A long is
+        closed when the bar's close is at or below its stop; a short when at or
+        above. The exit is a market order priced at the stop level, so the broker's
+        fee and slippage apply to it like any other fill.
+        """
+        exits: list[dict[str, Any]] = []
+        for sym, stop in list(self.stops.items()):
+            pos = self.broker._positions.get(sym)
+            if pos is None or pos.quantity <= 0:
+                self.stops.pop(sym, None)
+                continue
+            last = prices.get(sym)
+            bar = bar_ms.get(sym)
+            if last is None or bar is None or int(bar) <= int(stop["set_bar_ms"]):
+                continue
+            long_position = pos.side == OrderSide.BUY
+            reached = float(last) <= stop["price"] if long_position else float(last) >= stop["price"]
+            if not reached:
+                continue
+            held = self.signed_qty(sym)
+            trade = await self._trade(
+                sym, -held, held, float(stop["price"]), when_ms, round_no, reason="stop",
+            )
+            self.stops.pop(sym, None)
+            exits.append(trade)
+        return exits
+
+    def accrue_funding(
+        self,
+        symbol: str,
+        events: list[tuple[int, float]],
+        *,
+        price: float,
+    ) -> list[dict[str, Any]]:
+        """Charge the held position each funding event in ``events``; returns the entries charged.
+
+        Notional is the position quantity at ``price`` (the last mark before the round).
+        A long pays a positive rate and a short receives it, the same rule as the
+        strategy backtest (strategies/fee_funding.py).
+        """
+        pos = self.broker._positions.get(symbol)
+        if pos is None or pos.quantity <= 0 or not events:
+            return []
+        notional = float(pos.quantity) * float(price)
+        sign_side = side_sign(pos.side.value)
+        entries: list[dict[str, Any]] = []
+        for t, rate in events:
+            payment = funding_payment(notional, rate, pos.side.value)
+            self.broker.cash -= payment
+            self.funding_paid += payment
+            entry = {
+                "t": int(t),
+                "symbol": symbol,
+                "side": "long" if sign_side > 0 else "short",
+                "rate": rate,
+                "notional": round(notional, 4),
+                "payment": round(payment, 6),
+            }
+            entries.append(entry)
+            self.funding_log.append(entry)
+        if len(self.funding_log) > MAX_FUNDING_LOG:
+            del self.funding_log[: len(self.funding_log) - MAX_FUNDING_LOG]
+        return entries
+
+    # ── Holdings (continued) ────────────────────────────────────────────
 
     def held_symbols(self) -> list[str]:
         return list(self.broker._positions.keys())
@@ -125,7 +225,15 @@ class AgentBook:
         return fills
 
     async def _trade(
-        self, sym: str, delta: float, held: float, price: float, when_ms: int, round_no: int
+        self,
+        sym: str,
+        delta: float,
+        held: float,
+        price: float,
+        when_ms: int,
+        round_no: int,
+        *,
+        reason: str = "rebalance",
     ) -> dict[str, Any]:
         side = OrderSide.BUY if delta > 0 else OrderSide.SELL
         qty = abs(delta)
@@ -165,6 +273,7 @@ class AgentBook:
             "notional": round(notional, 4),
             "fee": round(fee, 6),
             "realised_pnl_net": None if realised_net is None else round(realised_net, 6),
+            "reason": reason,
         }
         self.trades.append(trade)
         if len(self.trades) > MAX_TRADE_LOG:
@@ -206,6 +315,9 @@ class AgentBook:
             "traded_notional": self.traded_notional,
             "tokens": self.tokens,
             "realised_fills": self.realised_fills,
+            "stops": self.stops,
+            "funding_paid": self.funding_paid,
+            "funding_log": self.funding_log,
         }
 
     @classmethod
@@ -234,4 +346,14 @@ class AgentBook:
         book.traded_notional = float(data.get("traded_notional", 0.0))
         book.tokens = int(data.get("tokens", 0))
         book.realised_fills = [float(x) for x in data.get("realised_fills", [])]
+        book.stops = {
+            str(sym): {
+                "price": float(raw["price"]),
+                "set_bar_ms": int(raw["set_bar_ms"]),
+                "side": str(raw.get("side", "buy")),
+            }
+            for sym, raw in dict(data.get("stops") or {}).items()
+        }
+        book.funding_paid = float(data.get("funding_paid", 0.0))
+        book.funding_log = list(data.get("funding_log", []))
         return book

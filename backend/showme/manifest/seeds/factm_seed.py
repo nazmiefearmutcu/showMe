@@ -88,12 +88,23 @@ def facm() -> FunctionManifest:
                 max=5,
                 step=1,
             ),
+            InputSpec(
+                name="confirm_cost",
+                label="Confirm estimated cost",
+                control=ControlKind.BOOLEAN,
+                required=False,
+                description=(
+                    "Explicit opt-in for the paid model request. Without it the run returns the token and USD "
+                    "estimate from the configured model's price and sends nothing."
+                ),
+            ),
         ],
         defaults={
             "horizon": 21,
             "days": 1460,
             "candidates": 6,
             "top_k": 3,
+            "confirm_cost": False,
         },
         provider_chain=ProviderChain(
             primary="yfinance",
@@ -110,6 +121,8 @@ def facm() -> FunctionManifest:
                 "llm",
                 "candidates",
                 "selected",
+                "rejected",
+                "cost_estimate",
                 "data_mode",
             ],
             rows=True,
@@ -145,8 +158,10 @@ def facm() -> FunctionManifest:
         methodology=(
             "A configured language model proposes candidate factor expressions as JSON. Each expression is parsed "
             "with a whitelist grammar (no evaluation of Python). Parsed candidates are evaluated on daily bars; the "
-            "per-date cross-sectional IC is measured on the first 60% of dates and the top candidates by absolute "
-            "IC are re-tested on the rest after an embargo of one horizon. Modeled estimates, not a backtest."
+            "per-date cross-sectional IC is measured on purged, embargoed walk-forward folds. A candidate is accepted "
+            "only if it passes the held-out gates: enough dates, a held-out IC beyond the 95th percentile of a "
+            "shuffled-date null, a majority of folds agreeing on sign, and train and held-out IC sharing a sign. "
+            "Rejected candidates are listed with the gate they failed. Modeled estimates, not a backtest."
         ),
         formula_dict={
             "IC": Formula(

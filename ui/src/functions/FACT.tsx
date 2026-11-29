@@ -485,8 +485,61 @@ function CustomFactorTab({
   );
 }
 
+/** Gate names the backend reports, as the plain labels the pane shows. */
+const GATE_LABEL_BY_NAME: Record<string, string> = {
+  parse: "expression does not parse",
+  evaluation: "expression does not evaluate on this universe",
+  sample_size: "too few held-out dates",
+  null_baseline: "does not beat the shuffled-date null",
+  fold_consistency: "held-out folds disagree on sign",
+  train_oos_sign: "train and held-out IC differ in sign",
+};
+
+/** Accepted and rejected candidates carry the gate results the backend computed. */
+export interface GatedMiningCandidate extends MiningCandidate {
+  gates?: Array<{ name: string; label: string; passed: boolean; value: unknown; threshold: unknown }>;
+  failed_gates?: string[];
+  reason?: string | null;
+}
+
+export interface MiningCostEstimate {
+  provider: string;
+  model: string;
+  input_tokens_est: number;
+  output_tokens_max: number;
+  price_known: boolean;
+  estimated_usd: number | null;
+  price_vintage: string | null;
+  basis?: string;
+}
+
+/** Cost before a run, stated in dollars only when the model's price is in the reference table. */
+export function formatCostEstimate(estimate: MiningCostEstimate | null | undefined): string {
+  if (!estimate) return DASH;
+  if (!estimate.price_known || estimate.estimated_usd == null) {
+    return `not priced (about ${estimate.input_tokens_est} input tokens and up to ${estimate.output_tokens_max} output)`;
+  }
+  const usd = estimate.estimated_usd;
+  const text = usd < 0.01 ? usd.toFixed(4) : usd.toFixed(3);
+  return `up to about $${text} (${estimate.input_tokens_est} input tokens, up to ${estimate.output_tokens_max} output)`;
+}
+
+/** The failed gates of a rejected candidate, as one readable line. */
+export function describeFailedGates(names: string[] | undefined | null): string {
+  const list = Array.isArray(names) ? names : [];
+  if (list.length === 0) return DASH;
+  return list.map((name) => GATE_LABEL_BY_NAME[name] ?? name).join("; ");
+}
+
+/** "3 of 4 gates" for an accepted or rejected candidate that was gated, a gap otherwise. */
+export function gatesPassedText(candidate: GatedMiningCandidate): string {
+  if (!Array.isArray(candidate.gates) || candidate.gates.length === 0) return DASH;
+  const passed = candidate.gates.filter((gate) => gate.passed).length;
+  return `${passed} of ${candidate.gates.length} passed`;
+}
+
 function FactMiningPanel({ symbols, horizon }: { symbols: string[]; horizon: HorizonDays }) {
-  const params = useMemo(
+  const baseParams = useMemo(
     () => ({
       universe: symbols,
       horizon,
@@ -496,14 +549,19 @@ function FactMiningPanel({ symbols, horizon }: { symbols: string[]; horizon: Hor
     }),
     [symbols, horizon],
   );
-  const paramsKey = JSON.stringify(params);
+  const baseKey = JSON.stringify(baseParams);
   // A run is tied to the inputs it was asked for. Editing the universe or horizon
   // does not start a paid model call; the user asks again.
   const [runKey, setRunKey] = useState<string | null>(null);
+  // The cost is confirmed separately: the first request only returns the estimate.
+  const [confirmedKey, setConfirmedKey] = useState<string | null>(null);
   useEffect(() => {
-    setRunKey((current) => (current === paramsKey ? current : null));
-  }, [paramsKey]);
-  const enabled = runKey !== null && runKey === paramsKey;
+    setRunKey((current) => (current === baseKey ? current : null));
+    setConfirmedKey((current) => (current === baseKey ? current : null));
+  }, [baseKey]);
+  const enabled = runKey !== null && runKey === baseKey;
+  const confirmed = confirmedKey !== null && confirmedKey === baseKey;
+  const params = useMemo(() => ({ ...baseParams, confirm_cost: confirmed }), [baseParams, confirmed]);
   const { state, data, error, refetch } = useFunction<MiningPayload>({
     code: "FACM",
     params,
@@ -512,24 +570,34 @@ function FactMiningPanel({ symbols, horizon }: { symbols: string[]; horizon: Hor
   });
   // Results belong to the inputs they were requested for. A disabled hook keeps its
   // last data, so after an edit the old run is hidden rather than shown under new inputs.
-  const resultsCurrent = runKey !== null && runKey === paramsKey;
+  const resultsCurrent = enabled;
   const payload = resultsCurrent ? data?.data : undefined;
   const staleRun = !resultsCurrent && data?.data !== undefined;
   const status = typeof payload?.status === "string" ? payload.status : null;
-  const candidates = asArray<MiningCandidate>(payload?.candidates);
+  const candidates = asArray<GatedMiningCandidate>(payload?.candidates as GatedMiningCandidate[] | undefined);
+  const rejected = asArray<GatedMiningCandidate>(payload?.rejected as GatedMiningCandidate[] | undefined);
   const selected = asArray<string>(payload?.selected);
   const asOf = typeof payload?.as_of === "string" ? payload.as_of : null;
   const llmModel = payload?.llm?.model ?? null;
+  const costEstimate = (payload?.cost_estimate ?? null) as MiningCostEstimate | null;
+  const nullDraws = (payload?.null_baseline as { draws_used?: number | null } | null | undefined)?.draws_used ?? null;
 
   const onRun = () => {
-    if (runKey === paramsKey) {
-      refetch();
-    } else {
-      setRunKey(paramsKey);
+    if (!enabled) {
+      setRunKey(baseKey);
+      return;
     }
+    if (confirmed) {
+      // Another paid run needs a new estimate and a new confirmation.
+      setConfirmedKey(null);
+      return;
+    }
+    refetch();
   };
+  const onConfirm = () => setConfirmedKey(baseKey);
+  const busy = state === "loading" || state === "refreshing";
 
-  const candidateColumns: DataGridColumn<MiningCandidate>[] = [
+  const candidateColumns: DataGridColumn<GatedMiningCandidate>[] = [
     {
       key: "expr",
       header: "Expression",
@@ -549,7 +617,7 @@ function FactMiningPanel({ symbols, horizon }: { symbols: string[]; horizon: Hor
     },
     {
       key: "test",
-      header: "Test IC",
+      header: "Held-out IC",
       align: "right",
       numeric: true,
       render: (r) => fmt(num(r.test?.ic?.mean ?? null)),
@@ -560,6 +628,11 @@ function FactMiningPanel({ symbols, horizon }: { symbols: string[]; horizon: Hor
       align: "right",
       numeric: true,
       render: (r) => fmt(decayOf(r)),
+    },
+    {
+      key: "gates",
+      header: "Gates",
+      render: (r) => gatesPassedText(r),
     },
     {
       key: "selected",
@@ -573,34 +646,66 @@ function FactMiningPanel({ symbols, horizon }: { symbols: string[]; horizon: Hor
     },
   ];
 
+  const rejectedColumns: DataGridColumn<GatedMiningCandidate>[] = [
+    {
+      key: "expr",
+      header: "Expression",
+      render: (r) => <code style={{ whiteSpace: "normal", wordBreak: "break-all" }}>{r.expression || DASH}</code>,
+    },
+    {
+      key: "why",
+      header: "Rejected because",
+      render: (r) => (
+        <span style={{ whiteSpace: "normal", lineHeight: 1.3 }}>
+          {r.failed_gates && r.failed_gates.length > 0
+            ? describeFailedGates(r.failed_gates)
+            : (r.reason ?? describeCandidate(r))}
+        </span>
+      ),
+    },
+    {
+      key: "train",
+      header: "Train IC",
+      align: "right",
+      numeric: true,
+      render: (r) => fmt(num(r.train?.ic?.mean ?? null)),
+    },
+    {
+      key: "test",
+      header: "Held-out IC",
+      align: "right",
+      numeric: true,
+      render: (r) => fmt(num(r.test?.ic?.mean ?? null)),
+    },
+  ];
+
   const selectedRows = candidates.filter((c) => c.selected && c.train && c.test);
   const chartSeries: BarSeries[] = [
     { id: "train", label: "Train IC", values: selectedRows.map((c) => num(c.train?.ic?.mean ?? null)) },
     { id: "test", label: "Held-out IC", values: selectedRows.map((c) => num(c.test?.ic?.mean ?? null)) },
   ];
+  const showResults =
+    state !== "error" &&
+    (status === "ok" || status === "no_candidate_passed" || status === "no_valid_candidates");
 
   return (
     <section aria-label="Factor mining" style={{ display: "grid", gap: 16 }}>
       <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
         {/* Disabled while a run is in flight: a second click would queue a second paid model call. */}
-        <button
-          type="button"
-          className="btn"
-          onClick={onRun}
-          disabled={state === "loading" || state === "refreshing"}
-        >
+        <button type="button" className="btn" onClick={onRun} disabled={busy}>
           {resultsCurrent && payload ? "Mine factors again" : "Mine factors"}
         </button>
         <p style={{ color: "var(--text-mute)", fontSize: 12, margin: 0, maxWidth: 680 }}>
-          Each run sends one request to the LLM provider set in Preferences. The model proposes {MINING_CANDIDATES}{" "}
-          candidate expressions; they are scored on the first 60% of dates and the top {MINING_TOP_K} are re-tested
-          on the later dates after an embargo of one horizon. Nothing runs on a timer.
+          Each run sends one request to the LLM provider set in Preferences. The first step only prices that request;
+          nothing is sent until you confirm the estimated cost. The model proposes {MINING_CANDIDATES} candidate
+          expressions; they are scored on purged, embargoed folds, and a candidate is listed only if it passes every
+          held-out gate. Nothing runs on a timer.
         </p>
       </div>
 
       {state === "loading" ? (
         <p role="status" aria-busy="true" style={{ color: "var(--text-mute)", fontSize: 12, margin: 0 }}>
-          Asking the model for candidates, then scoring them on the price history.
+          Working on the request: asking the model for candidates or scoring them on the price history.
         </p>
       ) : null}
 
@@ -617,6 +722,28 @@ function FactMiningPanel({ symbols, horizon }: { symbols: string[]; horizon: Hor
           body={error?.message ?? "The request failed. Try again in a moment."}
           icon="!"
         />
+      ) : null}
+
+      {state !== "error" && status === "cost_confirmation_required" ? (
+        <section
+          aria-label="Cost estimate before the run"
+          style={{ display: "grid", gap: 8, border: "1px solid var(--border-subtle)", borderRadius: 6, padding: 12 }}
+        >
+          <h4 style={{ margin: 0, fontSize: 13 }}>Estimated cost before any request</h4>
+          <p style={{ margin: 0, fontSize: 12, color: "var(--text-mute)" }} data-testid="facm-cost-estimate">
+            Model {costEstimate?.provider ?? DASH}:{costEstimate?.model ?? DASH}: {formatCostEstimate(costEstimate)}.
+            {costEstimate?.price_vintage ? ` Prices: ${costEstimate.price_vintage}.` : ""}
+          </p>
+          <p style={{ margin: 0, fontSize: 12, color: "var(--text-mute)" }}>
+            No market data or prompt has been sent yet. Confirming sends one model request and then scores the
+            candidates on the price history.
+          </p>
+          <div>
+            <button type="button" className="btn" onClick={onConfirm} disabled={busy}>
+              Confirm and run
+            </button>
+          </div>
+        </section>
       ) : null}
 
       {state !== "error" && status === "llm_not_configured" ? (
@@ -647,15 +774,18 @@ function FactMiningPanel({ symbols, horizon }: { symbols: string[]; horizon: Hor
         <Empty title="Check the inputs" body={payload?.reason ?? DASH} icon="?" />
       ) : null}
 
-      {state !== "error" && (status === "ok" || status === "no_valid_candidates") ? (
+      {showResults ? (
         <>
           {status === "no_valid_candidates" ? (
             <Empty title="No candidate was usable" body={payload?.reason ?? DASH} icon="!" />
           ) : null}
+          {status === "no_candidate_passed" ? (
+            <Empty title="No candidate passed the held-out gates" body={payload?.reason ?? DASH} icon="!" />
+          ) : null}
           {status === "ok" && selectedRows.length > 0 ? (
             <BarChart
               title="Carried-forward candidates: train and held-out IC"
-              subtitle="Mean per-date cross-sectional IC on each window"
+              subtitle="Mean per-date cross-sectional IC on each window, for accepted candidates"
               categories={selectedRows.map((c) => c.expression)}
               series={chartSeries}
               valueFormat={{ decimals: 3 }}
@@ -666,18 +796,36 @@ function FactMiningPanel({ symbols, horizon }: { symbols: string[]; horizon: Hor
               emptyText="No carried-forward candidate."
             />
           ) : null}
-          <DataGrid
-            ariaLabel="Mined factor candidates"
-            columns={candidateColumns}
-            rows={candidates}
-            rowKey={(r) => `${r.expression}|${r.parse_error ?? ""}|${r.rationale}`}
-            empty="The model proposed no candidates."
-          />
+          {candidates.length > 0 ? (
+            <DataGrid
+              ariaLabel="Mined factor candidates"
+              columns={candidateColumns}
+              rows={candidates}
+              rowKey={(r) => `${r.expression}|${r.parse_error ?? ""}|${r.rationale}`}
+              empty="No candidate passed every gate."
+            />
+          ) : null}
+          {rejected.length > 0 ? (
+            <details>
+              <summary style={{ cursor: "pointer", fontSize: 12, color: "var(--text-mute)" }}>
+                Rejected candidates ({rejected.length}): each names the gate it failed
+              </summary>
+              <DataGrid
+                ariaLabel="Rejected factor candidates"
+                columns={rejectedColumns}
+                rows={rejected}
+                rowKey={(r) => `${r.expression}|${r.parse_error ?? ""}|${r.reason ?? ""}`}
+                empty="No rejected candidates."
+              />
+            </details>
+          ) : null}
           <p style={{ color: "var(--text-mute)", fontSize: 12, margin: 0 }}>
             Source: yfinance daily bars and {llmModel ?? "the configured model"}. As of {asOf ?? DASH}. Modeled:
             expressions proposed by the model and scored on this universe. Tokens in{" "}
             {payload?.llm?.tokens_in ?? DASH}, out {payload?.llm?.tokens_out ?? DASH}. Carried forward:{" "}
-            {selected.join("; ") || DASH}. This is an estimate for research, not a trading recommendation.
+            {selected.join("; ") || DASH}. Accepted only if the held-out IC beats the shuffled-date null
+            (95th percentile over {nullDraws ?? DASH} draws). This is an estimate for research, not a trading
+            recommendation.
           </p>
         </>
       ) : null}
