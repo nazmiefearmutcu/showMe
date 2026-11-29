@@ -12,16 +12,34 @@ import math
 from dataclasses import dataclass
 from typing import Any
 
-PRICE_VINTAGE = "2025-10 reference list prices (check the provider's pricing page)"
+PRICE_VINTAGE = (
+    "Anthropic: platform.claude.com/docs/en/about-claude/pricing, read 2026-11-30 "
+    "(standard per-token rates). OpenAI: unverified 2025-10 snapshot, the OpenAI pricing "
+    "page does not list per-token rates."
+)
 
 # (provider, model) -> (input USD per 1M tokens, output USD per 1M tokens)
+# Anthropic rows were checked against the live pricing page on 2026-11-30.
 PRICES_USD_PER_MTOK: dict[tuple[str, str], tuple[float, float]] = {
+    ("anthropic", "claude-haiku-5-5"): (0.10, 0.50),  # prompts up to 100k tokens; see PRICE_CEILING_TOKENS
     ("anthropic", "claude-haiku-4-5"): (1.00, 5.00),
+    ("anthropic", "claude-sonnet-5-5"): (2.00, 10.00),
+    ("anthropic", "claude-sonnet-5"): (2.00, 10.00),
+    ("anthropic", "claude-sonnet-4-6"): (3.00, 15.00),
     ("anthropic", "claude-sonnet-4-5"): (3.00, 15.00),
+    ("anthropic", "claude-opus-5-5"): (4.00, 20.00),
+    ("anthropic", "claude-opus-5"): (5.00, 25.00),
+    ("anthropic", "claude-opus-4-7"): (5.00, 25.00),
     ("anthropic", "claude-opus-4-1"): (15.00, 75.00),
+    # OpenAI rows: unverified 2025-10 snapshot (see PRICE_VINTAGE).
     ("openai", "gpt-4o-mini"): (0.15, 0.60),
     ("openai", "gpt-4o"): (2.50, 10.00),
     ("openai", "gpt-4.1-mini"): (0.40, 1.60),
+}
+
+# Models whose listed rate only holds up to a prompt size (tokens). Above it the table gives no price.
+PRICE_CEILING_TOKENS: dict[tuple[str, str], int] = {
+    ("anthropic", "claude-haiku-5-5"): 100_000,
 }
 
 # Characters per token used for the input estimate. Four characters per token is the
@@ -79,6 +97,10 @@ def estimate_cost(
     tokens_in = estimate_tokens(input_text)
     tokens_out = max(0, int(output_tokens_max))
     price = price_for(provider, model)
+    ceiling = PRICE_CEILING_TOKENS.get((str(provider or "").lower(), str(model or "").strip()))
+    if price is not None and ceiling is not None and tokens_in > ceiling:
+        # Above the ceiling the provider bills at a different rate we do not carry: no dollar figure.
+        price = None
     if price is None:
         return CostEstimate(
             provider=provider, model=model, input_tokens_est=tokens_in, output_tokens_max=tokens_out,
