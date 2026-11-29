@@ -1011,6 +1011,20 @@ def _function_usage(
             "inputs": ["action", "connector_id", "endpoint", "params", "raw", "payload_text", "rows_path", "mapping", "dataset_name", "dataset_id"],
             "steps": ["action=catalogue: no inputs; returns groups, counts, rows with status (ready only after a successful call this session), key_required, key_present, rate_limit, last_success_at, endpoints.", "action=test with connector_id (for example crypto/coingecko): reachability and provider probe; returns ok, provider_unavailable, key_missing or no_probe.", "action=run with connector_id, endpoint (for example simple_price), params as a JSON object string, raw=true to include the payload text: returns rows (first 200), count, columns, source, as_of.", "action=inspect with payload_text (pasted JSON or CSV): returns candidate row paths with counts and keys.", "action=map_preview with payload_text, rows_path and mapping [{column, path, type}] (type text|number|date|bool): returns mapped rows and per-column filled, missing and coerce_failed counts; without mapping it returns the fields to choose.", "action=save_dataset with payload_text, rows_path, mapping, dataset_name: persists the mapped rows under the app data directory; list_datasets and get_dataset (dataset_id) read them back.", "action=python_env: read-only interpreter and package versions.", "action=stream_topics: live stream-hub channels (topic, subscribers, state, last publish age, errors, last error); status hub_not_running when the hub has not started."],
         }
+    if upper == "NINF":
+        return {
+            "purpose": "List ports, airports and power plants near a geocoded news location, nearest first, with honest dataset states.",
+            "scope": "Story drawer (StoryDrawer) for a row that carries lat and lon; not a standalone pane.",
+            "inputs": ["lat (required, -90..90)", "lon (required, -180..180)", "radius_km (optional, 1..500, default 150)", "kinds (optional list: port, airport, power_plant)"],
+            "steps": ["Call NINF with lat, lon and radius_km from the story row.", "Read data.status: ok, no_results, dataset_missing, dataset_invalid, invalid_location or invalid_radius.", "Show data.items (kind, name, distance_km) nearest first, data.kinds_missing as not covered, and data.attribution with data.as_of.", "Never treat dataset_missing as an empty result."],
+        }
+    if upper == "SCRAPE":
+        return {
+            "purpose": "Read one table from a web address the user enters: an HTML table, a JSON list of objects, CSV, or RSS/Atom items. Returns the rows as the page states them, or a named failure.",
+            "scope": "global",
+            "inputs": ["url", "format", "table_index", "timeout"],
+            "steps": ["Pass url as an http or https address. Local, private and reserved addresses are refused before any request.", "Leave format on auto to detect it, or pass html, json, csv or rss.", "For HTML pages with several tables, pass table_index (zero-based, 0 to 19).", "Read status: ok returns columns and rows; rejected, fetch_failed, unsupported or empty return a reason and no rows.", "The response is read once with a timeout (default 8 s, max 10 s) and a 2 MB cap; truncated=true says the page was cut."],
+        }
     if upper == "GEO":
         return {
             "purpose": "Geopolitical events on a world map: GDELT headlines by country, GDELT places with coordinates and optional ACLED conflict events, with country hotspots.",

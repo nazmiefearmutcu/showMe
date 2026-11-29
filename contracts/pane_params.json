@@ -1197,6 +1197,7 @@
         "action",
         "category",
         "id",
+        "ids",
         "q",
         "sort",
         "view"
@@ -1518,6 +1519,18 @@
       "dynamic": false,
       "files": [
         "ui/src/functions/SAT.tsx"
+      ]
+    },
+    "SCRAPE": {
+      "keys": [
+        "format",
+        "table_index",
+        "url"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/panes/welcome-grid/widgets/ScraperTile.tsx"
       ]
     },
     "SECF": {
@@ -1956,11 +1969,15 @@
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/awareness/StoryDrawer.tsx:51",
+      "where": "ui/src/functions/awareness/NearbyInfra.tsx:47",
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/awareness/StoryRow.tsx:84",
+      "where": "ui/src/functions/awareness/StoryDrawer.tsx:52",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/functions/awareness/StoryRow.tsx:94",
       "why": "code not resolvable to a registry entry"
     },
     {
@@ -1996,11 +2013,11 @@
       "why": "params expression not resolvable (AsExpression)"
     },
     {
-      "where": "ui/src/functions/NOTE.tsx:165",
+      "where": "ui/src/functions/NOTE.tsx:220",
       "why": "params expression not resolvable (CallExpression)"
     },
     {
-      "where": "ui/src/functions/NOTE.tsx:266",
+      "where": "ui/src/functions/NOTE.tsx:321",
       "why": "params expression not resolvable (Identifier)"
     },
     {
@@ -2066,6 +2083,10 @@
     {
       "where": "ui/src/panes/function_stub/index.tsx:315",
       "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/panes/welcome-grid/widgets/PredictionTiles.tsx:123",
+      "why": "params expression not resolvable (ElementAccessExpression)"
     },
     {
       "where": "ui/src/report/store.ts:36",
