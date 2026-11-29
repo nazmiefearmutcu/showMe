@@ -46,6 +46,15 @@ def _expected_confirmation_token(broker_name: str | None) -> str:
     if ":" not in broker_name:
         # ``paper``, ``alpaca``, etc. — single-token identity.
         return broker_name
+    if broker_name.startswith("paper:"):
+        # Persistent PAPER portfolio: its label is the portfolio name.
+        from showme.brokers.paper_book import load_book
+
+        try:
+            return load_book(broker_name.partition(":")[2]).name
+        except Exception as exc:  # noqa: BLE001
+            LOG.debug("paper portfolio label lookup failed for %s: %s", broker_name, exc)
+            return ""
     # Dynamic credential broker. Format: ``{exchange_id}:{credential_id}``.
     try:
         _, credential_id = broker_name.split(":", 1)
@@ -125,6 +134,8 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         except Exception as exc:  # noqa: BLE001 — no quote, no hint
             LOG.debug("paper hint quote fetch failed for %s: %s", symbol, exc)
             return None
+        if str((snapshot or {}).get("source") or "") == "showme_quote_template":
+            return None  # an offline placeholder is never a fill price
         try:
             price = float((snapshot or {}).get("last"))
         except (TypeError, ValueError):
@@ -230,16 +241,41 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         # change in the paper broker does not break the default UI flow.
         notes = payload.notes or ""
         is_market = str(payload.order_type).strip().lower() == "market"
-        is_paper = isinstance(broker, PaperBroker) or broker.name == "paper"
-        if (
-            is_paper
-            and is_market
-            and "last:" not in notes
-            and payload.limit_price is None
+        is_paper = (
+            isinstance(broker, PaperBroker)
+            or broker.name == "paper"
+            or broker.name.startswith("paper:")
+        )
+        from showme.brokers.paper_book import PaperPortfolioBroker
+
+        is_portfolio = isinstance(broker, PaperPortfolioBroker)
+        hint_price: float | None = None
+        # PAPER portfolios take the live reference as an explicit argument, so
+        # a "last:" typed into free-text notes can never become the fill price.
+        if is_paper and is_market and payload.limit_price is None and (
+            is_portfolio or "last:" not in notes
         ):
             hint_price = await _paper_market_hint(payload.symbol)
-            if hint_price is not None:
+            if hint_price is not None and not is_portfolio:
                 notes = f"{notes} last:{hint_price}".strip()
+        leverage = payload.leverage if payload.leverage is not None else 1.0
+        margin_mode = (payload.margin_mode or "cross").strip().lower()
+        margin_requested = leverage != 1.0 or margin_mode != "cross" or payload.reduce_only
+        if margin_requested and not is_portfolio:
+            raise HTTPException(
+                status_code=400,
+                detail="leverage, margin_mode and reduce_only are only supported on PAPER portfolios",
+            )
+        margin_kwargs: dict[str, Any] = (
+            {
+                "leverage": leverage,
+                "margin_mode": margin_mode,
+                "reduce_only": bool(payload.reduce_only),
+                "reference_price": hint_price,
+            }
+            if is_portfolio
+            else {}
+        )
         try:
             order = await broker.submit_order(
                 symbol=payload.symbol.upper(),
@@ -250,6 +286,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                 limit_price=payload.limit_price,
                 stop_price=payload.stop_price,
                 notes=notes,
+                **margin_kwargs,
             )
         except BrokerError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
