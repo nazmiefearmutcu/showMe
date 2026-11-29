@@ -1,3 +1,4 @@
+import "@/styles/awareness-sent.css";
 import { foldSearchText } from "@/lib/search-fold";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Pill, Skeleton, Sparkline } from "@/design-system";
@@ -6,7 +7,12 @@ import { SubstanceBadge } from "@/functions/awareness/SubstanceBadge";
 import { isSubstance } from "@/functions/awareness/format";
 import { navigate } from "@/lib/router";
 import { toast } from "@/lib/toast";
-import { useSentimentStore, isGaugeStale, type MarketGauge } from "@/lib/sentiment-store";
+import {
+  useSentimentStore,
+  isGaugeStale,
+  type GaugeRegime,
+  type MarketGauge,
+} from "@/lib/sentiment-store";
 import {
   FearGreedGauge,
   fearGreedZone,
@@ -713,6 +719,7 @@ export function Welcome() {
   // backend's own reason is shown and no number is rendered.
   const moodGauge = useSentimentStore((s) => s.gauge);
   const moodReason = useSentimentStore((s) => s.unavailableReason);
+  const moodRegime = useSentimentStore((s) => s.unavailableRegime);
   const moodLoading = useSentimentStore((s) => s.loading);
   const moodError = useSentimentStore((s) => s.error);
   const moodUpdated = useSentimentStore((s) => s.lastUpdated);
@@ -954,6 +961,7 @@ export function Welcome() {
               <p className="aw-mood__reason" data-testid="sentiment-reason">
                 {moodReason}
               </p>
+              {moodRegime ? <MarketRegimeLine regime={moodRegime} /> : null}
             </div>
           ) : moodGauge ? (
             <MarketMoodReading gauge={moodGauge} refreshError={moodError} />
@@ -1958,7 +1966,7 @@ function formatPct(value: number): string {
  * previous close, and the source line with its as-of stamp. Shows "stale" when
  * the reading is older than the store's staleness window.
  */
-function MarketMoodReading({
+export function MarketMoodReading({
   gauge,
   refreshError,
 }: {
@@ -2006,6 +2014,54 @@ function MarketMoodReading({
       <p className="aw-mood__source">
         CNN Fear &amp; Greed, as of {formatUtcStamp(gauge.as_of)}.{cryptoNote}
         {stale ? <span className="aw-mood__stale"> stale</span> : null}
+      </p>
+      {gauge.regime ? <MarketRegimeLine regime={gauge.regime} /> : null}
+    </div>
+  );
+}
+
+/**
+ * Awareness regime under the CNN reading. An ok regime shows its score, label,
+ * component count, the BTC/ETH labels and its source and time. A regime Awareness
+ * does not accept shows its reason in small muted text. No regime key renders nothing.
+ */
+function MarketRegimeLine({ regime }: { regime: GaugeRegime }) {
+  if (!regime.ok) {
+    return (
+      <p className="aw-mood__reason" data-testid="sentiment-regime-reason">
+        Awareness regime unavailable{regime.reason ? `: ${regime.reason}` : ""}
+      </p>
+    );
+  }
+  const btc = regime.crypto.BTC?.label;
+  const eth = regime.crypto.ETH?.label;
+  const used =
+    regime.components_used != null && regime.components_total != null
+      ? `${regime.components_used}/${regime.components_total} components`
+      : null;
+  return (
+    <div className="aw-mood__regime" data-testid="sentiment-regime">
+      <p>
+        <span className="aw-mood__regime-label">Awareness regime </span>
+        <strong data-testid="sentiment-regime-score">
+          {regime.score.toFixed(1)} · {regime.label ?? "—"}
+        </strong>
+      </p>
+      {used ? (
+        <p className="aw-mood__source" data-testid="sentiment-regime-components">
+          {used}
+        </p>
+      ) : null}
+      {btc || eth ? (
+        <p className="aw-mood__source" data-testid="sentiment-regime-crypto">
+          {btc ? `BTC ${btc}` : null}
+          {btc && eth ? " · " : null}
+          {eth ? `ETH ${eth}` : null}
+        </p>
+      ) : null}
+      <p className="aw-mood__source">
+        {regime.source ?? "Awareness regime"}
+        {regime.generated_at ? `, ${formatUtcStamp(regime.generated_at)}` : ""}
       </p>
     </div>
   );

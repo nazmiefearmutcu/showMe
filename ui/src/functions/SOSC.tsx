@@ -38,6 +38,8 @@ import { ProviderHealthStrip } from "./awareness/ProviderHealthStrip";
 import type { AwarenessMeta } from "./awareness/types";
 import { SentimentBars } from "./awareness/SentimentBars";
 import { formatUtcStamp } from "./awareness/FearGreedGauge";
+import { SymbolCard, type SymbolCardPayload } from "./awareness/SymbolCard";
+import type { DatasetFreshness } from "./awareness/types";
 
 interface SOSCRow {
   platform?: string;
@@ -106,6 +108,8 @@ interface SOSCData {
   methodology?: string;
   next_actions?: string[];
   meta?: AwarenessMeta;
+  symbol_card?: SymbolCardPayload | null;
+  dataset_freshness?: DatasetFreshness[] | null;
 }
 
 const WINDOW_OPTIONS = [
@@ -237,6 +241,8 @@ export function SOSCPane({ code, symbol }: FunctionPaneProps) {
       subject={`news sentiment for ${effectiveSymbol}`}
     />
   ) : (
+    <div className="u-grid-gap-14">
+    <SymbolCard card={payload?.symbol_card} />
     <PaneState
       state={state}
       error={error}
@@ -252,6 +258,7 @@ export function SOSCPane({ code, symbol }: FunctionPaneProps) {
             providers={payload.meta.providers}
             feedHealth={payload.meta.feed_health}
             generatedAt={payload.meta.generated_at}
+            datasets={payload.dataset_freshness}
           />
         ) : null}
         <section style={kpiGridStyle} aria-label="SOSC sentiment summary">
@@ -311,8 +318,13 @@ export function SOSCPane({ code, symbol }: FunctionPaneProps) {
                     {formatUtcStamp(h.published_at) || "—"}
                   </span>
                   <span>
-                    {h.url ? (
-                      <a href={h.url} target="_blank" rel="noreferrer" className="aw-link">
+                    {safeHeadlineHref(h.url) ? (
+                      <a
+                        href={safeHeadlineHref(h.url)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="aw-link"
+                      >
                         {h.title ?? "Untitled"}
                       </a>
                     ) : (
@@ -375,6 +387,7 @@ export function SOSCPane({ code, symbol }: FunctionPaneProps) {
         ) : null}
       </div>
     </PaneState>
+    </div>
   );
 
   return (
@@ -424,6 +437,17 @@ export function SOSCPane({ code, symbol }: FunctionPaneProps) {
       </Pane>
     </div>
   );
+}
+
+/** Only http(s) headline links become anchors; anything else renders as plain text. */
+function safeHeadlineHref(raw: string | null | undefined): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const url = new URL(raw);
+    return url.protocol === "http:" || url.protocol === "https:" ? url.href : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function series(news: SOSCNews | undefined): SeriesBucket[] {

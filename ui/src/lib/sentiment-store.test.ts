@@ -23,6 +23,7 @@ beforeEach(() => {
   useSentimentStore.setState({
     gauge: null,
     unavailableReason: null,
+    unavailableRegime: null,
     loading: false,
     error: null,
     lastUpdated: null,
@@ -42,13 +43,32 @@ describe("parseMarketGauge", () => {
     expect(parseMarketGauge({ ok: false, reason: "awareness down: ECONNREFUSED" })).toEqual(
       {
         reason: "awareness down: ECONNREFUSED",
+        regime: null,
       },
     );
   });
 
   it("never yields a score for ok:false without a reason", () => {
-    expect(parseMarketGauge({ ok: false })).toEqual({ reason: "Market gauge unavailable" });
-    expect(parseMarketGauge(null)).toEqual({ reason: "Market gauge unavailable" });
+    expect(parseMarketGauge({ ok: false })).toEqual({
+      reason: "Market gauge unavailable",
+      regime: null,
+    });
+    expect(parseMarketGauge(null)).toEqual({ reason: "Market gauge unavailable", regime: null });
+  });
+
+  it("keeps the regime object of an ok:false answer so its own reason can show", () => {
+    const parsed = parseMarketGauge({
+      ok: false,
+      reason: "awareness down",
+      regime: { ok: false, reason: "regime: sentiment.market dataset stale" },
+    });
+    expect("gauge" in parsed).toBe(false);
+    if ("gauge" in parsed) throw new Error("expected a refusal");
+    expect(parsed.reason).toBe("awareness down");
+    expect(parsed.regime).toEqual({
+      ok: false,
+      reason: "regime: sentiment.market dataset stale",
+    });
   });
 
   it("rejects an ok answer whose score is out of range or missing", () => {
@@ -154,5 +174,108 @@ describe("sentiment-store.refresh", () => {
     firstResolve({ ...OK_BODY, score: 5 });
     await Promise.all([p1, p2]);
     expect(useSentimentStore.getState().gauge?.score).toBe(80);
+  });
+});
+
+describe("parseMarketGauge regime (Awareness regime key)", () => {
+  const REGIME_OK = {
+    ok: true,
+    score: 20.5,
+    label: "fear",
+    components_used: 9,
+    components_total: 9,
+    crypto: {
+      BTC: { score: 37.5, label: "fear" },
+      ETH: { score: 41, label: "neutral" },
+    },
+    source: "Awareness regime",
+    generated_at: "2026-11-29T01:59:59Z",
+    notes: ["one note"],
+  };
+
+  it("keeps an ok regime from the response", () => {
+    const parsed = parseMarketGauge({ ...OK_BODY, regime: REGIME_OK });
+    if (!("gauge" in parsed)) throw new Error("expected a gauge");
+    expect(parsed.gauge.regime).toEqual({
+      ok: true,
+      score: 20.5,
+      label: "fear",
+      components_used: 9,
+      components_total: 9,
+      crypto: {
+        BTC: { score: 37.5, label: "fear" },
+        ETH: { score: 41, label: "neutral" },
+      },
+      source: "Awareness regime",
+      generated_at: "2026-11-29T01:59:59Z",
+      notes: ["one note"],
+    });
+  });
+
+  it("keeps the backend reason for a regime that is not ok", () => {
+    const parsed = parseMarketGauge({
+      ...OK_BODY,
+      regime: { ok: false, reason: "regime: sentiment.market dataset stale" },
+    });
+    if (!("gauge" in parsed)) throw new Error("expected a gauge");
+    expect(parsed.gauge.regime).toEqual({
+      ok: false,
+      reason: "regime: sentiment.market dataset stale",
+    });
+  });
+
+  it("is null when the route has no regime key", () => {
+    const parsed = parseMarketGauge(OK_BODY);
+    if (!("gauge" in parsed)) throw new Error("expected a gauge");
+    expect(parsed.gauge.regime).toBeNull();
+  });
+
+  it("treats an ok regime without a valid score as not ok, never as a value", () => {
+    const parsed = parseMarketGauge({ ...OK_BODY, regime: { ok: true, score: 140 } });
+    if (!("gauge" in parsed)) throw new Error("expected a gauge");
+    expect(parsed.gauge.regime).toEqual({ ok: false, reason: null });
+  });
+
+  it("invents no reason for a regime with no valid score and no reason", () => {
+    const parsed = parseMarketGauge({ ...OK_BODY, regime: { ok: true, score: Number.NaN } });
+    if (!("gauge" in parsed)) throw new Error("expected a gauge");
+    expect(parsed.gauge.regime).toEqual({ ok: false, reason: null });
+  });
+
+  it("keeps the backend reason when a regime has no valid score", () => {
+    const parsed = parseMarketGauge({
+      ...OK_BODY,
+      regime: { ok: true, score: null, reason: "regime: no components" },
+    });
+    if (!("gauge" in parsed)) throw new Error("expected a gauge");
+    expect(parsed.gauge.regime).toEqual({ ok: false, reason: "regime: no components" });
+  });
+});
+
+describe("sentiment-store.refresh keeps the regime of a refused gauge", () => {
+  it("stores the regime of an ok:false answer and clears the gauge", async () => {
+    mock.mockResolvedValueOnce(OK_BODY);
+    await useSentimentStore.getState().refresh();
+    mock.mockResolvedValueOnce({
+      ok: false,
+      reason: "awareness down",
+      regime: { ok: false, reason: "regime: sentiment.market dataset stale" },
+    });
+    await useSentimentStore.getState().refresh();
+    const s = useSentimentStore.getState();
+    expect(s.gauge).toBeNull();
+    expect(s.unavailableReason).toBe("awareness down");
+    expect(s.unavailableRegime).toEqual({
+      ok: false,
+      reason: "regime: sentiment.market dataset stale",
+    });
+  });
+
+  it("clears the kept regime when a later answer is ok", async () => {
+    mock.mockResolvedValueOnce({ ok: false, reason: "down", regime: { ok: false, reason: "x" } });
+    await useSentimentStore.getState().refresh();
+    mock.mockResolvedValueOnce(OK_BODY);
+    await useSentimentStore.getState().refresh();
+    expect(useSentimentStore.getState().unavailableRegime).toBeNull();
   });
 });

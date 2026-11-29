@@ -39,10 +39,51 @@ export interface MarketGauge {
   /** Crypto Fear & Greed for the footnote; null when Awareness has none. */
   cryptoScore: number | null;
   cryptoRating: string | null;
+  /**
+   * Awareness regime from the same route: an accepted regime, a non-ok reason, or
+   * null/absent when the route has no regime key (optional so older readings still type-check).
+   */
+  regime?: GaugeRegime | null;
+}
+
+/** Crypto sub-score of the regime (BTC or ETH). */
+export interface GaugeRegimeCrypto {
+  score: number | null;
+  label: string | null;
+}
+
+/** Awareness regime as the market-gauge route returns it (`regime` key). */
+export type GaugeRegime =
+  | {
+      ok: true;
+      score: number;
+      label: string | null;
+      components_used: number | null;
+      components_total: number | null;
+      crypto: Partial<Record<"BTC" | "ETH", GaugeRegimeCrypto>>;
+      source: string | null;
+      generated_at: string | null;
+      notes: string[];
+    }
+  | { ok: false; reason: string | null };
+
+/** Wire shape of the route's `regime` key. */
+export interface GaugeRegimeResponse {
+  ok?: boolean;
+  score?: number | null;
+  label?: string | null;
+  components_used?: number | null;
+  components_total?: number | null;
+  crypto?: Partial<Record<"BTC" | "ETH", { score?: number | null; label?: string | null } | null>> | null;
+  source?: string | null;
+  generated_at?: string | null;
+  notes?: unknown;
+  reason?: string | null;
 }
 
 /** Wire shape of `/api/sentiment/market-gauge` (see showme-payload-contract). */
 export interface MarketGaugeResponse {
+  regime?: GaugeRegimeResponse | null;
   ok?: boolean;
   score?: number | null;
   rating?: string | null;
@@ -65,6 +106,8 @@ interface SentimentStoreShape {
   gauge: MarketGauge | null;
   /** Backend reason for the current `ok: false` answer (verbatim). */
   unavailableReason: string | null;
+  /** The regime key of a refused answer (ok:false gauge), or null when none came. */
+  unavailableRegime: GaugeRegime | null;
   loading: boolean;
   /** Transport-level failure text; cleared by the next answered request. */
   error: string | null;
@@ -76,24 +119,74 @@ interface SentimentStoreShape {
   refresh: () => Promise<void>;
 }
 
-/** Validates a route answer. Pure, exported for tests. */
+function finiteOrNull(v: unknown): number | null {
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
+function stringOrNull(v: unknown): string | null {
+  return typeof v === "string" && v.trim() ? v : null;
+}
+
+/**
+ * Validates the route's `regime` key. Pure, exported for tests. Absent input
+ * gives null; `ok: false` keeps the backend reason; an ok regime without a
+ * finite 0-100 score is treated as not ok, never as a value.
+ */
+export function parseGaugeRegime(raw: GaugeRegimeResponse | null | undefined): GaugeRegime | null {
+  if (!raw || typeof raw !== "object") return null;
+  if (raw.ok !== true) {
+    return { ok: false, reason: stringOrNull(raw.reason) };
+  }
+  const score = raw.score;
+  if (typeof score !== "number" || !Number.isFinite(score) || score < 0 || score > 100) {
+    // No invented cause: the backend's own reason when it sent one, otherwise null.
+    return { ok: false, reason: stringOrNull(raw.reason) };
+  }
+  const crypto: Partial<Record<"BTC" | "ETH", GaugeRegimeCrypto>> = {};
+  for (const key of ["BTC", "ETH"] as const) {
+    const c = raw.crypto?.[key];
+    if (c && typeof c === "object") {
+      crypto[key] = { score: finiteOrNull(c.score), label: stringOrNull(c.label) };
+    }
+  }
+  return {
+    ok: true,
+    score,
+    label: stringOrNull(raw.label),
+    components_used: finiteOrNull(raw.components_used),
+    components_total: finiteOrNull(raw.components_total),
+    crypto,
+    source: stringOrNull(raw.source),
+    generated_at: stringOrNull(raw.generated_at),
+    notes: Array.isArray(raw.notes)
+      ? raw.notes.filter((n): n is string => typeof n === "string" && n.trim() !== "")
+      : [],
+  };
+}
+
+/**
+ * Validates a route answer. Pure, exported for tests. A refused answer keeps
+ * the route's `regime` key when it carries one, so the regime's own reason can
+ * still be shown next to the missing gauge.
+ */
 export function parseMarketGauge(
   raw: MarketGaugeResponse | null | undefined,
-): { gauge: MarketGauge } | { reason: string } {
+): { gauge: MarketGauge } | { reason: string; regime: GaugeRegime | null } {
+  const regime = raw && typeof raw === "object" ? parseGaugeRegime(raw.regime) : null;
   if (!raw || typeof raw !== "object") {
-    return { reason: "Market gauge unavailable" };
+    return { reason: "Market gauge unavailable", regime };
   }
   if (raw.ok !== true) {
     const reason = typeof raw.reason === "string" && raw.reason.trim() ? raw.reason : null;
-    return { reason: reason ?? "Market gauge unavailable" };
+    return { reason: reason ?? "Market gauge unavailable", regime };
   }
   const score = raw.score;
   const asOf = raw.as_of;
   if (typeof score !== "number" || !Number.isFinite(score) || score < 0 || score > 100) {
-    return { reason: "Market gauge payload had no valid score" };
+    return { reason: "Market gauge payload had no valid score", regime };
   }
   if (typeof asOf !== "string" || Number.isNaN(Date.parse(asOf))) {
-    return { reason: "Market gauge payload had no valid timestamp" };
+    return { reason: "Market gauge payload had no valid timestamp", regime };
   }
   const prev = raw.previous_close;
   const ps = raw.provider_status;
@@ -122,6 +215,7 @@ export function parseMarketGauge(
         typeof raw.crypto_rating === "string" && raw.crypto_rating
           ? raw.crypto_rating
           : null,
+      regime: parseGaugeRegime(raw.regime),
     },
   };
 }
@@ -136,6 +230,7 @@ export function isGaugeStale(asOf: string, nowMs: number = Date.now()): boolean 
 export const useSentimentStore = create<SentimentStoreShape>((set, get) => ({
   gauge: null,
   unavailableReason: null,
+  unavailableRegime: null,
   loading: false,
   error: null,
   lastUpdated: null,
@@ -159,6 +254,7 @@ export const useSentimentStore = create<SentimentStoreShape>((set, get) => ({
         set({
           gauge: parsed.gauge,
           unavailableReason: null,
+          unavailableRegime: null,
           error: null,
           loading: false,
           lastUpdated: new Date(),
@@ -168,6 +264,7 @@ export const useSentimentStore = create<SentimentStoreShape>((set, get) => ({
         set({
           gauge: null,
           unavailableReason: parsed.reason,
+          unavailableRegime: parsed.regime,
           error: null,
           loading: false,
           _inflight: null,
