@@ -103,6 +103,14 @@ export function subscribeWatchlist(listener: () => void): () => void {
   };
 }
 
+/**
+ * The last published rows (null before any load or save). A subscriber reads this instead of
+ * calling `loadWatchlist()`: a load publishes, so reloading from a listener loops forever.
+ */
+export function watchlistSnapshot(): WatchlistRow[] | null {
+  return cache;
+}
+
 /** Synchronous membership check against the published cache. */
 export function isWatched(symbol: string): boolean {
   const sym = symbol.trim().toUpperCase();

@@ -20,7 +20,12 @@ import {
 } from "@/design-system";
 import { PaneState } from "@/design-system/PaneState";
 import { useFunction } from "@/lib/useFunction";
-import { loadWatchlist, subscribeWatchlist, type WatchlistRow } from "@/lib/watchlist";
+import {
+  loadWatchlist,
+  subscribeWatchlist,
+  watchlistSnapshot,
+  type WatchlistRow,
+} from "@/lib/watchlist";
 import { FunctionControlGroup, LoadStatePill, RefreshButton } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 import { AwarenessUnavailable } from "./awareness/AwarenessUnavailable";
@@ -171,15 +176,17 @@ function useWatchlistSymbols(): string[] {
   const [rows, setRows] = useState<WatchlistRow[]>([]);
   useEffect(() => {
     let alive = true;
-    const load = () => {
-      loadWatchlist()
-        .then((next) => {
-          if (alive) setRows(next);
-        })
-        .catch(() => undefined);
-    };
-    load();
-    const unsubscribe = subscribeWatchlist(load);
+    loadWatchlist()
+      .then((next) => {
+        if (alive) setRows(next);
+      })
+      .catch(() => undefined);
+    // A change elsewhere publishes the new rows: read that snapshot. Reloading here would publish
+    // again, re-enter this listener and loop forever (the pane froze the page outside Tauri).
+    const unsubscribe = subscribeWatchlist(() => {
+      const next = watchlistSnapshot();
+      if (alive && next) setRows(next);
+    });
     return () => {
       alive = false;
       unsubscribe();
