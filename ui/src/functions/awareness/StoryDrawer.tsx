@@ -9,7 +9,7 @@ import { hhmmUtc, parseQualityReason, prettyToken } from "./format";
 import { QualityTag, qualityText } from "./QualityPill";
 import { openArticle, safeArticleUrl } from "./StoryRow";
 import { articleMarkdown, markdownFilename, saveTextFile } from "./article-actions";
-import { useBookmarks } from "./bookmarks";
+import { useBookmarks, type Bookmarks } from "./bookmarks";
 import type { NewsPayload, NewsRow } from "./news-types";
 
 export interface StoryDrawerProps {
@@ -22,6 +22,8 @@ export interface StoryDrawerProps {
   onPrev: () => void;
   onNext: () => void;
   onClose: () => void;
+  /** Reading-list state shared with the list; the drawer loads its own when absent. */
+  bookmarks?: Bookmarks;
 }
 
 const FOCUSABLE =
@@ -45,6 +47,7 @@ export function StoryDrawer({
   onPrev,
   onNext,
   onClose,
+  bookmarks: sharedBookmarks,
 }: StoryDrawerProps) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
   // Keyed by the row id (the lead item); see StoryRow for why a story hash is not used.
@@ -54,7 +57,8 @@ export function StoryDrawer({
     params: { story_id: row.id },
     enabled: Boolean(row.story_id),
   });
-  const bookmarks = useBookmarks();
+  const ownBookmarks = useBookmarks();
+  const bookmarks = sharedBookmarks ?? ownBookmarks;
   const detail = story.data?.data?.story ?? null;
   const items = detail?.items ?? [];
   const sorted = [...items].sort((a, b) => a.published_at.localeCompare(b.published_at));

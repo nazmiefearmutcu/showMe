@@ -250,6 +250,7 @@ export function TOPPane({ code }: FunctionPaneProps) {
             }}
             summary={`${chrome.summaryText}, quality ${FLOOR_LABEL[floor] ?? floor}`}
             footerExtra={chrome.footer}
+            bookmarks={chrome.bookmarks}
           />
         </PaneBody>
       </Pane>

@@ -14,7 +14,8 @@ import { FeedSummary } from "./FeedSummary";
 import { useBookmarks } from "./bookmarks";
 import { buildFeedView, withRows } from "./feed-model";
 import type { FeedState } from "./useFeedState";
-import type { NewsPayload, NewsRow } from "./news-types";
+import { newsMeta, type NewsPayload, type NewsRow } from "./news-types";
+import type { Bookmarks } from "./bookmarks";
 
 export interface FeedChromeInput {
   rawRows: NewsRow[];
@@ -43,6 +44,8 @@ export interface FeedChrome {
   footer: ReactNode;
   /** Footer summary text: the visible count and the window. */
   summaryText: string;
+  /** Reading-list state shared by every row of the pane (Bookmark control and the b key). */
+  bookmarks: Bookmarks;
 }
 
 function heldNote(
@@ -97,6 +100,7 @@ export function useFeedChrome(input: FeedChromeInput): FeedChrome {
       entityName={feed.entity?.name ?? null}
       onClearEntity={feed.clearEntity}
       savedCount={bookmarks.count}
+      providers={newsMeta(data?.data, data?.metadata).providers}
     />
   );
 
@@ -126,5 +130,14 @@ export function useFeedChrome(input: FeedChromeInput): FeedChrome {
       ? `${shown} stories in ${windowLabel}`
       : `${shown} of ${rawRows.length} stories in ${windowLabel}`;
 
-  return { viewData, viewRows: view.rows, controls, banner, summary, footer, summaryText };
+  return {
+    viewData,
+    viewRows: view.rows,
+    controls,
+    banner,
+    summary,
+    footer,
+    summaryText,
+    bookmarks,
+  };
 }

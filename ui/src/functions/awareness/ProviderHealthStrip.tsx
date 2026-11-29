@@ -15,6 +15,13 @@ export interface ProviderHealthStripProps {
   nowMs?: number;
 }
 
+/** Providers that are degraded, down or never collected. The health strip and the feed status line both read this. */
+export function failingProviders(providers: AwarenessProvider[]): AwarenessProvider[] {
+  return providers.filter(
+    (p) => p.status === "degraded" || p.status === "down" || p.status === "never",
+  );
+}
+
 function minutesAgo(iso: string, nowMs: number): number | null {
   const t = Date.parse(iso);
   if (Number.isNaN(t)) return null;
@@ -33,7 +40,7 @@ export function ProviderHealthStrip({
   generatedAt,
   nowMs = Date.now(),
 }: ProviderHealthStripProps) {
-  const failing = providers.filter((p) => p.status === "degraded" || p.status === "down" || p.status === "never");
+  const failing = failingProviders(providers);
   const lastOk = providers
     .map((p) => p.last_ok_at)
     .filter((v): v is string => Boolean(v))

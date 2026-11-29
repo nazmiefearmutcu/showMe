@@ -7,6 +7,7 @@ import { StoryList } from "./StoryList";
 import { newsMeta, type NewsPayload, type NewsRow } from "./news-types";
 import { uniqueCount } from "./format";
 import type { PaneStateKind } from "@/design-system/PaneState";
+import type { Bookmarks } from "./bookmarks";
 
 export interface NewsFrameProps {
   code: string;
@@ -33,6 +34,8 @@ export interface NewsFrameProps {
   onShowLow?: () => void;
   /** Extra footer content, e.g. the load-more control of a paged feed. */
   footerExtra?: ReactNode;
+  /** Reading-list state for the Bookmark control on each row. */
+  bookmarks?: Bookmarks;
 }
 
 /**
@@ -58,6 +61,7 @@ export function NewsFrame({
   summary,
   onShowLow,
   footerExtra,
+  bookmarks,
 }: NewsFrameProps) {
   const payload = data?.data;
   const status = payload?.status ?? data?.status;
@@ -129,6 +133,7 @@ export function NewsFrame({
           onFilter={onFilter}
           renderLeading={renderLeading}
           ariaLabel={ariaLabel}
+          bookmarks={bookmarks}
         />
       </PaneState>
       {hasRows ? (

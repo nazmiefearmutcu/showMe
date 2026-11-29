@@ -18,6 +18,7 @@ import type { NewsPayload, NewsRow } from "./awareness/news-types";
 import { useFeedChrome } from "./awareness/FeedChrome";
 import { TickerStrip, useCriticalTicker } from "./awareness/TickerStrip";
 import { useFeedRefresh, useFeedState } from "./awareness/useFeedState";
+import type { Bookmarks } from "./awareness/bookmarks";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
@@ -126,6 +127,7 @@ function NIBody({ code }: { code: string }) {
       }
       ticker={<TickerStrip {...ticker} />}
       footerExtra={chrome.footer}
+      bookmarks={chrome.bookmarks}
       ariaLabel="News index stories"
     />
   );
@@ -188,6 +190,8 @@ interface NewsPaneFrameProps {
   /** Headline strip placed above the toolbar. */
   ticker?: ReactNode;
   footerExtra?: ReactNode;
+  /** Reading-list state for the row Bookmark control (feed panes only). */
+  bookmarks?: Bookmarks;
   ariaLabel: string;
 }
 
@@ -232,6 +236,7 @@ function NewsPaneFrame(p: NewsPaneFrameProps) {
             ariaLabel={p.ariaLabel}
             summary={p.summary}
             footerExtra={p.footerExtra}
+            bookmarks={p.bookmarks}
           />
         </PaneBody>
       </Pane>

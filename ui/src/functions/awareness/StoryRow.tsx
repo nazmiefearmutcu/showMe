@@ -1,8 +1,11 @@
 import { useState, type ReactNode } from "react";
+import { copyTextToClipboard } from "@/design-system/clipboard";
 import { relativeTimeLabel } from "@/lib/time";
 import { useFunction } from "@/lib/useFunction";
 import { useWorkspace } from "@/lib/workspace";
 import { EntityChip } from "./EntityChip";
+import { articleMarkdown, markdownFilename, saveTextFile } from "./article-actions";
+import type { Bookmarks } from "./bookmarks";
 import { ImportanceMeter } from "./ImportanceMeter";
 import { PriorityChip } from "./PriorityChip";
 import { QualityPill } from "./QualityPill";
@@ -35,6 +38,8 @@ export interface StoryRowProps {
   leading?: ReactNode;
   /** Pane-level row index used for keyboard focus. */
   index?: number;
+  /** Reading-list state; when given, the row shows the Bookmark control. */
+  bookmarks?: Bookmarks;
 }
 
 /**
@@ -67,6 +72,7 @@ export function StoryRow({
   onFilter,
   leading,
   index,
+  bookmarks,
 }: StoryRowProps) {
   const [expanded, setExpanded] = useState(false);
   const setFocusedTarget = useWorkspace((s) => s.setFocusedTarget);
@@ -147,6 +153,43 @@ export function StoryRow({
           score={row.quality_score}
           reasons={row.quality_reasons}
         />
+        <button
+          type="button"
+          className="aw-row__open"
+          aria-label="Copy headline"
+          title="Copy headline"
+          onClick={() => copyTextToClipboard(row.title)}
+        >
+          {"\u2398"}
+        </button>
+        <button
+          type="button"
+          className="aw-row__open"
+          aria-label="Save as Markdown"
+          title="Save as Markdown"
+          onClick={() => saveTextFile(markdownFilename(row), articleMarkdown(row))}
+        >
+          {"\u2193"}
+        </button>
+        {bookmarks ? (
+          <button
+            type="button"
+            className="aw-row__open"
+            aria-pressed={bookmarks.isSaved(row)}
+            aria-label={bookmarks.isSaved(row) ? "Remove bookmark" : "Bookmark story"}
+            title={
+              url
+                ? bookmarks.isSaved(row)
+                  ? "Remove from the reading list"
+                  : "Bookmark on the local reading list"
+                : "This story has no web link to bookmark"
+            }
+            disabled={!url || !bookmarks.loaded}
+            onClick={() => void bookmarks.toggle(row)}
+          >
+            {bookmarks.isSaved(row) ? "\u2605" : "\u2606"}
+          </button>
+        ) : null}
         <button
           type="button"
           className="aw-row__open"
