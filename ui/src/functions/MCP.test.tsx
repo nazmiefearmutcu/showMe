@@ -389,3 +389,30 @@ describe("MCPPane export", () => {
     ).toBe(true);
   });
 });
+
+describe("MCPPane export saving", () => {
+  it("locks the category checkboxes while a save is in flight so no change is lost", async () => {
+    installBackend({ servers: [makeServer()], tools: TOOLS, export: EXPORT });
+    const base = sidecarMock.getMockImplementation();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    sidecarMock.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === "/api/mcp/export" && init?.method === "PUT") await gate;
+      return base?.(path, init);
+    });
+    render(<MCPPane code="MCP" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Export" }));
+
+    const equities = await screen.findByRole("checkbox", { name: /Equities/ });
+    fireEvent.click(equities);
+    await waitFor(() => expect(callsTo("PUT", "/api/mcp/export")).toHaveLength(1));
+    const other = screen.getAllByRole("checkbox").find((box) => box !== equities);
+    expect(other && (other as HTMLInputElement).disabled).toBe(true);
+    release();
+    await waitFor(() =>
+      expect((screen.getAllByRole("checkbox")[0] as HTMLInputElement).disabled).toBe(false),
+    );
+  });
+});

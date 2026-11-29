@@ -255,6 +255,8 @@ export interface McpSchemaField {
   required: boolean;
   description: string;
   options: string[];
+  /** The enum's original values, so numeric and boolean choices are posted with their type. */
+  enumValues: unknown[];
   defaultValue: unknown;
 }
 
@@ -276,6 +278,7 @@ export function schemaFields(schema: JsonSchema | null | undefined): McpSchemaFi
       required: required.has(name),
       description: typeof prop.description === "string" ? prop.description : "",
       options: kind === "enum" ? (prop.enum ?? []).map((v) => String(v)) : [],
+      enumValues: kind === "enum" ? [...(prop.enum ?? [])] : [],
       defaultValue: prop.default,
     };
   });
@@ -309,7 +312,15 @@ export function buildToolArguments(
       if (field.required) errors.push(`${field.name} is required.`);
       continue;
     }
-    if (field.kind === "string" || field.kind === "enum") {
+    if (field.kind === "enum") {
+      // Match the typed text back to the schema's own value so 1 is posted as 1, not "1".
+      const match = field.enumValues.find((value) => String(value) === text);
+      if (match === undefined) {
+        errors.push(`${field.name} must be one of: ${field.options.join(", ")}.`);
+      } else {
+        args[field.name] = match;
+      }
+    } else if (field.kind === "string") {
       args[field.name] = text;
     } else if (field.kind === "number" || field.kind === "integer") {
       const num = Number(text);

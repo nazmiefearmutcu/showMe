@@ -266,3 +266,30 @@ describe("status presentation", () => {
     expect(statusLabel("stopped")).toBe("Stopped");
   });
 });
+
+describe("buildToolArguments enum typing", () => {
+  it("posts numeric and boolean enum choices with their schema type", () => {
+    const fields = schemaFields({
+      type: "object",
+      required: ["level"],
+      properties: {
+        level: { type: "integer", enum: [1, 2, 3] },
+        flag: { type: "boolean", enum: [true, false] },
+      },
+    });
+    const { args, errors } = buildToolArguments(fields, { level: "2", flag: "true" });
+    expect(errors).toEqual([]);
+    expect(args.level).toBe(2);
+    expect(args.flag).toBe(true);
+  });
+
+  it("names the allowed values when the enum text matches none", () => {
+    const fields = schemaFields({
+      type: "object",
+      properties: { level: { type: "integer", enum: [1, 2, 3] } },
+    });
+    const { args, errors } = buildToolArguments(fields, { level: "9" });
+    expect(args).toEqual({});
+    expect(errors).toEqual(["level must be one of: 1, 2, 3."]);
+  });
+});

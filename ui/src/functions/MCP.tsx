@@ -775,6 +775,7 @@ function CallPanel({ serverId, tools }: { serverId: string; tools: McpToolRow[] 
 
 function ExportPanel({ visible }: { visible: boolean }) {
   const [status, setStatus] = useState<McpExportStatus | null>(null);
+  const [savingCategory, setSavingCategory] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [client, setClient] = useState<McpExportClient>("claude_desktop");
   const [config, setConfig] = useState<McpExportConfig | null>(null);
@@ -817,16 +818,21 @@ function ExportPanel({ visible }: { visible: boolean }) {
   }, [visible, client]);
 
   const toggleCategory = async (id: string, on: boolean) => {
-    if (!status) return;
+    // The list sent is built from the last saved status, so one change must finish
+    // before the next starts; otherwise a second click would drop the first.
+    if (!status || savingCategory) return;
     const current = status.enabled_categories;
     const next = on
       ? [...current.filter((c) => c !== id), id]
       : current.filter((c) => c !== id);
     setError(null);
+    setSavingCategory(true);
     try {
       setStatus(await mcpApi.setExportCategories(next));
     } catch (err) {
       setError(errorMessage(err));
+    } finally {
+      setSavingCategory(false);
     }
   };
 
@@ -869,6 +875,7 @@ function ExportPanel({ visible }: { visible: boolean }) {
                         id={id}
                         type="checkbox"
                         checked={category.enabled}
+                        disabled={savingCategory}
                         onChange={(e) => void toggleCategory(category.id, e.target.checked)}
                       />
                       <span className="mcp-name">{category.label}</span>
