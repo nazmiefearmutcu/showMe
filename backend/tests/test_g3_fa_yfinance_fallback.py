@@ -14,6 +14,7 @@ from typing import Any
 
 import pandas as pd
 
+from showme.engine.core.base_data_source import DataKind
 from showme.engine.core.base_function import FunctionDeps
 from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.functions.equity.fa import FAFunction
@@ -34,11 +35,18 @@ class _NoSec:
 
 
 class _Yf:
+    """Counts statement (FUNDAMENTALS) fetches only.
+
+    FA also asks yfinance for a REFDATA market snapshot (price, shares, sector);
+    that request is not a statement fallback, so it is not counted here.
+    """
+
     def __init__(self) -> None:
         self.calls = 0
 
     async def fetch(self, request: Any) -> dict[str, pd.DataFrame]:
-        self.calls += 1
+        if getattr(request, "kind", None) == DataKind.FUNDAMENTALS:
+            self.calls += 1
         cols = [pd.Timestamp("2025-12-31"), pd.Timestamp("2024-12-31")]
         income = pd.DataFrame(
             [[100.0, 90.0], [40.0, 36.0], [20.0, 18.0]],

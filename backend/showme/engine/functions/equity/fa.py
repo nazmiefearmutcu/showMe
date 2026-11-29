@@ -18,6 +18,7 @@ import pandas as pd
 from showme.engine.core.base_data_source import DataKind, DataRequest
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import AssetClass, Instrument
+from showme.engine.functions.equity import fa_analytics
 
 
 @FunctionRegistry.register
@@ -89,12 +90,17 @@ class FAFunction(BaseFunction):
             except Exception as e:
                 warnings.append(f"yfinance: {str(e) or type(e).__name__}")
 
+        market, market_error = await self._market_snapshot(instrument, params)
+        if market_error:
+            warnings.append(market_error)
+
         if sec_usable and isinstance(sec_data, dict):
             data = _normalise_fa_payload(
                 instrument.symbol,
                 period,
                 "sec_edgar",
                 sec_data=sec_data,
+                market=market,
             )
             return FunctionResult(
                 code=self.code, instrument=instrument,
@@ -125,6 +131,7 @@ class FAFunction(BaseFunction):
             period,
             "yfinance",
             yfin_data=yfin_data,
+            market=market,
         )
         return FunctionResult(
             code=self.code, instrument=instrument,
@@ -132,6 +139,25 @@ class FAFunction(BaseFunction):
             sources=sources_used,
             metadata={"period": period, "format": "canonical_fa", "provider_errors": warnings},
         )
+
+    async def _market_snapshot(
+        self, instrument: Instrument, params: dict[str, Any]
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        """Price, shares and market cap from the yfinance refdata snapshot (keyless).
+
+        Returns ``(None, reason)`` when the snapshot is unavailable; valuation
+        panels then name the missing market inputs instead of guessing.
+        """
+        if not self.deps.yfinance:
+            return None, "market snapshot: yfinance refdata adapter not configured"
+        try:
+            response = await asyncio.wait_for(
+                self.deps.yfinance.fetch(DataRequest(kind=DataKind.REFDATA, instrument=instrument)),
+                timeout=float(params.get("yfinance_timeout", 8)),
+            )
+        except Exception as e:
+            return None, f"market snapshot: {str(e) or type(e).__name__}"
+        return _market_from_refdata(response), None
 
     def _render_html(self, r: FunctionResult) -> str:
         data = r.data or {}
@@ -209,6 +235,33 @@ def _financial_unavailable_payload(
     }
 
 
+def _market_from_refdata(response: Any) -> dict[str, Any] | None:
+    """Market inputs from a yfinance REFDATA result; only real numbers are kept."""
+    extras = getattr(response, "extras", None)
+    raw = extras.get("raw") if isinstance(extras, dict) else None
+    if not isinstance(raw, dict):
+        raw = {}
+    price = _to_number(raw.get("currentPrice"))
+    if price is None:
+        price = _to_number(raw.get("regularMarketPrice"))
+    market_cap = _to_number(getattr(response, "market_cap", None))
+    if market_cap is None:
+        market_cap = _to_number(raw.get("marketCap"))
+    shares = _to_number(raw.get("sharesOutstanding"))
+    sector = raw.get("sector") if isinstance(raw.get("sector"), str) else None
+    industry = raw.get("industry") if isinstance(raw.get("industry"), str) else None
+    if price is None and market_cap is None and shares is None:
+        return None
+    return {
+        "price": price,
+        "shares_outstanding": shares,
+        "market_cap": market_cap,
+        "sector": sector,
+        "industry": industry,
+        "source": "yfinance refdata snapshot",
+    }
+
+
 def _normalise_fa_payload(
     symbol: str,
     period: Any,
@@ -216,6 +269,7 @@ def _normalise_fa_payload(
     *,
     sec_data: dict[str, Any] | None = None,
     yfin_data: dict[str, Any] | None = None,
+    market: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if sec_data is not None:
         canonical = _latest_canonical_values(sec_data)
@@ -249,6 +303,15 @@ def _normalise_fa_payload(
     ratios = _compute_ratios(canonical)
     status = "ok" if ratios else "calc_error"
     retrieved_at = datetime.now(timezone.utc).isoformat()
+    if sec_data is not None:
+        series = fa_analytics.series_from_sec(sec_data)
+    else:
+        series = fa_analytics.series_from_yfinance(yfin_data or {})
+    analytics = fa_analytics.build_analytics(
+        series,
+        annual=(period == "annual"),
+        market=market,
+    )
     payload: dict[str, Any] = {
         "symbol": symbol,
         "status": status,
@@ -262,6 +325,22 @@ def _normalise_fa_payload(
         "balance_sheet": balance_rows,
         "cash_flow": cash_rows,
         "ratios": ratios,
+        "trends": analytics["trends"],
+        "dupont": analytics["dupont"],
+        "scores": analytics["scores"],
+        "valuation": analytics["valuation"],
+        "latest_period_end": analytics["latest_period_end"],
+        "prior_period_end": analytics["prior_period_end"],
+        "market_snapshot": (
+            {
+                "source": market.get("source"),
+                "as_of": retrieved_at,
+                "sector": market.get("sector"),
+                "industry": market.get("industry"),
+            }
+            if market
+            else None
+        ),
         "statement_counts": {
             "income_statement": len(income_rows),
             "balance_sheet": len(balance_rows),
@@ -283,6 +362,13 @@ def _normalise_fa_payload(
             "debt_to_equity": "long_term_debt / total_equity; omitted when long-term debt is not reported.",
             "current_ratio": "current_assets / current_liabilities.",
             "free_cash_flow": "cash from operations minus capital expenditure when available.",
+            "quick_ratio": "(current_assets - inventory) / current_liabilities; omitted when inventory is not reported.",
+            "debt_to_assets": "long_term_debt / total_assets.",
+            "interest_coverage": "operating_income / |interest_expense|; omitted when interest expense is zero or not reported.",
+            "ebitda_margin": "(operating_income + depreciation_amortization) / revenue.",
+            "asset_turnover": "revenue / total_assets (period-end assets).",
+            "roce": "operating_income / (total_assets - current_liabilities).",
+            "roic": "operating_income x (1 - effective tax rate) / (long_term_debt + total_equity - cash).",
             "period_end": "Latest statement period end date (the data date).",
             "filing_date": "SEC filed date of the facts at period_end; null when not supplied by the source.",
             "retrieved_at": "Time this payload was built (retrieval time, not data date).",
@@ -331,6 +417,7 @@ SEC_CASH_FIELDS = {
 
 
 YF_CANONICAL_ALIASES = {
+    **fa_analytics._YF_KEYS,
     "totalrevenue": "revenue",
     "revenue": "revenue",
     "grossprofit": "gross_profit",
@@ -362,6 +449,11 @@ YF_CANONICAL_ALIASES = {
 
 
 SEC_CANONICAL_ALIASES = {
+    "interestExpense": "interest_expense",
+    "incomeTaxExpenseBenefit": "income_tax_expense",
+    "retainedEarningsAccumulatedDeficit": "retained_earnings",
+    "propertyPlantAndEquipmentNet": "ppe_net",
+    "sellingGeneralAndAdministrativeExpense": "sga",
     "grossProfit": "gross_profit",
     "assetsCurrent": "current_assets",
     "liabilitiesCurrent": "current_liabilities",
@@ -452,38 +544,8 @@ def _latest_value(value: Any) -> float | None:
 
 
 def _compute_ratios(values: dict[str, float]) -> dict[str, float]:
-    revenue = values.get("revenue")
-    gross_profit = values.get("gross_profit")
-    operating_income = values.get("operating_income")
-    net_income = values.get("net_income")
-    total_assets = values.get("total_assets")
-    total_equity = values.get("total_equity")
-    current_assets = values.get("current_assets")
-    current_liabilities = values.get("current_liabilities")
-    cfo = values.get("cfo")
-    capex = values.get("capex")
-    # debt_to_equity is long-term debt only. No fallback to total liabilities:
-    # a missing long-term debt leaves the ratio absent instead of silently
-    # reporting a different ratio under the same name.
-    debt = values.get("long_term_debt")
-
-    ratios = {
-        "gross_margin": _safe_div(gross_profit, revenue),
-        "operating_margin": _safe_div(operating_income, revenue),
-        "net_margin": _safe_div(net_income, revenue),
-        "return_on_assets": _safe_div(net_income, total_assets),
-        "return_on_equity": _safe_div(net_income, total_equity),
-        "debt_to_equity": _safe_div(debt, total_equity),
-        "current_ratio": _safe_div(current_assets, current_liabilities),
-    }
-    if cfo is not None and capex is not None:
-        free_cash_flow = cfo + capex if capex < 0 else cfo - abs(capex)
-        ratios["free_cash_flow_margin"] = _safe_div(free_cash_flow, revenue)
-    return {
-        key: round(value, 4)
-        for key, value in ratios.items()
-        if value is not None
-    }
+    """Ratios from the latest per-key values (see fa_analytics.compute_ratios)."""
+    return fa_analytics.compute_ratios(values)
 
 
 def _safe_div(numerator: float | None, denominator: float | None) -> float | None:
