@@ -194,7 +194,13 @@ export function AiQuickAskTile() {
       .then((envelope) => {
         if (c.signal.aborted) return;
         setStreamed("");
-        setState({ kind: "ok", envelope, at: Date.now() });
+        // As-of is when the answer was generated (backend stamp), not when this tab received it.
+        const generated = envelope.generated_at ? Date.parse(envelope.generated_at) : Number.NaN;
+        setState({
+          kind: "ok",
+          envelope,
+          at: Number.isFinite(generated) ? generated : Date.now(),
+        });
       })
       .catch((err: unknown) => {
         if (c.signal.aborted) return;

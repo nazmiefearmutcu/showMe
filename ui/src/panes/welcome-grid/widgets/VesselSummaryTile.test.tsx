@@ -25,7 +25,7 @@ describe("VesselSummaryTile", () => {
     expect(renderHomeWidget("vessel-summary")).not.toBeUndefined();
   });
 
-  it("requests the VSLS summary through the live policy cadence", () => {
+  it("requests the VSLS summary by its function code (cadence lives in the live policy)", () => {
     mockSummary(null, "loading");
     render(<VesselSummaryTile />);
     expect(useFunction).toHaveBeenCalledWith({ code: "VSLS" });

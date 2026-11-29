@@ -315,6 +315,23 @@ describe("widget tiles", () => {
     expect(askStream).toHaveBeenCalledWith("what is it", expect.any(AbortSignal), expect.any(Function));
   });
 
+  it("quick ask as-of is the time the answer was generated, not when the tab received it", async () => {
+    vi.mocked(askStream).mockResolvedValueOnce({
+      query: "when",
+      answer: "Generated earlier.",
+      model_used: "claude-haiku-4-5",
+      warnings: [],
+      generated_at: "2026-11-29T10:15:07+00:00",
+    } as never);
+    render(<>{renderHomeWidget("ai-quick-ask")}</>);
+    fireEvent.change(screen.getByPlaceholderText("Ask one question"), {
+      target: { value: "when" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+    expect(await screen.findByTestId("quick-ask-answer")).toHaveTextContent("Generated earlier.");
+    expect(screen.getByText(/10:15:07 UTC/)).toBeInTheDocument();
+  });
+
   it("quick ask shows partial text while the answer is still streaming", async () => {
     let emit!: (chunk: { type: "delta"; text: string } | { type: "reset" }) => void;
     let finish!: (value: unknown) => void;
