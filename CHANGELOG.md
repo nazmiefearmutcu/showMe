@@ -11,9 +11,9 @@ All notable changes to showMe are documented here. This project follows
 - **The Windows installer ships Awareness.** It bundles the `awareness-markets`
   sidecar, and the installed app starts it on demand on 127.0.0.1:8086 with its
   store and model cache in `%LOCALAPPDATA%\showme\awareness`. The first run
-  downloads the language models; until they are cached, sentiment comes from
-  Awareness's rule-based lexicon, and each headline's sentiment chip names the
-  model that scored it.
+  downloads the language models (about 900 MB); until they are loaded, the news
+  panes say so, and each headline's sentiment chip names the model that scored
+  it.
 - **CACS:** a market-wide dividend and split calendar: US listings mainly from
   Zacks (Nasdaq also contributes), Borsa Istanbul dividends and bonus issues
   from KAP. An optional market-cap floor says how many rows it hid for having
