@@ -201,4 +201,42 @@ describe("CACSPane", () => {
     render(<CACSPane code="CACS" />);
     expect(screen.getByText(/corp data stale/)).toBeTruthy();
   });
+
+  it("shows how many rows the market-cap floor hid, as a muted note", () => {
+    setMockFn({
+      state: "ok",
+      data: {
+        data: { status: "ok", rows: ROWS, by_day: BY_DAY, filters: { min_market_cap_musd: 100, dropped_no_market_cap: 3 } },
+        warnings: [],
+      },
+    });
+    render(<CACSPane code="CACS" />);
+    expect(screen.getByText("3 rows without a market cap are hidden by the floor")).toBeTruthy();
+  });
+
+  it("shows no floor note when nothing was dropped for want of a market cap", () => {
+    setMockFn({
+      state: "ok",
+      data: {
+        data: { status: "ok", rows: ROWS, by_day: BY_DAY, filters: { min_market_cap_musd: 0, dropped_no_market_cap: 0 } },
+        warnings: [],
+      },
+    });
+    render(<CACSPane code="CACS" />);
+    expect(screen.queryByText(/hidden by the floor/)).toBeNull();
+  });
+
+  it("renders the answer warnings the way the other panes do, next to the rows", () => {
+    setMockFn({
+      state: "ok",
+      data: {
+        data: { status: "ok", rows: ROWS, by_day: BY_DAY, filters: { dropped_no_market_cap: 0 } },
+        warnings: ["Yahoo blocked: provider coverage is partial", "50 row(s) beyond limit=500 were not returned"],
+      },
+    });
+    render(<CACSPane code="CACS" />);
+    expect(screen.getByText("Yahoo blocked: provider coverage is partial")).toBeTruthy();
+    expect(screen.getByText("50 row(s) beyond limit=500 were not returned")).toBeTruthy();
+    expect(screen.getByText("Apple")).toBeTruthy();
+  });
 });

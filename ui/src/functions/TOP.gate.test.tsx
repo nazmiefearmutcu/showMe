@@ -1,12 +1,12 @@
 /**
  * TOP — quality gate side panel.
  *
- * Pins: the panel shows when data.gate is available, with Shown = premium + standard, Held back = low,
+ * Pins: the panel shows when data.gate is available, with Passed the gate = premium + standard, Held back (low) = low,
  * Rejected = rejected; the reasons carry their friendly labels (unknown keys as they come); the board's
  * explanatory sentence; an unavailable gate shows one muted reason line; no gate, no panel.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 const useFunctionMock = vi.fn();
 
@@ -81,17 +81,32 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("TOP quality gate panel", () => {
-  it("shows Shown, Held back and Rejected from the gate's labels", () => {
+  it("labels the counts as the whole window's gate, not the list", () => {
     setPayload(GATE_OK);
     render(<TOPPane code="TOP" />);
     expect(screen.getByRole("complementary", { name: "Quality gate" })).toBeTruthy();
-    expect(screen.getByText("Quality gate · last 24 h")).toBeTruthy();
-    const shown = screen.getByText("Shown").parentElement as HTMLElement;
-    expect(shown.textContent).toContain("250");
-    const held = screen.getByText("Held back").parentElement as HTMLElement;
+    expect(screen.getByText("Quality gate · all news, last 24 h")).toBeTruthy();
+    expect(
+      screen.getByText("Counts cover every item scored in the window, before this list's filters."),
+    ).toBeTruthy();
+    const passed = screen.getByText("Passed the gate").parentElement as HTMLElement;
+    expect(passed.textContent).toContain("250");
+    const held = screen.getByText("Held back (low)").parentElement as HTMLElement;
     expect(held.textContent).toContain("130");
     const rejected = screen.getByText("Rejected").parentElement as HTMLElement;
     expect(rejected.textContent).toContain("40");
+    expect(screen.queryByText("Shown")).toBeNull();
+    expect(screen.queryByText("Held back")).toBeNull();
+  });
+
+  it("keeps the gate counts when the quality floor changes", () => {
+    setPayload(GATE_OK);
+    render(<TOPPane code="TOP" />);
+    const before = screen.getByRole("complementary", { name: "Quality gate" }).textContent;
+    fireEvent.click(screen.getByRole("button", { name: "Premium" }));
+    const after = screen.getByRole("complementary", { name: "Quality gate" }).textContent;
+    expect(after).toBe(before);
+    expect(screen.getByText("Passed the gate").parentElement?.textContent).toContain("250");
   });
 
   it("names reasons with friendly labels and keeps unknown keys as they come", () => {
@@ -116,7 +131,7 @@ describe("TOP quality gate panel", () => {
     render(<TOPPane code="TOP" />);
     expect(
       screen.getByText(
-        "Every shown item names its publisher, carries the publisher's own summary or full text, and lists why it passed. Reposts, listicles, sponsored and off-topic pieces stay out of the default view.",
+        "Every item is scored on its publisher tier, depth and market relevance. Rejected items are never shown and low-scoring ones are held back; headline-only and off-topic items that pass are labelled on their row.",
       ),
     ).toBeTruthy();
   });
@@ -125,7 +140,7 @@ describe("TOP quality gate panel", () => {
     setPayload({ available: false, reason: "quality gate not found" });
     render(<TOPPane code="TOP" />);
     expect(screen.getByText(/Quality gate counts unavailable: quality gate not found/)).toBeTruthy();
-    expect(screen.queryByText("Shown")).toBeNull();
+    expect(screen.queryByText("Passed the gate")).toBeNull();
     expect(screen.getByText("Fed officials signal patience on rate cuts")).toBeTruthy();
   });
 
@@ -137,8 +152,8 @@ describe("TOP quality gate panel", () => {
 
   it("renders a missing count as the sentinel, not a zero", () => {
     render(<QualityGatePanel gate={{ available: true, window_hours: 6, by_label: {} }} hours={24} />);
-    expect(screen.getByText("Quality gate · last 6 h")).toBeTruthy();
-    const shown = screen.getByText("Shown").parentElement as HTMLElement;
+    expect(screen.getByText("Quality gate · all news, last 6 h")).toBeTruthy();
+    const shown = screen.getByText("Passed the gate").parentElement as HTMLElement;
     expect(shown.textContent).toContain("—");
   });
 });

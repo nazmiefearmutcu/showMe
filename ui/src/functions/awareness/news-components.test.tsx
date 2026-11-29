@@ -579,6 +579,50 @@ describe("feed-supplied article URLs", () => {
   });
 });
 
+describe("StoryDrawer source heading (corroboration)", () => {
+  const SOURCES = [
+    { item_id: "a", publisher_name: "Reuters", url: "https://a.example/1", tier: 1, substance: "full", published_at: "2026-11-08T09:14:00Z" },
+    { item_id: "b", publisher_name: "Wire", url: null, tier: 2, substance: "summary", published_at: "2026-11-08T10:00:00Z" },
+  ];
+
+  function drawerWithStory(story: Record<string, unknown>) {
+    useFunctionMock.mockReturnValue({
+      state: "ok",
+      refetch: () => undefined,
+      data: { data: { status: "ok", story: { id: "s1", items: [], sources: SOURCES, ...story } } },
+    });
+    return render(
+      <StoryDrawer
+        row={makeRow()}
+        code="TOP"
+        hasPrev={false}
+        hasNext={false}
+        onPrev={() => undefined}
+        onNext={() => undefined}
+        onClose={() => undefined}
+      />,
+    );
+  }
+
+  it("says N sources listed, not independent, when the story has no corroboration", () => {
+    drawerWithStory({});
+    expect(screen.getByText("2 sources listed")).toBeInTheDocument();
+    expect(screen.queryByText(/independent/)).toBeNull();
+  });
+
+  it("uses the singular for one listed source without corroboration", () => {
+    drawerWithStory({ sources: [SOURCES[0]] });
+    expect(screen.getByText("1 source listed")).toBeInTheDocument();
+    expect(screen.queryByText(/independent/)).toBeNull();
+  });
+
+  it("keeps N independent sources when the story carries its corroboration count", () => {
+    drawerWithStory({ corroboration: 3 });
+    expect(screen.getByText("3 independent sources")).toBeInTheDocument();
+    expect(screen.queryByText(/sources listed/)).toBeNull();
+  });
+});
+
 describe("StoryList focus and drawer identity", () => {
   it("j moves focus inside its own list, not into another list on the board", () => {
     render(
@@ -914,7 +958,7 @@ describe("StoryDrawer header and independent-source fallback", () => {
     expect(screen.queryByText(/reports/)).toBeNull();
   });
 
-  it("falls back to the sources count when corroboration is 0 or null", () => {
+  it("lists the sources, without calling them independent, when corroboration is 0 or null", () => {
     const twoSources = [
       { item_id: "i1", publisher_name: "Reuters", tier: 1, url: null, substance: null },
       { item_id: "i2", publisher_name: "Wire", tier: 2, url: null, substance: null },
@@ -925,7 +969,8 @@ describe("StoryDrawer header and independent-source fallback", () => {
       data: { data: { status: "ok", story: { id: "s1", items: [], corroboration: 0, sources: twoSources } } },
     });
     const { unmount } = render(<StoryDrawer row={makeRow()} {...drawerProps} />);
-    expect(screen.getByText("2 independent sources")).toBeInTheDocument();
+    expect(screen.getByText("2 sources listed")).toBeInTheDocument();
+    expect(screen.queryByText(/independent/)).toBeNull();
     unmount();
     useFunctionMock.mockReturnValue({
       state: "ok",
@@ -933,7 +978,8 @@ describe("StoryDrawer header and independent-source fallback", () => {
       data: { data: { status: "ok", story: { id: "s1", items: [], corroboration: null, sources: twoSources } } },
     });
     render(<StoryDrawer row={makeRow()} {...drawerProps} />);
-    expect(screen.getByText("2 independent sources")).toBeInTheDocument();
+    expect(screen.getByText("2 sources listed")).toBeInTheDocument();
+    expect(screen.queryByText(/independent/)).toBeNull();
   });
 
   it("shows no independent count when corroboration and sources are both 0", () => {

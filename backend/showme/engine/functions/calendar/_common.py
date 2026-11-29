@@ -690,6 +690,30 @@ def _plain_number(value: float) -> str:
     return f"{value:.4f}".rstrip("0").rstrip(".")
 
 
+def _decimal_factor(value: float) -> str:
+    """``<value>-for-1`` with up to 4 decimals. A value that rounds to 1 keeps its digits (1.00001-for-1),
+    so ``1-for-1`` only ever stands for an exact 1."""
+    text = _plain_number(value)
+    if text == "1" and value != 1.0:
+        text = f"{value:.12g}"
+    return f"{text}-for-1"
+
+
+def _ratio_direction(fields: dict[str, Any], new_per_old: float | None) -> str | None:
+    """``forward`` / ``reverse`` from the ratio itself: the pair when both parts exist, else the value. None at 1."""
+    first = parse_float(fields.get("ratio_first"))
+    second = parse_float(fields.get("ratio_second"))
+    if first is not None and second is not None and first > 0 and second > 0:
+        if first < second:
+            return "reverse"
+        if first > second:
+            return "forward"
+        return None
+    if new_per_old is None or new_per_old == 1:
+        return None
+    return "forward" if new_per_old > 1 else "reverse"
+
+
 def split_new_per_old(fields: dict[str, Any]) -> float | None:
     """New shares per old share: ``ratio_first / ratio_second`` for every provider.
 
@@ -714,46 +738,66 @@ def split_new_per_old(fields: dict[str, Any]) -> float | None:
 
 
 def split_kind(fields: dict[str, Any], new_per_old: float | None) -> str | None:
-    """``forward`` or ``reverse``. Awareness's own ``kind`` wins; otherwise it is derived from the ratio.
+    """``forward`` or ``reverse``. The ratio decides when it has a direction, so a contradicting ``kind`` loses.
 
     With both ratio_first and ratio_second: first < second is reverse, first > second is forward, equal is None.
-    With only the fallback pair: the value decides (above 1 forward, below 1 reverse, exactly 1 None).
+    With only the fallback pair: the value decides (above 1 forward, below 1 reverse). Awareness's ``kind``
+    is used only when the ratio has no direction (equal parts, exactly 1, or no usable ratio).
     """
+    direction = _ratio_direction(fields, new_per_old)
+    if direction is not None:
+        return direction
     given = str(fields.get("kind") or "").strip().lower()
-    if given in _SPLIT_KINDS:
-        return given
-    first = parse_float(fields.get("ratio_first"))
-    second = parse_float(fields.get("ratio_second"))
-    if first is not None and second is not None and first > 0 and second > 0:
-        if first < second:
-            return "reverse"
-        if first > second:
-            return "forward"
+    return given if given in _SPLIT_KINDS else None
+
+
+def _reverse_factor(value: float) -> str | None:
+    """Reverse split (value below 1): ``1-for-N`` when 1/value is a whole N within 1 percent, else the
+    smallest integer pair ``B-for-A`` (A up to 10) within 1 percent, else the decimal form."""
+    try:
+        inverse = 1.0 / value
+    except OverflowError:
         return None
-    if new_per_old is None or new_per_old == 1:
+    if not math.isfinite(inverse):
         return None
-    return "forward" if new_per_old > 1 else "reverse"
+    whole = round(inverse)
+    if whole >= 2 and abs(whole - inverse) <= _FACTOR_TOLERANCE * inverse:
+        return f"1-for-{whole}"
+    for old in range(2, _FACTOR_MAX_DENOMINATOR + 1):
+        new = round(value * old)
+        if new >= 1 and new != old and abs(new / old - value) <= _FACTOR_TOLERANCE * value:
+            return f"{new}-for-{old}"
+    return _decimal_factor(value)
+
+
+def _forward_factor(value: float) -> str:
+    """Forward split (value above 1): the smallest integer pair ``A-for-B`` (B up to 10) within 1 percent,
+    excluding 1-for-1, else the decimal form."""
+    for old in range(1, _FACTOR_MAX_DENOMINATOR + 1):
+        new = round(value * old)
+        if new >= 1 and new != old and abs(new / old - value) <= _FACTOR_TOLERANCE * value:
+            return f"{new}-for-{old}"
+    return _decimal_factor(value)
 
 
 def split_factor(kind: str | None, new_per_old: float | None) -> str | None:
-    """Display text for a split factor, never the raw decimal.
+    """Display text for a split factor, never the raw decimal. The value decides; a contradicting ``kind`` is ignored.
 
-    reverse: ``1-for-N`` with N = round(1 / value), e.g. 0.0526 -> ``1-for-19``.
-    forward: ``A-for-B`` from the smallest integer pair (denominator up to 10) within 1 percent of the value,
-    e.g. 1.5 -> ``3-for-2``, 2 -> ``2-for-1``. When no small pair fits, the value itself: ``1.05-for-1``.
+    exactly 1: ``1-for-1``.
+    below 1 (reverse): ``1-for-N`` when 1/value is a whole N, e.g. 0.0526 -> ``1-for-19``; else the integer
+    pair ``B-for-A`` (A up to 10), e.g. 0.7 -> ``7-for-10``; else the decimal, e.g. ``0.55-for-1``.
+    above 1 (forward): the integer pair ``A-for-B`` (B up to 10), e.g. 1.5 -> ``3-for-2``, 2 -> ``2-for-1``;
+    else the decimal, e.g. ``1.005-for-1``.
+    A non-finite intermediate (1 / value overflows) gives None, never an exception.
     """
-    if new_per_old is None or new_per_old <= 0:
+    del kind  # the ratio wins over Awareness's kind
+    if new_per_old is None or not math.isfinite(new_per_old) or new_per_old <= 0:
         return None
-    if kind == "reverse" or (kind is None and new_per_old < 1):
-        ratio = round(1.0 / new_per_old)
-        if ratio >= 1:
-            return f"1-for-{ratio}"
-    elif kind == "forward" or new_per_old == 1:
-        for denominator in range(1, _FACTOR_MAX_DENOMINATOR + 1):
-            numerator = round(new_per_old * denominator)
-            if numerator >= 1 and abs(numerator / denominator - new_per_old) <= _FACTOR_TOLERANCE * new_per_old:
-                return f"{numerator}-for-{denominator}"
-    return f"{_plain_number(new_per_old)}-for-1"
+    if new_per_old == 1:
+        return "1-for-1"
+    if new_per_old < 1:
+        return _reverse_factor(new_per_old)
+    return _forward_factor(new_per_old)
 
 
 def split_terms(fields: dict[str, Any]) -> dict[str, Any]:

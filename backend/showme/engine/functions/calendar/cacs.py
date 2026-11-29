@@ -166,8 +166,9 @@ class CACSFunction(BaseFunction):
         shaped = [row for row in (_cacs_row(item) for item in calendar.data or [] if isinstance(item, dict)) if row]
         matched = [row for row in shaped if _in_market(row, market) and _in_watchlist(row, watchlist)]
         dropped_no_cap = 0
-        if min_cap is not None:
-            # A row with no market cap cannot pass a cap floor: it is dropped, and the count is reported.
+        if min_cap is not None and min_cap > 0:
+            # A floor of zero or less means no floor: nothing is dropped. Under a real floor, a row with no
+            # market cap cannot pass it: it is dropped, and the count is reported.
             dropped_no_cap = sum(1 for row in matched if row.get("market_cap_musd") is None)
             matched = [row for row in matched if (row.get("market_cap_musd") or 0.0) >= min_cap]
         matched.sort(key=_sort_key)

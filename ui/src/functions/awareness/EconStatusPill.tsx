@@ -25,6 +25,8 @@ export interface EconState {
 
 /** Map the payload's release state to a label. Returns null when the row carries no state at all. */
 export function econState(input: EconStateInput): EconState | null {
+  // A cancelled row is marked once, by CancelledPill; no release state (awaiting, no actual yet, ...) applies.
+  if (typeof input.status === "string" && input.status.trim() === "cancelled") return null;
   const state = typeof input.actual_state === "string" ? input.actual_state.trim() : "";
   if (state) {
     switch (state) {

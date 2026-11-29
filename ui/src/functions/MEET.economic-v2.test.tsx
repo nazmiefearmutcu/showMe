@@ -111,15 +111,19 @@ describe("MEET calendar economic rows (Awareness v2 release state)", () => {
     expect(screen.getByText(/econ data stale/)).toBeTruthy();
   });
 
-  it("shows a cancelled marker from details.status even when actual_state is awaiting", () => {
+  it("shows only the cancelled marker from details.status when actual_state is awaiting", () => {
     setCalendar([
       econRow("cancel", "Cancelled Print", { status: "cancelled", actual_state: "awaiting", actual: null }),
     ]);
     const { container } = render(<MEETPane code="MEET" />);
-    const cancelled = container.querySelector<HTMLElement>(".aw-state[data-state='cancelled']");
-    expect(cancelled?.textContent).toBe("cancelled");
-    const pills = Array.from(container.querySelectorAll<HTMLElement>(".aw-state")).map((el) => el.textContent);
-    expect(pills).toContain("awaiting");
+    const cancelled = container.querySelectorAll<HTMLElement>(".aw-state[data-state='cancelled']");
+    expect(cancelled).toHaveLength(1);
+    expect(cancelled[0]?.textContent).toBe("cancelled");
+    expect(container.querySelector(".aw-state[data-state='awaiting']")).toBeNull();
+    expect(container.querySelectorAll(".aw-state")).toHaveLength(1);
+    // The only economic row in this fixture: no awaiting or pending text anywhere in the table body.
+    expect(container.textContent).toContain("Cancelled Print");
+    expect(container.textContent).not.toMatch(/awaiting|pending/i);
   });
 
   it("marks a cancelled economic row without actual_state as cancelled once", () => {

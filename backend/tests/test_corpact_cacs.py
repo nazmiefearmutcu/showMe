@@ -11,6 +11,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 _BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
@@ -144,6 +146,29 @@ def test_min_market_cap_drops_unknown_caps_and_keeps_the_rest():
     assert {r["symbol"] for r in result.data["rows"]} == {"AAPL", "AAA"}
     assert result.data["filters"]["dropped_no_market_cap"] == 1
     assert any("no market cap" in w for w in result.warnings)
+
+
+def test_dropped_count_equals_the_rows_actually_dropped_for_no_cap():
+    no_cap_a = {"id": "na", "type": "dividend", "symbol": "NOA", "date": _day(2), "status": "confirmed",
+                "sources": [{"provider": "zacks"}], "fields": {"amount": 0.1}}
+    no_cap_b = {"id": "nb", "type": "split", "symbol": "NOB", "date": _day(3), "status": "scheduled",
+                "sources": [{"provider": "zacks"}],
+                "fields": {"ratio_first": 2, "ratio_second": 1}}
+    result = _run(_fn(Route([ZACKS_DIV, ZACKS_FWD, ZACKS_REV, no_cap_a, no_cap_b]))
+                  .execute(min_market_cap_musd=100))
+    assert result.data["filters"]["dropped_no_market_cap"] == 2
+    assert {r["symbol"] for r in result.data["rows"]} == {"AAPL", "AAA"}
+    assert result.data["matched"] == 2
+
+
+@pytest.mark.parametrize("floor", [0, -5])
+def test_a_floor_of_zero_or_less_means_no_floor(floor):
+    no_cap = {"id": "n", "type": "dividend", "symbol": "NOC", "date": _day(2), "status": "confirmed",
+              "sources": [{"provider": "zacks"}], "fields": {"amount": 0.1}}
+    result = _run(_fn(Route([ZACKS_DIV, ZACKS_FWD, ZACKS_REV, no_cap])).execute(min_market_cap_musd=floor))
+    assert {r["symbol"] for r in result.data["rows"]} == {"AAPL", "AAA", "BBB", "NOC"}
+    assert result.data["filters"].get("dropped_no_market_cap", 0) == 0
+    assert not any("no market cap" in w for w in result.warnings)
 
 
 def test_watchlist_restricts_symbols():

@@ -61,6 +61,7 @@ interface CacsPayload {
   counts?: { dividend?: number; split?: number } | null;
   matched?: number | null;
   truncated?: boolean | null;
+  filters?: { dropped_no_market_cap?: number | null } | null;
   next_actions?: string[] | null;
   meta?: AwarenessMeta;
   dataset_freshness?: DatasetFreshness[] | null;
@@ -106,6 +107,11 @@ export function CACSPane({ code }: FunctionPaneProps) {
   const dividends = rows.filter((r) => r.type === "dividend").length;
   const splits = rows.filter((r) => r.type === "split").length;
   const dayGroups = useMemo(() => groupByDay(rows), [rows]);
+  const droppedNoCap =
+    typeof payload.filters?.dropped_no_market_cap === "number" ? payload.filters.dropped_no_market_cap : 0;
+  const warnings: string[] = Array.isArray(data?.warnings)
+    ? data.warnings.filter((w): w is string => typeof w === "string" && w.trim() !== "")
+    : [];
 
   const body = (() => {
     if (state === "loading" || state === "idle") {
@@ -254,7 +260,23 @@ export function CACSPane({ code }: FunctionPaneProps) {
           generatedAt={meta.generated_at}
           datasets={payload.dataset_freshness}
         />
-        <PaneBody>{body}</PaneBody>
+        <PaneBody>
+          {droppedNoCap > 0 || warnings.length > 0 ? (
+            <div className="aw-cacs__notes">
+              {droppedNoCap > 0 ? (
+                <p className="aw-cacs__note">
+                  {droppedNoCap} rows without a market cap are hidden by the floor
+                </p>
+              ) : null}
+              {warnings.map((w, i) => (
+                <p key={`${i}-${w}`} className="aw-cacs__note">
+                  {w}
+                </p>
+              ))}
+            </div>
+          ) : null}
+          {body}
+        </PaneBody>
         <PaneFooter>
           <StatusSection label="sources" value={data?.sources?.join(", ") || "awareness"} />
           <StatusDivider />

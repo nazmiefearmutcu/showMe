@@ -104,14 +104,18 @@ describe("ECOPane release state (actual_state)", () => {
     expect(noActual.className).toContain("aw-state--dashed");
   });
 
-  it("shows a cancelled marker even when actual_state is present", () => {
+  it("shows only the cancelled marker when a cancelled row carries actual_state awaiting", () => {
     setOk({
       rows: [v2Row({ id: "x1", date: future(40), event: "Cancelled Print", status: "cancelled", actual_state: "awaiting" })],
     });
     const { container } = render(<ECOPane code="ECO" />);
-    const cancelled = container.querySelector<HTMLElement>(".aw-state[data-state='cancelled']");
-    expect(cancelled?.textContent).toBe("cancelled");
-    expect(screen.getByText("awaiting", { selector: ".aw-state" })).toBeTruthy();
+    const row = screen.getByTestId("eco-row");
+    const cancelled = container.querySelectorAll<HTMLElement>(".aw-state[data-state='cancelled']");
+    expect(cancelled).toHaveLength(1);
+    expect(cancelled[0]?.textContent).toBe("cancelled");
+    expect(container.querySelector(".aw-state[data-state='awaiting']")).toBeNull();
+    expect(container.querySelectorAll(".aw-state")).toHaveLength(1);
+    expect(row.textContent).not.toMatch(/awaiting|pending/i);
   });
 
   it("falls back to status only when actual_state is absent", () => {
