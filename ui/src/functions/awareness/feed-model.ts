@@ -55,6 +55,29 @@ function tierRank(tier: number | null | undefined): number {
     : Number.POSITIVE_INFINITY;
 }
 
+/**
+ * Net wire velocity of a row's story: items in the last hour minus items in the hour before.
+ * Null when the wire history is unknown (no velocity object), never a zero.
+ */
+export function velocityDelta(row: NewsRow): number | null {
+  const v = row.velocity;
+  if (!v || !Number.isFinite(v.recent) || !Number.isFinite(v.prior)) return null;
+  return v.recent - v.prior;
+}
+
+/**
+ * Velocity tie-break: a larger net gain sorts first; a row with no known velocity sorts last.
+ * Negative means `a` comes first, zero means a tie.
+ */
+export function compareVelocity(a: NewsRow, b: NewsRow): number {
+  const va = velocityDelta(a);
+  const vb = velocityDelta(b);
+  if (va === vb) return 0;
+  if (va === null) return 1;
+  if (vb === null) return -1;
+  return vb - va;
+}
+
 /** Stable sort: ties keep the order the backend returned. Never mutates the input. */
 export function sortRows(rows: readonly NewsRow[], sort: FeedSort): NewsRow[] {
   const indexed = rows.map((row, index) => ({ row, index }));
@@ -63,9 +86,13 @@ export function sortRows(rows: readonly NewsRow[], sort: FeedSort): NewsRow[] {
     if (sort === "newest") {
       diff = timeOf(b.row.published_at) - timeOf(a.row.published_at);
     } else if (sort === "importance") {
+      // Importance first, then wire velocity (rising stories ahead, unknown last), then recency.
       const ia = finiteOr(a.row.importance, Number.NEGATIVE_INFINITY);
       const ib = finiteOr(b.row.importance, Number.NEGATIVE_INFINITY);
-      diff = ib - ia || timeOf(b.row.published_at) - timeOf(a.row.published_at);
+      diff =
+        ib - ia ||
+        compareVelocity(a.row, b.row) ||
+        timeOf(b.row.published_at) - timeOf(a.row.published_at);
     } else {
       const ta = tierRank(a.row.publisher_tier);
       const tb = tierRank(b.row.publisher_tier);

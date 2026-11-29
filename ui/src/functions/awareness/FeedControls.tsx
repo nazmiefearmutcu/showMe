@@ -170,6 +170,8 @@ export interface FeedLoadMoreProps {
   /** The row limit that request asked for. */
   limit: number;
   onMore: () => void;
+  /** A larger page is in flight; the rows on screen stay visible meanwhile. */
+  loading?: boolean;
 }
 
 /**
@@ -177,10 +179,12 @@ export interface FeedLoadMoreProps {
  * may exist. "Load more" raises the limit by one step (capped). A short page is reported
  * as complete for the window, not as a guess.
  */
-export function FeedLoadMore({ loaded, limit, onMore }: FeedLoadMoreProps) {
+export function FeedLoadMore({ loaded, limit, onMore, loading = false }: FeedLoadMoreProps) {
   const sentinelRef = useRef<HTMLSpanElement | null>(null);
   const full = loaded >= limit;
-  const canLoad = loaded > 0 && full && limit < FEED_LIMIT_MAX;
+  // While the larger page loads, the shown count is still the old page, so no end or
+  // maximum copy is decided from it and no second trigger fires.
+  const canLoad = loaded > 0 && full && limit < FEED_LIMIT_MAX && !loading;
 
   // Near-bottom trigger: when the sentinel after the last row nears the viewport, raise the
   // limit one step. The button stays as the keyboard and no-observer path.
@@ -198,6 +202,13 @@ export function FeedLoadMore({ loaded, limit, onMore }: FeedLoadMoreProps) {
   }, [canLoad, limit, onMore]);
 
   if (loaded === 0) return null;
+  if (loading) {
+    return (
+      <span className="aw-feed-more" role="status" aria-live="polite">
+        Showing {loaded}. Loading more…
+      </span>
+    );
+  }
   if (!full) {
     return (
       <span className="aw-feed-more">All {loaded} stories for this window loaded.</span>

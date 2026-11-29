@@ -51,6 +51,9 @@ export interface StoryRowProps {
 
 export type ReadingDirection = "auto" | "ltr" | "rtl";
 
+/** Other-source titles shown inline in the expander before "Show all". */
+export const SOURCE_PREVIEW_COUNT = 2;
+
 /**
  * A feed-supplied article URL that is safe to open: only http and https. Anything else
  * (javascript:, data:, relative or malformed) is null and its control is disabled.
@@ -86,6 +89,8 @@ export function StoryRow({
   bookmarks: sharedBookmarks,
 }: StoryRowProps) {
   const [expanded, setExpanded] = useState(false);
+  // The expander opens on a short preview; "Show all" reveals the full list. Collapsing resets it.
+  const [showAllSources, setShowAllSources] = useState(false);
   const setFocusedTarget = useWorkspace((s) => s.setFocusedTarget);
   const url = safeArticleUrl(row.url) ?? safeArticleUrl(row.link);
   const rel = relativeTimeLabel(row.published_at, nowMs) ?? "";
@@ -272,7 +277,10 @@ export function StoryRow({
             type="button"
             className="aw-row__more"
             aria-expanded={expanded}
-            onClick={() => setExpanded((v) => !v)}
+            onClick={() => {
+              if (expanded) setShowAllSources(false);
+              setExpanded(!expanded);
+            }}
           >
             +{extraSources} sources {expanded ? "\u25B4" : "\u25BE"}
           </button>
@@ -295,28 +303,44 @@ export function StoryRow({
               No other sources returned for this story.
             </div>
           ) : (
-            detailItems.map((it) => {
-              const itemUrl = safeArticleUrl(it.url);
-              return (
-                <div key={it.id} className="aw-corro__row">
-                  <span className="aw-mono">{hhmmUtc(it.published_at)}</span>
-                  <TierBadge tier={it.publisher_tier} />
-                  <span className="aw-corro__pub">{it.publisher_name}</span>
-                  <span className="aw-corro__title" title={it.title}>
-                    {it.title}
-                  </span>
-                  <button
-                    type="button"
-                    className="aw-row__open"
-                    aria-label={`Open article at ${it.publisher_name}`}
-                    disabled={!itemUrl}
-                    onClick={() => openArticle(itemUrl)}
-                  >
-                    {"\u2197"}
-                  </button>
-                </div>
-              );
-            })
+            <>
+              {(showAllSources ? detailItems : detailItems.slice(0, SOURCE_PREVIEW_COUNT)).map(
+                (it) => {
+                  const itemUrl = safeArticleUrl(it.url);
+                  return (
+                    <div key={it.id} className="aw-corro__row">
+                      <span className="aw-mono">{hhmmUtc(it.published_at)}</span>
+                      <TierBadge tier={it.publisher_tier} />
+                      <span className="aw-corro__pub">{it.publisher_name}</span>
+                      <span className="aw-corro__title" title={it.title}>
+                        {it.title}
+                      </span>
+                      <button
+                        type="button"
+                        className="aw-row__open"
+                        aria-label={`Open article at ${it.publisher_name}`}
+                        disabled={!itemUrl}
+                        onClick={() => openArticle(itemUrl)}
+                      >
+                        {"\u2197"}
+                      </button>
+                    </div>
+                  );
+                },
+              )}
+              {detailItems.length > SOURCE_PREVIEW_COUNT ? (
+                <button
+                  type="button"
+                  className="aw-link aw-linkbtn aw-corro__more"
+                  aria-expanded={showAllSources}
+                  onClick={() => setShowAllSources((v) => !v)}
+                >
+                  {showAllSources
+                    ? "Show fewer sources"
+                    : `Show all ${detailItems.length} sources`}
+                </button>
+              ) : null}
+            </>
           )}
         </div>
       ) : null}

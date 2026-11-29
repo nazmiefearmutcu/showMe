@@ -76,3 +76,20 @@ describe("FeedLoadMore near-bottom trigger", () => {
     expect(screen.getByRole("button", { name: "Load 50 more" })).toBeTruthy();
   });
 });
+
+describe("FeedLoadMore while a larger page loads", () => {
+  it("keeps the old count visible, says more is loading, and offers no second trigger", () => {
+    const onMore = vi.fn();
+    render(<FeedLoadMore loaded={50} limit={100} onMore={onMore} loading />);
+    expect(screen.getByRole("status").textContent).toContain("Showing 50. Loading more");
+    expect(screen.queryByRole("button", { name: /more/ })).toBeNull();
+    expect(observed).toHaveLength(0);
+    expect(onMore).not.toHaveBeenCalled();
+  });
+
+  it("does not claim the window is complete while the next page is in flight", () => {
+    render(<FeedLoadMore loaded={50} limit={100} onMore={() => undefined} loading />);
+    expect(screen.queryByText(/All 50 stories/)).toBeNull();
+    expect(screen.queryByText(/row maximum/)).toBeNull();
+  });
+});
