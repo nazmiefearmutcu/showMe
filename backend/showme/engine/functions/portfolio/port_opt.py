@@ -12,13 +12,29 @@ from showme.engine.core.base_data_source import DataKind, DataRequest
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.functions.portfolio.return_series import align_return_series, close_to_daily_returns
+from showme.engine.functions.portfolio.rpar import estimate_covariance
+from showme.engine.services import optimizer_methods as om
 from showme.engine.services.optimizer import (
     efficient_frontier, max_sharpe, min_volatility, risk_parity,
 )
 
 
 _DEFAULT_DAYS = 365 * 3
-_MODES = frozenset({"frontier", "all", "max_sharpe", "min_vol", "risk_parity"})
+_MODES = frozenset({
+    "frontier", "all", "max_sharpe", "min_vol", "risk_parity",
+    "hrp", "inverse_vol", "max_diversification", "equal_weight", "cvar", "methods",
+})
+# Methods added on top of the Markowitz family. ``methods`` runs all of them.
+_COV_METHOD_SECTIONS = ("hrp", "inverse_vol", "max_diversification", "equal_weight")
+_METHODS_SECTIONS = (*_COV_METHOD_SECTIONS, "cvar")
+# Ledoit-Wolf shrinkage (risk_model) is applied only where a covariance matrix drives the result.
+_LEDOIT_MODES = frozenset({*_COV_METHOD_SECTIONS, "methods"})
+_SECTION_ORDER = (
+    "max_sharpe", "min_volatility", "risk_parity",
+    "hrp", "inverse_vol", "max_diversification", "equal_weight", "cvar",
+)
+_NEW_MODES_SET = frozenset({"hrp", "inverse_vol", "max_diversification", "equal_weight", "cvar", "methods"})
+_BACKTEST_SECTIONS = _SECTION_ORDER
 # Manifest objective -> solver mode. Other manifest objectives are not solved here.
 _OBJECTIVE_MODES = {"max_sharpe": "max_sharpe", "min_volatility": "min_vol"}
 # Manifest window labels -> calendar days.
@@ -102,8 +118,17 @@ class PortOptFunction(BaseFunction):
             unapplied.append("provider_mode")
 
         risk_model = str(params.get("risk_model") or "sample_cov").lower()
-        if risk_model not in _APPLIED_RISK_MODELS:
+        ledoit_applies = risk_model == "ledoit_wolf" and mode in _LEDOIT_MODES
+        if risk_model not in _APPLIED_RISK_MODELS and not ledoit_applies:
             unapplied.append("risk_model")
+        try:
+            cvar_alpha = float(params.get("cvar_alpha", 0.05))
+        except (TypeError, ValueError):
+            return _input_error("cvar_alpha must be a number.",
+                                next_actions=["Pass cvar_alpha between 0.01 and 0.25, e.g. 0.05."])
+        if not 0.0 < cvar_alpha < 0.5:
+            return _input_error(f"cvar_alpha {cvar_alpha} must be in (0, 0.5).",
+                                next_actions=["Pass cvar_alpha between 0.01 and 0.25, e.g. 0.05."])
         return_model = str(params.get("return_model") or "mean_historical").lower()
         if return_model not in _APPLIED_RETURN_MODELS:
             unapplied.append("return_model")
@@ -124,6 +149,8 @@ class PortOptFunction(BaseFunction):
             unapplied.append("constraints")
 
         # --- live returns -----------------------------------------------------
+        last_prices: dict[str, float] = {}
+
         async def _ret(s: str) -> tuple[str, pd.Series]:
             try:
                 if not self.deps.yfinance:
@@ -139,6 +166,10 @@ class PortOptFunction(BaseFunction):
                     )),
                     timeout=float(params.get("quote_timeout", 8)),
                 )
+                if df is not None and not df.empty and "close" in df:
+                    latest = pd.to_numeric(df["close"], errors="coerce").dropna()
+                    if not latest.empty:
+                        last_prices[s] = float(latest.iloc[-1])
                 return s, close_to_daily_returns(df)
             except Exception:
                 return s, pd.Series(dtype=float)
@@ -287,8 +318,53 @@ class PortOptFunction(BaseFunction):
                         "risk_parity did not reach equal risk contribution "
                         f"(max RC deviation {rp.max_rc_error:.2e}); weights are not ERC."
                     )
+        if mode in _NEW_MODES_SET:
+            cov_wanted = mode == "methods" or mode in _COV_METHOD_SECTIONS
+            wanted = list(_METHODS_SECTIONS) if mode == "methods" else [mode]
+            if cov_wanted:
+                cov_model_requested = risk_model if ledoit_applies else "sample_cov"
+                daily_cov, cov_model, cov_notes = estimate_covariance(rets, cov_model_requested)
+                warnings.extend(cov_notes)
+                out["covariance_model"] = cov_model
+                cov_ann = daily_cov * 252.0
+            else:
+                cov_ann = None
+            for name in wanted:
+                if name == "cvar":
+                    alloc = om.cvar_allocation(rets, cov_ann if cov_ann is not None else rets.cov().to_numpy() * 252.0, rf,
+                                               alpha=cvar_alpha)
+                elif name == "hrp":
+                    alloc = om.hrp_allocation(rets, cov_ann, rf)
+                elif name == "inverse_vol":
+                    alloc = om.inverse_volatility_allocation(rets, cov_ann, rf)
+                elif name == "max_diversification":
+                    alloc = om.max_diversification_allocation(rets, cov_ann, rf)
+                else:
+                    alloc = om.equal_weight_allocation(rets, cov_ann, rf)
+                section_payload: dict[str, Any] = {
+                    "weights": alloc.weight_dict(), "return": alloc.expected_return,
+                    "vol": alloc.volatility, "sharpe": alloc.sharpe,
+                }
+                if alloc.converged is not None:
+                    section_payload["converged"] = alloc.converged
+                if alloc.iterations is not None:
+                    section_payload["iterations"] = alloc.iterations
+                section_payload.update(alloc.extra)
+                out[name] = section_payload
+                if alloc.converged is False:
+                    warnings.append(f"{name} stopped before its tolerance; weights may be sub-optimal.")
+                if name == "cvar":
+                    warnings.append(
+                        "cvar is an approximate projected-subgradient solver of Rockafellar-Uryasev "
+                        "CVaR on historical daily scenarios, not a certified LP optimum."
+                    )
+        if _truthy(params.get("backtest")):
+            out["backtest"] = _backtest_section(rets, out, params, rf)
+        if params.get("allocation") is not None:
+            out["allocation"] = _allocation_section(params["allocation"], out, last_prices)
+
         weight_rows: list[dict[str, Any]] = []
-        for section in ("max_sharpe", "min_volatility", "risk_parity"):
+        for section in _SECTION_ORDER:
             result = out.get(section)
             if not isinstance(result, dict):
                 continue
@@ -344,6 +420,68 @@ class PortOptFunction(BaseFunction):
                                          # thing keeping the pill honest.
                                          "live": live and not fallback,
                                          "fallback": fallback})
+
+
+def _backtest_section(rets: pd.DataFrame, out: dict[str, Any], params: dict[str, Any], rf: float) -> dict[str, Any]:
+    """Buy-and-hold curves for the current weights and every optimal weight set in ``out``.
+
+    The current weights come from ``current_weights`` ({symbol: weight}); without it the
+    current book is taken as equal weight and labelled as that default.
+    """
+    columns = list(rets.columns)
+    raw_current = params.get("current_weights")
+    if isinstance(raw_current, dict) and raw_current:
+        current = {str(k).upper(): float(v) for k, v in raw_current.items() if v is not None}
+        current_label = "Current weights"
+        current_source = "current_weights input"
+    else:
+        current = {s: 1.0 / len(columns) for s in columns}
+        current_label = "Current (equal-weight default)"
+        current_source = "equal-weight default; pass current_weights to use your book"
+    curves: list[dict[str, Any]] = []
+    stats: list[dict[str, Any]] = []
+    current_run = om.buy_and_hold_backtest(rets, current, rf=rf)
+    if current_run["status"] == "ok":
+        curves.append({"id": "current", "label": current_label, "values": current_run["series"]})
+        stats.append({"id": "current", "label": current_label, **current_run["stats"]})
+    for name in _BACKTEST_SECTIONS:
+        section = out.get(name)
+        if not isinstance(section, dict) or not isinstance(section.get("weights"), dict):
+            continue
+        run = om.buy_and_hold_backtest(rets, section["weights"], rf=rf, current_weights=current)
+        if run["status"] != "ok":
+            continue
+        curves.append({"id": name, "label": name, "values": run["series"]})
+        stats.append({"id": name, "label": name, **run["stats"]})
+    return {
+        "status": "ok" if curves else "no_overlap",
+        "method": "buy-and-hold from the first common date; no rebalancing; equity starts at 100",
+        "current_source": current_source,
+        "curves": curves,
+        "stats": stats,
+    }
+
+
+def _allocation_section(raw: Any, out: dict[str, Any], last_prices: dict[str, float]) -> dict[str, Any]:
+    """Whole-share allocation of one computed weight set with the latest closes."""
+    if not isinstance(raw, dict):
+        return {"status": "input_error",
+                "reason": 'allocation must be a mapping such as {"capital": 10000, "section": "max_sharpe"}.'}
+    try:
+        capital = float(raw.get("capital"))
+    except (TypeError, ValueError):
+        return {"status": "input_error", "reason": "allocation.capital must be a number."}
+    if not capital > 0:
+        return {"status": "input_error", "reason": "allocation.capital must be positive."}
+    section = str(raw.get("section") or "max_sharpe")
+    chosen = out.get(section)
+    if not isinstance(chosen, dict) or not isinstance(chosen.get("weights"), dict):
+        return {"status": "input_error",
+                "reason": f"allocation.section {section!r} is not computed in this run.",
+                "next_actions": ["Pick a section returned by this run, e.g. max_sharpe or hrp."]}
+    result = om.discrete_allocation(chosen["weights"], last_prices, capital)
+    return {"status": "ok", "section": section, "capital": capital,
+            "price_source": "yfinance latest daily close", **result}
 
 
 def _unapplied_warning(unapplied: list[str]) -> list[str]:

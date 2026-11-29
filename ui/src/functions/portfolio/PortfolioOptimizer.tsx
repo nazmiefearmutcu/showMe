@@ -17,18 +17,21 @@ import {
   PaneFooter,
   PaneHeader,
 } from "@/design-system";
+import { TimeSeriesChart, type TsSeries } from "@/viz";
 import { useFunction } from "@/lib/useFunction";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "../function-controls";
-import { usePersistentNumber } from "../function-control-state";
+import { usePersistentNumber, usePersistentOption } from "../function-control-state";
 import type { FunctionPaneProps } from "../registry-types";
 import {
   asRecord,
   asRows,
   DataQualityBadge,
   emptyCopy,
+  fmtMoney,
   fmtNum,
   fmtPct,
   MetricStrip,
+  num,
   PaneGate,
   PortfolioEmpty,
   SectionHead,
@@ -53,13 +56,50 @@ interface PortOptPayload {
   [key: string]: unknown;
 }
 
-type OptimizerModeKey = "max_sharpe" | "min_volatility" | "risk_parity";
+type OptimizerModeKey =
+  | "max_sharpe"
+  | "min_volatility"
+  | "risk_parity"
+  | "hrp"
+  | "inverse_vol"
+  | "max_diversification"
+  | "equal_weight"
+  | "cvar";
 
 const MODE_DEFS: Array<{ key: OptimizerModeKey; label: string }> = [
   { key: "max_sharpe", label: "Max Sharpe" },
   { key: "min_volatility", label: "Min Vol" },
   { key: "risk_parity", label: "Risk Parity" },
+  { key: "hrp", label: "HRP" },
+  { key: "inverse_vol", label: "Inv Vol" },
+  { key: "max_diversification", label: "Max Div" },
+  { key: "equal_weight", label: "Equal" },
+  { key: "cvar", label: "Min CVaR" },
 ];
+
+/** Sections the METHODS request computes; the allocation picks one of them. */
+const METHODS_SECTIONS: OptimizerModeKey[] = [
+  "hrp",
+  "inverse_vol",
+  "max_diversification",
+  "equal_weight",
+  "cvar",
+];
+const ALLOCATION_SECTION_OPTIONS = METHODS_SECTIONS.map((key) => ({
+  value: key,
+  label: MODE_DEFS.find((def) => def.key === key)?.label ?? key,
+}));
+
+interface BacktestStat {
+  id: string;
+  label: string;
+  total_return: number | null;
+  cagr: number | null;
+  volatility: number | null;
+  sharpe: number | null;
+  max_drawdown: number | null;
+  initial_turnover: number | null;
+}
 
 interface WeightCell {
   symbol: string;
@@ -68,13 +108,20 @@ interface WeightCell {
 
 export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
   const [symbolsInput, setSymbolsInput] = useState("SPY,QQQ,IWM,TLT,GLD,EFA,EEM");
-  const [mode, setMode] = useState<"all" | "frontier">("all");
+  const [mode, setMode] = useState<"all" | "frontier" | "methods">("all");
   const [live, setLive] = useState(true);
   // Backend param `risk_free` is a FRACTION (port_opt.py:38 default 0.04);
   // the control is percent-persisted and converted on the wire.
   const [riskFreePct, setRiskFreePct] = usePersistentNumber(
     "showme.port_opt.risk_free",
     4,
+  );
+  // METHODS only: whole-share allocation budget and the weight set it buys.
+  const [capital, setCapital] = usePersistentNumber("showme.port_opt.capital", 10000);
+  const [allocSection, setAllocSection] = usePersistentOption<OptimizerModeKey>(
+    "showme.port_opt.alloc_section",
+    METHODS_SECTIONS,
+    "hrp",
   );
 
   const symbols = useMemo(
@@ -85,16 +132,24 @@ export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
         .filter(Boolean),
     [symbolsInput],
   );
-  const params = useMemo(
-    () => ({
+  const params = useMemo(() => {
+    const base = {
       symbols,
       mode,
       live,
       days: 756,
       risk_free: riskFreePct / 100,
-    }),
-    [symbols, mode, live, riskFreePct],
-  );
+    };
+    if (mode !== "methods") return base;
+    // Ledoit-Wolf shrinkage feeds the covariance methods; backtest and allocation
+    // are computed for this run only.
+    return {
+      ...base,
+      risk_model: "ledoit_wolf",
+      backtest: true,
+      allocation: { capital: Math.max(1, capital), section: allocSection },
+    };
+  }, [symbols, mode, live, riskFreePct, capital, allocSection]);
   const { state, data, error, refetch } = useFunction<PortOptPayload>({ code, params });
   const payload = data?.data;
 
@@ -121,6 +176,10 @@ export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
   const availableModeResults = useMemo(
     () => modeResults.filter((entry) => entry.result != null),
     [modeResults],
+  );
+  const availableKeys = useMemo(
+    () => new Set<OptimizerModeKey>(availableModeResults.map((entry) => entry.key)),
+    [availableModeResults],
   );
 
   const weightCells = useMemo<WeightCell[]>(() => {
@@ -149,22 +208,29 @@ export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
         width: 108,
         render: (cell) => <span className="portfolio-analytics-num">{cell.symbol}</span>,
       },
-      ...MODE_DEFS.map((def, index) => ({
-        key: def.key,
-        header: `${def.label} Wt`,
-        width: 108,
-        align: "right" as const,
-        numeric: true,
-        render: (cell: WeightCell) => (
-          <span className="portfolio-analytics-num">
-            {cell.weights[index] == null
-              ? "—"
-              : fmtPct(cell.weights[index], { fromFraction: true })}
-          </span>
-        ),
-      })),
+      // Only the modes this run returned get a column, so the matrix never shows empty methods.
+      ...MODE_DEFS.flatMap((def, index) =>
+        availableKeys.has(def.key)
+          ? [
+              {
+                key: def.key,
+                header: `${def.label} Wt`,
+                width: 108,
+                align: "right" as const,
+                numeric: true,
+                render: (cell: WeightCell) => (
+                  <span className="portfolio-analytics-num">
+                    {cell.weights[index] == null
+                      ? "—"
+                      : fmtPct(cell.weights[index], { fromFraction: true })}
+                  </span>
+                ),
+              },
+            ]
+          : [],
+      ),
     ],
-    [],
+    [availableKeys],
   );
 
   const bestSharpe = useMemo(
@@ -274,6 +340,14 @@ export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
                 <FrontierChart points={frontier} />
               </section>
 
+              {payload?.backtest || payload?.allocation ? (
+                <MethodsPanel
+                  backtest={asRecord(payload?.backtest) ?? undefined}
+                  allocation={asRecord(payload?.allocation) ?? undefined}
+                  asOf={str(asRecord(payload?.summary)?.as_of)}
+                />
+              ) : null}
+
               {payload?.methodology ? (
                 <section className="portfolio-method-panel">
                   <h3>Method</h3>
@@ -293,7 +367,7 @@ export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
         <PaneHeader
           code={code.toUpperCase()}
           title="Portfolio Optimizer"
-          subtitle="Frontier, max-Sharpe, min-vol, and risk parity weights"
+          subtitle="Frontier, max-Sharpe, min-vol, risk parity, HRP, inverse-vol, max-diversification and min-CVaR weights"
           trailing={
             <FunctionControlGroup>
               <label className="portfolio-control-field portfolio-control-field--wide" htmlFor={`popt-${code}-universe`}>
@@ -311,9 +385,36 @@ export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
                 options={[
                   { value: "all", label: "ALL" },
                   { value: "frontier", label: "FRONTIER" },
+                  { value: "methods", label: "METHODS" },
                 ]}
                 onChange={setMode}
               />
+              {mode === "methods" ? (
+                <>
+                  <label className="portfolio-control-field" htmlFor={`popt-${code}-capital`}>
+                    <span>Capital</span>
+                    <input
+                      id={`popt-${code}-capital`}
+                      type="number"
+                      min={1}
+                      step={100}
+                      value={capital}
+                      onChange={(event) => {
+                        const next = Number(event.target.value);
+                        if (!Number.isFinite(next) || next <= 0) return;
+                        setCapital(next);
+                      }}
+                      title="Budget for the whole-share allocation (METHODS mode)"
+                    />
+                  </label>
+                  <SegmentedControl
+                    label="ALLOC"
+                    value={allocSection}
+                    options={ALLOCATION_SECTION_OPTIONS}
+                    onChange={setAllocSection}
+                  />
+                </>
+              ) : null}
               <label
                 className="portfolio-control-field"
                 htmlFor={`popt-${code}-rf`}
@@ -451,6 +552,198 @@ function FrontierChart({
         <span>return {fmtPct(maxY, { fromFraction: true })}</span>
       </div>
     </div>
+  );
+}
+
+const BACKTEST_COLUMNS: DataGridColumn<BacktestStat>[] = [
+  { key: "label", header: "Weights", width: 180, render: (row) => row.label },
+  {
+    key: "total_return",
+    header: "Total return",
+    width: 112,
+    align: "right",
+    numeric: true,
+    render: (row) => fmtPct(row.total_return, { fromFraction: true, signed: true }),
+  },
+  {
+    key: "cagr",
+    header: "CAGR",
+    width: 96,
+    align: "right",
+    numeric: true,
+    render: (row) => fmtPct(row.cagr, { fromFraction: true, signed: true }),
+  },
+  {
+    key: "volatility",
+    header: "Vol",
+    width: 88,
+    align: "right",
+    numeric: true,
+    render: (row) => fmtPct(row.volatility, { fromFraction: true }),
+  },
+  {
+    key: "sharpe",
+    header: "Sharpe",
+    width: 84,
+    align: "right",
+    numeric: true,
+    render: (row) => fmtNum(row.sharpe, 2),
+  },
+  {
+    key: "max_drawdown",
+    header: "Max DD",
+    width: 96,
+    align: "right",
+    numeric: true,
+    render: (row) => fmtPct(row.max_drawdown, { fromFraction: true }),
+  },
+  {
+    key: "initial_turnover",
+    header: "Entry turnover",
+    width: 120,
+    align: "right",
+    numeric: true,
+    render: (row) => fmtPct(row.initial_turnover, { fromFraction: true }),
+  },
+];
+
+const ALLOCATION_COLUMNS: DataGridColumn<Row>[] = [
+  { key: "symbol", header: "Symbol", width: 92, render: (row) => str(row.symbol) ?? "—" },
+  {
+    key: "price",
+    header: "Price",
+    width: 96,
+    align: "right",
+    numeric: true,
+    render: (row) => fmtNum(row.price, 2),
+  },
+  {
+    key: "shares",
+    header: "Shares",
+    width: 80,
+    align: "right",
+    numeric: true,
+    render: (row) => (num(row.shares) ?? "—").toString(),
+  },
+  {
+    key: "allocated_value",
+    header: "Allocated",
+    width: 112,
+    align: "right",
+    numeric: true,
+    render: (row) => fmtMoney(row.allocated_value),
+  },
+  {
+    key: "target_value",
+    header: "Target",
+    width: 112,
+    align: "right",
+    numeric: true,
+    render: (row) => fmtMoney(row.target_value),
+  },
+  {
+    key: "rounding_error",
+    header: "Rounding",
+    width: 96,
+    align: "right",
+    numeric: true,
+    render: (row) => fmtMoney(row.rounding_error),
+  },
+];
+
+/**
+ * METHODS results: buy-and-hold curves of the current book against every optimal
+ * weight set, their statistics, and the whole-share allocation with leftover cash.
+ * Every panel states its source and as-of; a missing value shows a dash.
+ */
+function MethodsPanel({
+  backtest,
+  allocation,
+  asOf,
+}: {
+  backtest: Row | undefined;
+  allocation: Row | undefined;
+  asOf: string | null;
+}) {
+  const curves = asRows(backtest?.curves);
+  const series: TsSeries[] = curves.map((curve) => ({
+    id: String(curve.id ?? curve.label ?? "curve"),
+    label: String(curve.label ?? curve.id ?? "curve"),
+    points: asRows(curve.values)
+      .map((point) => ({ t: Date.parse(String(point.date)), v: num(point.value) }))
+      .filter((point) => Number.isFinite(point.t)),
+  }));
+  const stats = asRows(backtest?.stats) as unknown as BacktestStat[];
+  const allocationOk = allocation?.status === "ok";
+  const allocationRows = asRows(allocation?.rows);
+  const missingPrice = Array.isArray(allocation?.missing_price)
+    ? (allocation?.missing_price as string[])
+    : [];
+  const sectionLabel =
+    MODE_DEFS.find((def) => def.key === allocation?.section)?.label ?? str(allocation?.section) ?? "—";
+
+  return (
+    <section className="portfolio-visual-panel" aria-label="Backtest and allocation">
+      <SectionHead
+        title="Backtest and allocation"
+        meta={`source · yfinance daily closes · as of ${asOf ?? "—"}`}
+      />
+      {backtest?.status === "ok" && series.length > 0 ? (
+        <>
+          <TimeSeriesChart
+            title="Buy-and-hold growth of 100"
+            subtitle={str(backtest.method) ?? undefined}
+            series={series}
+            hidePresets
+            hideValueModes
+            height={220}
+            source="yfinance daily closes"
+            asOf={asOf}
+            exportName="port-opt-backtest"
+            emptyText="No overlapping history for the backtest."
+          />
+          <DataGrid
+            columns={BACKTEST_COLUMNS}
+            rows={stats}
+            rowKey={(row) => row.id}
+            density="compact"
+            ariaLabel="Buy-and-hold backtest statistics"
+            empty={<span className="portfolio-analytics-muted">No backtest statistics.</span>}
+          />
+          <p className="portfolio-analytics-muted">
+            {str(backtest.current_source) ?? ""}
+          </p>
+        </>
+      ) : (
+        <p className="portfolio-analytics-muted">
+          The backtest has no overlapping return history for these weights.
+        </p>
+      )}
+
+      {allocationOk ? (
+        <>
+          <SectionHead
+            title={`Whole-share allocation · ${sectionLabel}`}
+            meta={`capital ${fmtMoney(allocation?.capital)} · leftover ${fmtMoney(allocation?.leftover_cash)}`}
+          />
+          <DataGrid
+            columns={ALLOCATION_COLUMNS}
+            rows={allocationRows}
+            rowKey={(row) => str(row.symbol) ?? ""}
+            density="compact"
+            ariaLabel="Whole-share allocation"
+            empty={<span className="portfolio-analytics-muted">No whole shares fit the budget.</span>}
+          />
+          {missingPrice.length > 0 ? (
+            <p className="portfolio-analytics-muted">
+              No latest price for {missingPrice.join(", ")}; those symbols were left out.
+            </p>
+          ) : null}
+        </>
+      ) : allocation ? (
+        <p className="portfolio-analytics-muted">{str(allocation.reason) ?? "Allocation unavailable."}</p>
+      ) : null}
+    </section>
   );
 }
 

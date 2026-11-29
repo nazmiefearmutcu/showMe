@@ -1,0 +1,215 @@
+"""PORT_OPT additional methods: HRP, inverse-vol, max-diversification, equal weight,
+CVaR, buy-and-hold backtest and discrete whole-share allocation.
+
+Solver math is checked on closed-form cases. PORT_OPT is exercised end to end
+through an offline yfinance fake (no network).
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timezone
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from showme.engine.core.base_function import FunctionDeps, FunctionRegistry
+from showme.engine.services import optimizer_methods as om
+
+
+def test_port_opt_is_still_registered():
+    import showme.engine.functions.portfolio.port_opt  # noqa: F401
+
+    assert FunctionRegistry.get("PORT_OPT") is not None
+
+
+def test_hrp_on_uncorrelated_assets_is_inverse_variance():
+    variances = np.array([0.01, 0.04, 0.09])
+    cov = np.diag(variances)
+    weights = om.hrp_weights(cov)
+    expected = (1.0 / variances) / np.sum(1.0 / variances)
+    assert weights.sum() == pytest.approx(1.0)
+    assert np.all(weights >= 0)
+    assert weights == pytest.approx(expected, abs=1e-9)
+
+
+def test_hrp_groups_correlated_assets_and_splits_risk_across_clusters():
+    # Two near-duplicate pairs: HRP should give each cluster about half the capital.
+    base = np.array([[1.0, 0.98, 0.02, 0.0],
+                     [0.98, 1.0, 0.0, 0.02],
+                     [0.02, 0.0, 1.0, 0.97],
+                     [0.0, 0.02, 0.97, 1.0]]) * 0.04
+    weights = om.hrp_weights(base)
+    assert weights.sum() == pytest.approx(1.0)
+    assert weights[0] + weights[1] == pytest.approx(0.5, abs=0.05)
+
+
+def test_inverse_volatility_and_equal_weight_closed_forms():
+    rng = np.random.default_rng(5)
+    returns = pd.DataFrame(rng.normal(0, [0.01, 0.02, 0.04], size=(300, 3)), columns=["A", "B", "C"])
+    cov = returns.cov().to_numpy() * 252
+    inv = om.inverse_volatility_allocation(returns, cov, 0.0)
+    sigma = np.sqrt(np.diag(cov))
+    assert inv.weights == pytest.approx((1 / sigma) / np.sum(1 / sigma))
+    eq = om.equal_weight_allocation(returns, cov, 0.0)
+    assert eq.weights == pytest.approx(np.full(3, 1 / 3))
+
+
+def test_max_diversification_on_diagonal_cov_matches_inverse_volatility():
+    sigma = np.array([0.1, 0.2, 0.4])
+    cov = np.diag(sigma ** 2)
+    rng = np.random.default_rng(2)
+    returns = pd.DataFrame(rng.normal(size=(200, 3)) * sigma, columns=list("ABC"))
+    alloc = om.max_diversification_allocation(returns, cov, 0.0)
+    expected = (1 / sigma) / np.sum(1 / sigma)
+    assert alloc.weights == pytest.approx(expected, abs=1e-4)
+    assert alloc.extra["diversification_ratio"] > 1.0
+
+
+def test_cvar_allocation_never_worse_than_equal_weight_and_is_long_only():
+    rng = np.random.default_rng(9)
+    raw = rng.standard_t(df=4, size=(500, 4)) * np.array([0.01, 0.015, 0.02, 0.008])
+    returns = pd.DataFrame(raw, columns=["A", "B", "C", "D"])
+    cov = returns.cov().to_numpy() * 252
+    alloc = om.cvar_allocation(returns, cov, 0.0, alpha=0.05, iterations=800)
+    assert alloc.weights.sum() == pytest.approx(1.0)
+    assert np.all(alloc.weights >= -1e-12)
+    assert alloc.extra["cvar_1d"] <= alloc.extra["equal_weight_cvar_1d"] + 1e-12
+    assert alloc.extra["method"].startswith("projected_subgradient")
+
+
+def test_cvar_rejects_invalid_tail_level():
+    returns = pd.DataFrame(np.zeros((20, 2)), columns=["A", "B"])
+    with pytest.raises(ValueError):
+        om.cvar_allocation(returns, np.eye(2), 0.0, alpha=0.6)
+
+
+def test_buy_and_hold_on_single_asset_equals_asset_growth():
+    dates = pd.bdate_range("2025-01-01", periods=5)
+    returns = pd.DataFrame({"A": [0.01, -0.02, 0.03, 0.0, 0.01]}, index=dates)
+    run = om.buy_and_hold_backtest(returns, {"A": 1.0})
+    assert run["status"] == "ok"
+    final = run["series"][-1]["value"]
+    assert final == pytest.approx(100.0 * np.prod(1 + returns["A"].to_numpy()))
+    assert run["stats"]["max_drawdown"] <= 0.0
+
+
+def test_buy_and_hold_reports_one_off_turnover_from_current_book():
+    dates = pd.bdate_range("2025-01-01", periods=4)
+    returns = pd.DataFrame({"A": [0.01] * 4, "B": [0.0] * 4}, index=dates)
+    run = om.buy_and_hold_backtest(returns, {"A": 1.0, "B": 0.0}, current_weights={"A": 0.5, "B": 0.5})
+    assert run["stats"]["initial_turnover"] == pytest.approx(0.5)
+
+
+def test_buy_and_hold_without_overlap_is_no_overlap_not_zeros():
+    returns = pd.DataFrame({"A": [0.01]}, index=pd.bdate_range("2025-01-01", periods=1))
+    run = om.buy_and_hold_backtest(returns, {"Z": 1.0})
+    assert run["status"] == "no_overlap" and run["series"] == []
+
+
+def test_discrete_allocation_accounts_for_every_dollar():
+    weights = {"A": 0.5, "B": 0.3, "C": 0.2}
+    prices = {"A": 123.45, "B": 67.89, "C": 250.0}
+    result = om.discrete_allocation(weights, prices, 10_000.0)
+    spent = sum(result["shares"][s] * prices[s] for s in weights)
+    assert spent + result["leftover_cash"] == pytest.approx(10_000.0)
+    assert result["leftover_cash"] >= 0.0
+    assert all(isinstance(v, int) and v >= 0 for v in result["shares"].values())
+    for row in result["rows"]:
+        assert -prices[row["symbol"]] < row["rounding_error"] < prices[row["symbol"]] + 1e-6
+
+
+def test_discrete_allocation_reports_missing_prices():
+    result = om.discrete_allocation({"A": 0.5, "B": 0.5}, {"A": 10.0}, 1000.0)
+    assert result["missing_price"] == ["B"]
+    assert result["shares"]["A"] >= 1
+
+
+def test_discrete_allocation_rejects_non_positive_capital():
+    with pytest.raises(ValueError):
+        om.discrete_allocation({"A": 1.0}, {"A": 1.0}, 0.0)
+
+
+# --------------------------------------------------- PORT_OPT end to end ---
+
+
+class _FakeYFinance:
+    def __init__(self, names, n_days=600):
+        rng = np.random.default_rng(21)
+        end = datetime(2026, 10, 30, tzinfo=timezone.utc)
+        dates = pd.bdate_range(end=end.date(), periods=n_days)
+        self._closes = {}
+        for i, name in enumerate(names):
+            rets = 0.0003 + (0.006 + 0.002 * i) * rng.normal(size=n_days)
+            self._closes[name] = pd.Series(100.0 * np.exp(np.cumsum(rets)), index=dates)
+
+    async def fetch(self, request):
+        close = self._closes[request.instrument.symbol]
+        return pd.DataFrame({"close": close.to_numpy()}, index=close.index)
+
+
+_NAMES = ["SPY", "QQQ", "IWM", "TLT", "GLD"]
+
+
+def _port(**params):
+    from showme.engine.functions.portfolio.port_opt import PortOptFunction
+
+    fn = PortOptFunction(deps=FunctionDeps(yfinance=_FakeYFinance(_NAMES)))
+    return asyncio.run(fn.execute(symbols=_NAMES, live=True, days=756, **params))
+
+
+def test_port_opt_methods_mode_returns_every_new_method_with_sum_one_weights():
+    result = _port(mode="methods", risk_model="ledoit_wolf", risk_free=0.0)
+    data = result.data
+    for name in ("hrp", "inverse_vol", "max_diversification", "equal_weight", "cvar"):
+        assert name in data, name
+        weights = data[name]["weights"]
+        assert set(weights) == set(_NAMES)
+        assert sum(weights.values()) == pytest.approx(1.0, abs=1e-9)
+        assert min(weights.values()) >= -1e-12
+    assert data["covariance_model"] == "ledoit_wolf"
+    assert any(row["mode"] == "hrp" for row in data["rows"])
+    assert "risk_model" not in data["unapplied_inputs"]
+
+
+def test_ledoit_wolf_is_reported_as_unapplied_for_legacy_modes():
+    result = _port(mode="max_sharpe", risk_model="ledoit_wolf")
+    assert "risk_model" in result.data["unapplied_inputs"]
+
+
+def test_backtest_compares_current_book_with_every_optimal_weight_set():
+    result = _port(mode="methods", backtest=True, current_weights={"SPY": 0.6, "TLT": 0.4})
+    bt = result.data["backtest"]
+    assert bt["status"] == "ok"
+    labels = [c["id"] for c in bt["curves"]]
+    assert labels[0] == "current"
+    assert {"hrp", "inverse_vol", "cvar"} <= set(labels)
+    for curve in bt["curves"]:
+        assert curve["values"][0]["value"] == pytest.approx(100.0, abs=1e-6)
+    current_stats = bt["stats"][0]
+    assert current_stats["initial_turnover"] is None
+
+
+def test_backtest_without_current_weights_labels_equal_weight_default():
+    result = _port(mode="equal_weight", backtest=True)
+    assert "equal-weight default" in result.data["backtest"]["current_source"]
+
+
+def test_discrete_allocation_section_uses_latest_prices_and_leftover_cash():
+    result = _port(mode="methods", allocation={"capital": 25_000, "section": "inverse_vol"})
+    alloc = result.data["allocation"]
+    assert alloc["status"] == "ok"
+    assert alloc["section"] == "inverse_vol"
+    spent = sum(row["shares"] * row["price"] for row in alloc["rows"])
+    assert spent + alloc["leftover_cash"] == pytest.approx(25_000.0, abs=1e-6)
+
+
+def test_allocation_for_a_section_that_was_not_computed_is_an_input_error():
+    result = _port(mode="hrp", allocation={"capital": 1000, "section": "max_sharpe"})
+    assert result.data["allocation"]["status"] == "input_error"
+
+
+def test_cvar_alpha_out_of_range_is_an_input_error():
+    result = _port(mode="cvar", cvar_alpha=0.9)
+    assert result.data["status"] == "input_error"
