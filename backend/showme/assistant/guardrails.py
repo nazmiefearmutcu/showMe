@@ -17,7 +17,9 @@ caller, which records it in the answer trace.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from typing import Any
 
 MAX_UNTRUSTED_CHARS = 200_000
 REMOVED_MARKER = "[removed: instruction-like text]"
@@ -181,3 +183,90 @@ def compliance_decision(query: str) -> ComplianceDecision:
     if not hits:
         return ComplianceDecision(advice_request=False)
     return ComplianceDecision(advice_request=True, message=COMPLIANCE_MESSAGE, matched=hits)
+
+
+# ---------------------------------------------------------------------------
+# Tool results and plan steps (guard stage of the ASK tool loop)
+# ---------------------------------------------------------------------------
+
+MAX_TOOL_OUTPUT_CHARS = 20_000
+MAX_TOOL_DEPTH = 12
+
+
+@dataclass(frozen=True)
+class ToolGuardReport:
+    """Result of scanning one tool payload: cleaned copy plus what was taken out."""
+
+    payload: Any
+    flags: tuple[str, ...] = ()
+    removed: int = 0
+    truncated: bool = False
+    leaves: int = 0
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "flags": list(self.flags),
+            "removed": self.removed,
+            "truncated": self.truncated,
+            "leaves": self.leaves,
+        }
+
+
+def scan_tool_result(payload: Any, *, max_chars: int = MAX_TOOL_OUTPUT_CHARS) -> ToolGuardReport:
+    """Treat a tool result as data: scan every string leaf, cap the total output.
+
+    Walks dicts and lists, applies :func:`scan_untrusted` to each string leaf,
+    and stops once ``max_chars`` of text has been returned (later leaves become
+    empty and set ``truncated``). Numbers, booleans and nulls pass through. Keys
+    are kept as they are because they come from showMe's own schemas. The input
+    is never mutated.
+    """
+    flags: set[str] = set()
+    removed = 0
+    truncated = False
+    leaves = 0
+    budget = max(0, int(max_chars))
+
+    def walk(node: Any, depth: int) -> Any:
+        nonlocal removed, truncated, leaves, budget
+        if depth > MAX_TOOL_DEPTH:
+            truncated = True
+            return None
+        if isinstance(node, str):
+            leaves += 1
+            report = scan_untrusted(node, max_chars=budget)
+            budget -= len(report.text)
+            flags.update(report.flags)
+            removed += report.removed
+            truncated = truncated or report.truncated
+            return report.text
+        if isinstance(node, dict):
+            return {str(key): walk(value, depth + 1) for key, value in node.items()}
+        if isinstance(node, (list, tuple)):
+            return [walk(value, depth + 1) for value in node]
+        return node
+
+    cleaned = walk(payload, 0)
+    return ToolGuardReport(
+        payload=cleaned,
+        flags=tuple(sorted(flags)),
+        removed=removed,
+        truncated=truncated,
+        leaves=leaves,
+    )
+
+
+def plan_step_blocked(step_code: str, destructive_codes: Iterable[str] = ()) -> str | None:
+    """Return the reason a plan step must not run, or ``None`` when it may run.
+
+    ``destructive_codes`` is the set of function codes that change state (orders,
+    accounts, alerts, messages). A step naming one of them is refused and the
+    reason is recorded in the answer trace.
+    """
+    code = (step_code or "").strip().upper()
+    if not code:
+        return None
+    blocked = {str(item).strip().upper() for item in destructive_codes}
+    if code in blocked:
+        return f"plan step {code} targets a destructive function and was not run"
+    return None

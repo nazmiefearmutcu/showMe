@@ -23,6 +23,7 @@ from typing import Any
 
 from .ask_policy import decide
 from .grounding import count_rows, utc_now_iso
+from .guardrails import scan_tool_result
 
 MAX_STEPS_DEFAULT = 6
 MAX_TOOLS = 48
@@ -47,6 +48,7 @@ class ToolCallRecord:
     sources: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     payload: Any = None
+    guard: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -58,6 +60,7 @@ class ToolCallRecord:
             "as_of": self.as_of,
             "sources": list(self.sources),
             "warnings": list(self.warnings[:6]),
+            "guard": self.guard,
         }
 
 
@@ -233,11 +236,15 @@ async def run_tool_loop(
                                         round((clock() - call_started) * 1000, 1), utc_now_iso(),
                                         warnings=[str(exc) or type(exc).__name__])
             else:
+                # The result is data: scan every string leaf before the model sees it.
+                guarded = scan_tool_result(payload)
+                payload = guarded.payload
                 rows = count_rows(payload)
                 record = ToolCallRecord(
                     code, params, _status_of(payload, rows), rows,
                     round((clock() - call_started) * 1000, 1), _as_of_of(payload),
                     sources=_sources_of(payload), warnings=_warnings_of(payload), payload=payload,
+                    guard=guarded.to_dict(),
                 )
             calls.append(record)
             results.append({"type": "tool_result", "tool_use_id": tool_id,
