@@ -629,6 +629,8 @@ function HistoryBody({
         <span style={mutedStyle}>{points.length} points</span>
       </div>
       <TimeSeriesChart
+          hidePresets
+          hideValueModes
         series={[{ id: "outcome", label, points, kind: "line" }]}
         valueFormat={{ suffix: "%", decimals: 1 }}
         normalize="none"
