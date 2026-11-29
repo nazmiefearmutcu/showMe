@@ -1448,14 +1448,19 @@ export function fitPriceToVisible(
   }
   if (min > max) return;
   if (extraLevels && extraLevels.length > 0) {
+    /* The reach is measured from the bar extremes only. Measuring from the
+       already-widened min/max would let a ladder of levels (each within reach
+       of the previous one) walk the axis arbitrarily far from the candles. */
+    const barLow = min;
+    const barHigh = max;
     const reach = Math.max(
-      (max - min) * LEVEL_REACH_BAR_RANGE_FRAC,
-      Math.abs(max) * LEVEL_REACH_PRICE_FRAC,
+      (barHigh - barLow) * LEVEL_REACH_BAR_RANGE_FRAC,
+      Math.abs(barHigh) * LEVEL_REACH_PRICE_FRAC,
     );
     for (const level of extraLevels) {
       if (!Number.isFinite(level)) continue;
-      if (level < min && level >= min - reach) min = level;
-      else if (level > max && level <= max + reach) max = level;
+      if (level < barLow && level >= barLow - reach) min = Math.min(min, level);
+      else if (level > barHigh && level <= barHigh + reach) max = Math.max(max, level);
     }
   }
   price.fit(min, max, padFrac);

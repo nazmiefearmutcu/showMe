@@ -27,6 +27,7 @@ import { toast } from "@/lib/toast";
 import { Pill } from "@/design-system";
 import { copyTextToClipboard } from "@/design-system/clipboard";
 import { INDICATORS, indicatorById } from "./indicators";
+import { overlayPriceLevels } from "./overlay-levels";
 import {
   TIMEFRAMES,
   fallbackIntervalFor,
@@ -518,15 +519,9 @@ export function Chart({
       const def = indicatorById(inst.indicator) as IndicatorDef;
       return { instance: inst, def, result: def.compute(barsRef.current, inst.params) };
     });
-    /* Overlay levels on the price pane feed the price auto-fit (see
-       levelsRef). Only finite values; a hidden overlay contributes nothing. */
-    const overlayLevels: number[] = [];
-    for (const { instance, result } of computed) {
-      if (!instance.visible || instance.pane !== "overlay") continue;
-      for (const level of result.levels ?? []) {
-        if (Number.isFinite(level)) overlayLevels.push(level);
-      }
-    }
+    /* Price-denominated overlay levels (pivots, auto S/R) on the price pane
+       feed the price auto-fit (see levelsRef). Oscillator thresholds never do. */
+    const overlayLevels = overlayPriceLevels(computed);
     overlayLevelsRef.current = overlayLevels;
     levelsRef.current = [...positionLevelsRef.current, ...overlayLevels];
     /* An overlay that appears or changes its levels re-fits the price axis

@@ -369,4 +369,13 @@ describe("fitPriceToVisible — level reach cap", () => {
     expect(bad.max).toBeCloseTo(base.max, 9);
     expect(bad.min).toBeCloseTo(base.min, 9);
   });
+
+  it("measures reach from the bars, so a ladder of levels cannot walk the axis away", () => {
+    /* 95 is within reach of the bar low (100 - 5). 90.5 is within 5 of 95 but
+       outside reach of the bar low, so it must not extend the range. */
+    const one = fitWith([95]);
+    const ladder = fitWith([95, 90.5, 86]);
+    expect(ladder.min).toBeCloseTo(one.min, 9);
+    expect(ladder.min).toBeGreaterThanOrEqual(95 - 1e-9);
+  });
 });
