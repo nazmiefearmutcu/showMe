@@ -418,3 +418,53 @@ def test_papr_target_preview_on_unknown_account_is_not_found():
     res = _papr(action="target_preview", broker="no-such-account", symbol="AAPL", target_qty=1)
     assert res.data["status"] == "not_found"
     assert "unknown broker" in res.data["reason"]
+
+
+# ── review fixes ─────────────────────────────────────────────────────────
+
+
+def test_live_leg_with_margin_fields_is_refused_before_anything_is_placed():
+    live = FakeLive()
+    _register_live(live)
+    book = create_book(name="NoMarginLive", starting_cash=10_000)
+    legs = [
+        {"broker": f"paper:{book.id}", "symbol": "AAPL", "side": "buy", "quantity": 1},
+        {"broker": "fake-live", "symbol": "AAPL", "side": "buy", "quantity": 1, "leverage": 5},
+    ]
+    refused = _run(paper_ops.run_basket(
+        legs, quote_fn=_quotes({"AAPL": 100}), confirmations={"fake-live": LIVE_LABEL}, dry_run=False,
+    ))
+    assert refused["status"] == "rejected"
+    assert "PAPER portfolios" in refused["errors"][0]["reason"]
+    assert live.sent == []
+    assert load_book(book.id).state["orders"] == []
+
+
+def test_template_quote_is_never_used_as_a_price():
+    async def _template(symbol: str) -> dict[str, Any]:
+        return {"last": 100.0, "source": "showme_quote_template", "fetched_at": "2026-01-02T00:00:00+00:00"}
+
+    price, stamp, err = _run(paper_ops.last_price("AAPL", _template))
+    assert price is None and stamp is None
+    assert err and "template" in err
+
+
+def test_replicate_top_up_covers_fees_and_slippage_on_every_copied_fill():
+    result = _run(paper_ops.replicate_into_paper(
+        source="fake-live",
+        positions=[{"symbol": "AAPL", "side": "buy", "quantity": 10}],
+        new_name="Fee copy",
+        source_equity=None,
+        starting_cash=1_000,
+        quote_fn=_quotes({"AAPL": 100.0}),
+        slippage_bps=100.0,
+        fee_bps=100.0,
+    ))
+    assert result["status"] == "ok"
+    assert all(r["status"] == "replicated" for r in result["rows"])
+    assert result["topup"] == pytest.approx(1_000 * 1.01 * 1.01 - 1_000)
+
+
+def test_papr_create_with_zero_starting_cash_is_refused_not_defaulted():
+    result = _papr(action="create", name="ZeroCash", starting_cash=0)
+    assert result.data["status"] == "invalid_request"

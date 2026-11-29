@@ -134,6 +134,8 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         except Exception as exc:  # noqa: BLE001 — no quote, no hint
             LOG.debug("paper hint quote fetch failed for %s: %s", symbol, exc)
             return None
+        if str((snapshot or {}).get("source") or "") == "showme_quote_template":
+            return None  # an offline placeholder is never a fill price
         try:
             price = float((snapshot or {}).get("last"))
         except (TypeError, ValueError):
@@ -244,18 +246,18 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             or broker.name == "paper"
             or broker.name.startswith("paper:")
         )
-        if (
-            is_paper
-            and is_market
-            and "last:" not in notes
-            and payload.limit_price is None
-        ):
-            hint_price = await _paper_market_hint(payload.symbol)
-            if hint_price is not None:
-                notes = f"{notes} last:{hint_price}".strip()
         from showme.brokers.paper_book import PaperPortfolioBroker
 
         is_portfolio = isinstance(broker, PaperPortfolioBroker)
+        hint_price: float | None = None
+        # PAPER portfolios take the live reference as an explicit argument, so
+        # a "last:" typed into free-text notes can never become the fill price.
+        if is_paper and is_market and payload.limit_price is None and (
+            is_portfolio or "last:" not in notes
+        ):
+            hint_price = await _paper_market_hint(payload.symbol)
+            if hint_price is not None and not is_portfolio:
+                notes = f"{notes} last:{hint_price}".strip()
         leverage = payload.leverage if payload.leverage is not None else 1.0
         margin_mode = (payload.margin_mode or "cross").strip().lower()
         margin_requested = leverage != 1.0 or margin_mode != "cross" or payload.reduce_only
@@ -265,7 +267,12 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                 detail="leverage, margin_mode and reduce_only are only supported on PAPER portfolios",
             )
         margin_kwargs: dict[str, Any] = (
-            {"leverage": leverage, "margin_mode": margin_mode, "reduce_only": bool(payload.reduce_only)}
+            {
+                "leverage": leverage,
+                "margin_mode": margin_mode,
+                "reduce_only": bool(payload.reduce_only),
+                "reference_price": hint_price,
+            }
             if is_portfolio
             else {}
         )

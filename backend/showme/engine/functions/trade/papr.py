@@ -180,9 +180,11 @@ async def _overview(params: dict[str, Any]) -> FunctionResult:
 async def _create(params: dict[str, Any]) -> FunctionResult:
     book = create_book(
         name=str(params.get("name") or ""),
-        starting_cash=_number(params.get("starting_cash"), "starting_cash", 100_000.0) or 100_000.0,
-        slippage_bps=_number(params.get("slippage_bps"), "slippage_bps", 0.0) or 0.0,
-        fee_bps=_number(params.get("fee_bps"), "fee_bps", 0.0) or 0.0,
+        # ``_number`` supplies the defaults; a typed 0 must reach validation
+        # (0 cash is refused) instead of being replaced by the default.
+        starting_cash=_number(params.get("starting_cash"), "starting_cash", 100_000.0),
+        slippage_bps=_number(params.get("slippage_bps"), "slippage_bps", 0.0),
+        fee_bps=_number(params.get("fee_bps"), "fee_bps", 0.0),
     )
     return _result({"status": "created", "action": "create", "portfolio_id": book.id, "account": book.account()})
 

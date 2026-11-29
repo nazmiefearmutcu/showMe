@@ -28,6 +28,8 @@ from .paper_book import (
 
 QuoteFn = Callable[[str], Awaitable[dict[str, Any]]]
 QUOTE_TIMEOUT_S = 5.0
+# Offline placeholder quotes (quotes.fallback_quote_snapshot) are never a price.
+TEMPLATE_QUOTE_SOURCE = "showme_quote_template"
 _TARGET_LOCKS: dict[tuple[str, str], asyncio.Lock] = {}
 
 
@@ -41,6 +43,8 @@ async def last_price(symbol: str, quote_fn: QuoteFn) -> tuple[float | None, str 
         snap = await asyncio.wait_for(quote_fn(symbol), timeout=QUOTE_TIMEOUT_S)
     except Exception as exc:  # noqa: BLE001 - any quote failure becomes an honest gap
         return None, None, f"live quote unavailable: {exc}"
+    if str((snap or {}).get("source") or "") == TEMPLATE_QUOTE_SOURCE:
+        return None, None, "live quote unavailable: only an offline template quote exists"
     try:
         price = float((snap or {}).get("last"))
     except (TypeError, ValueError):
@@ -147,7 +151,10 @@ async def replicate_into_paper(
         given = required if required > 0 else 0.0
     if given <= 0:
         raise BrokerError("starting_cash is required when the source equity is unknown")
-    topup = max(0.0, required - given)
+    # Cover slippage and fees on every copied fill, or the last legs would be
+    # refused for cash they were never given room for.
+    cushion = (1.0 + float(slippage_bps) / 1e4) * (1.0 + float(fee_bps) / 1e4)
+    topup = max(0.0, required * cushion - given)
     book = create_book(
         name=new_name,
         starting_cash=given + topup,
@@ -251,6 +258,16 @@ def _validate_leg(index: int, leg: Any, basket_id: str, confirmations: dict[str,
         raise BrokerError(f"unknown account {name}") from exc
     live = not _is_paper(broker)
     if live:
+        # Live venues do not take margin fields here; refuse rather than
+        # silently placing a simplified order (same rule as /api/broker/orders).
+        leverage_raw = leg.get("leverage")
+        margin_raw = str(leg.get("margin_mode") or "cross").strip().lower()
+        if (leverage_raw not in (None, "") and float(leverage_raw) != 1.0) or margin_raw != "cross" or bool(
+            leg.get("reduce_only", False)
+        ):
+            raise BrokerError(
+                f"leverage, margin_mode and reduce_only are only supported on PAPER portfolios, not {broker.name}"
+            )
         expected = _expected_label(broker.name)
         if not expected or confirmations.get(broker.name) != expected:
             raise BrokerError(
@@ -394,6 +411,10 @@ async def _place_leg(
                         quote_ts=stamp,
                     )
                 return {"status": "placed", "order_id": order["id"], "order_status": order["status"]}
+        notes = f"client:{leg['client_id']}"
+        if _is_paper(broker) and price is not None:
+            # Legacy PAPER broker reads its fill price from a "last:" hint.
+            notes = f"{notes} last:{price}"
         order = await broker.submit_order(
             symbol=leg["symbol"],
             side=leg["side"],
@@ -401,7 +422,7 @@ async def _place_leg(
             order_type=leg["order_type"],
             limit_price=leg["limit_price"],
             stop_price=leg["stop_price"],
-            notes=f"client:{leg['client_id']}",
+            notes=notes,
         )
         return {"status": "placed", "order_id": order.id, "order_status": order.status.value}
     except Exception as exc:  # noqa: BLE001 - per-leg failure is reported, not raised
@@ -506,10 +527,17 @@ async def target_position(
                 price, _stamp, err = await last_price(sym, quote_fn)
                 if err or price is None:
                     return {**base, "status": "no_price", "reason": err, "order": None, "as_of": _now()}
-                order = await broker.submit_order(  # type: ignore[call-arg]
-                    symbol=sym, side=side, quantity=qty, order_type="market",
-                    reference_price=price, notes=f"target {target:g}",
-                )
+                if isinstance(broker, PaperPortfolioBroker):
+                    order = await broker.submit_order(
+                        symbol=sym, side=side, quantity=qty, order_type="market",
+                        reference_price=price, notes=f"target {target:g}",
+                    )
+                else:
+                    # Legacy PAPER broker takes its fill price from a "last:" hint.
+                    order = await broker.submit_order(
+                        symbol=sym, side=side, quantity=qty, order_type="market",
+                        notes=f"target {target:g} last:{price}",
+                    )
             else:
                 order = await broker.submit_order(
                     symbol=sym, side=side, quantity=qty, order_type="market",

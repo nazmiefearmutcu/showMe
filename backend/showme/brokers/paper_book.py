@@ -508,8 +508,24 @@ class PaperBook:
         }
 
     def _liquidate(self, sym: str, liq: float, ts: str) -> dict[str, Any]:
+        """Close a liquidated position at the liquidation price.
+
+        Isolated: the position's margin is forfeited (realised loss = margin),
+        as stated in the module doc. Cross: the loss is the position's P&L at
+        ``liq``, capped at the margin plus the free cash, so equity never goes
+        negative. Cash is credited with the margin the position held plus the
+        loss, so the cash movement and the realised total always agree.
+        """
         pos = self.state["positions"].pop(sym)
-        loss = -float(pos["margin"])
+        sign = 1.0 if pos["side"] == "buy" else -1.0
+        margin = float(pos["margin"])
+        cash = float(self.state["cash"])
+        if pos["margin_mode"] == "cross":
+            pnl = float(pos["quantity"]) * (float(liq) - float(pos["entry_price"])) * sign
+            loss = max(pnl, -(margin + max(cash, 0.0)))
+        else:
+            loss = -margin
+        self.state["cash"] = cash + margin + loss
         self.state["realized_total"] = float(self.state["realized_total"]) + loss
         fill = {
             "id": str(uuid.uuid4()),
@@ -766,7 +782,10 @@ class PaperPortfolioBroker(BaseBroker):
         client_id: str | None = None,
         reference_price: float | None = None,
     ) -> Order:
-        ref = reference_price if reference_price is not None else _hint_from_notes(notes)
+        # The reference is taken only from the explicit argument. Free-text
+        # notes are the caller's words; a "last:" typed there must not become
+        # the fill price.
+        ref = reference_price
         with edit_book(self.portfolio_id) as book:
             row = book.submit(
                 symbol=symbol,

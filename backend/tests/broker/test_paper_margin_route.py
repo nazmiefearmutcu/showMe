@@ -115,3 +115,38 @@ def test_live_venue_plain_order_still_places(client, monkeypatch):
     assert r.status_code == 200, r.text
     assert len(live.calls) == 1
     assert "leverage" not in live.calls[0]
+
+
+@pytest.fixture(autouse=True)
+def _no_network_quotes(monkeypatch):
+    """The route fetches a live hint for market orders; tests never reach the network."""
+    import showme.quotes as quotes_mod
+
+    async def _quote(symbol: str) -> dict:
+        return {"symbol": symbol, "last": 100.0, "source": "test_fixture", "fetched_at": "2026-01-02T00:00:00+00:00"}
+
+    monkeypatch.setattr(quotes_mod, "fetch_quote_snapshot", _quote)
+
+
+def test_portfolio_market_order_takes_live_reference_as_argument_not_from_notes(client, monkeypatch):
+    fake = _FakePortfolioBroker()
+    _use_broker(monkeypatch, fake)
+    r = client.post("/api/broker/orders", json=_body(PORTFOLIO_NAME, notes="last:1"))
+    assert r.status_code == 200, r.text
+    call = fake.calls[-1]
+    assert call["reference_price"] == 100.0
+    assert "last:" in call["notes"] and call["notes"].startswith("last:1")
+    assert "last:100" not in call["notes"]
+
+
+def test_portfolio_market_order_never_uses_offline_template_quote(client, monkeypatch):
+    import showme.quotes as quotes_mod
+
+    async def _template(symbol: str) -> dict:
+        return {"symbol": symbol, "last": 78000.0, "source": "showme_quote_template"}
+
+    monkeypatch.setattr(quotes_mod, "fetch_quote_snapshot", _template)
+    fake = _FakePortfolioBroker()
+    _use_broker(monkeypatch, fake)
+    client.post("/api/broker/orders", json=_body(PORTFOLIO_NAME))
+    assert fake.calls[-1]["reference_price"] is None

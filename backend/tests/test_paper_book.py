@@ -288,7 +288,7 @@ def test_adapter_submit_position_and_close_roundtrip():
     broker = get_broker(f"paper:{book.id}")
 
     async def _run() -> None:
-        order = await broker.submit_order(symbol="aapl", side="buy", quantity=3, notes="last:100")
+        order = await broker.submit_order(symbol="aapl", side="buy", quantity=3, reference_price=100.0)
         assert order.status.value == "filled"
         positions = await broker.list_positions()
         assert positions[0].symbol == "AAPL"
@@ -313,5 +313,49 @@ def test_adapter_market_without_hint_is_refused():
     async def _run() -> None:
         with pytest.raises(BrokerError):
             await broker.submit_order(symbol="AAPL", side="buy", quantity=1)
+
+    asyncio.run(_run())
+
+
+# ── review fixes: liquidation accounting and price sources ───────────────
+
+
+def test_cross_liquidation_debits_the_loss_so_equity_does_not_jump_back():
+    # Cross mode: margin 5,000 + free cash 5,000 back the position. The fall to
+    # the liquidation price wipes out almost all of it; equity afterwards must
+    # be the small remainder, not the untouched free cash.
+    book = _book(starting_cash=10_000)
+    book.submit(symbol="BTC/USDT", side="buy", quantity=1, leverage=10, reference_price=50_000)
+    assert book.account()["equity"] == pytest.approx(10_000)
+    fills = book.on_price("BTC/USDT", 39_000, T0)
+    assert fills and fills[0]["kind"] == "liquidation"
+    account = book.account()
+    assert book.state["positions"] == {}
+    assert account["cash"] >= 0.0
+    assert account["equity"] < 1_000.0
+    assert book.state["realized_total"] == pytest.approx(account["equity"] - 10_000, abs=1e-6)
+
+
+def test_isolated_liquidation_forfeits_margin_and_leaves_other_cash_alone():
+    book = _book(starting_cash=100_000)
+    book.submit(symbol="BTC/USDT", side="buy", quantity=1, leverage=10, margin_mode="isolated",
+                reference_price=50_000)
+    book.on_price("BTC/USDT", 45_000, T0)
+    assert book.state["cash"] == pytest.approx(95_000)
+    assert book.account()["equity"] == pytest.approx(95_000)
+
+
+def test_notes_text_with_last_cannot_set_the_portfolio_fill_price():
+    book = create_book(name="NoteHint", starting_cash=10_000)
+    broker = get_broker(f"paper:{book.id}")
+
+    async def _run() -> None:
+        with pytest.raises(BrokerError):
+            await broker.submit_order(symbol="AAPL", side="buy", quantity=1, notes="last:1")
+        order = await broker.submit_order(
+            symbol="AAPL", side="buy", quantity=1, notes="last:1", reference_price=100.0,
+        )
+        assert order.filled_quantity == pytest.approx(1)
+        assert order.avg_fill_price == pytest.approx(100.0)
 
     asyncio.run(_run())
