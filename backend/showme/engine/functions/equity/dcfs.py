@@ -15,6 +15,8 @@ from showme.engine.functions.equity.dcf import DCFFunction
 
 @FunctionRegistry.register
 class DCFSensitivityFunction(BaseFunction):
+    DATA_MODE = "modeled"
+
     code = "DCFS"
     name = "DCF Sensitivity"
     asset_classes = (AssetClass.EQUITY,)

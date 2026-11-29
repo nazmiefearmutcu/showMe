@@ -309,6 +309,8 @@ def _observation_date(df: Any) -> str | None:
 
 @FunctionRegistry.register
 class OVMEFunction(BaseFunction):
+    DATA_MODE = "modeled"
+
     code = "OVME"
     name = "Option Valuation"
     asset_classes = (AssetClass.DERIVATIVE,)

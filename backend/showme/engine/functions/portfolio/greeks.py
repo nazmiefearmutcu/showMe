@@ -213,6 +213,8 @@ async def _history_stats(deps: Any, symbol: str) -> tuple[float, float] | None:
 
 @FunctionRegistry.register
 class GREEKSFunction(BaseFunction):
+    DATA_MODE = "modeled"
+
     code = "GREEKS"
     name = "Portfolio Greeks"
     category = "portfolio"

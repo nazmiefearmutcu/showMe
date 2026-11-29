@@ -63,6 +63,8 @@ def _save(data: dict[str, str]) -> None:
 
 @FunctionRegistry.register
 class CDEFunction(BaseFunction):
+    DATA_MODE = "user_supplied"
+
     code = "CDE"
     name = "Custom Data Fields"
     category = "misc"

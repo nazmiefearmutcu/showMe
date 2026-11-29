@@ -324,6 +324,12 @@ class SECFFunction(BaseFunction):
                 else:
                     quote_warnings = [*quote_warnings, "quote provider returned no usable rows"]
                 result.warnings = [*result.warnings, *quote_warnings]
+            if (result.data or {}).get("status") == "ok":
+                result.metadata = {
+                    **(result.metadata or {}),
+                    "data_mode": "live_yfinance" if "yfinance" in result.sources else "reference",
+                    "live": "yfinance" in result.sources,
+                }
             return result
 
         filtered = _security_text_search(rows, query)
@@ -368,6 +374,13 @@ class SECFFunction(BaseFunction):
                 "scanned": len(rows),
                 "limit": limit,
                 "live_quotes": live_quotes,
+                # SECF: a live mode only when a live quote is attached; the
+                # identity rows are the curated reference master (per-row labels).
+                **(
+                    {"data_mode": "live_yfinance" if live_quotes else "reference", "live": live_quotes}
+                    if filtered
+                    else {}
+                ),
             },
             warnings=warnings,
             sources=sources,

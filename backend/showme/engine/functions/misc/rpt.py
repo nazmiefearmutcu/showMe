@@ -143,6 +143,8 @@ def _result(data: dict[str, Any], warnings: list[str] | None = None) -> Function
 
 @FunctionRegistry.register
 class RPTFunction(BaseFunction):
+    DATA_MODE = "user_supplied"
+
     code = "RPT"
     name = "Report Builder"
     category = "misc"

@@ -2146,6 +2146,10 @@ def fallback_function_payload(
         "metadata": {
             "fallback": True,
             "degraded": True,
+            # modesweep: a timed-out or crashed call never reaches the handler's
+            # own result, so the honest failure mode is stamped here.
+            "data_mode": "provider_unavailable",
+            "live": False,
             "exception_type_original": exception_type,
             "provider_errors": [reason] if reason else [],
         },

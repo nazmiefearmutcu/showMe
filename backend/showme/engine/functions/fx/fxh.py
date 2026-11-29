@@ -42,6 +42,8 @@ TENOR_DAYS: dict[str, float] = {
 
 @FunctionRegistry.register
 class FXHFunction(BaseFunction):
+    DATA_MODE = "modeled"
+
     code = "FXH"
     name = "FX Hedge"
     asset_classes = (AssetClass.FX,)

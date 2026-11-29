@@ -68,6 +68,8 @@ def _validate_maps(port: Any, port_ret: Any, bench: Any, bench_ret: Any) -> str 
 
 @FunctionRegistry.register
 class PFAFunction(BaseFunction):
+    DATA_MODE = "modeled"
+
     code = "PFA"
     name = "Performance Attribution (Brinson)"
     category = "portfolio"
