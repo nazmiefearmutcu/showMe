@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_QLAB_FORM,
   buildQlabParams,
+  fmtAge,
+  fmtInterval,
+  fmtScore,
   fmtBps,
   fmtNum,
   fmtPValue,
@@ -97,3 +100,33 @@ describe("labelName", () => {
     expect(labelName("0")).toBe("Flat (0)");
   });
 });
+
+describe("QLAB signals formatting", () => {
+  it("shows a dash for a missing score and a signed value otherwise", () => {
+    expect(fmtScore(null)).toBe("—");
+    expect(fmtScore(0.4217)).toBe("+0.422");
+    expect(fmtScore(-0.1)).toBe("-0.100");
+  });
+
+  it("formats a hit-rate interval and dashes an incomplete one", () => {
+    expect(fmtInterval([0.41, 0.68])).toBe("[41.0%, 68.0%]");
+    expect(fmtInterval([null, 0.6])).toBe("—");
+    expect(fmtInterval(null)).toBe("—");
+  });
+
+  it("formats bar age in days and hours", () => {
+    expect(fmtAge(900000)).toBe("10d 10h");
+    expect(fmtAge(7200)).toBe("2h");
+    expect(fmtAge(null)).toBe("—");
+  });
+
+  it("builds the signals request from the universe and label horizon only", () => {
+    const params = buildQlabParams("signals", {
+      ...DEFAULT_QLAB_FORM,
+      universe: "AAPL, MSFT",
+      signalHorizon: 5,
+    });
+    expect(params).toEqual({ mode: "signals", universe: "AAPL, MSFT", signal_horizon: 5 });
+  });
+});
+

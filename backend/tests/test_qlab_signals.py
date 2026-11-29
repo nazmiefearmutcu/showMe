@@ -1,0 +1,160 @@
+"""QLAB 'signals' mode: the ranked universe table with null scores for missing data.
+
+The model is the MLSIG classifier (ml_signals.fit_predict). Bars come from QLAB's
+RUNTIME hook, so nothing hits the network.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timezone
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from showme.engine.core.base_function import FunctionRegistry
+from showme.engine.functions.quant import qlab
+from showme.engine.quantlab import signals
+from showme.engine.services.ml_signals import fit_predict, make_features
+
+
+def _ohlcv(seed: int, n: int = 320, end: str | None = None) -> pd.DataFrame:
+    rng = np.random.default_rng(seed)
+    last = pd.Timestamp(end) if end else pd.Timestamp("2025-06-30")
+    idx = pd.date_range(end=last, periods=n, freq="D")
+    close = 100 * np.exp(np.cumsum(rng.normal(0.0003, 0.012, n)))
+    volume = rng.uniform(900, 1100, n)
+    return pd.DataFrame(
+        {"open": close, "high": close * 1.01, "low": close * 0.99, "close": close, "volume": volume},
+        index=idx,
+    )
+
+
+@pytest.fixture(autouse=True)
+def _reset_runtime():
+    qlab.RUNTIME.ohlcv = None
+    yield
+    qlab.RUNTIME.ohlcv = None
+
+
+def _run(**params):
+    cls = FunctionRegistry.get("QLAB")
+    return asyncio.run(cls().execute(**params)).data
+
+
+# ---------- pure helpers ----------
+
+def test_interval_seconds_reads_common_bar_sizes():
+    assert signals.interval_seconds("1d") == 86400
+    assert signals.interval_seconds("4h") == 4 * 3600
+    assert signals.interval_seconds("15m") == 900
+    assert signals.interval_seconds("1w") == 604800
+    assert signals.interval_seconds("tick") is None
+
+
+def test_fit_predict_exposes_a_bounded_latest_score():
+    features = make_features(_ohlcv(seed=2), horizon=1)
+    report = fit_predict(features)
+    assert "latest_score" in report
+    score = report["latest_score"]
+    assert score is not None
+    assert -1.0 <= score <= 1.0
+
+
+def test_missing_bars_give_a_null_score_not_zero():
+    row = signals.build_row("NOPE", None, horizon=1, interval="1d", load_state="provider_unavailable")
+    assert row["score"] is None
+    assert row["status"] == "provider_unavailable"
+    assert row["stale"] is None
+    assert row["links"][0]["code"] == "MLSIG"
+
+
+def test_short_history_is_named_and_unscored():
+    row = signals.build_row("SHORT", _ohlcv(seed=4, n=60), horizon=1, interval="1d")
+    assert row["score"] is None
+    assert row["status"] == "insufficient_history"
+
+
+def test_scored_row_carries_hit_rate_interval_last_bar_and_freshness():
+    now = datetime(2025, 6, 30, 12, tzinfo=timezone.utc)
+    row = signals.build_row("AAA", _ohlcv(seed=7), horizon=1, interval="1d", now=now)
+    assert row["status"] == "ok"
+    assert -1.0 <= row["score"] <= 1.0
+    assert row["oos_hit_rate"] is not None
+    low, high = row["oos_hit_rate_ci95"]
+    assert low <= row["oos_hit_rate"] <= high
+    assert row["oos_scored"] > 0
+    assert row["last_bar"].startswith("2025-06-30")
+    assert row["stale"] is False
+
+
+def test_stale_flag_is_set_when_the_last_bar_is_older_than_the_interval():
+    now = datetime(2025, 7, 10, tzinfo=timezone.utc)
+    row = signals.build_row("AAA", _ohlcv(seed=7), horizon=1, interval="1d", now=now)
+    assert row["stale"] is True
+    assert row["age_seconds"] > 86400
+
+
+def test_rank_rows_sorts_by_score_and_leaves_unscored_rows_unranked():
+    rows = [
+        {"symbol": "A", "score": 0.1},
+        {"symbol": "B", "score": None},
+        {"symbol": "C", "score": 0.7},
+    ]
+    ranked = signals.rank_rows(rows)
+    assert [r["symbol"] for r in ranked] == ["C", "A", "B"]
+    assert [r["rank"] for r in ranked] == [1, 2, None]
+
+
+# ---------- QLAB signals mode ----------
+
+def test_signals_mode_ranks_the_universe_and_nulls_the_missing_symbol():
+    async def _fetch(symbol, days, interval):
+        if symbol == "GONE":
+            return None
+        return _ohlcv(seed=sum(map(ord, symbol)))
+
+    qlab.RUNTIME.ohlcv = _fetch
+    data = _run(mode="signals", universe="AAA,BBB,GONE", signal_horizon=1)
+    assert data["mode"] == "signals"
+    assert data["status"] == "ok"
+    assert data["source"] == "yfinance"
+    rows = data["rows"]
+    assert [r["symbol"] for r in rows][-1] == "GONE"
+    gone = rows[-1]
+    assert gone["score"] is None
+    assert gone["rank"] is None
+    assert data["missing_symbols"] == ["GONE"]
+    scored = [r for r in rows if r["score"] is not None]
+    assert [r["rank"] for r in scored] == list(range(1, len(scored) + 1))
+    assert scored == sorted(scored, key=lambda r: -r["score"])
+
+
+def test_signals_mode_with_no_provider_is_empty_not_zero():
+    async def _boom(symbol, days, interval):
+        raise RuntimeError("down")
+
+    qlab.RUNTIME.ohlcv = _boom
+    data = _run(mode="signals", universe="AAA,BBB")
+    assert data["status"] == "empty"
+    assert all(r["score"] is None for r in data["rows"])
+    assert data["scored"] == 0
+
+
+def test_signals_mode_needs_a_universe():
+    data = _run(mode="signals", universe="")
+    assert data["status"] == "needs_input"
+
+
+def test_signals_rows_link_to_mlsig_and_factor_ic():
+    async def _fetch(symbol, days, interval):
+        return _ohlcv(seed=sum(map(ord, symbol)))
+
+    qlab.RUNTIME.ohlcv = _fetch
+    data = _run(mode="signals", universe="AAA,BBB")
+    links = data["rows"][0]["links"]
+    codes = {(link["code"], link.get("mode")) for link in links}
+    assert ("MLSIG", None) in codes
+    assert ("QLAB", "factor") in codes
+    assert all(link["symbol"] == data["rows"][0]["symbol"] for link in links)

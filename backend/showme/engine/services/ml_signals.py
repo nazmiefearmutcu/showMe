@@ -105,6 +105,32 @@ def _wilson_interval(successes: int, n: int, z: float = 1.959963984540054) -> li
     return [float(max(0.0, centre - half)), float(min(1.0, centre + half))]
 
 
+def _proba_score(model: Any, X_latest: pd.DataFrame) -> float | None:
+    """Signed directional score in [-1, 1] from a fitted classifier's probabilities.
+
+    Three-class models (-1, 0, +1) score P(up) - P(down). Binary models (0/1 labels)
+    score 2 * P(up) - 1. Returns None when the backend exposes no probabilities.
+    """
+    try:
+        proba = np.asarray(model.predict_proba(X_latest), dtype=float)[0]
+        classes = [float(c) for c in np.asarray(model.classes_).reshape(-1)]
+    except Exception:
+        return None
+    if 1.0 in classes and -1.0 in classes:
+        p_up = float(proba[classes.index(1.0)])
+        p_down = float(proba[classes.index(-1.0)])
+        return p_up - p_down
+    if 1.0 in classes and 0.0 in classes:
+        return 2.0 * float(proba[classes.index(1.0)]) - 1.0
+    return None
+
+
+def _finite_or_none(value: float | None) -> float | None:
+    if value is None or not np.isfinite(value):
+        return None
+    return float(value)
+
+
 def _direction_label(value: float) -> str:
     if value > 0:
         return "up"
@@ -132,6 +158,7 @@ def fit_predict(features: pd.DataFrame) -> dict[str, Any]:
 
     pred_test = None
     pred_latest = None
+    latest_score: float | None = None
     feat_imp: dict[str, float] = {}
     backend = "logistic"
     try:
@@ -141,6 +168,7 @@ def fit_predict(features: pd.DataFrame) -> dict[str, Any]:
         m.fit(X_train, y_train)
         pred_test = m.predict(X_test)
         pred_latest = m.predict(X_latest)
+        latest_score = _proba_score(m, X_latest)
         feat_imp = dict(zip(X.columns, m.feature_importances_.tolist()))
         backend = "lightgbm"
     except Exception:
@@ -154,6 +182,7 @@ def fit_predict(features: pd.DataFrame) -> dict[str, Any]:
             # xgboost labels were 0/1 (down/not-up vs up): map to a signed position.
             pred_test = np.where(np.asarray(m.predict(X_test), dtype=float) > 0.5, 1, -1)
             pred_latest = np.where(np.asarray(m.predict(X_latest), dtype=float) > 0.5, 1, -1)
+            latest_score = _proba_score(m, X_latest)
             feat_imp = dict(zip(X.columns, m.feature_importances_.tolist()))
             backend = "xgboost"
         except Exception:
@@ -165,6 +194,7 @@ def fit_predict(features: pd.DataFrame) -> dict[str, Any]:
             m.fit(X_train, y_train.replace({0: 1}))
             pred_test = m.predict(X_test)
             pred_latest = m.predict(X_latest)
+            latest_score = _proba_score(m, X_latest)
             feat_imp = dict(zip(X.columns, m.feature_importances_.tolist()))
             backend = "sklearn_gb"
         except Exception:
@@ -188,6 +218,8 @@ def fit_predict(features: pd.DataFrame) -> dict[str, Any]:
             pred_test = np.where(Ztest_aug @ beta > 0.5, 1, -1)
             latest_aug = np.column_stack([np.ones(len(X_latest)), _standardise(X_latest)])
             pred_latest = np.where(latest_aug @ beta > 0.5, 1, -1)
+            # Linear probability output mapped to (-1, 1) without changing its order.
+            latest_score = float(np.tanh(2.0 * (float((latest_aug @ beta).reshape(-1)[0]) - 0.5)))
             feat_imp = dict(zip(X.columns, np.abs(beta[1:]).tolist()))
             backend = "lstsq_linear_probability"
         except Exception:
@@ -224,4 +256,5 @@ def fit_predict(features: pd.DataFrame) -> dict[str, Any]:
         "latest_bar": last_index.isoformat() if hasattr(last_index, "isoformat") else str(last_index),
         "signal": _SIGNAL_BY_DIRECTION[direction],
         "labelled_samples": n,
+        "latest_score": _finite_or_none(latest_score),
     }

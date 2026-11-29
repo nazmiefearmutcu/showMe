@@ -1,0 +1,62 @@
+import { describe, expect, it } from "vitest";
+import {
+  DEFAULT_EVALRPT_FORM,
+  buildEvalrptParams,
+  computedSections,
+  evalStatusText,
+  fmtCount,
+  fmtInterval95,
+  fmtMetricValue,
+  skippedSections,
+} from "./EVALRPT-model";
+
+describe("EVALRPT-model", () => {
+  it("sends only the keys the handler reads", () => {
+    const params = buildEvalrptParams({ ...DEFAULT_EVALRPT_FORM, universe: "AAA,BBB" });
+    expect(Object.keys(params).sort()).toEqual(
+      [
+        "cost_bps",
+        "days",
+        "expression",
+        "forward_bars",
+        "oos_fraction",
+        "quantiles",
+        "universe",
+      ].sort(),
+    );
+    expect(params.universe).toBe("AAA,BBB");
+    expect(params.forward_bars).toBe(DEFAULT_EVALRPT_FORM.forwardBars);
+  });
+
+  it("formats percentages for risk and spread metrics and four decimals for IC", () => {
+    expect(fmtMetricValue({ name: "max_drawdown", value: -0.1234 })).toBe("-12.34%");
+    expect(fmtMetricValue({ name: "mean_ic", value: 0.0421 })).toBe("0.0421");
+  });
+
+  it("shows a dash for a missing value and never zero", () => {
+    expect(fmtMetricValue({ name: "mean_ic", value: null })).toBe("—");
+    expect(fmtMetricValue({ name: "var95", value: Number.NaN })).toBe("—");
+    expect(fmtCount(null)).toBe("—");
+    expect(fmtInterval95(null)).toBe("—");
+    expect(fmtInterval95([null, 0.2])).toBe("—");
+    expect(fmtInterval95([0.1, 0.2])).toBe("[0.1000, 0.2000]");
+  });
+
+  it("lists skipped and computed sections from the payload", () => {
+    const payload = {
+      status: "ok",
+      sections: [{ id: "ic" as const, title: "Rank IC", status: "ok", metrics: [] }],
+      skipped: [{ id: "oos", title: "Holdout IC", reason: "Too few dates." }],
+    };
+    expect(computedSections(payload).map((s) => s.id)).toEqual(["ic"]);
+    expect(skippedSections(payload)).toEqual([
+      { id: "oos", title: "Holdout IC", reason: "Too few dates." },
+    ]);
+    expect(skippedSections(undefined)).toEqual([]);
+  });
+
+  it("names the state of an unusable run", () => {
+    expect(evalStatusText("insufficient_universe")).toMatch(/two priced symbols/);
+    expect(evalStatusText("weird_state")).toBe("weird state");
+  });
+});

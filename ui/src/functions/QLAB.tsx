@@ -26,16 +26,20 @@ import {
 } from "@/design-system";
 import { Segmented, TimeSeriesChart, type TsSeries } from "@/viz";
 import { useFunction } from "@/lib/useFunction";
+import { openFunctionTarget } from "@/lib/palette-actions";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 import {
   DEFAULT_QLAB_FORM,
   QLAB_TOOLS,
   buildQlabParams,
+  fmtAge,
   fmtBps,
+  fmtInterval,
   fmtNum,
   fmtPValue,
   fmtPct,
+  fmtScore,
   isComputed,
   labelName,
   statusText,
@@ -43,8 +47,33 @@ import {
   type QlabTool,
 } from "./QLAB-model";
 
+/** One row of the ranked signal table. A null score is a gap, never zero. */
+interface SignalRow {
+  symbol: string;
+  status: string;
+  reason?: string;
+  score: number | null;
+  rank: number | null;
+  direction?: string | null;
+  signal?: string | null;
+  oos_hit_rate: number | null;
+  oos_hit_rate_ci95: [number | null, number | null] | null;
+  oos_scored: number | null;
+  last_bar: string | null;
+  age_seconds: number | null;
+  stale: boolean | null;
+  backend?: string | null;
+  links?: { code: string; label: string; symbol: string; mode?: string }[];
+}
+
 interface QlabPayload {
   mode?: QlabTool;
+  // signals
+  rows?: SignalRow[];
+  scored?: number;
+  universe_size?: number;
+  interval?: string;
+  signal_horizon?: number;
   status?: string;
   as_of?: string;
   source?: string;
@@ -214,6 +243,22 @@ function ToolForm({
 }) {
   const patch = (p: Partial<QlabForm>) => setForm({ ...form, ...p });
   switch (tool) {
+    case "signals":
+      return (
+        <div style={GRID_STYLE}>
+          {textField(
+            "Universe",
+            form.universe,
+            (v) => patch({ universe: v }),
+            "AAPL, MSFT, BTCUSDT",
+          )}
+          {numberField("Label horizon (bars)", form.signalHorizon, (v) => patch({ signalHorizon: v }), {
+            min: 1,
+            max: 60,
+            step: 1,
+          })}
+        </div>
+      );
     case "labels":
       return (
         <div style={GRID_STYLE}>
@@ -568,6 +613,100 @@ function BookView({ payload }: { payload: QlabPayload }) {
   );
 }
 
+function SignalsView({ payload }: { payload: QlabPayload }) {
+  const rows = payload.rows ?? [];
+  const staleCount = rows.filter((r) => r.stale === true).length;
+  return (
+    <>
+      <div style={GRID_STYLE}>
+        <StatCard
+          label="Scored"
+          value={`${payload.scored ?? 0} of ${payload.universe_size ?? rows.length}`}
+          caption="symbols with a model score"
+        />
+        <StatCard
+          label="Stale"
+          value={staleCount}
+          caption="newest bar older than one interval"
+        />
+        <StatCard
+          label="Label horizon"
+          value={payload.signal_horizon != null ? `${payload.signal_horizon} bar(s)` : "—"}
+          caption={`bar ${payload.interval ?? "1d"}`}
+        />
+      </div>
+      <table style={TABLE_STYLE} aria-label="Ranked signals">
+        <thead>
+          <tr>
+            <th style={CELL_RIGHT}>Rank</th>
+            <th style={CELL_LEFT}>Symbol</th>
+            <th style={CELL_RIGHT}>Score</th>
+            <th style={CELL_RIGHT}>OOS hit rate</th>
+            <th style={CELL_LEFT}>Last bar</th>
+            <th style={CELL_LEFT}>Freshness</th>
+            <th style={CELL_LEFT}>Links</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.symbol}>
+              <td style={CELL_RIGHT}>{row.rank ?? "—"}</td>
+              <td style={CELL_LEFT}>
+                {row.symbol}
+                {row.score === null && row.reason ? (
+                  <div style={{ fontSize: 11, color: "var(--text-mute)" }}>{row.reason}</div>
+                ) : null}
+              </td>
+              <td style={CELL_RIGHT}>{fmtScore(row.score)}</td>
+              <td style={CELL_RIGHT}>
+                <div>{fmtPct(row.oos_hit_rate, 1)}</div>
+                <div style={{ fontSize: 11, color: "var(--text-mute)" }}>
+                  {fmtInterval(row.oos_hit_rate_ci95)}
+                  {row.oos_scored != null ? `, n ${row.oos_scored}` : ""}
+                </div>
+              </td>
+              <td style={CELL_LEFT}>{row.last_bar ? row.last_bar.slice(0, 10) : "—"}</td>
+              <td style={CELL_LEFT}>
+                {row.stale === null ? (
+                  "—"
+                ) : (
+                  <Pill tone={row.stale ? "warn" : "positive"} variant="soft" withDot={false}>
+                    {row.stale ? `Stale, ${fmtAge(row.age_seconds)} old` : "Fresh"}
+                  </Pill>
+                )}
+              </td>
+              <td style={CELL_LEFT}>
+                {(row.links ?? []).map((link) => (
+                  <button
+                    key={`${link.code}-${link.mode ?? ""}`}
+                    type="button"
+                    onClick={() => openFunctionTarget(link.code, row.symbol)}
+                    style={{
+                      background: "none",
+                      border: "none",
+                      padding: "0 6px 0 0",
+                      color: "var(--accent)",
+                      cursor: "pointer",
+                      fontSize: 12,
+                    }}
+                  >
+                    {link.label}
+                  </button>
+                ))}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p style={{ fontSize: 12, color: "var(--text-mute)", margin: 0 }}>
+        Score is the latest-bar model output in [-1, 1]; a dash means no score, not zero. The hit
+        rate is measured on the model's test split with a 95% Wilson interval. Ranking is by score,
+        highest first.
+      </p>
+    </>
+  );
+}
+
 function QuotesView({ payload }: { payload: QlabPayload }) {
   const q = payload.quotes;
   return (
@@ -620,6 +759,8 @@ export function QLABPane({ symbol }: FunctionPaneProps) {
     body = <StatsView payload={payload} />;
   } else if (tool === "book") {
     body = <BookView payload={payload} />;
+  } else if (tool === "signals") {
+    body = <SignalsView payload={payload} />;
   } else {
     body = <QuotesView payload={payload} />;
   }
