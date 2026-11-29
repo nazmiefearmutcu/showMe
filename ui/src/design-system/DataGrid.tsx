@@ -106,7 +106,17 @@ export interface DataGridProps<T> {
   resizable?: boolean;
   /** Minimum width (px) when resizing a column (default 56). */
   minColumnWidth?: number;
+  /**
+   * Opt-in pagination: initial rows per page. When set, a pager bar (range,
+   * prev/next, rows-per-page select) renders under the table. Omit it and
+   * the grid renders every row, as before.
+   */
+  pageSize?: number;
+  /** Rows-per-page choices offered by the pager (default 25, 50, 100). */
+  pageSizeOptions?: readonly number[];
 }
+
+const DEFAULT_PAGE_SIZES: readonly number[] = [25, 50, 100];
 
 // Desk-instrument density (DESIGN-BRIEF law 6): rows live in the 24-26px
 // band; never below 24px so interactive rows keep a legal hit target.
@@ -179,6 +189,8 @@ function DataGridImpl<T>({
   onCopyRow,
   resizable = false,
   minColumnWidth = 56,
+  pageSize,
+  pageSizeOptions = DEFAULT_PAGE_SIZES,
 }: DataGridProps<T>) {
   const rowHeight = ROW_HEIGHT[density];
   // A provided `onSort` means the consumer owns the sort state (legacy
@@ -199,6 +211,8 @@ function DataGridImpl<T>({
   } | null>(null);
   const [activeCell, setActiveCell] = useState({ row: 0, col: 0 });
   const [navFocused, setNavFocused] = useState(false);
+  const [size, setSize] = useState<number>(pageSize && pageSize > 0 ? pageSize : 0);
+  const [page, setPage] = useState(0);
 
   const viewRows = useMemo(() => {
     if (!internalEnabled || !internalSort.key || internalSort.dir === "none") return rows;
@@ -567,6 +581,11 @@ function DataGridImpl<T>({
     );
   });
 
+  const pageCount = size > 0 ? Math.max(1, Math.ceil(viewRows.length / size)) : 1;
+  const safePage = Math.min(page, pageCount - 1);
+  const pageStart = size > 0 ? safePage * size : 0;
+  const pagedRows = size > 0 ? viewRows.slice(pageStart, pageStart + size) : viewRows;
+
   if (viewRows.length === 0) {
     return (
       <div
@@ -639,12 +658,12 @@ function DataGridImpl<T>({
     body = (
       <tbody>
         {before > 0 ? <tr aria-hidden="true" style={{ height: before }} /> : null}
-        {items.map((virtualRow) => renderRow(viewRows[virtualRow.index], virtualRow.index))}
+        {items.map((virtualRow) => renderRow(pagedRows[virtualRow.index], virtualRow.index))}
         {after > 0 ? <tr aria-hidden="true" style={{ height: after }} /> : null}
       </tbody>
     );
   } else {
-    body = <tbody>{viewRows.map((row, idx) => renderRow(row, idx))}</tbody>;
+    body = <tbody>{pagedRows.map((row, idx) => renderRow(row, idx))}</tbody>;
   }
 
   return (
@@ -668,6 +687,62 @@ function DataGridImpl<T>({
         </thead>
         {body}
       </table>
+      {size > 0 ? (
+        <nav
+          aria-label="Table pages"
+          className="ds-datagrid__pager"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "flex-end",
+            gap: 8,
+            padding: "4px 6px",
+            fontSize: 12,
+            fontVariantNumeric: "tabular-nums",
+            color: "var(--text-mute)",
+          }}
+        >
+          <span>
+            {pageStart + 1}–{Math.min(pageStart + size, viewRows.length)} of {viewRows.length}
+          </span>
+          <button
+            type="button"
+            className="btn btn--ghost"
+            disabled={safePage === 0}
+            onClick={() => setPage(safePage - 1)}
+            aria-label="Previous page"
+          >
+            Prev
+          </button>
+          <span>
+            Page {safePage + 1} / {pageCount}
+          </span>
+          <button
+            type="button"
+            className="btn btn--ghost"
+            disabled={safePage >= pageCount - 1}
+            onClick={() => setPage(safePage + 1)}
+            aria-label="Next page"
+          >
+            Next
+          </button>
+          <select
+            aria-label="Rows per page"
+            value={size}
+            onChange={(e) => {
+              setSize(Number(e.target.value));
+              setPage(0);
+            }}
+            style={{ fontSize: 12, background: "var(--surface-1)", color: "var(--text-primary)" }}
+          >
+            {pageSizeOptions.map((n) => (
+              <option key={n} value={n}>
+                {n} / page
+              </option>
+            ))}
+          </select>
+        </nav>
+      ) : null}
     </div>
   );
 }

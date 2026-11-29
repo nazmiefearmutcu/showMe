@@ -30,11 +30,24 @@ import {
 } from "@/design-system";
 import {
   addSymbol,
+  createWatchlist,
+  deleteWatchlist,
+  importSymbolsToList,
+  listWatchlists,
   loadWatchlist,
+  loadWatchlistStore,
+  moveWatchlist,
   removeSymbol,
+  renameWatchlist,
   saveWatchlist,
+  setActiveWatchlist,
   type WatchlistRow,
+  type WatchlistSummary,
 } from "@/lib/watchlist";
+import { exportWatchlistCsv, parseWatchlistCsv } from "@/lib/watchlist-csv";
+import { symbolSuggestions } from "@/lib/symbol-suggest";
+import { usePersistentOption } from "./function-control-state";
+import "./WATCH.lists.css";
 import { useLiveQuotes, type TransportState } from "@/lib/market-data";
 import { sidecarFetch } from "@/lib/sidecar";
 import { inferAssetClassName } from "@/lib/symbols";
@@ -62,43 +75,88 @@ interface SparkPoint {
   value: number;
 }
 
+/** Default cadence used when no refresh choice is stored. */
 const REFRESH_MS = 30_000;
+/** Refresh cadences offered in the header (seconds). Default is 30 s. */
+const REFRESH_CHOICES = ["5", "15", "30", "60", "300"] as const;
+type RefreshChoice = (typeof REFRESH_CHOICES)[number];
+/** Columns the user may hide per list; symbol and remove are always shown. */
+const OPTIONAL_COLUMNS: Array<{ key: string; label: string }> = [
+  { key: "label", label: "Tag" },
+  { key: "volume", label: "Volume" },
+  { key: "notional", label: "Notional" },
+  { key: "sparkline", label: "Trend" },
+  { key: "fetched_at", label: "Updated" },
+  { key: "stream", label: "Stream" },
+  { key: "source", label: "Source" },
+];
+const SORTABLE_COLUMNS = new Set(["symbol", "last", "change_pct", "volume", "notional"]);
+const COLUMN_STORE_KEY = "showme.watch.hiddenColumns";
 /**
  * Cap the age display with an honest STALE badge while the live transport
  * continues reconnecting and requesting quotes automatically.
  */
 const STALE_CAP_MS = 5 * 60_000;
-const WATCH_SYMBOL_OPTIONS = [
-  "AAPL",
-  "MSFT",
-  "NVDA",
-  "TSLA",
-  "SPY",
-  "QQQ",
-  "BTCUSDT",
-  "ETHUSDT",
-  "SOLUSDT",
-  "EURUSD",
-  "GBPUSD=X",
-  "GC=F",
-  "CL=F",
-  "BZ=F",
-  "US10Y",
-];
+
+/** Hidden-column map per list id. Storage failures fall back to showing everything. */
+function readHiddenColumns(listId: string): string[] {
+  try {
+    const raw = typeof localStorage === "undefined" ? null : localStorage.getItem(COLUMN_STORE_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+    const value = map[listId];
+    return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeHiddenColumns(listId: string, hidden: string[]): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    const raw = localStorage.getItem(COLUMN_STORE_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+    map[listId] = hidden;
+    localStorage.setItem(COLUMN_STORE_KEY, JSON.stringify(map));
+  } catch {
+    /* Storage is a convenience; the in-memory choice still applies. */
+  }
+}
 
 export function WATCHPane({ code }: FunctionPaneProps) {
   const [rows, setRows] = useState<WatchlistRow[]>([]);
+  const [lists, setLists] = useState<WatchlistSummary[]>([]);
+  const [activeListId, setActiveListId] = useState<string>("");
+  const [hiddenCols, setHiddenCols] = useState<string[]>([]);
+  const [filterText, setFilterText] = useState("");
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const [colsOpen, setColsOpen] = useState(false);
+  const [importNote, setImportNote] = useState<string | null>(null);
+  const [refreshSeconds, setRefreshSeconds] = usePersistentOption<RefreshChoice>(
+    "showme.watch.refreshSeconds",
+    REFRESH_CHOICES,
+    String(REFRESH_MS / 1000) as RefreshChoice,
+  );
+  const [autoRefresh, setAutoRefresh] = usePersistentOption<"on" | "off">(
+    "showme.watch.autoRefresh",
+    ["on", "off"],
+    "on",
+  );
   const [sparks, setSparks] = useState<Record<string, SparkPoint[]>>({});
   const [draft, setDraft] = useState("");
+  const [suggestIndex, setSuggestIndex] = useState(-1);
   const [lastRemoved, setLastRemoved] = useState<WatchlistRow | null>(null);
   const setFocusedTarget = useWorkspace((s) => s.setFocusedTarget);
   const sidecarStatus = useAppStore((s) => s.sidecarStatus);
   const sidecarReady = !isInTauri() || sidecarStatus === "healthy";
+  const pollMs = Number(refreshSeconds) * 1000;
+  const paused = autoRefresh === "off";
 
   const watchedSymbols = useMemo(() => rows.map((r) => r.symbol), [rows]);
   const quotes = useLiveQuotes(watchedSymbols, {
-    enabled: sidecarReady,
-    pollMs: REFRESH_MS,
+    enabled: sidecarReady && !paused,
+    pollMs,
   });
 
   const busy = useMemo(
@@ -120,10 +178,22 @@ export function WATCHPane({ code }: FunctionPaneProps) {
     [quotes],
   );
 
+  /* Typeahead: the local symbol catalog (no network). Current list members
+     are offered first so re-adding is one keystroke away. */
   const suggestions = useMemo(
-    () => Array.from(new Set([...rows.map((r) => r.symbol), ...WATCH_SYMBOL_OPTIONS])).slice(0, 24),
-    [rows],
+    () =>
+      draft.trim()
+        ? symbolSuggestions(draft, undefined, rows.map((r) => r.symbol)).slice(0, 8)
+        : [],
+    [draft, rows],
   );
+  const visibleRows = useMemo(() => {
+    const needle = filterText.trim().toUpperCase();
+    if (!needle) return rows;
+    return rows.filter(
+      (r) => r.symbol.includes(needle) || (r.label ?? "").toUpperCase().includes(needle),
+    );
+  }, [rows, filterText]);
 
   const summary = useMemo(() => {
     const changes: number[] = [];
@@ -169,9 +239,21 @@ export function WATCHPane({ code }: FunctionPaneProps) {
     };
   }, [quotes, rows]);
 
-  useEffect(() => {
-    loadWatchlist().then(setRows);
+  /** Re-read the active list rows and the list sidebar after any change. */
+  const refreshAll = useCallback(async () => {
+    const [store, activeRows] = await Promise.all([loadWatchlistStore(), loadWatchlist()]);
+    setLists(listWatchlists());
+    setActiveListId(store.activeId);
+    setRows(activeRows);
   }, []);
+
+  useEffect(() => {
+    void refreshAll();
+  }, [refreshAll]);
+
+  useEffect(() => {
+    if (activeListId) setHiddenCols(readHiddenColumns(activeListId));
+  }, [activeListId]);
 
   // Sparkline fetch — small historical preview, intentionally separate from
   // the live quote layer. S03 will fold this into the chart-series contract.
@@ -246,6 +328,79 @@ export function WATCHPane({ code }: FunctionPaneProps) {
     setRows(next);
     setLastRemoved(null);
   };
+
+  /* List sidebar + CSV handlers. Every action is a plain click or key press:
+     nothing opens a modal, and delete needs a second, visible confirm. */
+  useEffect(() => {
+    setLists(listWatchlists());
+  }, [rows]);
+
+  const selectList = async (id: string) => {
+    if (id === activeListId) return;
+    await setActiveWatchlist(id);
+    setFilterText("");
+    setPendingDeleteId(null);
+    setImportNote(null);
+    await refreshAll();
+  };
+
+  const onCreateList = async () => {
+    const created = await createWatchlist(`New list ${lists.length + 1}`);
+    if (!created) return;
+    await setActiveWatchlist(created.id);
+    await refreshAll();
+    setRenamingId(created.id);
+    setRenameDraft(created.name);
+  };
+
+  const commitRename = async () => {
+    const id = renamingId;
+    const name = renameDraft.trim();
+    setRenamingId(null);
+    if (!id || !name) return;
+    await renameWatchlist(id, name);
+    await refreshAll();
+  };
+
+  const onDeleteList = async (id: string) => {
+    if (pendingDeleteId !== id) {
+      setPendingDeleteId(id);
+      return;
+    }
+    setPendingDeleteId(null);
+    await deleteWatchlist(id);
+    await refreshAll();
+  };
+
+  const onMoveList = async (index: number, delta: number) => {
+    await moveWatchlist(index, index + delta);
+    setLists(listWatchlists());
+  };
+
+  const onToggleColumn = (key: string) => {
+    setHiddenCols((prev) => {
+      const next = prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key];
+      writeHiddenColumns(activeListId, next);
+      return next;
+    });
+  };
+
+  const onImportFile = async (file: File | undefined) => {
+    if (!file || !activeListId) return;
+    try {
+      const symbols = parseWatchlistCsv(await file.text());
+      const result = await importSymbolsToList(activeListId, symbols);
+      const parts = [`Added ${result.added.length}`];
+      if (result.duplicates.length) parts.push(`${result.duplicates.length} already present`);
+      if (result.invalid.length) parts.push(`${result.invalid.length} invalid: ${result.invalid.slice(0, 5).join(", ")}`);
+      setImportNote(parts.join(" · "));
+      await refreshAll();
+    } catch {
+      setImportNote("Import failed: the file could not be read.");
+    }
+  };
+
+  const activeListName = lists.find((l) => l.active)?.name ?? "Watchlist";
 
   const cols = useMemo<DataGridColumn<WatchlistRow>[]>(
     () => [
@@ -506,6 +661,21 @@ export function WATCHPane({ code }: FunctionPaneProps) {
     [quotes, sparks, setFocusedTarget, onRemove],
   );
 
+  const gridColumns = useMemo<DataGridColumn<WatchlistRow>[]>(
+    () =>
+      cols
+        .filter((c) => !hiddenCols.includes(c.key))
+        .map((c) => {
+          const sortable = SORTABLE_COLUMNS.has(c.key);
+          return {
+            ...c,
+            sortable,
+            sortValue: sortable ? (r: WatchlistRow) => sortAccessor(c.key, r, quotes) : undefined,
+          };
+        }),
+    [cols, hiddenCols, quotes],
+  );
+
   const utcNow = formatTzTime(new Date()) + " " + tzOffset(readTzId(), new Date());
   const medianTone: "positive" | "negative" | "neutral" =
     summary.median == null
@@ -527,7 +697,7 @@ export function WATCHPane({ code }: FunctionPaneProps) {
         <PaneHeader
           code={code}
           title="Watchlist"
-          subtitle={`${rows.length} symbol(s) · refresh ${REFRESH_MS / 1000}s`}
+          subtitle={`${activeListName} · ${rows.length} symbol(s) · ${paused ? "paused" : `refresh ${pollMs / 1000}s`}`}
           help={
             <div className="fn-help-grid">
               <strong>WATCH · Live watchlist</strong>
@@ -551,12 +721,124 @@ export function WATCHPane({ code }: FunctionPaneProps) {
               >
                 {liveStreamCount > 0 ? `LIVE · ${liveStreamCount}` : "OFFLINE"}
               </Pill>
-              <LoadStatePill state={busy ? "loading" : rows.length ? "ok" : "idle"} />
+              <label className="watch-refresh">
+                <span className="u-sr-only">Refresh interval</span>
+                <select
+                  value={refreshSeconds}
+                  onChange={(e) => setRefreshSeconds(e.target.value as RefreshChoice)}
+                  aria-label="Refresh interval"
+                  className="watch-refresh__select"
+                >
+                  <option value="5">5 s</option>
+                  <option value="15">15 s</option>
+                  <option value="30">30 s</option>
+                  <option value="60">1 min</option>
+                  <option value="300">5 min</option>
+                </select>
+              </label>
+              <button
+                type="button"
+                className="btn btn--ghost watch-refresh__toggle"
+                aria-pressed={!paused}
+                onClick={() => setAutoRefresh(paused ? "on" : "off")}
+                title={paused ? "Resume automatic quote updates" : "Pause automatic quote updates"}
+              >
+                {paused ? "Paused" : "Auto"}
+              </button>
+              <LoadStatePill state={paused ? "idle" : busy ? "loading" : rows.length ? "ok" : "idle"} />
 
             </FunctionControlGroup>
           }
         />
         <PaneBody>
+          <div className="watch-workspace">
+          <aside className="watch-lists" aria-label="Watchlists">
+            <div className="watch-lists__head">
+              <span className="u-text-mute">Lists</span>
+              <button
+                type="button"
+                className="btn btn--ghost watch-lists__new"
+                onClick={onCreateList}
+                disabled={lists.length >= 20}
+              >
+                + New
+              </button>
+            </div>
+            <ul className="watch-lists__items">
+              {lists.map((l, index) => (
+                <li key={l.id} className={l.active ? "watch-lists__item is-active" : "watch-lists__item"}>
+                  {renamingId === l.id ? (
+                    <input
+                      autoFocus
+                      aria-label="List name"
+                      className="watch-lists__rename"
+                      value={renameDraft}
+                      onChange={(e) => setRenameDraft(e.target.value)}
+                      onBlur={() => void commitRename()}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") void commitRename();
+                        if (e.key === "Escape") setRenamingId(null);
+                      }}
+                      maxLength={40}
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      className="watch-lists__select"
+                      aria-pressed={l.active}
+                      onClick={() => void selectList(l.id)}
+                    >
+                      <span>{l.name}</span>
+                      <span className="u-mono-xs u-text-mute">{l.count}</span>
+                    </button>
+                  )}
+                  {l.active && renamingId !== l.id ? (
+                    <span className="watch-lists__tools">
+                      <button
+                        type="button"
+                        className="btn btn--ghost"
+                        aria-label={`Rename ${l.name}`}
+                        onClick={() => {
+                          setRenamingId(l.id);
+                          setRenameDraft(l.name);
+                        }}
+                      >
+                        Rename
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn--ghost"
+                        aria-label={`Move ${l.name} up`}
+                        disabled={index === 0}
+                        onClick={() => void onMoveList(index, -1)}
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn--ghost"
+                        aria-label={`Move ${l.name} down`}
+                        disabled={index === lists.length - 1}
+                        onClick={() => void onMoveList(index, 1)}
+                      >
+                        ↓
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn--ghost"
+                        aria-label={pendingDeleteId === l.id ? `Confirm delete ${l.name}` : `Delete ${l.name}`}
+                        disabled={lists.length <= 1}
+                        onClick={() => void onDeleteList(l.id)}
+                      >
+                        {pendingDeleteId === l.id ? "Confirm delete" : "Delete"}
+                      </button>
+                    </span>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          </aside>
+          <div className="watch-main">
           {/* Top KPI strip */}
           {rows.length > 0 ? (
             <div className="watch-kpi-strip">
@@ -608,20 +890,64 @@ export function WATCHPane({ code }: FunctionPaneProps) {
               onAdd();
             }}
           >
-            <input
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              placeholder="add symbol — AAPL, BTCUSDT…"
-              list="watch-symbol-options"
-              className="watch-composer__input"
-              aria-label="Add symbol to watchlist"
-              disabled={addingSymbol}
-            />
-            <datalist id="watch-symbol-options">
-              {suggestions.map((item) => (
-                <option key={item} value={item} />
-              ))}
-            </datalist>
+            <div className="watch-composer__field">
+              <input
+                value={draft}
+                onChange={(e) => {
+                  setDraft(e.target.value);
+                  setSuggestIndex(-1);
+                }}
+                onKeyDown={(e) => {
+                  if (suggestions.length === 0) return;
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    setSuggestIndex((i) => (i + 1) % suggestions.length);
+                  } else if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    setSuggestIndex((i) => (i <= 0 ? suggestions.length - 1 : i - 1));
+                  } else if (e.key === "Enter" && suggestIndex >= 0) {
+                    e.preventDefault();
+                    setDraft(suggestions[suggestIndex]);
+                    setSuggestIndex(-1);
+                  } else if (e.key === "Escape") {
+                    setDraft("");
+                    setSuggestIndex(-1);
+                  }
+                }}
+                placeholder="add symbol — AAPL, BTCUSDT…"
+                className="watch-composer__input"
+                aria-label="Add symbol to watchlist"
+                aria-autocomplete="list"
+                aria-expanded={suggestions.length > 0}
+                aria-controls="watch-suggest-list"
+                role="combobox"
+                disabled={addingSymbol}
+              />
+              {suggestions.length > 0 ? (
+                <ul id="watch-suggest-list" role="listbox" className="watch-suggest" aria-label="Symbol suggestions">
+                  {suggestions.map((item, i) => (
+                    <li
+                      key={item}
+                      role="option"
+                      aria-selected={i === suggestIndex}
+                      className={i === suggestIndex ? "watch-suggest__item is-active" : "watch-suggest__item"}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        setDraft(item);
+                        setSuggestIndex(-1);
+                      }}
+                    >
+                      {item}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+              {draft.trim() && suggestions.length > 0 ? (
+                <span className="u-text-mute u-text-11 watch-suggest__source">
+                  suggestions from the local symbol catalog
+                </span>
+              ) : null}
+            </div>
             <button
               type="submit"
               className="btn btn--accent u-btn-26"
@@ -630,6 +956,67 @@ export function WATCHPane({ code }: FunctionPaneProps) {
               {addingSymbol ? "..." : "Add"}
             </button>
           </form>
+          <div className="watch-toolbar" role="toolbar" aria-label="Watchlist tools">
+            <input
+              type="search"
+              className="watch-toolbar__filter"
+              value={filterText}
+              onChange={(e) => setFilterText(e.target.value)}
+              placeholder="filter symbol or tag"
+              aria-label="Filter watchlist rows"
+            />
+            <div className="watch-cols">
+              <button
+                type="button"
+                className="btn btn--ghost"
+                aria-expanded={colsOpen}
+                aria-controls="watch-cols-menu"
+                onClick={() => setColsOpen((o) => !o)}
+              >
+                Columns
+              </button>
+              {colsOpen ? (
+                <div id="watch-cols-menu" className="watch-cols__menu" role="group" aria-label="Visible columns">
+                  {OPTIONAL_COLUMNS.map((c) => (
+                    <label key={c.key} className="watch-cols__item">
+                      <input
+                        type="checkbox"
+                        checked={!hiddenCols.includes(c.key)}
+                        onChange={() => onToggleColumn(c.key)}
+                      />
+                      <span>{c.label}</span>
+                    </label>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+            <label className="btn btn--ghost watch-toolbar__import">
+              Import CSV
+              <input
+                type="file"
+                accept=".csv,text/csv,.txt"
+                className="u-sr-only"
+                aria-label="Import symbols from CSV"
+                onChange={(e) => {
+                  void onImportFile(e.target.files?.[0]);
+                  e.target.value = "";
+                }}
+              />
+            </label>
+            <button
+              type="button"
+              className="btn btn--ghost"
+              disabled={rows.length === 0}
+              onClick={() => exportWatchlistCsv(rows, activeListName)}
+            >
+              Export CSV
+            </button>
+          </div>
+          {importNote ? (
+            <p className="watch-toolbar__note u-text-11 u-text-secondary" role="status">
+              {importNote}
+            </p>
+          ) : null}
           {lastRemoved ? (
             <div
               className="showme-watch__undo watch-undo"
@@ -656,8 +1043,9 @@ export function WATCHPane({ code }: FunctionPaneProps) {
           ) : (
             <DataGrid
               className="showme-watch__grid showme-motion-grid"
-              columns={cols}
-              rows={rows}
+              columns={gridColumns}
+              rows={visibleRows}
+              empty={<Empty title="No match" body="No row matches the filter." />}
               rowKey={(r) => r.symbol}
               rowClassName={(r, idx) => {
                 const view = quotes[r.symbol];
@@ -674,11 +1062,15 @@ export function WATCHPane({ code }: FunctionPaneProps) {
                 ].filter(Boolean).join(" ");
               }}
               density="compact"
+              defaultSortKey=""
             />
           )}
+          </div>
+          </div>
         </PaneBody>
         <PaneFooter>
-          <span>polling quote · {REFRESH_MS / 1000}s</span>
+          <span>{paused ? "polling paused" : `polling quote · ${pollMs / 1000}s`}</span>
+          <span>source per row · see Source column</span>
           <span>
             ws · {liveStreamCount}
             /{rows.length} live
@@ -706,6 +1098,25 @@ function symbolTag(symbol: string): string {
   if (s.startsWith("^")) return "Index";
   if (s.length === 6 && /^[A-Z]+$/.test(s)) return "FX";
   return "Equity";
+}
+
+/** Sort key for a watchlist column; missing values stay null so they sink. */
+function sortAccessor(
+  key: string,
+  row: WatchlistRow,
+  quotes: Record<string, { price?: number | null; changePct?: number | null; snapshot?: { volume?: number | null } | null }>,
+): unknown {
+  if (key === "symbol") return row.symbol;
+  const view = quotes[row.symbol];
+  if (key === "last") return view?.price ?? null;
+  if (key === "change_pct") return view?.changePct ?? null;
+  if (key === "volume") return view?.snapshot?.volume ?? null;
+  if (key === "notional") {
+    const vol = view?.snapshot?.volume;
+    const price = view?.price;
+    return vol != null && price != null ? vol * price : null;
+  }
+  return null;
 }
 
 function formatFreshness(ms: number | null): string {

@@ -1,0 +1,190 @@
+/**
+ * WATCH — named lists, typeahead, column chooser, filter and CSV controls.
+ *
+ * Runs against the real lib/watchlist store (localStorage, no Tauri) with the
+ * live quote hook mocked, so no network is touched.
+ */
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { WATCHPane } from "./WATCH";
+import * as marketData from "@/lib/market-data";
+import * as store from "@/lib/store";
+import {
+  addSymbol,
+  resetWatchlistStoreForTests,
+  clearWatchlist,
+  loadWatchlist,
+} from "@/lib/watchlist";
+
+vi.mock("@/lib/sidecar", () => ({
+  sidecarFetch: vi.fn(async () => ({ data: { ohlcv: [] } })),
+}));
+
+vi.mock("@/lib/tauri", () => ({
+  isInTauri: () => false,
+  invoke: vi.fn(),
+}));
+
+beforeEach(async () => {
+  resetWatchlistStoreForTests();
+  localStorage.clear();
+  await clearWatchlist();
+  vi.spyOn(marketData, "useLiveQuotes").mockImplementation(((symbols: string[]) =>
+    Object.fromEntries(
+      symbols.map((symbol) => [
+        symbol,
+        {
+          symbol,
+          price: 100,
+          changePct: 1.5,
+          snapshot: { symbol, volume: 1000 },
+          loading: false,
+          refreshing: false,
+          error: null,
+          source: "test",
+          sourceKind: "snapshot",
+          transportState: "idle",
+          fetchedAt: null,
+          freshnessMs: null,
+          stale: false,
+          lastTick: null,
+          lastTickAt: null,
+          refetch: vi.fn(),
+        },
+      ]),
+    )) as never);
+  vi.spyOn(store, "useAppStore").mockImplementation(((
+    selector: (s: { sidecarStatus: string; functionIndex: unknown[] }) => unknown,
+  ) => selector({ sidecarStatus: "healthy", functionIndex: [] })) as never);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("WATCH — named lists", () => {
+  it("creates a new list, makes it active and starts it empty", async () => {
+    await addSymbol("AAPL");
+    render(<WATCHPane code="WATCH" symbol={undefined} />);
+    await screen.findByRole("button", { name: "AAPL" });
+    fireEvent.click(screen.getByRole("button", { name: "+ New" }));
+    await waitFor(() => expect(screen.getByLabelText("List name")).toBeInTheDocument());
+    fireEvent.change(screen.getByLabelText("List name"), { target: { value: "Semis" } });
+    fireEvent.keyDown(screen.getByLabelText("List name"), { key: "Enter" });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Semis/ })).toBeInTheDocument(),
+    );
+    expect(screen.getByRole("button", { name: /^Semis/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByText("Empty watchlist")).toBeInTheDocument();
+  });
+
+  it("requires a second click to delete a list", async () => {
+    await addSymbol("AAPL");
+    const { createWatchlist } = await import("@/lib/watchlist");
+    await createWatchlist("Tech");
+    render(<WATCHPane code="WATCH" symbol={undefined} />);
+    await screen.findByRole("button", { name: /^Tech/ });
+    fireEvent.click(screen.getByRole("button", { name: /^Tech/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete Tech" }));
+    expect(screen.getByRole("button", { name: "Confirm delete Tech" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm delete Tech" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: /^Tech/ })).toBeNull());
+  });
+});
+
+describe("WATCH — typeahead", () => {
+  it("offers catalog matches for the draft and fills the input on Enter", async () => {
+    render(<WATCHPane code="WATCH" symbol={undefined} />);
+    const input = screen.getByLabelText("Add symbol to watchlist");
+    fireEvent.change(input, { target: { value: "AAP" } });
+    const listbox = await screen.findByRole("listbox", { name: "Symbol suggestions" });
+    expect(listbox.textContent).toContain("AAPL");
+    expect(
+      screen.getByText("suggestions from the local symbol catalog"),
+    ).toBeInTheDocument();
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect((input as HTMLInputElement).value).toBe("AAPL");
+  });
+
+  it("shows no suggestion list while the draft is empty", () => {
+    render(<WATCHPane code="WATCH" symbol={undefined} />);
+    expect(screen.queryByRole("listbox", { name: "Symbol suggestions" })).toBeNull();
+  });
+});
+
+describe("WATCH — filter, columns and CSV", () => {
+  it("filters rows by symbol text", async () => {
+    await addSymbol("AAPL");
+    await addSymbol("MSFT");
+    render(<WATCHPane code="WATCH" symbol={undefined} />);
+    await screen.findByRole("button", { name: "MSFT" });
+    fireEvent.change(screen.getByLabelText("Filter watchlist rows"), {
+      target: { value: "msf" },
+    });
+    expect(screen.queryByRole("button", { name: "AAPL" })).toBeNull();
+    expect(screen.getByRole("button", { name: "MSFT" })).toBeInTheDocument();
+  });
+
+  it("hides a column and remembers the choice per list", async () => {
+    await addSymbol("AAPL");
+    render(<WATCHPane code="WATCH" symbol={undefined} />);
+    await screen.findByRole("button", { name: "AAPL" });
+    fireEvent.click(screen.getByRole("button", { name: "Columns" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Notional" }));
+    expect(
+      screen.queryAllByRole("columnheader").map((h) => h.textContent ?? ""),
+    ).not.toContain("Notional");
+    const saved = JSON.parse(localStorage.getItem("showme.watch.hiddenColumns") ?? "{}");
+    const activeId = Object.keys(saved)[0];
+    expect(saved[activeId]).toContain("notional");
+  });
+
+  it("imports a CSV file and reports added, duplicate and invalid tickers", async () => {
+    await addSymbol("AAPL");
+    render(<WATCHPane code="WATCH" symbol={undefined} />);
+    await screen.findByRole("button", { name: "AAPL" });
+    const file = new File(["symbol\nMSFT\nAAPL\nBAD TICKER\n"], "list.csv", {
+      type: "text/csv",
+    });
+    const input = screen.getByLabelText("Import symbols from CSV") as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(input, { target: { files: [file] } });
+    });
+    const note = await screen.findByText(/Added 1/);
+    expect(note.textContent).toContain("1 already present");
+    expect(note.textContent).toContain("1 invalid: BAD TICKER");
+    expect((await loadWatchlist()).map((r) => r.symbol)).toEqual(["AAPL", "MSFT"]);
+  });
+});
+
+describe("WATCH — sorting and refresh controls", () => {
+  it("sorts by symbol when its header is clicked", async () => {
+    await addSymbol("MSFT");
+    await addSymbol("AAPL");
+    const { container } = render(<WATCHPane code="WATCH" symbol={undefined} />);
+    await screen.findByRole("button", { name: "AAPL" });
+    const header = screen.getByRole("columnheader", { name: /Symbol/ });
+    fireEvent.click(header);
+    const firstRow = container.querySelector("tbody tr");
+    expect(firstRow?.textContent).toContain("AAPL");
+  });
+
+  it("pauses automatic updates and persists the chosen interval", async () => {
+    render(<WATCHPane code="WATCH" symbol={undefined} />);
+    fireEvent.click(screen.getByRole("button", { name: "Auto" }));
+    expect(screen.getByRole("button", { name: "Paused" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(screen.getByText("polling paused")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Refresh interval"), {
+      target: { value: "15" },
+    });
+    expect(localStorage.getItem("showme.watch.refreshSeconds")).toBe("15");
+  });
+});
