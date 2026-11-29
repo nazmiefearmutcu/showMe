@@ -258,3 +258,34 @@ describe("SWPM pane tabs", () => {
     );
   });
 });
+
+describe("SWPM fixed rate is never stale", () => {
+  it("stops sending the fixed rate when the field is cleared", () => {
+    setMockFn({ state: "ok", data: okPayload() });
+    render(<SWPMPane code="SWPM" />);
+    const field = screen.getByLabelText("Fixed rate percent");
+    fireEvent.change(field, { target: { value: "4.25" } });
+    expect(calls[calls.length - 1].params?.fixed_rate_pct).toBe(4.25);
+    fireEvent.change(field, { target: { value: "" } });
+    expect(calls[calls.length - 1].params).not.toHaveProperty("fixed_rate_pct");
+  });
+
+  it("stops sending the fixed rate on unparsable text and keeps a lone minus sign", () => {
+    setMockFn({ state: "ok", data: okPayload() });
+    render(<SWPMPane code="SWPM" />);
+    const field = screen.getByLabelText("Fixed rate percent") as HTMLInputElement;
+    fireEvent.change(field, { target: { value: "4" } });
+    fireEvent.change(field, { target: { value: "-" } });
+    expect(calls[calls.length - 1].params).not.toHaveProperty("fixed_rate_pct");
+    expect(field.value).toBe("-");
+    fireEvent.change(field, { target: { value: "-2.5" } });
+    expect(calls[calls.length - 1].params?.fixed_rate_pct).toBe(-2.5);
+  });
+
+  it("shows pending, not FRED live, before a payload arrives", () => {
+    setMockFn({ state: "loading", data: undefined });
+    render(<SWPMPane code="SWPM" />);
+    expect(screen.queryByText("FRED live")).toBeNull();
+    expect(screen.getByText("pending")).toBeTruthy();
+  });
+});

@@ -173,8 +173,8 @@ def swpm() -> FunctionManifest:
             ],
         ),
         methodology=(
-            "SWPM bootstraps a discount curve from FRED Treasury par yields (DGS1MO to DGS30): bills up to 1Y "
-            "use the simple money-market formula and longer tenors are par bonds with semi-annual coupons, with "
+            "SWPM bootstraps a discount curve from FRED Treasury par yields (DGS1MO to DGS30): bills under 1Y "
+            "use the simple money-market formula and 1Y and longer tenors are par bonds with semi-annual coupons, with "
             "log-linear discount factors between nodes. The floating leg is the sum of curve forwards, with an "
             "optional SOFR fixing for the first coupon. The swap value is floating PV minus fixed PV for a payer. "
             "The par rate is the fixed rate that makes the legs equal. DV01 is each leg's PV change for a full "

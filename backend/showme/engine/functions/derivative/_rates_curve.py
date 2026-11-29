@@ -5,8 +5,9 @@ par yields (DGS*) read through the keyless ``fredgraph.csv`` fetcher. This is
 a Treasury proxy, not a dealer OIS or SOFR swap curve, so swap and CDS values
 are indicative model values on that basis.
 
-Bootstrap: bills (<= 1Y) are discounted with the simple money-market formula;
-coupon tenors (> 1Y) are bootstrapped as par bonds with semi-annual coupons.
+Bootstrap: bills (< 1Y) are discounted with the simple money-market formula;
+the 1Y note and longer tenors (>= 1Y) are bootstrapped as par bonds with
+semi-annual coupons, the convention of the Treasury par yield curve.
 Intermediate discount factors are log-linear in DF between bootstrapped nodes.
 The DV01 of each pricer is computed by bumping every par yield by +1bp and
 re-bootstrapping, never by a fixed approximation.
@@ -100,7 +101,7 @@ def interpolate_df(knots: tuple[tuple[float, float], ...] | list[tuple[float, fl
 def bootstrap_knots(par: list[tuple[float, float]]) -> list[tuple[float, float]]:
     """Bootstrap (tenor_years, decimal par yield) pairs into (t, df) nodes.
 
-    Bills (T <= 1) use DF = 1 / (1 + y T). Longer tenors solve, by bisection,
+    Bills (T < 1) use DF = 1 / (1 + y T). Tenors of 1Y and longer solve, by bisection,
     the DF at T that prices a par bond with semi-annual coupons of rate y
     at 1.0, with the intermediate coupon DFs interpolated from the nodes
     already known. Monotone in DF, so bisection always converges.
@@ -109,7 +110,7 @@ def bootstrap_knots(par: list[tuple[float, float]]) -> list[tuple[float, float]]
     for tenor, y in sorted(par):
         if tenor <= 0:
             continue
-        if tenor <= 1.0 + 1e-12:
+        if tenor < 1.0 - 1e-12:
             nodes.append((tenor, 1.0 / (1.0 + y * tenor)))
             continue
         half_coupon = y / 2.0

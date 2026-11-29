@@ -106,7 +106,7 @@ def _curve_from(yields_pct: dict[str, float]):
 def test_bootstrapped_par_bonds_reprice_to_par():
     curve = _curve_from({sid: 3.5 + 0.05 * i for i, sid in enumerate(_FLAT_YIELDS)})
     for label, tenor, y in curve.par_yields:
-        if tenor <= 1.0:
+        if tenor < 1.0:
             continue
         coupons = sum((y / 2.0) * curve.df(end) for _, end in schedule(tenor, 2) if end < tenor - 1e-9)
         price = coupons + (1.0 + y / 2.0) * curve.df(tenor)
@@ -229,3 +229,10 @@ def test_sofr_is_read_when_served_and_none_when_not():
     # The FRED CSV TTL cache would replay the first value, so reset it before the second call.
     reset_fred_csv_cache()
     assert _run(fetch_sofr(FakeFred({}, sofr=None))) is None
+
+
+def test_one_year_note_is_a_semiannual_par_bond_not_a_simple_bill():
+    # A 1Y Treasury par yield is semi-annual bond-equivalent: DF(1Y) = 1 / (1 + y/2)^2 on a flat curve.
+    curve = _curve_from(_FLAT_YIELDS)
+    assert curve.df(1.0) == pytest.approx(1.0 / (1.0 + 0.02) ** 2, rel=1e-8)
+    assert curve.df(1.0) != pytest.approx(1.0 / 1.04, rel=1e-6)

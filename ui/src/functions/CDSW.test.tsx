@@ -219,3 +219,26 @@ describe("CDSW pane tabs", () => {
     expect(screen.getByLabelText("Discount curve table")).toBeTruthy();
   });
 });
+
+describe("CDSW market inputs are never stale", () => {
+  it("stops sending the spread and recovery when they are cleared", () => {
+    setMockFn({ state: "ok", data: okPayload() });
+    render(<CDSWPane code="CDSW" />);
+    const spread = screen.getByLabelText("Market CDS spread in basis points");
+    const recovery = screen.getByLabelText("Recovery rate percent");
+    fireEvent.change(spread, { target: { value: "120" } });
+    fireEvent.change(recovery, { target: { value: "40" } });
+    expect(calls[calls.length - 1].params).toMatchObject({ spread_bps: 120, recovery_pct: 40 });
+    fireEvent.change(spread, { target: { value: "" } });
+    fireEvent.change(recovery, { target: { value: "" } });
+    expect(calls[calls.length - 1].params).not.toHaveProperty("spread_bps");
+    expect(calls[calls.length - 1].params).not.toHaveProperty("recovery_pct");
+  });
+
+  it("shows pending, not priced, before a payload arrives", () => {
+    setMockFn({ state: "loading", data: undefined });
+    render(<CDSWPane code="CDSW" />);
+    expect(screen.queryByText("priced")).toBeNull();
+    expect(screen.getByText("pending")).toBeTruthy();
+  });
+});

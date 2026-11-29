@@ -128,6 +128,8 @@ interface RatesNumFieldProps {
   width?: number;
   ariaLabel: string;
   hint?: string;
+  /** Called when the text is empty, unparsable or out of range, so the caller stops sending the old value. */
+  onInvalid?: () => void;
 }
 
 /**
@@ -145,11 +147,14 @@ export function RatesNumField({
   width,
   ariaLabel,
   hint,
+  onInvalid,
 }: RatesNumFieldProps) {
-  const shown = (v: number | null) => (v == null ? "" : String(v));
-  const [text, setText] = useState<string>(() => shown(value));
+  const [text, setText] = useState<string>(() => (value == null ? "" : String(value)));
   useEffect(() => {
-    setText(shown(value));
+    // Keep what the user is typing (for example a lone "-") unless the parsed text disagrees with the value.
+    setText((current) =>
+      parseNumberText(current) === value ? current : value == null ? "" : String(value),
+    );
   }, [value]);
   return (
     <Field
@@ -166,6 +171,8 @@ export function RatesNumField({
         const n = parseNumberText(e.target.value);
         if (n != null && (min == null || n >= min) && (max == null || n <= max)) {
           onChange(n);
+        } else {
+          onInvalid?.();
         }
       }}
     />

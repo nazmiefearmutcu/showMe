@@ -593,11 +593,11 @@ export function SWPMPane({ code }: FunctionPaneProps) {
               </Pill>
               <Pill
                 tone={
-                  isUnavailable || isInvalid
+                  isUnavailable || isInvalid || isInputRequired
                     ? "warn"
-                    : isInputRequired
-                      ? "warn"
-                      : "positive"
+                    : status === "ok"
+                      ? "positive"
+                      : "muted"
                 }
                 variant="soft"
                 withDot={status === "ok"}
@@ -608,7 +608,9 @@ export function SWPMPane({ code }: FunctionPaneProps) {
                     ? "invalid"
                     : isInputRequired
                       ? "needs fixed rate"
-                      : "FRED live"}
+                      : status === "ok"
+                        ? "FRED live"
+                        : "pending"}
               </Pill>
               <LoadStatePill state={state} status={status ?? "idle"} />
             </FunctionControlGroup>
@@ -647,6 +649,7 @@ export function SWPMPane({ code }: FunctionPaneProps) {
               setFixedValue(v);
               setFixedSet("1");
             }}
+            onInvalid={() => setFixedSet("0")}
           />
           <SegmentedControl<Side>
             label="Side"

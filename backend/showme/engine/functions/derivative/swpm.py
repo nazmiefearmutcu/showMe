@@ -234,8 +234,8 @@ def _unavailable(instrument: Instrument | None, status: str, reason: str, next_a
 
 _METHODOLOGY = (
     "SWPM values a vanilla fixed-for-floating swap on a discount curve bootstrapped from FRED Treasury "
-    "par yields (DGS1MO to DGS30). Bills up to 1Y are discounted with the simple money-market formula; "
-    "longer tenors are par bonds with semi-annual coupons. Intermediate discount factors are log-linear. "
+    "par yields (DGS1MO to DGS30). Bills under 1Y are discounted with the simple money-market formula; "
+    "1Y and longer tenors are par bonds with semi-annual coupons. Intermediate discount factors are log-linear. "
     "The floating leg is the sum of forward rates from the curve, telescoping to the par identity when "
     "SOFR is not used. When SOFR is available it fixes only the first floating coupon. The swap value "
     "is the PV of the floating leg minus the PV of the fixed leg for a payer, and the reverse for a receiver. "

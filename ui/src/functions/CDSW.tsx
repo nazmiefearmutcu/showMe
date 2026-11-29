@@ -418,7 +418,13 @@ export function CDSWPane({ code }: FunctionPaneProps) {
                 flat hazard
               </Pill>
               <Pill
-                tone={isUnavailable || isInvalid || isInputRequired ? "warn" : "positive"}
+                tone={
+                  isUnavailable || isInvalid || isInputRequired
+                    ? "warn"
+                    : status === "ok"
+                      ? "positive"
+                      : "muted"
+                }
                 variant="soft"
                 withDot={status === "ok"}
               >
@@ -428,7 +434,9 @@ export function CDSWPane({ code }: FunctionPaneProps) {
                     ? "invalid"
                     : isInputRequired
                       ? "needs spread"
-                      : "priced"}
+                      : status === "ok"
+                        ? "priced"
+                        : "pending"}
               </Pill>
               <LoadStatePill state={state} status={status ?? "idle"} />
             </FunctionControlGroup>
@@ -447,6 +455,7 @@ export function CDSWPane({ code }: FunctionPaneProps) {
               setSpreadBps(v);
               setSpreadSet("1");
             }}
+            onInvalid={() => setSpreadSet("0")}
           />
           <RatesNumField
             label="Recovery (%)"
@@ -460,6 +469,7 @@ export function CDSWPane({ code }: FunctionPaneProps) {
               setRecoveryPct(v);
               setRecoverySet("1");
             }}
+            onInvalid={() => setRecoverySet("0")}
           />
           <SegmentedControl<string>
             label="Coupon"
