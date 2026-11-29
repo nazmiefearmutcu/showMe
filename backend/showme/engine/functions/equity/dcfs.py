@@ -8,6 +8,9 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+import numpy as np
+
+from showme.analytical.fcfe_paths import simulate_per_share
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.functions.equity.dcf import DCFFunction
@@ -193,6 +196,7 @@ class DCFSensitivityFunction(BaseFunction):
             "wacc_override": "wacc" in base_params,
             "fcfe_override": "fcfe" in base_params,
         }
+        simulation = _simulation_band(params, base_data, base_params["growth_high"])
         return FunctionResult(
             code=self.code, instrument=instrument,
             data={
@@ -204,6 +208,7 @@ class DCFSensitivityFunction(BaseFunction):
                 "grid_center": {"discount_rate": rate_center, "terminal_growth": g_center},
                 "surface": grid,
                 "grid": grid, "tornado": tornado,
+                "simulation": simulation,
                 "rows": tornado or grid,
                 "methodology": "DCFS runs the DCF engine across a discount rate (cost of equity by default, or a caller override) x terminal-growth grid, then perturbs key assumptions by +/-20% for a tornado sensitivity. Heatmap cells are fair value per share.",
                 "field_dictionary": {
@@ -247,3 +252,62 @@ def _grid_width(value: Any) -> int:
     except (TypeError, ValueError):
         return 5
     return width if width in (3, 5, 7) else 5
+
+
+MC_SEED_DEFAULT = 42
+MC_SAMPLES_DEFAULT = 2000
+MC_GROWTH_SD_DEFAULT = 0.02
+MC_PERCENTILES = (5, 25, 50, 75, 95)
+
+
+def _simulation_band(params: dict[str, Any], base_data: dict[str, Any], growth_high: float | None) -> dict[str, Any]:
+    """Seeded percentile band of the per-share value under stage-1 growth uncertainty.
+
+    Each draw of stage-1 growth (normal around the base growth, floored at -100%) is
+    valued with the same per-share path the DCF uses. The seed, sample size and growth
+    spread are returned, and the spread's source says whether the caller set it.
+    """
+    seed = int(_first_number(params, "mc_seed") if _first_number(params, "mc_seed") is not None else MC_SEED_DEFAULT)
+    samples_raw = _first_number(params, "mc_samples")
+    samples = int(samples_raw) if samples_raw is not None else MC_SAMPLES_DEFAULT
+    sd_raw = _first_number(params, "mc_growth_sd")
+    sd = sd_raw if sd_raw is not None else MC_GROWTH_SD_DEFAULT
+    sd_source = "input" if sd_raw is not None else "default"
+    base = {
+        "label": "Seeded Monte Carlo over stage-1 growth; a simulation of the assumption, not a forecast.",
+        "seed": seed,
+        "samples": samples,
+        "growth_mean": growth_high,
+        "growth_sd": sd,
+        "growth_sd_source": sd_source,
+        "method": "normal draws of stage-1 growth per year, floored at -100%, valued with the DCF per-share path",
+    }
+    fcfe0 = _finite(base_data.get("starting_fcfe"))
+    shares = _finite(base_data.get("shares_outstanding"))
+    rate = _finite(base_data.get("discount_rate"))
+    g_term = _finite(base_data.get("g_terminal"))
+    years = int(base_data.get("years") or 0)
+    if fcfe0 is None or fcfe0 <= 0:
+        return {**base, "status": "not_applicable", "reason": "The starting FCFE is not positive, so a per-share band is not defined.", "percentiles": None, "samples_per_share": None}
+    if shares is None or shares <= 0 or rate is None or g_term is None or growth_high is None or years < 1:
+        return {**base, "status": "needs_input", "reason": "The share count, discount rate or growth inputs are missing from the DCF base case.", "percentiles": None, "samples_per_share": None}
+    if rate <= g_term:
+        return {**base, "status": "not_applicable", "reason": "The discount rate does not exceed terminal growth, so the terminal value is undefined.", "percentiles": None, "samples_per_share": None}
+    if not (1 <= samples <= 20000) or sd < 0 or sd > 1:
+        return {**base, "status": "input_error", "reason": "mc_samples must be 1 to 20000 and mc_growth_sd 0 to 1.", "percentiles": None, "samples_per_share": None}
+    draws = simulate_per_share(
+        fcfe0=fcfe0, years=years, growth_mean=float(growth_high), growth_sd=float(sd),
+        g_terminal=g_term, discount_rate=rate, shares=shares, seed=seed, samples=samples,
+    )["per_share"]
+    values = [float(v) for v in draws]
+    arr = np.asarray(values, dtype=float)
+    qs = np.percentile(arr, list(MC_PERCENTILES))
+    percentiles = {f"p{q}": float(v) for q, v in zip(MC_PERCENTILES, qs)}
+    return {
+        **base,
+        "status": "ok",
+        "reason": None,
+        "percentiles": percentiles,
+        "probability_value_positive": float((arr > 0).mean()),
+        "samples_per_share": [round(v, 4) for v in values],
+    }

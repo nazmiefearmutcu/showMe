@@ -15,6 +15,7 @@ export type MnaAnalysis =
   | "premium"
   | "football_field"
   | "monte_carlo"
+  | "regression"
   | "deal_scan";
 
 export const LBO_SPEC: FormSpec = {
@@ -650,22 +651,23 @@ const PREMIUM_FIELDS: FormSpec["fields"] = [
 
 export const PREMIUM_SPEC: FormSpec = { fields: PREMIUM_FIELDS, tables: [] };
 
+/**
+ * Football-field ranges. The rows start empty: the pane prefills them from the
+ * DCFS sensitivity grid and the RV implied-price range for the symbol, and the
+ * user can overwrite or add rows (trading comps, precedents, 52-week). A blank
+ * bound is a gap with its reason, never a placeholder number.
+ */
 const FOOTBALL_TABLE: TableSpec = {
   id: "methods",
   path: "methods",
   label: "Valuation ranges ($/share)",
-  hint: "Starting ranges are placeholders to overwrite with your own work. A method with a blank bound is shown as a gap.",
+  hint: "Prefilled from the DCFS grid and the RV peer range for the symbol until you edit this table. Add your own methods; a blank bound is shown as a gap.",
   columns: [
     { key: "name", label: "Method", kind: "text" },
     { key: "low", label: "Low", kind: "number" },
     { key: "high", label: "High", kind: "number" },
   ],
-  rows: [
-    { name: "Trading comparables", low: "28", high: "36" },
-    { name: "Precedent transactions", low: "38", high: "48" },
-    { name: "DCF", low: "34", high: "44" },
-    { name: "52-week range", low: "27", high: "45" },
-  ],
+  rows: [],
 };
 
 export const FOOTBALL_SPEC: FormSpec = {
@@ -679,8 +681,73 @@ export const FOOTBALL_SPEC: FormSpec = {
       value: "",
       hint: "Enter the current price from your source. Blank draws no reference line.",
     },
+    {
+      id: "lbo_shares_outstanding",
+      path: "lbo.shares_outstanding",
+      label: "Shares outstanding (m)",
+      kind: "number",
+      unit: "m shares",
+      value: "",
+      hint: "For the LBO band: converts the LBO equity value to a per-share price. Blank leaves the LBO row a gap.",
+    },
+    {
+      id: "lbo_existing_net_debt",
+      path: "lbo.existing_net_debt",
+      label: "Existing net debt",
+      kind: "number",
+      unit: "$m",
+      value: "",
+      hint: "Net debt the buyer takes over, in the same units as the LBO EBITDA.",
+    },
+    {
+      id: "lbo_target_irr_low",
+      path: "lbo.target_irr_low",
+      label: "Target IRR, low end",
+      kind: "pct",
+      unit: "% IRR",
+      value: "20",
+      hint: "The LBO band runs from the price at this IRR to the price at the high end.",
+    },
+    {
+      id: "lbo_target_irr_high",
+      path: "lbo.target_irr_high",
+      label: "Target IRR, high end",
+      kind: "pct",
+      unit: "% IRR",
+      value: "25",
+    },
   ],
   tables: [FOOTBALL_TABLE],
+};
+
+const REGRESSION_TABLE: TableSpec = {
+  id: "deal_rows",
+  path: "rows",
+  label: "Comparable deals",
+  hint: "One row per deal: premium (%), EV/EBITDA multiple (x) and announcement year. Rows missing a term are excluded and counted; eight complete rows are needed for a fit.",
+  columns: [
+    { key: "premium", label: "Premium", kind: "pct" },
+    { key: "multiple", label: "Multiple (x)", kind: "number" },
+    { key: "year", label: "Year", kind: "number" },
+  ],
+  rows: [],
+};
+
+export const REGRESSION_SPEC: FormSpec = {
+  fields: [
+    {
+      id: "target",
+      path: "target",
+      label: "Dependent term",
+      kind: "select",
+      value: "premium",
+      options: [
+        { value: "premium", label: "Premium on multiple and year" },
+        { value: "multiple", label: "Multiple on premium and year" },
+      ],
+    },
+  ],
+  tables: [REGRESSION_TABLE],
 };
 
 export const MONTE_CARLO_SPEC: FormSpec = {
@@ -843,6 +910,7 @@ export const SPECS: Record<Exclude<MnaAnalysis, "deal_scan">, FormSpec> = {
   premium: PREMIUM_SPEC,
   football_field: FOOTBALL_SPEC,
   monte_carlo: MONTE_CARLO_SPEC,
+  regression: REGRESSION_SPEC,
 };
 
 export const PROCESS_LABELS: Record<string, string> = Object.fromEntries(

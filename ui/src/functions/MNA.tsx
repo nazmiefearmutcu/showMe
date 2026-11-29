@@ -14,7 +14,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Pane, PaneBody, PaneFooter, PaneHeader, PaneState, Tabs } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
+import { defaultSymbolForFunction } from "@/lib/symbols";
 import type { FunctionPaneProps } from "./registry-types";
+import { FootballPrefill, type PrefillMark, type ReverseDcfInputs } from "./MNA-football";
 import { InputErrors, FieldControl, FormSection, RowsEditor } from "./deal-form-ui";
 import {
   buildPayload,
@@ -37,6 +39,7 @@ import {
   MONTE_CARLO_SPEC,
   PREMIUM_SPEC,
   PROCESS_LABELS,
+  REGRESSION_SPEC,
   SCAN_FIELDS,
   SPECS,
   SYNERGY_SPEC,
@@ -51,6 +54,7 @@ import {
   LboResult,
   Notice,
   PremiumResult,
+  RegressionResult,
   ScanResult,
   SimulationResult,
   SynergyResult,
@@ -59,7 +63,7 @@ import {
 } from "./MNA-views";
 
 type MnaTab = "lbo" | "accretion" | "exchange" | "synergies" | "premium" | "scanner";
-type PremiumView = "premium" | "football" | "simulation";
+type PremiumView = "premium" | "football" | "simulation" | "regression";
 
 const TABS: { id: MnaTab; label: string }[] = [
   { id: "lbo", label: "LBO" },
@@ -74,6 +78,7 @@ const PREMIUM_VIEWS: { id: PremiumView; label: string }[] = [
   { id: "premium", label: "Premium" },
   { id: "football", label: "Football field" },
   { id: "simulation", label: "Simulation" },
+  { id: "regression", label: "Regression" },
 ];
 
 const SCAN_SPEC: FormSpec = { fields: SCAN_FIELDS, tables: [] };
@@ -214,7 +219,25 @@ const SECTIONS: Record<MnaAnalysis, Section[]> = {
   ],
   football_field: [
     { title: "Reference", fields: ["current_price"] },
+    {
+      title: "LBO band",
+      hint: "The LBO range uses the LBO tab's deal terms. Blank shares or net debt leave that row as a gap.",
+      fields: [
+        "lbo_shares_outstanding",
+        "lbo_existing_net_debt",
+        "lbo_target_irr_low",
+        "lbo_target_irr_high",
+      ],
+    },
     { title: "Valuation ranges", tables: ["methods"] },
+  ],
+  regression: [
+    {
+      title: "Comparable deals",
+      hint: "Fits an ordinary least squares regression on the deal rows you enter. Below eight complete rows it reports insufficient data instead of a fit.",
+      fields: ["target"],
+      tables: ["deal_rows"],
+    },
   ],
   monte_carlo: [
     {
@@ -271,7 +294,9 @@ function analysisFor(tab: MnaTab, view: PremiumView): MnaAnalysis {
         ? "football_field"
         : view === "simulation"
           ? "monte_carlo"
-          : "premium";
+          : view === "regression"
+            ? "regression"
+            : "premium";
     default:
       return "deal_scan";
   }
@@ -296,6 +321,7 @@ function initialForm(): FormValues {
     ...initialValues("premium", PREMIUM_SPEC),
     ...initialValues("football_field", FOOTBALL_SPEC),
     ...initialValues("monte_carlo", MONTE_CARLO_SPEC),
+    ...initialValues("regression", REGRESSION_SPEC),
     ...initialValues("deal_scan", SCAN_SPEC),
   };
 }
@@ -385,6 +411,14 @@ function csvFor(
   return { filename: `mna-${analysis}`, header: ["Field", "Value"], rows: flatten(result) };
 }
 
+/** Footer note: what the analysis fetched, if anything. */
+function footerNote(isScan: boolean, analysis: MnaAnalysis, symbol: string): string {
+  if (isScan) return " · deal terms not stated in a snippet are shown as not stated";
+  if (analysis === "football_field")
+    return ` · prefilled ranges are provider-backed DCFS and RV outputs for ${symbol}; the LBO band and other rows are your inputs`;
+  return " · no market data is fetched";
+}
+
 function SectionForm({
   analysis,
   values,
@@ -443,10 +477,15 @@ function SectionForm({
   );
 }
 
-export function MNAPane({ code }: FunctionPaneProps) {
+export function MNAPane({ code, symbol }: FunctionPaneProps) {
   const [tab, setTab] = useState<MnaTab>("lbo");
   const [view, setView] = useState<PremiumView>("premium");
   const [values, setValues] = useState<FormValues>(initialForm);
+  // DCF inputs for the reverse-DCF bound, supplied by the football prefill.
+  const [reverse, setReverse] = useState<ReverseDcfInputs | null>(null);
+  // What the football table was last prefilled with; survives leaving the view.
+  const [prefillMark, setPrefillMark] = useState<PrefillMark | null>(null);
+  const effectiveSymbol = symbol || defaultSymbolForFunction(code, ["EQUITY"]);
 
   const analysis = analysisFor(tab, view);
   const spec = specFor(analysis);
@@ -458,11 +497,18 @@ export function MNAPane({ code }: FunctionPaneProps) {
         params: { analysis, ...scanParams(values) } as Record<string, unknown>,
       };
     const { payload, errors } = buildPayload(analysis, spec, values);
+    if (analysis === "football_field") {
+      // The LBO band uses the LBO tab's deal terms, only when those terms are valid.
+      const lbo = buildPayload("lbo", LBO_SPEC, values);
+      const lboBlock = payload.lbo as Record<string, unknown> | undefined;
+      if (lboBlock && lbo.errors.length === 0) lboBlock.payload = lbo.payload;
+      if (reverse) payload.reverse_dcf = reverse;
+    }
     return {
       errors,
       params: { analysis, payload: JSON.stringify(payload) } as Record<string, unknown>,
     };
-  }, [analysis, spec, values]);
+  }, [analysis, spec, values, reverse]);
 
   const paramsKey = payloadKey(built.params);
   const debouncedKey = useDebounced(paramsKey, analysis === "deal_scan" ? 800 : 300);
@@ -482,7 +528,11 @@ export function MNAPane({ code }: FunctionPaneProps) {
 
   const env = data?.data;
   const asOf = env?.as_of ?? null;
-  const source = isScan ? "SEC EDGAR full-text search" : "your inputs (modelled)";
+  const source = isScan
+    ? "SEC EDGAR full-text search"
+    : analysis === "football_field"
+      ? `your inputs; DCFS and RV outputs for ${effectiveSymbol}`
+      : "your inputs (modelled)";
   const csv = csvFor(analysis, env);
 
   const setField = (id: string, v: string) =>
@@ -523,7 +573,9 @@ export function MNAPane({ code }: FunctionPaneProps) {
       case "premium":
         return <PremiumResult result={result} />;
       case "football_field":
-        return <FootballResult result={result} asOf={asOf} />;
+        return <FootballResult result={result} asOf={asOf} source={source} />;
+      case "regression":
+        return <RegressionResult result={result} asOf={asOf} />;
       default:
         return <SimulationResult result={result} asOf={asOf} />;
     }
@@ -581,6 +633,16 @@ export function MNAPane({ code }: FunctionPaneProps) {
               }}
             >
               <div style={{ display: "grid", gap: 10, minWidth: 0 }}>
+                {analysis === "football_field" && (
+                  <FootballPrefill
+                    symbol={effectiveSymbol}
+                    rows={tableRows("football_field", values, "methods")}
+                    mark={prefillMark}
+                    onMark={setPrefillMark}
+                    onRows={(rows) => setRows("methods", rows)}
+                    onReverse={setReverse}
+                  />
+                )}
                 <SectionForm
                   analysis={analysis}
                   values={values}
@@ -612,7 +674,7 @@ export function MNAPane({ code }: FunctionPaneProps) {
           </div>
         </PaneBody>
         <PaneFooter>
-          {`Source: ${source} · as of ${asOf ?? "—"}${isScan ? " · deal terms not stated in a snippet are shown as not stated" : " · no market data is fetched"}`}
+          {`Source: ${source} · as of ${asOf ?? "—"}${footerNote(isScan, analysis, effectiveSymbol)}`}
         </PaneFooter>
       </Pane>
     </div>

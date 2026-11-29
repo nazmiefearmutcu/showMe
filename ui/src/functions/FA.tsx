@@ -33,6 +33,7 @@ import {
 } from "@/design-system";
 import { SymbolBar } from "@/shell/SymbolBar";
 import { useFunction } from "@/lib/useFunction";
+import { SectorKpiDisclosure } from "./SectorKpis";
 import { defaultSymbolForFunction } from "@/lib/symbols";
 import {
   formatCompactNumber,
@@ -228,7 +229,10 @@ export function FAPane({ code, symbol }: FunctionPaneProps) {
           }
         />
         <SymbolBar code={code} symbol={effectiveSymbol} />
-        <PaneBody>{body}</PaneBody>
+        <PaneBody>
+          {body}
+          {effectiveSymbol ? <SectorKpiDisclosure symbol={effectiveSymbol} /> : null}
+        </PaneBody>
         <PaneFooter>
           <span data-testid="function-status">
             {data?.status ?? payload?.status ?? state}

@@ -18,6 +18,10 @@ from typing import Any, Iterable, Sequence
 
 import numpy as np
 
+from showme.analytical.fcfe_paths import value_per_share_paths
+
+REGRESSION_MIN_ROWS = 8
+
 
 class InputError(ValueError):
     """An input is missing, non-numeric or outside its valid range."""
@@ -713,14 +717,184 @@ def process_scorecard(p: dict[str, Any]) -> dict[str, Any]:
             "rule": "score = passes / answered items; unknown items are excluded and reported."}
 
 
-def football_field(p: dict[str, Any]) -> dict[str, Any]:
-    """Per-method per-share ranges. A method with missing bounds is shown as a gap."""
-    methods = p.get("methods")
-    if not isinstance(methods, list) or not methods:
+FOOTBALL_LBO_IRR_BOUNDS = (0.0, 2.0)  # search range for the entry multiple's IRR
+LBO_ENTRY_BRACKET = (0.5, 40.0)  # entry multiples searched for the target IRR
+
+
+def lbo_price_range(p: dict[str, Any], *, shares: float, net_debt: float,
+                    irr_low: float, irr_high: float) -> dict[str, Any]:
+    """Per-share price a sponsor can pay for the target IRR band, on the LBO inputs.
+
+    The entry multiple is solved by bisection so that the LBO's sponsor IRR equals
+    each target. A higher target IRR needs a lower entry price, so the band's low
+    price comes from ``irr_high``. Units follow the LBO: EBITDA and net debt in the
+    same currency unit, shares in millions. Returns a gap with a reason when no
+    entry multiple in ``LBO_ENTRY_BRACKET`` reaches the target.
+    """
+    if not (0.0 < irr_low <= irr_high < 5.0):
+        raise InputError("LBO target IRRs must satisfy 0 < low <= high.")
+    if shares <= 0:
+        raise InputError("'shares_outstanding' must be positive for the LBO price range.")
+    ebitda0 = num(p, "entry_ebitda", lo=0.0, allow_zero=False)
+
+    def irr_at(entry_x: float) -> float | None:
+        try:
+            return lbo(p, entry_multiple=entry_x)["returns"]["irr"]
+        except InputError:
+            return None
+
+    lo, hi = LBO_ENTRY_BRACKET
+    # The lowest entry multiple with positive sponsor equity: debt and fees must be funded.
+    tranches = parse_tranches(p.get("tranches"), ebitda0)
+    debt = sum(t.amount for t in tranches if not t.revolver)
+    drawn = sum(t.amount for t in tranches if t.revolver)
+    fin_fee = num(p, "financing_fee_pct", lo=0.0, hi=1.0)
+    txn_fee = num(p, "transaction_fee_pct", lo=0.0, hi=1.0)
+    min_cash = num(p, "min_cash", lo=0.0)
+    ev_floor = (debt + drawn - debt * fin_fee - min_cash) / (1.0 + txn_fee)
+    lo = max(lo, ev_floor / ebitda0 * 1.001 + 1e-3)
+    irr_lo = irr_at(lo)
+    irr_hi = irr_at(hi)
+    if irr_lo is None:
+        return {"status": "insufficient_input",
+                "reason": f"the LBO has no sponsor equity at a {lo:.2f}x entry (debt exceeds uses)."}
+    if irr_hi is None:
+        irr_hi = -1.0
+
+    def solve(target: float) -> float | None:
+        if irr_lo < target or irr_hi > target:
+            return None
+        a, b = lo, hi
+        for _ in range(80):
+            mid = (a + b) / 2.0
+            value = irr_at(mid)
+            if value is None:
+                value = -1.0
+            if value > target:
+                a = mid
+            else:
+                b = mid
+            if b - a < 1e-7:
+                break
+        return (a + b) / 2.0
+
+    entry_low_price = solve(irr_high)
+    entry_high_price = solve(irr_low)
+    if entry_low_price is None or entry_high_price is None:
+        return {"status": "insufficient_input",
+                "reason": f"the target IRR band {irr_low:.0%} to {irr_high:.0%} is not reached "
+                          f"between {lo:.1f}x and {hi:.1f}x entry EBITDA."}
+
+    def per_share(entry_x: float) -> float:
+        return (entry_x * ebitda0 - net_debt) / shares
+
+    low, high = per_share(entry_low_price), per_share(entry_high_price)
+    return {"status": "ok", "low": min(low, high), "high": max(low, high),
+            "entry_multiple_low": min(entry_low_price, entry_high_price),
+            "entry_multiple_high": max(entry_low_price, entry_high_price),
+            "target_irr": [irr_low, irr_high]}
+
+
+def deal_regression(p: dict[str, Any]) -> dict[str, Any]:
+    """OLS of a deal term on comparable deals, solved with numpy lstsq.
+
+    ``rows`` are deal records with ``premium`` (fraction), ``multiple`` (x EBITDA or
+    revenue) and ``year``. ``target`` picks the dependent term: ``premium`` regresses
+    on multiple and year, ``multiple`` regresses on premium and year. A row missing
+    the dependent term or a regressor is excluded and counted. Below
+    ``REGRESSION_MIN_ROWS`` usable rows the result is ``insufficient_data``, never a fit.
+    """
+    raw = p.get("rows")
+    if not isinstance(raw, list):
+        raise InputError("'rows' must be a list of deal records with premium, multiple and year.")
+    target = str(p.get("target") or "premium").strip().lower()
+    if target not in {"premium", "multiple"}:
+        raise InputError("'target' must be premium or multiple.")
+    regressors = ("multiple", "year") if target == "premium" else ("premium", "year")
+    usable: list[tuple[float, list[float]]] = []
+    excluded = 0
+    for row in raw:
+        if not isinstance(row, dict):
+            excluded += 1
+            continue
+        vals: list[float | None] = []
+        for key in (target, *regressors):
+            v = row.get(key)
+            try:
+                f = float(v) if v not in (None, "") else None
+            except (TypeError, ValueError):
+                f = None
+            vals.append(f if f is not None and math.isfinite(f) else None)
+        if any(v is None for v in vals):
+            excluded += 1
+            continue
+        usable.append((vals[0], vals[1:]))  # type: ignore[arg-type]
+    n = len(usable)
+    k = len(regressors) + 1
+    base = {"target": target, "regressors": list(regressors), "rows_supplied": len(raw),
+            "rows_used": n, "rows_excluded": excluded, "required_rows": REGRESSION_MIN_ROWS,
+            "method": "OLS with intercept, numpy.linalg.lstsq"}
+    if n < REGRESSION_MIN_ROWS:
+        return {**base, "status": "insufficient_data", "coefficients": None, "r_squared": None,
+                "reason": f"{n} usable deal rows; at least {REGRESSION_MIN_ROWS} complete rows "
+                          "(premium, multiple and year) are needed for a fit."}
+    y = np.array([u[0] for u in usable], dtype=float)
+    x = np.array([[1.0, *u[1]] for u in usable], dtype=float)
+    beta, _, rank, _ = np.linalg.lstsq(x, y, rcond=None)
+    if rank < k:
+        return {**base, "status": "collinear", "coefficients": None, "r_squared": None,
+                "reason": "the regressors are collinear in these rows; no unique fit."}
+    fitted = x @ beta
+    resid = y - fitted
+    ss_res = float(resid @ resid)
+    ss_tot = float(((y - y.mean()) ** 2).sum())
+    r2 = (1.0 - ss_res / ss_tot) if ss_tot > 0 else None
+    dof = n - k
+    se = None
+    if dof > 0:
+        sigma2 = ss_res / dof
+        cov = sigma2 * np.linalg.pinv(x.T @ x)
+        se = np.sqrt(np.clip(np.diag(cov), 0.0, None))
+    names = ["intercept", *regressors]
+    coefs = []
+    for i, name in enumerate(names):
+        s_err = float(se[i]) if se is not None else None
+        coefs.append({"term": name, "estimate": float(beta[i]), "std_error": s_err,
+                      "t_stat": (float(beta[i]) / s_err) if s_err else None})
+    return {**base, "status": "ok", "coefficients": coefs,
+            "r_squared": r2, "residual_df": dof,
+            "reason": None if dof > 0 else "no residual degrees of freedom; standard errors not shown."}
+
+
+def _reverse_row(bounds: dict[str, Any]) -> dict[str, Any]:
+    low, high = bounds.get("low_value"), bounds.get("high_value")
+    name = "Reverse DCF (stage-1 growth -20% to 60%)"
+    if low is None or high is None:
+        return {"method": name, "low": None, "high": None, "status": "insufficient_input",
+                "reason": str(bounds.get("reason") or "reverse DCF bounds not computed.")}
+    lo, hi = (min(low, high), max(low, high))
+    return {"method": name, "low": lo, "high": hi, "mid": (lo + hi) / 2.0, "status": "ok",
+            "reason": None, "source": "dcf_path"}
+
+
+def football_field(p: dict[str, Any], *, reverse_bounds: dict[str, Any] | None = None,
+                   lbo_range: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Per-share ranges by method. A method with missing bounds is shown as a gap.
+
+    ``methods`` are user or prefilled ranges. ``reverse_bounds`` (from the DCF path,
+    see ``dcf_reverse_bounds``) and ``lbo_range`` (from ``lbo_price_range``) add the
+    computed rows. A computed row that cannot be produced is a gap with its reason.
+    """
+    raw_methods = p.get("methods")
+    if raw_methods is None:
+        raw_methods = []
+    if not isinstance(raw_methods, list):
+        raise InputError("'methods' must be a list of {name, low, high} ranges.")
+    if not raw_methods and reverse_bounds is None and lbo_range is None:
         raise InputError("'methods' must be a non-empty list of {name, low, high} ranges.")
     current = optional_num(p, "current_price")
-    rows = []
-    for i, m in enumerate(methods):
+    rows: list[dict[str, Any]] = []
+    for i, m in enumerate(raw_methods):
         if not isinstance(m, dict):
             raise InputError(f"method {i + 1} must be an object.")
         name = str(m.get("name") or f"method {i + 1}")
@@ -734,6 +908,18 @@ def football_field(p: dict[str, Any]) -> dict[str, Any]:
             raise InputError(f"method '{name}': low must not exceed high.")
         rows.append({"method": name, "low": low, "high": high, "mid": (low + high) / 2.0,
                      "status": "ok", "reason": None})
+    if reverse_bounds is not None:
+        rows.append(_reverse_row(reverse_bounds))
+    if lbo_range is not None:
+        name = "LBO (sponsor IRR band)"
+        if lbo_range.get("status") == "ok":
+            lo, hi = float(lbo_range["low"]), float(lbo_range["high"])
+            rows.append({"method": name, "low": lo, "high": hi, "mid": (lo + hi) / 2.0,
+                         "status": "ok", "reason": None, "source": "lbo_inputs"})
+        else:
+            rows.append({"method": name, "low": None, "high": None,
+                         "status": "insufficient_input",
+                         "reason": str(lbo_range.get("reason") or "LBO range not computed.")})
     ok = [r for r in rows if r["status"] == "ok"]
     summary = None
     if ok:
@@ -750,8 +936,11 @@ def football_field(p: dict[str, Any]) -> dict[str, Any]:
 def monte_carlo_valuation(p: dict[str, Any]) -> dict[str, Any]:
     """Simulate a DCF under normal distributions for growth and margin.
 
-    This is a model simulation over user-set distributions, not a forecast. The
-    seed and sample size are returned so the result can be reproduced.
+    Each draw is valued with the DCF engine's per-share path (``fcfe_paths``): the
+    starting cash flow is base revenue times margin after tax and reinvestment, grown
+    by the drawn growth path. Net debt is then deducted, because this model is
+    firm-level. This is a model simulation over user-set distributions, not a forecast.
+    The seed and sample size are returned so the result can be reproduced.
     """
     base_rev = num(p, "base_revenue", lo=0.0, allow_zero=False)
     years = int(num(p, "years", lo=1, hi=15))
@@ -774,20 +963,17 @@ def monte_carlo_valuation(p: dict[str, Any]) -> dict[str, Any]:
     growth = rng.normal(g_mu, g_sd, size=(n, years))
     margin = np.clip(rng.normal(m_mu, m_sd, size=n), -1.0, 1.0)
     # A draw below -100% growth would make revenue negative; revenue cannot go below zero.
-    revenue = base_rev * np.cumprod(np.maximum(1.0 + growth, 0.0), axis=1)
-    fcf = revenue * margin[:, None] * (1.0 - tax) * (1.0 - reinv)
-    disc = (1.0 + wacc) ** np.arange(1, years + 1)
-    pv_explicit = (fcf / disc).sum(axis=1)
-    tv = fcf[:, -1] * (1.0 + tg) / (wacc - tg)
-    pv_tv = tv / disc[-1]
-    equity = pv_explicit + pv_tv - net_debt
-    per_share = equity / shares
+    growth = np.maximum(growth, -1.0)
+    fcfe0 = base_rev * margin * (1.0 - tax) * (1.0 - reinv)
+    res = value_per_share_paths(fcfe0, growth, g_terminal=tg, discount_rate=wacc, shares=shares)
+    per_share = (res["equity_value"] - net_debt) / shares
     pct = [5, 25, 50, 75, 95]
     qs = np.percentile(per_share, pct)
     return {
         "seed": seed,
         "samples": n,
         "years": years,
+        "valuation_path": "showme.analytical.fcfe_paths.value_per_share_paths (DCF engine path)",
         "per_share_percentiles": {f"p{q}": float(v) for q, v in zip(pct, qs)},
         "per_share_mean": float(per_share.mean()),
         "probability_value_positive": float((per_share > 0).mean()),
@@ -797,6 +983,9 @@ def monte_carlo_valuation(p: dict[str, Any]) -> dict[str, Any]:
 
 __all__ = [
     "InputError",
+    "REGRESSION_MIN_ROWS",
+    "deal_regression",
+    "lbo_price_range",
     "accretion_dilution",
     "accretion_projection",
     "annuity_payment",
