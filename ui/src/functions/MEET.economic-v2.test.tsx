@@ -52,10 +52,10 @@ function econRow(id: string, title: string, details: Record<string, unknown>) {
   };
 }
 
-function setCalendar(rows: unknown[]) {
+function setCalendar(rows: unknown[], extra: Record<string, unknown> = {}) {
   mockFn.state = "ok";
   mockFn.data = {
-    data: { status: "ok", rows, meta: { providers: [] } },
+    data: { status: "ok", rows, meta: { providers: [] }, ...extra },
     sources: ["forex_factory"],
     elapsed_ms: 5,
   };
@@ -99,6 +99,16 @@ describe("MEET calendar economic rows (Awareness v2 release state)", () => {
     const frozen = container.querySelector<HTMLElement>(".aw-state--frozen");
     expect(frozen?.textContent).toBe("frozen source");
     expect(frozen?.getAttribute("title")).toBe(note);
+  });
+
+  it("passes dataset_freshness to the health strip so a stale dataset warns", () => {
+    setCalendar([econRow("claims", "Jobless Claims", { actual_state: "awaiting", actual: null })], {
+      dataset_freshness: [
+        { dataset: "econ", status: "stale", reason: "no provider update", newest_at: new Date(Date.now() - 5 * HOUR).toISOString(), source: "awareness:/status", live: true },
+      ],
+    });
+    render(<MEETPane code="MEET" />);
+    expect(screen.getByText(/econ data stale/)).toBeTruthy();
   });
 
   it("renders no release pill for an economic row without the v2 keys", () => {

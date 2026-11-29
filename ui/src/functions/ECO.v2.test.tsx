@@ -104,6 +104,16 @@ describe("ECOPane release state (actual_state)", () => {
     expect(noActual.className).toContain("aw-state--dashed");
   });
 
+  it("shows a cancelled marker even when actual_state is present", () => {
+    setOk({
+      rows: [v2Row({ id: "x1", date: future(40), event: "Cancelled Print", status: "cancelled", actual_state: "awaiting" })],
+    });
+    const { container } = render(<ECOPane code="ECO" />);
+    const cancelled = container.querySelector<HTMLElement>(".aw-state[data-state='cancelled']");
+    expect(cancelled?.textContent).toBe("cancelled");
+    expect(screen.getByText("awaiting", { selector: ".aw-state" })).toBeTruthy();
+  });
+
   it("falls back to status only when actual_state is absent", () => {
     setOk({
       rows: [

@@ -40,7 +40,7 @@ import {
 import { useFunction } from "@/lib/useFunction";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { ProviderHealthStrip } from "./awareness/ProviderHealthStrip";
-import type { AwarenessMeta } from "./awareness/types";
+import type { AwarenessMeta, DatasetFreshness } from "./awareness/types";
 import {
   EconStatusPill,
   FrozenSourcePill,
@@ -397,6 +397,8 @@ export function MEETPane({ code }: FunctionPaneProps) {
   // Provider health from the backend's data.meta (ProviderHealthStrip): stale or degraded Awareness
   // providers stay visible next to the rows they fed.
   const awarenessMeta = (payload as { meta?: AwarenessMeta } | null | undefined)?.meta;
+  const datasetFreshness = (payload as { dataset_freshness?: DatasetFreshness[] | null } | null | undefined)
+    ?.dataset_freshness;
   const droppedNoTime = typeof payload?.dropped_no_time === "number"
     ? payload.dropped_no_time
     : 0;
@@ -875,6 +877,7 @@ export function MEETPane({ code }: FunctionPaneProps) {
           providers={awarenessMeta?.providers}
           feedHealth={awarenessMeta?.feed_health}
           generatedAt={awarenessMeta?.generated_at}
+          datasets={datasetFreshness}
         />
         <PaneFooter>
           <StatusSection

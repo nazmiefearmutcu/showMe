@@ -66,6 +66,19 @@ export function EconStatusPill({ row }: { row: EconStateInput }) {
   );
 }
 
+/**
+ * "cancelled" from the payload's `status`. Shown regardless of `actual_state`, because the
+ * release pill above reads `actual_state` first and would otherwise hide the cancellation.
+ */
+export function CancelledPill({ status }: { status?: string | null }) {
+  if (typeof status !== "string" || status.trim() !== "cancelled") return null;
+  return (
+    <span className="aw-state aw-state--cancelled" data-state="cancelled">
+      cancelled
+    </span>
+  );
+}
+
 export function FrozenSourcePill({ row }: { row: EconStateInput }) {
   if (row.stale !== true) return null;
   return (

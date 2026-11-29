@@ -167,12 +167,23 @@ export function IPOPane({ code }: FunctionPaneProps) {
         />
       );
     }
+    // The closed-deals footer is shown in both branches: a window with no open offerings can still
+    // have closed deals that the payload counts.
+    const closedFooter =
+      closedDeals > 0 ? (
+        <p className="aw-ipo__closed">
+          {closedDeals} closed SEC deals not shown (never priced within 365 days or superseded)
+        </p>
+      ) : null;
     if (total === 0 && datePassed.length === 0) {
       return (
-        <Empty
-          title="No IPO activity in this window"
-          body="No priced, upcoming, filed or withdrawn offerings in the last 30 days or next 60 days. Nothing is estimated."
-        />
+        <>
+          <Empty
+            title="No IPO activity in this window"
+            body="No priced, upcoming, filed or withdrawn offerings in the last 30 days or next 60 days. Nothing is estimated."
+          />
+          {closedFooter}
+        </>
       );
     }
     return (
@@ -188,11 +199,7 @@ export function IPOPane({ code }: FunctionPaneProps) {
           offer price when priced, otherwise the marketed range; n/a when neither is
           reported. Shares in millions, deal size in USD.
         </p>
-        {closedDeals > 0 ? (
-          <p className="aw-ipo__closed">
-            {closedDeals} closed SEC deals not shown (never priced within 365 days or superseded)
-          </p>
-        ) : null}
+        {closedFooter}
       </div>
     );
   })();

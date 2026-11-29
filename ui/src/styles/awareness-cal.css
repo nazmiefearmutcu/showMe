@@ -30,6 +30,10 @@
 .aw-state--dashed {
   border-style: dashed;
 }
+.aw-state--cancelled {
+  color: var(--text-secondary);
+  text-decoration: line-through;
+}
 .aw-state--frozen {
   color: var(--warn);
   border-color: var(--warn);

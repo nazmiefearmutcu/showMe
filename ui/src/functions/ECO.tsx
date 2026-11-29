@@ -39,6 +39,7 @@ import { ImportanceDots } from "./awareness/ImportanceDots";
 import { SurpriseCell, type SurpriseDirection } from "./awareness/SurpriseCell";
 import { ProvenanceButton, type ProvenanceSource } from "./awareness/ProvenanceButton";
 import {
+  CancelledPill,
   EconStatusPill,
   FrozenSourcePill,
   econIsReleased,
@@ -610,6 +611,7 @@ function EventRow({ row, tz, now, isNextHigh }: EventRowProps): ReactNode {
         ) : null}
         <span className="aw-cal__meta">
           {row.category ? <span>{row.category.replace(/_/g, " ")}</span> : null}
+          <CancelledPill status={row.status} />
           <EconStatusPill row={row} />
           <FrozenSourcePill row={row} />
           {timing ? (

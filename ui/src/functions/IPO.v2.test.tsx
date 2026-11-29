@@ -110,6 +110,18 @@ describe("IPO closed deals footer", () => {
     ).toBeTruthy();
   });
 
+  it("still states the closed deals when every section is empty", () => {
+    setOk({
+      sections: { upcoming: [], priced: [], filed: [], withdrawn: [] },
+      closed_deals: 4,
+    });
+    render(<IPOPane code="IPO" />);
+    expect(screen.getByText("No IPO activity in this window")).toBeTruthy();
+    expect(
+      screen.getByText("4 closed SEC deals not shown (never priced within 365 days or superseded)"),
+    ).toBeTruthy();
+  });
+
   it("shows no footer when closed_deals is zero", () => {
     setOk({
       sections: { upcoming: [ipoRow({ symbol: "UPC" })], priced: [], filed: [], withdrawn: [] },
