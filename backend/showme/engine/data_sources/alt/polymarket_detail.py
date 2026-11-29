@@ -1,0 +1,306 @@
+"""Polymarket market-detail data: CLOB book / price history and Data API feeds.
+
+All endpoints are public and keyless:
+    Gamma   https://gamma-api.polymarket.com/markets/slug/{slug}
+    CLOB    https://clob.polymarket.com/book, /prices-history
+    Data    https://data-api.polymarket.com/trades, /holders, /v1/leaderboard
+
+Parsers are pure functions: they accept the decoded JSON and return normalised
+rows. Any field the provider does not send becomes None (a gap), never a zero,
+and malformed levels or points are dropped rather than repaired.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from typing import Any
+
+import httpx
+
+GAMMA_BASE = "https://gamma-api.polymarket.com"
+CLOB_BASE = "https://clob.polymarket.com"
+DATA_BASE = "https://data-api.polymarket.com"
+
+# UI interval -> (CLOB interval, fidelity in minutes). Fidelity keeps roughly
+# 60-400 points per window so the chart stays readable.
+HISTORY_INTERVALS: dict[str, tuple[str, int]] = {
+    "1h": ("1h", 1),
+    "6h": ("6h", 5),
+    "1d": ("1d", 15),
+    "1w": ("1w", 60),
+    "1m": ("1m", 240),
+    "max": ("max", 1440),
+}
+LEADERBOARD_PERIODS = {"day", "week", "month", "all"}
+LEADERBOARD_SORTS = {"pnl": "PNL", "vol": "VOL"}
+
+
+def _f(value: Any) -> float | None:
+    """Finite float or None. Booleans, NaN and infinities are gaps."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    if out != out or out in (float("inf"), float("-inf")):
+        return None
+    return out
+
+
+def _as_list(value: Any) -> list[Any]:
+    if isinstance(value, list):
+        return value
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            return []
+        return parsed if isinstance(parsed, list) else []
+    return []
+
+
+def iso_from_epoch(value: Any) -> str | None:
+    """Epoch seconds or milliseconds to ISO-8601 UTC, or None."""
+    num = _f(value)
+    if num is None or num <= 0:
+        return None
+    if num > 1e11:  # milliseconds
+        num = num / 1000.0
+    try:
+        return datetime.fromtimestamp(num, tz=timezone.utc).isoformat()
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def token_ids(market: dict[str, Any]) -> list[str]:
+    """CLOB token ids in outcome order (index 0 is the first outcome)."""
+    return [str(t) for t in _as_list(market.get("clobTokenIds")) if t not in (None, "")]
+
+
+def outcome_labels(market: dict[str, Any]) -> list[str]:
+    return [str(o) for o in _as_list(market.get("outcomes"))]
+
+
+def _empty_book() -> dict[str, Any]:
+    return {
+        "bids": [], "asks": [], "best_bid": None, "best_ask": None, "mid": None,
+        "spread": None, "microprice": None, "imbalance_top10": None,
+        "tick_size": None, "last_trade_price": None, "as_of": None,
+    }
+
+
+def parse_book(payload: Any) -> dict[str, Any]:
+    """Normalise a CLOB /book response into sorted levels and top-of-book stats."""
+    if not isinstance(payload, dict):
+        return _empty_book()
+
+    def levels(key: str) -> list[dict[str, float]]:
+        out: list[dict[str, float]] = []
+        for lvl in payload.get(key) or []:
+            if not isinstance(lvl, dict):
+                continue
+            price, size = _f(lvl.get("price")), _f(lvl.get("size"))
+            if price is None or size is None or size <= 0 or not 0 <= price <= 1:
+                continue
+            out.append({"price": price, "size": size})
+        return out
+
+    bids = sorted(levels("bids"), key=lambda x: x["price"], reverse=True)
+    asks = sorted(levels("asks"), key=lambda x: x["price"])
+    best_bid = bids[0]["price"] if bids else None
+    best_ask = asks[0]["price"] if asks else None
+    bid_size = bids[0]["size"] if bids else None
+    ask_size = asks[0]["size"] if asks else None
+    mid = spread = microprice = None
+    if best_bid is not None and best_ask is not None:
+        mid = round((best_bid + best_ask) / 2.0, 6)
+        spread = round(best_ask - best_bid, 6)
+        if bid_size and ask_size:
+            microprice = round((best_ask * bid_size + best_bid * ask_size) / (bid_size + ask_size), 6)
+    bid_depth = sum(x["size"] for x in bids[:10])
+    ask_depth = sum(x["size"] for x in asks[:10])
+    total = bid_depth + ask_depth
+    imbalance = round((bid_depth - ask_depth) / total, 4) if total > 0 else None
+    return {
+        "bids": bids,
+        "asks": asks,
+        "best_bid": best_bid,
+        "best_ask": best_ask,
+        "mid": mid,
+        "spread": spread,
+        "microprice": microprice,
+        "imbalance_top10": imbalance,
+        "tick_size": _f(payload.get("tick_size")),
+        "last_trade_price": _f(payload.get("last_trade_price")),
+        "as_of": iso_from_epoch(payload.get("timestamp")),
+    }
+
+
+def parse_history(payload: Any) -> list[dict[str, float | None]]:
+    """CLOB /prices-history to [{t: epoch ms, v: price in [0, 1]}] sorted by time."""
+    rows = payload.get("history") if isinstance(payload, dict) else payload
+    points: list[dict[str, float | None]] = []
+    for item in rows or []:
+        if not isinstance(item, dict):
+            continue
+        ts, price = _f(item.get("t")), _f(item.get("p"))
+        if ts is None or price is None or not 0 <= price <= 1:
+            continue
+        points.append({"t": ts * 1000.0 if ts < 1e11 else ts, "v": price})
+    points.sort(key=lambda p: p["t"])
+    return points
+
+
+def _trader(item: dict[str, Any]) -> str | None:
+    name = item.get("pseudonym") or item.get("name")
+    if name:
+        return str(name)
+    wallet = item.get("proxyWallet")
+    if wallet:
+        w = str(wallet)
+        return f"{w[:6]}...{w[-4:]}" if len(w) > 12 else w
+    return None
+
+
+def parse_trades(payload: Any) -> list[dict[str, Any]]:
+    """Data API /trades to normalised prints, newest first."""
+    out: list[dict[str, Any]] = []
+    for item in payload if isinstance(payload, list) else []:
+        if not isinstance(item, dict):
+            continue
+        price, size = _f(item.get("price")), _f(item.get("size"))
+        if price is None or size is None:
+            continue
+        side_raw = str(item.get("side") or "").upper()
+        side = "buy" if side_raw == "BUY" else "sell" if side_raw == "SELL" else None
+        ts = _f(item.get("timestamp"))
+        out.append({
+            "t": ts * 1000.0 if ts is not None and ts < 1e11 else ts,
+            "price": price,
+            "size": size,
+            "side": side,
+            "outcome": item.get("outcome"),
+            "trader": _trader(item),
+            "id": item.get("transactionHash"),
+        })
+    out.sort(key=lambda r: r["t"] or 0, reverse=True)
+    return out
+
+
+def parse_holders(payload: Any) -> dict[str, list[dict[str, Any]]]:
+    """Data API /holders to {"<outcome_index>": [holder rows, largest first]}.
+
+    The endpoint returns one block per token, each with its holders. Rows with
+    no positive amount are dropped. Per-outcome lists stay separate so the UI
+    can show a YES and NO split.
+    """
+    blocks = payload if isinstance(payload, list) else []
+    result: dict[str, list[dict[str, Any]]] = {}
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        for holder in block.get("holders") or []:
+            if not isinstance(holder, dict):
+                continue
+            amount = _f(holder.get("amount"))
+            if amount is None or amount <= 0:
+                continue
+            idx = _f(holder.get("outcomeIndex"))
+            outcome_index = int(idx) if idx is not None else 0
+            result.setdefault(str(outcome_index), []).append({
+                "trader": _trader(holder) or "anonymous",
+                "amount": amount,
+                "avg_price": _f(holder.get("avgPrice")),
+                "outcome_index": outcome_index,
+            })
+    for rows in result.values():
+        rows.sort(key=lambda r: r["amount"], reverse=True)
+    return result
+
+
+def concentration(amounts: list[float]) -> dict[str, float | None]:
+    """Top-10 share (percent) and Herfindahl index (0 to 10000) of the sizes."""
+    positive = [a for a in amounts if a > 0]
+    total = sum(positive)
+    if total <= 0:
+        return {"top10_share_pct": None, "hhi": None}
+    shares = sorted((a / total for a in positive), reverse=True)
+    top10 = sum(shares[:10]) * 100.0
+    hhi = sum((s * 100.0) ** 2 for s in shares)
+    return {"top10_share_pct": round(top10, 2), "hhi": round(hhi, 1)}
+
+
+def parse_leaderboard(payload: Any) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for item in payload if isinstance(payload, list) else []:
+        if not isinstance(item, dict):
+            continue
+        rank = _f(item.get("rank"))
+        vol = _f(item.get("vol"))
+        if vol is None:
+            vol = _f(item.get("volume"))
+        trades = item.get("numTrades")
+        if trades is None:
+            trades = item.get("trades")
+        rows.append({
+            "rank": int(rank) if rank is not None else len(rows) + 1,
+            "trader": _trader({**item, "pseudonym": item.get("userName") or item.get("pseudonym")}) or "anonymous",
+            "wallet": item.get("proxyWallet"),
+            "pnl": _f(item.get("pnl")),
+            "volume": vol,
+            "trades": _f(trades),
+        })
+    return rows
+
+
+async def fetch_json(client: httpx.AsyncClient, url: str, params: dict[str, Any]) -> Any:
+    r = await client.get(url, params=params)
+    r.raise_for_status()
+    return r.json()
+
+
+async def fetch_market(client: httpx.AsyncClient, slug: str) -> dict[str, Any]:
+    payload = await fetch_json(client, f"{GAMMA_BASE}/markets/slug/{slug}", {})
+    return payload if isinstance(payload, dict) else {}
+
+
+async def fetch_book(client: httpx.AsyncClient, token_id: str) -> dict[str, Any]:
+    return parse_book(await fetch_json(client, f"{CLOB_BASE}/book", {"token_id": token_id}))
+
+
+async def fetch_history(client: httpx.AsyncClient, token_id: str, interval: str) -> list[dict[str, Any]]:
+    clob_interval, fidelity = HISTORY_INTERVALS[interval]
+    payload = await fetch_json(client, f"{CLOB_BASE}/prices-history", {
+        "market": token_id, "interval": clob_interval, "fidelity": fidelity,
+    })
+    return parse_history(payload)
+
+
+async def fetch_trades(client: httpx.AsyncClient, condition_id: str, limit: int = 100) -> list[dict[str, Any]]:
+    return parse_trades(await fetch_json(client, f"{DATA_BASE}/trades", {
+        "market": condition_id, "limit": limit,
+    }))
+
+
+async def fetch_holders(client: httpx.AsyncClient, condition_id: str, limit: int = 20) -> dict[str, list[dict[str, Any]]]:
+    return parse_holders(await fetch_json(client, f"{DATA_BASE}/holders", {
+        "market": condition_id, "limit": limit,
+    }))
+
+
+async def fetch_leaderboard(client: httpx.AsyncClient, period: str, order: str, limit: int = 25) -> list[dict[str, Any]]:
+    return parse_leaderboard(await fetch_json(client, f"{DATA_BASE}/v1/leaderboard", {
+        "category": "OVERALL", "timePeriod": period.upper(),
+        "orderBy": LEADERBOARD_SORTS[order], "limit": limit,
+    }))
+
+
+__all__ = [
+    "CLOB_BASE", "DATA_BASE", "GAMMA_BASE", "HISTORY_INTERVALS", "LEADERBOARD_PERIODS",
+    "LEADERBOARD_SORTS", "concentration", "fetch_book", "fetch_holders", "fetch_history",
+    "fetch_leaderboard", "fetch_market", "fetch_trades", "iso_from_epoch", "outcome_labels",
+    "parse_book", "parse_history", "parse_holders", "parse_leaderboard", "parse_trades",
+    "token_ids",
+]

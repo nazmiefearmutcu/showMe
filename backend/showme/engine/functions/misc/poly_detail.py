@@ -1,0 +1,205 @@
+"""POLYD — Polymarket market detail (stats, order book, price history, trades, holders, leaderboard).
+
+Keyless public endpoints only (Gamma, CLOB, Data API). One call serves one
+``section`` so the detail drawer fetches a tab at a time. Rules:
+
+- A missing provider field is a gap (null), never a zero.
+- A network or HTTP failure returns ``status='provider_unavailable'`` with the
+  reason and empty rows; no market data is invented.
+- Every response carries ``as_of`` and ``source`` so the pane can label them.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timezone
+from typing import Any
+
+from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
+from showme.engine.core.instrument import Instrument
+from showme.engine.data_sources.alt import polymarket_detail as pd
+
+SECTIONS = ("overview", "book", "history", "trades", "holders", "leaderboard")
+_NOT_CONFIGURED_STATUSES = frozenset({"provider_unavailable", "invalid_input", "not_found", "unavailable"})
+_SLUG_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789-_")
+
+
+@FunctionRegistry.register
+class POLYDFunction(BaseFunction):
+    code = "POLYD"
+    name = "Polymarket Detail"
+    category = "misc"
+    description = "Polymarket market detail: stats, book, price history, trades, holders, leaderboard."
+
+    async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
+        section = str(params.get("section") or "overview").strip().lower()
+        if section not in SECTIONS:
+            section = "overview"
+        interval = str(params.get("interval") or "1w").strip().lower()
+        if interval not in pd.HISTORY_INTERVALS:
+            interval = "1w"
+        outcome_index = _int(params.get("outcome_index"), 0)
+        slug = str(params.get("slug") or "").strip().lower()
+        timeout = float(params.get("timeout", 10) or 10)
+        as_of = datetime.now(timezone.utc).isoformat()
+
+        if section == "leaderboard":
+            period = str(params.get("period") or "week").strip().lower()
+            if period not in pd.LEADERBOARD_PERIODS:
+                period = "week"
+            order = str(params.get("order") or "pnl").strip().lower()
+            if order not in pd.LEADERBOARD_SORTS:
+                order = "pnl"
+            return await self._leaderboard(period, order, as_of, timeout)
+
+        if not slug or not set(slug) <= _SLUG_CHARS:
+            return _result(section, slug, status="invalid_input", as_of=as_of,
+                           reason="A market slug is required for this section.")
+
+        try:
+            payload = await asyncio.wait_for(
+                self._section(section, slug, interval, outcome_index), timeout=timeout,
+            )
+        except Exception as e:  # noqa: BLE001 - network or provider failure
+            return _result(section, slug, status="provider_unavailable", as_of=as_of,
+                           reason=f"Polymarket {section} feed unavailable: {str(e) or type(e).__name__}")
+        return _result(section, slug, as_of=as_of, **payload)
+
+    async def _section(self, section: str, slug: str, interval: str, outcome_index: int) -> dict[str, Any]:
+        from showme.providers._http import get_client
+
+        client = await get_client()
+        market = await pd.fetch_market(client, slug)
+        if not market:
+            return {"status": "not_found", "reason": f"No Polymarket market with slug {slug!r}."}
+        tokens = pd.token_ids(market)
+        labels = pd.outcome_labels(market)
+        condition_id = market.get("conditionId")
+        base = {"market": _market_header(market), "outcomes": labels, "outcome_index": outcome_index}
+
+        if section == "overview":
+            return {**base, **_overview(market, labels)}
+
+        if section == "book":
+            if outcome_index >= len(tokens):
+                return {**base, "status": "unavailable", "reason": "No CLOB token for this outcome."}
+            book = await pd.fetch_book(client, tokens[outcome_index])
+            return {**base, "book": book, "status": "ok" if book["bids"] or book["asks"] else "empty",
+                    "reason": None if book["bids"] or book["asks"] else "The order book is empty right now."}
+
+        if section == "history":
+            if outcome_index >= len(tokens):
+                return {**base, "status": "unavailable", "reason": "No CLOB token for this outcome."}
+            points = await pd.fetch_history(client, tokens[outcome_index], interval)
+            return {**base, "interval": interval, "history": points,
+                    "status": "ok" if points else "empty",
+                    "reason": None if points else "No price history is published for this window."}
+
+        if section == "trades":
+            if not condition_id:
+                return {**base, "status": "unavailable", "reason": "Market has no condition id for trades."}
+            trades = await pd.fetch_trades(client, str(condition_id))
+            return {**base, "trades": trades, "status": "ok" if trades else "empty",
+                    "reason": None if trades else "No recent trades were returned."}
+
+        # holders
+        if not condition_id:
+            return {**base, "status": "unavailable", "reason": "Market has no condition id for holders."}
+        by_outcome = await pd.fetch_holders(client, str(condition_id))
+        concentrations = {
+            key: {**pd.concentration([h["amount"] for h in rows]), "listed_holders": len(rows)}
+            for key, rows in by_outcome.items()
+        }
+        return {**base, "holders": by_outcome, "concentration": concentrations,
+                "status": "ok" if by_outcome else "empty",
+                "reason": None if by_outcome else "The holders feed returned no positions for this market."}
+
+    async def _leaderboard(self, period: str, order: str, as_of: str, timeout: float) -> FunctionResult:
+        from showme.providers._http import get_client
+
+        try:
+            client = await get_client()
+            rows = await asyncio.wait_for(pd.fetch_leaderboard(client, period, order), timeout=timeout)
+        except Exception as e:  # noqa: BLE001
+            return _result("leaderboard", None, status="provider_unavailable", as_of=as_of,
+                           reason=f"Polymarket leaderboard unavailable: {str(e) or type(e).__name__}",
+                           period=period, order=order)
+        return _result("leaderboard", None, as_of=as_of, period=period, order=order,
+                       leaderboard=rows, status="ok" if rows else "empty",
+                       reason=None if rows else "The leaderboard returned no traders for this window.")
+
+
+def _result(section: str, slug: str | None, *, as_of: str, status: str = "ok", reason: str | None = None,
+            **extra: Any) -> FunctionResult:
+    data_mode = "not_configured" if status in _NOT_CONFIGURED_STATUSES else "delayed_reference"
+    data = {
+        "status": status,
+        "data_mode": data_mode,
+        "section": section,
+        "slug": slug,
+        "source": "polymarket",
+        "as_of": as_of,
+        "reason": reason,
+        "methodology": (
+            "POLYD reads public Polymarket endpoints without a key: Gamma (market metadata), "
+            "CLOB (order book and price history) and the Data API (trades, holders, leaderboard). "
+            "Missing provider fields are null, never zero. Midpoint and spread are derived from "
+            "the book's best bid and ask and labelled as derived."
+        ),
+        **extra,
+    }
+    warnings = [reason] if reason and status in ("provider_unavailable", "invalid_input", "not_found") else []
+    return FunctionResult(
+        code="POLYD",
+        instrument=None,
+        data=data,
+        sources=["polymarket"],
+        warnings=warnings,
+        metadata={"section": section, "slug": slug},
+    )
+
+
+def _market_header(market: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "slug": market.get("slug"),
+        "question": market.get("question"),
+        "condition_id": market.get("conditionId"),
+        "end_date": market.get("endDate"),
+        "closed": market.get("closed"),
+        "active": market.get("active"),
+    }
+
+
+def _overview(market: dict[str, Any], labels: list[str]) -> dict[str, Any]:
+    prices = [_num(p) for p in pd._as_list(market.get("outcomePrices"))]
+    rows = [
+        {"outcome": label, "price": price, "implied_prob": round(price * 100.0, 4) if price is not None else None}
+        for label, price in zip(labels, prices, strict=False)
+    ]
+    cards = [
+        {"key": "volume", "label": "Volume", "value": _num(market.get("volume")), "unit": "USD"},
+        {"key": "liquidity", "label": "Liquidity", "value": _num(market.get("liquidity")), "unit": "USD"},
+        {"key": "open_interest", "label": "Open interest", "value": _num(market.get("openInterest")), "unit": "USD"},
+        {"key": "end_date", "label": "Ends", "value": market.get("endDate")},
+        {"key": "last_trade", "label": "Last trade", "value": _num(market.get("lastTradePrice"))},
+        {"key": "best_bid", "label": "Best bid", "value": _num(market.get("bestBid"))},
+        {"key": "best_ask", "label": "Best ask", "value": _num(market.get("bestAsk"))},
+        {"key": "spread", "label": "Spread", "value": _num(market.get("spread")), "derived": False},
+        {"key": "change_24h", "label": "24h change", "value": _num(market.get("oneDayPriceChange"))},
+    ]
+    return {"rows": rows, "cards": cards, "description": market.get("description") or None}
+
+
+def _num(value: Any) -> float | None:
+    return pd._f(value)
+
+
+def _int(value: Any, default: int) -> int:
+    try:
+        out = int(value)
+    except (TypeError, ValueError):
+        return default
+    return out if out >= 0 else default
+
+
+__all__ = ["POLYDFunction", "SECTIONS"]
