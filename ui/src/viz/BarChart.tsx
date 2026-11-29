@@ -251,10 +251,12 @@ function drawHorizontalTicks(
     ctx.stroke();
     const text = label(v);
     const w = ctx.measureText(text).width;
-    if (x - w / 2 < lastRight + 8) continue;
-    lastRight = x + w / 2;
+    /* edge labels slide inside the plot instead of being clipped */
+    const tx = Math.max(rect.x + w / 2, Math.min(rect.x + rect.w - w / 2, x));
+    if (tx - w / 2 < lastRight + 8) continue;
+    lastRight = tx + w / 2;
     ctx.fillStyle = theme.textMute;
-    ctx.fillText(text, x, rect.y + rect.h + 6);
+    ctx.fillText(text, tx, rect.y + rect.h + 6);
   }
 }
 

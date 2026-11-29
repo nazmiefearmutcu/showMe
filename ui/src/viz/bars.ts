@@ -378,7 +378,10 @@ export function axisLabelFormatter(domain: Domain, fmt?: ValueFormat): (v: numbe
   const ticks = linearTicks(domain, 5);
   const maxAbs = Math.max(0, ...ticks.values.map((v) => Math.abs(v * mult)));
   const unit: UnitScale = suffix ? { divisor: 1, suffix: "" } : unitFor(maxAbs);
-  const decimals = fmt?.decimals ?? stepDecimals((ticks.step * mult) / unit.divisor);
+  /* never fewer decimals than neighbouring ticks need to stay distinct
+     (a pane's decimals: 0 must not print "2M, 2M, 1M, 1M") */
+  const needed = stepDecimals((ticks.step * mult) / unit.divisor);
+  const decimals = Math.max(fmt?.decimals ?? 0, needed);
   return (v: number) => `${formatScaled(v * mult, unit, decimals)}${suffix}`;
 }
 

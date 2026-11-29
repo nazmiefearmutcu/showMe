@@ -170,9 +170,9 @@ describe("OMON views", () => {
     render(<OMONPane code="OMON" symbol="AAPL" />);
     expect(screen.getByText("0.510")).toBeInTheDocument();
     expect(screen.getByText("volume PCR 0.800")).toBeInTheDocument();
-    expect(screen.getByText("building")).toBeInTheDocument();
+    expect(screen.getByText("4/30d")).toBeInTheDocument();
     expect(
-      screen.getByText(/collecting since 2026-11-24 · 4\/30 days/),
+      screen.getByText(/building history · since 2026-11-24/),
     ).toBeInTheDocument();
   });
 

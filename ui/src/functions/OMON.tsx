@@ -1045,9 +1045,10 @@ function ivRankCopy(iv: IvRankPayload | undefined): { value: string; caption: st
     };
   }
   if (iv.status === "building_history") {
+    /* compact progress as the value (the card is narrow); the caption says why */
     return {
-      value: "building",
-      caption: `collecting since ${iv.collecting_since ?? "—"} · ${iv.history_days ?? 0}/${iv.required_days ?? 30} days`,
+      value: `${iv.history_days ?? 0}/${iv.required_days ?? 30}d`,
+      caption: `building history · since ${iv.collecting_since ?? "—"}`,
     };
   }
   return { value: "—", caption: iv.reason ?? "no ATM IV today" };
