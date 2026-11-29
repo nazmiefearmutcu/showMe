@@ -1,0 +1,304 @@
+/**
+ * ASIA pane — honest states, controls that stay reachable, no manual refresh.
+ * useFunction and the chart kit are mocked so the suite never touches the sidecar or canvas.
+ */
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const mockReturn: { current: unknown } = { current: null };
+const mockArgs: { current: Record<string, unknown> | null } = { current: null };
+
+vi.mock("@/lib/useFunction", () => ({
+  useFunction: (args: Record<string, unknown>) => {
+    mockArgs.current = args;
+    return mockReturn.current;
+  },
+}));
+
+const barProps: { current: Array<Record<string, unknown>> } = { current: [] };
+
+vi.mock("@/viz", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/viz")>();
+  return {
+    ...actual,
+    BarChart: (props: Record<string, unknown>) => {
+      barProps.current.push(props);
+      return null;
+    },
+    TimeSeriesChart: () => null,
+    Treemap: () => null,
+  };
+});
+
+import { ASIAPane } from "./ASIA";
+
+function setState(state: string, data?: Record<string, unknown>, error?: Error) {
+  mockReturn.current = {
+    state,
+    data: data
+      ? {
+          code: "ASIA",
+          instrument: null,
+          metadata: {},
+          fetched_at: "2026-11-29T06:00:00+00:00",
+          sources: [],
+          warnings: [],
+          elapsed_ms: 12,
+          status: data.status,
+          data,
+        }
+      : undefined,
+    error,
+    refetch: vi.fn(),
+  };
+}
+
+function okPayload(extra: Record<string, unknown> = {}) {
+  return {
+    status: "ok",
+    view: "board",
+    as_of: "2026-11-29T06:00:00+00:00",
+    source: "Eastmoney public endpoints (keyless)",
+    rows: [
+      {
+        symbol: "600519.SS",
+        code: "600519",
+        name: "Moutai",
+        last: 1469.99,
+        change_pct: null,
+        turnover: 5.8e9,
+        volume: 3.9e6,
+        high: 1480,
+        low: 1450,
+      },
+      {
+        symbol: "000001.SZ",
+        code: "000001",
+        name: "Bank",
+        last: 10.5,
+        change_pct: -0.4,
+        turnover: 1.1e9,
+        volume: 2e6,
+        high: 10.8,
+        low: 10.2,
+      },
+    ],
+    summary: { market: "CN", sort: "turnover", count: 2, scope: "top 50 by turnover" },
+    warnings: [],
+    next_actions: [],
+    ...extra,
+  };
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  mockArgs.current = null;
+});
+
+afterEach(() => {
+  cleanup();
+  mockReturn.current = null;
+});
+
+describe("ASIA pane", () => {
+  it("opens on the Board tab and asks the function for the board view", () => {
+    setState("ok", okPayload());
+    render(<ASIAPane code="ASIA" />);
+    expect(mockArgs.current?.code).toBe("ASIA");
+    expect(mockArgs.current?.params).toMatchObject({
+      view: "board",
+      market: "CN",
+      sort: "turnover",
+    });
+    expect(screen.getByRole("tablist", { name: "Asia panels" })).toBeTruthy();
+  });
+
+  it("shows a skeleton while the first answer is pending", () => {
+    setState("loading");
+    render(<ASIAPane code="ASIA" />);
+    expect(screen.queryByRole("table", { name: "Top listings" })).toBeNull();
+    expect(screen.queryByText("Upstream unavailable.")).toBeNull();
+    expect(screen.getByRole("tablist", { name: "Asia panels" })).toBeTruthy();
+  });
+
+  it("names an upstream outage and keeps the tabs usable", () => {
+    setState(
+      "ok",
+      okPayload({
+        status: "provider_unavailable",
+        rows: [],
+        warnings: ["push2.eastmoney.com is unreachable (ConnectError)"],
+        summary: {},
+      }),
+    );
+    render(<ASIAPane code="ASIA" />);
+    expect(screen.getByText("Upstream unavailable.")).toBeTruthy();
+    expect(screen.getByText(/push2\.eastmoney\.com is unreachable/)).toBeTruthy();
+    expect(
+      screen.getByRole("tab", { name: "Flows" }) ?? screen.getByText("Flows"),
+    ).toBeTruthy();
+  });
+
+  it("renders a missing change as a dash, never as zero", () => {
+    setState("ok", okPayload());
+    render(<ASIAPane code="ASIA" />);
+    const grid = screen.getByRole("table", { name: "Top listings" });
+    const moutai = within(grid).getByText("Moutai").closest("tr");
+    expect(moutai).not.toBeNull();
+    const cells = within(moutai as HTMLElement).getAllByRole("cell");
+    const texts = cells.map((c) => c.textContent ?? "");
+    expect(texts).toContain("—");
+    expect(texts.some((t) => t === "0.00%" || t === "+0.00%")).toBe(false);
+  });
+
+  it("switches to the flows view and asks for Stock Connect rows by default", () => {
+    setState("ok", okPayload({ view: "flows", rows: [], summary: { count: 0 } }));
+    render(<ASIAPane code="ASIA" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Flows" }));
+    expect(mockArgs.current?.params).toMatchObject({
+      view: "flows",
+      flow: "hsgt",
+      days: 20,
+    });
+  });
+
+  it("keeps the symbol input visible when a fund-flow symbol is refused", () => {
+    setState(
+      "ok",
+      okPayload({
+        view: "flows",
+        status: "input_error",
+        rows: [],
+        warnings: ["Enter an A-share code such as 600519."],
+      }),
+    );
+    window.localStorage.setItem("asia.view", "flows");
+    window.localStorage.setItem("asia.flow", "fund_flow");
+    render(<ASIAPane code="ASIA" />);
+    expect(screen.getByText("Check the input.")).toBeTruthy();
+    expect(screen.getByLabelText("A-share code")).toBeTruthy();
+  });
+
+  it("passes the symbol to the company view and lists holders and financials", () => {
+    setState(
+      "ok",
+      okPayload({
+        view: "company",
+        symbol: "600519.SS",
+        rows: [{ report_date: "2026-09-30", eps: 51.53 }],
+        blocks: {
+          holders: {
+            status: "ok",
+            rows: [{ rank: 1, holder: "Parent", shares: 681282935, free_float_pct: 54.49 }],
+          },
+          financials: { status: "ok", rows: [{ report_date: "2026-09-30", eps: 51.53 }] },
+        },
+      }),
+    );
+    window.localStorage.setItem("asia.view", "company");
+    render(<ASIAPane code="ASIA" />);
+    expect(mockArgs.current?.params).toMatchObject({ view: "company", symbol: "600519" });
+    expect(screen.getByRole("table", { name: "Top holders" })).toBeTruthy();
+    expect(screen.getByRole("table", { name: "Financial summary" })).toBeTruthy();
+  });
+
+  it("shows the holder block outage without hiding the financials", () => {
+    setState(
+      "ok",
+      okPayload({
+        view: "company",
+        blocks: {
+          holders: { status: "provider_unavailable", rows: [], message: "holders blocked" },
+          financials: { status: "ok", rows: [{ report_date: "2026-09-30", eps: 51.53 }] },
+        },
+      }),
+    );
+    window.localStorage.setItem("asia.view", "company");
+    render(<ASIAPane code="ASIA" />);
+    expect(screen.getByText("holders blocked")).toBeTruthy();
+    expect(screen.getByRole("table", { name: "Financial summary" })).toBeTruthy();
+  });
+
+  it("lists the endpoint catalogue on the explorer without requesting an endpoint", () => {
+    setState(
+      "ok",
+      okPayload({
+        view: "explorer",
+        catalog_only: true,
+        rows: [
+          {
+            id: "hsgt_daily",
+            category: "Margin and HSGT",
+            title: "Stock Connect daily",
+            description: "x",
+            params: ["days"],
+          },
+        ],
+      }),
+    );
+    window.localStorage.setItem("asia.view", "explorer");
+    render(<ASIAPane code="ASIA" />);
+    expect(mockArgs.current?.params).toEqual({ view: "explorer" });
+    expect(mockArgs.current?.autoRefreshMs).toBe(false);
+    expect(screen.getByRole("table", { name: "Endpoint catalogue" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Execute" }).hasAttribute("disabled")).toBe(
+      true,
+    );
+  });
+
+  it("shows a basket breadth ribbon computed from the names that priced", () => {
+    setState(
+      "ok",
+      okPayload({
+        view: "baskets",
+        basket: "india",
+        rows: [
+          { symbol: "RELIANCE.NS", name: "Reliance", last: 2900, change_pct: 1.2 },
+          {
+            symbol: "TCS.NS",
+            name: "TCS",
+            last: null,
+            change_pct: null,
+            error: "no live quote",
+          },
+        ],
+        summary: {},
+      }),
+    );
+    window.localStorage.setItem("asia.view", "baskets");
+    render(<ASIAPane code="ASIA" />);
+    const ribbon = screen.getByLabelText("Basket breadth");
+    expect(within(ribbon).getByText(/1 of 2 priced/)).toBeTruthy();
+    expect(within(ribbon).getByText("1 up")).toBeTruthy();
+    expect(screen.getByText("no live quote")).toBeTruthy();
+  });
+
+  it("labels basket change values as percent on the chart axis", () => {
+    setState("ok", okPayload({ view: "baskets", basket: "india", rows: [], summary: {} }));
+    window.localStorage.setItem("asia.view", "baskets");
+    barProps.current = [];
+    render(<ASIAPane code="ASIA" />);
+    const chart = barProps.current.find((p) => p.exportName === "asia-basket-india");
+    expect(chart).toBeDefined();
+    expect(chart?.valueFormat).toEqual({ suffix: "%", decimals: 2 });
+  });
+
+  it("opens the listing grid in the order of the chosen Top by key", () => {
+    setState("ok", okPayload());
+    render(<ASIAPane code="ASIA" />);
+    const sortGroup = screen.getByLabelText("Top by");
+    fireEvent.click(within(sortGroup).getByRole("button", { name: "change" }));
+    const grid = screen.getByRole("table", { name: "Top listings" });
+    const changeHeader = within(grid).getByRole("columnheader", { name: /Chg %/ });
+    expect(changeHeader.getAttribute("aria-sort")).toBe("descending");
+    const turnoverHeader = within(grid).getByRole("columnheader", { name: /Turnover/ });
+    expect(turnoverHeader.getAttribute("aria-sort")).toBeNull();
+  });
+
+  it("has no manual refresh control on any view", () => {
+    setState("ok", okPayload());
+    render(<ASIAPane code="ASIA" />);
+    expect(screen.queryByRole("button", { name: /refresh/i })).toBeNull();
+    expect(screen.queryByText(/^refresh$/i)).toBeNull();
+  });
+});
