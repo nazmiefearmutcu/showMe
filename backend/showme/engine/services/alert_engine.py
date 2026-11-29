@@ -147,11 +147,15 @@ class AlertEngine:
     """Periodic evaluator for ALRT-defined conditions."""
 
     def __init__(self, deps: Any | None = None,
-                 notifiers: list[Callable[[dict], Any]] | None = None) -> None:
+                 notifiers: list[Callable[[dict], Any]] | None = None,
+                 news_scan: bool = False) -> None:
         self.deps = deps
         self.notifiers = list(notifiers or [])
         self._tick = 0
         self._task: asyncio.Task | None = None
+        # News scanning hits the awareness service, so it is opt-in (the server enables it).
+        self._news_scan = bool(news_scan)
+        self._last_news_scan: datetime | None = None
 
     def add_notifier(self, fn: Callable[[dict], Any]) -> None:
         self.notifiers.append(fn)
@@ -355,8 +359,54 @@ class AlertEngine:
             self.save_alerts(alerts)
         if dirty:
             self.save_state(state)
+        if self._news_scan:
+            fires += await self._news_monitor_pass(now)
         self._tick += 1
         return fires
+
+    async def _news_monitor_pass(self, now: datetime) -> int:
+        """Scan the news window (at most once a minute) and log each newly delivered news alert.
+
+        New alerts go to the same fire log and notifiers as rule fires, so the notification
+        centre and the ALRT history show them. Dedupe lives in the news monitor store.
+        """
+        from showme.engine.services import news_monitors
+
+        if not news_monitors.scan_due(now, self._last_news_scan, every_seconds=60):
+            return 0
+        self._last_news_scan = now
+        try:
+            result = await asyncio.wait_for(news_monitors.scan_once(now=now), timeout=45)
+        except Exception:  # noqa: BLE001 - a failed scan is retried on the next pass
+            return 0
+        delivered = 0
+        for alert in result.get("new_alerts", []):
+            event = {
+                "ts": now.isoformat(),
+                "alert_id": f"news:{alert['kind']}",
+                "condition": alert["title"],
+                "actions": ["notify"],
+                "context": {
+                    "source": "news",
+                    "kind": alert["kind"],
+                    "dedupe_key": alert["dedupe_key"],
+                    "detail": alert.get("detail"),
+                    "story_id": alert.get("story_id"),
+                    "monitor_id": alert.get("monitor_id"),
+                },
+            }
+            _fires_log().parent.mkdir(parents=True, exist_ok=True)
+            with _fires_log().open("a", encoding="utf-8") as f:
+                f.write(json.dumps(event) + "\n")
+            for n in self.notifiers:
+                try:
+                    res = await asyncio.to_thread(n, event)
+                    if asyncio.iscoroutine(res):
+                        await res
+                except Exception:  # noqa: BLE001
+                    continue
+            delivered += 1
+        return delivered
 
     def load_state(self) -> dict[str, Any]:
         try:
