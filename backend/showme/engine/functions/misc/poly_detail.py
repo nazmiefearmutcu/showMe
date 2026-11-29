@@ -18,6 +18,7 @@ from typing import Any
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import Instrument
 from showme.engine.data_sources.alt import polymarket_detail as pd
+from showme.engine.data_sources.alt import polymarket_market_ws as mws
 
 SECTIONS = ("overview", "book", "history", "trades", "holders", "leaderboard", "related", "comments")
 _NOT_CONFIGURED_STATUSES = frozenset({"provider_unavailable", "invalid_input", "not_found", "unavailable"})
@@ -85,8 +86,10 @@ class POLYDFunction(BaseFunction):
         if section == "book":
             if outcome_index >= len(tokens):
                 return {**base, "status": "unavailable", "reason": "No CLOB token for this outcome."}
-            book = await pd.fetch_book(client, tokens[outcome_index])
-            return {**base, "book": book, "status": "ok" if book["bids"] or book["asks"] else "empty",
+            token = tokens[outcome_index]
+            book, transport = await _book_snapshot(client, token)
+            return {**base, "book": book, "transport": transport, "throttle_ms": _THROTTLE_MS,
+                    "status": "ok" if book["bids"] or book["asks"] else "empty",
                     "reason": None if book["bids"] or book["asks"] else "The order book is empty right now."}
 
         if section == "history":
@@ -101,7 +104,16 @@ class POLYDFunction(BaseFunction):
             if not condition_id:
                 return {**base, "status": "unavailable", "reason": "Market has no condition id for trades."}
             trades = await pd.fetch_trades(client, str(condition_id))
-            return {**base, "trades": trades, "status": "ok" if trades else "empty",
+            live_count = 0
+            if mws.ENABLED:
+                channel = mws.get_channel()
+                await channel.subscribe(tokens)
+                live = channel.live_trades(str(condition_id))
+                live_count = len(live)
+                trades = _merge_trades(live, trades)
+            return {**base, "trades": trades, "live_count": live_count,
+                    "transport": "ws+rest" if live_count else "rest",
+                    "status": "ok" if trades else "empty",
                     "reason": None if trades else "No recent trades were returned."}
 
         if section in ("related", "comments"):
@@ -179,6 +191,64 @@ def _result(section: str, slug: str | None, *, as_of: str, status: str = "ok", r
         # response sanitizer read a refused/invalid call as live (offline T10).
         metadata={"section": section, "slug": slug, "data_mode": data_mode, "live": False},
     )
+
+
+_THROTTLE_MS = int(mws.THROTTLE_SECONDS * 1000)
+
+
+async def _book_snapshot(client: Any, token: str) -> tuple[dict[str, Any], str]:
+    """Live market-channel snapshot when fresh, else a REST /book poll.
+
+    The first call for a token subscribes it, so the socket's snapshot is
+    usually ready by the next automatic refresh. Returns (book, transport).
+    """
+    if mws.ENABLED:
+        channel = mws.get_channel()
+        await channel.subscribe([token])
+        live = channel.live_book(token)
+        if live is not None:
+            return live, "ws"
+    return await pd.fetch_book(client, token), "rest"
+
+
+# A live print and the same print returned by the Data API carry different ids
+# and timestamps that differ by about a second, so they are matched on
+# price, size and side within this window.
+_ECHO_WINDOW_MS = 2_000.0
+
+
+def _print_key(row: dict[str, Any]) -> tuple[Any, Any, Any]:
+    return (row.get("price"), row.get("size"), row.get("side"))
+
+
+def _merge_trades(live: list[dict[str, Any]], rest: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Live prints plus REST rows, newest first, capped at TRADE_CAP.
+
+    A live print that the REST feed already returned (same price, size and
+    side within _ECHO_WINDOW_MS) is dropped so it is not counted twice in the
+    tape or in the pressure readout. Rows with the same id are de-duplicated.
+    """
+    rest_times: dict[tuple[Any, Any, Any], list[float]] = {}
+    for row in rest:
+        if row.get("t") is not None:
+            rest_times.setdefault(_print_key(row), []).append(float(row["t"]))
+
+    def echoes_rest(row: dict[str, Any]) -> bool:
+        t = row.get("t")
+        if t is None:
+            return False
+        return any(abs(float(t) - u) <= _ECHO_WINDOW_MS for u in rest_times.get(_print_key(row), ()))
+
+    seen: set[str] = set()
+    merged: list[dict[str, Any]] = []
+    for row in [*rest, *(r for r in live if not echoes_rest(r))]:
+        key = str(row.get("id")) if row.get("id") else f"{row.get('t')}:{row.get('price')}:{row.get('size')}"
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(row)
+    merged.sort(key=lambda r: r.get("t") or 0, reverse=True)
+    return merged[: mws.TRADE_CAP]
 
 
 def _market_header(market: dict[str, Any]) -> dict[str, Any]:

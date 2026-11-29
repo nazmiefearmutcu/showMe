@@ -186,3 +186,39 @@
   color: var(--text-mute, inherit);
   text-align: center;
 }
+
+/* Controls row: min-size filter and the pause indicator. */
+.tape__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  font-size: 11px;
+}
+
+.tape__filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-mute, inherit);
+}
+
+.tape__filter select {
+  font: inherit;
+  color: var(--text-primary, inherit);
+  background: var(--surface-2, transparent);
+  border: 1px solid var(--border-subtle, rgba(128, 128, 128, 0.3));
+  border-radius: 3px;
+  padding: 1px 4px;
+}
+
+.tape__paused {
+  color: var(--warn, #e0a030);
+}
+
+.tape__source {
+  color: var(--text-mute, inherit);
+  font-size: 10px;
+  white-space: nowrap;
+}

@@ -28,6 +28,7 @@ import {
 export const TAPE_POLL_MS = 2_000;
 const FETCH_LIMIT = 500;
 const SOURCE_LABEL = "Binance spot aggTrades (public REST)";
+const ROW_SOURCE = "Binance";
 const BUCKET_MS = 10_000;
 const SPAN_MS = 5 * 60_000;
 
@@ -79,6 +80,8 @@ export function MicroTapePanel({ code, symbol }: MicroTapeProps) {
   const baseNowMs = Number.isFinite(asOfMs) ? asOfMs : Date.now();
   const nowMs = Number.isFinite(newestMs) ? Math.max(baseNowMs, newestMs) : baseNowMs;
   const utcStamp = useUtcStamp(tick, "second");
+  // Per-row provenance for the shared tape; the stats above use the same prints unfiltered.
+  const tapeRows = useMemo(() => shown.map((t) => ({ ...t, source: ROW_SOURCE })), [shown]);
 
   const w1 = useMemo(() => flowWindow(shown, nowMs, 60_000), [shown, nowMs]);
   const w5 = useMemo(() => flowWindow(shown, nowMs, 300_000), [shown, nowMs]);
@@ -216,9 +219,11 @@ export function MicroTapePanel({ code, symbol }: MicroTapeProps) {
       />
 
       <TradeTape
-        trades={shown}
+        trades={tapeRows}
         maxRows={60}
         largeTradeMultiple={5}
+        showMinSizeControl
+        showSource
         title="Time and sales"
         subtitle={`${sym} · large = 5× median size`}
         emptyText={

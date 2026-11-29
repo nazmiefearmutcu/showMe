@@ -254,6 +254,8 @@ export interface TapeTrade {
   size: number;
   side: TradeSide | null;
   id?: string;
+  /** Short provenance label shown per row, e.g. "Data API" or "CLOB WS". */
+  source?: string;
 }
 
 export interface AggregatedTrade extends TapeTrade {
@@ -380,6 +382,7 @@ export interface TapeRow {
   size: number;
   count: number;
   side: TradeSide | null;
+  source?: string;
   /** Price move versus the previous print; null for the first print. */
   arrow: "up" | "down" | "flat" | null;
   notional: number;
@@ -424,6 +427,7 @@ export function buildTape(input: readonly TapeTrade[], opts: TapeOptions): TapeM
       size: row.size,
       count: row.count,
       side: row.side,
+      source: row.source,
       arrow,
       notional: row.price * row.size,
       large:
