@@ -35,7 +35,16 @@ describe("applyGateDecisions", () => {
     expect(applyGateDecisions(steps, { QUOT: { allowed: true, reason: "ok" } })).toBe(
       steps,
     );
-    expect(applyGateDecisions(steps, {})).toBe(steps);
+  });
+
+  it("blocks a step the gate did not answer for, so an unchecked step never runs", () => {
+    // The backend answers at most 50 codes per request; an unanswered code must not stay runnable.
+    const steps = [step("a", "QUOT"), step("b", "NEWS")];
+    const next = applyGateDecisions(steps, { QUOT: { allowed: true, reason: "ok" } });
+    expect(next[0]).toBe(steps[0]);
+    expect(next[1]).toMatchObject({ status: "blocked", code: "NEWS" });
+    expect(next[1].error).toMatch(/did not answer/);
+    expect(applyGateDecisions(steps, {})[0]).toMatchObject({ status: "blocked" });
   });
 
   it("leaves a step already blocked alone", () => {

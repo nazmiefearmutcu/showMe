@@ -344,7 +344,8 @@ def _branch_evidence(branch_name: str, branch: dict[str, Any]) -> list[dict[str,
     for item in branch.get("evidence") or []:
         if isinstance(item, dict):
             # Keep the branch's own data mode when it supplied one.
-            out.append({"branch": branch_name, "data_mode": _data_mode(item), **item})
+            # A label the item carries is normalised too: an unknown one becomes None, never passed through.
+            out.append({"branch": branch_name, **item, "data_mode": _data_mode(item)})
     if out:
         return out
     data = branch.get("data")

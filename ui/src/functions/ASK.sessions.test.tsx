@@ -192,6 +192,24 @@ describe("ASK pane - saved conversations", () => {
     );
   });
 
+  it("Regenerate after a failed question keeps the older stored answer (nothing stored to replace)", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("network down"))));
+    render(<ASKPane code="ASK" />);
+    fireEvent.click(await screen.findByRole("button", { name: /apple week/i }));
+    await screen.findByText("Stored apple answer.");
+    const ta = document.getElementById("ask-composer-input") as HTMLTextAreaElement;
+    fireEvent.change(ta, { target: { value: "apple now" } });
+    fireEvent.click(screen.getByRole("button", { name: /run query/i }));
+    await screen.findByText("network down");
+
+    fireEvent.keyDown(ta, { key: "r", ctrlKey: true });
+    await waitFor(() => expect(vi.mocked(fetch)).toHaveBeenCalledTimes(2));
+    expect(sidecarMock).not.toHaveBeenCalledWith(
+      "/api/ask/sessions/s1/turns/last",
+      expect.objectContaining({ method: "DELETE" }),
+    );
+  });
+
   it("Clear in a saved conversation also removes its stored turns", async () => {
     render(<ASKPane code="ASK" />);
     fireEvent.click(await screen.findByRole("button", { name: /apple week/i }));

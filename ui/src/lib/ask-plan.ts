@@ -38,8 +38,11 @@ export const BLOCKED_PLAN_CODES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Marks steps the backend category gate denied as blocked, with its reason.
- * Returns the same array when nothing changes, so callers can skip a state update.
+ * Applies the backend gate's answers to plan steps. A step the gate denies is
+ * marked blocked with its reason. A step the gate did not answer for (for
+ * example a code past the server's per-request cap) is also blocked: an
+ * unchecked step must never run. Returns the same array when nothing changes,
+ * so callers can skip a state update.
  */
 export function applyGateDecisions(
   steps: readonly PlanStep[],
@@ -47,13 +50,16 @@ export function applyGateDecisions(
 ): PlanStep[] {
   let changed = false;
   const next = steps.map((step) => {
+    if (step.status === "blocked") return step;
     const decision = decisions[step.code.trim().toUpperCase()];
-    if (!decision || decision.allowed || step.status === "blocked") return step;
+    if (decision?.allowed) return step;
     changed = true;
     return {
       ...step,
       status: "blocked" as const,
-      error: `Blocked by the assistant policy: ${decision.reason}`,
+      error: decision
+        ? `Blocked by the assistant policy: ${decision.reason}`
+        : "Blocked: the assistant policy check did not answer for this function",
     };
   });
   return changed ? next : (steps as PlanStep[]);

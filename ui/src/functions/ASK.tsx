@@ -513,10 +513,15 @@ export function ASKPane({ code }: FunctionPaneProps) {
     if (running) return;
     if (!q) return;
     let history: AskHistoryTurn[];
+    // Only a saved answer has a stored pair to replace. After a failed ask nothing was
+    // stored for it, so deleting the newest stored pair would remove an unrelated answer.
+    let replaceStored = false;
     if (regenerate) {
       // Regenerate replaces the last answer; the history is the turns before its question.
       const target = findRegenerateTarget(thread);
       if (!target) return;
+      const lastAgent = [...thread].reverse().find((turn) => turn.role === "agent");
+      replaceStored = Boolean(lastAgent?.result);
       history = historyOfTurns(thread.slice(0, target.keepIndex));
       setThread((prev) => prev.slice(0, target.keepIndex + 1));
     } else {
@@ -533,7 +538,7 @@ export function ASKPane({ code }: FunctionPaneProps) {
     setRunning(true);
     try {
       // Regenerate replaces the stored answer instead of appending a duplicate pair.
-      if (regenerate && activeSessionId) {
+      if (replaceStored && activeSessionId) {
         try {
           await deleteLastAskTurn(activeSessionId);
         } catch (err) {

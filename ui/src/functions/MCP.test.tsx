@@ -251,6 +251,21 @@ describe("MCPPane servers", () => {
 });
 
 describe("MCPPane catalog install confirm", () => {
+  it("refuses to save a catalog entry whose <placeholder> argument was left unreplaced", async () => {
+    installBackend({ servers: [makeServer()], tools: TOOLS, export: EXPORT });
+    render(<MCPPane code="MCP" />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Add server" }));
+    const form = screen.getByRole("form", { name: "Add MCP server" });
+    fireEvent.change(within(form).getByLabelText(/start from a known server/i), {
+      target: { value: "git" },
+    });
+    fireEvent.click(within(form).getByLabelText(/i have read this command/i));
+    fireEvent.click(within(form).getByRole("button", { name: "Add server" }));
+    expect(await within(form).findByText(/replace each <\.\.\.> placeholder/i)).toBeTruthy();
+    expect(callsTo("POST", "/api/mcp/servers")).toHaveLength(0);
+  });
+
   it("pre-fills from a catalog entry but saves nothing until the command is confirmed", async () => {
     installBackend({ servers: [makeServer()], tools: TOOLS, export: EXPORT });
     render(<MCPPane code="MCP" />);

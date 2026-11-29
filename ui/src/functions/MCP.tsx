@@ -295,6 +295,10 @@ function AddServerForm({
   const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const problems = validateServerDraft(draft);
+    if (catalogEntry && /<[^>\n]+>/.test(draft.argsText)) {
+      // A catalog placeholder such as <folder you allow> must be replaced, never saved literally.
+      problems.push("Replace each <...> placeholder in the arguments with a real value before adding this server.");
+    }
     if (catalogEntry && !reviewed) {
       problems.push("Confirm that you have read the command before adding this server.");
     }

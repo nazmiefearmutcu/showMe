@@ -111,6 +111,7 @@ def _planner_evidence(res: Any, start_n: int) -> list[Evidence]:
                 elapsed_ms=elapsed if isinstance(elapsed, (int, float)) else None,
                 as_of=str(ev.get("as_of") or ev.get("fetched_at") or "") or None,
                 sources=ev.get("sources") or [],
+                data_mode=ev.get("data_mode"),
             )
             item.sample = [{"label": str(t)} for t in (ev.get("top") or [])[:5]]
             out.append(item)
@@ -140,6 +141,8 @@ def _trace_event(item: Evidence) -> dict[str, Any]:
         "elapsed_ms": item.elapsed_ms,
         "as_of": item.as_of,
         "sources": list(item.sources),
+        # None means the function reported no mode; the UI says so rather than assuming one.
+        "data_mode": item.data_mode,
     }
 
 
