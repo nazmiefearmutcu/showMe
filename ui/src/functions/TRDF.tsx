@@ -36,6 +36,7 @@ import {
   type BarSeries,
 } from "@/viz";
 import { useFunction } from "@/lib/useFunction";
+import { CountryPicker } from "@/design-system";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
@@ -53,6 +54,16 @@ export interface TrdfPartner {
   share?: number | null;
   yoy?: number | null;
   prior_total_usd?: number | null;
+  /** WITS MFN simple-average tariff (percent) for this partner; null when unknown. */
+  tariff_pct?: number | null;
+}
+
+export interface TrdfWits {
+  status: "ok" | "no_data" | "provider_unavailable" | "unavailable" | "not_requested";
+  reason?: string | null;
+  source?: string | null;
+  indicator_name?: string | null;
+  rows?: { partner_iso3: string; tariff_pct: number | null }[];
 }
 
 export interface TrdfCommodity {
@@ -91,6 +102,7 @@ export interface TrdfPayload {
   commodity_status?: "ok" | "no_data" | "unavailable";
   yoy_status?: "ok" | "unavailable";
   cached?: boolean;
+  wits?: TrdfWits | null;
 }
 
 type View = "flows" | "partners" | "commodities";
@@ -216,10 +228,86 @@ const STATUS_TITLE: Record<string, string> = {
   input_error: "Check the inputs",
 };
 
+/** WITS partner tariffs beside the chord: the ranked partners with their MFN tariff, or why none. */
+export function WitsTariffPanel({
+  wits,
+  partners,
+  year,
+  reporterLabel,
+  selectedCode,
+  onSelectPartner,
+}: {
+  wits: TrdfWits | null;
+  partners: TrdfPartner[];
+  year: number | null | undefined;
+  reporterLabel: string;
+  selectedCode: number | null;
+  onSelectPartner: (code: number) => void;
+}) {
+  const status = wits?.status ?? "not_requested";
+  const columns = useMemo<DataGridColumn<TrdfPartner>[]>(
+    () => [
+      {
+        key: "partner",
+        header: "Partner",
+        width: "46%",
+        sortable: true,
+        sortValue: (r) => partnerLabel(r),
+        render: (r) => partnerLabel(r),
+      },
+      {
+        key: "tariff",
+        header: "MFN tariff",
+        width: "28%",
+        align: "right",
+        sortable: true,
+        sortValue: (r) => r.tariff_pct ?? Number.NEGATIVE_INFINITY,
+        render: (r) =>
+          typeof r.tariff_pct === "number" && Number.isFinite(r.tariff_pct)
+            ? <span style={numericStyle}>{`${r.tariff_pct.toFixed(1)}%`}</span>
+            : DASH,
+      },
+      {
+        key: "total",
+        header: "Total $M",
+        width: "26%",
+        align: "right",
+        sortable: true,
+        sortValue: (r) => r.total_usd ?? Number.NEGATIVE_INFINITY,
+        render: (r) => <span style={numericStyle}>{usdMillions(r.total_usd)}</span>,
+      },
+    ],
+    [],
+  );
+  return (
+    <div className="u-grid-gap-14" data-testid="trdf-wits">
+      <p className="u-text-mute" style={noteStyle} role="status">
+        {status === "ok"
+          ? `WITS MFN simple-average tariff on ${reporterLabel}'s imports, ${year ?? "—"}. Source: ${wits?.source ?? "World Bank WITS"}. Missing tariffs are dashes.`
+          : status === "not_requested"
+            ? "Tariff rates were not requested for this view."
+            : `WITS tariffs unavailable: ${wits?.reason ?? "the provider did not answer"}. Trade values are unaffected.`}
+      </p>
+      {status === "ok" && partners.length > 0 ? (
+        <DataGrid
+          columns={columns}
+          rows={partners}
+          rowKey={(r) => r.partner_code}
+          density="compact"
+          ariaLabel={`WITS partner tariffs for ${reporterLabel}`}
+          defaultSortKey="tariff"
+          defaultSortDir="descending"
+          onRowClick={(r) => onSelectPartner(r.partner_code)}
+          rowClassName={(r) => (r.partner_code === selectedCode ? "is-selected" : undefined)}
+        />
+      ) : null}
+    </div>
+  );
+}
+
 export function TRDFPane({ code }: FunctionPaneProps) {
   const currentYear = new Date().getFullYear();
   const [reporter, setReporter] = useState<string>(readStoredReporter);
-  const [reporterDraft, setReporterDraft] = useState<string>(reporter);
   const [flow, setFlow] = usePersistentOption<TrdfFlow>(
     "showme.trdf.flow",
     FLOW_IDS,
@@ -419,12 +507,11 @@ export function TRDFPane({ code }: FunctionPaneProps) {
     [commodityRows],
   );
 
-  function submitReporter(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const next = reporterDraft.trim().toUpperCase();
-    if (!next || next === reporter) return;
-    setReporter(next);
-    storeReporter(next);
+  function applyReporter(next: string) {
+    const code = next.trim().toUpperCase();
+    if (!code || code === reporter) return;
+    setReporter(code);
+    storeReporter(code);
     setYearOverride(null);
     setSelectedCode(null);
   }
@@ -466,13 +553,42 @@ export function TRDFPane({ code }: FunctionPaneProps) {
           emptyText="No partner flows to draw for this selection."
           testId="trdf-chord"
         />
-        {selectedPartner ? (
-          <p role="status" className="u-text-mute" style={noteStyle}>
-            Selected {partnerLabel(selectedPartner)}: total{" "}
-            {usdMillions(selectedPartner.total_usd)} $M, balance{" "}
-            {usdMillions(selectedPartner.balance_usd)} $M. Click the node again to clear.
-          </p>
-        ) : null}
+        <div style={flowsGridStyle}>
+          <div className="u-grid-gap-14">
+            <ChordDiagram
+              labels={chord.labels}
+              matrix={chord.matrix}
+              focus={0}
+              valueFormat={(v) => `$${formatCompact(v)}`}
+              onSelect={selectPartnerFromChord}
+              title={`${reporterLabel} trade with its top partners`}
+              subtitle={`${payload.flow ?? flow} · ${commodityLabel}`}
+              height={420}
+              source={sourceLabel}
+              asOf={asOfLabel}
+              exportName={fileBase}
+              emptyText="No partner flows to draw for this selection."
+              testId="trdf-chord"
+            />
+            {selectedPartner ? (
+              <p role="status" className="u-text-mute" style={noteStyle}>
+                Selected {partnerLabel(selectedPartner)}: total{" "}
+                {usdMillions(selectedPartner.total_usd)} $M, balance{" "}
+                {usdMillions(selectedPartner.balance_usd)} $M. Click the node again to clear.
+              </p>
+            ) : null}
+          </div>
+          <WitsTariffPanel
+            wits={payload.wits ?? null}
+            partners={partners}
+            year={year}
+            reporterLabel={reporterLabel}
+            selectedCode={selectedCode}
+            onSelectPartner={(code) =>
+              setSelectedCode((prev) => (prev === code ? null : code))
+            }
+          />
+        </div>
       </div>
     ),
     partners: (
@@ -576,27 +692,13 @@ export function TRDFPane({ code }: FunctionPaneProps) {
               <Pill tone={pillTone} variant="soft">
                 {pillText}
               </Pill>
-              <form onSubmit={submitReporter} aria-label="Reporter" style={inlineFormStyle}>
-                <label htmlFor="trdf-reporter" style={labelStyle}>
-                  REPORTER
-                </label>
-                <input
-                  id="trdf-reporter"
-                  className="input"
-                  value={reporterDraft}
-                  onChange={(e) => setReporterDraft(e.target.value)}
-                  maxLength={3}
-                  size={4}
-                  aria-describedby="trdf-reporter-hint"
-                  style={{ textTransform: "uppercase" }}
+              <div role="group" aria-label="Reporter" style={inlineFormStyle}>
+                <CountryPicker
+                  label="REPORTER"
+                  value={reporter}
+                  onChange={applyReporter}
                 />
-                <span id="trdf-reporter-hint" className="u-text-mute" style={hintStyle}>
-                  ISO3, e.g. USA
-                </span>
-                <button type="submit" className="btn">
-                  Apply
-                </button>
-              </form>
+              </div>
               <div role="group" aria-label="Year" style={inlineFormStyle}>
                 <button
                   type="button"
@@ -705,6 +807,12 @@ export function TRDFPane({ code }: FunctionPaneProps) {
 
 const numericStyle = { fontVariantNumeric: "tabular-nums", textAlign: "right" } as const;
 const noteStyle = { margin: 0, fontSize: 12, lineHeight: 1.5 } as const;
+const flowsGridStyle = {
+  display: "grid",
+  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 320px), 1fr))",
+  gap: 14,
+  alignItems: "start",
+} as const;
 const summaryStyle = {
   display: "flex",
   flexWrap: "wrap",

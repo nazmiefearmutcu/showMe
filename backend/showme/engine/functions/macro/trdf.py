@@ -19,6 +19,7 @@ from typing import Any
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import Instrument
 from showme.engine.data_sources.macro import comtrade_adapter as comtrade
+from showme.engine.data_sources.macro import wits_adapter as wits
 from showme.engine.functions.calendar._common import parse_int
 
 SOURCE_LABEL = "UN Comtrade public preview (keyless)"
@@ -48,6 +49,9 @@ _FIELD_DICTIONARY = {
     "partners[].share": "Partner value over the reporter World value for the ranked flow (0 to 1).",
     "partners[].yoy": "Change in total_usd against the prior year (ratio, 0.1 = +10%).",
     "commodities[].total_usd": "Reporter World trade in the HS 2-digit chapter, exports plus imports, USD.",
+    "partners[].tariff_pct": "WITS MFN simple average tariff on the reporter's imports from the partner, percent. Null when WITS has no row or is unavailable.",
+    "wits.status": "ok, no_data, provider_unavailable, unavailable or not_requested. Only ok carries tariff rows.",
+    "wits.rows[].tariff_pct": "WITS MFN simple average tariff for the partner ISO3, percent.",
 }
 
 
@@ -221,6 +225,60 @@ def _partner_directory(rows: list[dict[str, Any]]) -> tuple[dict[str, int], dict
     return by_iso3, names, iso_by_code
 
 
+def _wits_block(status: str, reason: str | None, rows: list[dict[str, Any]] | None) -> dict[str, Any]:
+    return {
+        "status": status,
+        "reason": reason,
+        "source": wits.PROVIDER_LABEL,
+        "indicator": wits.INDICATORS["mfn_simple"],
+        "indicator_name": "MFN simple average tariff (%)",
+        "rows": rows or [],
+    }
+
+
+async def _wits_tariffs(
+    reporter: dict[str, Any],
+    year: int,
+    partners: list[dict[str, Any]],
+    *,
+    want: bool,
+) -> dict[str, Any]:
+    """Partner tariff indicators from WITS, matched to the ranked partners by ISO3.
+
+    One reporter-level call (all partners) keeps the pacing cost to a single request. A partner
+    with no tariff row gets ``tariff_pct`` null, and an unavailable WITS leaves every value null.
+    """
+    if not want:
+        for row in partners:
+            row["tariff_pct"] = None
+        return _wits_block("not_requested", "WITS was not requested.", None)
+    iso3 = reporter.get("iso3")
+    if not iso3:
+        for row in partners:
+            row["tariff_pct"] = None
+        return _wits_block("unavailable", "the reporter has no ISO3 code for WITS.", None)
+    try:
+        rows = await wits.fetch_tariffs(iso3, year, "all", "all", wits.INDICATORS["mfn_simple"])
+    except wits.WitsError as exc:
+        for row in partners:
+            row["tariff_pct"] = None
+        return _wits_block("provider_unavailable", str(exc), None)
+    if not rows:
+        for row in partners:
+            row["tariff_pct"] = None
+        return _wits_block("no_data", f"WITS has no tariff rows for {iso3} in {year}.", None)
+    by_partner: dict[str, float] = {}
+    for row in rows:
+        key = str(row.get("partner") or "").upper()
+        if key and key not in by_partner:
+            by_partner[key] = row["value"]
+    for row in partners:
+        iso = str(row.get("iso3") or "").upper()
+        row["tariff_pct"] = by_partner.get(iso) if iso else None
+    listed = [{"partner_iso3": key, "tariff_pct": value} for key, value in sorted(by_partner.items())]
+    return _wits_block("ok", None, listed)
+
+
 def _hs_chapter_names(rows: list[dict[str, Any]]) -> dict[str, str]:
     out: dict[str, str] = {}
     for row in rows:
@@ -335,11 +393,15 @@ class TRDFFunction(BaseFunction):
                 chapter_names = _hs_chapter_names(hs_rows or [])
         commodities = _build_commodities(commodity_rows, chapter_names)
 
+        wits_block = await _wits_tariffs(reporter, year, partners, want=str(params.get("wits") or "on").lower() != "off")
+        if wits_block["status"] not in ("ok", "not_requested"):
+            warnings.append(f"WITS tariffs: {wits_block['reason']}")
+
         return self._result(
             status="ok", reason=None, reporter=reporter, year=year, flow=flow,
             commodity=commodity, top_n=top_n, warnings=warnings, fetched_at=now,
             partners=partners, partner_count=partner_count, totals=totals,
-            commodities=commodities, commodity_status=commodity_status,
+            commodities=commodities, commodity_status=commodity_status, wits=wits_block,
             yoy_status="ok" if prior is not None else "unavailable",
             commodity_name=chapter_names.get(commodity) if commodity != "TOTAL" else "Total - all HS commodities",
             from_cache=current_cached and prior_cached and commodity_cached,
@@ -365,6 +427,7 @@ class TRDFFunction(BaseFunction):
         yoy_status: str = "unavailable",
         commodity_name: str | None = None,
         from_cache: bool = False,
+        wits: dict[str, Any] | None = None,
     ) -> FunctionResult:
         has_data = status == "ok"
         data: dict[str, Any] = {
@@ -384,6 +447,7 @@ class TRDFFunction(BaseFunction):
             "partners": (partners or [])[:top_n] if has_data else [],
             "totals": totals if has_data else None,
             "commodities": (commodities or []) if has_data else [],
+            "wits": wits if (has_data and wits is not None) else _wits_block("not_requested", None, None),
             "commodity_status": commodity_status if has_data else "unavailable",
             "yoy_status": yoy_status if has_data else "unavailable",
             "cached": from_cache,

@@ -48,3 +48,7 @@ export { copyTextToClipboard, buildTsvRow, scalarToText } from "./clipboard";
 export { compareGridValues } from "./DataGrid";
 export { Markdown } from "./Markdown";
 export type { DataGridProps, DataGridSortDir, DataGridCopyEvent } from "./DataGrid";
+export { CountryPicker } from "./CountryPicker";
+export type { CountryPickerProps } from "./CountryPicker";
+export { COUNTRY_OPTIONS, countryName } from "./country-options";
+export type { CountryOption } from "./country-options";
