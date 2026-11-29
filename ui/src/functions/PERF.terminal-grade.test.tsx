@@ -53,7 +53,7 @@ const _detail = (over: Partial<BotPerformanceDetail> = {}): BotPerformanceDetail
   metrics: _metrics(),
   trades: [{ entry_time: "2026-05-22T10:00:00Z", exit_time: "2026-05-22T11:00:00Z",
              entry_price: 100, exit_price: 110, qty: 100, pnl: 10, pnl_pct: 10 }],
-  equity_curve: [{ t: "start", equity: 10000 }, { t: "x", equity: 10050 }],
+  equity_curve: [{ t: "start", equity: 10000 }, { t: "2026-05-22T11:00:00Z", equity: 10050 }],
   starting_equity: 10000,
   equity_source: null,
   ...over,
@@ -190,7 +190,8 @@ describe("PERF F4 — a11y", () => {
     const table = screen.getByRole("table", { name: /leaderboard/i });
     // DataGrid carries the accessible name via aria-label (no <caption>).
     expect(table.getAttribute("aria-label")).toBe("Performance leaderboard");
-    expect(table.querySelectorAll("th[scope='col']").length).toBe(5);
+    // Updated: a compare checkbox column was added in front of Symbol (5 -> 6).
+    expect(table.querySelectorAll("th[scope='col']").length).toBe(6);
   });
 
   it("trades DataGrid has an aria-label and scope columns", () => {
@@ -201,13 +202,15 @@ describe("PERF F4 — a11y", () => {
     expect(table.querySelectorAll("th[scope='col']").length).toBe(6);
   });
 
-  it("equity SVG has role=img and a descriptive aria-label", () => {
+  // Superseded: the fixed-size SVG was replaced by the shared TimeSeriesChart.
+  // The accessible wrapper keeps the same contract (group + descriptive label).
+  it("equity chart wrapper is a labelled group that discloses it is simulated", () => {
     seedSelected();
     render(<PERFPane />);
-    const svg = screen.getByTestId("perf-equity-svg");
-    expect(svg.getAttribute("role")).toBe("img");
-    expect(svg.getAttribute("aria-label")).toMatch(/Simulated equity curve/i);
-    expect(svg.getAttribute("aria-label")).toMatch(/start/i);
+    const chart = screen.getByTestId("perf-equity-chart");
+    expect(chart.getAttribute("role")).toBe("group");
+    expect(chart.getAttribute("aria-label")).toMatch(/Simulated equity curve/i);
+    expect(chart.getAttribute("aria-label")).toMatch(/Max drawdown/i);
   });
 
   it("exposes the initial loading state to assistive technology", () => {
