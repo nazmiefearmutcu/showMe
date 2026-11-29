@@ -219,3 +219,41 @@ def test_socket_is_not_started_when_the_feature_is_disabled(monkeypatch):
     ch = mws.MarketChannel()
     ch.ensure_started()
     assert started == []
+
+
+# ── review fixes ──────────────────────────────────────────────────────────
+
+def test_a_pending_snapshot_keeps_its_arrival_time_for_freshness(channel):
+    """A coalesced snapshot that arrived long ago must not look fresh when a read commits it."""
+    clock = channel.clock
+    channel.ingest(_book_frame("0.48"))  # committed at t0
+    clock.now += 0.2
+    channel.ingest(_book_frame("0.49"))  # pending, arrived at t0 + 0.2
+    clock.now += mws.FRESH_SECONDS + 1  # the socket then went quiet
+    assert channel.live_book(ASSET) is None
+
+
+def test_a_pending_snapshot_is_served_with_its_own_age_when_recent(channel):
+    clock = channel.clock
+    channel.ingest(_book_frame("0.48"))
+    clock.now += 0.2
+    channel.ingest(_book_frame("0.49"))
+    clock.now += 0.4  # throttle passed, pending arrived 0.4 s ago
+    book = channel.live_book(ASSET)
+    assert book is not None and book["best_bid"] == 0.49
+
+
+def test_a_live_print_echoed_by_rest_is_not_counted_twice(channel):
+    from showme.engine.functions.misc import poly_detail as pdf
+
+    channel.ingest(_trade_frame("0.55", "7", "1700000900000"))  # live
+    channel.ingest(_trade_frame("0.55", "9", "1700000600000"))  # live, 5 min earlier, not echoed
+    live = channel.live_trades(MARKET_ID)
+    rest = [
+        {"price": 0.55, "size": 7.0, "side": "buy", "t": 1700000899000.0, "id": "0xabc", "source": "Data API"},  # same print, 1 s apart
+    ]
+    merged = pdf._merge_trades(live, rest)
+    sizes = sorted(r["size"] for r in merged)
+    assert sizes == [7.0, 9.0]  # the 7-unit print appears once; the 9-unit print is kept
+    assert [r["source"] for r in merged if r["size"] == 7.0] == ["Data API"]
+

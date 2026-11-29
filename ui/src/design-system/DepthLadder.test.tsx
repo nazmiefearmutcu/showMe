@@ -164,3 +164,28 @@ describe("DepthLadder", () => {
     expect(within(container).getByRole("table")).toBeTruthy();
   });
 });
+
+describe("DepthLadder review fixes", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("omits an unparseable as-of time instead of printing Invalid Date", () => {
+    const { container } = render(
+      <DepthLadder bids={BIDS} asks={ASKS} tickSize={0.01} asOf="not-a-time" />,
+    );
+    expect(container.textContent).not.toContain("Invalid Date");
+    expect(container.textContent).not.toContain("as of");
+  });
+
+  it("keeps rows with equal prices distinct (no duplicate-key collapse)", () => {
+    const { container } = render(
+      <DepthLadder
+        bids={[{ price: 0.48, size: 1 }, { price: 0.48, size: 2 }]}
+        asks={ASKS}
+        tickSize={0.01}
+      />,
+    );
+    expect(rowsOf(container, "bids")).toHaveLength(2);
+  });
+});

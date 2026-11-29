@@ -126,6 +126,9 @@ export function DepthLadder({
   }, [bids, asks, levels]);
 
   const hasLevels = model.bidRows.length > 0 || model.askRows.length > 0;
+  const asOfMs = asOf ? Date.parse(asOf) : Number.NaN;
+  // An unparseable timestamp is omitted rather than shown as "Invalid Date".
+  const asOfText = Number.isFinite(asOfMs) ? new Date(asOfMs).toLocaleTimeString() : null;
   const pct = (cum: number) =>
     model.deepest > 0 ? Math.max(1.5, Math.min(100, (cum / model.deepest) * 100)) : 0;
   const pick = (price: number, side: "bid" | "ask") => onPickPrice?.(price, side);
@@ -138,9 +141,9 @@ export function DepthLadder({
     );
   }
 
-  const renderRow = (lvl: CumulativeLevel, side: "bid" | "ask") => (
+  const renderRow = (lvl: CumulativeLevel, side: "bid" | "ask", index: number) => (
     <tr
-      key={`${side}-${lvl.price}`}
+      key={`${side}-${index}`}
       className={`depth-ladder__row depth-ladder__row--${side}`}
     >
       <td className="depth-ladder__price num">
@@ -183,7 +186,7 @@ export function DepthLadder({
       <table className="depth-ladder__table">
         <caption className="depth-ladder__caption">
           {source ? <span>{source}</span> : null}
-          {asOf ? <span> · as of {new Date(asOf).toLocaleTimeString()}</span> : null}
+          {asOfText ? <span> · as of {asOfText}</span> : null}
         </caption>
         <thead>
           <tr>
@@ -199,7 +202,7 @@ export function DepthLadder({
           </tr>
         </thead>
         <tbody className="depth-ladder__asks">
-          {[...model.askRows].reverse().map((lvl) => renderRow(lvl, "ask"))}
+          {[...model.askRows].reverse().map((lvl, i, all) => renderRow(lvl, "ask", all.length - 1 - i))}
         </tbody>
         <tbody>
           <tr className="depth-ladder__seam" title={seamTitle}>
@@ -214,7 +217,7 @@ export function DepthLadder({
           </tr>
         </tbody>
         <tbody className="depth-ladder__bids">
-          {model.bidRows.map((lvl) => renderRow(lvl, "bid"))}
+          {model.bidRows.map((lvl, i) => renderRow(lvl, "bid", i))}
         </tbody>
       </table>
     </section>

@@ -29,6 +29,11 @@ export const TAPE_MAX_ROWS = 500;
 /** Choices for the minimum-size filter (in quantity units). */
 export const TAPE_MIN_SIZE_OPTIONS: readonly number[] = [0, 1, 10, 100, 1000];
 
+/** Stable identity of a print for buffering: its id, else time, price and size. */
+function tradeIdentity(t: TapeTrade): string {
+  return t.id ?? `${t.t}|${t.price}|${t.size}|${t.side ?? ""}`;
+}
+
 /** Fixed row height in px; the windowing math depends on it. */
 const ROW_HEIGHT = 20;
 /** Extra rows rendered above and below the viewport. */
@@ -93,7 +98,15 @@ export function TradeTape({
   const pause = () => setFrozen((current) => current ?? trades);
   const resume = () => setFrozen(null);
   const source = frozen ?? trades;
-  const buffered = frozen ? Math.max(0, trades.length - frozen.length) : 0;
+  // Count prints that arrived after the snapshot by identity, not by length:
+  // the parent keeps a capped list, so its length stops growing at the cap.
+  const buffered = useMemo(() => {
+    if (!frozen) return 0;
+    const seen = new Set(frozen.map(tradeIdentity));
+    let n = 0;
+    for (const t of trades) if (!seen.has(tradeIdentity(t))) n++;
+    return n;
+  }, [frozen, trades]);
 
   const eligible = useMemo(
     () =>
@@ -142,7 +155,10 @@ export function TradeTape({
       data-testid={testId}
       aria-label={title ?? "Trade tape"}
       onMouseEnter={pause}
-      onMouseLeave={resume}
+      onMouseLeave={(e) => {
+        // Keyboard focus keeps the tape paused after the pointer leaves.
+        if (!e.currentTarget.contains(document.activeElement)) resume();
+      }}
       onFocus={pause}
       onBlur={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) resume();

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { TradeTape } from "./TradeTape";
 import type { TapeTrade } from "./depth";
 
@@ -195,5 +195,41 @@ describe("TradeTape: minimum size, pause, cap, windowing and source", () => {
   it("omits the Source column when no print carries a source", () => {
     render(<TradeTape trades={TRADES} />);
     expect(screen.queryByRole("columnheader", { name: "Source" })).toBeNull();
+  });
+});
+
+describe("TradeTape: review fixes", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("counts buffered prints by identity when the parent list is already at its cap", () => {
+    const window = (from: number) =>
+      Array.from({ length: 500 }, (_, i) => ({
+        t: T0 + (from + i) * 1000,
+        price: 100,
+        size: 1,
+        side: "buy" as const,
+        id: `p${from + i}`,
+      }));
+    const { rerender } = render(<TradeTape trades={window(0)} testId="tape" />);
+    fireEvent.mouseEnter(screen.getByTestId("tape"));
+    // Two new prints arrive and the oldest two fall off the capped list: the length stays 500.
+    rerender(<TradeTape trades={window(2)} testId="tape" />);
+    expect(screen.getByTestId("tape-paused").textContent).toContain("2 new");
+    fireEvent.mouseLeave(screen.getByTestId("tape"));
+    expect(screen.queryByTestId("tape-paused")).toBeNull();
+  });
+
+  it("stays paused after the pointer leaves while keyboard focus is inside the tape", () => {
+    render(<TradeTape trades={TRADES} testId="tape" showMinSizeControl />);
+    const section = screen.getByTestId("tape");
+    const select = screen.getByRole("combobox", { name: "Minimum trade size" });
+    fireEvent.mouseEnter(section);
+    act(() => select.focus());
+    fireEvent.mouseLeave(section);
+    expect(screen.getByTestId("tape-paused")).toBeTruthy();
+    act(() => select.blur());
+    expect(screen.queryByTestId("tape-paused")).toBeNull();
   });
 });

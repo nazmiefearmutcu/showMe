@@ -209,11 +209,37 @@ async def _book_snapshot(client: Any, token: str) -> tuple[dict[str, Any], str]:
     return await pd.fetch_book(client, token), "rest"
 
 
+# A live print and the same print returned by the Data API carry different ids
+# and timestamps that differ by about a second, so they are matched on
+# price, size and side within this window.
+_ECHO_WINDOW_MS = 2_000.0
+
+
+def _print_key(row: dict[str, Any]) -> tuple[Any, Any, Any]:
+    return (row.get("price"), row.get("size"), row.get("side"))
+
+
 def _merge_trades(live: list[dict[str, Any]], rest: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Live prints first, then REST rows; de-duplicated by id, newest first, capped."""
+    """Live prints plus REST rows, newest first, capped at TRADE_CAP.
+
+    A live print that the REST feed already returned (same price, size and
+    side within _ECHO_WINDOW_MS) is dropped so it is not counted twice in the
+    tape or in the pressure readout. Rows with the same id are de-duplicated.
+    """
+    rest_times: dict[tuple[Any, Any, Any], list[float]] = {}
+    for row in rest:
+        if row.get("t") is not None:
+            rest_times.setdefault(_print_key(row), []).append(float(row["t"]))
+
+    def echoes_rest(row: dict[str, Any]) -> bool:
+        t = row.get("t")
+        if t is None:
+            return False
+        return any(abs(float(t) - u) <= _ECHO_WINDOW_MS for u in rest_times.get(_print_key(row), ()))
+
     seen: set[str] = set()
     merged: list[dict[str, Any]] = []
-    for row in [*live, *rest]:
+    for row in [*rest, *(r for r in live if not echoes_rest(r))]:
         key = str(row.get("id")) if row.get("id") else f"{row.get('t')}:{row.get('price')}:{row.get('size')}"
         if key in seen:
             continue

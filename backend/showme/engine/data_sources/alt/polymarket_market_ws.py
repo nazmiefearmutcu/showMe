@@ -87,7 +87,8 @@ class MarketChannel:
         self._assets: set[str] = set()
         self._books: dict[str, dict[str, Any]] = {}
         self._books_at: dict[str, float] = {}
-        self._pending: dict[str, dict[str, Any]] = {}
+        self._last_commit: dict[str, float] = {}
+        self._pending: dict[str, tuple[dict[str, Any], float]] = {}
         self._trades: dict[str, dict[str, dict[str, Any]]] = {}
         self._task: asyncio.Task[None] | None = None
         self._socket: Any = None
@@ -106,15 +107,18 @@ class MarketChannel:
 
     def _offer_book(self, asset: str, book: dict[str, Any]) -> None:
         now = self._clock()
-        last = self._books_at.get(asset)
+        last = self._last_commit.get(asset)
         if last is None or now - last >= THROTTLE_SECONDS:
-            self._commit(asset, book, now)
+            self._commit(asset, book, data_at=now, now=now)
         else:
-            self._pending[asset] = book
+            # Keep the arrival time with the pending snapshot: freshness is the
+            # age of the data, not the moment a read happened to commit it.
+            self._pending[asset] = (book, now)
 
-    def _commit(self, asset: str, book: dict[str, Any], now: float) -> None:
+    def _commit(self, asset: str, book: dict[str, Any], *, data_at: float, now: float) -> None:
         self._books[asset] = book
-        self._books_at[asset] = now
+        self._books_at[asset] = data_at
+        self._last_commit[asset] = now
         self._pending.pop(asset, None)
 
     def _add_trade(self, market: str, trade: dict[str, Any]) -> None:
@@ -129,9 +133,10 @@ class MarketChannel:
         now = self._clock()
         pending = self._pending.get(asset)
         if pending is not None:
-            at = self._books_at.get(asset)
-            if at is None or now - at >= THROTTLE_SECONDS:
-                self._commit(asset, pending, now)
+            last = self._last_commit.get(asset)
+            if last is None or now - last >= THROTTLE_SECONDS:
+                book, arrived = pending
+                self._commit(asset, book, data_at=arrived, now=now)
         at = self._books_at.get(asset)
         if at is None or now - at > max_age:
             return None
