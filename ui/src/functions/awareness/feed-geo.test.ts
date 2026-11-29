@@ -4,6 +4,7 @@ import {
   coveragePct,
   geoKeyLabel,
   geoSummary,
+  pointKey,
   resolveCountry,
   rowMatchesGeo,
   rowPlacement,
@@ -79,6 +80,29 @@ describe("geoSummary", () => {
     const geo = geoSummary(rows);
     expect(geo.countries.map((c) => c.iso2)).toEqual(["JP"]);
     expect(geo.located).toBe(1);
+  });
+
+  it("never places a location named like an ambiguous state or city as the country", () => {
+    const geo = geoSummary([
+      row({ id: "atl", entities: [{ type: "location", id: "Georgia", name: "Georgia" }] }),
+      row({ id: "cty", entities: [{ type: "location", id: "loc-atl", name: "Georgia" }] }),
+    ]);
+    expect(geo.countries).toEqual([]);
+    expect(geo.located).toBe(0);
+  });
+
+  it("still places Georgia when the entity is typed as a country or the ISO code is given", () => {
+    const typed = geoSummary([
+      row({ id: "c1", entities: [{ type: "country", id: "GE", name: "Georgia" }] }),
+    ]);
+    expect(typed.countries.map((c) => c.iso2)).toEqual(["GE"]);
+    const code = geoSummary([row({ id: "c2", countries: ["GE"] })]);
+    expect(code.countries.map((c) => c.iso2)).toEqual(["GE"]);
+  });
+
+  it("keys a coordinate cell the same on either side of zero", () => {
+    expect(pointKey(-0.04, 10)).toBe(pointKey(0.04, 10));
+    expect(pointKey(-0.04, 10)).toBe("0.0,10.0");
   });
 
   it("places coordinate-only stories as points and counts them as located", () => {

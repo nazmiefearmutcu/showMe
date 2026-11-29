@@ -19,6 +19,13 @@ const KIND_LABEL: Record<NewsSignal["kind"], string> = {
 /** Evidence headlines listed under each signal; the rest are counted, not listed. */
 const EVIDENCE_SHOWN = 3;
 
+/** The story's own http(s) link, or null. Other schemes are never offered as a link. */
+function sourceHref(url: string | null | undefined): string | null {
+  if (typeof url !== "string") return null;
+  const t = url.trim();
+  return /^https?:\/\//i.test(t) ? t : null;
+}
+
 export interface SignalListProps {
   signals: NewsSignal[];
   meta: SignalsMeta | undefined;
@@ -94,6 +101,18 @@ export function SignalList({ signals, meta, rows, onOpen, loadedCount }: SignalL
                         >
                           {r.title}
                         </button>
+                        {sourceHref(r.url) ? (
+                          <a
+                            className="aw-link aw-mono"
+                            href={sourceHref(r.url) ?? undefined}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label={`Source for ${r.title ?? "story"} (opens in a new tab)`}
+                          >
+                            {" "}
+                            source ↗
+                          </a>
+                        ) : null}
                       </li>
                     ))}
                     {moreInView > 0 || notInView > 0 ? (

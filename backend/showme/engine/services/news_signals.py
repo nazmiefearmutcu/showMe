@@ -10,7 +10,10 @@ Methodology (also returned to the UI as ``METHODOLOGY``):
   (``recent``) and in the 60 minutes before that (``prior``). ``rising`` when recent >
   prior, ``falling`` when recent < prior, ``stable`` when equal. A story with no items in
   either window has no velocity entry at all, not a zero.
-* Triangulation: a story reported by ``TRIANGULATION_MIN_SOURCES`` or more publishers.
+* Triangulation: a story reported by ``TRIANGULATION_MIN_SOURCES`` or more distinct
+  publishers among its wire items in the last two hours. When the wire does not show the
+  story, the signal falls back to the collapsed report count (``story_size``), which can
+  include several reports from one publisher, and the label says so.
 * Keyword spike: a title term that appears in at least ``KEYWORD_SPIKE_MIN_STORIES``
   distinct stories in the last 60 minutes and at least twice as often as in the prior
   60 minutes.
@@ -34,7 +37,8 @@ MAX_SIGNALS = 8
 
 METHODOLOGY = (
     "Velocity compares a story's wire items in the last 60 minutes with the 60 minutes before. "
-    "Triangulation counts a story at 3 or more publishers. A keyword spike is a title term "
+    "Triangulation counts a story at 3 or more distinct publishers in the wire's last 2 hours; "
+    "without wire evidence it uses the collapsed report count and says so. A keyword spike is a title term "
     "in 3 or more stories within 60 minutes, at least twice its prior-hour count. "
     "Only sourced Awareness rows are counted; no model or estimate is used."
 )
@@ -127,6 +131,52 @@ def story_velocity(items: Iterable[dict[str, Any]], now: datetime) -> dict[str, 
     }
 
 
+def _publisher_key(item: dict[str, Any]) -> str | None:
+    for field in ("publisher_id", "publisher_name", "publisher"):
+        value = item.get(field)
+        if isinstance(value, str) and value.strip():
+            return value.strip().lower()
+    return None
+
+
+def story_publishers(items: Iterable[dict[str, Any]], now: datetime) -> dict[str, int]:
+    """Per story id: the number of distinct publishers among its wire items in the last two hours.
+
+    Only items inside the velocity windows count, and only items that name a publisher, so a
+    story is never credited with a publisher the wire did not show.
+    """
+    seen: dict[str, set[str]] = {}
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        story_id = item.get("story_id")
+        published = parse_utc(item.get("published_at"))
+        publisher = _publisher_key(item)
+        if not story_id or published is None or publisher is None:
+            continue
+        if _bucket((now - published).total_seconds() / 60.0) is None:
+            continue
+        seen.setdefault(str(story_id), set()).add(publisher)
+    return {story_id: len(names) for story_id, names in seen.items()}
+
+
+def _count(value: Any) -> int:
+    """A report count from the provider: a non-numeric or boolean value counts as one report."""
+    if isinstance(value, bool):
+        return 1
+    try:
+        return max(1, int(value or 1))
+    except (TypeError, ValueError):
+        return 1
+
+
+def _link(url: Any) -> str | None:
+    """A story's own http(s) link, or None. Anything else is not offered as a link."""
+    if isinstance(url, str) and url.strip().lower().startswith(("http://", "https://")):
+        return url.strip()
+    return None
+
+
 def _terms(title: str | None) -> set[str]:
     if not title:
         return set()
@@ -137,17 +187,24 @@ def detect_signals(
     rows: list[dict[str, Any]],
     velocity: dict[str, dict[str, Any]],
     now: datetime,
+    publishers: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
-    """Ranked cross-story signals over the rows a pane shows. Each carries its evidence ids."""
+    """Ranked cross-story signals over the rows a pane shows. Each carries its evidence ids and links.
+
+    ``publishers`` is the per-story distinct publisher count from the wire (see story_publishers),
+    or None when the wire is unavailable or partial; triangulation then uses the report count.
+    """
     signals: list[dict[str, Any]] = []
     by_story: dict[str, dict[str, Any]] = {}
     for row in rows:
         sid = row.get("story_id") or row.get("id")
         if sid and str(sid) not in by_story:
             by_story[str(sid)] = row
+    url_of = {str(r.get("id")): r.get("url") for r in by_story.values() if r.get("id")}
 
     for sid, row in by_story.items():
         vel = velocity.get(sid)
+        row_link = _link(row.get("url"))
         if vel and vel["trend"] == "rising" and vel["recent"] >= VELOCITY_SPIKE_MIN_ITEMS:
             signals.append(
                 {
@@ -156,19 +213,27 @@ def detect_signals(
                     "label": f"{vel['recent']} items in the last hour (was {vel['prior']})",
                     "title": row.get("title"),
                     "evidence": [row.get("id")],
+                    "evidence_links": [row_link] if row_link else [],
                     "story_id": sid,
                     "published_at": row.get("published_at"),
                 }
             )
-        sources = int(row.get("story_size") or 1)
+        wire_publishers = (publishers or {}).get(sid)
+        if wire_publishers is not None:
+            sources = wire_publishers
+            label = f"Same story from {sources} publishers in the last 2 hours"
+        else:
+            sources = _count(row.get("story_size"))
+            label = f"Same story in {sources} reports (publisher count not known)"
         if sources >= TRIANGULATION_MIN_SOURCES:
             signals.append(
                 {
                     "kind": "triangulation",
                     "severity": sources * 5,
-                    "label": f"Same story at {sources} sources",
+                    "label": label,
                     "title": row.get("title"),
                     "evidence": [row.get("id")],
+                    "evidence_links": [row_link] if row_link else [],
                     "story_id": sid,
                     "published_at": row.get("published_at"),
                 }
@@ -200,6 +265,9 @@ def detect_signals(
                     "label": f"'{term}' in {recent_n} stories in the last hour (was {prior_n})",
                     "title": term,
                     "evidence": sorted(ids),
+                    "evidence_links": [
+                        link for link in (_link(url_of.get(i)) for i in sorted(ids)) if link
+                    ],
                     "story_id": None,
                     "published_at": latest.get(term),
                 }

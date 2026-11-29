@@ -92,4 +92,32 @@ describe("SignalList evidence", () => {
     expect(screen.getByText("2 evidence stories not in this view.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Open story" })).toBeNull();
   });
+
+  it("links each visible evidence story to its own http(s) source only", () => {
+    const signal: NewsSignal = {
+      kind: "triangulation",
+      severity: 15,
+      label: "Same story from 3 publishers in the last 2 hours",
+      title: "Chip rules",
+      evidence: ["a", "b"],
+      story_id: null,
+      published_at: null,
+    };
+    const web = { ...row("a", "Alpha"), url: "https://news.example.com/alpha" } as NewsRow;
+    const unsafe = { ...row("b", "Beta"), url: "javascript:alert(1)" } as NewsRow;
+    render(
+      <SignalList
+        signals={[signal]}
+        meta={meta}
+        rows={[web, unsafe]}
+        onOpen={() => undefined}
+        loadedCount={2}
+      />,
+    );
+    const link = screen.getByRole("link", { name: /Source for Alpha/ });
+    expect(link).toHaveAttribute("href", "https://news.example.com/alpha");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    expect(screen.queryByRole("link", { name: /Source for Beta/ })).toBeNull();
+  });
 });

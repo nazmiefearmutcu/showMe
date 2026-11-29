@@ -26,6 +26,7 @@ from showme.engine.data_sources.awareness.mapping import news_row
 from showme.engine.services.news_signals import (
     METHODOLOGY,
     detect_signals,
+    story_publishers,
     story_velocity,
     wire_covers_prior_hour,
 )
@@ -350,5 +351,5 @@ def apply_velocity(
         "as_of": clock.isoformat(),
         "methodology": METHODOLOGY,
         "wire_items": len(items),
-        "signals": detect_signals(rows, velocity, clock),
+        "signals": detect_signals(rows, velocity, clock, story_publishers(items, clock)),
     }

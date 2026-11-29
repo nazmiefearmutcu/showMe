@@ -19,7 +19,12 @@ export const GEO_POINT_PREFIX = "pt:";
 
 /** Coordinate cell key at one decimal place (about 11 km), the same key the map uses. */
 export function pointKey(lat: number, lon: number): string {
-  return `${lat.toFixed(1)},${lon.toFixed(1)}`;
+  // toFixed keeps the sign of values that round to zero ("-0.0"); one cell must have one key.
+  const cell = (v: number) => {
+    const s = v.toFixed(1);
+    return s === "-0.0" ? "0.0" : s;
+  };
+  return `${cell(lat)},${cell(lon)}`;
 }
 
 export interface GeoCountry {
@@ -107,6 +112,13 @@ export function rowPoint(row: NewsRow): { lat: number; lon: number } | null {
   return lat !== null && lon !== null ? { lat, lon } : null;
 }
 
+/**
+ * Place names that are also a US state or a city, so a location entity with one of these names
+ * is NOT placed as the country. "Georgia" in an Atlanta story must not become a dot in the
+ * Caucasus. A country-typed entity or an ISO code still places the row.
+ */
+const AMBIGUOUS_PLACE_NAMES = new Set(["georgia", "congo"]);
+
 /** Countries a row places in, de-duplicated, by ISO2 key. */
 export function rowCountries(row: NewsRow): Country[] {
   const found = new Map<string, Country>();
@@ -114,11 +126,19 @@ export function rowCountries(row: NewsRow): Country[] {
     const c = resolveCountry(raw);
     if (c?.iso2 && !found.has(c.iso2)) found.set(c.iso2, c);
   };
+  const takeLocation = (raw: string | null | undefined) => {
+    if (typeof raw === "string" && AMBIGUOUS_PLACE_NAMES.has(raw.trim().toLowerCase())) return;
+    take(raw);
+  };
   for (const code of row.countries ?? []) take(code);
   for (const e of row.entities ?? []) {
-    if (LOCATION_ENTITY_TYPES.has((e.type ?? "").toLowerCase())) {
+    const type = (e.type ?? "").toLowerCase();
+    if (type === "country") {
       take(e.id);
       take(e.name ?? null);
+    } else if (LOCATION_ENTITY_TYPES.has(type)) {
+      takeLocation(e.id);
+      takeLocation(e.name ?? null);
     }
   }
   return [...found.values()];
