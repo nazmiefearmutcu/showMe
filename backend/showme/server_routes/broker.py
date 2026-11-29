@@ -17,6 +17,21 @@ from showme.trading_safety.limits import load_limits
 from . import AppDeps
 from . import broker_safety
 from ._models import OrderRequest
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class OrderPreviewRequest(BaseModel):
+    """Body for POST /api/broker/order-preview. Read-only: nothing is placed."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    broker: str | None = None
+    symbol: str = Field(min_length=1, max_length=24)
+    side: str = "buy"
+    quantity: float = Field(gt=0)
+    order_type: str = "market"
+    limit_price: float | None = Field(default=None, gt=0)
+    product_type: str = "delivery"
 
 LOG = logging.getLogger("showme.server.broker")
 
@@ -333,6 +348,100 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         return {"broker": broker.name, "order": order.to_dict()}
+
+    @router.post("/api/broker/order-preview")
+    async def broker_order_preview(payload: OrderPreviewRequest) -> dict[str, Any]:
+        """Read-only equity order preview: product types, lot size, margin.
+
+        Every figure traces to the broker's own account or asset record, or to
+        the local Reg-T model (labelled). Missing data is returned as null with
+        a note; the route never fabricates a price.
+        """
+        from showme.brokers import get_broker
+        from showme.brokers.alpaca import AlpacaPaperBroker
+        from showme.brokers.equity_order import (
+            normalise_product_type,
+            preview_equity_order,
+            reg_t_initial_margin,
+            supported_product_types,
+            valid_equity_symbol,
+        )
+
+        try:
+            broker = get_broker(payload.broker)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        try:
+            product_type = normalise_product_type(payload.product_type)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        symbol = payload.symbol.strip().upper()
+        if not valid_equity_symbol(symbol):
+            raise HTTPException(status_code=400, detail=f"invalid equity symbol '{payload.symbol}'")
+        side = str(payload.side).strip().lower()
+        if side not in ("buy", "sell"):
+            raise HTTPException(status_code=400, detail="side must be 'buy' or 'sell'")
+        if not isinstance(broker, AlpacaPaperBroker):
+            return {
+                "broker": broker.name,
+                "symbol": symbol,
+                "supported": False,
+                "reason": "equity product types, lot size and margin preview are implemented for Alpaca accounts only",
+            }
+
+        account: dict[str, Any] | None = None
+        account_error: str | None = None
+        try:
+            account = await broker.account()
+        except Exception as exc:  # noqa: BLE001 — preview degrades, never 502s
+            account_error = str(exc)
+        meta: dict[str, Any] = {}
+        meta_error: str | None = None
+        try:
+            meta = await broker.instrument_meta(symbol)
+        except Exception as exc:  # noqa: BLE001
+            meta_error = str(exc)
+
+        price = payload.limit_price
+        price_source = "limit price" if price is not None else None
+        if price is None:
+            price = await _paper_market_hint(symbol)
+            if price is not None:
+                price_source = "live quote (showme quote feed)"
+        model_margin = reg_t_initial_margin(payload.quantity, price, side)
+        preview = preview_equity_order(
+            quantity=payload.quantity,
+            price=price,
+            product_type=product_type,
+            account=account,
+            lot_size=meta.get("lot_size"),
+            min_order_size=meta.get("min_order_size"),
+            model_initial_margin=model_margin,
+        )
+        types = supported_product_types(account)
+        notes = list(preview.pop("notes"))
+        if account_error:
+            notes.append(f"account unavailable: {account_error}")
+        if meta_error:
+            notes.append(f"instrument record unavailable: {meta_error}")
+        if product_type not in types["supported"]:
+            notes.append(f"product type '{product_type}' is not offered by this account")
+        return {
+            "broker": broker.name,
+            "symbol": symbol,
+            "supported": True,
+            "side": side,
+            "product_type": product_type,
+            "product_types": types,
+            "price_source": price_source,
+            "lot": {
+                "lot_size": meta.get("lot_size"),
+                "min_order_size": meta.get("min_order_size"),
+                "source": meta.get("source") if meta else None,
+            },
+            "preview": {**preview, "notes": notes},
+            "account_source": "alpaca GET /v2/account" if account is not None else None,
+        }
 
     @router.delete("/api/broker/orders/{order_id}")
     async def broker_cancel_order(order_id: str, name: str | None = None) -> dict[str, Any]:

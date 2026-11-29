@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 from typing import Any
 from collections.abc import Awaitable, Callable, Sequence
+from urllib.parse import quote
 
 from .base import (
     BaseBroker,
@@ -200,6 +201,32 @@ class AlpacaPaperBroker(BaseBroker):
             "currency": data.get("currency", "USD"),
             "status": data.get("status", "ACTIVE"),
             "raw": data,
+        }
+
+    async def instrument_meta(self, symbol: str) -> dict[str, Any]:
+        """Instrument increments from Alpaca's asset record (``GET /v2/assets``).
+
+        Returns ``lot_size`` (``min_trade_increment``) and ``min_order_size``
+        exactly as the broker reports them; a field the broker omits is ``None``.
+        """
+        data = await self._call("GET", f"/v2/assets/{quote(symbol.strip().upper(), safe='')}")
+        if not isinstance(data, dict):
+            raise BrokerError("alpaca asset lookup returned no record")
+
+        def _num(key: str) -> float | None:
+            try:
+                value = float(data.get(key))
+            except (TypeError, ValueError):
+                return None
+            return value if value > 0 else None
+
+        return {
+            "symbol": str(data.get("symbol") or symbol).upper(),
+            "tradable": bool(data.get("tradable")) if "tradable" in data else None,
+            "fractionable": bool(data.get("fractionable")) if "fractionable" in data else None,
+            "lot_size": _num("min_trade_increment"),
+            "min_order_size": _num("min_order_size"),
+            "source": "alpaca GET /v2/assets",
         }
 
     async def list_positions(self) -> list[Position]:
