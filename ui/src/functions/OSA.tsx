@@ -37,6 +37,7 @@ import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./functio
 import { usePersistentNumber, usePersistentString } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 import { OsaRibbon } from "./OSA-ribbon";
+import { CoveredCallPanel } from "./OSA-covered-call";
 import {
   buildTemplateLegs,
   deleteStrategy,
@@ -882,7 +883,13 @@ export function OSAPane({ code }: FunctionPaneProps) {
             </FunctionControlGroup>
           }
         />
-        <PaneBody>{body}</PaneBody>
+        <PaneBody>
+          {body}
+          <CoveredCallPanel
+            spot={isOk ? num(payload?.spot) : null}
+            sourceNote={`Arithmetic on the inputs below. Stock price defaults to the chain spot${spotSource ? ` (${spotSource})` : ""}; premium is yours, not a quote.`}
+          />
+        </PaneBody>
         <PaneFooter>
           <StatusSection label="sources" value={data?.sources?.join(", ") || "—"} />
           <StatusDivider />

@@ -59,6 +59,7 @@ import { Segmented } from "@/viz";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 import { PersistentSurfaceView } from "./surface/PersistentSurfaceView";
+import { SabrFitPanel } from "./surface/SabrFitPanel";
 import {
   buildSurface,
   DTE_RANGE_IDS,
@@ -689,6 +690,12 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
                   </div>
                 )}
               </section>
+
+              {kind === "sabr" ? (
+                <section aria-label="SABR calibration">
+                  <SabrFitPanel fits={analytics?.sabr ?? []} asOf={payload.as_of ?? null} />
+                </section>
+              ) : null}
 
               {/* Secondary table: real per-side smile for the active expiry. */}
               {smileRows.length > 0 ? (
