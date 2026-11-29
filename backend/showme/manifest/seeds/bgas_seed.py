@@ -75,6 +75,17 @@ def bgas() -> FunctionManifest:
                 description="Bar interval. BGAS serves daily bars only.",
                 options=["1d"],
             ),
+            InputSpec(
+                name="view",
+                label="View",
+                control=ControlKind.SELECT,
+                required=False,
+                description=(
+                    "spot: the Henry Hub spot quote and history (default). basis: NG=F "
+                    "minus EIA Henry Hub spot; needs EIA_API_KEY."
+                ),
+                options=["spot", "basis"],
+            ),
         ],
         defaults={
             "contract": "NG=F",

@@ -157,6 +157,18 @@ def _indicator_label(indicator: str) -> tuple[str, str]:
     return _INDICATORS.get(indicator, (indicator, "value"))
 
 
+_YIELD_TIMEOUT_S = 12.0
+_YIELD_VIEW = "yield"
+_YIELD_SOURCE = (
+    "SURF policy path: Yahoo ZQ and SR1 futures (keyless); implied rate = 100 minus price"
+)
+YIELD_FORMULA = (
+    "implied move (bp) = (forecast yield - current yield) x 100. Current yield = the front "
+    "policy-futures contract's implied rate; forecast yield = each maturity's implied rate. "
+    "All rates come from the same latest settlement date."
+)
+
+
 @FunctionRegistry.register
 class ECFCFunction(BaseFunction):
     code = "ECFC"
@@ -166,6 +178,24 @@ class ECFCFunction(BaseFunction):
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
         raw_country = str(params.get("country") or "USA").strip().upper()
         country = _normalize_country(raw_country)
+        if str(params.get("view") or "").strip().lower() == _YIELD_VIEW:
+            # The yield view is its own request: the policy-futures ladder only, so the IMF
+            # table's latency is not paid by the yield tab and the other way round.
+            block = await self._yield_forecast(country)
+            return FunctionResult(
+                code=self.code,
+                instrument=None,
+                data={
+                    "country": country,
+                    "view": _YIELD_VIEW,
+                    "status": block["status"],
+                    "rows": [],
+                    "cards": [],
+                    "yield_forecast": block,
+                },
+                sources=["yfinance"] if block["status"] == "ok" else [],
+                warnings=[] if block["status"] == "ok" else [str(block.get("reason") or "")],
+            )
         indicators = params.get("indicators") or list(_DEFAULT_INDICATORS)
         if isinstance(indicators, str):
             indicators = [s.strip() for s in indicators.split(",") if s.strip()]
@@ -331,6 +361,83 @@ class ECFCFunction(BaseFunction):
                 "data_state": "live",
             },
         )
+
+    async def _yield_forecast(self, country: str) -> dict[str, Any]:
+        """Implied yield move (bp) per maturity, or an explicit "no forecast source".
+
+        Only the US has a keyless forecast source here: the SURF policy-futures ladder
+        (Yahoo ZQ and SR1 contracts). Its settlements are read through SURF's own
+        policy-path computation, so the numbers match the SURF pane. Every other country
+        gets one "no forecast source" row; nothing is estimated for it.
+        """
+        if country != "USA":
+            return {
+                "status": "no_forecast_source",
+                "source": None,
+                "formula": YIELD_FORMULA,
+                "as_of": None,
+                "base_maturity": None,
+                "reason": "no keyless yield-forecast source for this country",
+                "rows": [
+                    {
+                        "country": country,
+                        "maturity": None,
+                        "current_yield": None,
+                        "forecast_yield": None,
+                        "implied_move_bp": None,
+                        "status": "no_forecast_source",
+                        "reason": (
+                            "No keyless yield-forecast source for this country. The "
+                            "policy-futures ladder covers the US only."
+                        ),
+                    }
+                ],
+            }
+        from showme.engine.functions.misc.surf import SURFFunction
+
+        result = await SURFFunction(self.deps)._policy_path({}, _YIELD_TIMEOUT_S)
+        ladder = result.data or {}
+        latest = ladder.get("latest_implied") or {}
+        base = ladder.get("implied_move_base")
+        current = latest.get(base) if base else None
+        if ladder.get("status") != "ok" or current is None:
+            return {
+                "status": "provider_unavailable",
+                "source": _YIELD_SOURCE,
+                "formula": YIELD_FORMULA,
+                "as_of": ladder.get("as_of"),
+                "base_maturity": base,
+                "reason": str(
+                    ladder.get("reason") or "no policy futures settlements were returned"
+                ),
+                "rows": [],
+            }
+        rows: list[dict[str, Any]] = []
+        for maturity, rate in latest.items():
+            if rate is None:
+                # A contract with no settlement is a gap, never a zero move.
+                continue
+            move = round((float(rate) - float(current)) * 100.0, 2)
+            rows.append(
+                {
+                    "country": country,
+                    "maturity": maturity,
+                    "current_yield": round(float(current), 4),
+                    "forecast_yield": round(float(rate), 4),
+                    "implied_move_bp": move,
+                    "status": "ok",
+                    "reason": None,
+                }
+            )
+        return {
+            "status": "ok" if rows else "provider_unavailable",
+            "source": _YIELD_SOURCE,
+            "formula": YIELD_FORMULA,
+            "as_of": ladder.get("as_of"),
+            "base_maturity": base,
+            "reason": None if rows else "no contract had a settlement",
+            "rows": rows,
+        }
 
     async def _client(self) -> Any:
         """Resolve an httpx-like async client (shared keyless pool).

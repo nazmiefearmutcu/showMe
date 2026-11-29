@@ -26,6 +26,7 @@ import {
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
 import { useUtcStamp } from "@/lib/useUtcStamp";
+import { openFunctionTarget } from "@/lib/palette-actions";
 import { maxOf, minOf } from "@/lib/maxOf";
 import { formatPercent, formatNumber, formatMissing } from "@/lib/format";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
@@ -96,6 +97,34 @@ const REGIONS = [
 ] as const;
 type RegionId = (typeof REGIONS)[number]["value"];
 const REGION_IDS = REGIONS.map((r) => r.value) as RegionId[];
+
+/**
+ * Currency picker: each currency maps to its central bank's row in the BIS CBPOL
+ * matrix (the BIS `country_code`). USD also has a keyless explorer series, the FRED
+ * effective federal funds rate (DFF, Fed H.15), which ECST plots.
+ */
+const CURRENCIES = [
+  { value: "all", label: "All" },
+  { value: "USD", label: "USD" },
+  { value: "EUR", label: "EUR" },
+  { value: "GBP", label: "GBP" },
+  { value: "JPY", label: "JPY" },
+  { value: "TRY", label: "TRY" },
+] as const;
+type CurrencyId = (typeof CURRENCIES)[number]["value"];
+const CURRENCY_IDS = CURRENCIES.map((c) => c.value) as CurrencyId[];
+const CURRENCY_CENTRAL_BANK: Record<
+  Exclude<CurrencyId, "all">,
+  { countryCode: string; explorerSeries?: string }
+> = {
+  USD: { countryCode: "US", explorerSeries: "DFF" },
+  EUR: { countryCode: "EU" },
+  GBP: { countryCode: "GB" },
+  JPY: { countryCode: "JP" },
+  TRY: { countryCode: "TR" },
+};
+// WIRP (FedWatch meeting probabilities) covers the Federal Reserve only.
+const WIRP_CURRENCY: CurrencyId = "USD";
 
 const COLS: DataGridColumn<BTMMRow>[] = [
   {
@@ -278,6 +307,11 @@ export function BTMMPane({ code }: FunctionPaneProps) {
     REGION_IDS,
     "all",
   );
+  const [currency, setCurrency] = usePersistentOption<CurrencyId>(
+    "showme.btmm-ccy",
+    CURRENCY_IDS,
+    "all",
+  );
 
   const { state, data, error, refetch } = useFunction<BTMMPayload>({
     code,
@@ -289,7 +323,16 @@ export function BTMMPane({ code }: FunctionPaneProps) {
   const rows = useMemo(() => filterRows(rawRows, search), [rawRows, search]);
   const summary = payload.summary;
   const largestMove = summary?.largest_last_move;
-  const chartRow = rows[0] ?? rawRows[0];
+  // The currency picker opens that central bank's row in the chart; "all" keeps the
+  // first row of the filtered list.
+  // A picked currency never falls back to another bank's row: when it is absent from the
+  // universe the strip says so and the chart stays empty.
+  const selectedRow =
+    currency === "all"
+      ? undefined
+      : rawRows.find((r) => rowMatchesCurrency(r, currency));
+  const chartRow =
+    currency === "all" ? (rows[0] ?? rawRows[0]) : selectedRow;
   // Wall-clock when the UI last polled (sticky to `data` so it doesn't
   // tick every render). Replaces the old single stamp.
   const utcStamp = useUtcStamp(data);
@@ -404,6 +447,22 @@ export function BTMMPane({ code }: FunctionPaneProps) {
               }}
               disabled={state === "loading"}
             />
+            <SegmentedControl
+              label="CCY"
+              value={currency}
+              options={CURRENCIES}
+              title="Open the central bank for a currency"
+              onChange={(next) => {
+                setCurrency(next);
+                // The picked bank must be in view: widen the filters to the full universe.
+                if (next !== "all") {
+                  setCountry("ALL");
+                  setRegion("all");
+                  setSearch("");
+                }
+              }}
+              disabled={state === "loading"}
+            />
           </FunctionControlGroup>
         </div>
         <PaneBody
@@ -454,6 +513,7 @@ export function BTMMPane({ code }: FunctionPaneProps) {
                 largestMove={largestMove}
                 stamp={utcStamp}
               />
+              <CentralBankStrip currency={currency} row={chartRow} />
               <PolicyRateHistory row={chartRow} />
               <DataGrid
                 columns={COLS}
@@ -800,6 +860,67 @@ function movePill(move: BTMMRow["last_move"]): ReactNode {
     </Pill>
   );
 }
+
+/** True when a BIS row is the central bank of the given currency. */
+function rowMatchesCurrency(row: BTMMRow, ccy: Exclude<CurrencyId, "all">): boolean {
+  if (row.currency && row.currency.toUpperCase() === ccy) return true;
+  const code = (row.country_code ?? row.bis_ref_area ?? "").toUpperCase();
+  return code === CURRENCY_CENTRAL_BANK[ccy].countryCode;
+}
+
+/** The central bank behind the selected currency: its BIS series and any explorer series. */
+function CentralBankStrip({ currency, row }: { currency: CurrencyId; row?: BTMMRow }) {
+  if (currency === "all") return null;
+  if (!row) {
+    return (
+      <div role="note" data-testid="btmm-ccy-missing" style={ccyStripStyle}>
+        <span className="u-text-secondary">
+          {currency} has no central bank in the BIS CBPOL feed for this view, so no
+          rate is shown for it.
+        </span>
+      </div>
+    );
+  }
+  const explorer = CURRENCY_CENTRAL_BANK[currency].explorerSeries;
+  return (
+    <div
+      role="group"
+      aria-label="Central bank for the selected currency"
+      data-testid="btmm-ccy-strip"
+      style={ccyStripStyle}
+    >
+      <span>
+        <strong>{row.central_bank ?? row.country ?? "—"}</strong>{" "}
+        <span className="u-text-secondary">
+          · {currency} · policy rate from BIS CBPOL
+          {explorer ? ` · FRED ${explorer} (Fed H.15) is plotted in ECST` : ""}
+        </span>
+      </span>
+      {currency === WIRP_CURRENCY ? (
+        <button
+          type="button"
+          className="btn"
+          data-testid="btmm-wirp-link"
+          onClick={() => openFunctionTarget("WIRP")}
+          title="Open the WIRP pane: FedWatch meeting probabilities"
+        >
+          Meeting probabilities (WIRP)
+        </button>
+      ) : (
+        <span className="u-text-secondary">WIRP covers the Federal Reserve only</span>
+      )}
+    </div>
+  );
+}
+
+const ccyStripStyle: CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  flexWrap: "wrap",
+  gap: 8,
+  fontSize: "var(--font-size-sm)",
+};
 
 function regionLabel(region: RegionId): string {
   return REGIONS.find((item) => item.value === region)?.label ?? region;
