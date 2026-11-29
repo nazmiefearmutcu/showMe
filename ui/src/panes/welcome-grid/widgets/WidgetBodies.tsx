@@ -12,6 +12,7 @@ import { CryptoTopTile } from "./CryptoTopTile";
 import { PredictionStripTile } from "./PredictionTiles";
 import { VideoStreamTile } from "./VideoStreamTile";
 import { ScraperTile } from "./ScraperTile";
+import { ApprovalQueueTile, KillSwitchTile, WorkingOrdersTile } from "./TradeDeskTiles";
 
 export function renderHomeWidget(kind: string): ReactNode | undefined {
   switch (kind) {
@@ -43,6 +44,12 @@ export function renderHomeWidget(kind: string): ReactNode | undefined {
       return <VideoStreamTile />;
     case "web-scraper":
       return <ScraperTile />;
+    case "approval-queue":
+      return <ApprovalQueueTile />;
+    case "working-orders":
+      return <WorkingOrdersTile />;
+    case "kill-switch":
+      return <KillSwitchTile />;
     default:
       return undefined;
   }

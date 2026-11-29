@@ -87,7 +87,10 @@ export interface LatencyRow {
 
 /** A credential record as returned by `GET /api/exchange/credentials`. */
 export interface CredentialRecord {
-  credential_id: string;
+  /** The backend record id (CredentialRecord.to_dict emits `id`). */
+  id?: string;
+  /** Alias accepted for callers that already name it this way. */
+  credential_id?: string;
   exchange_id: string;
   account_label: string;
 }
@@ -106,14 +109,20 @@ export function accountsFromCredentials(
   records: CredentialRecord[] | null | undefined,
 ): AccountRef[] {
   const out: AccountRef[] = [{ name: PAPER_ACCOUNT, label: PAPER_ACCOUNT, kind: "paper" }];
+  // The backend names the id `id`; a record without one cannot be routed, so it is skipped
+  // rather than listed as "exchange:undefined".
   const creds = (records ?? [])
-    .map((r) => {
+    .flatMap((r) => {
+      const id = r.id ?? r.credential_id;
+      if (!id) return [];
       const label = (r.account_label ?? "").trim();
-      return {
-        name: `${r.exchange_id}:${r.credential_id}`,
-        label: label.length > 0 ? label : null,
-        kind: "credential" as const,
-      };
+      return [
+        {
+          name: `${r.exchange_id}:${id}`,
+          label: label.length > 0 ? label : null,
+          kind: "credential" as const,
+        },
+      ];
     })
     .sort((a, b) => a.name.localeCompare(b.name));
   return out.concat(creds);

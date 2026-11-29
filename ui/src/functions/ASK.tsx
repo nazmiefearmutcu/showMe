@@ -82,6 +82,17 @@ import { composeQuery } from "@/lib/ask-attach";
 import { appendDictation } from "@/lib/ask-dictation";
 import { usePersistentOption } from "./function-control-state";
 import { useAbortableFetch } from "@/lib/useAbortableFetch";
+import {
+  isDictationSupported,
+  isSpeechOutputSupported,
+  plainTextForSpeech,
+  readSpokenRepliesPref,
+  speakText,
+  startDictation,
+  stopSpeaking,
+  writeSpokenRepliesPref,
+  type DictationHandle,
+} from "@/lib/voice";
 import { useWorkspace } from "@/lib/workspace";
 import { navigate } from "@/lib/router";
 import { formatCurrency } from "@/lib/format";
@@ -684,6 +695,66 @@ export function ASKPane({ code }: FunctionPaneProps) {
     return null;
   }, [thread]);
 
+  // Voice (lib/voice.ts). The controls render only where the browser has the API.
+  const dictationOk = useMemo(() => isDictationSupported(), []);
+  const speechOk = useMemo(() => isSpeechOutputSupported(), []);
+  const [listening, setListening] = useState(false);
+  const [voiceNote, setVoiceNote] = useState<string | null>(null);
+  const [spokenReplies, setSpokenReplies] = useState<boolean>(() => readSpokenRepliesPref());
+  const dictationRef = useRef<DictationHandle | null>(null);
+  // The answer already spoken (or present at mount, so a restored thread is not read aloud).
+  const spokenResultRef = useRef(lastResult);
+
+  useEffect(() => {
+    return () => {
+      dictationRef.current?.stop();
+      stopSpeaking();
+    };
+  }, []);
+
+  // Speak only when a run finishes (running true -> false). Opening or switching
+  // to an old thread changes lastResult without a run, so it stays silent.
+  const wasRunningRef = useRef(running);
+  useEffect(() => {
+    const finished = wasRunningRef.current && !running;
+    wasRunningRef.current = running;
+    if (!finished || lastResult === spokenResultRef.current) return;
+    spokenResultRef.current = lastResult;
+    if (!spokenReplies || !lastResult?.narrative) return;
+    speakText(plainTextForSpeech(lastResult.narrative));
+  }, [running, lastResult, spokenReplies]);
+
+  const toggleDictation = () => {
+    if (listening) {
+      dictationRef.current?.stop();
+      return;
+    }
+    setVoiceNote(null);
+    setListening(true);
+    const handle = startDictation({
+      onFinal: (text) =>
+        setDraft((prev) => (prev.trim() ? `${prev.trimEnd()} ${text}` : text)),
+      onError: (message) => setVoiceNote(message),
+      onEnd: () => {
+        setListening(false);
+        dictationRef.current = null;
+      },
+    });
+    if (handle) {
+      dictationRef.current = handle;
+    } else {
+      setListening(false);
+      setVoiceNote("Dictation is not available in this browser.");
+    }
+  };
+
+  const toggleSpokenReplies = () => {
+    const next = !spokenReplies;
+    setSpokenReplies(next);
+    writeSpokenRepliesPref(next);
+    if (!next) stopSpeaking();
+  };
+
   // Compact thread strip source: previous questions only (the answers live in
   // the thread bubbles below). Clicking a chip drops the query back into the
   // composer for reuse/edit.
@@ -980,6 +1051,11 @@ export function ASKPane({ code }: FunctionPaneProps) {
             />
           ) : null}
           <AttachmentBar items={attached} onChange={setAttached} disabled={running} />
+          {voiceNote ? (
+            <p role="status" style={noticeRow} data-testid="ask-voice-note">
+              {voiceNote}
+            </p>
+          ) : null}
 
           {/* Composer */}
           <form
@@ -1056,6 +1132,39 @@ export function ASKPane({ code }: FunctionPaneProps) {
                     </button>
                   ))}
                 </span>
+              ) : null}
+              {dictationOk ? (
+                <button
+                  type="button"
+                  className="btn btn--ghost"
+                  onClick={toggleDictation}
+                  disabled={running}
+                  aria-pressed={listening}
+                  aria-label={listening ? "Stop dictation" : "Dictate query"}
+                  title={
+                    listening
+                      ? "Stop dictation"
+                      : "Dictate the query. The browser's speech service may process the audio."
+                  }
+                  data-testid="ask-dictate"
+                  style={composerRun}
+                >
+                  {listening ? "Listening" : "Mic"}
+                </button>
+              ) : null}
+              {speechOk ? (
+                <button
+                  type="button"
+                  className="btn btn--ghost"
+                  onClick={toggleSpokenReplies}
+                  aria-pressed={spokenReplies}
+                  aria-label="Speak replies"
+                  title="Read each new answer aloud with the browser voice"
+                  data-testid="ask-speak-toggle"
+                  style={composerRun}
+                >
+                  Speak
+                </button>
               ) : null}
               <span className="ask-run-hint">
                 <span className="kbd">⌘↵</span> run · <span className="kbd">Esc</span> stop

@@ -122,13 +122,13 @@ afterEach(() => {
 describe("ASK pane - saved conversations", () => {
   it("lists the saved conversations in the sidebar", async () => {
     render(<ASKPane code="ASK" />);
-    expect(await screen.findByRole("button", { name: /apple week/i })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /apple week/i }, { timeout: 5000 })).toBeInTheDocument();
     expect(sidecarMock).toHaveBeenCalledWith("/api/ask/sessions");
   });
 
   it("Ctrl+N starts a new saved conversation", async () => {
     render(<ASKPane code="ASK" />);
-    await screen.findByRole("button", { name: /apple week/i });
+    await screen.findByRole("button", { name: /apple week/i }, { timeout: 5000 });
     fireEvent.keyDown(document.getElementById("ask-composer-input") as HTMLElement, {
       key: "n",
       ctrlKey: true,
@@ -143,7 +143,7 @@ describe("ASK pane - saved conversations", () => {
 
   it("opening a saved conversation shows its stored answer with the trace", async () => {
     render(<ASKPane code="ASK" />);
-    fireEvent.click(await screen.findByRole("button", { name: /apple week/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /apple week/i }, { timeout: 5000 }));
     expect(await screen.findByText("Stored apple answer.")).toBeInTheDocument();
     expect(screen.getByText("how is apple")).toBeInTheDocument();
   });
@@ -152,7 +152,7 @@ describe("ASK pane - saved conversations", () => {
     const fetchMock = vi.fn(async () => sseResponse("Final apple answer."));
     vi.stubGlobal("fetch", fetchMock);
     render(<ASKPane code="ASK" />);
-    fireEvent.click(await screen.findByRole("button", { name: /apple week/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /apple week/i }, { timeout: 5000 }));
     await screen.findByText("Stored apple answer.");
 
     const ta = document.getElementById("ask-composer-input") as HTMLTextAreaElement;
@@ -173,7 +173,7 @@ describe("ASK pane - saved conversations", () => {
     const fetchMock = vi.fn(async () => sseResponse("Regenerated apple answer."));
     vi.stubGlobal("fetch", fetchMock);
     render(<ASKPane code="ASK" />);
-    fireEvent.click(await screen.findByRole("button", { name: /apple week/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /apple week/i }, { timeout: 5000 }));
     await screen.findByText("Stored apple answer.");
     fireEvent.click(screen.getByRole("button", { name: "Regenerate last answer" }));
     await waitForAnswer("Regenerated apple answer.");

@@ -15,6 +15,7 @@ import {
   type StreamChannelStats,
 } from "@/lib/sidecar";
 import { SummaryStat } from "./migration";
+import { DataHubInspector } from "./datahub-inspector";
 
 export function StreamsSection() {
   const port = useAppStore((s) => s.sidecarPort);
@@ -120,6 +121,10 @@ export function StreamsSection() {
             density="compact"
           />
         )}
+      </CardBody>
+      <CardHeader>Data-hub topics (this app)</CardHeader>
+      <CardBody>
+        <DataHubInspector />
       </CardBody>
     </Card>
   );
