@@ -70,13 +70,23 @@ def test_presets_mode_lists_grouped_series_without_network(monkeypatch):
 
 def test_providers_mode_reports_key_state_and_next_action(monkeypatch):
     monkeypatch.setenv("EIA_API_KEY", "eia-secret-value")
+    monkeypatch.setenv("WTO_API_KEY", "wto-secret-value")
     result = _execute(mode="providers")
     rows = {row["code"]: row for row in result.data["providers"]}
     assert rows["eia"]["key_present"] is True
+    assert rows["wto"]["key_present"] is True
     assert rows["fred"]["key_present"] is False
     assert "eia-secret-value" not in json.dumps(result.to_dict())
-    # Only required keys produce a next action; EIA's key is present, so none is listed.
+    assert "wto-secret-value" not in json.dumps(result.to_dict())
+    # Only required keys produce a next action; EIA and WTO keys are present, so none is listed.
     assert result.data["next_actions"] == []
+
+
+def test_providers_mode_names_wto_key_when_unset(monkeypatch):
+    monkeypatch.setenv("EIA_API_KEY", "eia-secret-value")
+    monkeypatch.delenv("WTO_API_KEY", raising=False)
+    result = _execute(mode="providers")
+    assert "Set WTO_API_KEY to enable this source." in result.data["next_actions"]
 
 
 def test_unknown_mode_is_an_input_error():

@@ -1,0 +1,33 @@
+{
+  "meta": {"schema": "https://raw.githubusercontent.com/sdmx-twg/sdmx-json/master/data-message/tools/schemas/2.0.0/sdmx-json-data-schema.json", "id": "fixture", "test": false, "sender": {"id": "ILO"}},
+  "data": {
+    "dataSets": [
+      {
+        "series": {
+          "0:0:0:0:0": {
+            "attributes": [null, null, null],
+            "annotations": [],
+            "observations": {"0": [5.1, 0, 0, null, null, null, 0, null, null], "1": [null, 0, 0], "2": [4.8, 0, 0]}
+          }
+        }
+      }
+    ],
+    "structures": [
+      {
+        "dimensions": {
+          "series": [
+            {"id": "REF_AREA", "name": "Reference area", "values": [{"id": "USA", "name": "United States"}]},
+            {"id": "FREQ", "name": "Frequency", "values": [{"id": "A", "name": "Annual"}]},
+            {"id": "MEASURE", "name": "Measure", "values": [{"id": "UNE_DEAP_RT", "name": "Unemployment rate"}]},
+            {"id": "SEX", "name": "Sex", "values": [{"id": "SEX_T", "name": "Total"}]},
+            {"id": "AGE", "name": "Age", "values": [{"id": "AGE_YTHADULT_YGE15", "name": "Youth, adults"}]}
+          ],
+          "observation": [
+            {"id": "TIME_PERIOD", "name": "Time period", "values": [{"id": "2019", "name": "2019"}, {"id": "2020", "name": "2020"}, {"id": "2021", "name": "2021"}]}
+          ]
+        }
+      }
+    ]
+  },
+  "errors": []
+}

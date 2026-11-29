@@ -34,6 +34,7 @@ import { SegmentedControl } from "./function-controls";
 import { usePersistentOption, usePersistentString } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 import {
+  COUNTRY_PROVIDERS,
   MAX_SERIES,
   PROVIDER_CODES,
   PROVIDER_FALLBACK_LABELS,
@@ -314,6 +315,10 @@ const DEXP_TABLE_HINT: Record<string, string> = {
   statcan: "Vector id, for example v41690914",
   bcb: "SGS series number, for example 11",
   eia: "EIA series id, for example NG.RNGC1.D.US-1.A",
+  ilostat: "DATAFLOW/KEY, for example DF_UNE_DEAP_SEX_AGE_RT/{area}.A.UNE_DEAP_RT.SEX_T.AGE_YTHADULT_YGE15 (set Country below)",
+  unesco: "UIS indicator, for example CR.1 (set Country below)",
+  owid: "Grapher slug, for example life-expectancy (Country is the entity code, OWID_WRL for the world)",
+  wto: "INDICATOR/REPORTER, for example HS_M_0010/840 (needs WTO_API_KEY)",
 };
 
 export function DEXP({ code }: FunctionPaneProps) {
@@ -483,7 +488,7 @@ export function DEXP({ code }: FunctionPaneProps) {
         seriesId,
         label: row.title ?? seriesId,
         unit: row.unit ?? null,
-        country: rowProvider === "worldbank" ? countryText : null,
+        country: COUNTRY_PROVIDERS.includes(rowProvider) ? countryText : null,
       }),
     );
   };
@@ -495,7 +500,7 @@ export function DEXP({ code }: FunctionPaneProps) {
         provider,
         seriesId: seriesIdText,
         label: seriesIdText.trim(),
-        country: provider === "worldbank" ? countryText : null,
+        country: COUNTRY_PROVIDERS.includes(provider) ? countryText : null,
         filters: provider === "eurostat" ? filtersText : null,
       }),
     );
@@ -657,6 +662,16 @@ export function DEXP({ code }: FunctionPaneProps) {
               </p>
             ) : null}
           </div>
+        ) : COUNTRY_PROVIDERS.includes(provider) ? (
+          <label className="dexp-field">
+            <span className="dexp-field__label">Country (ISO3)</span>
+            <input
+              value={countryText}
+              onChange={(e) => setCountryText(e.target.value.toUpperCase().slice(0, 3))}
+              maxLength={3}
+              aria-label="Country code (ISO3)"
+            />
+          </label>
         ) : null}
         {provider === "eurostat" ? (
           <label className="dexp-field">

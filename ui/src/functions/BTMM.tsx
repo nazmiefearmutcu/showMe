@@ -32,6 +32,17 @@ import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./functio
 import { usePersistentOption } from "./function-control-state";
 import { openFunctionTarget } from "@/lib/palette-actions";
 import type { FunctionPaneProps } from "./registry-types";
+import type { ObsPoint } from "./ECST-model";
+import {
+  ExportButtons,
+  LatestChangeCards,
+  OfflineBanner,
+  ProvenanceLine,
+  isCachedPayload,
+  useLastGood,
+  withCellSource,
+} from "./macro-panel-kit";
+import type { GridCsvColumn } from "@/design-system/grid-csv";
 
 interface BTMMRow {
   country_code?: string;
@@ -98,7 +109,7 @@ const REGIONS = [
 type RegionId = (typeof REGIONS)[number]["value"];
 const REGION_IDS = REGIONS.map((r) => r.value) as RegionId[];
 
-const COLS: DataGridColumn<BTMMRow>[] = [
+const COLS: DataGridColumn<BTMMRow>[] = withCellSource<BTMMRow>([
   {
     key: "country",
     header: "Country",
@@ -266,7 +277,7 @@ const COLS: DataGridColumn<BTMMRow>[] = [
       </Pill>
     ),
   },
-];
+], (r) => ({ source: r.source ?? null, asOf: r.as_of ?? null }), ["source"]);
 
 export function BTMMPane({ code }: FunctionPaneProps) {
   const [country, setCountry] = usePersistentOption<CountryId>(
@@ -284,13 +295,16 @@ export function BTMMPane({ code }: FunctionPaneProps) {
     code,
     params: { country, region, limit: 80 },
   });
-  const payload = useMemo(() => normalizePayload(data?.data), [data]);
+  // Offline: the last good payload stays on screen, labelled, until a live answer arrives.
+  const good = useLastGood<BTMMPayload>(state, data?.data, data?.fetched_at, JSON.stringify({ country, region }));
+  const payload = useMemo(() => normalizePayload(good.shown), [good.shown]);
   const rawRows = payload.rows;
   const [search, setSearch] = useState("");
   const rows = useMemo(() => filterRows(rawRows, search), [rawRows, search]);
   const summary = payload.summary;
   const largestMove = summary?.largest_last_move;
   const chartRow = rows[0] ?? rawRows[0];
+  const policyObs = useMemo(() => policyObservations(chartRow), [chartRow]);
   // Wall-clock when the UI last polled (sticky to `data` so it doesn't
   // tick every render). Replaces the old single stamp.
   const utcStamp = useUtcStamp(data);
@@ -415,9 +429,16 @@ export function BTMMPane({ code }: FunctionPaneProps) {
             minHeight: 0,
           }}
         >
+          <OfflineBanner
+            active={good.usingStoredCopy}
+            storedAt={good.storedAt}
+            hasStoredCopy={good.shown !== undefined}
+            onRetry={refetch}
+            testId="btmm-offline-banner"
+          />
           {state === "loading" || state === "idle" ? (
             <Skeleton height={340} />
-          ) : state === "error" ? (
+          ) : state === "error" && rawRows.length === 0 ? (
             <Empty
               title="BTMM failed"
               body={error?.message ?? "Policy-rate data could not be loaded."}
@@ -450,12 +471,24 @@ export function BTMMPane({ code }: FunctionPaneProps) {
                   </span>
                 </div>
               ) : null}
+              <LatestChangeCards
+                obs={policyObs}
+                title={`${chartRow?.country ?? "Policy"} policy rate`}
+                options={policyCardOptions}
+                testId="btmm-latest-change"
+              />
               <KPIRibbon
                 summary={summary}
                 largestMove={largestMove}
                 stamp={utcStamp}
               />
               <PolicyRateHistory row={chartRow} />
+              <div style={policyToolbarStyle}>
+                <span className="u-text-mute" style={policyHintStyle}>
+                  {rows.length} rates · every row exports, not only this page
+                </span>
+                <ExportButtons base={`btmm-${country.toLowerCase()}`} columns={BTMM_CSV_COLUMNS} rows={rows} />
+              </div>
               <DataGrid
                 columns={COLS}
                 rows={rows}
@@ -463,6 +496,7 @@ export function BTMMPane({ code }: FunctionPaneProps) {
                   `${row.country_code ?? row.bis_ref_area ?? "row"}-${index}`
                 }
                 density="compact"
+                pageSize={25}
               />
               {data?.warnings?.length ? (
                 <div style={warnStyle}>
@@ -476,6 +510,13 @@ export function BTMMPane({ code }: FunctionPaneProps) {
           )}
         </PaneBody>
         <PaneFooter>
+          <ProvenanceLine
+            source={data?.sources?.join(", ") || "BIS CBPOL"}
+            asOf={dataAsOf}
+            fetchedAt={data?.fetched_at ?? null}
+            cached={isCachedPayload(payload, data?.metadata)}
+          />
+          <StatusDivider />
           <StatusSection
             label="provider"
             value={data?.sources?.join(", ") || "BIS CBPOL"}
@@ -824,6 +865,51 @@ function regionLabel(region: RegionId): string {
 
 function truncate(s: string, n: number): string {
   return s.length > n ? `${s.slice(0, n - 1)}…` : s;
+}
+
+const policyCardOptions = { unit: "%", changeUnit: "pp", digits: 2 } as const;
+const policyToolbarStyle: CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: 8,
+  flexWrap: "wrap",
+};
+const policyHintStyle: CSSProperties = { fontSize: 12 };
+
+const BTMM_CSV_COLUMNS: GridCsvColumn<BTMMRow>[] = [
+  { key: "country", header: "Country" },
+  { key: "central_bank", header: "Central bank" },
+  { key: "currency", header: "Currency" },
+  { key: "region", header: "Region" },
+  { key: "policy_rate", header: "Policy rate %" },
+  { key: "as_of", header: "As of" },
+  { key: "previous_rate", header: "Previous rate %" },
+  { key: "previous_date", header: "Previous date" },
+  { key: "change_bp", header: "Change bp" },
+  { key: "trend_3m_bp", header: "Trend 3m bp" },
+  { key: "source", header: "Source" },
+];
+
+/**
+ * Policy-rate observations for the LATEST and CHG cards: the row's rate history
+ * when it has at least two points, else the stored previous and current rate.
+ * Missing values are left out, never filled.
+ */
+export function policyObservations(row?: BTMMRow): ObsPoint[] {
+  if (!row) return [];
+  const history = (row.history ?? [])
+    .filter((h) => h.date && typeof h.policy_rate === "number" && Number.isFinite(h.policy_rate))
+    .map((h) => ({ date: String(h.date).slice(0, 10), value: h.policy_rate as number }));
+  if (history.length >= 2) return history;
+  const out: ObsPoint[] = [];
+  if (row.previous_rate != null && Number.isFinite(row.previous_rate) && row.previous_date) {
+    out.push({ date: String(row.previous_date).slice(0, 10), value: row.previous_rate });
+  }
+  if (typeof row.policy_rate === "number" && Number.isFinite(row.policy_rate) && row.as_of) {
+    out.push({ date: String(row.as_of).slice(0, 10), value: row.policy_rate });
+  }
+  return out;
 }
 
 const kpiGridStyle: CSSProperties = {

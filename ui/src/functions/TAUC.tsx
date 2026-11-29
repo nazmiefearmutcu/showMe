@@ -34,6 +34,17 @@ import { useFunction } from "@/lib/useFunction";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
+import type { ObsPoint } from "./ECST-model";
+import {
+  ExportButtons,
+  LatestChangeCards,
+  OfflineBanner,
+  ProvenanceLine,
+  isCachedPayload,
+  useLastGood,
+  withCellSource,
+} from "./macro-panel-kit";
+import type { GridCsvColumn } from "@/design-system/grid-csv";
 
 interface TAUCRow {
   auction_date?: string;
@@ -153,8 +164,9 @@ export function TAUCPane({ code }: FunctionPaneProps) {
           ? { action: "recent", horizon_days: horizon }
           : { action, horizon_days: horizon };
   const { state, data, error, refetch } = useFunction<TAUCData>({ code, params });
-
-  const payload = data?.data;
+  // Offline: keep the last good payload on screen, labelled, until a live answer arrives.
+  const good = useLastGood<TAUCData>(state, data?.data, data?.fetched_at, JSON.stringify(params));
+  const payload = good.shown;
   const status = payload?.status ?? "—";
   const sourceMode = payload?.summary?.source_mode ?? "";
   const isLive = state === "ok" && sourceMode === "treasurydirect";
@@ -166,6 +178,7 @@ export function TAUCPane({ code }: FunctionPaneProps) {
     [allRows],
   );
   const typeAgg = useMemo(() => aggregateByType(allRows), [allRows]);
+  const yieldObs = useMemo(() => yieldSeriesFromRows(allRows), [allRows]);
   const rows = useMemo(
     () =>
       typeFilter
@@ -188,8 +201,9 @@ export function TAUCPane({ code }: FunctionPaneProps) {
   const nextRow = rows[0];
   const nextDate = nextRow ? String(nextRow.auction_date ?? "").slice(0, 10) : "—";
 
+  const cellAsOf = data?.asOf ?? null;
   const COLS: DataGridColumn<TAUCRow>[] = useMemo(
-    () => [
+    () => withCellSource<TAUCRow>([
       {
         key: "auction_date",
         header: "Auction date",
@@ -249,8 +263,8 @@ export function TAUCPane({ code }: FunctionPaneProps) {
           );
         },
       },
-    ],
-    [],
+    ], () => ({ source: sourceMode || null, asOf: cellAsOf })),
+    [sourceMode, cellAsOf],
   );
 
   const resultRows = useMemo(
@@ -427,7 +441,7 @@ export function TAUCPane({ code }: FunctionPaneProps) {
         <Skeleton height={20} />
         <Skeleton height={20} width="80%" />
       </div>
-    ) : state === "error" ? (
+    ) : state === "error" && allRows.length === 0 ? (
       <Empty
         title="Function error"
         body={error?.message ?? "—"}
@@ -473,6 +487,12 @@ export function TAUCPane({ code }: FunctionPaneProps) {
       />
     ) : (
       <div className="u-grid-gap-14">
+        <LatestChangeCards
+          obs={yieldObs}
+          title="High yield"
+          options={yieldCardOptions}
+          testId="tauc-latest-change"
+        />
         <section style={kpiGridStyle} aria-label="TAUC KPI ribbon">
           <StatCard
             label="Auctions"
@@ -546,12 +566,19 @@ export function TAUCPane({ code }: FunctionPaneProps) {
             </button>
           ))}
         </div>
+        <div style={toolbarRowStyle}>
+          <span className="u-text-mute" style={chipLabelStyle}>
+            {rows.length} rows · every row exports, not only this page
+          </span>
+          <ExportButtons base={`tauc-${action}`} columns={TAUC_CSV_COLUMNS} rows={rows} />
+        </div>
         <DataGrid
           columns={COLS}
           rows={rows}
           rowKey={(r, i) => `${r.cusip ?? ""}-${r.auction_date ?? ""}-${i}`}
           density="compact"
           ariaLabel="Treasury auction calendar"
+          pageSize={25}
         />
         <div role="status" aria-label="TAUC totals" style={totalsStyle}>
           Total {rows.length} auction{rows.length === 1 ? "" : "s"} ·{" "}
@@ -846,8 +873,23 @@ export function TAUCPane({ code }: FunctionPaneProps) {
             </FunctionControlGroup>
           }
         />
-        <PaneBody>{body}</PaneBody>
+        <PaneBody>
+          <OfflineBanner
+            active={good.usingStoredCopy}
+            storedAt={good.storedAt}
+            hasStoredCopy={good.shown !== undefined}
+            onRetry={refetch}
+          />
+          {body}
+        </PaneBody>
         <PaneFooter>
+          <ProvenanceLine
+            source={data?.sources?.join(", ") || sourceMode || null}
+            asOf={data?.asOf ?? null}
+            fetchedAt={data?.fetched_at ?? null}
+            cached={isCachedPayload(payload, data?.metadata)}
+          />
+          <StatusDivider />
           <StatusSection
             label="sources"
             value={data?.sources?.join(", ") || "—"}
@@ -877,6 +919,46 @@ export function TAUCPane({ code }: FunctionPaneProps) {
 }
 
 /* ── helpers ───────────────────────────────────────────────────────── */
+
+const yieldCardOptions = { unit: "%", changeUnit: "pp", digits: 3 } as const;
+
+const TAUC_CSV_COLUMNS: GridCsvColumn<TAUCRow>[] = [
+  { key: "auction_date", header: "Auction date", value: (r) => String(r.auction_date ?? "").slice(0, 10) },
+  { key: "security_type", header: "Security type", value: (r) => r.security_type ?? "" },
+  { key: "term", header: "Term", value: (r) => r.term || r.security_term || "" },
+  { key: "cusip", header: "CUSIP", value: (r) => r.cusip ?? "" },
+  { key: "offering_amount", header: "Offering amount", value: (r) => (hasSize(r.offering_amount) ? toNum(r.offering_amount) : null) },
+  { key: "high_yield", header: "High yield %", value: (r) => numericOrNull(r.high_yield) },
+  { key: "bid_to_cover", header: "Bid to cover", value: (r) => numericOrNull(r.bid_to_cover) },
+];
+
+/** A finite number from a provider value, or null (never zero for a blank). */
+export function numericOrNull(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string" && value.trim() !== "") {
+    const n = Number(value.replace(/,/g, ""));
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+/**
+ * High-yield history for the LATEST and CHG vs PREV cards: the security type of
+ * the most recent auction that has a yield, then its prior auctions of that type.
+ * Upcoming auctions carry no yield, so the cards read a dash there.
+ */
+export function yieldSeriesFromRows(rows: readonly TAUCRow[]): ObsPoint[] {
+  const withYield = rows
+    .map((r) => ({ row: r, value: numericOrNull(r.high_yield), date: String(r.auction_date ?? "").slice(0, 10) }))
+    .filter((item) => item.value != null && item.date.length === 10)
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const last = withYield[withYield.length - 1];
+  if (!last) return [];
+  const type = String(last.row.security_type ?? "");
+  return withYield
+    .filter((item) => String(item.row.security_type ?? "") === type)
+    .map((item) => ({ date: item.date, value: item.value }));
+}
 
 interface TypeAgg {
   type: string;
@@ -1039,6 +1121,14 @@ const chipRowStyle: CSSProperties = {
   flexWrap: "wrap",
   alignItems: "center",
   gap: 6,
+};
+
+const toolbarRowStyle: CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: 8,
+  flexWrap: "wrap",
 };
 
 const chipLabelStyle: CSSProperties = {

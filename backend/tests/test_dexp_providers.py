@@ -19,7 +19,11 @@ from showme.engine.data_sources.macro.explorer import (
     dbnomics,
     eurostat,
     fred,
+    ilostat,
+    owid,
     sdmx_ecb,
+    unesco,
+    wto,
     worldbank,
 )
 from showme.engine.data_sources.macro import explorer as dispatch
@@ -592,3 +596,210 @@ def test_dexp_countries_mode_needs_no_query(monkeypatch):
     result = _run(_go())
     assert result.data["status"] == "ok"
     assert result.data["results"][0]["iso3"] == "DEU"
+
+
+# ---------------------------------------------------------------- specialty intl datasets
+
+
+def _ilostat_responder(request: httpx.Request) -> httpx.Response:
+    return _json_response(json.loads(_fx("ilostat_sdmx.json")))
+
+
+def test_ilostat_sdmx_maps_time_values_and_gap(monkeypatch):
+    seen = _serve(monkeypatch, _ilostat_responder)
+    result = _run(ilostat.fetch_series(
+        "DF_UNE_DEAP_SEX_AGE_RT/A.{area}.SEX_T.AGE_YTHADULT_YGE15",
+        country="usa", start_year=2019, end_year=2021,
+    ))
+    assert [(item["date"], item["value"]) for item in result.series["observations"]] == [
+        ("2019-01-01", 5.1), ("2020-01-01", None), ("2021-01-01", 4.8),
+    ]
+    assert result.series["title"].startswith("Annual · United States · Total")
+    assert result.source == ilostat.SOURCE
+    # The {area} token takes the country, uppercased and validated, before the request.
+    assert seen[0].url.path.endswith("/ILO,DF_UNE_DEAP_SEX_AGE_RT/A.USA.SEX_T.AGE_YTHADULT_YGE15")
+    assert seen[0].url.params.get("format") == "jsondata"
+    assert seen[0].url.params.get("startPeriod") == "2019"
+
+
+def test_ilostat_live_sdmx_json_2_0_envelope_is_read(monkeypatch):
+    payload = json.loads(_fx("ilostat_sdmx_v2.json"))
+    seen = _serve(monkeypatch, lambda request: _json_response(payload))
+    result = _run(ilostat.fetch_series(
+        "DF_UNE_DEAP_SEX_AGE_RT/{area}.A.UNE_DEAP_RT.SEX_T.AGE_YTHADULT_YGE15",
+        country="USA", start_year=2019, end_year=2021,
+    ))
+    assert [(item["date"], item["value"]) for item in result.series["observations"]] == [
+        ("2019-01-01", 5.1), ("2020-01-01", None), ("2021-01-01", 4.8),
+    ]
+    assert "United States" in result.series["title"]
+    assert seen[0].url.path == "/rest/data/ILO,DF_UNE_DEAP_SEX_AGE_RT/USA.A.UNE_DEAP_RT.SEX_T.AGE_YTHADULT_YGE15"
+    assert seen[0].url.params.get("format") == "jsondata"
+
+
+def test_ilo_presets_use_the_live_dimension_order_and_measure_codes():
+    from showme.engine.data_sources.macro.explorer import presets
+
+    ilo = {p["key"]: p for p in presets.PRESETS if p["provider"] == "ilostat"}
+    assert ilo["ilo-unemployment"]["series_id"] == "DF_UNE_DEAP_SEX_AGE_RT/{area}.A.UNE_DEAP_RT.SEX_T.AGE_YTHADULT_YGE15"
+    assert ilo["ilo-lfpr"]["series_id"] == "DF_EAP_DWAP_SEX_AGE_RT/{area}.A.EAP_DWAP_RT.SEX_T.AGE_YTHADULT_YGE15"
+
+
+def test_ilostat_area_token_without_country_is_an_input_error(monkeypatch):
+    seen = _serve(monkeypatch, _ilostat_responder)
+    with pytest.raises(ProviderError) as info:
+        _run(ilostat.fetch_series("DF_X/A.{area}.T", country=None, start_year=None, end_year=None))
+    assert info.value.state == "input_error"
+    assert seen == []
+
+
+def test_ilostat_key_matching_several_series_is_refused(monkeypatch):
+    payload = json.loads(_fx("ilostat_sdmx.json"))
+    payload["dataSets"][0]["series"]["1:0:0"] = {"observations": {"0": [1.0]}}
+    _serve(monkeypatch, lambda request: _json_response(payload))
+    with pytest.raises(ProviderError) as info:
+        _run(ilostat.fetch_series("DF_UNE_DEAP_SEX_AGE_RT/A.USA", country=None, start_year=None, end_year=None))
+    assert info.value.state == "input_error"
+    assert "matches 2 series" in info.value.message
+
+
+def test_ilostat_series_id_needs_dataflow_and_key():
+    with pytest.raises(ProviderError) as info:
+        _run(ilostat.fetch_series("DF_ONLY", country="USA", start_year=None, end_year=None))
+    assert info.value.state == "input_error"
+
+
+def test_unesco_records_filter_by_indicator_and_country_and_drop_bad_years(monkeypatch):
+    seen = _serve(monkeypatch, lambda request: _json_response(json.loads(_fx("unesco_records.json"))))
+    result = _run(unesco.fetch_series("CR.1", country="USA", start_year=2019, end_year=2021))
+    # FRA rows are excluded; the "n/a" year is dropped and counted; the 2020 gap is null.
+    assert [(item["date"], item["value"]) for item in result.series["observations"]] == [
+        ("2019-01-01", 91.2), ("2020-01-01", None),
+    ]
+    assert result.dropped_rows == 1
+    assert result.series["frequency"] == "annual"
+    assert seen[0].url.params.get("geoUnit") == "USA"
+    assert seen[0].url.params.get("indicator") == "CR.1"
+
+
+def test_unesco_reads_the_live_geounit_field(monkeypatch):
+    seen = _serve(monkeypatch, lambda request: _json_response(json.loads(_fx("unesco_records.json"))))
+    result = _run(unesco.fetch_series("CR.1", country="USA", start_year=None, end_year=None))
+    assert len(result.series["observations"]) == 2
+    assert seen[0].url.params.get("geoUnit") == "USA"
+
+
+def test_unesco_needs_a_country_before_any_call(monkeypatch):
+    seen = _serve(monkeypatch, lambda request: pytest.fail("no network without a country"))
+    with pytest.raises(ProviderError) as info:
+        _run(unesco.fetch_series("CR.1", country=None, start_year=None, end_year=None))
+    assert info.value.state == "input_error"
+    assert seen == []
+
+
+def test_unesco_no_matching_rows_is_empty_not_zero(monkeypatch):
+    _serve(monkeypatch, lambda request: _json_response({"records": []}))
+    with pytest.raises(ProviderError) as info:
+        _run(unesco.fetch_series("CR.1", country="USA", start_year=None, end_year=None))
+    assert info.value.state == "empty"
+
+
+def test_owid_grapher_csv_selects_entity_and_keeps_gaps(monkeypatch):
+    text = _fx("owid_life_expectancy.csv").decode("utf-8")
+    seen = _serve(monkeypatch, lambda request: _bytes_response(text.encode("utf-8")))
+    result = _run(owid.fetch_series("life-expectancy", country="USA", start_year=None, end_year=None))
+    assert [(item["date"], item["value"]) for item in result.series["observations"]] == [
+        ("2019-01-01", 78.8), ("2020-01-01", None), ("2021-01-01", 76.4),
+    ]
+    assert result.series["title"] == "Life expectancy at birth (USA)"
+    assert seen[0].url.path == "/grapher/life-expectancy.csv"
+    assert seen[0].url.params.get("country") == "~USA"
+
+
+def test_owid_default_entity_is_world(monkeypatch):
+    text = _fx("owid_life_expectancy.csv").decode("utf-8")
+    seen = _serve(monkeypatch, lambda request: _bytes_response(text.encode("utf-8")))
+    result = _run(owid.fetch_series("life-expectancy", country=None, start_year=None, end_year=None))
+    assert result.series["id"] == "life-expectancy/OWID_WRL"
+    assert result.series["observations"] == [{"date": "2019-01-01", "value": 72.6}]
+    assert seen[0].url.params.get("country") == "~OWID_WRL"
+
+
+def test_owid_start_year_filters_observations(monkeypatch):
+    text = _fx("owid_life_expectancy.csv").decode("utf-8")
+    _serve(monkeypatch, lambda request: _bytes_response(text.encode("utf-8")))
+    result = _run(owid.fetch_series("life-expectancy", country="USA", start_year=2020, end_year=None))
+    assert [(item["date"], item["value"]) for item in result.series["observations"]] == [
+        ("2020-01-01", None), ("2021-01-01", 76.4),
+    ]
+
+
+def test_owid_end_year_filters_observations(monkeypatch):
+    text = _fx("owid_life_expectancy.csv").decode("utf-8")
+    _serve(monkeypatch, lambda request: _bytes_response(text.encode("utf-8")))
+    result = _run(owid.fetch_series("life-expectancy", country="USA", start_year=None, end_year=2020))
+    assert [item["date"] for item in result.series["observations"]] == ["2019-01-01", "2020-01-01"]
+
+
+def test_owid_unknown_entity_is_empty(monkeypatch):
+    text = _fx("owid_life_expectancy.csv").decode("utf-8")
+    _serve(monkeypatch, lambda request: _bytes_response(text.encode("utf-8")))
+    with pytest.raises(ProviderError) as info:
+        _run(owid.fetch_series("life-expectancy", country="ZZZ", start_year=None, end_year=None))
+    assert info.value.state == "empty"
+
+
+def test_wto_without_key_is_key_missing_and_never_calls_the_network(monkeypatch):
+    monkeypatch.delenv(wto.KEY_ENV, raising=False)
+    seen = _serve(monkeypatch, lambda request: pytest.fail("WTO must not be called without a key"))
+    with pytest.raises(ProviderError) as info:
+        _run(wto.fetch_series("HS_M_0010/840", start_year=2019, end_year=2021))
+    assert info.value.state == "key_missing"
+    assert "WTO_API_KEY" in info.value.next_action
+    assert seen == []
+
+
+def test_wto_with_key_sends_it_as_header_only_and_maps_gaps(monkeypatch):
+    monkeypatch.setenv(wto.KEY_ENV, "wto-test-key-value")
+    payload = json.loads(_fx("wto_timeseries.json"))
+    seen = _serve(monkeypatch, lambda request: _json_response(payload))
+    result = _run(wto.fetch_series("HS_M_0010/840", start_year=2019, end_year=2021))
+    assert [item["value"] for item in result.series["observations"]] == [1645.2, None, 2064.9]
+    assert result.series["unit"] == "USD million"
+    request = seen[0]
+    assert request.headers.get("Ocp-Apim-Subscription-Key") == "wto-test-key-value"
+    assert "wto-test-key-value" not in str(request.url)
+    assert request.url.params.get("i") == "HS_M_0010"
+
+
+def test_wto_reporter_must_be_numeric_m49(monkeypatch):
+    monkeypatch.setenv(wto.KEY_ENV, "wto-test-key-value")
+    seen = _serve(monkeypatch, lambda request: pytest.fail("invalid id must not reach the network"))
+    with pytest.raises(ProviderError) as info:
+        _run(wto.fetch_series("HS_M_0010/USA", start_year=None, end_year=None))
+    assert info.value.state == "input_error"
+    assert seen == []
+
+
+def test_dispatch_routes_new_providers_and_lists_wto_key(monkeypatch):
+    monkeypatch.delenv(wto.KEY_ENV, raising=False)
+    status = {row["code"]: row for row in dispatch.provider_status()}
+    assert status["wto"]["key_required"] is True
+    assert status["wto"]["key_present"] is False
+    for code in ("ilostat", "unesco", "owid", "wto"):
+        assert code in dispatch.PROVIDER_CODES
+    with pytest.raises(ProviderError) as info:
+        _run(dispatch.fetch("wto", "HS_M_0010/840", start=None))
+    assert info.value.state == "key_missing"
+
+
+def test_every_preset_names_a_served_provider_and_the_new_groups_exist():
+    codes = set(dispatch.PROVIDER_CODES)
+    groups = {preset["group"] for preset in dispatch.PRESETS}
+    assert {"ILO labour", "UNESCO education", "OWID", "WB health"} <= groups
+    for preset in dispatch.PRESETS:
+        assert preset["provider"] in codes
+        assert preset["series_id"]
+    health = [p for p in dispatch.PRESETS if p["group"] == "WB health"]
+    assert health and all(p["series_id"].startswith("SH.") or p["series_id"].startswith("SP.") for p in health)
+    assert all(p["provider"] == "worldbank" for p in health)

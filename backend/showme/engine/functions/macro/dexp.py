@@ -110,8 +110,8 @@ class DEXPFunction(BaseFunction):
     asset_classes = (AssetClass.MACRO,)
     category = "macro"
     description = (
-        "Macro data explorer over ten official sources (DBnomics, ECB, World Bank, Eurostat, "
-        "BLS, FRED, ONS, Statistics Canada, BCB, EIA): presets, search, one normalised series."
+        "Macro data explorer over fourteen official sources (DBnomics, ECB, World Bank, Eurostat, "
+        "BLS, FRED, ONS, Statistics Canada, BCB, EIA, ILOSTAT, UNESCO UIS, OWID, WTO): presets, search, one normalised series."
     )
 
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
