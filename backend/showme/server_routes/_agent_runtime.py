@@ -850,6 +850,13 @@ def _function_usage(
             "inputs": ["symbols (or universe, comma list, at least 5)", "factor (momentum | low_vol | value | size)", "horizon (trading days, 5-126, default 21)", "buckets (2-10, default 5)", "target (symbol regressed on regressors, default first symbol)", "regressors (ETF list, default SPY,IWM,VLUE,MTUM,QUAL,USMV)", "days (calendar lookback, default 1460)"],
             "steps": ["Pass symbols as a comma list of at least five tickers; omit to use the default 20-name large-cap set.", "Pick factor and horizon; samples are non-overlapping, one every horizon days.", "Read factors[] for IC mean, ICIR, t-stat, p-value and rank IC per factor; unavailable factors carry a reason.", "Read quantiles for bucket mean forward returns, the spread and monotonicity.", "Read exposure for OLS coefficients, standard errors, p-values, R2 and adjusted R2 of the target against the regressors.", "Value and size are a current fundamentals snapshot (look-ahead biased); quality is reported unavailable."],
         }
+    if upper == "COT":
+        return {
+            "purpose": "CFTC Commitments of Traders: find a futures market by name, then read its weekly positions per trader group (Legacy, Disaggregated or TFF) with week-on-week changes, a three-year percentile of the net positions and open interest, and the history chart. Keyless; cached until the next Friday release.",
+            "scope": "global",
+            "inputs": ["market (CFTC contract code, e.g. 088691 for gold; default 088691)", "query (market name search text, at least two characters; search mode when market is absent)", "report_type (legacy, disaggregated or tff; default disaggregated)", "lookback (1Y, 3Y, 5Y or MAX weeks of history served; default 3Y)"],
+            "steps": ["To find a market, pass query with a market name such as GOLD or EURO and pick a returned code.", "Run with market and report_type to read the weekly table, the sentiment cards and the history.", "Read sentiment.commercial and sentiment.speculative for the net, the three-year percentile, the sample size and the bias label; a percentile is withheld until 52 weeks exist.", "A market a report type does not publish shows as empty with not_published; an unreachable CFTC API shows provider_unavailable, and a stale cached answer is labelled with its report date."],
+        }
     if upper == "GEO":
         return {
             "purpose": "Geopolitical events on a world map: GDELT headlines by country, GDELT places with coordinates and optional ACLED conflict events, with country hotspots.",

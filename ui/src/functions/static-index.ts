@@ -170,6 +170,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": "Pearson + Spearman + downside correlation for a symbol set."
   },
   {
+    "code": "COT",
+    "name": "Commitments of Traders",
+    "category": "macro",
+    "description": "CFTC Commitments of Traders: market search, weekly report table per trader group (Legacy, Disaggregated, TFF) with week-on-week changes, three-year percentiles and net-position and open-interest history, from the keyless CFTC public reporting API."
+  },
+  {
     "code": "COUN",
     "name": "Country Guide",
     "category": "macro",

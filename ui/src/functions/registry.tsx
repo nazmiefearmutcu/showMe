@@ -254,6 +254,9 @@ const FCSTPane = lazy(() => import("./FCST").then((m) => ({ default: m.FCSTPane 
 // Fincept parity
 const FactorLabPane = lazy(() => import("./FACT").then((m) => ({ default: m.FactorLabPane })));
 
+// Fincept parity
+const COTPane = lazy(() => import("./COT").then((m) => ({ default: m.COTPane })));
+
 const PANES: Record<string, PaneComponent> = {
   AGENT: AGENTPane,
   ANR: ANRPane,
@@ -440,6 +443,7 @@ const PANES: Record<string, PaneComponent> = {
   ALTV: ALTVPane,
   FCST: FCSTPane,
   FACT: FactorLabPane,
+  COT: COTPane,
 };
 
 const NATIVE_FUNCTION_ENTRIES: FunctionEntry[] = [

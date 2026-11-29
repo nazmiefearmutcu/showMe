@@ -225,6 +225,19 @@
         "ui/src/functions/CORR.tsx"
       ]
     },
+    "COT": {
+      "keys": [
+        "lookback",
+        "market",
+        "query",
+        "report_type"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/COT.tsx"
+      ]
+    },
     "COUN": {
       "keys": [
         "country",
