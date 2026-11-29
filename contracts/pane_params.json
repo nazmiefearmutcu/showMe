@@ -369,6 +369,7 @@
         "growth_fade",
         "growth_high",
         "growth_terminal",
+        "market_price",
         "shares_outstanding",
         "wacc",
         "years"

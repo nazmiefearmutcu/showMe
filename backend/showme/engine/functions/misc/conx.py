@@ -123,6 +123,8 @@ def _stream_topics() -> dict[str, Any]:
 @FunctionRegistry.register
 class CONXFunction(BaseFunction):
     code = "CONX"
+    # The connector catalogue is the app's own registry state, not a market feed.
+    DATA_MODE = "reference"
     name = "Data Connectors"
     category = "misc"
     description = "Data connectors: catalogue with status, connector test and endpoint run, data mapping to saved datasets, read-only Python environment and the stream-hub inspector."
