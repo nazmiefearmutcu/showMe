@@ -6,9 +6,11 @@
  *
  * The card is a native <details> so it stays closed until asked for.
  */
-import { useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { fetchAskGate, type AskGateDecision } from "@/lib/ask";
 import {
   addStep,
+  applyGateDecisions,
   moveStep,
   paramsToText,
   removeStep,
@@ -26,6 +28,11 @@ export interface ASKPlanCardProps {
   onChange: (steps: PlanStep[]) => void;
   onRun: () => void;
 }
+
+type GateState =
+  | { status: "loading" }
+  | { status: "ready"; decisions: Record<string, AskGateDecision> }
+  | { status: "error"; message: string };
 
 const STATUS_LABEL: Record<PlanStepStatus, string> = {
   idle: "not run",
@@ -51,7 +58,47 @@ export function ASKPlanCard({
   const [addError, setAddError] = useState<string | null>(null);
   const [paramDrafts, setParamDrafts] = useState<Record<string, string>>({});
   const [paramErrors, setParamErrors] = useState<Record<string, string>>({});
+  const [gate, setGate] = useState<GateState>({ status: "loading" });
 
+  // The backend category gate decides which codes may run. Steps it denies are
+  // marked blocked in the plan itself, so a run can never include them.
+  const codesKey = [
+    ...new Set(steps.map((s) => s.code.trim().toUpperCase()).filter((code) => code.length > 0)),
+  ].join(",");
+  const stepsRef = useRef(steps);
+  stepsRef.current = steps;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!codesKey) {
+      setGate({ status: "ready", decisions: {} });
+      return;
+    }
+    setGate({ status: "loading" });
+    fetchAskGate(codesKey.split(",")).then(
+      (decisions) => {
+        if (!cancelled) setGate({ status: "ready", decisions });
+      },
+      (err: unknown) => {
+        if (!cancelled) {
+          setGate({ status: "error", message: err instanceof Error ? err.message : String(err) });
+        }
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [codesKey]);
+
+  useEffect(() => {
+    if (gate.status !== "ready") return;
+    const next = applyGateDecisions(stepsRef.current, gate.decisions);
+    if (next !== stepsRef.current) onChangeRef.current(next);
+  }, [gate]);
+
+  const gateReady = gate.status === "ready";
   const enabledCount = steps.filter((s) => s.enabled && s.status !== "blocked").length;
 
   const onParamsChange = (index: number, step: PlanStep, text: string) => {
@@ -210,13 +257,17 @@ export function ASKPlanCard({
 
         <div style={runRow}>
           <span style={hint}>
-            Steps run one after another; a failed step does not stop the rest.
+            {gate.status === "loading"
+              ? "Checking steps against the assistant policy..."
+              : gate.status === "error"
+                ? `The assistant policy check could not be reached (${gate.message}), so steps cannot run.`
+                : "Steps run one after another; a failed step does not stop the rest."}
           </span>
           <button
             type="button"
             className="btn btn--accent"
             onClick={onRun}
-            disabled={running || enabledCount === 0}
+            disabled={running || enabledCount === 0 || !gateReady}
             aria-busy={running}
             style={runButton}
           >

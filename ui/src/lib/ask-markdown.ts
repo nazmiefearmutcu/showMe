@@ -52,8 +52,11 @@ function methodLine(meta: Record<string, unknown> | null): string {
   const method = typeof meta.method === "string" ? meta.method : "";
   const text = label || method;
   if (!text) return "";
+  // A missing cost is a gap, not $0: say it was not reported rather than invent a figure.
   const cost =
-    typeof meta.cost_usd === "number" ? ` · cost $${meta.cost_usd.toFixed(4)}` : "";
+    typeof meta.cost_usd === "number"
+      ? ` · cost $${meta.cost_usd.toFixed(4)}`
+      : " · cost not reported";
   return `_Method: ${text}${cost}_`;
 }
 

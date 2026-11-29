@@ -12,6 +12,21 @@ export interface ASKActivityTraceProps {
 
 const PARAM_PREVIEW_CHARS = 80;
 
+const KNOWN_MODE_LABELS: Record<string, string> = {
+  live: "live",
+  cached: "cached",
+  synthetic: "synthetic (not market data)",
+  delayed: "delayed",
+  stale: "stale",
+  snapshot: "snapshot",
+};
+
+/** Data-mode label for one call. A call that reported no mode is named as such, never assumed live. */
+export function dataModeLabel(mode: string | null | undefined): string {
+  if (typeof mode !== "string") return "mode not reported";
+  return KNOWN_MODE_LABELS[mode.trim().toLowerCase()] ?? "mode not reported";
+}
+
 export function paramsPreview(params: Record<string, unknown> | undefined): string {
   if (!params || Object.keys(params).length === 0) return "default";
   const text = JSON.stringify(params);
@@ -66,6 +81,7 @@ export function ASKActivityTrace({ calls }: ASKActivityTraceProps) {
               </td>
               <td style={td}>
                 {[
+                  dataModeLabel(c.data_mode),
                   Array.isArray(c.sources) && c.sources.length > 0
                     ? c.sources.join(", ")
                     : "source not reported",

@@ -233,6 +233,19 @@ describe("ASK pane — plan-method badge (F3)", () => {
     expect(badge).toHaveTextContent(/plan: ai \(claude-haiku-4-5\)/i);
   });
 
+  it("keeps the rule-based badge when only the answer writer used an LLM (plan_method deterministic)", async () => {
+    const base = llmResponse();
+    vi.spyOn(askLib, "ask").mockResolvedValue({
+      ...base,
+      plan_method: "deterministic",
+      was_llm_called: true,
+    });
+    render(<ASKPane code="ASK" />);
+    await submitQuery();
+    const badge = await screen.findByTestId("ask-plan-method");
+    expect(badge).toHaveTextContent(/plan: rule-based/i);
+  });
+
   it("shows the deterministic-answer disclosure", () => {
     vi.spyOn(askLib, "ask").mockResolvedValue(makeResponse());
     render(<ASKPane code="ASK" />);

@@ -87,6 +87,22 @@ describe("messageMarkdown", () => {
   });
 });
 
+describe("messageMarkdown cost gap", () => {
+  it("says the cost was not reported instead of writing $0 when the figure is missing", () => {
+    const answer: AskStoredMessage = {
+      id: 3,
+      role: "assistant",
+      content: "Apple closed higher.",
+      trace: null,
+      meta: { method: "llm", cost_usd: null },
+      created_at: "2026-11-29T10:00:00Z",
+    };
+    const md = messageMarkdown(answer);
+    expect(md).toContain("_Method: llm · cost not reported_");
+    expect(md).not.toContain("$0.0000");
+  });
+});
+
 describe("sessionMarkdown", () => {
   const session: AskSessionDetail = {
     id: "s1",

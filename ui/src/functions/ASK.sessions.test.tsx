@@ -107,7 +107,11 @@ beforeEach(() => {
         return { ...SESSION, id: "s-new", title: "New conversation", message_count: 0 };
       return { sessions: [SESSION], count: 1, query: "" };
     }
-    if (path === "/api/ask/sessions/s1") return DETAIL;
+    if (path === "/api/ask/sessions/s1" && method === "GET") return DETAIL;
+    if (path === "/api/ask/sessions/s1/turns/last" && method === "DELETE")
+      return { ...DETAIL, messages: DETAIL.messages.slice(0, 1) };
+    if (path === "/api/ask/sessions/s1/turns" && method === "DELETE")
+      return { ...DETAIL, messages: [] };
     throw new Error(`unexpected sidecar call: ${method} ${path}`);
   });
 });
@@ -181,5 +185,44 @@ describe("ASK pane - saved conversations", () => {
       String((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body),
     );
     expect(body.query).toBe("how is apple");
+    // The stored answer is removed first, so Regenerate replaces it instead of appending a pair.
+    expect(sidecarMock).toHaveBeenCalledWith(
+      "/api/ask/sessions/s1/turns/last",
+      expect.objectContaining({ method: "DELETE" }),
+    );
+  });
+
+  it("Clear in a saved conversation also removes its stored turns", async () => {
+    render(<ASKPane code="ASK" />);
+    fireEvent.click(await screen.findByRole("button", { name: /apple week/i }));
+    await screen.findByText("Stored apple answer.");
+    fireEvent.click(screen.getByRole("button", { name: "Clear session thread" }));
+    await waitFor(() =>
+      expect(sidecarMock).toHaveBeenCalledWith(
+        "/api/ask/sessions/s1/turns",
+        expect.objectContaining({ method: "DELETE" }),
+      ),
+    );
+    expect(screen.queryByText("Stored apple answer.")).toBeNull();
+  });
+
+  it("refuses to delete the open conversation while a question is still streaming", async () => {
+    // A fetch that never settles keeps the question running.
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => undefined)));
+    render(<ASKPane code="ASK" />);
+    fireEvent.click(await screen.findByRole("button", { name: /apple week/i }));
+    await screen.findByText("Stored apple answer.");
+    const ta = document.getElementById("ask-composer-input") as HTMLTextAreaElement;
+    fireEvent.change(ta, { target: { value: "apple now" } });
+    fireEvent.click(screen.getByRole("button", { name: /run query/i }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Delete conversation" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+
+    expect(await screen.findByText(/stop the running question before deleting/i)).toBeInTheDocument();
+    expect(sidecarMock).not.toHaveBeenCalledWith(
+      "/api/ask/sessions/s1",
+      expect.objectContaining({ method: "DELETE" }),
+    );
   });
 });

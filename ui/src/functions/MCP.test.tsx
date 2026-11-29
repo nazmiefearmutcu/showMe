@@ -250,6 +250,39 @@ describe("MCPPane servers", () => {
   });
 });
 
+describe("MCPPane catalog install confirm", () => {
+  it("pre-fills from a catalog entry but saves nothing until the command is confirmed", async () => {
+    installBackend({ servers: [makeServer()], tools: TOOLS, export: EXPORT });
+    render(<MCPPane code="MCP" />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Add server" }));
+    const form = screen.getByRole("form", { name: "Add MCP server" });
+    fireEvent.change(within(form).getByLabelText(/start from a known server/i), {
+      target: { value: "fetch" },
+    });
+    expect((within(form).getByLabelText("Name") as HTMLInputElement).value).toBe("Fetch");
+    expect(within(form).getByTestId("mcp-catalog-review").textContent).toContain("uvx mcp-server-fetch");
+
+    fireEvent.click(within(form).getByRole("button", { name: "Add server" }));
+    expect(await within(form).findByText(/confirm that you have read the command/i)).toBeTruthy();
+    expect(callsTo("POST", "/api/mcp/servers")).toHaveLength(0);
+
+    fireEvent.click(within(form).getByLabelText(/i have read this command/i));
+    fireEvent.click(within(form).getByRole("button", { name: "Add server" }));
+    await waitFor(() => expect(callsTo("POST", "/api/mcp/servers")).toHaveLength(1));
+    const [, init] = callsTo("POST", "/api/mcp/servers")[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toMatchObject({ command: "uvx", args: ["mcp-server-fetch"] });
+  });
+
+  it("a blank form needs no confirm and shows no catalog review", async () => {
+    installBackend({ servers: [makeServer()], tools: TOOLS, export: EXPORT });
+    render(<MCPPane code="MCP" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add server" }));
+    const form = screen.getByRole("form", { name: "Add MCP server" });
+    expect(within(form).queryByTestId("mcp-catalog-review")).toBeNull();
+  });
+});
+
 describe("MCPPane tools", () => {
   it("toggles one tool with a PUT to its route", async () => {
     installBackend({

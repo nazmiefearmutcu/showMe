@@ -72,3 +72,22 @@ describe("paramsPreview", () => {
     expect(long.length).toBe(80);
   });
 });
+
+describe("ASKActivityTrace data mode", () => {
+  it("labels each call's data mode and says so when a call reported none", () => {
+    render(
+      <ASKActivityTrace
+        calls={[
+          { code: "QUOT", status: "ok", rows: 1, elapsed_ms: 4, sources: ["yahoo"], data_mode: "cached" },
+          { code: "NEWS", status: "ok", rows: 3, elapsed_ms: 9, sources: ["gdelt"], data_mode: null },
+          { code: "SYN", status: "ok", rows: 2, elapsed_ms: 2, sources: [], data_mode: "synthetic" },
+        ]}
+      />,
+    );
+    const table = screen.getByRole("table");
+    const rows = within(table).getAllByRole("row");
+    expect(rows[1].textContent).toContain("cached · yahoo");
+    expect(rows[2].textContent).toContain("mode not reported · gdelt");
+    expect(rows[3].textContent).toContain("synthetic (not market data)");
+  });
+});
