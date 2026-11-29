@@ -145,6 +145,9 @@ export function DCFPane({ code, symbol }: FunctionPaneProps) {
       growth_high: round6(growthPct / 100),
       growth_terminal: round6(termPct / 100),
       ...(waccOverridePct != null ? { wacc: round6(waccOverridePct / 100) } : {}),
+      // The MARK price is the reverse-DCF target as well as the upside reference, so the
+      // solver and the upside card read the same number (sent only when the user set one).
+      ...(markPct > 0 ? { market_price: markPct } : {}),
       years,
       growth_fade: fade === "on",
     },

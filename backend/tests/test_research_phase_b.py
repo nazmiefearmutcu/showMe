@@ -508,8 +508,8 @@ def test_dcf_execute_solves_reverse_dcf_from_the_provider_price() -> None:
 def test_plan_share_is_null_when_a_sale_has_no_price() -> None:
     # An unpriced sale cannot be weighted; dropping it would change the denominator.
     rows = [
-        {"transaction_type": "sell", "value": 1000.0, "aff_10b5_1": True},
-        {"transaction_type": "sell", "value": None, "aff_10b5_1": True},
+        {"transaction_type": "sell", "code": "S", "value": 1000.0, "aff_10b5_1": True},
+        {"transaction_type": "sell", "code": "S", "value": None, "aff_10b5_1": True},
     ]
     summary = plan_sales_summary(rows)
     assert summary["unpriced_sales_count"] == 1

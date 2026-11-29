@@ -48,6 +48,8 @@ interface ImpliedSkip {
 
 interface ImpliedBlock {
   price?: number | null;
+  /** ISO code of the target quote currency (rv.py); null when the provider did not return one. */
+  currency?: string | null;
   items?: ImpliedItem[];
   skipped?: ImpliedSkip[];
   average?: number | null;
@@ -471,6 +473,7 @@ export function RVPane({ code, symbol }: FunctionPaneProps) {
 /** Implied target share price at each peer-median multiple, with the peer set listed. */
 function ImpliedPricePanel({ block }: { block: ImpliedBlock | null }) {
   const items = useMemo(() => block?.items ?? [], [block]);
+  const ccy = block?.currency ?? null;
   const cols: DataGridColumn<ImpliedItem>[] = useMemo(
     () => [
       {
@@ -499,10 +502,10 @@ function ImpliedPricePanel({ block }: { block: ImpliedBlock | null }) {
         numeric: true,
         width: 140,
         sortValue: (r) => r.implied_price ?? null,
-        render: (r) => <span style={monoStrongStyle}>{fmtPrice(r.implied_price)}</span>,
+        render: (r) => <span style={monoStrongStyle}>{fmtPrice(r.implied_price, ccy)}</span>,
       },
     ],
-    [],
+    [ccy],
   );
   const nothingComputed = items.length === 0 && (block?.skipped?.length ?? 0) === 0;
   if (!block || block.price == null || nothingComputed) {
@@ -524,13 +527,13 @@ function ImpliedPricePanel({ block }: { block: ImpliedBlock | null }) {
       <section style={kpiGridStyle} aria-label="RV implied price ribbon">
         <StatCard
           label="Average implied"
-          value={fmtPrice(block.average)}
-          caption={`VS PRICE ${fmtPrice(block.price)}`}
+          value={fmtPrice(block.average, ccy)}
+          caption={`VS PRICE ${fmtPrice(block.price, ccy)}`}
           tone={upside == null ? "neutral" : upside >= 0 ? "positive" : "negative"}
         />
         <StatCard
           label="Implied range"
-          value={block.low != null && block.high != null ? `${fmtPrice(block.low)} to ${fmtPrice(block.high)}` : "—"}
+          value={block.low != null && block.high != null ? `${fmtPrice(block.low, ccy)} to ${fmtPrice(block.high, ccy)}` : "—"}
           caption={`${items.length} MULTIPLE${items.length === 1 ? "" : "S"} USED`}
           tone="neutral"
         />
@@ -730,9 +733,17 @@ function SentimentPanel({ block }: { block: SentimentBlock | null }) {
   );
 }
 
-function fmtPrice(v: number | null | undefined): string {
+/**
+ * A share price with its currency. USD uses the $ sign; another ISO code is written as
+ * a prefix (TRY 120.00). With no currency from the provider the bare number is shown,
+ * never a guessed dollar sign.
+ */
+function fmtPrice(v: number | null | undefined, currency: string | null = null): string {
   const n = finite(v);
-  return n == null ? "—" : `$${n.toFixed(2)}`;
+  if (n == null) return "—";
+  const digits = n.toFixed(2);
+  if (!currency) return digits;
+  return currency === "USD" ? `$${digits}` : `${currency} ${digits}`;
 }
 
 function fmtSigned(v: number | null | undefined): string {

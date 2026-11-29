@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import statistics
+import time
 from typing import Any
 from urllib.parse import quote
 
@@ -20,6 +21,24 @@ from showme.engine.functions.news.sosc import _base_symbol, _headline, _social_m
 # Seconds allowed for the sentiment inputs; a slow source yields an unavailable block.
 SENTIMENT_TIMEOUT_S = 8.0
 MOMENTUM_LOOKBACK_BARS = 21
+# The sentiment inputs (Awareness headlines, ApeWisdom ranks, 60-day closes) change over
+# hours, not per RV run, so a successful read is reused for this long. Keyed by the provider
+# instance and symbol (the key holds the instance itself, so a new client never sees
+# another client's cached values and an id() can never be reused by mistake).
+SENTIMENT_CACHE_TTL_S = 900.0
+_AWARENESS_CACHE: dict[tuple[int, str], tuple[float, Any, Any]] = {}
+_MOMENTUM_CACHE: dict[tuple[int, str], tuple[float, float]] = {}
+
+
+def _fresh(store: dict[Any, Any], key: Any) -> Any:
+    """The cached value under ``key`` when it is younger than the TTL, else None."""
+    hit = store.get(key)
+    if hit is None:
+        return None
+    if time.monotonic() - hit[0] > SENTIMENT_CACHE_TTL_S:
+        store.pop(key, None)
+        return None
+    return hit
 
 
 _METHODOLOGY = (
@@ -116,6 +135,7 @@ class RVFunction(BaseFunction):
                 pe_vs_peer_pct = (target_pe / peer_median_pe - 1.0) * 100.0
             implied_price = _implied_price_block(
                 by_symbol[target], peer_median, [r["symbol"] for r in peer_rows],
+                selected=selected,
             )
             if peer_count < 3:
                 warnings.append(
@@ -214,11 +234,19 @@ class RVFunction(BaseFunction):
         headlines: list[dict[str, Any]] = []
         try:
             client = get_awareness_client()
-            entity, social = await asyncio.wait_for(asyncio.gather(
-                client.get(f"/sentiment/entity/{quote(symbol, safe='.-')}", {"window": "7d", "bucket": "1h"}),
-                client.get("/sentiment/social"),
-                return_exceptions=True,
-            ), timeout=SENTIMENT_TIMEOUT_S)
+            cache_key = (client, symbol)
+            hit = _fresh(_AWARENESS_CACHE, cache_key)
+            if hit is not None:
+                _, entity, social = hit
+            else:
+                entity, social = await asyncio.wait_for(asyncio.gather(
+                    client.get(f"/sentiment/entity/{quote(symbol, safe='.-')}", {"window": "7d", "bucket": "1h"}),
+                    client.get("/sentiment/social"),
+                    return_exceptions=True,
+                ), timeout=SENTIMENT_TIMEOUT_S)
+                # Only a fully successful read is cached; a failure is retried on the next run.
+                if not isinstance(entity, Exception) and not isinstance(social, Exception):
+                    _AWARENESS_CACHE[cache_key] = (time.monotonic(), entity, social)
             if isinstance(entity, Exception):
                 notes.append(f"Awareness headlines unavailable: {entity}")
             else:
@@ -245,7 +273,11 @@ class RVFunction(BaseFunction):
             notes.append(f"Awareness sentiment failed: {type(exc).__name__}")
 
         return_21d_pct: float | None = None
-        if self.deps.yfinance is not None:
+        momentum_key = (self.deps.yfinance, symbol)
+        momentum_hit = _fresh(_MOMENTUM_CACHE, momentum_key) if self.deps.yfinance is not None else None
+        if momentum_hit is not None:
+            return_21d_pct = momentum_hit[1]
+        elif self.deps.yfinance is not None:
             try:
                 from showme.engine.core.base_data_source import DataKind, DataRequest
 
@@ -259,6 +291,7 @@ class RVFunction(BaseFunction):
                 closes = [c for c in closes if c is not None]
                 if len(closes) > MOMENTUM_LOOKBACK_BARS and closes[-1 - MOMENTUM_LOOKBACK_BARS] > 0:
                     return_21d_pct = (closes[-1] / closes[-1 - MOMENTUM_LOOKBACK_BARS] - 1.0) * 100.0
+                    _MOMENTUM_CACHE[momentum_key] = (time.monotonic(), return_21d_pct)
                 else:
                     notes.append("Fewer than 22 daily closes returned; momentum left out")
             except Exception as exc:
@@ -364,6 +397,7 @@ class RVFunction(BaseFunction):
                 "fcf_yield": fcf_yield,
                 # Inputs for the implied-price block (target side only).
                 "price": _quote_price(raw),
+                "currency": raw.get("currency"),
                 "enterprise_value": finite(raw.get("enterpriseValue")),
                 "shares_outstanding": finite(raw.get("sharesOutstanding")),
                 # Consensus inputs for the sentiment composite.
@@ -399,17 +433,26 @@ def _implied_price_block(
     target: dict[str, Any],
     peer_median: dict[str, float],
     peer_symbols: list[str],
+    *,
+    selected: set[str] | None = None,
 ) -> dict[str, Any]:
     """Target share price implied by each peer-median multiple.
 
     A multiple is skipped (with its reason) when the target's own value or the
     peer median is missing or non-positive, or when an input is absent. The
     average, low and high cover only the implied prices that were computed.
+
+    ``selected`` is the ``ratios`` filter (internal row keys, None = no filter):
+    a multiple outside it is left out of the block entirely, because the user
+    chose not to see it, which is not a failure to compute it.
     """
     price = finite(target.get("price"))
+    currency = target.get("currency") if isinstance(target.get("currency"), str) else None
     items: list[dict[str, Any]] = []
     skipped: list[dict[str, str]] = []
     for key, label in _IMPLIED_MULTIPLES:
+        if selected is not None and key not in selected:
+            continue
         own = finite(target.get(key))
         peer = finite(peer_median.get(key))
         if price is None:
@@ -451,6 +494,8 @@ def _implied_price_block(
     average = round(sum(values) / len(values), 4) if values else None
     return {
         "price": price,
+        # The quote currency of the target price; the pane must not assume USD.
+        "currency": currency.upper() if currency else None,
         "items": items,
         "skipped": skipped,
         "average": average,
