@@ -4,10 +4,12 @@
 * ``POST /api/pricing-explorer/run``        body ``{"endpoint": "...", "params": {...}}``.
 * ``GET  /api/pricing-explorer/live-spot``  underlying spot from the keyless option-chain snapshot, for the
                                             ``spot`` or ``forward`` input. An unavailable provider is a named state.
+* ``GET  /api/pricing-explorer/fred-rate``  latest allowlisted FRED Treasury yield as a decimal rate, for the
+                                            ``rate`` / ``r0`` inputs. An unavailable provider is a named state.
 
 Inputs are validated against the endpoint schema inside the service. An unusable input
 returns HTTP 422 with ``status: input_error`` and the parameters it names; an unknown
-endpoint returns 404. Every run is computed locally; nothing is fetched.
+endpoint returns 404. Runs are computed locally; only the live-spot and FRED-rate routes fetch.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from fastapi import APIRouter, FastAPI, Query, Request
 from fastapi.responses import JSONResponse
 
 from showme.engine.services import pricing_explorer as pe
+from showme.engine.services import fred_rate as fr
 from showme.engine.services import straddle_intraday as si
 
 from . import AppDeps
@@ -78,6 +81,12 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                                  "source": LIVE_SOURCE, "reason": "The provider returned no usable spot for this symbol."})
         return JSONResponse({"status": "ok", "symbol": sym, "spot": float(spot), "expiry": chain.get("expiry"),
                              "as_of": as_of, "source": LIVE_SOURCE, "reason": None})
+
+    @router.get("/api/pricing-explorer/fred-rate")
+    async def fred_rate(series: str = Query(fr.DEFAULT_RATE_SERIES)) -> JSONResponse:
+        result = await fr.latest_rate(series)
+        status = 422 if result["status"] == "input_error" else 200
+        return JSONResponse(result, status_code=status)
 
     app.include_router(router)
 

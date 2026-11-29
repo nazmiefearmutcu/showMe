@@ -156,6 +156,8 @@ function TradesTable({ rows }: { rows: TradeRow[] }) {
   );
 }
 
+const STRADDLE_REFRESH_MS = 60_000;
+
 export function StraddleSimulator({
   underlying,
   ratePct,
@@ -195,6 +197,15 @@ export function StraddleSimulator({
     [symbol, expiry, thresholdPct, slippagePct, windowDays, ratePct, dividendPct],
   );
 
+  // Pane-owned cadence (on by default while the section is open): the intraday bars and the
+  // chain snapshot move, so the simulation re-runs every minute without a manual button.
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    if (!open || !path) return;
+    const timer = window.setInterval(() => setTick((t) => t + 1), STRADDLE_REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [open, path]);
+
   useEffect(() => {
     if (!open || !path) return;
     const id = ++runId.current;
@@ -209,7 +220,7 @@ export function StraddleSimulator({
       .finally(() => {
         if (id === runId.current) setLoading(false);
       });
-  }, [open, path]);
+  }, [open, path, tick]);
 
   const message = payload ? statusMessage(payload) : null;
   const ok = payload?.status === "ok";

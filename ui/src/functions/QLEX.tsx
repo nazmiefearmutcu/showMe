@@ -58,11 +58,30 @@ const DEFAULT_ENDPOINT = "bs_price";
 const CATALOGUE_PATH = "/api/pricing-explorer/catalogue";
 const RUN_PATH = "/api/pricing-explorer/run";
 const LIVE_SPOT_PATH = "/api/pricing-explorer/live-spot";
+const FRED_RATE_PATH = "/api/pricing-explorer/fred-rate";
+const FRED_SERIES_OPTIONS: { id: string; label: string }[] = [
+  { id: "DGS3MO", label: "3-month Treasury (DGS3MO)" },
+  { id: "DGS2", label: "2-year Treasury (DGS2)" },
+  { id: "DGS10", label: "10-year Treasury (DGS10)" },
+];
+const RATE_PARAMS = ["rate", "r0"] as const;
 
 interface LiveSpot {
   status: string;
   symbol: string;
   spot: number | null;
+  source: string;
+  as_of: string;
+  reason: string | null;
+}
+
+interface FredRate {
+  status: string;
+  series: string;
+  rate: number | null;
+  percent: number | null;
+  date: string | null;
+  label: string | null;
   source: string;
   as_of: string;
   reason: string | null;
@@ -317,6 +336,8 @@ export function QLEXPane({ code }: FunctionPaneProps) {
   const [running, setRunning] = useState(false);
   const [liveSymbol, setLiveSymbol] = usePersistentString("qlex.liveSymbol", "");
   const [liveNote, setLiveNote] = useState<string | null>(null);
+  const [fredSeries, setFredSeries] = usePersistentString("qlex.fredSeries", "DGS3MO");
+  const [fredNote, setFredNote] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -412,6 +433,35 @@ export function QLEXPane({ code }: FunctionPaneProps) {
     }
   };
 
+  const fillFredRate = async (paramName: string) => {
+    try {
+      const res = await sidecarFetch<FredRate>(
+        FRED_RATE_PATH + "?series=" + encodeURIComponent(fredSeries),
+      );
+      if (res.status === "ok" && res.rate !== null) {
+        setValues((prev) => ({ ...prev, [paramName]: String(res.rate) }));
+        setFredNote(
+          (res.label ?? res.series) +
+            " " +
+            String(res.percent) +
+            "% on " +
+            (res.date ?? "the latest date") +
+            " from " +
+            res.source +
+            ", as of " +
+            res.as_of +
+            ".",
+        );
+      } else {
+        setFredNote(res.reason ?? "No FRED rate is available for this series.");
+      }
+    } catch (err) {
+      setFredNote(
+        err instanceof Error ? err.message : "The FRED rate could not be loaded.",
+      );
+    }
+  };
+
   const errorFor = (name: string) => fieldErrors.find((e) => e.param === name)?.message;
   const generalErrors = fieldErrors.filter(
     (e) => !selected || !selected.params.some((p) => p.name === e.param),
@@ -424,7 +474,7 @@ export function QLEXPane({ code }: FunctionPaneProps) {
         <PaneHeader
           code={code}
           title="Pricing and risk explorer"
-          subtitle="Forty curated local endpoints · typed parameters · no network"
+          subtitle="Forty curated endpoints · typed parameters · computed locally"
           trailing={
             <Pill tone="muted" variant="soft" withDot={false}>
               {catalogue ? `${catalogue.count} endpoints` : "loading"}
@@ -559,6 +609,54 @@ export function QLEXPane({ code }: FunctionPaneProps) {
                         ) : null}
                       </div>
                     ) : null}
+                    {selected.params.some((p) => (RATE_PARAMS as readonly string[]).includes(p.name)) ? (
+                      <div
+                        style={{
+                          display: "flex",
+                          flexWrap: "wrap",
+                          gap: 8,
+                          alignItems: "end",
+                          gridColumn: "1 / -1",
+                        }}
+                      >
+                        <label
+                          style={{
+                            display: "grid",
+                            gap: 2,
+                            fontSize: 11,
+                            color: "var(--text-mute)",
+                          }}
+                        >
+                          FRED Treasury series
+                          <select
+                            aria-label="FRED Treasury series"
+                            value={fredSeries}
+                            onChange={(e) => setFredSeries(e.target.value)}
+                          >
+                            {FRED_SERIES_OPTIONS.map((o) => (
+                              <option key={o.id} value={o.id}>
+                                {o.label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void fillFredRate(
+                              selected.params.some((p) => p.name === "rate") ? "rate" : "r0",
+                            )
+                          }
+                        >
+                          Fill rate from FRED
+                        </button>
+                        {fredNote ? (
+                          <span style={{ fontSize: 11, color: "var(--text-mute)" }}>
+                            {fredNote}
+                          </span>
+                        ) : null}
+                      </div>
+                    ) : null}
                     {selected.params.map((p) => (
                       <ParamField
                         key={p.name}
@@ -636,7 +734,7 @@ export function QLEXPane({ code }: FunctionPaneProps) {
           <span style={{ fontSize: 11, color: "var(--text-mute)" }}>
             {result?.as_of
               ? `Computed ${result.as_of}`
-              : `Source: local computation ${DASH} no network`}
+              : `Source: local computation ${DASH} live links fetch only when used`}
           </span>
         </PaneFooter>
       </Pane>

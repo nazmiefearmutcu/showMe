@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -118,6 +119,29 @@ describe("StraddleSimulator", () => {
     sidecar.fetch.mockResolvedValue(OK_PAYLOAD);
     render(<StraddleSimulator underlying="AAPL" ratePct={4} dividendPct={0} />);
     expect(sidecar.fetch).not.toHaveBeenCalled();
+  });
+
+  it("re-runs the simulation once a minute while open and stops when the section closes", async () => {
+    vi.useFakeTimers();
+    try {
+      sidecar.fetch.mockResolvedValue(OK_PAYLOAD);
+      renderOpen();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(sidecar.fetch).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(sidecar.fetch).toHaveBeenCalledTimes(2);
+      fireEvent.click(screen.getByText("Straddle simulator (intraday, model)"));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(120_000);
+      });
+      expect(sidecar.fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows the P&L chart, summary, trade log and the model label verbatim when ok", async () => {
