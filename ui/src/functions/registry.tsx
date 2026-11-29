@@ -269,6 +269,12 @@ const SOVRPane = lazy(() => import("./SOVR").then((m) => ({ default: m.SOVRPane 
 // Fincept parity
 const SURFPane = lazy(() => import("./SURF").then((m) => ({ default: m.SURFPane })));
 
+// Fincept parity
+const DEXP = lazy(() => import("./DEXP").then((m) => ({ default: m.DEXP })));
+
+// Fincept parity
+const RPTPane = lazy(() => import("./RPT").then((m) => ({ default: m.RPTPane })));
+
 const PANES: Record<string, PaneComponent> = {
   AGENT: AGENTPane,
   ANR: ANRPane,
@@ -460,6 +466,8 @@ const PANES: Record<string, PaneComponent> = {
   GOV: GOVPane,
   SOVR: SOVRPane,
   SURF: SURFPane,
+  DEXP: DEXP,
+  RPT: RPTPane,
 };
 
 const NATIVE_FUNCTION_ENTRIES: FunctionEntry[] = [

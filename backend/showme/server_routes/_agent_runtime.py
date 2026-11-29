@@ -885,6 +885,20 @@ def _function_usage(
             "inputs": ["surface", "root", "spread", "symbols", "benchmark", "positions", "method", "days", "custom_shock", "csv_text"],
             "steps": ["Leave surface as catalogue to list every surface grouped by category with its tier and views.", "Set surface to one computed id: oas, forward_curve, crack_crush, realised_vol, policy_path, fx_forward_points, basket_var, rolling_beta, rolling_drawdown, pca, stress_pnl or custom_csv.", "For forward_curve or realised_vol set root (CL, NG, GC, ZC, ZS, RB, HO); for crack_crush set spread (crack321 or crush).", "For basket_var, rolling_beta, rolling_drawdown and pca set symbols (comma list); rolling_beta also takes benchmark; basket_var takes method (historical or parametric).", "For stress_pnl set positions as SYMBOL:VALUE pairs and optional custom_shock as a fraction.", "For custom_csv set csv_text to the CSV body (columns x, y, z; header aliases accepted).", "Read status: ok draws the grid; provider_unavailable or input_error carries reason and no values; null cells are gaps."],
         }
+    if upper == "DEXP":
+        return {
+            "purpose": "Browse official macro series and chart up to six normalised series with cards, an observation table, dual axes, CSV export with provenance and saved sets.",
+            "scope": "macro",
+            "inputs": ["provider (dbnomics|ecb|worldbank|eurostat|bls|fred|ons|statcan|bcb|eia)", "series_id (provider code; DBnomics PROVIDER/DATASET/SERIES; ECB FLOW/KEY)", "date_range (1Y|3Y|5Y|10Y|20Y|MAX)", "country (World Bank ISO3)", "filters (Eurostat dimension=CODE list)", "query (search words, min 2 chars)", "dbn_provider, dbn_dataset (DBnomics browser)"],
+            "steps": ["mode=providers lists sources and whether optional keys are present (never the key itself)", "mode=presets lists curated series grouped by provider", "mode=search (DBnomics, World Bank, FRED) returns results for the query", "mode=datasets walks DBnomics providers, then datasets, then series", "mode=fetch once per selected series returns data.series.observations (gaps null), data.cards (latest, change, yoy) and data.source/as_of", "any provider failure shows data.data_state (key_missing, rate_limited, not_found, provider_unavailable, empty, input_error) with data.next_actions"],
+        }
+    if upper == "RPT":
+        return {
+            "purpose": "Save a report built on the Report Builder canvas, list saved reports, reopen one, or delete one. Reports are JSON documents in the app data folder.",
+            "scope": "global",
+            "inputs": ["action", "id", "title", "document"],
+            "steps": ["Set action to list to see saved reports, newest first, with id, title, block count and saved time.", "Set action to save with a title and a document object that has a blocks list; leave id empty to derive one from the title, or pass an existing id to replace that report.", "Set action to load with the id of a saved report to get its document back unchanged.", "Set action to delete with the id of a saved report; the result says whether a file was removed.", "Ids are lowercase slugs of 1 to 64 characters; any other id is refused with input_error, and documents above 2 MB are refused."],
+        }
     if upper == "GEO":
         return {
             "purpose": "Geopolitical events on a world map: GDELT headlines by country, GDELT places with coordinates and optional ACLED conflict events, with country hotspots.",

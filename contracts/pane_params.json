@@ -366,6 +366,24 @@
         "ui/src/functions/DES.tsx"
       ]
     },
+    "DEXP": {
+      "keys": [
+        "country",
+        "date_range",
+        "dbn_dataset",
+        "dbn_provider",
+        "filters",
+        "mode",
+        "provider",
+        "query",
+        "series_id"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/DEXP.tsx"
+      ]
+    },
     "DINE": {
       "keys": [
         "limit"
@@ -532,7 +550,8 @@
       "conditional": [],
       "dynamic": false,
       "files": [
-        "ui/src/functions/FA.tsx"
+        "ui/src/functions/FA.tsx",
+        "ui/src/report/BlockView.tsx"
       ]
     },
     "FACT": {
@@ -1847,6 +1866,10 @@
     {
       "where": "ui/src/panes/function_stub/index.tsx:315",
       "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/report/store.ts:36",
+      "why": "params expression not resolvable (Identifier)"
     },
     {
       "where": "ui/src/templates/TemplateRenderer.tsx:52",

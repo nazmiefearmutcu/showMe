@@ -260,6 +260,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": "Company summary — sector, market cap, employee count, IPO date, short description."
   },
   {
+    "code": "DEXP",
+    "name": "Data Explorer",
+    "category": "macro",
+    "description": "Macro data explorer over ten official sources (DBnomics, ECB, World Bank, Eurostat, BLS, FRED, ONS, Statistics Canada, BCB, EIA): presets, search, one normalised series."
+  },
+  {
     "code": "DINE",
     "name": "Restaurants",
     "category": "misc",
@@ -786,6 +792,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "name": "Risk Parity (ERC)",
     "category": "portfolio",
     "description": "Compute equal-risk-contribution weights for given universe."
+  },
+  {
+    "code": "RPT",
+    "name": "Report Builder",
+    "category": "misc",
+    "description": "Report Builder document store: list, save, open and delete report JSON documents kept in the app data folder. The canvas, templates and HTML/PDF export run in the pane."
   },
   {
     "code": "RV",
