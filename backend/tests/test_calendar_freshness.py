@@ -205,6 +205,21 @@ def test_ern_fresh_providers_keep_live_flags_and_no_freshness_warning():
     assert result.warnings == []
 
 
+def test_ern_unrelated_provider_outage_keeps_data_mode_live():
+    # ERN relies on the earnings providers only; an SEC filings or KAP outage is not one of them.
+    fn = ERNFunction(FunctionDeps())
+    fn._awareness = Routes({"/calendar/corporate": [_earning("AAPL", "corp.zacks")]},
+                           providers=[_provider("corp.zacks", "ok", _ago(1)),
+                                      _provider("corp.sec_filings", "down", NASDAQ_DOWN_LAST_OK, "SEC 503"),
+                                      _provider("corp.kap", "down", NASDAQ_DOWN_LAST_OK, "KAP 503")])
+    result = _run(fn.execute(days=7))
+    assert result.data["status"] == "ok"
+    assert result.metadata["data_mode"] == "live_official"
+    assert result.metadata["live"] is True
+    assert result.metadata["stale"] is False
+    assert not any("corp.sec_filings" in w or "corp.kap" in w for w in result.warnings)
+
+
 # ── IPO ────────────────────────────────────────────────────────────────
 
 def test_ipo_empty_with_nasdaq_down_is_provider_unavailable():

@@ -929,8 +929,8 @@ def test_stale_providers_serve_cached_snapshot_for_every_calendar_function():
         # IPO relies on corp.sec_ipo; EVTS, DVD and CACT rely on the US dividend provider corp.nasdaq.
         if fn_cls is ipo_mod.IPOFunction:
             provider = "corp.sec_ipo"
-        elif fn_cls in (EVTSFunction, DVDFunction, CACTFunction):
-            provider = "corp.nasdaq"
+        elif fn_cls in (EVTSFunction, DVDFunction, CACTFunction, ern_mod.ERNFunction):
+            provider = "corp.nasdaq"  # an earnings and dividend provider these functions rely on
         else:
             provider = "test.stale"
         result = _stale_case(fn_cls, params, table, provider)
