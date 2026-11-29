@@ -30,7 +30,7 @@ export function FeedBanner({ rows, windowLabel, available, nowMs }: FeedBannerPr
   if (critical.length === 0) {
     return (
       <div className="aw-banner aw-banner--quiet" role="status">
-        No critical stories in {windowLabel}.
+        No critical stories among the {rows.length} loaded for {windowLabel}.
       </div>
     );
   }

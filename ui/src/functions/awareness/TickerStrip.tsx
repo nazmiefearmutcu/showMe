@@ -37,11 +37,23 @@ export interface CriticalTicker {
   items: NewsRow[];
 }
 
+/**
+ * The ticker's request. The importance floor is sent to the server (not only applied in
+ * the browser) so NALRT's row limit is spent on critical stories, not on the 70-84 band
+ * that would otherwise push critical stories out of the page. The window is NALRT's
+ * default `hours` (6), which equals TICKER_HOURS.
+ */
+export const TICKER_PARAMS = {
+  min_importance: CRITICAL_IMPORTANCE,
+  limit: 50,
+} as const;
+
 /** NALRT critical stories for the ticker, refreshed every 60 s while visible. */
 export function useCriticalTicker(): CriticalTicker {
-  // NALRT defaults are a 6 h window (TICKER_HOURS) with a 70 importance floor; tickerItems
-  // keeps only the 85+ rows. No params are sent, so the call matches the NALRT contract.
-  const { state, data, refetch } = useFunction<NewsPayload>({ code: "NALRT" });
+  const { state, data, refetch } = useFunction<NewsPayload>({
+    code: "NALRT",
+    params: TICKER_PARAMS,
+  });
   const tick = useVisibilityTick(TICKER_REFRESH_MS);
   const refetchRef = useRef(refetch);
   useEffect(() => {

@@ -78,7 +78,7 @@ describe("FeedBanner", () => {
       />,
     );
     expect(screen.getByRole("status").textContent).toContain(
-      "No critical stories in 48h window.",
+      "No critical stories among the 1 loaded for 48h window.",
     );
   });
 
@@ -156,7 +156,11 @@ describe("TickerStrip", () => {
     });
     rerender(<TickerHarness />);
     expect(screen.getAllByText("Oil spikes").length).toBeGreaterThan(0);
-    expect(useFunctionMock.mock.calls.at(-1)?.[0]).toEqual({ code: "NALRT" });
+    // The importance floor is sent to the server so the row limit is spent on critical stories.
+    expect(useFunctionMock.mock.calls.at(-1)?.[0]).toEqual({
+      code: "NALRT",
+      params: { min_importance: 85, limit: 50 },
+    });
   });
 
   it("hides the duplicate run from assistive tech and from the tab order", () => {
