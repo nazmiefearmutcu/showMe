@@ -484,6 +484,8 @@ export function POLYPane({ code }: FunctionPaneProps) {
                 />
               </div>
 
+              <div style={detailId ? splitStyle : undefined}>
+              <div style={{ minWidth: 0 }}>
               {view === "cards" ? (
                 <div style={cardGridStyle}>
                   {markets.map((m) => (
@@ -508,14 +510,18 @@ export function POLYPane({ code }: FunctionPaneProps) {
                 />
               )}
 
+              </div>
               {detailId ? (
-                <POLYMarketDetail
-                  key={detailId}
-                  slug={detailId}
-                  question={markets.find((m) => m.id === detailId)?.question}
-                  onClose={() => setDetailId(null)}
-                />
+                <div style={detailColumnStyle}>
+                  <POLYMarketDetail
+                    key={detailId}
+                    slug={detailId}
+                    question={markets.find((m) => m.id === detailId)?.question}
+                    onClose={() => setDetailId(null)}
+                  />
+                </div>
               ) : null}
+              </div>
 
               {payload.methodology ? (
                 <section style={methodPanel}>
@@ -561,18 +567,30 @@ function MarketCard({
   const days = daysLeft(market.endDate);
   const yes = outcomeProb(market, "yes");
   const no = outcomeProb(market, "no");
+  /* The card opens the in-app detail; the external market page is a
+     separate, explicit action inside the card. */
+  const primary = onDetails ? () => onDetails(market.id) : market.url ? () => openMarket(market.url) : undefined;
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-      <button
-        type="button"
-        onClick={() => openMarket(market.url)}
-        disabled={!market.url}
-        title={market.url ? "Open market" : undefined}
-        style={{
-          ...cardStyle,
-          cursor: market.url ? "pointer" : "default",
-          borderColor: selected ? "var(--accent)" : undefined,
+    <article
+      style={{
+        ...cardStyle,
+        cursor: primary ? "pointer" : "default",
+        borderColor: selected ? "var(--accent)" : undefined,
+      }}
+      aria-current={selected ? "true" : undefined}
+    >
+      <div
+        role={primary ? "button" : undefined}
+        tabIndex={primary ? 0 : undefined}
+        onClick={primary}
+        onKeyDown={(e) => {
+          if (primary && (e.key === "Enter" || e.key === " ")) {
+            e.preventDefault();
+            primary();
+          }
         }}
+        title={onDetails ? "Show market detail" : market.url ? "Open market" : undefined}
+        style={{ display: "flex", flexDirection: "column", gap: 8, outline: "none" }}
       >
         <div style={cardTopStyle}>
           <span style={questionStyle}>{market.question}</span>
@@ -585,36 +603,46 @@ function MarketCard({
 
         <OddsBar label="YES" value={yes} tone="var(--positive)" />
         <OddsBar label="NO" value={no} tone="var(--negative)" />
+      </div>
 
-        <div style={metaRowStyle}>
-          <span>Liq {fmtUsd(market.liquidity)}</span>
-          <span>
-            {fmtDate(market.endDate)}
-            {days != null && days >= 0 ? ` · ${days}d` : ""}
-          </span>
-        </div>
-      </button>
-      {onDetails ? (
-        <button
-          type="button"
-          onClick={() => onDetails(market.id)}
-          aria-pressed={selected}
-          style={{
-            alignSelf: "flex-start",
-            padding: "2px 8px",
-            border: "1px solid var(--border-subtle)",
-            borderRadius: "var(--radius-sm)",
-            background: selected ? "var(--surface-3)" : "transparent",
-            color: "var(--text-secondary)",
-            cursor: "pointer",
-            fontSize: "var(--font-size-2xs)",
-          }}
-        >
-          {selected ? "Detail open" : "View detail"}
-        </button>
-      ) : null}
-    </div>
+      <div style={metaRowStyle}>
+        <span>Liq {fmtUsd(market.liquidity)}</span>
+        <span>
+          {fmtDate(market.endDate)}
+          {days != null && days >= 0 ? ` · ${days}d` : ""}
+        </span>
+      </div>
+      <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
+        {onDetails ? (
+          <button
+            type="button"
+            onClick={() => onDetails(market.id)}
+            aria-pressed={selected}
+            style={cardActionStyle(selected)}
+          >
+            {selected ? "Showing detail" : "Detail"}
+          </button>
+        ) : null}
+        {market.url ? (
+          <button type="button" onClick={() => openMarket(market.url)} style={cardActionStyle(false)} title="Open on Polymarket">
+            Polymarket ↗
+          </button>
+        ) : null}
+      </div>
+    </article>
   );
+}
+
+function cardActionStyle(active: boolean): CSSProperties {
+  return {
+    padding: "2px 8px",
+    border: "1px solid var(--border-subtle)",
+    borderRadius: "var(--radius-sm)",
+    background: active ? "var(--surface-2)" : "transparent",
+    color: active ? "var(--text-primary)" : "var(--text-mute)",
+    cursor: "pointer",
+    fontSize: "var(--font-size-2xs)",
+  };
 }
 
 function OddsBar({
@@ -705,7 +733,7 @@ function fmtDate(d: string | undefined | null): string {
   if (!d) return "—";
   const parsed = new Date(d);
   if (Number.isNaN(parsed.getTime())) return String(d).slice(0, 10);
-  return parsed.toLocaleDateString(undefined, {
+  return parsed.toLocaleDateString("en-US", {
     year: "numeric",
     month: "short",
     day: "2-digit",
@@ -765,6 +793,23 @@ const sortLabelStyle: CSSProperties = {
   letterSpacing: "0.08em",
 };
 
+/* With a market open, the list and the detail sit side by side; the detail
+   stays in view (sticky) while the list scrolls. */
+const splitStyle: CSSProperties = {
+  display: "grid",
+  gridTemplateColumns: "minmax(0, 1fr) minmax(420px, 46%)",
+  gap: 12,
+  alignItems: "start",
+};
+
+const detailColumnStyle: CSSProperties = {
+  position: "sticky",
+  top: 0,
+  maxHeight: "calc(100vh - 160px)",
+  overflowY: "auto",
+  minWidth: 0,
+};
+
 const cardGridStyle: CSSProperties = {
   display: "grid",
   gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))",
@@ -810,6 +855,8 @@ const oddsLabelStyle: CSSProperties = {
   display: "flex",
   alignItems: "center",
   justifyContent: "space-between",
+  gap: 8,
+  width: "100%",
   fontFamily: "JetBrains Mono, monospace",
   fontSize: "var(--font-size-2xs)",
   fontWeight: 700,
