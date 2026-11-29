@@ -45,6 +45,14 @@ def _text(value: Any) -> str | None:
     return text or None
 
 
+def _http_url(value: Any) -> str | None:
+    """Only http(s) links leave the adapter; javascript:, data: and other schemes become null."""
+    text = _text(value)
+    if text is None:
+        return None
+    return text if text.casefold().startswith(("https://", "http://")) else None
+
+
 def normalise(row: dict[str, Any]) -> dict[str, Any]:
     """Map one GTA row to the public shape. Absent fields stay null."""
     return {
@@ -56,7 +64,7 @@ def normalise(row: dict[str, Any]) -> dict[str, Any]:
         "status": _text(row.get("in_force_today") if isinstance(row.get("in_force_today"), str) else (
             "in force" if row.get("in_force_today") is True else ("not in force" if row.get("in_force_today") is False else None)
         )),
-        "source_url": _text(row.get("source") or row.get("url")),
+        "source_url": _http_url(row.get("source") or row.get("url")),
         "id": row.get("id"),
     }
 

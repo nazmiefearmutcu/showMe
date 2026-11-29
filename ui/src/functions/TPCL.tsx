@@ -1,10 +1,12 @@
 /**
  * TPCL — Trade Policy Calculator.
  *
- * Tariff cost and benefit for the inputs you set: tariff revenue, deadweight loss, the efficiency
- * gain from barrier removal and a sensitivity grid. Each input is tagged "user" or "assumption" and
- * every formula is listed next to the numbers. Elasticity has no default; a missing input is named
- * and no result is shown for it.
+ * One calculator at a time, chosen with a segmented control: tariff cost and benefit (with the
+ * barrier-removal gain and sensitivity grid), trade-to-GDP openness, Viner creation and diversion,
+ * quota equivalent and rent, production subsidy, and a non-tariff barrier as an ad valorem
+ * equivalent. Each input is tagged "user" or "assumption" and every formula is listed next to the
+ * numbers. Nothing is fetched and no default is assumed: a missing input is named and no result is
+ * shown for it; a blank result value shows an em dash, never zero.
  */
 import { useState, type FormEvent } from "react";
 import "./VSL.css";
@@ -19,14 +21,14 @@ import {
   StatusSection,
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
-import { FunctionControlGroup, LoadStatePill } from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 import { formatAsOf } from "./vsl-model";
 
 export interface TpclInput {
   key: string;
   value: number;
-  source: "user" | "assumption";
+  source: "user" | "assumption" | "missing";
 }
 
 interface TpclScenario {
@@ -45,51 +47,154 @@ interface TpclGridRow {
   cells: { elasticity: number; deadweight_loss_usd: number; tariff_revenue_usd: number }[];
 }
 
+export type TpclMode = "tariff" | "trade_gdp" | "viner" | "quota" | "subsidy" | "ntb";
+
 export interface TpclPayload {
   status: "ok" | "needs_input" | "input_error";
+  mode?: TpclMode;
   as_of_fetch?: string | null;
   reason?: string | null;
   missing?: string[];
   inputs?: TpclInput[];
+  // tariff mode
   scenario?: TpclScenario;
   removal?: TpclScenario;
   barrier_removal_efficiency_gain_usd?: number;
   grid?: TpclGridRow[];
   grid_axes?: { tariff_pct: number[]; elasticity: number[] };
+  // trade_gdp
+  trade_to_gdp_pct?: number | null;
+  // viner
+  switch_to_member?: boolean;
+  diversion_cost_usd?: number | null;
+  resource_saving_usd?: number | null;
+  tariff_revenue_change_usd?: number | null;
+  trade_creation_gain_usd?: number | null;
+  net_welfare_usd?: number | null;
+  // quota
+  imports_after_usd?: number | null;
+  price_rise_pct?: number | null;
+  tariff_equivalent_pct?: number | null;
+  quota_rent_usd?: number | null;
+  // subsidy
+  output_after_usd?: number | null;
+  output_change_usd?: number | null;
+  fiscal_cost_usd?: number | null;
+  deadweight_loss_usd?: number | null;
+  // ntb
+  ave_pct?: number | null;
   formulas?: string[];
   notes?: string[];
 }
 
-interface Draft {
-  importValue: string;
-  tariff: string;
-  elasticity: string;
-  passThrough: string;
+/** Text of every field a mode can read. Blank fields are omitted from the request. */
+export interface TpclDraft {
+  mode?: TpclMode;
+  importValue?: string;
+  tariff?: string;
+  elasticity?: string;
+  passThrough?: string;
+  trade?: string;
+  gdp?: string;
+  nonmember?: string;
+  costRatio?: string;
+  creation?: string;
+  premium?: string;
+  cut?: string;
+  output?: string;
+  supplyElasticity?: string;
+  subsidy?: string;
+  ave?: string;
 }
 
-const EMPTY: Draft = { importValue: "", tariff: "", elasticity: "", passThrough: "" };
+type FieldKey = Exclude<keyof TpclDraft, "mode">;
 
-function toNumber(raw: string): number | undefined {
-  const t = raw.trim();
+interface FieldSpec {
+  field: FieldKey;
+  param: string;
+  label: string;
+  placeholder: string;
+  aria?: string;
+}
+
+const MODE_FIELDS: Record<TpclMode, FieldSpec[]> = {
+  tariff: [
+    { field: "importValue", param: "import_value_usd", label: "Import value (USD)", placeholder: "1000000", aria: "Import value (USD)" },
+    { field: "tariff", param: "tariff_pct", label: "Tariff (%)", placeholder: "10", aria: "Tariff (%)" },
+    { field: "elasticity", param: "elasticity", label: "Import elasticity (your assumption)", placeholder: "1.5", aria: "Import demand elasticity" },
+    { field: "passThrough", param: "pass_through", label: "Pass-through 0 to 1 (blank = 1.0 assumption)", placeholder: "1.0", aria: "Pass-through" },
+  ],
+  trade_gdp: [
+    { field: "trade", param: "trade_usd", label: "Exports plus imports (USD)", placeholder: "500000000000" },
+    { field: "gdp", param: "gdp_usd", label: "GDP (USD, same year)", placeholder: "2000000000000" },
+  ],
+  viner: [
+    { field: "nonmember", param: "nonmember_imports_usd", label: "Imports from non-member (USD)", placeholder: "1000000" },
+    { field: "costRatio", param: "cost_ratio", label: "Member / non-member cost ratio (your estimate)", placeholder: "1.1" },
+    { field: "tariff", param: "tariff_pct", label: "Tariff on non-member (%)", placeholder: "20" },
+    { field: "creation", param: "creation_volume_usd", label: "Trade creation volume (USD, optional)", placeholder: "500000" },
+    { field: "premium", param: "domestic_premium_pct", label: "Domestic cost premium (%, optional)", placeholder: "20" },
+  ],
+  quota: [
+    { field: "importValue", param: "import_value_usd", label: "Import value (USD)", placeholder: "1000000" },
+    { field: "elasticity", param: "elasticity", label: "Import elasticity (your assumption)", placeholder: "2" },
+    { field: "cut", param: "cut_pct", label: "Import cut from quota (%)", placeholder: "20" },
+    { field: "passThrough", param: "pass_through", label: "Pass-through 0 to 1 (blank = 1.0 assumption)", placeholder: "1.0" },
+  ],
+  subsidy: [
+    { field: "output", param: "output_value_usd", label: "Domestic output value (USD)", placeholder: "1000000" },
+    { field: "supplyElasticity", param: "supply_elasticity", label: "Supply elasticity (your assumption)", placeholder: "2" },
+    { field: "subsidy", param: "subsidy_pct", label: "Subsidy (% of price)", placeholder: "10" },
+  ],
+  ntb: [
+    { field: "importValue", param: "import_value_usd", label: "Import value (USD)", placeholder: "1000000" },
+    { field: "elasticity", param: "elasticity", label: "Import elasticity (your assumption)", placeholder: "2" },
+    { field: "ave", param: "ave_pct", label: "Ad valorem equivalent (%, your estimate)", placeholder: "10" },
+    { field: "passThrough", param: "pass_through", label: "Pass-through 0 to 1 (blank = 1.0 assumption)", placeholder: "1.0" },
+  ],
+};
+
+export const TPCL_MODE_OPTIONS: { value: TpclMode; label: string }[] = [
+  { value: "tariff", label: "Tariff" },
+  { value: "trade_gdp", label: "Trade to GDP" },
+  { value: "viner", label: "Viner" },
+  { value: "quota", label: "Quota" },
+  { value: "subsidy", label: "Subsidy" },
+  { value: "ntb", label: "Non-tariff" },
+];
+
+function toNumber(raw: string | undefined): number | undefined {
+  const t = (raw ?? "").trim();
   if (!t) return undefined;
   const n = Number(t);
   return Number.isFinite(n) ? n : undefined;
 }
 
-/** Parameters sent to the handler. Blank fields are omitted so the server names them as missing. */
-export function buildTpclParams(d: Draft): Record<string, number> {
-  const out: Record<string, number> = {};
-  const pairs: [keyof Draft, string][] = [
-    ["importValue", "import_value_usd"],
-    ["tariff", "tariff_pct"],
-    ["elasticity", "elasticity"],
-    ["passThrough", "pass_through"],
-  ];
-  for (const [field, key] of pairs) {
-    const n = toNumber(d[field]);
-    if (n !== undefined) out[key] = n;
+/**
+ * Parameters sent to the handler for the chosen mode. Blank fields are omitted so the server names
+ * them as missing. Tariff is the server default, so its request omits the mode.
+ */
+export function buildTpclParams(d: TpclDraft): Record<string, number | string> {
+  const mode: TpclMode = d.mode ?? "tariff";
+  const out: Record<string, number | string> = {};
+  for (const spec of MODE_FIELDS[mode]) {
+    const n = toNumber(d[spec.field]);
+    if (n !== undefined) out[spec.param] = n;
   }
+  if (mode !== "tariff") out.mode = mode;
   return out;
+}
+
+/** Labels of blank or non-numeric fields in the chosen mode, for the form error. */
+function fieldProblem(d: TpclDraft): string | null {
+  const mode: TpclMode = d.mode ?? "tariff";
+  for (const spec of MODE_FIELDS[mode]) {
+    const raw = d[spec.field] ?? "";
+    if (raw.trim() && toNumber(raw) === undefined) {
+      return `${spec.label.replace(/ \(.*\)$/, "")} must be a number.`;
+    }
+  }
+  return null;
 }
 
 const usd = (v: number | null | undefined) =>
@@ -105,9 +210,55 @@ const pct = (v: number | null | undefined) =>
     ? `${v.toLocaleString("en-US", { maximumFractionDigits: 2 })}%`
     : "—";
 
+interface Metric {
+  label: string;
+  value: string;
+}
+
+/** Headline numbers for a non-tariff mode. A null payload value renders as an em dash. */
+function metricsFor(mode: TpclMode, p: TpclPayload): Metric[] {
+  switch (mode) {
+    case "trade_gdp":
+      return [{ label: "Trade to GDP", value: pct(p.trade_to_gdp_pct) }];
+    case "viner":
+      return [
+        { label: "Switch to member", value: p.switch_to_member == null ? "—" : p.switch_to_member ? "Yes" : "No" },
+        { label: "Diversion cost", value: usd(p.diversion_cost_usd) },
+        { label: "Resource saving", value: usd(p.resource_saving_usd) },
+        { label: "Tariff revenue change", value: usd(p.tariff_revenue_change_usd) },
+        { label: "Trade creation gain", value: usd(p.trade_creation_gain_usd) },
+        { label: "Net welfare", value: usd(p.net_welfare_usd) },
+      ];
+    case "quota":
+      return [
+        { label: "Imports after quota", value: usd(p.imports_after_usd) },
+        { label: "Price rise", value: pct(p.price_rise_pct) },
+        { label: "Tariff equivalent", value: pct(p.tariff_equivalent_pct) },
+        { label: "Quota rent", value: usd(p.quota_rent_usd) },
+      ];
+    case "subsidy":
+      return [
+        { label: "Output after subsidy", value: usd(p.output_after_usd) },
+        { label: "Output change", value: usd(p.output_change_usd) },
+        { label: "Fiscal cost", value: usd(p.fiscal_cost_usd) },
+        { label: "Deadweight loss", value: usd(p.deadweight_loss_usd) },
+      ];
+    case "ntb":
+      return [
+        { label: "Ad valorem equivalent", value: pct(p.ave_pct) },
+        { label: "Import change", value: pct(p.scenario?.import_change_pct) },
+        { label: "Revenue equivalent", value: usd(p.scenario?.tariff_revenue_usd) },
+        { label: "Deadweight loss", value: usd(p.scenario?.deadweight_loss_usd) },
+      ];
+    default:
+      return [];
+  }
+}
+
 export function TPCLPane({ code }: FunctionPaneProps) {
-  const [draft, setDraft] = useState<Draft>(EMPTY);
-  const [applied, setApplied] = useState<Draft>(EMPTY);
+  const [mode, setMode] = useState<TpclMode>("tariff");
+  const [draft, setDraft] = useState<TpclDraft>({ mode: "tariff" });
+  const [applied, setApplied] = useState<TpclDraft>({ mode: "tariff" });
   const [formError, setFormError] = useState<string | null>(null);
   const { state, data, error } = useFunction<TpclPayload>({
     code,
@@ -115,33 +266,31 @@ export function TPCLPane({ code }: FunctionPaneProps) {
     autoRefreshMs: false,
   });
   const payload = data?.data;
-  const ok = payload?.status === "ok" && payload.scenario && payload.removal;
+  const shownMode: TpclMode = payload?.mode ?? mode;
+  const ok = payload?.status === "ok";
+  const tariffOk = ok && shownMode === "tariff" && payload?.scenario && payload.removal;
+
+  const setField = (field: FieldKey, value: string) => setDraft({ ...draft, mode, [field]: value });
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    for (const [label, raw] of [
-      ["Import value", draft.importValue],
-      ["Tariff", draft.tariff],
-      ["Elasticity", draft.elasticity],
-      ["Pass-through", draft.passThrough],
-    ] as const) {
-      if (raw.trim() && toNumber(raw) === undefined) {
-        setFormError(`${label} must be a number.`);
-        return;
-      }
+    const problem = fieldProblem({ ...draft, mode });
+    if (problem) {
+      setFormError(problem);
+      return;
     }
     setFormError(null);
-    setApplied({ ...draft });
+    setApplied({ ...draft, mode });
   };
 
   const gridColumns: DataGridColumn<TpclGridRow>[] = (
     payload?.grid_axes?.elasticity ?? []
-  ).map((e) => ({
-    key: `e${e}`,
-    header: `Elasticity ${e}`,
+  ).map((en) => ({
+    key: `e${en}`,
+    header: `Elasticity ${en}`,
     align: "right",
     render: (row: TpclGridRow) =>
-      usd(row.cells.find((c) => c.elasticity === e)?.deadweight_loss_usd),
+      usd(row.cells.find((c) => c.elasticity === en)?.deadweight_loss_usd),
   }));
   gridColumns.unshift({
     key: "tariff",
@@ -150,13 +299,15 @@ export function TPCLPane({ code }: FunctionPaneProps) {
     render: (row: TpclGridRow) => pct(row.tariff_pct),
   });
 
+  const metrics = ok && shownMode !== "tariff" && payload ? metricsFor(shownMode, payload) : [];
+
   return (
     <div className="u-pane-host">
       <Pane>
         <PaneHeader
           code={code}
           title="Trade Policy Calculator"
-          subtitle="Tariff cost and benefit from your inputs · small-country partial equilibrium · no data is fetched"
+          subtitle="Your inputs, your assumptions · no market data is fetched · formulas shown"
           trailing={
             <FunctionControlGroup>
               <LoadStatePill state={state} status={payload?.status ?? null} />
@@ -164,47 +315,30 @@ export function TPCLPane({ code }: FunctionPaneProps) {
           }
         />
         <PaneBody>
-          <form className="vsl-filters" onSubmit={submit} aria-label="Tariff inputs">
-            <label className="vsl-field">
-              <span>Import value (USD)</span>
-              <input
-                inputMode="decimal"
-                value={draft.importValue}
-                onChange={(e) => setDraft({ ...draft, importValue: e.target.value })}
-                aria-label="Import value (USD)"
-                placeholder="1000000"
-              />
-            </label>
-            <label className="vsl-field">
-              <span>Tariff (%)</span>
-              <input
-                inputMode="decimal"
-                value={draft.tariff}
-                onChange={(e) => setDraft({ ...draft, tariff: e.target.value })}
-                aria-label="Tariff (%)"
-                placeholder="10"
-              />
-            </label>
-            <label className="vsl-field">
-              <span>Import elasticity (your assumption)</span>
-              <input
-                inputMode="decimal"
-                value={draft.elasticity}
-                onChange={(e) => setDraft({ ...draft, elasticity: e.target.value })}
-                aria-label="Import demand elasticity"
-                placeholder="1.5"
-              />
-            </label>
-            <label className="vsl-field">
-              <span>Pass-through 0 to 1 (blank = 1.0 assumption)</span>
-              <input
-                inputMode="decimal"
-                value={draft.passThrough}
-                onChange={(e) => setDraft({ ...draft, passThrough: e.target.value })}
-                aria-label="Pass-through"
-                placeholder="1.0"
-              />
-            </label>
+          <div className="vsl-controls">
+            <SegmentedControl
+              label="CALCULATOR"
+              value={mode}
+              options={TPCL_MODE_OPTIONS}
+              onChange={(v) => {
+                setMode(v);
+                setFormError(null);
+              }}
+            />
+          </div>
+          <form className="vsl-filters" onSubmit={submit} aria-label="Calculator inputs">
+            {MODE_FIELDS[mode].map((spec) => (
+              <label className="vsl-field" key={`${mode}-${spec.field}`}>
+                <span>{spec.label}</span>
+                <input
+                  inputMode="decimal"
+                  value={draft[spec.field] ?? ""}
+                  onChange={(e) => setField(spec.field, e.target.value)}
+                  aria-label={spec.aria ?? spec.label}
+                  placeholder={spec.placeholder}
+                />
+              </label>
+            ))}
             <button type="submit" className="btn">
               Calculate
             </button>
@@ -228,25 +362,13 @@ export function TPCLPane({ code }: FunctionPaneProps) {
             </div>
           )}
 
-          {ok && payload.scenario && payload.removal && (
+          {tariffOk && payload.scenario && payload.removal && (
             <>
               <div className="vsl-kpis" aria-label="Tariff results">
-                <StatCard
-                  label="Tariff revenue"
-                  value={usd(payload.scenario.tariff_revenue_usd)}
-                />
-                <StatCard
-                  label="Deadweight loss"
-                  value={usd(payload.scenario.deadweight_loss_usd)}
-                />
-                <StatCard
-                  label="Import change"
-                  value={pct(payload.scenario.import_change_pct)}
-                />
-                <StatCard
-                  label="Domestic price rise"
-                  value={pct(payload.scenario.domestic_price_rise_pct)}
-                />
+                <StatCard label="Tariff revenue" value={usd(payload.scenario.tariff_revenue_usd)} />
+                <StatCard label="Deadweight loss" value={usd(payload.scenario.deadweight_loss_usd)} />
+                <StatCard label="Import change" value={pct(payload.scenario.import_change_pct)} />
+                <StatCard label="Domestic price rise" value={pct(payload.scenario.domestic_price_rise_pct)} />
                 <StatCard
                   label="Removal efficiency gain"
                   value={usd(payload.barrier_removal_efficiency_gain_usd)}
@@ -258,24 +380,6 @@ export function TPCLPane({ code }: FunctionPaneProps) {
                   floored at zero.
                 </div>
               )}
-              <h4 className="vsl-section">Inputs and their source</h4>
-              <table className="vsl-inputs" aria-label="Inputs">
-                <tbody>
-                  {(payload.inputs ?? []).map((i) => (
-                    <tr key={i.key}>
-                      <td>{i.key}</td>
-                      <td className="u-num">{i.value.toLocaleString("en-US")}</td>
-                      <td>{i.source === "user" ? "your input" : "assumption"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              <h4 className="vsl-section">Formulas</h4>
-              <ol className="vsl-formulas">
-                {(payload.formulas ?? []).map((f) => (
-                  <li key={f}>{f}</li>
-                ))}
-              </ol>
               <h4 className="vsl-section">Deadweight loss by tariff and elasticity</h4>
               <DataGrid
                 columns={gridColumns}
@@ -286,10 +390,69 @@ export function TPCLPane({ code }: FunctionPaneProps) {
               />
             </>
           )}
+
+          {metrics.length > 0 && (
+            <div className="vsl-kpis" aria-label="Calculator results">
+              {metrics.map((m) => (
+                <StatCard key={m.label} label={m.label} value={m.value} />
+              ))}
+            </div>
+          )}
+
+          {ok && payload && (
+            <>
+              {(payload.inputs ?? []).length > 0 && (
+                <>
+                  <h4 className="vsl-section">Inputs and their source</h4>
+                  <table className="vsl-inputs" aria-label="Inputs">
+                    <tbody>
+                      {(payload.inputs ?? []).map((i) => (
+                        <tr key={i.key}>
+                          <td>{i.key}</td>
+                          <td className="u-num">{i.value.toLocaleString("en-US")}</td>
+                          <td>
+                            {i.source === "user"
+                              ? "your input"
+                              : i.source === "assumption"
+                                ? "assumption"
+                                : "not set"}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </>
+              )}
+              {(payload.formulas ?? []).length > 0 && (
+                <>
+                  <h4 className="vsl-section">Formulas</h4>
+                  <ol className="vsl-formulas">
+                    {(payload.formulas ?? []).map((f) => (
+                      <li key={f}>{f}</li>
+                    ))}
+                  </ol>
+                </>
+              )}
+              {(payload.notes ?? []).length > 0 && (
+                <ul className="vsl-formulas" aria-label="Notes">
+                  {(payload.notes ?? []).map((n) => (
+                    <li key={n}>{n}</li>
+                  ))}
+                </ul>
+              )}
+            </>
+          )}
         </PaneBody>
         <PaneFooter>
           <StatusSection label="source" value="your inputs (no market data)" />
-          <StatusSection label="model" value="small-country partial equilibrium" />
+          <StatusSection
+            label="model"
+            value={
+              shownMode === "tariff"
+                ? "small-country partial equilibrium"
+                : TPCL_MODE_OPTIONS.find((o) => o.value === shownMode)?.label ?? "—"
+            }
+          />
           <StatusSection
             label="as of"
             value={payload?.as_of_fetch ? formatAsOf(payload.as_of_fetch) : "—"}

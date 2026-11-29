@@ -1,0 +1,129 @@
+/**
+ * TPCL calculator modes — each mode sends only its own inputs, names a non-numeric field, and shows
+ * its headline numbers with an em dash for values the server could not compute (never zero).
+ */
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { TPCLPane, buildTpclParams } from "./TPCL";
+import type { TpclPayload } from "./TPCL";
+
+const mock: { data?: { data?: TpclPayload } | undefined; state: "ok" | "idle" } = {
+  data: undefined,
+  state: "idle",
+};
+let lastParams: Record<string, unknown> | undefined;
+
+vi.mock("@/lib/useFunction", () => ({
+  useFunction: (args: { params?: Record<string, unknown> }) => {
+    lastParams = args.params;
+    return { state: mock.state, data: mock.data, error: undefined, refetch: vi.fn() };
+  },
+}));
+
+afterEach(() => {
+  cleanup();
+  mock.data = undefined;
+  mock.state = "idle";
+  lastParams = undefined;
+});
+
+describe("buildTpclParams by mode", () => {
+  it("sends only the fields the viner mode reads, with the mode name", () => {
+    expect(
+      buildTpclParams({
+        mode: "viner",
+        nonmember: "1000",
+        costRatio: "1.1",
+        tariff: "20",
+        creation: "",
+        premium: "",
+        importValue: "999",
+      }),
+    ).toEqual({
+      mode: "viner",
+      nonmember_imports_usd: 1000,
+      cost_ratio: 1.1,
+      tariff_pct: 20,
+    });
+  });
+
+  it("omits the mode for the tariff default so the request stays unchanged", () => {
+    expect(buildTpclParams({ mode: "tariff", importValue: "1", tariff: "2" })).toEqual({
+      import_value_usd: 1,
+      tariff_pct: 2,
+    });
+  });
+});
+
+describe("TPCLPane modes", () => {
+  it("switches to trade to GDP and shows only its two inputs", () => {
+    render(<TPCLPane code="TPCL" />);
+    fireEvent.click(screen.getByRole("button", { name: "Trade to GDP" }));
+    expect(screen.getByLabelText(/GDP/)).toBeTruthy();
+    expect(screen.queryByLabelText("Tariff (%)")).toBeNull();
+  });
+
+  it("sends the trade to GDP inputs and the mode name when calculated", () => {
+    render(<TPCLPane code="TPCL" />);
+    fireEvent.click(screen.getByRole("button", { name: "Trade to GDP" }));
+    fireEvent.change(screen.getByLabelText("Exports plus imports (USD)"), {
+      target: { value: "500" },
+    });
+    fireEvent.change(screen.getByLabelText("GDP (USD, same year)"), {
+      target: { value: "2000" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Calculate" }));
+    expect(lastParams).toEqual({ mode: "trade_gdp", trade_usd: 500, gdp_usd: 2000 });
+  });
+
+  it("names a non-numeric field of the chosen mode before any request", () => {
+    render(<TPCLPane code="TPCL" />);
+    fireEvent.click(screen.getByRole("button", { name: "Quota" }));
+    fireEvent.change(screen.getByLabelText("Import cut from quota (%)"), {
+      target: { value: "abc" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Calculate" }));
+    expect(screen.getByRole("alert").textContent).toMatch(
+      /Import cut from quota must be a number/,
+    );
+  });
+
+  it("shows trade to GDP as a percent and the formula for an ok payload", () => {
+    mock.state = "ok";
+    mock.data = {
+      data: {
+        status: "ok",
+        mode: "trade_gdp",
+        trade_to_gdp_pct: 25,
+        formulas: ["Trade openness: trade-to-GDP = T / Y * 100"],
+        inputs: [{ key: "trade_usd", value: 500, source: "user" }],
+      },
+    };
+    render(<TPCLPane code="TPCL" />);
+    const results = screen.getByLabelText("Calculator results");
+    expect(results.textContent).toContain("Trade to GDP");
+    expect(results.textContent).toContain("25%");
+    expect(screen.getByText(/T \/ Y \* 100/)).toBeTruthy();
+  });
+
+  it("shows an em dash, not zero, for a viner value the server left null", () => {
+    mock.state = "ok";
+    mock.data = {
+      data: {
+        status: "ok",
+        mode: "viner",
+        switch_to_member: true,
+        diversion_cost_usd: 100,
+        resource_saving_usd: 0,
+        tariff_revenue_change_usd: -200,
+        trade_creation_gain_usd: null,
+        net_welfare_usd: null,
+      },
+    };
+    render(<TPCLPane code="TPCL" />);
+    const results = screen.getByLabelText("Calculator results");
+    expect(results.textContent).toContain("Trade creation gain");
+    expect(results.textContent).toMatch(/Trade creation gain\s*—/);
+    expect(results.textContent).toContain("Yes");
+  });
+});

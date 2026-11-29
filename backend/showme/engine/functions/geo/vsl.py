@@ -60,15 +60,20 @@ def _db_path() -> Path:
     return store.default_path()
 
 
+def _age_min(ts: str | None, now: datetime) -> float | None:
+    """Minutes between an AIS UTC timestamp and ``now``; None when absent or unreadable."""
+    if not ts:
+        return None
+    try:
+        seen = datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    return round((now - seen).total_seconds() / 60, 1)
+
+
 def _vessel_public(row: dict[str, Any], now: datetime) -> dict[str, Any]:
     sog = row.get("sog")
-    age_min: float | None = None
-    if row.get("ts"):
-        try:
-            seen = datetime.strptime(row["ts"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-            age_min = round((now - seen).total_seconds() / 60, 1)
-        except ValueError:
-            age_min = None
+    age_min = _age_min(row.get("ts"), now)
     return {
         "mmsi": row.get("mmsi"),
         "imo": row.get("imo"),
@@ -113,6 +118,7 @@ async def _snapshot(conn: Any, bbox: tuple[float, float, float, float] | None, s
         "messages": result.messages,
         "positions_written": written["positions"],
         "statics_written": written["statics"],
+        "last_message_utc": max((p["ts"] for p in result.positions if p.get("ts")), default=None),
     }
     _snapshot_cache.update({"at": time.monotonic(), "key": cache_key, "meta": meta})
     return meta
@@ -153,7 +159,7 @@ class VSLFunction(BaseFunction):
             if view == "fleet":
                 data = await self._fleet(conn, bbox, listen, now)
             elif view == "lookup":
-                data = self._lookup(conn, params, now)
+                data = await self._lookup_live(conn, params, now, listen)
             elif view == "area":
                 data = self._area(conn, bbox, now)
             elif view == "track":
@@ -194,12 +200,57 @@ class VSLFunction(BaseFunction):
             },
             "bbox": list(bbox) if bbox else None,
             "sources": [
-                {"id": "aisstream", "status": snap["status"], "reason": snap.get("reason")},
+                {
+                    "id": "aisstream",
+                    "status": snap["status"],
+                    "reason": snap.get("reason"),
+                    "last_message_utc": snap.get("last_message_utc"),
+                    "age_min": _age_min(snap.get("last_message_utc"), now),
+                    "messages": snap.get("messages"),
+                },
                 {"id": "local_store", "status": "ok" if vessels else "empty", "count": len(vessels)},
             ],
             "notes": [NOTE_UNIVERSAL],
             "next_actions": [],
         }
+
+    async def _lookup_live(self, conn: Any, params: dict[str, Any], now: datetime, listen: int) -> dict[str, Any]:
+        """Answer from the store; when identifiers are still unseen and a key is set, run one bounded listen.
+
+        Type 5 static messages arrive every few minutes per vessel, so a short global listen can miss a
+        vessel. A miss stays ``not_found`` and the result states the listen window, it is never an error.
+        """
+        data = self._lookup(conn, params, now)
+        if not data.get("not_found") or aisstream.key_status()["status"] != "configured":
+            return data
+        snap = await _snapshot(conn, None, listen, now)
+        if snap["status"] in ("ok", "partial"):
+            data = self._lookup(conn, params, now)
+        elif snap["status"] == "provider_unavailable" and not data.get("vessels"):
+            data["status"] = "provider_unavailable"
+            data["reason"] = snap.get("reason")
+        data["live_query"] = {
+            "status": snap["status"],
+            "reason": snap.get("reason"),
+            "cached": snap.get("cached"),
+            "listen_seconds": snap.get("listen_seconds"),
+            "messages": snap.get("messages"),
+            "statics_written": snap.get("statics_written"),
+            "last_message_utc": snap.get("last_message_utc"),
+        }
+        data["sources"] = [
+            *data.get("sources", []),
+            {"id": "aisstream", "status": snap["status"], "reason": snap.get("reason"),
+             "last_message_utc": snap.get("last_message_utc"),
+             "age_min": _age_min(snap.get("last_message_utc"), now)},
+        ]
+        if data.get("not_found") and snap["status"] in ("ok", "partial"):
+            data["notes"] = [
+                *data.get("notes", []),
+                f"Identifiers not seen in the {snap.get('listen_seconds') or listen}-second AIS listen are "
+                "reported as not found; a vessel that transmits its static data rarely may need a retry.",
+            ]
+        return data
 
     def _lookup(self, conn: Any, params: dict[str, Any], now: datetime) -> dict[str, Any]:
         imos, bad_imo = mm.parse_id_list(params.get("imo"), kind="imo")
