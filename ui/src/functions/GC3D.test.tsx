@@ -285,3 +285,26 @@ describe("GC3D pane — curve-slope derivation (real surface math)", () => {
     ).toBeNull();
   });
 });
+
+describe("GC3D pane — review fixes", () => {
+  it("names the FRED published breakeven series in the cross-check note", () => {
+    const payload = fredPayload();
+    const data = payload.data.data as Record<string, unknown>;
+    data.dataset = "breakeven";
+    data.crosscheck = {
+      n: 2,
+      max_abs_diff_bp: 0.5,
+      mean_abs_diff_bp: 0.25,
+      series: { "5Y": "T5YIE", "10Y": "T10YIE" },
+    };
+    setMockFn({ state: "ok", ...payload });
+    render(<GC3DPane code="GC3D" symbol="US10Y" />);
+    expect(screen.getByText(/T5YIE \(5Y\), T10YIE \(10Y\)/)).toBeInTheDocument();
+  });
+
+  it("does not claim FRED live while the request is still loading", () => {
+    setMockFn({ state: "loading", data: undefined });
+    render(<GC3DPane code="GC3D" symbol="US10Y" />);
+    expect(screen.queryByText(/FRED live/i)).toBeNull();
+  });
+});

@@ -127,7 +127,13 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
   const summary = payload?.summary;
   const sourceMode = summary?.source_mode ?? "computed_model";
   const isUnavailable = payload?.status === "provider_unavailable";
-  const isModelFixture = sourceMode !== "fred";
+  // A model fixture is only a payload that says so: while loading there is no
+  // payload yet, so the header must not claim a model before the data exists.
+  const isModelFixture = !!payload && sourceMode !== "fred";
+  // Provenance follows the data actually drawn: the labelled model never carries the FRED label.
+  const curveSource = isModelFixture
+    ? "Computed model (labelled, not live)"
+    : "FRED DGS* Treasury curve";
   const asOf = summary?.as_of ?? rows[rows.length - 1]?.as_of?.slice(0, 10) ?? null;
   // The backend reason for the fallback (a FRED failure, or reference mode
   // requested). Never a guessed cause such as a missing key.
@@ -277,7 +283,13 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
           <StatCard
             label="2s10s slope"
             value={fmtSignedBps(stats.slope2s10s)}
-            caption={stats.slope2s10s != null && stats.slope2s10s < 0 ? "INVERTED" : "UPWARD"}
+            caption={
+              stats.slope2s10s == null
+                ? "NEEDS 2Y AND 10Y"
+                : stats.slope2s10s < 0
+                  ? "INVERTED"
+                  : "UPWARD"
+            }
             tone={stats.slope2s10s != null && stats.slope2s10s < 0 ? "negative" : "neutral"}
           />
           <StatCard
@@ -305,7 +317,7 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
             views={["lines", "table"]}
             defaultView="lines"
             height={230}
-            source="FRED DGS* Treasury curve"
+            source={curveSource}
             asOf={asOf}
             note={
               curves.length > 1
@@ -324,7 +336,7 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
             mode="grouped"
             valueFormat={{ suffix: " bp", decimals: 0 }}
             height={180}
-            source="FRED DGS* Treasury curve"
+            source={curveSource}
             asOf={asOf}
             exportName="crvf-change-vs-today"
             testId="crvf-change-track"
@@ -353,15 +365,17 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
                 {rows.length} tenors
               </Pill>
               <Pill
-                tone={isUnavailable ? "warn" : isModelFixture ? "warn" : "positive"}
+                tone={isUnavailable || isModelFixture ? "warn" : payload ? "positive" : "muted"}
                 variant="soft"
-                withDot={!isModelFixture && !isUnavailable}
+                withDot={!!payload && !isModelFixture && !isUnavailable}
               >
                 {isUnavailable
                   ? "unavailable"
                   : isModelFixture
                     ? "model fixture"
-                    : "FRED live"}
+                    : payload
+                      ? "FRED live"
+                      : "FRED"}
               </Pill>
               <LoadStatePill state={state} status={sourceMode} />
             </FunctionControlGroup>

@@ -184,6 +184,12 @@ export function GC3DPane({ code, symbol }: FunctionPaneProps) {
   const crosscheck = payload?.crosscheck;
   const exportBase = fileSlug("gc3d", activeDataset, `${days}d`);
   const dataReady = !!grid && !unavailable && state !== "error" && state !== "loading" && state !== "idle";
+  // "FRED live" only once FRED data is on screen; a loading or failed request is not live.
+  const liveOk = dataReady && (state === "ok" || state === "refreshing");
+  // The published-breakeven cross-check names its FRED series (e.g. T5YIE (5Y)).
+  const crosscheckIds = Object.entries(crosscheck?.series ?? {})
+    .map(([tenor, sid]) => `${sid} (${tenor})`)
+    .join(", ");
 
   const tracks: TsSeries[] = useMemo(() => {
     if (activeDataset === "nominal") {
@@ -283,7 +289,7 @@ export function GC3DPane({ code, symbol }: FunctionPaneProps) {
         </section>
         {crosscheck && activeDataset === "breakeven" ? (
           <p style={noteStyle} role="note">
-            Cross-check against FRED published breakeven:{" "}
+            Cross-check against FRED published breakeven{crosscheckIds ? ` ${crosscheckIds}` : ""}:{" "}
             {crosscheck.n && crosscheck.n > 0
               ? `${crosscheck.n} shared observations, max |difference| ${fmt(crosscheck.max_abs_diff_bp)} bp, mean ${fmt(crosscheck.mean_abs_diff_bp)} bp.`
               : "no shared dates with the published series in this window."}
@@ -364,11 +370,11 @@ export function GC3DPane({ code, symbol }: FunctionPaneProps) {
                 {surface.length} pts
               </Pill>
               <Pill
-                tone={unavailable ? "warn" : "positive"}
+                tone={unavailable ? "warn" : liveOk ? "positive" : "muted"}
                 variant="soft"
-                withDot={!unavailable}
+                withDot={liveOk}
               >
-                {unavailable ? "unavailable" : "FRED live"}
+                {unavailable ? "unavailable" : liveOk ? "FRED live" : "FRED"}
               </Pill>
               <SegmentedControl
                 label="DATASET"

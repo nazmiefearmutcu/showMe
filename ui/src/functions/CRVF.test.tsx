@@ -204,3 +204,38 @@ describe("CRVF pane — headline stats", () => {
     expect(screen.getByText("-65.0 bps")).toBeInTheDocument();
   });
 });
+
+describe("CRVF pane — review fixes (provenance and gaps)", () => {
+  it("never labels the computed-model overlay as FRED data", () => {
+    setMockFn({ state: "ok", ...modelPayload() });
+    const { container } = render(<CRVFPane code="CRVF" symbol="US10Y" />);
+    expect(container.textContent).not.toContain("FRED DGS* Treasury curve");
+    expect(container.textContent).toContain("labelled, not live");
+  });
+
+  it("labels the live overlay with its FRED source", () => {
+    setMockFn({ state: "ok", ...fredPayload() });
+    const { container } = render(<CRVFPane code="CRVF" symbol="US10Y" />);
+    expect(container.textContent).toContain("FRED DGS* Treasury curve");
+  });
+
+  it("shows a missing 2Y as a gap caption, never UPWARD", () => {
+    const payload = modelPayload();
+    const rows = MODEL_ROWS.filter((r) => r.tenor !== "2Y");
+    const data = payload.data.data as Record<string, unknown>;
+    data.curve = rows;
+    data.rows = rows;
+    setMockFn({ state: "ok", ...payload });
+    render(<CRVFPane code="CRVF" symbol="US10Y" />);
+    expect(screen.getByText("NEEDS 2Y AND 10Y")).toBeInTheDocument();
+    expect(screen.queryByText("UPWARD")).toBeNull();
+  });
+
+  it("does not claim a model or live FRED before any payload arrives", () => {
+    setMockFn({ state: "loading", data: undefined });
+    render(<CRVFPane code="CRVF" symbol="US10Y" />);
+    expect(screen.queryByText(/model fixture/i)).toBeNull();
+    expect(screen.queryByText(/FRED live/i)).toBeNull();
+    expect(screen.getAllByText("FRED").length).toBeGreaterThan(0);
+  });
+});

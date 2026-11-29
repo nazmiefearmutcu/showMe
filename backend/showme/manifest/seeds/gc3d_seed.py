@@ -182,7 +182,16 @@ def gc3d() -> FunctionManifest:
             "surface[].date": FieldDef(unit="date", description="Observation date.", source="fred"),
             "surface[].tenor": FieldDef(description="Treasury maturity label.", source="catalog"),
             "surface[].tenor_years": FieldDef(unit="years", description="Numeric maturity for ordering.", source="catalog"),
-            "surface[].yield": FieldDef(unit="%", description="FRED Treasury yield percentage.", source="fred"),
+            "surface[].value": FieldDef(
+                unit="%",
+                description="Dataset metric: nominal or real yield (%), breakeven (pp) or simple forward rate (%).",
+                source="fred",
+            ),
+            "surface[].yield": FieldDef(
+                unit="%",
+                description="Legacy alias of surface[].value for nominal and real datasets.",
+                source="fred",
+            ),
         },
         provenance=ProvenanceSpec(
             require_source_list=True,
