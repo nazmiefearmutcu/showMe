@@ -56,6 +56,7 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
     from . import (
         agent,
         agent_studio,
+        ai_extras,
         ask,
         assistant,
         bars,
@@ -108,6 +109,7 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
     agent.register(app, deps)
     agent_studio.register(app, deps)
     ask.register(app, deps)
+    ai_extras.register(app, deps)
     assistant.register(app, deps)
     bars.register(app, deps)
     bots.register(app, deps)
