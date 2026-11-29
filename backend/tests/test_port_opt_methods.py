@@ -419,3 +419,57 @@ def test_port_opt_reports_risk_contributions_that_sum_to_one_per_method():
         rc = result.data[name]["risk_contribution"]
         assert set(rc) == set(_NAMES), name
         assert sum(rc.values()) == pytest.approx(1.0, abs=1e-9), name
+
+
+def test_cvar_lp_reaches_optimal_on_three_years_of_daily_returns_where_it_used_to_stall():
+    # Regression: 756 days x 10 assets at alpha 0.05 stalled the old interior point at
+    # ~2e-7 relative gap, so the exact LP was silently replaced by the subgradient.
+    rng = np.random.default_rng(7)
+    rng.normal(0.0004, 0.01, size=(252, 5))  # same stream position as the original repro
+    raw = rng.normal(0.0004, 0.01, size=(756, 10)) * np.linspace(0.6, 1.6, 10)
+    returns = pd.DataFrame(raw, columns=[f"A{i}" for i in range(10)])
+    cov = returns.cov().to_numpy() * 252
+    lp = om.cvar_allocation(returns, cov, 0.0, alpha=0.05)
+    sg = om.cvar_allocation(returns, cov, 0.0, alpha=0.05, solver="subgradient", iterations=3000)
+    assert lp.extra["lp_status"] == "optimal"
+    assert lp.extra["method"].startswith("rockafellar_uryasev_lp")
+    assert lp.extra["lp_iterations"] <= 120
+    assert lp.extra["lp_relative_gap"] < 1e-7
+    assert lp.converged is True
+    assert lp.extra["cvar_1d"] <= sg.extra["cvar_1d"] * (1.0 + 1e-4)
+
+
+def test_cvar_falls_back_to_the_subgradient_when_the_interior_point_stalls(monkeypatch):
+    returns = _fixed_returns()
+    cov = returns.cov().to_numpy() * 252
+    real_solver = om._lp_interior_point
+
+    def stalled(c, A, b, **kwargs):
+        x, info = real_solver(c, A, b, **kwargs)
+        return x, {**info, "status": "stalled"}
+
+    monkeypatch.setattr(om, "_lp_interior_point", stalled)
+    alloc = om.cvar_allocation(returns, cov, 0.0, alpha=0.05, iterations=50)
+    assert alloc.extra["method"] == "projected_subgradient_rockafellar_uryasev_fallback"
+    assert alloc.extra["solver"] == "subgradient"
+    assert alloc.extra["lp_status"] == "stalled"
+    assert alloc.converged is False
+    # The iteration count belongs to the solver that produced the weights, not the LP.
+    assert 0 < alloc.iterations <= 50
+    assert alloc.extra["lp_iterations"] > 0
+    assert alloc.weights.sum() == pytest.approx(1.0)
+
+
+def test_decay_on_a_shrinkage_covariance_warns_that_the_shrinkage_is_replaced():
+    result = _port(mode="hrp", decay_half_life=60, risk_model="ledoit_wolf", risk_free=0.0)
+    assert result.data["covariance_model"] == "decay_weighted_sample"
+    assert any("replaces the ledoit_wolf covariance" in w for w in result.warnings)
+
+
+def test_decay_input_help_text_matches_the_behaviour_it_describes():
+    # The help text once said Markowitz modes ignore decay; they apply it since wave 4 review.
+    from showme.manifest.seeds.port_opt_seed import port_opt
+
+    spec = next(i for i in port_opt.inputs if i.name == "decay_half_life")
+    assert "do not apply" not in spec.description
+    assert "Markowitz" in spec.description

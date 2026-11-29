@@ -361,6 +361,12 @@ class PortOptFunction(BaseFunction):
             base_cov = cov_ann if cov_ann is not None else rets.cov().to_numpy() * 252.0
             method_cov_for_rc = om._scenario_inputs(rets, base_cov, decay_half_life)[1]
             if decay_half_life is not None and cov_wanted:
+                replaced_model = out.get("covariance_model")
+                if replaced_model not in (None, "sample_cov", "decay_weighted_sample"):
+                    warnings.append(
+                        f"decay_half_life replaces the {replaced_model} covariance with the decay-weighted "
+                        "sample covariance for these sections; clear decay to use the selected model."
+                    )
                 out["covariance_model"] = "decay_weighted_sample"
             for name in wanted:
                 if name == "cvar":
@@ -509,7 +515,10 @@ class PortOptFunction(BaseFunction):
                            "with decay_half_life also the effective scenario count 1 / sum(p^2).",
             "decay_half_life": "Half-life in trading days of the exponential scenario weights used by every optimiser "
                                "(Markowitz sections, method sections and cvar; 0 or omitted = equal weights).",
-            "lp_relative_gap": "cvar only: relative duality gap of the interior-point solve; below 1e-8 the LP optimum is certified.",
+            "lp_relative_gap": "cvar only: relative duality gap of the best interior-point iterate. With lp_status "
+                               "optimal it is below 1e-7 together with the primal and dual residuals; otherwise the "
+                               "subgradient fallback supplied the weights.",
+            "lp_status": "cvar only: optimal (certified to 1e-7), stalled or max_iterations (fallback used).",
         }
         return FunctionResult(code=self.code, instrument=None, data=out,
                               sources=sources,

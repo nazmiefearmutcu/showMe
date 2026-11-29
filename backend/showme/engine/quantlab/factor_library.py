@@ -109,7 +109,7 @@ FACTOR_LIBRARY_ENTRIES: tuple[dict[str, str], ...] = (
         "family": "oscillator",
         "expression": "(close - ts_min(low, 20)) / (ts_max(high, 20) - ts_min(low, 20))",
         "description": "Where the close sits inside its 20-bar range, from 0 (low) to 1 (high).",
-        "citation": "Williams, %R oscillator (Larry Williams, 1973 onward; a standard technical indicator).",
+        "citation": "Achelis (2001), Technical Analysis from A to Z, McGraw-Hill (stochastic oscillator %K).",
     },
     {
         "name": "volume_ratio_10",

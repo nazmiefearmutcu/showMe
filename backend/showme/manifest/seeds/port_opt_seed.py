@@ -155,10 +155,11 @@ def port_opt() -> FunctionManifest:
                 control=ControlKind.NUMBER,
                 required=False,
                 description=(
-                    "Half-life in trading days of exponentially decayed scenario weights for HRP, "
-                    "inverse-vol, max-diversification, equal-weight, the covariance of METHODS, and "
-                    "min-CVaR. Recent days count more. 0 or empty keeps equal weights. Markowitz "
-                    "modes do not apply it and report it in unapplied_inputs."
+                    "Half-life in trading days of exponentially decayed scenario weights, applied to "
+                    "every optimiser: HRP, inverse-vol, max-diversification, equal-weight, min-CVaR, and "
+                    "the Markowitz modes (frontier, max-Sharpe, min-vol, risk parity). Recent days count "
+                    "more. 0 or empty keeps sample (equal-weight) estimates. Sections report the "
+                    "half-life and effective scenario count."
                 ),
                 min=0,
                 max=2520,

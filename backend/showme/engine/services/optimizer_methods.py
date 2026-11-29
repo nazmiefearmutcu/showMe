@@ -11,10 +11,10 @@
 * Mean-CVaR (Rockafellar & Uryasev 2000): minimise CVaR_alpha of the portfolio
   loss over historical scenarios. For fixed weights the optimal threshold is
   the alpha-quantile of the loss, so the search runs over the simplex only.
-  Method: normalised projected subgradient descent with diminishing steps and
-  best-iterate tracking. This is an approximate solver for a convex problem;
-  the result reports its iteration count and the achieved CVaR so the gap is
-  visible. It is not a certified LP optimum.
+  Method: the exact Rockafellar-Uryasev linear programme, solved by a dense numpy
+  interior-point method with a relative duality-gap certificate. The projected
+  subgradient descent with diminishing steps is kept as a cross-check and as the
+  fallback when the interior point does not reach tolerance.
 * Equal weight: 1/n.
 * Buy-and-hold backtest of fixed weight vectors (no rebalancing) and the
   one-off turnover of moving from the current weights to a target.
@@ -369,7 +369,8 @@ def _cholesky_solve(L: np.ndarray, rhs: np.ndarray) -> np.ndarray:
 
 
 def _lp_interior_point(
-    c: np.ndarray, A: np.ndarray, b: np.ndarray, *, tol: float = 1e-9, max_iter: int = 120,
+    c: np.ndarray, A: np.ndarray, b: np.ndarray, *, tol: float = 1e-7, max_iter: int = 120,
+    stall_window: int = 12,
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """Mehrotra predictor-corrector primal-dual interior point for min c'x, Ax = b, x >= 0.
 
@@ -377,6 +378,11 @@ def _lp_interior_point(
     infeasible iterates, so a feasible bounded LP converges from any start. The
     diagnostics report the relative primal residual, dual residual and duality
     gap; status is ``optimal`` when all three are below ``tol``.
+
+    The normal equations lose accuracy once the iterates become extreme, so the
+    returned point is the best iterate (smallest worst residual), not the last
+    one. The run stops early with status ``stalled`` when the best residual has
+    not improved for ``stall_window`` iterations.
     """
     m, N = A.shape
     x = np.ones(N)
@@ -387,6 +393,8 @@ def _lp_interior_point(
     status = "max_iterations"
     it = 0
     pres = dres = gap = math.inf
+    best_x = x.copy()
+    best: dict[str, Any] = {"merit": math.inf, "it": 0, "pres": math.inf, "dres": math.inf, "gap": math.inf}
     for it in range(1, max_iter + 1):
         rp = b - A @ x
         rd = c - A.T @ y - z
@@ -396,8 +404,17 @@ def _lp_interior_point(
         pobj = float(c @ x)
         dobj = float(b @ y)
         gap = abs(pobj - dobj) / (1.0 + abs(pobj))
+        merit = max(pres, dres, gap)
+        if merit < best["merit"]:
+            best = {"merit": merit, "it": it, "pres": pres, "dres": dres, "gap": gap}
+            best_x = x.copy()
         if pres < tol and dres < tol and gap < tol:
             status = "optimal"
+            best_x = x.copy()
+            best = {"merit": merit, "it": it, "pres": pres, "dres": dres, "gap": gap}
+            break
+        if it - best["it"] >= stall_window:
+            status = "stalled"
             break
         D = x / z
         M = (A * D) @ A.T
@@ -431,12 +448,16 @@ def _lp_interior_point(
         x = x + ap * dx
         y = y + ad * dy
         z = z + ad * dz
+    if status != "optimal" and best["merit"] < math.inf:
+        # Report the best iterate, not the one the loop stopped on.
+        x = best_x
     info: dict[str, Any] = {
         "status": status,
         "iterations": it,
-        "primal_residual": pres,
-        "dual_residual": dres,
-        "relative_gap": gap,
+        "best_iteration": int(best["it"]),
+        "primal_residual": float(best["pres"]) if best["merit"] < math.inf else pres,
+        "dual_residual": float(best["dres"]) if best["merit"] < math.inf else dres,
+        "relative_gap": float(best["gap"]) if best["merit"] < math.inf else gap,
         "objective": float(c @ x),
     }
     return x, info
@@ -445,11 +466,12 @@ def _lp_interior_point(
 def _cvar_lp(R: np.ndarray, p: np.ndarray, alpha: float) -> tuple[np.ndarray, dict[str, Any]]:
     """Solve min_w CVaR_alpha(-R w) over the simplex as the Rockafellar-Uryasev LP.
 
-    Variables, all non-negative: weights w (n), zeta+ and zeta- (zeta = zeta+ - zeta-
-    is the free VaR threshold), tail excesses u (T) and slacks s (T). Constraints:
-    u_t + (R_t . w) + zeta - s_t = 0 for every scenario, and sum(w) = 1. Objective:
-    zeta + (1/alpha) sum_t p_t u_t. Returns are scaled to percent for conditioning;
-    the objective is reported back in decimal units.
+    Variables, all non-negative: weights w (n), a shifted VaR threshold zeta' (zeta =
+    zeta' - bound), tail excesses u (T) and slacks s (T). Constraints: u_t + (R_t . w)
+    + zeta' - s_t = bound for every scenario, and sum(w) = 1. Objective:
+    zeta' + (1/alpha) sum_t p_t u_t, which equals zeta + E[(L - zeta)+]/alpha up to the
+    shift. Returns are scaled to percent for conditioning; the objective is reported
+    back in decimal units.
     """
     T, n = R.shape
     Rp = R * 100.0
@@ -532,10 +554,11 @@ def cvar_allocation(
             method = "projected_subgradient_rockafellar_uryasev_fallback"
     if solver == "subgradient":
         w, iters_sub = _cvar_subgradient(R, p, alpha, iterations)
+        # The iteration count reports the solver that produced the weights.
+        iters = iters_sub
         if lp_info is None:
             method = "projected_subgradient_rockafellar_uryasev"
             converged = None
-            iters = iters_sub
     var, cvar = rockafellar_uryasev_cvar(-(R @ w), alpha, p)
     ret, vol, sharpe = _portfolio_stats(w, mu, cov_ann, rf)
     equal = np.full(n, 1.0 / n)
@@ -554,6 +577,7 @@ def cvar_allocation(
         extra["lp_status"] = lp_info["status"]
         extra["lp_objective_1d"] = float(lp_info["objective"])
         extra["lp_relative_gap"] = float(lp_info["relative_gap"])
+        extra["lp_iterations"] = int(lp_info["iterations"])
     extra.update(_decay_extra(decay_half_life, p))
     return Allocation(
         list(returns.columns), w, vol, ret, sharpe, converged=converged, iterations=iters, extra=extra,
