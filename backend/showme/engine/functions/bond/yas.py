@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import math
 import re
 from typing import Any
@@ -10,6 +11,15 @@ from typing import Any
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.functions._fred_csv import fred_with_keyless_fallback
+from showme.engine.functions.bond.bond_schedule import (
+    dated_schedule,
+    metrics_at,
+    normalize_day_count,
+    parse_date,
+    price_yield_curve,
+    regular_schedule,
+    solve_yield,
+)
 
 
 def _bond_pv(face: float, c: float, y: float, n_periods: int) -> float:
@@ -108,6 +118,11 @@ def _ytm_macaulay_modified_duration(face: float, price: float, coupon: float,
     convexity /= freq ** 2
     return {"ytm": ytm, "macaulay_duration": macaulay,
             "modified_duration": modified, "convexity": convexity}
+
+
+def _single_cashflow_price(face: float, coupon: float, years: float, ytm: float) -> float:
+    """Price of the single payment ``face * (1 + coupon * T)`` at simple yield ``ytm``."""
+    return face * (1 + coupon * years) / (1 + ytm * years)
 
 
 def _single_cashflow_metrics(face: float, price: float, coupon: float, years: float) -> dict[str, float]:
@@ -259,8 +274,38 @@ class YASFunction(BaseFunction):
         timeout = float(params.get("fred_timeout", 8))
         assume_dec = bool(params.get("assume_decimal", False))
         face = float(params.get("face", 100.0))
-        freq = int(_first_param(params, "freq", "frequency") or 2)
+        freq_raw = _first_param(params, "freq", "frequency")
+        try:
+            # An explicit 0 is refused below, so it must not fall through a truthiness default.
+            freq = 2 if freq_raw is None else int(freq_raw)
+        except (TypeError, ValueError):
+            freq = 0
+        if freq not in (1, 2, 4, 12):
+            return FunctionResult(
+                code=self.code, instrument=instrument,
+                data={"status": "input_error",
+                      "reason": f"freq must be 1, 2, 4 or 12 coupon payments a year (got {freq}).",
+                      "next_actions": ["Enter the coupon frequency as 1, 2, 4 or 12."], "rows": []},
+            )
         price = _first_param(params, "price")
+        if price is not None:
+            try:
+                price_number = float(price)
+            except (TypeError, ValueError):
+                price_number = float("nan")
+            if not math.isfinite(price_number) or price_number <= 0:
+                return FunctionResult(
+                    code=self.code, instrument=instrument,
+                    data={"status": "input_error",
+                          "reason": f"price must be a positive number per 100 of face (got {price!r}).",
+                          "next_actions": ["Enter the clean price per 100 of face, above zero."], "rows": []},
+                )
+        # A price the caller typed. A generic tenor's default par price is not one.
+        price_given = price is not None
+        ytm_raw = _first_param(params, "ytm", "yield")
+        settle_raw = _first_param(params, "settlement", "settlement_date")
+        maturity_date_raw = _first_param(params, "maturity_date")
+        day_count_raw = _first_param(params, "day_count")
         coupon_raw = _first_param(params, "coupon")
         maturity = _first_param(params, "maturity_years", "years_to_maturity", "years")
         bench_raw = _first_param(params, "benchmark_rate", "benchmark", "ust10y")
@@ -274,7 +319,7 @@ class YASFunction(BaseFunction):
         # XCON-2: a rate in (0.2, 1] is ambiguous (0.5 is 0.5% or 50%). Refuse it with an
         # explicit state unless the caller states the unit with assume_decimal.
         user_assume = bool(params.get("assume_decimal", False))
-        for rate_name, rate_value in (("coupon", coupon_raw), ("benchmark", bench_raw)):
+        for rate_name, rate_value in (("coupon", coupon_raw), ("benchmark", bench_raw), ("ytm", ytm_raw)):
             if _ambiguous_rate(rate_value, user_assume):
                 value = float(rate_value)
                 return FunctionResult(
@@ -318,8 +363,61 @@ class YASFunction(BaseFunction):
             maturity = tenor_years if maturity is None else maturity
             if coupon_raw == par_yield:
                 assume_dec = True  # CMT already converted to a decimal
-        missing = [name for name, value in (("price", price), ("coupon", coupon_raw), ("maturity", maturity))
-                   if value is None]
+        # Dated mode: a maturity date fixes the cash-flow dates, accrued interest and the next coupon.
+        dated = False
+        settlement_date: dt.date | None = None
+        maturity_date: dt.date | None = None
+        day_count: str | None = None
+        if maturity_date_raw is not None:
+            maturity_date = parse_date(maturity_date_raw)
+            if maturity_date is None:
+                return FunctionResult(
+                    code=self.code, instrument=instrument,
+                    data={"status": "input_error",
+                          "reason": f"maturity_date {maturity_date_raw!r} is not an ISO date (YYYY-MM-DD).",
+                          "next_actions": ["Enter the maturity date as YYYY-MM-DD."], "rows": []},
+                )
+            dated = True
+        if dated:
+            if settle_raw is not None:
+                settlement_date = parse_date(settle_raw)
+                if settlement_date is None:
+                    return FunctionResult(
+                        code=self.code, instrument=instrument,
+                        data={"status": "input_error",
+                              "reason": f"settlement {settle_raw!r} is not an ISO date (YYYY-MM-DD).",
+                              "next_actions": ["Enter the settlement date as YYYY-MM-DD."], "rows": []},
+                    )
+            else:
+                settlement_date = dt.date.today()
+                warnings.append(f"Not given, so assumed: settlement={settlement_date.isoformat()} (today).")
+            if day_count_raw is not None:
+                day_count = normalize_day_count(day_count_raw)
+                if day_count is None:
+                    return FunctionResult(
+                        code=self.code, instrument=instrument,
+                        data={"status": "input_error",
+                              "reason": f"day_count {day_count_raw!r} is not supported.",
+                              "next_actions": ["Use act/act, 30/360, act/360 or act/365."], "rows": []},
+                    )
+            else:
+                day_count = "act/act"
+                warnings.append("Not given, so assumed: day_count=act/act.")
+            if maturity_date <= settlement_date:
+                return FunctionResult(
+                    code=self.code, instrument=instrument,
+                    data={"status": "input_error",
+                          "reason": "maturity_date must fall after the settlement date.",
+                          "next_actions": ["Enter a maturity date after the settlement date."], "rows": []},
+                )
+        elif settle_raw is not None:
+            warnings.append("settlement is ignored without a maturity_date.")
+        # A typed yield stands in for the price, and a maturity date for the maturity years.
+        missing = [name for name, value in (
+            ("price or ytm", price if price is not None else (ytm_raw if ytm_raw is not None else None)),
+            ("coupon", coupon_raw),
+            ("maturity", maturity if maturity is not None else (True if dated else None)),
+        ) if value is None]
         if missing:
             return FunctionResult(
                 code=self.code, instrument=instrument,
@@ -329,24 +427,70 @@ class YASFunction(BaseFunction):
                                        "or pick a generic tenor such as US2Y or US10Y."],
                       "rows": []},
             )
-        price = float(price)  # quoted per 100 of face (seed: "Quoted clean price (per 100 face)")
-        # YAS#1: cashflows are face-scaled, so the solver must compare them with the
-        # price in currency units (price per 100 x face / 100), not with the per-100 quote.
-        price_amount = price * face / 100.0
+        # The yield is solved from a typed price, or the price is derived from a typed
+        # yield (YTM to price). A typed price wins over a typed yield.
+        use_ytm = ytm_raw is not None and not price_given
+        if price_given and ytm_raw is not None:
+            warnings.append("ytm is ignored because a price was given; the yield is solved from the price.")
+        ytm_dec: float | None = None
+        if use_ytm:
+            ytm_dec = _rate_decimal(ytm_raw, 0.0, assume_decimal=assume_dec)
         coupon = _rate_decimal(coupon_raw, 0.0, assume_decimal=assume_dec)
         coupon_note = _plain_decimal_note("coupon", coupon_raw, assume_dec)
         if coupon_note:
             warnings.append(coupon_note)
-        maturity_years = float(maturity)
-        if maturity_years * freq < 1 and "n_periods" not in params:
+        if dated and settlement_date is not None and maturity_date is not None:
+            maturity_years = (maturity_date - settlement_date).days / 365.25
+        else:
+            maturity_years = float(maturity)
+        schedule = None
+        if dated and settlement_date is not None and maturity_date is not None:
+            schedule = dated_schedule(settlement_date, maturity_date, freq, day_count or "act/act", face, coupon)
+            short = (maturity_date - settlement_date).days / 365.0 < 1.0 / freq
+        else:
+            short = maturity_years * freq < 1 and "n_periods" not in params
+            if not short:
+                n_periods = int(params.get("n_periods", max(1, round(maturity_years * freq))))
+                schedule = regular_schedule(face, coupon, freq, n_periods)
+        accrued = 0.0
+        if short:
             # Shorter than one coupon period (US1M/US3M bills): a single cash
             # flow at maturity. Rounding to one full period used to put it 6
             # months out (1M bill modified duration 0.49y instead of ~0.083y).
-            metrics = _single_cashflow_metrics(face, price_amount, coupon, maturity_years)
+            years = maturity_years
+            if dated and settlement_date is not None and maturity_date is not None:
+                years = (maturity_date - settlement_date).days / 365.0
+            if use_ytm:
+                price = _single_cashflow_price(face, coupon, years, ytm_dec) * 100.0 / face
+            price = float(price)
+            price_amount = price * face / 100.0
+            metrics = _single_cashflow_metrics(face, price_amount, coupon, years)
             metadata["cashflow_model"] = "single payment at maturity (simple interest)"
         else:
-            n_periods = int(params.get("n_periods", max(1, round(maturity_years * freq))))
-            metrics = _ytm_macaulay_modified_duration(face, price_amount, coupon, n_periods, freq)
+            accrued = schedule.accrued_amount
+            if use_ytm:
+                metrics = metrics_at(schedule, ytm_dec)
+                metrics["ytm"] = ytm_dec
+                price_amount = metrics["dirty"] - accrued
+                price = price_amount * 100.0 / face
+            else:
+                # YAS#1: cashflows are face-scaled, so the solver compares them with the
+                # price in currency units (per-100 quote x face / 100), plus accrued interest.
+                price = float(price)  # quoted clean, per 100 of face
+                price_amount = price * face / 100.0
+                solved = solve_yield(schedule, price_amount + accrued)
+                if solved is None:
+                    return FunctionResult(
+                        code=self.code, instrument=instrument,
+                        data={"status": "input_error",
+                              "reason": f"No yield solves a clean price of {price:g} for this bond.",
+                              "next_actions": ["Check the price is per 100 of face and the dates and coupon are right."],
+                              "rows": []},
+                        warnings=warnings,
+                    )
+                metrics = metrics_at(schedule, solved)
+                metrics["ytm"] = solved
+        dirty_amount = price_amount + accrued
         if not sources:
             sources.append("yield_spread_model")
 
@@ -436,7 +580,14 @@ class YASFunction(BaseFunction):
             {"metric": "macaulay_duration", "value": metrics["macaulay_duration"], "unit": "years"},
             {"metric": "modified_duration", "value": metrics["modified_duration"], "unit": "years"},
             {"metric": "convexity", "value": metrics["convexity"], "unit": "years^2"},
+            {"metric": "clean_price", "value": price, "unit": "per 100 face"},
+            {"metric": "dirty_price", "value": dirty_amount * 100.0 / face, "unit": "per 100 face"},
+            {"metric": "accrued_interest", "value": accrued * 100.0 / face, "unit": "per 100 face"},
         ]
+        # Sub-period bills use simple interest, so the compounded grid would not match them.
+        price_yield = price_yield_curve(schedule, metrics["ytm"]) if schedule is not None and not short else []
+        next_coupon = schedule.next_coupon if schedule is not None else None
+        last_coupon = schedule.last_coupon if schedule is not None else None
         # YAS#5: the mode follows the data path. A bond built from a live CMT
         # yield is modeled; one priced from user-supplied terms is user_input.
         data_mode = "modeled" if cmt_used else "user_input"
@@ -447,6 +598,7 @@ class YASFunction(BaseFunction):
                 "rows": rows,
                 **benchmark_gap,
                 "curve": curve,
+                "price_yield_curve": price_yield,
                 "data_mode": data_mode,
                 "summary": {
                     "bond": symbol,
@@ -466,6 +618,18 @@ class YASFunction(BaseFunction):
                     "spread_vs_benchmark": spread,
                     "spread_bps": None if spread is None else spread * 10_000,
                     "as_of": cmt_date,
+                    "clean_price": price,
+                    "dirty_price": dirty_amount * 100.0 / face,
+                    "accrued_interest": accrued * 100.0 / face,
+                    "accrued_days": schedule.accrued_days if schedule is not None else None,
+                    "days_to_next_coupon": schedule.days_to_next_coupon if schedule is not None else None,
+                    "next_coupon_date": next_coupon.isoformat() if next_coupon else None,
+                    "last_coupon_date": last_coupon.isoformat() if last_coupon else None,
+                    "settlement_date": settlement_date.isoformat() if settlement_date else None,
+                    "maturity_date": maturity_date.isoformat() if maturity_date else None,
+                    "day_count": day_count,
+                    "price_mode": "yield_to_price" if use_ytm else "price_to_yield",
+                    "ytm_input": ytm_dec if use_ytm else None,
                 },
                 "methodology": (
                     "Generic US Treasury tenors (US1M-US30Y) are analysed as a par bond at the live FRED "

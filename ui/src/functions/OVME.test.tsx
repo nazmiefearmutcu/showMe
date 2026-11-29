@@ -159,9 +159,8 @@ describe("OVME pane — ok surface", () => {
     expect(screen.getByText(/vega 0\.1953/)).toBeInTheDocument();
     expect(screen.getByText(/rho 0\.0951/)).toBeInTheDocument();
 
-    // Value curve SVG present with an aria-label.
-    const chart = container.querySelector('svg[role="img"]');
-    expect(chart?.getAttribute("aria-label")).toMatch(/value from spot/i);
+    // Value curve is the viz-kit BarChart (no hand-drawn SVG any more).
+    expect(container.querySelector('[data-testid="ovme-value-chart"]')).not.toBeNull();
 
     // Sensitivity grid: 51 points sampled every 5th = 11 rows, keyboard grid.
     const grid = container.querySelector('table[aria-label="Value sensitivity to spot"]');
@@ -213,14 +212,16 @@ describe("OVME pane — ok surface", () => {
     expect(rate.value).not.toContain(",");
   });
 
-  it("keeps the value curve at the trimmed 120px height (below-fold budget)", () => {
+  it("draws the value curve with the viz kit and says when no volatility curve is returned", () => {
+    // The 120px hand-drawn curve (FIX R2-#9) is replaced by the kit BarChart, so the
+    // assertion moves from an SVG height to the kit chart's test ids. The fixture has
+    // no vol_curve, so the volatility panel states that it is unavailable.
     enterOptionInputs();
     setMockFn({ state: "ok", ...okPayload() });
     const { container } = render(<OVMEPane code="OVME" symbol="SPY" />);
-    // FIX R2-#9: the curve height was 150px; the sensitivity grid gains a row
-    // at the 900px fold with the 120px budget. This pin guards the regression.
-    const chart = container.querySelector('svg[role="img"]');
-    expect(chart?.getAttribute("height")).toBe("120");
+    expect(container.querySelector('[data-testid="ovme-value-chart"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="ovme-vol-chart"]')).toBeNull();
+    expect(screen.getByText(/Volatility curve unavailable/i)).toBeInTheDocument();
   });
 });
 

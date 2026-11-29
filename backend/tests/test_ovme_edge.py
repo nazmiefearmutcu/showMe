@@ -54,7 +54,7 @@ async def test_ovme_function_surfaces_warnings_on_invalid_spot() -> None:
     result = await fn.execute(instrument=None, spot=-50.0, strike=100.0, years_to_expiry=0.25, vol=0.2)
     assert result.data["status"] == "error"
     assert any("invalid_inputs" in w for w in result.warnings)
-    assert math.isnan(result.data["price"])
+    assert result.data["price"] is None  # NaN is not JSON: an unpriced leg is null
     # No sensitivity curve was generated.
     assert result.data["curve"] == []
 

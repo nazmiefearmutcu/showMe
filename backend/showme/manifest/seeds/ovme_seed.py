@@ -94,7 +94,7 @@ def ovme() -> FunctionManifest:
                 control=ControlKind.MODEL_ASSUMPTION,
                 required=True,
                 description="Pricing model.",
-                options=["bsm", "black76", "bachelier"],
+                options=["bsm", "black76", "bachelier", "american"],
             ),
             InputSpec(
                 name="risk_free",
