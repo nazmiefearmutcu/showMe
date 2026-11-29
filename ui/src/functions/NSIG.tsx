@@ -32,6 +32,7 @@ import { AwarenessUnavailable } from "./awareness/AwarenessUnavailable";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
+import "./NSIG.css";
 
 const WINDOWS: readonly number[] = [6, 24, 72];
 const TABS = ["trending", "spikes", "signals", "geography", "markets"] as const;
@@ -199,6 +200,7 @@ function TrendingView({ payload }: { payload: NSIGPayload }) {
     {
       key: "symbol",
       header: "Ticker",
+      width: "9%",
       sortable: true,
       render: (r) => <strong>{r.symbol}</strong>,
     },
@@ -225,6 +227,7 @@ function TrendingView({ payload }: { payload: NSIGPayload }) {
     {
       key: "latest",
       header: "Latest headline",
+      width: "46%",
       sortable: false,
       render: (r) => {
         const h = r.latest_headline;

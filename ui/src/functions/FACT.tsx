@@ -339,12 +339,17 @@ export function FactorLabPane({ code }: FunctionPaneProps) {
   );
 
   const factorColumns: DataGridColumn<FactorRow>[] = [
-    { key: "label", header: "Factor", render: (r) => r.label },
+    { key: "label", header: "Factor", width: "22%", render: (r) => r.label },
     {
       key: "avail",
       header: "Status",
+      width: "24%",
       render: (r) =>
-        r.available ? (r.static ? "snapshot" : "live") : (r.reason ?? "unavailable"),
+        r.available ? (
+          r.static ? "snapshot" : "live"
+        ) : (
+          <span style={{ whiteSpace: "normal", lineHeight: 1.3 }}>{r.reason ?? "unavailable"}</span>
+        ),
     },
     {
       key: "ic_mean",
