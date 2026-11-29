@@ -50,6 +50,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": "Paper-only LLM trading competition: several model agents trade the same hourly snapshot in separate paper books with fees and slippage. Leaderboard, decision log, equity curves and report bundle."
   },
   {
+    "code": "ASIA",
+    "name": "Asia Markets",
+    "category": "screen",
+    "description": "China A-share and Hong Kong boards, flows, holders and regional baskets from keyless public endpoints."
+  },
+  {
     "code": "AV",
     "name": "Audio/Video Archive",
     "category": "news",
@@ -162,6 +168,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "name": "Chart Studies",
     "category": "chart",
     "description": ""
+  },
+  {
+    "code": "CIDX",
+    "name": "Custom Index",
+    "category": "portfolio",
+    "description": "Custom index from a symbol list: ten weighting methods (equal, price, market cap, float-adjusted, capped market cap, inverse vol, minimum variance, risk parity, fundamental, momentum), a monthly, quarterly or annual rebalance, base-100 level versus a benchmark, constituents and CSV-ready series."
   },
   {
     "code": "CN",
@@ -486,6 +498,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "name": "Global Macro Movers",
     "category": "macro",
     "description": ""
+  },
+  {
+    "code": "GOAL",
+    "name": "Goal Planning",
+    "category": "portfolio",
+    "description": "Retirement and goal planner: contributions, inflation, return assumptions (manual or proxy history), withdrawal phase, required monthly saving, and a seeded Monte Carlo success probability with percentile bands."
   },
   {
     "code": "GOV",

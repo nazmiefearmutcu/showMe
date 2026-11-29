@@ -312,6 +312,15 @@ const FIIFPane = lazy(() => import("./FIIF").then((m) => ({ default: m.FIIFPane 
 // Fincept parity
 const QLABPane = lazy(() => import("./QLAB").then((m) => ({ default: m.QLABPane })));
 
+// Fincept parity
+const CIDXPane = lazy(() => import("./CIDX").then((m) => ({ default: m.CIDXPane })));
+
+// Fincept parity
+const GOALPane = lazy(() => import("./GOAL").then((m) => ({ default: m.GOALPane })));
+
+// Fincept parity
+const ASIAPane = lazy(() => import("./ASIA").then((m) => ({ default: m.ASIAPane })));
+
 const PANES: Record<string, PaneComponent> = {
   AGENT: AGENTPane,
   ANR: ANRPane,
@@ -518,6 +527,9 @@ const PANES: Record<string, PaneComponent> = {
   SWQ: SWQPane,
   FIIF: FIIFPane,
   QLAB: QLABPane,
+  CIDX: CIDXPane,
+  GOAL: GOALPane,
+  ASIA: ASIAPane,
 };
 
 const NATIVE_FUNCTION_ENTRIES: FunctionEntry[] = [

@@ -197,6 +197,8 @@ DAPI_CURATED_ROUTES: list[dict[str, str]] = [
     {"method": "POST", "path": "/api/sheet/xlsx/export", "purpose": "Export spreadsheet sheets to an .xlsx file (values and formulas).", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/sheet/xlsx/export"},
     {"method": "POST", "path": "/api/sheet/xlsx/import", "purpose": "Import an .xlsx file into spreadsheet sheets (size and cell caps apply).", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/sheet/xlsx/import"},
     {"method": "POST", "path": "/api/broker/order-preview", "purpose": "Read-only equity order preview: product types, lot size, margin.", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/broker/order-preview"},
+    {"method": "POST", "path": "/api/ai/guard", "purpose": "Check a prompt or tool input against the prompt-injection guardrails (flags and reasons; nothing is sent to an LLM).", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/ai/guard"},
+    {"method": "POST", "path": "/api/ai/optimize-prompt", "purpose": "Rewrite a prompt for clarity with the configured LLM (needs an LLM key; returns the original with a reason otherwise).", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/ai/optimize-prompt"},
 ]
 
 

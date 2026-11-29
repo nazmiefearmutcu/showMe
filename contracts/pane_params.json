@@ -49,6 +49,16 @@
         "ui/src/functions/ARENA.tsx"
       ]
     },
+    "ASIA": {
+      "keys": [
+        "view"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/ASIA.tsx"
+      ]
+    },
     "AV": {
       "keys": [
         "limit",
@@ -226,6 +236,22 @@
       "dynamic": false,
       "files": [
         "ui/src/functions/CHGS.tsx"
+      ]
+    },
+    "CIDX": {
+      "keys": [
+        "benchmark",
+        "cap",
+        "fundamentals",
+        "method",
+        "rebalance",
+        "symbols",
+        "years"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/CIDX.tsx"
       ]
     },
     "CORR": {
@@ -807,6 +833,17 @@
       "dynamic": false,
       "files": [
         "ui/src/functions/GMM.tsx"
+      ]
+    },
+    "GOAL": {
+      "keys": [
+        "proxy",
+        "return_source"
+      ],
+      "conditional": [],
+      "dynamic": true,
+      "files": [
+        "ui/src/functions/GOAL.tsx"
       ]
     },
     "GOV": {
