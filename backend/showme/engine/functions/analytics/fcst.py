@@ -228,7 +228,9 @@ class FCSTFunction(BaseFunction):
             return {"status": "insufficient_history", "view": "forecast", "reason": str(exc)}
         chosen = card["best_model"] if model_req == "auto" else model_req
         if chosen is None:
-            return {"status": "insufficient_history", "view": "forecast", "reason": "no model could be fitted"}
+            reason = ("no origin where every model could be fitted, so no model can be named automatically; "
+                      "choose a model explicitly." if not card["comparable"] else "no model could be fitted")
+            return {"status": "insufficient_history", "view": "forecast", "reason": reason, "scorecard": card}
         if model_req == "auto":
             notes.append(f"Model chosen as the lowest backtest MAE over {card['origins']} origins at {bt_horizon} steps.")
         future = _business_dates(series.index[-1], horizon)
@@ -245,7 +247,7 @@ class FCSTFunction(BaseFunction):
         fit_info: dict[str, Any] = {}
         try:
             if chosen == "arima":
-                fit, table = fx.select_arima(y, d=d, max_p=3, max_q=3)
+                fit, table = fx.select_arima(y, d=d, max_p=fx.ARIMA_MAX_ORDER, max_q=fx.ARIMA_MAX_ORDER)
                 f = fx.forecast_arima(fit, horizon)
                 fc_block.update({k: _nan_list(v) for k, v in f.items()})
                 fan = fx.fan_chart(fit, horizon, n_paths=2000, seed=42)
@@ -473,7 +475,7 @@ class FCSTFunction(BaseFunction):
         level = pd.concat([pd.Series([100.0], index=[rets.index[0] - pd.Timedelta(days=1)]), level])
         positions = [{"symbol": sym, "value": values[sym], "weight": float(weights[sym])} for sym in weights.index]
         return self._risk_payload(None, "portfolio", level, params, sources, warnings, scope="portfolio",
-                                  extra={"positions": positions, "series_basis": "portfolio index rebuilt from current holdings (100 at start)"})
+                                  extra={"positions": positions, "series_basis": "portfolio index rebuilt from current holdings (100 at start); returns are shares of gross market value"})
 
     # ------------------------------------------------------------------ helpers
     @staticmethod

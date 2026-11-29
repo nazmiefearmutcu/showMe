@@ -607,13 +607,16 @@ def _forecast_by_name(name: str, train: np.ndarray, h: int, season: int, d: int)
         fit = fit_holt_winters(train, season=season)
         return {"mean": forecast_holt_winters(fit, len(train), h), "lo80": None, "hi80": None}
     if name == "arima":
-        fit, _ = select_arima(train, d=d, max_p=2, max_q=2)
+        fit, _ = select_arima(train, d=d, max_p=ARIMA_MAX_ORDER, max_q=ARIMA_MAX_ORDER)
         f = forecast_arima(fit, h)
         return {"mean": f["mean"], "lo80": f["lo80"], "hi80": f["hi80"]}
     raise ValueError(f"unknown model {name!r}")
 
 
 MODEL_NAMES: tuple[str, ...] = ("naive", "seasonal_naive", "drift", "holt_winters", "arima")
+
+
+ARIMA_MAX_ORDER = 3  # same search bound for the scored model and the published forecast
 
 
 def backtest_scorecard(
@@ -628,9 +631,11 @@ def backtest_scorecard(
     """Rolling-origin out-of-sample comparison of the model zoo.
 
     Origins step forward by ``horizon`` so the last one ends at the final
-    observation. Errors are pooled over all origins and steps. Models that
-    cannot be fitted on a given origin are dropped for that origin and the
-    count is reported (never filled with zeros).
+    observation. Errors are pooled over the origins at which *every* model
+    could be fitted, so the models are compared on the same forecast cases
+    (``comparable``). If no such origin exists the table is still shown per
+    model, but no winner is named. MASE scales by the in-sample seasonal
+    naive MAE (lag ``season``) when season > 1, matching the seasonal baseline.
     """
     y = _clean(y)
     n = len(y)
@@ -641,52 +646,60 @@ def backtest_scorecard(
     origins = [o for o in origins if o >= min_train and o + horizon <= n]
     if not origins:
         raise ValueError("no backtest origin leaves enough training data")
-    pooled: dict[str, dict[str, list[float]]] = {name: {"err": [], "act": [], "pred": [], "scale": [], "lo": [], "hi": []} for name in models}
     fitted_origins: dict[str, int] = {name: 0 for name in models}
+    per_origin: list[dict[str, dict[str, Any] | None]] = []
     for o in origins:
         train = y[:o]
         actual = y[o:o + horizon]
-        scale = float(np.mean(np.abs(np.diff(train)))) if len(train) > 1 else float("nan")
+        lag = season if season > 1 and len(train) > season else 1
+        scale = float(np.mean(np.abs(train[lag:] - train[:-lag]))) if len(train) > lag else float("nan")
+        cell: dict[str, dict[str, Any] | None] = {}
         for name in models:
             try:
                 f = _forecast_by_name(name, train, horizon, season, d)
             except ValueError:
+                cell[name] = None
                 continue
             fitted_origins[name] += 1
-            pred = np.asarray(f["mean"], dtype=float)
-            pooled[name]["act"].extend(actual.tolist())
-            pooled[name]["pred"].extend(pred.tolist())
-            pooled[name]["scale"].extend([scale] * horizon)
-            if f["lo80"] is not None:
-                pooled[name]["lo"].extend(np.asarray(f["lo80"], dtype=float).tolist())
-                pooled[name]["hi"].extend(np.asarray(f["hi80"], dtype=float).tolist())
-            else:
-                pooled[name]["lo"].extend([float("nan")] * horizon)
-                pooled[name]["hi"].extend([float("nan")] * horizon)
+            lo, hi = f["lo80"], f["hi80"]
+            cell[name] = {
+                "act": actual,
+                "pred": np.asarray(f["mean"], dtype=float),
+                "scale": scale,
+                "lo": None if lo is None else np.asarray(lo, dtype=float),
+                "hi": None if hi is None else np.asarray(hi, dtype=float),
+            }
+        per_origin.append(cell)
+    common = [cell for cell in per_origin if all(cell[name] is not None for name in models)]
+    comparable = bool(common)
+    use = common if comparable else per_origin
     rows: list[dict[str, Any]] = []
     for name in models:
-        bucket = pooled[name]
-        if not bucket["act"]:
-            rows.append({"model": name, "status": "not_fitted", "origins": 0})
+        pieces = [cell[name] for cell in use if cell[name] is not None]
+        if not pieces:
+            rows.append({"model": name, "status": "not_fitted", "origins": 0, "own_origins": fitted_origins[name]})
             continue
-        act = np.asarray(bucket["act"])
-        pred = np.asarray(bucket["pred"])
+        act = np.concatenate([p["act"] for p in pieces])
+        pred = np.concatenate([p["pred"] for p in pieces])
         e = act - pred
         ae = np.abs(e)
         nonzero = act != 0
         mape = float(np.mean(np.abs(e[nonzero] / act[nonzero])) * 100.0) if nonzero.any() else None
         denom = np.abs(act) + np.abs(pred)
         smape = float(np.mean(np.where(denom > 0, 2.0 * ae / np.where(denom > 0, denom, 1.0), 0.0)) * 100.0)
-        scale = np.asarray(bucket["scale"])
-        mase = float(np.mean(ae / scale)) if np.all(np.isfinite(scale)) and np.all(scale > 0) else None
-        lo = np.asarray(bucket["lo"])
-        hi = np.asarray(bucket["hi"])
-        has_iv = np.isfinite(lo).all() and np.isfinite(hi).all() and lo.size > 0
-        coverage = float(np.mean((act >= lo) & (act <= hi))) if has_iv else None
+        scales = np.concatenate([np.full(horizon, p["scale"]) for p in pieces])
+        mase = float(np.mean(ae / scales)) if np.all(np.isfinite(scales)) and np.all(scales > 0) else None
+        coverage = None
+        if all(p["lo"] is not None and p["hi"] is not None for p in pieces):
+            lo = np.concatenate([p["lo"] for p in pieces])
+            hi = np.concatenate([p["hi"] for p in pieces])
+            if np.isfinite(lo).all() and np.isfinite(hi).all():
+                coverage = float(np.mean((act >= lo) & (act <= hi)))
         rows.append({
             "model": name,
             "status": "ok",
-            "origins": fitted_origins[name],
+            "origins": len(pieces),
+            "own_origins": fitted_origins[name],
             "n_forecasts": int(act.size),
             "mae": float(np.mean(ae)),
             "rmse": float(math.sqrt(np.mean(e * e))),
@@ -699,19 +712,22 @@ def backtest_scorecard(
     baseline_name = "seasonal_naive" if season > 1 else "naive"
     baseline_mae = next((r["mae"] for r in rows if r["model"] == baseline_name and r.get("status") == "ok"), None)
     for r in rows:
-        if r.get("status") != "ok":
+        if r.get("status") != "ok" or not comparable:
             r["beats_baseline"] = None
             continue
         r["beats_baseline"] = None if baseline_mae is None or r["model"] == baseline_name else bool(r["mae"] < baseline_mae)
     ranked = sorted((r for r in rows if r.get("status") == "ok"), key=lambda r: r["mae"])
-    for rank, r in enumerate(ranked, start=1):
-        r["rank"] = rank
+    if comparable:
+        for rank, r in enumerate(ranked, start=1):
+            r["rank"] = rank
     return {
         "rows": rows,
         "horizon": horizon,
-        "origins": len(origins),
+        "origins": len(use),
+        "origins_total": len(origins),
+        "comparable": comparable,
         "baseline": baseline_name,
-        "best_model": ranked[0]["model"] if ranked else None,
+        "best_model": ranked[0]["model"] if (ranked and comparable) else None,
     }
 
 
@@ -1201,8 +1217,8 @@ def var_four_ways(
 DATED_WINDOWS: tuple[dict[str, str], ...] = (
     {"id": "gfc_2008", "label": "2008 financial crisis", "start": "2007-10-09", "end": "2009-03-09",
      "basis": "S&P 500 peak to trough, Oct 2007 to Mar 2009"},
-    {"id": "dotcom_2000", "label": "Dot-com bust", "start": "2000-03-24", "end": "2002-10-09",
-     "basis": "Nasdaq peak to trough, Mar 2000 to Oct 2002"},
+    {"id": "dotcom_2000", "label": "Dot-com bust", "start": "2000-03-10", "end": "2002-10-09",
+     "basis": "Nasdaq Composite peak (10 Mar 2000) to trough (9 Oct 2002)"},
     {"id": "covid_2020", "label": "COVID-19 crash", "start": "2020-02-19", "end": "2020-03-23",
      "basis": "US equity drawdown, 19 Feb to 23 Mar 2020"},
     {"id": "rates_2022", "label": "Aggressive Fed hikes", "start": "2022-01-03", "end": "2022-10-12",
@@ -1260,5 +1276,5 @@ __all__ = [
     "forecast_with", "classical_decompose", "detect_anomalies", "adf_test", "kpss_test",
     "stationarity_verdict", "recommended_differencing", "acf_pacf", "suggested_order", "ljung_box",
     "jarque_bera", "granger_causality", "distribution_fits", "return_moments", "var_four_ways",
-    "DATED_WINDOWS", "window_returns",
+    "DATED_WINDOWS", "window_returns", "ARIMA_MAX_ORDER",
 ]

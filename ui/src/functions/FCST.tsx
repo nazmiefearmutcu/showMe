@@ -686,13 +686,17 @@ function ForecastTab({
         points: at(fc.hi80),
       });
     }
+    if (fc.lo95 && fc.hi95) {
+      series.push({ id: "lo95", label: "95% low", dashed: true, width: 1, hidden: true, points: at(fc.lo95) });
+      series.push({ id: "hi95", label: "95% high", dashed: true, width: 1, hidden: true, points: at(fc.hi95) });
+    }
     if (fc.fan?.p10 && fc.fan?.p90) {
+      // Seeded bootstrap fan: the 10/90 pair is on by default so the spread is visible.
       series.push({
         id: "p10",
         label: "Fan 10%",
         dashed: true,
         width: 1,
-        hidden: true,
         points: at(fc.fan.p10),
       });
       series.push({
@@ -700,9 +704,12 @@ function ForecastTab({
         label: "Fan 90%",
         dashed: true,
         width: 1,
-        hidden: true,
         points: at(fc.fan.p90),
       });
+      if (fc.fan.p25 && fc.fan.p75) {
+        series.push({ id: "p25", label: "Fan 25%", dashed: true, width: 1, hidden: true, points: at(fc.fan.p25) });
+        series.push({ id: "p75", label: "Fan 75%", dashed: true, width: 1, hidden: true, points: at(fc.fan.p75) });
+      }
     }
   }
   const cal = payload.fit?.calibration;

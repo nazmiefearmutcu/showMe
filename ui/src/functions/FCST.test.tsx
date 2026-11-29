@@ -17,6 +17,7 @@ interface Call {
 
 const calls: Call[] = [];
 const responses: Record<string, unknown> = {};
+const chartSeries: { id: string; hidden?: boolean }[][] = [];
 
 vi.mock("@/lib/useFunction", () => ({
   useFunction: (args: Call) => {
@@ -37,9 +38,10 @@ vi.mock("@/lib/useFunction", () => ({
 
 vi.mock("@/viz", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/viz")>();
-  const Stub = (props: { title?: unknown }) => (
-    <div data-testid="viz-stub">{String(props.title ?? "")}</div>
-  );
+  const Stub = (props: { title?: unknown; series?: { id: string; hidden?: boolean }[] }) => {
+    if (props.series) chartSeries.push(props.series);
+    return <div data-testid="viz-stub">{String(props.title ?? "")}</div>;
+  };
   return { ...actual, TimeSeriesChart: Stub, BarChart: Stub };
 });
 
@@ -48,6 +50,7 @@ import { FCSTPane } from "./FCST";
 afterEach(() => {
   cleanup();
   calls.length = 0;
+  chartSeries.length = 0;
   for (const k of Object.keys(responses)) delete responses[k];
   window.localStorage.clear();
 });
@@ -123,7 +126,7 @@ function forecastPayload(overrides: Record<string, unknown> = {}) {
       hi80: [204, 205],
       lo95: [196, 197],
       hi95: [206, 207],
-      fan: { p10: [198, 199], p50: [201, 202], p90: [204, 205] },
+      fan: { p10: [198, 199], p25: [199, 200], p50: [201, 202], p75: [203, 204], p90: [204, 205] },
     },
     fit: {
       order: [1, 1, 0],
@@ -191,6 +194,21 @@ function openTab(name: string) {
 }
 
 describe("FCST pane", () => {
+  it("draws the fan 10/90 by default and keeps 25/75 and 95% behind the legend", () => {
+    responses.forecast = forecastPayload();
+    render(<FCSTPane code="FCST" symbol="AAPL" />);
+    const latest = chartSeries[chartSeries.length - 1] ?? [];
+    const hidden = (id: string) => latest.find((x) => x.id === id)?.hidden === true;
+    expect(latest.some((x) => x.id === "p10")).toBe(true);
+    expect(hidden("p10")).toBe(false);
+    expect(hidden("p90")).toBe(false);
+    expect(hidden("p25")).toBe(true);
+    expect(hidden("p75")).toBe(true);
+    expect(hidden("lo95")).toBe(true);
+    expect(hidden("hi95")).toBe(true);
+    expect(hidden("lo80")).toBe(false);
+  });
+
   it("renders the forecast tab with scorecard, source and as-of", () => {
     responses.forecast = forecastPayload();
     render(<FCSTPane code="FCST" symbol="AAPL" />);

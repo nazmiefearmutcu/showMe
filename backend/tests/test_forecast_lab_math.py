@@ -394,3 +394,69 @@ def test_dated_windows_are_nine_and_well_formed() -> None:
     for w in fc.DATED_WINDOWS:
         assert dt.date.fromisoformat(w["start"]) < dt.date.fromisoformat(w["end"])
         assert w["basis"]
+
+
+# ---------------------------------------------------------------- review fixes
+
+def test_backtest_compares_models_only_on_origins_every_model_fitted(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = fc._forecast_by_name
+
+    def flaky(name, train, h, season, d):  # ARIMA refuses the shortest training windows
+        if name == "arima" and len(train) < 125:
+            raise ValueError("sample too short")
+        return real(name, train, h, season, d)
+
+    monkeypatch.setattr(fc, "_forecast_by_name", flaky)
+    y = 100 + np.cumsum(np.random.default_rng(3).normal(0, 1, 160))
+    card = fc.backtest_scorecard(y, horizon=5, n_origins=8, season=5, d=0)
+    rows = {r["model"]: r for r in card["rows"]}
+    assert card["comparable"] is True
+    assert rows["arima"]["own_origins"] < rows["naive"]["own_origins"]
+    assert rows["naive"]["origins"] == rows["arima"]["origins"] == card["origins"]
+    assert card["origins_total"] > card["origins"]
+
+
+def test_backtest_without_a_common_origin_names_no_winner(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = fc._forecast_by_name
+
+    def never_arima(name, train, h, season, d):
+        if name == "arima":
+            raise ValueError("cannot fit")
+        return real(name, train, h, season, d)
+
+    monkeypatch.setattr(fc, "_forecast_by_name", never_arima)
+    y = 100 + np.cumsum(np.random.default_rng(4).normal(0, 1, 160))
+    card = fc.backtest_scorecard(y, horizon=5, n_origins=8, season=5, d=0)
+    assert card["comparable"] is False
+    assert card["best_model"] is None
+    assert all("rank" not in r for r in card["rows"])
+    assert all(r["beats_baseline"] is None for r in card["rows"])
+
+
+def test_mase_is_not_computed_when_the_seasonal_scale_is_zero() -> None:
+    # An exactly repeating season has zero in-sample seasonal-naive error, so
+    # MASE is undefined: the scorecard must say None, not infinity or zero.
+    pattern = np.array([1.0, 3.0, 2.0, 5.0, 4.0])
+    y = np.tile(pattern, 30)
+    card = fc.backtest_scorecard(y, horizon=5, n_origins=6, season=5, d=0)
+    rows = {r["model"]: r for r in card["rows"]}
+    assert rows["seasonal_naive"]["mae"] == pytest.approx(0.0, abs=1e-12)
+    assert rows["seasonal_naive"]["mase"] is None
+
+
+def test_mase_scales_by_seasonal_naive_error_for_seasonal_season() -> None:
+    rng = np.random.default_rng(9)
+    y = np.tile(np.array([1.0, 3.0, 2.0, 5.0, 4.0]), 30) + rng.normal(0, 0.3, 150)
+    card = fc.backtest_scorecard(y, horizon=5, n_origins=6, season=5, d=0)
+    row = next(r for r in card["rows"] if r["model"] == "naive")
+    assert row["mase"] is not None and row["mase"] > 0
+
+
+def test_arima_search_bound_is_shared_between_score_and_forecast() -> None:
+    assert fc.ARIMA_MAX_ORDER == 3
+
+
+def test_dotcom_window_starts_on_the_nasdaq_peak() -> None:
+    win = next(w for w in fc.DATED_WINDOWS if w["id"] == "dotcom_2000")
+    assert win["start"] == "2000-03-10"
+    assert "10 Mar 2000" in win["basis"]

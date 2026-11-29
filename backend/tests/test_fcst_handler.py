@@ -248,3 +248,29 @@ def test_portfolio_risk_uses_held_positions_and_excludes_missing_history(monkeyp
     assert abs(sum(p["weight"] for p in res.data["positions"]) - 1.0) < 1e-9
     assert any("NOPE" in w for w in res.warnings)
     assert res.data["var"]["confidence"] == 0.95
+
+
+def test_auto_model_refuses_to_name_a_winner_without_a_common_origin(monkeypatch: Any) -> None:
+    from showme.analytical import forecast as fx
+
+    real = fx._forecast_by_name
+
+    def never_arima(name: str, train: Any, h: int, season: int, d: int) -> Any:
+        if name == "arima":
+            raise ValueError("cannot fit")
+        return real(name, train, h, season, d)
+
+    monkeypatch.setattr(fx, "_forecast_by_name", never_arima)
+    res = _execute(FunctionDeps(yfinance=_FakeYF()), instrument=AAPL, view="forecast", horizon=5, model="auto")
+    assert res.data["status"] == "insufficient_history"
+    assert "choose a model explicitly" in res.data["reason"]
+    assert res.data["scorecard"]["comparable"] is False
+
+
+def test_arima_forecast_publishes_95_band_and_fan_quartiles() -> None:
+    res = _execute(FunctionDeps(yfinance=_FakeYF()), instrument=AAPL, view="forecast",
+                   horizon=6, model="arima", d="1")
+    fc = res.data["forecast"]
+    assert len(fc["lo95"]) == 6 and len(fc["hi95"]) == 6
+    assert all(lo <= hi for lo, hi in zip(fc["lo95"], fc["hi95"]))
+    assert {"p10", "p25", "p50", "p75", "p90"} <= set(fc["fan"])
