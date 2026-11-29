@@ -254,7 +254,9 @@ class ARENAFunction(BaseFunction):
         key_ok = {name: info["has_key"] for name, info in keys.items()}
         rows = report.leaderboard(state, key_ok)
         last = state.last_round or {}
-        as_of = last.get("as_of")
+        # The figures shown are from the last round that had prices, so that round's
+        # market as-of is the honest one even when a later round had no data.
+        as_of = last.get("as_of") or state.last_market_as_of
         generated = _iso_ms(now)
         missing_keys = [f"{cfg_agent.name} ({keys[cfg_agent.name]['env_var']})" for cfg_agent in cfg.agents if not keys[cfg_agent.name]["has_key"]]
         status = "ok"

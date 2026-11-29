@@ -236,6 +236,9 @@ def bundle_markdown(bundle: dict[str, Any]) -> str:
     for d in bundle["decisions"][:50]:
         targets = ", ".join(f"{k} {v:+.2f}" for k, v in (d.get("targets") or {}).items()) or "flat"
         text = (d.get("rationale") or d.get("reason") or "").replace("|", "/").replace("\n", " ")
+        unpriced = d.get("unpriced_targets") or []
+        if unpriced:
+            text = f"{text} (not traded, no price this round: {', '.join(unpriced)})".strip()
         lines.append(f"| {_iso(int(d.get('t') or 0))} | {d.get('agent')} | {d.get('status')} | {targets} | {text} |")
     lines.append("")
     lines.append("## Skipped sections")

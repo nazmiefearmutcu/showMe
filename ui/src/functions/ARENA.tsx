@@ -298,6 +298,11 @@ function decisionColumns(): DataGridColumn<ArenaDecision>[] {
       render: (d) => (
         <span style={{ whiteSpace: "normal" }}>
           {d.status === "ok" ? d.rationale || "No rationale given." : (d.reason ?? "—")}
+          {d.unpriced_targets && d.unpriced_targets.length > 0 && (
+            <span style={{ display: "block", color: "var(--warn)", fontSize: 12 }}>
+              Not traded, no price this round: {d.unpriced_targets.join(", ")}
+            </span>
+          )}
         </span>
       ),
     },

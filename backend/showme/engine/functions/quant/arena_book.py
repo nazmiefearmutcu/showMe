@@ -105,7 +105,7 @@ class AgentBook:
         round_no: int,
     ) -> list[dict[str, Any]]:
         equity = self.mark(prices)
-        fills: list[dict[str, Any]] = []
+        plan: list[tuple[str, float, float, float]] = []
         for sym in sorted(set(targets) | set(self.held_symbols())):
             price = prices.get(sym)
             if price is None or not math.isfinite(price) or price <= 0:
@@ -115,7 +115,13 @@ class AgentBook:
             delta = target_qty - held
             if abs(delta) * float(price) < MIN_TRADE_NOTIONAL:
                 continue
-            fills.append(await self._trade(sym, delta, held, float(price), when_ms, round_no))
+            plan.append((sym, delta, held, float(price)))
+        # Reductions first: selling out of a position frees cash before any buy is
+        # charged, so a rotation never drives the book's cash negative mid-round.
+        plan.sort(key=lambda item: (item[1] > 0, item[0]))
+        fills: list[dict[str, Any]] = []
+        for sym, delta, held, price in plan:
+            fills.append(await self._trade(sym, delta, held, price, when_ms, round_no))
         return fills
 
     async def _trade(

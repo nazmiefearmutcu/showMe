@@ -222,6 +222,9 @@ class ArenaState:
     next_round_ms: int | None = None
     last_round: dict[str, Any] = field(default_factory=dict)
     books: dict[str, AgentBook] = field(default_factory=dict)
+    # Market as-of of the last round that had prices. Kept apart from last_round so
+    # an unavailable round does not erase the as-of of the equities still shown.
+    last_market_as_of: str | None = None
 
     @classmethod
     def fresh(cls, config: ArenaConfig, now_ms: int) -> "ArenaState":
@@ -246,6 +249,7 @@ class ArenaState:
             "rounds": self.rounds,
             "next_round_ms": self.next_round_ms,
             "last_round": self.last_round,
+            "last_market_as_of": self.last_market_as_of,
             "books": {name: book.to_dict() for name, book in self.books.items()},
         }
 
@@ -259,6 +263,7 @@ class ArenaState:
             rounds=int(data.get("rounds", 0)),
             next_round_ms=data.get("next_round_ms"),
             last_round=dict(data.get("last_round") or {}),
+            last_market_as_of=data.get("last_market_as_of"),
         )
         for name, raw in (data.get("books") or {}).items():
             state.books[name] = AgentBook.from_dict(raw)
@@ -396,7 +401,11 @@ async def run_round(
         if not decision.ok:
             entry.update({"status": "invalid", "reason": decision.error, "targets": {}, "rationale": ""})
             return entry
-        fills = await book.rebalance(decision.targets, snap.prices, when_ms=now_ms, round_no=round_no)
+        # A target for a symbol with no price this round cannot be executed honestly
+        # (there is no fill price), so it is reported and left out of the trades.
+        unpriced = sorted(sym for sym in decision.targets if sym not in snap.prices)
+        priced_targets = {sym: w for sym, w in decision.targets.items() if sym in snap.prices}
+        fills = await book.rebalance(priced_targets, snap.prices, when_ms=now_ms, round_no=round_no)
         entry.update(
             {
                 "status": "ok",
@@ -404,6 +413,7 @@ async def run_round(
                 "targets": decision.targets,
                 "rationale": decision.rationale,
                 "fills": len(fills),
+                "unpriced_targets": unpriced,
             }
         )
         return entry
@@ -441,4 +451,5 @@ async def run_round(
         "agents": results + blocked,
     }
     state.last_round = summary
+    state.last_market_as_of = summary["as_of"]
     return summary

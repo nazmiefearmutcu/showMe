@@ -305,4 +305,52 @@ describe("ARENA pane", () => {
     render(<ARENAPane code="ARENA" />);
     expect(screen.queryByRole("button", { name: /refresh/i })).toBeNull();
   });
+
+  it("says when a target had no price and was therefore not traded", () => {
+    setFn(
+      "ok",
+      payload({
+        decisions: [
+          {
+            t: 1_700_000_000_000,
+            round: 1,
+            agent: "Beta",
+            status: "ok",
+            reason: null,
+            targets: { "ETH-USD": 0.5 },
+            rationale: "Buy ether.",
+            equity: 10000,
+            unpriced_targets: ["ETH-USD"],
+          },
+        ],
+      }),
+    );
+    render(<ARENAPane code="ARENA" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Decisions & trades" }));
+    expect(screen.getByText(/Not traded, no price this round: ETH-USD/)).toBeTruthy();
+  });
+
+  it("omits the not-traded note when every target was priced", () => {
+    setFn(
+      "ok",
+      payload({
+        decisions: [
+          {
+            t: 1_700_000_000_000,
+            round: 1,
+            agent: "Alpha",
+            status: "ok",
+            reason: null,
+            targets: { "BTC-USD": 0.5 },
+            rationale: "Buy bitcoin.",
+            equity: 10000,
+            unpriced_targets: [],
+          },
+        ],
+      }),
+    );
+    render(<ARENAPane code="ARENA" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Decisions & trades" }));
+    expect(screen.queryByText(/Not traded/)).toBeNull();
+  });
 });

@@ -65,6 +65,8 @@ export interface ArenaDecision {
   targets: Record<string, number>;
   rationale: string;
   equity: number | null;
+  /** Symbols the model targeted that had no price this round; they were not traded. */
+  unpriced_targets?: string[];
   provider?: string;
   model?: string;
 }
@@ -134,6 +136,11 @@ export const ARENA_MAX_AGENTS = 6;
 export const ARENA_MAX_SYMBOLS = 8;
 export const ARENA_ROUND_MIN = 60;
 export const ARENA_ROUND_MAX = 3600;
+export const ARENA_CAPITAL_MIN = 100;
+export const ARENA_CAPITAL_MAX = 10_000_000;
+export const ARENA_BPS_MAX = 100;
+/** Same rule as the backend: letters, digits, spaces and _.- up to 40 characters. */
+export const ARENA_NAME_PATTERN = /^[A-Za-z0-9 _.-]{1,40}$/;
 
 /** Metric definitions, mirrored from the backend so tooltips and the report agree. */
 export const ARENA_DEFINITIONS: Record<string, string> = {
@@ -234,20 +241,34 @@ export function validateConfig(cfg: ArenaConfig): string[] {
   for (const agent of cfg.agents) {
     const name = agent.name.trim();
     if (!name) problems.push("Every agent needs a name.");
+    else if (!ARENA_NAME_PATTERN.test(name))
+      problems.push(`Agent name "${name}" may use letters, digits, spaces, _ . - (1 to 40).`);
     if (names.has(name.toLowerCase())) problems.push(`Agent name "${name}" is used twice.`);
     names.add(name.toLowerCase());
+    if (!agent.model.trim()) problems.push(`Agent "${name || "?"}" needs a model name.`);
   }
   if (cfg.symbols.length === 0 || cfg.symbols.length > ARENA_MAX_SYMBOLS) {
     problems.push(`Use 1 to ${ARENA_MAX_SYMBOLS} symbols.`);
   }
-  if (
-    !Number.isFinite(cfg.round_seconds) ||
-    cfg.round_seconds < ARENA_ROUND_MIN ||
-    cfg.round_seconds > ARENA_ROUND_MAX
-  ) {
+  if (!inRange(cfg.starting_capital, ARENA_CAPITAL_MIN, ARENA_CAPITAL_MAX)) {
+    problems.push(
+      `Starting capital must be ${ARENA_CAPITAL_MIN.toLocaleString("en-US")} to ${ARENA_CAPITAL_MAX.toLocaleString("en-US")}.`,
+    );
+  }
+  if (!inRange(cfg.fee_bps, 0, ARENA_BPS_MAX)) {
+    problems.push(`Fee must be 0 to ${ARENA_BPS_MAX} basis points.`);
+  }
+  if (!inRange(cfg.slippage_bps, 0, ARENA_BPS_MAX)) {
+    problems.push(`Slippage must be 0 to ${ARENA_BPS_MAX} basis points.`);
+  }
+  if (!inRange(cfg.round_seconds, ARENA_ROUND_MIN, ARENA_ROUND_MAX)) {
     problems.push(`Round length must be ${ARENA_ROUND_MIN} to ${ARENA_ROUND_MAX} seconds.`);
   }
   return problems;
+}
+
+function inRange(value: number, lo: number, hi: number): boolean {
+  return Number.isFinite(value) && value >= lo && value <= hi;
 }
 
 export function parseSymbols(text: string): string[] {

@@ -166,3 +166,30 @@ describe("equity CSV rows", () => {
     ]);
   });
 });
+
+describe("ARENA setup guard (review fixes)", () => {
+  it("refuses a cleared or non-numeric capital, fee or slippage instead of sending null", () => {
+    const cfg = { ...defaultDraft(), starting_capital: Number.NaN };
+    expect(validateConfig(cfg).some((p) => p.startsWith("Starting capital"))).toBe(true);
+    expect(validateConfig({ ...defaultDraft(), fee_bps: Number.NaN }).some((p) => p.startsWith("Fee"))).toBe(true);
+    expect(
+      validateConfig({ ...defaultDraft(), slippage_bps: 101 }).some((p) => p.startsWith("Slippage")),
+    ).toBe(true);
+  });
+
+  it("refuses capital below the minimum and above the maximum", () => {
+    expect(validateConfig({ ...defaultDraft(), starting_capital: 99 }).length).toBeGreaterThan(0);
+    expect(validateConfig({ ...defaultDraft(), starting_capital: 10_000_001 }).length).toBeGreaterThan(0);
+    expect(validateConfig({ ...defaultDraft(), starting_capital: 100 })).toEqual([]);
+  });
+
+  it("refuses an agent name the backend would reject and an empty model", () => {
+    const badName = defaultDraft();
+    badName.agents[0] = { ...badName.agents[0], name: "Bad/Name" };
+    expect(validateConfig(badName).some((p) => p.includes("may use letters"))).toBe(true);
+
+    const noModel = defaultDraft();
+    noModel.agents[1] = { ...noModel.agents[1], model: "   " };
+    expect(validateConfig(noModel).some((p) => p.includes("needs a model name"))).toBe(true);
+  });
+});
