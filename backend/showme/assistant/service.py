@@ -431,10 +431,9 @@ async def stream_answer(
             model_used, provider_name = prov.model, prov.name
 
     if candidate is not None:
-        # Figures the user saved in memory may be repeated by the model; they are not evidence,
-        # but they are not ungrounded either.
-        corpus = payload_text + "".join(f"\n{m['text']}" for m in memory_sent)
-        clean, dropped = validate_narrative(candidate, corpus)
+        # Memory is background context, never evidence: a figure that only appears in a
+        # saved note must not pass as grounded, so the corpus is the evidence payload alone.
+        clean, dropped = validate_narrative(candidate, payload_text)
         if clean:
             answer = clean
         else:
@@ -463,6 +462,10 @@ async def stream_answer(
         for chunk in word_chunks(answer):
             yield ("delta", {"text": chunk})
 
+    if method not in ("llm", "llm_tools"):
+        # Memory reached a model that did not write the final answer (lite path, no key,
+        # or a narration rejected as ungrounded), so it shaped nothing the user reads.
+        memory_sent = []
     method_label = _method_label(method, reason, model_used)
     elapsed_ms = round((sdeps.clock() - started) * 1000, 1)
     trace = {

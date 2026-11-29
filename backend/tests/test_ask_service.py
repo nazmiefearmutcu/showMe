@@ -332,3 +332,42 @@ async def test_memory_store_failure_never_fails_the_ask(tmp_path):
     done = _done(events)
     assert done["injected_memory"] == []
     assert done["method"] == "deterministic"
+
+
+@pytest.mark.asyncio
+async def test_figure_that_only_exists_in_memory_is_not_grounded(tmp_path):
+    """Memory is never evidence: a model that repeats a saved figure must be dropped."""
+    async def ask_fn(req, deps, *, use_llm_planner=True):
+        return _ask_response(search=_des_search())
+
+    async def fake_openai(**kwargs):
+        yield ("delta", "You hold 7319 shares of ACME [1]. ")
+        yield ("usage", {"input_tokens": 100, "output_tokens": 10})
+
+    memory = [{"id": "m9", "type": "fact", "text": "holds 7319 shares of ACME", "enabled": True}]
+    prov = Provider(name="openai", model="gpt-4o-mini", call=None)
+    sdeps = _sdeps(ask_fn, tmp_path, providers=lambda: [prov], stream_openai=fake_openai,
+                   memory_fn=lambda query: memory)
+    events = await _collect(stream_answer("ACME shares", engine_deps=None, sdeps=sdeps, mode="deep"))
+    done = _done(events)
+    assert done["method"] == "deterministic"
+    assert "7319" not in done["answer"]
+    assert done["injected_memory"] == []
+    assert done["trace"]["injected_memory"] == []
+
+
+@pytest.mark.asyncio
+async def test_memory_is_reported_only_when_the_model_wrote_the_answer(tmp_path):
+    async def ask_fn(req, deps, *, use_llm_planner=True):
+        return _ask_response(search=_des_search())
+
+    async def fake_openai(**kwargs):
+        yield ("delta", "AAPL closed at 190 [1]. ")
+        yield ("usage", {"input_tokens": 100, "output_tokens": 10})
+
+    prov = Provider(name="openai", model="gpt-4o-mini", call=None)
+    sdeps = _sdeps(ask_fn, tmp_path, providers=lambda: [prov], stream_openai=fake_openai,
+                   memory_fn=lambda query: _memory_rows())
+    done = _done(await _collect(stream_answer("AAPL banks", engine_deps=None, sdeps=sdeps, mode="deep")))
+    assert done["method"] == "llm"
+    assert [m["id"] for m in done["injected_memory"]] == ["m1", "m2"]
