@@ -1,0 +1,355 @@
+/**
+ * FCST pane — honesty and render-contract tests.
+ *
+ * The kit charts draw to canvas, so they are replaced with inert stubs here
+ * (the kit has its own tests). The assertions cover what the pane itself
+ * shows: reasons, gaps, sources, controls and the request each tab makes.
+ */
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+
+interface Call {
+  code: string;
+  symbol?: string;
+  params?: Record<string, unknown>;
+  enabled?: boolean;
+}
+
+const calls: Call[] = [];
+const responses: Record<string, unknown> = {};
+
+vi.mock("@/lib/useFunction", () => ({
+  useFunction: (args: Call) => {
+    calls.push(args);
+    const view = String(args.params?.view ?? "");
+    const hit = responses[view];
+    if (args.enabled === false || hit === undefined) {
+      return { state: "idle", data: undefined, error: undefined, refetch: () => {} };
+    }
+    return {
+      state: "ok",
+      data: { data: hit, warnings: [] },
+      error: undefined,
+      refetch: () => {},
+    };
+  },
+}));
+
+vi.mock("@/viz", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/viz")>();
+  const Stub = (props: { title?: unknown }) => (
+    <div data-testid="viz-stub">{String(props.title ?? "")}</div>
+  );
+  return { ...actual, TimeSeriesChart: Stub, BarChart: Stub };
+});
+
+import { FCSTPane } from "./FCST";
+
+afterEach(() => {
+  cleanup();
+  calls.length = 0;
+  for (const k of Object.keys(responses)) delete responses[k];
+  window.localStorage.clear();
+});
+
+const SERIES = {
+  label: "AAPL",
+  source: "yfinance daily close",
+  as_of: "2026-11-27",
+  n: 700,
+  first_date: "2023-12-01",
+  last_date: "2026-11-27",
+};
+
+function forecastPayload(overrides: Record<string, unknown> = {}) {
+  return {
+    status: "ok",
+    view: "forecast",
+    series: SERIES,
+    history: [{ date: "2026-11-26", value: 200 }],
+    fitted: [],
+    model: { requested: "auto", chosen: "arima", d: 1, season: 5 },
+    scorecard: {
+      baseline: "seasonal_naive",
+      best_model: "arima",
+      origins: 8,
+      horizon: 5,
+      rows: [
+        {
+          model: "arima",
+          status: "ok",
+          origins: 8,
+          mae: 1.2,
+          rmse: 1.5,
+          mase: 0.9,
+          smape: 0.6,
+          bias: 0.01,
+          coverage80: 0.8,
+          beats_baseline: true,
+          rank: 1,
+        },
+        {
+          model: "seasonal_naive",
+          status: "ok",
+          origins: 8,
+          mae: 1.6,
+          rmse: 2.0,
+          mase: 1.1,
+          smape: 0.8,
+          bias: 0,
+          coverage80: null,
+          beats_baseline: null,
+          rank: 2,
+        },
+        {
+          model: "naive",
+          status: "ok",
+          origins: 8,
+          mae: 1.9,
+          rmse: 2.3,
+          mase: 1.3,
+          smape: 0.9,
+          bias: -0.1,
+          coverage80: null,
+          beats_baseline: false,
+          rank: 3,
+        },
+      ],
+    },
+    forecast: {
+      dates: ["2026-11-30", "2026-12-01"],
+      mean: [201, 202],
+      lo80: [198, 199],
+      hi80: [204, 205],
+      lo95: [196, 197],
+      hi95: [206, 207],
+      fan: { p10: [198, 199], p50: [201, 202], p90: [204, 205] },
+    },
+    fit: {
+      order: [1, 1, 0],
+      aic: 1234.5,
+      sigma: 1.1,
+      n_used: 600,
+      calibration: { empirical: 0.79, nominal: 0.8, n: 120, status: "ok" },
+    },
+    model_note: "Model output: ARIMA fitted by conditional least squares.",
+    notes: ["d=1 chosen by ADF+KPSS on the level series."],
+    ...overrides,
+  };
+}
+
+function riskPayload(overrides: Record<string, unknown> = {}) {
+  return {
+    status: "ok",
+    view: "risk",
+    series: SERIES,
+    var: {
+      confidence: 0.99,
+      horizon: 1,
+      n: 700,
+      n_sims: 20000,
+      seed: 42,
+      mc_model: "student_t_moments",
+      mc_nu: 5.2,
+      parametric_var: 0.031,
+      historical_var: 0.035,
+      monte_carlo_var: 0.033,
+      historical_cvar: 0.048,
+      disagreement_ratio: 1.13,
+      disagreement: false,
+      disagreement_threshold: 1.25,
+    },
+    windows: [
+      {
+        id: "gfc_2008",
+        label: "2008 financial crisis",
+        start: "2007-10-09",
+        end: "2009-03-09",
+        basis: "S&P",
+        return: -0.5,
+        max_drawdown: -0.55,
+        status: "ok",
+      },
+      {
+        id: "covid_2020",
+        label: "COVID-19 crash",
+        start: "2020-02-19",
+        end: "2020-03-23",
+        basis: "US",
+        return: null,
+        max_drawdown: null,
+        status: "no_history",
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function openTab(name: string) {
+  const tablist = screen.getByRole("tablist", { name: /forecast lab views/i });
+  fireEvent.click(within(tablist).getByRole("tab", { name }));
+}
+
+describe("FCST pane", () => {
+  it("renders the forecast tab with scorecard, source and as-of", () => {
+    responses.forecast = forecastPayload();
+    render(<FCSTPane code="FCST" symbol="AAPL" />);
+    expect(screen.getByText("Forecast Lab")).toBeInTheDocument();
+    const grid = screen.getByRole("table", { name: /forecast backtest scorecard/i });
+    expect(within(grid).getByText(/ARIMA · best/)).toBeInTheDocument();
+    expect(within(grid).getByText("beats")).toBeInTheDocument();
+    expect(within(grid).getByText("loses")).toBeInTheDocument();
+    expect(screen.getByText(/yfinance daily close · as of 2026-11-27/)).toBeInTheDocument();
+  });
+
+  it("shows the model note and the honest in-sample calibration", () => {
+    responses.forecast = forecastPayload();
+    render(<FCSTPane code="FCST" symbol="AAPL" />);
+    expect(
+      screen.getByText(/Model output: ARIMA fitted by conditional least squares/),
+    ).toBeInTheDocument();
+    expect(screen.getByText("79.00%")).toBeInTheDocument();
+    expect(screen.getByText("(1, 1, 0)")).toBeInTheDocument();
+  });
+
+  it("gives a baseline no fabricated interval coverage", () => {
+    responses.forecast = forecastPayload({
+      model: { requested: "naive", chosen: "naive", d: 1, season: 5 },
+      model_note: "Baseline forecast, not a fitted model.",
+      fit: {},
+      forecast: { dates: ["2026-11-30"], mean: [200] },
+    });
+    render(<FCSTPane code="FCST" symbol="AAPL" />);
+    expect(screen.getByText(/Baseline forecast, not a fitted model/)).toBeInTheDocument();
+    const cover = screen.getByText("Cover 80% (in sample)").closest(".stat-card");
+    expect(cover).not.toBeNull();
+    expect(within(cover as HTMLElement).getByText("—")).toBeInTheDocument();
+  });
+
+  it("names the reason for insufficient history instead of showing numbers", () => {
+    responses.forecast = {
+      status: "insufficient_history",
+      view: "forecast",
+      reason: "41 observations; at least 60 are needed.",
+    };
+    render(<FCSTPane code="FCST" symbol="AAPL" />);
+    expect(screen.getByText("Not enough history")).toBeInTheDocument();
+    expect(
+      screen.getByText("41 observations; at least 60 are needed."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("table")).toBeNull();
+  });
+
+  it("states provider failure with its reason", () => {
+    responses.forecast = {
+      status: "provider_unavailable",
+      view: "forecast",
+      reason: "yfinance adapter not configured",
+    };
+    render(<FCSTPane code="FCST" symbol="AAPL" />);
+    expect(screen.getByText("Data unavailable")).toBeInTheDocument();
+    expect(screen.getByText("yfinance adapter not configured")).toBeInTheDocument();
+  });
+
+  it("has no manual refresh control anywhere in the pane", () => {
+    responses.forecast = forecastPayload();
+    render(<FCSTPane code="FCST" symbol="AAPL" />);
+    expect(screen.queryByRole("button", { name: /refresh/i })).toBeNull();
+  });
+
+  it("requests only the active tab's view", () => {
+    responses.forecast = forecastPayload();
+    render(<FCSTPane code="FCST" symbol="AAPL" />);
+    const enabledViews = calls.filter((c) => c.enabled).map((c) => c.params?.view);
+    expect(enabledViews).toEqual(["forecast"]);
+  });
+
+  it("switches to the risk tab and shows four VaR estimates with percentages", () => {
+    responses.forecast = forecastPayload();
+    responses.risk = riskPayload();
+    render(<FCSTPane code="FCST" symbol="AAPL" />);
+    openTab("Risk");
+    expect(screen.getByText("Parametric VaR")).toBeInTheDocument();
+    expect(screen.getByText("3.10%")).toBeInTheDocument();
+    expect(screen.getByText("Historical CVaR")).toBeInTheDocument();
+    expect(screen.getByText("estimators agree")).toBeInTheDocument();
+    expect(screen.getByText(/seed 42/)).toBeInTheDocument();
+  });
+
+  it("marks windows without close history as no history rather than zero", () => {
+    responses.risk = riskPayload();
+    render(<FCSTPane code="FCST" symbol="AAPL" />);
+    openTab("Risk");
+    const table = screen.getByRole("table", {
+      name: /realised returns over dated stress windows/i,
+    });
+    expect(within(table).getByText("no history")).toBeInTheDocument();
+    expect(within(table).getByText("-50.00%")).toBeInTheDocument();
+  });
+
+  it("flags disagreeing VaR estimators", () => {
+    responses.risk = riskPayload({
+      var: {
+        ...(riskPayload().var as object),
+        disagreement_ratio: 1.9,
+        disagreement: true,
+      },
+    });
+    render(<FCSTPane code="FCST" symbol="AAPL" />);
+    openTab("Risk");
+    expect(screen.getByText("estimators disagree")).toBeInTheDocument();
+  });
+
+  it("explains that Granger needs a second symbol before it runs", () => {
+    responses.forecast = forecastPayload();
+    responses.tests = {
+      status: "ok",
+      view: "tests",
+      series: SERIES,
+      tests: {
+        stationarity: {
+          adf: { statistic: -3.5, critical: { "5%": -2.86 }, reject_5pct: true },
+          kpss: { statistic: 0.1, critical: { "5%": 0.463 }, reject_5pct: false },
+          verdict: "stationary",
+        },
+        recommended_d: { d: 0 },
+        granger: {
+          status: "not_requested",
+          reason:
+            "Set granger_with to a second symbol to test whether its returns help predict this series.",
+        },
+      },
+    };
+    render(<FCSTPane code="FCST" symbol="AAPL" />);
+    openTab("Tests");
+    expect(screen.getByText("stationary")).toBeInTheDocument();
+    expect(screen.getByText(/Set granger_with to a second symbol/)).toBeInTheDocument();
+  });
+
+  it("decomposition shows the anomaly count and the not-a-signal caption", () => {
+    responses.decompose = {
+      status: "ok",
+      view: "decompose",
+      series: SERIES,
+      period: 5,
+      dates: ["2026-11-26"],
+      observed: [200],
+      trend: [null],
+      seasonal: [0.1],
+      resid: [null],
+      anomalies: {
+        method: "residual_mad",
+        basis: "residual",
+        threshold: 3.5,
+        count: 0,
+        flags: [],
+      },
+      caption: "Anomaly flags are statistical outliers, not trading signals.",
+      method: "Classical additive decomposition.",
+    };
+    render(<FCSTPane code="FCST" symbol="AAPL" />);
+    openTab("Decompose");
+    expect(screen.getByText(/not trading signals/)).toBeInTheDocument();
+    expect(screen.getByText("Flagged points")).toBeInTheDocument();
+  });
+});
