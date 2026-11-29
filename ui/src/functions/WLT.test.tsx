@@ -268,6 +268,8 @@ describe("WLT holdings: verification, tail and total", () => {
     expect(total.textContent).toContain("11 shown");
     expect(total.textContent).toContain("0 unpriced");
     expect(screen.getByRole("button", { name: "Show all 11" })).toBeTruthy();
+    // The filtered total includes the native coin, so the caption must say so.
+    expect(screen.getByText(/priced verified holdings \(native coin included\)/)).toBeTruthy();
   });
 });
 

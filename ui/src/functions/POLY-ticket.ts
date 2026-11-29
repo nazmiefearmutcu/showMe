@@ -127,7 +127,8 @@ export function expectedValue(
  * price is picked from the book (a mid can fall between ticks). Caller checks tick > 0.
  */
 export function snapToTick(price: number, tick: number): number {
-  const decimals = Math.min(6, Math.max(0, Math.round(-Math.log10(tick))));
+  // ceil, not round: a tick of 0.005 needs 3 decimals to print on the grid (0.625), not 2.
+  const decimals = Math.min(6, Math.max(0, Math.ceil(-Math.log10(tick) - 1e-9)));
   return Number((Math.round(price / tick) * tick).toFixed(decimals));
 }
 

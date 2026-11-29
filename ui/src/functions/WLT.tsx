@@ -455,8 +455,14 @@ function HoldingsView({ payload }: { payload: WalletPayload }) {
       <section style={statRow} aria-label="Wallet summary">
         <StatCard
           label="Priced total"
-          value={fmtUsd(verification === "all" ? total : totals.pricedUsd)}
-          caption={verification === "all" ? "USD, priced holdings" : `USD, ${filterLabel.toLowerCase()} tokens`}
+          value={fmtUsd(
+            verification === "all" ? total : totals.priced > 0 ? totals.pricedUsd : null,
+          )}
+          caption={
+            verification === "all"
+              ? "USD, priced holdings"
+              : `USD, priced ${filterLabel.toLowerCase()} holdings (native coin included)`
+          }
           tone="neutral"
         />
         <StatCard

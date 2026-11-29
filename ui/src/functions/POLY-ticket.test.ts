@@ -114,6 +114,11 @@ describe("book helpers", () => {
     expect(snapToTick(0.625, 0.01)).toBe(0.63);
     expect(snapToTick(0.6234, 0.001)).toBe(0.623);
   });
+
+  it("keeps enough decimals for a tick that is not a power of ten", () => {
+    // 0.625 is on the 0.005 grid; two decimals would print 0.63, which is off the grid.
+    expect(snapToTick(0.6234, 0.005)).toBe(0.625);
+  });
 });
 
 describe("payload and parsing", () => {
