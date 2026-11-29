@@ -16,6 +16,9 @@ const KIND_LABEL: Record<NewsSignal["kind"], string> = {
   keyword_spike: "Keyword spike",
 };
 
+/** Evidence headlines listed under each signal; the rest are counted, not listed. */
+const EVIDENCE_SHOWN = 3;
+
 export interface SignalListProps {
   signals: NewsSignal[];
   meta: SignalsMeta | undefined;
@@ -52,9 +55,12 @@ export function SignalList({ signals, meta, rows, onOpen, loadedCount }: SignalL
       ) : (
         <ol className="aw-signals__list">
           {signals.map((s, index) => {
-            const target = s.evidence
+            const evidenceRows = s.evidence
               .map((id) => byId.get(id))
-              .find((r): r is NewsRow => Boolean(r));
+              .filter((r): r is NewsRow => Boolean(r));
+            const target = evidenceRows[0];
+            const moreInView = Math.max(evidenceRows.length - EVIDENCE_SHOWN, 0);
+            const notInView = s.evidence.length - evidenceRows.length;
             return (
               <li key={`${s.kind}-${index}`} className={`aw-signal aw-signal--${s.kind}`}>
                 <span className="aw-signal__kind">{KIND_LABEL[s.kind]}</span>
@@ -75,6 +81,34 @@ export function SignalList({ signals, meta, rows, onOpen, loadedCount }: SignalL
                   >
                     Open story
                   </button>
+                ) : null}
+                {evidenceRows.length > 0 ? (
+                  <ul className="aw-signal__evidence" aria-label="Evidence stories">
+                    {evidenceRows.slice(0, EVIDENCE_SHOWN).map((r) => (
+                      <li key={r.id}>
+                        <button
+                          type="button"
+                          className="aw-link aw-linkbtn"
+                          title={r.publisher}
+                          onClick={() => onOpen?.(r)}
+                        >
+                          {r.title}
+                        </button>
+                      </li>
+                    ))}
+                    {moreInView > 0 || notInView > 0 ? (
+                      <li className="aw-muted aw-mono">
+                        {moreInView > 0 ? `${moreInView} more in this view` : null}
+                        {moreInView > 0 && notInView > 0 ? ", " : null}
+                        {notInView > 0 ? `${notInView} not in this view` : null}
+                      </li>
+                    ) : null}
+                  </ul>
+                ) : s.evidence.length > 0 ? (
+                  <p className="aw-signal__evidence aw-muted">
+                    {s.evidence.length} evidence {s.evidence.length === 1 ? "story" : "stories"} not
+                    in this view.
+                  </p>
                 ) : null}
               </li>
             );

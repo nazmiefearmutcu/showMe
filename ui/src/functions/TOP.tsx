@@ -223,6 +223,7 @@ export function TOPPane({ code }: FunctionPaneProps) {
             onOpen={openStory}
             loadedCount={rows.length}
           />
+          {chrome.geo}
           {chrome.summary}
         </>
       ) : null}

@@ -147,6 +147,7 @@ function NIBody({ code }: { code: string }) {
               onOpen={openStory}
               loadedCount={rows.length}
             />
+            {chrome.geo}
             {chrome.summary}
           </>
         )

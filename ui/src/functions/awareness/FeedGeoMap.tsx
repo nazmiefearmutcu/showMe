@@ -4,36 +4,42 @@
  *
  * Each country bubble is sized by its story count (the kit's square-root scale) and coloured by
  * the mean tone of its scored stories (diverging kit ramp; a country with no scored story is
- * neutral, never tone zero). Coordinate-only stories appear as unlabelled dots and cannot be
- * filtered by place. The coverage line states how many stories were placed, so a thin map is
- * explained rather than hidden. Clicking a bubble or a place button filters the list through
- * the same entity filter the summary uses.
+ * neutral, never tone zero). Coordinate-only stories appear as dots; clicking a dot filters the
+ * list to the stories at that coordinate cell, the same as a country button does for its
+ * country. The coverage line states how many stories were placed, so a thin map is explained
+ * rather than hidden.
+ *
+ * FeedGeoPanel is the disclosure the NI and TOP feeds place under the signals. It is collapsed
+ * by default; its label already carries the located count, so the map is discoverable without
+ * opening it.
  */
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { WorldMap, divergingColor, useVizTheme, type MapMarker } from "@/viz";
-import { coveragePct, geoSummary, type GeoCountry } from "./feed-geo";
+import {
+  GEO_POINT_PREFIX,
+  coveragePct,
+  geoKeyLabel,
+  geoSummary,
+  type GeoCountry,
+} from "./feed-geo";
 import type { NewsRow } from "./news-types";
 
-const POINT_PREFIX = "pt:";
 const PLACE_LIST_LIMIT = 8;
 
 export interface FeedGeoMapProps {
   rows: readonly NewsRow[];
   windowLabel: string;
+  /** The active entity or geo filter key (ISO2 country or "pt:<lat>,<lon>"). */
   activeEntity: string | null;
-  onCountry: (iso2: string, name: string) => void;
+  /** Filter the list to one place. `key` is an ISO2 code or a coordinate cell key. */
+  onFilter: (key: string, name: string) => void;
 }
 
 function signed(value: number): string {
   return `${value >= 0 ? "+" : ""}${value.toFixed(2)}`;
 }
 
-export function FeedGeoMap({
-  rows,
-  windowLabel,
-  activeEntity,
-  onCountry,
-}: FeedGeoMapProps) {
+export function FeedGeoMap({ rows, windowLabel, activeEntity, onFilter }: FeedGeoMapProps) {
   const theme = useVizTheme();
   const geo = useMemo(() => geoSummary(rows), [rows]);
 
@@ -60,13 +66,18 @@ export function FeedGeoMap({
     }
     for (const p of geo.points) {
       out.push({
-        id: `${POINT_PREFIX}${p.id}`,
+        id: `${GEO_POINT_PREFIX}${p.id}`,
         lat: p.lat,
         lon: p.lon,
         label: "Located story",
         value: p.count,
         color: toneColor(p.meanTone),
-        detail: [`${p.count} ${p.count === 1 ? "story" : "stories"} at coordinates`],
+        detail: [
+          `${p.count} ${p.count === 1 ? "story" : "stories"} at coordinates`,
+          p.meanTone === null
+            ? "Tone: no scored stories"
+            : `Mean tone ${signed(p.meanTone)}`,
+        ],
       });
     }
     return out;
@@ -77,9 +88,12 @@ export function FeedGeoMap({
   const pointCount = geo.points.reduce((n, p) => n + p.count, 0);
 
   const select = (id: string) => {
-    if (id.startsWith(POINT_PREFIX)) return;
+    if (id.startsWith(GEO_POINT_PREFIX)) {
+      onFilter(id, geoKeyLabel(id));
+      return;
+    }
     const hit = geo.countries.find((c) => c.iso2 === id);
-    if (hit) onCountry(hit.iso2, hit.name);
+    if (hit) onFilter(hit.iso2, hit.name);
   };
 
   return (
@@ -111,7 +125,7 @@ export function FeedGeoMap({
             testId="feed-geo-map"
             note={
               pointCount > 0
-                ? `${pointCount} stories carry coordinates; they are shown as dots and cannot be filtered by place.`
+                ? `${pointCount} stories carry coordinates; their dots filter the list to that spot.`
                 : null
             }
           />
@@ -122,7 +136,7 @@ export function FeedGeoMap({
                   type="button"
                   className="aw-chip aw-chip--filter"
                   aria-pressed={activeEntity === c.iso2}
-                  onClick={() => onCountry(c.iso2, c.name)}
+                  onClick={() => onFilter(c.iso2, c.name)}
                 >
                   {c.name} <span className="aw-mono tabular-nums">{c.count}</span>
                   {c.meanTone === null ? null : (
@@ -141,5 +155,28 @@ export function FeedGeoMap({
         </>
       )}
     </div>
+  );
+}
+
+/** Collapsed disclosure for the feed: the label carries the located share before it opens. */
+export function FeedGeoPanel(props: FeedGeoMapProps) {
+  const [open, setOpen] = useState(false);
+  const geo = useMemo(() => geoSummary(props.rows), [props.rows]);
+  return (
+    <section className="aw-feed-geo-panel" aria-label="News geography">
+      <button
+        type="button"
+        className="aw-link aw-linkbtn aw-feed-summary__toggle"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        Where the stories are {open ? "▴" : "▾"}
+        <span className="aw-mono">
+          {" "}
+          {geo.located} of {geo.total} located ({coveragePct(geo)}), {props.windowLabel}
+        </span>
+      </button>
+      {open ? <FeedGeoMap {...props} /> : null}
+    </section>
   );
 }

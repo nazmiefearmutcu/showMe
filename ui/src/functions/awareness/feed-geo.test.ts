@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { coveragePct, geoSummary, resolveCountry } from "./feed-geo";
+import {
+  GEO_POINT_PREFIX,
+  coveragePct,
+  geoKeyLabel,
+  geoSummary,
+  resolveCountry,
+  rowMatchesGeo,
+  rowPlacement,
+} from "./feed-geo";
 import type { NewsRow } from "./news-types";
 
 function row(over: Partial<NewsRow> & { id: string }): NewsRow {
@@ -98,5 +106,35 @@ describe("geoSummary", () => {
     expect(geo.coverage).toBeNull();
     expect(coveragePct(geo)).toBe("—");
     expect(geo.countries).toEqual([]);
+  });
+});
+
+describe("geo filter keys", () => {
+  it("matches a coordinate cell at the map's one-decimal precision and nothing without coordinates", () => {
+    const at = row({ id: "1", lat: 41.01, lon: 28.97 });
+    expect(rowMatchesGeo(at, `${GEO_POINT_PREFIX}41.0,29.0`)).toBe(true);
+    expect(rowMatchesGeo(at, `${GEO_POINT_PREFIX}40.0,29.0`)).toBe(false);
+    expect(rowMatchesGeo(row({ id: "2", lat: null, lon: 28.9 }), `${GEO_POINT_PREFIX}41.0,29.0`)).toBe(false);
+    expect(rowMatchesGeo(row({ id: "3", lat: 200, lon: 10 }), `${GEO_POINT_PREFIX}90.0,10.0`)).toBe(false);
+  });
+
+  it("matches a country key against the countries the row is placed in, by code or name", () => {
+    const byEntityName = row({
+      id: "1",
+      entities: [{ type: "country", id: "x", name: "Germany" }],
+    });
+    expect(rowMatchesGeo(byEntityName, "DE")).toBe(true);
+    expect(rowMatchesGeo(byEntityName, "FR")).toBe(false);
+  });
+
+  it("places the row's own coordinates and countries through rowPlacement, and labels geo keys", () => {
+    const placed = row({ id: "1", countries: ["JP"], lat: 35.7, lon: 139.7 });
+    expect(rowPlacement(placed)).toEqual({
+      countries: [{ iso2: "JP", name: "Japan" }],
+      point: { lat: 35.7, lon: 139.7 },
+    });
+    expect(rowPlacement(row({ id: "2" }))).toEqual({ countries: [], point: null });
+    expect(geoKeyLabel(`${GEO_POINT_PREFIX}35.7,139.7`)).toBe("Stories at 35.7,139.7");
+    expect(geoKeyLabel("JP")).toBe("JP");
   });
 });

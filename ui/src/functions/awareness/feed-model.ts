@@ -8,6 +8,7 @@
  * counts as new or sorts as the newest.
  */
 import type { FunctionCallResult } from "@/lib/functions";
+import { rowMatchesGeo } from "./feed-geo";
 import type { NewsPayload, NewsRow } from "./news-types";
 
 export type FeedSort = "newest" | "importance" | "tier";
@@ -228,11 +229,16 @@ export function entitySummary(rows: readonly NewsRow[], limit = 8): EntitySummar
   };
 }
 
-/** A row matches an entity filter when a country code or an entity id equals the key. */
+/**
+ * A row matches an entity filter when a country code or an entity id equals the key, or when
+ * the key is a geo key (a country the row is placed in, or a coordinate cell "pt:<lat>,<lon>").
+ * Geo keys come from the feed's map, so a story the map counts is also one the filter shows.
+ */
 export function rowMatchesEntity(row: NewsRow, key: string): boolean {
   if ((row.countries ?? []).includes(key)) return true;
   if ((row.symbols ?? []).includes(key)) return true;
-  return (row.entities ?? []).some((e) => e.id === key);
+  if ((row.entities ?? []).some((e) => e.id === key)) return true;
+  return rowMatchesGeo(row, key);
 }
 
 export interface HeldResult {

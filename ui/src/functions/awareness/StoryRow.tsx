@@ -14,6 +14,7 @@ import { TierBadge } from "./TierBadge";
 import { cleanTickers } from "./ticker-actions-model";
 import { VelocityChip } from "./VelocityChip";
 import { useBookmarks, type Bookmarks } from "./bookmarks";
+import { rowPlacement } from "./feed-geo";
 import { hhmmUtc } from "./format";
 import type { NewsPayload, NewsRow, StoryItem } from "./news-types";
 
@@ -111,6 +112,16 @@ export function StoryRow({
   const detailItems: StoryItem[] = story.data?.data?.story?.items ?? [];
 
   const label = `${row.publisher}, ${rel} ago: ${row.title}`;
+  // Geo dot: only for a story the feed places (a country it names or its own coordinates).
+  // Nothing is shown for an unplaced story, so the dot never implies a guessed location.
+  const place = rowPlacement(row);
+  const placeNames = place.countries.map((c) => c.name);
+  const placeLabel =
+    placeNames.length > 0
+      ? `Located: ${placeNames.slice(0, 3).join(", ")}`
+      : place.point
+        ? "Located at coordinates"
+        : null;
 
   // One chip per entity: tickers/assets and countries come from the salient `symbols` /
   // `countries` lists; `entities` only adds what those cannot show (central banks, people).
@@ -152,6 +163,14 @@ export function StoryRow({
           <span className="aw-row__lock" role="img" aria-label="Paywalled at source">
             {"\u{1F512}"}
           </span>
+        ) : null}
+        {placeLabel ? (
+          <span
+            className="aw-geo-dot"
+            role="img"
+            aria-label={placeLabel}
+            title={placeLabel}
+          />
         ) : null}
         <span className="aw-row__spacer" />
         {leading}

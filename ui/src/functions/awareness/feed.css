@@ -187,3 +187,91 @@
   font-size: 12px;
   color: var(--text-mute);
 }
+
+/* Geo dot on a located story row: a quiet accent dot, never a spot on a guessed place. */
+.aw-geo-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: none;
+}
+
+/* Cross-story signals: a quiet ranked list above the feed. Numbers are tabular and right-aligned. */
+.aw-signals {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--surface-1);
+}
+.aw-signals__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.aw-signals__title {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+.aw-signals__note,
+.aw-signals__empty,
+.aw-signals__method-text {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--text-mute);
+}
+.aw-signals__list {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+.aw-signal {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  font-size: 12px;
+}
+.aw-signal__kind {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.aw-signal__label,
+.aw-signal__title {
+  color: var(--text-mute);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 28ch;
+}
+.aw-signal__count {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-mute);
+}
+.aw-signal--velocity_spike .aw-signal__kind {
+  color: var(--warn);
+}
+.aw-signal--triangulation .aw-signal__kind {
+  color: var(--accent);
+}
+.aw-signal__evidence {
+  flex-basis: 100%;
+  margin: 0 0 0 0;
+  padding: 0 0 0 12px;
+  list-style: none;
+  display: grid;
+  gap: 2px;
+}
+.aw-signals__method {
+  margin-top: 6px;
+}
+.aw-feed-geo-panel {
+  margin: 8px 0;
+}

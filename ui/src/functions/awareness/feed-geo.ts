@@ -14,6 +14,14 @@ import type { NewsRow } from "./news-types";
 
 const LOCATION_ENTITY_TYPES = new Set(["country", "location", "gpe", "geo", "place"]);
 
+/** Filter-key prefix for a coordinate cell, e.g. "pt:41.0,29.0". Country keys are ISO2 codes. */
+export const GEO_POINT_PREFIX = "pt:";
+
+/** Coordinate cell key at one decimal place (about 11 km), the same key the map uses. */
+export function pointKey(lat: number, lon: number): string {
+  return `${lat.toFixed(1)},${lon.toFixed(1)}`;
+}
+
 export interface GeoCountry {
   /** ISO 3166-1 alpha-2, upper case. The same key the feed's country filter uses. */
   iso2: string;
@@ -28,7 +36,7 @@ export interface GeoCountry {
 }
 
 export interface GeoPoint {
-  /** Stable key from the rounded coordinates. */
+  /** Stable key from the rounded coordinates (see pointKey). */
   id: string;
   lat: number;
   lon: number;
@@ -92,8 +100,15 @@ function finiteCoord(value: number | null | undefined, limit: number): number | 
     : null;
 }
 
+/** A row's own coordinates when both are finite and in range, otherwise null. */
+export function rowPoint(row: NewsRow): { lat: number; lon: number } | null {
+  const lat = finiteCoord(row.lat, 90);
+  const lon = finiteCoord(row.lon, 180);
+  return lat !== null && lon !== null ? { lat, lon } : null;
+}
+
 /** Countries a row places in, de-duplicated, by ISO2 key. */
-function rowCountries(row: NewsRow): Country[] {
+export function rowCountries(row: NewsRow): Country[] {
   const found = new Map<string, Country>();
   const take = (raw: string | null | undefined) => {
     const c = resolveCountry(raw);
@@ -124,10 +139,8 @@ export function geoSummary(rows: readonly NewsRow[]): GeoSummary {
   for (const row of rows) {
     const score = finiteScore(row);
     const placed = rowCountries(row);
-    const lat = finiteCoord(row.lat, 90);
-    const lon = finiteCoord(row.lon, 180);
-    const hasPoint = lat !== null && lon !== null;
-    if (placed.length === 0 && !hasPoint) continue;
+    const point = rowPoint(row);
+    if (placed.length === 0 && !point) continue;
     located += 1;
 
     for (const country of placed) {
@@ -143,11 +156,11 @@ export function geoSummary(rows: readonly NewsRow[]): GeoSummary {
       }
     }
 
-    if (hasPoint && lat !== null && lon !== null) {
-      const key = `${lat.toFixed(1)},${lon.toFixed(1)}`;
+    if (point) {
+      const key = pointKey(point.lat, point.lon);
       let hit = points.get(key);
       if (!hit) {
-        hit = { lat, lon, count: 0, tone: 0, scored: 0 };
+        hit = { lat: point.lat, lon: point.lon, count: 0, tone: 0, scored: 0 };
         points.set(key, hit);
       }
       hit.count += 1;
@@ -191,4 +204,41 @@ export function geoSummary(rows: readonly NewsRow[]): GeoSummary {
 /** Coverage as a whole percentage string, or an em dash when there are no stories. */
 export function coveragePct(summary: Pick<GeoSummary, "coverage">): string {
   return summary.coverage === null ? "—" : `${Math.round(summary.coverage * 100)}%`;
+}
+
+/** Where one row is placed: the countries it names (ISO2 and name) and its coordinates, if any. */
+export interface RowPlacement {
+  countries: { iso2: string; name: string }[];
+  point: { lat: number; lon: number } | null;
+}
+
+export function rowPlacement(row: NewsRow): RowPlacement {
+  return {
+    countries: rowCountries(row).map((c) => ({ iso2: c.iso2 ?? "", name: c.name })),
+    point: rowPoint(row),
+  };
+}
+
+/**
+ * Whether a row is located at a geo filter key: a coordinate cell ("pt:<lat>,<lon>", matched at
+ * the same one-decimal precision the map uses) or a country ISO2 code the row is placed in.
+ * A row with no placement never matches a geo key.
+ */
+export function rowMatchesGeo(row: NewsRow, key: string): boolean {
+  if (key.startsWith(GEO_POINT_PREFIX)) {
+    const point = rowPoint(row);
+    return (
+      point !== null &&
+      pointKey(point.lat, point.lon) === key.slice(GEO_POINT_PREFIX.length)
+    );
+  }
+  const upper = key.toUpperCase();
+  return rowCountries(row).some((c) => c.iso2 === upper);
+}
+
+/** Display name for a geo filter key: a coordinate cell reads "Stories at 41.0,29.0". */
+export function geoKeyLabel(key: string): string {
+  return key.startsWith(GEO_POINT_PREFIX)
+    ? `Stories at ${key.slice(GEO_POINT_PREFIX.length)}`
+    : key;
 }
