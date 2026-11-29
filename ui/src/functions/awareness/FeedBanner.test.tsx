@@ -89,3 +89,11 @@ describe("FeedBanner dismissal", () => {
     expect(screen.queryByText("Blocked lead")).toBeNull();
   });
 });
+
+describe("FeedBanner loading and empty states", () => {
+  it("says nothing while no stories are loaded, so no critical claim is made about zero rows", () => {
+    const { container } = render(<FeedBanner rows={[]} windowLabel="24h" available />);
+    expect(container.textContent).toBe("");
+    expect(screen.queryByText(/No critical stories/)).toBeNull();
+  });
+});

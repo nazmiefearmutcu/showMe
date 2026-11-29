@@ -137,19 +137,21 @@ function NIBody({ code }: { code: string }) {
       }
       feedControls={chrome.controls}
       afterToolbar={
-        !available ? null : (
-          <>
-            {chrome.banner}
-            <SignalList
-              signals={signals}
-              meta={signalsMeta}
-              rows={rows}
-              onOpen={openStory}
-              loadedCount={rows.length}
-            />
-            {chrome.summary}
-          </>
-        )
+        <>
+          {chrome.banner}
+          {available ? (
+            <>
+              <SignalList
+                signals={signals}
+                meta={signalsMeta}
+                rows={rows}
+                onOpen={openStory}
+                loadedCount={rows.length}
+              />
+              {chrome.summary}
+            </>
+          ) : null}
+        </>
       }
       ticker={<TickerStrip {...ticker} />}
       footerExtra={chrome.footer}

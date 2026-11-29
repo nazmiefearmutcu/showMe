@@ -357,3 +357,20 @@ def test_short_wire_list_is_complete_without_a_coverage_check() -> None:
     assert news_signals.wire_covers_prior_hour([_wire("s1", 1)] * 200, NOW, 200) is False
     capped_exact = [_wire("s1", 120.0)] + [_wire("s1", 1)] * 199
     assert news_signals.wire_covers_prior_hour(capped_exact, NOW, 200) is True
+
+
+def test_translate_detected_english_is_already_en_and_key_never_echoed(client, monkeypatch) -> None:
+    monkeypatch.setenv("SHOWME_TRANSLATE_PROVIDER", "deepl")
+    monkeypatch.setenv("SHOWME_DEEPL_KEY", "secret-test-key:fx")
+
+    async def detects_english(texts, key, target="EN", *, transport=None):  # noqa: ARG001
+        return "en", list(texts)
+
+    monkeypatch.setattr(news_ai, "deepl_translate", detects_english)
+    res = client.post("/api/news/translate", json={"story_id": "s4", "title": "Markets rise"}).json()
+    assert res["status"] == "already_en"
+    assert res["provider"] == "deepl" and res["cached"] is False
+    other = client.post(
+        "/api/news/translate", json={"story_id": "s5", "title": "Texte", "language": "fr"}
+    )
+    assert "secret-test-key" not in other.text

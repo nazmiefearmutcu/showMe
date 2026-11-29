@@ -26,7 +26,7 @@ export interface FeedBannerProps {
 
 /** Shown in place of the banner while the news provider is not answering. */
 const BANNER_UNAVAILABLE_TEXT =
-  "Critical-story check unavailable: the news provider is not answering. See the provider status line.";
+  "Critical-story check unavailable: the news provider is not answering.";
 
 /** Session-scoped dismissal: survives pane remounts in this session, never reaches the server. */
 const DISMISS_KEY = "showme.news.banner.dismissed";
@@ -56,6 +56,9 @@ export function FeedBanner({ rows, windowLabel, available, nowMs, onOpen }: Feed
       </div>
     );
   }
+
+  // No loaded stories (still loading, or an empty window): nothing is known, so no claim is made.
+  if (rows.length === 0) return null;
 
   const critical = criticalRows(rows);
   if (critical.length === 0) {

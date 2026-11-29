@@ -153,6 +153,21 @@ describe("NI feed controls", () => {
     expect(screen.getByText("All 2 stories for this window loaded.")).toBeTruthy();
   });
 
+  it("keeps the banner in the pane and says the critical check is unavailable when the provider is down", () => {
+    useFunctionMock.mockImplementation((req: { code: string }) => {
+      if (req.code === "NALRT")
+        return { state: "ok", data: { data: { rows: [] } }, refetch: () => undefined };
+      return {
+        state: "ok",
+        data: { status: "provider_unavailable", data: { status: "provider_unavailable", rows: [] } },
+        error: null,
+        refetch: () => undefined,
+      };
+    });
+    render(<NIPane code="NI" />);
+    expect(screen.getByText(/Critical-story check unavailable: the news provider is not answering/)).toBeTruthy();
+  });
+
   it("sends the incremental limit with the request", () => {
     render(<NIPane code="NI" />);
     const niCall = useFunctionMock.mock.calls.find(

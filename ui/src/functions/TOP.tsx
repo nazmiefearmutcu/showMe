@@ -213,9 +213,9 @@ export function TOPPane({ code }: FunctionPaneProps) {
         </div>
       </div>
       {chrome.controls}
+      {chrome.banner}
       {available ? (
         <>
-          {chrome.banner}
           <SignalList
             signals={signals}
             meta={signalsMeta}
