@@ -3,12 +3,14 @@
 No network: requests.get and the Yahoo v7 session are replaced with fakes.
 Field names mirror the provider keys already read by the yfinance adapter and
 des.py (chart meta regularMarketOpen/DayHigh/DayLow, shortName) and the v7 quote
-response keys. No live capture is stored in the repo, so the v7 keys are checked
-against those existing consumers, not against a recorded response. A missing field must stay None, never zero.
+response keys. The chart keys are checked against a recorded live response
+(tests/fixtures/yahoo/chart_aapl_1d.json); the v7 keys against existing consumers. A missing field must stay None, never zero.
 """
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -153,3 +155,48 @@ def test_v7_bbo_returns_only_provider_supplied_keys(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr(quotes, "_yahoo_v7_session", lambda: (_Session(), "crumb"))
     assert quotes._fetch_yahoo_v7_bbo("AAPL") == {"high": 3.5}
+
+
+_RECORDED_CHART = Path(__file__).parent / "fixtures" / "yahoo" / "chart_aapl_1d.json"
+
+
+def test_recorded_yahoo_chart_response_fills_open_high_low_and_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Field names checked against a stored live v8 chart response (AAPL, range=1d).
+
+    The recorded meta has regularMarketDayHigh/Low and shortName but no
+    regularMarketOpen, so the open comes from the current session bar, whose
+    timestamp equals currentTradingPeriod.regular.start.
+    """
+    recorded = json.loads(_RECORDED_CHART.read_text(encoding="utf-8"))
+    monkeypatch.setattr(quotes.requests, "get", lambda *a, **k: _Resp(recorded))
+    _no_v7(monkeypatch)
+    out = quotes._fetch_yahoo_chart_quote("AAPL")
+    assert out["last"] == 358.54
+    assert out["high"] == 359.5
+    assert out["low"] == 355.64
+    assert out["name"] == "Apple Inc."
+    assert out["open"] == pytest.approx(358.21, abs=0.01)
+
+
+def test_chart_open_is_null_when_session_bar_cannot_be_identified(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A bar from an earlier session is never used as today's open."""
+    meta = {
+        "regularMarketPrice": 200.0,
+        "currency": "USD",
+        "currentTradingPeriod": {"regular": {"start": 2000}},
+    }
+    payload = {
+        "chart": {
+            "result": [
+                {
+                    "meta": meta,
+                    "timestamp": [1000, 1500],
+                    "indicators": {"quote": [{"close": [190.0, 195.0], "open": [188.0, 191.0], "volume": [1, 2]}]},
+                }
+            ]
+        }
+    }
+    monkeypatch.setattr(quotes.requests, "get", lambda *a, **k: _Resp(payload))
+    _no_v7(monkeypatch)
+    out = quotes._fetch_yahoo_chart_quote("AAPL")
+    assert out["open"] is None

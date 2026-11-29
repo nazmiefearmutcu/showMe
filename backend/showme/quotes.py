@@ -590,6 +590,40 @@ def _prior_session_close(
     return prior[-1] if prior else None
 
 
+def _chart_session_open(
+    meta: dict[str, Any],
+    result: dict[str, Any],
+    timestamps: list[float | None],
+) -> float | None:
+    """Regular-session open of the current price's session.
+
+    The v8 chart meta carries ``regularMarketOpen`` only on some responses (a
+    recorded 1d response in ``tests/fixtures/yahoo`` does not). When it is absent
+    the open is the daily bar's ``open`` for the current session, identified by
+    the bar timestamp at or after ``currentTradingPeriod.regular.start``. A bar
+    from an earlier session is never used, and None is returned when the session
+    bar cannot be identified, so the value is never guessed or zero-filled.
+    """
+    direct = number(meta.get("regularMarketOpen"))
+    if direct is not None:
+        return direct
+    trading = meta.get("currentTradingPeriod") or {}
+    regular = trading.get("regular") if isinstance(trading, dict) else None
+    regular_start = number(regular.get("start")) if isinstance(regular, dict) else None
+    if regular_start is None:
+        return None
+    quote = (((result.get("indicators") or {}).get("quote") or [None])[0]) or {}
+    opens = [number(v) for v in quote.get("open") or []]
+    if len(opens) != len(timestamps):
+        return None
+    current = [
+        open_value
+        for ts, open_value in zip(timestamps, opens)
+        if ts is not None and ts >= regular_start and open_value is not None
+    ]
+    return current[0] if current else None
+
+
 def _fetch_yahoo_chart_quote(symbol: str) -> dict[str, Any]:
     provider_symbol = yahoo_symbol(symbol)
     response = requests.get(
@@ -632,7 +666,7 @@ def _fetch_yahoo_chart_quote(symbol: str) -> dict[str, Any]:
         volume=volume,
         bid=number(meta.get("bid")),
         ask=number(meta.get("ask")),
-        open_price=number(meta.get("regularMarketOpen")),
+        open_price=_chart_session_open(meta, result, timestamps),
         high=number(meta.get("regularMarketDayHigh")),
         low=number(meta.get("regularMarketDayLow")),
         name=_clean_name(meta.get("shortName")),
