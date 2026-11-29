@@ -79,12 +79,14 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
         mis,
         portfolio,
         portfolio_aggregate,
+        pricing_explorer,
         proxy,
         quote,
         scanner,
         sheet,
         state,
         storage,
+        straddle_sim,
         strategies,
         veryfinder,
         news_ai,
@@ -123,6 +125,8 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
     state.register(app, deps)
     sheet.register(app, deps)
     strategies.register(app, deps)
+    pricing_explorer.register(app, deps)
+    straddle_sim.register(app, deps)
     # /api/templates/* is mounted UNCONDITIONALLY: the catalog resolves
     # from inside the showme package (showme/templates/catalog/
     # templates.yml via templates._catalog_path), never from the repo

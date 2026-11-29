@@ -38,6 +38,7 @@ import { usePersistentNumber, usePersistentString } from "./function-control-sta
 import type { FunctionPaneProps } from "./registry-types";
 import { OsaRibbon } from "./OSA-ribbon";
 import { CoveredCallPanel } from "./OSA-covered-call";
+import { StraddleSimulator } from "./OSA-straddle";
 import {
   buildTemplateLegs,
   deleteStrategy,
@@ -889,6 +890,7 @@ export function OSAPane({ code }: FunctionPaneProps) {
             spot={isOk ? num(payload?.spot) : null}
             sourceNote={`Arithmetic on the inputs below. Stock price defaults to the chain spot${spotSource ? ` (${spotSource})` : ""}; premium is yours, not a quote.`}
           />
+          <StraddleSimulator underlying={underlying} ratePct={rate} dividendPct={divPct} />
         </PaneBody>
         <PaneFooter>
           <StatusSection label="sources" value={data?.sources?.join(", ") || "—"} />
