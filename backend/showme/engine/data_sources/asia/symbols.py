@@ -77,6 +77,9 @@ def normalise_symbol(raw: object) -> AsiaSymbol | None:
         if len(digits) != 6:
             return None
         exchange = "SS" if suffix == "SH" else suffix
+        # A typed suffix must agree with the digit range: 600519.SZ is refused, not fetched.
+        if _cn_exchange_for_bare(digits) != exchange:
+            return None
         return AsiaSymbol(f"{digits}.{exchange}", digits, exchange, "CN")
 
     if _BARE_DIGITS_RE.match(text):

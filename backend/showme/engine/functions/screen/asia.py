@@ -29,7 +29,11 @@ from typing import Any
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import Instrument
 from showme.engine.data_sources.asia.eastmoney import SOURCE_LABEL as EASTMONEY_SOURCE
-from showme.engine.data_sources.asia.eastmoney import EastmoneyAsiaAdapter
+from showme.engine.data_sources.asia.eastmoney import (
+    EastmoneyAsiaAdapter,
+    begin_fetch_record,
+    oldest_fetch_iso,
+)
 from showme.engine.data_sources.asia.symbols import AsiaSymbol, normalise_symbol
 from showme.engine.data_sources.macro.explorer.common import ProviderError
 from showme.quotes import fetch_quote_snapshot
@@ -196,8 +200,12 @@ def _int(params: dict[str, Any], key: str, default: int, low: int, high: int) ->
 
 
 def _choice(params: dict[str, Any], key: str, allowed: tuple[str, ...], default: str) -> str:
-    value = str(params.get(key) or default).strip().lower()
-    return value if value in allowed else default
+    """The allowed option matching the input ignoring case (``hk`` is ``HK``), else the default."""
+    raw = str(params.get(key) or default).strip().lower()
+    for option in allowed:
+        if option.lower() == raw:
+            return option
+    return default
 
 
 def _now_iso() -> str:
@@ -275,6 +283,7 @@ class ASIAFunction(BaseFunction):
         return self._adapter
 
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
+        begin_fetch_record()
         view = _choice(params, "view", VIEWS, "board")
         handlers = {
             "board": self._view_board,
@@ -305,7 +314,8 @@ class ASIAFunction(BaseFunction):
         data: dict[str, Any] = {
             "status": status,
             "view": view,
-            "as_of": _now_iso(),
+            # The oldest provider answer this request used (a cached answer keeps its fetch time).
+            "as_of": oldest_fetch_iso() or _now_iso(),
             "source": source,
             "rows": rows,
             "summary": summary or {},
@@ -372,7 +382,7 @@ class ASIAFunction(BaseFunction):
                 rows = await provider.hsgt_daily(days=days)
                 net_published = any(r.get("north_total_net") is not None for r in rows)
                 extra["net_published"] = net_published
-                warnings = [] if net_published else [
+                warnings = [] if net_published or not rows else [
                     "The provider returned turnover but no northbound net figure for these days; net is shown as a gap."
                 ]
                 summary = {"flow": "hsgt", "days": days, "count": len(rows), "net_published": net_published}
@@ -395,7 +405,7 @@ class ASIAFunction(BaseFunction):
                 extra["symbol"] = sym.symbol
         except ProviderError as exc:
             return self._provider_failure(instrument, "flows", EASTMONEY_SOURCE, exc, extra=extra)
-        if not rows and not warnings:
+        if not rows:
             warnings = ["The provider returned no rows for this period."]
         return self._envelope(
             instrument,
@@ -452,12 +462,13 @@ class ASIAFunction(BaseFunction):
         periods = _int(params, "limit", 8, 1, 12)
         provider = self._provider()
         blocks: dict[str, dict[str, Any]] = {}
+        # Factories, not coroutines: a coroutine built up front and never awaited would leak.
         for name, call in (
-            ("holders", provider.holders(sym, limit=10)),
-            ("financials", provider.financials(sym, periods=periods)),
+            ("holders", lambda: provider.holders(sym, limit=10)),
+            ("financials", lambda: provider.financials(sym, periods=periods)),
         ):
             try:
-                rows = await call
+                rows = await call()
                 blocks[name] = {"status": "ok" if rows else "empty", "rows": rows, "message": None}
             except ProviderError as exc:
                 blocks[name] = {"status": "input_error" if exc.state in _ERROR_STATES else "provider_unavailable",

@@ -38,7 +38,10 @@ def test_resolves_known_formats(raw: str, symbol: str, exchange: str, market: st
     assert resolved.market == market
 
 
-@pytest.mark.parametrize("raw", ["", "   ", "abc", "1234567", "999999", "12.5", "600519.XX", "60051.SS", None])
+@pytest.mark.parametrize(
+    "raw",
+    ["", "   ", "abc", "1234567", "999999", "12.5", "600519.XX", "60051.SS", None, "600519.SZ", "000001.SS", "430047.SZ"],
+)
 def test_refuses_codes_it_cannot_place(raw: object) -> None:
     assert normalise_symbol(raw) is None
 

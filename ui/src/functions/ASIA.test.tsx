@@ -15,11 +15,16 @@ vi.mock("@/lib/useFunction", () => ({
   },
 }));
 
+const barProps: { current: Array<Record<string, unknown>> } = { current: [] };
+
 vi.mock("@/viz", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/viz")>();
   return {
     ...actual,
-    BarChart: () => null,
+    BarChart: (props: Record<string, unknown>) => {
+      barProps.current.push(props);
+      return null;
+    },
     TimeSeriesChart: () => null,
     Treemap: () => null,
   };
@@ -266,6 +271,28 @@ describe("ASIA pane", () => {
     expect(within(ribbon).getByText(/1 of 2 priced/)).toBeTruthy();
     expect(within(ribbon).getByText("1 up")).toBeTruthy();
     expect(screen.getByText("no live quote")).toBeTruthy();
+  });
+
+  it("labels basket change values as percent on the chart axis", () => {
+    setState("ok", okPayload({ view: "baskets", basket: "india", rows: [], summary: {} }));
+    window.localStorage.setItem("asia.view", "baskets");
+    barProps.current = [];
+    render(<ASIAPane code="ASIA" />);
+    const chart = barProps.current.find((p) => p.exportName === "asia-basket-india");
+    expect(chart).toBeDefined();
+    expect(chart?.valueFormat).toEqual({ suffix: "%", decimals: 2 });
+  });
+
+  it("opens the listing grid in the order of the chosen Top by key", () => {
+    setState("ok", okPayload());
+    render(<ASIAPane code="ASIA" />);
+    const sortGroup = screen.getByLabelText("Top by");
+    fireEvent.click(within(sortGroup).getByRole("button", { name: "change" }));
+    const grid = screen.getByRole("table", { name: "Top listings" });
+    const changeHeader = within(grid).getByRole("columnheader", { name: /Chg %/ });
+    expect(changeHeader.getAttribute("aria-sort")).toBe("descending");
+    const turnoverHeader = within(grid).getByRole("columnheader", { name: /Turnover/ });
+    expect(turnoverHeader.getAttribute("aria-sort")).toBeNull();
   });
 
   it("has no manual refresh control on any view", () => {

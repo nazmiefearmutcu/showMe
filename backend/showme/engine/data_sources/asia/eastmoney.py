@@ -14,8 +14,12 @@ The handler methodology text repeats these.
 
 from __future__ import annotations
 
+import json
 import math
 import re
+import time
+from contextvars import ContextVar
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -61,6 +65,38 @@ HSGT_CHANNELS = {
 
 _BOARD_CODE_RE = re.compile(r"^BK\d{4}$")
 _DATE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})")
+
+
+_FETCH_STAMPS: ContextVar[list[float] | None] = ContextVar("asia_fetch_stamps", default=None)
+
+
+def begin_fetch_record() -> None:
+    """Start collecting the fetch times of the provider answers used by one request."""
+    _FETCH_STAMPS.set([])
+
+
+def record_fetch(epoch_s: float) -> None:
+    """Note that an answer used by this request was fetched at ``epoch_s``."""
+    stamps = _FETCH_STAMPS.get()
+    if stamps is not None:
+        stamps.append(float(epoch_s))
+
+
+def oldest_fetch_iso() -> str | None:
+    """UTC ISO time of the oldest answer used by this request, or None when none was recorded."""
+    stamps = _FETCH_STAMPS.get()
+    if not stamps:
+        return None
+    return datetime.fromtimestamp(min(stamps), UTC).isoformat()
+
+
+def _cache_written_at(namespace: str, key: dict[str, Any]) -> float | None:
+    """Epoch seconds when a cached payload was stored, or None when the file cannot be read."""
+    try:
+        stored = json.loads(common._cache_file(namespace, key).read_text(encoding="utf-8"))
+        return float(stored["ts"])
+    except Exception:  # noqa: BLE001 - an unreadable stamp falls back to the request time
+        return None
 
 
 def _num(value: Any) -> float | None:
@@ -140,14 +176,19 @@ class EastmoneyAsiaAdapter:
 
     async def _cached(self, namespace: str, key: dict[str, Any], ttl_s: float, fetch: Any) -> list[dict[str, Any]]:
         if not self._use_cache:
-            return await fetch()
-        rows, _hit = await common.cached(
+            rows = await fetch()
+            record_fetch(time.time())
+            return rows
+        rows, hit = await common.cached(
             f"asia-{namespace}",
             key,
             ttl_s,
             fetch,
             usable=lambda value: isinstance(value, list) and len(value) > 0,
         )
+        # A cached answer is as old as the fetch that stored it, not as old as this request.
+        written = _cache_written_at(f"asia-{namespace}", key) if hit else None
+        record_fetch(written if written is not None else time.time())
         return rows
 
     @staticmethod

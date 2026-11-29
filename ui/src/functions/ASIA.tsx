@@ -63,6 +63,12 @@ import {
 
 const ROW_LIMIT = 50;
 const EXPLORER_FORMATS = ["table", "json"] as const;
+/** The listing column each "Top by" key ranks on, so the grid opens in the order the user chose. */
+const SORT_COLUMN: Record<string, string> = {
+  turnover: "turnover",
+  change: "change_pct",
+  volume: "volume",
+};
 
 function toneStyle(tone: Tone): { color?: string } {
   if (tone === "positive") return { color: "var(--positive)" };
@@ -189,11 +195,13 @@ function BoardView({
         />
       </Toolbar>
       <DataGrid
+        // Remount on a new ranking key: the grid applies its default sort once, on mount.
+        key={sort}
         columns={columns}
         rows={visible}
         rowKey={(r, i) => `${String(r.symbol ?? i)}-${i}`}
         density="compact"
-        defaultSortKey="turnover"
+        defaultSortKey={SORT_COLUMN[sort] ?? "turnover"}
         defaultSortDir="descending"
         ariaLabel="Top listings"
         empty={<Empty title="No listings" body="Nothing matches the filter." />}
@@ -618,6 +626,7 @@ function BasketsView({
           },
         ]}
         colorBySign
+        valueFormat={{ suffix: "%", decimals: 2 }}
         height={200}
         source={payload.source ?? null}
         asOf={payload.as_of ?? null}

@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from showme.engine.core.base_function import FunctionRegistry
+from showme.engine.data_sources.asia import eastmoney
 from showme.engine.data_sources.macro.explorer.common import ProviderError
 from showme.engine.functions.screen import asia as asia_mod
 from showme.engine.functions.screen.asia import ASIAFunction, BASKETS, CATALOG
@@ -17,10 +18,18 @@ from showme.manifest import REGISTRY, load_seeds
 class FakeAdapter:
     """Serves canned rows; ``fail`` makes every call raise the given ProviderError."""
 
-    def __init__(self, *, fail: ProviderError | None = None, **rows: list[dict[str, Any]]) -> None:
+    def __init__(
+        self,
+        *,
+        fail: ProviderError | None = None,
+        fetched_at: float | None = None,
+        **rows: list[dict[str, Any]],
+    ) -> None:
         self.rows = rows
         self.fail = fail
+        self.fetched_at = fetched_at
         self.calls: list[str] = []
+        self.markets: list[str] = []
 
     def _answer(self, name: str) -> list[dict[str, Any]]:
         self.calls.append(name)
@@ -29,6 +38,9 @@ class FakeAdapter:
         return list(self.rows.get(name, []))
 
     async def spot_board(self, market: str, *, sort: str = "turnover", limit: int = 50) -> list[dict[str, Any]]:
+        self.markets.append(market)
+        if self.fetched_at is not None:
+            eastmoney.record_fetch(self.fetched_at)
         return self._answer("spot_board")
 
     async def hsgt_daily(self, *, days: int = 20) -> list[dict[str, Any]]:
@@ -108,6 +120,35 @@ def test_board_view_returns_rows_with_source_and_time() -> None:
     assert data["rows"][0]["change_pct"] is None
     assert data["summary"]["count"] == 1
     assert data["summary"]["scope"] == "top 10 by turnover"
+
+
+def test_hong_kong_market_is_not_silently_replaced_by_cn() -> None:
+    # The UI sends the upper-case market code; a lower-case input must match it too.
+    for raw in ("HK", "hk"):
+        adapter = FakeAdapter(spot_board=[{"symbol": "0700.HK", "last": 300.0}])
+        data = _run(_fn(adapter), view="board", market=raw)
+        assert adapter.markets == ["HK"], raw
+        assert data["summary"]["market"] == "HK"
+
+
+def test_as_of_is_the_fetch_time_of_the_answer_not_the_request_time() -> None:
+    # A cached answer written an hour ago must not be labelled as fetched now.
+    written = 1_700_000_000.0
+    adapter = FakeAdapter(spot_board=[{"symbol": "600519.SS", "last": 1.0}], fetched_at=written)
+    data = _run(_fn(adapter), view="board")
+    assert data["as_of"].startswith("2023-11-14T22:13:20")
+
+
+def test_as_of_falls_back_to_the_request_time_when_no_answer_was_fetched() -> None:
+    data = _run(_fn(FakeAdapter(hot_rank=[])), view="hot")
+    assert data["as_of"] is not None
+    assert data["as_of"][:2] == "20"
+
+
+def test_empty_hsgt_says_no_rows_not_missing_net() -> None:
+    data = _run(_fn(FakeAdapter(hsgt_daily=[])), view="flows", flow="hsgt", days=5)
+    assert data["status"] == "empty"
+    assert data["warnings"] == ["The provider returned no rows for this period."]
 
 
 def test_provider_down_is_named_not_zero_filled() -> None:

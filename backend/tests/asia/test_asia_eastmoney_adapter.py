@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from datetime import UTC, datetime
 from typing import Any, Callable
 
 import httpx
@@ -225,3 +227,30 @@ def test_successful_fetch_is_cached_when_cache_is_on(monkeypatch) -> None:
     _run(adapter.spot_board("CN", sort="turnover", limit=7))
     _run(adapter.spot_board("CN", sort="turnover", limit=7))
     assert len(seen) == 1
+
+
+def test_cached_answer_reports_the_time_it_was_fetched(monkeypatch) -> None:
+    payload = {"data": {"diff": [{"f2": 1.0, "f3": 0.0, "f12": "600519", "f14": "x", "f6": 1.0}]}}
+    seen = _serve(monkeypatch, [("push2.eastmoney.com", _ok(payload))])
+    adapter = EastmoneyAsiaAdapter(use_cache=True)
+    eastmoney.begin_fetch_record()
+    _run(adapter.spot_board("CN", sort="turnover", limit=7))
+    # Age the stored answer by 30 s (inside the 60 s quote TTL); the second read is served from the cache.
+    path = common._cache_file("asia-spot", {"market": "CN", "sort": "f6", "limit": 7})
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    stored["ts"] = float(stored["ts"]) - 30
+    path.write_text(json.dumps(stored), encoding="utf-8")
+    eastmoney.begin_fetch_record()
+    _run(adapter.spot_board("CN", sort="turnover", limit=7))
+    assert len(seen) == 1
+    assert eastmoney.oldest_fetch_iso() == datetime.fromtimestamp(stored["ts"], UTC).isoformat()
+
+
+def test_live_answer_reports_the_request_time(monkeypatch) -> None:
+    payload = {"data": {"diff": [{"f2": 1.0, "f3": 0.0, "f12": "600519", "f14": "x", "f6": 1.0}]}}
+    _serve(monkeypatch, [("push2.eastmoney.com", _ok(payload))])
+    before = datetime.now(UTC).timestamp()
+    eastmoney.begin_fetch_record()
+    _run(_adapter().spot_board("CN", sort="turnover", limit=7))
+    stamp = datetime.fromisoformat(eastmoney.oldest_fetch_iso() or "")
+    assert abs(stamp.timestamp() - before) < 60
