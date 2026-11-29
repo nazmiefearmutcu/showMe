@@ -81,8 +81,15 @@ def test_split_new_per_old_prefers_first_pair_and_falls_back_to_to_from():
     assert split_new_per_old({"ratio_first": 0, "ratio_second": 1}) is None
 
 
-def test_split_kind_given_wins_and_derived_from_pair_or_value():
-    assert split_kind({"kind": "forward", "ratio_first": 0.5, "ratio_second": 1}, 0.5) == "forward"
+def test_split_kind_ratio_wins_over_a_contradicting_kind():
+    assert split_kind({"kind": "forward", "ratio_first": 0.5, "ratio_second": 1}, 0.5) == "reverse"
+    assert split_kind({"kind": "reverse", "ratio_first": 3, "ratio_second": 1}, 3.0) == "forward"
+    assert split_kind({"kind": "reverse", "ratio_to": 4, "ratio_from": 1}, 4.0) == "forward"
+    assert split_kind({"kind": "forward", "ratio_first": 1, "ratio_second": 1}, 1.0) == "forward"
+    assert split_kind({"kind": "reverse"}, None) == "reverse"
+
+
+def test_split_kind_derived_from_pair_or_value():
     assert split_kind({"ratio_first": 0.5, "ratio_second": 1}, 0.5) == "reverse"
     assert split_kind({"ratio_first": 3, "ratio_second": 1}, 3.0) == "forward"
     assert split_kind({"ratio_first": 2, "ratio_second": 2}, 1.0) is None
@@ -94,6 +101,49 @@ def test_split_factor_forward_small_pair_or_plain_value():
     assert split_factor("forward", 1.05) == "1.05-for-1"
     assert split_factor("reverse", 0.0526) == "1-for-19"
     assert split_factor(None, None) is None
+
+
+@pytest.mark.parametrize(
+    ("kind", "value", "factor"),
+    [
+        ("forward", 1.005, "1.005-for-1"),
+        ("forward", 1.0, "1-for-1"),
+        ("forward", 1.00001, "1.00001-for-1"),
+        ("reverse", 0.99999, "0.99999-for-1"),
+        ("reverse", 0.7, "7-for-10"),
+        ("reverse", 0.6, "3-for-5"),
+        ("reverse", 0.55, "0.55-for-1"),
+        ("reverse", 0.5, "1-for-2"),
+        ("forward", 1.5, "3-for-2"),
+    ],
+)
+def test_split_factor_edge_cases(kind, value, factor):
+    assert split_factor(kind, value) == factor
+
+
+def test_split_factor_never_says_one_for_one_unless_exactly_one():
+    assert split_factor("forward", 1.005) != "1-for-1"
+    assert split_factor("forward", 1.0000001) != "1-for-1"
+    assert split_factor("reverse", 0.995) != "1-for-1"
+    assert split_factor("forward", 1.0) == "1-for-1"
+
+
+def test_split_factor_overflowing_reciprocal_is_none_not_an_exception():
+    assert split_factor("reverse", 1e-310) is None
+    assert split_factor(None, 1e-310) is None
+    terms = split_terms({"ratio_first": 1e-310, "ratio_second": 1})
+    assert terms["new_per_old"] == pytest.approx(1e-310)
+    assert terms["kind"] == "reverse"
+    assert terms["factor"] is None
+
+
+def test_split_terms_ratio_wins_over_contradicting_kind():
+    reverse_by_ratio = split_terms({"kind": "forward", "ratio_first": 0.6, "ratio_second": 1})
+    assert reverse_by_ratio == {"new_per_old": pytest.approx(0.6), "kind": "reverse", "factor": "3-for-5"}
+    forward_by_ratio = split_terms({"kind": "reverse", "ratio_first": 1.005, "ratio_second": 1})
+    assert forward_by_ratio["kind"] == "forward"
+    assert forward_by_ratio["factor"] == "1.005-for-1"
+    assert split_terms({"kind": "reverse", "ratio_first": 0.7, "ratio_second": 1})["factor"] == "7-for-10"
 
 
 # ── CACT split and dividend rows ────────────────────────────────────────

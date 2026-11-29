@@ -88,7 +88,8 @@ export function gateReasonLabel(key: string): string {
 }
 
 const GATE_EXPLAINER =
-  "Every shown item names its publisher, carries the publisher's own summary or full text, and lists why it passed. Reposts, listicles, sponsored and off-topic pieces stay out of the default view.";
+  "Every item is scored on its publisher tier, depth and market relevance. Rejected items are never shown and low-scoring ones are held back; headline-only and off-topic items that pass are labelled on their row.";
+const GATE_SCOPE_NOTE = "Counts cover every item scored in the window, before this list's filters.";
 
 /** Sum of the given label counts, or null when none of them is reported (never a guessed zero). */
 function labelSum(
@@ -108,7 +109,7 @@ function countText(value: number | null): string {
 export function QualityGatePanel({ gate, hours }: { gate: QualityGate | undefined; hours: number }) {
   if (!gate) return null;
   const windowHours = typeof gate.window_hours === "number" ? gate.window_hours : hours;
-  const heading = `Quality gate · last ${windowHours} h`;
+  const heading = `Quality gate · all news, last ${windowHours} h`;
   if (gate.available !== true) {
     // The gate is an aside: when it cannot be read, say why in one muted line and keep the news list.
     return (
@@ -128,13 +129,14 @@ export function QualityGatePanel({ gate, hours }: { gate: QualityGate | undefine
   return (
     <aside className="aw-gate" aria-label="Quality gate">
       <h3 className="aw-gate__title">{heading}</h3>
+      <p className="aw-gate__muted">{GATE_SCOPE_NOTE}</p>
       <dl className="aw-gate__counts">
         <div className="aw-gate__count">
-          <dt>Shown</dt>
+          <dt>Passed the gate</dt>
           <dd>{countText(shown)}</dd>
         </div>
         <div className="aw-gate__count aw-gate__count--held">
-          <dt>Held back</dt>
+          <dt>Held back (low)</dt>
           <dd>{countText(held)}</dd>
         </div>
         <div className="aw-gate__count aw-gate__count--rejected">

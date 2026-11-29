@@ -77,9 +77,14 @@ export function StoryDrawer({
     typeof detail?.corroboration === "number" && detail.corroboration > 0
       ? detail.corroboration
       : null;
-  const independent = independentLabel(
-    corroboration ?? (sources.length > 0 ? sources.length : null),
-  );
+  // "Independent" is claimed only with the story's own corroboration count. Without it the sources are
+  // listed, not vouched for as independent.
+  const sourceHeading =
+    corroboration !== null
+      ? independentLabel(corroboration)
+      : sources.length > 0
+        ? `${sources.length} ${sources.length === 1 ? "source" : "sources"} listed`
+        : null;
   const reports = reportsLabel(row.story_size);
   const url = safeArticleUrl(row.url) ?? safeArticleUrl(row.link);
 
@@ -261,7 +266,7 @@ export function StoryDrawer({
           aria-label="All sources"
         >
           <h4 className="aw-drawer__h">
-            {independent ?? "Sources, oldest first"}
+            {sourceHeading ?? "Sources, oldest first"}
           </h4>
           {sources.length > 0 ? (
             <>

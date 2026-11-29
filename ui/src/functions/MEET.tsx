@@ -1557,8 +1557,17 @@ function CalendarSection({
           const value = r.details?.actual;
           // Pending release: honest "—" plus a pending badge, never a guess.
           if (value == null || String(value).trim() === "") {
+            // A cancelled event never releases: the dash stands alone, the Event cell carries the marker.
+            const econ = econStateOf(r.details);
+            if (econ.status === "cancelled") {
+              return (
+                <span style={pendingCellStyle}>
+                  <span style={monoMuteStyle}>—</span>
+                </span>
+              );
+            }
             // The payload's actual_state says why there is no print; awaiting stays "pending".
-            const state = econStateOf(r.details).actual_state;
+            const state = econ.actual_state;
             const label =
               state === "unavailable"
                 ? "actual unavailable"
