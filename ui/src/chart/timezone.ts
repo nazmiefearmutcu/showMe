@@ -23,7 +23,7 @@ export interface TimeZoneChoice {
 
 /** Zones offered in the picker (any valid IANA id is still accepted). */
 export const TIMEZONE_CHOICES: TimeZoneChoice[] = [
-  { id: "local", label: "Local" },
+  { id: "local", label: "App setting" },
   { id: "exchange", label: "Exchange" },
   { id: "UTC", label: "UTC" },
   { id: "America/New_York", label: "New York" },
@@ -138,8 +138,10 @@ export function isValidTimeZone(zone: string): boolean {
  * Resolve the stored choice to the IANA zone the renderer formats in, or
  * undefined for the viewer's local clock.
  */
-export function resolveTimeZone(choice: ChartTimeZone, symbol: string): string | undefined {
-  if (!choice || choice === "local") return undefined;
+export function resolveTimeZone(choice: ChartTimeZone, symbol: string, appZone?: string): string | undefined {
+  /* "local" follows the app-wide time zone (Preferences > Appearance), so the
+     chart reads the same clock as every other timestamp in showMe. */
+  if (!choice || choice === "local") return appZone && isValidTimeZone(appZone) ? appZone : undefined;
   if (choice === "exchange") return exchangeTimeZone(symbol);
   return isValidTimeZone(choice) ? choice : undefined;
 }
@@ -242,13 +244,14 @@ export function formatOffset(minutes: number): string {
 }
 
 /** Short corner label for the picker button: "UTC+3", or the zone's offset for exchange/local. */
-export function timeZoneBadge(choice: ChartTimeZone, symbol: string, nowMs: number): string {
-  return formatOffset(zoneOffsetMinutes(nowMs, resolveTimeZone(choice, symbol)));
+export function timeZoneBadge(choice: ChartTimeZone, symbol: string, nowMs: number, appZone?: string): string {
+  return formatOffset(zoneOffsetMinutes(nowMs, resolveTimeZone(choice, symbol, appZone)));
 }
 
-export function timeZoneLabel(choice: ChartTimeZone, symbol: string): string {
+export function timeZoneLabel(choice: ChartTimeZone, symbol: string, appZone?: string): string {
   const known = TIMEZONE_CHOICES.find((c) => c.id === choice);
   if (choice === "exchange") return `Exchange (${exchangeTimeZone(symbol)})`;
+  if (choice === "local") return appZone ? `App setting (${appZone})` : "App setting";
   return known ? known.label : choice;
 }
 

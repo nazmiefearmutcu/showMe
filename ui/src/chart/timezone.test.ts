@@ -76,6 +76,8 @@ describe("zoned formatting", () => {
 describe("choice resolution and persistence", () => {
   it("resolves local, exchange, UTC and rejects junk zones", () => {
     expect(resolveTimeZone("local", "AAPL")).toBeUndefined();
+    expect(resolveTimeZone("local", "AAPL", "Europe/Istanbul")).toBe("Europe/Istanbul");
+    expect(resolveTimeZone("local", "AAPL", "Not/AZone")).toBeUndefined();
     expect(resolveTimeZone("exchange", "THYAO.IS")).toBe("Europe/Istanbul");
     expect(resolveTimeZone("UTC", "AAPL")).toBe("UTC");
     expect(resolveTimeZone("Not/AZone", "AAPL")).toBeUndefined();

@@ -22,6 +22,7 @@ import {
 import { sidecarFetch } from "@/lib/sidecar";
 import { usePaneIsVisible } from "@/lib/pane-visibility";
 import { subscribeQuoteMultiplexed } from "@/lib/market-data";
+import { useTimezone } from "@/lib/timezone";
 import { toast } from "@/lib/toast";
 import { Pill } from "@/design-system";
 import { copyTextToClipboard } from "@/design-system/clipboard";
@@ -310,7 +311,8 @@ export function Chart({
   /* Time-axis zone: one viewer preference shared by every chart. */
   const [timeZoneChoice, setTimeZoneChoice] = useState<ChartTimeZone>(() => loadTimeZone());
   const [tzMenuOpen, setTzMenuOpen] = useState(false);
-  const resolvedTimeZone = resolveTimeZone(timeZoneChoice, symbol);
+  const appTimeZone = useTimezone();
+  const resolvedTimeZone = resolveTimeZone(timeZoneChoice, symbol, appTimeZone);
   const pickTimeZone = useCallback((choice: ChartTimeZone) => {
     setTimeZoneChoice(choice);
     saveTimeZone(choice);
@@ -2416,10 +2418,10 @@ export function Chart({
             data-testid="sm-chart-tz"
             aria-haspopup="menu"
             aria-expanded={tzMenuOpen}
-            title={`Time zone: ${timeZoneLabel(timeZoneChoice, symbol)}`}
+            title={`Time zone: ${timeZoneLabel(timeZoneChoice, symbol, appTimeZone)}`}
             onClick={() => setTzMenuOpen((open) => !open)}
           >
-            {timeZoneBadge(timeZoneChoice, symbol, Date.now())}
+            {timeZoneBadge(timeZoneChoice, symbol, Date.now(), appTimeZone)}
           </button>
           {tzMenuOpen && (
             <div
