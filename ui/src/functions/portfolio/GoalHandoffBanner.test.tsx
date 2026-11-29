@@ -87,3 +87,15 @@ describe("GoalHandoffBanner", () => {
     expect(window.sessionStorage.getItem(GOAL_HANDOFF_KEY)).toBeNull();
   });
 });
+
+describe("GoalHandoffBanner one-shot hand-off", () => {
+  it("consumes the stored hand-off once shown, so a later visit does not bring it back", () => {
+    writeGoalHandoff({ source: "GOAL", targetReturn: 0.077, horizonYears: 20, goalNominal: null, asOf: null });
+    const first = render(<GoalHandoffBanner points={frontier} />);
+    expect(screen.getByRole("status", { name: "GOAL hand-off" })).toBeTruthy();
+    expect(window.sessionStorage.getItem(GOAL_HANDOFF_KEY)).toBeNull();
+    first.unmount();
+    const again = render(<GoalHandoffBanner points={frontier} />);
+    expect(again.container.textContent).toBe("");
+  });
+});

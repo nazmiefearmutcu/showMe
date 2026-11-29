@@ -350,7 +350,7 @@ export function GOALPane({ code }: FunctionPaneProps) {
           <button
             type="button"
             onClick={optimiseForReturn}
-            disabled={requiredReturn === null}
+            disabled={requiredReturn === null || state === "refreshing"}
           >
             Optimise for this return
           </button>

@@ -4,7 +4,7 @@
  * reaches it, and lets the user dismiss the hand-off. No advice is given: the target
  * is a return needed by the plan, and the frontier is the optimiser's own estimate.
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { formatPercent } from "@/lib/format";
 import {
   clearGoalHandoff,
@@ -20,6 +20,11 @@ const PCT = { fromFraction: true, digits: 1 } as const;
 export function GoalHandoffBanner({ points }: { points: readonly FrontierLike[] }) {
   // Read once on mount: the hand-off belongs to the navigation that opened this pane.
   const [handoff, setHandoff] = useState<GoalHandoff | null>(() => readGoalHandoff());
+  // One-shot: once shown, the stored hand-off is consumed so a later visit to PORT_OPT does not
+  // bring back an old target. A remount in the same visit finds nothing and shows no banner.
+  useEffect(() => {
+    if (handoff) clearGoalHandoff();
+  }, [handoff]);
   if (!handoff) return null;
 
   const target = handoff.targetReturn;

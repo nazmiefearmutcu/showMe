@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import math
 import re
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -152,6 +153,12 @@ class GOALFunction(BaseFunction):
                 if nav is not None and nav.get("cagr") is not None and nav.get("volatility") is not None:
                     ret, vol = float(nav["cagr"]), float(nav["volatility"])
                     used_history = "nav"
+                    if nav_meta.get("errors"):
+                        unpriced = ", ".join(sorted(nav_meta["errors"]))
+                        warnings.append(
+                            f"No prices for {unpriced}: days on which those holdings were held are excluded from the "
+                            f"portfolio NAV history, which runs to {nav_meta.get('priced_through', 'the last priced day')}."
+                        )
                     assumptions.append({"name": "Expected return", "value": ret, "source": f"portfolio NAV {nav['years']:.1f}-year time-weighted CAGR (tax-lot ledger, price-only)"})
                     assumptions.append({"name": "Volatility", "value": vol, "source": f"portfolio NAV annualised std of daily returns ({nav['observations']} sessions)"})
                 else:
@@ -265,20 +272,25 @@ class GOALFunction(BaseFunction):
         start = datetime.combine(min(t.day for t in trades).date(), datetime.min.time(), tzinfo=timezone.utc)
         start -= timedelta(days=7)
         results = await asyncio.gather(
-            *(self._fetch_close(sym, start) for sym in symbols),
+            *(self._fetch_series(sym, start) for sym in symbols),
             return_exceptions=True,
         )
         closes: dict[str, pd.Series] = {}
+        splits: dict[str, pd.Series | None] = {}
         for sym, res in zip(symbols, results):
             if isinstance(res, BaseException):
                 meta["errors"][sym] = f"{type(res).__name__}: {res}".strip()
-            elif res is None or res.empty:
+            elif res[0] is None or res[0].empty:
                 meta["errors"][sym] = "no close history"
             else:
-                closes[sym] = res
+                closes[sym], splits[sym] = res
         if not closes:
             return None, "no daily closes for any ledger symbol (" + ", ".join(symbols) + ")", meta
-        frame = pm.nav_history(trades, pd.DataFrame({s: closes[s] for s in closes}))
+        # yfinance closes are unadjusted and ledger quantities are as traded: a split inside the window
+        # would read as a fall. Split-adjust the closes and restate the trades on the same share basis.
+        priced_trades = _split_adjusted_trades([t for t in trades if t.symbol in closes], splits)
+        adjusted = {sym: ci.split_adjust_closes(series, splits.get(sym)) for sym, series in closes.items()}
+        frame = pm.nav_history(priced_trades, pd.DataFrame(adjusted))
         valid_index = frame["twr"].dropna()
         if valid_index.empty:
             return None, "the NAV could not be valued on any day", meta
@@ -291,16 +303,26 @@ class GOALFunction(BaseFunction):
             return None, str(assumptions.get("reason") or "no usable NAV history"), meta
         return assumptions, None, meta
 
-    async def _fetch_close(self, symbol: str, start: datetime) -> pd.Series:
-        from showme.engine.functions.portfolio import pnav as pnav_fn
-
+    async def _fetch_series(self, symbol: str, start: datetime) -> tuple[pd.Series, pd.Series | None]:
+        """Unadjusted daily closes and the split ratios on their days (None without a split column)."""
         inst = Instrument(symbol=symbol, asset_class=AssetClass.EQUITY)
         frame = await asyncio.wait_for(
             self.deps.yfinance.fetch(DataRequest(kind=DataKind.OHLCV, instrument=inst, start=start, interval="1d",
                                                  extra={"timeout": 8.0})),
             timeout=9.0,
         )
-        return pnav_fn._normalize_close(frame)
+        if frame is None or frame.empty or "close" not in frame.columns:
+            return pd.Series(dtype=float), None
+        days = ci.naive_day_index(frame.index)
+        close = pd.Series(frame["close"].astype(float).to_numpy(), index=days)
+        close = close[~close.index.isna()].groupby(level=0).last().sort_index()
+        split_series: pd.Series | None = None
+        if "splits" in frame.columns:
+            raw = pd.Series(pd.to_numeric(frame["splits"], errors="coerce").to_numpy(), index=days)
+            raw = raw[~raw.index.isna()].groupby(level=0).max()
+            split_series = raw.reindex(close.index)
+        return close, split_series
+
 
     async def _historical(self, proxy: str) -> tuple[dict[str, Any] | None, str | None]:
         if self.deps.yfinance is None:
@@ -326,6 +348,27 @@ class GOALFunction(BaseFunction):
         close = close[~close.index.isna()].sort_index()
         current_year = datetime.now(timezone.utc).year
         return gp.historical_assumptions(_calendar_returns(close, current_year)), None
+
+
+def _split_adjusted_trades(trades: list[Any], splits: dict[str, pd.Series | None]) -> list[Any]:
+    """Restate each trade in post-split shares: quantity times the later split ratios, price divided.
+
+    Quantity times price (the flow) and quantity times lot price (the cost) are unchanged, so the
+    cash-flow and cost-basis effects of the ledger stay as recorded.
+    """
+    out: list[Any] = []
+    for t in trades:
+        series = splits.get(t.symbol)
+        factor = 1.0
+        if series is not None and len(series):
+            ratios = series[(series.index > pd.Timestamp(t.day)) & (series > 0)]
+            if len(ratios):
+                factor = float(ratios.prod())
+        if factor == 1.0:
+            out.append(t)
+        else:
+            out.append(replace(t, qty=t.qty * factor, price=t.price / factor, lot_price=t.lot_price / factor))
+    return out
 
 
 __all__ = ["GOALFunction"]

@@ -227,3 +227,59 @@ def test_goal_result_carries_the_required_return_for_the_hand_off() -> None:
     nominal = 200000 * 1.025 ** 10
     assert goal["target_nominal"] == pytest.approx(nominal)
     assert goal["required_annual_return_no_new_saving"] == pytest.approx((nominal / 100000) ** 0.1 - 1)
+
+
+# ------------------------------------------------------------------ split handling (NAV source)
+
+
+class _SplitYF:
+    """Stand-in adapter that returns unadjusted closes and a yfinance-style splits column."""
+
+    def __init__(self, closes: dict[str, pd.Series], splits: dict[str, pd.Series]) -> None:
+        self.closes = closes
+        self.splits = splits
+
+    async def fetch(self, request: Any) -> Any:
+        sym = request.instrument.symbol
+        s = self.closes[sym]
+        return pd.DataFrame({"close": s.to_numpy(), "splits": self.splits[sym].to_numpy()}, index=s.index)
+
+
+def test_nav_source_is_not_read_as_a_fall_across_a_two_for_one_split(ledger_path: Path) -> None:
+    # Flat price of 100 that halves to 50 after a 2-for-1 split: the holder has twice the shares,
+    # so the portfolio value is unchanged and the NAV history must show no return at all.
+    idx = pd.bdate_range("2023-01-02", periods=520)
+    close = pd.Series(100.0, index=idx)
+    close.iloc[260:] = 50.0
+    splits = pd.Series(0.0, index=idx)
+    splits.iloc[260] = 2.0
+    _ledger(ledger_path, [("a", "AAA", 10.0, 100.0, idx[0].strftime("%Y-%m-%d"))])
+    res = _run(_SplitYF({"AAA": close}, {"AAA": splits}), return_source="historical", history_source="nav", mc_trials=100)
+    assert res.data["history_source"] == "nav"
+    ret = next(a["value"] for a in res.data["assumptions"] if a["name"] == "Expected return")
+    vol = next(a["value"] for a in res.data["assumptions"] if a["name"] == "Volatility")
+    assert ret == pytest.approx(0.0, abs=1e-9)
+    assert vol == pytest.approx(0.0, abs=1e-9)
+
+
+def test_split_adjusted_trades_keep_flow_and_cost() -> None:
+    from showme.engine.functions.portfolio import pnav_math as pm
+
+    trade = pm.Trade(day=pd.Timestamp("2023-01-02"), symbol="AAA", qty=10.0, price=100.0,
+                     lot_price=100.0, account="main", kind="buy")
+    splits = {"AAA": pd.Series([0.0, 2.0], index=pd.DatetimeIndex(["2023-01-02", "2023-06-01"]))}
+    (adj,) = goal_fn._split_adjusted_trades([trade], splits)
+    assert adj.qty == pytest.approx(20.0)
+    assert adj.price == pytest.approx(50.0)
+    assert adj.flow == pytest.approx(trade.flow)
+    assert adj.cost == pytest.approx(trade.cost)
+
+
+def test_split_on_or_before_the_trade_day_is_not_applied() -> None:
+    from showme.engine.functions.portfolio import pnav_math as pm
+
+    trade = pm.Trade(day=pd.Timestamp("2023-06-01"), symbol="AAA", qty=10.0, price=50.0,
+                     lot_price=50.0, account="main", kind="buy")
+    splits = {"AAA": pd.Series([2.0], index=pd.DatetimeIndex(["2023-06-01"]))}
+    (adj,) = goal_fn._split_adjusted_trades([trade], splits)
+    assert adj is trade
