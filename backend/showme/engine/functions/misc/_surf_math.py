@@ -272,6 +272,34 @@ def cip_forward_points(
     return {"forward": forward, "points": (forward - spot) / pip}
 
 
+def xccy_implied_basis(
+    spot: float,
+    market_forward: float,
+    base_rate_pct: float,
+    quote_rate_pct: float,
+    tenor_days: int = 91,
+    basis: int = 360,
+) -> dict[str, float]:
+    """Cross-currency basis implied by a market forward (basis points, p.a.).
+
+    Covered parity with a basis ``b`` on the base-currency leg reads
+    F = S x (1 + r_quote x t) / (1 + (r_base + b) x t). Solving for ``b`` with
+    the market forward gives the implied basis. A negative value means the
+    base-currency leg must carry a premium over FRED/ECB rates for parity to
+    hold, the usual reading of a USD-funding discount. Implied, not observed.
+    """
+    t = tenor_days / float(basis)
+    cip_forward = spot * (1.0 + quote_rate_pct / 100.0 * t) / (1.0 + base_rate_pct / 100.0 * t)
+    effective_base = (spot * (1.0 + quote_rate_pct / 100.0 * t) / market_forward - 1.0) / t
+    basis_decimal = effective_base - base_rate_pct / 100.0
+    return {
+        "cip_forward": cip_forward,
+        "market_forward": market_forward,
+        "basis_bp": basis_decimal * 10000.0,
+        "deviation": market_forward - cip_forward,
+    }
+
+
 # ------------------------------------------------------------------ risk
 
 
