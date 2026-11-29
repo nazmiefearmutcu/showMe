@@ -280,7 +280,7 @@ export function StoryRow({
             aria-expanded={expanded}
             onClick={() => setExpanded((v) => !v)}
           >
-            +{extraSources} reports {expanded ? "\u25B4" : "\u25BE"}
+            +{extraSources} {extraSources === 1 ? "report" : "reports"} {expanded ? "\u25B4" : "\u25BE"}
           </button>
         ) : null}
       </div>

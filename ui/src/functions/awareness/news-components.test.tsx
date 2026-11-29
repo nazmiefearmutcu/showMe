@@ -456,7 +456,7 @@ describe("quality-reason labels follow the live awareness tokens", () => {
 describe("story detail keys and honesty", () => {
   it("says there is no story group instead of loading forever", () => {
     render(<StoryRow row={makeRow({ story_id: null, story_size: 2 })} code="TOP" />);
-    fireEvent.click(screen.getByRole("button", { name: /\+1 reports/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^\+1 report ▾$/ }));
     expect(screen.getByText("No story group for this item.")).toBeInTheDocument();
     expect(screen.queryByText("Loading sources")).toBeNull();
   });
