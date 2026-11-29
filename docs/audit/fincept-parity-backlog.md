@@ -5,36 +5,36 @@ Generated from the verified screen-by-screen audit of Fincept Terminal
 checked by an independent verifier that tried to refute it). Regenerate with
 `python gen_backlog.py` after updating the status map.
 
-**430 gaps** — done 7, partial 1, won't do 0, open 422. 141 audited features are already at parity or ahead in showMe.
+**430 gaps** — done 83, partial 19, won't do 0, open 328. 141 audited features are already at parity or ahead in showMe.
 
 Priorities: P0 charting/visual core · P1 user-facing visuals & analytics · P2 data breadth & platform · P3 polish.
 
-## Charts (9; done 7)
+## Charts (9; done 8)
 
 | Pri | Item | Fincept feature | Status | Where in showMe |
 |---|---|---|---|---|
 | P0 | `charts-live-forming-bar` | Tick-driven forming candle (live high, low, close) | done | Chart.tsx tick fold — /ws/quote ticks move the forming candle; poll reconciles |
 | P0 | `charts-position-line` | Open-position entry price line on chart | done | GP/HP/TECH/DES/CHGS via useChartTrading — every account's positions + working limit/stop levels |
 | P1 | `charts-autoscale-levels` | Y-axis autoscale includes overlay levels and position lines | partial | renderer fitPriceToVisible — position and order levels included; pivot / S-R overlays deliberately not (would flatten candles) |
-| P1 | `charts-depth-cumulative` | Cumulative bid/ask depth area chart with mid and spread marker | open |  |
+| P1 | `charts-depth-cumulative` | Cumulative bid/ask depth area chart with mid and spread marker | done | MICRO |
 | P1 | `charts-position-card` | Draggable on-chart position card with live P&L and EXIT button | done | ChartPositionCard — draggable, collapsible, live or broker mark labelled, Close via re-type confirm |
 | P1 | `charts-timezone` | Chart time axis timezone | done | chart/timezone.ts — app setting / exchange / UTC / 19 cities, per-exchange auto zone |
 | P1 | `charts-trade-at-price` | Right-click Buy/Sell at the cursor price | done | ChartTradeTicket — limit/stop chosen from click side, broker symbol mapping, confirm gate |
 | P2 | `charts-add-to-watchlist` | Add charted symbol to watchlist from the chart menu | done | useChartTrading -> lib/watchlist |
 | P2 | `charts-crosshair-time-tag` | Crosshair time tag, intersection dot and last-price tag hiding | done | renderer.ts — full date/time tag in the chosen zone |
 
-## Trading & order flow (23; done 0)
+## Trading & order flow (23; done 3)
 
 | Pri | Item | Fincept feature | Status | Where in showMe |
 |---|---|---|---|---|
-| P0 | `trading-crypto-depth-area-chart` | Cumulative bid/ask depth area chart | open |  |
+| P0 | `trading-crypto-depth-area-chart` | Cumulative bid/ask depth area chart | done | MICRO |
 | P1 | `trading-alerts-background-monitor` | Background alert watches with cooldown, edge trigger, history and test fire | open |  |
 | P1 | `trading-algo-deploy-and-supervision` | Algo deployment to paper or live with loss and order caps | open |  |
 | P1 | `trading-approval-queue-semi-auto` | Semi-automatic order approval queue | open |  |
 | P1 | `trading-basket-and-broadcast-orders` | Basket orders and multi-account broadcast execution | open |  |
-| P1 | `trading-crypto-imbalance-signal-history` | Order-book imbalance time series and signal log | open |  |
+| P1 | `trading-crypto-imbalance-signal-history` | Order-book imbalance time series and signal log | done | MICRO |
 | P1 | `trading-crypto-order-entry-margin` | Crypto order entry with leverage, margin mode, reduce-only and limit from book | open |  |
-| P1 | `trading-crypto-time-and-sales-tape` | Time and sales trade tape | open |  |
+| P1 | `trading-crypto-time-and-sales-tape` | Time and sales trade tape | done | MICRO |
 | P1 | `trading-equity-market-depth` | Equity market depth with cumulative bars, spread band and imbalance footer | open |  |
 | P1 | `trading-indicator-breadth` | Indicator set for rules and charts | open |  |
 | P1 | `trading-kill-switch` | Kill switch: stop algos, reject queue, cancel orders, square off | open |  |
@@ -51,69 +51,69 @@ Priorities: P0 charting/visual core · P1 user-facing visuals & analytics · P2 
 | P3 | `trading-order-latency-tracking` | Per-order latency stages and per-broker stats | open |  |
 | P3 | `trading-watchlists` | Named watchlists with live change and filter | open |  |
 
-## Derivatives & pricing (26; done 0)
+## Derivatives & pricing (26; done 20)
 
 | Pri | Item | Fincept feature | Status | Where in showMe |
 |---|---|---|---|---|
-| P0 | `deriv-oi-by-strike-chart` | Open Interest by Strike bar chart (CE OI vs PE OI per strike) | open |  |
-| P1 | `deriv-builder-greeks-pop-margin` | Strategy ribbon: premium, max profit, max loss, breakevens, POP, delta, gamma, theta, vega, margin | open |  |
-| P1 | `deriv-cds-pricer` | CDS pricer: value to protection buyer, upfront points, risky PV01, par spread, hazard rate, survival | open |  |
-| P1 | `deriv-chain-oi-bars-itm` | Option chain table with in-cell OI bars and ITM shading | open |  |
+| P0 | `deriv-oi-by-strike-chart` | Open Interest by Strike bar chart (CE OI vs PE OI per strike) | done | OMON |
+| P1 | `deriv-builder-greeks-pop-margin` | Strategy ribbon: premium, max profit, max loss, breakevens, POP, delta, gamma, theta, vega, margin | done | OSA |
+| P1 | `deriv-cds-pricer` | CDS pricer: value to protection buyer, upfront points, risky PV01, par spread, hazard rate, survival | done | SWPM / CDSW (new) |
+| P1 | `deriv-chain-oi-bars-itm` | Option chain table with in-cell OI bars and ITM shading | done | OMON |
 | P1 | `deriv-fii-dii-flows` | FII and DII daily net flows: buy, sell, net table and daily net flow bar chart | open |  |
-| P1 | `deriv-intraday-oi-chart` | Intraday OI history chart (CE and PE OI over session for one strike) | open |  |
-| P1 | `deriv-irs-pricer` | Interest rate swap pricer: swap value, par swap rate, fixed and floating leg PV | open |  |
-| P1 | `deriv-iv-percentile-rank` | IV percentile / IV rank of current ATM IV over 30-day history | open |  |
-| P1 | `deriv-max-pain-profile` | Max pain profile chart (total writer pain per strike, minimum highlighted) | open |  |
-| P1 | `deriv-multi-straddle-premium` | Multi-straddle synthetic premium chart (several straddles and strangles intraday) | open |  |
-| P1 | `deriv-oi-buildup-classifier` | OI build-up table: long build-up, short build-up, short covering, long unwinding per strike | open |  |
-| P1 | `deriv-option-chain-screener` | Option-chain screener: filter strikes by IV band, distance from ATM, minimum CE/PE OI | open |  |
-| P1 | `deriv-option-iv-from-market-price` | Implied volatility solved from a market option price (Black-Scholes) | open |  |
-| P1 | `deriv-payoff-target-day-curve` | Payoff chart with expiry P&L, dashed target-day P&L (T+N slider), spot marker, profit and loss area fill | open |  |
-| P1 | `deriv-pcr-kpi` | Put-call ratio (PCR) and max-pain header KPIs | open |  |
+| P1 | `deriv-intraday-oi-chart` | Intraday OI history chart (CE and PE OI over session for one strike) | done | OMON |
+| P1 | `deriv-irs-pricer` | Interest rate swap pricer: swap value, par swap rate, fixed and floating leg PV | done | SWPM / CDSW (new) |
+| P1 | `deriv-iv-percentile-rank` | IV percentile / IV rank of current ATM IV over 30-day history | done | OMON |
+| P1 | `deriv-max-pain-profile` | Max pain profile chart (total writer pain per strike, minimum highlighted) | done | OMON |
+| P1 | `deriv-multi-straddle-premium` | Multi-straddle synthetic premium chart (several straddles and strangles intraday) | done | OSA |
+| P1 | `deriv-oi-buildup-classifier` | OI build-up table: long build-up, short build-up, short covering, long unwinding per strike | done | OMON |
+| P1 | `deriv-option-chain-screener` | Option-chain screener: filter strikes by IV band, distance from ATM, minimum CE/PE OI | done | OMON |
+| P1 | `deriv-option-iv-from-market-price` | Implied volatility solved from a market option price (Black-Scholes) | done | OVME / YAS |
+| P1 | `deriv-payoff-target-day-curve` | Payoff chart with expiry P&L, dashed target-day P&L (T+N slider), spot marker, profit and loss area fill | done | OSA |
+| P1 | `deriv-pcr-kpi` | Put-call ratio (PCR) and max-pain header KPIs | done | OMON |
 | P1 | `deriv-quantlib-explorer` | QuantLib endpoint explorer: about 600 endpoints in 20 modules with generated parameter forms and table, line-chart and JSON results | open |  |
-| P2 | `deriv-alt-pricing-models` | Alternative option pricers: American binomial, Bachelier normal model, Black-76 | open |  |
-| P2 | `deriv-black76-futures-iv` | Black-76 implied vol and price for options on futures (bisection IV solver) | open |  |
-| P2 | `deriv-bond-price-ytm-calc` | Bond price and YTM calculators: clean, dirty, accrued, Macaulay and modified duration, convexity, next coupon | open |  |
+| P2 | `deriv-alt-pricing-models` | Alternative option pricers: American binomial, Bachelier normal model, Black-76 | done | OVME / YAS |
+| P2 | `deriv-black76-futures-iv` | Black-76 implied vol and price for options on futures (bisection IV solver) | done | OVME / YAS |
+| P2 | `deriv-bond-price-ytm-calc` | Bond price and YTM calculators: clean, dirty, accrued, Macaulay and modified duration, convexity, next coupon | done | OVME / YAS |
 | P2 | `deriv-broker-chain-breadth` | Multi-broker and multi-exchange option chain sources (Indian NFO via brokers, US OPRA via Databento) | open |  |
 | P2 | `deriv-chain-order-ticket` | Buy or sell ticket from a chain row (market or limit, MIS or NRML, lots, paper vs live gate) | open |  |
-| P2 | `deriv-fx-vanilla-pricer` | FX vanilla option pricer (Garman-Kohlhagen) with foreign notional and per-unit results | open |  |
+| P2 | `deriv-fx-vanilla-pricer` | FX vanilla option pricer (Garman-Kohlhagen) with foreign notional and per-unit results | done | OVME / YAS |
 | P2 | `deriv-sabr-local-vol` | SABR smile fit and local-volatility surface | open |  |
 | P2 | `deriv-straddle-simulator` | Intraday short ATM straddle simulator with re-centring, P&L series, trade log and summary | open |  |
-| P2 | `deriv-strategy-library-paper-trade` | Named strategy library (save, load, delete) and paper-trade all active legs | open |  |
-| P2 | `deriv-strategy-templates-width-shift` | Strategy templates with width, shift and lots parameters, plus add-leg | open |  |
+| P2 | `deriv-strategy-library-paper-trade` | Named strategy library (save, load, delete) and paper-trade all active legs | done | OSA |
+| P2 | `deriv-strategy-templates-width-shift` | Strategy templates with width, shift and lots parameters, plus add-leg | done | OSA |
 
-## Surfaces (35; done 0)
+## Surfaces (35; done 10)
 
 | Pri | Item | Fincept feature | Status | Where in showMe |
 |---|---|---|---|---|
-| P0 | `surface-3d-renderer` | 3D surface renderer with drag-rotate and wheel-zoom | open |  |
-| P0 | `surface-gc3d-yield-curve` | Yield curve surface (tenor by time) in 3D | open |  |
-| P0 | `surface-line-multi-series` | Line view with multiple named curves, legend, axis titles and categorical x labels | open |  |
-| P0 | `surface-view-switcher` | 3D, TABLE and LINE view switch with capability-driven fallback | open |  |
+| P0 | `surface-3d-renderer` | 3D surface renderer with drag-rotate and wheel-zoom | done | IVOL / OVDV |
+| P0 | `surface-gc3d-yield-curve` | Yield curve surface (tenor by time) in 3D | done | GC3D / CRVF |
+| P0 | `surface-line-multi-series` | Line view with multiple named curves, legend, axis titles and categorical x labels | partial | GC3D / CRVF — surface-line-multi-series: the kit's line hover shows the nearest point only, so the CRVF hover does not list every curve at the cursor. The CRVF table does lis |
+| P0 | `surface-view-switcher` | 3D, TABLE and LINE view switch with capability-driven fallback | partial | IVOL / OVDV — surface-view-switcher: SurfaceView hides unsupported views instead of showing them disabled with a reason (kit behaviour, not changed) |
 | P1 | `surface-bond-spread` | Bond spread surface (rating by maturity) | open |  |
 | P1 | `surface-catalogue` | Surface catalogue grouped into 7 categories with accent colours and per-surface tier | open |  |
 | P1 | `surface-commodity-forward-curve` | Commodity forward curve (contract month by settlement date) | open |  |
 | P1 | `surface-csv-import` | CSV import for every surface with per-surface column schemas | open |  |
-| P1 | `surface-greeks` | Delta, gamma, vega and theta surfaces across strike and expiry | open |  |
-| P1 | `surface-inflation-breakeven` | Inflation expectations surface (breakeven by tenor and time) | open |  |
-| P1 | `surface-real-yield` | Real yield (TIPS) surface by maturity and time | open |  |
+| P1 | `surface-greeks` | Delta, gamma, vega and theta surfaces across strike and expiry | done | IVOL / OVDV |
+| P1 | `surface-inflation-breakeven` | Inflation expectations surface (breakeven by tenor and time) | done | GC3D / CRVF |
+| P1 | `surface-real-yield` | Real yield (TIPS) surface by maturity and time | done | GC3D / CRVF |
 | P1 | `surface-var` | VaR surface (confidence by horizon) | open |  |
-| P1 | `surface-vol-surface-equity` | Equity implied vol surface (strike by expiry) | open |  |
+| P1 | `surface-vol-surface-equity` | Equity implied vol surface (strike by expiry) | partial | IVOL / OVDV — surface-vol-surface-equity: no IV method selector (Brent, bisection, Newton); the provider IV is shown with a method note |
 | P2 | `surface-beta` | Rolling beta surface (horizon by date) | open |  |
 | P2 | `surface-commodity-vol` | Commodity realised volatility surface | open |  |
-| P2 | `surface-control-panel` | Control panel: symbol with spot readout, dataset picker, lookback presets (1D, 5D, 1M, 3M, 1Y), start and end dates, strike window, DTE range, IV method | open |  |
+| P2 | `surface-control-panel` | Control panel: symbol with spot readout, dataset picker, lookback presets (1D, 5D, 1M, 3M, 1Y), start and end dates, strike window, DTE range, IV method | partial | IVOL / OVDV — surface-control-panel: lookback presets and date range not implemented (no historical chain); basket input not implemented |
 | P2 | `surface-crack-spread` | Crack and crush spread curve | open |  |
-| P2 | `surface-csv-export` | CSV export of the displayed surface | open |  |
+| P2 | `surface-csv-export` | CSV export of the displayed surface | done | GC3D / CRVF |
 | P2 | `surface-data-inspector` | Data inspector: raw tables by tab, lineage block, status log and raw response modal | open |  |
 | P2 | `surface-drawdown` | Rolling drawdown surface across windows | open |  |
-| P2 | `surface-forward-rate` | Forward rate surface (start tenor by forward period) | open |  |
+| P2 | `surface-forward-rate` | Forward rate surface (start tenor by forward period) | done | GC3D / CRVF |
 | P2 | `surface-fx-forward-points` | FX forward points surface (pair by tenor) | open |  |
-| P2 | `surface-implied-dividend` | Implied dividend yield surface from put-call parity | open |  |
-| P2 | `surface-liquidity` | Liquidity heatmap (open interest and volume across strike by expiry) | open |  |
-| P2 | `surface-metrics-strip` | Metrics strip for the displayed surface (count, min, max, mean, median, std, skew, kurtosis) | open |  |
+| P2 | `surface-implied-dividend` | Implied dividend yield surface from put-call parity | done | IVOL / OVDV |
+| P2 | `surface-liquidity` | Liquidity heatmap (open interest and volume across strike by expiry) | done | IVOL / OVDV |
+| P2 | `surface-metrics-strip` | Metrics strip for the displayed surface (count, min, max, mean, median, std, skew, kurtosis) | partial | GC3D / CRVF — surface-metrics-strip: the metrics strip is in GC3D only, not on the shared SurfaceView (ui/src/viz off-limits), so IVOL, OVDV and CRVF do not get it. |
 | P2 | `surface-monetary-policy-path` | Monetary policy path by contract month (US, from fed funds and SOFR futures) | open |  |
 | P2 | `surface-pca` | PCA of basket returns (variance explained and loadings) | open |  |
-| P2 | `surface-skew` | Equity IV skew surface (delta bucket by tenor) | open |  |
+| P2 | `surface-skew` | Equity IV skew surface (delta bucket by tenor) | done | IVOL / OVDV |
 | P2 | `surface-stress-pnl` | Stress test PnL by scenario | open |  |
 | P3 | `surface-cds-spread` | CDS spread surface (entity by tenor) | open |  |
 | P3 | `surface-credit-transition-recovery` | Credit transition matrix and recovery rate surface | open |  |
@@ -122,22 +122,22 @@ Priorities: P0 charting/visual core · P1 user-facing visuals & analytics · P2 
 | P3 | `surface-swaption-capfloor` | Swaption and cap/floor volatility surfaces | open |  |
 | P3 | `surface-xccy-basis` | Cross-currency basis surface | open |  |
 
-## Portfolio (27; done 0)
+## Portfolio (27; done 10)
 
 | Pri | Item | Fincept feature | Status | Where in showMe |
 |---|---|---|---|---|
-| P0 | `portfolio-nav-twr-benchmark-chart` | Portfolio NAV / TWR chart with benchmark overlay and cost-basis line | open |  |
+| P0 | `portfolio-nav-twr-benchmark-chart` | Portfolio NAV / TWR chart with benchmark overlay and cost-basis line | done | PNAV (new) |
 | P1 | `portfolio-backtest-current-vs-optimal` | Buy-and-hold backtest of current vs optimal weight sets | open |  |
-| P1 | `portfolio-benchmark-comparison-table` | Portfolio vs benchmark period return and excess return table | open |  |
-| P1 | `portfolio-drawdown-curve-periods` | Underwater drawdown curve and worst-N drawdown periods table | open |  |
+| P1 | `portfolio-benchmark-comparison-table` | Portfolio vs benchmark period return and excess return table | done | PNAV (new) |
+| P1 | `portfolio-drawdown-curve-periods` | Underwater drawdown curve and worst-N drawdown periods table | done | PNAV (new) |
 | P1 | `portfolio-holdings-tile-heatmap` | Holdings tile heatmap by weight, day change or unrealized P&L | open |  |
 | P1 | `portfolio-manual-ledger-entry` | Manual buy, sell and close ledger entry with edit and delete | open |  |
-| P1 | `portfolio-monthly-returns-heatmap` | Monthly returns calendar heatmap (year x month) | open |  |
+| P1 | `portfolio-monthly-returns-heatmap` | Monthly returns calendar heatmap (year x month) | done | PNAV (new) |
 | P1 | `portfolio-optimizer-methods` | Optimizer method and estimator breadth (HRP, inverse-vol, max-diversification, shrinkage) | open |  |
-| P1 | `portfolio-relative-risk-metrics` | Alpha, beta, R-squared, tracking error, information ratio, up and down capture | open |  |
-| P1 | `portfolio-return-distribution-histogram` | Daily return distribution histogram with VaR, CVaR and moments | open |  |
+| P1 | `portfolio-relative-risk-metrics` | Alpha, beta, R-squared, tracking error, information ratio, up and down capture | done | PNAV (new) |
+| P1 | `portfolio-return-distribution-histogram` | Daily return distribution histogram with VaR, CVaR and moments | done | PNAV (new) |
 | P1 | `portfolio-risk-kpi-ribbon` | KPI ribbon: value, unrealized P&L, today, and risk chip grid | open |  |
-| P1 | `portfolio-rolling-metrics` | Rolling volatility, Sharpe, beta and correlation series | open |  |
+| P1 | `portfolio-rolling-metrics` | Rolling volatility, Sharpe, beta and correlation series | done | PNAV (new) |
 | P1 | `portfolio-sector-concentration` | Sector donut, HHI and top-3 concentration with performer cards | open |  |
 | P2 | `portfolio-custom-index-builder` | Custom index builder with ten weighting methods | open |  |
 | P2 | `portfolio-discrete-allocation` | Whole-share allocation from weights with leftover cash | open |  |
@@ -145,16 +145,16 @@ Priorities: P0 charting/visual core · P1 user-facing visuals & analytics · P2 
 | P2 | `portfolio-ffn-analytics-hub` | Multi-tab analytics hub: overview, benchmark, optimization, rebased, drawdowns, rolling | open |  |
 | P2 | `portfolio-goal-planning` | Retirement and goal-based financial planning | open |  |
 | P2 | `portfolio-macro-factor-sensitivity` | Macro indicator table and portfolio sensitivity to economic series | open |  |
-| P2 | `portfolio-monte-carlo` | 1000-path Monte Carlo fan chart with probability of loss | open |  |
+| P2 | `portfolio-monte-carlo` | 1000-path Monte Carlo fan chart with probability of loss | done | PNAV (new) |
 | P2 | `portfolio-multi-portfolio-import-export` | Named portfolios with JSON/CSV import, export and demo template | open |  |
 | P2 | `portfolio-positions-blotter` | Sortable positions blotter with filter, sector filter and CSV export | open |  |
-| P2 | `portfolio-ratio-and-daily-stats` | Portfolio ratio table with win/loss and best/worst day stats | open |  |
+| P2 | `portfolio-ratio-and-daily-stats` | Portfolio ratio table with win/loss and best/worst day stats | done | PNAV (new) |
 | P2 | `portfolio-row-sparkline` | Per-holding mini price sparkline in the blotter | open |  |
 | P2 | `portfolio-tax-report` | Annual realized gain and loss tax report | open |  |
-| P3 | `portfolio-correlation-matrix` | Holdings correlation matrix with weighted-average and extreme-pair summary | open |  |
+| P3 | `portfolio-correlation-matrix` | Holdings correlation matrix with weighted-average and extreme-pair summary | done | PNAV (new) |
 | P3 | `portfolio-pme-report` | Public market equivalent (PME) report vs an index | open |  |
 
-## Dashboard & launchpad (25; done 0)
+## Dashboard & launchpad (25; done 3)
 
 | Pri | Item | Fincept feature | Status | Where in showMe |
 |---|---|---|---|---|
@@ -162,11 +162,11 @@ Priorities: P0 charting/visual core · P1 user-facing visuals & analytics · P2 
 | P1 | `dash-free-grid-canvas` | Free-form 12-column widget grid with drag, resize and compaction | open |  |
 | P1 | `dash-kill-switch` | Cancel all open orders and square off all positions on live accounts | open |  |
 | P1 | `dash-market-pulse-breadth` | Basket breadth, basket sentiment score, index rows and market-hours board | open |  |
-| P1 | `dash-max-pain-oi-profile` | Max-pain profile and open-interest-by-strike bars | open |  |
+| P1 | `dash-max-pain-oi-profile` | Max-pain profile and open-interest-by-strike bars | done | OMON |
 | P1 | `dash-movers-demo-fallback` | Gainers and losers ranked inside a labelled universe | open |  |
-| P1 | `dash-options-snapshot` | PCR, max pain and ATM implied volatility tile for one underlying | open |  |
+| P1 | `dash-options-snapshot` | PCR, max pain and ATM implied volatility tile for one underlying | done | OMON |
 | P1 | `dash-ticker-strip` | Scrolling price ticker of user-chosen symbols | open |  |
-| P1 | `dash-trade-tape` | Live time-and-sales tape for a crypto exchange pair | open |  |
+| P1 | `dash-trade-tape` | Live time-and-sales tape for a crypto exchange pair | done | MICRO |
 | P2 | `dash-ai-quick-ask` | One-line question box on a tile that streams the LLM answer | open |  |
 | P2 | `dash-crypto-top-list` | Top 9 cryptocurrencies with price and 24h change | open |  |
 | P2 | `dash-crypto-ws-ticker` | Push-only crypto ticker strip from exchange WebSockets | open |  |
@@ -212,23 +212,23 @@ Priorities: P0 charting/visual core · P1 user-facing visuals & analytics · P2 
 | P3 | `markets-session-clock-header` | Header with NYSE session state and NY/LON/TOK clocks | open |  |
 | P3 | `screener-synthetic-kpi-sparks` | KPI trend sparklines in screener and scan tiles | open |  |
 
-## Crypto & prediction markets (16; done 0)
+## Crypto & prediction markets (16; done 3)
 
 | Pri | Item | Fincept feature | Status | Where in showMe |
 |---|---|---|---|---|
-| P1 | `crypto-pm-market-browser` | Prediction-market browser with search, sort, category filter and pagination | open |  |
-| P1 | `crypto-pm-market-detail-drawer` | Tabbed market detail panel | open |  |
-| P1 | `crypto-pm-market-stats-ribbon` | Per-market statistics ribbon | open |  |
-| P1 | `crypto-pm-order-book-depth` | Prediction-market order-book depth ladder | open |  |
-| P1 | `crypto-pm-price-history-chart` | Prediction-market price history chart | open |  |
-| P1 | `crypto-pm-trade-tape` | Live trades tape for prediction markets | open |  |
+| P1 | `crypto-pm-market-browser` | Prediction-market browser with search, sort, category filter and pagination | partial | POLY (+POLYD) — crypto-pm-market-browser, crypto-pm-market-cards-odds, crypto-pm-kalshi-exchange-switch, crypto-pm-related-comments-news: NOT STARTED. |
+| P1 | `crypto-pm-market-detail-drawer` | Tabbed market detail panel | partial | POLY (+POLYD) — crypto-pm-market-detail-drawer: Related and Comments tabs not built; tab state not in the URL; the panel is inline, not a side drawer. |
+| P1 | `crypto-pm-market-stats-ribbon` | Per-market statistics ribbon | done | POLY (+POLYD) |
+| P1 | `crypto-pm-order-book-depth` | Prediction-market order-book depth ladder | partial | POLY (+POLYD) — crypto-pm-order-book-depth: no click-to-price, no live WebSocket updates, no shared DepthLadder. |
+| P1 | `crypto-pm-price-history-chart` | Prediction-market price history chart | done | POLY (+POLYD) |
+| P1 | `crypto-pm-trade-tape` | Live trades tape for prediction markets | partial | POLY (+POLYD) — crypto-pm-trade-tape: REST prints only, no WebSocket, no min-size filter, no pause-on-hover, no virtualisation. |
 | P2 | `crypto-cc-onchain-token-holdings` | On-chain token holdings table with USD value and portfolio share | open |  |
 | P2 | `crypto-cc-supply-history-chart` | Supply history chart: total, circulating and burned | open |  |
 | P2 | `crypto-cc-wallet-activity-feed` | Wallet transaction activity with type filters | open |  |
 | P2 | `crypto-pm-kalshi-exchange-switch` | Kalshi prediction-market support and exchange switch | open |  |
-| P2 | `crypto-pm-leaderboard` | Top traders leaderboard | open |  |
+| P2 | `crypto-pm-leaderboard` | Top traders leaderboard | done | POLY (+POLYD) |
 | P2 | `crypto-pm-open-orders-blotter` | Open orders blotter with cancel, amend and cancel-all | open |  |
-| P2 | `crypto-pm-top-holders` | Top holders table per market | open |  |
+| P2 | `crypto-pm-top-holders` | Top holders table per market | partial | POLY (+POLYD) — crypto-pm-top-holders: top-10 share and HHI still use only the 20 holders the endpoint returns (limit=20). Labelled as scoped, but not the full-market concentra |
 | P2 | `crypto-pm-trade-ticket` | Prediction-market order ticket with preview | open |  |
 | P3 | `crypto-cc-swap-quote-preview` | Token swap quote with route, price impact and slippage | open |  |
 | P3 | `crypto-pm-related-comments-news` | Event comments, related markets and news link | open |  |
@@ -237,10 +237,10 @@ Priorities: P0 charting/visual core · P1 user-facing visuals & analytics · P2 
 
 | Pri | Item | Fincept feature | Status | Where in showMe |
 |---|---|---|---|---|
-| P0 | `macro-dbnomics-chart-types` | Macro time-series chart with LINE / AREA / BAR / SCATTER switch | open |  |
+| P0 | `macro-dbnomics-chart-types` | Macro time-series chart with LINE / AREA / BAR / SCATTER switch | partial | ECST — macro-dbnomics-chart-types: ui/src/chart is unchanged; the macro chart is the viz kit TimeSeriesChart. No keyboard shortcut to cycle chart type. DBNO is not in  |
 | P1 | `macro-akshare-china` | China macro series: CPI, PPI, GDP and PMI | open |  |
 | P1 | `macro-bls-series` | BLS series by ID plus preset dashboards (labor overview, CPI, survey families) | open |  |
-| P1 | `macro-chart-unit-scaling` | Automatic axis unit scaling (thousands, millions, billions, trillions, x1e exponent) | open |  |
+| P1 | `macro-chart-unit-scaling` | Automatic axis unit scaling (thousands, millions, billions, trillions, x1e exponent) | partial | ECST — macro-chart-unit-scaling: scaling comes from the kit formatCompact (K/M/B/T). ui/src/chart/scales.ts is unchanged. Units are named only in the subtitle, not as  |
 | P1 | `macro-cot-historical-trend` | Historical net-position and open-interest trend chart | open |  |
 | P1 | `macro-cot-report-table` | COT report table for Legacy, Disaggregated and Financial TFF | open |  |
 | P1 | `macro-cot-sentiment-cards` | Commercial vs non-commercial sentiment cards with bias and open interest | open |  |
@@ -249,11 +249,11 @@ Priorities: P0 charting/visual core · P1 user-facing visuals & analytics · P2 
 | P1 | `macro-eurostat` | Eurostat GDP, unemployment, inflation and population by country | open |  |
 | P1 | `macro-fred-catalog-search` | FRED series search and dataset browser beyond fixed presets | open |  |
 | P1 | `macro-gov-ckan-explorer` | Open-government CKAN explorer: search datasets, orgs, resources | open |  |
-| P1 | `macro-multi-series-compare` | Compare mode: several macro series on one chart | open |  |
-| P1 | `macro-nber-recession-shading` | US business-cycle (recession) dates with last trough | open |  |
+| P1 | `macro-multi-series-compare` | Compare mode: several macro series on one chart | partial | ECST — macro-multi-series-compare: the kit tooltip shows the normalised value in index-100 mode. The header switch can show levels, but with three or more right-axis u |
+| P1 | `macro-nber-recession-shading` | US business-cycle (recession) dates with last trough | partial | ECST — macro-nber-recession-shading: DBNO and WBDA overlays not applicable. Recession trough is not labelled; the response gives only period start and end dates. |
 | P1 | `macro-sovereign-ratings` | Sovereign credit ratings by agency (S&P, Moody's, Fitch, DBRS) | open |  |
 | P1 | `macro-sovereign-spreads-cds` | Sovereign 10Y yield table with spreads vs Germany, US, China and Japan, plus CDS | open |  |
-| P1 | `macro-stat-cards-export-provenance` | Shared stat cards (LATEST, CHG vs PREV), sortable paged table, CSV and clipboard export, retrieval provenance | open |  |
+| P1 | `macro-stat-cards-export-provenance` | Shared stat cards (LATEST, CHG vs PREV), sortable paged table, CSV and clipboard export, retrieval provenance | partial | ECST — macro-stat-cards-export-provenance: the tooltip does NOT show the source (the audit asks for observation date and source in the tooltip). Source and as-of are i |
 | P1 | `macro-worldbank-explorer` | World Bank country and indicator explorer with year presets | open |  |
 | P2 | `macro-akshare-endpoint-browser` | Generic AkShare endpoint browser with parameter inputs and a data table | open |  |
 | P2 | `macro-bcb-brazil` | Banco Central do Brasil SGS series (Selic, IPCA and related) | open |  |
@@ -270,20 +270,20 @@ Priorities: P0 charting/visual core · P1 user-facing visuals & analytics · P2 
 | P2 | `macro-statcan` | Statistics Canada GDP, CPI, labour force and housing vectors | open |  |
 | P2 | `macro-trading-economics-yield-curve` | Trading Economics country data and yield curve by country | open |  |
 | P2 | `macro-treasury-fiscal-data` | US Treasury prices, auctions, auction-type breakdown and Fiscal Data datasets | open |  |
-| P2 | `macro-un-comtrade` | International trade flows by reporter, partner and commodity | open |  |
+| P2 | `macro-un-comtrade` | International trade flows by reporter, partner and commodity | partial | TRDF (new) — macro-un-comtrade: function code TRDF is used instead of the audit's proposed COMT code; integration naming is the orchestrator's call. |
 | P3 | `macro-congress-bills` | US Congress bills table and bill-type summary | open |  |
 
-## Geopolitics, maritime, relationships, trade (14; done 0)
+## Geopolitics, maritime, relationships, trade (14; done 4)
 
 | Pri | Item | Fincept feature | Status | Where in showMe |
 |---|---|---|---|---|
-| P1 | `geo-event-table-filters` | Filterable, paged events table with country and city autocomplete | open |  |
+| P1 | `geo-event-table-filters` | Filterable, paged events table with country and city autocomplete | done | GEO (new) |
 | P1 | `geo-maritime-vessel-map` | Live vessel map with fleet table, tracking and auto-refresh | open |  |
-| P1 | `geo-relationship-graph` | Ticker relationship graph: holders, peers, officers, analysts, supply chain, events | open |  |
-| P1 | `geo-trade-chord-diagram` | Trade-flow chord diagram centred on the reporter country | open |  |
-| P1 | `geo-trade-partner-table` | Top-15 trade partner table with ordering, year navigation and CSV export | open |  |
-| P1 | `geo-world-conflict-map` | Interactive world map of conflict and news events | open |  |
-| P2 | `geo-event-stats-hotspots` | Event KPIs, top categories and country hotspot ranking | open |  |
+| P1 | `geo-relationship-graph` | Ticker relationship graph: holders, peers, officers, analysts, supply chain, events | done | RMAP (new) |
+| P1 | `geo-trade-chord-diagram` | Trade-flow chord diagram centred on the reporter country | partial | TRDF (new) — geo-trade-chord-diagram: WITS indicators are not integrated; chord uses UN Comtrade only. |
+| P1 | `geo-trade-partner-table` | Top-15 trade partner table with ordering, year navigation and CSV export | partial | TRDF (new) — geo-trade-partner-table: no Total/Imports/Exports/Balance order-by selector; sorting is by column header, and balance sorts signed rather than by magnitude. |
+| P1 | `geo-world-conflict-map` | Interactive world map of conflict and news events | done | GEO (new) |
+| P2 | `geo-event-stats-hotspots` | Event KPIs, top categories and country hotspot ranking | done | GEO (new) |
 | P2 | `geo-hdx-humanitarian-datasets` | Humanitarian Data Exchange dataset browser | open |  |
 | P2 | `geo-maritime-area-search` | Vessel search by drawn area or bounding box | open |  |
 | P2 | `geo-maritime-imo-search` | Vessel lookup by IMO number, single and multi-IMO batch | open |  |
@@ -292,15 +292,15 @@ Priorities: P0 charting/visual core · P1 user-facing visuals & analytics · P2 
 | P2 | `geo-trade-policy-calculators` | Trade policy calculators: benefits and costs, restrictions, trading blocs, barrier removal | open |  |
 | P2 | `geo-trade-policy-interventions-feed` | Global trade-policy interventions feed | open |  |
 
-## Equity research, M&A, alternatives (39; done 0)
+## Equity research, M&A, alternatives (39; done 9)
 
 | Pri | Item | Fincept feature | Status | Where in showMe |
 |---|---|---|---|---|
-| P1 | `research-altman-z` | Altman Z-score with sector-aware model choice | open |  |
+| P1 | `research-altman-z` | Altman Z-score with sector-aware model choice | done | FA |
 | P1 | `research-analysis-verdict-cards` | Rule-based verdict cards (growth, profitability, financial health, valuation, risk and sentiment) | open |  |
-| P1 | `research-dupont-analysis` | DuPont ROE decomposition | open |  |
-| P1 | `research-fa-ratio-breadth` | Liquidity, leverage and return ratio set | open |  |
-| P1 | `research-fa-trend-charts` | Financial statement trend charts | open |  |
+| P1 | `research-dupont-analysis` | DuPont ROE decomposition | done | FA |
+| P1 | `research-fa-ratio-breadth` | Liquidity, leverage and return ratio set | done | FA |
+| P1 | `research-fa-trend-charts` | Financial statement trend charts | done | FA |
 | P1 | `research-form4-10b5-owned-after` | Form 4 trades with 10b5-1 flag, shares owned after, and 10b5-1 sales share | open |  |
 | P1 | `research-ma-accretion-dilution` | Accretion or dilution, pro forma statements, sources and uses, and breakeven synergies | open |  |
 | P1 | `research-ma-deal-scanner` | SEC deal scanner and deal database with median statistics | open |  |
@@ -308,17 +308,17 @@ Priorities: P0 charting/visual core · P1 user-facing visuals & analytics · P2 
 | P1 | `research-ma-lbo-model` | LBO model with tranches, debt schedule, cash sweep and returns | open |  |
 | P1 | `research-overview-key-stats` | Overview key-stat panel | open |  |
 | P1 | `research-peer-implied-price` | Implied price at peer-median multiples | open |  |
-| P1 | `research-piotroski-fscore` | Piotroski F-score | open |  |
+| P1 | `research-piotroski-fscore` | Piotroski F-score | done | FA |
 | P1 | `research-reverse-dcf-implied-growth` | Reverse DCF: market-implied growth and terminal value share | open |  |
 | P1 | `research-sentiment-composite` | Per-ticker sentiment composite and headline tone tally | open |  |
 | P1 | `research-short-interest` | Short interest percent of float and days to cover | open |  |
 | P1 | `research-technical-rating` | Aggregate technical rating with buy and sell tallies | open |  |
 | P2 | `research-annuity-analysers` | Fixed, indexed, variable, inflation-indexed and stable-value annuity analysers | open |  |
-| P2 | `research-beneish-mscore` | Beneish M-score earnings-manipulation test | open |  |
+| P2 | `research-beneish-mscore` | Beneish M-score earnings-manipulation test | done | FA |
 | P2 | `research-dcf-growth-fade` | DCF growth fade toward terminal rate | open |  |
-| P2 | `research-ev-multiples-fcf-yield` | EV/EBITDA, EV/Revenue, P/S and FCF yield panel | open |  |
+| P2 | `research-ev-multiples-fcf-yield` | EV/EBITDA, EV/Revenue, P/S and FCF yield panel | done | FA |
 | P2 | `research-filings-periodic-list` | Annual, quarterly, proxy and registration filing list | open |  |
-| P2 | `research-graham-number` | Graham number and price comparison | open |  |
+| P2 | `research-graham-number` | Graham number and price comparison | done | FA |
 | P2 | `research-hedge-fund-fee-net` | Gross versus net-of-fees performance with fee drag | open |  |
 | P2 | `research-ma-exchange-ratio-collar` | Exchange ratio, collars, ownership split, contribution analysis, CVR and earnout valuation | open |  |
 | P2 | `research-ma-fairness-premium` | Offer premium analysis and fairness process scorecard | open |  |
@@ -333,7 +333,7 @@ Priorities: P0 charting/visual core · P1 user-facing visuals & analytics · P2 
 | P3 | `research-convertible-preferred` | Convertible bond conversion premium and bond floor; preferred current yield and call risk | open |  |
 | P3 | `research-covered-call-analysis` | Covered-call strategy analysis: premium yield, breakeven and called-away return | open |  |
 | P3 | `research-digital-asset-analysis` | Digital asset supply inflation and volume-to-market-cap analysis | open |  |
-| P3 | `research-fa-csv-export` | Statement CSV export | open |  |
+| P3 | `research-fa-csv-export` | Statement CSV export | done | FA |
 | P3 | `research-sector-metrics` | Sector-specific valuation metrics | open |  |
 
 ## News (25; done 0)
@@ -366,33 +366,33 @@ Priorities: P0 charting/visual core · P1 user-facing visuals & analytics · P2 
 | P3 | `news-nearby-infrastructure` | Nearby infrastructure around an article location | open |  |
 | P3 | `news-sort-control` | Feed sort control | open |  |
 
-## Quant lab & backtesting (41; done 0)
+## Quant lab & backtesting (41; done 12)
 
 | Pri | Item | Fincept feature | Status | Where in showMe |
 |---|---|---|---|---|
-| P0 | `quant-equity-drawdown-chart` | Equity curve with drawdown overlay | open |  |
-| P0 | `quant-multi-series-equity-overlay` | Multi-series equity comparison | open |  |
-| P0 | `quant-purged-kfold-embargo` | Purged K-fold with embargo | open |  |
-| P0 | `quant-strategy-backtest-surface` | Run and inspect a strategy backtest from the editor | open |  |
-| P0 | `quant-walkforward-user-strategies` | Walk-forward validation of any strategy | open |  |
+| P0 | `quant-equity-drawdown-chart` | Equity curve with drawdown overlay | done | STRA / BTFW |
+| P0 | `quant-multi-series-equity-overlay` | Multi-series equity comparison | done | PERF |
+| P0 | `quant-purged-kfold-embargo` | Purged K-fold with embargo | done | STRA / BTFW |
+| P0 | `quant-strategy-backtest-surface` | Run and inspect a strategy backtest from the editor | done | STRA / BTFW |
+| P0 | `quant-walkforward-user-strategies` | Walk-forward validation of any strategy | done | STRA / BTFW |
 | P1 | `quant-alpha-arena-llm-competition` | LLM agent trading competition (paper by default) | open |  |
 | P1 | `quant-arena-leaderboard` | Per-agent leaderboard with defined metrics | open |  |
 | P1 | `quant-arima-forecast` | ARIMA fit and forecast | open |  |
-| P1 | `quant-benchmark-comparison` | Benchmark-relative statistics | open |  |
+| P1 | `quant-benchmark-comparison` | Benchmark-relative statistics | done | STRA / BTFW |
 | P1 | `quant-decomposition-anomaly` | STL seasonal decomposition and anomaly flags | open |  |
-| P1 | `quant-drawdown-episodes` | Drawdown episode table with peak, trough and recovery | open |  |
+| P1 | `quant-drawdown-episodes` | Drawdown episode table with peak, trough and recovery | done | STRA / BTFW |
 | P1 | `quant-evaluation-report-bundle` | Evaluation report bundle | open |  |
 | P1 | `quant-factor-exposure-regression` | OLS factor regression with coefficient table | open |  |
 | P1 | `quant-factor-ic-evaluation` | Information coefficient and ICIR | open |  |
 | P1 | `quant-factor-quantile-returns` | Factor quantile returns and spread | open |  |
 | P1 | `quant-forecast-model-zoo-scorecard` | Forecast model zoo and accuracy scorecard | open |  |
 | P1 | `quant-hrp-cvar-optimizer` | HRP and CVaR-minimising portfolio construction | open |  |
-| P1 | `quant-metrics-kpi-grid` | Full backtest KPI and tail-risk statistics | open |  |
-| P1 | `quant-monthly-returns-heatmap` | Monthly returns heatmap | open |  |
+| P1 | `quant-metrics-kpi-grid` | Full backtest KPI and tail-risk statistics | done | STRA / BTFW |
+| P1 | `quant-monthly-returns-heatmap` | Monthly returns heatmap | done | STRA / BTFW |
 | P1 | `quant-probabilistic-fan-chart` | Probabilistic forecast fan chart with quantile bands | open |  |
-| P1 | `quant-random-signal-null-baseline` | Random-signal null baselines | open |  |
-| P1 | `quant-rolling-metrics-chart` | Rolling risk and return metrics | open |  |
-| P1 | `quant-trade-ledger-export` | Trade ledger with full CSV and JSON export | open |  |
+| P1 | `quant-random-signal-null-baseline` | Random-signal null baselines | done | STRA / BTFW |
+| P1 | `quant-rolling-metrics-chart` | Rolling risk and return metrics | done | STRA / BTFW |
+| P1 | `quant-trade-ledger-export` | Trade ledger with full CSV and JSON export | done | STRA / BTFW |
 | P1 | `quant-var-monte-carlo` | Monte Carlo VaR beside parametric, historical and CVaR | open |  |
 | P2 | `quant-approval-queue-kill-switch` | Approval queue and kill switch for agents | open |  |
 | P2 | `quant-cfa-analyses-sampling` | CFA-style quant analyses and sample-size calculator | open |  |
@@ -491,13 +491,13 @@ Priorities: P0 charting/visual core · P1 user-facing visuals & analytics · P2 
 | P3 | `tools-report-undo-preview` | Undo and redo in the report canvas and Ctrl+P print preview | open |  |
 | P3 | `tools-sheet-find-undo-stats` | Find text, undo and redo labelled by action, and a selection status bar (SUM, AVG, COUNT) | open |  |
 
-## Settings, data sources, shell (23; done 0)
+## Settings, data sources, shell (23; done 1)
 
 | Pri | Item | Fincept feature | Status | Where in showMe |
 |---|---|---|---|---|
 | P1 | `shell.api-key-credentials` | Per-provider API key entry with masking and stored-key status | open |  |
 | P1 | `shell.table-filter-columns` | Row filter and column visibility on live tables | open |  |
-| P1 | `shell.world-map-widget` | Interactive world map widget with country shading and point markers | open |  |
+| P1 | `shell.world-map-widget` | Interactive world map widget with country shading and point markers | done | viz kit WorldMap — Natural Earth choropleth + clustered markers; mounted by GEO, NSIG, SOVR |
 | P2 | `shell.asset-type-search` | Asset-type slash search: limit symbol search to stock, crypto, forex and others | open |  |
 | P2 | `shell.connection-tester` | Per-connection test with TCP reachability and provider probe | open |  |
 | P2 | `shell.connector-catalogue` | Data connector catalogue with about 100 connectors in 10 categories | open |  |
