@@ -79,6 +79,7 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
         mis,
         portfolio,
         portfolio_aggregate,
+        portfolio_store,
         proxy,
         quote,
         scanner,
@@ -108,6 +109,7 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
     mis.register(app, deps)
     portfolio.register(app, deps)
     portfolio_aggregate.register(app, deps)
+    portfolio_store.register(app, deps)
     broker.register(app, deps)
     exchange.register(app, deps)
     instant.register(app, deps)

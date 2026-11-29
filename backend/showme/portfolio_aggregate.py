@@ -423,3 +423,14 @@ async def aggregate(
         "groups": sorted(groups, key=lambda g: (g["exchange_id"], g["account_label"])),
         "totals": totals,
     }
+
+
+def fx_convertible(currency: str) -> bool:
+    """True when showMe has a USD conversion path for ``currency``.
+
+    A stable-USD token, USD itself, or a currency with a mapped yfinance pair
+    (``_YFINANCE_USD_TICKERS``). Used by the named-portfolio import preview to
+    flag rows that would stay unconverted in base-currency totals.
+    """
+    code = str(currency or "").strip().upper()
+    return code in _STABLE_TO_USD or code in _YFINANCE_USD_TICKERS

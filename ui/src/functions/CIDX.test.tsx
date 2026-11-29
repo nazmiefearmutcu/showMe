@@ -7,7 +7,7 @@
  * called with; the canvas chart is stubbed to a placeholder.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { CidxReport } from "./CIDX-model";
 
 const mockFn = vi.hoisted(() => ({
@@ -41,6 +41,47 @@ vi.mock("@/viz", async (importOriginal) => {
     ),
   };
 });
+
+const savedMock = vi.hoisted(() => ({
+  defs: [] as Record<string, unknown>[],
+  posts: [] as { path: string; body: Record<string, unknown> }[],
+}));
+
+vi.mock("@/lib/sidecar", () => ({
+  sidecarFetch: async (path: string, init?: RequestInit) => {
+    if (init?.method === "POST") {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      savedMock.posts.push({ path, body });
+      const def = {
+        id: "def-1",
+        name: body.name,
+        symbols: String(body.symbols).split(",").map((s) => s.trim()),
+        method: body.method,
+        rebalance: body.rebalance,
+        benchmark: body.benchmark,
+        cap: body.cap,
+        fundamentals: null,
+        created: 1,
+        updated: 1,
+      };
+      savedMock.defs = [def];
+      return { definition: def };
+    }
+    return { definitions: savedMock.defs };
+  },
+}));
+
+vi.mock("@/lib/functions", () => ({
+  runFunction: async () => ({
+    data: {
+      status: "ok",
+      as_of: "2026-11-01",
+      level: [{ date: "2023-01-02", value: 100 }, { date: "2023-01-03", value: 110 }],
+      benchmark_level: null,
+      metrics: { total_return: 0.1, benchmark_total_return: 0.05 },
+    },
+  }),
+}));
 
 import { CIDXPane } from "./CIDX";
 
@@ -217,5 +258,67 @@ describe("CIDXPane", () => {
     setFn("loading");
     render(<CIDXPane code="CIDX" />);
     expect(screen.queryByTestId("cidx-level-chart")).toBeNull();
+  });
+});
+
+describe("CIDXPane saved indexes", () => {
+  beforeEach(() => {
+    savedMock.defs = [];
+    savedMock.posts = [];
+    window.localStorage.clear();
+    setFn("ok", report());
+  });
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("saves the current form and loads it back into the controls", async () => {
+    render(<CIDXPane code="CIDX" />);
+    fireEvent.change(screen.getByLabelText("Weighting method"), {
+      target: { value: "inverse_vol" },
+    });
+    fireEvent.click(screen.getByRole("tab", { name: "Saved" }));
+    fireEvent.change(screen.getByLabelText("Saved index name"), {
+      target: { value: "Vol tilt" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save index" }));
+    await waitFor(() => expect(savedMock.posts).toHaveLength(1));
+    expect(savedMock.posts[0]?.body).toMatchObject({
+      name: "Vol tilt",
+      method: "inverse_vol",
+      benchmark: "SPY",
+    });
+
+    fireEvent.change(screen.getByLabelText("Weighting method"), {
+      target: { value: "equal" },
+    });
+    fireEvent.click(screen.getByRole("tab", { name: "Saved" }));
+    await waitFor(() => expect(screen.getByText("Vol tilt")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Load Vol tilt" }));
+    expect((screen.getByLabelText("Weighting method") as HTMLSelectElement).value).toBe(
+      "inverse_vol",
+    );
+  });
+
+  it("tracks a saved index against its benchmark with the excess return", async () => {
+    savedMock.defs = [
+      {
+        id: "def-9",
+        name: "Core",
+        symbols: ["AAPL", "MSFT"],
+        method: "equal",
+        rebalance: "quarterly",
+        benchmark: "SPY",
+        cap: 0.1,
+        fundamentals: null,
+        created: 1,
+        updated: 1,
+      },
+    ];
+    render(<CIDXPane code="CIDX" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Saved" }));
+    await waitFor(() => expect(screen.getByText("Core")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("As of 2026-11-01")).toBeTruthy());
+    expect(screen.getByText("+5.00%")).toBeTruthy();
   });
 });
