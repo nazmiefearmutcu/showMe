@@ -364,6 +364,31 @@ function openTab(name: string) {
 }
 
 describe("DEXP pane", () => {
+  it("adds the series another pane queued for the explorer, once, and clears the hand-off", async () => {
+    window.sessionStorage.setItem(
+      "showme.dexp-handoff",
+      JSON.stringify({ provider: "fred", seriesId: "DFF", label: "Effective federal funds rate", unit: "%" }),
+    );
+    render(<DEXP code="DEXP" />);
+    await waitFor(() => expect(screen.getByTestId("dexp-chart")).toBeInTheDocument());
+    expect(screen.getByTestId("dexp-chart")).toHaveAttribute("data-count", "1");
+    expect(
+      fetchCalls().some((p) => p.provider === "fred" && p.series_id === "DFF"),
+    ).toBe(true);
+    expect(window.sessionStorage.getItem("showme.dexp-handoff")).toBeNull();
+  });
+
+  it("takes a hand-off queued while the explorer is already open", async () => {
+    render(<DEXP code="DEXP" />);
+    expect(screen.queryByTestId("dexp-chart")).toBeNull();
+    const { queueExplorerSeries } = await import("@/lib/explorer-handoff");
+    act(() => {
+      queueExplorerSeries({ provider: "fred", seriesId: "DFF", label: "Effective federal funds rate", unit: "%" });
+    });
+    await waitFor(() => expect(screen.getByTestId("dexp-chart")).toHaveAttribute("data-count", "1"));
+    expect(window.sessionStorage.getItem("showme.dexp-handoff")).toBeNull();
+  });
+
   it("adds a preset, draws the chart and shows cards with gaps as dashes", async () => {
     render(<DEXP code="DEXP" />);
     openTab("Presets");

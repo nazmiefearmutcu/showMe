@@ -25,6 +25,7 @@ import {
 } from "@/design-system";
 import { downloadCsv, fileSlug, TimeSeriesChart } from "@/viz";
 import { useFunction } from "@/lib/useFunction";
+import { openFunctionTarget } from "@/lib/palette-actions";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
@@ -46,14 +47,20 @@ import {
   toggleOverlayId,
 } from "./series-overlays";
 
+// The Fed H.15 rates (DFF, DGS2, DGS5, DGS10, DGS30) are keyless FRED series; DFF is the
+// policy rate and links to the WIRP meeting-probability pane.
 const SERIES = [
   { value: "CPIAUCSL", label: "CPI" },
   { value: "GDPC1", label: "GDP" },
   { value: "UNRATE", label: "UNRATE" },
-  { value: "DGS10", label: "10Y" },
+  { value: "DFF", label: "FFR" },
   { value: "DGS2", label: "2Y" },
+  { value: "DGS5", label: "5Y" },
+  { value: "DGS10", label: "10Y" },
+  { value: "DGS30", label: "30Y" },
 ] as const;
 const SERIES_IDS = SERIES.map((s) => s.value);
+const POLICY_RATE_SERIES = "DFF";
 
 // `compare_with` is the backend's exact param (ecst.py:33). "off" = no
 // compare series sent; every other value is a FRED series id.
@@ -173,6 +180,9 @@ interface EcstPayload {
   vintage_applied?: boolean;
   // Observations the provider returned before the backend's row limit cut them.
   observations_total?: number;
+  // Seasonal-adjustment status of the published series, and the release that publishes it.
+  seasonal_adjustment?: string;
+  release?: string | null;
 }
 
 export function ECSTPane({ code }: FunctionPaneProps) {
@@ -283,6 +293,9 @@ export function ECSTPane({ code }: FunctionPaneProps) {
 
   const unit = payload.unit ?? rows[0]?.unit ?? "";
   const frequency = payload.frequency ?? rows[0]?.frequency ?? "—";
+  // Seasonal-adjustment label on the chart: the status the backend took from the FRED
+  // title or the catalogue, never assumed by the pane.
+  const seasonalLabel = `seasonal adjustment: ${payload.seasonal_adjustment ?? "not stated"}`;
   const seriesName = payload.series_name ?? seriesId;
   const sourceMode = payload.source_mode ?? data?.sources?.[0] ?? "—";
   const compareName = payload.compare_series_name ?? null;
@@ -357,6 +370,7 @@ export function ECSTPane({ code }: FunctionPaneProps) {
   if (observationsTotal > sortedRows.length) {
     noteParts.push(`showing the latest ${sortedRows.length} of ${observationsTotal} observations`);
   }
+  if (payload.release) noteParts.push(`release: ${payload.release}`);
   if (compareMode === "macro_series_baseline") noteParts.push("compare: labelled baseline (not live)");
   if (compareMode === "provider_unavailable") noteParts.push("compare series unavailable: overlay omitted");
   for (const c of unavailableOverlays) {
@@ -609,7 +623,7 @@ export function ECSTPane({ code }: FunctionPaneProps) {
                 bands={bands}
                 title={seriesName}
                 subtitle={
-                  `${sortedRows.length} observations · unit ${unit || "not stated"} · ${frequency}` +
+                  `${sortedRows.length} observations · unit ${unit || "not stated"} · ${frequency} · ${seasonalLabel}` +
                   (lastRecessionLabel
                     ? lastRecessionLabel.trough
                       ? ` · Last peak: ${lastRecessionLabel.peak} · Last trough: ${lastRecessionLabel.trough}`
@@ -630,14 +644,27 @@ export function ECSTPane({ code }: FunctionPaneProps) {
                 <span style={chartHintStyle}>
                   {sortedRows.length} observations · sort any column · as of {provenance.asOf ?? "—"}
                 </span>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={exportCsv}
-                  disabled={sortedRows.length === 0}
-                >
-                  Export CSV
-                </button>
+                <span style={toolbarActionsStyle}>
+                  {seriesId === POLICY_RATE_SERIES ? (
+                    <button
+                      type="button"
+                      className="btn"
+                      data-testid="ecst-wirp-link"
+                      onClick={() => openFunctionTarget("WIRP")}
+                      title="Open the WIRP pane: FedWatch meeting probabilities for the policy rate"
+                    >
+                      Meeting probabilities (WIRP)
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={exportCsv}
+                    disabled={sortedRows.length === 0}
+                  >
+                    Export CSV
+                  </button>
+                </span>
               </div>
               <DataGrid
                 columns={COLS}
@@ -779,6 +806,13 @@ const kpiGridStyle: CSSProperties = {
   display: "grid",
   gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
   gap: 10,
+};
+
+const toolbarActionsStyle: CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 8,
+  flexWrap: "wrap",
 };
 
 const tableToolbarStyle: CSSProperties = {

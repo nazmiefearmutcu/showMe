@@ -456,6 +456,7 @@
         "dbn_provider",
         "filters",
         "mode",
+        "preset",
         "provider",
         "query",
         "series_id"
@@ -463,7 +464,8 @@
       "conditional": [],
       "dynamic": false,
       "files": [
-        "ui/src/functions/DEXP.tsx"
+        "ui/src/functions/DEXP.tsx",
+        "ui/src/functions/commodity-spot.tsx"
       ]
     },
     "DINE": {
@@ -510,7 +512,8 @@
     },
     "ECFC": {
       "keys": [
-        "country"
+        "country",
+        "view"
       ],
       "conditional": [],
       "dynamic": false,
@@ -2165,7 +2168,11 @@
       "why": "params expression not resolvable (CallExpression)"
     },
     {
-      "where": "ui/src/functions/commodity-spot.tsx:128",
+      "where": "ui/src/functions/commodity-spot.tsx:164",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/functions/commodity-spot.tsx:177",
       "why": "code not resolvable to a registry entry"
     },
     {

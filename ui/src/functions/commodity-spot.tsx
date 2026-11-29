@@ -23,9 +23,18 @@ import {
   StatCard,
   StatusDivider,
   StatusSection,
+  Tabs,
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
 import { defaultSymbolForFunction } from "@/lib/symbols";
+import {
+  EIA_SERIES_IDS,
+  GasBasisView,
+  GasEiaView,
+  type EiaSeriesId,
+  type GasBasisPayload,
+  type GasEiaPayload,
+} from "./commodity-gas-views";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
@@ -95,6 +104,15 @@ const RANGE_OPTIONS = [
 type RangeId = (typeof RANGE_OPTIONS)[number]["value"];
 const RANGE_IDS = RANGE_OPTIONS.map((o) => o.value);
 
+/** BGAS and NGAS views: the spot quote, the NG=F versus Henry Hub basis, and the EIA browser. */
+type GasTab = "spot" | "basis" | "eia";
+const GAS_TAB_IDS: readonly GasTab[] = ["spot", "basis", "eia"];
+const GAS_TABS: { id: GasTab; label: string }[] = [
+  { id: "spot", label: "Spot" },
+  { id: "basis", label: "Basis" },
+  { id: "eia", label: "EIA" },
+];
+
 const CHART_W = 620;
 const CHART_H = 150;
 const PAD = { top: 10, right: 12, bottom: 20, left: 44 };
@@ -125,6 +143,37 @@ export function CommoditySpotPane({ code, symbol, title }: CommoditySpotPaneProp
     code.toUpperCase() === "NGAS" &&
     !!effectiveSymbol &&
     effectiveSymbol.trim().toUpperCase() !== "NG=F";
+
+  // BGAS and NGAS add two views: the NG=F versus Henry Hub spot basis (needs EIA_API_KEY)
+  // and the EIA series browser (DEXP presets). Their queries run only on their own tab.
+  const [gasTab, setGasTab] = usePersistentOption<GasTab>(
+    `showme.${code.toLowerCase()}.tab`,
+    GAS_TAB_IDS,
+    "spot",
+  );
+  const [eiaSeries, setEiaSeries] = usePersistentOption<EiaSeriesId>(
+    `showme.${code.toLowerCase()}.eia`,
+    EIA_SERIES_IDS,
+    "eia-henry-hub",
+  );
+  // The basis is always NG=F minus Henry Hub spot, so it is offered only when the pane's
+  // contract is NG=F. Any other contract keeps its explicit state instead of a basis that
+  // would be labelled with the wrong contract.
+  const basisContractServed =
+    !!effectiveSymbol && effectiveSymbol.trim().toUpperCase() === "NG=F";
+  const basisQuery = useFunction<GasBasisPayload>({
+    code,
+    symbol: effectiveSymbol,
+    params: { view: "basis", range, live: true },
+    enabled:
+      isRangeWindow && gasTab === "basis" && basisContractServed && !unservedContract,
+  });
+  const eiaQuery = useFunction<GasEiaPayload>({
+    code: "DEXP",
+    params: { mode: "fetch", preset: eiaSeries, date_range: "5Y" },
+    enabled: isRangeWindow && gasTab === "eia",
+  });
+
   const { state, data, error, refetch } = useFunction<SpotData>({
     code,
     symbol: effectiveSymbol,
@@ -340,6 +389,36 @@ export function CommoditySpotPane({ code, symbol, title }: CommoditySpotPaneProp
     </div>
   );
 
+  // Views other than Spot replace the spot body only when a contract is served; an
+  // unserved or missing contract keeps its explicit state.
+  const gasBody =
+    !isRangeWindow || unservedContract || !effectiveSymbol
+      ? body
+      : gasTab === "basis" && !basisContractServed
+        ? body
+      : gasTab === "basis"
+        ? (
+          <GasBasisView
+            code={code}
+            state={basisQuery.state}
+            payload={basisQuery.data?.data}
+            error={basisQuery.error}
+            refetch={basisQuery.refetch}
+          />
+        )
+        : gasTab === "eia"
+          ? (
+            <GasEiaView
+              seriesId={eiaSeries}
+              onSeriesChange={setEiaSeries}
+              state={eiaQuery.state}
+              payload={eiaQuery.data?.data}
+              error={eiaQuery.error}
+              refetch={eiaQuery.refetch}
+            />
+          )
+          : body;
+
   return (
     <div className="u-pane-host">
       <Pane>
@@ -389,7 +468,18 @@ export function CommoditySpotPane({ code, symbol, title }: CommoditySpotPaneProp
             </FunctionControlGroup>
           }
         />
-        <PaneBody>{body}</PaneBody>
+        <PaneBody>
+          {isRangeWindow ? (
+            <Tabs
+              items={GAS_TABS}
+              active={gasTab}
+              onChange={(id) => setGasTab(id as GasTab)}
+              variant="segmented"
+              ariaLabel={`${code} views`}
+            />
+          ) : null}
+          {gasBody}
+        </PaneBody>
         <PaneFooter>
           <StatusSection
             label="sources"

@@ -54,10 +54,11 @@ def ecst() -> FunctionManifest:
                 control=ControlKind.TEXT,
                 required=True,
                 description=(
-                    "FRED series id (e.g. CPIAUCSL, GDPC1, UNRATE, DGS10, DGS2). With "
+                    "FRED series id (e.g. CPIAUCSL, GDPC1, UNRATE, DFF, DGS2, DGS5, DGS10, "
+                    "DGS30). DFF, DGS2, DGS5, DGS10 and DGS30 are Fed H.15 rates. With "
                     "source=dbnomics the id is PROVIDER/DATASET/SERIES (db.nomics.world)."
                 ),
-                options=["CPIAUCSL", "GDPC1", "UNRATE", "DGS10", "DGS2"],
+                options=["CPIAUCSL", "GDPC1", "UNRATE", "DFF", "DGS2", "DGS5", "DGS10", "DGS30"],
             ),
             InputSpec(
                 name="source",

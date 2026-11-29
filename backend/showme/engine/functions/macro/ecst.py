@@ -25,12 +25,46 @@ from showme.engine.functions.macro.ecst_overlays import (
 )
 
 
+# Each entry: label, unit, native frequency, the seasonal-adjustment status of the
+# published series (used when the FRED title does not state it) and, for the Federal
+# Reserve H.15 rates, the release that publishes them. Daily market rates carry no
+# seasonal adjustment, so they say "not applicable" rather than a guessed flag.
+_H15 = "Federal Reserve H.15"
+_NOT_APPLICABLE = "not applicable"
 _SERIES_CATALOG: dict[str, dict[str, str]] = {
-    "CPIAUCSL": {"label": "US CPI all urban consumers", "unit": "index", "frequency": "monthly"},
-    "GDPC1": {"label": "US real GDP", "unit": "billions chained USD", "frequency": "quarterly"},
-    "UNRATE": {"label": "US unemployment rate", "unit": "%", "frequency": "monthly"},
-    "DGS10": {"label": "US 10Y Treasury yield", "unit": "%", "frequency": "daily"},
-    "DGS2": {"label": "US 2Y Treasury yield", "unit": "%", "frequency": "daily"},
+    "CPIAUCSL": {
+        "label": "US CPI all urban consumers", "unit": "index", "frequency": "monthly",
+        "seasonal_adjustment": "seasonally adjusted", "release": "",
+    },
+    "GDPC1": {
+        "label": "US real GDP", "unit": "billions chained USD", "frequency": "quarterly",
+        "seasonal_adjustment": "seasonally adjusted", "release": "",
+    },
+    "UNRATE": {
+        "label": "US unemployment rate", "unit": "%", "frequency": "monthly",
+        "seasonal_adjustment": "seasonally adjusted", "release": "",
+    },
+    # Fed H.15 selected interest rates (FRED mirrors the release).
+    "DFF": {
+        "label": "US effective federal funds rate", "unit": "%", "frequency": "daily",
+        "seasonal_adjustment": _NOT_APPLICABLE, "release": _H15,
+    },
+    "DGS2": {
+        "label": "US 2Y Treasury yield", "unit": "%", "frequency": "daily",
+        "seasonal_adjustment": _NOT_APPLICABLE, "release": _H15,
+    },
+    "DGS5": {
+        "label": "US 5Y Treasury yield", "unit": "%", "frequency": "daily",
+        "seasonal_adjustment": _NOT_APPLICABLE, "release": _H15,
+    },
+    "DGS10": {
+        "label": "US 10Y Treasury yield", "unit": "%", "frequency": "daily",
+        "seasonal_adjustment": _NOT_APPLICABLE, "release": _H15,
+    },
+    "DGS30": {
+        "label": "US 30Y Treasury yield", "unit": "%", "frequency": "daily",
+        "seasonal_adjustment": _NOT_APPLICABLE, "release": _H15,
+    },
 }
 
 _WINDOW_RE = re.compile(r"^\s*(\d+)\s*([DMY])\s*$", re.IGNORECASE)
@@ -552,6 +586,10 @@ class ECSTFunction(BaseFunction):
             "series_name": label,
             "unit": unit,
             "frequency": frequency,
+            # Labels for the chart: whether FRED adjusts the series for seasonality, and
+            # the release that publishes it (Fed H.15 rates; empty otherwise).
+            "seasonal_adjustment": _seasonal_adjustment(series_info.get("title"), catalog),
+            "release": catalog.get("release") or None,
             "transform": transform,
             "status": (
                 "ok" if main_in_window
@@ -825,7 +863,30 @@ async def _fetch_comparison(
 
 
 def _series_meta(series_id: str) -> dict[str, str]:
-    return _SERIES_CATALOG.get(series_id, {"label": series_id, "unit": "value", "frequency": "unknown"})
+    return _SERIES_CATALOG.get(
+        series_id,
+        {
+            "label": series_id,
+            "unit": "value",
+            "frequency": "unknown",
+            "seasonal_adjustment": "not stated",
+            "release": "",
+        },
+    )
+
+
+def _seasonal_adjustment(title: str | None, catalog: dict[str, str]) -> str:
+    """Seasonal-adjustment status: the FRED title when it states one, else the catalogue.
+
+    The keyless CSV carries no metadata, so the catalogue answers there. The title check
+    runs first because a "Not Seasonally Adjusted" title also contains "Seasonally Adjusted".
+    """
+    text = (title or "").lower()
+    if "not seasonally adjusted" in text:
+        return "not seasonally adjusted"
+    if "seasonally adjusted" in text:
+        return "seasonally adjusted"
+    return catalog.get("seasonal_adjustment") or "not stated"
 
 
 def _window_input_error(

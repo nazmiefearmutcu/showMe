@@ -56,6 +56,17 @@ def ecfc() -> FunctionManifest:
                 options=["USA", "EUR", "GBR", "TUR", "CHN", "JPN", "BRA", "IND"],
             ),
             InputSpec(
+                name="view",
+                label="View",
+                control=ControlKind.SELECT,
+                required=False,
+                description=(
+                    "imf: the IMF WEO forecast table (default). yield: implied yield move "
+                    "(bp) per maturity from the keyless US policy-futures ladder."
+                ),
+                options=["imf", "yield"],
+            ),
+            InputSpec(
                 name="indicators",
                 label="Indicators",
                 control=ControlKind.MULTISELECT,

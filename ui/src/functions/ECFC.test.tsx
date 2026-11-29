@@ -16,7 +16,7 @@
  * `useFunction` is mocked via mutable shared state.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 
 interface MockFnState {
   state: "idle" | "loading" | "ok" | "error" | "refreshing";
@@ -267,5 +267,194 @@ describe("ECFC pane — live payload", () => {
       .getByText("Inflation")
       .closest(".stat-card");
     expect(inflation?.className).toContain("stat-card--neutral");
+  });
+});
+
+/* ── yield implied move (macro06) ──────────────────────────────────── */
+
+describe("ECFC yield implied move", () => {
+  afterEach(() => cleanup());
+
+  const YIELD_OK = {
+    status: "ok",
+    source: "SURF policy path: Yahoo ZQ and SR1 futures (keyless); implied rate = 100 minus price",
+    formula:
+      "implied move (bp) = (forecast yield - current yield) x 100. Current yield = the front policy-futures contract's implied rate.",
+    as_of: "2026-11-27T00:00:00",
+    base_maturity: "ZQ Dec 2026",
+    reason: null,
+    rows: [
+      {
+        country: "USA",
+        maturity: "ZQ Dec 2026",
+        current_yield: 4.3,
+        forecast_yield: 4.3,
+        implied_move_bp: 0,
+        status: "ok",
+        reason: null,
+      },
+      {
+        country: "USA",
+        maturity: "ZQ Mar 2027",
+        current_yield: 4.3,
+        forecast_yield: 4.05,
+        implied_move_bp: -25,
+        status: "ok",
+        reason: null,
+      },
+      {
+        country: "USA",
+        maturity: "ZQ Jun 2027",
+        current_yield: 4.3,
+        forecast_yield: 3.8,
+        implied_move_bp: -50,
+        status: "ok",
+        reason: null,
+      },
+    ],
+  };
+
+  it("shows current, forecast and the bp move per maturity, with the formula", () => {
+    setMockFn({
+      state: "ok",
+      data: {
+        data: { rows: ROWS, cards: [], yield_forecast: YIELD_OK },
+        sources: ["imf"],
+      },
+    });
+    render(<ECFCPane code="ECFC" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Yield implied move" }));
+    const panel = screen.getByTestId("ecfc-yield-panel");
+    expect(within(panel).getByText(/x 100/)).toBeTruthy();
+    expect(within(panel).getByRole("table", { name: "ECFC yield implied move" })).toBeTruthy();
+    // Forecast minus current: 4.05 - 4.30 = -0.25 = -25.00 bp; 3.80 - 4.30 = -50.00 bp.
+    expect(within(panel).getByText("-25.00 bp")).toBeTruthy();
+    expect(within(panel).getByText("-50.00 bp")).toBeTruthy();
+    expect(within(panel).getByText("ZQ Mar 2027")).toBeTruthy();
+  });
+
+  it("says the yields are futures-implied, not an economic forecast", () => {
+    setMockFn({
+      state: "ok",
+      data: {
+        data: { rows: ROWS, cards: [], yield_forecast: YIELD_OK },
+        sources: ["imf"],
+      },
+    });
+    render(<ECFCPane code="ECFC" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Yield implied move" }));
+    const panel = screen.getByTestId("ecfc-yield-panel");
+    expect(within(panel).getByTestId("ecfc-yield-caveat").textContent).toMatch(/market-implied/);
+    expect(within(panel).getByText("Futures-implied yield")).toBeTruthy();
+  });
+
+  it("names the paid Trading Economics key for a non-US country and shows no estimate", () => {
+    setMockFn({
+      state: "ok",
+      data: {
+        data: {
+          rows: [],
+          cards: [],
+          yield_forecast: {
+            status: "no_forecast_source",
+            source: null,
+            formula: YIELD_OK.formula,
+            reason: "Set TRADINGECONOMICS_API_KEY (a paid Trading Economics key) to enable one.",
+            forecast_sources: [
+              {
+                source: "trading_economics",
+                configured: false,
+                state: "key_missing",
+                needs: "TRADINGECONOMICS_API_KEY",
+                reason: "Set TRADINGECONOMICS_API_KEY (a paid Trading Economics key) to enable one.",
+              },
+            ],
+            rows: [
+              {
+                country: "GBR",
+                maturity: null,
+                current_yield: null,
+                forecast_yield: null,
+                implied_move_bp: null,
+                status: "no_forecast_source",
+                reason: "No keyless yield-forecast source.",
+              },
+            ],
+          },
+        },
+        sources: ["none"],
+      },
+    });
+    render(<ECFCPane code="ECFC" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Yield implied move" }));
+    const panel = screen.getByTestId("ecfc-yield-panel");
+    const note = within(panel).getByTestId("ecfc-forecast-source");
+    expect(note.getAttribute("data-state")).toBe("key_missing");
+    expect(note.textContent).toContain("TRADINGECONOMICS_API_KEY");
+    expect(within(panel).queryByText(/bp$/)).toBeNull();
+  });
+
+  it("renders a non-US country as 'no forecast source' rather than an estimate", () => {
+    setMockFn({
+      state: "ok",
+      data: {
+        data: {
+          rows: [],
+          cards: [],
+          yield_forecast: {
+            status: "no_forecast_source",
+            source: null,
+            formula: YIELD_OK.formula,
+            as_of: null,
+            base_maturity: null,
+            reason: "no keyless yield-forecast source for this country",
+            rows: [
+              {
+                country: "GBR",
+                maturity: null,
+                current_yield: null,
+                forecast_yield: null,
+                implied_move_bp: null,
+                status: "no_forecast_source",
+                reason: "No keyless yield-forecast source for this country.",
+              },
+            ],
+          },
+        },
+        sources: ["none"],
+      },
+    });
+    render(<ECFCPane code="ECFC" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Yield implied move" }));
+    const panel = screen.getByTestId("ecfc-yield-panel");
+    expect(within(panel).getByText("no forecast source")).toBeTruthy();
+    expect(within(panel).queryByText(/bp$/)).toBeNull();
+  });
+
+  it("shows an explicit empty state when the backend has no ladder rows", () => {
+    setMockFn({
+      state: "ok",
+      data: {
+        data: {
+          rows: [],
+          cards: [],
+          yield_forecast: {
+            status: "provider_unavailable",
+            source: "SURF policy path",
+            formula: YIELD_OK.formula,
+            as_of: null,
+            base_maturity: null,
+            reason: "no policy futures settlements were returned",
+            rows: [],
+          },
+        },
+        sources: ["imf"],
+      },
+    });
+    render(<ECFCPane code="ECFC" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Yield implied move" }));
+    const panel = screen.getByTestId("ecfc-yield-panel");
+    expect(within(panel).getByText("Yield forecast unavailable")).toBeTruthy();
+    expect(within(panel).getByText("no policy futures settlements were returned")).toBeTruthy();
   });
 });
