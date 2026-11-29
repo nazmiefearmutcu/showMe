@@ -21,7 +21,7 @@ import { BarChart, type BarSeries, TimeSeriesChart, type TsSeries } from "@/viz"
 import { useFunction } from "@/lib/useFunction";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "../function-controls";
 import { GoalHandoffBanner } from "./GoalHandoffBanner";
-import { usePersistentNumber, usePersistentOption } from "../function-control-state";
+import { usePersistentNumber, usePersistentOption, usePersistentString } from "../function-control-state";
 import type { FunctionPaneProps } from "../registry-types";
 import {
   asRecord,
@@ -66,6 +66,7 @@ type OptimizerModeKey =
   | "inverse_vol"
   | "max_diversification"
   | "equal_weight"
+  | "min_tracking_error"
   | "cvar";
 
 const MODE_DEFS: Array<{ key: OptimizerModeKey; label: string }> = [
@@ -76,6 +77,7 @@ const MODE_DEFS: Array<{ key: OptimizerModeKey; label: string }> = [
   { key: "inverse_vol", label: "Inv Vol" },
   { key: "max_diversification", label: "Max Div" },
   { key: "equal_weight", label: "Equal" },
+  { key: "min_tracking_error", label: "Min TE" },
   { key: "cvar", label: "Min CVaR" },
 ];
 
@@ -85,6 +87,7 @@ const METHODS_SECTIONS: OptimizerModeKey[] = [
   "inverse_vol",
   "max_diversification",
   "equal_weight",
+  "min_tracking_error",
   "cvar",
 ];
 const ALLOCATION_SECTION_OPTIONS = METHODS_SECTIONS.map((key) => ({
@@ -93,15 +96,18 @@ const ALLOCATION_SECTION_OPTIONS = METHODS_SECTIONS.map((key) => ({
 }));
 
 /** Covariance estimators the METHODS run applies (backend `risk_model`). */
-type CovModelKey = "sample_cov" | "ledoit_wolf";
+type CovModelKey = "sample_cov" | "ledoit_wolf" | "exp_cov";
 const COV_MODEL_OPTIONS: Array<{ value: CovModelKey; label: string }> = [
   { value: "sample_cov", label: "Sample" },
   { value: "ledoit_wolf", label: "Ledoit-Wolf" },
+  { value: "exp_cov", label: "Exp-weighted" },
 ];
 const COV_MODEL_NOTE: Record<string, string> = {
   sample_cov: "sample covariance",
   ledoit_wolf: "Ledoit-Wolf shrinkage",
+  exp_cov: "exponentially weighted covariance (63-day half-life)",
 };
+const DEFAULT_BENCHMARK = "SPY";
 const WEIGHT_FORMAT = { multiplier: 100, suffix: "%", decimals: 1 } as const;
 
 interface BacktestStat {
@@ -140,8 +146,13 @@ export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
   // METHODS only: covariance estimator for the covariance-driven methods.
   const [covModel, setCovModel] = usePersistentOption<CovModelKey>(
     "showme.port_opt.cov_model",
-    ["sample_cov", "ledoit_wolf"],
+    ["sample_cov", "ledoit_wolf", "exp_cov"],
     "ledoit_wolf",
+  );
+  // METHODS only: benchmark whose daily closes define the min-tracking-error objective.
+  const [benchmarkInput, setBenchmarkInput] = usePersistentString(
+    "showme.port_opt.benchmark",
+    DEFAULT_BENCHMARK,
   );
 
   const symbols = useMemo(
@@ -166,10 +177,11 @@ export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
     return {
       ...base,
       risk_model: covModel,
+      benchmark: benchmarkInput.trim().toUpperCase() || DEFAULT_BENCHMARK,
       backtest: true,
       allocation: { capital: Math.max(1, capital), section: allocSection },
     };
-  }, [symbols, mode, live, riskFreePct, capital, allocSection, covModel]);
+  }, [symbols, mode, live, riskFreePct, capital, allocSection, covModel, benchmarkInput]);
   const { state, data, error, refetch } = useFunction<PortOptPayload>({ code, params });
   const payload = data?.data;
 
@@ -285,7 +297,9 @@ export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
   const covarianceModel =
     str(payload?.covariance_model) ?? str(asRecord(payload?.summary)?.covariance_model);
   const covarianceText = covarianceModel ? ` · ${COV_MODEL_NOTE[covarianceModel] ?? covarianceModel}` : "";
-  const modeSummaryMeta = `annualized${covarianceText} · as of ${asOfText ?? "—"}`;
+  const lookbackDays = num(asRecord(payload?.summary)?.lookback_calendar_days);
+  const lookbackText = lookbackDays != null ? ` · lookback ${lookbackDays} calendar days` : "";
+  const modeSummaryMeta = `ex-ante, annualized${covarianceText}${lookbackText} · as of ${asOfText ?? "—"}`;
 
   const warnings = data?.warnings ?? [];
   const status = str(payload?.status) ?? data?.status ?? "ok";
@@ -434,7 +448,7 @@ export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
         <PaneHeader
           code={code.toUpperCase()}
           title="Portfolio Optimizer"
-          subtitle="Frontier, max-Sharpe, min-vol, risk parity, HRP, inverse-vol, max-diversification and min-CVaR weights"
+          subtitle="Frontier, max-Sharpe, min-vol, risk parity, HRP, inverse-vol, max-diversification, min tracking error and min-CVaR weights"
           trailing={
             <FunctionControlGroup>
               <label className="portfolio-control-field portfolio-control-field--wide" htmlFor={`popt-${code}-universe`}>
@@ -480,6 +494,16 @@ export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
                     options={COV_MODEL_OPTIONS}
                     onChange={setCovModel}
                   />
+                  <label className="portfolio-control-field" htmlFor={`popt-${code}-benchmark`}>
+                    <span>TE vs</span>
+                    <input
+                      id={`popt-${code}-benchmark`}
+                      value={benchmarkInput}
+                      onChange={(event) => setBenchmarkInput(event.target.value.toUpperCase())}
+                      spellCheck={false}
+                      title="Benchmark for the min-tracking-error method (yfinance daily closes)"
+                    />
+                  </label>
                   <SegmentedControl
                     label="ALLOC"
                     value={allocSection}

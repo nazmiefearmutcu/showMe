@@ -22,18 +22,26 @@ from showme.engine.services.optimizer import (
 _DEFAULT_DAYS = 365 * 3
 _MODES = frozenset({
     "frontier", "all", "max_sharpe", "min_vol", "risk_parity",
-    "hrp", "inverse_vol", "max_diversification", "equal_weight", "cvar", "methods",
+    "hrp", "inverse_vol", "max_diversification", "equal_weight", "cvar",
+    "min_tracking_error", "methods",
 })
 # Methods added on top of the Markowitz family. ``methods`` runs all of them.
-_COV_METHOD_SECTIONS = ("hrp", "inverse_vol", "max_diversification", "equal_weight")
+_COV_METHOD_SECTIONS = (
+    "hrp", "inverse_vol", "max_diversification", "equal_weight", "min_tracking_error",
+)
 _METHODS_SECTIONS = (*_COV_METHOD_SECTIONS, "cvar")
-# Ledoit-Wolf shrinkage (risk_model) is applied only where a covariance matrix drives the result.
+# The covariance estimator (risk_model) is applied only where a covariance matrix drives the result.
 _LEDOIT_MODES = frozenset({*_COV_METHOD_SECTIONS, "methods"})
 _SECTION_ORDER = (
     "max_sharpe", "min_volatility", "risk_parity",
-    "hrp", "inverse_vol", "max_diversification", "equal_weight", "cvar",
+    "hrp", "inverse_vol", "max_diversification", "equal_weight", "min_tracking_error", "cvar",
 )
-_NEW_MODES_SET = frozenset({"hrp", "inverse_vol", "max_diversification", "equal_weight", "cvar", "methods"})
+_NEW_MODES_SET = frozenset({
+    "hrp", "inverse_vol", "max_diversification", "equal_weight", "cvar", "min_tracking_error", "methods",
+})
+# Shrinkage and weighting estimators the covariance-driven methods apply.
+_ESTIMATOR_MODELS = frozenset({"ledoit_wolf", "exp_cov"})
+_DEFAULT_BENCHMARK = "SPY"
 _BACKTEST_SECTIONS = _SECTION_ORDER
 # Manifest objective -> solver mode. Other manifest objectives are not solved here.
 _OBJECTIVE_MODES = {"max_sharpe": "max_sharpe", "min_volatility": "min_vol"}
@@ -118,8 +126,8 @@ class PortOptFunction(BaseFunction):
             unapplied.append("provider_mode")
 
         risk_model = str(params.get("risk_model") or "sample_cov").lower()
-        ledoit_applies = risk_model == "ledoit_wolf" and mode in _LEDOIT_MODES
-        if risk_model not in _APPLIED_RISK_MODELS and not ledoit_applies:
+        estimator_applies = risk_model in _ESTIMATOR_MODELS and mode in _LEDOIT_MODES
+        if risk_model not in _APPLIED_RISK_MODELS and not estimator_applies:
             unapplied.append("risk_model")
         try:
             cvar_alpha = float(params.get("cvar_alpha", 0.05))
@@ -321,8 +329,16 @@ class PortOptFunction(BaseFunction):
         if mode in _NEW_MODES_SET:
             cov_wanted = mode == "methods" or mode in _COV_METHOD_SECTIONS
             wanted = list(_METHODS_SECTIONS) if mode == "methods" else [mode]
+            benchmark_returns: pd.Series | None = None
+            benchmark_symbol = _benchmark_symbol(params.get("benchmark"))
+            if "min_tracking_error" in wanted:
+                benchmark_returns, benchmark_note = await _fetch_benchmark_returns(
+                    self.deps.yfinance, benchmark_symbol, days, float(params.get("quote_timeout", 8)),
+                )
+                if benchmark_note is not None:
+                    warnings.append(benchmark_note)
             if cov_wanted:
-                cov_model_requested = risk_model if ledoit_applies else "sample_cov"
+                cov_model_requested = risk_model if estimator_applies else "sample_cov"
                 daily_cov, cov_model, cov_notes = estimate_covariance(rets, cov_model_requested)
                 warnings.extend(cov_notes)
                 out["covariance_model"] = cov_model
@@ -345,6 +361,16 @@ class PortOptFunction(BaseFunction):
                     alloc = om.inverse_volatility_allocation(rets, cov_ann, rf)
                 elif name == "max_diversification":
                     alloc = om.max_diversification_allocation(rets, cov_ann, rf)
+                elif name == "min_tracking_error":
+                    if benchmark_returns is None:
+                        continue
+                    try:
+                        alloc = om.min_tracking_error_allocation(
+                            rets, benchmark_returns, cov_ann, rf, benchmark_symbol=benchmark_symbol,
+                        )
+                    except ValueError as exc:
+                        warnings.append(f"min_tracking_error was not computed: {exc}.")
+                        continue
                 else:
                     alloc = om.equal_weight_allocation(rets, cov_ann, rf)
                 section_payload: dict[str, Any] = {
@@ -359,6 +385,11 @@ class PortOptFunction(BaseFunction):
                 out[name] = section_payload
                 if alloc.converged is False:
                     warnings.append(f"{name} stopped before its tolerance; weights may be sub-optimal.")
+                if name == "min_tracking_error":
+                    warnings.append(
+                        f"min_tracking_error minimises ex-ante tracking error against {benchmark_symbol} "
+                        "daily returns (yfinance closes) over the same lookback; expected return is the sample mean."
+                    )
                 if name == "cvar":
                     warnings.append(
                         "cvar is an approximate projected-subgradient solver of Rockafellar-Uryasev "
@@ -433,6 +464,39 @@ class PortOptFunction(BaseFunction):
                                          # thing keeping the pill honest.
                                          "live": live and not fallback,
                                          "fallback": fallback})
+
+
+def _benchmark_symbol(raw: Any) -> str:
+    text = str(raw or "").strip().upper()
+    if text and len(text) <= 16 and all(ch.isalnum() or ch in ".^=-" for ch in text):
+        return text
+    return _DEFAULT_BENCHMARK
+
+
+async def _fetch_benchmark_returns(
+    provider: Any, symbol: str, days: int, timeout: float,
+) -> tuple[pd.Series | None, str | None]:
+    """Daily benchmark returns from yfinance closes, or (None, reason) when unavailable."""
+    if provider is None:
+        return None, f"min_tracking_error not computed: no yfinance adapter to price benchmark {symbol}."
+    try:
+        df = await asyncio.wait_for(
+            provider.fetch(DataRequest(
+                kind=DataKind.OHLCV,
+                instrument=Instrument(symbol=symbol, asset_class=AssetClass.EQUITY),
+                start=datetime.now(timezone.utc) - timedelta(days=days),
+                interval="1d",
+            )),
+            timeout=timeout,
+        )
+        series = close_to_daily_returns(df)
+    except Exception as exc:
+        # Name the failure: a dead feed and an unknown ticker are different things to the user.
+        detail = str(exc) or type(exc).__name__
+        return None, f"min_tracking_error not computed: yfinance could not price benchmark {symbol} ({detail})."
+    if series.empty:
+        return None, f"min_tracking_error not computed: no yfinance history for benchmark {symbol}."
+    return series, None
 
 
 def _backtest_section(rets: pd.DataFrame, out: dict[str, Any], params: dict[str, Any], rf: float) -> dict[str, Any]:

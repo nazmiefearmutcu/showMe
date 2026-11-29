@@ -1123,6 +1123,13 @@ def _function_usage(
             "inputs": ["headlines: list of headline strings from the visible feed"],
             "steps": ["Pass the visible headlines as headlines.", "Read rows: question (market), source (polymarket or manifold), yes_probability, volume.", "Read history for a selected market; null points are gaps, not zeros.", "If a source is down or empty, the panel names the source and reason; no market is invented for a headline without two shared distinctive words."],
         }
+    if upper == "PMEX":
+        return {
+            "purpose": "Compare the ledger's dated buys and sells, and the open book at its latest close, with a benchmark index: Kaplan-Schoar PME and direct alpha.",
+            "scope": "Ledger positions priced from yfinance daily closes. Price-only flows (no dividends or fees). Missing closes are reported as unpriced, never zero.",
+            "inputs": ["benchmark (index ticker, default SPY)", "account (optional account label)", "yfinance_timeout (seconds, 1 to 12, default 8)"],
+            "steps": ["Build dated contributions (buys) and distributions (sells) from the local ledger, optionally restricted to one account.", "Fetch benchmark daily closes through yfinance and value each flow at the close on or before its date.", "Value the open book at its latest close and compute the Kaplan-Schoar PME and the direct alpha.", "If cash flows are missing, timing is uncertain or a holding has no close, return the explicit warning and leave PME null."],
+        }
     if upper == "GEO":
         return {
             "purpose": "Geopolitical events on a world map: GDELT headlines by country, GDELT places with coordinates and optional ACLED conflict events, with country hotspots.",

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import {
   DataGrid,
   type DataGridColumn,
@@ -12,8 +12,11 @@ import {
   PaneHeader,
   Pill,
   Skeleton,
+  StatCard,
+  Tabs,
   type GridCsvColumn,
 } from "@/design-system";
+import { TimeSeriesChart } from "@/viz";
 import { useFunction } from "@/lib/useFunction";
 import { MAX_BACKTEST_HANDOFF_SYMBOLS, useBacktestHandoffStore } from "@/lib/backtest-handoff";
 import { navigate } from "@/lib/router";
@@ -24,10 +27,22 @@ import {
   formatCurrency,
   formatMissing,
   formatNumber,
+  formatNumberFixed,
   formatPercent,
   formatPrice,
 } from "@/lib/format";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
+import { usePersistentOption, usePersistentString } from "./function-control-state";
+import {
+  overviewSeries,
+  rollingSeries,
+  underwaterSeries,
+  ZERO_LINE,
+  type PnavDrawdown,
+  type PnavPeriod,
+  type PnavPoint,
+  type PnavReport,
+} from "./pnav-model";
 import type { FunctionPaneProps } from "./registry-types";
 import { StrsPriceBasis } from "./strs-basis";
 import { PcaScreePanel } from "./PcaScree";
@@ -1932,6 +1947,602 @@ function signToneClass(key: string, value: unknown): string | undefined {
   // not directional P&L — keep them neutral.
   if (/risk_contribution|component_pct|risk_contribution_pct/.test(k)) return undefined;
   return n < 0 ? "u-text-negative" : "u-text-positive";
+}
+
+/* ── Analytics hub ──────────────────────────────────────────────────
+ * One tab row over existing portfolio codes: Overview, Benchmark,
+ * Optimization, Rebased, Drawdowns and Rolling. The hub is a layout: the
+ * ledger NAV, TWR, drawdown and rolling series come from PNAV (one request),
+ * the Optimization tab reads PORT_OPT's METHODS run only while that tab is
+ * open, and no new calculation lives here. */
+
+type HubTabId = "overview" | "benchmark" | "optimization" | "rebased" | "drawdowns" | "rolling";
+const HUB_TABS: { id: HubTabId; label: string }[] = [
+  { id: "overview", label: "Overview" },
+  { id: "benchmark", label: "Benchmark" },
+  { id: "optimization", label: "Optimization" },
+  { id: "rebased", label: "Rebased" },
+  { id: "drawdowns", label: "Drawdowns" },
+  { id: "rolling", label: "Rolling" },
+];
+const HUB_TAB_IDS: HubTabId[] = HUB_TABS.map((tab) => tab.id);
+const HUB_DEFAULT_BENCHMARK = "SPY";
+const HUB_SOURCE = "local tax-lot ledger · yfinance daily closes";
+const HUB_OPT_SECTIONS = [
+  "max_sharpe",
+  "min_volatility",
+  "risk_parity",
+  "hrp",
+  "inverse_vol",
+  "max_diversification",
+  "equal_weight",
+  "min_tracking_error",
+  "cvar",
+] as const;
+const HUB_OPT_LABELS: Record<string, string> = {
+  max_sharpe: "Max Sharpe",
+  min_volatility: "Min vol",
+  risk_parity: "Risk parity",
+  hrp: "HRP",
+  inverse_vol: "Inverse vol",
+  max_diversification: "Max diversification",
+  equal_weight: "Equal weight",
+  min_tracking_error: "Min tracking error",
+  cvar: "Min CVaR",
+};
+
+interface HubOptPayload {
+  status?: string;
+  reason?: string;
+  covariance_model?: string;
+  summary?: Row;
+  [key: string]: unknown;
+}
+
+interface HubMethodRow {
+  key: string;
+  method: string;
+  ret: number | null;
+  vol: number | null;
+  sharpe: number | null;
+  te: number | null;
+}
+
+interface HubRelativeRow {
+  metric: string;
+  value: number | null;
+}
+
+function hubPct(value: number | null | undefined, signed = false): string {
+  if (value == null || !Number.isFinite(value)) return formatMissing;
+  return formatPercent(value, { fromFraction: true, digits: 2, signed });
+}
+
+function hubNum(value: number | null | undefined, digits = 2): string {
+  return value == null || !Number.isFinite(value) ? formatMissing : formatNumberFixed(value, digits);
+}
+
+function hubFinite(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function hubTone(value: number | null | undefined): string {
+  if (value == null || value === 0 || !Number.isFinite(value)) return "";
+  return value < 0 ? "u-text-negative" : "u-text-positive";
+}
+
+/** StatCard tone for a signed figure; a missing figure stays neutral, never coloured. */
+function hubStatTone(value: number | null | undefined): "positive" | "negative" | "neutral" {
+  if (value == null || value === 0 || !Number.isFinite(value)) return "neutral";
+  return value < 0 ? "negative" : "positive";
+}
+
+function hubRecord(value: unknown): Row | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  return value as Row;
+}
+
+function HubSectionHead({ title, meta }: { title: string; meta?: string }) {
+  return (
+    <header className="port-section-head">
+      <div>
+        <h3>{title}</h3>
+        {meta ? <span className="portfolio-analytics-muted">{meta}</span> : null}
+      </div>
+    </header>
+  );
+}
+
+const HUB_PERIOD_COLUMNS: DataGridColumn<PnavPeriod>[] = [
+  { key: "label", header: "Period", width: 120, render: (row) => row.label },
+  {
+    key: "portfolio",
+    header: "Portfolio",
+    width: 120,
+    align: "right",
+    numeric: true,
+    render: (row) => <span className="portfolio-analytics-num">{hubPct(row.portfolio, true)}</span>,
+  },
+  {
+    key: "benchmark",
+    header: "Benchmark",
+    width: 120,
+    align: "right",
+    numeric: true,
+    render: (row) => <span className="portfolio-analytics-num">{hubPct(row.benchmark, true)}</span>,
+  },
+  {
+    key: "excess",
+    header: "Excess",
+    width: 120,
+    align: "right",
+    numeric: true,
+    render: (row) => (
+      <span className={`portfolio-analytics-num ${hubTone(row.excess)}`}>{hubPct(row.excess, true)}</span>
+    ),
+  },
+];
+
+const HUB_DRAWDOWN_COLUMNS: DataGridColumn<PnavDrawdown>[] = [
+  { key: "peak", header: "Peak", width: 110, render: (row) => <span className="portfolio-analytics-num">{row.peak}</span> },
+  { key: "trough", header: "Trough", width: 110, render: (row) => <span className="portfolio-analytics-num">{row.trough}</span> },
+  {
+    key: "recovery",
+    header: "Recovered",
+    width: 110,
+    render: (row) => <span className="portfolio-analytics-num">{row.recovery ?? "open"}</span>,
+  },
+  {
+    key: "depth",
+    header: "Depth",
+    width: 100,
+    align: "right",
+    numeric: true,
+    render: (row) => <span className="portfolio-analytics-num u-text-negative">{hubPct(row.depth)}</span>,
+  },
+  {
+    key: "length",
+    header: "Length (days)",
+    width: 110,
+    align: "right",
+    numeric: true,
+    render: (row) => <span className="portfolio-analytics-num">{row.length_days}</span>,
+  },
+];
+
+const HUB_RELATIVE_COLUMNS: DataGridColumn<HubRelativeRow>[] = [
+  { key: "metric", header: "Metric", width: 240, render: (row) => row.metric },
+  {
+    key: "value",
+    header: "Value",
+    width: 140,
+    align: "right",
+    numeric: true,
+    render: (row) => <span className="portfolio-analytics-num">{hubNum(row.value, 3)}</span>,
+  },
+];
+
+const HUB_METHOD_COLUMNS: DataGridColumn<HubMethodRow>[] = [
+  { key: "method", header: "Method", width: 180, render: (row) => row.method },
+  {
+    key: "ret",
+    header: "Return (ex-ante)",
+    width: 140,
+    align: "right",
+    numeric: true,
+    render: (row) => <span className={`portfolio-analytics-num ${hubTone(row.ret)}`}>{hubPct(row.ret, true)}</span>,
+  },
+  {
+    key: "vol",
+    header: "Vol",
+    width: 110,
+    align: "right",
+    numeric: true,
+    render: (row) => <span className="portfolio-analytics-num">{hubPct(row.vol)}</span>,
+  },
+  {
+    key: "sharpe",
+    header: "Sharpe",
+    width: 100,
+    align: "right",
+    numeric: true,
+    render: (row) => <span className="portfolio-analytics-num">{hubNum(row.sharpe)}</span>,
+  },
+  {
+    key: "te",
+    header: "Tracking error",
+    width: 130,
+    align: "right",
+    numeric: true,
+    render: (row) => <span className="portfolio-analytics-num">{hubPct(row.te)}</span>,
+  },
+];
+
+export function PortfolioAnalyticsHubPane({ code }: FunctionPaneProps) {
+  const [benchmarkInput, setBenchmarkInput] = usePersistentString(
+    "portfolio.hub.benchmark",
+    HUB_DEFAULT_BENCHMARK,
+  );
+  const benchmark = benchmarkInput.trim().toUpperCase() || HUB_DEFAULT_BENCHMARK;
+  const [tab, setTab] = usePersistentOption<HubTabId>("portfolio.hub.tab", HUB_TAB_IDS, "overview");
+  const pnavParams = useMemo(() => ({ benchmark }), [benchmark]);
+  const pnav = useFunction<PnavReport>({ code: "PNAV", params: pnavParams });
+  const report = pnav.data?.data;
+  const points = useMemo(() => report?.series?.points ?? [], [report]);
+  const universe = useMemo(() => report?.ledger?.symbols ?? [], [report]);
+  const universeKey = universe.join(",");
+  const optParams = useMemo(
+    () => ({
+      symbols: universeKey ? universeKey.split(",") : [],
+      mode: "methods",
+      live: true,
+      days: 756,
+      risk_free: 0.04,
+      risk_model: "ledoit_wolf",
+      benchmark,
+    }),
+    [universeKey, benchmark],
+  );
+  const optEnabled = tab === "optimization" && universe.length >= 2;
+  const opt = useFunction<HubOptPayload>({ code: "PORT_OPT", params: optParams, enabled: optEnabled });
+
+  const asOf = report?.as_of ?? null;
+
+  let body: ReactNode;
+  if (pnav.state === "idle" || pnav.state === "loading") {
+    body = (
+      <div className="portfolio-analytics-loading" aria-busy="true">
+        <Skeleton height={70} />
+        <Skeleton height={180} />
+      </div>
+    );
+  } else if (pnav.state === "error") {
+    body = (
+      <div role="status">
+        <Empty
+          title="Function error"
+          body={pnav.error?.message ?? formatMissing}
+          icon="!"
+          action={
+            <button type="button" className="btn" onClick={pnav.refetch}>
+              Retry
+            </button>
+          }
+        />
+      </div>
+    );
+  } else if (!report || report.status !== "ok") {
+    body = (
+      <div role="status">
+        <Empty
+          title={report?.status === "empty_ledger" ? "No ledger positions" : "Not enough priced history"}
+          body={
+            report?.reason ??
+            "The analytics hub reads the local tax-lot ledger. Record lots with LOTS and price history will fill the tabs."
+          }
+          icon="∅"
+        />
+      </div>
+    );
+  } else {
+    body = (
+      <HubTabBody
+        tab={tab}
+        report={report}
+        points={points}
+        asOf={asOf}
+        benchmark={benchmark}
+        opt={opt}
+        universe={universe}
+      />
+    );
+  }
+
+  return (
+    <div className="portfolio-analytics-host">
+      <Pane>
+        <PaneHeader
+          code={code.toUpperCase()}
+          title="Analytics Hub"
+          subtitle="Overview, benchmark, optimisation, rebased growth, drawdowns and rolling risk over one ledger"
+          trailing={
+            <FunctionControlGroup>
+              <label className="portfolio-control-field" htmlFor={`hub-${code}-benchmark`}>
+                <span>Benchmark</span>
+                <input
+                  id={`hub-${code}-benchmark`}
+                  value={benchmarkInput}
+                  onChange={(event) => setBenchmarkInput(event.target.value.toUpperCase())}
+                  spellCheck={false}
+                  title="Benchmark index for the hub (yfinance daily closes)"
+                />
+              </label>
+              <LoadStatePill state={pnav.state} status={report?.status ?? pnav.data?.status ?? "ok"} />
+            </FunctionControlGroup>
+          }
+        />
+        <PaneBody className="portfolio-analytics-body">
+          {report?.status === "ok" ? (
+            <Tabs
+              items={HUB_TABS}
+              active={tab}
+              onChange={(id) => setTab(id as HubTabId)}
+              ariaLabel="Analytics hub sections"
+              variant="segmented"
+            />
+          ) : null}
+          {body}
+        </PaneBody>
+        <PaneFooter>
+          <span>as of · {asOf ?? "—"}</span>
+          <span>sources · {HUB_SOURCE}</span>
+          <span>benchmark · {benchmark}</span>
+        </PaneFooter>
+      </Pane>
+    </div>
+  );
+}
+
+interface HubTabBodyProps {
+  tab: HubTabId;
+  report: PnavReport;
+  points: PnavPoint[];
+  asOf: string | null;
+  benchmark: string;
+  opt: OptState;
+  universe: string[];
+}
+
+interface OptState {
+  state: string;
+  data?: { data?: HubOptPayload };
+  error?: Error | null;
+  refetch: () => void;
+}
+
+function HubTabBody({ tab, report, points, asOf, benchmark, opt, universe }: HubTabBodyProps) {
+  const kpis = report.kpis;
+  const windows = report.rolling?.windows ?? [];
+  const rollingPoints = report.rolling?.points ?? [];
+  const rollingMin = windows[0] ?? 63;
+
+  if (tab === "overview") {
+    return (
+      <div className="u-grid-gap-12" role="tabpanel">
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 8 }}>
+          <StatCard
+            label="NAV"
+            value={kpis?.nav_last == null ? formatMissing : formatCurrency(kpis.nav_last)}
+            caption={`Cost ${kpis?.cost_basis_last == null ? formatMissing : formatCurrency(kpis.cost_basis_last)}`}
+          />
+          <StatCard
+            label="TWR since first trade"
+            value={hubPct(kpis?.twr_total ?? null, true)}
+            tone={hubStatTone(kpis?.twr_total)}
+          />
+          <StatCard label="CAGR" value={hubPct(kpis?.cagr ?? null, true)} />
+          <StatCard label="Volatility (ann.)" value={hubPct(kpis?.vol_annual ?? null)} />
+          <StatCard label="Sharpe" value={hubNum(kpis?.sharpe ?? null)} />
+          <StatCard
+            label="Max drawdown"
+            value={hubPct(kpis?.max_drawdown ?? null)}
+            tone={hubStatTone(kpis?.max_drawdown)}
+            caption={`Now ${hubPct(kpis?.current_drawdown ?? null)}`}
+          />
+        </div>
+        <TimeSeriesChart
+          testId="hub-overview-chart"
+          hidePresets
+          hideValueModes
+          series={overviewSeries(points, { view: "twr", showBenchmark: true, benchmarkLabel: benchmark })}
+          title="Time-weighted return against the benchmark"
+          subtitle={report.series?.basis}
+          height={300}
+          source={HUB_SOURCE}
+          asOf={asOf}
+          exportName="portfolio-hub-overview"
+        />
+      </div>
+    );
+  }
+
+  if (tab === "benchmark") {
+    const relative: HubRelativeRow[] = Object.entries(report.relative ?? {}).map(([metric, value]) => ({
+      metric: metric.replace(/_/g, " "),
+      value: hubFinite(value),
+    }));
+    return (
+      <div className="u-grid-gap-12" role="tabpanel">
+        <DataGrid
+          ariaLabel="Portfolio against benchmark by period"
+          columns={HUB_PERIOD_COLUMNS}
+          rows={report.periods ?? []}
+          rowKey={(row) => row.label}
+          density="compact"
+          empty={<span className="portfolio-analytics-muted">No period returns are available yet.</span>}
+        />
+        <section className="portfolio-table-panel">
+          <HubSectionHead title="Relative risk" meta={`against ${benchmark} · daily returns`} />
+          <DataGrid
+            ariaLabel="Relative risk metrics against the benchmark"
+            columns={HUB_RELATIVE_COLUMNS}
+            rows={relative}
+            rowKey={(row) => row.metric}
+            density="compact"
+            empty={<span className="portfolio-analytics-muted">Relative metrics need more priced days.</span>}
+          />
+        </section>
+      </div>
+    );
+  }
+
+  if (tab === "optimization") {
+    return <HubOptimizationTab opt={opt} universe={universe} />;
+  }
+
+  if (tab === "rebased") {
+    return (
+      <div role="tabpanel">
+        <TimeSeriesChart
+          testId="hub-rebased-chart"
+          hidePresets
+          hideValueModes
+          series={overviewSeries(points, { view: "rebased", showBenchmark: true, benchmarkLabel: benchmark })}
+          title="Growth of 100"
+          subtitle="Portfolio time-weighted index and the benchmark, both rebased to 100"
+          height={340}
+          source={HUB_SOURCE}
+          asOf={asOf}
+          exportName="portfolio-hub-rebased"
+        />
+      </div>
+    );
+  }
+
+  if (tab === "drawdowns") {
+    return (
+      <div className="u-grid-gap-12" role="tabpanel">
+        <TimeSeriesChart
+          testId="hub-drawdown-chart"
+          hidePresets
+          hideValueModes
+          series={overviewSeries(points, { view: "twr", showBenchmark: false, benchmarkLabel: benchmark })}
+          lowerPane={{
+            title: "Underwater (drawdown from peak)",
+            series: underwaterSeries(points),
+            refLines: [ZERO_LINE],
+            valueFormat: { suffix: "%", multiplier: 100, decimals: 1 },
+            height: 150,
+          }}
+          title="Time-weighted return and drawdown"
+          height={220}
+          source={HUB_SOURCE}
+          asOf={asOf}
+          exportName="portfolio-hub-drawdowns"
+        />
+        <DataGrid
+          ariaLabel="Worst drawdown periods"
+          columns={HUB_DRAWDOWN_COLUMNS}
+          rows={report.drawdowns?.periods ?? []}
+          rowKey={(row) => `${row.peak}-${row.trough}`}
+          density="compact"
+          empty={<span className="portfolio-analytics-muted">No drawdown deeper than zero in the priced history.</span>}
+        />
+      </div>
+    );
+  }
+
+  // rolling
+  return (
+    <div className="u-grid-gap-12" role="tabpanel">
+      <TimeSeriesChart
+        testId="hub-rolling-vol"
+        hidePresets
+        hideValueModes
+        series={rollingSeries(rollingPoints, "vol", windows)}
+        title="Rolling volatility (annualised, %)"
+        height={220}
+        source={HUB_SOURCE}
+        asOf={asOf}
+        exportName="portfolio-hub-rolling-vol"
+        emptyText={`Rolling risk needs at least ${rollingMin} priced days.`}
+      />
+      <TimeSeriesChart
+        testId="hub-rolling-sharpe"
+        hidePresets
+        hideValueModes
+        series={rollingSeries(rollingPoints, "sharpe", windows)}
+        title="Rolling Sharpe (annualised)"
+        height={220}
+        source={HUB_SOURCE}
+        asOf={asOf}
+        exportName="portfolio-hub-rolling-sharpe"
+        emptyText={`Rolling risk needs at least ${rollingMin} priced days.`}
+      />
+    </div>
+  );
+}
+
+function HubOptimizationTab({ opt, universe }: { opt: OptState; universe: string[] }) {
+  if (universe.length < 2) {
+    return (
+      <Empty
+        title="Needs two or more ledger symbols"
+        body="The optimisation tab optimises the symbols already held in the ledger. Record at least two holdings with LOTS."
+        icon="∅"
+      />
+    );
+  }
+  if (opt.state === "idle" || opt.state === "loading") {
+    return <Skeleton height={180} />;
+  }
+  if (opt.state === "error") {
+    return (
+      <Empty
+        title="Optimizer error"
+        body={opt.error?.message ?? formatMissing}
+        icon="!"
+        action={
+          <button type="button" className="btn" onClick={opt.refetch}>
+            Retry
+          </button>
+        }
+      />
+    );
+  }
+  const payload = opt.data?.data;
+  const rows: HubMethodRow[] = HUB_OPT_SECTIONS.flatMap((key) => {
+    const section = hubRecord(payload?.[key]);
+    if (!section) return [];
+    return [
+      {
+        key,
+        method: HUB_OPT_LABELS[key] ?? key,
+        ret: hubFinite(section.return),
+        vol: hubFinite(section.vol),
+        sharpe: hubFinite(section.sharpe),
+        te: key === "min_tracking_error" ? hubFinite(section.tracking_error) : null,
+      },
+    ];
+  });
+  if (rows.length === 0) {
+    return (
+      <Empty
+        title="No optimiser output"
+        body={payload?.reason ?? "PORT_OPT returned no method weights for these holdings."}
+        icon="∅"
+      />
+    );
+  }
+  const summary = hubRecord(payload?.summary);
+  const lookback = summary?.lookback_calendar_days;
+  const meta = [
+    payload?.covariance_model ? `covariance ${String(payload.covariance_model)}` : null,
+    lookback != null ? `lookback ${String(lookback)} calendar days` : null,
+    "ex-ante, annualised",
+    summary?.as_of ? `as of ${String(summary.as_of)}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <div className="u-grid-gap-12" role="tabpanel">
+      <section className="portfolio-table-panel">
+        <HubSectionHead title="Methods on the ledger universe" meta={meta} />
+        <DataGrid
+          ariaLabel="Optimiser methods on ledger holdings"
+          columns={HUB_METHOD_COLUMNS}
+          rows={rows}
+          rowKey={(row) => row.key}
+          density="compact"
+        />
+      </section>
+      <div>
+        <button type="button" className="btn btn--ghost" onClick={() => navigate("/fn/PORT_OPT")}>
+          Open full optimizer
+        </button>
+      </div>
+    </div>
+  );
 }
 
 export default PortfolioAnalyticsPane;

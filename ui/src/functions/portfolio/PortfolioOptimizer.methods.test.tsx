@@ -237,3 +237,56 @@ describe("PORT_OPT METHODS frontier panel", () => {
     ).toBeTruthy();
   });
 });
+
+const TE_PAYLOAD = {
+  ...METHODS_PAYLOAD,
+  covariance_model: "exp_cov",
+  min_tracking_error: {
+    weights: { SPY: 0.6, QQQ: 0.2, IWM: 0.2 },
+    return: 0.075,
+    vol: 0.118,
+    sharpe: 0.42,
+    tracking_error: 0.031,
+    converged: true,
+  },
+  summary: { as_of: "2026-11-27", lookback_calendar_days: 756, allow_short: false },
+};
+
+describe("PORT_OPT minimum tracking error and estimators", () => {
+  it("sends the tracking benchmark in METHODS mode and persists it", () => {
+    ok(TE_PAYLOAD);
+    render(<PortfolioOptimizerPane code="PORT_OPT" />);
+    fireEvent.click(screen.getByRole("button", { name: "METHODS" }));
+    expect((lastFnArgs?.params as Record<string, unknown>).benchmark).toBe("SPY");
+    fireEvent.change(screen.getByLabelText("TE vs"), { target: { value: "qqq" } });
+    expect((lastFnArgs?.params as Record<string, unknown>).benchmark).toBe("QQQ");
+    expect(localStorage.getItem("showme.port_opt.benchmark")).toBe("QQQ");
+  });
+
+  it("offers the exponentially weighted covariance and sends it as risk_model", () => {
+    ok(TE_PAYLOAD);
+    render(<PortfolioOptimizerPane code="PORT_OPT" />);
+    fireEvent.click(screen.getByRole("button", { name: "METHODS" }));
+    const covGroup = screen.getByLabelText("COV");
+    fireEvent.click(within(covGroup).getByRole("button", { name: "Exp-weighted" }));
+    expect((lastFnArgs?.params as Record<string, unknown>).risk_model).toBe("exp_cov");
+  });
+
+  it("adds a Min TE column and a Min TE row in the mode summary when the run returns it", () => {
+    ok(TE_PAYLOAD);
+    render(<PortfolioOptimizerPane code="PORT_OPT" />);
+    const matrix = screen.getByRole("table", { name: "PORT_OPT optimizer weight matrix" });
+    expect(within(matrix).getByText("Min TE Wt")).toBeTruthy();
+    const summary = screen.getByRole("table", { name: "PORT_OPT mode summary" });
+    expect(within(summary).getByText("Min TE")).toBeTruthy();
+    expect(screen.getByText(/ex-ante, annualized · exponentially weighted covariance/)).toBeTruthy();
+    expect(screen.getByText(/lookback 756 calendar days/)).toBeTruthy();
+  });
+
+  it("does not show a Min TE column when the run did not compute the method", () => {
+    ok(METHODS_PAYLOAD);
+    render(<PortfolioOptimizerPane code="PORT_OPT" />);
+    const matrix = screen.getByRole("table", { name: "PORT_OPT optimizer weight matrix" });
+    expect(within(matrix).queryByText("Min TE Wt")).toBeNull();
+  });
+});

@@ -83,7 +83,7 @@ def port_opt() -> FunctionManifest:
                 label="Risk model",
                 control=ControlKind.SELECT,
                 required=True,
-                description="Covariance estimator. sample_cov applies everywhere; ledoit_wolf applies to the covariance-driven methods (METHODS, HRP, inverse-vol, max-diversification, equal-weight). Other choices are reported in unapplied_inputs.",
+                description="Covariance estimator. sample_cov applies everywhere; ledoit_wolf and exp_cov apply to the covariance-driven methods (METHODS, HRP, inverse-vol, max-diversification, equal-weight, min-tracking-error). Other choices are reported in unapplied_inputs.",
                 options=[
                     "sample_cov",
                     "ledoit_wolf",
@@ -148,6 +148,13 @@ def port_opt() -> FunctionManifest:
                 min=10,
                 max=200,
                 step=1,
+            ),
+            InputSpec(
+                name="benchmark",
+                label="Tracking benchmark",
+                control=ControlKind.BENCHMARK_PICKER,
+                required=False,
+                description="Benchmark ticker for the min-tracking-error method (yfinance daily closes, default SPY).",
             ),
             InputSpec(
                 name="provider_mode",
