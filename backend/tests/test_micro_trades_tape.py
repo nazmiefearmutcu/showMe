@@ -152,3 +152,29 @@ def test_trades_mode_equity_is_explicit_unavailable_without_http() -> None:
     data = _run(symbol="AAPL", asset=AssetClass.EQUITY).data
     assert data["data_mode"] == "explicit_unavailable"
     assert _FakeClient.calls == []
+
+
+def test_parse_agg_trades_drops_non_boolean_maker_flag() -> None:
+    # A string "false" is truthy in Python; the side must never be guessed from it.
+    rows = [
+        {"a": 1, "p": "100", "q": "1", "T": 1_000, "m": "false"},
+        {"a": 2, "p": "100", "q": "1", "T": 1_001, "m": 0},
+        _row(3, 1_002, "100", "1", False),
+    ]
+    assert [t["id"] for t in micro_mod.parse_agg_trades(rows)] == ["3"]
+
+
+def test_trades_mode_non_list_body_is_provider_unavailable_not_an_empty_tape() -> None:
+    _FakeClient.behaviour[micro_mod._SPOT_AGG_TRADES_URL] = _Resp(
+        200, {"code": -1121, "msg": "Invalid symbol."}
+    )
+    data = _run().data
+    assert data["data_mode"] == "provider_unavailable"
+    assert data["trades"] == []
+    assert "non-list" in data["reason"]
+
+
+def test_trades_mode_equity_reason_names_the_tape_not_the_depth_feed() -> None:
+    data = _run(symbol="AAPL", asset=AssetClass.EQUITY).data
+    assert "tape" in data["reason"].lower()
+    assert "depth provider" not in data["reason"].lower()

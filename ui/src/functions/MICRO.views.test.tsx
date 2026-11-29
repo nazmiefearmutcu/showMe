@@ -149,3 +149,50 @@ describe("MICRO views", () => {
     expect(screen.queryByText("Cumulative depth")).toBeNull();
   });
 });
+
+describe("MICRO symbol switch", () => {
+  it("does not mix another symbol's imbalance samples into the current history", () => {
+    const { rerender } = render(<MICROPane code="MICRO" symbol="BTCUSDT" />);
+    fn.data = book(NOW + 5_000, 0.45);
+    rerender(<MICROPane code="MICRO" symbol="BTCUSDT" />);
+
+    const eth = book(NOW + 10_000, 0.2);
+    (eth.data as Record<string, unknown>).symbol = "ETHUSDT";
+    fn.data = eth;
+    rerender(<MICROPane code="MICRO" symbol="ETHUSDT" />);
+
+    openView("Imbalance");
+    expect(screen.getByText(/· 1 samples/)).toBeInTheDocument();
+  });
+
+  it("starts the tape buffer empty for the new symbol", () => {
+    const withPrints = book(NOW, 0.1);
+    (withPrints.data as Record<string, unknown>).trades = [
+      { id: "1", t: NOW - 5_000, price: 60000, size: 1, side: "buy" },
+    ];
+    fn.data = withPrints;
+    const { rerender } = render(<MICROPane code="MICRO" symbol="BTCUSDT" />);
+    openView("Tape");
+    expect(screen.getByText(/buffer 1\/500/)).toBeInTheDocument();
+
+    const eth = book(NOW, 0.1);
+    (eth.data as Record<string, unknown>).symbol = "ETHUSDT";
+    (eth.data as Record<string, unknown>).trades = [];
+    fn.data = eth;
+    rerender(<MICROPane code="MICRO" symbol="ETHUSDT" />);
+    expect(screen.getByText(/buffer 0\/500/)).toBeInTheDocument();
+  });
+});
+
+describe("MICRO top-of-book imbalance gap", () => {
+  it("shows a dash, not +0.0%, when the poll has no top-of-book size", () => {
+    const noTob = book(NOW, 0.3);
+    delete (noTob.data as Record<string, unknown>).imbalance;
+    fn.data = noTob;
+    render(<MICROPane code="MICRO" symbol="BTCUSDT" />);
+    const kpi = screen.getByRole("region", { name: "MICRO KPI ribbon" });
+    expect(within(kpi).getByText("Imbalance (TOB)")).toBeInTheDocument();
+    expect(within(kpi).queryByText("+0.0%")).toBeNull();
+    expect(within(kpi).getByText("no top-of-book size")).toBeInTheDocument();
+  });
+});

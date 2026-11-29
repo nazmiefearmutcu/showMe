@@ -249,3 +249,16 @@ describe("MicroTapePanel — honest states", () => {
     expect(screen.getByText("network down")).toBeInTheDocument();
   });
 });
+
+describe("MicroTapePanel — window anchor", () => {
+  it("windows flow from the newest print when it arrived after as_of", () => {
+    setFn({
+      state: "ok",
+      data: payload([trade(1, -2, "buy", 1), trade(2, 30, "sell", 1)]),
+    });
+    render(<MicroTapePanel code="MICRO" symbol="BTCUSDT" />);
+    const flow = screen.getByRole("region", { name: "Buy and sell flow" });
+    // The print 2 s after as_of is inside the 1m and 5m windows, so both read 50%.
+    expect(within(flow).getAllByText("50% of classified · partial 32s")).toHaveLength(2);
+  });
+});

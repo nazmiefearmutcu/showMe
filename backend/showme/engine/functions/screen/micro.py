@@ -91,6 +91,17 @@ class MICROFunction(BaseFunction):
         # Only crypto (Binance) exposes a real L2 depth feed in our adapter set.
         # Anything else is explicit_unavailable — never a synthetic ladder.
         if instrument.asset_class != AssetClass.CRYPTO:
+            is_trades = str(params.get("mode") or "").strip().lower() == "trades"
+            reason = (
+                "No free public trade feed is wired for this asset class; the tape is Binance spot only."
+                if is_trades
+                else "No L2 depth provider is configured for this asset class."
+            )
+            warning = (
+                "Time and sales is only available for crypto (Binance spot) in the local provider set."
+                if is_trades
+                else "L2 order-book depth is only available for crypto (Binance) in the local provider set."
+            )
             return FunctionResult(
                 code=self.code,
                 instrument=instrument,
@@ -98,12 +109,12 @@ class MICROFunction(BaseFunction):
                     sym,
                     data_mode="explicit_unavailable",
                     status="empty",
-                    reason="No L2 depth provider is configured for this asset class.",
+                    reason=reason,
                     next_action="Open this symbol in the QUOTE/GP pane for top-of-book pricing, "
                     "or pick a Binance spot pair (e.g. BTCUSDT) for full L2 microstructure.",
                 ),
                 sources=["binance"],
-                warnings=["L2 order-book depth is only available for crypto (Binance) in the local provider set."],
+                warnings=[warning],
             )
 
         # Time & sales mode: the same handler serves the recent-trades tape so
@@ -418,8 +429,12 @@ def parse_agg_trades(rows: Any) -> list[dict[str, Any]]:
             price = float(row["p"])
             size = float(row["q"])
             stamp = int(row["T"])
-            buyer_is_maker = bool(row["m"])
+            buyer_is_maker = row["m"]
         except (KeyError, TypeError, ValueError):
+            continue
+        # The side is only trusted when Binance sends a real boolean; a string
+        # such as "false" would otherwise be read as truthy and flip the side.
+        if not isinstance(buyer_is_maker, bool):
             continue
         if not (math.isfinite(price) and math.isfinite(size)):
             continue
@@ -488,9 +503,14 @@ async def _recent_trades_result(
     if getattr(resp, "status_code", None) != 200:
         return _unavailable(f"binance aggTrades status {getattr(resp, 'status_code', '??')}")
     try:
-        trades = parse_agg_trades(resp.json())
+        body = resp.json()
     except Exception as exc:
         return _unavailable(f"binance aggTrades unreadable: {str(exc) or type(exc).__name__}")
+    # A 200 with an object body (an error envelope) is a provider failure, not an
+    # empty tape: showing "no prints" there would hide the outage.
+    if not isinstance(body, list):
+        return _unavailable("binance aggTrades returned a non-list body")
+    trades = parse_agg_trades(body)
 
     oldest = trades[0]["t"] if trades else None
     newest = trades[-1]["t"] if trades else None

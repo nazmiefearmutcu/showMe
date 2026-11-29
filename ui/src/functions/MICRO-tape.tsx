@@ -73,7 +73,11 @@ export function MicroTapePanel({ code, symbol }: MicroTapeProps) {
   const sym = typeof payload.symbol === "string" ? payload.symbol : (symbol ?? "—");
   const asOf = typeof payload.as_of === "string" ? payload.as_of : null;
   const asOfMs = asOf ? Date.parse(asOf) : Number.NaN;
-  const nowMs = Number.isFinite(asOfMs) ? asOfMs : Date.now();
+  // as_of is the request send time, so prints that arrived during the round trip
+  // can be newer than it. Window from the newest print so they are not dropped.
+  const newestMs = shown.length ? shown[shown.length - 1].t : Number.NaN;
+  const baseNowMs = Number.isFinite(asOfMs) ? asOfMs : Date.now();
+  const nowMs = Number.isFinite(newestMs) ? Math.max(baseNowMs, newestMs) : baseNowMs;
   const utcStamp = useUtcStamp(tick, "second");
 
   const w1 = useMemo(() => flowWindow(shown, nowMs, 60_000), [shown, nowMs]);

@@ -108,6 +108,8 @@ interface LadderLevel {
 }
 
 // Mirrors backend `_normalize_depth_limit` allowed set (Binance depth limits).
+const NO_SAMPLES: ImbalanceSample[] = [];
+
 const DEPTHS = [
   { id: "10", label: "10" },
   { id: "20", label: "20" },
@@ -155,7 +157,11 @@ export function MICROPane({ code, symbol }: FunctionPaneProps) {
     IMB_THRESHOLDS,
     IMB_DEFAULT_THRESHOLD,
   );
-  const [imbHistory, setImbHistory] = useState<ImbalanceSample[]>([]);
+  // Samples are tagged with the symbol they were taken for, so a symbol switch
+  // never mixes one market's imbalance into another market's history.
+  const [imbHistory, setImbHistory] = useState<{ symbol: string; samples: ImbalanceSample[] }>(
+    { symbol: "", samples: [] },
+  );
   const tick = useVisibilityTick(REFRESH_MS);
 
   // UA-HIGH-16 pattern: `tick` must NOT sit inside `params` — useFunction keys
@@ -236,7 +242,8 @@ export function MICROPane({ code, symbol }: FunctionPaneProps) {
   const bookImbalance =
     totalBid + totalAsk > 0 ? (totalBid - totalAsk) / (totalBid + totalAsk) : 0;
 
-  const topImbalance = num(payload.imbalance) ?? 0;
+  // Null when the poll carried no top-of-book size: shown as a gap, never as 0.
+  const topImbalance = num(payload.imbalance);
   const kyleBps = num(payload.kyle_lambda_bps_per_1m_usd);
   const kyleR2 = num(payload.kyle_lambda_r2);
   const kylePoints = num(payload.kyle_lambda_points);
@@ -251,12 +258,20 @@ export function MICROPane({ code, symbol }: FunctionPaneProps) {
   // One imbalance sample per book poll (dedupe by as_of), kept for 30 min.
   const sampleImbalance = num(payload.imbalance);
   const sampleAsOf = typeof payload.as_of === "string" ? payload.as_of : null;
+  const histSymbol = payload.symbol ?? symbol ?? "";
   useEffect(() => {
     if (!isLive || sampleImbalance == null || sampleAsOf == null) return;
     const t = Date.parse(sampleAsOf);
     if (!Number.isFinite(t)) return;
-    setImbHistory((prev) => appendImbalanceSample(prev, { t, v: sampleImbalance }));
-  }, [isLive, sampleImbalance, sampleAsOf]);
+    setImbHistory((prev) => ({
+      symbol: histSymbol,
+      samples: appendImbalanceSample(
+        prev.symbol === histSymbol ? prev.samples : [],
+        { t, v: sampleImbalance },
+      ),
+    }));
+  }, [isLive, sampleImbalance, sampleAsOf, histSymbol]);
+  const imbSamples = imbHistory.symbol === histSymbol ? imbHistory.samples : NO_SAMPLES;
 
   const depthBids = useMemo(
     () => bids.map((l) => [l.price, l.size] as [number, number]),
@@ -330,7 +345,7 @@ export function MICROPane({ code, symbol }: FunctionPaneProps) {
         </div>
         <PaneBody>
           {view === "tape" ? (
-            <MicroTapePanel code={code} symbol={symbol} />
+            <MicroTapePanel key={symbol ?? ""} code={code} symbol={symbol} />
           ) : state === "loading" || state === "idle" ? (
             <Skeleton height={360} />
           ) : state === "error" ? (
@@ -401,20 +416,28 @@ export function MICROPane({ code, symbol }: FunctionPaneProps) {
                 />
                 <StatCard
                   label="Imbalance (TOB)"
-                  value={`${topImbalance >= 0 ? "+" : ""}${(topImbalance * 100).toFixed(1)}%`}
+                  value={
+                    topImbalance == null
+                      ? "—"
+                      : `${topImbalance >= 0 ? "+" : ""}${(topImbalance * 100).toFixed(1)}%`
+                  }
                   caption={
-                    topImbalance >= 0.005
-                      ? "bid-heavy"
-                      : topImbalance <= -0.005
-                        ? "ask-heavy"
-                        : "balanced"
+                    topImbalance == null
+                      ? "no top-of-book size"
+                      : topImbalance >= 0.005
+                        ? "bid-heavy"
+                        : topImbalance <= -0.005
+                          ? "ask-heavy"
+                          : "balanced"
                   }
                   tone={
-                    topImbalance > 0.04
-                      ? "positive"
-                      : topImbalance < -0.04
-                        ? "negative"
-                        : "neutral"
+                    topImbalance == null
+                      ? "neutral"
+                      : topImbalance > 0.04
+                        ? "positive"
+                        : topImbalance < -0.04
+                          ? "negative"
+                          : "neutral"
                   }
                 />
                 <StatCard
@@ -473,7 +496,7 @@ export function MICROPane({ code, symbol }: FunctionPaneProps) {
 
               {view === "imbalance" ? (
                 <MicroImbalancePanel
-                  history={imbHistory}
+                  history={imbSamples}
                   threshold={imbThreshold}
                   onThresholdChange={setImbThreshold}
                   symbol={sym}
