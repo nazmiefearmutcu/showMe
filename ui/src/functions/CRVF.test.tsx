@@ -124,22 +124,31 @@ describe("CRVF pane — load states", () => {
   });
 });
 
-describe("CRVF pane — curve chart + table", () => {
-  it("renders the maturity curve with one dot per tenor", () => {
+describe("CRVF pane — curve overlay + table", () => {
+  it("renders the curve through the shared SurfaceView overlay", () => {
     setMockFn({ state: "ok", ...modelPayload() });
-    const { container } = render(<CRVFPane code="CRVF" symbol="US10Y" />);
-    const svg = container.querySelector('svg[role="img"]');
-    expect(svg?.getAttribute("aria-label")).toMatch(/8 tenor points/i);
-    expect(container.querySelectorAll("circle").length).toBe(8);
+    render(<CRVFPane code="CRVF" symbol="US10Y" />);
+    expect(screen.getByTestId("crvf-overlay")).toBeInTheDocument();
   });
 
-  it("gives each curve dot a tenor tooltip title", () => {
+  it("falls back to a single labelled curve when the backend sends no history", () => {
     setMockFn({ state: "ok", ...modelPayload() });
-    const { container } = render(<CRVFPane code="CRVF" symbol="US10Y" />);
-    const titles = Array.from(container.querySelectorAll("circle title"));
-    expect(titles.length).toBe(8);
-    expect(titles[0].textContent).toContain("1M");
-    expect(titles[0].textContent).toContain("5.320%");
+    render(<CRVFPane code="CRVF" symbol="US10Y" />);
+    expect(screen.getByText("curves")).toBeInTheDocument();
+  });
+
+  it("draws the change-vs-today track when dated snapshots are returned", () => {
+    const payload = modelPayload();
+    const today = MODEL_ROWS.map((r) => ({ tenor: r.tenor, tenor_years: r.tenor_years, yield: r.yield, as_of: "2026-09-07" }));
+    const yearAgo = MODEL_ROWS.map((r) => ({ tenor: r.tenor, tenor_years: r.tenor_years, yield: r.yield - 0.5, as_of: "2025-09-05" }));
+    (payload.data.data as Record<string, unknown>).curves = [
+      { id: "today", label: "Today", target_date: "2026-09-07", available_tenors: today.length, points: today },
+      { id: "1y", label: "1 year ago", target_date: "2025-09-07", available_tenors: yearAgo.length, points: yearAgo },
+    ];
+    setMockFn({ state: "ok", ...payload });
+    render(<CRVFPane code="CRVF" symbol="US10Y" />);
+    expect(screen.getByTestId("crvf-change-track")).toBeInTheDocument();
+    expect(screen.getByTestId("crvf-overlay")).toBeInTheDocument();
   });
 
   it("renders the tenor table with spread-vs-10Y in bps", () => {

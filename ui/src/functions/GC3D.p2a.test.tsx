@@ -1,7 +1,11 @@
 /**
- * GC3D pane — P2A-G09 honesty cases (fallback notice and template span).
+ * GC3D pane — honesty cases after the template removal.
  *
- * Kept in its own file so the base GC3D.test.tsx stays untouched.
+ * The backend no longer serves a reference template. An unavailable FRED
+ * response must name the reason and show no values; a live payload reports the
+ * look-back it actually fetched.
+ *
+ * Kept in its own file so the base GC3D.test.tsx stays focused on the pane.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
@@ -35,69 +39,63 @@ vi.mock("@/lib/useFunction", () => ({
   }),
 }));
 
-const TENORS = ["3M", "2Y", "10Y", "30Y"];
-const TENOR_YEARS: Record<string, number> = { "3M": 0.25, "2Y": 2, "10Y": 10, "30Y": 30 };
 const DATES = ["2026-07-24", "2026-08-08", "2026-09-07"];
-const LEVELS: Record<string, Record<string, number>> = {
-  "2026-07-24": { "3M": 5.28, "2Y": 4.62, "10Y": 4.45, "30Y": 4.67 },
-  "2026-08-08": { "3M": 5.295, "2Y": 4.635, "10Y": 4.465, "30Y": 4.685 },
-  "2026-09-07": { "3M": 5.31, "2Y": 4.65, "10Y": 4.48, "30Y": 4.7 },
-};
-
+const TENORS = ["2Y", "10Y"];
 const SURFACE = DATES.flatMap((date) =>
   TENORS.map((tenor) => ({
     date,
     tenor,
-    tenor_years: TENOR_YEARS[tenor],
-    yield: LEVELS[date][tenor],
+    tenor_years: tenor === "2Y" ? 2 : 10,
+    value: tenor === "2Y" ? 4.6 : 4.45,
   })),
 );
-
-function modelPayload() {
-  return {
-    data: {
-      data: {
-        surface: SURFACE,
-        rows: SURFACE,
-        tenors: TENORS,
-        dates: DATES,
-        summary: {
-          source_mode: "yield_curve_model",
-          dates: 3,
-          tenors: 4,
-          points: 12,
-          days: 365,
-        },
-        methodology: "GC3D builds a date-by-tenor yield surface.",
-      },
-      sources: ["yield_curve_model"],
-      elapsed_ms: 2,
-    },
-  };
-}
 
 afterEach(() => {
   cleanup();
 });
 
-describe("GC3D pane — honest fallback notice and span (P2A-G09)", () => {
-  it("shows the backend warning text, not an asserted missing FRED key", () => {
-    const payload = modelPayload();
-    const warning =
-      "Live FRED curve unavailable (keyed adapter or keyless CSV); showing the labelled reference template with a 45-day span.";
-    setMockFn({ state: "ok", ...payload, data: { ...payload.data, warnings: [warning] } });
+describe("GC3D pane — honesty without a template", () => {
+  it("shows the backend reason for an unavailable FRED response, with no values", () => {
+    const reason = "FRED returned no usable observations for nominal over the last 90 days.";
+    setMockFn({
+      state: "ok",
+      data: {
+        data: {
+          status: "provider_unavailable",
+          reason,
+          surface: [],
+          rows: [],
+          tenors: [],
+          dates: [],
+          summary: { source_mode: "unavailable", dates: 0, tenors: 0, points: 0 },
+        },
+        sources: [],
+        warnings: [reason],
+      },
+    });
     render(<GC3DPane code="GC3D" symbol="US10Y" />);
-    expect(screen.getByText(/Live FRED curve unavailable/)).toBeInTheDocument();
-    expect(screen.queryByText(/No FRED key is configured/i)).toBeNull();
+    expect(screen.getByText(reason)).toBeInTheDocument();
+    expect(screen.queryByText(/template/i)).toBeNull();
+    expect(screen.queryByTestId("gc3d-surface")).toBeNull();
   });
 
-  it("reports the template span in the header caption and footer, not the requested window", () => {
-    const payload = modelPayload();
-    payload.data.data.summary.days = 45;
-    setMockFn({ state: "ok", ...payload });
+  it("reports the look-back that was actually fetched in the metrics caption", () => {
+    setMockFn({
+      state: "ok",
+      data: {
+        data: {
+          surface: SURFACE,
+          rows: SURFACE,
+          tenors: TENORS,
+          dates: DATES,
+          dataset: "nominal",
+          summary: { source_mode: "fred", dataset: "nominal", dates: 3, tenors: 2, points: 6, days: 90, as_of: "2026-09-07" },
+        },
+        sources: ["fred"],
+      },
+    });
     render(<GC3DPane code="GC3D" symbol="US10Y" />);
-    expect(screen.getByText("LOOK-BACK 45D")).toBeInTheDocument();
-    expect(screen.queryByText("LOOK-BACK 30D")).toBeNull();
-    expect(screen.getByText("45")).toBeInTheDocument();
+    expect(screen.getByText("LOOK-BACK 90D")).toBeInTheDocument();
+    expect(screen.getByText("6 / 6")).toBeInTheDocument();
   });
 });

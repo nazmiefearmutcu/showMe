@@ -172,8 +172,11 @@ def test_gc3d_default_live_keyless_and_offline_fallback_labelled():
     offline = GC3DFunctionLive(FunctionDeps())
     offline._http_client = _FakeClient(boom=True)
     result = _run(offline.execute())
-    assert result.sources == ["yield_curve_model"]
-    assert result.warnings, "template fallback must be labelled"
+    # No template fallback any more: an offline FRED is an unavailable state with no values.
+    assert result.data["status"] == "provider_unavailable"
+    assert result.sources == []
+    assert result.data["surface"] == []
+    assert result.warnings, "the unavailable state must say why"
 
 
 def test_gc3d_reference_true_serves_template_without_fetch():
@@ -182,7 +185,8 @@ def test_gc3d_reference_true_serves_template_without_fetch():
     fn = GC3DFunctionLive(FunctionDeps())
     fn._http_client = _FakeClient(boom=True)
     result = _run(fn.execute(reference=True))
-    assert result.sources == ["yield_curve_model"]
+    assert result.data["status"] == "provider_unavailable"
+    assert result.sources == []
 
 
 def test_wb_default_live_keyless_and_failed_fetch_is_unavailable_without_template():
