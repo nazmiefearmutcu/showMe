@@ -1067,6 +1067,13 @@ def _function_usage(
             "inputs": ["none: the function takes no parameters"],
             "steps": ["Call PLDR with no parameters.", "Read boards.overall, boards.nyse and boards.nasdaq, each with rows (symbol, name, venue, price, change_pct, market_cap, currency, as_of).", "Read quoted, capped, universe_size and as_of for coverage; status provider_unavailable means no rows and no zeros."],
         }
+    if upper == "QLEX":
+        return {
+            "purpose": "Run one curated pricing, model, volatility or risk endpoint on typed inputs and return its values, curve, assumptions and source.",
+            "scope": "Any ticker-free calculator; live spot and FRED rate are optional fill-ins the user triggers.",
+            "inputs": ["endpoint (catalogue id, e.g. bs_price)", "params (JSON object of the endpoint's typed parameters, e.g. spot, strike, rate, vol, tau)"],
+            "steps": ["Call GET /api/pricing-explorer/catalogue to list endpoints and their typed parameters.", "Call POST /api/pricing-explorer/run with {\"endpoint\": id, \"params\": {...}}; a 422 names the invalid parameter.", "Read outputs, rows and series; series are capped at 25 lines; assumptions and source are returned with every result."],
+        }
     if upper == "GEO":
         return {
             "purpose": "Geopolitical events on a world map: GDELT headlines by country, GDELT places with coordinates and optional ACLED conflict events, with country hotspots.",

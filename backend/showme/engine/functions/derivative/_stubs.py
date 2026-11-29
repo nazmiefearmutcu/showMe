@@ -652,7 +652,11 @@ class OSAFunction(BaseFunction):
         if str(params.get("view") or "strategy") == "straddle_sim":
             from showme.engine.functions.derivative.osa_straddle import straddle_sim_view
 
-            return await straddle_sim_view(instrument, params)
+            # The simulator reads exactly these inputs; forward them by name.
+            straddle_inputs = ("underlying", "symbol", "straddle_expiry", "straddle_threshold",
+                               "straddle_slippage", "straddle_window_days", "risk_free", "dividend_yield")
+            forwarded = {name: params.get(name) for name in straddle_inputs if params.get(name) is not None}
+            return await straddle_sim_view(instrument, forwarded)
         legs = params.get("legs") or []
         if not isinstance(legs, list) or not legs:
             return _osa_needs_input(

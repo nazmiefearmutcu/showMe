@@ -836,6 +836,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": "Quant lab: label generators, factor expressions, TopK-Dropout rotation, CFA statistics, order-book slippage walk and Avellaneda-Stoikov quotes."
   },
   {
+    "code": "QLEX",
+    "name": "Pricing and risk explorer",
+    "category": "derivative",
+    "description": "Curated local pricing and risk endpoints with typed parameter forms, table, chart, JSON and CSV views; each result states its assumptions and source."
+  },
+  {
     "code": "READ",
     "name": "Personalized News (For You)",
     "category": "news",

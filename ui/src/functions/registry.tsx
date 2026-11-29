@@ -333,6 +333,9 @@ const TAXRPane = lazy(() => import("./TAXR").then((m) => ({ default: m.TAXRPane 
 // Fincept parity
 const PMACPane = lazy(() => import("./PMAC").then((m) => ({ default: m.PMACPane })));
 
+// Fincept parity
+const QLEXPane = lazy(() => import("./QLEX").then((m) => ({ default: m.QLEXPane })));
+
 const PANES: Record<string, PaneComponent> = {
   AGENT: AGENTPane,
   ANR: ANRPane,
@@ -546,6 +549,7 @@ const PANES: Record<string, PaneComponent> = {
   AKSH: AKSHPane,
   TAXR: TAXRPane,
   PMAC: PMACPane,
+  QLEX: QLEXPane,
 };
 
 const NATIVE_FUNCTION_ENTRIES: FunctionEntry[] = [

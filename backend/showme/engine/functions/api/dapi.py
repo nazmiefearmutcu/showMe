@@ -230,6 +230,11 @@ DAPI_CURATED_ROUTES: list[dict[str, str]] = [
     {"method": "POST", "path": "/api/ask/tasks/{task_id}/resume", "purpose": "Resume a paused background ASK task.", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/ask/tasks/<task_id>/resume"},
     {"method": "GET", "path": "/api/ask/tools/usage", "purpose": "Calls per function code, counted from saved answers' traces only.", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "no", "example": "/api/ask/tools/usage"},
     {"method": "GET", "path": "/api/ask/tools/{code}", "purpose": "Parameters, provider chain and read-only status for one function code.", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "no", "example": "/api/ask/tools/<code>"},
+    {"method": "GET", "path": "/api/osa/straddle-sim", "purpose": "Straddle Sim", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "no", "example": "/api/osa/straddle-sim"},
+    {"method": "GET", "path": "/api/pricing-explorer/catalogue", "purpose": "Catalogue", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "no", "example": "/api/pricing-explorer/catalogue"},
+    {"method": "GET", "path": "/api/pricing-explorer/fred-rate", "purpose": "Fred Rate", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "no", "example": "/api/pricing-explorer/fred-rate"},
+    {"method": "GET", "path": "/api/pricing-explorer/live-spot", "purpose": "Live Spot", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "no", "example": "/api/pricing-explorer/live-spot"},
+    {"method": "POST", "path": "/api/pricing-explorer/run", "purpose": "Run", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/pricing-explorer/run"},
 ]
 
 
