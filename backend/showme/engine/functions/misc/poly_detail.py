@@ -41,9 +41,13 @@ class POLYDFunction(BaseFunction):
         if interval not in pd.HISTORY_INTERVALS:
             interval = "1w"
         outcome_index = _int(params.get("outcome_index"), 0)
-        slug = str(params.get("slug") or "").strip().lower()
         timeout = float(params.get("timeout", 10) or 10)
         as_of = datetime.now(timezone.utc).isoformat()
+        exchange = str(params.get("exchange") or "polymarket").strip().lower()
+        if exchange == "kalshi":
+            # Kalshi tickers are case-sensitive, so the slug is not lower-cased here.
+            return await self._kalshi(section, str(params.get("slug") or "").strip(), as_of, timeout)
+        slug = str(params.get("slug") or "").strip().lower()
 
         if section == "leaderboard":
             period = str(params.get("period") or "week").strip().lower()
@@ -66,6 +70,33 @@ class POLYDFunction(BaseFunction):
             return _result(section, slug, status="provider_unavailable", as_of=as_of,
                            reason=f"Polymarket {section} feed unavailable: {str(e) or type(e).__name__}")
         return _result(section, slug, as_of=as_of, **payload)
+
+    async def _kalshi(self, section: str, ticker: str, as_of: str, timeout: float) -> FunctionResult:
+        """Kalshi detail: the public bid ladder and recent prints for one market ticker."""
+        from showme.providers._http import get_client
+        from showme.engine.data_sources.alt import kalshi_adapter as kalshi
+
+        if not kalshi.valid_ticker(ticker):
+            return _kalshi_result(section, ticker, as_of, status="invalid_input",
+                                  reason="A Kalshi market ticker is required for this section.")
+        if section not in ("book", "trades"):
+            return _kalshi_result(section, ticker, as_of, status="unavailable",
+                                  reason="Kalshi detail supports the book and trades sections only.")
+        try:
+            client = await get_client()
+            if section == "book":
+                book = await asyncio.wait_for(kalshi.fetch_orderbook(client, ticker), timeout=timeout)
+                empty = not book["bids"] and not book["asks"]
+                return _kalshi_result(section, ticker, as_of, book=book,
+                                      status="empty" if empty else "ok",
+                                      reason="The Kalshi order book is empty right now." if empty else None)
+            trades = await asyncio.wait_for(kalshi.fetch_trades(client, ticker), timeout=timeout)
+        except Exception as e:  # noqa: BLE001 - network or provider failure
+            return _kalshi_result(section, ticker, as_of, status="provider_unavailable",
+                                  reason=f"Kalshi {section} feed unavailable: {str(e) or type(e).__name__}")
+        return _kalshi_result(section, ticker, as_of, trades=trades,
+                              status="ok" if trades else "empty",
+                              reason=None if trades else "No recent Kalshi trades were returned.")
 
     async def _section(self, section: str, slug: str, interval: str, outcome_index: int) -> dict[str, Any]:
         from showme.providers._http import get_client
@@ -159,6 +190,40 @@ class POLYDFunction(BaseFunction):
         return _result("leaderboard", None, as_of=as_of, period=period, order=order,
                        leaderboard=rows, status="ok" if rows else "empty",
                        reason=None if rows else "The leaderboard returned no traders for this window.")
+
+
+def _kalshi_result(section: str, ticker: str, as_of: str, *, status: str = "ok",
+                   reason: str | None = None, **extra: Any) -> FunctionResult:
+    """Kalshi detail envelope. The source is listed only when a real feed answered."""
+    data_mode = "not_configured" if status in _NOT_CONFIGURED_STATUSES else "delayed_reference"
+    answered = status in ("ok", "empty")
+    data = {
+        "status": status,
+        "data_mode": data_mode,
+        "exchange": "kalshi",
+        "section": section,
+        "slug": ticker or None,
+        "source": "kalshi" if answered else None,
+        "as_of": as_of,
+        "reason": reason,
+        "methodology": (
+            "POLYD reads Kalshi's public market-data endpoints without a key: the orderbook returns resting bids "
+            "for YES and NO, and a YES ask is the complement of a NO bid. Prices are dollar quotes in [0, 1]; "
+            "sizes are contracts. Missing fields are null, never zero."
+        ),
+        **extra,
+    }
+    warnings = [reason] if reason and status in ("provider_unavailable", "invalid_input", "not_found") else []
+    return FunctionResult(
+        code="POLYD",
+        instrument=None,
+        data=data,
+        sources=["kalshi"] if answered else [],
+        warnings=warnings,
+        # Same contract as _result: the envelope's data mode must match the payload's.
+        metadata={"exchange": "kalshi", "section": section, "status": status,
+                  "data_mode": data_mode, "live": False},
+    )
 
 
 def _result(section: str, slug: str | None, *, as_of: str, status: str = "ok", reason: str | None = None,

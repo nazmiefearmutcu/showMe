@@ -1415,10 +1415,17 @@
     },
     "POLY": {
       "keys": [
+        "end_before",
         "exchange",
+        "include_tags",
+        "limit",
         "min_liquidity_usd",
+        "mode",
+        "offset",
         "query",
-        "status"
+        "sort",
+        "status",
+        "tag_id"
       ],
       "conditional": [],
       "dynamic": false,
@@ -2099,6 +2106,10 @@
       "why": "code not resolvable to a registry entry"
     },
     {
+      "where": "ui/src/functions/POLY-kalshi-detail.tsx:115",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
       "where": "ui/src/functions/portfolio/PerformanceAttribution.tsx:224",
       "why": "params expression not resolvable (Identifier)"
     },
@@ -2115,11 +2126,11 @@
       "why": "params expression not resolvable (ConditionalExpression)"
     },
     {
-      "where": "ui/src/lib/market-data.ts:1187",
+      "where": "ui/src/lib/market-data.ts:1202",
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/lib/market-data.ts:1194",
+      "where": "ui/src/lib/market-data.ts:1209",
       "why": "code not resolvable to a registry entry"
     },
     {

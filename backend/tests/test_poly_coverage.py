@@ -33,7 +33,9 @@ def test_adapter_pages_and_pushes_filters_before_limit():
         assert [int(r.url.params["offset"]) for r in requests] == [0, 100, 200, 300]
         for r in requests:
             assert r.url.params["closed"] == "false"
-            assert r.url.params["liquidity_num_min"] == "10000.0"
+            # The floor is applied locally so liquidity_floor_removed can count it.
+            # Gamma must not pre-filter it (the old pushdown hid rows uncounted).
+            assert r.url.params["liquidity_num_min"] == "0"
             assert "end_date_min" in r.url.params
 
     asyncio.run(run())
