@@ -26,6 +26,7 @@ const SERIES_DARK = ["#5aa9ff", "#ffa94d", "#3dd6c6", "#e879f9", "#a3e635", "#f8
 const SERIES_LIGHT = ["#1f6fd1", "#d9730d", "#0f8f84", "#b42fc0", "#4d7c0f", "#c2410c", "#6d28d9", "#a16207", "#475569", "#be123c"];
 
 const cssVarCache = new Map<string, string>();
+const UNKNOWN_TOKEN_COLOR = "#8a8f98";
 let cssVarCacheKey = "";
 
 /**
@@ -49,7 +50,9 @@ export function resolveCssColor(color: string): string {
   let out = color;
   if (m) {
     const v = getComputedStyle(root).getPropertyValue(m[1]).trim();
-    out = v || (m[2] ? resolveCssColor(m[2].trim()) : color);
+    /* an unknown token with no fallback would be ignored by the canvas (the
+       previous colour would leak into this series) — use a visible neutral */
+    out = v || (m[2] ? resolveCssColor(m[2].trim()) : UNKNOWN_TOKEN_COLOR);
   }
   cssVarCache.set(c, out);
   return out;

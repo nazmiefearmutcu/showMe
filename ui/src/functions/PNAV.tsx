@@ -423,6 +423,8 @@ export function PNAVPane({ code }: FunctionPaneProps) {
           </div>
           <TimeSeriesChart
             testId="pnav-overview-chart"
+            hideValueModes
+            hidePresets
             series={overviewSeries(win, {
               view,
               showBenchmark: benchToggle === "on" && view !== "nav",
@@ -625,7 +627,7 @@ export function PNAVPane({ code }: FunctionPaneProps) {
       } else {
         tabBody = (
           <div className="u-grid-gap-8">
-            <p role="note" style={{ margin: 0, fontSize: 12, color: "var(--text-muted)" }}>
+            <p role="note" style={{ margin: 0, fontSize: 12, color: "var(--text-mute)" }}>
               Simulation of future outcomes, not history. {mc.paths} paths of {mc.horizon}{" "}
               trading days, resampled from the portfolio&apos;s own daily returns. Seed{" "}
               {mc.seed}. Method: {mc.method}
@@ -690,7 +692,7 @@ export function PNAVPane({ code }: FunctionPaneProps) {
         {report.warnings && report.warnings.length > 0 ? (
           <ul
             role="status"
-            style={{ margin: 0, paddingLeft: 18, fontSize: 12, color: "var(--text-muted)" }}
+            style={{ margin: 0, paddingLeft: 18, fontSize: 12, color: "var(--text-mute)" }}
           >
             {report.warnings.map((w) => (
               <li key={w}>{w}</li>
@@ -765,7 +767,7 @@ export function PNAVPane({ code }: FunctionPaneProps) {
         />
         <PaneBody>{body}</PaneBody>
         <PaneFooter>
-          <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
+          <span style={{ fontSize: 12, color: "var(--text-mute)" }}>
             {sourceLine}. Price-only returns: dividends and fees are not in the ledger.
             Risk-free rate 0.
           </span>

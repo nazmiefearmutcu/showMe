@@ -210,7 +210,7 @@ export function overviewSeries(
         id: "cost",
         label: "Cost basis",
         points: toPoints(points, (p) => p.cost),
-        color: "var(--text-muted)",
+        color: "var(--text-mute)",
         kind: "line",
         dashed: true,
       },
@@ -243,7 +243,7 @@ export function overviewSeries(
       id: "bench",
       label: opts.benchmarkLabel,
       points: points.map((p, i) => ({ t: isoToMs(p.d), v: bench[i] })),
-      color: "var(--text-muted)",
+      color: "var(--text-mute)",
       kind: "line",
       dashed: true,
     });
@@ -273,7 +273,7 @@ export function rollingSeries(
   metric: RollingMetric,
   windows: number[],
 ): TsSeries[] {
-  const colors = ["var(--accent)", "var(--text-muted)", "var(--warn)"];
+  const colors = ["var(--accent)", "var(--text-mute)", "var(--warn)"];
   const scale = metric === "vol" ? 100 : 1;
   return windows.map((w, i) => ({
     id: `${metric}_${w}`,

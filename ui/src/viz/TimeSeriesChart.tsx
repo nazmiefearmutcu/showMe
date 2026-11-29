@@ -95,6 +95,10 @@ export interface TimeSeriesChartProps {
   testId?: string;
   /** Extra controls placed in the frame header. */
   controls?: ReactNode;
+  /** Hide the built-in Value / % / 100 switch (the host pane owns the mode). */
+  hideValueModes?: boolean;
+  /** Hide the built-in 1M…ALL range presets (the host pane owns the period). */
+  hidePresets?: boolean;
 }
 
 type Pane = "main" | "lower";
@@ -647,6 +651,8 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
     emptyText,
     testId,
     controls,
+    hideValueModes = false,
+    hidePresets = false,
   } = props;
   const theme = useVizTheme();
   const lowerSeries = lowerPane?.series;
@@ -918,13 +924,15 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
           ariaLabel="Chart type"
         />
       )}
-      <Segmented<TsNormalize>
-        options={NORM_OPTIONS}
-        value={normMode}
-        onChange={setNormMode}
-        ariaLabel="Value display"
-      />
-      {bounds && (
+      {!hideValueModes && (
+        <Segmented<TsNormalize>
+          options={NORM_OPTIONS}
+          value={normMode}
+          onChange={setNormMode}
+          ariaLabel="Value display"
+        />
+      )}
+      {bounds && !hidePresets && (
         <Segmented<TsPreset | "">
           options={PRESET_OPTIONS}
           value={preset}
