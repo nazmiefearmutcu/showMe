@@ -20,6 +20,7 @@ import {
 } from "@/lib/exchange-store";
 import { ConfirmDialog, Empty, Pill, Skeleton } from "@/design-system";
 import { relativeTimeLabel } from "@/lib/time";
+import { ConnectionTransfer } from "./ConnectionTransfer";
 
 const ASSET_CLASSES = ["spot", "futures", "swap", "margin", "options", "equity", "fx"] as const;
 const REGIONS = ["global", "us", "eu", "asia"] as const;
@@ -670,6 +671,7 @@ export function CONNPane() {
           onChange={(e) => setQuery(e.target.value)}
           aria-label="Search exchanges"
         />
+        <ConnectionTransfer credentials={credentials} onPickExchange={setSelected} />
         <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
           {visibleAssetClasses.map((a) => (
             <button

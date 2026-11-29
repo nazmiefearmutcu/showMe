@@ -24,6 +24,7 @@ import {
   CardBody,
   CardHeader,
   Empty,
+  Markdown,
   Pane,
   PaneBody,
   PaneFooter,
@@ -1126,7 +1127,7 @@ function ChatBubble({
         </div>
 
         {/* Narrative */}
-        <p style={agentNarrative}>{r.narrative}</p>
+        <Markdown source={r.narrative} data-testid="ask-narrative" />
         <div style={answerActions}>
           <button
             type="button"
@@ -1698,6 +1699,9 @@ const planChipRow: CSSProperties = {
   alignItems: "center",
 };
 
+
+// Plain-text style for the answer while it is still streaming (the finished
+// answer renders as Markdown).
 const agentNarrative: CSSProperties = {
   margin: 0,
   fontSize: "var(--font-size-lg)",

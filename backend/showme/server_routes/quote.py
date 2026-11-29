@@ -189,6 +189,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
     async def search_symbols(
         q: str = Query("", max_length=64),
         limit: int = Query(8, ge=1, le=25),
+        asset_class: str | None = Query(None, max_length=16),
     ) -> dict[str, Any]:
         """Type-ahead for the symbol box: listed companies and known coins.
 
@@ -197,14 +198,30 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         matches follow the companies. ``directory`` reports whether the
         company list could be loaded — an empty result with
         ``unavailable`` means "could not look", not "no such company".
+
+        ``asset_class`` narrows the search to ``EQUITY`` or ``CRYPTO``. The
+        free listing sources hold no FX, ETF or index directory, so those
+        classes answer an empty result with ``scope: "not_listed"`` instead
+        of guessed matches.
         """
         text = q.strip()
         directory = get_directory()
+        wanted = (asset_class or "").strip().upper() or None
         if not text:
             return {"query": q, "results": [], "directory": directory.status}
+        if wanted not in (None, "EQUITY", "CRYPTO"):
+            return {
+                "query": q,
+                "results": [],
+                "directory": directory.status,
+                "asset_class": wanted,
+                "scope": "not_listed",
+            }
         await asyncio.to_thread(directory.ensure_loaded)
-        companies = [e.as_dict() for e in directory.search(text, limit)]
-        coins = _crypto_matches(text, 3)
+        companies = (
+            [] if wanted == "CRYPTO" else [e.as_dict() for e in directory.search(text, limit)]
+        )
+        coins = [] if wanted == "EQUITY" else _crypto_matches(text, 3)
         needle = re.sub(r"[^a-z0-9]", "", text.lower())
         lead = [
             c
@@ -226,6 +243,12 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                 continue
             seen.add(row["symbol"])
             results.append(row)
-        return {"query": q, "results": results[:limit], "directory": directory.status}
+        return {
+            "query": q,
+            "results": results[:limit],
+            "directory": directory.status,
+            "asset_class": wanted,
+            "scope": "listed",
+        }
 
     app.include_router(router)

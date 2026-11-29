@@ -15,6 +15,19 @@ export interface Toast {
   body?: string;
   ttl?: number; // ms, 0 = sticky
   ts: number;
+  /** Notification-centre category; a toast without one counts as "system". */
+  category?: string;
+}
+
+type PushListener = (t: Toast) => void;
+const _pushListeners = new Set<PushListener>();
+
+/** Observe every toast as it is pushed (the notification centre records them). */
+export function onToastPushed(listener: PushListener): () => void {
+  _pushListeners.add(listener);
+  return () => {
+    _pushListeners.delete(listener);
+  };
 }
 
 interface State {
@@ -81,6 +94,14 @@ export const useToastStore = create<State>((set, get) => ({
         get().dismiss(id);
       }, ttl);
       _toastTimers.set(id, timer);
+    }
+    const pushed: Toast = { ...t, id, ts, ttl };
+    for (const listener of _pushListeners) {
+      try {
+        listener(pushed);
+      } catch {
+        // A broken listener must never stop a toast from showing.
+      }
     }
     return id;
   },
