@@ -164,9 +164,16 @@ async def fetch_call_row(underlier: str, expiry: str | None, strike: float) -> d
     try:
         chain = await asyncio.to_thread(_fetch_chain_sync, underlier, expiry or None)
     except Exception as exc:  # noqa: BLE001
-        return {"premium": None, "error": f"option chain unavailable: {type(exc).__name__}"}
+        return {"premium": None, "provider_down": True,
+                "error": f"option chain unavailable: {type(exc).__name__}"}
 
     chosen = str(chain.get("expiry") or "")
+    # The chain provider falls back to its first expiry when the requested one is not listed.
+    # That fallback is never used for a premium: the user's expiry must be the one read.
+    if expiry and chosen != expiry:
+        return {"expiry": chosen, "premium": None,
+                "error": f"no listed expiry {expiry} for {underlier}; the chain offered {chosen}, not used",
+                "spot": _pos(chain.get("spot"))}
     row = None
     for record in chain.get("calls", []) or []:
         try:

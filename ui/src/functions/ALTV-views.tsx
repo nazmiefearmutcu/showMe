@@ -150,7 +150,7 @@ export function AnnuityView({
           caption={
             erosion == null
               ? "enter an inflation rate"
-              : `${pct(erosion)} lost to inflation`
+              : `in today's money; ${pct(erosion)} of purchasing power lost by the last payout`
           }
         />
       </StatRow>
@@ -381,7 +381,11 @@ export function CoveredCallView({
         <Stat
           label="Annualised yield"
           value={pct(num(result.annualised_yield_pct))}
-          caption={`simple, over ${years(num(result.days_to_expiry))}`}
+          caption={
+            num(result.days_to_expiry) == null
+              ? "simple, expiry not known"
+              : `simple, over ${formatNumber(num(result.days_to_expiry) as number, 0)} days`
+          }
         />
         <Stat
           label="Break-even"
@@ -576,6 +580,9 @@ export function PreferredView({ result }: { result: Record<string, unknown> }) {
   const coverage = num(result.dividend_coverage_x);
   return (
     <div style={{ display: "grid", gap: 12, minWidth: 0 }}>
+      <p style={{ margin: 0, fontSize: 11, color: "var(--text-mute)" }}>
+        Source: your inputs (modelled). No live price is fetched.
+      </p>
       <StatRow>
         <Stat
           label="Current yield"
@@ -738,7 +745,7 @@ export function DigitalView({
         <Stat
           label="Price"
           value={usdShare(num(result.price_usd))}
-          caption={asOf ? `${source}, ${asOf}` : source}
+          caption={`${source}, as of ${str(result.as_of) ?? asOf ?? "—"}`}
         />
         <Stat
           label="Market cap"

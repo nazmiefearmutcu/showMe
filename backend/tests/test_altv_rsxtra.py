@@ -593,3 +593,78 @@ def test_gaps_render_as_none_not_zero_in_covered_call():
     res = contracts.covered_call({"stock_price": 100, "strike": 105})
     assert res["premium"] is None
     assert "annualised_yield_pct" not in res or res["annualised_yield_pct"] is None
+
+
+# ----------------------------------------------------------- review fixes (rsxtra)
+
+
+def test_annuity_deep_loss_with_fractional_accumulation_stays_real():
+    # Net factor 1 - 0.5 - 0.6 is negative; a fractional power of it used to return a complex number.
+    payload = _annuity_base("variable", gross_return=-0.5, mortality_expense_pct=0.2,
+                            rider_charge_pct=0.2, subaccount_expense_pct=0.2, current_age=60.5)
+    res = contracts.annuity(payload)
+    assert isinstance(res["account_at_annuitisation"], float)
+    assert res["account_at_annuitisation"] >= 0.0
+
+
+def test_commodity_negative_price_is_not_a_usable_ratio():
+    as_of = date(2026, 11, 29)
+    months = markets.listed_months("CL", as_of, 3)
+    syms = [markets.contract_symbol("CL", y, m) for y, m in months]
+    quotes = {
+        syms[0]: {"price": -3.5, "as_of": "2026-11-27"},
+        syms[1]: {"price": 60.0, "as_of": "2026-11-27"},
+        syms[2]: {"price": 61.0, "as_of": "2026-11-27"},
+        "spot": {"price": 60.0, "as_of": "2026-11-27"},
+    }
+    res = markets.commodity_basis({"root": "CL", "contracts": 3}, quotes, as_of=as_of)
+    first = res["spreads"][0]
+    assert first["status"] == "not available"
+    assert first["annualised_pct"] is None
+    assert res["spot_to_front_basis_pct"] is None
+    assert res["spreads"][1]["status"] == "ok"
+
+
+def test_covered_call_expiry_not_listed_never_uses_the_first_expiry(monkeypatch):
+    import showme.engine.functions.derivative.omon as omon
+
+    def other_expiry(underlier, expiry):
+        chain = json.loads(json.dumps(FIXTURE["omon_chain_cl_like"]))
+        chain["expiry"] = "2027-01-15"
+        return chain
+
+    monkeypatch.setattr(omon, "_fetch_chain_sync", other_expiry)
+    res = _exec("covered_call", {"underlier": "ABC", "strike": 105, "expiry": "2026-12-18"})
+    assert res.data["status"] == "ok"
+    assert res.data["result"]["premium"] is None
+    assert "not used" in res.data["result"]["live_note"]
+    # The chain's spot is still live data for the stock price, so the result is live.
+    assert res.data["result"]["stock_source"] == "live"
+
+
+def test_covered_call_chain_outage_is_provider_unavailable(monkeypatch):
+    import showme.engine.functions.derivative.omon as omon
+
+    def down(underlier, expiry):
+        raise RuntimeError("upstream 503")
+
+    monkeypatch.setattr(omon, "_fetch_chain_sync", down)
+    res = _exec("covered_call", {"underlier": "ABC", "strike": 105, "expiry": "2026-12-18"})
+    assert res.data["status"] == "provider_unavailable"
+    assert "option chain unavailable" in res.data["live_missing"][0]
+    assert res.data["reason"]
+
+
+def test_digital_asset_as_of_is_the_provider_timestamp_when_given():
+    snap = dict(_btc_snapshot())
+    snap["last_updated"] = "2026-11-29T11:45:00.000Z"
+    res = markets.digital_asset({"coin_id": "bitcoin"}, snap, _btc_chart(), now=NOW)
+    assert res["as_of"] == "2026-11-29T11:45:00.000Z"
+    assert res["as_of_source"] == "CoinGecko last_updated"
+
+
+def test_digital_asset_as_of_falls_back_to_request_time_without_provider_stamp():
+    snap = dict(_btc_snapshot())
+    snap.pop("last_updated", None)
+    res = markets.digital_asset({"coin_id": "bitcoin"}, snap, _btc_chart(), now=NOW)
+    assert res["as_of_source"] == "request time"

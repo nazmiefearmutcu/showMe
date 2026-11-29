@@ -91,10 +91,13 @@ def _accumulate(premium: float, years: int, frac: float, gross: float,
                 charges_pct: float, admin_fee: float) -> float:
     """Account value after ``years`` plus a fractional year of net growth, less the admin fee."""
     value = premium
+    # A net factor below zero (deep losses plus charges) would make the fractional power complex;
+    # the account is floored at zero instead.
+    factor = max(0.0, 1.0 + gross - charges_pct)
     for _ in range(years):
-        value = value * (1.0 + gross - charges_pct) - admin_fee
+        value = max(0.0, value * factor - admin_fee)
     if frac > 0:
-        value = value * (1.0 + gross - charges_pct) ** frac - admin_fee * frac
+        value = max(0.0, value * factor ** frac - admin_fee * frac)
     return value
 
 

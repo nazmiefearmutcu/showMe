@@ -192,14 +192,18 @@ def commodity_basis(p: dict[str, Any], quotes: dict[str, Any], *, as_of: date) -
     spot_quote = quotes.get("spot") or {}
     spot = _num_or_none(spot_quote.get("price"))
     front_price = contracts[0]["price"] if contracts else None
-    spot_basis = (front_price / spot - 1.0) if (front_price is not None and spot) else None
+    # Prices are compared as ratios, so a zero or negative quote (possible for oil) is not a usable price.
+    if front_price is not None and front_price <= 0:
+        front_price = None
+    spot_basis = (front_price / spot - 1.0) if (front_price is not None and spot and spot > 0) else None
 
     spreads: list[dict[str, Any]] = []
     for i in range(len(contracts) - 1):
         near, far = contracts[i], contracts[i + 1]
         (y1, m1), (y2, m2) = months[i], months[i + 1]
         gap_months = (y2 - y1) * 12 + (m2 - m1)
-        if near["price"] is None or far["price"] is None or near["price"] <= 0:
+        if (near["price"] is None or far["price"] is None
+                or near["price"] <= 0 or far["price"] <= 0):
             spreads.append({"from": near["contract_month"], "to": far["contract_month"],
                             "basis_pct": None, "annualised_pct": None, "structure": None,
                             "status": "not available"})
@@ -304,12 +308,25 @@ def digital_asset(p: dict[str, Any], snapshot: dict[str, Any] | None,
         "supply_change_scenario_pct": dilution,
         "implied_price_after_supply_change": implied_price,
         "volume_to_market_cap_pct": volume_share,
-        "as_of": now.astimezone().isoformat(),
+        # The provider's own timestamp when CoinGecko gives one; the request time is only a fallback.
+        "as_of": _provider_stamp(snap.get("last_updated")) or now.astimezone().isoformat(),
+        "as_of_source": "CoinGecko last_updated" if _provider_stamp(snap.get("last_updated")) else "request time",
         "rule": ("A one-year supply change is implied: market cap over price at the start and at the end of "
                  "the window, because CoinGecko publishes no supply history. Annual issuance is the figure you "
                  "enter, as a share of circulating supply. Volume to market cap is the 24-hour volume over the "
                  "market cap. A missing max supply is reported as unset, not as zero."),
     }
+
+
+def _provider_stamp(value: Any) -> str | None:
+    """An ISO timestamp from a provider field, or None when it is absent or not parseable."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return value.strip()
 
 
 SUPPORTED_ROOTS: tuple[str, ...] = tuple(sorted(_CONTRACT_CYCLES))

@@ -149,6 +149,16 @@ async def _run_covered_call(payload: dict[str, Any]) -> tuple[dict[str, Any], di
     effective = dict(payload)
     if effective.get("stock_price") in (None, "") and row.get("spot") is not None:
         effective["stock_price"] = row["spot"]
+    if row.get("provider_down") and effective.get("stock_price") in (None, ""):
+        # No spot and no user price, and the chain could not be read: an outage, not a missing input.
+        gap = {
+            "stock_price": None, "strike": strike, "premium": None, "premium_source": None,
+            "days_to_expiry": payload.get("days_to_expiry"), "as_of": None,
+            "missing_inputs": ["stock_price", "premium"], "live_note": row.get("error"),
+            "rule": "Enter the stock price and premium, or retry when the option chain is available.",
+        }
+        return gap, {"errors": [row["error"]], "source": _LIVE_SOURCES["covered_call"],
+                     "provider_empty": True, "provider_down": True}
     live = {"premium": row.get("premium"), "as_of": row.get("as_of"),
             "days_to_expiry": row.get("days_to_expiry")}
     result = contracts.covered_call(effective, live=live if row.get("premium") is not None else None)
@@ -158,7 +168,8 @@ async def _run_covered_call(payload: dict[str, Any]) -> tuple[dict[str, Any], di
     result["stock_source"] = "live" if payload.get("stock_price") in (None, "") and row.get("spot") is not None else "modeled"
     errors = [row["error"]] if row.get("error") else []
     return result, {"errors": errors, "source": _LIVE_SOURCES["covered_call"],
-                    "provider_empty": row.get("premium") is None}
+                    "provider_empty": row.get("premium") is None,
+                    "provider_down": bool(row.get("provider_down"))}
 
 
 @FunctionRegistry.register
@@ -204,7 +215,8 @@ class ALTVFunction(BaseFunction):
             # The chain is a live source only when it supplied the premium or the spot; a missing
             # premium is an input gap, not a provider outage.
             live_used = result.get("premium_source") == "live" or result.get("stock_source") == "live"
-            provider_down = False
+            # A chain that could not be read is a provider outage; a strike with no listed call is an input gap.
+            provider_down = bool(meta.get("provider_down")) and result.get("premium") is None
         else:
             live_used = live_source is not None and not meta.get("provider_empty")
             provider_down = live_source is not None and bool(meta.get("provider_empty"))

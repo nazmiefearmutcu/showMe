@@ -250,3 +250,64 @@ describe("PreferredView", () => {
     expect(screen.getByRole("status").textContent).toContain("earnings_available_m");
   });
 });
+
+describe("review fixes: units, provenance and as-of", () => {
+  it("reads the covered-call expiry in days, not years", () => {
+    render(
+      <CoveredCallView
+        source="listed option chain (live) or your inputs"
+        asOf={null}
+        result={{
+          premium: 2,
+          premium_source: "modeled",
+          premium_yield_pct: 0.02,
+          annualised_yield_pct: 0.2433,
+          breakeven: 98,
+          called_away_return_pct: 0.07,
+          called_away_annualised_pct: 0.85,
+          days_to_expiry: 30,
+          missing_inputs: [],
+          scenarios: [],
+        }}
+      />,
+    );
+    expect(screen.getByText("simple, over 30 days")).toBeTruthy();
+    expect(screen.queryByText(/years/)).toBeNull();
+  });
+
+  it("names the preferred panel's source as the user's inputs", () => {
+    render(
+      <PreferredView
+        result={{
+          current_yield_pct: 0.0625,
+          yield_to_call_pct: null,
+          dividend_coverage_x: null,
+          missing_inputs: ["earnings_available_m", "preferred_dividends_m"],
+        }}
+      />,
+    );
+    expect(screen.getByText(/Source: your inputs \(modelled\)/)).toBeTruthy();
+  });
+
+  it("shows the provider timestamp for the digital asset price, not the request time", () => {
+    render(
+      <DigitalView
+        source="CoinGecko (keyless, live)"
+        asOf="2026-11-29T12:00:00+00:00"
+        result={{
+          price_usd: 60000,
+          market_cap_usd: 1.2e12,
+          volume_24h_usd: 4e10,
+          circulating_supply: 19.9e6,
+          max_supply: 21e6,
+          max_supply_status: "set",
+          supply_remaining_to_max_pct: 0.05,
+          as_of: "2026-11-29T11:45:00.000Z",
+        }}
+      />,
+    );
+    expect(
+      screen.getByText("CoinGecko (keyless, live), as of 2026-11-29T11:45:00.000Z"),
+    ).toBeTruthy();
+  });
+});
