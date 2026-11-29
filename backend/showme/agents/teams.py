@@ -4,9 +4,10 @@
 ``asyncio.gather``). Each member keeps its own trace, which is its evidence
 block. Nothing is blended into one answer, and no model is called.
 
-``leader``: a leader model reads the team and the query and returns a JSON
-delegation plan (which members run, and what each is asked to check). The
-delegated members run in parallel, then the leader writes a synthesis that
+``leader``: a leader model reads the team and the query and delegates by calling
+the ``delegate_to_member`` tool once per member that should run (a JSON plan in
+the reply is accepted when the router has no tool calling). The delegated
+members run in parallel, then the leader writes a synthesis that
 may only cite the trace rows it was given. Without an LLM provider the run
 does NOT call any model: every member runs in order under the same budget
 and the result says ``llm.called = false``.
@@ -30,10 +31,12 @@ from typing import Any
 from . import studio_run
 from .studio import is_read_only_code, now_iso
 
+DELEGATE_TOOL_NAME = "delegate_to_member"
 DELEGATION_SYSTEM = (
     "You are the leader of a small team of analysts. Each member can run only its "
     "listed read-only data functions. Choose which members should run for the query "
-    "and give each one a short assignment. Reply with JSON only, shaped as "
+    "and give each one a short assignment by calling the delegate_to_member tool once "
+    "per member. If tools are unavailable, reply with JSON only, shaped as "
     '{"delegations": [{"member_id": "<id>", "assignment": "<one sentence>"}]}. '
     "Use only member_id values from the list. Do not answer the query yourself."
 )
@@ -241,6 +244,54 @@ def _synthesis_prompt(query: str, rows: list[dict[str, Any]]) -> str:
     return json.dumps({"query": query, "evidence": evidence}, ensure_ascii=False)
 
 
+def _delegate_tool(members: list[dict[str, Any]]) -> dict[str, Any]:
+    """The one tool the leader model may call, once per member it sends to work."""
+    return {
+        "name": DELEGATE_TOOL_NAME,
+        "description": (
+            "Send one team member to run its read-only data functions for the user's query. "
+            "Call it once per member that should run. Members not called are not run."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "member_id": {"type": "string", "enum": [a["id"] for a in members]},
+                "assignment": {"type": "string", "maxLength": MAX_ASSIGNMENT_CHARS},
+            },
+            "required": ["member_id"],
+        },
+    }
+
+
+def plan_from_tool_calls(calls: list[Any], member_ids: list[str]) -> tuple[list[dict[str, str]] | None, str | None]:
+    """Turn ``delegate_to_member`` calls into a plan. Unknown members and repeats are dropped."""
+    plan: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for call in calls:
+        if getattr(call, "name", None) != DELEGATE_TOOL_NAME:
+            continue
+        args = getattr(call, "arguments", None) or {}
+        member = str(args.get("member_id") or "")
+        if member in member_ids and member not in seen:
+            seen.add(member)
+            plan.append({"member_id": member,
+                         "assignment": str(args.get("assignment") or "")[:MAX_ASSIGNMENT_CHARS]})
+    if not plan:
+        return None, "leader made no valid delegation"
+    return plan, None
+
+
+async def _request_plan(
+    llm: Any, present: list[dict[str, Any]], query: str, memory: list[dict[str, Any]]
+) -> tuple[Any, list[Any]]:
+    """One leader turn. Routers with tool calling get the delegate tool; others get a JSON prompt."""
+    request = _llm_request("team_plan", DELEGATION_SYSTEM, _plan_prompt(query, present, memory), PLAN_MAX_TOKENS)
+    if hasattr(llm, "complete_tools"):
+        res = await llm.complete_tools(request, [_delegate_tool(present)])
+        return res, list(res.tool_calls or [])
+    return await llm.complete(request), []
+
+
 async def run_leader(
     team: dict[str, Any],
     agents: dict[str, dict[str, Any]],
@@ -278,16 +329,18 @@ async def run_leader(
                        synthesis=None, leader=leader_name, answered=answered, failed=failed,
                        narrative=narrative, started=started)
 
-    plan_res = await llm.complete(_llm_request("team_plan", DELEGATION_SYSTEM,
-                                               _plan_prompt(query, present, memory), PLAN_MAX_TOKENS))
+    plan_res, calls = await _request_plan(llm, present, query, memory)
     cost = float(plan_res.cost_usd or 0.0)
     called = plan_res.error is None
     plan: list[dict[str, str]] | None = None
     reason: str | None = None
+    member_ids = [a["id"] for a in present]
     if plan_res.error is not None:
         reason = f"leader call failed: {plan_res.error}"[:200]
+    elif calls:
+        plan, reason = plan_from_tool_calls(calls, member_ids)
     else:
-        plan, reason = parse_plan(plan_res.text or "", [a["id"] for a in present])
+        plan, reason = parse_plan(plan_res.text or "", member_ids)
 
     if plan is None:
         # The leader could not give a usable plan: every member runs, which is honest and bounded.

@@ -302,6 +302,92 @@ def test_parse_plan_rules():
     assert teams.parse_plan("{not json}", members)[1] == "leader reply was not valid JSON"
 
 
+class ToolRouter:
+    """A router with tool calling: the leader turn returns tool calls, synthesis is text."""
+
+    def __init__(self, tool_result, synthesis_reply):
+        self.tool_result = tool_result
+        self.synthesis_reply = synthesis_reply
+        self.tool_offers = []
+        self.text_requests = []
+
+    async def complete_tools(self, req, tools):
+        self.tool_offers.append(tools)
+        return self.tool_result
+
+    async def complete(self, req):
+        self.text_requests.append(req)
+        return self.synthesis_reply
+
+
+def _call(member_id, assignment="check"):
+    from showme.engine.agents.llm_router import LLMToolCall
+
+    return LLMToolCall(id=f"call-{member_id}", name=teams.DELEGATE_TOOL_NAME,
+                       arguments={"member_id": member_id, "assignment": assignment})
+
+
+def _tool_result(calls, cost=0.001):
+    from showme.engine.agents.llm_router import LLMToolResult
+
+    return LLMToolResult(text="", model="claude-haiku", tool_calls=calls, cost_usd=cost)
+
+
+def test_leader_delegates_through_tool_calls_and_offers_only_team_members(store):
+    a = _agent(store, "Alpha")
+    b = _agent(store, "Beta")
+    team = _team(store, a, b, mode="leader", leader=a)
+    agents = {x["id"]: x for x in store.list_agents()}
+    router = ToolRouter(
+        _tool_result([_call(b["id"], "check the quote"), _call("ghost"), _call(b["id"], "again")], cost=0.001),
+        _reply("Beta answered; Alpha was not asked.", cost=0.002),
+    )
+    result = asyncio.run(teams.run_team(store.get_team(team["id"]), agents, query="quote?", symbol=None,
+                                        memory=[], executor=_ok_executor(), llm=router))
+
+    offered = router.tool_offers[0]
+    assert [t["name"] for t in offered] == [teams.DELEGATE_TOOL_NAME]
+    assert offered[0]["input_schema"]["properties"]["member_id"]["enum"] == [a["id"], b["id"]]
+    assert result["delegation"] == {"source": "model", "reason": None,
+                                    "plan": [{"member_id": b["id"], "assignment": "check the quote"}]}
+    by_name = {m["agent_name"]: m for m in result["members"]}
+    assert by_name["Beta"]["status"] == "ok" and by_name["Beta"]["delegated"] is True
+    assert by_name["Alpha"]["status"] == "not_delegated" and by_name["Alpha"]["delegated"] is False
+    assert result["synthesis"] == "Beta answered; Alpha was not asked."
+    assert result["llm"]["called"] is True and result["llm"]["cost_usd"] == 0.003
+
+
+def test_tool_calls_naming_no_member_fall_back_to_every_member(store):
+    a = _agent(store, "Alpha")
+    b = _agent(store, "Beta")
+    team = _team(store, a, b, mode="leader", leader=a)
+    agents = {x["id"]: x for x in store.list_agents()}
+    router = ToolRouter(_tool_result([_call("ghost"), _call("other-ghost")]), _reply("Both ran.", cost=0.001))
+    result = asyncio.run(teams.run_team(store.get_team(team["id"]), agents, query="q", symbol=None,
+                                        memory=[], executor=_ok_executor(), llm=router))
+    assert result["delegation"]["source"] == "fallback"
+    assert result["delegation"]["reason"] == "leader made no valid delegation"
+    assert [m["agent_name"] for m in result["members"]] == ["Alpha", "Beta"]
+    assert all(m["status"] == "ok" for m in result["members"])
+
+
+def test_failed_tool_turn_is_reported_and_every_member_runs(store):
+    a = _agent(store, "Alpha")
+    team = _team(store, a, mode="leader", leader=a)
+    agents = {x["id"]: x for x in store.list_agents()}
+    from showme.engine.agents.llm_router import LLMToolResult
+
+    failed = LLMToolResult(text="", model="none", tool_calls=[], error="rate limited")
+    router = ToolRouter(failed, _reply("Alpha ran after the failed plan.", cost=0.0))
+    result = asyncio.run(teams.run_team(store.get_team(team["id"]), agents, query="q", symbol=None,
+                                        memory=[], executor=_ok_executor(), llm=router))
+    assert result["llm"]["error"] == "rate limited"
+    assert result["delegation"]["source"] == "fallback"
+    assert result["delegation"]["reason"] == "leader call failed: rate limited"
+    assert result["members"][0]["status"] == "ok"
+    assert result["synthesis"] == "Alpha ran after the failed plan."
+
+
 def test_llm_status_reports_missing_key_without_calling_a_model(monkeypatch):
     class NoKeyRouter:
         def __init__(self):
