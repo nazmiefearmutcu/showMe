@@ -272,7 +272,7 @@ describe("FIIF pane", () => {
 });
 
 describe("FIIF pane index overlay", () => {
-  it("shows the NIFTY 50 line, names the shared right axis and the index source", () => {
+  it("draws the NIFTY 50 return on its own percent chart, not on the crore axis", () => {
     setCall(
       "ok",
       okPayload({
@@ -290,9 +290,10 @@ describe("FIIF pane index overlay", () => {
       }),
     );
     renderPane();
-    expect(screen.getByText(/Right axis is shared/)).toBeTruthy();
-    expect(screen.getByText(/Index source: Yahoo Finance, \^NSEI, as of 2026-11-27/)).toBeTruthy();
-    expect(screen.getByText(/NIFTY 50 daily return \(%\) on the right axis/)).toBeTruthy();
+    expect(screen.getByTestId("fiif-index-chart")).toBeTruthy();
+    expect(screen.getByTestId("fiif-net-chart")).toBeTruthy();
+    expect(screen.queryByText(/Right axis is shared/)).toBeNull();
+    expect(screen.getAllByText(/NIFTY 50 daily return/).length).toBeGreaterThan(0);
   });
 
   it("names why the overlay is empty instead of drawing zeros", () => {
@@ -308,7 +309,7 @@ describe("FIIF pane index overlay", () => {
       }),
     );
     renderPane();
+    expect(screen.queryByTestId("fiif-index-chart")).toBeNull();
     expect(screen.getByText(/NIFTY 50 overlay: NIFTY 50 prices could not be fetched/)).toBeTruthy();
-    expect(screen.queryByText(/Right axis is shared/)).toBeNull();
   });
 });

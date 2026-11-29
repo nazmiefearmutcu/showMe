@@ -60,6 +60,7 @@ METHOD_NOTES: dict[str, str] = {
     "implied_dividend": "Median over strikes within 10% of spot of q = -ln((C - P + K e^(-rT)) / S) / T, using call and put mids at the same strike. Reports the strike count and their standard deviation.",
     "sabr_iv": "SABR implied vol (Hagan 2002 approximation, beta fixed at 0.5) per expiry, fitted by Levenberg-Marquardt to the OTM implied vols within |ln(K/F)| <= 0.5. Null where the expiry has fewer than 4 usable strikes or the fit failed; never extrapolated.",
     "local_vol": "Dupire local volatility on the provider IV grid by finite differences in total variance (Gatheral form, forward-based log-moneyness). Approximation from a sparse, noisy grid: null where a neighbouring expiry or strike is missing, the denominator is not positive, or the time derivative is not positive. Edge expiries are null.",
+    "sabr_local_vol": "Dupire local volatility recomputed on the SABR fitted surface (sabr_iv grid): an approximation after the SABR fit, not a direct read of the provider IV grid. Same null rules as local_vol, and null wherever the SABR grid is null (no ok fit, or outside the moneyness band).",
     "sabr": "Per-expiry SABR fit status and parameters (alpha, rho, nu; beta fixed) with RMSE, max absolute error and the per-strike residuals used for the fit. Strikes with open interest below 10 (or not reported) are excluded and listed in excluded_low_oi. A converged fit with RMSE above 2 vol points is status poor_fit: its parameters are shown but it is not drawn on the SABR grid.",
 }
 
@@ -345,6 +346,9 @@ def build_surface_analytics(
     forwards = [spot * math.exp((risk_free - dividend_yield) * t) for t in times]
     grids["sabr_iv"] = sabr_grid(forwards, times, strikes, sabr_fits)
     grids["local_vol"] = dupire_local_vol(spot, risk_free, dividend_yield, times, strikes, grids["iv"])
+    # Dupire recomputed on the SABR surface: an approximation after the SABR fit, so every
+    # cell the SABR grid leaves null (outside the band or on a poor fit) stays a gap here too.
+    grids["sabr_local_vol"] = dupire_local_vol(spot, risk_free, dividend_yield, times, strikes, grids["sabr_iv"])
     return {
         "status": "ok" if strikes and expiries else "unavailable",
         "spot": spot,

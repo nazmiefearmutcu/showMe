@@ -147,37 +147,49 @@ export function hasIndexOverlay(rows: readonly FiifRow[]): boolean {
 
 /**
  * Diverging net-flow bars (FII and DII side by side, negative below zero) with the
- * running FII cumulative as a line on the right axis. When the index overlay has data,
- * the NIFTY 50 daily return is a further right-axis line; the right axis is one shared
- * scale, which the pane states in its subtitle. Gaps stay gaps.
+ * running FII cumulative as a line on the right axis. Gaps stay gaps.
  */
 export function flowChartModel(rows: readonly FiifRow[]): FlowChartModel {
-  const series: BarSeries[] = [
-    {
-      id: "fii_net",
-      label: "FII/FPI net",
-      values: rows.map((r) => r.fii_net),
-      kind: "bar",
-    },
-    { id: "dii_net", label: "DII net", values: rows.map((r) => r.dii_net), kind: "bar" },
-    {
-      id: "fii_cum",
-      label: "FII/FPI cumulative",
-      values: rows.map((r) => r.fii_cum),
-      kind: "line",
-      axis: "right",
-    },
-  ];
-  if (hasIndexOverlay(rows)) {
-    series.push({
-      id: "index_return",
-      label: "NIFTY 50 daily return (%)",
-      values: rows.map((r) => r.index_return_pct ?? null),
-      kind: "line",
-      axis: "right",
-    });
-  }
-  return { categories: rows.map((r) => r.date), series };
+  return {
+    categories: rows.map((r) => r.date),
+    series: [
+      {
+        id: "fii_net",
+        label: "FII/FPI net",
+        values: rows.map((r) => r.fii_net),
+        kind: "bar",
+      },
+      { id: "dii_net", label: "DII net", values: rows.map((r) => r.dii_net), kind: "bar" },
+      {
+        id: "fii_cum",
+        label: "FII/FPI cumulative",
+        values: rows.map((r) => r.fii_cum),
+        kind: "line",
+        axis: "right",
+      },
+    ],
+  };
+}
+
+/** One NIFTY 50 daily-return point on the session's own date (epoch ms, UTC midnight). */
+export interface IndexReturnPoint {
+  t: number;
+  /** Percent close to close, or null for a gap (never zero). */
+  v: number | null;
+}
+
+/**
+ * The NIFTY 50 daily return per session as time points for the index chart. It is a
+ * separate chart with its own percent axis: plotted on the flow chart's right axis it
+ * would sit on the crore scale and read as flat. A session with no return is a gap.
+ */
+export function indexReturnPoints(rows: readonly FiifRow[]): IndexReturnPoint[] {
+  return rows.flatMap((r) => {
+    const t = Date.parse(`${r.date}T00:00:00Z`);
+    if (!Number.isFinite(t)) return [];
+    const v = r.index_return_pct;
+    return [{ t, v: v != null && Number.isFinite(v) ? v : null }];
+  });
 }
 
 /** Table rows newest first, for reading; the export stays chronological. */

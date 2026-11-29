@@ -16,6 +16,7 @@ export type SurfaceKind =
   | "iv"
   | "sabr"
   | "local_vol"
+  | "sabr_local_vol"
   | "delta"
   | "gamma"
   | "vega"
@@ -28,6 +29,7 @@ export const SURFACE_KINDS: readonly SurfaceKind[] = [
   "iv",
   "sabr",
   "local_vol",
+  "sabr_local_vol",
   "delta",
   "gamma",
   "vega",
@@ -41,6 +43,7 @@ export const SURFACE_KIND_LABELS: Record<SurfaceKind, string> = {
   iv: "IV",
   sabr: "SABR",
   local_vol: "Local vol",
+  sabr_local_vol: "SABR local vol",
   delta: "Delta",
   gamma: "Gamma",
   vega: "Vega",
@@ -92,6 +95,7 @@ export const GRID_KEYS = [
   "iv",
   "sabr_iv",
   "local_vol",
+  "sabr_local_vol",
   "delta",
   "gamma",
   "vega",
@@ -401,6 +405,10 @@ const Z_FORMAT: Record<
   iv: { label: "IV", fmt: { multiplier: 100, suffix: "%", decimals: 1 } },
   sabr_iv: { label: "SABR fitted IV", fmt: { multiplier: 100, suffix: "%", decimals: 1 } },
   local_vol: { label: "Local vol (Dupire)", fmt: { multiplier: 100, suffix: "%", decimals: 1 } },
+  sabr_local_vol: {
+    label: "SABR local vol (Dupire on SABR, approx.)",
+    fmt: { multiplier: 100, suffix: "%", decimals: 1 },
+  },
   delta: { label: "Delta", fmt: { decimals: 3 } },
   gamma: { label: "Gamma", fmt: { decimals: 4 } },
   vega: { label: "Vega (per vol point)", fmt: { decimals: 3 } },
@@ -421,6 +429,8 @@ export function gridKeyFor(kind: SurfaceKind, liquidity: LiquidityMetric): GridK
       return "sabr_iv";
     case "local_vol":
       return "local_vol";
+    case "sabr_local_vol":
+      return "sabr_local_vol";
     case "iv":
     case "delta":
     case "gamma":

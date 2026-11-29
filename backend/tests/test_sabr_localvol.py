@@ -287,3 +287,63 @@ def test_calibration_never_raises_on_noisy_smiles() -> None:
         for centre in (0.18, 0.25, 0.4):
             fit = calibrate_sabr(100.0, 0.25, strikes, _zigzag(len(strikes), centre, amplitude))
             assert fit["status"] in {"ok", "poor_fit", "fit_failed"}
+
+
+# ------------------------------------------------- Dupire recomputed on the SABR grid
+
+
+def _surface_rows(days_list, spot: float = 100.0, thin_strikes: tuple[float, ...] = ()) -> list[dict]:
+    rows = []
+    for days in days_list:
+        expiry = (NOW.date() + timedelta(days=days)).isoformat()
+        for k in (80.0, 85.0, 90.0, 95.0, 100.0, 105.0, 110.0, 115.0, 120.0):
+            side = "CALL" if k >= spot else "PUT"
+            vol = 0.2 + 0.1 * ((k / spot) - 1.0) ** 2 + 0.01 * (90 - days) / 60
+            rows.append({"expiry": expiry, "strike": k, "option_type": side, "vol": vol,
+                         "mid": 1.0, "bid": 0.95, "ask": 1.05, "volume": 10.0,
+                         "open_interest": 2.0 if k in thin_strikes else 50.0})
+    return rows
+
+
+def test_sabr_local_vol_grid_is_dupire_on_the_sabr_surface() -> None:
+    out = build_surface_analytics(
+        _surface_rows((30, 60, 90)), spot=100.0, risk_free=0.04, dividend_yield=0.01, now=NOW
+    )
+    grids = out["grids"]
+    assert "sabr_local_vol" in grids
+    times = [e["t"] for e in out["axes"]["expiries"]]
+    strikes = out["axes"]["strikes"]
+    expected = dupire_local_vol(100.0, 0.04, 0.01, times, strikes, grids["sabr_iv"])
+    assert grids["sabr_local_vol"] == expected
+    assert len(grids["sabr_local_vol"]) == 3
+    assert "sabr_local_vol" in out["methods"]
+
+
+def test_sabr_local_vol_is_a_gap_wherever_the_sabr_grid_is() -> None:
+    out = build_surface_analytics(
+        _surface_rows((30, 60, 90)), spot=100.0, risk_free=0.04, dividend_yield=0.01, now=NOW
+    )
+    sabr = out["grids"]["sabr_iv"]
+    local = out["grids"]["sabr_local_vol"]
+    for i, line in enumerate(sabr):
+        for j, value in enumerate(line):
+            if value is None:
+                assert local[i][j] is None
+    # Edge expiries have no neighbour on one side, so the whole first and last line is a gap.
+    assert all(v is None for v in local[0]) and all(v is None for v in local[-1])
+
+
+def test_sabr_local_vol_is_null_when_one_expiry_fit_is_poor() -> None:
+    # A poor fit on the middle expiry leaves its SABR line null, so Dupire has no
+    # neighbour there and must not bridge the hole.
+    rows = _surface_rows((30, 60, 90))
+    middle = (NOW.date() + timedelta(days=60)).isoformat()
+    zig = {80.0: 0.1, 85.0: 0.4, 90.0: 0.05, 95.0: 0.45, 100.0: 0.12, 105.0: 0.5, 110.0: 0.06, 115.0: 0.48, 120.0: 0.09}
+    for row in rows:
+        if row["expiry"] == middle:
+            row["vol"] = zig[row["strike"]]
+    out = build_surface_analytics(rows, spot=100.0, risk_free=0.04, dividend_yield=0.01, now=NOW)
+    assert out["sabr"][1]["status"] == "poor_fit"
+    assert all(v is None for v in out["grids"]["sabr_iv"][1])
+    assert all(v is None for v in out["grids"]["sabr_local_vol"][1])
+    assert all(v is None for v in out["grids"]["sabr_local_vol"][0])

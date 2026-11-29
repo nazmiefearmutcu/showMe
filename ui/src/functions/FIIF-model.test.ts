@@ -8,6 +8,7 @@ import {
   flowChartModel,
   formatCrore,
   hasIndexOverlay,
+  indexReturnPoints,
   netTone,
   newestFirst,
   rollingCaption,
@@ -130,40 +131,35 @@ describe("newestFirst", () => {
   });
 });
 
-describe("flowChartModel index overlay", () => {
+describe("index return overlay", () => {
   const WITH_INDEX_A: FiifRow = { ...ROW_A, index_return_pct: 0.42 };
   const WITH_INDEX_GAP: FiifRow = { ...ROW_GAP, index_return_pct: null };
 
-  it("adds a NIFTY 50 daily-return line on the right axis when a session has a return", () => {
+  it("keeps the flow chart to the two bar legs and the FII cumulative line", () => {
     const model = flowChartModel([WITH_INDEX_A, WITH_INDEX_GAP]);
-    expect(model.series).toHaveLength(4);
-    expect(model.series[3]).toMatchObject({
-      id: "index_return",
-      kind: "line",
-      axis: "right",
-      values: [0.42, null],
-    });
+    expect(model.series.map((s) => s.id)).toEqual(["fii_net", "dii_net", "fii_cum"]);
   });
 
-  it("keeps the bars and the cumulative line unchanged when the overlay is added", () => {
-    const plain = flowChartModel([ROW_A, ROW_GAP]).series.slice(0, 3);
-    const overlaid = flowChartModel([WITH_INDEX_A, WITH_INDEX_GAP]).series.slice(0, 3);
-    expect(overlaid).toEqual(plain);
+  it("leaves the flow chart identical whether or not an index return is present", () => {
+    expect(flowChartModel([WITH_INDEX_A, WITH_INDEX_GAP])).toEqual(flowChartModel([ROW_A, ROW_GAP]));
   });
 
-  it("omits the overlay series when no session has an index return (a gap is never zero)", () => {
-    const allGaps = [
-      { ...ROW_A, index_return_pct: null },
-      { ...ROW_GAP, index_return_pct: null },
-    ];
-    expect(hasIndexOverlay(allGaps)).toBe(false);
-    expect(flowChartModel(allGaps).series.map((s) => s.id)).not.toContain("index_return");
-    expect(flowChartModel([ROW_A]).series.map((s) => s.id)).not.toContain("index_return");
+  it("places each return on its own session date at UTC midnight", () => {
+    expect(indexReturnPoints([WITH_INDEX_A])).toEqual([
+      { t: Date.parse(`${ROW_A.date}T00:00:00Z`), v: 0.42 },
+    ]);
   });
 
-  it("never fills a missing index return with zero", () => {
-    const model = flowChartModel([WITH_INDEX_A, WITH_INDEX_GAP]);
-    const line = model.series.find((s) => s.id === "index_return");
-    expect(line?.values).toEqual([0.42, null]);
+  it("keeps a missing index return as a gap and never as zero", () => {
+    expect(indexReturnPoints([WITH_INDEX_A, WITH_INDEX_GAP]).map((p) => p.v)).toEqual([0.42, null]);
+  });
+
+  it("reports an overlay only when some session carries a return", () => {
+    expect(hasIndexOverlay([ROW_A, ROW_GAP])).toBe(false);
+    expect(hasIndexOverlay([WITH_INDEX_A, WITH_INDEX_GAP])).toBe(true);
+  });
+
+  it("drops a row whose date does not parse rather than plotting it at NaN", () => {
+    expect(indexReturnPoints([{ ...WITH_INDEX_A, date: "not-a-date" }])).toEqual([]);
   });
 });

@@ -21,7 +21,7 @@ import {
   StatCard,
   Tabs,
 } from "@/design-system";
-import { BarChart, downloadCsv, fileSlug } from "@/viz";
+import { BarChart, TimeSeriesChart, downloadCsv, fileSlug } from "@/viz";
 import { useFunction } from "@/lib/useFunction";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
@@ -33,6 +33,7 @@ import {
   flowChartModel,
   formatCrore,
   hasIndexOverlay,
+  indexReturnPoints,
   LOOKBACK_OPTIONS,
   netTone,
   newestFirst,
@@ -126,6 +127,7 @@ export function FIIFPane({ code }: FunctionPaneProps) {
   const rows = useMemo(() => payload.history ?? [], [payload.history]);
   const tableRows = useMemo(() => newestFirst(rows), [rows]);
   const chart = useMemo(() => flowChartModel(rows), [rows]);
+  const indexPoints = useMemo(() => indexReturnPoints(rows), [rows]);
   const overlayOn = hasIndexOverlay(rows);
   const indexReason = payload.index && payload.index.status !== "ok" ? (payload.index.reason ?? null) : null;
   const latest = payload.latest ?? null;
@@ -251,24 +253,9 @@ export function FIIFPane({ code }: FunctionPaneProps) {
 
             {view === "flows" && (
               <section aria-label="Daily net flows" className="fiif-panel">
-                {overlayOn && (
-                  <p className="fiif-note" role="note">
-                    Right axis is shared: {UNIT_LABEL} for the cumulative line and percent for the NIFTY 50 daily
-                    return. Index source: Yahoo Finance, ^NSEI, as of {payload.index?.as_of ?? "—"}.
-                  </p>
-                )}
-                {!overlayOn && indexReason && (
-                  <p className="fiif-note" role="note">
-                    NIFTY 50 overlay: {indexReason}
-                  </p>
-                )}
                 <BarChart
                   title="Daily net flows"
-                  subtitle={
-                    overlayOn
-                      ? `${UNIT_LABEL} · bars: FII/FPI and DII net · lines: FII/FPI cumulative since ${payload.collecting_since ?? "—"} and NIFTY 50 daily return (%) on the right axis`
-                      : `${UNIT_LABEL} · bars: FII/FPI and DII net · line: FII/FPI cumulative since ${payload.collecting_since ?? "—"}`
-                  }
+                  subtitle={`${UNIT_LABEL} · bars: FII/FPI and DII net · line: FII/FPI cumulative since ${payload.collecting_since ?? "—"}`}
                   categories={chart.categories}
                   series={chart.series}
                   mode="grouped"
@@ -281,6 +268,34 @@ export function FIIFPane({ code }: FunctionPaneProps) {
                   exportName={`fiif-net-${lookback}`}
                   testId="fiif-net-chart"
                 />
+                {overlayOn && (
+                  <TimeSeriesChart
+                    title="NIFTY 50 daily return"
+                    subtitle="Percent, close to close, on its own axis (not the crore scale)"
+                    series={[
+                      {
+                        id: "index_return",
+                        label: "NIFTY 50 daily return (%)",
+                        points: indexPoints,
+                        kind: "bar",
+                      },
+                    ]}
+                    height={150}
+                    valueFormat={{ suffix: "%", decimals: 2 }}
+                    refLines={[{ value: 0 }]}
+                    hidePresets
+                    hideValueModes
+                    source="Yahoo Finance daily close, ^NSEI"
+                    asOf={payload.index?.as_of ?? null}
+                    exportName={`fiif-nifty-return-${lookback}`}
+                    testId="fiif-index-chart"
+                  />
+                )}
+                {!overlayOn && indexReason && (
+                  <p className="fiif-note" role="note">
+                    NIFTY 50 overlay: {indexReason}
+                  </p>
+                )}
               </section>
             )}
 
