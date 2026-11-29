@@ -351,3 +351,63 @@ def test_topk_average_turnover_excludes_initial_build_and_drawdown_starts_at_one
     assert res.turnover[0] == pytest.approx(1.0)  # the initial build is still recorded
     assert summary["avg_turnover"] == pytest.approx(0.0)  # but not counted as a rebalance
     assert summary["max_drawdown"] == pytest.approx(-0.1)
+
+
+# ---- quant01: mean-reversion, Bollinger and label-to-signal ----------------
+
+def _calm_then_dip_then_recover() -> list[float]:
+    """Flat near 100, a sharp dip at index 20, then back to 100 from index 21 on."""
+    close = [100.0 + (0.1 if i % 2 else 0.0) for i in range(30)]
+    close[20] = 90.0
+    return close
+
+
+def test_mean_reversion_label_marks_dip_that_reverts():
+    close = _calm_then_dip_then_recover()
+    res = labels.mean_reversion_labels(close, window=5, k_sigma=1.0)
+    assert res.method == "mean_reversion"
+    assert res.horizon == 5 and res.purge_bars == 5
+    assert res.labels[20] == 1  # stretched low, reverted to the mean within 5 bars
+    # the tail cannot see its full reversion span: null, never zero
+    assert res.labels[-1] is None and res.labels[-5] is None
+
+
+def test_mean_reversion_label_zero_when_not_stretched():
+    close = [100.0 + (0.1 if i % 2 else 0.0) for i in range(30)]
+    res = labels.mean_reversion_labels(close, window=5, k_sigma=2.0)
+    observed = [v for v in res.labels if v is not None]
+    assert observed and all(v == 0 for v in observed)
+
+
+def test_mean_reversion_rejects_bad_parameters():
+    with pytest.raises(labels.LabelError):
+        labels.mean_reversion_labels([100.0, 101.0, 99.0], window=1)
+    with pytest.raises(labels.LabelError):
+        labels.mean_reversion_labels([100.0, 101.0, 99.0], window=3, k_sigma=0.0)
+
+
+def test_bollinger_label_flags_spike_above_upper_band():
+    close = [100.0 + (0.1 if i % 2 else 0.0) for i in range(40)]
+    close[25] = 150.0  # far above the trailing band
+    res = labels.bollinger_labels(close, window=10, k_sigma=2.0)
+    assert res.method == "bollinger"
+    assert res.labels[25] == 1
+    assert res.labels[:9] == [None] * 9  # no full window before bar window-1
+    assert res.horizon == 10
+
+
+def test_bollinger_label_minority_class_warning_fires_on_rare_spikes():
+    close = [100.0 + (0.1 if i % 2 else 0.0) for i in range(60)]
+    close[30] = 150.0
+    res = labels.bollinger_labels(close, window=10, k_sigma=2.0)
+    assert any("under 10" in w or "smallest class" in w for w in res.warnings)
+
+
+def test_label_to_signal_maps_entry_and_exit_events():
+    sig = labels.label_to_signal([1, 0, -1, None, 1], entry_label=1, exit_label=0)
+    assert sig == [1, -1, 0, None, 1]
+
+
+def test_label_to_signal_rejects_equal_entry_and_exit():
+    with pytest.raises(labels.LabelError):
+        labels.label_to_signal([1, 0], entry_label=1, exit_label=1)

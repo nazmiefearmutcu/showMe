@@ -93,19 +93,37 @@ def qlab() -> FunctionManifest:
                 label="Label method",
                 control=ControlKind.SELECT,
                 required=False,
-                description="Label family for the labels tool.",
-                options=["triple_barrier", "fixed_horizon", "trend_scanning"],
+                description=(
+                    "Label family for the labels tool: fixed horizon, triple barrier, trend "
+                    "scanning, mean reversion (z-score threshold) or Bollinger band position."
+                ),
+                options=["triple_barrier", "fixed_horizon", "trend_scanning",
+                         "mean_reversion", "bollinger"],
             ),
             InputSpec(
                 name="horizon",
                 label="Horizon",
                 control=ControlKind.HORIZON,
                 required=False,
-                description="Label horizon in bars (sets the purge length).",
+                description=(
+                    "Label horizon in bars (sets the purge length). For mean_reversion and "
+                    "bollinger it is the window the z-score or bands are computed over."
+                ),
                 min=1,
                 max=250,
                 step=1,
                 unit="bars",
+            ),
+            InputSpec(
+                name="k_sigma",
+                label="Sigma threshold",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Sigma multiple for the mean_reversion and bollinger labels.",
+                min=0.1,
+                max=10,
+                step=0.1,
+                depends_on=["label_method"],
             ),
             InputSpec(
                 name="k",

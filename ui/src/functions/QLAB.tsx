@@ -37,6 +37,8 @@ import {
   fmtPValue,
   fmtPct,
   isComputed,
+  LABEL_METHODS,
+  LABEL_METHODS_WITH_SIGMA,
   labelName,
   statusText,
   type QlabForm,
@@ -221,14 +223,24 @@ function ToolForm({
           {selectField(
             "Label method",
             form.labelMethod,
-            ["triple_barrier", "fixed_horizon", "trend_scanning"] as const,
+            LABEL_METHODS,
             (v) => patch({ labelMethod: v }),
           )}
-          {numberField("Horizon (bars)", form.horizon, (v) => patch({ horizon: v }), {
-            min: 1,
-            max: 250,
-            step: 1,
-          })}
+          {numberField(
+            LABEL_METHODS_WITH_SIGMA.includes(form.labelMethod)
+              ? "Window (bars)"
+              : "Horizon (bars)",
+            form.horizon,
+            (v) => patch({ horizon: v }),
+            { min: LABEL_METHODS_WITH_SIGMA.includes(form.labelMethod) ? 2 : 1, max: 250, step: 1 },
+          )}
+          {LABEL_METHODS_WITH_SIGMA.includes(form.labelMethod)
+            ? numberField("Sigma threshold", form.kSigma, (v) => patch({ kSigma: v }), {
+                min: 0.1,
+                max: 10,
+                step: 0.1,
+              })
+            : null}
         </div>
       );
     case "factor":

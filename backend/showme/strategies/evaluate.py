@@ -60,6 +60,24 @@ def _resolve_operand(operand: str, df: pd.DataFrame,
 
 def _eval_rule(rule: Rule, df: pd.DataFrame,
                indicators: dict[str, pd.Series]) -> pd.Series:
+    """Rule truth per bar. A rule with a ``filter`` fires only where the filter also holds.
+
+    A NaN operand (warm-up) makes the filter False, so a filtered rule never
+    fires on a bar where the gate cannot be evaluated.
+    """
+    truth = _eval_rule_core(rule, df, indicators)
+    if rule.filter is None:
+        return truth
+    gate = _resolve_operand(rule.filter.operand, df, indicators)
+    if rule.filter.kind == "greater_than":
+        gate_ok = gate > rule.filter.threshold
+    else:
+        gate_ok = gate < rule.filter.threshold
+    return (truth.astype(bool) & gate_ok.fillna(False).astype(bool)).astype(bool)
+
+
+def _eval_rule_core(rule: Rule, df: pd.DataFrame,
+                    indicators: dict[str, pd.Series]) -> pd.Series:
     left = _resolve_operand(rule.left, df, indicators)
     right = _resolve_operand(rule.right, df, indicators)
     if rule.kind == "greater_than":

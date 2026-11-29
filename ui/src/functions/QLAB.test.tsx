@@ -134,3 +134,34 @@ describe("QLABPane", () => {
     expect(screen.getAllByText(/Size exceeds displayed depth/i).length).toBeGreaterThan(0);
   });
 });
+
+describe("QLABPane label methods (quant01)", () => {
+  it("offers mean reversion and Bollinger labels and sends k_sigma only for them", () => {
+    mockPayload = undefined;
+    render(<QLABPane code="QLAB" symbol="AAPL" />);
+    const picker = screen.getByLabelText("Label method") as HTMLSelectElement;
+    const options = Array.from(picker.options).map((o) => o.value);
+    expect(options).toEqual(
+      expect.arrayContaining(["mean_reversion", "bollinger", "triple_barrier", "fixed_horizon"]),
+    );
+    expect((lastArgs.params as Record<string, unknown>).k_sigma).toBeUndefined();
+
+    fireEvent.change(picker, { target: { value: "mean_reversion" } });
+    const params = lastArgs.params as Record<string, unknown>;
+    expect(params.label_method).toBe("mean_reversion");
+    expect(params.k_sigma).toBe(2);
+    expect(screen.getByLabelText("Window (bars)")).toBeTruthy();
+    expect(screen.getByLabelText("Sigma threshold")).toBeTruthy();
+
+    fireEvent.change(picker, { target: { value: "bollinger" } });
+    expect((lastArgs.params as Record<string, unknown>).label_method).toBe("bollinger");
+  });
+
+  it("hides the sigma field for the families that do not read it", () => {
+    mockPayload = undefined;
+    render(<QLABPane code="QLAB" symbol="AAPL" />);
+    fireEvent.change(screen.getByLabelText("Label method"), { target: { value: "fixed_horizon" } });
+    expect(screen.queryByLabelText("Sigma threshold")).toBeNull();
+    expect(screen.getByLabelText("Horizon (bars)")).toBeTruthy();
+  });
+});

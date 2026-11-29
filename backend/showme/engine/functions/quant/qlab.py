@@ -2,7 +2,8 @@
 CFA-style statistics, order-book slippage and Avellaneda-Stoikov quotes.
 
 Modes (param ``mode``):
-  labels  fixed_horizon | triple_barrier | trend_scanning labels on a symbol's closes
+  labels  fixed_horizon | triple_barrier | trend_scanning | mean_reversion | bollinger
+          labels on a symbol's closes
   factor  evaluate a factor expression over a universe, latest cross-sectional scores
           (plus processors and, when a forward horizon is given, mean rank IC)
   topk    TopK-Dropout rotation over a universe on an expression score
@@ -215,8 +216,25 @@ class QLABFunction(BaseFunction):
                     window_max=_int_param(params, "window_max", 20, 3, 250),
                     t_threshold=_float_param(params, "t_threshold", 2.0, 0.0, 10.0),
                 )
+            elif kind == "mean_reversion":
+                # The horizon input doubles as the reversion window (and the purge length).
+                result = labels.mean_reversion_labels(
+                    close,
+                    window=_int_param(params, "horizon", 10, 1, 250),
+                    k_sigma=_float_param(params, "k_sigma", 2.0, 0.1, 10.0),
+                )
+            elif kind == "bollinger":
+                # The horizon input doubles as the band window (and the purge length).
+                result = labels.bollinger_labels(
+                    close,
+                    window=_int_param(params, "horizon", 10, 1, 250),
+                    k_sigma=_float_param(params, "k_sigma", 2.0, 0.1, 10.0),
+                )
             else:
-                raise ValueError("label_method must be fixed_horizon, triple_barrier or trend_scanning")
+                raise labels.LabelError(
+                    "label_method must be fixed_horizon, triple_barrier, trend_scanning, "
+                    "mean_reversion or bollinger"
+                )
         except labels.LabelError as exc:
             return _envelope("labels", "invalid_input", symbol=symbol, reason=str(exc), labels=None), ["yfinance"]
         payload = result.as_dict()

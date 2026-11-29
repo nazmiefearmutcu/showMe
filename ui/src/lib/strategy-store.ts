@@ -11,11 +11,19 @@ export interface IndicatorRef {
   params: Record<string, unknown>;
 }
 
+/** Optional gate on a rule: the rule fires only while this comparison holds. */
+export interface RuleFilter {
+  operand: string;
+  kind: "greater_than" | "less_than";
+  threshold: number;
+}
+
 export interface Rule {
   kind: "crosses_above" | "crosses_below" | "greater_than" | "less_than" | "equals_approximately";
   left: string;
   right: string;
   tolerance?: number | null;
+  filter?: RuleFilter | null;
 }
 
 export interface Position {

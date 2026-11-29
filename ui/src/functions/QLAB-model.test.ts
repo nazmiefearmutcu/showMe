@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_QLAB_FORM,
+  LABEL_METHODS,
+  LABEL_METHODS_WITH_SIGMA,
   buildQlabParams,
   fmtBps,
   fmtNum,
@@ -95,5 +97,39 @@ describe("labelName", () => {
     expect(labelName("1")).toBe("Up (+1)");
     expect(labelName("-1")).toBe("Down (-1)");
     expect(labelName("0")).toBe("Flat (0)");
+  });
+});
+
+describe("label methods with sigma thresholds (quant01)", () => {
+  it("lists all five label families in display order", () => {
+    expect(LABEL_METHODS).toEqual([
+      "triple_barrier",
+      "fixed_horizon",
+      "trend_scanning",
+      "mean_reversion",
+      "bollinger",
+    ]);
+  });
+
+  it("sends k_sigma only for the mean-reversion and Bollinger families", () => {
+    expect(LABEL_METHODS_WITH_SIGMA).toEqual(["mean_reversion", "bollinger"]);
+    const meanRev = buildQlabParams("labels", {
+      ...DEFAULT_QLAB_FORM,
+      symbol: "AAPL",
+      labelMethod: "mean_reversion",
+      horizon: 15,
+      kSigma: 1.5,
+    });
+    expect(meanRev).toEqual({
+      mode: "labels",
+      symbol: "AAPL",
+      label_method: "mean_reversion",
+      horizon: 15,
+      k_sigma: 1.5,
+    });
+    const band = buildQlabParams("labels", { ...DEFAULT_QLAB_FORM, labelMethod: "bollinger" });
+    expect(band.k_sigma).toBe(DEFAULT_QLAB_FORM.kSigma);
+    const fixed = buildQlabParams("labels", { ...DEFAULT_QLAB_FORM, labelMethod: "fixed_horizon" });
+    expect("k_sigma" in fixed).toBe(false);
   });
 });
