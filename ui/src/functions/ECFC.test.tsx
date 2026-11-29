@@ -333,6 +333,52 @@ describe("ECFC yield implied move", () => {
     expect(within(panel).getByText("ZQ Mar 2027")).toBeTruthy();
   });
 
+  it("names the paid Trading Economics key for a non-US country and shows no estimate", () => {
+    setMockFn({
+      state: "ok",
+      data: {
+        data: {
+          rows: [],
+          cards: [],
+          yield_forecast: {
+            status: "no_forecast_source",
+            source: null,
+            formula: YIELD_OK.formula,
+            reason: "Set TRADINGECONOMICS_API_KEY (a paid Trading Economics key) to enable one.",
+            forecast_sources: [
+              {
+                source: "trading_economics",
+                configured: false,
+                state: "key_missing",
+                needs: "TRADINGECONOMICS_API_KEY",
+                reason: "Set TRADINGECONOMICS_API_KEY (a paid Trading Economics key) to enable one.",
+              },
+            ],
+            rows: [
+              {
+                country: "GBR",
+                maturity: null,
+                current_yield: null,
+                forecast_yield: null,
+                implied_move_bp: null,
+                status: "no_forecast_source",
+                reason: "No keyless yield-forecast source.",
+              },
+            ],
+          },
+        },
+        sources: ["none"],
+      },
+    });
+    render(<ECFCPane code="ECFC" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Yield implied move" }));
+    const panel = screen.getByTestId("ecfc-yield-panel");
+    const note = within(panel).getByTestId("ecfc-forecast-source");
+    expect(note.getAttribute("data-state")).toBe("key_missing");
+    expect(note.textContent).toContain("TRADINGECONOMICS_API_KEY");
+    expect(within(panel).queryByText(/bp$/)).toBeNull();
+  });
+
   it("renders a non-US country as 'no forecast source' rather than an estimate", () => {
     setMockFn({
       state: "ok",

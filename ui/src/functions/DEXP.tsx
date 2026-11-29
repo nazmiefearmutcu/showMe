@@ -60,6 +60,7 @@ import {
   type SavedSet,
 } from "./DEXP-math";
 import "./DEXP.css";
+import { clearExplorerHandoff, peekExplorerHandoff } from "@/lib/explorer-handoff";
 
 const SELECTION_KEY = "showme.dexp-selection";
 const SETS_KEY = "showme.dexp-sets";
@@ -241,6 +242,20 @@ function useDebounced<T>(value: T, ms: number): T {
   return current;
 }
 
+/** Adds the series another pane queued for the explorer (see explorer-handoff). */
+function applyExplorerHandoff(list: DexpSeriesRef[]): DexpSeriesRef[] {
+  const handoff = peekExplorerHandoff();
+  const ref = handoff
+    ? makeSeriesRef({
+        provider: handoff.provider,
+        seriesId: handoff.seriesId,
+        label: handoff.label,
+        unit: handoff.unit,
+      })
+    : null;
+  return ref ? addSeries(list, ref).list : list;
+}
+
 function readStorage(key: string): string | null {
   try {
     return localStorage.getItem(key);
@@ -303,7 +318,7 @@ export function DEXP({ code }: FunctionPaneProps) {
   const [filtersText, setFiltersText] = usePersistentString("showme.dexp-filters", "");
 
   const [slots, setSlots] = useState<DexpSeriesRef[]>(() =>
-    parseSelection(readStorage(SELECTION_KEY)),
+    applyExplorerHandoff(parseSelection(readStorage(SELECTION_KEY))),
   );
   const [focus, setFocus] = useState<string | null>(null);
   const [loads, setLoads] = useState<Record<string, SlotLoad>>({});
@@ -316,6 +331,9 @@ export function DEXP({ code }: FunctionPaneProps) {
   const [sets, setSets] = useState<SavedSet[]>(() => parseSavedSets(readStorage(SETS_KEY)));
   const [setName, setSetName] = useState("");
 
+  useEffect(() => {
+    clearExplorerHandoff();
+  }, []);
   useEffect(() => {
     writeStorage(SELECTION_KEY, serialiseSelection(slots));
   }, [slots]);

@@ -62,9 +62,18 @@ interface EcfcYieldRow {
   reason?: string | null;
 }
 
+interface EcfcForecastSource {
+  source?: string;
+  configured?: boolean;
+  state?: string;
+  needs?: string;
+  reason?: string;
+}
+
 interface EcfcYieldForecast {
   status?: string;
   source?: string | null;
+  forecast_sources?: EcfcForecastSource[];
   formula?: string;
   as_of?: string | null;
   base_maturity?: string | null;
@@ -558,6 +567,18 @@ function YieldForecastPanel({
         Source: {yieldForecast.source ?? "no keyless source"} · as of {asOf}
         {yieldForecast.base_maturity ? ` · current = ${yieldForecast.base_maturity}` : ""}
       </p>
+      {(yieldForecast.forecast_sources ?? []).map((fs) => (
+        <p
+          key={fs.source ?? fs.reason ?? "forecast-source"}
+          role="note"
+          data-testid="ecfc-forecast-source"
+          data-state={fs.state ?? "unknown"}
+          style={yieldSourceStyle}
+        >
+          Paid forecast source ({fs.source === "trading_economics" ? "Trading Economics" : fs.source ?? "unknown"}):{" "}
+          {fs.reason ?? "not configured"}
+        </p>
+      ))}
       {rows.length === 0 ? (
         <Empty
           title={

@@ -371,13 +371,15 @@ class ECFCFunction(BaseFunction):
         gets one "no forecast source" row; nothing is estimated for it.
         """
         if country != "USA":
+            te = trading_economics_forecast_state()
             return {
                 "status": "no_forecast_source",
                 "source": None,
                 "formula": YIELD_FORMULA,
                 "as_of": None,
                 "base_maturity": None,
-                "reason": "no keyless yield-forecast source for this country",
+                "reason": te["reason"],
+                "forecast_sources": [te],
                 "rows": [
                     {
                         "country": country,
@@ -388,7 +390,7 @@ class ECFCFunction(BaseFunction):
                         "status": "no_forecast_source",
                         "reason": (
                             "No keyless yield-forecast source for this country. The "
-                            "policy-futures ladder covers the US only."
+                            "policy-futures ladder covers the US only. " + te["reason"]
                         ),
                     }
                 ],
@@ -456,6 +458,49 @@ class ECFCFunction(BaseFunction):
         from showme.providers._http import get_client
 
         return await get_client()
+
+
+TRADING_ECONOMICS_KEY_ENV = "TRADINGECONOMICS_API_KEY"
+
+
+def trading_economics_forecast_state() -> dict[str, Any]:
+    """State of the paid Trading Economics forecast source for non-US yield rows.
+
+    Trading Economics is a paid API. Without a key this reports ``key_missing`` and names
+    the variable; with a key it reports ``not_built``, because the forecast request and
+    its response shape have not been verified against a live key. Nothing is estimated
+    in either case.
+    """
+    try:
+        from showme.engine.data_sources.macro.tradingeconomics_adapter import (
+            TradingEconomicsAdapter,
+        )
+
+        key = TradingEconomicsAdapter().api_key or ""
+    except Exception:  # a missing or unreadable key store is a missing key, not a crash
+        key = ""
+    configured = bool(key.strip()) and key.strip().casefold() != "guest:guest"
+    if configured:
+        return {
+            "source": "trading_economics",
+            "configured": True,
+            "state": "not_built",
+            "needs": TRADING_ECONOMICS_KEY_ENV,
+            "reason": (
+                f"{TRADING_ECONOMICS_KEY_ENV} is set, but the Trading Economics forecast "
+                "request is not built in this version, so no forecast is shown."
+            ),
+        }
+    return {
+        "source": "trading_economics",
+        "configured": False,
+        "state": "key_missing",
+        "needs": TRADING_ECONOMICS_KEY_ENV,
+        "reason": (
+            f"Set {TRADING_ECONOMICS_KEY_ENV} (a paid Trading Economics key) to enable a "
+            "Trading Economics forecast source for this country."
+        ),
+    }
 
 
 def _forecast_cards(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:

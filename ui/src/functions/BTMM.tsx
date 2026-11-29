@@ -27,6 +27,7 @@ import {
 import { useFunction } from "@/lib/useFunction";
 import { useUtcStamp } from "@/lib/useUtcStamp";
 import { openFunctionTarget } from "@/lib/palette-actions";
+import { queueExplorerSeries } from "@/lib/explorer-handoff";
 import { maxOf, minOf } from "@/lib/maxOf";
 import { formatPercent, formatNumber, formatMissing } from "@/lib/format";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
@@ -896,7 +897,28 @@ function CentralBankStrip({ currency, row }: { currency: CurrencyId; row?: BTMMR
           {explorer ? ` · FRED ${explorer} (Fed H.15) is plotted in ECST` : ""}
         </span>
       </span>
-      {currency === WIRP_CURRENCY ? (
+      <span style={ccyActionsStyle}>
+        {explorer ? (
+          <button
+            type="button"
+            className="btn"
+            data-testid="btmm-explorer-link"
+            onClick={() => {
+              // FRED DFF (Fed H.15) is a keyless explorer preset: queue it, then open DEXP.
+              queueExplorerSeries({
+                provider: "fred",
+                seriesId: explorer,
+                label: "Effective federal funds rate",
+                unit: "%",
+              });
+              openFunctionTarget("DEXP");
+            }}
+            title={`Open FRED ${explorer} (Fed H.15) in the Data Explorer`}
+          >
+            Open FRED {explorer} in Data Explorer
+          </button>
+        ) : null}
+        {currency === WIRP_CURRENCY ? (
         <button
           type="button"
           className="btn"
@@ -909,9 +931,17 @@ function CentralBankStrip({ currency, row }: { currency: CurrencyId; row?: BTMMR
       ) : (
         <span className="u-text-secondary">WIRP covers the Federal Reserve only</span>
       )}
+      </span>
     </div>
   );
 }
+
+const ccyActionsStyle: CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 8,
+  flexWrap: "wrap",
+};
 
 const ccyStripStyle: CSSProperties = {
   display: "flex",

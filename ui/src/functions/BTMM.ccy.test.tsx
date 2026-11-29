@@ -125,6 +125,27 @@ describe("BTMM currency picker", () => {
     expect(openFunctionTarget).toHaveBeenCalledWith("WIRP");
   });
 
+  it("queues FRED DFF for the explorer and opens the Data Explorer from the USD strip", () => {
+    window.sessionStorage.clear();
+    render(<BTMMPane code="BTMM" />);
+    fireEvent.click(screen.getByTitle("CCY USD"));
+    fireEvent.click(screen.getByTestId("btmm-explorer-link"));
+    expect(openFunctionTarget).toHaveBeenCalledWith("DEXP");
+    const queued = JSON.parse(window.sessionStorage.getItem("showme.dexp-handoff") ?? "null");
+    expect(queued).toEqual({
+      provider: "fred",
+      seriesId: "DFF",
+      label: "Effective federal funds rate",
+      unit: "%",
+    });
+  });
+
+  it("offers no explorer link for a bank with no explorer series", () => {
+    render(<BTMMPane code="BTMM" />);
+    fireEvent.click(screen.getByTitle("CCY GBP"));
+    expect(screen.queryByTestId("btmm-explorer-link")).toBeNull();
+  });
+
   it("offers no WIRP link for a non-USD bank and says WIRP covers the Fed only", () => {
     render(<BTMMPane code="BTMM" />);
     fireEvent.click(screen.getByTitle("CCY GBP"));
