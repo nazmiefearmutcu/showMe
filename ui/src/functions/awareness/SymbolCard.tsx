@@ -70,7 +70,7 @@ export function fmtComposite(v: number | null | undefined): string {
 
 function fmtNumber(v: number): string {
   if (!Number.isFinite(v)) return "—";
-  return Number.isInteger(v) ? v.toLocaleString("en-US") : String(Number(v.toPrecision(6)));
+  return v.toLocaleString("en-US", { maximumFractionDigits: 4 });
 }
 
 function labelFor(key: string): string {

@@ -241,6 +241,8 @@ export function SOSCPane({ code, symbol }: FunctionPaneProps) {
       subject={`news sentiment for ${effectiveSymbol}`}
     />
   ) : (
+    <div className="u-grid-gap-14">
+    <SymbolCard card={payload?.symbol_card} />
     <PaneState
       state={state}
       error={error}
@@ -259,7 +261,6 @@ export function SOSCPane({ code, symbol }: FunctionPaneProps) {
             datasets={payload.dataset_freshness}
           />
         ) : null}
-        <SymbolCard card={payload?.symbol_card} />
         <section style={kpiGridStyle} aria-label="SOSC sentiment summary">
           <StatCard
             label="Weighted mean"
@@ -381,6 +382,7 @@ export function SOSCPane({ code, symbol }: FunctionPaneProps) {
         ) : null}
       </div>
     </PaneState>
+    </div>
   );
 
   return (

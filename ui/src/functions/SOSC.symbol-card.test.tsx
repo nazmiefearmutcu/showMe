@@ -187,6 +187,18 @@ describe("SOSC symbol card", () => {
     const insider = container.querySelector('[data-section="insider"]') as HTMLElement;
     expect(insider.textContent).toContain("sent.insider_form4");
     expect(insider.textContent).toContain("-1,263,501");
+    expect(insider.textContent).toContain("281,975,480.2");
+    expect(insider.textContent).not.toContain("281975000");
+  });
+
+  it("shows the symbol card when news count is 0 (quiet coverage)", () => {
+    const payload = okPayload();
+    payload.news = { ...payload.news, count: 0, series: [] } as typeof payload.news;
+    mockFn.data = { data: payload };
+    const { container } = render(<SOSCPane code="SOSC" symbol="NVDA" />);
+    expect(screen.getByTestId("sosc-composite").textContent).toContain("−0.405");
+    expect(container.querySelector('[data-section="insider"]')).not.toBeNull();
+    expect(screen.getByText(/No recent coverage/i)).toBeInTheDocument();
   });
 
   it("shows an unavailable section's reason and no values for it", () => {
