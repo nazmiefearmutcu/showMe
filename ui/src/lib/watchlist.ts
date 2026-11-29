@@ -185,7 +185,12 @@ function activeRowsOf(store: WatchlistStore): WatchlistRow[] {
 }
 
 function publish(store: WatchlistStore): void {
+  // Notify only on a real change. A listener may reload the watchlist (MSENT
+  // does: subscribe -> loadWatchlist); if every load published, that reload
+  // would publish again and spin the event loop forever (the page froze).
+  const changed = cache === null || JSON.stringify(cache) !== JSON.stringify(store);
   cache = store;
+  if (!changed) return;
   for (const listener of listeners) listener();
 }
 
