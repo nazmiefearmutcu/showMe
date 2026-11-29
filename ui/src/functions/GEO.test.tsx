@@ -129,6 +129,12 @@ const payloadOk = {
       url: "https://news.example/geo",
       precision: "point",
       source: "gdelt_geo",
+      category: "conflict",
+      event_type: "Fight",
+      mentions: 31,
+      goldstein: -9.5,
+      tone: -6.25,
+      when_utc: "2026-11-20T09:45:00+00:00",
     },
   ],
   hotspots: [
@@ -270,6 +276,24 @@ describe("GEOPane load states", () => {
     setMock({ state: "loading", data: undefined });
     render(<GEOPane code="GEO" />);
     expect(screen.getByRole("region", { name: "Event statistics" })).toBeTruthy();
+  });
+});
+
+describe("GEOPane places table", () => {
+  it("lists the event-export places with type, counts, scales and the top source host", () => {
+    render(<GEOPane code="GEO" />);
+    fireEvent.click(screen.getByRole("button", { name: "Places 1" }));
+    const grid = screen.getByRole("table", { name: "Event places" });
+    expect(within(grid).getByText("Istanbul")).toBeTruthy();
+    expect(within(grid).getByText(/^Fight · /)).toBeTruthy();
+    expect(within(grid).getByText("31")).toBeTruthy();
+    expect(within(grid).getByText("-9.5")).toBeTruthy();
+    expect(within(grid).getByRole("link", { name: "news.example" }).getAttribute("href")).toBe(
+      "https://news.example/geo",
+    );
+    fireEvent.click(within(grid).getByText("Istanbul"));
+    const detail = screen.getByRole("article", { name: "Selected place" });
+    expect(within(detail).getByText(/9 events · mostly fight · 31 mentions/)).toBeTruthy();
   });
 });
 

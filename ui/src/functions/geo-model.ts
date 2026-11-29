@@ -74,10 +74,21 @@ export interface GeoLocation {
   name: string | null;
   lat: number;
   lon: number;
+  /** Events at this place in the export window. */
   count: number | null;
   url: string | null;
   precision: "point";
   source: string;
+  /** GEO category of the place's most frequent CAMEO root. */
+  category?: string | null;
+  /** CAMEO root label of the most frequent event type (e.g. "Fight"). */
+  event_type?: string | null;
+  mentions?: number | null;
+  /** Mean Goldstein scale (-10 conflict .. +10 cooperation). */
+  goldstein?: number | null;
+  /** Mean article tone. */
+  tone?: number | null;
+  when_utc?: string | null;
 }
 
 export interface GeoHotspot {

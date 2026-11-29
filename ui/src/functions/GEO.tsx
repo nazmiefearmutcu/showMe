@@ -69,8 +69,19 @@ import {
   type GeoWindow,
 } from "./geo-model";
 
-type Tab = "events" | "hotspots" | "sources";
-const TABS: readonly Tab[] = ["events", "hotspots", "sources"] as const;
+type Tab = "events" | "places" | "hotspots" | "sources";
+const TABS: readonly Tab[] = ["events", "places", "hotspots", "sources"] as const;
+const TAB_LABEL: Record<Tab, string> = {
+  events: "Events",
+  places: "Places",
+  hotspots: "Hotspots",
+  sources: "Sources",
+};
+
+function signed(v: number | null | undefined, digits = 1): string {
+  if (v == null || !Number.isFinite(v)) return "—";
+  return `${v > 0 ? "+" : ""}${v.toFixed(digits)}`;
+}
 const AUTO_OPTIONS = ["off", "on"] as const;
 
 export function GEOPane({ code }: FunctionPaneProps) {
@@ -274,6 +285,87 @@ export function GEOPane({ code }: FunctionPaneProps) {
     },
   ];
 
+  const placeColumns: DataGridColumn<GeoLocation>[] = [
+    {
+      key: "name",
+      header: "Place",
+      width: "30%",
+      sortable: true,
+      sortValue: (r) => r.name ?? "",
+      render: (r) => r.name || "Unnamed place",
+    },
+    {
+      key: "event_type",
+      header: "Main event type",
+      sortable: true,
+      sortValue: (r) => r.event_type ?? "",
+      render: (r) =>
+        r.event_type
+          ? `${r.event_type} · ${GEO_CATEGORY_LABELS[(r.category ?? "other") as keyof typeof GEO_CATEGORY_LABELS] ?? r.category}`
+          : "—",
+    },
+    {
+      key: "count",
+      header: "Events",
+      numeric: true,
+      sortable: true,
+      sortValue: (r) => r.count ?? -1,
+      render: (r) => (r.count == null ? "—" : r.count.toLocaleString()),
+    },
+    {
+      key: "mentions",
+      header: "Mentions",
+      numeric: true,
+      sortable: true,
+      sortValue: (r) => r.mentions ?? -1,
+      render: (r) => (r.mentions == null ? "—" : r.mentions.toLocaleString()),
+    },
+    {
+      key: "goldstein",
+      header: "Goldstein",
+      numeric: true,
+      sortable: true,
+      sortValue: (r) => r.goldstein ?? 0,
+      render: (r) => signed(r.goldstein),
+    },
+    {
+      key: "tone",
+      header: "Tone",
+      numeric: true,
+      sortable: true,
+      sortValue: (r) => r.tone ?? 0,
+      render: (r) => signed(r.tone),
+    },
+    {
+      key: "when",
+      header: "Newest (UTC)",
+      numeric: true,
+      sortable: true,
+      sortValue: (r) => r.when_utc ?? "",
+      render: (r) => formatWhen(r.when_utc),
+    },
+    {
+      key: "source",
+      header: "Top source",
+      sortable: false,
+      render: (r) => {
+        const href = safeHttpUrl(r.url);
+        if (!href) return "—";
+        let host = "link";
+        try {
+          host = new URL(href).hostname.replace(/^www\./, "");
+        } catch {
+          /* keep "link" */
+        }
+        return (
+          <a href={href} target="_blank" rel="noreferrer noopener">
+            {host}
+          </a>
+        );
+      },
+    },
+  ];
+
   const hotspotColumns: DataGridColumn<GeoHotspot>[] = [
     {
       key: "name",
@@ -339,9 +431,13 @@ export function GEOPane({ code }: FunctionPaneProps) {
       <strong>{selectedLocation.name || "Place"}</strong>
       <span className="u-muted">
         {selectedLocation.count == null
-          ? "Document count not reported"
-          : `${selectedLocation.count} documents`}{" "}
-        · GDELT event-export coordinates (last 2 h)
+          ? "Event count not reported"
+          : `${selectedLocation.count} event${selectedLocation.count === 1 ? "" : "s"}`}
+        {selectedLocation.event_type ? ` · mostly ${selectedLocation.event_type.toLowerCase()}` : ""}
+        {selectedLocation.mentions != null ? ` · ${selectedLocation.mentions} mentions` : ""}
+        {selectedLocation.goldstein != null ? ` · Goldstein ${signed(selectedLocation.goldstein)}` : ""}
+        {selectedLocation.tone != null ? ` · tone ${signed(selectedLocation.tone)}` : ""}
+        {" "}· GDELT event export, last 2 h
       </span>
       {safeHttpUrl(selectedLocation.url) ? (
         <a href={safeHttpUrl(selectedLocation.url) ?? undefined} target="_blank" rel="noreferrer noopener">
@@ -372,6 +468,24 @@ export function GEOPane({ code }: FunctionPaneProps) {
         defaultSortDir="descending"
         rowClassName={(r) => (selectedEvent?.id === r.id ? "geo-row-selected" : undefined)}
         onRowClick={(r) => setSelectedKey(markerId("evt", r.id))}
+      />
+    </>
+  );
+
+  const placesTab = (
+    <>
+      {selectedCard}
+      <DataGrid
+        columns={placeColumns}
+        rows={locations}
+        rowKey={(r) => r.id}
+        density="compact"
+        ariaLabel="Event places"
+        defaultSortKey="count"
+        defaultSortDir="descending"
+        empty="No geocoded places in the last two hours for this category."
+        rowClassName={(r) => (selectedLocation?.id === r.id ? "geo-row-selected" : undefined)}
+        onRowClick={(r) => setSelectedKey(markerId("loc", r.id))}
       />
     </>
   );
@@ -435,7 +549,13 @@ export function GEOPane({ code }: FunctionPaneProps) {
   );
 
   const tabBody =
-    tab === "events" ? eventsTab : tab === "hotspots" ? hotspotsTab : sourcesTab;
+    tab === "events"
+      ? eventsTab
+      : tab === "places"
+        ? placesTab
+        : tab === "hotspots"
+          ? hotspotsTab
+          : sourcesTab;
 
   return (
     <div className="u-pane-host">
@@ -608,7 +728,11 @@ export function GEOPane({ code }: FunctionPaneProps) {
                   options={TABS.map((t) => ({
                     value: t,
                     label:
-                      t === "events" ? "Events" : t === "hotspots" ? "Hotspots" : "Sources",
+                      t === "events"
+                        ? `${TAB_LABEL.events} ${events.length}`
+                        : t === "places"
+                          ? `${TAB_LABEL.places} ${locations.length}`
+                          : TAB_LABEL[t],
                   }))}
                   onChange={(t) => setTab(t)}
                 />
