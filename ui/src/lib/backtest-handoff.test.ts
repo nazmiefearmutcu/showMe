@@ -34,6 +34,22 @@ describe("cleanHandoffSymbols", () => {
     );
     expect(cleanHandoffSymbols(many)).toHaveLength(MAX_BACKTEST_HANDOFF_SYMBOLS);
   });
+
+  it("records how many unique symbols were left out by the cap", () => {
+    const many = Array.from(
+      { length: MAX_BACKTEST_HANDOFF_SYMBOLS + 10 },
+      (_, i) => `S${i}`,
+    );
+    useBacktestHandoffStore.getState().stage(many, "watchlist");
+    const taken = useBacktestHandoffStore.getState().consume();
+    expect(taken?.symbols).toHaveLength(MAX_BACKTEST_HANDOFF_SYMBOLS);
+    expect(taken?.dropped).toBe(10);
+  });
+
+  it("reports zero dropped for a list under the cap", () => {
+    useBacktestHandoffStore.getState().stage(["AAPL", "aapl", "MSFT"], "row");
+    expect(useBacktestHandoffStore.getState().consume()?.dropped).toBe(0);
+  });
 });
 
 describe("backtest handoff store", () => {

@@ -17,6 +17,8 @@ export interface BacktestHandoff {
   /** Where the list came from, e.g. "watchlist" or "screener". Informational. */
   source: string;
   ts: number;
+  /** Unique symbols that did not fit under MAX_BACKTEST_HANDOFF_SYMBOLS. Shown to the user, never silent. */
+  dropped: number;
 }
 
 interface BacktestHandoffState {
@@ -25,25 +27,32 @@ interface BacktestHandoffState {
   consume(): BacktestHandoff | null;
 }
 
-/** Trim, upper-case, drop blanks and duplicates (first occurrence wins), cap the length. */
-export function cleanHandoffSymbols(symbols: readonly string[]): string[] {
+/** Trim, upper-case, drop blanks and duplicates (first occurrence wins). No cap. */
+function uniqueHandoffSymbols(symbols: readonly string[]): string[] {
   const out: string[] = [];
   for (const raw of symbols) {
     const sym = String(raw ?? "")
       .trim()
       .toUpperCase();
     if (sym && !out.includes(sym)) out.push(sym);
-    if (out.length >= MAX_BACKTEST_HANDOFF_SYMBOLS) break;
   }
   return out;
+}
+
+/** Trim, upper-case, drop blanks and duplicates (first occurrence wins), cap the length. */
+export function cleanHandoffSymbols(symbols: readonly string[]): string[] {
+  return uniqueHandoffSymbols(symbols).slice(0, MAX_BACKTEST_HANDOFF_SYMBOLS);
 }
 
 export const useBacktestHandoffStore = create<BacktestHandoffState>((set, get) => ({
   pending: null,
   stage(symbols, source) {
-    const clean = cleanHandoffSymbols(symbols);
-    if (clean.length === 0) return;
-    set({ pending: { symbols: clean, source, ts: Date.now() } });
+    const all = uniqueHandoffSymbols(symbols);
+    if (all.length === 0) return;
+    const clean = all.slice(0, MAX_BACKTEST_HANDOFF_SYMBOLS);
+    set({
+      pending: { symbols: clean, source, ts: Date.now(), dropped: all.length - clean.length },
+    });
   },
   consume() {
     const pending = get().pending;

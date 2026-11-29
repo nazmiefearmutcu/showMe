@@ -326,7 +326,7 @@ describe("WATCH — column widths, order and row actions", () => {
     await screen.findByRole("button", { name: "AAPL" });
     const { useBacktestHandoffStore } = await import("@/lib/backtest-handoff");
     useBacktestHandoffStore.setState({ pending: null });
-    fireEvent.click(screen.getByRole("button", { name: "Backtest list" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open list in BTFW" }));
     expect(useBacktestHandoffStore.getState().pending?.symbols).toEqual(["AAPL", "MSFT"]);
     expect(window.location.hash).toBe("#/symbol/AAPL/BTFW");
   });

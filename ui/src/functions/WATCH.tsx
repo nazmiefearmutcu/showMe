@@ -1201,10 +1201,10 @@ export function WATCHPane({ code }: FunctionPaneProps) {
               type="button"
               className="btn btn--ghost"
               disabled={rows.length === 0}
-              title="Open every symbol in this list in the backtest pane"
+              title="Open BTFW with every symbol in this list staged. BTFW runs one symbol at a time."
               onClick={() => openBacktestWith(rows.map((r) => r.symbol), "watchlist")}
             >
-              Backtest list
+              Open list in BTFW
             </button>
             <label className="btn btn--ghost watch-toolbar__import">
               Import CSV

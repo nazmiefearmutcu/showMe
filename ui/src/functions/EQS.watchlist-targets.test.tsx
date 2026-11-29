@@ -177,7 +177,7 @@ describe("EQS pane — watchlist target list", () => {
     render(<EQSPane code="EQS" />);
     runQuery();
     fireEvent.click(await screen.findByRole("checkbox", { name: "Select AAPL" }));
-    fireEvent.click(screen.getByRole("button", { name: "Backtest 1 in BTFW" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open 1 in BTFW" }));
     expect(useBacktestHandoffStore.getState().pending?.symbols).toEqual(["AAPL"]);
     expect(useBacktestHandoffStore.getState().pending?.source).toBe("screener");
     expect(navigate).toHaveBeenCalledWith("/symbol/AAPL/BTFW");

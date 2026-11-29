@@ -1087,7 +1087,7 @@ export function EQSPane({ code }: FunctionPaneProps) {
                               className="btn btn--ghost u-btn-mini"
                               onClick={() => openBacktestWith([...selected], "screener")}
                             >
-                              Backtest {selected.size} in BTFW
+                              Open {selected.size} in BTFW
                             </button>
                             <button
                               type="button"

@@ -63,6 +63,14 @@ describe("BTFW — staged symbol handoff", () => {
     expect(screen.queryByRole("group", { name: "Staged symbols" })).toBeNull();
   });
 
+  it("says how many staged symbols were left out by the cap", () => {
+    const many = Array.from({ length: 53 }, (_, i) => `T${i}`);
+    useBacktestHandoffStore.getState().stage(many, "watchlist");
+    render(<PortfolioAnalyticsPane code="BTFW" symbol="SPY" />);
+    expect(screen.getByText(/3 more not staged \(limit 50\)/)).toBeInTheDocument();
+    expect(within(screen.getByRole("group", { name: "Staged symbols" })).getAllByRole("button")).toHaveLength(50);
+  });
+
   it("does not consume a staged list in other portfolio panes", () => {
     useBacktestHandoffStore.getState().stage(["AAPL", "MSFT"], "watchlist");
     render(<PortfolioAnalyticsPane code="PORT" symbol="SPY" />);
