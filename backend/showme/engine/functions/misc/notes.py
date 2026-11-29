@@ -23,6 +23,7 @@ from showme.app_paths import state_path
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import Instrument
 from showme.engine.functions.misc.files import write_managed_file
+from showme.engine.functions.misc._local_store import mark_local
 
 MAX_TITLE_CHARS = 200
 MAX_BODY_CHARS = 200_000
@@ -236,6 +237,10 @@ class NOTEFunction(BaseFunction):
     _ACTIONS = ("list", "get", "save", "delete", "flag", "export")
 
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
+        # A local store on this machine, never a market feed.
+        return mark_local(await self._run(instrument, **params))
+
+    async def _run(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
         action = str(params.get("action") or "list").strip().lower()
         if action not in self._ACTIONS:
             return _input_error(self.code, f"unknown NOTE action {action!r}", "Use one of: " + ", ".join(self._ACTIONS) + ".")

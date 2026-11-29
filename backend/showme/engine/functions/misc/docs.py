@@ -15,6 +15,7 @@ from typing import Any
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import Instrument
 from showme.manifest import REGISTRY, load_seeds
+from showme.engine.functions.misc._local_store import mark_local
 
 
 def _now_iso() -> str:
@@ -70,6 +71,10 @@ class DOCSFunction(BaseFunction):
     description = "Generated function reference built from the manifest registry; one page per function code."
 
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
+        # A local store on this machine, never a market feed.
+        return mark_local(await self._run(instrument, **params))
+
+    async def _run(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
         load_seeds()
         action = str(params.get("action") or "catalog").strip().lower()
         if action == "function":

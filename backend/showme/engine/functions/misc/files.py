@@ -25,6 +25,7 @@ from typing import Any
 from showme.app_paths import app_home, state_path
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import Instrument
+from showme.engine.functions.misc._local_store import mark_local
 
 PREVIEW_CAP_CHARS = 65_536
 PREVIEW_SNIFF_BYTES = 8_192
@@ -239,6 +240,10 @@ class FILESFunction(BaseFunction):
     _ACTIONS = ("list", "preview", "upload", "save_as", "rename", "delete", "restore")
 
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
+        # A local store on this machine, never a market feed.
+        return mark_local(await self._run(instrument, **params))
+
+    async def _run(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
         action = str(params.get("action") or "list").strip().lower()
         if action not in self._ACTIONS:
             return _input_error(

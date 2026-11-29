@@ -249,7 +249,7 @@ describe("OVDV pane — provider failure honesty (FIX R1-H/R2-#1)", () => {
       (p) => p.textContent,
     );
     expect(pillTexts).not.toContain("ok");
-    expect(pillTexts).toContain("provider_unavailable");
+    expect(pillTexts).toContain("provider unavailable");
     // The provider reason is shown verbatim (clamped, full text on title).
     const reason = screen.getByText(/yfinance outage: could not reach/i);
     expect(reason.getAttribute("title")).toMatch(/repeated retries/);
@@ -287,7 +287,7 @@ describe("OVDV pane — provider failure honesty (FIX R1-H/R2-#1)", () => {
     const pillTexts = Array.from(container.querySelectorAll(".ds-pill")).map(
       (p) => p.textContent,
     );
-    expect(pillTexts).toContain("provider_unavailable");
+    expect(pillTexts).toContain("provider unavailable");
     expect(pillTexts).not.toContain("ok");
   });
 });

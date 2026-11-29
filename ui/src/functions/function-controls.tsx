@@ -102,6 +102,20 @@ export function RowLimitControl({
   );
 }
 
+// An "ok" request whose payload says one of these is not a healthy (green) state.
+const WARN_STATUSES = new Set([
+  "empty",
+  "provider_unavailable",
+  "ready_no_positions",
+  "key_missing",
+  "not_configured",
+  "no_data",
+  "loading",
+  "partial",
+  "stale",
+  "unavailable",
+]);
+
 export function LoadStatePill({
   state,
   status,
@@ -110,7 +124,11 @@ export function LoadStatePill({
   status?: string | null;
 }) {
   const normalized = status?.trim().toLowerCase();
-  const label = state === "ok" && normalized && normalized !== "ok" ? normalized : state;
+  // Backend statuses are identifiers (key_missing); show them as words.
+  const label = (state === "ok" && normalized && normalized !== "ok" ? normalized : state).replace(
+    /_/g,
+    " ",
+  );
   const tone =
     state === "loading" || state === "refreshing"
       ? "warn"
@@ -119,9 +137,7 @@ export function LoadStatePill({
           normalized === "input_error" ||
           normalized === "calc_error"
         ? "negative"
-        : normalized === "empty" ||
-            normalized === "provider_unavailable" ||
-            normalized === "ready_no_positions"
+        : normalized !== undefined && WARN_STATUSES.has(normalized)
           ? "warn"
           : state === "ok"
       ? "positive"

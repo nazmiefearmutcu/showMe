@@ -354,5 +354,14 @@ class VSLFunction(BaseFunction):
             instrument=instrument,
             data=payload,
             sources=names,
-            metadata={"view": view},
+            metadata={
+                "view": view,
+                "live": data.get("status") == "ok",
+                "data_mode": {
+                    "ok": "live",
+                    "empty": "empty",
+                    "key_missing": "not_configured",
+                    "input_error": "unavailable",
+                }.get(str(data.get("status")), "provider_unavailable"),
+            },
         )

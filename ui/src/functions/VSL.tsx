@@ -609,7 +609,12 @@ export function VSLPane({ code }: FunctionPaneProps) {
         <PaneFooter>
           <StatusSection label="as of" value={formatAsOf(asOf)} />
           {(payload?.notes ?? []).slice(0, 1).map((note) => (
-            <StatusSection key={note} label="note" value={note} />
+            <StatusSection
+              key={note}
+              label="note"
+              value={note.length > 90 ? `${note.slice(0, 89)}…` : note}
+              title={note}
+            />
           ))}
         </PaneFooter>
       </Pane>

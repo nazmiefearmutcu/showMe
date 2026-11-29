@@ -12,6 +12,7 @@ from typing import Any
 
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import Instrument
+from showme.engine.functions.misc._local_store import mark_local
 from showme.sheet.xlsx_io import (
     COL_CAP,
     EXPORT_MAX_SHEETS,
@@ -30,6 +31,10 @@ class SHEETFunction(BaseFunction):
     description = "Local spreadsheet: report whether the autosaved workspace exists on this machine."
 
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
+        # A local store on this machine, never a market feed.
+        return mark_local(await self._run(instrument, **params))
+
+    async def _run(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
         action = str(params.get("action") or "status")
         if action != "status":
             return FunctionResult(
