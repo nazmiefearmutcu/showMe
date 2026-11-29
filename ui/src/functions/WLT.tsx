@@ -5,7 +5,8 @@
  * Holdings show each token with balance, USD price, USD value and share of the
  * priced total, plus a donut of the priced allocation (OTHER bucket for the
  * tail). Activity lists transactions classified as SWAP, SEND, RECEIVE or OTHER
- * from their own legs, filterable by type, each with an explorer link.
+ * from their own legs, plus UNCLASSIFIED rows that could not be parsed. Filters
+ * are by type and each row links to its explorer.
  *
  * Honesty: a holding with no independent price is "unpriced" and is excluded
  * from the share and the donut; it is never shown as zero. A transaction that
