@@ -83,11 +83,13 @@ def test_round_trip_returns_from_positions() -> None:
     close = [100.0, 110.0, 121.0, 100.0, 90.0]
     pos = [0.0, 1.0, 1.0, 0.0, -1.0]
     rets = ba.round_trip_returns(close, pos)
-    # Long opened at the 110 bar and closed at the 100 bar; short opened at
-    # 90 and marked out at the last close (90), so its return is zero.
-    assert len(rets) == 2
+    # Only the closed long counts. The short is still open on the last bar,
+    # so it is not a closed trade and must not enter win rate or expectancy.
+    assert len(rets) == 1
     assert rets[0] == pytest.approx(100.0 / 110.0 - 1.0)
-    assert rets[1] == pytest.approx(0.0)
+    marked = ba.round_trip_returns(close, pos, include_open=True)
+    assert len(marked) == 2
+    assert marked[1] == pytest.approx(0.0)
 
 
 def test_drawdown_episodes_report_peak_trough_and_recovery() -> None:
@@ -113,7 +115,18 @@ def test_monthly_returns_leave_missing_months_blank() -> None:
     assert row["months"][0] == pytest.approx(0.0, abs=1e-9)
     assert row["months"][1] == pytest.approx(0.1, abs=1e-6)
     assert row["months"][2] is None  # March had no bars: blank, not zero
-    assert row["months"][3] == pytest.approx(0.1, abs=1e-6)
+    # April is measured from its own first month-end, not from February's end.
+    # Feb -> Apr is a two-month move, so the April cell stays blank.
+    assert row["months"][3] is None
+    assert out["period_total"] == pytest.approx(0.21, abs=1e-6)
+
+
+def test_monthly_returns_contiguous_months_after_gap_are_measured() -> None:
+    idx = pd.to_datetime(["2024-01-31", "2024-02-29", "2024-04-30", "2024-05-31"], utc=True)
+    eq = pd.Series([100.0, 110.0, 121.0, 133.1], index=idx)
+    out = ba.monthly_returns(eq)
+    months = out["rows"][0]["months"]
+    assert months[4] == pytest.approx(0.1, abs=1e-6)  # May vs April month-end
 
 
 def test_rolling_metrics_gap_before_first_full_window_and_range_guard() -> None:
@@ -148,7 +161,9 @@ def test_null_baseline_is_seeded_and_reports_percentile() -> None:
     returns = rng.normal(0.0005, 0.01, 400)
     # Perfect-foresight exposure (long exactly when the next bar rises): a
     # real timing edge that random cyclic shifts should almost never match.
-    pos = np.concatenate([(returns[1:] > 0).astype(float), [0.0]])
+    # Exposure over bar t earns returns[t], so the edge is holding exactly the
+    # bars whose own return is positive.
+    pos = (returns > 0).astype(float)
     sharpe = ba.exposure_sharpe(returns, pos, periods_per_year_=252)
     a = ba.null_baseline(returns, pos, strategy_sharpe=sharpe, periods_per_year_=252)
     b = ba.null_baseline(returns, pos, strategy_sharpe=sharpe, periods_per_year_=252)
@@ -170,6 +185,29 @@ def test_null_baseline_without_exposure_is_insufficient() -> None:
 def test_periods_per_year_crypto_vs_equity() -> None:
     assert ba.periods_per_year("1d", crypto=True) == 365.0
     assert ba.periods_per_year("1d", crypto=False) == 252.0
+
+
+def test_exposure_sharpe_pairs_each_position_with_its_own_bar_return() -> None:
+    # Only bar 3 is held and it earns +1 %: the exposure-weighted series is
+    # zero everywhere except bar 3, so a shifted pairing would look different.
+    returns = np.array([0.0, -0.02, 0.03, 0.01, -0.01, 0.02, 0.0, -0.03] * 5)
+    pos = np.zeros_like(returns)
+    pos[3] = 1.0
+    weighted = pos * returns
+    expected_mean = weighted.mean()
+    expected_sd = weighted.std(ddof=1)
+    expected = expected_mean / expected_sd * np.sqrt(252)
+    assert ba.exposure_sharpe(returns, pos, periods_per_year_=252) == pytest.approx(expected)
+
+
+def test_rolling_drawdown_is_measured_from_the_running_peak() -> None:
+    # Equity peaks at 200 on bar 2 then falls to 150 and stays flat. A window
+    # that starts after the peak must still report the -25 % underwater value.
+    values = [100.0, 150.0, 200.0] + [150.0] * 60
+    eq = _equity(values)
+    out = ba.rolling_metrics(eq, window=5)
+    last = out["points"][-1]
+    assert last["drawdown"] == pytest.approx(150.0 / 200.0 - 1.0, abs=1e-6)
 
 
 # ── purged k-fold with embargo ─────────────────────────────────────────────

@@ -124,12 +124,18 @@ def _tail_ratio(values: Sequence[float]) -> float | None:
     return abs(p95) / abs(p5)
 
 
-def round_trip_returns(close: Sequence[float], positions: Sequence[float]) -> list[float]:
+def round_trip_returns(close: Sequence[float], positions: Sequence[float],
+                       *, include_open: bool = False) -> list[float]:
     """Per-trade fractional returns recovered from a position series.
 
     A trade opens when exposure leaves zero (or flips sign) and closes when it
     returns to zero or flips. The return is the signed close-to-close move
     between the bar the position was taken and the bar it was closed.
+
+    A trade still open on the last bar is NOT a closed trade, so it is left
+    out unless ``include_open`` asks for its mark-to-market return explicitly.
+    Counting it as a round trip would put an unrealised move into win rate and
+    expectancy.
     """
     out: list[float] = []
     entry_px: float | None = None
@@ -146,7 +152,7 @@ def round_trip_returns(close: Sequence[float], positions: Sequence[float]) -> li
             entry_px, side = None, 0.0
         if side == 0.0 and cur_side != 0.0:
             entry_px, side = price, cur_side
-    if side != 0.0 and entry_px and entry_px > 0 and len(close) > 0:
+    if include_open and side != 0.0 and entry_px and entry_px > 0 and len(close) > 0:
         last = _finite(close[-1])
         if last is not None:
             out.append(side * (last / entry_px - 1.0))
@@ -312,11 +318,21 @@ def monthly_returns(equity: pd.Series) -> dict[str, Any]:
     s = pd.Series(eq.to_numpy(), index=idx)
     month_end = s.groupby([s.index.year, s.index.month]).last()
     prev = float(eq.iloc[0])
+    prev_key: tuple[int, int] | None = None
     cells: dict[tuple[int, int], float] = {}
     for (year, month), val in month_end.items():
-        if prev > 0:
-            cells[(int(year), int(month))] = float(val) / prev - 1.0
+        key = (int(year), int(month))
+        # A month return is only a one-month return when the previous month
+        # with bars is the calendar month before it. After a gap the level
+        # change spans several months, so the cell stays blank (null) and the
+        # next month starts a fresh measurement from its own month end.
+        # The first month is measured from the first equity point, so it is
+        # always contiguous with the start.
+        contiguous = prev_key is None or prev_key[0] * 12 + prev_key[1] + 1 == key[0] * 12 + key[1]
+        if prev > 0 and contiguous:
+            cells[key] = float(val) / prev - 1.0
         prev = float(val)
+        prev_key = key
     if not cells:
         return {"status": "insufficient", "reason": "no complete month in the series",
                 "rows": [], "period_total": None}
@@ -330,11 +346,12 @@ def monthly_returns(equity: pd.Series) -> dict[str, Any]:
             if v is not None:
                 compounded *= 1.0 + v
         rows.append({"year": y, "months": months, "year_total": _round(compounded - 1.0, 6)})
-    total = 1.0
-    for v in cells.values():
-        total *= 1.0 + v
+    # The period total is measured directly from the first and last equity
+    # points, so a month with no bars cannot drop out of it.
+    start = float(eq.iloc[0])
+    period = (float(eq.iloc[-1]) / start - 1.0) if start > 0 else None
     return {"status": "ok", "reason": None, "rows": rows,
-            "period_total": _round(total - 1.0, 6)}
+            "period_total": _round(period, 6)}
 
 
 def rolling_metrics(
@@ -356,14 +373,16 @@ def rolling_metrics(
     roll_std = rets.rolling(w, min_periods=w).std(ddof=1)
     sharpe = (roll_mean / roll_std * math.sqrt(ppy)).where(roll_std > 0)
     vol = roll_std * math.sqrt(ppy)
-    roll_dd = eq.rolling(w, min_periods=w).apply(
-        lambda a: float(a[-1] / np.max(a) - 1.0) if np.max(a) > 0 else np.nan, raw=True)
+    # Drawdown is the running (underwater) drawdown from the all-time peak, the
+    # same series the drawdown chart shows. A drawdown measured only inside the
+    # window would hide losses that happened before the window started.
+    underwater = drawdown_series(eq)
     points = [
         {
             "t": str(label),
             "sharpe": _round(_finite(sharpe.iloc[k]), 4),
             "volatility": _round(_finite(vol.iloc[k]), 6),
-            "drawdown": _round(_finite(roll_dd.iloc[k]), 6),
+            "drawdown": _round(_finite(underwater.iloc[k]), 6),
         }
         for k, label in enumerate(eq.index)
     ]
@@ -446,17 +465,19 @@ def rebased_benchmark(benchmark_close: pd.Series | None,
 
 def exposure_sharpe(returns: Sequence[float], positions: Sequence[float],
                     *, periods_per_year_: float) -> float | None:
-    """Sharpe of market return times the exposure held entering each bar.
+    """Sharpe of the bar-by-bar exposure-weighted market return.
 
-    This is the same basis the null baseline randomises, so the strategy and
-    its random runs are compared like with like (fees excluded from both).
+    Convention shared by every caller: ``positions[t]`` is the exposure held
+    over bar t and earns ``returns[t]`` (the return that ends at bar t). This
+    is the same basis the null baseline randomises, so the strategy and its
+    random runs are compared like with like (fees excluded from both).
     """
     r = np.nan_to_num(np.asarray(list(returns), dtype=float))
     p = np.nan_to_num(np.asarray(list(positions), dtype=float))
     m = min(len(r), len(p))
     if m < 3:
         return None
-    sr = p[: m - 1][: m - 1] * r[1:m]
+    sr = p[:m] * r[:m]
     sd = float(np.std(sr, ddof=1))
     if sd <= 0:
         return None
@@ -475,8 +496,9 @@ def null_baseline(
     """Circular-shift null: does the strategy beat randomly timed positions?
 
     Each run cyclically shifts the position series against the same per-bar
-    returns by a seeded random offset. The shift keeps trade count, holding
-    periods and exposure exactly and randomises only when they were taken.
+    returns by a seeded random offset (``positions[t]`` earns ``returns[t]``,
+    as in ``exposure_sharpe``). The shift keeps trade count, holding periods
+    and exposure exactly and randomises only when they were taken.
     ``percentile`` is the share of random runs the strategy's Sharpe beats;
     ``p_value`` is the one-sided empirical value (add-one smoothed).
     """
@@ -499,7 +521,7 @@ def null_baseline(
     for _ in range(int(runs)):
         shift = int(rng.integers(1, m))
         ps = np.roll(p, shift)
-        sr = ps[:-1] * r[1:]
+        sr = ps * r
         sd = float(np.std(sr, ddof=1)) if len(sr) > 1 else 0.0
         if sd > 0:
             sharpes.append(float(np.mean(sr)) / sd * math.sqrt(ppy))

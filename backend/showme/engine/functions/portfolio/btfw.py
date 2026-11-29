@@ -217,16 +217,14 @@ class BTFWFunction(BaseFunction):
                 result.warnings = [*cfg.notes, *result.warnings]
             return result
         except (asyncio.TimeoutError, TimeoutError) as exc:
-            reason = f"BTFW execution timed out: {str(exc) or type(exc).__name__}"
-            return FunctionResult(
-                code=self.code,
-                instrument=instrument,
-                data=_walk_forward_template(instrument.symbol, cfg.strategy, cfg.cash),
-                sources=["placeholder_no_backtest_run"],
-                warnings=[reason, "Showing an illustrative placeholder — no "
-                                  "backtest completed, so no metrics are reported."],
+            # A run that exceeded its budget is a named state, never the
+            # no-run placeholder: the user asked for a live result.
+            reason = (f"BTFW execution timed out after 25 s: "
+                      f"{str(exc) or type(exc).__name__}. No metrics are reported; retry.")
+            return _named_state(
+                instrument, cfg.strategy, cfg.cash, status="run_timed_out", reason=reason,
+                sources=["backtest_run_timed_out"], next_action="Retry BTFW with a shorter history or fewer walk steps.",
                 metadata={"days": cfg.days, "fee_bps": cfg.fee_bps, "allow_short": cfg.allow_short,
-                          "live": False, "is_placeholder": True,
                           "provider_errors": [reason]},
             )
 
@@ -305,14 +303,13 @@ class BTFWFunction(BaseFunction):
             )
             res = wf.run()
         except ValueError as exc:
-            return FunctionResult(
-                code=self.code, instrument=instrument,
-                data=_walk_forward_template(instrument.symbol, strategy_name, cash),
-                sources=["local_backtest_model"],
-                warnings=[f"walk-forward could not run on this history: {str(exc) or type(exc).__name__}"],
-                metadata={"days": days, "fee_bps": fee_bps,
-                          "allow_short": allow_short, "live": False,
-                          "is_placeholder": True},
+            reason = (f"walk-forward could not run on this history: "
+                      f"{str(exc) or type(exc).__name__}. No metrics are reported.")
+            return _named_state(
+                instrument, strategy_name, cash, status="run_failed", reason=reason,
+                sources=["backtest_run_failed"],
+                next_action="Use a longer history or fewer walk steps, then run again.",
+                metadata={"days": days, "fee_bps": fee_bps, "allow_short": allow_short},
             )
 
         eq = res.oos_equity_curve
@@ -413,6 +410,16 @@ class BTFWFunction(BaseFunction):
                     "window_days": "Calendar days of history requested for this run.",
                 },
         }
+        # One Sharpe / CAGR per run: the headline summary reads the same
+        # annualised, interval-aware measurement as the metrics block, not the
+        # legacy fixed sqrt(252) figure computed inside the walk-forward loop.
+        measured = analytics["metrics"]
+        summary["oos_sharpe"] = measured.get("sharpe")
+        summary["oos_cagr"] = measured.get("cagr")
+        summary["oos_total_return"] = measured.get("total_return")
+        summary["oos_max_drawdown"] = measured.get("max_drawdown")
+        summary["oos_sortino"] = measured.get("sortino")
+        summary["oos_calmar"] = measured.get("calmar")
         data.update(analytics)
         return FunctionResult(
             code=self.code, instrument=instrument,
@@ -559,16 +566,48 @@ def _truthy(value: Any) -> bool:
 def _input_error(instrument: Instrument, reason: str, strategy: str) -> FunctionResult:
     """A typed input that cannot be run: named, with no measured values."""
     data = _walk_forward_template(instrument.symbol, strategy, 10_000.0)
-    data["status"] = "input_error"
-    data["reason"] = reason
-    data["next_actions"] = ["Correct the named BTFW input and run again."]
+    data.update({"status": "input_error", "reason": reason, "is_placeholder": False,
+                 "measured": False, "metrics": None,
+                 "next_actions": ["Correct the named BTFW input and run again."]})
     return FunctionResult(
         code="BTFW",
         instrument=instrument,
         data=data,
         sources=["input_error"],
         warnings=[reason],
-        metadata={"live": False, "is_placeholder": True, "synthetic_history": False},
+        metadata={"live": False, "is_placeholder": False, "synthetic_history": False},
+    )
+
+
+def _named_state(
+    instrument: Instrument, strategy: str, cash: float, *, status: str, reason: str,
+    sources: list[str], next_action: str, metadata: dict[str, Any],
+) -> FunctionResult:
+    """A live run that could not produce results: named status, no measured values.
+
+    This is not the no-run placeholder (that exists only for an explicit
+    live=false). It carries the reason and the next action and nothing else.
+    """
+    data = _walk_forward_template(instrument.symbol, strategy, cash)
+    data.update({
+        "status": status,
+        "reason": reason,
+        "measured": False,
+        "is_placeholder": False,
+        "metrics": None,
+        "summary": {"strategy": strategy, "measured": False, "reason": reason,
+                    "oos_sharpe": None, "oos_total_return": None,
+                    "oos_max_drawdown": None, "trades": None},
+        "next_actions": [next_action],
+    })
+    return FunctionResult(
+        code="BTFW",
+        instrument=instrument,
+        data=data,
+        sources=sources,
+        warnings=[reason],
+        metadata={**metadata, "live": True, "is_placeholder": False,
+                  "synthetic_history": False, "provider_errors": [reason]},
     )
 
 
@@ -576,22 +615,12 @@ def _provider_unavailable(
     instrument: Instrument, strategy: str, cash: float, reason: str,
     days: int, fee_bps: float, allow_short: bool,
 ) -> FunctionResult:
-    """Explicit no-data state: placeholder shape, no measured values."""
-    data = _walk_forward_template(instrument.symbol, strategy, cash)
-    data["status"] = "provider_unavailable"
-    data["reason"] = reason
-    data["next_actions"] = [
-        "Retry BTFW with live=true once OHLCV history for this symbol is reachable.",
-    ]
-    return FunctionResult(
-        code="BTFW",
-        instrument=instrument,
-        data=data,
+    """Explicit no-data state: named status, no measured values."""
+    return _named_state(
+        instrument, strategy, cash, status="provider_unavailable", reason=reason,
         sources=["provider_unavailable"],
-        warnings=[reason],
-        metadata={"days": days, "fee_bps": fee_bps, "allow_short": allow_short,
-                  "live": True, "is_placeholder": True, "synthetic_history": False,
-                  "provider_errors": [reason]},
+        next_action="Retry BTFW with live=true once OHLCV history for this symbol is reachable.",
+        metadata={"days": days, "fee_bps": fee_bps, "allow_short": allow_short},
     )
 
 

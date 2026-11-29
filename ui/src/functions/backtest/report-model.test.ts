@@ -276,3 +276,41 @@ describe("layout helpers", () => {
     ).toBe("too few bars");
   });
 });
+
+describe("KPI tone and monthly matrix guards", () => {
+  it("colours a drawdown or VaR loss negative, never positive", () => {
+    const r = normalizeReport(STRA_OK);
+    const cards = kpiCards(r.metrics);
+    const dd = cards.find((c) => c.key === "max_drawdown");
+    const var95 = cards.find((c) => c.key === "var95");
+    const sharpe = cards.find((c) => c.key === "sharpe");
+    expect(dd?.tone).toBe("negative");
+    expect(var95?.tone).toBe("negative");
+    expect(sharpe?.tone).toBe("positive");
+  });
+
+  it("keeps a missing drawdown neutral rather than negative", () => {
+    const r = normalizeReport({
+      ...STRA_OK,
+      metrics: { ...STRA_OK.metrics, max_drawdown: null },
+    });
+    expect(kpiCards(r.metrics).find((c) => c.key === "max_drawdown")?.tone).toBe(
+      "neutral",
+    );
+  });
+
+  it("drops a monthly row that has no year instead of placing it in year 0", () => {
+    const r = normalizeReport({
+      ...STRA_OK,
+      monthly_returns: {
+        status: "ok",
+        rows: [
+          { months: [0.1, null, null, null, null, null, null, null, null, null, null, null], year_total: 0.1 },
+          { year: 2024, months: [0.02, null, null, null, null, null, null, null, null, null, null, null], year_total: 0.02 },
+        ],
+        period_total: 0.12,
+      },
+    });
+    expect(r.monthly.rows.map((row) => row.year)).toEqual([2024]);
+  });
+});

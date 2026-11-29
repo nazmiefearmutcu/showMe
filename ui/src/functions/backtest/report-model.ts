@@ -228,14 +228,19 @@ function episodesFrom(raw: unknown): EpisodeRow[] {
 
 function monthlyFrom(raw: unknown): MonthlyBlock {
   const m = rec(raw);
-  const rows = arr(m.rows).map((r) => {
+  // A row without a numeric year cannot be placed in the matrix, so it is
+  // dropped rather than given a made-up year.
+  const rows: MonthlyBlock["rows"] = [];
+  for (const r of arr(m.rows)) {
     const row = rec(r);
-    return {
-      year: num(row.year) ?? 0,
+    const year = num(row.year);
+    if (year === null) continue;
+    rows.push({
+      year,
       months: arr(row.months).map((v) => num(v)),
       year_total: num(row.year_total),
-    };
-  });
+    });
+  }
   return {
     status: str(m.status) ?? "unavailable",
     reason: str(m.reason),
@@ -390,10 +395,14 @@ export interface KpiCard {
   caption: string;
 }
 
-function tone(v: Num, invert = false): KpiCard["tone"] {
+/**
+ * Tone for a signed KPI where a larger value is better. Drawdown, VaR and CVaR
+ * are negative fractions, so a more negative value is worse and gets the same
+ * treatment: a -20 % drawdown is negative, never green.
+ */
+function tone(v: Num): KpiCard["tone"] {
   if (v === null || v === 0) return "neutral";
-  const good = invert ? v < 0 : v > 0;
-  return good ? "positive" : "negative";
+  return v > 0 ? "positive" : "negative";
 }
 
 /** The KPI grid, grouped the way the owner reads a backtest. */
@@ -431,7 +440,7 @@ export function kpiCards(m: Metrics | null): KpiCard[] {
       "Max drawdown",
       "Risk",
       fmtPct(m.max_drawdown),
-      tone(m.max_drawdown, true),
+      tone(m.max_drawdown),
       "worst peak to trough",
     ),
     base(
@@ -439,7 +448,7 @@ export function kpiCards(m: Metrics | null): KpiCard[] {
       "VaR 95",
       "Risk",
       fmtPct(m.var95),
-      tone(m.var95, true),
+      tone(m.var95),
       cap || "historical, per bar",
     ),
     base(
@@ -447,7 +456,7 @@ export function kpiCards(m: Metrics | null): KpiCard[] {
       "CVaR 95",
       "Risk",
       fmtPct(m.cvar95),
-      tone(m.cvar95, true),
+      tone(m.cvar95),
       cap || "mean of the worst 5%",
     ),
     base(
@@ -455,7 +464,7 @@ export function kpiCards(m: Metrics | null): KpiCard[] {
       "VaR 99",
       "Risk",
       fmtPct(m.var99),
-      tone(m.var99, true),
+      tone(m.var99),
       cap || "historical, per bar",
     ),
     base(
@@ -463,7 +472,7 @@ export function kpiCards(m: Metrics | null): KpiCard[] {
       "CVaR 99",
       "Risk",
       fmtPct(m.cvar99),
-      tone(m.cvar99, true),
+      tone(m.cvar99),
       cap || "mean of the worst 1%",
     ),
     base(
@@ -554,7 +563,9 @@ export function kpiCards(m: Metrics | null): KpiCard[] {
       "Trades",
       fmtRatio(m.tail_ratio),
       "neutral",
-      "95th over 5th percentile",
+      m.tail_ratio === null
+        ? "needs 30 closed trades"
+        : "95th over 5th percentile of closed-trade returns",
     ),
     base(
       "exposure",
