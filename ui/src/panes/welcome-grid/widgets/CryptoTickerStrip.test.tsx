@@ -117,6 +117,45 @@ describe("CryptoTickerStrip tile", () => {
     );
     expect(screen.getByTestId("crypto-pill-hyperliquid")).toHaveTextContent("reconnecting");
   });
+
+  it("labels a held price stale once its venue stops refreshing", async () => {
+    render(<>{renderHomeWidget("crypto-ticker")}</>);
+    await settle();
+    act(() => latest().onopen?.());
+    const tick = (venue: string, symbol: string) => ({
+      venue,
+      symbol,
+      last: 100,
+      change_pct_24h: 1,
+      buy_flow: null,
+      sell_flow: null,
+      state: "live",
+      ts_ms: Date.UTC(2026, 10, 28, 12, 0, 0),
+    });
+    act(() =>
+      latest().emit({
+        type: "ticks",
+        ticks: [tick("binance", "BTCUSDT"), tick("kraken", "BTC/USD")],
+        venues: { binance: "live", kraken: "live" },
+      }),
+    );
+    expect(screen.getByTestId("crypto-row-binance:BTCUSDT")).not.toHaveAttribute("data-stale");
+
+    act(() => latest().emit({ type: "ticks", ticks: [], venues: { kraken: "degraded" } }));
+    const kraken = screen.getByTestId("crypto-row-kraken:BTC/USD");
+    expect(kraken).toHaveAttribute("data-stale", "true");
+    expect(within(kraken).getByText("stale")).toBeInTheDocument();
+    // The venue that is still live keeps its price unlabelled.
+    expect(screen.getByTestId("crypto-row-binance:BTCUSDT")).not.toHaveAttribute("data-stale");
+  });
+
+  it("does not label a row stale when no price is held yet", async () => {
+    render(<>{renderHomeWidget("crypto-ticker")}</>);
+    await settle();
+    act(() => latest().onopen?.());
+    act(() => latest().emit({ type: "ticks", ticks: [], venues: { kraken: "degraded" } }));
+    expect(screen.getByTestId("crypto-row-kraken:BTC/USD")).not.toHaveAttribute("data-stale");
+  });
 });
 
 describe("buyShareLabel", () => {

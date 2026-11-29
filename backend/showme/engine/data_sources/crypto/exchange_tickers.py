@@ -334,15 +334,23 @@ class _VenueFeed:
             if failures >= self._max_ws_failures:
                 yield VenueState(self.venue, STATE_POLLED)
                 deadline = self._monotonic() + self._ws_retry_after_s
+                poll_failed = False
                 while self._monotonic() < deadline:
                     try:
-                        for update in await self._poll_once():
-                            yield update
+                        updates = await self._poll_once()
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:  # noqa: BLE001
                         LOG.warning("%s polled fallback failed: %s", self.venue, exc)
+                        poll_failed = True
                         yield VenueState(self.venue, STATE_DEGRADED)
+                    else:
+                        if poll_failed:
+                            # A good poll after a failed one restores the label.
+                            poll_failed = False
+                            yield VenueState(self.venue, STATE_POLLED)
+                        for update in updates:
+                            yield update
                     await self._sleep(self._poll_interval_s)
                 failures = 0
                 continue
@@ -473,17 +481,13 @@ class KrakenTickerFeed(_VenueFeed):
                 continue
             last_field = row.get("c")
             last = _finite(last_field[0]) if isinstance(last_field, list) and last_field else None
-            open_today = _finite(row.get("o"))
             if last is None or last <= 0:
                 continue
-            # Polled change is measured from today's open (REST has no 24h field).
-            change = (
-                (last - open_today) / open_today * 100.0
-                if open_today is not None and open_today > 0
-                else None
-            )
+            # Kraken's REST ``o`` is today's opening price (UTC day), not a
+            # rolling 24h open, so it cannot give a 24h change. The polled
+            # value is a gap; the pushed ticker channel carries the real change.
             out.append(
-                TickerUpdate(VENUE_KRAKEN, symbol, last, change, state=STATE_POLLED, ts_ms=self._now_ms())
+                TickerUpdate(VENUE_KRAKEN, symbol, last, None, state=STATE_POLLED, ts_ms=self._now_ms())
             )
         return out
 

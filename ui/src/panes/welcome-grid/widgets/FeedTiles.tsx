@@ -52,16 +52,30 @@ export function buyShareLabel(tick: CryptoTick | undefined): string | null {
   return `${Math.round((tick.buyFlow / total) * 100)}% buy`;
 }
 
-function CryptoTickerRow({ pair, tick }: { pair: CryptoPair; tick: CryptoTick | undefined }) {
+/** Venue states in which a held price is no longer being refreshed. */
+const STALE_VENUE_STATES: readonly string[] = ["reconnecting", "degraded", "offline"];
+
+function CryptoTickerRow({
+  pair,
+  tick,
+  venueState,
+}: {
+  pair: CryptoPair;
+  tick: CryptoTick | undefined;
+  venueState: string;
+}) {
   const key = pairKey(pair.venue, pair.symbol);
   const last = tick?.last ?? null;
   const flash = useTickFlash(last, key);
   const flashClass = tickFlashClass(flash);
   const share = buyShareLabel(tick);
+  // A price held from a venue that stopped refreshing is labelled, not shown as live.
+  const stale = tick != null && STALE_VENUE_STATES.includes(venueState);
   return (
     <li
       className={`wgt__ticker-item${flashClass ? ` ${flashClass}` : ""}`}
       data-testid={`crypto-row-${key}`}
+      data-stale={stale ? "true" : undefined}
     >
       <span className="wgt__sym">
         {CRYPTO_VENUE_LABEL[pair.venue]} {pair.symbol}
@@ -77,6 +91,7 @@ function CryptoTickerRow({ pair, tick }: { pair: CryptoPair; tick: CryptoTick | 
           {share}
         </span>
       ) : null}
+      {stale ? <span className="wgt__pill">stale</span> : null}
     </li>
   );
 }
@@ -114,6 +129,7 @@ export function CryptoTickerStripTile() {
             key={pairKey(pair.venue, pair.symbol)}
             pair={pair}
             tick={book.ticks[pairKey(pair.venue, pair.symbol)]}
+            venueState={pillState(pair.venue)}
           />
         ))}
       </ul>

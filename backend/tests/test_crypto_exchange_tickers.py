@@ -303,8 +303,44 @@ def test_polled_fallback_after_repeated_socket_failures():
     (tick,) = ticks_of(events)
     assert tick.state == "polled"
     assert tick.last == 110.0
-    assert tick.change_pct_24h == pytest.approx(10.0)
+    # Kraken REST "o" is today's open, not a 24h open: the polled change is a gap.
+    assert tick.change_pct_24h is None
     assert tick.buy_flow is None and tick.sell_flow is None
+
+
+def test_polled_state_returns_to_polled_after_a_failed_poll():
+    async def scenario():
+        clock = FakeClock()
+        attempts: list[int] = []
+
+        async def rest(method, url, params, body):
+            attempts.append(len(attempts))
+            if len(attempts) == 1:
+                raise ConnectionError("rest down")
+            return {"error": [], "result": {"XXBTZUSD": {"c": ["111.0", "1"]}}}
+
+        transport = scripted_transport([[ConnectionError("boom")], [ConnectionError("boom")]], [])
+        feed = xt.KrakenTickerFeed(
+            ["BTC/USD"],
+            ws_transport=transport,
+            rest=rest,
+            clock=clock.time,
+            monotonic=clock.monotonic,
+            sleep=clock.sleep,
+            max_ws_failures=2,
+            ws_retry_after_s=60.0,
+            poll_interval_s=1.0,
+        )
+        return await collect_until(feed.run(), lambda evs: len(ticks_of(evs)) >= 1)
+
+    events = asyncio.run(scenario())
+    labels = [(e.venue, e.state) for e in events if isinstance(e, xt.VenueState)]
+    polled_at = labels.index(("kraken", "polled"))
+    # The failed poll (after the polled label) reports degraded, then a good poll restores polled.
+    degraded_at = labels.index(("kraken", "degraded"), polled_at)
+    assert ("kraken", "polled") in labels[degraded_at + 1 :]
+    (tick,) = ticks_of(events)
+    assert (tick.last, tick.state) == (111.0, "polled")
 
 
 def test_binance_polled_rows_carry_no_flow():
