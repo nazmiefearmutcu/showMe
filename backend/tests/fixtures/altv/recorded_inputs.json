@@ -1,0 +1,54 @@
+{
+  "_note": "Recorded-shape fixtures for the ALTV market analysers. Values mirror the documented keyless response formats (FRED fredgraph.csv, CoinGecko /coins/{id} and /market_chart, Yahoo history closes, an OMON-style option chain). They are representative, not a live capture, and the tests never call the network.",
+  "fred_csv": {
+    "DFII5": "observation_date,DFII5\n2026-11-23,1.61\n2026-11-24,1.63\n2026-11-25,1.64\n",
+    "DGS5": "observation_date,DGS5\n2026-11-23,3.80\n2026-11-24,3.84\n2026-11-25,3.86\n",
+    "DFII7": "observation_date,DFII7\n2026-11-23,1.77\n2026-11-24,1.79\n2026-11-25,1.80\n",
+    "DGS7": "observation_date,DGS7\n2026-11-23,3.94\n2026-11-24,3.98\n2026-11-25,4.00\n",
+    "DFII10": "observation_date,DFII10\n2026-11-23,1.92\n2026-11-24,1.95\n2026-11-25,1.96\n",
+    "DGS10": "observation_date,DGS10\n2026-11-23,4.11\n2026-11-24,4.15\n2026-11-25,4.17\n",
+    "DFII20": "observation_date,DFII20\n2026-11-23,2.25\n2026-11-24,2.27\n2026-11-25,2.28\n",
+    "DGS20": "observation_date,DGS20\n2026-11-23,4.55\n2026-11-24,4.58\n2026-11-25,4.60\n",
+    "DFII30": "observation_date,DFII30\n2026-11-23,2.31\n2026-11-24,2.33\n2026-11-25,2.34\n",
+    "DGS30": "observation_date,DGS30\n2026-11-23,4.71\n2026-11-24,4.74\n2026-11-25,4.76\n",
+    "CPIAUCSL": "observation_date,CPIAUCSL\n2025-11-01,324.10\n2025-12-01,324.80\n2026-01-01,325.40\n2026-02-01,326.10\n2026-03-01,326.90\n2026-04-01,327.60\n2026-05-01,328.20\n2026-06-01,328.95\n2026-07-01,329.70\n2026-08-01,330.40\n2026-09-01,331.10\n2026-10-01,331.80\n2026-11-01,332.45\n"
+  },
+  "coingecko_bitcoin": {
+    "snapshot": {
+      "id": "bitcoin",
+      "name": "Bitcoin",
+      "symbol": "btc",
+      "market_data": {
+        "current_price": {"usd": 90000.0},
+        "market_cap": {"usd": 1800000000000.0},
+        "total_volume": {"usd": 45000000000.0},
+        "circulating_supply": 20000000.0,
+        "total_supply": 20000000.0,
+        "max_supply": 21000000.0
+      }
+    },
+    "market_chart_365d": {
+      "prices": [[1761955200000, 60000.0], [1792000000000, 90000.0]],
+      "market_caps": [[1761955200000, 1200000000000.0], [1792000000000, 1800000000000.0]],
+      "total_volumes": [[1761955200000, 30000000000.0], [1792000000000, 45000000000.0]]
+    }
+  },
+  "yahoo_closes": {
+    "CL=F": {"close": 72.4, "as_of": "2026-11-27"},
+    "CLZ26.NYM": {"close": 72.0, "as_of": "2026-11-27"},
+    "CLF27.NYM": {"close": 72.9, "as_of": "2026-11-27"},
+    "CLG27.NYM": {"close": 73.3, "as_of": "2026-11-27"},
+    "CLH27.NYM": {"close": 73.8, "as_of": "2026-11-27"}
+  },
+  "omon_chain_cl_like": {
+    "spot": 100.0,
+    "expiry": "2026-12-18",
+    "expiries": ["2026-12-18", "2027-01-15"],
+    "calls": [
+      {"strike": 100.0, "bid": 3.0, "ask": 3.4, "lastPrice": 3.1},
+      {"strike": 105.0, "bid": 1.9, "ask": 2.1, "lastPrice": 2.0},
+      {"strike": 110.0, "bid": 0.0, "ask": 0.0, "lastPrice": 0.0}
+    ],
+    "puts": []
+  }
+}
