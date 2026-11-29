@@ -171,6 +171,31 @@ def compose_key(frequency: str, countries: str, rest: str = "") -> str:
     return f"{head}.{rest}" if rest else head
 
 
+def _data_message(payload: Any) -> dict[str, Any]:
+    """The SDMX-JSON data message: the current API wraps it as ``{"meta", "data", "errors"}``."""
+    if not isinstance(payload, dict):
+        return {}
+    inner = payload.get("data")
+    if isinstance(inner, dict) and "dataSets" in inner:
+        return inner
+    return payload
+
+
+def _single_dimension_name(message: dict[str, Any], dim_id: str) -> str | None:
+    """The name of a series dimension's value when the message holds exactly one value for it."""
+    structure = message.get("structure")
+    if not isinstance(structure, dict):
+        structures = message.get("structures")
+        structure = structures[0] if isinstance(structures, list) and structures else {}
+    dims = ((structure or {}).get("dimensions") or {}).get("series") or []
+    for dim in dims:
+        if isinstance(dim, dict) and dim.get("id") == dim_id:
+            values = dim.get("values") or []
+            if len(values) == 1 and isinstance(values[0], dict):
+                return _name(values[0].get("name")) or str(values[0].get("id") or "") or None
+    return None
+
+
 async def fetch_series(dataflow: str, key: str) -> FetchResult:
     flow = common.valid_code(dataflow, _FLOW, "OECD dataflow")
     sdmx_key = common.valid_code(key, _KEY, "OECD SDMX key") if key else ""
@@ -178,14 +203,19 @@ async def fetch_series(dataflow: str, key: str) -> FetchResult:
     payload, from_cache = await common.cached(
         "oecd-sdmx", {"flow": flow, "key": sdmx_key}, common.TTL_OBSERVATIONS_S,
         lambda: common.request_json("GET", url, params={"format": "jsondata"}, min_gap_s=MIN_GAP_S),
-        usable=lambda value: isinstance(value, dict) and "dataSets" in value,
+        usable=lambda value: "dataSets" in _data_message(value),
     )
     series_id = f"{flow}/{sdmx_key}"
     series, dropped = sdmx_json.parse_sdmx_json(
-        payload, series_id, label="OECD", source=SOURCE, title_fallback="OECD series",
+        _data_message(payload), series_id, label="OECD", source=SOURCE, title_fallback="OECD series",
     )
     if not series["observations"]:
         raise ProviderError("empty", f"OECD has no readable observations for {series_id}")
+    if not series.get("unit"):
+        # OECD flows carry the unit as a key dimension (UNIT_MEASURE), not as an attribute.
+        unit = _single_dimension_name(_data_message(payload), "UNIT_MEASURE")
+        if unit:
+            series["unit"] = unit
     return FetchResult(series=series, dropped_rows=dropped, source=SOURCE, endpoint=url, from_cache=from_cache)
 
 

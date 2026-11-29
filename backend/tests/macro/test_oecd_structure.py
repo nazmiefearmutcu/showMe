@@ -152,3 +152,37 @@ def test_an_unknown_dimension_is_an_input_error_that_lists_the_dimensions(monkey
     assert result.data["status"] == "input_error"
     assert "NOPE" in result.data["reason"]
     assert result.data["dimensions"] == DIMS
+
+
+def test_the_current_api_data_envelope_is_unwrapped(monkeypatch):
+    """sdmx.oecd.org answers data as {"meta", "data": {"dataSets", "structure"}, "errors"}."""
+    wrapped = {"meta": {"schema": "sdmx-json"}, "data": SDMX, "errors": []}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=json.dumps(wrapped).encode("utf-8"),
+                              headers={"content-type": "application/json"})
+
+    monkeypatch.setattr(common, "_TRANSPORT", httpx.MockTransport(handler))
+    result = asyncio.run(oecd_adapter.fetch_series(REF, "Q.USA"))
+    assert result.series["observations"]
+
+
+def test_unit_comes_from_the_unit_measure_dimension_when_no_attribute_names_it(monkeypatch):
+    import copy
+
+    message = copy.deepcopy(SDMX)
+    structure = message.get("structure") or message["structures"][0]
+    for attrs in (structure.get("attributes") or {}).values():
+        if isinstance(attrs, list):
+            attrs[:] = [a for a in attrs if a.get("id") not in ("UNIT", "UNIT_MEASURE", "UNIT_MULT")]
+    structure["dimensions"]["series"].append(
+        {"id": "UNIT_MEASURE", "values": [{"id": "PC", "name": "Percentage change"}]}
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=json.dumps(message).encode("utf-8"),
+                              headers={"content-type": "application/json"})
+
+    monkeypatch.setattr(common, "_TRANSPORT", httpx.MockTransport(handler))
+    result = asyncio.run(oecd_adapter.fetch_series(REF, "Q.USA"))
+    assert result.series["unit"] == "Percentage change"

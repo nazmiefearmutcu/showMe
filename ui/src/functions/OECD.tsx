@@ -138,7 +138,10 @@ export function OECD({ code }: FunctionPaneProps) {
   const restOk = REST_PATTERN.test(rest.trim());
   const yearProblem = yearRangeProblem(fromYear, toYear);
   const exact = exactKey.trim();
-  const previewKey = exact || composeKey(frequency, parsed.codes, rest.trim());
+  // DIMENSION=VALUE pairs are placed by the backend from the dataset's own key order,
+  // so only the positional form can be previewed here.
+  const previewKey =
+    exact || (rest.includes("=") ? "" : composeKey(frequency, parsed.codes, rest.trim()));
   const dataEnabled =
     flow.trim() !== "" && restOk && yearProblem === null && !parsed.overLimit;
 
@@ -351,7 +354,10 @@ export function OECD({ code }: FunctionPaneProps) {
       </section>
 
       <p className="oecd-hint">
-        SDMX key: <code className="oecd-key">{payload?.sdmx_key ?? previewKey}</code>
+        SDMX key:{" "}
+        <code className="oecd-key">
+          {payload?.sdmx_key ?? (previewKey || "built from the dataset structure")}
+        </code>
         {exact ? " (exact key in use)" : ""}
       </p>
       {payload?.dimensions && payload.dimensions.length > 0 ? (
