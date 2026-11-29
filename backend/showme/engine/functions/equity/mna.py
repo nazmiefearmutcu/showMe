@@ -69,6 +69,7 @@ _BODY_CONCURRENCY = 3
 _BODY_TIMEOUT_S = 15.0
 _SCAN_BUDGET_S = 45.0
 _SIC_TIMEOUT_S = 6.0
+_SIC_BUDGET_S = 20.0
 UNCLASSIFIED = store_mod.UNCLASSIFIED
 
 _SCAN_FIELD_DICTIONARY = {
@@ -348,24 +349,42 @@ class MNAFunction(BaseFunction):
     async def _industries(self, rows: list[dict[str, Any]]) -> dict[str, tuple[str, str]]:
         """SIC description of each filer CIK that produced parsed terms. Unknown stays unclassified."""
         sec = getattr(self.deps, "sec_edgar", None)
-        out: dict[str, tuple[str, str]] = {}
         ciks = sorted({str(r.get("cik")) for r in rows if r.get("fields") and r.get("cik")})
-        for cik in ciks:
-            if sec is None:
-                out[cik] = (store_mod.UNCLASSIFIED, "EDGAR submissions adapter is not configured")
-                continue
+        if sec is None:
+            return {cik: (store_mod.UNCLASSIFIED, "EDGAR submissions adapter is not configured") for cik in ciks}
+        out: dict[str, tuple[str, str]] = {}
+        sem = asyncio.Semaphore(_BODY_CONCURRENCY)
+
+        async def one(cik: str) -> None:
             try:
-                body = await asyncio.wait_for(sec.submissions(cik), timeout=_SIC_TIMEOUT_S)
+                async with sem:
+                    body = await asyncio.wait_for(sec.submissions(cik), timeout=_SIC_TIMEOUT_S)
                 desc = str((body or {}).get("sicDescription") or "").strip()
                 out[cik] = (desc or store_mod.UNCLASSIFIED, _INDUSTRY_BASIS if desc else "EDGAR gave no SIC code")
             except Exception as exc:
                 out[cik] = (store_mod.UNCLASSIFIED, f"EDGAR submissions did not answer: {str(exc) or type(exc).__name__}")
+
+        # Filer lookups run in parallel under one budget, so a slow EDGAR cannot stall the scan.
+        try:
+            await asyncio.wait_for(asyncio.gather(*(one(c) for c in ciks)), timeout=_SIC_BUDGET_S)
+        except asyncio.TimeoutError:
+            pass
+        for cik in ciks:
+            out.setdefault(cik, (store_mod.UNCLASSIFIED, "EDGAR submissions did not answer within the scan budget"))
         return out
 
     def _update_store(self, rows: list[dict[str, Any]], *, as_of: str) -> tuple[dict[str, Any], dict[str, Any]]:
         """Write scanned deals to the local store and return its block and summary."""
         path = store_mod.store_path()
         store = store_mod.load_store(path)
+        block: dict[str, Any] = {"path": "state/mna/deal_store.json", "updated": None}
+        if store.get("load_error"):
+            # A file that could not be read is never overwritten: the scan reports the problem instead.
+            block["load_error"] = store["load_error"]
+            block["write_skipped"] = "the existing deal store was left unchanged"
+            summary = store_mod.summarise(store.get("deals", {}).values())
+            block["deal_count"] = summary["deal_count"]
+            return block, summary
         changed = False
         for row in rows:
             if not row.get("fields"):
@@ -387,9 +406,6 @@ class MNAFunction(BaseFunction):
                 now=as_of,
             )
             changed = True
-        block: dict[str, Any] = {"path": "state/mna/deal_store.json", "updated": None}
-        if store.get("load_error"):
-            block["load_error"] = store["load_error"]
         if changed:
             try:
                 store_mod.save_store(path, store)

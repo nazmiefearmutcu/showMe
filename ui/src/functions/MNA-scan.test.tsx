@@ -139,6 +139,15 @@ describe("MNA deal scanner view", () => {
     expect(screen.getByText(/Evercore \(for Dayforce\)/)).toBeTruthy();
   });
 
+  it("makes a stated term's quoted sentence reachable by keyboard focus", () => {
+    render(<ScanResult data={scanData()} asOf={AS_OF} />);
+    const price = screen.getByText("$70.00");
+    expect(price.getAttribute("tabindex")).toBe("0");
+    expect(price.getAttribute("aria-label")).toContain(PR_QUOTE);
+    const notStated = document.querySelector('[data-field-status="not_stated"]');
+    expect(notStated?.getAttribute("tabindex")).toBeNull();
+  });
+
   it("marks a term the document does not state as Not stated, and an unopened document as Not read", () => {
     render(<ScanResult data={scanData()} asOf={AS_OF} />);
     const notStated = document.querySelectorAll('[data-field-status="not_stated"]');

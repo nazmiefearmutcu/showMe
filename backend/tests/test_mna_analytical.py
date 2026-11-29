@@ -678,3 +678,40 @@ def test_filing_body_reader_caps_the_read_and_refuses_other_hosts(monkeypatch):
     assert doc["bytes"] == 120
     with pytest.raises(DataSourceError):
         asyncio.run(reader.document("https://example.test/not-edgar.htm"))
+
+
+def test_unreadable_deal_store_is_reported_and_never_overwritten():
+    path = store_mod.store_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{not valid json", encoding="utf-8")
+    deps = FunctionDeps(sec_efts=_StubEfts(_scan_hits()), sec_filing_bodies=_StubBodies(_docs()),
+                        sec_edgar=_StubEdgar())
+    data = _run_scan(deps).data
+    assert path.read_text(encoding="utf-8") == "{not valid json"
+    assert "could not be read" in data["store"]["load_error"]
+    assert data["store"]["write_skipped"]
+    assert data["store"]["updated"] is None
+
+
+def test_all_cash_financing_phrase_is_not_reported_as_consideration():
+    text = "Parent is an all-cash buyer with committed funds. The Company is the target."
+    assert _parse(text)["consideration"]["status"] == "not_stated"
+    deal = _parse("Each share will be converted into the right to receive $20.00 in an all-cash transaction "
+                  "under the merger agreement.")
+    assert deal["consideration"]["value"] == {"type": "cash", "cash_pct": 1.0, "stock_pct": 0.0}
+
+
+def test_slow_filer_lookup_is_bounded_by_the_scan_budget(monkeypatch):
+    import showme.engine.functions.equity.mna as mna_mod
+
+    class _SlowEdgar:
+        async def submissions(self, cik):
+            await asyncio.sleep(30)
+            return {}
+
+    monkeypatch.setattr(mna_mod, "_SIC_BUDGET_S", 0.05)
+    deps = FunctionDeps(sec_efts=_StubEfts(_scan_hits()), sec_filing_bodies=_StubBodies(_docs()),
+                        sec_edgar=_SlowEdgar())
+    data = _run_scan(deps).data
+    assert data["industry_medians"][0]["industry"] == "unclassified"
+    assert data["industry_medians"][0]["deal_count"] == 1

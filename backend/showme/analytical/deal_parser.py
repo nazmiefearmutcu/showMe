@@ -201,6 +201,22 @@ _MIXED_RE = re.compile(
 )
 
 
+_DEAL_CONTEXT_RE = re.compile(r"consideration|merger|per share|transaction|offer|acqui|tender", re.IGNORECASE)
+
+
+def _deal_context_match(pattern: re.Pattern[str], flat: str) -> re.Match[str] | None:
+    """First match of an all-cash / all-stock phrase that sits in deal language.
+
+    "all-cash buyer" or "all-cash on hand" describe financing, not the consideration
+    paid to holders, so the phrase must appear near a deal word (merger, offer...).
+    """
+    for match in pattern.finditer(flat):
+        window = flat[max(0, match.start() - 160):match.end() + 160]
+        if _DEAL_CONTEXT_RE.search(window):
+            return match
+    return None
+
+
 def _consideration(flat: str, url: str, label: str) -> dict[str, Any]:
     cash = _CASH_PCT_RE.search(flat)
     stock = _STOCK_PCT_RE.search(flat)
@@ -208,11 +224,11 @@ def _consideration(flat: str, url: str, label: str) -> dict[str, Any]:
         value = {"type": "mixed", "cash_pct": float(cash.group(1)) / 100.0,
                  "stock_pct": float(stock.group(1)) / 100.0}
         return _parsed(value, flat, min(cash.start(), stock.start()), max(cash.end(), stock.end()), url, label)
-    all_cash = _ALL_CASH_RE.search(flat)
+    all_cash = _deal_context_match(_ALL_CASH_RE, flat)
     if all_cash:
         return _parsed({"type": "cash", "cash_pct": 1.0, "stock_pct": 0.0},
                        flat, all_cash.start(), all_cash.end(), url, label)
-    all_stock = _ALL_STOCK_RE.search(flat)
+    all_stock = _deal_context_match(_ALL_STOCK_RE, flat)
     if all_stock:
         return _parsed({"type": "stock", "cash_pct": 0.0, "stock_pct": 1.0},
                        flat, all_stock.start(), all_stock.end(), url, label)

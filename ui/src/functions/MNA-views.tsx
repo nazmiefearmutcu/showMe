@@ -1027,8 +1027,14 @@ function TermCell({ row, name }: { row: Record<string, unknown>; name: FieldName
     return <span style={mutedCell} data-field-status="not_fetched">Not read</span>;
   if (field.status === "parsed") {
     const shown = FIELD_FORMATS[name](field.value);
+    // The quoted sentence is reachable by keyboard (focus) as well as by hover.
     return (
-      <span title={field.quote ?? undefined} data-field-status="parsed">
+      <span
+        title={field.quote ?? undefined}
+        tabIndex={field.quote ? 0 : undefined}
+        aria-label={field.quote ? `${shown}. Filing text: ${field.quote}` : undefined}
+        data-field-status="parsed"
+      >
         {shown}
       </span>
     );
