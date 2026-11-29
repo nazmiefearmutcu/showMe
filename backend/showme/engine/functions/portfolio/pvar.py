@@ -68,6 +68,7 @@ def _norm_ppf(p: float) -> float:
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import Instrument
 from showme.engine.functions.portfolio.return_series import close_to_daily_returns
+from showme.engine.services import var_grid
 from showme.engine.portfolio.state import PortfolioState
 
 
@@ -259,13 +260,30 @@ class PVARFunction(BaseFunction):
             hist_var_pct = param_var_pct
             hist_es_pct = param_es_pct
 
-        # Selected method drives the headline VaR/ES; both are always reported.
+        # Cornish-Fisher: skew- and kurtosis-adjusted VaR. It has no closed-form
+        # ES, so its ES is the historical tail and the payload says so (es_method).
+        cf_var_pct = var_grid.cornish_fisher_loss(port_returns, confidence, horizon_days)
+        if method == "cornish_fisher" and cf_var_pct is None:
+            return _input_error(
+                self.code, params, instrument,
+                "cornish_fisher needs at least 30 daily return observations.",
+                "Use parametric or historical, or lengthen the lookback window.",
+            )
+        grid = var_grid.build_grid(port_returns)
+
+        # Selected method drives the headline VaR/ES; every method is also reported.
         if method == "historical":
             var_pct = hist_var_pct
             es_pct = hist_es_pct
+            es_method = "historical"
+        elif method == "cornish_fisher":
+            var_pct = float(cf_var_pct)
+            es_pct = hist_es_pct
+            es_method = "historical"
         else:
             var_pct = param_var_pct
             es_pct = param_es_pct
+            es_method = "parametric"
         # ES must dominate VaR (Euler / coherence); guard numeric edge cases.
         es_pct = max(es_pct, var_pct)
 
@@ -330,6 +348,16 @@ class PVARFunction(BaseFunction):
                 "parametric_es_dollar": param_es_pct * total,
                 "historical_var_dollar": hist_var_pct * total,
                 "historical_es_dollar": hist_es_pct * total,
+                "cornish_fisher_var_dollar": (cf_var_pct * total) if cf_var_pct is not None else None,
+                "es_method": es_method,
+                # SURFCMP: method x confidence x horizon grid and exceedance back-test.
+                # Gaps (null) mark cells the sample cannot support.
+                "var_grid": grid["rows"],
+                "grid_methods": grid["methods"],
+                "grid_confidences": grid["confidences"],
+                "grid_horizons": grid["horizons"],
+                "backtests": grid["backtests"],
+                "sample_warning": grid["sample_warning"],
                 "portfolio_total_notional": total,
                 "portfolio_annualized_vol": port_vol,
                 # Legacy aliases kept for old bindings. PVAR#5: they use the same
@@ -404,7 +432,7 @@ class PVARFunction(BaseFunction):
 _HORIZON_MAP = {"1d": 1, "5d": 5, "10d": 10, "20d": 20}
 # Must equal pvar_seed defaults["confidence_level"].
 _DEFAULT_CONFIDENCE = 0.99
-_SUPPORTED_METHODS = frozenset({"parametric", "historical"})
+_SUPPORTED_METHODS = frozenset({"parametric", "historical", "cornish_fisher"})
 # Must equal pvar_seed defaults["method"].
 _DEFAULT_METHOD = "historical"
 # Minimum shared return dates before a covariance-based VaR is reported.

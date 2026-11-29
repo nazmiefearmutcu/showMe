@@ -193,6 +193,7 @@ class BetaFunction(BaseFunction):
                 selected_window = label
         rolling_window = int(params.get("rolling_window", 60) or 60)
         history = _rolling_beta_history(joined, rolling_window)
+        beta_grid = _beta_horizon_grid(joined)
         return FunctionResult(
             code=self.code, instrument=instrument,
             data={
@@ -200,6 +201,8 @@ class BetaFunction(BaseFunction):
                 "benchmark": benchmark_sym,
                 "rows": rows,
                 "history": history,
+                # SURFCMP: beta by horizon (rows) and end date (columns), same benchmark.
+                "beta_grid": beta_grid,
                 "betas": out,
                 "selected_window": selected_window,
                 "n_observations": int(len(joined)),
@@ -331,6 +334,44 @@ def _parse_windows(raw: Any) -> list[str]:
     else:
         parts = []
     return [p for p in parts if p in {"1Y", "2Y", "5Y"}] or ["1Y", "2Y", "5Y"]
+
+
+BETA_GRID_HORIZONS: tuple[int, ...] = (21, 63, 126, 252)
+BETA_GRID_LABELS: tuple[str, ...] = ("1M", "3M", "6M", "1Y")
+
+
+def _beta_horizon_grid(joined: pd.DataFrame, points: int = 24, step: int = 21) -> dict[str, Any]:
+    """Beta over trailing horizons, sampled at month-spaced end dates.
+
+    A cell is the beta of the ``horizon`` daily observations ending on that
+    date. A cell with too little history, or a zero-variance benchmark, is null
+    (a gap), never zero.
+    """
+    n = len(joined)
+    ends = [n - k * step for k in range(points)]
+    ends = sorted(end for end in ends if end >= 2)
+    values: list[list[float | None]] = []
+    for horizon in BETA_GRID_HORIZONS:
+        row: list[float | None] = []
+        for end in ends:
+            if end - horizon < 0:
+                row.append(None)
+                continue
+            df = joined.iloc[end - horizon:end]
+            var = float(np.var(df["b"], ddof=1)) if len(df) > 1 else 0.0
+            if not var:
+                row.append(None)
+                continue
+            row.append(float(np.cov(df["t"], df["b"], ddof=1)[0, 1] / var))
+        values.append(row)
+    return {
+        "horizons": list(BETA_GRID_HORIZONS),
+        "horizon_labels": list(BETA_GRID_LABELS),
+        "dates": [date_label(joined.index[end - 1]) for end in ends],
+        "values": values,
+        "step_days": step,
+        "observations": int(n),
+    }
 
 
 def _rolling_beta_history(joined: pd.DataFrame, window: int) -> list[dict[str, Any]]:

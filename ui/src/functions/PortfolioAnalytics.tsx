@@ -29,6 +29,9 @@ import {
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 import { StrsPriceBasis } from "./strs-basis";
+import { PcaScreePanel } from "./PcaScree";
+import { VarGridPanel } from "./VarGrid";
+import { StressPnlPanel } from "./StressPnl";
 
 type Row = Record<string, unknown>;
 
@@ -1019,6 +1022,12 @@ function PortfolioAnalyticsView({
       ) : null}
 
       {code === "STRS" ? <StrsPriceBasis payload={payload} /> : null}
+
+      {code === "PCAS" && payload?.status === "ok" ? <PcaScreePanel payload={payload} /> : null}
+
+      {code === "PVAR" && payload?.status === "ok" ? <VarGridPanel payload={payload} /> : null}
+
+      {code === "STRS" ? <StressPnlPanel payload={payload} /> : null}
 
       <div className="portfolio-analytics-grid">
         <section className="portfolio-table-panel">

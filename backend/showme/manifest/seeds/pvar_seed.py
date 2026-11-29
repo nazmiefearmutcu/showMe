@@ -101,10 +101,12 @@ def pvar() -> FunctionManifest:
                 control=ControlKind.MODEL_ASSUMPTION,
                 required=True,
                 description=(
-                    "Computation method — each has different distributional assumptions. "
-                    "Monte Carlo is not implemented and is rejected with an input_error."
+                    "Computation method — each has different distributional assumptions: "
+                    "parametric (normal), historical (empirical tail) or cornish_fisher "
+                    "(normal adjusted for skew and kurtosis). Monte Carlo is not implemented "
+                    "and is rejected with an input_error. The grid reports all three."
                 ),
-                options=["parametric", "historical"],
+                options=["parametric", "historical", "cornish_fisher"],
             ),
             InputSpec(
                 name="lookback_window",
