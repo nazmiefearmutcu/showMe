@@ -60,7 +60,7 @@ METHOD_NOTES: dict[str, str] = {
     "implied_dividend": "Median over strikes within 10% of spot of q = -ln((C - P + K e^(-rT)) / S) / T, using call and put mids at the same strike. Reports the strike count and their standard deviation.",
     "sabr_iv": "SABR implied vol (Hagan 2002 approximation, beta fixed at 0.5) per expiry, fitted by Levenberg-Marquardt to the OTM implied vols within |ln(K/F)| <= 0.5. Null where the expiry has fewer than 4 usable strikes or the fit failed; never extrapolated.",
     "local_vol": "Dupire local volatility on the provider IV grid by finite differences in total variance (Gatheral form, forward-based log-moneyness). Approximation from a sparse, noisy grid: null where a neighbouring expiry or strike is missing, the denominator is not positive, or the time derivative is not positive. Edge expiries are null.",
-    "sabr": "Per-expiry SABR fit status and parameters (alpha, rho, nu; beta fixed) with RMSE, max absolute error and the per-strike residuals used for the fit.",
+    "sabr": "Per-expiry SABR fit status and parameters (alpha, rho, nu; beta fixed) with RMSE, max absolute error and the per-strike residuals used for the fit. Strikes with open interest below 10 (or not reported) are excluded and listed in excluded_low_oi. A converged fit with RMSE above 2 vol points is status poor_fit: its parameters are shown but it is not drawn on the SABR grid.",
 }
 
 
@@ -332,7 +332,15 @@ def build_surface_analytics(
         ),
         "liquidity_spread_pct": _grid(cells, strikes, expiries, _spread_pct),
     }
-    sabr_fits = _sabr_fits(grids["iv"], strikes, expiries, spot, risk_free, dividend_yield)
+    sabr_fits = _sabr_fits(
+        grids["iv"],
+        strikes,
+        expiries,
+        spot,
+        risk_free,
+        dividend_yield,
+        open_interest_grid=grids["liquidity_open_interest"],
+    )
     times = [e["t"] for e in expiries]
     forwards = [spot * math.exp((risk_free - dividend_yield) * t) for t in times]
     grids["sabr_iv"] = sabr_grid(forwards, times, strikes, sabr_fits)
@@ -360,18 +368,29 @@ def _sabr_fits(
     spot: float,
     risk_free: float,
     dividend_yield: float,
+    open_interest_grid: list[list[float | None]] | None = None,
 ) -> list[dict[str, Any]]:
-    """One SABR calibration per expiry from the IV grid cells that are present."""
+    """One SABR calibration per expiry from the IV grid cells that are present.
+
+    The open-interest grid (same shape) feeds the liquidity filter: a strike below
+    the open-interest floor is excluded from the fit and reported, not silently dropped.
+    """
     fits: list[dict[str, Any]] = []
-    for exp, line in zip(expiries, iv_grid):
+    for e_index, (exp, line) in enumerate(zip(expiries, iv_grid)):
         forward = spot * math.exp((risk_free - dividend_yield) * exp["t"])
-        pairs = [(k, v) for k, v in zip(strikes, line) if v is not None]
+        oi_line = open_interest_grid[e_index] if open_interest_grid is not None else None
+        triples = [
+            (k, v, (oi_line[s_index] if oi_line is not None else None))
+            for s_index, (k, v) in enumerate(zip(strikes, line))
+            if v is not None
+        ]
         fits.append(
             calibrate_sabr(
                 forward,
                 exp["t"],
-                [k for k, _ in pairs],
-                [v for _, v in pairs],
+                [k for k, _, _ in triples],
+                [v for _, v, _ in triples],
+                open_interest=[oi for _, _, oi in triples] if oi_line is not None else None,
             )
         )
     return fits

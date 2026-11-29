@@ -91,6 +91,14 @@ export interface TicketState {
   leverage?: number;
   marginMode?: MarginMode;
   reduceOnly?: boolean;
+  /**
+   * PAPER option tickets only. `product` is the MIS/NRML tag; `lotSize` makes the
+   * backend refuse a quantity that is not a whole number of lots; `referencePrice`
+   * is the premium a market option order fills at (the chain mid shown on the ticket).
+   */
+  product?: "MIS" | "NRML";
+  lotSize?: number;
+  referencePrice?: number;
 }
 
 export interface PendingConfirm {
@@ -172,6 +180,10 @@ function _ticketToBody(t: TicketState): Record<string, unknown> {
   if (t.leverage != null && t.leverage !== 1) body.leverage = t.leverage;
   if (t.marginMode && t.marginMode !== "cross") body.margin_mode = t.marginMode;
   if (t.reduceOnly) body.reduce_only = true;
+  // Option-ticket fields are sent only when set, so every other order body is unchanged.
+  if (t.product) body.product = t.product;
+  if (t.lotSize != null) body.lot_size = t.lotSize;
+  if (t.orderType === "market" && t.referencePrice != null) body.limit_price = t.referencePrice;
   return body;
 }
 

@@ -170,3 +170,120 @@ def test_dupire_neighbour_hole_is_a_gap_not_bridged() -> None:
     assert lv[1][3] is None
     assert lv[1][4] is None
     assert lv[1][1] is not None
+
+
+# ----------------------------------------------------- open-interest exclusion
+
+
+def _known_smile(strikes: list[float]) -> list[float]:
+    return _smile(100.0, 0.25, (0.22, -0.35, 0.55), 0.5, strikes)
+
+
+def test_low_open_interest_strikes_are_excluded_and_listed_with_a_reason() -> None:
+    strikes = [80.0, 85.0, 90.0, 95.0, 100.0, 105.0, 110.0, 115.0, 120.0]
+    vols = _known_smile(strikes)
+    oi = [500.0, 3.0, 400.0, 300.0, 200.0, None, 150.0, 120.0, 2.0]
+    fit = calibrate_sabr(100.0, 0.25, strikes, vols, open_interest=oi)
+    assert fit["status"] == "ok"
+    assert fit["n_observed"] == len(strikes)
+    assert fit["n_points"] == 6
+    assert fit["min_open_interest"] == 10
+    excluded = {row["strike"]: row for row in fit["excluded_low_oi"]}
+    assert set(excluded) == {85.0, 105.0, 120.0}
+    assert excluded[85.0]["reason"] == "open interest below 10"
+    assert excluded[85.0]["open_interest"] == 3.0
+    assert excluded[105.0]["open_interest"] is None
+    assert excluded[105.0]["reason"] == "open interest not reported"
+    # The excluded strikes never enter the residuals.
+    assert {r["strike"] for r in fit["residuals"]} == {80.0, 90.0, 95.0, 100.0, 110.0, 115.0}
+
+
+def test_open_interest_floor_is_inclusive_at_the_minimum() -> None:
+    strikes = [85.0, 90.0, 95.0, 100.0, 105.0]
+    fit = calibrate_sabr(100.0, 0.25, strikes, _smile(100.0, 0.25, (0.2, -0.2, 0.4), 0.5, strikes),
+                         open_interest=[10.0] * 5)
+    assert fit["n_points"] == 5
+    assert fit["excluded_low_oi"] == []
+
+
+def test_fit_is_insufficient_when_the_liquidity_filter_leaves_too_few_strikes() -> None:
+    strikes = [85.0, 90.0, 95.0, 100.0, 105.0]
+    vols = _smile(100.0, 0.25, (0.2, -0.2, 0.4), 0.5, strikes)
+    fit = calibrate_sabr(100.0, 0.25, strikes, vols, open_interest=[1.0, 1.0, 1.0, 50.0, 50.0])
+    assert fit["status"] == "insufficient_points"
+    assert fit["alpha"] is None
+    assert len(fit["excluded_low_oi"]) == 3
+
+
+def test_without_open_interest_nothing_is_excluded_for_liquidity() -> None:
+    strikes = [85.0, 90.0, 95.0, 100.0, 105.0]
+    fit = calibrate_sabr(100.0, 0.25, strikes, _smile(100.0, 0.25, (0.2, -0.2, 0.4), 0.5, strikes))
+    assert fit["excluded_low_oi"] == []
+    assert fit["min_open_interest"] is None
+    assert fit["n_observed"] == fit["n_points"] == 5
+
+
+# -------------------------------------------------------- fit quality threshold
+
+
+def _zigzag(n: int, centre: float, amplitude: float) -> list[float]:
+    # Alternating vols no smooth SABR smile can follow: the fit must be flagged poor.
+    return [centre + (amplitude if i % 2 else -amplitude) for i in range(n)]
+
+
+def test_clean_fit_is_flagged_good_and_drawn_on_the_grid() -> None:
+    strikes = [80.0, 85.0, 90.0, 95.0, 100.0, 105.0, 110.0, 115.0, 120.0]
+    fit = calibrate_sabr(100.0, 0.25, strikes, _known_smile(strikes))
+    assert fit["status"] == "ok"
+    assert fit["quality"] == "good"
+    assert fit["max_rmse"] == pytest.approx(0.02)
+    grid = sabr_grid([100.0], [0.25], [100.0], [fit])
+    assert grid[0][0] is not None
+
+
+def test_rmse_above_threshold_is_poor_fit_with_parameters_but_no_grid() -> None:
+    strikes = [80.0, 85.0, 90.0, 95.0, 100.0, 105.0, 110.0, 115.0, 120.0]
+    fit = calibrate_sabr(100.0, 0.25, strikes, _zigzag(len(strikes), 0.25, 0.05))
+    assert fit["status"] == "poor_fit"
+    assert fit["quality"] == "poor"
+    assert fit["rmse"] > 0.02
+    assert fit["alpha"] is not None  # shown for inspection
+    assert sabr_grid([100.0], [0.25], [100.0], [fit]) == [[None]]
+
+
+def test_quality_threshold_can_be_set_by_the_caller() -> None:
+    strikes = [80.0, 85.0, 90.0, 95.0, 100.0, 105.0, 110.0, 115.0, 120.0]
+    loose = calibrate_sabr(100.0, 0.25, strikes, _zigzag(len(strikes), 0.25, 0.05), max_rmse=0.5)
+    assert loose["status"] == "ok"
+    assert loose["max_rmse"] == pytest.approx(0.5)
+
+
+def test_surface_analytics_reports_open_interest_exclusions_per_expiry() -> None:
+    rows = []
+    spot = 100.0
+    for days in (30, 60):
+        expiry = (NOW.date() + timedelta(days=days)).isoformat()
+        for k in (80.0, 85.0, 90.0, 95.0, 100.0, 105.0, 110.0, 115.0, 120.0):
+            side = "CALL" if k >= spot else "PUT"
+            vol = 0.2 + 0.1 * ((k / spot) - 1.0) ** 2
+            thin = k in (80.0, 120.0)
+            rows.append({"expiry": expiry, "strike": k, "option_type": side, "vol": vol,
+                         "mid": 1.0, "bid": 0.95, "ask": 1.05, "volume": 1.0,
+                         "open_interest": 2.0 if thin else 50.0})
+    out = build_surface_analytics(rows, spot=spot, risk_free=0.04, dividend_yield=0.01, now=NOW)
+    first = out["sabr"][0]
+    assert first["status"] == "ok"
+    assert first["n_points"] == 7
+    assert {row["strike"] for row in first["excluded_low_oi"]} == {80.0, 120.0}
+    assert first["quality"] == "good"
+    # Open interest is the liquidity filter: the excluded strikes are not part of the fit.
+    assert 80.0 not in {r["strike"] for r in first["residuals"]}
+
+
+def test_calibration_never_raises_on_noisy_smiles() -> None:
+    # Regression: an optimiser step could hit a zero denominator inside the Hagan ratio.
+    strikes = [80.0, 85.0, 90.0, 95.0, 100.0, 105.0, 110.0, 115.0, 120.0]
+    for amplitude in (0.01, 0.03, 0.05, 0.1, 0.2, 0.29):
+        for centre in (0.18, 0.25, 0.4):
+            fit = calibrate_sabr(100.0, 0.25, strikes, _zigzag(len(strikes), centre, amplitude))
+            assert fit["status"] in {"ok", "poor_fit", "fit_failed"}

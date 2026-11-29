@@ -63,6 +63,10 @@ class OrderRequest(BaseModel):
     limit_price: float | None = Field(default=None, ge=0, le=1e12)
     stop_price: float | None = Field(default=None, ge=0, le=1e12)
     notes: str = Field(default="", max_length=512)
+    # Option-ticket metadata, honoured only by PAPER portfolios (paper:<id>):
+    # MIS or NRML product tag, and a contract lot size the quantity must be a multiple of.
+    product: str | None = Field(default=None, max_length=8)
+    lot_size: int | None = Field(default=None, ge=1, le=1_000_000)
     leverage: float | None = Field(default=None, ge=0, le=125)
     # Margin fields are honoured only by PAPER portfolios (paper:<id>); any other
     # venue rejects non-default values instead of silently dropping them.

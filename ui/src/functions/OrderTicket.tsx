@@ -20,7 +20,7 @@
  *  - When the modal closes, `clearLastResult()` is fired so the toast in
  *    PORT.tsx doesn't double-fire on the next ticket.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   useTradingStore,
   type OrderType,
@@ -479,7 +479,20 @@ export function BookFill({ symbol, onPick }: { symbol: string; onPick: (price: n
   );
 }
 
-function ConfirmModal({ accountLabel }: { accountLabel: string }) {
+/**
+ * Typed-label confirmation for a staged order. `paper` names the PAPER portfolio as
+ * the target (simulated, no broker) instead of the real account; `details` is a
+ * human summary (contract, lots, premium) shown above the raw payload.
+ */
+function ConfirmModal({
+  accountLabel,
+  paper = false,
+  details,
+}: {
+  accountLabel: string;
+  paper?: boolean;
+  details?: ReactNode;
+}) {
   const pending = useTradingStore((s) => s.pendingConfirm);
   const submitting = useTradingStore((s) => s.submitting);
   const confirm = useTradingStore((s) => s.confirm);
@@ -530,8 +543,12 @@ function ConfirmModal({ accountLabel }: { accountLabel: string }) {
         <div className="order-confirm__copy">
           {expected ? (
             <>
-              This will {verb} on the real account.
-              Type the connection's <strong>account_label</strong> to continue: <code>{expected}</code>
+              {paper
+                ? <>This will {verb} in the PAPER portfolio (simulated fills, no broker).</>
+                : <>This will {verb} on the real account.</>}
+              {paper
+                ? <> Type the portfolio name to continue: <code>{expected}</code></>
+                : <> Type the connection's <strong>account_label</strong> to continue: <code>{expected}</code></>}
             </>
           ) : (
             <span className="order-ticket__error">
@@ -545,6 +562,7 @@ function ConfirmModal({ accountLabel }: { accountLabel: string }) {
                autoFocus
                data-testid="confirm-modal-typed-input"
                className="order-confirm__input" />
+        {details && <div className="order-confirm__details" data-testid="confirm-modal-details">{details}</div>}
         <pre className="order-confirm__payload">
 {JSON.stringify(pending.payload, null, 2)}
         </pre>

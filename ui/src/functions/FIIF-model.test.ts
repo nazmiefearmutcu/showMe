@@ -7,6 +7,7 @@ import {
   csvRows,
   flowChartModel,
   formatCrore,
+  hasIndexOverlay,
   netTone,
   newestFirst,
   rollingCaption,
@@ -126,5 +127,43 @@ describe("newestFirst", () => {
     const input = [ROW_A, ROW_GAP];
     expect(newestFirst(input).map((r) => r.date)).toEqual(["2026-11-27", "2026-11-26"]);
     expect(input.map((r) => r.date)).toEqual(["2026-11-26", "2026-11-27"]);
+  });
+});
+
+describe("flowChartModel index overlay", () => {
+  const WITH_INDEX_A: FiifRow = { ...ROW_A, index_return_pct: 0.42 };
+  const WITH_INDEX_GAP: FiifRow = { ...ROW_GAP, index_return_pct: null };
+
+  it("adds a NIFTY 50 daily-return line on the right axis when a session has a return", () => {
+    const model = flowChartModel([WITH_INDEX_A, WITH_INDEX_GAP]);
+    expect(model.series).toHaveLength(4);
+    expect(model.series[3]).toMatchObject({
+      id: "index_return",
+      kind: "line",
+      axis: "right",
+      values: [0.42, null],
+    });
+  });
+
+  it("keeps the bars and the cumulative line unchanged when the overlay is added", () => {
+    const plain = flowChartModel([ROW_A, ROW_GAP]).series.slice(0, 3);
+    const overlaid = flowChartModel([WITH_INDEX_A, WITH_INDEX_GAP]).series.slice(0, 3);
+    expect(overlaid).toEqual(plain);
+  });
+
+  it("omits the overlay series when no session has an index return (a gap is never zero)", () => {
+    const allGaps = [
+      { ...ROW_A, index_return_pct: null },
+      { ...ROW_GAP, index_return_pct: null },
+    ];
+    expect(hasIndexOverlay(allGaps)).toBe(false);
+    expect(flowChartModel(allGaps).series.map((s) => s.id)).not.toContain("index_return");
+    expect(flowChartModel([ROW_A]).series.map((s) => s.id)).not.toContain("index_return");
+  });
+
+  it("never fills a missing index return with zero", () => {
+    const model = flowChartModel([WITH_INDEX_A, WITH_INDEX_GAP]);
+    const line = model.series.find((s) => s.id === "index_return");
+    expect(line?.values).toEqual([0.42, null]);
   });
 });

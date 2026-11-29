@@ -270,3 +270,45 @@ describe("FIIF pane", () => {
     expect(seen.params).toEqual({ lookback: "1Y" });
   });
 });
+
+describe("FIIF pane index overlay", () => {
+  it("shows the NIFTY 50 line, names the shared right axis and the index source", () => {
+    setCall(
+      "ok",
+      okPayload({
+        history: [
+          { ...ROW_1, index_return_pct: 0.5 },
+          { ...ROW_2, index_return_pct: null },
+        ],
+        index: {
+          symbol: "^NSEI",
+          status: "ok",
+          source: "Yahoo Finance daily close (^NSEI)",
+          reason: null,
+          as_of: "2026-11-27",
+        },
+      }),
+    );
+    renderPane();
+    expect(screen.getByText(/Right axis is shared/)).toBeTruthy();
+    expect(screen.getByText(/Index source: Yahoo Finance, \^NSEI, as of 2026-11-27/)).toBeTruthy();
+    expect(screen.getByText(/NIFTY 50 daily return \(%\) on the right axis/)).toBeTruthy();
+  });
+
+  it("names why the overlay is empty instead of drawing zeros", () => {
+    setCall(
+      "ok",
+      okPayload({
+        index: {
+          symbol: "^NSEI",
+          status: "unavailable",
+          reason: "NIFTY 50 prices could not be fetched (TimeoutError); the overlay is empty.",
+          as_of: null,
+        },
+      }),
+    );
+    renderPane();
+    expect(screen.getByText(/NIFTY 50 overlay: NIFTY 50 prices could not be fetched/)).toBeTruthy();
+    expect(screen.queryByText(/Right axis is shared/)).toBeNull();
+  });
+});

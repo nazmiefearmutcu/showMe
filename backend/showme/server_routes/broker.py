@@ -310,6 +310,17 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                 status_code=400,
                 detail="leverage, margin_mode and reduce_only orders can only be placed manually",
             )
+        option_tags = payload.product is not None or payload.lot_size is not None
+        if option_tags and not is_portfolio:
+            raise HTTPException(
+                status_code=400,
+                detail="product and lot_size are only supported on PAPER portfolios",
+            )
+        if option_tags and origin != "manual":
+            raise HTTPException(
+                status_code=400,
+                detail="product and lot_size orders can only be placed manually",
+            )
         broker_kwargs: dict[str, Any] = (
             {
                 "leverage": leverage,
@@ -320,6 +331,10 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             if is_portfolio
             else {}
         )
+        if is_portfolio and payload.product is not None:
+            broker_kwargs["product"] = payload.product
+        if is_portfolio and payload.lot_size is not None:
+            broker_kwargs["lot_size"] = payload.lot_size
         try:
             order = await guarded_submit(
                 broker,

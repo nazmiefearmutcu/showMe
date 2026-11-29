@@ -138,6 +138,22 @@ export interface SabrFit {
   rmse: number | null;
   max_abs_error: number | null;
   residuals: { strike: number; residual: number }[];
+  /** "good" when the RMSE is within max_rmse, "poor" above it; null when no fit ran. */
+  quality: "good" | "poor" | null;
+  /** Strikes in the moneyness band before the liquidity filter. */
+  n_observed: number;
+  /** Open-interest floor applied to the fit; null when no open interest was supplied. */
+  min_open_interest: number | null;
+  /** RMSE threshold in vol units (0.02 = 2 vol points). */
+  max_rmse: number | null;
+  /** Strikes left out of the fit for liquidity, with the reason. */
+  excluded_low_oi: SabrExcludedStrike[];
+}
+
+export interface SabrExcludedStrike {
+  strike: number;
+  open_interest: number | null;
+  reason: string;
 }
 
 export interface SurfaceAnalytics {
@@ -286,6 +302,26 @@ function parseSabr(raw: unknown): SabrFit[] {
         rmse: finiteOrNull(r.rmse),
         max_abs_error: finiteOrNull(r.max_abs_error),
         residuals,
+        quality: r.quality === "good" || r.quality === "poor" ? r.quality : null,
+        n_observed: finiteOrNull(r.n_observed) ?? finiteOrNull(r.n_points) ?? 0,
+        min_open_interest: finiteOrNull(r.min_open_interest),
+        max_rmse: finiteOrNull(r.max_rmse),
+        excluded_low_oi: parseExcluded(r.excluded_low_oi),
+      },
+    ];
+  });
+}
+
+function parseExcluded(raw: unknown): SabrExcludedStrike[] {
+  if (!Array.isArray(raw)) return [];
+  return (raw as Record<string, unknown>[]).flatMap((x) => {
+    const strike = finiteOrNull(x?.strike);
+    if (strike === null) return [];
+    return [
+      {
+        strike,
+        open_interest: finiteOrNull(x.open_interest),
+        reason: typeof x.reason === "string" ? x.reason : "excluded",
       },
     ];
   });

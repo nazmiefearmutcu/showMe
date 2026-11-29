@@ -31,6 +31,17 @@ export interface FiifRow {
   combined_net: number | null;
   fii_cum: number | null;
   dii_cum: number | null;
+  /** NIFTY 50 close-to-close return on the session, percent; absent or null is a gap. */
+  index_return_pct?: number | null;
+}
+
+export interface FiifIndexOverlay {
+  symbol?: string;
+  label?: string;
+  source?: string;
+  status?: string;
+  reason?: string | null;
+  as_of?: string | null;
 }
 
 export interface FiifRolling {
@@ -54,6 +65,7 @@ export interface FiifPayload {
   history_sessions?: number;
   collecting_since?: string | null;
   rolling?: FiifRolling;
+  index?: FiifIndexOverlay;
   cache_state?: string | null;
   fetched_at?: string | null;
   methodology?: string;
@@ -128,30 +140,44 @@ export interface FlowChartModel {
   series: BarSeries[];
 }
 
+/** True when at least one session carries a NIFTY 50 return, so the overlay line has data to draw. */
+export function hasIndexOverlay(rows: readonly FiifRow[]): boolean {
+  return rows.some((r) => r.index_return_pct != null && Number.isFinite(r.index_return_pct));
+}
+
 /**
  * Diverging net-flow bars (FII and DII side by side, negative below zero) with the
- * running FII cumulative as a line on the right axis. Gaps stay gaps.
+ * running FII cumulative as a line on the right axis. When the index overlay has data,
+ * the NIFTY 50 daily return is a further right-axis line; the right axis is one shared
+ * scale, which the pane states in its subtitle. Gaps stay gaps.
  */
 export function flowChartModel(rows: readonly FiifRow[]): FlowChartModel {
-  return {
-    categories: rows.map((r) => r.date),
-    series: [
-      {
-        id: "fii_net",
-        label: "FII/FPI net",
-        values: rows.map((r) => r.fii_net),
-        kind: "bar",
-      },
-      { id: "dii_net", label: "DII net", values: rows.map((r) => r.dii_net), kind: "bar" },
-      {
-        id: "fii_cum",
-        label: "FII/FPI cumulative",
-        values: rows.map((r) => r.fii_cum),
-        kind: "line",
-        axis: "right",
-      },
-    ],
-  };
+  const series: BarSeries[] = [
+    {
+      id: "fii_net",
+      label: "FII/FPI net",
+      values: rows.map((r) => r.fii_net),
+      kind: "bar",
+    },
+    { id: "dii_net", label: "DII net", values: rows.map((r) => r.dii_net), kind: "bar" },
+    {
+      id: "fii_cum",
+      label: "FII/FPI cumulative",
+      values: rows.map((r) => r.fii_cum),
+      kind: "line",
+      axis: "right",
+    },
+  ];
+  if (hasIndexOverlay(rows)) {
+    series.push({
+      id: "index_return",
+      label: "NIFTY 50 daily return (%)",
+      values: rows.map((r) => r.index_return_pct ?? null),
+      kind: "line",
+      axis: "right",
+    });
+  }
+  return { categories: rows.map((r) => r.date), series };
 }
 
 /** Table rows newest first, for reading; the export stays chronological. */

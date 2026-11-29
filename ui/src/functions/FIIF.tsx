@@ -32,6 +32,7 @@ import {
   DEFAULT_LOOKBACK,
   flowChartModel,
   formatCrore,
+  hasIndexOverlay,
   LOOKBACK_OPTIONS,
   netTone,
   newestFirst,
@@ -125,6 +126,8 @@ export function FIIFPane({ code }: FunctionPaneProps) {
   const rows = useMemo(() => payload.history ?? [], [payload.history]);
   const tableRows = useMemo(() => newestFirst(rows), [rows]);
   const chart = useMemo(() => flowChartModel(rows), [rows]);
+  const overlayOn = hasIndexOverlay(rows);
+  const indexReason = payload.index && payload.index.status !== "ok" ? (payload.index.reason ?? null) : null;
   const latest = payload.latest ?? null;
   const rolling = payload.rolling;
   const sessions = rolling?.sessions_collected ?? 0;
@@ -248,9 +251,24 @@ export function FIIFPane({ code }: FunctionPaneProps) {
 
             {view === "flows" && (
               <section aria-label="Daily net flows" className="fiif-panel">
+                {overlayOn && (
+                  <p className="fiif-note" role="note">
+                    Right axis is shared: {UNIT_LABEL} for the cumulative line and percent for the NIFTY 50 daily
+                    return. Index source: Yahoo Finance, ^NSEI, as of {payload.index?.as_of ?? "—"}.
+                  </p>
+                )}
+                {!overlayOn && indexReason && (
+                  <p className="fiif-note" role="note">
+                    NIFTY 50 overlay: {indexReason}
+                  </p>
+                )}
                 <BarChart
                   title="Daily net flows"
-                  subtitle={`${UNIT_LABEL} · bars: FII/FPI and DII net · line: FII/FPI cumulative since ${payload.collecting_since ?? "—"}`}
+                  subtitle={
+                    overlayOn
+                      ? `${UNIT_LABEL} · bars: FII/FPI and DII net · lines: FII/FPI cumulative since ${payload.collecting_since ?? "—"} and NIFTY 50 daily return (%) on the right axis`
+                      : `${UNIT_LABEL} · bars: FII/FPI and DII net · line: FII/FPI cumulative since ${payload.collecting_since ?? "—"}`
+                  }
                   categories={chart.categories}
                   series={chart.series}
                   mode="grouped"

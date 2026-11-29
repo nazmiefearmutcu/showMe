@@ -1,6 +1,6 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, fireEvent } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { SabrFitPanel, maxResidualVolPts } from "./SabrFitPanel";
+import { residualPlotModel, SabrFitPanel, maxResidualVolPts } from "./SabrFitPanel";
 import {
   gridKeyFor,
   parseSurfaceAnalytics,
@@ -23,6 +23,11 @@ const ok: SabrFit = {
     { strike: 90, residual: 0.0002 },
     { strike: 110, residual: -0.0009 },
   ],
+  quality: "good",
+  n_observed: 9,
+  min_open_interest: 10,
+  max_rmse: 0.02,
+  excluded_low_oi: [],
 };
 
 const failed: SabrFit = {
@@ -37,6 +42,37 @@ const failed: SabrFit = {
   rmse: null,
   max_abs_error: null,
   residuals: [],
+  quality: null,
+  n_observed: 2,
+  min_open_interest: null,
+  max_rmse: null,
+  excluded_low_oi: [],
+};
+
+const poor: SabrFit = {
+  expiry: "2027-02-25",
+  dte: 88,
+  status: "poor_fit",
+  n_points: 7,
+  alpha: 0.31,
+  beta: 0.5,
+  rho: -0.2,
+  nu: 0.9,
+  rmse: 0.0355,
+  max_abs_error: 0.06,
+  residuals: [
+    { strike: 85, residual: 0.021 },
+    { strike: 90, residual: -0.03 },
+    { strike: 100, residual: 0.005 },
+  ],
+  quality: "poor",
+  n_observed: 9,
+  min_open_interest: 10,
+  max_rmse: 0.02,
+  excluded_low_oi: [
+    { strike: 80, open_interest: 2, reason: "open interest below 10" },
+    { strike: 120, open_interest: null, reason: "open interest not reported" },
+  ],
 };
 
 describe("SabrFitPanel", () => {
@@ -102,5 +138,55 @@ describe("surface-grid SABR and local vol kinds", () => {
     expect(parsed!.sabr).toHaveLength(1);
     expect(parsed!.sabr[0].alpha).toBe(0.2183);
     expect(parsed!.sabr[0].residuals).toEqual([{ strike: 90, residual: 0.0002 }]);
+  });
+});
+
+describe("SabrFitPanel quality flag and liquidity exclusions", () => {
+  it("flags a poor fit with its RMSE threshold and says it is not drawn on the surface", () => {
+    render(<SabrFitPanel fits={[poor]} asOf={null} />);
+    expect(screen.getByText(/Poor fit: RMSE above the threshold/)).toBeTruthy();
+    expect(screen.getByText(/A fit is poor when its RMSE exceeds 2\.0 vol points/)).toBeTruthy();
+  });
+
+  it("shows how many strikes the open-interest filter excluded, and names the floor", () => {
+    render(<SabrFitPanel fits={[ok, poor]} asOf="2026-11-27" />);
+    expect(screen.getByText(/leaving out strikes with open interest below 10/)).toBeTruthy();
+    // The poor expiry excluded two strikes.
+    expect(screen.getByText("2")).toBeTruthy();
+  });
+
+  it("marks excluded strikes on the residual plot model with no bar", () => {
+    const model = residualPlotModel(poor);
+    expect(model.categories).toEqual(["80 ×", "85", "90", "100", "120 ×"]);
+    expect(model.values[0]).toBeNull();
+    expect(model.values[4]).toBeNull();
+    expect(model.values[1]).toBeCloseTo(2.1, 6);
+    expect(model.values[2]).toBeCloseTo(-3, 6);
+    expect(model.excluded).toBe(2);
+  });
+
+  it("plots the residuals of the chosen expiry and offers a switch between expiries", () => {
+    render(<SabrFitPanel fits={[ok, poor]} asOf="2026-11-27" />);
+    expect(screen.getByTestId("sabr-residual-plot")).toBeTruthy();
+    const group = screen.getByRole("radiogroup", { name: "Expiry for the residual plot" });
+    expect(group).toBeTruthy();
+    fireEvent.click(screen.getByRole("radio", { name: "2027-02-25" }));
+    expect(screen.getByText(/2027-02-25 · model minus provider IV/)).toBeTruthy();
+  });
+
+  it("says when every strike of an expiry was excluded, instead of drawing an empty chart", () => {
+    const allThin: SabrFit = {
+      ...failed,
+      expiry: "2027-03-25",
+      status: "insufficient_points",
+      min_open_interest: 10,
+      excluded_low_oi: [
+        { strike: 90, open_interest: 1, reason: "open interest below 10" },
+        { strike: 110, open_interest: 0, reason: "open interest below 10" },
+      ],
+    };
+    render(<SabrFitPanel fits={[allThin]} asOf={null} />);
+    expect(screen.getByText(/was excluded for low open interest/)).toBeTruthy();
+    expect(screen.queryByTestId("sabr-residual-chart")).toBeNull();
   });
 });

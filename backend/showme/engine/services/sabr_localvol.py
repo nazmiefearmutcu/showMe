@@ -23,6 +23,8 @@ from typing import Any, Sequence
 
 MIN_FIT_POINTS = 4
 MONEYNESS_BAND = 0.5  # |ln(K/F)| limit for the points used in a fit
+MIN_OI = 10  # open-interest floor (contracts) for a strike to enter a fit when OI is supplied
+MAX_FIT_RMSE = 0.02  # 2 vol points: a converged fit above this RMSE is reported as poor_fit
 DEFAULT_BETA = 0.5
 _ATM_EPS = 1e-12
 
@@ -61,7 +63,8 @@ def sabr_vol(
     else:
         root = math.sqrt(1.0 - 2.0 * rho * z + z * z)
         x_z = math.log((root + z - rho) / (1.0 - rho))
-        ratio = z / x_z
+        # x(z) -> 0 only as z -> 0, where z / x(z) -> 1; a float-zero x(z) is that limit, not a division.
+        ratio = 1.0 if abs(x_z) < 1e-14 else z / x_z
     denom = fk_pow * (1.0 + (one_b**2 / 24.0) * log_fk**2 + (one_b**4 / 1920.0) * log_fk**4)
     corr = (
         (one_b**2 / 24.0) * alpha**2 / (fk_pow**2)
@@ -87,7 +90,11 @@ def _residuals(
     alpha, rho, nu = _unpack(p)
     out: list[float] = []
     for k, v in zip(strikes, vols):
-        m = sabr_vol(forward, k, t, alpha, beta, rho, nu)
+        try:
+            m = sabr_vol(forward, k, t, alpha, beta, rho, nu)
+        except (ArithmeticError, ValueError):
+            # An optimiser step can leave the model's domain; that step is rejected, never raised.
+            return None
         if m is None:
             return None
         out.append(m - v)
@@ -118,6 +125,7 @@ def _failed(base: dict[str, Any], status: str) -> dict[str, Any]:
     return {
         **base,
         "status": status,
+        "quality": None,
         "alpha": None,
         "rho": None,
         "nu": None,
@@ -125,6 +133,14 @@ def _failed(base: dict[str, Any], status: str) -> dict[str, Any]:
         "max_abs_error": None,
         "residuals": [],
     }
+
+
+def _finite_or_none(value: Any) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 def calibrate_sabr(
@@ -135,20 +151,56 @@ def calibrate_sabr(
     *,
     beta: float = DEFAULT_BETA,
     max_iter: int = 200,
+    open_interest: Sequence[float | None] | None = None,
+    max_rmse: float = MAX_FIT_RMSE,
 ) -> dict[str, Any]:
     """Fit (alpha, rho, nu) with beta fixed, by Levenberg-Marquardt on IV residuals.
 
-    Returns ``status`` = ``ok`` | ``insufficient_points`` | ``fit_failed`` with the
-    parameters, RMSE, max absolute error and per-strike residuals. A failed or
-    under-determined fit never reports parameters.
+    ``open_interest``, when given, aligns with ``strikes``: a strike whose open
+    interest is missing or below ``MIN_OI`` is excluded from the fit and listed in
+    ``excluded_low_oi`` with its reason. Without it, no strike is excluded for
+    liquidity.
+
+    Returns ``status`` = ``ok`` | ``poor_fit`` | ``insufficient_points`` |
+    ``fit_failed``. ``poor_fit`` means the calibration converged but its RMSE is
+    above ``max_rmse`` (vol units); its parameters are reported for inspection but
+    are not drawn on the SABR grid. ``quality`` is ``good`` or ``poor`` for a fit
+    that ran. A failed or under-determined fit never reports parameters.
     """
-    pts = [
-        (float(k), float(v))
-        for k, v in zip(strikes, vols)
-        if math.isfinite(k) and math.isfinite(v) and k > 0 and v > 0
-        and forward > 0 and abs(math.log(k / forward)) <= MONEYNESS_BAND
-    ]
-    base: dict[str, Any] = {"beta": beta, "n_points": len(pts)}
+    strike_list = [float(k) for k in strikes]
+    vol_list = [float(v) for v in vols]
+    use_oi = open_interest is not None
+    oi_list = list(open_interest) if use_oi else []
+    pts: list[tuple[float, float]] = []
+    excluded: list[dict[str, Any]] = []
+    observed = 0
+    for idx, (k, v) in enumerate(zip(strike_list, vol_list)):
+        if not (
+            math.isfinite(k) and math.isfinite(v) and k > 0 and v > 0
+            and forward > 0 and abs(math.log(k / forward)) <= MONEYNESS_BAND
+        ):
+            continue
+        observed += 1
+        if use_oi:
+            oi = _finite_or_none(oi_list[idx]) if idx < len(oi_list) else None
+            if oi is None:
+                excluded.append({"strike": k, "open_interest": None, "reason": "open interest not reported"})
+                continue
+            if oi < MIN_OI:
+                excluded.append(
+                    {"strike": k, "open_interest": oi, "reason": f"open interest below {MIN_OI:g}"}
+                )
+                continue
+        pts.append((k, v))
+    base: dict[str, Any] = {
+        "beta": beta,
+        "n_points": len(pts),
+        "n_observed": observed,
+        "min_open_interest": MIN_OI if use_oi else None,
+        "excluded_low_oi": excluded,
+        "max_rmse": max_rmse,
+        "quality": None,
+    }
     if len(pts) < MIN_FIT_POINTS or forward <= 0 or t <= 0:
         return _failed(base, "insufficient_points")
     ks = [k for k, _ in pts]
@@ -204,9 +256,11 @@ def calibrate_sabr(
     rmse = math.sqrt(c / len(ks))
     if not all(math.isfinite(x) for x in (alpha, rho, nu, rmse)):
         return _failed(base, "fit_failed")
+    good = rmse <= max_rmse
     return {
         **base,
-        "status": "ok",
+        "status": "ok" if good else "poor_fit",
+        "quality": "good" if good else "poor",
         "converged": converged,
         "alpha": round(alpha, 8),
         "rho": round(rho, 8),

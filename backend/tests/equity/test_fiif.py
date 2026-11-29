@@ -379,3 +379,125 @@ def test_unwritable_history_still_serves_the_session_with_a_warning() -> None:
     assert result.data["as_of"] == "2026-11-01"
     assert result.data["history_sessions"] == 1
     assert any("could not be saved" in warning for warning in result.warnings)
+
+
+# ------------------------------------------------------------- index overlay
+
+import pandas as pd  # noqa: E402
+
+from showme.engine.core.base_data_source import DataKind  # noqa: E402
+from showme.engine.functions.equity import fiif as fiif_mod  # noqa: E402
+
+
+class FakeIndexSource:
+    """Stands in for the yfinance provider: returns a canned OHLCV frame, or raises."""
+
+    def __init__(self, frame: Any = None, *, error: Exception | None = None) -> None:
+        self.frame = frame
+        self.error = error
+        self.requests: list[Any] = []
+
+    async def fetch(self, request: Any) -> Any:
+        self.requests.append(request)
+        if self.error is not None:
+            raise self.error
+        return self.frame
+
+
+def _closes_frame(closes: dict[str, float | None]) -> pd.DataFrame:
+    index = pd.DatetimeIndex([pd.Timestamp(day) for day in closes])
+    return pd.DataFrame({"close": list(closes.values())}, index=index)
+
+
+def _run_fn_with_index(adapter: Any, index_source: Any, **params: Any):
+    fn = FIIFFunction()
+    fn._fiidii_adapter = adapter  # type: ignore[attr-defined]
+    fn.deps.yfinance = index_source
+    return _run(fn.execute(None, **params))
+
+
+def test_index_returns_are_close_to_close_and_never_zero_filled() -> None:
+    closes = {"2026-11-01": 100.0, "2026-11-02": 101.0, "2026-11-03": 99.0}
+    returns = fiif_mod.index_returns_for(["2026-11-01", "2026-11-02", "2026-11-03"], closes)
+    assert returns["2026-11-01"] is None  # no prior close in the series
+    assert returns["2026-11-02"] == pytest.approx(1.0)
+    assert returns["2026-11-03"] == pytest.approx(-1.98)
+
+
+def test_index_gaps_are_null_when_a_close_or_the_prior_close_is_missing() -> None:
+    # 11-02 has no close, so 11-02 is a gap and 11-03 is measured against 11-01.
+    closes = {"2026-11-01": 100.0, "2026-11-03": 99.0}
+    returns = fiif_mod.index_returns_for(["2026-11-02", "2026-11-03", "2026-11-04"], closes)
+    assert returns["2026-11-02"] is None
+    assert returns["2026-11-03"] == pytest.approx(-1.0)
+    assert returns["2026-11-04"] is None
+
+
+def test_index_closes_drop_non_finite_and_non_positive_values() -> None:
+    frame = _closes_frame({"2026-11-01": 100.0, "2026-11-02": None, "2026-11-03": 0.0})
+    assert fiif_mod.index_closes(frame) == {"2026-11-01": 100.0}
+    assert fiif_mod.index_closes(None) == {}
+    assert fiif_mod.index_closes(pd.DataFrame()) == {}
+
+
+def test_overlay_adds_index_return_per_row_and_states_the_source() -> None:
+    frame = _closes_frame({"2026-11-01": 100.0, "2026-11-02": 102.0, "2026-11-03": 101.0})
+    source = FakeIndexSource(frame)
+    result = _run_fn_with_index(FakeAdapter(_record(0)), source)
+    # Session 0 is 2026-11-01; the fake adapter only stores one day here.
+    assert result.data["latest"]["index_return_pct"] is None
+    assert result.data["index"]["status"] == "ok"
+    assert result.data["index"]["symbol"] == "^NSEI"
+    assert result.data["index"]["as_of"] == "2026-11-03"
+    assert "yahoo:^NSEI" in result.sources
+    request = source.requests[0]
+    assert request.kind == DataKind.OHLCV
+    assert request.instrument.symbol == "^NSEI"
+
+
+def test_overlay_returns_appear_on_stored_sessions_with_a_prior_index_close() -> None:
+    for day in range(3):
+        record_session(_record(day, fii_net=str(10 * (day + 1))), "2026-11-01T18:00:00+00:00")
+    frame = _closes_frame({"2026-11-01": 100.0, "2026-11-02": 102.0, "2026-11-03": 99.0})
+    result = _run_fn_with_index(FakeAdapter(_record(3)), FakeIndexSource(frame))
+    rows = {row["date"]: row["index_return_pct"] for row in result.data["history"]}
+    assert rows["2026-11-01"] is None
+    assert rows["2026-11-02"] == pytest.approx(2.0)
+    assert rows["2026-11-03"] == pytest.approx(-2.94)
+    # The flow values are untouched by the overlay.
+    assert result.data["latest"]["fii_net"] == pytest.approx(100.0)
+
+
+def test_failed_index_fetch_leaves_every_overlay_value_null_and_keeps_the_flows() -> None:
+    result = _run_fn_with_index(
+        FakeAdapter(_record(0)),
+        FakeIndexSource(error=RuntimeError("yahoo down")),
+    )
+    assert result.data["status"] == "ok"
+    assert result.data["latest"]["fii_net"] == pytest.approx(100.0)
+    assert result.data["latest"]["index_return_pct"] is None
+    assert result.data["index"]["status"] == "unavailable"
+    assert "could not be fetched" in result.data["index"]["reason"]
+    assert "yahoo:^NSEI" not in result.sources
+
+
+def test_missing_index_provider_is_an_honest_empty_overlay_without_network() -> None:
+    result = _run_fn_with_index(FakeAdapter(_record(0)), None)
+    assert result.data["index"]["status"] == "unavailable"
+    assert result.data["index"]["reason"] == "Index prices are not configured, so the index overlay is empty."
+    assert result.data["latest"]["index_return_pct"] is None
+    assert result.data["status"] == "ok"
+
+
+def test_index_fetch_with_no_closes_reports_an_empty_overlay() -> None:
+    result = _run_fn_with_index(FakeAdapter(_record(0)), FakeIndexSource(pd.DataFrame()))
+    assert result.data["index"]["status"] == "unavailable"
+    assert result.data["latest"]["index_return_pct"] is None
+
+
+def test_index_period_covers_the_oldest_stored_session() -> None:
+    stored = [{"date": "2026-01-02"}]
+    assert fiif_mod._index_period(stored, dt.date(2026, 1, 20)) == "1mo"
+    assert fiif_mod._index_period(stored, dt.date(2026, 6, 1)) == "6mo"
+    assert fiif_mod._index_period(stored, dt.date(2028, 6, 1)) == "5y"
+    assert fiif_mod._index_period(stored, dt.date(2035, 1, 1)) == "max"
