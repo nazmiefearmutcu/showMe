@@ -54,6 +54,8 @@ const EXPORT: McpExportStatus = {
   stdio_supported: true,
   http_url: "",
   as_of: "2026-11-29T10:00:00Z",
+  functions: [],
+  disabled_functions: [],
 };
 
 describe("combineToolGroups", () => {

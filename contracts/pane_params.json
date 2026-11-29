@@ -618,10 +618,25 @@
         "ui/src/report/BlockView.tsx"
       ]
     },
+    "FACM": {
+      "keys": [
+        "candidates",
+        "days",
+        "horizon",
+        "top_k",
+        "universe"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/FACT.tsx"
+      ]
+    },
     "FACT": {
       "keys": [
         "buckets",
         "days",
+        "expression",
         "factor",
         "horizon",
         "symbols"
@@ -2079,11 +2094,11 @@
       "why": "params expression not resolvable (CallExpression)"
     },
     {
-      "where": "ui/src/lib/market-data.ts:1172",
+      "where": "ui/src/lib/market-data.ts:1187",
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/lib/market-data.ts:1179",
+      "where": "ui/src/lib/market-data.ts:1194",
       "why": "code not resolvable to a registry entry"
     },
     {

@@ -1032,6 +1032,13 @@ def _function_usage(
             "inputs": ["endpoint", "secid", "symbol", "start", "end", "count"],
             "steps": ["Call with an empty endpoint to get the 20-endpoint catalogue (no network).", "Pick an endpoint id; pass secid for Eastmoney K-line and quote endpoints (for example 1.000001 or 116.00700), symbol for Sina endpoints (for example sh000001, gb_aapl, hf_CL), start and end as YYYY-MM-DD for K-lines, count (1 to 100) for rankings, reports and Sina K-lines.", "Read status: ok returns columns and rows; input_error gives the rejected parameter; provider_unavailable or no_data give the reason, never zero rows.", "Read request (url and params actually sent) and as_of for the latest data date."],
         }
+    if upper == "FACM":
+        return {
+            "purpose": "Ask the configured LLM (Anthropic or OpenAI, from llm settings and the key store) for candidate factor expressions in the FACT grammar, score each on the universe's daily bars by per-date IC on a train window, and re-test the top candidates on a held-out window after an embargo of one horizon. Labelled modeled. Never runs on a timer.",
+            "scope": "portfolio: a universe of symbols with yfinance daily bars and the user's configured LLM provider and key; no data is sent when no provider or key is configured",
+            "inputs": ["universe (symbols, comma list, at least 5; default 20-name large-cap set)", "horizon (trading days, 5-126, default 21)", "days (calendar lookback, 60-3650, default 1460)", "candidates (number of expressions to request, 2-10, default 6)", "top_k (top candidates by absolute train IC carried forward, 1-5, default 3)"],
+            "steps": ["Call only on an explicit user request: one run makes one request to the configured model.", "status llm_not_configured means nothing was sent; ask the user to choose a provider and save its key in Preferences.", "Read candidates[] for every proposal: parse_status, parse_error or eval_error, train and test IC summaries, decay (held-out minus train mean IC) and the model rationale.", "Read selected for the expressions carried forward, and windows for the train and held-out date ranges and the embargo.", "Read llm for provider, model and tokens_in and tokens_out. status llm_error names a model failure; no_valid_candidates means no proposal parsed and evaluated."],
+        }
     if upper == "GEO":
         return {
             "purpose": "Geopolitical events on a world map: GDELT headlines by country, GDELT places with coordinates and optional ACLED conflict events, with country hotspots.",
