@@ -34,10 +34,22 @@ import { usePersistentOption, usePersistentString } from "./function-control-sta
 import type { FunctionPaneProps } from "./registry-types";
 import { AwarenessUnavailable } from "./awareness/AwarenessUnavailable";
 import { ProviderHealthStrip } from "./awareness/ProviderHealthStrip";
-import type { AwarenessMeta, AwarenessProvider } from "./awareness/types";
+import type { AwarenessMeta, AwarenessProvider, DatasetFreshness } from "./awareness/types";
 import { ImportanceDots } from "./awareness/ImportanceDots";
 import { SurpriseCell, type SurpriseDirection } from "./awareness/SurpriseCell";
 import { ProvenanceButton, type ProvenanceSource } from "./awareness/ProvenanceButton";
+import {
+  EconStatusPill,
+  FrozenSourcePill,
+  econIsReleased,
+} from "./awareness/EconStatusPill";
+import {
+  MarketImpliedCards,
+  type MarketImplied,
+  type MarketImpliedItem,
+} from "./awareness/MarketImpliedCards";
+import { providerNames } from "./awareness/cal-format";
+import "@/styles/awareness-cal.css";
 
 interface EconRow {
   id?: string;
@@ -58,7 +70,16 @@ interface EconRow {
   unit?: string | null;
   surprise?: number | null;
   surprise_direction?: SurpriseDirection | null;
+  surprise_z?: number | null;
   status?: string | null;
+  /** Release state from the payload: released | awaiting | unavailable | past_no_actual. */
+  actual_state?: string | null;
+  actual_note?: string | null;
+  is_past?: boolean;
+  consensus_source?: string | null;
+  market_implied?: MarketImplied | null;
+  stale?: boolean | null;
+  stale_note?: string | null;
   description?: string | null;
   sources?: ProvenanceSource[] | null;
   is_central_bank?: boolean;
@@ -103,6 +124,7 @@ interface EcoPayload {
   holidays_status?: "ok" | "unavailable";
   degraded?: boolean;
   meta?: AwarenessMeta;
+  dataset_freshness?: DatasetFreshness[] | null;
   next_actions?: string[];
 }
 
@@ -206,6 +228,20 @@ export function ECOPane({ code }: FunctionPaneProps) {
     [timed, now, todayKey, tz],
   );
   const ecoProviders = (meta.providers ?? []).filter((p) => p.provider.startsWith("econ."));
+  const impliedItems = useMemo<MarketImpliedItem[]>(() => {
+    const out: MarketImpliedItem[] = [];
+    for (const { row, t } of timed) {
+      if (!row.market_implied) continue;
+      out.push({
+        id: row.id ?? `${row.date ?? ""}-${row.event ?? ""}`,
+        title: row.event ?? "—",
+        country: row.country ?? null,
+        whenText: row.all_day ? "All day" : formatWhen(t, tz),
+        implied: row.market_implied,
+      });
+    }
+    return out;
+  }, [timed, tz]);
 
   const toggleCountry = (code: string) => {
     const set = new Set(selectedCountries);
@@ -333,6 +369,7 @@ export function ECOPane({ code }: FunctionPaneProps) {
             is none.
           </p>
         ) : null}
+        <MarketImpliedCards items={impliedItems} />
         <div className="aw-cal__grid" role="table" aria-label="Economic calendar by day">
           <div className="aw-cal__head" role="row">
             <span role="columnheader">Time</span>
@@ -460,6 +497,7 @@ export function ECOPane({ code }: FunctionPaneProps) {
           providers={meta.providers}
           feedHealth={meta.feed_health}
           generatedAt={meta.generated_at}
+          datasets={payload.dataset_freshness}
           nowMs={now}
         />
         <PaneBody>{body}</PaneBody>
@@ -512,14 +550,32 @@ interface EventRowProps {
 
 function EventRow({ row, tz, now, isNextHigh }: EventRowProps): ReactNode {
   const t = parseMs(row.date);
-  const released = row.status === "released" || row.status === "revised";
+  const released = econIsReleased(row);
   const direction = row.surprise_direction ?? null;
+  // Colour only when a print exists: beat/miss from the payload's direction, else the sign of surprise_z.
+  const hasActual =
+    (row.actual != null && String(row.actual).trim() !== "") ||
+    (typeof row.actual_value === "number" && Number.isFinite(row.actual_value));
+  const zSign =
+    typeof row.surprise_z === "number" && Number.isFinite(row.surprise_z) && row.surprise_z !== 0
+      ? row.surprise_z > 0
+        ? "above"
+        : "below"
+      : null;
+  const colourDirection = hasActual ? (direction ?? zSign) : null;
   const actualTone =
-    direction === "above"
+    colourDirection === "above"
       ? "aw-eco__actual--above"
-      : direction === "below"
+      : colourDirection === "below"
         ? "aw-eco__actual--below"
         : "";
+  const sourceText = [
+    providerNames(row.sources).join(" · "),
+    row.consensus_source ? `consensus: ${row.consensus_source}` : "",
+  ]
+    .filter((part) => part.length > 0)
+    .join(" · ");
+  const timing = timingLabel(row, t, now, isNextHigh);
   const classes = ["aw-cal__row"];
   if (row.is_central_bank) classes.push("aw-cal__row--cb");
   if (isNextHigh) classes.push("aw-cal__row--next");
@@ -547,11 +603,20 @@ function EventRow({ row, tz, now, isNextHigh }: EventRowProps): ReactNode {
           {row.is_central_bank ? <span className="aw-cb-badge">CB</span> : null}
           <span className={eventTone || "aw-cal__title"}>{title}</span>
         </span>
+        {sourceText ? <span className="aw-cal__src">{sourceText}</span> : null}
+        {row.actual_note ? <span className="aw-cal__note">{row.actual_note}</span> : null}
+        {row.stale && row.stale_note ? (
+          <span className="aw-cal__note aw-cal__note--stale">{row.stale_note}</span>
+        ) : null}
         <span className="aw-cal__meta">
           {row.category ? <span>{row.category.replace(/_/g, " ")}</span> : null}
-          <span className={`aw-cal__status${isNextHigh ? " aw-cal__status--warn" : ""}`}>
-            {statusLabel(row, t, now, isNextHigh)}
-          </span>
+          <EconStatusPill row={row} />
+          <FrozenSourcePill row={row} />
+          {timing ? (
+            <span className={`aw-cal__status${isNextHigh ? " aw-cal__status--warn" : ""}`}>
+              {timing}
+            </span>
+          ) : null}
         </span>
       </span>
       <span className={`aw-num aw-eco__actual ${actualTone}`} role="cell">
@@ -580,19 +645,22 @@ function EventRow({ row, tz, now, isNextHigh }: EventRowProps): ReactNode {
   );
 }
 
-function statusLabel(
+/**
+ * Countdown text for an upcoming print within a day. The release state itself is shown
+ * by EconStatusPill, so this returns null for released, cancelled and later rows.
+ */
+function timingLabel(
   row: EconRow,
   t: number | null,
   now: number,
   isNextHigh: boolean,
-): string {
-  if (row.status === "released" || row.status === "revised") return "released";
-  if (row.status === "cancelled") return "cancelled";
+): string | null {
+  if (econIsReleased(row) || row.status === "cancelled") return null;
   if (t != null && t > now && t - now <= DAY_MS) {
     if (isNextHigh) return `next high · in ${formatShortCountdown(t - now)}`;
     return `in ${formatShortCountdown(t - now)}`;
   }
-  return row.status ?? "scheduled";
+  return null;
 }
 
 function displayValue(
@@ -753,7 +821,7 @@ function deriveKpis(
     high7d: 0,
   };
   for (const { row, t } of timed) {
-    const released = row.status === "released" || row.status === "revised";
+    const released = econIsReleased(row);
     if (released && dayKeyOf(t, tz) === todayKey) {
       out.releasedToday += 1;
       if (row.surprise_direction === "above") out.above += 1;

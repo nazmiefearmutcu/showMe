@@ -36,8 +36,9 @@ import { FunctionControlGroup, LoadStatePill, RefreshButton } from "./function-c
 import type { FunctionPaneProps } from "./registry-types";
 import { AwarenessUnavailable } from "./awareness/AwarenessUnavailable";
 import { ProviderHealthStrip } from "./awareness/ProviderHealthStrip";
-import type { AwarenessMeta } from "./awareness/types";
+import type { AwarenessMeta, DatasetFreshness } from "./awareness/types";
 import type { ProvenanceSource } from "./awareness/ProvenanceButton";
+import "@/styles/awareness-cal.css";
 
 export interface EvtsRow {
   date?: string | null;
@@ -64,6 +65,7 @@ interface EvtsPayload {
   upcoming?: EvtsRow[];
   recent?: EvtsRow[];
   meta?: AwarenessMeta;
+  dataset_freshness?: DatasetFreshness[] | null;
   next_actions?: string[];
 }
 
@@ -139,19 +141,33 @@ export function EVTSPane({ code, symbol }: FunctionPaneProps) {
         render: (r) => {
           const label = r.event ?? formatMissing;
           const href = safeHref(r.url);
-          if (!href) return <span style={titleStyle}>{label}</span>;
+          // Originating provider as a small source tag under the event text.
+          const providerTag = r.provider ? (
+            <span className="aw-cal__src">{r.provider}</span>
+          ) : null;
+          if (!href) {
+            return (
+              <span>
+                <span style={titleStyle}>{label}</span>
+                {providerTag}
+              </span>
+            );
+          }
           // Filings link to their own source: KAP rows open the KAP disclosure page.
           const onKap = (r.provider ?? "") === "corp.kap";
           return (
-            <a
-              href={href}
-              target="_blank"
-              rel="noopener noreferrer"
-              style={titleStyle}
-              title={onKap ? "Open disclosure on KAP" : "Open source document"}
-            >
-              {label}
-            </a>
+            <span>
+              <a
+                href={href}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={titleStyle}
+                title={onKap ? "Open disclosure on KAP" : "Open source document"}
+              >
+                {label}
+              </a>
+              {providerTag}
+            </span>
           );
         },
       },
@@ -306,6 +322,7 @@ export function EVTSPane({ code, symbol }: FunctionPaneProps) {
           providers={meta.providers}
           feedHealth={meta.feed_health}
           generatedAt={meta.generated_at}
+          datasets={payload.dataset_freshness}
         />
         <PaneBody>{body}</PaneBody>
         <PaneFooter>

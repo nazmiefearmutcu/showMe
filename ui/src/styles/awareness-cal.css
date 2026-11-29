@@ -1,0 +1,188 @@
+/* Awareness calendar additions (lane uical): release-state pills, sources lines, market-implied
+   cards, ERN/IPO/EE/CACT/EVTS markers. Tokens only. Prefix: aw-. Shared calendar classes stay in
+   awareness-calendar.css. */
+
+/* ---- release-state and freshness pills ---- */
+.aw-state {
+  display: inline-block;
+  padding: 0 6px;
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-xs);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  background: transparent;
+}
+.aw-state--released {
+  color: var(--text-primary);
+  background: var(--surface-3);
+}
+.aw-state--awaiting {
+  color: var(--text-secondary);
+}
+.aw-state--unavailable,
+.aw-state--no-actual {
+  color: var(--text-mute);
+}
+.aw-state--dashed {
+  border-style: dashed;
+}
+.aw-state--frozen {
+  color: var(--warn);
+  border-color: var(--warn);
+  background: var(--warn-soft);
+}
+
+/* ---- small source lines under an event ---- */
+.aw-cal__src,
+.aw-cal__note {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+  color: var(--text-mute);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.aw-cal__note--stale {
+  color: var(--warn);
+}
+
+/* ---- market-implied cards ---- */
+.aw-implied {
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border-row);
+}
+.aw-implied__heading {
+  margin: 0 0 var(--space-2);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+  font-weight: 600;
+  color: var(--text-mute);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.aw-implied__list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.aw-implied__card {
+  min-width: 200px;
+  max-width: 260px;
+  flex: 1 1 200px;
+  padding: var(--space-3);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  font-size: var(--font-size-sm);
+}
+.aw-implied__head {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2);
+  color: var(--text-primary);
+}
+.aw-implied__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.aw-implied__ctry {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+  color: var(--text-mute);
+}
+.aw-implied__value {
+  margin-top: var(--space-1);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--font-size-xl, 20px);
+  font-weight: 700;
+  color: var(--text-display);
+}
+.aw-implied__unit {
+  margin-left: 2px;
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+}
+.aw-implied__expected,
+.aw-implied__when,
+.aw-implied__src {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+  color: var(--text-mute);
+}
+.aw-implied__src a {
+  color: var(--accent);
+}
+
+/* ---- ERN / EE / IPO / CACT / EVTS additions ---- */
+.aw-state--conflict {
+  color: var(--warn);
+  border-color: var(--warn);
+  background: var(--warn-soft);
+}
+.aw-ern__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: 2px;
+}
+.aw-ern__timelabel {
+  margin-left: var(--space-2);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+}
+.aw-ern__actual {
+  display: block;
+  font-size: var(--font-size-2xs);
+}
+.aw-ern__sec {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+  color: var(--accent);
+}
+.aw-ipo__tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: var(--space-2);
+}
+.aw-ipo__tag {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+  font-weight: 600;
+  padding: 0 5px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-xs);
+  color: var(--text-secondary);
+}
+.aw-ipo__amended {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+  color: var(--text-mute);
+}
+.aw-ipo__note,
+.aw-ipo__closed {
+  margin: var(--space-2) 0;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+  color: var(--text-mute);
+}
+.aw-ipo__passed summary {
+  cursor: pointer;
+  list-style: revert;
+}
+.aw-ipo__status--passed {
+  color: var(--warn);
+}

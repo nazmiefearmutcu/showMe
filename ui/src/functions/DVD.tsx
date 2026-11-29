@@ -31,7 +31,7 @@ import { FunctionControlGroup, LoadStatePill, RefreshButton } from "./function-c
 import type { FunctionPaneProps } from "./registry-types";
 import { AwarenessUnavailable } from "./awareness/AwarenessUnavailable";
 import { ProviderHealthStrip } from "./awareness/ProviderHealthStrip";
-import type { AwarenessMeta } from "./awareness/types";
+import type { AwarenessMeta, DatasetFreshness } from "./awareness/types";
 import type { ProvenanceSource } from "./awareness/ProvenanceButton";
 import { ProvenanceButton } from "./awareness/ProvenanceButton";
 
@@ -61,6 +61,7 @@ interface DvdPayload {
   history?: DivRow[];
   summary?: DvdSummary;
   meta?: AwarenessMeta;
+  dataset_freshness?: DatasetFreshness[] | null;
   next_actions?: string[];
 }
 
@@ -259,6 +260,7 @@ export function DVDPane({ code, symbol }: FunctionPaneProps) {
           providers={meta.providers}
           feedHealth={meta.feed_health}
           generatedAt={meta.generated_at}
+          datasets={payload.dataset_freshness}
         />
         <PaneBody>{body}</PaneBody>
         <PaneFooter>

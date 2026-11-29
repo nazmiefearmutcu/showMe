@@ -41,6 +41,11 @@ import { useFunction } from "@/lib/useFunction";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { ProviderHealthStrip } from "./awareness/ProviderHealthStrip";
 import type { AwarenessMeta } from "./awareness/types";
+import {
+  EconStatusPill,
+  FrozenSourcePill,
+  type EconStateInput,
+} from "./awareness/EconStatusPill";
 import { useLiveQuote } from "@/lib/market-data";
 import { toast } from "@/lib/toast";
 import { formatPrice } from "@/lib/format";
@@ -76,6 +81,7 @@ import {
   type MeetCountryEntry,
   type MeetData,
   type MeetRow,
+  type MeetRowDetails,
 } from "./meet/helpers";
 
 const KIND_OPTIONS = [
@@ -1527,7 +1533,13 @@ function CalendarSection({
         header: "Event",
         sortable: true,
         sortValue: (r) => r.title ?? "",
-        render: (r) => <span style={titleStyle}>{r.title}</span>,
+        render: (r) => (
+          <span style={econEventCellStyle}>
+            <span style={titleStyle}>{r.title}</span>
+            <EconStatusPill row={econStateOf(r.details)} />
+            <FrozenSourcePill row={econStateOf(r.details)} />
+          </span>
+        ),
       },
       {
         key: "actual",
@@ -1540,11 +1552,19 @@ function CalendarSection({
           const value = r.details?.actual;
           // Pending release: honest "—" plus a pending badge, never a guess.
           if (value == null || String(value).trim() === "") {
+            // The payload's actual_state says why there is no print; awaiting stays "pending".
+            const state = econStateOf(r.details).actual_state;
+            const label =
+              state === "unavailable"
+                ? "actual unavailable"
+                : state === "past_no_actual"
+                  ? "no actual yet"
+                  : "pending";
             return (
               <span style={pendingCellStyle}>
                 <span style={monoMuteStyle}>—</span>
                 <Pill tone="muted" variant="soft" withDot={false}>
-                  pending
+                  {label}
                 </Pill>
               </span>
             );
@@ -2130,6 +2150,21 @@ function utcLabel(iso: string | undefined | null): string {
   return new Date(ts).toISOString().replace("T", " ").slice(0, 16);
 }
 
+/**
+ * Awareness v2 release keys of an economic row, read from `details`. Absent keys stay
+ * absent (null/false), so a row without them renders exactly as before.
+ */
+function econStateOf(details: MeetRowDetails | undefined): EconStateInput {
+  const d = (details ?? {}) as Record<string, unknown>;
+  return {
+    actual_state: typeof d.actual_state === "string" ? d.actual_state : null,
+    status: null,
+    stale: d.stale === true,
+    stale_note: typeof d.stale_note === "string" ? d.stale_note : null,
+    actual_note: typeof d.actual_note === "string" ? d.actual_note : null,
+  };
+}
+
 function fmtDetail(value: unknown): string {
   if (value == null || value === "") return "—";
   return String(value);
@@ -2330,6 +2365,12 @@ const titleStyle: CSSProperties = {
   fontSize: "var(--font-size-md)",
   color: "var(--text-primary)",
   overflowWrap: "anywhere",
+};
+const econEventCellStyle: CSSProperties = {
+  display: "inline-flex",
+  flexWrap: "wrap",
+  alignItems: "center",
+  gap: 6,
 };
 const metaStyle: CSSProperties = {
   fontFamily: "JetBrains Mono, monospace",

@@ -31,9 +31,11 @@ import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 import { AwarenessUnavailable } from "./awareness/AwarenessUnavailable";
 import { ProviderHealthStrip } from "./awareness/ProviderHealthStrip";
-import type { AwarenessMeta } from "./awareness/types";
+import type { AwarenessMeta, DatasetFreshness } from "./awareness/types";
 import type { ProvenanceSource } from "./awareness/ProvenanceButton";
 import { ProvenanceButton } from "./awareness/ProvenanceButton";
+import { isHttpUrl } from "./awareness/cal-format";
+import "@/styles/awareness-cal.css";
 
 export interface IpoRow {
   date?: string | null;
@@ -46,6 +48,12 @@ export interface IpoRow {
   deal_size_usd?: number | null;
   status?: string | null;
   sources?: ProvenanceSource[] | null;
+  /** SPAC listing (blank-check company). */
+  spac?: boolean | null;
+  /** Date of the latest amendment to the filing. */
+  amended_at?: string | null;
+  /** Row link (http(s) only). */
+  url?: string | null;
 }
 
 type SectionKey = "upcoming" | "priced" | "filed" | "withdrawn";
@@ -54,7 +62,12 @@ interface IpoPayload {
   status?: string;
   reason?: string | null;
   sections?: Partial<Record<SectionKey, IpoRow[]>>;
+  /** Rows whose scheduled date passed with no priced or withdrawn update. */
+  date_passed?: IpoRow[] | null;
+  /** SEC deals not shown: never priced within 365 days, or superseded. */
+  closed_deals?: number | null;
   meta?: AwarenessMeta;
+  dataset_freshness?: DatasetFreshness[] | null;
 }
 
 const SECTION_ORDER: SectionKey[] = ["upcoming", "priced", "filed", "withdrawn"];
@@ -99,6 +112,14 @@ export function IPOPane({ code }: FunctionPaneProps) {
     return out;
   }, [payload.sections]);
   const total = SECTION_ORDER.reduce((n, k) => n + sections[k].length, 0);
+  const datePassed = useMemo(
+    () => (Array.isArray(payload.date_passed) ? payload.date_passed : []),
+    [payload.date_passed],
+  );
+  const closedDeals =
+    typeof payload.closed_deals === "number" && Number.isFinite(payload.closed_deals)
+      ? payload.closed_deals
+      : 0;
   const counts: Record<FilterId, number> = {
     all: total,
     upcoming: sections.upcoming.length,
@@ -146,7 +167,7 @@ export function IPOPane({ code }: FunctionPaneProps) {
         />
       );
     }
-    if (total === 0) {
+    if (total === 0 && datePassed.length === 0) {
       return (
         <Empty
           title="No IPO activity in this window"
@@ -159,11 +180,19 @@ export function IPOPane({ code }: FunctionPaneProps) {
         {visibleKeys.map((key) => (
           <IpoSection key={key} sectionKey={key} rows={sections[key]} />
         ))}
+        {datePassed.length > 0 && (filter === "all" || filter === "upcoming") ? (
+          <DatePassedSection rows={datePassed} />
+        ) : null}
         <p className="aw-cal__legend">
           Awareness carries no quotes, so no first-day performance is shown. Price shows the
           offer price when priced, otherwise the marketed range; n/a when neither is
           reported. Shares in millions, deal size in USD.
         </p>
+        {closedDeals > 0 ? (
+          <p className="aw-ipo__closed">
+            {closedDeals} closed SEC deals not shown (never priced within 365 days or superseded)
+          </p>
+        ) : null}
       </div>
     );
   })();
@@ -199,6 +228,7 @@ export function IPOPane({ code }: FunctionPaneProps) {
           providers={meta.providers}
           feedHealth={meta.feed_health}
           generatedAt={meta.generated_at}
+          datasets={payload.dataset_freshness}
         />
         <PaneBody>{body}</PaneBody>
         <PaneFooter>
@@ -257,7 +287,8 @@ function IpoSection({ sectionKey, rows }: { sectionKey: SectionKey; rows: IpoRow
                 {r.symbol ?? formatMissing}
               </span>
               <span role="cell" className="aw-ipo__company">
-                {r.company ?? formatMissing}
+                <CompanyName row={r} />
+                <IpoTags row={r} />
               </span>
               <span role="cell">{r.exchange ?? formatMissing}</span>
               <span role="cell" className="aw-num">
@@ -281,6 +312,95 @@ function IpoSection({ sectionKey, rows }: { sectionKey: SectionKey; rows: IpoRow
           ))}
         </div>
       )}
+    </section>
+  );
+}
+
+/** Company name, linked only when the row carries an http(s) url. */
+function CompanyName({ row }: { row: IpoRow }) {
+  const name = row.company ?? formatMissing;
+  if (!isHttpUrl(row.url)) return <>{name}</>;
+  return (
+    <a href={row.url!.trim()} target="_blank" rel="noopener noreferrer">
+      {name}
+    </a>
+  );
+}
+
+/** SPAC tag and the amendment date, shown only when the payload carries them. */
+function IpoTags({ row }: { row: IpoRow }) {
+  const amended = row.amended_at ? fmtDay(row.amended_at) : null;
+  if (!row.spac && !amended) return null;
+  return (
+    <span className="aw-ipo__tags">
+      {row.spac ? <span className="aw-ipo__tag">SPAC</span> : null}
+      {amended ? <span className="aw-ipo__amended">amended {amended}</span> : null}
+    </span>
+  );
+}
+
+/** Collapsible section for rows whose scheduled date passed with no priced or withdrawn update. */
+function DatePassedSection({ rows }: { rows: IpoRow[] }) {
+  return (
+    <section className="aw-ipo__section aw-ipo__passed" aria-label="Date passed, no update">
+      <details>
+        <summary className="aw-ipo__sechead">
+          <span className="aw-ipo__secname">Date passed, no update</span>
+          <span className="aw-ipo__secmeta">{rows.length} offerings</span>
+        </summary>
+        <p className="aw-ipo__note">
+          scheduled date passed; the source has not reported pricing or withdrawal
+        </p>
+        <div className="aw-ipo__grid" role="table" aria-label="Date passed IPO rows">
+          <div className="aw-ipo__head" role="row">
+            <span role="columnheader">Date</span>
+            <span role="columnheader">Symbol</span>
+            <span role="columnheader">Company</span>
+            <span role="columnheader">Exchange</span>
+            <span role="columnheader" className="aw-num">
+              Price / range
+            </span>
+            <span role="columnheader" className="aw-num">
+              Shares
+            </span>
+            <span role="columnheader" className="aw-num">
+              Deal size
+            </span>
+            <span role="columnheader">Status</span>
+            <span role="columnheader">Src</span>
+          </div>
+          {rows.map((r, i) => (
+            <div key={`passed-${r.symbol ?? ""}-${i}`} className="aw-ipo__row" role="row">
+              <span role="cell" className="aw-num">
+                {fmtDay(r.date)}
+              </span>
+              <span role="cell" className="aw-ipo__symbol">
+                {r.symbol ?? formatMissing}
+              </span>
+              <span role="cell" className="aw-ipo__company">
+                <CompanyName row={r} />
+                <IpoTags row={r} />
+              </span>
+              <span role="cell">{r.exchange ?? formatMissing}</span>
+              <span role="cell" className="aw-num">
+                {priceText(r, "upcoming")}
+              </span>
+              <span role="cell" className="aw-num">
+                {fmtShares(r.shares_offered)}
+              </span>
+              <span role="cell" className="aw-num">
+                {fmtDeal(r.deal_size_usd)}
+              </span>
+              <span role="cell">
+                <span className="aw-ipo__status aw-ipo__status--passed">date passed</span>
+              </span>
+              <span role="cell">
+                <ProvenanceButton sources={r.sources} subject={r.symbol ?? "IPO"} />
+              </span>
+            </div>
+          ))}
+        </div>
+      </details>
     </section>
   );
 }
