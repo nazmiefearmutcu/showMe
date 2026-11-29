@@ -557,21 +557,30 @@ function CompanyView({
 
 function HotView({ payload }: { payload: AsiaPayload }) {
   const rows = useMemo(() => payload.rows ?? [], [payload.rows]);
+  const unnamed = rows.filter((r) => !textOrNull(r.name)).length;
   return (
-    <DataGrid
-      columns={[
-        numCol("rank", "Rank", (v) =>
-          numberOrNull(v) === null ? DASH : String(numberOrNull(v)),
-        ),
-        textCol("symbol", "Symbol"),
-        textCol("name", "Name"),
-      ]}
-      rows={rows}
-      rowKey={(r, i) => `${String(r.symbol ?? i)}-${i}`}
-      density="compact"
-      ariaLabel="Popularity ranking"
-      empty={<Empty title="No ranking" body="The popularity feed returned no rows." />}
-    />
+    <div className="u-grid-gap-14">
+      {unnamed > 0 ? (
+        <div role="status" style={{ fontSize: 12, color: "var(--text-mute)" }}>
+          {unnamed} of {rows.length} names could not be resolved by the quote lookup; those rows
+          show a dash.
+        </div>
+      ) : null}
+      <DataGrid
+        columns={[
+          numCol("rank", "Rank", (v) =>
+            numberOrNull(v) === null ? DASH : String(numberOrNull(v)),
+          ),
+          textCol("symbol", "Symbol"),
+          textCol("name", "Name"),
+        ]}
+        rows={rows}
+        rowKey={(r, i) => `${String(r.symbol ?? i)}-${i}`}
+        density="compact"
+        ariaLabel="Popularity ranking"
+        empty={<Empty title="No ranking" body="The popularity feed returned no rows." />}
+      />
+    </div>
   );
 }
 

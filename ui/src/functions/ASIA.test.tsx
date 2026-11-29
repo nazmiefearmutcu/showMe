@@ -357,4 +357,21 @@ describe("ASIA pane", () => {
     render(<ASIAPane code="ASIA" />);
     expect(screen.getByText(/region filter is not applied/)).toBeTruthy();
   });
+
+  it("says how many hot-ranking names the quote lookup could not resolve", () => {
+    window.localStorage.setItem("asia.view", "hot");
+    setState(
+      "ok",
+      okPayload({
+        view: "hot",
+        summary: { market: "CN", count: 2, scope: "popularity ranking" },
+        rows: [
+          { rank: 1, symbol: "000158.SZ", code: "000158", exchange: "SZ", name: "Changshan" },
+          { rank: 2, symbol: "600410.SS", code: "600410", exchange: "SS", name: null },
+        ],
+      }),
+    );
+    render(<ASIAPane code="ASIA" />);
+    expect(screen.getByText(/1 of 2 names could not be resolved/)).toBeTruthy();
+  });
 });

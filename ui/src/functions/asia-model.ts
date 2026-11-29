@@ -137,7 +137,7 @@ export const ENDPOINT_CATALOG: ReadonlyArray<{
     id: "hot_rank",
     category: "Hot news",
     title: "Popularity ranking",
-    description: "Stock popularity ranking from the public feed; names are not supplied.",
+    description: "Stock popularity ranking from the public feed, with names from a batched quote lookup (a dash where the lookup fails).",
     params: ["limit"],
   },
 ];
