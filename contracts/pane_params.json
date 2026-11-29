@@ -179,6 +179,19 @@
         "ui/src/functions/PortfolioAnalytics.tsx"
       ]
     },
+    "CACS": {
+      "keys": [
+        "days_ahead",
+        "market",
+        "min_market_cap_musd",
+        "types"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/CACS.tsx"
+      ]
+    },
     "CACT": {
       "keys": [
         "days_ahead",
