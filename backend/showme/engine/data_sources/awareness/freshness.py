@@ -26,6 +26,7 @@ the news itself stale. An Awareness without the block reports ``nlp: None``, nev
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 import weakref
 from dataclasses import dataclass, field
@@ -163,7 +164,28 @@ class StatusSnapshot:
 
 
 _CACHE: "weakref.WeakKeyDictionary[AwarenessClient, StatusSnapshot]" = weakref.WeakKeyDictionary()
-_LOCKS: "weakref.WeakKeyDictionary[AwarenessClient, asyncio.Lock]" = weakref.WeakKeyDictionary()
+# One refresh lock per (client, event loop): the shared client is used from the function worker loop and the server
+# loop, and an asyncio.Lock is bound to one loop. The per-loop locks live as long as their client (a contended lock
+# references its loop; the app has one client and two long-lived loops). Two loops may each refresh once; the cache
+# is shared.
+_LOCKS: "weakref.WeakKeyDictionary[AwarenessClient, dict[asyncio.AbstractEventLoop, asyncio.Lock]]" = (
+    weakref.WeakKeyDictionary()
+)
+_LOCKS_GUARD = threading.Lock()
+
+
+def _status_lock(client: AwarenessClient) -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    with _LOCKS_GUARD:
+        per_loop = _LOCKS.get(client)
+        if per_loop is None:
+            per_loop = {}
+            _LOCKS[client] = per_loop
+        lock = per_loop.get(loop)
+        if lock is None:
+            lock = asyncio.Lock()
+            per_loop[loop] = lock
+    return lock
 
 
 def _parse_utc(value: Any) -> datetime | None:
@@ -186,11 +208,7 @@ async def load_status(client: AwarenessClient) -> StatusSnapshot:
     cached = _CACHE.get(client)
     if cached is not None and cached.fresh_enough(_monotonic()):
         return cached
-    lock = _LOCKS.get(client)
-    if lock is None:
-        lock = asyncio.Lock()
-        _LOCKS[client] = lock
-    async with lock:
+    async with _status_lock(client):
         cached = _CACHE.get(client)
         if cached is not None and cached.fresh_enough(_monotonic()):
             return cached

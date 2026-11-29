@@ -23,6 +23,7 @@ import logging
 import os
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -193,8 +194,18 @@ class AwarenessClient:
         self.timeout = timeout
         self._transport = transport
         self._autostart = _autostart_enabled() if autostart is None else autostart
-        self._last_autostart = 0.0
-        self._autostart_lock = asyncio.Lock()
+        # None until the first launch attempt. (Not 0.0: on Windows time.monotonic() counts from boot, so a 0.0
+        # stamp blocked the first autostart of an app started within the cooldown of boot, e.g. at login.)
+        self._last_autostart: float | None = None
+        # The process-wide client is used from more than one event loop (the function worker loop and the server
+        # loop), and an asyncio.Lock is bound to one loop. Each loop gets its own lock, kept for the client's
+        # lifetime (a contended lock references its loop; the app has two long-lived loops). The launch decision
+        # (cooldown check and stamp) and the launch state are guarded by a thread lock, never held across an await,
+        # so two loops never launch two services.
+        self._autostart_locks: dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
+        self._autostart_guard = threading.Lock()
+        self._launching = False  # a caller is between the cooldown stamp and the end of Popen
+        self._launch_started_at: float | None = None  # when the last successful Popen happened
         # Why the last autostart did not produce a running service (starting / not installed / failed).
         self._autostart_note: str | None = None
 
@@ -266,51 +277,100 @@ class AwarenessClient:
         except Exception:  # noqa: BLE001 - probe only
             return None
 
+    def _loop_lock(self) -> asyncio.Lock:
+        """This event loop's autostart lock (an asyncio.Lock must not be shared across loops)."""
+        loop = asyncio.get_running_loop()
+        with self._autostart_guard:
+            lock = self._autostart_locks.get(loop)
+            if lock is None:
+                lock = asyncio.Lock()
+                self._autostart_locks[loop] = lock
+        return lock
+
+    async def _wait_until_up(self, deadline: float) -> bool:
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.5)
+            if await self.healthz():
+                return True
+        return False
+
+    async def _wait_for_other_launch(self) -> bool:
+        """Wait for a launch another caller (possibly on another loop) has under way, as that caller does.
+
+        Waits only while that launch is still being started or its own start-up wait has not run out; a launch
+        that never happened (not installed, Popen failed) or an old one returns at once.
+        """
+        while True:
+            with self._autostart_guard:
+                launching = self._launching
+                started = self._launch_started_at
+            if not launching and (started is None or time.monotonic() >= started + AUTOSTART_WAIT_S):
+                return False
+            await asyncio.sleep(0.5)
+            if await self.healthz():
+                return True
+
+    def _end_launch(self, started: bool) -> None:
+        with self._autostart_guard:
+            self._launching = False
+            if started:
+                self._launch_started_at = time.monotonic()
+
     async def _try_autostart(self) -> bool:
         if not self._autostart or self._transport is not None:
             return False
-        async with self._autostart_lock:
+        async with self._loop_lock():
             if await self.healthz():
                 return True
-            if time.monotonic() - self._last_autostart < AUTOSTART_COOLDOWN_S:
-                return False
-            self._last_autostart = time.monotonic()
-            port = self.base_url.rsplit(":", 1)[-1].split("/")[0]
-            plan = _launch_plan(port)
-            if isinstance(plan, str):
-                LOG.warning("awareness autostart skipped: %s", plan)
-                self._autostart_note = plan
-                return False
-            try:
-                plan.log_dir.mkdir(parents=True, exist_ok=True)
-                log_file = open(plan.log_dir / "service.log", "ab")  # noqa: SIM115 - handed to the child
-                kwargs: dict[str, Any] = {
-                    "cwd": str(plan.cwd),
-                    "stdout": log_file,
-                    "stderr": subprocess.STDOUT,
-                    "stdin": subprocess.DEVNULL,
-                    "env": {**os.environ, **plan.env},
-                }
-                if sys.platform == "win32":
-                    kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS  # type: ignore[attr-defined]
-                else:
-                    kwargs["start_new_session"] = True
-                subprocess.Popen(plan.argv, **kwargs)  # noqa: S603 - fixed argv, local binaries
-                LOG.info("awareness-markets autostarted (%s) on port %s", plan.label, port)
-            except OSError as exc:
-                LOG.warning("awareness autostart failed: %s", exc)
-                self._autostart_note = f"Awareness failed to start ({plan.label}): {exc}"
-                return False
-            deadline = time.monotonic() + AUTOSTART_WAIT_S
-            while time.monotonic() < deadline:
-                await asyncio.sleep(0.5)
-                if await self.healthz():
-                    self._autostart_note = None
-                    return True
-            self._autostart_note = (
-                f"Awareness is starting ({plan.label}); its first run loads the language models, so data "
-                "appears within a minute or two. Retry shortly."
-            )
+            now = time.monotonic()
+            with self._autostart_guard:
+                launched_at = self._last_autostart
+                cooling = launched_at is not None and now - launched_at < AUTOSTART_COOLDOWN_S
+                if not cooling:
+                    self._last_autostart = now
+                    self._launching = True
+            if cooling:
+                # Another caller launched it moments ago: wait for it instead of failing at once with "not running".
+                return await self._wait_for_other_launch()
+            launched = False
+            try:  # the finally ends the launch state on every path, so a waiter is never left waiting on it
+                port = self.base_url.rsplit(":", 1)[-1].split("/")[0]
+                plan = _launch_plan(port)
+                if isinstance(plan, str):
+                    LOG.warning("awareness autostart skipped: %s", plan)
+                    self._autostart_note = plan
+                    return False
+                try:
+                    plan.log_dir.mkdir(parents=True, exist_ok=True)
+                    log_file = open(plan.log_dir / "service.log", "ab")  # noqa: SIM115 - handed to the child
+                    kwargs: dict[str, Any] = {
+                        "cwd": str(plan.cwd),
+                        "stdout": log_file,
+                        "stderr": subprocess.STDOUT,
+                        "stdin": subprocess.DEVNULL,
+                        "env": {**os.environ, **plan.env},
+                    }
+                    if sys.platform == "win32":
+                        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS  # type: ignore[attr-defined]
+                    else:
+                        kwargs["start_new_session"] = True
+                    subprocess.Popen(plan.argv, **kwargs)  # noqa: S603 - fixed argv, local binaries
+                    LOG.info("awareness-markets autostarted (%s) on port %s", plan.label, port)
+                except OSError as exc:
+                    LOG.warning("awareness autostart failed: %s", exc)
+                    self._autostart_note = f"Awareness failed to start ({plan.label}): {exc}"
+                    return False
+                # Set before waiting, so a caller that arrives meanwhile reports "starting", not "not running".
+                self._autostart_note = (
+                    f"Awareness is starting ({plan.label}); its first run loads the language models, so data "
+                    "appears within a minute or two. Retry shortly."
+                )
+                launched = True
+            finally:
+                self._end_launch(started=launched)
+            if await self._wait_until_up(time.monotonic() + AUTOSTART_WAIT_S):
+                self._autostart_note = None
+                return True
             return False
 
 
