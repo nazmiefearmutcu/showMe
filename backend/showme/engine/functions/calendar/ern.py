@@ -52,6 +52,15 @@ def _norm_symbol(value: Any) -> str:
     return str(value or "").strip().upper().replace(".", "-")
 
 
+def _market_cap_usd(fields: dict[str, Any]) -> float | None:
+    """Market cap in USD: Nasdaq's ``market_cap`` (USD), else Zacks's ``market_cap_musd`` (millions of USD)."""
+    direct = parse_float(fields.get("market_cap"))
+    if direct is not None:
+        return direct
+    millions = parse_float(fields.get("market_cap_musd"))
+    return millions * 1_000_000 if millions is not None else None
+
+
 def _earning_row(item: dict[str, Any], watch: set[str]) -> dict[str, Any]:
     fields = item.get("fields") or {}
     symbol = str(item.get("symbol") or "").strip().upper()
@@ -65,7 +74,7 @@ def _earning_row(item: dict[str, Any], watch: set[str]) -> dict[str, Any]:
         "eps_estimate": fields.get("eps_estimate"),
         "num_estimates": fields.get("num_estimates"),
         "fiscal_quarter": fields.get("fiscal_quarter"),
-        "market_cap": fields.get("market_cap"),
+        "market_cap": _market_cap_usd(fields),
         "last_year_eps": fields.get("last_year_eps"),
         "last_year_report_date": fields.get("last_year_report_date"),
         "status": item.get("status"),

@@ -117,6 +117,21 @@ def test_ern_passes_real_v2_earnings_fields_through():
     assert out["date_kind"] == "report_date"
 
 
+def test_ern_reads_zacks_market_cap_in_millions_and_filters_on_it():
+    # Awareness v2 (Zacks) states the cap as market_cap_musd (millions of USD); ERN's floor is in USD.
+    big = _corp("AAPL")
+    big["fields"].pop("market_cap", None)
+    big["fields"]["market_cap_musd"] = 262163.0
+    small = copy.deepcopy(big)
+    small["symbol"], small["id"] = "SMALL", "small-1"
+    small["fields"]["market_cap_musd"] = 900.0
+    fn = _ern([big, small])
+    rows = _run(fn.execute(days=3)).data["rows"]
+    assert {r["symbol"]: r["market_cap"] for r in rows} == {"AAPL": 262163.0 * 1_000_000, "SMALL": 900.0 * 1_000_000}
+    floored = _run(_ern([big, small]).execute(days=3, min_market_cap=10_000_000_000)).data["rows"]
+    assert [r["symbol"] for r in floored] == ["AAPL"]
+
+
 def _run_ern(rows: list[dict[str, Any]]) -> Any:
     return _run(_ern(rows).execute(days=3))
 
