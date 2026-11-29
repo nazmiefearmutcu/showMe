@@ -58,6 +58,11 @@ import {
   type DexpRange,
   type DexpSeriesRef,
   type SavedSet,
+  EUROSTAT_FREQS,
+  EUROSTAT_GEOS,
+  STATCAN_REGIONS,
+  resolvePresetTarget,
+  withEurostatSelection,
 } from "./DEXP-math";
 import "./DEXP.css";
 
@@ -85,7 +90,7 @@ interface PresetRow {
   provider: string;
   series_id: string;
   unit?: string | null;
-  options?: { country?: string; filters?: string } & Record<string, string>;
+  options?: { country?: string; filters?: string; province_vectors?: Record<string, string> };
 }
 
 interface PresetsPayload {
@@ -301,6 +306,10 @@ export function DEXP({ code }: FunctionPaneProps) {
   );
   const [countryText, setCountryText] = usePersistentString("showme.dexp-country", "USA");
   const [filtersText, setFiltersText] = usePersistentString("showme.dexp-filters", "");
+  const [euGeo, setEuGeo] = usePersistentString("showme.dexp-eu-geo", "");
+  const [euFreq, setEuFreq] = usePersistentString("showme.dexp-eu-freq", "");
+  const [statRegion, setStatRegion] = usePersistentString("showme.dexp-statcan-region", "Canada");
+  const presetSelection = { eurostatGeo: euGeo, eurostatFreq: euFreq, statcanRegion: statRegion };
 
   const [slots, setSlots] = useState<DexpSeriesRef[]>(() =>
     parseSelection(readStorage(SELECTION_KEY)),
@@ -424,14 +433,19 @@ export function DEXP({ code }: FunctionPaneProps) {
   };
 
   const addPreset = (preset: PresetRow) => {
+    const target = resolvePresetTarget(preset, presetSelection);
+    if (!target) {
+      setNotice(`${preset.label} has no series for ${statRegion}.`);
+      return;
+    }
     addRef(
       makeSeriesRef({
         provider: preset.provider,
-        seriesId: preset.series_id,
-        label: preset.label,
+        seriesId: target.seriesId,
+        label: target.label,
         unit: preset.unit ?? null,
-        country: preset.options?.country ?? null,
-        filters: preset.options?.filters ?? null,
+        country: target.country,
+        filters: target.filters,
       }),
     );
   };
@@ -461,7 +475,10 @@ export function DEXP({ code }: FunctionPaneProps) {
         seriesId: seriesIdText,
         label: seriesIdText.trim(),
         country: provider === "worldbank" ? countryText : null,
-        filters: provider === "eurostat" ? filtersText : null,
+        filters:
+          provider === "eurostat"
+            ? withEurostatSelection(filtersText, { geo: euGeo, freq: euFreq })
+            : null,
       }),
     );
     setSeriesIdText("");
@@ -564,6 +581,56 @@ export function DEXP({ code }: FunctionPaneProps) {
               placeholder="geo=EA20,unit=PC_ACT"
               aria-label="Eurostat dimension filters"
             />
+          </label>
+        ) : null}
+        {provider === "eurostat" ? (
+          <>
+            <label className="dexp-field">
+              <span className="dexp-field__label">Country</span>
+              <select
+                value={euGeo}
+                onChange={(e) => setEuGeo(e.target.value)}
+                aria-label="Eurostat country"
+              >
+                <option value="">Per preset or filters</option>
+                {EUROSTAT_GEOS.map((g) => (
+                  <option key={g.code} value={g.code}>
+                    {g.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="dexp-field">
+              <span className="dexp-field__label">Frequency</span>
+              <select
+                value={euFreq}
+                onChange={(e) => setEuFreq(e.target.value)}
+                aria-label="Eurostat frequency"
+              >
+                <option value="">Dataset default</option>
+                {EUROSTAT_FREQS.map((f) => (
+                  <option key={f.code} value={f.code}>
+                    {f.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </>
+        ) : null}
+        {provider === "statcan" ? (
+          <label className="dexp-field">
+            <span className="dexp-field__label">Region for presets</span>
+            <select
+              value={statRegion}
+              onChange={(e) => setStatRegion(e.target.value)}
+              aria-label="Statistics Canada region"
+            >
+              {STATCAN_REGIONS.map((r) => (
+                <option key={r} value={r}>
+                  {r}
+                </option>
+              ))}
+            </select>
           </label>
         ) : null}
 
@@ -827,19 +894,22 @@ export function DEXP({ code }: FunctionPaneProps) {
                 <ul className="dexp-list">
                   {items.map((preset) => {
                     // Same identity rule as the selection: a World Bank preset for another country is not this one.
-                    const presetKey = makeSeriesRef({
-                      provider: preset.provider,
-                      seriesId: preset.series_id,
-                      country: preset.options?.country ?? null,
-                      filters: preset.options?.filters ?? null,
-                    })?.key;
-                    const selected = slots.some((s) => s.key === presetKey);
+                    const target = resolvePresetTarget(preset, presetSelection);
+                    const presetKey = target
+                      ? makeSeriesRef({
+                          provider: preset.provider,
+                          seriesId: target.seriesId,
+                          country: target.country,
+                          filters: target.filters,
+                        })?.key
+                      : undefined;
+                    const selected = presetKey !== undefined && slots.some((s) => s.key === presetKey);
                     return (
                       <li key={preset.key} className="dexp-row">
                         <span className="dexp-row__main">
-                          <span className="dexp-row__title">{preset.label}</span>
+                          <span className="dexp-row__title">{target?.label ?? preset.label}</span>
                           <span className="dexp-row__meta">
-                            {[preset.provider, preset.series_id, preset.unit]
+                            {[preset.provider, target?.seriesId ?? preset.series_id, preset.unit]
                               .filter(Boolean)
                               .join(" · ")}
                           </span>
@@ -848,10 +918,10 @@ export function DEXP({ code }: FunctionPaneProps) {
                           type="button"
                           className="dexp-btn"
                           onClick={() => addPreset(preset)}
-                          disabled={atLimit || selected}
-                          aria-label={`Add ${preset.label}`}
+                          disabled={atLimit || selected || target === null}
+                          aria-label={`Add ${target?.label ?? preset.label}`}
                         >
-                          {selected ? "Added" : "Add"}
+                          {target === null ? "No series" : selected ? "Added" : "Add"}
                         </button>
                       </li>
                     );

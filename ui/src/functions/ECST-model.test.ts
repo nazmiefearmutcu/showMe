@@ -5,6 +5,7 @@ import {
   computeStats,
   dateMs,
   exportTable,
+  lastRecession,
   recessionBands,
   toPoints,
   DAY_MS,
@@ -146,6 +147,34 @@ describe("recessionBands", () => {
     expect(recessionBands(undefined)).toEqual([]);
     expect(recessionBands([{ start: "2020-05-01", end: "2020-04-01" }])).toEqual([]);
     expect(recessionBands([{ start: "bad", end: "2020-04-01" }])).toEqual([]);
+  });
+});
+
+describe("lastRecession", () => {
+  it("returns the latest period's first and last USREC months", () => {
+    expect(
+      lastRecession([
+        { start: "2001-04-01", end: "2001-11-30" },
+        { start: "2007-12-01", end: "2009-06-30" },
+        { start: "2020-02-01", end: "2020-04-30" },
+      ]),
+    ).toEqual({ peak: "2020-02", trough: "2020-04" });
+  });
+
+  it("picks the latest start even when the list is not in date order", () => {
+    expect(
+      lastRecession([
+        { start: "2020-02-01", end: "2020-04-30" },
+        { start: "2001-04-01", end: "2001-11-30" },
+      ]),
+    ).toEqual({ peak: "2020-02", trough: "2020-04" });
+  });
+
+  it("returns null when there is no readable period", () => {
+    expect(lastRecession(undefined)).toBeNull();
+    expect(lastRecession([])).toBeNull();
+    expect(lastRecession([{ start: "2020-05-01", end: "2020-04-01" }])).toBeNull();
+    expect(lastRecession([{ start: "bad", end: "2020-04-01" }])).toBeNull();
   });
 });
 

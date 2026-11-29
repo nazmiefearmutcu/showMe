@@ -23,6 +23,13 @@ PRESETS: tuple[dict[str, Any], ...] = (
      "series_id": "FM/B.U2.EUR.4F.KR.MRR_FR.LEV", "label": "ECB main refinancing operations rate", "unit": "%"},
     {"key": "ecb-hicp", "group": "ECB", "provider": "ecb",
      "series_id": "ICP/M.U2.N.000000.4.ANR", "label": "Euro area HICP, annual rate of change", "unit": "%"},
+    # Keys verified against the ECB Data Portal (SDMX 2.1, jsondata) before commit.
+    {"key": "ecb-gdp-growth", "group": "ECB", "provider": "ecb",
+     "series_id": "MNA/Q.Y.I9.W2.S1.S1.B.B1GQ._Z._Z._Z.EUR.LR.GY",
+     "label": "Euro area real GDP, change on the same quarter a year earlier (quarterly)", "unit": "%"},
+    {"key": "ecb-unemployment", "group": "ECB", "provider": "ecb",
+     "series_id": "LFSI/M.I9.S.UNEHRT.TOTAL0.15_74.T",
+     "label": "Euro area unemployment rate, 15-74, seasonally adjusted (monthly)", "unit": "%"},
     # World Bank (keyless)
     {"key": "wb-gdp-usd", "group": "World Bank", "provider": "worldbank",
      "series_id": "NY.GDP.MKTP.CD", "options": {"country": "USA"},
@@ -37,12 +44,17 @@ PRESETS: tuple[dict[str, Any], ...] = (
     {"key": "es-gdp-growth", "group": "Eurostat", "provider": "eurostat",
      "series_id": "nama_10_gdp", "options": {"filters": "geo=EU27_2020,unit=CLV_PCH_PRE,na_item=B1GQ"},
      "label": "GDP growth, EU27 (chain-linked volumes)", "unit": "% change on previous period"},
+    # The euro area code moved to EA21 for une_rt_m in 2026 (EA20 now answers zero rows).
     {"key": "es-unemployment", "group": "Eurostat", "provider": "eurostat",
-     "series_id": "une_rt_m", "options": {"filters": "geo=EA20,s_adj=SA,age=TOTAL,sex=T,unit=PC_ACT"},
+     "series_id": "une_rt_m", "options": {"filters": "geo=EA21,s_adj=SA,age=TOTAL,sex=T,unit=PC_ACT"},
      "label": "Unemployment rate, euro area (seasonally adjusted)", "unit": "%"},
     {"key": "es-hicp", "group": "Eurostat", "provider": "eurostat",
      "series_id": "prc_hicp_manr", "options": {"filters": "geo=EA20,coicop=CP00"},
      "label": "HICP inflation, euro area, annual rate", "unit": "%"},
+    # demo_pjan: one value per dimension, verified against the live Eurostat API (freq, unit, sex, age, geo).
+    {"key": "es-population", "group": "Eurostat", "provider": "eurostat",
+     "series_id": "demo_pjan", "options": {"filters": "freq=A,unit=NR,sex=T,age=TOTAL,geo=EU27_2020"},
+     "label": "Population on 1 January, EU27 (persons)", "unit": "persons"},
     # US BLS (keyless v1; BLS_API_KEY for v2)
     {"key": "bls-unemployment", "group": "BLS", "provider": "bls",
      "series_id": "LNS14000000", "label": "Unemployment rate, 16+ (SA)", "unit": "%"},
@@ -83,6 +95,43 @@ PRESETS: tuple[dict[str, Any], ...] = (
     # Statistics Canada (keyless WDS)
     {"key": "statcan-cpi", "group": "Statistics Canada", "provider": "statcan",
      "series_id": "v41690973", "label": "Canada CPI, all-items", "unit": "index"},
+    # Vector ids verified against getSeriesInfoFromVector / getSeriesInfoFromCubePidCoord before commit.
+    # Province presets carry options.province_vectors; the pane swaps series_id for the chosen province.
+    {"key": "statcan-gdp", "group": "Statistics Canada", "provider": "statcan",
+     "series_id": "v65201210",
+     "label": "Canada GDP, all industries, monthly (SAAR, chained 2017 dollars)",
+     "unit": "millions of chained 2017 dollars, SAAR"},
+    {"key": "statcan-gdp-provincial", "group": "Statistics Canada", "provider": "statcan",
+     "series_id": "v64598657",
+     "label": "GDP at basic prices, all industries, by province (annual, table 36-10-0487)",
+     "unit": "millions of dollars, as published",
+     "options": {"province_vectors": {
+         "Canada": "v64598657", "Newfoundland and Labrador": "v64599916",
+         "Prince Edward Island": "v64600146", "Nova Scotia": "v64600354",
+         "New Brunswick": "v64600597", "Quebec": "v64600841", "Ontario": "v64601098",
+         "Manitoba": "v64601354", "Saskatchewan": "v64601605", "Alberta": "v64598918",
+         "British Columbia": "v64599173", "Yukon": "v64599431",
+         "Northwest Territories": "v64599610", "Nunavut": "v64599777"}}},
+    {"key": "statcan-labour-force", "group": "Statistics Canada", "provider": "statcan",
+     "series_id": "v2062810",
+     "label": "Labour force, population 15 and over, seasonally adjusted (monthly)",
+     "unit": "thousands of persons",
+     "options": {"province_vectors": {
+         "Canada": "v2062810", "Newfoundland and Labrador": "v2062999",
+         "Prince Edward Island": "v2063188", "Nova Scotia": "v2063377",
+         "New Brunswick": "v2063566", "Quebec": "v2063755", "Ontario": "v2063944",
+         "Manitoba": "v2064133", "Saskatchewan": "v2064322", "Alberta": "v2064511",
+         "British Columbia": "v2064700"}}},
+    {"key": "statcan-housing-starts", "group": "Statistics Canada", "provider": "statcan",
+     "series_id": "v52300157",
+     "label": "Housing starts, all areas (monthly, seasonally adjusted at annual rates)",
+     "unit": "thousands of units, SAAR",
+     "options": {"province_vectors": {
+         "Canada": "v52300157", "Newfoundland and Labrador": "v52300159",
+         "Prince Edward Island": "v52300160", "Nova Scotia": "v52300161",
+         "New Brunswick": "v52300162", "Quebec": "v52300163", "Ontario": "v52300164",
+         "Manitoba": "v52300166", "Saskatchewan": "v52300167", "Alberta": "v52300168",
+         "British Columbia": "v52300169"}}},
     # Banco Central do Brasil SGS (keyless)
     {"key": "bcb-selic-target", "group": "BCB Brazil", "provider": "bcb",
      "series_id": "432", "label": "Selic target rate", "unit": "% per year"},

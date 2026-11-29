@@ -34,6 +34,7 @@ import {
   computeStats,
   exportTable,
   numeric,
+  lastRecession,
   recessionBands,
   type EcstStats,
   type ObsPoint,
@@ -333,6 +334,11 @@ export function ECSTPane({ code }: FunctionPaneProps) {
       recessionsOn && recession?.status === "ok" ? recessionBands(recession.periods) : [],
     [recessionsOn, recession],
   );
+  const lastRecessionLabel = useMemo(
+    () =>
+      recessionsOn && recession?.status === "ok" ? lastRecession(recession.periods) : null,
+    [recessionsOn, recession],
+  );
 
   // Levels by default (exact tooltips); rebased to 100 only when the right axis would
   // carry two or more series (see chooseNormalize). The header switch can change it.
@@ -355,6 +361,9 @@ export function ECSTPane({ code }: FunctionPaneProps) {
     noteParts.push("recession shading off");
   } else if (recession?.status === "ok") {
     noteParts.push(`recessions: FRED USREC through ${recession.as_of ?? "—"}`);
+    if (lastRecessionLabel) {
+      noteParts.push("peak and trough are the first and last USREC months, not NBER turning-point dates");
+    }
   } else {
     noteParts.push(`recession dates unavailable${recession?.reason ? `: ${recession.reason}` : ""}`);
   }
@@ -594,7 +603,12 @@ export function ECSTPane({ code }: FunctionPaneProps) {
                 series={chartSeries}
                 bands={bands}
                 title={seriesName}
-                subtitle={`${sortedRows.length} observations · unit ${unit || "not stated"} · ${frequency}`}
+                subtitle={
+                  `${sortedRows.length} observations · unit ${unit || "not stated"} · ${frequency}` +
+                  (lastRecessionLabel
+                    ? ` · Last peak: ${lastRecessionLabel.peak} · Last trough: ${lastRecessionLabel.trough}`
+                    : "")
+                }
                 height={260}
                 normalize={normalize}
                 allowTypeSwitch

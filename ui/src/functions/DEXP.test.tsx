@@ -568,3 +568,135 @@ describe("DEXP pane", () => {
     expect(screen.getByRole("button", { name: "Add GDP, Germany" })).toBeEnabled();
   });
 });
+
+// ---------------------------------------------------------------- macro05 finish pass: Eurostat and StatCan selectors
+
+const PRESETS_WITH_SELECTORS = {
+  presets: [
+    ...PRESETS.presets,
+    {
+      key: "es-population",
+      group: "Eurostat",
+      label: "Population on 1 January, EU27 (persons)",
+      provider: "eurostat",
+      series_id: "demo_pjan",
+      unit: "persons",
+      options: { filters: "freq=A,unit=NR,sex=T,age=TOTAL,geo=EU27_2020" },
+    },
+    {
+      key: "statcan-labour-force",
+      group: "Statistics Canada",
+      label: "Labour force, population 15 and over (monthly)",
+      provider: "statcan",
+      series_id: "v2062810",
+      unit: "thousands of persons",
+      options: {
+        province_vectors: {
+          Canada: "v2062810",
+          Ontario: "v2063944",
+          Quebec: "v2063755",
+        },
+      },
+    },
+  ],
+};
+
+const SELECTOR_PROVIDERS = {
+  providers: [
+    ...PROVIDERS.providers,
+    { code: "eurostat", label: "Eurostat", key_required: false, key_present: false, searchable: false },
+    { code: "statcan", label: "Statistics Canada", key_required: false, key_present: false, searchable: false },
+  ],
+};
+
+function useSelectorPresets() {
+  const base = h.respond;
+  h.respond = (params) => {
+    if (params.mode === "presets") return { state: "ok", data: { data: PRESETS_WITH_SELECTORS } };
+    if (params.mode === "providers") return { state: "ok", data: { data: SELECTOR_PROVIDERS } };
+    return base(params);
+  };
+}
+
+describe("DEXP Eurostat and StatCan selectors", () => {
+  it("shows country and frequency selects only for Eurostat, and builds the filters for a typed series", async () => {
+    useSelectorPresets();
+    render(<DEXP code="DEXP" />);
+    expect(screen.queryByLabelText("Eurostat country")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Data source"), { target: { value: "eurostat" } });
+    fireEvent.change(screen.getByLabelText("Eurostat country"), { target: { value: "DE" } });
+    fireEvent.change(screen.getByLabelText("Eurostat frequency"), { target: { value: "Q" } });
+    fireEvent.change(screen.getByLabelText("Eurostat dimension filters"), {
+      target: { value: "unit=PC_ACT,sex=T" },
+    });
+    fireEvent.change(screen.getByLabelText("Series id"), { target: { value: "une_rt_m" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add by id" }));
+
+    await waitFor(() =>
+      expect(
+        fetchCalls().some(
+          (p) =>
+            p.provider === "eurostat" &&
+            p.series_id === "une_rt_m" &&
+            p.filters === "unit=PC_ACT,sex=T,geo=DE,freq=Q",
+        ),
+      ).toBe(true),
+    );
+  });
+
+  it("applies the chosen Eurostat country to a population preset and says which country it is", async () => {
+    useSelectorPresets();
+    render(<DEXP code="DEXP" />);
+    fireEvent.change(screen.getByLabelText("Data source"), { target: { value: "eurostat" } });
+    fireEvent.change(screen.getByLabelText("Eurostat country"), { target: { value: "DE" } });
+    openTab("Presets");
+    const button = await screen.findByRole("button", {
+      name: "Add Population on 1 January, EU27 (persons) · DE",
+    });
+    fireEvent.click(button);
+    await waitFor(() =>
+      expect(
+        fetchCalls().some(
+          (p) =>
+            p.provider === "eurostat" &&
+            p.series_id === "demo_pjan" &&
+            String(p.filters).includes("geo=DE") &&
+            String(p.filters).includes("freq=A"),
+        ),
+      ).toBe(true),
+    );
+  });
+
+  it("swaps a StatCan preset for the chosen province's vector", async () => {
+    useSelectorPresets();
+    render(<DEXP code="DEXP" />);
+    fireEvent.change(screen.getByLabelText("Data source"), { target: { value: "statcan" } });
+    fireEvent.change(screen.getByLabelText("Statistics Canada region"), {
+      target: { value: "Ontario" },
+    });
+    openTab("Presets");
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Add Labour force, population 15 and over (monthly) · Ontario",
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        fetchCalls().some((p) => p.provider === "statcan" && p.series_id === "v2063944"),
+      ).toBe(true),
+    );
+  });
+
+  it("disables a StatCan preset that has no vector for the chosen region instead of guessing one", async () => {
+    useSelectorPresets();
+    render(<DEXP code="DEXP" />);
+    fireEvent.change(screen.getByLabelText("Data source"), { target: { value: "statcan" } });
+    fireEvent.change(screen.getByLabelText("Statistics Canada region"), {
+      target: { value: "Yukon" },
+    });
+    openTab("Presets");
+    const button = await screen.findByRole("button", { name: /Labour force, population 15/ });
+    expect(button).toBeDisabled();
+    expect(button).toHaveTextContent("No series");
+  });
+});

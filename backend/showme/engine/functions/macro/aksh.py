@@ -1,6 +1,6 @@
 """AKSH — China and Hong Kong endpoint browser over a curated, keyless Eastmoney and Sina catalogue.
 
-``endpoint`` picks one of the 20 catalogued endpoints; the other inputs (``secid``,
+``endpoint`` picks one of the 21 catalogued endpoints; the other inputs (``secid``,
 ``symbol``, ``start``, ``end``, ``count``) are used only where the endpoint declares them.
 An empty ``endpoint`` returns the catalogue itself (no network), so the pane can build its
 selector and parameter form from the same source the backend uses.
@@ -22,7 +22,7 @@ from showme.engine.data_sources.macro import cn_endpoint_adapter as cn
 SOURCE_LABEL = "Eastmoney and Sina public endpoints (keyless)"
 SOURCE_KEY = "cn_public_endpoints"
 _METHODOLOGY = (
-    "AKSH calls one of 20 public Eastmoney or Sina endpoints for China and Hong Kong markets. Parameters are "
+    "AKSH calls one of 21 public Eastmoney or Sina endpoints for China and Hong Kong markets. Parameters are "
     "validated before a request is sent (dates as YYYY-MM-DD, codes as Eastmoney secids or Sina symbols). Rows "
     "are read by the endpoint's own field positions; unknown positions are kept as field_<index>, never named "
     "by guess. Prices in quote snapshots are scaled by the decimals the provider publishes. Cached answers last "

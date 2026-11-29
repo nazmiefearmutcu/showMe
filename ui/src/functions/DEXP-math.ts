@@ -318,3 +318,124 @@ export function parseSavedSets(raw: string | null | undefined): SavedSet[] {
 export function serialiseSavedSets(sets: readonly SavedSet[]): string {
   return JSON.stringify(sets);
 }
+
+// ---------------------------------------------------------------- Eurostat and StatCan selectors (macro05)
+
+/** Countries offered by the Eurostat selector. A code is a Eurostat geo code (EA20 is the HICP euro area, EA21 the current one). */
+export const EUROSTAT_GEOS: readonly { code: string; label: string }[] = [
+  { code: "EU27_2020", label: "EU27" },
+  { code: "EA21", label: "Euro area (EA21)" },
+  { code: "EA20", label: "Euro area (EA20, HICP)" },
+  { code: "DE", label: "Germany" },
+  { code: "FR", label: "France" },
+  { code: "IT", label: "Italy" },
+  { code: "ES", label: "Spain" },
+  { code: "NL", label: "Netherlands" },
+  { code: "PL", label: "Poland" },
+  { code: "SE", label: "Sweden" },
+];
+
+/** Frequencies offered by the Eurostat selector. An empty code keeps the dataset or preset default. */
+export const EUROSTAT_FREQS: readonly { code: string; label: string }[] = [
+  { code: "A", label: "Annual" },
+  { code: "Q", label: "Quarterly" },
+  { code: "M", label: "Monthly" },
+];
+
+/** Canadian regions for the StatCan selector (names as the presets' province_vectors use them). */
+export const STATCAN_REGIONS: readonly string[] = [
+  "Canada",
+  "Newfoundland and Labrador",
+  "Prince Edward Island",
+  "Nova Scotia",
+  "New Brunswick",
+  "Quebec",
+  "Ontario",
+  "Manitoba",
+  "Saskatchewan",
+  "Alberta",
+  "British Columbia",
+  "Yukon",
+  "Northwest Territories",
+  "Nunavut",
+];
+
+/**
+ * Merge a Eurostat geo / freq selection into a comma-separated filter string.
+ * Dimensions the user typed stay as they are; a non-empty selection replaces the
+ * same dimension. Parts without "=" are kept untouched, so nothing typed is lost.
+ */
+export function withEurostatSelection(
+  filters: string | null | undefined,
+  selection: { geo?: string | null; freq?: string | null },
+): string {
+  // A null value is a bare word the user typed (no "="); it is kept as written.
+  const pairs: [string, string | null][] = [];
+  for (const raw of (filters ?? "").split(/[,;&]/)) {
+    const part = raw.trim();
+    if (!part) continue;
+    const eq = part.indexOf("=");
+    if (eq <= 0) pairs.push([part, null]);
+    else pairs.push([part.slice(0, eq).trim(), part.slice(eq + 1).trim()]);
+  }
+  const overrides: [string, string | null | undefined][] = [
+    ["geo", selection.geo],
+    ["freq", selection.freq],
+  ];
+  for (const [dim, value] of overrides) {
+    const chosen = value?.trim();
+    if (!chosen) continue;
+    const at = pairs.findIndex(([key]) => key === dim);
+    if (at >= 0) pairs[at] = [dim, chosen];
+    else pairs.push([dim, chosen]);
+  }
+  return pairs.map(([key, value]) => (value === null ? key : `${key}=${value}`)).join(",");
+}
+
+export interface PresetInput {
+  provider: string;
+  series_id: string;
+  label: string;
+  options?: { country?: string; filters?: string; province_vectors?: Record<string, string> } & Record<string, unknown>;
+}
+
+export interface PresetSelection {
+  eurostatGeo?: string | null;
+  eurostatFreq?: string | null;
+  statcanRegion?: string | null;
+}
+
+export interface PresetTarget {
+  seriesId: string;
+  label: string;
+  country: string | null;
+  filters: string | null;
+}
+
+/**
+ * Resolve a preset against the current selectors. Eurostat presets take the chosen
+ * geo and frequency; StatCan presets with province vectors swap the vector for the
+ * chosen region. Returns null when the preset has no series for that region (the
+ * pane then disables its Add button instead of guessing one).
+ */
+export function resolvePresetTarget(preset: PresetInput, selection: PresetSelection = {}): PresetTarget | null {
+  if (preset.provider === "eurostat") {
+    const geo = selection.eurostatGeo?.trim() || null;
+    const freq = selection.eurostatFreq?.trim() || null;
+    const filters = withEurostatSelection(preset.options?.filters ?? "", { geo, freq }) || null;
+    const presetGeo = /(?:^|,)geo=([^,]+)/.exec(preset.options?.filters ?? "")?.[1] ?? null;
+    const suffix = geo && geo !== presetGeo ? ` · ${geo}` : "";
+    return { seriesId: preset.series_id, label: preset.label + suffix, country: null, filters };
+  }
+  const vectors = preset.options?.province_vectors;
+  if (preset.provider === "statcan" && vectors) {
+    const region = selection.statcanRegion?.trim() || "Canada";
+    const vector = vectors[region];
+    if (!vector) return null;
+    const suffix = region !== "Canada" ? ` · ${region}` : "";
+    return { seriesId: vector, label: preset.label + suffix, country: null, filters: null };
+  }
+  const country = preset.options?.country?.trim() || null;
+  const filters = preset.options?.filters?.trim() || null;
+  return { seriesId: preset.series_id, label: preset.label, country, filters };
+}

@@ -271,6 +271,35 @@ export function recessionBands(
   return out;
 }
 
+export interface LastRecession {
+  /** Year-month of the first USREC month of the latest period (shown as the peak). */
+  peak: string;
+  /** Year-month of the last USREC month of the latest period (shown as the trough). */
+  trough: string;
+}
+
+/**
+ * The most recent recession period, as year-month labels. The latest period is the
+ * one with the latest start among the readable periods (the last element when the
+ * list is in date order). USREC marks recession months, so the peak and trough labels
+ * are the first and last recession months, not the NBER turning-point dates.
+ * Returns null when no period is readable.
+ */
+export function lastRecession(
+  periods: readonly { start: string; end: string }[] | null | undefined,
+): LastRecession | null {
+  if (!periods) return null;
+  let latest: { start: string; end: string; from: number } | null = null;
+  for (const p of periods) {
+    const from = dateMs(p.start);
+    const to = dateMs(p.end);
+    if (from == null || to == null || to < from) continue;
+    if (latest == null || from > latest.from) latest = { start: p.start, end: p.end, from };
+  }
+  if (latest == null) return null;
+  return { peak: latest.start.slice(0, 7), trough: latest.end.slice(0, 7) };
+}
+
 /**
  * Merged table for CSV export: one row per date seen in any series, one column per
  * series. A date a series did not observe is an empty cell, never a zero. Values are

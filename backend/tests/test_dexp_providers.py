@@ -435,3 +435,79 @@ def test_provider_status_reports_key_presence_not_the_key(monkeypatch):
     assert status["eia"]["key_present"] is True
     assert "super-secret-value" not in json.dumps(status)
     assert status["fred"]["key_present"] is False
+
+
+# ---------------------------------------------------------------- finish pass: macro05 presets (offline)
+
+
+def test_eurostat_population_preset_fetches_one_value_per_dimension(monkeypatch):
+    from showme.engine.data_sources.macro.explorer import find as find_preset
+
+    preset = find_preset("es-population")
+    assert preset is not None and preset["series_id"] == "demo_pjan"
+    filters = eurostat.parse_filters(preset["options"]["filters"])
+    assert filters == {"freq": "A", "unit": "NR", "sex": "T", "age": "TOTAL", "geo": "EU27_2020"}
+    seen = _serve(monkeypatch, lambda request: _json_response(json.loads(_fx("eurostat_population.json"))))
+    result = _run(eurostat.fetch_dataset(preset["series_id"], filters))
+    assert seen[0].url.params.get("geo") == "EU27_2020"
+    assert seen[0].url.params.get("freq") == "A"
+    values = [item["value"] for item in result.series["observations"]]
+    assert values[-1] == 451284558
+    assert None in values and 0 not in values, "missing years are gaps (null), never zeros"
+
+
+def test_eurostat_unemployment_preset_uses_current_euro_area_code():
+    from showme.engine.data_sources.macro.explorer import find as find_preset
+
+    preset = find_preset("es-unemployment")
+    filters = eurostat.parse_filters(preset["options"]["filters"])
+    assert filters["geo"] == "EA21"
+    assert preset["series_id"] == "une_rt_m"
+
+
+@pytest.mark.parametrize("key", ["ecb-gdp-growth", "ecb-unemployment"])
+def test_new_ecb_presets_parse_through_sdmx_json(key):
+    from showme.engine.data_sources.macro.explorer import find as find_preset
+
+    preset = find_preset(key)
+    flow, sep, sdmx_key = preset["series_id"].partition("/")
+    assert sep and flow in {"MNA", "LFSI"} and sdmx_key
+    assert preset["unit"] == "%"
+    series, dropped = sdmx_ecb.parse_sdmx_json(json.loads(_fx("ecb_sdmx.json")), preset["series_id"])
+    assert series["observations"]
+    assert series["source"] == sdmx_ecb.SOURCE
+
+
+@pytest.mark.parametrize("key", ["statcan-gdp", "statcan-gdp-provincial", "statcan-labour-force", "statcan-housing-starts"])
+def test_statcan_new_presets_use_vector_ids(key):
+    import re as _re
+    from showme.engine.data_sources.macro.explorer import find as find_preset
+
+    preset = find_preset(key)
+    assert _re.fullmatch(r"v\d+", preset["series_id"])
+    for vector in (preset.get("options") or {}).get("province_vectors", {}).values():
+        assert _re.fullmatch(r"v\d+", vector)
+
+
+@pytest.mark.parametrize(
+    ("key", "expected_regions"),
+    [("statcan-gdp-provincial", 14), ("statcan-labour-force", 11), ("statcan-housing-starts", 11)],
+)
+def test_statcan_province_presets_map_canada_and_every_province(key, expected_regions):
+    from showme.engine.data_sources.macro.explorer import find as find_preset
+
+    preset = find_preset(key)
+    vectors = preset["options"]["province_vectors"]
+    assert len(vectors) == expected_regions
+    assert vectors["Canada"] == preset["series_id"]
+    assert len(set(vectors.values())) == expected_regions, "each region must have its own vector"
+
+
+def test_statcan_province_vector_fetches_the_chosen_province(monkeypatch):
+    from showme.engine.data_sources.macro.explorer import find as find_preset
+
+    preset = find_preset("statcan-labour-force")
+    ontario = preset["options"]["province_vectors"]["Ontario"]
+    seen = _serve(monkeypatch, lambda request: _json_response(json.loads(_fx("statcan_vector.json"))))
+    _run(national.fetch_statcan(ontario))
+    assert json.loads(seen[0].content)[0]["vectorId"] == 2063944

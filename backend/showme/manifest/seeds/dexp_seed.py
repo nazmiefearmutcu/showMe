@@ -37,14 +37,15 @@ _PROVIDER_CODES = [
     "fred", "ons", "statcan", "bcb", "eia",
 ]
 _PRESET_KEYS = [
-    "ecb-dfr", "ecb-mro", "ecb-hicp",
+    "ecb-dfr", "ecb-mro", "ecb-hicp", "ecb-gdp-growth", "ecb-unemployment",
     "wb-gdp-usd", "wb-cpi-yoy", "wb-population",
-    "es-gdp-growth", "es-unemployment", "es-hicp",
+    "es-gdp-growth", "es-unemployment", "es-hicp", "es-population",
     "bls-unemployment", "bls-payrolls", "bls-lfpr", "bls-cpi", "bls-cpi-sa",
     "fred-cpi", "fred-unemployment", "fred-gdp-real",
     "fred-dff", "fred-dtb3", "fred-dgs2", "fred-dgs5", "fred-dgs10", "fred-dgs30",
     "ons-gdp", "ons-cpi", "ons-unemployment",
-    "statcan-cpi",
+    "statcan-cpi", "statcan-gdp", "statcan-gdp-provincial",
+    "statcan-labour-force", "statcan-housing-starts",
     "bcb-selic-target", "bcb-ipca", "bcb-usd",
     "eia-henry-hub", "eia-wti", "eia-gas-storage",
 ]

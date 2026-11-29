@@ -22,7 +22,7 @@ from ..spec import (
 _ENDPOINT_OPTIONS = [
     "em_kline_daily", "em_kline_weekly", "em_kline_monthly", "em_quote_stock",
     "em_clist_cn_gainers", "em_clist_hk_stocks", "em_clist_cn_indices", "em_northbound_flow",
-    "em_rpt_cn_gdp", "em_rpt_cn_cpi", "em_rpt_cn_pmi", "em_rpt_cn_m2", "em_rpt_cn_house_price",
+    "em_rpt_cn_gdp", "em_rpt_cn_cpi", "em_rpt_cn_ppi", "em_rpt_cn_pmi", "em_rpt_cn_m2", "em_rpt_cn_house_price",
     "sina_quote_cn", "sina_kline_cn_daily", "sina_kline_cn_60m", "sina_quote_us", "sina_quote_hk",
     "sina_quote_futures", "sina_quote_fx",
 ]
@@ -35,7 +35,7 @@ def aksh() -> FunctionManifest:
         name="China Endpoint Browser",
         category=Category.MACRO,
         intent=(
-            "Run one of 20 curated, keyless Eastmoney or Sina endpoints for China and Hong Kong markets: K-lines, "
+            "Run one of 21 curated, keyless Eastmoney or Sina endpoints for China and Hong Kong markets: K-lines, "
             "quotes, rankings, Stock Connect flow, China macro reports and Sina quote lines. Parameters are "
             "validated, the request sent is shown, and provider failures are reported as states."
         ),
@@ -131,7 +131,7 @@ def aksh() -> FunctionManifest:
                 name="aksh_catalogue_without_endpoint_makes_no_request",
                 description="An empty endpoint returns the 20-endpoint catalogue and no rows.",
                 inputs={"endpoint": ""},
-                assertions=["catalogue_has_20_endpoints", "no_rows"],
+                assertions=["catalogue_has_21_endpoints", "no_rows"],
             ),
         ],
     )
