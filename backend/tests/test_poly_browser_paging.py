@@ -40,10 +40,11 @@ def _market(i: int, *, liquidity: float | None = 20_000.0, end: str = "2099-01-0
 class Gamma:
     """Records every request and answers /markets, /events and /tags like Gamma does."""
 
-    def __init__(self, markets=None, events=None, tags=None, fail_paths=()):
+    def __init__(self, markets=None, events=None, tags=None, fail_paths=(), search_events=None):
         self.markets = markets or []
         self.events = events or []
         self.tags = tags if tags is not None else []
+        self.search_events = search_events or []
         self.fail_paths = set(fail_paths)
         self.requests: list[httpx.Request] = []
 
@@ -53,6 +54,8 @@ class Gamma:
         if any(path.endswith(p) for p in self.fail_paths):
             return httpx.Response(503, json={"error": "down"})
         params = request.url.params
+        if path.endswith("/public-search"):
+            return httpx.Response(200, json={"events": self.search_events})
         offset = int(params.get("offset", "0"))
         limit = int(params.get("limit", "100"))
         if path.endswith("/tags"):
@@ -352,3 +355,60 @@ def test_top_odds_discloses_that_it_ranks_the_scan_window(gamma_client) -> None:
     gamma_client(Gamma(markets=[_market(1)]))
     result = _poly(status="open", sort="prob")
     assert any("Top odds ranks" in w for w in result.warnings)
+
+
+# ── review fixes: floor disclosure, tag disclosure, finite numbers, alignment ──
+
+def test_floor_count_is_exact_because_gamma_is_not_asked_to_pre_filter(gamma_client) -> None:
+    # Gamma's liquidity_num_min would drop the row before the handler can count it,
+    # so liquidity_floor_removed read 0 while rows were hidden. The floor is local now.
+    markets = [_market(1, liquidity=50_000), _market(2, liquidity=None), _market(3, liquidity=100)]
+    gamma = gamma_client(Gamma(markets=markets))
+    result = _poly(status="open", min_liquidity_usd=10_000)
+    assert all(r.url.params.get("liquidity_num_min", "0") == "0" for r in gamma.requests)
+    assert result.data["liquidity_floor_removed"] == 1
+    assert result.data["total"] == 2
+
+
+def test_unknown_liquidity_is_disclosed_even_without_a_floor(gamma_client) -> None:
+    gamma_client(Gamma(markets=[_market(1, liquidity=None), _market(2, liquidity=500)]))
+    result = _poly(status="open", min_liquidity_usd=0)
+    assert result.data["liquidity_unknown"] == 1
+    assert any("does not include them" in w for w in result.warnings)
+
+
+def test_tag_is_disclosed_as_ignored_for_a_topic_search(gamma_client) -> None:
+    gamma_client(Gamma(search_events=[{"id": "e1", "markets": [_market(1)]}]))
+    result = _poly(status="all", query="fed", tag_id=2)
+    assert any("tag filter is not applied" in w for w in result.warnings)
+    assert any("most relevant public-search matches" in w for w in result.warnings)
+
+
+def test_topic_search_without_a_tag_names_its_relevance_limit(gamma_client) -> None:
+    gamma_client(Gamma(search_events=[{"id": "e1", "markets": [_market(1)]}]))
+    result = _poly(status="all", query="fed")
+    assert not any("tag filter" in w for w in result.warnings)
+    assert any("most relevant public-search matches" in w for w in result.warnings)
+
+
+def test_nan_and_junk_numbers_never_reach_the_payload(gamma_client) -> None:
+    gamma_client(Gamma(markets=[_market(1)]))
+    result = _poly(status="open", min_liquidity_usd="nan", timeout="abc")
+    assert result.data["min_liquidity_usd"] == 0
+    assert poly_mod._to_float("nan") is None
+    assert poly_mod._to_float("inf") is None
+    assert poly_mod._to_float("-inf") is None
+    assert poly_mod._to_float("0.25") == 0.25
+    # Strict JSON: NaN or Infinity anywhere would make this raise.
+    import json
+    json.dumps(result.data, allow_nan=False)
+
+
+def test_outcome_prices_stay_aligned_when_one_price_is_missing() -> None:
+    shaped = poly_mod._shape_market({
+        "slug": "aligned", "question": "Aligned?",
+        "outcomes": '["Yes", "No"]', "outcomePrices": '["", "0.4"]',
+    })
+    rows = poly_mod._expand_outcome_rows([shaped])
+    # The missing Yes price must not shift 0.4 onto Yes.
+    assert [(r["outcome"], r["price"]) for r in rows] == [("No", 0.4)]

@@ -330,3 +330,27 @@ def test_poly_kalshi_sort_scope_is_disclosed(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(_http, "get_client", _client)
     result = _run(poly_mod.POLYFunction(FunctionDeps()).execute(exchange="kalshi", status="open", sort="volume"))
     assert any("no server-side sort" in w for w in result.warnings)
+
+
+# ── review fixes: strict ticker shape and zero print prices ─────────────────
+
+def test_ticker_must_fully_match_and_contain_an_identifier() -> None:
+    assert not kalshi.valid_ticker("KX-OK\n")      # `$` used to accept a trailing newline
+    assert not kalshi.valid_ticker("..")           # dot segments walk the URL path
+    assert not kalshi.valid_ticker(".")
+    assert not kalshi.valid_ticker("...")
+    assert kalshi.valid_ticker("KX.OK-1_2")
+
+
+def test_zero_trade_price_is_a_gap_not_a_zero_print() -> None:
+    rows = kalshi.parse_trades({"trades": [{"ticker": "K", "yes_price_dollars": "0.0000",
+                                            "no_price_dollars": "0.0000", "count_fp": "1"}]})
+    assert rows[0]["price"] is None
+    assert rows[0]["no_price"] is None
+
+
+def test_polyd_invalid_ticker_names_its_data_mode_in_metadata() -> None:
+    result = _run(polyd_mod.POLYDFunction(FunctionDeps()).execute(exchange="kalshi", section="book", slug=".."))
+    assert result.data["status"] == "invalid_input"
+    assert result.metadata["data_mode"] == "not_configured"
+    assert result.metadata["live"] is False

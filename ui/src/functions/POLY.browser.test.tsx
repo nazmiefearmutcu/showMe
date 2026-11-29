@@ -234,7 +234,10 @@ describe("POLY browser search", () => {
 
 describe("POLY browser honest gaps and events", () => {
   it("shows a dash, never zero, for a market with no published liquidity", () => {
-    mockState.data = payload({ rows: binaryRows("quiet", "Quiet market?", null) });
+    mockState.data = payload({
+      rows: binaryRows("quiet", "Quiet market?", null),
+      markets: [{ slug: "quiet", question: "Quiet market?", kind: "market", liquidity: null }],
+    });
     render(<POLYPane code="POLY" />);
     expect(screen.getByText("Liq —")).toBeTruthy();
     expect(screen.queryByText("Liq $0")).toBeNull();

@@ -68,6 +68,8 @@ interface PolyApiMarket {
   question?: string | null;
   kind?: string | null;
   url?: string | null;
+  liquidity?: number | null;
+  end_date?: string | null;
   sub_market_count?: number | null;
   best_outcome?: string | null;
   best_price?: number | null;
@@ -338,13 +340,9 @@ export function POLYPane({ code }: FunctionPaneProps) {
         };
         byQuestion.set(key, m);
       }
-      const prob =
-        typeof r.implied_prob === "number"
-          ? r.implied_prob
-          : typeof r.price === "number"
-            ? r.price * 100
-            : 0;
-      m.outcomes.push({ label: r.outcome ?? "YES", prob });
+      // A row with no price is a gap: it is not listed as 0%.
+      const prob = rowProb(r);
+      if (prob != null) m.outcomes.push({ label: r.outcome ?? "YES", prob });
       // Liquidity is a market-level figure repeated on every outcome row:
       // assign it (idempotent), never accumulate it, or binary markets double.
       const liq = numeric(r.liquidity_usd ?? r.volume_usd);
@@ -352,6 +350,24 @@ export function POLYPane({ code }: FunctionPaneProps) {
       if (!m.url && r.url) m.url = r.url;
       if (!m.category && r.category) m.category = r.category;
       if (!m.endDate && r.end_date) m.endDate = r.end_date;
+    }
+    // A page market with no priced outcome still gets a card (its prices show as
+    // a dash), so the page range and the list never disagree.
+    const present = new Set(Array.from(byQuestion.values()).map((m) => m.id));
+    for (const [id, api] of apiMarketBySlug) {
+      if (present.has(id)) continue;
+      byQuestion.set(`${id}::${api.question ?? id}`, {
+        id,
+        question: api.question ?? id,
+        kind: api.kind === "event" ? "event" : "market",
+        category: null,
+        url: api.url ?? null,
+        endDate: api.end_date ?? null,
+        liquidity: numeric(api.liquidity),
+        outcomes: [],
+        source: null,
+        subMarketCount: api.sub_market_count ?? null,
+      });
     }
     // Ensure each binary market shows a YES + NO pair (synthesize NO from YES
     // only when the feed gave a single binary outcome — never fabricate a third).
@@ -700,7 +716,7 @@ export function POLYPane({ code }: FunctionPaneProps) {
                       value={payload.top_market ?? truncate(markets[0]?.question ?? "—", 22)}
                       caption={
                         markets[0] && markets[0].kind === "market"
-                          ? `${outcomeProb(markets[0], "yes").toFixed(0)}% YES · ${fmtUsd(markets[0].liquidity)}`
+                          ? `${topYes(markets[0])} YES · ${fmtUsd(markets[0].liquidity)}`
                           : markets[0]
                             ? `${markets[0].subMarketCount ?? 0} sub-markets`
                             : "—"
@@ -864,8 +880,8 @@ function MarketCard({
   const eventOutcomes = isEvent
     ? [...market.outcomes].sort((a, b) => b.prob - a.prob).slice(0, 3)
     : [];
-  const yes = isEvent ? 0 : outcomeProb(market, "yes");
-  const no = isEvent ? 0 : outcomeProb(market, "no");
+  const yes = isEvent ? null : outcomeProb(market, "yes");
+  const no = isEvent ? null : outcomeProb(market, "no");
   /* The card opens the in-app detail; the external market page is a
      separate, explicit action inside the card. */
   const primary = onDetails ? () => onDetails(market.id) : market.url ? () => openMarket(market.url) : undefined;
@@ -970,9 +986,19 @@ function OddsBar({
   tone,
 }: {
   label: string;
-  value: number;
+  value: number | null;
   tone: string;
 }) {
+  if (value == null) {
+    return (
+      <div style={oddsRowStyle}>
+        <div style={{ ...oddsLabelStyle, color: tone }}>
+          <span>{label}</span>
+          <span>—</span>
+        </div>
+      </div>
+    );
+  }
   const pct = Math.max(0, Math.min(100, value));
   const intensity = 0.3 + Math.min(value / 100, 1) * 0.55;
   return (
@@ -994,7 +1020,8 @@ function OddsBar({
   );
 }
 
-function ProbCell({ value, tone }: { value: number; tone: string }) {
+function ProbCell({ value, tone }: { value: number | null; tone: string }) {
+  if (value == null) return <span style={mutedNumStyle}>—</span>;
   const pct = Math.max(0, Math.min(100, value));
   return (
     <span style={probCellWrap}>
@@ -1013,14 +1040,28 @@ function ProbCell({ value, tone }: { value: number; tone: string }) {
 }
 
 // ── helpers ─────────────────────────────────────────────────────────────
-function outcomeProb(m: PolyMarket, side: "yes" | "no"): number {
+/** Implied percent for one backend row, or null when the row carries no price. */
+function rowProb(r: PolyRow): number | null {
+  if (typeof r.implied_prob === "number" && Number.isFinite(r.implied_prob)) return r.implied_prob;
+  if (typeof r.price === "number" && Number.isFinite(r.price)) return r.price * 100;
+  return null;
+}
+
+function topYes(m: PolyMarket): string {
+  const yes = outcomeProb(m, "yes");
+  return yes == null ? "—" : `${yes.toFixed(0)}%`;
+}
+
+/** YES or NO percent of a market, or null when no price is known (shown as a dash). */
+function outcomeProb(m: PolyMarket, side: "yes" | "no"): number | null {
   const wantYes = side === "yes";
   const match = m.outcomes.find((o) =>
     wantYes ? /^y(es)?$/i.test(o.label) : /^n(o)?$/i.test(o.label),
   );
   if (match) return match.prob;
   // Binary fallback: first outcome = YES, complement = NO.
-  const first = m.outcomes[0]?.prob ?? 0;
+  const first = m.outcomes[0]?.prob;
+  if (first == null) return null;
   return wantYes ? first : Math.max(0, 100 - first);
 }
 
@@ -1031,6 +1072,7 @@ function openMarket(url?: string | null): void {
 
 function numeric(v: unknown): number | null {
   if (v == null) return null;
+  if (typeof v === "string" && v.trim() === "") return null;
   const n = typeof v === "number" ? v : Number(v);
   return Number.isFinite(n) ? n : null;
 }

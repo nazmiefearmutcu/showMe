@@ -32,12 +32,18 @@ STATUS_QUERY: dict[str, str | None] = {
     "all": None,
 }
 
-_TICKER_RE = re.compile(r"^[A-Za-z0-9._-]{1,120}$")
+_TICKER_RE = re.compile(r"[A-Za-z0-9._-]{1,120}")
 
 
 def valid_ticker(value: Any) -> bool:
-    """Kalshi tickers are upper-case identifiers; anything else is refused before a request."""
-    return isinstance(value, str) and bool(_TICKER_RE.match(value))
+    """Kalshi tickers are identifiers; anything else is refused before a request.
+
+    ``fullmatch`` (not ``$``, which also accepts a trailing newline), and a ticker
+    must contain a letter or digit so ``.`` and ``..`` cannot walk the URL path.
+    """
+    if not isinstance(value, str) or not _TICKER_RE.fullmatch(value):
+        return False
+    return any(ch.isalnum() for ch in value)
 
 
 def _f(value: Any) -> float | None:
@@ -239,8 +245,12 @@ def parse_trades(payload: Any) -> list[dict[str, Any]]:
     for t in rows:
         if not isinstance(t, dict):
             continue
+        # A print at 0 or 1 dollar cannot happen on a binary contract; a zero is a
+        # missing quote on the wire, so it is a gap (same rule as traded prices).
         yes_price = _f(t.get("yes_price_dollars"))
         no_price = _f(t.get("no_price_dollars"))
+        yes_price = yes_price if yes_price is not None and yes_price > 0 else None
+        no_price = no_price if no_price is not None and no_price > 0 else None
         if yes_price is None and no_price is not None:
             yes_price = round(1.0 - no_price, 6)
         taker = str(t.get("taker_side") or "").lower()

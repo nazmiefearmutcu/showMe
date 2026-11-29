@@ -206,7 +206,9 @@ def _kalshi_result(section: str, ticker: str, as_of: str, *, status: str = "ok",
         data=data,
         sources=["kalshi"] if answered else [],
         warnings=warnings,
-        metadata={"exchange": "kalshi", "section": section, "status": status},
+        # Same contract as _result: the envelope's data mode must match the payload's.
+        metadata={"exchange": "kalshi", "section": section, "status": status,
+                  "data_mode": data_mode, "live": False},
     )
 
 

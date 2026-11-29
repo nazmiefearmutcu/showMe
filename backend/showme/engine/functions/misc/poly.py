@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -99,11 +100,8 @@ class POLYFunction(BaseFunction):
             mode = "markets"
         tag_id = _int(params.get("tag_id"), 0) or None
         include_tags = _truthy(params.get("include_tags"))
-        timeout = float(params.get("timeout", 20))  # 400-row scan = up to 4 Gamma pages
-        try:
-            min_liq = float(params.get("min_liquidity_usd") or 0)
-        except (TypeError, ValueError):
-            min_liq = 0.0
+        timeout = _float_or(params.get("timeout"), 20.0)  # 400-row scan = up to 4 Gamma pages
+        min_liq = _float_or(params.get("min_liquidity_usd"), 0.0)
         end_before, end_warning = _parse_end_before(params.get("end_before"))
         as_of = datetime.now(timezone.utc).isoformat()
 
@@ -118,6 +116,14 @@ class POLYFunction(BaseFunction):
 
         scan = SCAN_CAP
         warnings: list[str] = [end_warning] if end_warning else []
+        if query and tag_id:
+            # Topic search ranks public-search matches; the Gamma tag filter does not apply there.
+            warnings.append("The tag filter is not applied to a topic search; the tag was ignored for this query.")
+        if query:
+            warnings.append(
+                "A topic search lists the most relevant public-search matches (at most 100 events), "
+                "so markets outside those matches are not listed."
+            )
         provider_errors: list[str] = []
         if mode == "events":
             if status == "resolved":
@@ -139,7 +145,7 @@ class POLYFunction(BaseFunction):
             raw_events = []
             raw_rows, provider_errors, outage = await self._load_markets(
                 query, scan=scan, api_active=api_active, api_closed=api_closed,
-                min_liq=min_liq, tag_id=tag_id, sort=sort, timeout=timeout,
+                tag_id=tag_id, sort=sort, timeout=timeout,
             )
             if outage is not None:
                 return _outage_result(self.code, query, outage, provider_errors)
@@ -175,7 +181,7 @@ class POLYFunction(BaseFunction):
             if min_liq and liq is not None and liq < min_liq:
                 removed["liquidity"] += 1
                 continue
-            if min_liq and liq is None:
+            if liq is None:
                 removed["liquidity_unknown"] += 1
             compact.append(row)
 
@@ -219,9 +225,7 @@ class POLYFunction(BaseFunction):
                 "so markets outside that window cannot rank here."
             )
         if removed["liquidity_unknown"]:
-            warnings.append(
-                f"{removed['liquidity_unknown']} markets publish no liquidity figure and were kept by the floor."
-            )
+            warnings.append(_unknown_liquidity_warning(removed["liquidity_unknown"], min_liq))
         tags: list[dict[str, Any]] = []
         if include_tags and exchange == "polymarket":
             try:
@@ -320,9 +324,15 @@ class POLYFunction(BaseFunction):
         )
 
     async def _load_markets(self, query: Any, *, scan: int, api_active: bool | None,
-                            api_closed: bool | None, min_liq: float, tag_id: int | None,
+                            api_closed: bool | None, tag_id: int | None,
                             sort: str, timeout: float) -> tuple[list[dict[str, Any]], list[str], str | None]:
-        """Adapter first, then the keyless Gamma path. Returns (rows, provider_errors, outage)."""
+        """Adapter first, then the keyless Gamma path. Returns (rows, provider_errors, outage).
+
+        The liquidity floor is NOT sent to Gamma (``liquidity_num_min``): Gamma would
+        drop those rows before this handler could count them, so the disclosed
+        ``liquidity_floor_removed`` would always read 0. The floor runs locally on the
+        same scan window, which keeps the hidden-row count exact.
+        """
         order, ascending = _GAMMA_ORDER[sort]
         adapter = getattr(self.deps, "polymarket", None)
         provider_errors: list[str] = []
@@ -331,7 +341,7 @@ class POLYFunction(BaseFunction):
             try:
                 raw_rows = await asyncio.wait_for(
                     adapter.search(query, limit=scan, active=api_active, closed=api_closed,
-                                   min_liquidity=min_liq, tag_id=tag_id, order=order,
+                                   min_liquidity=0, tag_id=tag_id, order=order,
                                    ascending=ascending),
                     timeout=timeout,
                 )
@@ -342,7 +352,7 @@ class POLYFunction(BaseFunction):
             try:
                 raw_rows = await asyncio.wait_for(
                     _fetch_gamma_markets(query, limit=scan, active=api_active, closed=api_closed,
-                                         min_liquidity=min_liq, tag_id=tag_id, order=order,
+                                         min_liquidity=0, tag_id=tag_id, order=order,
                                          ascending=ascending),
                     timeout=timeout,
                 )
@@ -414,7 +424,7 @@ async def _execute_kalshi(
         if min_liq and liq is not None and liq < min_liq:
             removed["liquidity"] += 1
             continue
-        if min_liq and liq is None:
+        if liq is None:
             removed["liquidity_unknown"] += 1
         compact.append({**r, "kind": "market", "best_price": r.get("yes_price"),
                         "start_date": r.get("created")})
@@ -468,9 +478,7 @@ async def _execute_kalshi(
             f"Scan capped at {KALSHI_SCAN} markets: the total is a lower bound."
         )
     if removed["liquidity_unknown"]:
-        warnings.append(
-            f"{removed['liquidity_unknown']} markets publish no liquidity figure and were kept by the floor."
-        )
+        warnings.append(_unknown_liquidity_warning(removed["liquidity_unknown"], min_liq))
     return FunctionResult(
         code="POLY",
         instrument=None,
@@ -785,7 +793,9 @@ def _shape_market(row: dict[str, Any]) -> dict[str, Any]:
         "best_outcome": best.get("outcome"),
         "best_price": best.get("price"),
         "outcomes": ", ".join(map(str, outcomes[:6])),
-        "outcome_prices": ", ".join(str(price) for price in prices[:6] if price is not None),
+        # An empty slot keeps each price aligned with its outcome label (a dropped
+        # slot would shift every later price onto the wrong outcome).
+        "outcome_prices": ", ".join("" if price is None else str(price) for price in prices[:6]),
         "end_date": row.get("endDate"),
         "start_date": row.get("startDate") or row.get("createdAt"),
         "active": row.get("active"),
@@ -859,12 +869,28 @@ def _parse_jsonish(value: Any) -> list[Any]:
 
 
 def _to_float(value: Any) -> float | None:
+    """Finite float or None. NaN and infinity are gaps: they must never reach the JSON payload."""
     try:
         if value is None or value == "":
             return None
-        return round(float(value), 6)
+        out = float(value)
     except (TypeError, ValueError):
         return None
+    return round(out, 6) if math.isfinite(out) else None
+
+
+def _float_or(value: Any, default: float) -> float:
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return default
+    return out if math.isfinite(out) and out > 0 else default
+
+
+def _unknown_liquidity_warning(count: int, min_liq: float) -> str:
+    if min_liq:
+        return f"{count} markets publish no liquidity figure and were kept by the floor."
+    return f"{count} markets publish no liquidity figure; the total liquidity does not include them."
 
 
 def _is_past(value: Any) -> bool:
