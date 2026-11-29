@@ -794,6 +794,18 @@ def _function_usage(
             ],
             "example": {'exchanges': 'XNYS,XIST,XTKS', 'days': 14},
         }
+    if upper == "TRDF":
+        return {
+            "purpose": "Bilateral trade for one reporter country and year from UN Comtrade: partners, balance, share, year-on-year change and HS chapters.",
+            "scope": "global",
+            "inputs": ["reporter", "year", "flow", "commodity", "top_n"],
+            "steps": [
+                "Pick a reporter (ISO3 code), a year, the flow and an optional HS 2-digit chapter, then Run.",
+                "Partners are ranked by the selected flow; a missing flow or prior year is shown as a gap, never zero.",
+                "Data is annual UN Comtrade public preview data, cached for 7 days; a rate-limited provider is reported as unavailable.",
+            ],
+            "example": {"reporter": "USA", "year": 2023, "flow": "both", "commodity": "TOTAL", "top_n": 15},
+        }
     if upper == "MSENT":
         return {
             "purpose": "Market-wide sentiment dashboard: CNN and crypto Fear & Greed, VIX term structure and social buzz from Awareness.",
