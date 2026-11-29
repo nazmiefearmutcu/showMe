@@ -4,19 +4,24 @@
  * Both are Awareness-backed story lists (see awareness/StoryList). NI sends a `topic`
  * preset; CN requires the pane symbol and sends it as the instrument. Market/price
  * rows never appear here: CN is news only.
+ *
+ * NI adds the shared feed chrome (awareness/FeedChrome): sort, auto-refresh interval,
+ * a new-story counter, the held-symbols filter, the critical banner, the headline ticker,
+ * the feed summary and incremental loading. CN keeps the plain list.
  */
-import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { Pane, PaneBody, PaneEmpty, PaneHeader } from "@/design-system";
 import { useFunction, type UseFunctionResult } from "@/lib/useFunction";
-import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { NewsFrame } from "./awareness/NewsFrame";
 import { hourOption } from "./awareness/format";
 import type { NewsPayload, NewsRow } from "./awareness/news-types";
+import { useFeedChrome } from "./awareness/FeedChrome";
+import { TickerStrip, useCriticalTicker } from "./awareness/TickerStrip";
+import { useFeedRefresh, useFeedState } from "./awareness/useFeedState";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 
-const REFRESH_MS = 60_000;
 export const TOPIC_PRESETS: readonly string[] = [
   "MACRO",
   "FED",
@@ -32,6 +37,7 @@ export const TOPIC_PRESETS: readonly string[] = [
 ];
 const NI_HOURS: readonly number[] = [24, 48, 168];
 const CN_HOURS: readonly number[] = [24, 168, 720];
+const CN_REFRESH_MS = 60_000;
 
 export function NIPane({ code, symbol }: FunctionPaneProps) {
   const isCN = code === "CN";
@@ -54,24 +60,32 @@ export function NIPane({ code, symbol }: FunctionPaneProps) {
   return isCN ? <CNBody code={code} symbol={sym} /> : <NIBody code={code} />;
 }
 
-function useRefreshTick(refetch: () => void) {
-  const tick = useVisibilityTick(REFRESH_MS);
-  const refetchRef = useRef(refetch);
-  useEffect(() => {
-    refetchRef.current = refetch;
-  });
-  useEffect(() => {
-    if (tick > 0) refetchRef.current();
-  }, [tick]);
-}
-
 function NIBody({ code }: { code: string }) {
   const [topic, setTopic] = usePersistentOption("aw.ni.topic", TOPIC_PRESETS, "MACRO");
   const [hours, setHours] = usePersistentOption("aw.ni.hours", NI_HOURS, 48);
-  const params = useMemo(() => ({ topic, hours, limit: 50 }), [topic, hours]);
+  const resetKey = `${topic}|${hours}`;
+  const feed = useFeedState("aw.ni", resetKey);
+  const params = useMemo(
+    () => ({ topic, hours, limit: feed.limit }),
+    [topic, hours, feed.limit],
+  );
+  // Ticker first: its request must not displace the pane request in the render order.
+  const ticker = useCriticalTicker();
   const { state, data, error, refetch } = useFunction<NewsPayload>({ code, params });
-  useRefreshTick(refetch);
-  const rows: NewsRow[] = data?.data?.rows ?? [];
+  useFeedRefresh(refetch, feed.refreshPeriodMs);
+  const rows: NewsRow[] = useMemo(() => data?.data?.rows ?? [], [data]);
+  const status = data?.data?.status ?? data?.status;
+  const available = status !== "provider_unavailable" && state !== "error";
+  const windowLabel = `${hours}h window`;
+  const chrome = useFeedChrome({
+    rawRows: rows,
+    data,
+    feed,
+    resetKey,
+    windowLabel,
+    available,
+    limit: feed.limit,
+  });
 
   return (
     <NewsPaneFrame
@@ -81,10 +95,10 @@ function NIBody({ code }: { code: string }) {
       subject="news"
       state={state}
       error={error}
-      data={data}
+      data={chrome.viewData}
       refetch={refetch}
       emptyBody={`Topic ${topic}, window ${hours}h.`}
-      summary={`${rows.length} stories · ${topic} · ${hours}h`}
+      summary={chrome.summaryText}
       toolbarControls={
         <>
           <SegmentedControl
@@ -101,6 +115,17 @@ function NIBody({ code }: { code: string }) {
           />
         </>
       }
+      feedControls={chrome.controls}
+      afterToolbar={
+        !available ? null : (
+          <>
+            {chrome.banner}
+            {chrome.summary}
+          </>
+        )
+      }
+      ticker={<TickerStrip {...ticker} />}
+      footerExtra={chrome.footer}
       ariaLabel="News index stories"
     />
   );
@@ -114,7 +139,7 @@ function CNBody({ code, symbol }: { code: string; symbol: string }) {
     symbol,
     params,
   });
-  useRefreshTick(refetch);
+  useFeedRefresh(refetch, CN_REFRESH_MS);
   const rows: NewsRow[] = data?.data?.rows ?? [];
 
   return (
@@ -156,6 +181,13 @@ interface NewsPaneFrameProps {
   emptyBody: string;
   summary: string;
   toolbarControls: ReactNode;
+  /** Feed controls row (sort, refresh, counters), placed under the pane filters. */
+  feedControls?: ReactNode;
+  /** Banner and summary, placed above the list when the provider answered. */
+  afterToolbar?: ReactNode;
+  /** Headline strip placed above the toolbar. */
+  ticker?: ReactNode;
+  footerExtra?: ReactNode;
   ariaLabel: string;
 }
 
@@ -173,11 +205,11 @@ function NewsPaneFrame(p: NewsPaneFrameProps) {
                 state={p.state}
                 status={p.data?.data?.status ?? p.data?.status}
               />
-
             </FunctionControlGroup>
           }
         />
         <PaneBody>
+          {p.ticker}
           <NewsFrame
             code={p.code}
             symbol={p.symbol}
@@ -187,14 +219,19 @@ function NewsPaneFrame(p: NewsPaneFrameProps) {
             data={p.data}
             onRetry={p.refetch}
             toolbar={
-              <div className="aw-toolbar" role="toolbar" aria-label={`${p.code} filters`}>
-                {p.toolbarControls}
-              </div>
+              <>
+                <div className="aw-toolbar" role="toolbar" aria-label={`${p.code} filters`}>
+                  {p.toolbarControls}
+                </div>
+                {p.feedControls}
+                {p.afterToolbar}
+              </>
             }
             emptyTitle="No stories match these filters"
             emptyBody={p.emptyBody}
             ariaLabel={p.ariaLabel}
             summary={p.summary}
+            footerExtra={p.footerExtra}
           />
         </PaneBody>
       </Pane>

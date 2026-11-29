@@ -1,0 +1,294 @@
+/**
+ * Pure feed model for the news panes (NI, TOP): sorting, priority labels, the feed-level
+ * sentiment share, entity counts, held-symbol matching and the new-story counter.
+ *
+ * Every figure here is derived from the rows the pane already loaded; nothing is invented.
+ * A window (`hours`) is always stated by the caller. Missing values stay missing: an
+ * unscored row is not counted as neutral, and a row without a parseable timestamp never
+ * counts as new or sorts as the newest.
+ */
+import type { FunctionCallResult } from "@/lib/functions";
+import type { NewsPayload, NewsRow } from "./news-types";
+
+export type FeedSort = "newest" | "importance" | "tier";
+export const FEED_SORTS: readonly FeedSort[] = ["newest", "importance", "tier"];
+export const FEED_SORT_LABEL: Record<FeedSort, string> = {
+  newest: "Newest",
+  importance: "Importance",
+  tier: "Source tier",
+};
+
+/** Importance at or above this is critical (matches news_intelligence.severity_for_score). */
+export const CRITICAL_IMPORTANCE = 85;
+/** Importance at or above this is high; anything lower is routine. */
+export const HIGH_IMPORTANCE = 70;
+
+export type Priority = "critical" | "high" | "routine";
+export const PRIORITY_LABEL: Record<Priority, string> = {
+  critical: "Critical",
+  high: "High",
+  routine: "Routine",
+};
+
+/** Priority chip from the awareness importance score. A missing score is routine, not critical. */
+export function priorityOf(importance: number | null | undefined): Priority {
+  if (typeof importance !== "number" || !Number.isFinite(importance)) return "routine";
+  if (importance >= CRITICAL_IMPORTANCE) return "critical";
+  if (importance >= HIGH_IMPORTANCE) return "high";
+  return "routine";
+}
+
+function timeOf(iso: string | null | undefined): number {
+  if (!iso) return Number.NEGATIVE_INFINITY;
+  const t = Date.parse(iso);
+  return Number.isFinite(t) ? t : Number.NEGATIVE_INFINITY;
+}
+
+function finiteOr(value: number | null | undefined, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+/** Publisher tier 1..5 (1 is the strongest); anything else ranks last. */
+function tierRank(tier: number | null | undefined): number {
+  return typeof tier === "number" && Number.isFinite(tier) && tier >= 1 && tier <= 5
+    ? Math.round(tier)
+    : Number.POSITIVE_INFINITY;
+}
+
+/** Stable sort: ties keep the order the backend returned. Never mutates the input. */
+export function sortRows(rows: readonly NewsRow[], sort: FeedSort): NewsRow[] {
+  const indexed = rows.map((row, index) => ({ row, index }));
+  indexed.sort((a, b) => {
+    let diff: number;
+    if (sort === "newest") {
+      diff = timeOf(b.row.published_at) - timeOf(a.row.published_at);
+    } else if (sort === "importance") {
+      const ia = finiteOr(a.row.importance, Number.NEGATIVE_INFINITY);
+      const ib = finiteOr(b.row.importance, Number.NEGATIVE_INFINITY);
+      diff = ib - ia || timeOf(b.row.published_at) - timeOf(a.row.published_at);
+    } else {
+      const ta = tierRank(a.row.publisher_tier);
+      const tb = tierRank(b.row.publisher_tier);
+      const tierDiff = ta === tb ? 0 : ta < tb ? -1 : 1;
+      diff = tierDiff || timeOf(b.row.published_at) - timeOf(a.row.published_at);
+    }
+    return diff || a.index - b.index;
+  });
+  return indexed.map((entry) => entry.row);
+}
+
+/** Rows at critical priority, most important first. */
+export function criticalRows(rows: readonly NewsRow[]): NewsRow[] {
+  return sortRows(
+    rows.filter((r) => priorityOf(r.importance) === "critical"),
+    "importance",
+  );
+}
+
+export const MIN_SCORED_FOR_SHARE = 5;
+
+export interface SentimentShare {
+  /** Rows with a sentiment label and a finite score. */
+  scored: number;
+  positive: number;
+  neutral: number;
+  negative: number;
+  /** Mean of the finite sentiment scores, or null when nothing is scored. */
+  mean: number | null;
+}
+
+export function sentimentShare(rows: readonly NewsRow[]): SentimentShare {
+  const out: SentimentShare = {
+    scored: 0,
+    positive: 0,
+    neutral: 0,
+    negative: 0,
+    mean: null,
+  };
+  let total = 0;
+  for (const r of rows) {
+    if (typeof r.sentiment_score !== "number" || !Number.isFinite(r.sentiment_score))
+      continue;
+    if (
+      r.sentiment !== "positive" &&
+      r.sentiment !== "negative" &&
+      r.sentiment !== "neutral"
+    ) {
+      continue;
+    }
+    out.scored += 1;
+    out[r.sentiment] += 1;
+    total += r.sentiment_score;
+  }
+  if (out.scored > 0) out.mean = total / out.scored;
+  return out;
+}
+
+export interface EntityCount {
+  key: string;
+  name: string;
+  count: number;
+}
+
+export interface EntitySummary {
+  organisations: EntityCount[];
+  people: EntityCount[];
+  countries: EntityCount[];
+}
+
+const ORG_TYPES = new Set([
+  "org",
+  "organisation",
+  "organization",
+  "company",
+  "central_bank",
+  "institution",
+  "agency",
+]);
+const PERSON_TYPES = new Set(["person", "people"]);
+
+/**
+ * Counts rows (not mentions) per organisation, person and country across the rows.
+ * Entity types outside the three groups are left out rather than guessed at.
+ */
+export function entitySummary(rows: readonly NewsRow[], limit = 8): EntitySummary {
+  const orgs = new Map<string, EntityCount>();
+  const people = new Map<string, EntityCount>();
+  const countries = new Map<string, EntityCount>();
+  const bump = (map: Map<string, EntityCount>, key: string, name: string) => {
+    const hit = map.get(key);
+    if (hit) hit.count += 1;
+    else map.set(key, { key, name, count: 1 });
+  };
+  for (const row of rows) {
+    const seen = new Set<string>();
+    for (const e of row.entities ?? []) {
+      if (!e.id) continue;
+      const type = (e.type ?? "").toLowerCase();
+      const tokenKey = `${type}:${e.id}`;
+      if (seen.has(tokenKey)) continue;
+      if (ORG_TYPES.has(type)) bump(orgs, e.id, e.name || e.id);
+      else if (PERSON_TYPES.has(type)) bump(people, e.id, e.name || e.id);
+      else continue;
+      seen.add(tokenKey);
+    }
+    for (const c of new Set(row.countries ?? [])) {
+      if (c) bump(countries, c, c);
+    }
+  }
+  const top = (map: Map<string, EntityCount>) =>
+    Array.from(map.values())
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+      .slice(0, limit);
+  return { organisations: top(orgs), people: top(people), countries: top(countries) };
+}
+
+/** A row matches an entity filter when a country code or an entity id equals the key. */
+export function rowMatchesEntity(row: NewsRow, key: string): boolean {
+  if ((row.countries ?? []).includes(key)) return true;
+  return (row.entities ?? []).some((e) => e.id === key);
+}
+
+export interface HeldResult {
+  rows: NewsRow[];
+  /** Stories per held symbol, only for symbols that appear in the rows. */
+  counts: Record<string, number>;
+}
+
+/** Rows whose `symbols` include a held symbol, plus the count per held symbol. */
+export function heldMatches(rows: readonly NewsRow[], held: readonly string[]): HeldResult {
+  const set = new Set(held.map((s) => s.trim().toUpperCase()).filter(Boolean));
+  const counts: Record<string, number> = {};
+  const matched: NewsRow[] = [];
+  for (const row of rows) {
+    const hits = new Set(
+      (row.symbols ?? []).map((s) => s.toUpperCase()).filter((s) => set.has(s)),
+    );
+    if (hits.size === 0) continue;
+    matched.push(row);
+    for (const s of hits) counts[s] = (counts[s] ?? 0) + 1;
+  }
+  return { rows: matched, counts };
+}
+
+/** Newest parseable published_at among the rows, or null. */
+export function newestPublished(rows: readonly NewsRow[]): string | null {
+  let best: string | null = null;
+  let bestT = Number.NEGATIVE_INFINITY;
+  for (const r of rows) {
+    const t = timeOf(r.published_at);
+    if (t > bestT) {
+      bestT = t;
+      best = r.published_at;
+    }
+  }
+  return best;
+}
+
+/** Stories published after the last-seen timestamp. An unknown last-seen counts nothing. */
+export function countNew(rows: readonly NewsRow[], seenIso: string | null): number {
+  if (!seenIso) return 0;
+  const seen = timeOf(seenIso);
+  if (!Number.isFinite(seen)) return 0;
+  return rows.filter((r) => timeOf(r.published_at) > seen).length;
+}
+
+/** Refresh choices in seconds; "0" means auto-refresh is off. */
+export const REFRESH_OPTIONS: readonly string[] = ["0", "60", "300", "600", "1800"];
+export const REFRESH_LABEL: Record<string, string> = {
+  "0": "Off",
+  "60": "1 min",
+  "300": "5 min",
+  "600": "10 min",
+  "1800": "30 min",
+};
+export function refreshMs(option: string): number {
+  const seconds = Number(option);
+  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 0;
+}
+
+/** Feed row limit: starts at 50, each "load more" adds 50, capped at the backend maximum. */
+export const FEED_LIMIT_START = 50;
+export const FEED_LIMIT_STEP = 50;
+export const FEED_LIMIT_MAX = 200;
+export function nextLimit(current: number): number {
+  return Math.min(FEED_LIMIT_MAX, current + FEED_LIMIT_STEP);
+}
+
+/** The same function result with its rows replaced; status, meta and the rest pass through. */
+export function withRows(
+  data: FunctionCallResult<NewsPayload> | undefined,
+  rows: NewsRow[],
+): FunctionCallResult<NewsPayload> | undefined {
+  if (!data || !data.data) return data;
+  return { ...data, data: { ...data.data, rows } };
+}
+
+export interface FeedViewOptions {
+  sort: FeedSort;
+  /** Symbols from positions and the watchlist. */
+  heldSymbols: readonly string[];
+  /** When true, only rows that mention a held symbol are kept. */
+  heldOn: boolean;
+  /** An entity or country key; when set, only rows that carry it are kept. */
+  entityKey: string | null;
+}
+
+export interface FeedView {
+  /** Rows to show: filtered, then sorted. */
+  rows: NewsRow[];
+  /** Stories per held symbol across all loaded rows (not affected by the other filters). */
+  holdingCounts: Record<string, number>;
+}
+
+/** The pane's visible rows: held and entity filters, then the chosen sort. */
+export function buildFeedView(rows: readonly NewsRow[], opts: FeedViewOptions): FeedView {
+  const holdingCounts = heldMatches(rows, opts.heldSymbols).counts;
+  let out: NewsRow[] = [...rows];
+  if (opts.heldOn) out = heldMatches(out, opts.heldSymbols).rows;
+  if (opts.entityKey) {
+    const key = opts.entityKey;
+    out = out.filter((r) => rowMatchesEntity(r, key));
+  }
+  return { rows: sortRows(out, opts.sort), holdingCounts };
+}
