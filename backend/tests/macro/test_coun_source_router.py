@@ -267,3 +267,54 @@ def test_build_series_gap_shape_is_dropped_before_routing(router, monkeypatch):
     result = _run(COUNFunction(FunctionDeps()).execute(country="TR", live=True))
 
     assert _row(result, "Real GDP growth")["value"] == 1.5
+
+
+class _EcstStub:
+    """Stands in for ECST: returns the rows it is given, with no network."""
+
+    rows: list[dict] = []
+    reason: str | None = None
+
+    def __init__(self, deps) -> None:
+        self.deps = deps
+
+    async def execute(self, **kwargs):
+        from types import SimpleNamespace
+
+        payload: dict = {"rows": list(_EcstStub.rows)}
+        if _EcstStub.reason is not None:
+            payload["reason"] = _EcstStub.reason
+        return SimpleNamespace(data=payload)
+
+
+def test_us_gdp_served_by_the_ecst_world_bank_fallback_names_world_bank(router, monkeypatch):
+    """Provenance: a US row answered by ECST's World Bank fallback must not say FRED."""
+    _EcstStub.rows = [{"date": "2024-01-01", "value": 22000.0, "source_mode": "worldbank"}]
+    _EcstStub.reason = None
+    monkeypatch.setattr(coun_mod, "ECSTFunction", _EcstStub)
+    result = _run(COUNFunction(FunctionDeps()).execute(country="US", live=True))
+
+    row = _row(result, "Real GDP")
+    assert row["source_mode"] == "worldbank"
+    assert row["source"] == "World Bank Indicators API"
+    assert row["unit"] == "bn constant 2015 USD"
+
+
+def test_us_fred_row_keeps_the_fred_source(router, monkeypatch):
+    _EcstStub.rows = [{"date": "2026-07-01", "value": 23500.0, "source_mode": "fred"}]
+    _EcstStub.reason = None
+    monkeypatch.setattr(coun_mod, "ECSTFunction", _EcstStub)
+    result = _run(COUNFunction(FunctionDeps()).execute(country="US", live=True))
+
+    assert _row(result, "Real GDP")["source"] == "FRED (St. Louis Fed, keyless CSV)"
+
+
+def test_us_fred_outage_reports_the_ecst_reason_not_a_value(router, monkeypatch):
+    _EcstStub.rows = []
+    _EcstStub.reason = "FRED key missing and the keyless mirror is down"
+    monkeypatch.setattr(coun_mod, "ECSTFunction", _EcstStub)
+    result = _run(COUNFunction(FunctionDeps()).execute(country="US", live=True))
+
+    row = _row(result, "Real GDP")
+    assert row["value"] is None
+    assert "FRED key missing" in row["reason"]

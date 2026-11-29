@@ -447,7 +447,7 @@ export function DEXP({ code }: FunctionPaneProps) {
     } else if (next.outcome === "duplicate") {
       setNotice(`${ref.label} is already selected.`);
     } else {
-      setNotice(`Six series is the limit. Remove one to add ${ref.label}.`);
+      setNotice(`${MAX_SERIES} series is the limit. Remove one to add ${ref.label}.`);
     }
   };
 
@@ -1088,6 +1088,8 @@ export function DEXP({ code }: FunctionPaneProps) {
 
             <div className="dexp-chart">
               <TimeSeriesChart
+                // TimeSeriesChart reads `normalize` only on mount: re-key when the rule flips.
+                key={`norm-${normalize}`}
                 series={chartSeries}
                 height={320}
                 allowTypeSwitch

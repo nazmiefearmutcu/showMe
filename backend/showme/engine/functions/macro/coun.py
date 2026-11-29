@@ -8,7 +8,7 @@ or template a number). Currency codes are facts and stay as a card.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 from typing import Any, Callable
 
@@ -597,8 +597,14 @@ async def _fetch_fred(deps: Any, series_id: str, timeout: Any) -> tuple[list[dic
         ),
         key=lambda row: str(row["date"]),
     )
+    if not live:
+        # Keep the reason ECST gave (key missing, provider down) instead of a generic gap.
+        reason = payload.get("reason") if isinstance(payload, dict) else None
+        if not isinstance(reason, str) or not reason.strip():
+            reason = "no live observations returned"
+        raise ProviderError("provider_unavailable", reason.strip())
     observations = [{"date": str(row["date"])[:10], "value": float(row["value"])} for row in live]
-    mode = str(live[-1].get("source_mode")) if live else "fred"
+    mode = str(live[-1].get("source_mode"))
     return observations, mode
 
 
@@ -653,6 +659,8 @@ def _route_row(
     today: date,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Turn sorted observations into one metric row (and history points for level series)."""
+    # ECST serves US series from its World Bank fallback too; name the provider that answered.
+    route = replace(route, source=_source_for(route, source_mode))
     latest = observations[-1]
     as_of = str(latest["date"])[:10]
     try:
@@ -716,6 +724,13 @@ def _route_row(
             f"{route.max_age_days} days. Shown with its as-of date; not treated as live."
         )
     return row, points
+
+
+def _source_for(route: _Route, source_mode: Any) -> str:
+    """The source named on a row: the provider that actually served it."""
+    if source_mode == "worldbank":
+        return _WORLDBANK_SOURCE
+    return route.source
 
 
 def _unit_for(route: _Route, source_mode: Any) -> str:
