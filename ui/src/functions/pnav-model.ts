@@ -273,12 +273,12 @@ export function rollingSeries(
   metric: RollingMetric,
   windows: number[],
 ): TsSeries[] {
-  const colors = ["var(--accent)", "var(--text-mute)", "var(--warn)"];
+  /* no explicit colours: the kit's categorical palette keeps the windows
+     distinguishable on every preset (theme tokens can look alike) */
   const scale = metric === "vol" ? 100 : 1;
-  return windows.map((w, i) => ({
+  return windows.map((w) => ({
     id: `${metric}_${w}`,
     label: `${w}d`,
-    color: colors[i % colors.length],
     kind: "line" as const,
     points: points.map((row) => {
       const raw = row[`${metric}_${w}`];

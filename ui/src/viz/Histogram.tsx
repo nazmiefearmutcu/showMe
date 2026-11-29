@@ -172,9 +172,10 @@ function paintHistogram(ctx: CanvasRenderingContext2D, size: CanvasSize, m: Hist
     if (px < rect.x - 0.5 || px > rect.x + rect.w + 0.5) continue;
     const label = formatHeatValue(v, { ...m.valueFormat, decimals });
     const w = ctx.measureText(label).width;
-    if (px - w / 2 < lastRight + 8) continue;
-    lastRight = px + w / 2;
-    ctx.fillText(label, px, rect.y + rect.h + 6);
+    const tx = Math.max(rect.x + w / 2, Math.min(rect.x + rect.w - w / 2, px));
+    if (tx - w / 2 < lastRight + 8) continue;
+    lastRight = tx + w / 2;
+    ctx.fillText(label, tx, rect.y + rect.h + 6);
   }
 }
 
