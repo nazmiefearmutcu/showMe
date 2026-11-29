@@ -13,6 +13,7 @@ import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { Pane, PaneBody, PaneEmpty, PaneHeader } from "@/design-system";
 import { useFunction, type UseFunctionResult } from "@/lib/useFunction";
 import { NewsFrame } from "./awareness/NewsFrame";
+import { NewsSidePanels } from "./awareness/NewsSidePanels";
 import { hourOption } from "./awareness/format";
 import type { NewsPayload, NewsRow } from "./awareness/news-types";
 import { useFeedChrome } from "./awareness/FeedChrome";
@@ -95,6 +96,7 @@ function NIBody({ code }: { code: string }) {
   });
   useFeedRefresh(refetch, feed.refreshPeriodMs);
   const rows: NewsRow[] = useMemo(() => data?.data?.rows ?? [], [data]);
+  const headlines = useMemo(() => rows.map((r) => r.title).filter(Boolean), [rows]);
   const status = data?.data?.status ?? data?.status;
   const available = status !== "provider_unavailable" && state !== "error";
   const windowLabel = `${hours}h window`;
@@ -168,6 +170,7 @@ function NIBody({ code }: { code: string }) {
       ticker={<TickerStrip {...ticker} />}
       footerExtra={chrome.footer}
       bookmarks={chrome.bookmarks}
+      sidePanels={available ? <NewsSidePanels headlines={headlines} /> : null}
       ariaLabel="News index stories"
       openRequest={openReq}
     />
@@ -233,6 +236,8 @@ interface NewsPaneFrameProps {
   footerExtra?: ReactNode;
   /** Reading-list state for the row Bookmark control (feed panes only). */
   bookmarks?: Bookmarks;
+  /** Collapsed side panels under the list (prediction markets, sources). */
+  sidePanels?: ReactNode;
   ariaLabel: string;
   openRequest?: OpenRequest | null;
 }
@@ -281,6 +286,7 @@ function NewsPaneFrame(p: NewsPaneFrameProps) {
             openRequest={p.openRequest}
             bookmarks={p.bookmarks}
           />
+          {p.sidePanels}
         </PaneBody>
       </Pane>
     </div>

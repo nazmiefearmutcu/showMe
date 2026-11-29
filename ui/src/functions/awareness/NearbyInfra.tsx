@@ -1,14 +1,21 @@
 import { useFunction } from "@/lib/useFunction";
+import { BarChart } from "@/viz";
 import type { NewsRow } from "./news-types";
 
-/** Radius used for the drawer lookup; the backend accepts 1..500 km. */
+/** Radius used for the drawer lookup; the backend accepts up to 300 km. */
 export const NEARBY_RADIUS_KM = 150;
+
+/** Entity types that name a place a lookup can be geocoded from. Countries are excluded: a centroid is not a story location. */
+const PLACE_ENTITY_TYPES = new Set(["location", "city", "place", "gpe", "facility", "port", "airport"]);
 
 export interface NinfItem {
   kind: string;
+  kind_label?: string;
   name: string;
   distance_km: number;
-  source?: string | null;
+  named?: boolean;
+  lat?: number;
+  lon?: number;
 }
 
 export interface NinfPayload {
@@ -20,12 +27,23 @@ export interface NinfPayload {
   attribution?: string | null;
   as_of?: string | null;
   radius_km?: number;
+  kinds_requested?: string[];
+  cached?: boolean;
+  geocode?: { name?: string | null; source?: string | null; query?: string } | null;
 }
 
 const KIND_LABEL: Record<string, string> = {
-  port: "Ports",
+  airport: "Airport",
+  military: "Military site",
+  power_plant: "Power plant",
+  port: "Port",
+};
+
+const KIND_PLURAL: Record<string, string> = {
   airport: "Airports",
+  military: "Military sites",
   power_plant: "Power plants",
+  port: "Ports",
 };
 
 /** A usable geocode on the row, or null. Rows without one get an explicit state, never a guess. */
@@ -38,26 +56,39 @@ export function rowLocation(row: NewsRow): { lat: number; lon: number } | null {
   return { lat, lon };
 }
 
+/** The first named place on the story that can be geocoded, or null. */
+export function rowPlace(row: NewsRow): string | null {
+  for (const entity of row.entities ?? []) {
+    const name = (entity.name ?? "").trim();
+    if (name && PLACE_ENTITY_TYPES.has(String(entity.type).toLowerCase())) return name;
+  }
+  return null;
+}
+
 /**
- * Nearby infrastructure for a located story: ports, airports and power plants within the
- * radius, nearest first, from the bundled dataset (NINF). Every state is named.
+ * Nearby infrastructure for a story: airports, military sites, power plants and ports within the
+ * radius, nearest first, from OpenStreetMap through the NINF lookup. A story with coordinates is
+ * looked up by them; otherwise its first named place is geocoded by the backend. Every state is named.
  */
 export function NearbyInfra({ row, code = "NINF" }: { row: NewsRow; code?: string }) {
   const loc = rowLocation(row);
-  const result = useFunction<NinfPayload>({
-    code,
-    params: loc ? { lat: loc.lat, lon: loc.lon, radius_km: NEARBY_RADIUS_KM } : {},
-    enabled: loc !== null,
-  });
+  const place = loc ? null : rowPlace(row);
+  const enabled = loc !== null || place !== null;
+  const params = loc
+    ? { lat: loc.lat, lon: loc.lon, radius_km: NEARBY_RADIUS_KM }
+    : place
+      ? { place, radius_km: NEARBY_RADIUS_KM }
+      : {};
+  const result = useFunction<NinfPayload>({ code, params, enabled });
 
   return (
     <section className="aw-drawer__section" aria-label="Nearby infrastructure">
       <h4 className="aw-drawer__h">
         Nearby infrastructure <span className="aw-mono">within {NEARBY_RADIUS_KM} km</span>
       </h4>
-      {!loc ? (
+      {!enabled ? (
         <p className="aw-drawer__empty">
-          This story has no geocoded location, so nearby infrastructure is not looked up.
+          This story has no located place, so nearby infrastructure is not looked up.
         </p>
       ) : result.state === "loading" || result.state === "idle" ? (
         <p className="aw-drawer__empty">Looking up nearby infrastructure.</p>
@@ -74,10 +105,18 @@ function NinfBody({ payload }: { payload: NinfPayload | null }) {
   if (!payload) {
     return <p className="aw-drawer__empty">Nearby infrastructure returned no data.</p>;
   }
-  if (payload.status === "dataset_missing" || payload.status === "dataset_invalid") {
+  if (payload.status === "provider_unavailable") {
     return (
       <p className="aw-drawer__empty" role="note">
-        {payload.reason ?? "The infrastructure dataset is not available."}
+        The OpenStreetMap lookup failed, so nearby infrastructure is unknown here, not absent.{" "}
+        {payload.reason ?? ""}
+      </p>
+    );
+  }
+  if (payload.status === "no_geocode") {
+    return (
+      <p className="aw-drawer__empty" role="note">
+        {payload.reason ?? "The story place could not be located."}
       </p>
     );
   }
@@ -86,41 +125,65 @@ function NinfBody({ payload }: { payload: NinfPayload | null }) {
     payload.status === "invalid_radius" ||
     payload.status === "invalid_kinds"
   ) {
-    return (
-      <p className="aw-drawer__empty">{payload.reason ?? "The lookup was rejected."}</p>
-    );
+    return <p className="aw-drawer__empty">{payload.reason ?? "The lookup was rejected."}</p>;
   }
   const items = payload.items ?? [];
-  const missing = payload.kinds_missing ?? [];
+  const counts = payload.counts ?? {};
+  const absent = (payload.kinds_requested ?? Object.keys(KIND_LABEL)).filter((k) => !counts[k]);
   return (
     <>
+      {payload.geocode?.name ? (
+        <p className="aw-drawer__empty aw-mono">
+          Located near {payload.geocode.name} ({payload.geocode.source ?? "geocoded"})
+        </p>
+      ) : null}
       {items.length === 0 ? (
         <p className="aw-drawer__empty">
-          {payload.reason ?? `Nothing within ${NEARBY_RADIUS_KM} km in the dataset.`}
+          {payload.reason ?? `No infrastructure within ${NEARBY_RADIUS_KM} km in OpenStreetMap.`}
         </p>
       ) : (
-        <table className="aw-why__table aw-infra__table">
+        <>
+          <BarChart
+            categories={items.map((it) => it.name)}
+            series={[
+              {
+                id: "distance_km",
+                label: "Distance from story (km)",
+                values: items.map((it) => (Number.isFinite(it.distance_km) ? Number(it.distance_km) : null)),
+              },
+            ]}
+            orientation="horizontal"
+            showValues="always"
+            valueFormat={{ suffix: " km", decimals: 1 }}
+            height={Math.min(320, 40 + items.length * 22)}
+            exportName="nearby-infrastructure"
+            source="OpenStreetMap via Overpass API"
+            asOf={payload.as_of ?? null}
+            emptyText="No infrastructure within the radius."
+            testId="ninf-distance-chart"
+          />
+          <table className="aw-why__table aw-infra__table">
           <tbody>
             {items.map((it, idx) => (
               <tr key={`${it.kind}-${it.name}-${idx}`}>
-                <td>
-                  {KIND_LABEL[it.kind] ? KIND_LABEL[it.kind].replace(/s$/, "") : it.kind}
-                </td>
+                <td>{it.kind_label ?? KIND_LABEL[it.kind] ?? it.kind}</td>
                 <td>{it.name}</td>
-                <td className="aw-why__pts">{it.distance_km.toFixed(1)} km</td>
+                <td className="aw-why__pts">{Number(it.distance_km).toFixed(1)} km</td>
               </tr>
             ))}
           </tbody>
-        </table>
+          </table>
+        </>
       )}
-      {missing.length > 0 ? (
+      {items.length > 0 && absent.length > 0 ? (
         <p className="aw-drawer__empty">
-          Not covered by the dataset: {missing.map((k) => KIND_LABEL[k] ?? k).join(", ")}.
+          None found within {NEARBY_RADIUS_KM} km: {absent.map((k) => KIND_PLURAL[k] ?? k).join(", ")}.
         </p>
       ) : null}
       <p className="aw-drawer__empty aw-mono">
-        {payload.attribution ?? "Source not named"}
-        {payload.as_of ? ` · dataset as of ${payload.as_of}` : ""}
+        {payload.attribution ?? "Source: OpenStreetMap contributors (ODbL)"}
+        {payload.as_of ? ` · as of ${payload.as_of.slice(0, 16).replace("T", " ")} UTC` : ""}
+        {payload.cached ? " · cached" : ""}
       </p>
     </>
   );

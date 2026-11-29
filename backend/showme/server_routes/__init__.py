@@ -92,6 +92,7 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
         news_ai,
         news_bookmarks,
         news_monitors,
+        news_sources,
         watchlists,
         websocket,
         xai,
@@ -142,6 +143,7 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
     mount_templates_dev_router(app, deps)
     watchlists.register(app, deps)
     news_bookmarks.register(app, deps)
+    news_sources.register(app, deps)
     news_ai.register(app, deps)
     news_monitors.register(app, deps)
     veryfinder.register(app, deps)

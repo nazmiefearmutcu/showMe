@@ -252,6 +252,45 @@ class RSSAdapter(BaseDataSource):
         rows.sort(key=lambda row: (not bool(row.get("ok")), float(row.get("latency_ms") or 0)))
         return rows
 
+    async def probe_url(self, url: str, *, timeout: float | None = None) -> dict[str, Any]:
+        """Fetch one feed URL through this adapter's client and report what it returned.
+
+        A feed is ``ok`` only when the answer is well-formed XML with an RSS, Atom or RDF root and at
+        least one item. The parsed entries are returned under ``entries`` for ingest; callers drop them
+        when only the status is wanted. Failures keep their text in ``error``; nothing is guessed.
+        """
+        started = time.perf_counter()
+        per_feed = timeout or self.per_feed_timeout_seconds
+
+        def elapsed_ms() -> float:
+            return round((time.perf_counter() - started) * 1000, 1)
+
+        def failed(error: str, status_code: int | None = None) -> dict[str, Any]:
+            return {
+                "url": url, "ok": False, "status_code": status_code, "latency_ms": elapsed_ms(),
+                "items": 0, "newest_utc": None, "feed": None, "error": error, "entries": [],
+            }
+
+        try:
+            client = await self._client_()
+            resp = await client.get(url, timeout=per_feed)
+        except Exception as exc:  # noqa: BLE001 - reported as the probe error text
+            return failed(str(exc) or type(exc).__name__)
+        if resp.status_code >= 400:
+            return failed(f"HTTP {resp.status_code}", resp.status_code)
+        problem = feed_xml_problem(resp.text)
+        if problem:
+            return failed(problem, resp.status_code)
+        entries = _parse_feed(resp.text, url)
+        if not entries:
+            return failed("feed has no items", resp.status_code)
+        newest = max((_parse_date(str(e.get("published_at") or "")) for e in entries), default=None, key=lambda d: d or datetime.min.replace(tzinfo=timezone.utc))
+        return {
+            "url": url, "ok": True, "status_code": resp.status_code, "latency_ms": elapsed_ms(),
+            "items": len(entries), "newest_utc": newest.isoformat() if newest else None,
+            "feed": entries[0].get("feed") or url, "error": None, "entries": entries,
+        }
+
     def _feeds_for(self, request: DataRequest) -> list[str]:
         group = str((request.extra or {}).get("feed_group") or "").lower()
         asset_class = str((request.extra or {}).get("asset_class") or "").upper()
@@ -376,6 +415,21 @@ def _with_symbol_feeds(base_feeds: list[str], symbol: str) -> list[str]:
         f"https://www.nasdaq.com/feed/rssoutbound?symbol={quote(clean)}",
     ]
     return list(dict.fromkeys([*symbol_feeds, *base_feeds]))
+
+
+_FEED_ROOTS = ("rss", "feed", "rdf")
+
+
+def feed_xml_problem(xml_text: str) -> str | None:
+    """None when the text is a well-formed RSS, Atom or RDF document; otherwise the reason it is not."""
+    try:
+        root = ET.fromstring(str(xml_text or "").encode("utf-8"))
+    except ET.ParseError as exc:
+        return f"not well-formed XML ({exc.msg})"
+    tag = root.tag.rsplit("}", 1)[-1].lower()
+    if tag not in _FEED_ROOTS:
+        return "not an RSS, Atom or RDF feed"
+    return None
 
 
 def _parse_feed(xml_text: str, url: str) -> list[dict[str, Any]]:
