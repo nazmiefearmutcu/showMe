@@ -16,7 +16,9 @@ import {
   removeStep,
   setStepCode,
   setStepParamsText,
+  summarizeRun,
   toggleStep,
+  type PlanRun,
   type PlanStep,
   type PlanStepStatus,
 } from "@/lib/ask-plan";
@@ -27,6 +29,8 @@ export interface ASKPlanCardProps {
   running: boolean;
   onChange: (steps: PlanStep[]) => void;
   onRun: () => void;
+  /** Finished runs of this plan, oldest first. Shown newest first. */
+  runs?: PlanRun[];
 }
 
 type GateState =
@@ -47,12 +51,45 @@ function formatElapsed(ms: number | null): string {
   return ms === null ? "—" : `${Math.round(ms)} ms`;
 }
 
+function formatRunTime(iso: string): string {
+  const when = new Date(iso);
+  return Number.isNaN(when.getTime()) ? "time unknown" : when.toLocaleString();
+}
+
+/** Run history: one line per run with its outcome counts and total time. */
+export function PlanRunHistory({ runs }: { runs: PlanRun[] }) {
+  if (runs.length === 0) {
+    return <p style={hint}>No runs yet. Each run is kept here, and saved with the answer.</p>;
+  }
+  return (
+    <ol style={histList} aria-label="Plan run history" data-testid="ask-plan-history">
+      {[...runs].reverse().map((run, index) => {
+        const counts = summarizeRun(run);
+        return (
+          <li key={`${run.ran_at}-${index}`} style={histRow}>
+            <span style={histWhen}>{formatRunTime(run.ran_at)}</span>
+            <span style={histSummary}>
+              {counts.done} done · {counts.failed} failed · {counts.skipped} skipped
+              {counts.blocked > 0 ? ` · ${counts.blocked} blocked` : ""} ·{" "}
+              {run.elapsed_ms === null ? "time —" : `${Math.round(run.elapsed_ms)} ms`}
+            </span>
+            <span style={histCodes}>
+              {run.steps.map((st) => `${st.code} ${st.status}`).join(" · ") || "no steps"}
+            </span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
 export function ASKPlanCard({
   steps,
   rationale,
   running,
   onChange,
   onRun,
+  runs = [],
 }: ASKPlanCardProps) {
   const [newCode, setNewCode] = useState("");
   const [addError, setAddError] = useState<string | null>(null);
@@ -274,6 +311,13 @@ export function ASKPlanCard({
             {running ? "Running steps…" : "Run steps"}
           </button>
         </div>
+
+        <details style={historyBox} data-testid="ask-plan-history-card">
+          <summary style={historySummary}>Run history · {runs.length} saved</summary>
+          <div style={historyBody}>
+            <PlanRunHistory runs={runs} />
+          </div>
+        </details>
       </div>
     </details>
   );
@@ -404,3 +448,44 @@ const runRow: CSSProperties = {
 };
 
 const runButton: CSSProperties = { padding: "4px 12px", fontSize: 12 };
+
+const histList: CSSProperties = {
+  listStyle: "none",
+  margin: 0,
+  padding: 0,
+  display: "flex",
+  flexDirection: "column",
+  gap: 6,
+};
+
+const histRow: CSSProperties = {
+  display: "flex",
+  flexWrap: "wrap",
+  gap: 4,
+  alignItems: "baseline",
+  fontSize: 11,
+  fontVariantNumeric: "tabular-nums",
+  borderBottom: "1px solid var(--border-subtle)",
+  paddingBottom: 4,
+};
+
+const histWhen: CSSProperties = { color: "var(--text-primary)", minWidth: 150 };
+
+const histSummary: CSSProperties = { color: "var(--text-mute)" };
+
+const histCodes: CSSProperties = {
+  color: "var(--text-mute)",
+  fontFamily: "monospace",
+  width: "100%",
+  wordBreak: "break-word",
+};
+
+const historyBox: CSSProperties = { borderTop: "1px solid var(--border-subtle)", paddingTop: 6 };
+
+const historySummary: CSSProperties = {
+  cursor: "pointer",
+  color: "var(--text-mute)",
+  fontSize: 12,
+};
+
+const historyBody: CSSProperties = { paddingTop: 6 };

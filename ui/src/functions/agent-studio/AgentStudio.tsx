@@ -18,6 +18,7 @@ import {
   useState,
 } from "react";
 import { DataGrid, type DataGridColumn, Empty, Pill, Tabs } from "@/design-system";
+import { WorkflowsView } from "./WorkflowsView";
 import {
   AGENT_MODELS,
   MEMORY_TYPES,
@@ -39,6 +40,7 @@ import {
   listStudioScheduleRuns,
   listStudioSchedules,
   nextRunAt,
+  setStudioScheduleNotify,
   parseFunctionList,
   parseImportText,
   saveStudioAgent,
@@ -65,10 +67,11 @@ function formatStamp(value: string | null): string {
   return Number.isNaN(parsed) ? value : new Date(parsed).toLocaleString();
 }
 
-type StudioView = "agents" | "memory" | "schedules";
+type StudioView = "agents" | "workflows" | "memory" | "schedules";
 
 const VIEWS: Array<{ id: StudioView; label: string }> = [
   { id: "agents", label: "Agents" },
+  { id: "workflows", label: "Workflows" },
   { id: "memory", label: "Memory" },
   { id: "schedules", label: "Schedules" },
 ];
@@ -192,6 +195,7 @@ export function AgentStudio({ hidden }: { hidden: boolean }) {
       {view === "agents" && (
         <AgentsView agents={agents} onChanged={refreshAgents} onNotice={setNotice} />
       )}
+      {view === "workflows" && <WorkflowsView onNotice={setNotice} />}
       {view === "memory" && (
         <MemoryView memory={memory} onChanged={refreshMemory} onNotice={setNotice} />
       )}
@@ -575,7 +579,7 @@ function PlaceholderHint({ instructions }: { instructions: string }) {
     <p className="u-text-mute u-text-11" role="note">
       Placeholders in instructions: {names.join(", ")}.{" "}
       {missing.length > 0
-        ? "Test runs do not fill placeholders; saved workflow runs are not available yet."
+        ? "Test runs do not fill placeholders. Saved workflows (Workflows tab) fill {TICKER}, {WEIGHT} and {PORTFOLIO} per holding."
         : ""}
     </p>
   );
@@ -828,6 +832,15 @@ function SchedulesView({
     }
   };
 
+  const toggleNotify = async (s: StudioSchedule) => {
+    try {
+      await setStudioScheduleNotify(s.id, !s.notify_on_done);
+      await onChanged();
+    } catch (err) {
+      setError(errorText(err));
+    }
+  };
+
   const remove = async (s: StudioSchedule) => {
     try {
       await deleteStudioSchedule(s.id);
@@ -863,6 +876,17 @@ function SchedulesView({
       { key: "answered", header: "answered", width: "80px", numeric: true },
       { key: "failed", header: "failed", width: "72px", numeric: true },
       { key: "summary", header: "summary" },
+      {
+        key: "notified",
+        header: "notice",
+        width: "160px",
+        render: (row) =>
+          row.notified === undefined || row.notified === null
+            ? "—"
+            : row.notified.length > 0
+              ? `sent: ${row.notified.join(", ")}`
+              : "no channel configured",
+      },
     ],
     [],
   );
@@ -985,6 +1009,18 @@ function SchedulesView({
                   next {nextLabel} · last {formatStamp(s.last_run_at)} · runs{" "}
                   {s.run_count}
                 </span>
+                <label className="u-flex u-items-center u-gap-4">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(s.notify_on_done)}
+                    onChange={() => void toggleNotify(s)}
+                    aria-label={`Notify when a run finishes for ${s.agent_name}`}
+                  />
+                  <span>notify on done</span>
+                </label>
+                {s.conversation_id ? (
+                  <span className="u-text-mute u-text-11">saved in ASK history</span>
+                ) : null}
                 <label className="u-flex u-items-center u-gap-4">
                   <input
                     type="checkbox"

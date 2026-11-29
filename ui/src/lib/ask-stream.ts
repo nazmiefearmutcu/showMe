@@ -59,6 +59,8 @@ export interface AskStreamEnvelope {
   elapsed_ms?: number;
   generated_at?: string;
   session_id?: string | null;
+  /** Stored assistant message id when the answer was saved to a conversation. */
+  turn_id?: number | null;
 }
 
 export interface AskStreamFrame {

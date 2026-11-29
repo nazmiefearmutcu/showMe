@@ -261,3 +261,59 @@ describe("AgentStudio — cron schedules", () => {
     expect(list).toHaveTextContent("last never");
   });
 });
+
+describe("AgentStudio — workflows and notify", () => {
+  it("opens the Workflows section from its tab", async () => {
+    vi.spyOn(studio, "listStudioWorkflows").mockResolvedValue([]);
+    vi.spyOn(studio, "listStudioPortfolios").mockResolvedValue([
+      { id: "local", name: "Local book", positions: 0 },
+    ]);
+    render(<AgentStudio hidden={false} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Workflows" }));
+    expect(await screen.findByTestId("workflows-view")).toBeInTheDocument();
+    expect(await screen.findByText("No workflows yet")).toBeInTheDocument();
+  });
+
+  it("switches notify-on-done for a schedule and shows the notice of its last run", async () => {
+    const schedule: studio.StudioSchedule = {
+      id: "s1",
+      agent_id: "a1",
+      agent_name: "Value scout",
+      query: "daily",
+      interval_minutes: 60,
+      enabled: true,
+      created_at: "2026-11-01T00:00:00+00:00",
+      last_run_at: "2026-11-29T09:00:00+00:00",
+      run_count: 1,
+      notify_on_done: false,
+      conversation_id: "c1",
+    };
+    vi.spyOn(studio, "listStudioSchedules").mockResolvedValue([schedule]);
+    const setNotify = vi
+      .spyOn(studio, "setStudioScheduleNotify")
+      .mockResolvedValue({ ...schedule, notify_on_done: true });
+    vi.spyOn(studio, "listStudioScheduleRuns").mockResolvedValue([
+      {
+        id: "r1",
+        schedule_id: "s1",
+        agent_id: "a1",
+        agent_name: "Value scout",
+        status: "ok",
+        answered: 1,
+        failed: 0,
+        summary: "done",
+        started_at: "2026-11-29T09:00:00+00:00",
+        elapsed_ms: 5,
+        notified: [],
+      },
+    ]);
+    render(<AgentStudio hidden={false} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Schedules" }));
+    const list = await screen.findByRole("list", { name: "Schedules" });
+    expect(list).toHaveTextContent("saved in ASK history");
+    fireEvent.click(screen.getByRole("checkbox", { name: "Notify when a run finishes for Value scout" }));
+    await waitFor(() => expect(setNotify).toHaveBeenCalledWith("s1", true));
+    fireEvent.click(screen.getByRole("button", { name: "History" }));
+    expect(await screen.findByText("no channel configured")).toBeInTheDocument();
+  });
+});
