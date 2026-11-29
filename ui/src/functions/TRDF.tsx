@@ -241,7 +241,7 @@ export function TRDFPane({ code }: FunctionPaneProps) {
   const partners = useMemo(() => payload.partners ?? [], [payload.partners]);
   const isOk = status === "ok" && partners.length > 0;
 
-  const year = payload.year ?? yearOverride ?? currentYear - 1;
+  const year = payload.year ?? yearOverride ?? currentYear - 2;
   const reporterLabel = payload.reporter?.iso3 ?? payload.reporter?.name ?? reporter;
   const commodityLabel =
     payload.commodity === "TOTAL" || !payload.commodity

@@ -302,6 +302,10 @@ class ECSTFunction(BaseFunction):
             df = df.copy()
             if "date" not in df.columns:
                 df = df.reset_index()
+                if "date" not in df.columns:
+                    # a fallback provider names its index differently (year,
+                    # period, observation_date): the first column is the date
+                    df = df.rename(columns={df.columns[0]: "date"})
             if df["date"].dtype in ('int64', 'int32', 'float64'):
                 df["date"] = df["date"].astype(int).apply(lambda y: f"{y}-12-31")
             else:
@@ -317,6 +321,10 @@ class ECSTFunction(BaseFunction):
             compare_df = compare_df.copy()
             if "date" not in compare_df.columns:
                 compare_df = compare_df.reset_index()
+                if "date" not in compare_df.columns:
+                    # a fallback provider names its index differently (year,
+                    # period, observation_date): the first column is the date
+                    compare_df = compare_df.rename(columns={compare_df.columns[0]: "date"})
             if compare_df["date"].dtype in ('int64', 'int32', 'float64'):
                 compare_df["date"] = compare_df["date"].astype(int).apply(lambda y: f"{y}-12-31")
             else:

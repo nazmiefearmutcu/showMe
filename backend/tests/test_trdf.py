@@ -225,8 +225,9 @@ def test_chapter_request_is_world_only_and_aggregated(monkeypatch):
     assert chapter_call["flowCode"] == "X,M"
 
 
-def test_default_year_is_the_previous_calendar_year(monkeypatch):
-    expected = datetime.now(UTC).year - 1
+def test_default_year_is_two_years_back(monkeypatch):
+    # Comtrade publishes annual data with a lag of well over a year.
+    expected = datetime.now(UTC).year - 2
     _fake(monkeypatch, FakeComtrade(years={expected: CURRENT_ROWS, expected - 1: PRIOR_ROWS}))
     data = _run(reporter="USA").data
     assert data["status"] == "ok"
@@ -341,3 +342,14 @@ def test_seed_is_discoverable_with_the_trdf_code():
 
     assert trdf.code == "TRDF"
     assert trdf.provider_chain.primary == "un_comtrade"
+
+
+def test_reporter_iso3_prefers_the_current_area_over_a_historical_one():
+    from showme.engine.functions.macro.trdf import _partner_directory
+
+    rows = [
+        {"id": 842, "text": "USA", "PartnerCodeIsoAlpha3": "USA", "entryExpiredDate": None},
+        {"id": 841, "text": "USA and Puerto Rico (...1980)", "PartnerCodeIsoAlpha3": "USA", "entryExpiredDate": "1980-12-31"},
+    ]
+    by_iso3, _names, _iso = _partner_directory(rows)
+    assert by_iso3["USA"] == 842

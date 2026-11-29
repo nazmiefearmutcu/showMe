@@ -108,7 +108,9 @@ def _parse_commodity(value: Any) -> tuple[str | None, str | None]:
 
 def _parse_year(value: Any, ceiling: int) -> tuple[int | None, str | None]:
     if value in (None, ""):
-        return ceiling - 1, None
+        # UN Comtrade publishes annual data with a lag of well over a year, so
+        # the default is two years back (the last year with broad coverage).
+        return ceiling - 2, None
     year = _to_int(str(value).strip())
     if year is None or not (MIN_YEAR <= year <= ceiling):
         return None, f"Year must be between {MIN_YEAR} and {ceiling}, got '{value}'."
@@ -210,7 +212,11 @@ def _partner_directory(rows: list[dict[str, Any]]) -> tuple[dict[str, int], dict
             names[code] = name
         iso3 = str(row.get("PartnerCodeIsoAlpha3") or "").strip().upper()
         if len(iso3) == 3 and iso3.isalpha():
-            by_iso3[iso3] = code
+            # Several historical areas share an ISO3 code (841 "USA and Puerto
+            # Rico (...1980)" vs 842 "USA"): the current, unexpired area wins.
+            expired = bool(str(row.get("entryExpiredDate") or "").strip())
+            if iso3 not in by_iso3 or not expired:
+                by_iso3[iso3] = code
             iso_by_code[code] = iso3
     return by_iso3, names, iso_by_code
 
