@@ -42,7 +42,7 @@ vi.mock("@/viz", async (importOriginal) => {
   };
 });
 
-import { BlockView, liveSnapshot, sourceLabel } from "./BlockView";
+import { BlockView, formatNumber, liveSnapshot, sourceLabel } from "./BlockView";
 import { createDocument, insertBlock, makeBlock, sequentialIds, type Block } from "./model";
 
 const ids = sequentialIds("v");
@@ -397,5 +397,14 @@ describe("contents block", () => {
     expect(screen.getByRole("navigation", { name: "Contents" })).toBeTruthy();
     expect(container.querySelectorAll(".rpt-toc__item")).toHaveLength(2);
     expect(container.querySelector(".rpt-toc__item--3")?.textContent).toBe("Detail");
+  });
+});
+
+describe("review: live numbers never round to zero", () => {
+  it("keeps the significant digits of a sub-unit price", () => {
+    expect(formatNumber(0.00001234)).toBe("0.00001234");
+    expect(formatNumber(0)).toBe("0");
+    expect(formatNumber(1234.56789)).toBe("1,234.5679");
+    expect(formatNumber(Number.NaN)).toBe("—");
   });
 });

@@ -182,13 +182,19 @@ class RPTFunction(BaseFunction):
                             "reason": "id must be the id of a saved report"})
 
         if action == "load":
-            body = load_report(report_id)
-            if body is None:
-                return _result({"status": "empty", "action": "load",
-                                "reason": f"no saved report '{report_id}'"})
-            return _result({"status": "ok", "action": "load", "report": {
-                "id": body["id"], "title": body["title"], "saved_at": body["saved_at"],
-                "document": body["document"]}})
+            try:
+                body = load_report(report_id)
+                if body is None:
+                    return _result({"status": "empty", "action": "load",
+                                    "reason": f"no saved report '{report_id}'"})
+                loaded = {
+                    "id": body["id"], "title": body["title"], "saved_at": body["saved_at"],
+                    "document": body["document"]}
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                # A damaged file is reported as such; it never escapes as an exception.
+                return _result({"status": "error", "action": "load",
+                                "reason": f"saved report '{report_id}' is unreadable ({type(exc).__name__})"})
+            return _result({"status": "ok", "action": "load", "report": loaded})
 
         removed = delete_report(report_id)
         return _result({"status": "ok" if removed else "empty", "action": "delete",

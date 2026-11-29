@@ -526,11 +526,11 @@ function LiveMarket({
   const symbol = block.symbol;
 
   useEffect(() => {
-    if (!symbol) {
-      setQuote(null);
-      setError(null);
-      return;
-    }
+    // A new symbol starts empty: the previous symbol's price must not stay on the
+    // block while the new one loads, or fail to load, under the new title.
+    setQuote(null);
+    setError(null);
+    if (!symbol) return;
     let cancelled = false;
     const run = () => {
       setLoading(true);
@@ -686,8 +686,18 @@ function LiveFundamental({
   );
 }
 
+/**
+ * Display text for a live number. Values from one unit up keep four decimals; smaller
+ * values keep six significant digits, so a sub-cent price shows its real value rather
+ * than rounding to 0.0000.
+ */
 export function formatNumber(value: number): string {
-  return new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 }).format(value);
+  if (!Number.isFinite(value)) return "—";
+  const options: Intl.NumberFormatOptions =
+    Math.abs(value) >= 1 || value === 0
+      ? { maximumFractionDigits: 4 }
+      : { maximumSignificantDigits: 6 };
+  return new Intl.NumberFormat("en-US", options).format(value);
 }
 
 export function formatAsOf(iso: string): string {

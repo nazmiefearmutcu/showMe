@@ -61,16 +61,25 @@ export function numericValue(value: unknown): number | null {
   return null;
 }
 
-/** Epoch milliseconds from an ISO string, a date string or an epoch number (seconds or ms). */
+/** Largest instant a JavaScript Date can hold (ECMA-262). Beyond it toISOString throws. */
+const MAX_EPOCH_MS = 8.64e15;
+
+/**
+ * Epoch milliseconds from an ISO string, a date string or an epoch number (seconds or ms).
+ * Returns null for anything that is not a real, representable instant.
+ */
 export function timeValue(value: unknown): number | null {
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return value < 1e12 ? value * 1000 : value;
+  let ms: number;
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return null;
+    ms = value < 1e12 ? value * 1000 : value;
+  } else if (typeof value === "string" && value.trim() !== "") {
+    ms = Date.parse(value);
+    if (Number.isNaN(ms)) return null;
+  } else {
+    return null;
   }
-  if (typeof value === "string" && value.trim() !== "") {
-    const parsed = Date.parse(value);
-    return Number.isNaN(parsed) ? null : parsed;
-  }
-  return null;
+  return Math.abs(ms) <= MAX_EPOCH_MS ? ms : null;
 }
 
 export interface SeriesExtract {

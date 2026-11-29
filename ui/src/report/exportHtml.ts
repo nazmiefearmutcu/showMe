@@ -226,11 +226,14 @@ export function buildReportHtml(doc: ReportDocument, options: ExportOptions): st
   const snapshots = options.snapshots ?? {};
   const outline = headingsOf(doc);
   const body = doc.blocks.map((b) => blockHtml(b, snapshots[b.id], outline)).join("\n");
+  // Only blocks still in the report contribute to the sources footer, so a deleted
+  // block's stale snapshot never lists a source the report no longer shows.
+  const liveIds = new Set(doc.blocks.map((b) => b.id));
   const sources = Array.from(
     new Set(
-      Object.values(snapshots).map(
-        (s) => `${s.source}${s.asOf ? ` (as of ${s.asOf})` : ""}`,
-      ),
+      Object.entries(snapshots)
+        .filter(([id]) => liveIds.has(id))
+        .map(([, s]) => `${s.source}${s.asOf ? ` (as of ${s.asOf})` : ""}`),
     ),
   );
   const sourceList = sources.length
@@ -256,9 +259,19 @@ ${sourceList}
 `;
 }
 
-/** Escapes a string for use inside a CSS double-quoted string. */
+/**
+ * Escapes a string for a CSS double-quoted string placed inside a <style> element.
+ * Quotes and backslashes take a backslash; line breaks become spaces; angle
+ * brackets and ampersands become hex escapes, so a title such as "</style>" cannot
+ * close the element and inject markup into the exported or printed document.
+ */
 export function cssString(value: string): string {
-  return `"${value.replace(/[\\"\n\r]/g, (ch) => (ch === "\n" || ch === "\r" ? " " : `\\${ch}`))}"`;
+  const body = value.replace(/[\\"\n\r<>&]/g, (ch) => {
+    if (ch === "\n" || ch === "\r") return " ";
+    if (ch === "\\" || ch === '"') return `\\${ch}`;
+    return `\\${ch.charCodeAt(0).toString(16)} `;
+  });
+  return `"${body}"`;
 }
 
 /**

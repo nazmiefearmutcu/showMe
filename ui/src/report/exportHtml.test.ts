@@ -219,3 +219,38 @@ describe("contents block in the export", () => {
     expect(html).toContain("No headings in this report.");
   });
 });
+
+describe("review: user text can never leave its CSS or HTML context", () => {
+  it("escapes angle brackets in a CSS string so a title cannot close the style element", () => {
+    const css = cssString('</style><img src=x onerror="alert(1)">');
+    expect(css).not.toContain("<");
+    expect(css).not.toContain(">");
+    expect(css.startsWith('"')).toBe(true);
+    expect(css.endsWith('"')).toBe(true);
+  });
+
+  it("keeps the print title intact and free of raw markup in the built document", () => {
+    const evil = "</style><script>window.x=1</script>";
+    const html = buildReportHtml(docWith([makeBlock("divider", sequentialIds("z"))], evil), {
+      generatedAt: GEN,
+      print: true,
+    });
+    expect(html).not.toContain("</style><script>");
+    expect(html).not.toContain("<script");
+    const css = printPageCss(evil, GEN);
+    expect(css).not.toContain("</style>");
+    expect(css).not.toContain("<script");
+  });
+
+  it("drops the snapshot of a deleted block from the sources footer", () => {
+    const next = sequentialIds("s");
+    const kept = makeBlock("heading", next);
+    const snapshots: SnapshotMap = {
+      [kept.id]: { source: "QUOTE · live", asOf: null, status: "ok" },
+      gone: { source: "DCF · OLD", asOf: "2026-01-01T00:00:00Z", status: "ok" },
+    };
+    const html = buildReportHtml(docWith([kept]), { generatedAt: GEN, snapshots });
+    expect(html).toContain("QUOTE · live");
+    expect(html).not.toContain("DCF · OLD");
+  });
+});

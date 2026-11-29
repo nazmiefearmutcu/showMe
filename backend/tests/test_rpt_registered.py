@@ -123,3 +123,21 @@ def test_unreadable_files_are_skipped_and_counted(reports_dir):
 
 def test_unknown_action_is_an_input_error(reports_dir):
     assert _run(action="explode")["status"] == "input_error"
+
+
+def test_damaged_saved_file_loads_as_error_not_exception(reports_dir):
+    reports_dir.mkdir(parents=True)
+    (reports_dir / "damaged.json").write_text("{not json", encoding="utf-8")
+    (reports_dir / "no-doc.json").write_text(
+        json.dumps({"id": "no-doc", "title": "x", "saved_at": None}), encoding="utf-8"
+    )
+    broken = _run(action="load", id="damaged")
+    assert broken["status"] == "error"
+    assert "unreadable" in broken["reason"]
+    missing_key = _run(action="load", id="no-doc")
+    assert missing_key["status"] == "error"
+
+
+def test_save_writes_no_temp_file_left_behind(reports_dir):
+    _run(action="save", id="clean", title="C", document=_doc())
+    assert sorted(p.name for p in reports_dir.iterdir()) == ["clean.json"]

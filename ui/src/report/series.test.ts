@@ -119,3 +119,11 @@ describe("pickField and table helpers", () => {
     expect(cellText(12)).toBe("12");
   });
 });
+
+describe("review: timeValue rejects instants a Date cannot hold", () => {
+  it("returns null for epoch numbers beyond the JavaScript Date range", () => {
+    expect(timeValue(9e15)).toBeNull();
+    expect(timeValue(-9e15)).toBeNull();
+    expect(timeValue(8.64e15)).toBe(8.64e15);
+  });
+});

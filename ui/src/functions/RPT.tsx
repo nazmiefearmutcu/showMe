@@ -516,6 +516,8 @@ export function RPTPane({ code }: FunctionPaneProps) {
                   className="rpt-preview"
                   title="Print preview"
                   srcDoc={previewHtml}
+                  // Empty sandbox: the preview runs no script and cannot reach the app origin.
+                  sandbox=""
                 />
               ) : (
                 <div className="rpt-page" aria-label="Report page">
