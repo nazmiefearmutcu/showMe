@@ -77,10 +77,10 @@ def evalrpt() -> FunctionManifest:
             ),
             InputSpec(
                 name="cost_bps",
-                label="Cost per turnover",
+                label="Cost per unit traded",
                 control=ControlKind.NUMBER,
                 required=False,
-                description="Flat cost in basis points per unit of one-way turnover in the risk section.",
+                description="Flat cost in basis points on every unit of notional traded (buys and sells) in the risk section.",
                 min=0,
                 max=500,
                 step=0.5,
@@ -157,7 +157,7 @@ def evalrpt() -> FunctionManifest:
             "Rank IC is the Spearman correlation of the factor with the forward return on each date, averaged over "
             "dates. Quantile spread buckets the cross-section per date and compares the top and bottom buckets. The "
             "risk section holds an equal-weight top bucket, decided at each close and held over the next bar, net of a "
-            "flat cost per unit of turnover; drawdown and historical VaR/CVaR are measured on those daily returns. The "
+            "flat cost per unit of notional traded; drawdown and historical VaR/CVaR are measured on those daily returns. The "
             "holdout check compares IC before and after a date split; the factor is not fitted, so it is a stability "
             "check. Every metric reports its method and sample size n; sections without enough data are listed as skipped."
         ),

@@ -158,7 +158,7 @@ function FormGrid({
       )}
       {num("Quantile buckets", form.quantiles, (v) => patch({ quantiles: v }), 2, 10, 1)}
       {num(
-        "Cost (bps per turnover)",
+        "Cost (bps per unit traded)",
         form.costBps,
         (v) => patch({ costBps: v }),
         0,
@@ -208,6 +208,7 @@ function sectionChart(section: EvalSection, payload: EvalPayload): ReactNode {
           { id: "q", label: "Mean forward return", values: rows.map((r) => r.value) },
         ]}
         height={200}
+        valueFormat={{ multiplier: 100, suffix: "%", decimals: 2 }}
         source={payload.source ?? null}
         asOf={payload.as_of ?? null}
         exportName="evalrpt-quantiles"
@@ -335,7 +336,15 @@ export function EVALRPTPane({ symbol }: FunctionPaneProps) {
 
   let body: ReactNode;
   if (!payload) {
-    body = <Empty title="Loading" body="Building the evaluation report." />;
+    body =
+      state === "error" ? (
+        <Empty
+          title="Could not run the report"
+          body="The request failed, so no values are shown. The status above names the state."
+        />
+      ) : (
+        <Empty title="Loading" body="Building the evaluation report." />
+      );
   } else if (!isEvalComputed(payload.status) && sections.length === 0) {
     body = (
       <>

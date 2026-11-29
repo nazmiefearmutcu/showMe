@@ -203,7 +203,7 @@ def _cover(
         },
         "costs": {
             "cost_bps": cost_bps,
-            "model": "Flat cost in basis points per unit of one-way turnover. No slippage or borrow model.",
+            "model": "Flat cost in basis points on every unit of notional traded (buys and sells). No slippage or borrow model.",
         },
         "sample_size": {
             "symbols": len(symbols),

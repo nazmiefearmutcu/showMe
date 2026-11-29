@@ -9,7 +9,7 @@ Sections:
   ic         mean Spearman rank IC per date, IC IR, 95% interval on the per-date mean
   quantiles  mean forward return per score bucket, and the top-minus-bottom spread
   risk       equal-weight top-bucket portfolio: max drawdown, historical VaR and CVaR
-             at 95%, total return net of a flat cost per unit of turnover
+             at 95%, total return net of a flat cost per unit of notional traded
   oos        holdout tail of the date sequence: IC in-sample versus the tail. The
              factor is fixed (not fitted), so this is a stability check, not a model test.
 """
@@ -210,9 +210,11 @@ def risk_section(scores: pd.DataFrame, close: pd.DataFrame, q: int = 5, cost_bps
     gross: list[float] = []
     net: list[float] = []
     net_dates: list[Any] = []
-    for t in range(2, len(dates)):
+    # Bar t earns the return from t-1 to t on the position decided at t-1. The first decision (bar 0)
+    # is the first holding period, so the loop starts at bar 1 with no earlier position.
+    for t in range(1, len(dates)):
         held = weights[t - 1]
-        prev = weights[t - 2]
+        prev = weights[t - 2] if t >= 2 else {}
         if held:
             valid = [(name, w) for name, w in held.items() if np.isfinite(ret[t, cols[name]])]
             if not valid:
@@ -231,8 +233,11 @@ def risk_section(scores: pd.DataFrame, close: pd.DataFrame, q: int = 5, cost_bps
         return _skip("risk", f"Needs at least {MIN_RETURN_BARS} portfolio return bars; got {n}.")
     net_s = pd.Series(net, index=pd.Index(net_dates))
     gross_s = pd.Series(gross, index=net_s.index)
-    equity = (1.0 + net_s).cumprod()
-    drawdown = equity / equity.cummax() - 1.0
+    # The peak starts at the initial capital of 1.0, so a loss on the first holding period counts.
+    equity_path = np.concatenate(([1.0], np.cumprod(1.0 + net_s.to_numpy(dtype=float))))
+    peak = np.maximum.accumulate(equity_path)
+    equity = pd.Series(equity_path[1:], index=net_s.index)
+    drawdown = pd.Series(equity_path[1:] / peak[1:] - 1.0, index=net_s.index)
     trough = drawdown.idxmin()
     q05 = float(net_s.quantile(0.05))
     tail = net_s[net_s <= q05]
@@ -264,7 +269,8 @@ def risk_section(scores: pd.DataFrame, close: pd.DataFrame, q: int = 5, cost_bps
             ),
             _metric(
                 "total_return_net", "Total return (net of costs)", float(equity.iloc[-1] - 1.0), n,
-                f"Compounded daily net returns; flat cost {cost_bps:g} bps per unit of one-way turnover.",
+                f"Compounded daily net returns; flat cost {cost_bps:g} bps on every unit of notional traded "
+                "(buys and sells both charged).",
             ),
             _metric(
                 "total_return_gross", "Total return (gross)", float((1.0 + gross_s).prod() - 1.0), n,

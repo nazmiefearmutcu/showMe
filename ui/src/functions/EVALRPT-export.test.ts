@@ -68,7 +68,7 @@ describe("EVALRPT export", () => {
     const csv = evalCsv(payload);
     expect(csv).toContain("# source: yfinance");
     expect(csv).toContain("# as_of: 2026-11-29T00:00:00+00:00");
-    expect(csv).toContain("10 bps per unit of turnover");
+    expect(csv).toContain("10 bps per unit of notional traded");
     expect(csv).toContain("section,metric,value,n,method,ci95_low,ci95_high");
   });
 

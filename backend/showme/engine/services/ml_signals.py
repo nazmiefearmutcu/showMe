@@ -178,8 +178,11 @@ def fit_predict(features: pd.DataFrame) -> dict[str, Any]:
             import xgboost as xgb  # type: ignore
             m = xgb.XGBClassifier(n_estimators=200, max_depth=5, learning_rate=0.05,
                                     use_label_encoder=False, eval_metric="logloss")
-            m.fit(X_train, y_train.replace({-1: 0, 0: 0, 1: 1}))
-            # xgboost labels were 0/1 (down/not-up vs up): map to a signed position.
+            # Binary fallbacks train on non-flat labels only: a flat bar is neither up nor down,
+            # so folding it into one class would bias every score in that direction.
+            nz = y_train.to_numpy() != 0
+            m.fit(X_train[nz], (y_train.to_numpy()[nz] > 0).astype(int))
+            # xgboost labels were 0/1 (down vs up): map to a signed position.
             pred_test = np.where(np.asarray(m.predict(X_test), dtype=float) > 0.5, 1, -1)
             pred_latest = np.where(np.asarray(m.predict(X_latest), dtype=float) > 0.5, 1, -1)
             latest_score = _proba_score(m, X_latest)
@@ -191,7 +194,8 @@ def fit_predict(features: pd.DataFrame) -> dict[str, Any]:
         try:
             from sklearn.ensemble import GradientBoostingClassifier  # type: ignore
             m = GradientBoostingClassifier(n_estimators=200, max_depth=3, learning_rate=0.05)
-            m.fit(X_train, y_train.replace({0: 1}))
+            nz = y_train.to_numpy() != 0
+            m.fit(X_train[nz], y_train.to_numpy()[nz])
             pred_test = m.predict(X_test)
             pred_latest = m.predict(X_latest)
             latest_score = _proba_score(m, X_latest)
@@ -209,8 +213,9 @@ def fit_predict(features: pd.DataFrame) -> dict[str, Any]:
         def _standardise(frame: pd.DataFrame) -> np.ndarray:
             return ((frame - mu) / sd).to_numpy(dtype=float)
 
-        Z_train = _standardise(X_train)
-        yt = y_train.replace({-1: 0, 0: 0, 1: 1}).values.astype(float)
+        nz = y_train.to_numpy() != 0
+        Z_train = _standardise(X_train)[nz]
+        yt = (y_train.to_numpy()[nz] > 0).astype(float)
         Zt = np.column_stack([np.ones(len(Z_train)), Z_train])
         try:
             beta, *_ = np.linalg.lstsq(Zt, yt, rcond=None)

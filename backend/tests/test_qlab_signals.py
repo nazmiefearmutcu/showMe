@@ -189,3 +189,27 @@ def test_scored_row_names_its_score_method():
         assert "tanh" in row["score_method"]
     if row["score"] is None:
         assert row["score_method"] is None
+
+
+def test_binary_fallback_backend_trains_without_flat_labels_and_stays_bounded(monkeypatch):
+    import sys
+
+    # Hide the optional tree backends so the NumPy linear-probability fallback runs.
+    for name in ("lightgbm", "xgboost", "sklearn", "sklearn.ensemble"):
+        monkeypatch.setitem(sys.modules, name, None)
+    features = make_features(_ohlcv(seed=3, n=400), horizon=1)
+    report = fit_predict(features)
+    assert report["backend"] == "lstsq_linear_probability"
+    assert report["latest_score"] is not None
+    assert -1.0 <= report["latest_score"] <= 1.0
+    assert report["scored_samples"] <= report["test_samples"]
+
+
+def test_signals_mode_names_invalid_input_for_oversized_universe_or_horizon():
+    too_many = ",".join(f"S{i:02d}" for i in range(16))
+    data = _run(mode="signals", universe=too_many)
+    assert data["status"] == "invalid_input"
+    assert data["rows"] is None
+    data = _run(mode="signals", universe="AAA", signal_horizon=500)
+    assert data["status"] == "invalid_input"
+    assert "signal_horizon" in data["reason"]

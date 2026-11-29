@@ -7,13 +7,14 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import { EVALRPTPane } from "./EVALRPT";
 
 let mockPayload: Record<string, unknown> | undefined;
+let mockState = "ok";
 let lastArgs: Record<string, unknown> = {};
 
 vi.mock("@/lib/useFunction", () => ({
   useFunction: (args: Record<string, unknown>) => {
     lastArgs = args;
     return {
-      state: "ok",
+      state: mockState,
       data: mockPayload === undefined ? undefined : { data: mockPayload },
       error: undefined,
       refetch: () => undefined,
@@ -24,6 +25,7 @@ vi.mock("@/lib/useFunction", () => ({
 afterEach(() => {
   cleanup();
   mockPayload = undefined;
+  mockState = "ok";
   lastArgs = {};
 });
 
@@ -136,5 +138,15 @@ describe("EVALRPTPane", () => {
     const params = lastArgs.params as Record<string, unknown>;
     expect(params.universe).toBe("AAPL");
     expect(params.forward_bars).toBe(5);
+  });
+});
+
+describe("EVALRPTPane request failure", () => {
+  it("says the request failed instead of loading forever when the call errors", () => {
+    mockState = "error";
+    mockPayload = undefined;
+    render(<EVALRPTPane code="EVALRPT" symbol="AAPL" />);
+    expect(screen.getByText("Could not run the report")).toBeTruthy();
+    expect(screen.queryByText("Building the evaluation report.")).toBeNull();
   });
 });

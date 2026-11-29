@@ -757,7 +757,15 @@ export function QLABPane({ symbol }: FunctionPaneProps) {
 
   let body: ReactNode;
   if (!payload) {
-    body = <Empty title="Loading" body="Running the selected tool." />;
+    body =
+      state === "error" ? (
+        <Empty
+          title="Could not run this tool"
+          body="The request failed, so no values are shown. The status above names the state."
+        />
+      ) : (
+        <Empty title="Loading" body="Running the selected tool." />
+      );
   } else if (!computed) {
     body = <Unavailable payload={payload} />;
   } else if (tool === "labels") {

@@ -289,10 +289,13 @@ class QLABFunction(BaseFunction):
         ), sources
 
     async def _run_signals(self, params: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
-        symbols = _symbols(params)
+        try:
+            symbols = _symbols(params)
+            horizon = _int_param(params, "signal_horizon", 1, 1, 60)
+        except ValueError as exc:
+            return _envelope("signals", "invalid_input", reason=str(exc), rows=None), []
         if not symbols:
             return _envelope("signals", "needs_input", reason="Enter a universe of symbols.", rows=None), []
-        horizon = _int_param(params, "signal_horizon", 1, 1, 60)
         interval = str(params.get("interval") or "1d")
         load_params = dict(params)
         load_params.setdefault("days", SIGNAL_LOOKBACK_DAYS)

@@ -145,7 +145,7 @@ export function fmtRange(cover: EvalCover | null | undefined): string {
 export function fmtCosts(cover: EvalCover | null | undefined): string {
   const c = cover?.costs;
   if (!c || typeof c.cost_bps !== "number") return "—";
-  return `${c.cost_bps} bps per unit of turnover`;
+  return `${c.cost_bps} bps per unit of notional traded`;
 }
 
 export function fmtSampleSize(cover: EvalCover | null | undefined): string {

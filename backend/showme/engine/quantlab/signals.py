@@ -35,7 +35,7 @@ _SCORE_METHOD = {
 }
 _LINKS_TEMPLATE = (
     {"code": "MLSIG", "label": "Model detail", "symbol": None},
-    {"code": "QLAB", "label": "Factor IC", "symbol": None, "mode": "factor"},
+    {"code": "QLAB", "label": "Quant lab", "symbol": None, "mode": "factor"},
 )
 
 
@@ -57,10 +57,12 @@ def _latest_weekday(day: date) -> date:
 def is_stale(last_bar: datetime | None, current: datetime, seconds: int | None) -> bool | None:
     """True when the newest bar is older than one bar interval. None when either input is unknown.
 
-    Daily bars are measured in trading days. On a weekday the session may still be forming, so
-    the previous weekday's bar is the oldest that counts as fresh. On a weekend the last session
-    (Friday) is complete, so its bar is required. A Saturday, Sunday or Monday pre-open row with
-    a Friday bar is therefore fresh. Other intervals use elapsed time.
+    Daily bars are measured on a weekday calendar: weekends are skipped, but exchange holidays are
+    not known to this module. On a weekday the session may still be forming, so the previous
+    weekday's bar is the oldest that counts as fresh. On a weekend the last session (Friday) is
+    complete, so its bar is required. A Saturday, Sunday or Monday pre-open row with a Friday bar
+    is therefore fresh. A bar missing for an exchange holiday reads as stale (a known false
+    positive). Other intervals use elapsed time.
     """
     if last_bar is None or seconds is None:
         return None

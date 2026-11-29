@@ -270,3 +270,33 @@ def test_handler_refuses_out_of_range_parameters():
 def test_handler_needs_a_universe():
     data = _run(universe="", expression="close")
     assert data["status"] == "needs_input"
+
+
+# ---------- risk section: first holding period and the drawdown peak ----------
+def _first_bar_loss_panel():
+    idx = pd.bdate_range("2024-01-01", periods=40)
+    path = np.full(40, 90.0)
+    path[0] = 100.0
+    close = pd.DataFrame({"A": path, "B": 100.0, "C": 100.0, "D": 100.0, "E": 100.0}, index=idx)
+    scores = pd.DataFrame({"A": 2.0, "B": 1.0, "C": 0.0, "D": 0.5, "E": 0.25}, index=idx)
+    return scores, close
+
+
+def test_risk_section_counts_a_loss_on_the_first_holding_period():
+    scores, close = _first_bar_loss_panel()
+    section = er.risk_section(scores, close, q=5, cost_bps=0)
+    by_name = {m["name"]: m for m in section["metrics"]}
+    assert by_name["total_return_gross"]["value"] == pytest.approx(-0.10)
+    assert by_name["total_return_net"]["value"] == pytest.approx(-0.10)
+    # The starting capital is the peak, so a -10% first day is a -10% drawdown, not zero.
+    assert by_name["max_drawdown"]["value"] == pytest.approx(-0.10)
+    assert section["series"][0]["drawdown"] == pytest.approx(-0.10)
+
+
+def test_risk_section_charges_cost_on_the_initial_buy():
+    scores, close = _first_bar_loss_panel()
+    section = er.risk_section(scores, close, q=5, cost_bps=100)
+    by_name = {m["name"]: m for m in section["metrics"]}
+    # One unit of notional is bought on the first decision: 100 bps of 1.0 on top of the -10% move.
+    assert by_name["total_return_net"]["value"] == pytest.approx(-0.11)
+    assert "notional traded" in by_name["total_return_net"]["method"]

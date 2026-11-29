@@ -7,13 +7,14 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { QLABPane } from "./QLAB";
 
 let mockPayload: Record<string, unknown> | undefined;
+let mockState = "ok";
 let lastArgs: Record<string, unknown> = {};
 
 vi.mock("@/lib/useFunction", () => ({
   useFunction: (args: Record<string, unknown>) => {
     lastArgs = args;
     return {
-      state: "ok",
+      state: mockState,
       data: mockPayload === undefined ? undefined : { data: mockPayload },
       error: undefined,
       refetch: () => undefined,
@@ -24,6 +25,7 @@ vi.mock("@/lib/useFunction", () => ({
 afterEach(() => {
   cleanup();
   mockPayload = undefined;
+  mockState = "ok";
   lastArgs = {};
 });
 
@@ -265,3 +267,12 @@ describe("QLABPane signals", () => {
   });
 });
 
+describe("QLABPane request failure", () => {
+  it("says the request failed instead of loading forever when the call errors", () => {
+    mockState = "error";
+    mockPayload = undefined;
+    render(<QLABPane code="QLAB" symbol="AAPL" />);
+    expect(screen.getByText("Could not run this tool")).toBeTruthy();
+    expect(screen.queryByText("Running the selected tool.")).toBeNull();
+  });
+});
