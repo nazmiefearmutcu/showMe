@@ -279,3 +279,66 @@ def test_strs4_scenario_magnitudes_input_is_the_scale_factor(monkeypatch):
     ))
     assert res.data["scale"] == pytest.approx(1.5)
     assert _row(res, "HYG")["shock"] == pytest.approx(-0.75)
+
+
+# ── quant06: nine standard scenarios, each sourced and with a horizon ───
+
+NINE_STANDARD = {
+    "GFC_2008", "DOTCOM_2000", "COVID_2020", "RATE_SHOCK_300BP", "STAGFLATION",
+    "RISK_OFF", "EM_CRISIS", "MILD_RECESSION", "STRONG_RALLY",
+}
+
+
+def test_every_standard_scenario_is_present():
+    assert NINE_STANDARD <= set(stress.SCENARIOS), NINE_STANDARD - set(stress.SCENARIOS)
+
+
+def test_every_scenario_carries_a_source_and_a_positive_horizon():
+    for key, sc in stress.SCENARIOS.items():
+        assert sc.source and sc.source.strip(), key
+        assert sc.horizon_days > 0, key
+
+
+def test_list_scenarios_exposes_source_and_horizon():
+    rows = {r["key"]: r for r in stress.list_scenarios()}
+    for key, row in rows.items():
+        assert row["source"], key
+        assert row["horizon_days"] > 0, key
+
+
+def test_strong_rally_is_the_upside_case():
+    rally = stress.SCENARIOS["STRONG_RALLY"]
+    assert rally.asset_class_shocks["EQUITY"] > 0
+    assert all(v > 0 for v in rally.sector_shocks.values()), rally.sector_shocks
+
+
+def test_new_downside_scenarios_are_losses_on_equity():
+    for key in ("DOTCOM_2000", "STAGFLATION", "RISK_OFF", "EM_CRISIS", "MILD_RECESSION"):
+        assert stress.SCENARIOS[key].asset_class_shocks["EQUITY"] < 0, key
+
+
+def test_new_scenarios_all_define_bond_and_equity_rows():
+    # A treasury fund must never fall to the ETF bucket; each scenario needs a BOND row.
+    for key in ("DOTCOM_2000", "STAGFLATION", "RISK_OFF", "EM_CRISIS", "MILD_RECESSION", "STRONG_RALLY"):
+        sc = stress.SCENARIOS[key]
+        assert "BOND" in sc.asset_class_shocks, key
+        assert "EQUITY" in sc.asset_class_shocks, key
+
+
+def test_shock_values_stay_within_a_plausible_band():
+    # Hand-set decimals: a scenario never zeroes or doubles a bucket outright.
+    for key, sc in stress.SCENARIOS.items():
+        for table in (sc.asset_class_shocks, sc.sector_shocks):
+            for bucket, value in table.items():
+                assert -1.0 < value < 1.0, (key, bucket, value)
+
+
+def test_compare_rows_carry_source_horizon_and_shock_table():
+    rows = stress.compare_scenarios([], keys=["DOTCOM_2000", "STRONG_RALLY"])
+    by_key = {r["key"]: r for r in rows}
+    for key in ("DOTCOM_2000", "STRONG_RALLY"):
+        row = by_key[key]
+        assert row["source"] == stress.SCENARIOS[key].source
+        assert row["horizon_days"] == stress.SCENARIOS[key].horizon_days
+        assert row["shocks"]["asset_class"] == stress.SCENARIOS[key].asset_class_shocks
+        assert row["shocks"]["sector"] == stress.SCENARIOS[key].sector_shocks

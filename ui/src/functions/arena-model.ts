@@ -48,12 +48,27 @@ export interface ArenaLeaderRow {
   unrealised_pnl: number | null;
   open_positions: number;
   fees_paid: number;
+  /** Funding paid by the agent (negative when received). Null before the first completed round. */
+  funding_paid: number | null;
   tokens: number;
 }
 
 export interface ArenaEquitySeries {
   agent: string;
   points: { t: number; v: number }[];
+}
+
+/** One symbol's action as the model sent it, validated by the backend. */
+export interface ArenaDecisionAction {
+  action: "hold" | "buy" | "sell";
+  size: number | null;
+  stop: number | null;
+}
+
+export interface ArenaStopExit {
+  symbol: string;
+  fill_price: number | null;
+  fee?: number | null;
 }
 
 export interface ArenaDecision {
@@ -67,6 +82,12 @@ export interface ArenaDecision {
   equity: number | null;
   /** Symbols the model targeted that had no price this round; they were not traded. */
   unpriced_targets?: string[];
+  /** Action form only: per-symbol action as validated. Absent for the legacy targets form. */
+  actions?: Record<string, ArenaDecisionAction>;
+  /** Protective stop levels set this round, by symbol. */
+  stops?: Record<string, number>;
+  /** Stops reached on the new bar this round and closed at the stop level. */
+  stop_exits?: ArenaStopExit[];
   provider?: string;
   model?: string;
 }
@@ -83,6 +104,29 @@ export interface ArenaTrade {
   notional: number;
   fee: number;
   realised_pnl_net: number | null;
+  /** "rebalance" for a trade toward a target, "stop" for a protective exit at the stop level. */
+  reason?: "rebalance" | "stop";
+}
+
+export interface ArenaFundingGap {
+  from_ms: number;
+  to_ms: number;
+  reasons: Record<string, string>;
+}
+
+export interface ArenaFundingRound {
+  status: "ok" | "gap" | "not_configured" | "not_started" | "no_perpetual_positions";
+  reason?: string;
+  symbols?: string[];
+  events_charged?: number;
+  missing?: Record<string, string>;
+}
+
+export interface ArenaFunding {
+  source: string;
+  last_round: ArenaFundingRound | null;
+  gaps: ArenaFundingGap[];
+  gap_count: number;
 }
 
 export interface ArenaKeyStatus {
@@ -120,6 +164,7 @@ export interface ArenaPayload {
   round_in_progress?: boolean;
   last_round?: ArenaLastRound;
   keys?: Record<string, ArenaKeyStatus>;
+  funding?: ArenaFunding;
   config?: ArenaConfig;
   leaderboard: ArenaLeaderRow[];
   equity: ArenaEquitySeries[];
@@ -155,6 +200,8 @@ export const ARENA_DEFINITIONS: Record<string, string> = {
     "Share of reducing or closing fills with a net profit. Opening fills are not counted. The count is in brackets.",
   unrealised: "Mark-to-market profit on open positions against their average entry price.",
   fees: "Sum of fees charged on paper fills.",
+  funding:
+    "Perpetual funding paid by the agent over the intervals whose funding history was read. Positive means paid, negative received. An interval whose history could not be read is not charged and is listed as a gap.",
   tokens: "Input plus output tokens reported by the model provider.",
 };
 
@@ -192,6 +239,48 @@ export function fmtSigned(value: number | null | undefined, digits = 2): string 
   if (value > 0) return `+${body}`;
   if (value < 0) return `-${body}`;
   return body;
+}
+
+/** Action form: "BTC-USD buy 0.50 stop 60000, ETH-USD hold". Empty when the reply used the targets form. */
+export function fmtActions(actions: Record<string, ArenaDecisionAction> | undefined): string {
+  return Object.entries(actions ?? {})
+    .map(([sym, a]) => {
+      if (a.action === "hold") return `${sym} hold`;
+      const stop = a.stop === null || a.stop === undefined ? "" : ` stop ${fmtArena(a.stop, 2)}`;
+      return `${sym} ${a.action} ${fmtArena(a.size, 2)}${stop}`;
+    })
+    .join(", ");
+}
+
+/** One line on what funding did this round and what was left out. Null when there is nothing to say. */
+export function fundingNote(funding: ArenaFunding | undefined): string | null {
+  if (!funding) return null;
+  const parts: string[] = [];
+  const last = funding.last_round;
+  if (last?.status === "ok") {
+    const n = last.events_charged ?? 0;
+    parts.push(
+      n > 0
+        ? `Funding charged on ${n} event${n === 1 ? "" : "s"} this round.`
+        : "No funding event fell in the interval since the last round.",
+    );
+  } else if (last?.status === "gap") {
+    parts.push(
+      `Funding history unavailable this round; that interval is not charged (${last.reason ?? "see gaps"}).`,
+    );
+  } else if (last?.status === "not_configured") {
+    parts.push(
+      last.reason
+        ? `No funding source is configured: ${last.reason}.`
+        : "No funding source is configured.",
+    );
+  }
+  if (funding.gap_count > 0) {
+    parts.push(
+      `${funding.gap_count} interval${funding.gap_count === 1 ? "" : "s"} not charged because funding history was unavailable.`,
+    );
+  }
+  return parts.length === 0 ? null : `${parts.join(" ")} Source: ${funding.source}.`;
 }
 
 export function fmtTargets(targets: Record<string, number> | undefined): string {

@@ -82,6 +82,12 @@ def strs() -> FunctionManifest:
                     "USD_STRENGTH",
                     "OIL_SPIKE",
                     "CRYPTO_WINTER",
+                    "DOTCOM_2000",
+                    "STAGFLATION",
+                    "RISK_OFF",
+                    "EM_CRISIS",
+                    "MILD_RECESSION",
+                    "STRONG_RALLY",
                 ],
             ),
             InputSpec(

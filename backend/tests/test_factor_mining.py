@@ -22,7 +22,7 @@ from showme.engine.services import factor_mining as fm
 # ------------------------------------------------------------------ fixtures
 
 
-def _growth_panel(n_dates: int = 420, n_names: int = 6) -> pd.DataFrame:
+def _growth_panel(n_dates: int = 520, n_names: int = 6) -> pd.DataFrame:
     """Each name grows at its own constant rate, so its rank is the same every date (after day 0)."""
     dates = pd.bdate_range(end=datetime(2026, 10, 30, tzinfo=timezone.utc).date(), periods=n_dates)
     t = np.arange(n_dates, dtype=float)
@@ -31,6 +31,22 @@ def _growth_panel(n_dates: int = 420, n_names: int = 6) -> pd.DataFrame:
         k = 0.002 + 0.0007 * i
         cols[f"S{i}"] = 100.0 * (1.0 + k) ** t
     return pd.DataFrame(cols, index=dates)
+
+
+def _momentum_panel(n_dates: int = 520, n_names: int = 12, seed: int = 7) -> pd.DataFrame:
+    """Daily returns that persist (AR(1), phi 0.6): trailing returns carry real forward-return information.
+
+    Each name has its own independent innovations, so a per-date cross-section is a fair test of a signal
+    and a date shuffle destroys its timing link.
+    """
+    rng = np.random.default_rng(seed)
+    dates = pd.bdate_range("2022-01-03", periods=n_dates)
+    eps = rng.normal(0.0, 0.01, size=(n_dates, n_names))
+    ret = np.zeros_like(eps)
+    for t in range(1, n_dates):
+        ret[t] = 0.6 * ret[t - 1] + eps[t]
+    close = 100.0 * np.exp(np.cumsum(ret, axis=0))
+    return pd.DataFrame(close, index=dates, columns=[f"S{i}" for i in range(n_names)])
 
 
 class _BarsAdapter:
@@ -169,13 +185,13 @@ def _run(panel_close: pd.DataFrame, llm, *, n=5, top_k=2, horizon=21):
     ))
 
 
-def test_mining_loop_screens_parses_evaluates_and_retests_out_of_sample():
-    close = _growth_panel()
+def test_mining_loop_screens_parses_evaluates_and_gates_out_of_sample():
+    close = _momentum_panel()
     calls: list = []
     llm = _stub(
         expressions=[
-            "rank(close)",
-            "rank(-close)",
+            "rank(returns)",
+            "rank(-returns)",
             "close +",
             "rank(volume)",
             "ts_mean(returns, 3)",
@@ -188,46 +204,114 @@ def test_mining_loop_screens_parses_evaluates_and_retests_out_of_sample():
     assert len(calls) == 1  # one proposal request
     assert out["llm"] == {"model": "stub:model", "tokens_in": 123, "tokens_out": 45}
 
-    rows = out["candidates"]
-    assert [r["expression"] for r in rows] == [
-        "rank(close)", "rank(-close)", "close +", "rank(volume)", "ts_mean(returns, 3)",
-    ]
-    # Parse status is explicit: the malformed one is invalid and was never evaluated.
-    assert rows[2]["parse_status"] == "invalid" and rows[2]["train"] is None
-    assert rows[2]["parse_error"]
-    # A parsed candidate that needs a missing field reports the field, with no numbers.
-    assert rows[3]["parse_status"] == "ok" and "volume" in rows[3]["eval_error"]
-    assert rows[3]["train"] is None and rows[3]["test"] is None
+    # Accepted candidates are the only ones in the main list; the rest sit in `rejected` with the gate named.
+    accepted = {r["expression"]: r for r in out["candidates"]}
+    rejected = {r["expression"]: r for r in out["rejected"]}
+    assert {"rank(returns)", "rank(-returns)"} <= set(accepted)
+    assert set(accepted) | set(rejected) == {
+        "rank(returns)", "rank(-returns)", "close +", "rank(volume)", "ts_mean(returns, 3)",
+    }
+    assert rejected["close +"]["parse_status"] == "invalid" and rejected["close +"]["train"] is None
+    assert rejected["close +"]["failed_gates"] == ["parse"] and rejected["close +"]["parse_error"]
+    assert rejected["rank(volume)"]["failed_gates"] == ["evaluation"]
+    assert "volume" in rejected["rank(volume)"]["eval_error"]
+    assert rejected["rank(volume)"]["train"] is None
 
-    scored = [r for r in rows if r["train"] is not None]
-    assert len(scored) == 3
-    for row in scored:
-        assert row["test"] is not None
+    for row in accepted.values():
+        assert row["failed_gates"] == []
         assert row["decay"] == pytest.approx(row["test"]["ic"]["mean"] - row["train"]["ic"]["mean"])
+        assert {g["name"] for g in row["gates"]} == {
+            "sample_size", "null_baseline", "fold_consistency", "train_oos_sign",
+        }
+        assert all(g["passed"] for g in row["gates"])
 
-    # Planted structure: rank(close) ranks names the way their forward return does; rank(-close) is the opposite.
-    by_expr = {r["expression"]: r for r in rows}
-    assert by_expr["rank(close)"]["train"]["ic"]["mean"] > 0.5
-    assert by_expr["rank(-close)"]["train"]["ic"]["mean"] < -0.5
+    # Planted structure: trailing returns predict the forward return; the negated signal predicts the opposite.
+    assert accepted["rank(returns)"]["test"]["ic"]["mean"] > 0.0
+    assert accepted["rank(-returns)"]["test"]["ic"]["mean"] < 0.0
 
-    # Selection uses train |IC| only, and takes the top two of the scored candidates.
-    ranked = sorted(scored, key=lambda r: -abs(r["train"]["ic"]["mean"]))
+    # Selection uses train |IC| only, over the accepted candidates, top two.
+    ranked = sorted(accepted.values(), key=lambda r: -abs(r["train"]["ic"]["mean"]))
     assert out["selected"] == [ranked[0]["expression"], ranked[1]["expression"]]
-    assert sum(1 for r in rows if r["selected"]) == 2
-    assert {r["expression"] for r in rows if r["selected"]} == set(out["selected"])
+    assert {r["expression"] for r in out["candidates"] if r["selected"]} == set(out["selected"])
 
     windows = out["windows"]
-    assert windows["embargo_days"] == 21
-    assert windows["train_end"] < windows["test_start"]
+    assert windows["scheme"] == "purged_walk_forward"
+    assert windows["folds"] == 4 and windows["embargo_days"] == 21 and windows["purge_days"] == 21
+    assert len(windows["folds_detail"]) == 4
+    for detail in windows["folds_detail"]:
+        assert detail["purged_days"] == (0 if detail["fold"] == 1 else 21)
+        assert detail["embargoed_days"] == (0 if detail["fold"] == 4 else 21)
+        assert detail["test_start"] <= detail["test_end"]
+
+
+def test_a_signal_with_no_timing_information_fails_the_null_gate():
+    """A 200-day-lagged return is independent of the next 21 days: it must not clear the null baseline."""
+    close = _momentum_panel()
+    out = _run(close, _stub(expressions=["rank(delay(returns, 200))"]), n=1, top_k=1)
+    assert out["candidates"] == []
+    assert out["status"] == "no_candidate_passed"
+    (row,) = out["rejected"]
+    assert row["failed_gates"], row
+    assert "null_baseline" in row["failed_gates"] or "train_oos_sign" in row["failed_gates"]
+    null_gate = next(g for g in row["gates"] if g["name"] == "null_baseline")
+    assert null_gate["threshold"] is not None and null_gate["value"] is not None
+
+
+def test_null_gate_threshold_is_the_95th_percentile_of_shuffled_draws():
+    close = _momentum_panel()
+    out = _run(close, _stub(expressions=["rank(returns)"]), n=1, top_k=1)
+    (row,) = out["candidates"]
+    gate = next(g for g in row["gates"] if g["name"] == "null_baseline")
+    assert gate["passed"] is True
+    assert gate["value"] > gate["threshold"] > 0.0
+    assert out["null_baseline"]["quantile"] == 0.95
+    assert out["null_baseline"]["draws_used"] >= fm.MIN_NULL_DRAWS
+
+
+def test_leakage_tripwire_holds_for_every_fold_of_the_walk_forward():
+    from showme.engine.services.purged_kfold import assert_no_leakage, purged_kfold_splits
+
+    index = pd.bdate_range("2022-01-03", periods=520)
+    folds, why = fm.purged_walk_forward(index, 21, 4)
+    assert why is None and folds is not None and len(folds) == 4
+    for fold in folds:
+        # No training date may fall in the held-out block, the 21 dates before it, or the 21 after it.
+        pos = index.get_indexer(fold.train)
+        test_pos = index.get_indexer(fold.test)
+        assert not set(pos) & set(test_pos)
+        lo, hi = test_pos[0], test_pos[-1]
+        assert not any(lo - 21 <= p <= hi + 21 for p in pos)
+    raw = purged_kfold_splits(len(index), 4, purge_len=21, embargo_pct=21 / len(index))
+    assert_no_leakage(raw, n=len(index))
+
+
+def test_leakage_tripwire_fails_when_a_training_bar_sits_in_the_purge():
+    from showme.engine.services.purged_kfold import LeakageError, assert_no_leakage, purged_kfold_splits
+
+    raw = purged_kfold_splits(200, 4, purge_len=10, embargo_pct=0.05)
+    bad = list(raw)
+    tampered = type(raw[1])(
+        fold=raw[1].fold, test_lo=raw[1].test_lo, test_hi=raw[1].test_hi,
+        train_idx=np.union1d(raw[1].train_idx, [raw[1].test_lo - 1]),
+        purged=raw[1].purged, embargoed=raw[1].embargoed,
+    )
+    bad[1] = tampered
+    with pytest.raises(LeakageError):
+        assert_no_leakage(bad, n=200)
 
 
 def test_selection_never_uses_the_test_window():
-    """Two candidates tied on test IC are ranked by train IC alone."""
-    close = _growth_panel()
-    out = _run(close, _stub(expressions=["rank(close)", "rank(-close)"]), n=2, top_k=1)
-    scored = [r for r in out["candidates"] if r["train"] is not None]
-    best_train = max(scored, key=lambda r: abs(r["train"]["ic"]["mean"]))
+    """Two accepted candidates are ranked by train IC alone, never by held-out IC."""
+    close = _momentum_panel()
+    out = _run(close, _stub(expressions=["rank(returns)", "rank(-returns)"]), n=2, top_k=1)
+    assert out["candidates"], out
+    best_train = max(out["candidates"], key=lambda r: abs(r["train"]["ic"]["mean"]))
     assert out["selected"] == [best_train["expression"]]
+
+
+def test_short_walk_forward_history_is_reported_not_scored():
+    folds, why = fm.purged_walk_forward(pd.bdate_range("2024-01-01", periods=100), 21, 4)
+    assert folds is None and why
 
 
 def test_model_failure_is_a_reported_state():
@@ -244,10 +328,10 @@ def test_unparseable_model_reply_is_a_reported_state():
 
 
 def test_all_candidates_invalid_is_no_valid_candidates():
-    out = _run(_growth_panel(), _stub(expressions=["close +", "os.system('x')"]), n=2)
+    out = _run(_momentum_panel(), _stub(expressions=["close +", "os.system('x')"]), n=2)
     assert out["status"] == "no_valid_candidates"
-    assert out["selected"] == []
-    assert all(r["train"] is None for r in out["candidates"])
+    assert out["selected"] == [] and out["candidates"] == []
+    assert all(r["train"] is None for r in out["rejected"])
 
 
 def test_short_history_skips_the_model_entirely():
@@ -317,17 +401,17 @@ def test_facm_without_a_configured_llm_sends_nothing(monkeypatch):
 def test_facm_runs_the_loop_with_a_configured_stub_and_labels_results_modeled(monkeypatch):
     from showme.engine.functions.portfolio.factm import FactorMiningFunction
 
-    close = _growth_panel(n_names=6)
+    close = _momentum_panel(n_names=12)
     adapter = _BarsAdapter(_bars_for(close))
     calls: list = []
     stub = _stub(
-        expressions=["rank(close)", "rank(-close)", "close +", "ts_mean(returns, 5)", "rank(volume)"],
+        expressions=["rank(returns)", "rank(-returns)", "close +", "ts_mean(returns, 5)", "rank(volume)"],
         calls=calls,
     )
     monkeypatch.setattr(FactorMiningFunction, "resolve_target", staticmethod(lambda: (_fake_target(), None)))
     monkeypatch.setattr(FactorMiningFunction, "make_call", staticmethod(lambda target: stub))
 
-    result = _run_facm(adapter, universe=list(close.columns), candidates=5, top_k=2)
+    result = _run_facm(adapter, universe=list(close.columns), candidates=5, top_k=2, confirm_cost=True)
     data = result.data
     assert data["status"] == "ok"
     assert data["data_mode"] == "modeled"
@@ -346,13 +430,13 @@ def test_facm_runs_the_loop_with_a_configured_stub_and_labels_results_modeled(mo
 def test_facm_reports_a_model_error_without_crashing(monkeypatch):
     from showme.engine.functions.portfolio.factm import FactorMiningFunction
 
-    close = _growth_panel(n_names=6)
+    close = _momentum_panel(n_names=12)
     adapter = _BarsAdapter(_bars_for(close))
     stub = _stub(raise_exc=RuntimeError("openai returned HTTP 401"))
     monkeypatch.setattr(FactorMiningFunction, "resolve_target", staticmethod(lambda: (_fake_target(), None)))
     monkeypatch.setattr(FactorMiningFunction, "make_call", staticmethod(lambda target: stub))
 
-    result = _run_facm(adapter, universe=list(close.columns))
+    result = _run_facm(adapter, universe=list(close.columns), confirm_cost=True)
     assert result.data["status"] == "llm_error"
     assert "HTTP 401" in result.data["reason"]
     assert result.data["data_mode"] == "unavailable"

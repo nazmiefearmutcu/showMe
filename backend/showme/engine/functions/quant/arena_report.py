@@ -76,6 +76,8 @@ def leaderboard(state: ArenaState, key_ok: Mapping[str, bool] | None = None) -> 
                 "unrealised_pnl": book.unrealised_pnl() if has_metrics else None,
                 "open_positions": len(book.positions_view()),
                 "fees_paid": round(book.fees_paid, 4),
+                # Funding is charged only on intervals whose history was read; None before the first round.
+                "funding_paid": round(book.funding_paid, 4) if has_metrics else None,
                 "tokens": book.tokens,
             }
         )

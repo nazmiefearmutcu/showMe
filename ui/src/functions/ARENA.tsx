@@ -26,6 +26,7 @@ import {
 import type { DataGridColumn } from "@/design-system";
 import { Segmented, TimeSeriesChart, downloadCsv } from "@/viz";
 import { runFunction } from "@/lib/functions";
+import { formatMissing } from "@/lib/format";
 import { useFunction } from "@/lib/useFunction";
 import { LoadStatePill, FunctionControlGroup } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
@@ -42,9 +43,11 @@ import {
   defaultDraft,
   equityCsvRows,
   equitySeriesToTs,
+  fmtActions,
   fmtArena,
   fmtSigned,
   fmtTargets,
+  fundingNote,
   parseSymbols,
   reportDownload,
   statusLabel,
@@ -230,6 +233,19 @@ function leaderColumns(): DataGridColumn<ArenaLeaderRow>[] {
       ),
     },
     {
+      key: "funding_paid",
+      header: (
+        <Metric label="Funding" title={ARENA_DEFINITIONS.funding}>
+          Funding
+        </Metric>
+      ),
+      numeric: true,
+      align: "right",
+      render: (r) => (
+        <span style={{ fontVariantNumeric: "tabular-nums" }}>{fmtArena(r.funding_paid, 4)}</span>
+      ),
+    },
+    {
       key: "open_positions",
       header: "Open",
       numeric: true,
@@ -287,9 +303,18 @@ function decisionColumns(): DataGridColumn<ArenaDecision>[] {
     },
     {
       key: "targets",
-      header: "Targets (weight of equity)",
+      header: "Actions (size of equity)",
       render: (d) => (
-        <span style={{ fontVariantNumeric: "tabular-nums" }}>{fmtTargets(d.targets)}</span>
+        <span style={{ fontVariantNumeric: "tabular-nums" }}>
+          {d.actions && Object.keys(d.actions).length > 0
+            ? fmtActions(d.actions)
+            : fmtTargets(d.targets)}
+          {d.stops && Object.keys(d.stops).length > 0 && (
+            <span style={{ display: "block", color: "var(--text-mute)", fontSize: 12 }}>
+              Stops set: {Object.entries(d.stops).map(([s, p]) => `${s} at ${fmtArena(p, 2)}`).join(", ")}
+            </span>
+          )}
+        </span>
       ),
     },
     {
@@ -298,6 +323,11 @@ function decisionColumns(): DataGridColumn<ArenaDecision>[] {
       render: (d) => (
         <span style={{ whiteSpace: "normal" }}>
           {d.status === "ok" ? d.rationale || "No rationale given." : (d.reason ?? "—")}
+          {d.stop_exits && d.stop_exits.length > 0 && (
+            <span style={{ display: "block", color: "var(--warn)", fontSize: 12 }}>
+              Stop exit: {d.stop_exits.map((x) => `${x.symbol} at ${fmtArena(x.fill_price, 2)}`).join(", ")}
+            </span>
+          )}
           {d.unpriced_targets && d.unpriced_targets.length > 0 && (
             <span style={{ display: "block", color: "var(--warn)", fontSize: 12 }}>
               Not traded, no price this round: {d.unpriced_targets.join(", ")}
@@ -362,6 +392,12 @@ function tradeColumns(): DataGridColumn<ArenaTrade>[] {
       render: (t) => (
         <span style={{ fontVariantNumeric: "tabular-nums" }}>{fmtArena(t.fee, 4)}</span>
       ),
+    },
+    {
+      key: "reason",
+      header: "Reason",
+      render: (t) =>
+        t.reason === "stop" ? "Stop exit" : t.reason === "rebalance" ? "Rebalance" : formatMissing,
     },
     {
       key: "realised_pnl_net",
@@ -734,6 +770,11 @@ export function ARENAPane({ code }: FunctionPaneProps) {
             ariaLabel="Alpha Arena leaderboard"
             empty={<span>No agents configured.</span>}
           />
+          {fundingNote(payload.funding) && (
+            <p role="note" style={{ margin: "10px 0 0", color: "var(--text-mute)", fontSize: 12 }}>
+              {fundingNote(payload.funding)}
+            </p>
+          )}
           {payload.skipped.length > 0 && (
             <ul
               style={{

@@ -29,6 +29,7 @@ from showme.engine.core.instrument import AssetClass, Instrument
 
 from . import arena_llm as llm_mod
 from . import arena_report as report
+from showme.engine.services import funding_history
 from .arena_engine import (
     ArenaState,
     ArenaStore,
@@ -52,9 +53,14 @@ class _Runtime:
     clock: Callable[[], int] | None = None
     fetcher: Callable[..., Any] | None = None
     llm: Callable[..., Any] | None = None
+    funding_fetcher: Callable[..., Any] | None = None
 
 
 RUNTIME = _Runtime()
+
+
+FUNDING_SOURCE = "Binance USDT perpetual funding history (public, keyless); perpetual symbols only"
+FUNDING_GAPS_SHOWN = 20
 
 
 def _now_ms() -> int:
@@ -185,6 +191,7 @@ class ARENAFunction(BaseFunction):
         now = _now_ms()
         fetcher = RUNTIME.fetcher or _make_yfinance_fetcher(getattr(self.deps, "yfinance", None))
         llm = RUNTIME.llm or _default_llm
+        funding = RUNTIME.funding_fetcher or funding_history.make_binance_funding_fetcher()
         warnings: list[str] = []
 
         if action == "configure":
@@ -228,11 +235,11 @@ class ARENAFunction(BaseFunction):
                 state = ArenaState.fresh(state.config, now)
                 store.save(state)
             elif action == "force_round":
-                await run_round(state, now_ms=now, fetcher=fetcher, llm=llm)
+                await run_round(state, now_ms=now, fetcher=fetcher, llm=llm, funding_fetcher=funding)
                 store.save(state)
             else:  # view or report: run a due round, otherwise just read
                 if not state.paused and state.next_round_ms is not None and now >= state.next_round_ms:
-                    await run_round(state, now_ms=now, fetcher=fetcher, llm=llm)
+                    await run_round(state, now_ms=now, fetcher=fetcher, llm=llm, funding_fetcher=funding)
                     store.save(state)
 
         return await self._respond(
@@ -290,6 +297,12 @@ class ARENAFunction(BaseFunction):
             "round_seconds": cfg.round_seconds,
             "next_round_at": _iso_ms(state.next_round_ms) if not state.paused else None,
             "last_round": {k: v for k, v in last.items() if k != "agents"},
+            "funding": {
+                "source": FUNDING_SOURCE,
+                "last_round": last.get("funding"),
+                "gaps": list(state.funding_gaps[-FUNDING_GAPS_SHOWN:]),
+                "gap_count": len(state.funding_gaps),
+            },
             "last_round_agents": last.get("agents", []),
             "config": cfg.to_public(),
             "keys": keys,
