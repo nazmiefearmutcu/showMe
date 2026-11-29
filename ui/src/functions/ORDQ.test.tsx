@@ -490,3 +490,77 @@ describe("ORDQ pane — event log", () => {
     expect(screen.getByText("limits_changed")).toBeTruthy();
   });
 });
+
+describe("ORDQ pane — review fixes", () => {
+  it("reports a broker that declines a cancel instead of saying the cancel was sent", async () => {
+    installRoutes([
+      CREDS_ROUTE,
+      {
+        match: (p, init) => init?.method === "DELETE" && p.startsWith("/api/broker/orders/"),
+        reply: () => ({ broker: "paper", ok: false }),
+      },
+      ORDERS_ROUTE,
+    ]);
+    render(<ORDQPane code="ORDQ" />);
+    fireEvent.click(screen.getByRole("tab", { name: /Working orders/ }));
+    const table = await screen.findByRole("table", { name: "Working orders" });
+    await waitFor(() => expect(within(table).getByText("MSFT")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Cancel MSFT on paper" }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Confirm cancel" }));
+    });
+    expect(await screen.findByText(/did not confirm the cancel of MSFT/)).toBeTruthy();
+    expect(screen.queryByText(/Cancel accepted/)).toBeNull();
+  });
+
+  it("shows an unreadable event log as a named state, never as an empty list", () => {
+    setSnapshot(payload({ events: null }));
+    render(<ORDQPane code="ORDQ" />);
+    fireEvent.click(screen.getByRole("tab", { name: /Event log/ }));
+    expect(screen.getByText(/The safety event log cannot be read/)).toBeTruthy();
+    expect(screen.queryByText("No safety events")).toBeNull();
+  });
+
+  it("names live accounts that could not be listed on the working-orders tab", async () => {
+    fetchSpy.mockImplementation(async (path: string) => {
+      if (path === "/api/exchange/credentials") throw new Error("vault locked");
+      return { broker: "paper", rows: [] };
+    });
+    render(<ORDQPane code="ORDQ" />);
+    fireEvent.click(screen.getByRole("tab", { name: /Working orders/ }));
+    expect(await screen.findByText(/Live accounts could not be listed/)).toBeTruthy();
+    expect(screen.getByText(/vault locked/)).toBeTruthy();
+  });
+
+  it("prints a very small price in plain decimals, never in exponent notation", async () => {
+    installRoutes([
+      CREDS_ROUTE,
+      {
+        match: (p) => p.startsWith("/api/broker/orders?"),
+        reply: (p) =>
+          p.includes("name=paper")
+            ? {
+                broker: "paper",
+                rows: [
+                  {
+                    order_id: "o-3",
+                    symbol: "PEPE",
+                    side: "buy",
+                    quantity: 1000000,
+                    price: 0.00000012,
+                    type: "limit",
+                    status: "open",
+                  },
+                ],
+              }
+            : { broker: "alpaca:c2", rows: [] },
+      },
+    ]);
+    render(<ORDQPane code="ORDQ" />);
+    fireEvent.click(screen.getByRole("tab", { name: /Working orders/ }));
+    const table = await screen.findByRole("table", { name: "Working orders" });
+    await waitFor(() => expect(within(table).getByText("PEPE")).toBeTruthy());
+    expect(within(table).getByText("0.00000012")).toBeTruthy();
+    expect(within(table).queryByText(/e-/)).toBeNull();
+  });
+});

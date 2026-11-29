@@ -62,6 +62,51 @@ def _sweep(rows: list[dict[str, Any]], now: datetime) -> bool:
     return changed
 
 
+_DUPLICATE_KEYS = (
+    "broker", "origin", "symbol", "side", "quantity", "order_type",
+    "time_in_force", "limit_price", "stop_price", "notes",
+)
+
+
+def enqueue_or_existing(
+    *,
+    broker: str,
+    origin: str,
+    symbol: str,
+    side: str,
+    quantity: float,
+    order_type: str,
+    time_in_force: str,
+    limit_price: float | None,
+    stop_price: float | None,
+    notes: str,
+    reference_price: float | None,
+    expiry_seconds: int,
+) -> tuple[dict[str, Any], bool]:
+    """Queue one order, or return the identical pending item already waiting.
+
+    A bot re-raises the same entry on every bar while its signal holds. Without
+    this check each bar adds another pending copy and one approval per copy
+    would place the order again. Returns ``(item, created)``.
+    """
+    now = _now()
+    candidate = {
+        "broker": broker, "origin": origin, "symbol": symbol.upper(), "side": side,
+        "quantity": float(quantity), "order_type": order_type, "time_in_force": time_in_force,
+        "limit_price": limit_price, "stop_price": stop_price, "notes": notes,
+    }
+    with LOCK:
+        rows = _load()
+        _sweep(rows, now)
+        for row in rows:
+            if row["status"] == "pending" and all(row.get(k) == candidate[k] for k in _DUPLICATE_KEYS):
+                return row, False
+        item = _new_item(now, expiry_seconds, reference_price, candidate)
+        rows.append(item)
+        _save(rows[-1000:])
+    return item, True
+
+
 def enqueue(
     *,
     broker: str,
@@ -77,21 +122,22 @@ def enqueue(
     reference_price: float | None,
     expiry_seconds: int,
 ) -> dict[str, Any]:
-    now = _now()
-    item = {
+    item, _created = enqueue_or_existing(
+        broker=broker, origin=origin, symbol=symbol, side=side, quantity=quantity,
+        order_type=order_type, time_in_force=time_in_force, limit_price=limit_price,
+        stop_price=stop_price, notes=notes, reference_price=reference_price,
+        expiry_seconds=expiry_seconds,
+    )
+    return item
+
+
+def _new_item(now: datetime, expiry_seconds: int, reference_price: float | None,
+              fields: dict[str, Any]) -> dict[str, Any]:
+    return {
         "id": uuid.uuid4().hex,
         "created_at": now.isoformat(),
         "expires_at": (now + timedelta(seconds=expiry_seconds)).isoformat(),
-        "broker": broker,
-        "origin": origin,
-        "symbol": symbol.upper(),
-        "side": side,
-        "quantity": float(quantity),
-        "order_type": order_type,
-        "time_in_force": time_in_force,
-        "limit_price": limit_price,
-        "stop_price": stop_price,
-        "notes": notes,
+        **fields,
         "reference_price": reference_price,
         "reference_at": now.isoformat(),
         "status": "pending",
@@ -100,12 +146,6 @@ def enqueue(
         "claimed_at": None,
         "order_id": None,
     }
-    with LOCK:
-        rows = _load()
-        _sweep(rows, now)
-        rows.append(item)
-        _save(rows[-1000:])
-    return item
 
 
 def list_items(status: str | None = None) -> list[dict[str, Any]]:

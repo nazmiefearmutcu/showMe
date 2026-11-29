@@ -183,8 +183,10 @@ function formatQty(n: number | null): string {
 }
 
 function formatPrice(n: number | null): string {
-  if (n == null) return formatMissing;
-  return n >= 1 ? n.toFixed(2) : n.toPrecision(4);
+  if (n == null || !Number.isFinite(n)) return formatMissing;
+  if (n >= 1) return n.toFixed(2);
+  // toPrecision switches to exponent notation below 1e-6; keep tiny prices readable.
+  return n >= 1e-4 ? n.toPrecision(4) : n.toFixed(8).replace(/0+$/, "");
 }
 
 /** Reads the open orders of each named account. A failed account is named, never shown as empty. */
@@ -365,14 +367,18 @@ export function ORDQPane({ code }: FunctionPaneProps) {
     setBusy(true);
     setActionError(null);
     try {
-      await sidecarFetch(
+      const body = await sidecarFetch<{ ok?: boolean }>(
         `/api/broker/orders/${encodeURIComponent(order.order_id)}?name=${encodeURIComponent(order.broker)}`,
         { method: "DELETE" },
       );
-      setActionNote(
-        `Cancel sent for ${order.symbol ?? order.order_id} on ${order.broker}.`,
-      );
       setCancelKey(null);
+      if (body.ok === false) {
+        setActionError(
+          `${order.broker} did not confirm the cancel of ${order.symbol ?? order.order_id}. It may already be filled; the list below shows what is still open.`,
+        );
+      } else {
+        setActionNote(`Cancel accepted by ${order.broker} for ${order.symbol ?? order.order_id}.`);
+      }
       setWorking(await fetchAccountOrders(accounts.map((x) => x.name)));
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
@@ -804,6 +810,11 @@ export function ORDQPane({ code }: FunctionPaneProps) {
                   latency is the broker call only (sent to acknowledged), kept in memory
                   since this app started. A dash means no sample.
                 </p>
+                {credsError && (
+                  <p className="ordq-note ordq-note--error" role="alert">
+                    Live accounts could not be listed, so their open orders are not shown: {credsError}
+                  </p>
+                )}
                 {workingErrors.length > 0 && (
                   <ul className="ordq-errors" aria-label="Accounts that could not be read">
                     {workingErrors.map((a) => (
@@ -860,9 +871,10 @@ export function ORDQPane({ code }: FunctionPaneProps) {
             {tab === "kill" && (
               <section aria-label="Kill switch" className="ordq-section">
                 <p className="ordq-muted ordq-lede">
-                  Stops enabled bots, rejects the queue, cancels every open order and, if
-                  you choose, flattens live positions with market orders. Paper accounts are
-                  never flattened. Each step is reported per account.
+                  Stops every enabled bot on all accounts, rejects the pending queue and cancels
+                  open orders on the accounts you select and, if you choose, flattens their
+                  live positions with market orders. Paper accounts are never flattened. Each
+                  step is reported per account.
                 </p>
                 <fieldset className="ordq-fieldset" aria-label="Accounts to act on">
                   <legend>Accounts</legend>
@@ -900,7 +912,7 @@ export function ORDQPane({ code }: FunctionPaneProps) {
                       checked={stopBots}
                       onChange={(e) => setStopBots(e.target.checked)}
                     />
-                    <span>Stop enabled bots</span>
+                    <span>Stop every enabled bot (all accounts)</span>
                   </label>
                   <label className="ordq-check">
                     <input
@@ -1002,19 +1014,25 @@ export function ORDQPane({ code }: FunctionPaneProps) {
 
             {tab === "events" && (
               <section aria-label="Safety event log" className="ordq-section">
-                <DataGrid<SafetyEvent>
-                  columns={eventColumns}
-                  rows={events}
-                  rowKey={(r, i) => `${r.ts}|${r.kind}|${i}`}
-                  ariaLabel="Safety events"
-                  density="compact"
-                  empty={
-                    <Empty
-                      title="No safety events"
-                      body="Risk rejections, queue decisions and kill switch runs are logged here."
-                    />
-                  }
-                />
+                {payload != null && payload.events == null ? (
+                  <p className="ordq-note ordq-note--error" role="alert">
+                    The safety event log cannot be read. See the sources in the footer.
+                  </p>
+                ) : (
+                  <DataGrid<SafetyEvent>
+                    columns={eventColumns}
+                    rows={events}
+                    rowKey={(r, i) => `${r.ts}|${r.kind}|${i}`}
+                    ariaLabel="Safety events"
+                    density="compact"
+                    empty={
+                      <Empty
+                        title="No safety events"
+                        body="Risk rejections, queue decisions and kill switch runs are logged here."
+                      />
+                    }
+                  />
+                )}
               </section>
             )}
           </>

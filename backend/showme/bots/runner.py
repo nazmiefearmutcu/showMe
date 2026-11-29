@@ -45,7 +45,7 @@ from typing import Any
 from showme.bots.ohlcv import BotRunnerError, bar_close_time, fetch_ohlcv
 from showme.bots.record import BotRecord, ClosedTrade, SignalEntry
 from showme.bots.store import BotStore, UnknownBot
-from showme.trading_safety.guard import guarded_submit
+from showme.trading_safety.guard import OrderQueued, guarded_submit
 from showme.strategies.sizing import (
     Side,
     SizingKind,
@@ -1018,6 +1018,10 @@ class BotRunner:
                     action = "placed"
             else:
                 action = "placed"
+        except OrderQueued as queued:
+            # Held for human approval: nothing was sent, so no position exists yet.
+            action = "skipped"
+            error = f"queued for approval (id={queued.item.get('id')})"
         except Exception as exc:  # noqa: BLE001
             action = "skipped"
             error = f"submit failed: {str(exc) or type(exc).__name__}"

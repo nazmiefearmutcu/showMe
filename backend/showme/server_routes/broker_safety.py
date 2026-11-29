@@ -100,7 +100,11 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                 raise HTTPException(status_code=409,
                                     detail="no reference price was captured when queued; reject and resubmit")
             drift_pct = abs(current - reference) / reference * 100.0
-            tolerance = load_limits().approval_price_tolerance_pct
+            try:
+                tolerance = load_limits().approval_price_tolerance_pct
+            except SafetyStoreCorrupt as exc:
+                raise HTTPException(status_code=503,
+                                    detail=f"risk limits unreadable; approval refused (fail closed): {exc}") from exc
             if drift_pct > tolerance:
                 raise HTTPException(
                     status_code=409,

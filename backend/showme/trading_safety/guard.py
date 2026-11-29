@@ -16,6 +16,7 @@ different entry point. Approval re-enters here with ``queue_allowed=False``.
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime
 from typing import Any
 
@@ -25,6 +26,7 @@ from .latency import TRACKER, Stopwatch
 from .limits import RiskLimits, load_limits
 from .store import SafetyStoreCorrupt, read_json, write_json
 
+LOG = logging.getLogger("showme.trading_safety.guard")
 ORIGINS = ("manual", "bot", "agent", "workflow")
 AUTOMATED_ORIGINS = ("bot", "agent", "workflow")
 BASELINE_FILE = "daily_baseline.json"
@@ -32,9 +34,18 @@ QUOTE_TIMEOUT_S = 5.0
 
 
 class OrderQueued(Exception):
-    def __init__(self, item: dict[str, Any]) -> None:
+    def __init__(self, item: dict[str, Any], *, created: bool = True) -> None:
         super().__init__(f"order queued for approval: {item['id']}")
         self.item = item
+        self.created = created
+
+
+def _record_safely(kind: str, **fields: Any) -> None:
+    """Write a safety event without ever raising into the order path."""
+    try:
+        events.record_event(kind, **fields)
+    except Exception:  # noqa: BLE001 - the event log is best effort after the decision
+        LOG.exception("could not record safety event %s", kind)
 
 
 def normalize_origin(value: str | None) -> str:
@@ -137,7 +148,7 @@ async def guarded_submit(
     try:
         limits = load_limits()
     except SafetyStoreCorrupt as exc:
-        events.record_event("risk_rejected", broker=broker_name, symbol=sym, rule="limits_unreadable")
+        _record_safely("risk_rejected", broker=broker_name, symbol=sym, rule="limits_unreadable")
         _outcome("rejected")
         raise RiskRejected("limits_unreadable", f"risk limits cannot be read ({exc}); orders are blocked") from exc
 
@@ -162,22 +173,23 @@ async def guarded_submit(
             held, equity, baseline = await _gate_inputs(broker, sym, limits)
             evaluate(limits, intent, held=held, equity=equity, baseline_equity=baseline)
     except RiskRejected as exc:
-        events.record_event("risk_rejected", broker=broker_name, symbol=sym, origin=origin,
+        _record_safely("risk_rejected", broker=broker_name, symbol=sym, origin=origin,
                             rule=exc.rule, reason=exc.reason)
         _outcome("rejected")
         raise
     watch.mark("risk_checked")
 
     if queue_allowed and not reduce_only and origin in AUTOMATED_ORIGINS and limits.queue_automated_orders:
-        item = approval_queue.enqueue(
+        item, created = approval_queue.enqueue_or_existing(
             broker=broker_name, origin=origin, symbol=sym, side=side_text,
             quantity=float(quantity), order_type=type_text, time_in_force=_text(time_in_force),
             limit_price=limit_price, stop_price=stop_price, notes=notes,
             reference_price=intent.price, expiry_seconds=limits.queue_expiry_seconds,
         )
-        events.record_event("queued", broker=broker_name, symbol=sym, origin=origin, queue_id=item["id"])
+        if created:
+            _record_safely("queued", broker=broker_name, symbol=sym, origin=origin, queue_id=item["id"])
         _outcome("queued")
-        raise OrderQueued(item)
+        raise OrderQueued(item, created=created)
 
     watch.mark("sent")
     try:
@@ -195,9 +207,11 @@ async def guarded_submit(
         _outcome("failed")
         raise
     watch.mark("acknowledged")
+    # The broker has accepted the order. Bookkeeping must not turn that into an
+    # error: a raised exception here would make a caller retry a live order.
     _outcome("submitted", order_id=str(getattr(order, "id", "") or "") or None)
-    events.record_event("submitted", broker=broker_name, symbol=sym, origin=origin, side=side_text,
-                        quantity=float(quantity), order_id=getattr(order, "id", None))
+    _record_safely("submitted", broker=broker_name, symbol=sym, origin=origin, side=side_text,
+                   quantity=float(quantity), order_id=getattr(order, "id", None))
     return order
 
 

@@ -533,3 +533,98 @@ def test_limits_route_rejects_bad_payload(client):
     assert client.put("/api/trading/risk-limits", json={"max_daily_loss": -1}).status_code == 422
     got = client.get("/api/trading/risk-limits").json()
     assert got["limits"]["max_order_notional"] is None
+
+
+# ── review fixes: duplicate queue rows, post-submit bookkeeping, bot queued reason ──
+
+
+def test_identical_pending_bot_order_is_queued_once():
+    save_limits(_limits(max_order_notional=10_000, queue_automated_orders=True))
+    broker = FakeBroker()
+    kwargs: dict[str, Any] = dict(origin="bot", symbol="BTC", side="buy", quantity=1,
+                                  order_type="limit", limit_price=100, notes="bot:b1")
+    with pytest.raises(OrderQueued) as first:
+        _run(guarded_submit(broker, **kwargs))
+    with pytest.raises(OrderQueued) as second:
+        _run(guarded_submit(broker, **kwargs))
+    assert first.value.created is True
+    assert second.value.created is False
+    assert second.value.item["id"] == first.value.item["id"]
+    assert len(approval_queue.list_items()) == 1
+    assert broker.submits == []
+
+
+def test_a_different_quantity_is_a_separate_queue_item():
+    save_limits(_limits(max_order_notional=10_000, queue_automated_orders=True))
+    broker = FakeBroker()
+    base: dict[str, Any] = dict(origin="bot", symbol="BTC", side="buy",
+                                order_type="limit", limit_price=100, notes="bot:b1")
+    with pytest.raises(OrderQueued):
+        _run(guarded_submit(broker, quantity=1, **base))
+    with pytest.raises(OrderQueued) as other:
+        _run(guarded_submit(broker, quantity=2, **base))
+    assert other.value.created is True
+    assert len(approval_queue.list_items()) == 2
+
+
+def test_a_decided_item_does_not_block_a_new_identical_order():
+    first, created_first = approval_queue.enqueue_or_existing(
+        broker="fakeexch", origin="bot", symbol="BTC", side="buy", quantity=1.0,
+        order_type="limit", time_in_force="day", limit_price=100.0, stop_price=None,
+        notes="bot:1", reference_price=100.0, expiry_seconds=300,
+    )
+    assert created_first is True
+    approval_queue.reject_pending(first["id"], "not now")
+    again, created = approval_queue.enqueue_or_existing(
+        broker="fakeexch", origin="bot", symbol="BTC", side="buy", quantity=1.0,
+        order_type="limit", time_in_force="day", limit_price=100.0, stop_price=None,
+        notes="bot:1", reference_price=100.0, expiry_seconds=300,
+    )
+    assert created is True
+    assert again["id"] != first["id"]
+
+
+def test_event_log_failure_after_a_placed_order_does_not_fail_the_order(monkeypatch):
+    def _boom(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(events, "record_event", _boom)
+    broker = FakeBroker()
+    order = _run(guarded_submit(broker, origin="manual", symbol="BTC", side="buy", quantity=1,
+                                order_type="limit", limit_price=100))
+    assert order.id == "o1"
+    assert len(broker.submits) == 1
+    assert TRACKER.recent(broker="fakeexch")[0]["outcome"] == "submitted"
+
+
+def test_bot_order_held_for_approval_is_reported_as_queued_not_as_a_failure():
+    from types import SimpleNamespace
+
+    from showme.bots.runner import BotRunner
+
+    async def _dispatch(**_kwargs: Any) -> Any:
+        raise OrderQueued({"id": "q1"})
+
+    fake_runner = SimpleNamespace(_dispatch_live_order=_dispatch)
+    action, order_id, error, filled, avg = _run(BotRunner._submit_live_and_audit(
+        fake_runner, bot_id="b1", broker=None, spec=None, rec=None, event=None, df=None,
+    ))
+    assert action == "skipped"
+    assert order_id is None
+    assert error == "queued for approval (id=q1)"
+
+
+def test_approval_refuses_when_the_limits_file_is_unreadable(client):
+    from showme.trading_safety.store import safety_dir
+
+    client.put("/api/trading/risk-limits", json={"queue_automated_orders": True})
+    queued = client.post("/api/broker/orders", json={
+        "broker": "fakeexch", "symbol": "BTC", "side": "buy", "quantity": 1,
+        "order_type": "market", "origin": "workflow", "confirmation_token": "fakeexch",
+    }).json()["queued"]
+    (safety_dir() / "risk_limits.json").write_text("{not json", encoding="utf-8")
+    r = client.post(f"/api/trading/queue/{queued['id']}/approve", json={"confirmation_token": "fakeexch"})
+    assert r.status_code == 503
+    assert "fail closed" in r.json()["detail"]
+    assert client.fakes["fakeexch"].submits == []
+    assert client.get("/api/trading/queue?status=pending").json()["count"] == 1
