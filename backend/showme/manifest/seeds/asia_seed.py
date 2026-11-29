@@ -101,8 +101,8 @@ def asia() -> FunctionManifest:
                 label="Basket",
                 control=ControlKind.SELECT,
                 required=False,
-                description="Regional basket for the baskets view.",
-                options=["india", "china_adr", "japan", "korea", "hong_kong", "us_megacaps"],
+                description="Regional basket for the baskets view; all quotes every basket, catalog lists members without quotes.",
+                options=["india", "china_adr", "japan", "korea", "hong_kong", "us_megacaps", "all", "catalog"],
             ),
             InputSpec(
                 name="endpoint",
