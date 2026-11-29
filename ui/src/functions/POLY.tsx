@@ -36,6 +36,7 @@ import { useUtcStamp } from "@/lib/useUtcStamp";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
+import { POLYMarketDetail } from "./POLY-detail";
 import type { FunctionPaneProps } from "./registry-types";
 
 // ── Real backend payload shape (engine/functions/misc/poly.py + seed) ────
@@ -137,6 +138,8 @@ export function POLYPane({ code }: FunctionPaneProps) {
   // every keystroke.
   const [topicDraft, setTopicDraft] = useState("");
   const [topic, setTopic] = useState("");
+  // Market (slug) whose detail panel is open below the list; null = closed.
+  const [detailId, setDetailId] = useState<string | null>(null);
   // Bundle D / PERF-04. Visibility-aware poll.
   const tick = useVisibilityTick(REFRESH_MS);
 
@@ -484,7 +487,12 @@ export function POLYPane({ code }: FunctionPaneProps) {
               {view === "cards" ? (
                 <div style={cardGridStyle}>
                   {markets.map((m) => (
-                    <MarketCard key={`${m.id}-${m.question}`} market={m} />
+                    <MarketCard
+                      key={`${m.id}-${m.question}`}
+                      market={m}
+                      onDetails={setDetailId}
+                      selected={m.id === detailId}
+                    />
                   ))}
                 </div>
               ) : (
@@ -493,9 +501,19 @@ export function POLYPane({ code }: FunctionPaneProps) {
                   rows={markets}
                   rowKey={(m) => `${m.id}-${m.question}`}
                   density="compact"
+                  onRowClick={(m) => setDetailId(m.id)}
                   onRowDoubleClick={(m) => openMarket(m.url)}
                 />
               )}
+
+              {detailId ? (
+                <POLYMarketDetail
+                  key={detailId}
+                  slug={detailId}
+                  question={markets.find((m) => m.id === detailId)?.question}
+                  onClose={() => setDetailId(null)}
+                />
+              ) : null}
 
               {payload.methodology ? (
                 <section style={methodPanel}>
@@ -529,38 +547,71 @@ export function POLYPane({ code }: FunctionPaneProps) {
 }
 
 // ── card ──────────────────────────────────────────────────────────────
-function MarketCard({ market }: { market: PolyMarket }) {
+function MarketCard({
+  market,
+  onDetails,
+  selected = false,
+}: {
+  market: PolyMarket;
+  onDetails?: (slug: string) => void;
+  selected?: boolean;
+}) {
   const days = daysLeft(market.endDate);
   const yes = outcomeProb(market, "yes");
   const no = outcomeProb(market, "no");
   return (
-    <button
-      type="button"
-      onClick={() => openMarket(market.url)}
-      disabled={!market.url}
-      title={market.url ? "Open market" : undefined}
-      style={{ ...cardStyle, cursor: market.url ? "pointer" : "default" }}
-    >
-      <div style={cardTopStyle}>
-        <span style={questionStyle}>{market.question}</span>
-        {market.category ? (
-          <Pill tone="accent" variant="soft" withDot={false}>
-            {market.category}
-          </Pill>
-        ) : null}
-      </div>
+    <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+      <button
+        type="button"
+        onClick={() => openMarket(market.url)}
+        disabled={!market.url}
+        title={market.url ? "Open market" : undefined}
+        style={{
+          ...cardStyle,
+          cursor: market.url ? "pointer" : "default",
+          borderColor: selected ? "var(--accent)" : undefined,
+        }}
+      >
+        <div style={cardTopStyle}>
+          <span style={questionStyle}>{market.question}</span>
+          {market.category ? (
+            <Pill tone="accent" variant="soft" withDot={false}>
+              {market.category}
+            </Pill>
+          ) : null}
+        </div>
 
-      <OddsBar label="YES" value={yes} tone="var(--positive)" />
-      <OddsBar label="NO" value={no} tone="var(--negative)" />
+        <OddsBar label="YES" value={yes} tone="var(--positive)" />
+        <OddsBar label="NO" value={no} tone="var(--negative)" />
 
-      <div style={metaRowStyle}>
-        <span>Liq {fmtUsd(market.liquidity)}</span>
-        <span>
-          {fmtDate(market.endDate)}
-          {days != null && days >= 0 ? ` · ${days}d` : ""}
-        </span>
-      </div>
-    </button>
+        <div style={metaRowStyle}>
+          <span>Liq {fmtUsd(market.liquidity)}</span>
+          <span>
+            {fmtDate(market.endDate)}
+            {days != null && days >= 0 ? ` · ${days}d` : ""}
+          </span>
+        </div>
+      </button>
+      {onDetails ? (
+        <button
+          type="button"
+          onClick={() => onDetails(market.id)}
+          aria-pressed={selected}
+          style={{
+            alignSelf: "flex-start",
+            padding: "2px 8px",
+            border: "1px solid var(--border-subtle)",
+            borderRadius: "var(--radius-sm)",
+            background: selected ? "var(--surface-3)" : "transparent",
+            color: "var(--text-secondary)",
+            cursor: "pointer",
+            fontSize: "var(--font-size-2xs)",
+          }}
+        >
+          {selected ? "Detail open" : "View detail"}
+        </button>
+      ) : null}
+    </div>
   );
 }
 
