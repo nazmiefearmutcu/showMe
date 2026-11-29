@@ -159,6 +159,12 @@ def track(conn: sqlite3.Connection, mmsi: int, *, limit: int = 500) -> list[dict
     return [dict(r) for r in reversed(rows)]
 
 
+def newest_position_ts(conn: sqlite3.Connection) -> str | None:
+    """Timestamp of the newest stored position across all vessels; None when the store is empty."""
+    row = conn.execute("SELECT MAX(ts) AS ts FROM positions").fetchone()
+    return row["ts"] if row and row["ts"] else None
+
+
 def first_recorded_ts(conn: sqlite3.Connection, mmsi: int) -> str | None:
     row = conn.execute("SELECT MIN(ts) AS ts FROM positions WHERE mmsi = ?", (int(mmsi),)).fetchone()
     return row["ts"] if row and row["ts"] else None

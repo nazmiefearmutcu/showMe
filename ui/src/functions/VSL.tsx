@@ -47,6 +47,19 @@ import {
   vesselLabel,
   vesselMarkers,
 } from "./vsl-model";
+import {
+  type CircleInput,
+  circleToBbox,
+  destinationPortLabel,
+  firstVesselOfRoute,
+  formatCacheAge,
+  formatStoreWindow,
+  joinBbox,
+  portKey,
+  routeMapMarkers,
+  routeProgressLabel,
+  splitBbox,
+} from "./vsl-area";
 
 interface Submitted {
   imo: string;
@@ -131,6 +144,9 @@ export function VSLPane({ code }: FunctionPaneProps) {
   const [applied, setApplied] = useState<Submitted>(EMPTY_SUBMITTED);
   const [formError, setFormError] = useState<string | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
+  const [selectedPort, setSelectedPort] = useState<string | null>(null);
+  const [circle, setCircle] = useState<CircleInput>({ lat: "", lon: "", radiusKm: "" });
+  const [circleProblem, setCircleProblem] = useState<string | null>(null);
 
   const params = buildVslParams(view, applied);
   const { state, data, error } = useFunction<VslPayload>({ code, params });
@@ -141,6 +157,8 @@ export function VSLPane({ code }: FunctionPaneProps) {
   const ports: VslPort[] = payload?.ports ?? [];
   const points: VslTrackPoint[] = payload?.points ?? [];
   const notice = statusNotice(payload, view);
+  const selectedPortRow = ports.find((p) => portKey(p) === selectedPort) ?? null;
+  const areaFields = splitBbox(draft.bbox);
   const markers =
     view === "ports"
       ? ports.map((p, i) => ({
@@ -149,8 +167,13 @@ export function VSLPane({ code }: FunctionPaneProps) {
           lon: p.lon,
           label: p.name ?? "Place",
           category: p.class ?? "place",
-          detail: [p.display_name ?? "", "Geocoded by OpenStreetMap"].filter(Boolean),
+          detail: [
+            p.display_name ?? "",
+            p.locode ? `UN/LOCODE ${p.locode}` : "Geocoded by OpenStreetMap",
+          ].filter(Boolean),
         }))
+      : view === "routes"
+        ? routeMapMarkers(vessels, routes)
       : view === "track"
         ? points.map((p) => ({
             id: `pt-${p.ts}`,
@@ -257,7 +280,7 @@ export function VSLPane({ code }: FunctionPaneProps) {
     {
       key: "destination",
       header: "Destination (self-reported)",
-      width: "40%",
+      width: "26%",
       sortable: true,
       sortValue: (r) => r.destination,
       render: (r) => r.destination,
@@ -265,7 +288,7 @@ export function VSLPane({ code }: FunctionPaneProps) {
     {
       key: "vessels",
       header: "Vessels",
-      width: "15%",
+      width: "9%",
       align: "right",
       sortable: true,
       sortValue: (r) => r.vessels,
@@ -274,7 +297,7 @@ export function VSLPane({ code }: FunctionPaneProps) {
     {
       key: "moving",
       header: "Moving",
-      width: "15%",
+      width: "9%",
       align: "right",
       sortable: true,
       sortValue: (r) => r.moving,
@@ -283,18 +306,49 @@ export function VSLPane({ code }: FunctionPaneProps) {
     {
       key: "avg",
       header: "Avg speed",
-      width: "15%",
+      width: "12%",
       align: "right",
       sortable: true,
       sortValue: (r) => r.avg_speed_kn ?? -1,
       render: (r) => formatKn(r.avg_speed_kn),
     },
     {
+      key: "port",
+      header: "Destination port",
+      width: "20%",
+      sortable: true,
+      sortValue: (r) => r.destination_port?.name ?? "",
+      render: (r) => destinationPortLabel(r),
+    },
+    {
       key: "progress",
       header: "Progress",
-      width: "15%",
+      width: "12%",
       align: "right",
-      render: () => "—",
+      render: (r) => routeProgressLabel(r),
+    },
+    {
+      key: "show",
+      header: "Map",
+      width: "12%",
+      align: "right",
+      render: (r) => {
+        const v = firstVesselOfRoute(vessels, r);
+        return v ? (
+          <button
+            type="button"
+            className="btn vsl-row-action"
+            aria-label={`Show a vessel bound for ${r.destination} on the map`}
+            onClick={() => {
+              setSelected(v.mmsi);
+            }}
+          >
+            Show on map
+          </button>
+        ) : (
+          "—"
+        );
+      },
     },
   ];
   const portColumns: DataGridColumn<VslPort>[] = [
@@ -366,9 +420,19 @@ export function VSLPane({ code }: FunctionPaneProps) {
   const sourceLine =
     (payload?.sources ?? []).map((s) => `${s.id}: ${s.status}`).join(" · ") ||
     "AISStream, local store";
-  const showMap = view !== "routes";
   const mapTitle =
-    view === "ports" ? "Places" : view === "track" ? "Recorded track" : "Vessel positions";
+    view === "ports"
+      ? "Places"
+      : view === "track"
+        ? "Recorded track"
+        : view === "routes"
+          ? "Vessels and destination ports"
+          : "Vessel positions";
+  const portFromCatalogue = ports.some((p) => p.locode);
+  const areaExtra =
+    view === "area"
+      ? ` · store window ${formatStoreWindow(payload?.store_window)} · cache age ${formatCacheAge(payload?.cache?.age_min)}`
+      : "";
   const showLoading = state === "loading" && !payload;
 
   return (
@@ -377,7 +441,7 @@ export function VSLPane({ code }: FunctionPaneProps) {
         <PaneHeader
           code={code}
           title="Maritime"
-          subtitle={`${VSL_VIEW_LABELS[view]} · as of ${formatAsOf(asOf)} · ${sourceLine}`}
+          subtitle={`${VSL_VIEW_LABELS[view]} · as of ${formatAsOf(asOf)}${areaExtra} · ${sourceLine}`}
           trailing={
             <FunctionControlGroup>
               <LoadStatePill state={state} status={payload?.status ?? null} />
@@ -425,6 +489,27 @@ export function VSLPane({ code }: FunctionPaneProps) {
                 </label>
               </>
             )}
+            {view === "area" && (
+              <div className="vsl-bbox-corners" role="group" aria-label="Bounding box corners">
+                {(["Lat min", "Lon min", "Lat max", "Lon max"] as const).map((label, i) => (
+                  <label className="vsl-field" key={label}>
+                    <span>{label}</span>
+                    <input
+                      type="number"
+                      step="any"
+                      inputMode="decimal"
+                      value={areaFields[i]}
+                      aria-label={label}
+                      onChange={(e) => {
+                        const next = [...areaFields];
+                        next[i] = e.target.value;
+                        setDraft({ ...draft, bbox: joinBbox(next) });
+                      }}
+                    />
+                  </label>
+                ))}
+              </div>
+            )}
             {(view === "area" || view === "fleet") && (
               <label className="vsl-field vsl-field--wide">
                 <span>
@@ -437,6 +522,68 @@ export function VSLPane({ code }: FunctionPaneProps) {
                   aria-label="Bounding box"
                 />
               </label>
+            )}
+            {view === "area" && (
+              <details className="vsl-circle">
+                <summary>Use a circle instead</summary>
+                <div className="vsl-circle__fields">
+                  <label className="vsl-field">
+                    <span>Centre lat</span>
+                    <input
+                      type="number"
+                      step="any"
+                      value={circle.lat}
+                      aria-label="Circle centre latitude"
+                      onChange={(e) => setCircle({ ...circle, lat: e.target.value })}
+                    />
+                  </label>
+                  <label className="vsl-field">
+                    <span>Centre lon</span>
+                    <input
+                      type="number"
+                      step="any"
+                      value={circle.lon}
+                      aria-label="Circle centre longitude"
+                      onChange={(e) => setCircle({ ...circle, lon: e.target.value })}
+                    />
+                  </label>
+                  <label className="vsl-field">
+                    <span>Radius (km)</span>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={circle.radiusKm}
+                      aria-label="Circle radius in km"
+                      onChange={(e) => setCircle({ ...circle, radiusKm: e.target.value })}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      const result = circleToBbox(circle);
+                      if (result.bbox === null) {
+                        setCircleProblem(result.problem);
+                        return;
+                      }
+                      setCircleProblem(null);
+                      setDraft({ ...draft, bbox: result.bbox });
+                    }}
+                  >
+                    Use circle as box
+                  </button>
+                </div>
+                {circleProblem && (
+                  <div className="vsl-notice vsl-notice--warn" role="alert">
+                    {circleProblem}
+                  </div>
+                )}
+                <p className="vsl-note">
+                  The box that contains the circle is searched, so vessels just outside the circle can be
+                  included.
+                </p>
+              </details>
             )}
             {view === "track" && (
               <label className="vsl-field">
@@ -506,7 +653,7 @@ export function VSLPane({ code }: FunctionPaneProps) {
             />
           )}
 
-          {showMap && !showLoading && (
+          {!showLoading && (
             <WorldMap
               title={mapTitle}
               subtitle="Pins are coloured by speed band. Heading and speed are in the pin detail."
@@ -518,7 +665,9 @@ export function VSLPane({ code }: FunctionPaneProps) {
               height={360}
               source={
                 view === "ports"
-                  ? "OpenStreetMap Nominatim"
+                  ? portFromCatalogue
+                    ? "UN/LOCODE catalogue (installed file)"
+                    : "OpenStreetMap Nominatim"
                   : "AISStream (live) and local AIS store"
               }
               asOf={asOf}
@@ -526,7 +675,9 @@ export function VSLPane({ code }: FunctionPaneProps) {
               emptyText={
                 view === "ports"
                   ? "Search a port to place it on the map."
-                  : "No vessel position to plot."
+                  : view === "routes"
+                    ? "No vessel reports a destination yet."
+                    : "No vessel position to plot."
               }
               testId="vsl-map"
             />
@@ -581,13 +732,24 @@ export function VSLPane({ code }: FunctionPaneProps) {
                 body={payload?.notes?.[0] ?? "No vessel reports a destination yet."}
               />
             ))}
+          {view === "ports" && selectedPortRow && (
+            <div className="vsl-detail" role="status" aria-label="Selected port">
+              <strong>{selectedPortRow.name ?? "Place"}</strong>
+              <span>
+                {selectedPortRow.locode ? `UN/LOCODE ${selectedPortRow.locode} · ` : ""}
+                {selectedPortRow.lat.toFixed(3)}, {selectedPortRow.lon.toFixed(3)}
+                {selectedPortRow.country ? ` · ${selectedPortRow.country}` : ""}
+              </span>
+            </div>
+          )}
           {view === "ports" && ports.length > 0 && (
             <DataGrid
               columns={portColumns}
               rows={ports}
-              rowKey={(p) => `${p.lat},${p.lon},${p.name}`}
+              rowKey={(p) => portKey(p)}
               density="compact"
               ariaLabel="Port results"
+              onRowClick={(p) => setSelectedPort(portKey(p))}
             />
           )}
           {view === "track" && points.length > 0 && (
@@ -608,6 +770,12 @@ export function VSLPane({ code }: FunctionPaneProps) {
         </PaneBody>
         <PaneFooter>
           <StatusSection label="as of" value={formatAsOf(asOf)} />
+          {view === "area" && (
+            <>
+              <StatusSection label="store window" value={formatStoreWindow(payload?.store_window)} />
+              <StatusSection label="cache age" value={formatCacheAge(payload?.cache?.age_min)} />
+            </>
+          )}
           {(payload?.notes ?? []).slice(0, 1).map((note) => (
             <StatusSection
               key={note}

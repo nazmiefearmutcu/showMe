@@ -1,0 +1,184 @@
+/**
+ * VSL area, port and route helpers: pure functions behind the bounding-box inputs, the circle to
+ * box conversion, destination pins and the store-window header.
+ *
+ * Honesty: a circle becomes its bounding box, which contains the circle, so the box can include
+ * vessels just outside the circle. The caller states that. A missing value stays missing: the
+ * formatters return an em dash, never zero.
+ */
+import {
+  formatPct,
+  hasPosition,
+  vesselMarkers,
+  type VslMapMarker,
+  type VslRoute,
+  type VslVessel,
+} from "./vsl-model";
+
+/** Kilometres per degree of latitude (mean Earth radius). */
+const KM_PER_DEG_LAT = 111.32;
+const MAX_RADIUS_KM = 1000;
+
+export interface CircleInput {
+  lat: string;
+  lon: string;
+  radiusKm: string;
+}
+
+/** Splits a stored bbox string into its four fields so each can be edited on its own. */
+export function splitBbox(raw: string): [string, string, string, string] {
+  const parts = raw.split(",").map((p) => p.trim());
+  while (parts.length < 4) parts.push("");
+  return [parts[0], parts[1], parts[2], parts[3]];
+}
+
+/** Joins the four edited fields back into the stored bbox string. */
+export function joinBbox(parts: readonly string[]): string {
+  return parts.map((p) => p.trim()).join(",");
+}
+
+function round4(x: number): string {
+  return (Math.round(x * 10000) / 10000).toString();
+}
+
+/**
+ * Converts a centre and radius into the bounding box that contains it. Returns the box string or a
+ * problem to show. Longitudes that cross the antimeridian are written as a wrapping box, which the
+ * backend reads as lon_min greater than lon_max.
+ */
+export function circleToBbox(
+  input: CircleInput,
+): { bbox: string; problem: null } | { bbox: null; problem: string } {
+  const lat = Number(input.lat);
+  const lon = Number(input.lon);
+  const radius = Number(input.radiusKm);
+  if (
+    input.lat.trim() === "" ||
+    input.lon.trim() === "" ||
+    input.radiusKm.trim() === "" ||
+    Number.isNaN(lat) ||
+    Number.isNaN(lon) ||
+    Number.isNaN(radius)
+  ) {
+    return {
+      bbox: null,
+      problem: "Enter the centre latitude, longitude and radius in km.",
+    };
+  }
+  if (Math.abs(lat) > 90 || Math.abs(lon) > 180) {
+    return {
+      bbox: null,
+      problem: "The centre must be within ±90 latitude and ±180 longitude.",
+    };
+  }
+  if (radius <= 0 || radius > MAX_RADIUS_KM) {
+    return {
+      bbox: null,
+      problem: `The radius must be above 0 and at most ${MAX_RADIUS_KM} km.`,
+    };
+  }
+  const dLat = radius / KM_PER_DEG_LAT;
+  const latMin = Math.max(-90, lat - dLat);
+  const latMax = Math.min(90, lat + dLat);
+  const cosLat = Math.max(Math.cos((lat * Math.PI) / 180), 1e-6);
+  const dLon = radius / (KM_PER_DEG_LAT * cosLat);
+  if (dLon >= 180) {
+    return { bbox: `${round4(latMin)},-180,${round4(latMax)},180`, problem: null };
+  }
+  let lonMin = lon - dLon;
+  let lonMax = lon + dLon;
+  if (lonMin < -180) lonMin += 360;
+  if (lonMax > 180) lonMax -= 360;
+  return {
+    bbox: `${round4(latMin)},${round4(lonMin)},${round4(latMax)},${round4(lonMax)}`,
+    problem: null,
+  };
+}
+
+/** Destination pins for the routes map: one per resolved port, with the vessels bound for it. */
+export function routeDestinationMarkers(routes: readonly VslRoute[]): VslMapMarker[] {
+  const byPort = new Map<
+    string,
+    { port: NonNullable<VslRoute["destination_port"]>; vessels: number; names: string[] }
+  >();
+  for (const r of routes) {
+    const port = r.destination_port;
+    if (
+      !port ||
+      !port.locode ||
+      typeof port.lat !== "number" ||
+      typeof port.lon !== "number"
+    )
+      continue;
+    const entry = byPort.get(port.locode) ?? { port, vessels: 0, names: [] };
+    entry.vessels += r.vessels;
+    entry.names.push(r.destination);
+    byPort.set(port.locode, entry);
+  }
+  return [...byPort.values()].map(({ port, vessels, names }) => ({
+    id: `dest-${port.locode}`,
+    lat: port.lat,
+    lon: port.lon,
+    label: `${port.name ?? port.locode} (destination)`,
+    category: "Destination port",
+    detail: [
+      `UN/LOCODE: ${port.locode}`,
+      `Vessels reporting this port: ${vessels}`,
+      `Self-reported as: ${names.join(", ")}`,
+    ],
+  }));
+}
+
+/** Vessel and destination pins for the routes map. A vessel without a position is not pinned. */
+export function routeMapMarkers(
+  vessels: readonly VslVessel[],
+  routes: readonly VslRoute[],
+): VslMapMarker[] {
+  return [...vesselMarkers(vessels), ...routeDestinationMarkers(routes)];
+}
+
+/** The vessel a route row points at, so its row action can select it on the map. */
+export function firstVesselOfRoute(
+  vessels: readonly VslVessel[],
+  route: VslRoute,
+): VslVessel | null {
+  if (route.first_mmsi == null) return null;
+  const v = vessels.find((x) => x.mmsi === route.first_mmsi);
+  return v && hasPosition(v) ? v : null;
+}
+
+/** Store window and cache age for the area header, e.g. "last 2 h · cache age 3 min". */
+export function formatStoreWindow(win: { hours: number } | null | undefined): string {
+  if (!win || typeof win.hours !== "number") return "—";
+  return `last ${win.hours} h`;
+}
+
+/** Age of the newest stored position, as a duration (e.g. "3 min"); an em dash when the store is empty. */
+export function formatCacheAge(minutes: number | null | undefined): string {
+  if (typeof minutes !== "number" || !Number.isFinite(minutes)) return "—";
+  if (minutes < 1) return "under 1 min";
+  if (minutes < 120) return `${Math.round(minutes)} min`;
+  return `${Math.round(minutes / 60)} h`;
+}
+
+/** Progress for a route row: a percentage when both ends are known, an em dash otherwise. */
+export function routeProgressLabel(route: VslRoute): string {
+  return formatPct(route.progress);
+}
+
+/** Label for a route's resolved destination, or an em dash when no port is pinned. */
+export function destinationPortLabel(route: VslRoute): string {
+  const port = route.destination_port;
+  if (!port) return "—";
+  return `${port.name ?? port.locode} (${port.locode})`;
+}
+
+/** Stable id of a port row, shared by the table selection and the detail line. */
+export function portKey(p: {
+  locode?: string | null;
+  name: string | null;
+  lat: number;
+  lon: number;
+}): string {
+  return p.locode ?? `${p.name ?? "place"}@${p.lat},${p.lon}`;
+}

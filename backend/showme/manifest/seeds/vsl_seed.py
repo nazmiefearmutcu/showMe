@@ -115,8 +115,11 @@ def vsl() -> FunctionManifest:
         methodology=(
             "Positions are AIS messages (types 1-3 position reports, type 5 static data) from AISStream "
             "over a bounded websocket session, stored locally. Speed and heading are null when not "
-            "transmitted. Destinations are self-reported. Ports are OpenStreetMap geocodes, not a UN/LOCODE "
-            "catalogue. Route progress is null: no origin is available in the feed."
+            "transmitted. Destinations are self-reported. Ports come from a UN/LOCODE catalogue file the user "
+            "installs (it is not bundled; its licence is checked by the user), otherwise from OpenStreetMap "
+            "geocodes that are not a port catalogue. Route destinations resolve to ports only with that file. "
+            "Route progress is null: no origin is available in the feed. Area results state the store window "
+            "and the cache age (age of the newest stored position)."
         ),
         field_dict={
             "vessels": FieldDef(description="Latest position per vessel with static data and age.", source="aisstream,local_store"),
