@@ -79,6 +79,7 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
         proxy,
         quote,
         scanner,
+        sheet,
         state,
         strategies,
         veryfinder,
@@ -111,6 +112,7 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
     bars.register(app, deps)
     bots.register(app, deps)
     state.register(app, deps)
+    sheet.register(app, deps)
     strategies.register(app, deps)
     # /api/templates/* is mounted UNCONDITIONALLY: the catalog resolves
     # from inside the showme package (showme/templates/catalog/
