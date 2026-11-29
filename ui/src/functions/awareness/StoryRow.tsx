@@ -4,6 +4,7 @@ import { useFunction } from "@/lib/useFunction";
 import { useWorkspace } from "@/lib/workspace";
 import { EntityChip } from "./EntityChip";
 import { ImportanceMeter } from "./ImportanceMeter";
+import { PriorityChip } from "./PriorityChip";
 import { QualityPill } from "./QualityPill";
 import { SentimentChip } from "./SentimentChip";
 import { TierBadge } from "./TierBadge";
@@ -133,6 +134,7 @@ export function StoryRow({
         ) : null}
         <span className="aw-row__spacer" />
         {leading}
+        {leading ? null : <PriorityChip importance={row.importance} />}
         <ImportanceMeter importance={row.importance} />
         <SentimentChip
           score={row.sentiment_score}

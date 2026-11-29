@@ -8,6 +8,8 @@ import { TierBadge } from "./TierBadge";
 import { hhmmUtc, parseQualityReason, prettyToken } from "./format";
 import { QualityTag, qualityText } from "./QualityPill";
 import { openArticle, safeArticleUrl } from "./StoryRow";
+import { articleMarkdown, markdownFilename, saveTextFile } from "./article-actions";
+import { useBookmarks } from "./bookmarks";
 import type { NewsPayload, NewsRow } from "./news-types";
 
 export interface StoryDrawerProps {
@@ -52,6 +54,7 @@ export function StoryDrawer({
     params: { story_id: row.id },
     enabled: Boolean(row.story_id),
   });
+  const bookmarks = useBookmarks();
   const detail = story.data?.data?.story ?? null;
   const items = detail?.items ?? [];
   const sorted = [...items].sort((a, b) => a.published_at.localeCompare(b.published_at));
@@ -165,6 +168,38 @@ export function StoryDrawer({
             >
               Copy link
             </button>
+            <button
+              type="button"
+              className="aw-btn"
+              onClick={() => {
+                if (typeof navigator !== "undefined")
+                  void navigator.clipboard?.writeText(row.title).catch(() => undefined);
+              }}
+            >
+              Copy headline
+            </button>
+            <button
+              type="button"
+              className="aw-btn"
+              onClick={() => saveTextFile(markdownFilename(row), articleMarkdown(row))}
+            >
+              Save as Markdown
+            </button>
+            <button
+              type="button"
+              className="aw-btn"
+              aria-pressed={bookmarks.isSaved(row)}
+              disabled={!url || !bookmarks.loaded}
+              title={url ? "Bookmark on the local reading list" : "This story has no web link to bookmark"}
+              onClick={() => void bookmarks.toggle(row)}
+            >
+              {bookmarks.isSaved(row) ? "Bookmarked" : "Bookmark"}
+            </button>
+            {bookmarks.error ? (
+              <span className="aw-drawer__empty" role="note">
+                {bookmarks.error}
+              </span>
+            ) : null}
             <SentimentChip
               score={row.sentiment_score}
               confidence={row.sentiment_confidence}

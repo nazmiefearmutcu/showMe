@@ -31,6 +31,8 @@ export interface NewsFrameProps {
   summary: string;
   /** Switch the quality floor to show low-quality items that were hidden. */
   onShowLow?: () => void;
+  /** Extra footer content, e.g. the load-more control of a paged feed. */
+  footerExtra?: ReactNode;
 }
 
 /**
@@ -55,6 +57,7 @@ export function NewsFrame({
   renderLeading,
   summary,
   onShowLow,
+  footerExtra,
 }: NewsFrameProps) {
   const payload = data?.data;
   const status = payload?.status ?? data?.status;
@@ -148,6 +151,7 @@ export function NewsFrame({
               </span>
             )
           ) : null}
+          {footerExtra}
           <span className="aw-mono">awareness /v1/markets/news</span>
         </footer>
       ) : null}

@@ -82,6 +82,7 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
         state,
         strategies,
         veryfinder,
+        news_bookmarks,
         watchlists,
         websocket,
         xai,
@@ -124,6 +125,7 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
     from showme.server_routes._templates_dev_mount import mount_templates_dev_router
     mount_templates_dev_router(app, deps)
     watchlists.register(app, deps)
+    news_bookmarks.register(app, deps)
     veryfinder.register(app, deps)
     websocket.register(app, deps)
     flowmap_ws.register(app, deps)
