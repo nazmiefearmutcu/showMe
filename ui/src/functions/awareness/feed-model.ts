@@ -23,16 +23,20 @@ export const CRITICAL_IMPORTANCE = 85;
 /** Importance at or above this is high; anything lower is routine. */
 export const HIGH_IMPORTANCE = 70;
 
-export type Priority = "critical" | "high" | "routine";
+export type Priority = "critical" | "high" | "routine" | "unscored";
 export const PRIORITY_LABEL: Record<Priority, string> = {
   critical: "Critical",
   high: "High",
   routine: "Routine",
+  unscored: "Unscored",
 };
 
-/** Priority chip from the awareness importance score. A missing score is routine, not critical. */
+/**
+ * Priority chip from the awareness importance score. A missing score is a gap, so it is
+ * "unscored", never routine: nothing is claimed about a story that has no score.
+ */
 export function priorityOf(importance: number | null | undefined): Priority {
-  if (typeof importance !== "number" || !Number.isFinite(importance)) return "routine";
+  if (typeof importance !== "number" || !Number.isFinite(importance)) return "unscored";
   if (importance >= CRITICAL_IMPORTANCE) return "critical";
   if (importance >= HIGH_IMPORTANCE) return "high";
   return "routine";

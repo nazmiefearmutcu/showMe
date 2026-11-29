@@ -24,6 +24,10 @@ export interface FeedBannerProps {
   onOpen?: (row: NewsRow) => void;
 }
 
+/** Shown in place of the banner while the news provider is not answering. */
+const BANNER_UNAVAILABLE_TEXT =
+  "Critical-story check unavailable: the news provider is not answering. See the provider status line.";
+
 /** Session-scoped dismissal: survives pane remounts in this session, never reaches the server. */
 const DISMISS_KEY = "showme.news.banner.dismissed";
 
@@ -45,7 +49,13 @@ function writeDismissed(id: string): void {
 
 export function FeedBanner({ rows, windowLabel, available, nowMs, onOpen }: FeedBannerProps) {
   const [dismissedId, setDismissedId] = useState<string | null>(readDismissed);
-  if (!available) return null;
+  if (!available) {
+    return (
+      <div className="aw-banner aw-banner--quiet" role="status">
+        {BANNER_UNAVAILABLE_TEXT}
+      </div>
+    );
+  }
 
   const critical = criticalRows(rows);
   if (critical.length === 0) {

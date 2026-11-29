@@ -50,8 +50,8 @@ describe("priorityOf", () => {
     expect(priorityOf(84.9)).toBe("high");
     expect(priorityOf(70)).toBe("high");
     expect(priorityOf(69.9)).toBe("routine");
-    expect(priorityOf(null)).toBe("routine");
-    expect(priorityOf(Number.NaN)).toBe("routine");
+    expect(priorityOf(null)).toBe("unscored");
+    expect(priorityOf(Number.NaN)).toBe("unscored");
   });
 });
 

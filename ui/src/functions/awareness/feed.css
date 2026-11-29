@@ -156,6 +156,11 @@
   border-color: var(--warn);
 }
 
+.aw-prio--unscored {
+  color: var(--text-mute);
+  border-style: dashed;
+}
+
 .aw-feed-summary {
   margin: 4px 0;
   padding-top: 4px;

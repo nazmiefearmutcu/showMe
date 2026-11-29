@@ -1,6 +1,6 @@
-import { act, renderHook } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
-import { refreshStatusText, useNewStoryCounter } from "./FeedControls";
+import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { FeedToolbarRow, refreshStatusText, useNewStoryCounter } from "./FeedControls";
 import type { NewsRow } from "./news-types";
 import type { AwarenessProvider } from "./types";
 
@@ -107,5 +107,58 @@ describe("useNewStoryCounter", () => {
     expect(result.current.newCount).toBe(1);
     act(() => result.current.markSeen(null));
     expect(result.current.newCount).toBe(0);
+  });
+});
+
+describe("FeedToolbarRow refresh controls", () => {
+  function toolbar(over: Partial<Parameters<typeof FeedToolbarRow>[0]> = {}) {
+    const props = {
+      sort: "newest" as const,
+      onSort: vi.fn(),
+      refresh: "60",
+      onRefresh: vi.fn(),
+      heldAvailable: false,
+      heldOn: false,
+      onHeldToggle: vi.fn(),
+      heldStoryCount: 0,
+      heldSourceNote: "",
+      newCount: 0,
+      onShowNew: vi.fn(),
+      entityKey: null,
+      entityName: null,
+      onClearEntity: vi.fn(),
+      savedCount: 0,
+      providers: [],
+      ...over,
+    };
+    render(<FeedToolbarRow {...props} />);
+    return props;
+  }
+
+  it("offers the interval choices and no manual refresh button", () => {
+    toolbar();
+    for (const label of ["Off", "1 min", "5 min", "10 min", "30 min"]) {
+      expect(screen.getByText(label)).toBeTruthy();
+    }
+    expect(screen.queryByRole("button", { name: /^refresh$/i })).toBeNull();
+  });
+
+  it("shows the new-story count and hands the anchor to onShowNew on click", () => {
+    const props = toolbar({ newCount: 3 });
+    fireEvent.click(screen.getByRole("button", { name: "3 new" }));
+    expect(props.onShowNew).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides the new-story chip when nothing is new", () => {
+    toolbar({ newCount: 0 });
+    expect(screen.queryByRole("button", { name: /new$/ })).toBeNull();
+  });
+
+  it("states the paused status with the failing provider", () => {
+    toolbar({
+      refresh: "0",
+      providers: [{ provider: "news.b", status: "down" }] as AwarenessProvider[],
+    });
+    expect(screen.getByText("Paused · auto-refresh off · news.b failing")).toBeTruthy();
   });
 });
