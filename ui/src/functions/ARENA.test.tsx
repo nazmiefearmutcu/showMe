@@ -1,0 +1,356 @@
+/**
+ * ARENA pane: explicit empty and error states, gaps as em dashes, named blocked
+ * agents, the setup guard, the configure call and the report request.
+ *
+ * useFunction and runFunction are mocked so each state is driven directly; the
+ * chart is a stub because it draws on canvas.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import type { ArenaPayload, ArenaLeaderRow } from "./arena-model";
+
+const mocks = vi.hoisted(() => ({
+  state: "ok" as "idle" | "loading" | "ok" | "error" | "refreshing",
+  data: undefined as { data: unknown; sources?: string[] } | undefined,
+  error: null as Error | null,
+  refetch: vi.fn(),
+  useFunctionCalls: [] as Array<{ code: string; params?: Record<string, unknown> }>,
+  runFunction: vi.fn(),
+}));
+
+vi.mock("@/lib/useFunction", () => ({
+  useFunction: (args: { code: string; params?: Record<string, unknown> }) => {
+    mocks.useFunctionCalls.push(args);
+    return {
+      state: mocks.state,
+      data: mocks.data,
+      error: mocks.error,
+      refetch: mocks.refetch,
+    };
+  },
+}));
+
+vi.mock("@/lib/functions", () => ({
+  runFunction: (...args: unknown[]) => mocks.runFunction(...args),
+}));
+
+vi.mock("@/viz", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/viz")>();
+  const { createElement } = await import("react");
+  return {
+    ...actual,
+    TimeSeriesChart: (props: { series: Array<{ id: string }> }) =>
+      createElement(
+        "div",
+        { "data-testid": "arena-equity-chart" },
+        `series:${props.series.length}`,
+      ),
+  };
+});
+
+import { ARENAPane } from "./ARENA";
+
+function row(patch: Partial<ArenaLeaderRow>): ArenaLeaderRow {
+  return {
+    agent: "Alpha",
+    provider: "anthropic",
+    model: "claude-haiku-4-5",
+    mode: "paper",
+    status: "active",
+    status_reason: null,
+    rounds: 3,
+    equity: 10_120.5,
+    return_pct: 1.205,
+    max_drawdown_pct: -0.4,
+    sharpe: null,
+    sharpe_n: 2,
+    turnover: 0.8,
+    win_rate_pct: null,
+    win_n: 0,
+    unrealised_pnl: 20.5,
+    open_positions: 1,
+    fees_paid: 4.2,
+    tokens: 1500,
+    ...patch,
+  };
+}
+
+function payload(patch: Partial<ArenaPayload> = {}): ArenaPayload {
+  return {
+    status: "ok",
+    status_reason: null,
+    action: "view",
+    mode: "paper",
+    live_trading: false,
+    as_of: "2026-11-29T10:00:00+00:00",
+    generated_at: "2026-11-29T10:01:00+00:00",
+    rounds: 3,
+    paused: false,
+    leaderboard: [
+      row({}),
+      row({
+        agent: "Beta",
+        provider: "openai",
+        model: "gpt-4o-mini",
+        status: "blocked",
+        status_reason: "OPENAI_API_KEY is not set",
+        equity: null,
+        return_pct: null,
+      }),
+    ],
+    equity: [
+      {
+        agent: "Alpha",
+        points: [
+          { t: 1, v: 10000 },
+          { t: 2, v: 10100 },
+        ],
+      },
+    ],
+    decisions: [],
+    trades: [],
+    skipped: ["Alpha: win rate needs at least one reducing or closing fill"],
+    report: null,
+    config: {
+      agents: [
+        { name: "Alpha", provider: "anthropic", model: "claude-haiku-4-5", prompt: "" },
+        { name: "Beta", provider: "openai", model: "gpt-4o-mini", prompt: "" },
+      ],
+      symbols: ["BTC-USD", "ETH-USD"],
+      starting_capital: 10000,
+      fee_bps: 10,
+      slippage_bps: 5,
+      round_seconds: 900,
+    },
+    ...patch,
+  } as ArenaPayload;
+}
+
+function setFn(state: typeof mocks.state, data?: unknown, sources: string[] = []) {
+  mocks.state = state;
+  mocks.data = data === undefined ? undefined : { data, sources };
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  mocks.state = "ok";
+  mocks.data = undefined;
+  mocks.error = null;
+  mocks.refetch = vi.fn();
+  mocks.useFunctionCalls = [];
+  mocks.runFunction = vi.fn().mockResolvedValue({ data: payload() });
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+describe("ARENA pane", () => {
+  it("shows the paper-only pill and the leaderboard with gaps as dashes", () => {
+    setFn("ok", payload(), ["Yahoo Finance hourly closes via showMe"]);
+    render(<ARENAPane code="ARENA" />);
+    expect(screen.getByText("Paper only")).toBeTruthy();
+    const grid = screen.getByRole("table", { name: "Alpha Arena leaderboard" });
+    const alphaRow = within(grid).getByText("Alpha").closest("tr") as HTMLElement;
+    expect(within(alphaRow).getByText("10,120.50")).toBeTruthy();
+    expect(
+      within(alphaRow).getAllByText("—", { exact: false }).length,
+    ).toBeGreaterThanOrEqual(2);
+  });
+
+  it("names the missing key for a blocked agent and never shows it as zero", () => {
+    setFn("ok", payload());
+    render(<ARENAPane code="ARENA" />);
+    expect(screen.getByText(/Blocked: Beta \(OPENAI_API_KEY is not set\)/)).toBeTruthy();
+    const grid = screen.getByRole("table", { name: "Alpha Arena leaderboard" });
+    const betaRow = within(grid).getByText("Beta").closest("tr") as HTMLElement;
+    expect(within(betaRow).getAllByText("—").length).toBeGreaterThan(0);
+  });
+
+  it("defines every column on hover through its header title", () => {
+    setFn("ok", payload());
+    render(<ARENAPane code="ARENA" />);
+    const sharpe = screen.getByText("Sharpe (n)");
+    expect(sharpe.getAttribute("title")).toContain("10 round returns");
+    expect(screen.getByText("Win % (n)").getAttribute("title")).toContain("Opening fills");
+  });
+
+  it("explains the empty state and opens the setup tab from it", () => {
+    setFn(
+      "ok",
+      payload({
+        status: "empty",
+        status_reason: null,
+        leaderboard: [],
+        equity: [],
+        config: undefined,
+      }),
+    );
+    render(<ARENAPane code="ARENA" />);
+    expect(screen.getByText("No competition yet")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Set up competition" }));
+    expect(screen.getByLabelText("Agent 1 name")).toBeTruthy();
+  });
+
+  it("names unavailable market data for the last round without showing zeros", () => {
+    setFn(
+      "ok",
+      payload({
+        status: "provider_unavailable",
+        status_reason: "No price bars returned",
+        last_round: { status: "market_unavailable", reason: "BTC-USD: no bars returned" },
+      }),
+    );
+    render(<ARENAPane code="ARENA" />);
+    expect(
+      screen.getByText(
+        /Market data unavailable for the last round: BTC-USD: no bars returned/,
+      ),
+    ).toBeTruthy();
+  });
+
+  it("shows a loading skeleton and then the error message with retry", () => {
+    setFn("loading");
+    const { rerender } = render(<ARENAPane code="ARENA" />);
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByText("No competition yet")).toBeNull();
+    mocks.state = "error";
+    mocks.error = new Error("sidecar offline");
+    rerender(<ARENAPane code="ARENA" />);
+    expect(screen.getByText("sidecar offline")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(mocks.refetch).toHaveBeenCalled();
+  });
+
+  it("refuses an invalid setup before any call and reports the rule", () => {
+    setFn("ok", payload());
+    render(<ARENAPane code="ARENA" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Setup" }));
+    fireEvent.change(screen.getByLabelText("Round length in seconds"), {
+      target: { value: "30" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Apply and start competition" }));
+    expect(screen.getByRole("alert").textContent).toContain("60 to 3600 seconds");
+    expect(mocks.runFunction).not.toHaveBeenCalled();
+  });
+
+  it("applies a valid setup with the configure action and the JSON config", async () => {
+    setFn("ok", payload());
+    render(<ARENAPane code="ARENA" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Setup" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply and start competition" }));
+    await Promise.resolve();
+    expect(mocks.runFunction).toHaveBeenCalledTimes(1);
+    const [code, opts] = mocks.runFunction.mock.calls[0] as [
+      string,
+      { params: { action: string; config: string } },
+    ];
+    expect(code).toBe("ARENA");
+    expect(opts.params.action).toBe("configure");
+    const sent = JSON.parse(opts.params.config);
+    expect(sent.symbols).toEqual(["BTC-USD", "ETH-USD"]);
+    expect(sent.agents).toHaveLength(2);
+  });
+
+  it("asks the report action only while the Report tab is open", () => {
+    setFn("ok", payload());
+    render(<ARENAPane code="ARENA" />);
+    expect(mocks.useFunctionCalls.at(-1)?.params).toEqual({ action: "view" });
+    fireEvent.click(screen.getByRole("tab", { name: "Report" }));
+    expect(mocks.useFunctionCalls.at(-1)?.params).toEqual({ action: "report" });
+  });
+
+  it("disables the report downloads until the backend returns a report", () => {
+    setFn("ok", payload());
+    render(<ARENAPane code="ARENA" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Report" }));
+    expect(
+      screen
+        .getByRole("button", { name: "Download report (Markdown)" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    expect(
+      screen
+        .getByRole("button", { name: "Download bundle (JSON)" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+  });
+
+  it("shows the report preview when the backend returns one", () => {
+    setFn(
+      "ok",
+      payload({
+        report: {
+          markdown: "# Alpha Arena evaluation report\n\nPaper trading only.",
+          json: { schema: "showme.arena.report/1" },
+        },
+      }),
+    );
+    render(<ARENAPane code="ARENA" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Report" }));
+    expect(screen.getByLabelText("Report preview").textContent).toContain(
+      "Paper trading only.",
+    );
+  });
+
+  it("uses the chart kit for the equity tab with one series per agent", () => {
+    setFn("ok", payload());
+    render(<ARENAPane code="ARENA" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Equity" }));
+    expect(screen.getByTestId("arena-equity-chart").textContent).toBe("series:1");
+  });
+
+  it("never shows a refresh control", () => {
+    setFn("ok", payload());
+    render(<ARENAPane code="ARENA" />);
+    expect(screen.queryByRole("button", { name: /refresh/i })).toBeNull();
+  });
+
+  it("says when a target had no price and was therefore not traded", () => {
+    setFn(
+      "ok",
+      payload({
+        decisions: [
+          {
+            t: 1_700_000_000_000,
+            round: 1,
+            agent: "Beta",
+            status: "ok",
+            reason: null,
+            targets: { "ETH-USD": 0.5 },
+            rationale: "Buy ether.",
+            equity: 10000,
+            unpriced_targets: ["ETH-USD"],
+          },
+        ],
+      }),
+    );
+    render(<ARENAPane code="ARENA" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Decisions & trades" }));
+    expect(screen.getByText(/Not traded, no price this round: ETH-USD/)).toBeTruthy();
+  });
+
+  it("omits the not-traded note when every target was priced", () => {
+    setFn(
+      "ok",
+      payload({
+        decisions: [
+          {
+            t: 1_700_000_000_000,
+            round: 1,
+            agent: "Alpha",
+            status: "ok",
+            reason: null,
+            targets: { "BTC-USD": 0.5 },
+            rationale: "Buy bitcoin.",
+            equity: 10000,
+            unpriced_targets: [],
+          },
+        ],
+      }),
+    );
+    render(<ARENAPane code="ARENA" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Decisions & trades" }));
+    expect(screen.queryByText(/Not traded/)).toBeNull();
+  });
+});
