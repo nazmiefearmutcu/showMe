@@ -16,6 +16,7 @@ import { useCallback, useMemo, useState } from "react";
 import { Pane, PaneBody, PaneHeader } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
 import { NewsFrame } from "./awareness/NewsFrame";
+import { NewsSidePanels } from "./awareness/NewsSidePanels";
 import { floorOption, hourOption } from "./awareness/format";
 import type { NewsPayload, NewsRow } from "./awareness/news-types";
 import { useFeedChrome } from "./awareness/FeedChrome";
@@ -101,6 +102,7 @@ export function TOPPane({ code }: FunctionPaneProps) {
   useFeedRefresh(refetch, feed.refreshPeriodMs);
 
   const rows = useMemo<NewsRow[]>(() => data?.data?.rows ?? [], [data]);
+  const headlines = useMemo(() => rows.map((r) => r.title).filter(Boolean), [rows]);
   const topics = useMemo(() => {
     const set = new Set<string>();
     for (const r of rows) for (const t of r.topics) set.add(t);
@@ -281,6 +283,7 @@ export function TOPPane({ code }: FunctionPaneProps) {
             openRequest={openReq}
             bookmarks={chrome.bookmarks}
           />
+          <NewsSidePanels headlines={headlines} />
         </PaneBody>
       </Pane>
     </div>

@@ -1,6 +1,6 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { NearbyInfra, rowLocation } from "./NearbyInfra";
+import { NearbyInfra, rowLocation, rowPlace } from "./NearbyInfra";
 import { SentimentChip, sentimentScalePercent, sentimentTitle } from "./SentimentChip";
 import type { NewsRow } from "./news-types";
 
@@ -37,15 +37,7 @@ function row(extra: Partial<NewsRow> = {}): NewsRow {
 function ready(data: unknown) {
   useFunctionMock.mockReturnValue({
     state: "ok",
-    data: {
-      code: "NINF",
-      data,
-      metadata: {},
-      sources: [],
-      warnings: [],
-      fetched_at: "",
-      elapsed_ms: null,
-    },
+    data: { code: "NINF", data, metadata: {}, sources: [], warnings: [], fetched_at: "", elapsed_ms: null },
     refetch: () => undefined,
   });
 }
@@ -59,17 +51,15 @@ afterEach(() => {
 });
 
 describe("NearbyInfra", () => {
-  it("says a story without a geocode is not looked up, and does not call the function", () => {
+  it("says a story with no located place is not looked up, and does not call the function", () => {
     useFunctionMock.mockReturnValue({ state: "idle", refetch: () => undefined });
     render(<NearbyInfra row={row()} />);
-    expect(screen.getByText(/no geocoded location/i)).toBeInTheDocument();
-    expect(useFunctionMock).toHaveBeenCalledWith(
-      expect.objectContaining({ enabled: false }),
-    );
+    expect(screen.getByText(/no located place/i)).toBeInTheDocument();
+    expect(useFunctionMock).toHaveBeenCalledWith(expect.objectContaining({ enabled: false }));
   });
 
   it("looks up a located story with its coordinates and the 150 km radius", () => {
-    ready({ status: "no_results", items: [], reason: "none", kinds_missing: [] });
+    ready({ status: "no_results", items: [], reason: "none", counts: {} });
     render(<NearbyInfra row={row({ lat: 51.5, lon: -0.12 })} />);
     expect(useFunctionMock).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -80,46 +70,106 @@ describe("NearbyInfra", () => {
     );
   });
 
-  it("lists items nearest first with distance and attribution", () => {
+  it("geocodes the first named place when the story has no coordinates", () => {
+    ready({ status: "no_results", items: [], reason: "none", counts: {} });
+    render(
+      <NearbyInfra
+        row={row({
+          entities: [
+            { type: "country", id: "GB", name: "United Kingdom" },
+            { type: "city", id: "c1", name: "Rotterdam" },
+          ],
+        })}
+      />,
+    );
+    expect(useFunctionMock).toHaveBeenCalledWith(
+      expect.objectContaining({ params: { place: "Rotterdam", radius_km: 150 }, enabled: true }),
+    );
+  });
+
+  it("lists items nearest first with kind, distance and OpenStreetMap attribution", () => {
     ready({
       status: "ok",
+      kinds_requested: ["airport", "military", "power_plant", "port"],
       items: [
-        { kind: "port", name: "Felixstowe", distance_km: 12.34, source: "wpi" },
-        { kind: "airport", name: "Stansted", distance_km: 60.0, source: "ourairports" },
+        { kind: "port", kind_label: "Port", name: "Felixstowe", distance_km: 12.34 },
+        { kind: "airport", kind_label: "Airport", name: "Stansted", distance_km: 60.0 },
       ],
-      kinds_missing: ["power_plant"],
-      attribution: "World Port Index (public domain)",
-      as_of: "2026-01-01",
+      counts: { port: 1, airport: 1 },
+      attribution: "© OpenStreetMap contributors (ODbL), via Overpass API",
+      as_of: "2026-11-29T10:00:00+00:00",
     });
     render(<NearbyInfra row={row({ lat: 51.9, lon: 1.2 })} />);
     expect(screen.getByText("Felixstowe")).toBeInTheDocument();
     expect(screen.getByText("12.3 km")).toBeInTheDocument();
     expect(screen.getByText("Stansted")).toBeInTheDocument();
-    expect(
-      screen.getByText(/Not covered by the dataset: Power plants/),
-    ).toBeInTheDocument();
-    expect(screen.getByText(/World Port Index \(public domain\)/)).toBeInTheDocument();
+    expect(screen.getByText(/None found within 150 km: Military sites, Power plants/)).toBeInTheDocument();
+    expect(screen.getByText(/© OpenStreetMap contributors \(ODbL\)/)).toBeInTheDocument();
+    expect(screen.getByText(/as of 2026-11-29 10:00 UTC/)).toBeInTheDocument();
   });
 
-  it("names a missing dataset instead of showing an empty list", () => {
+  it("draws the distance of each item as a kit bar chart, and draws none when nothing is within range", () => {
     ready({
-      status: "dataset_missing",
+      status: "ok",
+      kinds_requested: ["airport", "port"],
+      items: [
+        { kind: "port", kind_label: "Port", name: "Felixstowe", distance_km: 12.34 },
+        { kind: "airport", kind_label: "Airport", name: "Stansted", distance_km: 60.0 },
+      ],
+      counts: { port: 1, airport: 1 },
+      as_of: "2026-11-29T10:00:00+00:00",
+    });
+    const { container, unmount } = render(<NearbyInfra row={row({ lat: 51.9, lon: 1.2 })} />);
+    expect(container.querySelector('[data-testid="ninf-distance-chart"]')).not.toBeNull();
+    unmount();
+
+    ready({ status: "no_results", items: [], counts: {}, kinds_requested: ["airport"], reason: "No airports in OpenStreetMap within 150 km of this location." });
+    const empty = render(<NearbyInfra row={row({ lat: 51.9, lon: 1.2 })} />);
+    expect(empty.container.querySelector('[data-testid="ninf-distance-chart"]')).toBeNull();
+    expect(screen.getByText(/No airports in OpenStreetMap within 150 km/)).toBeInTheDocument();
+  });
+
+  it("says a failed Overpass lookup is unknown, not an empty list", () => {
+    ready({
+      status: "provider_unavailable",
       items: [],
-      reason: "The bundled infrastructure dataset is not installed at nearby_infra.json.",
+      reason: "Overpass answered rate limited, try again later.",
+      counts: {},
     });
     render(<NearbyInfra row={row({ lat: 51.9, lon: 1.2 })} />);
-    expect(screen.getByRole("note")).toHaveTextContent("not installed");
-    expect(screen.queryByText(/Nothing within/)).toBeNull();
+    const note = screen.getByRole("note");
+    expect(note).toHaveTextContent("unknown here, not absent");
+    expect(note).toHaveTextContent("rate limited");
+    expect(screen.queryByText(/No infrastructure within/)).toBeNull();
   });
 
   it("states a no-results case with the reason from the backend", () => {
     ready({
       status: "no_results",
       items: [],
-      reason: "No port in the dataset within 150 km.",
+      counts: {},
+      reason: "No airports, ports in OpenStreetMap within 150 km of this location.",
     });
     render(<NearbyInfra row={row({ lat: 0, lon: 0 })} />);
-    expect(screen.getByText("No port in the dataset within 150 km.")).toBeInTheDocument();
+    expect(screen.getByText(/No airports, ports in OpenStreetMap within 150 km/)).toBeInTheDocument();
+  });
+
+  it("names the geocoded place when a place name was located", () => {
+    ready({
+      status: "no_results",
+      items: [],
+      counts: {},
+      reason: "none",
+      geocode: { name: "Rotterdam, Netherlands", source: "OpenStreetMap Nominatim", query: "Rotterdam" },
+    });
+    render(<NearbyInfra row={row({ entities: [{ type: "city", id: "c1", name: "Rotterdam" }] })} />);
+    expect(screen.getByText(/Located near Rotterdam, Netherlands \(OpenStreetMap Nominatim\)/)).toBeInTheDocument();
+  });
+
+  it("names a failed geocode as the reason instead of showing a zero", () => {
+    ready({ status: "no_geocode", items: [], reason: "No place found for 'Nowhere'." });
+    render(<NearbyInfra row={row({ entities: [{ type: "city", id: "c1", name: "Nowhere" }] })} />);
+    expect(screen.getByRole("note")).toHaveTextContent("No place found");
   });
 
   it("shows a loading and an error state", () => {
@@ -132,13 +182,21 @@ describe("NearbyInfra", () => {
   });
 });
 
-describe("rowLocation", () => {
+describe("rowLocation and rowPlace", () => {
   it("accepts only finite in-range coordinates", () => {
     expect(rowLocation(row({ lat: 10, lon: 20 }))).toEqual({ lat: 10, lon: 20 });
     expect(rowLocation(row({ lat: 91, lon: 0 }))).toBeNull();
     expect(rowLocation(row({ lat: 0, lon: 181 }))).toBeNull();
     expect(rowLocation(row({ lat: null, lon: 0 }))).toBeNull();
     expect(rowLocation(row())).toBeNull();
+  });
+
+  it("returns the first named geocodable place and never a bare country", () => {
+    expect(rowPlace(row({ entities: [{ type: "country", id: "GB", name: "UK" }] }))).toBeNull();
+    expect(
+      rowPlace(row({ entities: [{ type: "person", id: "p", name: "A. Person" }, { type: "place", id: "x", name: " Basra " }] })),
+    ).toBe("Basra");
+    expect(rowPlace(row({ entities: [{ type: "city", id: "c", name: "  " }] }))).toBeNull();
   });
 });
 
