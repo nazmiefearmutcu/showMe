@@ -288,6 +288,15 @@ const GTAIPane = lazy(() => import("./GTAI").then((m) => ({ default: m.GTAIPane 
 const TPCLPane = lazy(() => import("./TPCL").then((m) => ({ default: m.TPCLPane })));
 
 const NODEPane = lazy(() => import("./NODE").then((m) => ({ default: m.NODEPane })));
+// Fincept parity
+const NOTEPane = lazy(() => import("./NOTE").then((m) => ({ default: m.NOTEPane })));
+
+// Fincept parity
+const FILESPane = lazy(() => import("./FILES").then((m) => ({ default: m.FILESPane })));
+
+// Fincept parity
+const DOCSPane = lazy(() => import("./DOCS").then((m) => ({ default: m.DOCSPane })));
+
 const PANES: Record<string, PaneComponent> = {
   AGENT: AGENTPane,
   ANR: ANRPane,
@@ -486,6 +495,9 @@ const PANES: Record<string, PaneComponent> = {
   GTAI: GTAIPane,
   TPCL: TPCLPane,
   NODE: NODEPane,
+  NOTE: NOTEPane,
+  FILES: FILESPane,
+  DOCS: DOCSPane,
 };
 
 const NATIVE_FUNCTION_ENTRIES: FunctionEntry[] = [

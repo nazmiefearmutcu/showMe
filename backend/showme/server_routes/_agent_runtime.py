@@ -927,6 +927,27 @@ def _function_usage(
             "inputs": ["import_value_usd: baseline imports in USD (required, above 0)", "tariff_pct: ad valorem tariff in percent, 0 to 500 (required)", "elasticity: import demand elasticity above 0 and up to 20 (required, user assumption)", "pass_through: 0 to 1, default 1.0 labelled as assumption"],
             "steps": ["Validate inputs; a missing elasticity or import value returns needs_input.", "Compute M1 = M0*(1 - e*p*t), revenue = t*M1, DWL = 0.5*t*(M0-M1), price rise = p*t.", "Compute the removal case (tariff zero) and the efficiency gain = DWL avoided.", "Return the 5x5 sensitivity grid and the formula list."],
         }
+    if upper == "NOTE":
+        return {
+            "purpose": "Create, read, edit, delete, favourite, archive and export notes kept on this device. Use it to write research notes that link to tickers.",
+            "scope": "Local notes store only (notes.json under the app data folder). No provider is called.",
+            "inputs": ["action (list, get, save, delete, flag, export)", "id", "title", "body", "category", "priority (low, normal, high)", "sentiment (bullish, neutral, bearish or empty)", "tags (comma-separated)", "tickers (comma-separated)", "view (active, favourites, archived, all)", "sort (updated, title, priority)", "q", "favourite", "archived"],
+            "steps": ["Call action=list with optional view, category, q and sort to get rows, totals, categories and as_of.", "Call action=save without id to create a note (title required), or with id to update it; each save sets updated_at.", "Call action=get with id to read one note with its symbols.", "Call action=flag with id and favourite or archived to change those flags.", "Call action=export with id to write the note as a .md file into the managed file store with source NOTE.", "Call action=delete with id to remove a note permanently."],
+        }
+    if upper == "FILES":
+        return {
+            "purpose": "List, preview, upload, save, rename and trash files that showMe itself stored (notes exports, Save As copies and uploads), with the source recorded at write time and storage used against an optional budget.",
+            "scope": "Managed store under <app data>/state/files only. Deletes move files to <app data>/state/files_trash and can be restored.",
+            "inputs": ["action (list, preview, upload, save_as, rename, delete, restore)", "name", "new_name", "names (comma-separated or list)", "content", "encoding (text or base64)", "overwrite", "trash_name", "q", "type", "source (all, NOTE, SAVE_AS, UPLOAD, UNKNOWN)", "budget_mb"],
+            "steps": ["Call action=list with optional q, type, source and budget_mb to get rows, storage (used_bytes, budget_bytes, used_pct), trash and source_counts.", "Call action=preview with name to get up to 65,536 characters of text, or binary and empty notices.", "Call action=upload with name, content and encoding=base64 (or text), or action=save_as with name and content, to store a file.", "Call action=rename with name and new_name, or action=delete with names to move files to trash.", "Call action=restore with trash_name (from list.trash.items) to bring a trashed file back."],
+        }
+    if upper == "DOCS":
+        return {
+            "purpose": "Look up what a function does, its inputs, output fields, methodology and provider chain, generated from the same registry the panes use.",
+            "scope": "In-process manifest and handler registries only. No provider is called.",
+            "inputs": ["action (catalog or function)", "code", "q", "category"],
+            "steps": ["Call action=catalog with optional q and category to list functions with code, name, category, intent and input_count.", "Call action=function with code (for example DES) to get one function page: inputs, fields, methodology, providers and semantic tests."],
+        }
     if upper == "GEO":
         return {
             "purpose": "Geopolitical events on a world map: GDELT headlines by country, GDELT places with coordinates and optional ACLED conflict events, with country hotspots.",

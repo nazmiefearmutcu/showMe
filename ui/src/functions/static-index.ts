@@ -272,6 +272,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": ""
   },
   {
+    "code": "DOCS",
+    "name": "Help",
+    "category": "misc",
+    "description": "Generated function reference built from the manifest registry; one page per function code."
+  },
+  {
     "code": "DPF",
     "name": "Dark Pool / ATS Volume",
     "category": "equity",
@@ -366,6 +372,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "name": "Forecast Lab",
     "category": "chart",
     "description": "Forecast Lab: ARIMA and Holt-Winters with a rolling-origin scorecard, fan chart, decomposition with anomaly flags, stationarity and serial tests, and four-way VaR."
+  },
+  {
+    "code": "FILES",
+    "name": "File Manager",
+    "category": "misc",
+    "description": "Managed files under the app data folder: list, preview, upload, rename, recoverable delete and storage use."
   },
   {
     "code": "FLDS",
@@ -648,6 +660,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "name": "Critical News Alerts",
     "category": "news",
     "description": "Ranks live headlines by market impact and raises critical/high news alerts."
+  },
+  {
+    "code": "NOTE",
+    "name": "Notes",
+    "category": "misc",
+    "description": "Local Markdown notes with categories, tags, tickers, favourites, archive and .md export."
   },
   {
     "code": "NSE",
