@@ -27,7 +27,16 @@ vi.mock("@/lib/watchlist", async (importOriginal) => {
   return {
     ...actual,
     addSymbol: vi.fn(async () => []),
-    addSymbolToList: vi.fn(async () => ({})),
+    // Mirrors the real store: the returned store holds the symbol appended to the list.
+    addSymbolToList: vi.fn(async (listId: string, symbol: string) => {
+      const cur = storeMock.value;
+      return {
+        activeId: cur?.activeId ?? "",
+        lists: (cur?.lists ?? []).map((l) =>
+          l.id === listId ? { ...l, rows: [...l.rows, { symbol }] } : l,
+        ),
+      };
+    }),
     isWatched: vi.fn(() => false),
     useWatchlistStore: () => storeMock.value,
   };
@@ -130,6 +139,32 @@ describe("EQS pane — watchlist target list", () => {
     expect(watchlist.addSymbol).not.toHaveBeenCalled();
     expect(
       await screen.findByText(/Added 1 to watchlist "Tech", 1 already watched\./),
+    ).toBeInTheDocument();
+  });
+
+  it("does not report a symbol as added when the store rejected it", async () => {
+    runFunctionMock.mockResolvedValue(result("eqs-abc"));
+    storeMock.value = {
+      activeId: "default",
+      lists: [
+        { id: "default", name: "Watchlist", rows: [] },
+        { id: "tech", name: "Tech", rows: [] },
+      ],
+    };
+    // The store ignores an invalid symbol and returns the list unchanged.
+    vi.mocked(watchlist.addSymbolToList).mockImplementationOnce(async () => ({
+      activeId: "default",
+      lists: storeMock.value?.lists ?? [],
+    }));
+    render(<EQSPane code="EQS" />);
+    runQuery();
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Select AAPL" }));
+    fireEvent.change(screen.getByLabelText("Target watchlist"), {
+      target: { value: "tech" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add to watchlist" }));
+    expect(
+      await screen.findByText(/Added 0 to watchlist "Tech", 1 not added/),
     ).toBeInTheDocument();
   });
 

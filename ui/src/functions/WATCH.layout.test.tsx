@@ -9,7 +9,15 @@ import { WATCHPane } from "./WATCH";
 import * as marketData from "@/lib/market-data";
 import * as store from "@/lib/store";
 import * as router from "@/lib/router";
-import { addSymbol, clearWatchlist, resetWatchlistStoreForTests } from "@/lib/watchlist";
+import {
+  addSymbol,
+  addSymbolToList,
+  clearWatchlist,
+  createWatchlist,
+  DEFAULT_WATCHLIST_ID,
+  resetWatchlistStoreForTests,
+  setActiveWatchlist,
+} from "@/lib/watchlist";
 
 vi.mock("@/lib/sidecar", () => ({
   sidecarFetch: vi.fn(async () => ({ data: { ohlcv: [] } })),
@@ -100,7 +108,60 @@ describe("WATCH — layout persistence", () => {
   });
 });
 
+describe("WATCH — sort per list", () => {
+  it("switching lists shows the new list's saved sort, not the previous list's", async () => {
+    await addSymbol("AAPL");
+    const second = await createWatchlist("Second");
+    if (!second) throw new Error("second list not created");
+    await addSymbolToList(second.id, "MSFT");
+    // createWatchlist makes the new list active; return to the default list first.
+    await setActiveWatchlist(DEFAULT_WATCHLIST_ID);
+    localStorage.setItem(
+      "showme.watch.sort",
+      JSON.stringify({ [DEFAULT_WATCHLIST_ID]: { key: "symbol", dir: "ascending" } }),
+    );
+    render(<WATCHPane code="WATCH" symbol={undefined} />);
+    expect(
+      (await screen.findByRole("columnheader", { name: /Symbol/ })).getAttribute("aria-sort"),
+    ).toBe("ascending");
+    fireEvent.click(await screen.findByRole("button", { name: /^Second/ }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("columnheader", { name: /Notional/ }).getAttribute("aria-sort"),
+      ).toBe("descending");
+    });
+    // The previous list's symbol sort must not leak into this list.
+    expect(screen.getByRole("columnheader", { name: /Symbol/ }).getAttribute("aria-sort")).toBeNull();
+  });
+
+  it("keeps a cleared sort cleared after a reload", async () => {
+    await addSymbol("AAPL");
+    localStorage.setItem(
+      "showme.watch.sort",
+      JSON.stringify({ [DEFAULT_WATCHLIST_ID]: { key: "", dir: "none" } }),
+    );
+    render(<WATCHPane code="WATCH" symbol={undefined} />);
+    // A cleared sort carries no aria-sort on any header.
+    const header = await screen.findByRole("columnheader", { name: /Notional/ });
+    expect(header.getAttribute("aria-sort")).toBeNull();
+  });
+});
+
 describe("WATCH — row actions", () => {
+  it("a denied clipboard write is swallowed, not an unhandled rejection", async () => {
+    await addSymbol("AAPL");
+    const writeText = vi.fn(() => Promise.reject(new Error("denied")));
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    render(<WATCHPane code="WATCH" symbol={undefined} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Copy symbol AAPL" }));
+    expect(writeText).toHaveBeenCalledWith("AAPL");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+  });
+
   it("opens the chart and backtest panes for a row without a context menu", async () => {
     await addSymbol("AAPL");
     render(<WATCHPane code="WATCH" symbol={undefined} />);

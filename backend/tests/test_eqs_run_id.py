@@ -68,3 +68,27 @@ def test_run_id_is_present_on_the_no_match_path() -> None:
     result = _run(query="marketCap < 0")
     assert result.metadata["matched"] == 0
     assert str(result.metadata["run_id"]).startswith("eqs-")
+
+
+class _EmptyYF:
+    """Provider that answers nothing, so the live path has no rows."""
+
+    async def fetch_refdata_batch(self, symbols, **_kwargs):
+        return {}
+
+    async def fetch(self, request):
+        raise RuntimeError("no network in tests")
+
+
+def test_run_id_is_present_on_the_provider_unavailable_path() -> None:
+    fn = eqs_mod.EQSFunction(deps=FunctionDeps(yfinance=_EmptyYF()))
+    result = asyncio.run(
+        fn.execute(instrument=None, query="marketCap > 0", live_screen=True, universe=list(_SYMBOLS))
+    )
+    assert result.data["status"] == "provider_unavailable"
+    assert str(result.metadata["run_id"]).startswith("eqs-")
+
+
+def test_run_id_is_present_on_the_dsl_error_path() -> None:
+    result = _run(query="marketCap >> ((")
+    assert str(result.metadata["run_id"]).startswith("eqs-")

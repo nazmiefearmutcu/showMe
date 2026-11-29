@@ -40,6 +40,7 @@ import {
   addSymbol,
   addSymbolToList,
   isWatched,
+  normalizeWatchSymbol,
   useWatchlistStore,
   MAX_SYMBOLS_PER_WATCHLIST,
 } from "@/lib/watchlist";
@@ -197,6 +198,7 @@ export function EQSPane({ code }: FunctionPaneProps) {
     setRunning(true);
     setError(null);
     setResult(null);
+    setRunId(null);
     setElapsed(null);
     setSelected(new Set());
     setActionStatus(null);
@@ -283,6 +285,7 @@ export function EQSPane({ code }: FunctionPaneProps) {
     let added = 0;
     let already = 0;
     let full = 0;
+    let rejected = 0;
     try {
       for (const s of symbols) {
         // The active list keeps the canonical isWatched check; other lists read their own rows.
@@ -294,17 +297,22 @@ export function EQSPane({ code }: FunctionPaneProps) {
           already += 1;
         } else if (target && target.rows.length + added >= MAX_SYMBOLS_PER_WATCHLIST) {
           full += 1;
-        } else if (!target || target.id === watchStore?.activeId) {
+        } else if (!target) {
           await addSymbol(s);
           added += 1;
         } else {
-          await addSymbolToList(target.id, s);
-          added += 1;
+          // addSymbolToList silently ignores invalid symbols and full lists, so count
+          // a symbol as added only when the returned store really holds it.
+          const next = await addSymbolToList(target.id, s);
+          const sym = normalizeWatchSymbol(s);
+          const present = next.lists.find((l) => l.id === target.id)?.rows.some((r) => r.symbol === sym) ?? false;
+          if (present) added += 1;
+          else rejected += 1;
         }
       }
       const listSuffix = watchLists.length > 1 && target ? ` "${target.name}"` : "";
       setActionStatus(
-        `Added ${added} to watchlist${listSuffix}${already ? `, ${already} already watched` : ""}${full ? `, ${full} skipped (list full)` : ""}.`,
+        `Added ${added} to watchlist${listSuffix}${already ? `, ${already} already watched` : ""}${full ? `, ${full} skipped (list full)` : ""}${rejected ? `, ${rejected} not added (invalid symbol or list full)` : ""}.`,
       );
     } catch {
       setActionStatus("Could not update the watchlist. Try again.");

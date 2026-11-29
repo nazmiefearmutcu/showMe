@@ -116,25 +116,27 @@ function readHiddenColumns(listId: string): string[] {
 
 /** Persisted sort per list. Default is notional, largest first. */
 const SORT_STORE_KEY = "showme.watch.sort";
-const DEFAULT_WATCH_SORT: { key: string; dir: "ascending" | "descending" } = {
+type WatchSort = { key: string; dir: "ascending" | "descending" | "none" };
+const DEFAULT_WATCH_SORT: WatchSort = {
   key: "notional",
   dir: "descending",
 };
 
-function readWatchSort(listId: string): { key: string; dir: "ascending" | "descending" } | null {
+/** Reads the saved sort for a list. `null` means nothing saved, so the default applies. */
+function readWatchSort(listId: string): WatchSort | null {
   try {
     const raw = typeof localStorage === "undefined" ? null : localStorage.getItem(SORT_STORE_KEY);
     const map = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
     const value = map[listId] as { key?: unknown; dir?: unknown } | undefined;
     if (!value || typeof value.key !== "string") return null;
-    if (value.dir !== "ascending" && value.dir !== "descending") return null;
+    if (value.dir !== "ascending" && value.dir !== "descending" && value.dir !== "none") return null;
     return { key: value.key, dir: value.dir };
   } catch {
     return null;
   }
 }
 
-function writeWatchSort(listId: string, sort: { key: string; dir: "ascending" | "descending" } | null): void {
+function writeWatchSort(listId: string, sort: WatchSort | null): void {
   try {
     if (typeof localStorage === "undefined") return;
     const raw = localStorage.getItem(SORT_STORE_KEY);
@@ -164,8 +166,11 @@ export function WATCHPane({ code }: FunctionPaneProps) {
   const [lists, setLists] = useState<WatchlistSummary[]>([]);
   const [activeListId, setActiveListId] = useState<string>("");
   const [hiddenCols, setHiddenCols] = useState<string[]>([]);
-  const [watchSort, setWatchSort] = useState<{ key: string; dir: "ascending" | "descending" }>(DEFAULT_WATCH_SORT);
   const [gridEpoch, setGridEpoch] = useState(0);
+  // Sort is read straight from storage for the active list during render. Keeping
+  // it in state would lag one render behind a list switch, and the grid is
+  // uncontrolled, so it would keep the previous list's sort.
+  const watchSort: WatchSort = (activeListId && readWatchSort(activeListId)) || DEFAULT_WATCH_SORT;
   const [filterText, setFilterText] = useState("");
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const renameCancelled = useRef(false);
@@ -296,7 +301,6 @@ export function WATCHPane({ code }: FunctionPaneProps) {
   useEffect(() => {
     if (activeListId) {
       setHiddenCols(readHiddenColumns(activeListId));
-      setWatchSort(readWatchSort(activeListId) ?? DEFAULT_WATCH_SORT);
     }
   }, [activeListId]);
 
@@ -434,7 +438,6 @@ export function WATCHPane({ code }: FunctionPaneProps) {
     setHiddenCols([]);
     writeHiddenColumns(activeListId, []);
     writeWatchSort(activeListId, null);
-    setWatchSort(DEFAULT_WATCH_SORT);
     setGridEpoch((n) => n + 1);
   };
 
@@ -732,7 +735,8 @@ export function WATCHPane({ code }: FunctionPaneProps) {
               type="button"
               className="btn btn--ghost u-btn-mini"
               onClick={() => {
-                void navigator.clipboard?.writeText(r.symbol);
+                // Clipboard can be denied or absent (insecure context); a failed copy must not reject unhandled.
+                void navigator.clipboard?.writeText(r.symbol)?.catch(() => undefined);
               }}
               aria-label={`Copy symbol ${r.symbol}`}
             >
@@ -1174,9 +1178,8 @@ export function WATCHPane({ code }: FunctionPaneProps) {
               defaultSortKey={watchSort.key}
               defaultSortDir={watchSort.dir}
               onSortChange={(key, dir) => {
-                if (dir === "none") return;
-                const next = { key, dir };
-                setWatchSort(next);
+                // "none" is kept as an explicit no-sort, so a cleared sort stays cleared after a reload.
+                const next: WatchSort = dir === "none" ? { key: "", dir: "none" } : { key, dir };
                 writeWatchSort(activeListId, next);
               }}
             />
