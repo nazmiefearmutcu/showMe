@@ -13,6 +13,8 @@ Routes (all behind the sidecar auth token like every /api route):
   PUT    /api/mcp/tools/{id}/{tool}           enable or disable one tool
   POST   /api/mcp/tools/{id}/bulk             enable or disable many tools
   POST   /api/mcp/call                        call an enabled tool
+  POST   /api/mcp/jobs                        queue a call as a job (202, poll below)
+  GET    /api/mcp/jobs/{job_id}               job state; output once done
   GET    /api/mcp/results/{result_id}         page through a stored large result
 """
 from __future__ import annotations
@@ -78,6 +80,10 @@ class McpCallBody(BaseModel):
     server_id: str = Field(..., pattern=_ID_PATTERN)
     tool: str = Field(..., min_length=1, max_length=256)
     arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+class McpJobBody(McpCallBody):
+    pass
 
 
 def _raise(exc: Exception) -> HTTPException:
@@ -203,6 +209,21 @@ def register(app: FastAPI, deps: AppDeps) -> None:  # noqa: ARG001 - deps unused
             return await asyncio.to_thread(get_manager().call, body.server_id, body.tool, body.arguments)
         except Exception as exc:  # noqa: BLE001
             raise _raise(exc) from exc
+
+    @router.post("/api/mcp/jobs", status_code=202)
+    async def submit_job(body: McpJobBody) -> dict[str, Any]:
+        """Queue a gated tool call. The same checks as ``/api/mcp/call`` run first."""
+        try:
+            return await asyncio.to_thread(get_manager().submit_job, body.server_id, body.tool, body.arguments)
+        except Exception as exc:  # noqa: BLE001
+            raise _raise(exc) from exc
+
+    @router.get("/api/mcp/jobs/{job_id}")
+    async def get_job(job_id: str = PathParam(..., pattern=r"^[0-9a-f]{32}$")) -> dict[str, Any]:
+        job = await asyncio.to_thread(get_manager().jobs.get, job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="job not found")
+        return job
 
     @router.get("/api/mcp/results/{result_id}")
     async def read_result(

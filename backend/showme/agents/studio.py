@@ -37,13 +37,19 @@ MIN_SCHEDULE_MINUTES = 5
 MAX_SCHEDULE_MINUTES = 7 * 24 * 60
 MEMORY_TYPES = ("preference", "fact", "note")
 MODELS = ("none", "claude-haiku", "gpt-4o-mini")
+# parallel: every member runs at once and keeps its own trace.
+# leader: a leader model delegates to members and synthesises (deterministic fallback without a key).
+TEAM_MODES = ("parallel", "leader")
+MAX_TEAM_MEMBERS = 8
+MAX_TEAMS_IMPORT = 20
 # Categories whose functions can change state or move money. Agents may
 # only call functions in the remaining, read-only categories.
 READ_ONLY_CATEGORIES = frozenset(
     {"equity", "bond", "fx", "commodity", "macro", "news", "derivative", "calendar", "comm"}
 )
-# Codes that write state even inside an otherwise read-only category.
-WRITE_CODES = frozenset({"ALRT"})
+# Codes that write state even inside an otherwise read-only category:
+# ALRT (alert rules), PEOP (local contact directory: upsert/delete), TSAR (news archive: upsert/delete).
+WRITE_CODES = frozenset({"ALRT", "PEOP", "TSAR"})
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _CODE_RE = re.compile(r"^[A-Z0-9]{1,12}$")
 
@@ -134,6 +140,48 @@ def validate_agent(payload: Any) -> dict[str, Any]:
     }
 
 
+def validate_team(payload: Any) -> dict[str, Any]:
+    """Validate a team definition (members are checked against the store on save)."""
+    if not isinstance(payload, dict):
+        raise StudioError("team must be a JSON object")
+    name = str(payload.get("name") or "").strip()
+    if not name:
+        raise StudioError("name is required")
+    if len(name) > MAX_NAME_CHARS:
+        raise StudioError(f"name must be at most {MAX_NAME_CHARS} characters")
+    mode = str(payload.get("mode") or "parallel").strip().lower()
+    if mode not in TEAM_MODES:
+        raise StudioError(f"mode must be one of: {', '.join(TEAM_MODES)}")
+    raw_members = payload.get("members")
+    if not isinstance(raw_members, list) or not raw_members:
+        raise StudioError("a team needs at least one member agent")
+    members: list[str] = []
+    for item in raw_members:
+        agent_id = str(item or "").strip()
+        _check_id(agent_id)
+        if agent_id not in members:
+            members.append(agent_id)
+    if len(members) > MAX_TEAM_MEMBERS:
+        raise StudioError(f"a team may have at most {MAX_TEAM_MEMBERS} members")
+    leader_raw = payload.get("leader_id")
+    leader = str(leader_raw).strip() if leader_raw not in (None, "") else None
+    if leader is not None:
+        _check_id(leader)
+        if leader not in members:
+            raise StudioError("the leader must be one of the team's members")
+    if mode == "leader" and leader is None:
+        leader = members[0]
+    if mode == "parallel":
+        leader = None
+    return {
+        "name": name,
+        "description": str(payload.get("description") or "").strip()[:300],
+        "mode": mode,
+        "members": members,
+        "leader_id": leader,
+    }
+
+
 _WORD_RE = re.compile(r"[a-z0-9]{3,}")
 MAX_MEMORY_INJECTED = 8
 
@@ -220,7 +268,7 @@ class StudioStore:
 
     # -- persistence -------------------------------------------------------
     def _load(self) -> dict[str, Any]:
-        empty: dict[str, Any] = {"agents": {}, "memory": [], "schedules": [], "runs": []}
+        empty: dict[str, Any] = {"agents": {}, "memory": [], "schedules": [], "runs": [], "teams": {}}
         if not self._path.exists():
             return empty
         try:
@@ -286,6 +334,15 @@ class StudioStore:
                 raise NotFound(agent_id)
             del data["agents"][agent_id]
             data["schedules"] = [s for s in data["schedules"] if s.get("agent_id") != agent_id]
+            # A team drops the deleted member; a team left with no member is removed.
+            pruned: dict[str, Any] = {}
+            for team_id, team in data["teams"].items():
+                members = [m for m in team.get("members", []) if m != agent_id]
+                if not members:
+                    continue
+                leader = team.get("leader_id") if team.get("leader_id") != agent_id else members[0]
+                pruned[team_id] = {**team, "members": members, "leader_id": leader}
+            data["teams"] = pruned
             self._save(data)
 
     def export_agent(self, agent_id: str) -> dict[str, Any]:
@@ -330,6 +387,125 @@ class StudioStore:
             taken.add(name.lower())
             cleaned.append(validate_agent(body))
         return [self.save_agent(body) for body in cleaned]
+
+    # -- teams -------------------------------------------------------------
+    def list_teams(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = list(self._load()["teams"].values())
+        return sorted(rows, key=lambda r: r.get("updated_at", ""), reverse=True)
+
+    def get_team(self, team_id: str) -> dict[str, Any]:
+        _check_id(team_id)
+        with self._lock:
+            row = self._load()["teams"].get(team_id)
+        if row is None:
+            raise NotFound(team_id)
+        return row
+
+    def save_team(self, payload: Any, team_id: str | None = None) -> dict[str, Any]:
+        clean = validate_team(payload)
+        with self._lock:
+            data = self._load()
+            agents: dict[str, Any] = data["agents"]
+            missing = [m for m in clean["members"] if m not in agents]
+            if missing:
+                raise StudioError("unknown member agent: " + ", ".join(missing))
+            teams: dict[str, Any] = data["teams"]
+            for other in teams.values():
+                if other["name"].lower() == clean["name"].lower() and other["id"] != team_id:
+                    raise StudioError(f"a team named '{clean['name']}' already exists")
+            stamp = now_iso()
+            if team_id is None:
+                team_id = _new_id()
+                created = stamp
+            else:
+                _check_id(team_id)
+                if team_id not in teams:
+                    raise NotFound(team_id)
+                created = teams[team_id].get("created_at", stamp)
+            row = {"id": team_id, **clean, "created_at": created, "updated_at": stamp}
+            teams[team_id] = row
+            self._save(data)
+        return row
+
+    def delete_team(self, team_id: str) -> None:
+        _check_id(team_id)
+        with self._lock:
+            data = self._load()
+            if team_id not in data["teams"]:
+                raise NotFound(team_id)
+            del data["teams"][team_id]
+            self._save(data)
+
+    def export_team(self, team_id: str) -> dict[str, Any]:
+        """A portable team: members and leader by agent name, so it imports into any store."""
+        row = self.get_team(team_id)
+        agents = self._load()["agents"]
+        names = {aid: agents[aid]["name"] for aid in row["members"] if aid in agents}
+        return {
+            "format": "showme-team",
+            "version": 1,
+            "name": row["name"],
+            "description": row.get("description", ""),
+            "mode": row["mode"],
+            "members": [names[m] for m in row["members"] if m in names],
+            "leader": names.get(row["leader_id"]) if row.get("leader_id") else None,
+        }
+
+    def import_teams(self, payload: Any) -> list[dict[str, Any]]:
+        """Import one team or a list; members resolve by agent name. All or nothing."""
+        items: list[Any]
+        if isinstance(payload, dict) and isinstance(payload.get("teams"), list):
+            items = payload["teams"]
+        elif isinstance(payload, list):
+            items = payload
+        else:
+            items = [payload]
+        if not items:
+            raise StudioError("nothing to import")
+        if len(items) > MAX_TEAMS_IMPORT:
+            raise StudioError(f"import at most {MAX_TEAMS_IMPORT} teams at a time")
+        with self._lock:
+            data = self._load()
+            by_name = {a["name"].lower(): a["id"] for a in data["agents"].values()}
+            taken = {t["name"].lower() for t in data["teams"].values()}
+            stamp = now_iso()
+            rows: list[dict[str, Any]] = []
+            for item in items:
+                if not isinstance(item, dict):
+                    raise StudioError("each imported team must be a JSON object")
+                member_names = item.get("members")
+                if not isinstance(member_names, list):
+                    raise StudioError("team members must be a list of agent names")
+                ids: list[str] = []
+                for member in member_names:
+                    agent_id = by_name.get(str(member or "").strip().lower())
+                    if agent_id is None:
+                        raise StudioError(f"no agent named '{member}' in this store; import the agent first")
+                    ids.append(agent_id)
+                leader_name = item.get("leader")
+                leader_id = by_name.get(str(leader_name).strip().lower()) if leader_name else None
+                if leader_id is not None and leader_id not in ids:
+                    raise StudioError("the leader must be one of the team's members")
+                body = {
+                    "name": str(item.get("name") or "").strip() or "Imported team",
+                    "description": item.get("description", ""),
+                    "mode": item.get("mode", "parallel"),
+                    "members": ids,
+                    "leader_id": leader_id,
+                }
+                clean = validate_team(body)
+                base, n = clean["name"], 2
+                while clean["name"].lower() in taken:
+                    clean["name"] = f"{base} ({n})"
+                    n += 1
+                taken.add(clean["name"].lower())
+                row = {"id": _new_id(), **clean, "created_at": stamp, "updated_at": stamp}
+                rows.append(row)
+            for row in rows:
+                data["teams"][row["id"]] = row
+            self._save(data)
+        return rows
 
     # -- memory ------------------------------------------------------------
     def list_memory(self) -> list[dict[str, Any]]:

@@ -139,6 +139,25 @@ class LLMResult:
     error: str | None = None
 
 
+@dataclass
+class LLMToolCall:
+    id: str
+    name: str
+    arguments: dict[str, Any]
+
+
+@dataclass
+class LLMToolResult:
+    text: str
+    model: str
+    tool_calls: list[LLMToolCall]
+    tokens_in: int = 0
+    tokens_out: int = 0
+    cost_usd: float = 0.0
+    elapsed_ms: float = 0.0
+    error: str | None = None
+
+
 class LLMRouter:
     """Provider abstraction with cheapest-first routing."""
 
@@ -277,6 +296,100 @@ class LLMRouter:
                             cost_usd=cost, elapsed_ms=(time.monotonic() - t0) * 1000)
         self._log(req, result)
         return result
+
+    async def complete_tools(self, req: LLMRequest, tools: list[dict[str, Any]]) -> LLMToolResult:
+        """One model turn offering ``tools`` (neutral ``{name, description, input_schema}``).
+
+        Same budget gate, routing and spend ledger as ``complete``. The model may
+        answer with text, with tool calls, or both; the caller decides what a tool
+        call means. Tool arguments are returned as parsed dicts; a call whose
+        arguments are not a JSON object is dropped rather than guessed at.
+        """
+        if self.spent_today >= self.daily_budget:
+            return LLMToolResult(text="", model="budget-exceeded", tool_calls=[],
+                                 error=f"daily budget {self.daily_budget} USD exceeded")
+        model = self.pick_model(req)
+        if model == "no-llm":
+            return LLMToolResult(text="", model="none", tool_calls=[], error="no LLM provider configured")
+        t0 = time.monotonic()
+        try:
+            if model.startswith("claude"):
+                text, calls, in_t, out_t = await self._call_anthropic_tools(model, req, tools)
+            elif model.startswith("gpt"):
+                text, calls, in_t, out_t = await self._call_openai_tools(model, req, tools)
+            else:
+                return LLMToolResult(text="", model=model, tool_calls=[], error="unknown model")
+        except Exception as e:
+            return LLMToolResult(text="", model=model, tool_calls=[], error=str(e) or type(e).__name__,
+                                 elapsed_ms=(time.monotonic() - t0) * 1000)
+        from showme.llm import cost_for
+
+        if model.startswith("claude"):
+            cost = cost_for("anthropic", ANTHROPIC_MODEL_IDS[model], in_t, out_t)
+        else:
+            cost = cost_for("openai", model, in_t, out_t)
+        self.spent_today += cost
+        result = LLMToolResult(text=text, model=model, tool_calls=calls, tokens_in=in_t, tokens_out=out_t,
+                               cost_usd=cost, elapsed_ms=(time.monotonic() - t0) * 1000)
+        self._log(req, LLMResult(text=text, model=model, tokens_in=in_t, tokens_out=out_t, cost_usd=cost,
+                                 elapsed_ms=result.elapsed_ms))
+        return result
+
+    async def _call_anthropic_tools(
+        self, model: str, req: LLMRequest, tools: list[dict[str, Any]]
+    ) -> tuple[str, list[LLMToolCall], int, int]:
+        try:
+            import anthropic  # type: ignore
+        except Exception as e:
+            raise RuntimeError(f"anthropic SDK missing: {str(e) or type(e).__name__}")
+        from showme.mcp.provider_tools import to_anthropic
+
+        client = _get_anthropic_client(anthropic, self.anthropic_key)
+        msg = await client.messages.create(
+            model=ANTHROPIC_MODEL_IDS[model], max_tokens=req.max_tokens,
+            system=req.system or "You are a precise financial assistant.",
+            messages=[{"role": "user", "content": req.user}],
+            tools=[to_anthropic(t) for t in tools],
+            temperature=req.temperature,
+        )
+        text = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
+        calls: list[LLMToolCall] = []
+        for block in msg.content:
+            if getattr(block, "type", "") != "tool_use":
+                continue
+            args = block.input if isinstance(block.input, dict) else None
+            if args is not None:
+                calls.append(LLMToolCall(id=str(block.id), name=str(block.name), arguments=args))
+        return text, calls, msg.usage.input_tokens, msg.usage.output_tokens
+
+    async def _call_openai_tools(
+        self, model: str, req: LLMRequest, tools: list[dict[str, Any]]
+    ) -> tuple[str, list[LLMToolCall], int, int]:
+        try:
+            import openai  # type: ignore
+        except Exception as e:
+            raise RuntimeError(f"openai SDK missing: {str(e) or type(e).__name__}")
+        from showme.mcp.provider_tools import to_openai
+
+        client = _get_openai_client(openai, self.openai_key)
+        r = await client.chat.completions.create(
+            model=model, max_tokens=req.max_tokens, temperature=req.temperature,
+            tools=[to_openai(t) for t in tools],
+            messages=[
+                {"role": "system", "content": req.system or "You are a precise financial assistant."},
+                {"role": "user", "content": req.user},
+            ],
+        )
+        message = r.choices[0].message
+        calls: list[LLMToolCall] = []
+        for call in message.tool_calls or []:
+            try:
+                args = json.loads(call.function.arguments or "{}")
+            except (TypeError, ValueError):
+                continue
+            if isinstance(args, dict):
+                calls.append(LLMToolCall(id=str(call.id), name=str(call.function.name), arguments=args))
+        return message.content or "", calls, r.usage.prompt_tokens, r.usage.completion_tokens
 
     async def _call_anthropic(self, model: str, req: LLMRequest) -> tuple[str, int, int]:
         try:
