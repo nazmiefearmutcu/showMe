@@ -113,6 +113,18 @@ describe("asset-type scope", () => {
     expect(navigateMock).toHaveBeenCalledWith("/symbol/BTCUSDT/GP");
   });
 
+  it("Enter on a changed scope never opens a row fetched for the previous draft", async () => {
+    const input = mount();
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "/crypto bit" } });
+    await screen.findByText("Bitcoin");
+    fireEvent.change(input, { target: { value: "/fx eur" } });
+    await act(async () => {
+      fireEvent.submit(input.closest("form") as HTMLFormElement);
+    });
+    expect(navigateMock).not.toHaveBeenCalled();
+  });
+
   it("an unlisted asset type opens nothing and offers no guessed symbols", async () => {
     const input = mount();
     fireEvent.focus(input);

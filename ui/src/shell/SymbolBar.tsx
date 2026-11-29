@@ -38,6 +38,9 @@ export function SymbolBar({ code, symbol }: SymbolBarProps) {
   );
   const [recent, setRecent] = useState<string[]>(() => listRecentSymbols());
   const [remote, setRemote] = useState<SymbolMatch[]>([]);
+  /* The scope and text the directory answer belongs to. A scoped draft must
+     never open or list rows that were fetched for an earlier draft. */
+  const [remoteKey, setRemoteKey] = useState("");
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -50,6 +53,8 @@ export function SymbolBar({ code, symbol }: SymbolBarProps) {
   const scopeClass = scope?.assetClass;
   const query = scope ? scope.term : draft.trim();
   const isIdle = !query || query.toUpperCase() === normalizeSymbolInput(symbol);
+  const requestKey = `${scopeClass ?? ""}|${query}`;
+  const remoteFresh = remoteKey === requestKey;
 
   /* Options follow the draft. Listed companies and coins found by the
      directory (ticker or company name) lead; symbols the app already knows
@@ -57,7 +62,7 @@ export function SymbolBar({ code, symbol }: SymbolBarProps) {
      still showing the pane's symbol — offers recents and the default list. */
   const options = useMemo<SymbolMatch[]>(() => {
     // A scoped draft offers only that asset type's directory matches.
-    if (scopeClass) return remote.slice(0, MAX_OPTIONS);
+    if (scopeClass) return remoteFresh ? remote.slice(0, MAX_OPTIONS) : [];
     const local = symbolSuggestions(draft, symbol, recent).map((s) => ({ symbol: s }));
     if (isIdle) return local.slice(0, MAX_OPTIONS);
     const seen = new Set<string>();
@@ -68,7 +73,7 @@ export function SymbolBar({ code, symbol }: SymbolBarProps) {
       out.push(item);
     }
     return out.slice(0, MAX_OPTIONS);
-  }, [draft, symbol, recent, remote, isIdle, scopeClass]);
+  }, [draft, symbol, recent, remote, remoteFresh, isIdle, scopeClass]);
 
   useEffect(() => {
     const normalized = normalizeSymbolInput(symbol);
@@ -87,13 +92,18 @@ export function SymbolBar({ code, symbol }: SymbolBarProps) {
   /* Debounced directory search; a slower answer for older text is dropped. */
   useEffect(() => {
     const seq = ++searchSeq.current;
+    const key = `${scopeClass ?? ""}|${query}`;
     if (isIdle) {
       setRemote([]);
+      setRemoteKey(key);
       return;
     }
     const timer = window.setTimeout(() => {
       void searchSymbols(query, 8, undefined, scopeClass).then((rows) => {
-        if (seq === searchSeq.current) setRemote(rows);
+        if (seq === searchSeq.current) {
+          setRemote(rows);
+          setRemoteKey(key);
+        }
       });
     }, SEARCH_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
@@ -123,7 +133,7 @@ export function SymbolBar({ code, symbol }: SymbolBarProps) {
     /* A scoped draft ("/crypto btc") is not a symbol: open the best match
        of that asset type, or do nothing until the type-ahead has one. */
     if (parseAssetTypeScope(typed)) {
-      if (remote[0]) go(remote[0].symbol);
+      if (remoteFresh && remote[0]) go(remote[0].symbol);
       return;
     }
     const resolved = await resolveSymbolDetailed(typed);

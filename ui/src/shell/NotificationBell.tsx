@@ -143,6 +143,9 @@ export function NotificationBell() {
               }}
             >
               <legend className="u-text-mute">Record these in the history</legend>
+              <span className="u-text-mute" style={{ fontSize: "0.9em" }}>
+                Toasts are not tagged by category yet, so every toast counts as System.
+              </span>
               {NOTIFICATION_CATEGORIES.map((c) => (
                 <label key={c} style={{ display: "flex", gap: 6, alignItems: "center" }}>
                   <input
