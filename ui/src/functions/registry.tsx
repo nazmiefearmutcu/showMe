@@ -62,6 +62,7 @@ const TOPPane = lazy(() => import("./TOP").then((m) => ({ default: m.TOPPane }))
 const ECOPane = lazy(() => import("./ECO").then((m) => ({ default: m.ECOPane })));
 const ERNPane = lazy(() => import("./ERN").then((m) => ({ default: m.ERNPane })));
 const IPOPane = lazy(() => import("./IPO").then((m) => ({ default: m.IPOPane })));
+const CACSPane = lazy(() => import("./CACS").then((m) => ({ default: m.CACSPane })));
 const WATCHPane = lazy(() => import("./WATCH").then((m) => ({ default: m.WATCHPane })));
 const ALRTPane = lazy(() => import("./ALRT").then((m) => ({ default: m.ALRTPane })));
 const NIPane = lazy(() => import("./NI").then((m) => ({ default: m.NIPane })));
@@ -247,6 +248,7 @@ const PANES: Record<string, PaneComponent> = {
   ECO: ECOPane,
   ERN: ERNPane,
   IPO: IPOPane,
+  CACS: CACSPane,
   WATCH: WATCHPane,
   ALRT: ALRTPane,
   NI: NIPane,

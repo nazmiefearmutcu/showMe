@@ -476,6 +476,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": "Priced, upcoming, filed and withdrawn IPOs with price or range, shares offered and deal size."
   },
   {
+    "code": "CACS",
+    "name": "Corporate Action Calendar",
+    "category": "macro",
+    "description": "Market-wide dividends and splits by ex-date: US from Zacks, Borsa Istanbul from KAP, with yield, pay date, market cap and split factor."
+  },
+  {
     "code": "ISIN",
     "name": "Symbol Cross-Reference",
     "category": "api",
