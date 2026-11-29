@@ -115,7 +115,6 @@ interface AccountOrders {
 interface KillPreviewAccount {
   account: string;
   paper: boolean;
-  bots_enabled: number;
   pending_orders: number;
   positions: number | null;
   will_close: number | null;
@@ -125,7 +124,8 @@ interface KillPreviewAccount {
 interface KillPreview {
   accounts: KillPreviewAccount[];
   positions_to_close: number | null;
-  bots_to_stop: number;
+  /** Store-wide count of enabled bots (the switch stops all of them); null when the bot store is unreadable. */
+  bots_to_stop: number | null;
   bots_error: string | null;
   as_of: string;
 }
@@ -1029,7 +1029,11 @@ export function ORDQPane({ code }: FunctionPaneProps) {
                               <>Open positions are left as they are (flatten is off).</>
                             )}{" "}
                             {stopBots ? (
-                              <>{killPreview.bots_to_stop} enabled bot(s) will be stopped.</>
+                              <>
+                                {killPreview.bots_to_stop == null
+                                  ? "The enabled bots cannot be counted (bot store unreadable)."
+                                  : `${killPreview.bots_to_stop} enabled bot(s) will be stopped.`}
+                              </>
                             ) : (
                               <>Bots keep running (stop bots is off).</>
                             )}{" "}

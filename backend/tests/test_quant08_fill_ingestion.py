@@ -22,9 +22,12 @@ def _run(coro: Any) -> Any:
 
 @pytest.fixture()
 def store(tmp_path, monkeypatch):
+    import showme.engine.functions.trade._funcs as funcs
     import showme.engine.services.order_history as oh
 
     monkeypatch.setattr(oh, "_db_file", lambda: tmp_path / "orders.sqlite")
+    # The closed-orders throttle is module state; each test starts with none.
+    monkeypatch.setattr(funcs, "_CLOSED_LOOKUP_LAST", {})
     return oh
 
 
@@ -213,3 +216,40 @@ def test_alpaca_adapter_default_closed_orders_is_empty_without_client() -> None:
     adapter = AlpacaBrokerAdapter.__new__(AlpacaBrokerAdapter)
     adapter._client = None
     assert _run(adapter.get_closed_orders(limit=10)) == []
+
+
+def test_alpaca_dump_field_names_are_normalised_to_fill_fields() -> None:
+    # alpaca-py's model_dump names the average fill "filled_avg_price"; without this
+    # mapping no Alpaca fill would ever be recorded.
+    from showme.engine.functions.trade._funcs import AIMFunction
+
+    row = AIMFunction._normalise_order("alpaca", {
+        "id": "a-1", "symbol": "BTC/USD", "filled_qty": "0.5", "filled_avg_price": "101.25",
+        "status": "filled",
+    }, from_history=False)
+    assert row["order_id"] == "a-1"
+    assert row["filled_qty"] == "0.5"
+    assert row["avg_fill_px"] == "101.25"
+    assert AIMFunction._to_positive_float(row["avg_fill_px"]) == pytest.approx(101.25)
+
+
+def test_normaliser_keeps_explicit_avg_fill_over_alpaca_name_and_gaps_stay_null() -> None:
+    from showme.engine.functions.trade._funcs import AIMFunction
+
+    assert AIMFunction._normalise_order("x", {"avg_fill_px": 5, "filled_avg_price": 9})["avg_fill_px"] == 5
+    assert AIMFunction._normalise_order("x", {"id": "n"})["avg_fill_px"] is None
+
+
+def test_closed_lookup_is_throttled_per_broker_while_rows_stay_unfilled(store, monkeypatch) -> None:
+    import showme.engine.functions.trade._funcs as funcs
+
+    # Two polls inside the throttle window: the unfilled row costs one closed request, not two.
+    _record(store)
+    broker = _Broker("alpaca-paper", closed_orders=[])
+    _aim_run(broker)
+    _aim_run(broker)
+    assert broker.closed_calls == 1
+    # Once the window has passed the lookup runs again.
+    monkeypatch.setattr(funcs, "_CLOSED_LOOKUP_MIN_INTERVAL_S", 0.0)
+    _aim_run(broker)
+    assert broker.closed_calls == 2

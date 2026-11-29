@@ -580,7 +580,6 @@ const PREVIEW_ROUTE: Route = {
           {
             account: "alpaca:c2",
             paper: false,
-            bots_enabled: 1,
             pending_orders: 2,
             positions: 3,
             will_close: 3,
@@ -598,7 +597,6 @@ const PREVIEW_ROUTE: Route = {
         {
           account: "paper",
           paper: true,
-          bots_enabled: 0,
           pending_orders: 0,
           positions: 2,
           will_close: 0,
@@ -686,5 +684,30 @@ describe("ORDQ pane — kill switch preview", () => {
     await waitFor(() =>
       expect(within(status).getByText("paper account, 2 position(s) never flattened", { exact: false })).toBeTruthy(),
     );
+  });
+
+  it("says the bot count is unknown, not zero, when the bot store cannot be read", async () => {
+    const unreadable: Route = {
+      match: (p) => p.startsWith("/api/trading/kill-switch/preview"),
+      reply: () => ({
+        accounts: [
+          { account: "paper", paper: true, pending_orders: 0, positions: 0, will_close: 0, error: null },
+        ],
+        positions_to_close: 0,
+        bots_to_stop: null,
+        bots_error: "bot store locked",
+        as_of: AS_OF,
+      }),
+    };
+    installRoutes([CREDS_ROUTE, ORDERS_ROUTE, unreadable]);
+    render(<ORDQPane code="ORDQ" />);
+    fireEvent.click(screen.getByRole("tab", { name: /Kill switch/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "paper (paper)" }));
+    const status = await screen.findByRole("status", { name: "Kill switch preview" });
+    await waitFor(() =>
+      expect(status.textContent).toContain("The enabled bots cannot be counted (bot store unreadable)."),
+    );
+    expect(status.textContent).not.toContain("0 enabled bot(s)");
+    expect(status.textContent).toContain("Bot store unreadable: bot store locked");
   });
 });

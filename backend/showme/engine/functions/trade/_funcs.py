@@ -56,6 +56,19 @@ def _select_broker(deps: Any, asset_class: AssetClass) -> Any:
     return getattr(deps, pref.get(asset_class, "binance_broker"), None)
 
 
+# Last closed-orders lookup per broker (monotonic seconds); see AIMFunction._ingest_fills.
+_CLOSED_LOOKUP_LAST: dict[str, float] = {}
+_CLOSED_LOOKUP_MIN_INTERVAL_S = 60.0
+
+
+def _first_present(raw: dict[str, Any], *keys: str) -> Any:
+    """First non-None value among ``keys`` (broker dumps name the same field differently)."""
+    for key in keys:
+        if raw.get(key) is not None:
+            return raw.get(key)
+    return None
+
+
 @FunctionRegistry.register
 class EMSXFunction(BaseFunction):
     """EMSX — Execution Management."""
@@ -391,8 +404,8 @@ class AIMFunction(BaseFunction):
             "type": raw.get("type") or raw.get("order_type"),
             "tif": raw.get("tif") or raw.get("time_in_force"),
             "status": status,
-            "filled_qty": raw.get("filled_qty") if raw.get("filled_qty") is not None else raw.get("filledQty"),
-            "avg_fill_px": raw.get("avg_fill_px") if raw.get("avg_fill_px") is not None else raw.get("avgFillPx"),
+            "filled_qty": _first_present(raw, "filled_qty", "filledQty"),
+            "avg_fill_px": _first_present(raw, "avg_fill_px", "avgFillPx", "filled_avg_price"),
         }
 
     @staticmethod
@@ -440,6 +453,14 @@ class AIMFunction(BaseFunction):
                     pending.add(str(row["order_id"]))
         if not pending:
             return
+        # A row that never fills (cancelled, expired) stays pending for the lookback, so
+        # without a throttle every poll would send a closed-orders request. One lookup per
+        # broker per _CLOSED_LOOKUP_MIN_INTERVAL_S; a failed lookup still counts as the attempt.
+        now = _time.monotonic()
+        last = _CLOSED_LOOKUP_LAST.get(name)
+        if last is not None and now - last < _CLOSED_LOOKUP_MIN_INTERVAL_S:
+            return
+        _CLOSED_LOOKUP_LAST[name] = now
         for raw in (await fetch_closed(limit=200)) or []:
             live = self._normalise_order(name, raw, from_history=False)
             oid = live.get("order_id")

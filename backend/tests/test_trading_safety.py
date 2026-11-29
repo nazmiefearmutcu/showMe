@@ -755,3 +755,37 @@ def test_disable_without_reason_leaves_an_existing_halt_reason(tmp_path):
     rec = asyncio.run(BotRunner().disable(bot.id, store))
     assert rec.enabled is False
     assert rec.halt_reason == "kill switch: earlier"
+
+
+def test_kill_preview_bot_count_is_store_wide_not_matched_by_account_name(client):
+    # _stop_bots disables every enabled bot, whatever account it trades on. The preview
+    # must count them all, even though a bot's exchange:credential never equals a broker name.
+    from showme.bots.record import BotRecord
+    from showme.bots.store import BotStore
+
+    store = BotStore.fresh()
+    for cred in ("other-a", "other-b"):
+        store.save(BotRecord(
+            strategy_id=f"strat-{cred}", credential_id=cred, exchange_id="binance",
+            symbol="BTC/USDT", enabled=True, mode="shadow",
+        ))
+    store.save(BotRecord(
+        strategy_id="strat-off", credential_id="other-c", exchange_id="binance",
+        symbol="BTC/USDT", enabled=False, mode="shadow",
+    ))
+    body = client.get("/api/trading/kill-switch/preview", params={"accounts": ["fakeexch"]}).json()
+    assert body["bots_to_stop"] == 2
+    assert body["bots_error"] is None
+    assert "bots_enabled" not in body["accounts"][0]
+
+
+def test_kill_preview_reports_unknown_bot_count_as_null_when_store_unreadable(client, monkeypatch):
+    from showme.bots import store as bot_store_module
+
+    def _broken() -> None:
+        raise OSError("bot store locked")
+
+    monkeypatch.setattr(bot_store_module.BotStore, "fresh", classmethod(lambda cls: _broken()))
+    body = client.get("/api/trading/kill-switch/preview", params={"accounts": ["fakeexch"]}).json()
+    assert body["bots_to_stop"] is None
+    assert "bot store locked" in body["bots_error"]

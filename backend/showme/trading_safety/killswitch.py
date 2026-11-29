@@ -35,13 +35,12 @@ async def preview_kill_switch(
     """
     from showme.bots.store import BotStore
 
-    enabled_by_account: dict[str, int] = {}
+    # _stop_bots disables every enabled bot, whichever account it trades on, so the
+    # bot count is a store-wide total. None (unknown) when the store cannot be read.
+    bots_to_stop: int | None = None
     bots_error: str | None = None
     try:
-        for bot in BotStore.fresh().list():
-            if bot.enabled:
-                key = f"{bot.exchange_id}:{bot.credential_id}"
-                enabled_by_account[key] = enabled_by_account.get(key, 0) + 1
+        bots_to_stop = sum(1 for bot in BotStore.fresh().list() if bot.enabled)
     except Exception as exc:  # noqa: BLE001
         bots_error = str(exc) or type(exc).__name__
     pending = approval_queue.list_items(status="pending")
@@ -51,7 +50,6 @@ async def preview_kill_switch(
         row: dict[str, Any] = {
             "account": name,
             "paper": False,
-            "bots_enabled": enabled_by_account.get(name, 0),
             "pending_orders": sum(1 for item in pending if item.get("broker") == name),
             "positions": None,
             "will_close": None,
@@ -78,7 +76,7 @@ async def preview_kill_switch(
     return {
         "accounts": rows,
         "positions_to_close": total_close,
-        "bots_to_stop": sum(row["bots_enabled"] for row in rows),
+        "bots_to_stop": bots_to_stop,
         "bots_error": bots_error,
         "as_of": datetime.now(tz=timezone.utc).isoformat(),
     }
