@@ -209,6 +209,13 @@ DAPI_CURATED_ROUTES: list[dict[str, str]] = [
     {"method": "POST", "path": "/api/storage/clear", "purpose": "Clear one storage category (caches or rotated logs only; user data is never removed).", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/storage/clear"},
     {"method": "POST", "path": "/api/storage/sql", "purpose": "Run one read-only SELECT on a listed local SQLite database (time and row capped; secret stores are never listed).", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/storage/sql"},
     {"method": "GET", "path": "/api/storage/usage", "purpose": "Disk usage of the app data folder by category, with the local databases the SQL console may read.", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "no", "example": "/api/storage/usage"},
+    {"method": "GET/POST", "path": "/api/agents/studio/teams", "purpose": "List saved agent teams (with whether a model provider is configured), or create one.", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/agents/studio/teams"},
+    {"method": "POST", "path": "/api/agents/studio/teams/import", "purpose": "Import agent teams from an exported JSON bundle.", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/agents/studio/teams/import"},
+    {"method": "PUT/DELETE", "path": "/api/agents/studio/teams/{team_id}", "purpose": "Update or delete one agent team.", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/agents/studio/teams/<team_id>"},
+    {"method": "GET", "path": "/api/agents/studio/teams/{team_id}/export", "purpose": "Export one agent team as a JSON bundle.", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "no", "example": "/api/agents/studio/teams/<team_id>/export"},
+    {"method": "POST", "path": "/api/agents/studio/teams/{team_id}/run", "purpose": "Run a team in its mode (parallel members, or a leader that delegates and synthesises).", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/agents/studio/teams/<team_id>/run"},
+    {"method": "POST", "path": "/api/mcp/jobs", "purpose": "Queue a gated MCP tool call as a background job.", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/mcp/jobs"},
+    {"method": "GET", "path": "/api/mcp/jobs/{job_id}", "purpose": "Read the status and result of one queued MCP tool job.", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "no", "example": "/api/mcp/jobs/<job_id>"},
 ]
 
 
