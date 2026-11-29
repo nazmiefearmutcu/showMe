@@ -196,7 +196,7 @@ describe("BQUANT pane — not-configured honesty", () => {
   it("never fakes a notebook surface while unconfigured", () => {
     setMockFn({ state: "ok", ...notConfiguredPayload });
     const { container } = renderReadiness();
-    expect(container.textContent).toContain("renders NO notebook surface");
+    expect(container.textContent).toContain("does not need this bridge");
     expect(screen.queryByTitle("Open notebook")).toBeNull();
     expect(screen.queryByText(/Launch notebook/i)).toBeNull();
   });
@@ -291,6 +291,20 @@ describe("BQUANT notebook — kernel is opt-in", () => {
     fireEvent.click(screen.getByRole("button", { name: "Start kernel" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("No Python interpreter");
     expect(screen.getByText("KERNEL NOT STARTED")).toBeInTheDocument();
+  });
+
+  it("a cell whose request fails is an error on that cell and the pane is not left BUSY", async () => {
+    runFunctionMock
+      .mockResolvedValueOnce({ data: { request: "ok", session_id: "s1", kernel: { kernel_state: "idle" } } })
+      .mockRejectedValueOnce(new Error("sidecar went away"))
+      .mockResolvedValueOnce({ data: { request: "ok", session_id: "s1", kernel: { kernel_state: "idle" } } });
+    render(<BQUANTPane code="BQUANT" />);
+    fireEvent.click(screen.getByRole("button", { name: "Start kernel" }));
+    await screen.findByText("KERNEL IDLE");
+    fireEvent.click(screen.getByRole("button", { name: "Run cell 2" }));
+    expect(await screen.findByText(/RequestFailed: sidecar went away/, {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(screen.getByText("KERNEL IDLE")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Run cell 2" })).toBeEnabled();
   });
 
   it("runs a cell through submit and poll and shows its output", async () => {

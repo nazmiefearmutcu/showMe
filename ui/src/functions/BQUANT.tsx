@@ -129,6 +129,10 @@ function toUiKernelState(raw: string | undefined): KernelUiState {
   return "not_started";
 }
 
+function requestErrorText(err: unknown, fallback: string): string {
+  return err instanceof Error && err.message ? err.message : fallback;
+}
+
 function readStoredSources(): NotebookCell[] | null {
   try {
     return restoreSources(window.localStorage.getItem(NOTEBOOK_STORAGE_KEY));
@@ -176,7 +180,7 @@ export function BQUANTPane({ code }: FunctionPaneProps) {
   const [notice, setNotice] = useState<string | null>(null);
   const [navOpen, setNavOpen] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
-  const [pendingReplace, setPendingReplace] = useState<{ cells: NotebookCell[]; label: string } | null>(null);
+  const [pendingReplace, setPendingReplace] = useState<{ cells: NotebookCell[]; label: string; name: string } | null>(null);
   const [notebookName, setNotebookName] = useState("bquant-notebook");
   const mounted = useRef(true);
   const fileInput = useRef<HTMLInputElement | null>(null);
@@ -201,7 +205,15 @@ export function BQUANTPane({ code }: FunctionPaneProps) {
 
   const startKernel = useCallback(async () => {
     setNotice(null);
-    const payload = await callAction("kernel_start", sessionRef.current ? { session_id: sessionRef.current } : {}, 90_000);
+    let payload: ActionPayload;
+    try {
+      payload = await callAction("kernel_start", sessionRef.current ? { session_id: sessionRef.current } : {}, 90_000);
+    } catch (err) {
+      if (!mounted.current) return;
+      setNotice(requestErrorText(err, "The kernel did not start."));
+      setKernelState("not_started");
+      return;
+    }
     if (!mounted.current) return;
     if (payload.request !== "ok" || !payload.session_id) {
       setNotice(payload.reason ?? "The kernel did not start.");
@@ -216,7 +228,14 @@ export function BQUANTPane({ code }: FunctionPaneProps) {
     const id = sessionRef.current;
     if (!id) return;
     setNotice(null);
-    const payload = await callAction("kernel_stop", { session_id: id });
+    let payload: ActionPayload = {};
+    try {
+      payload = await callAction("kernel_stop", { session_id: id });
+    } catch (err) {
+      if (!mounted.current) return;
+      setNotice(requestErrorText(err, "The kernel could not be stopped."));
+      return;
+    }
     if (!mounted.current) return;
     setSessionId(null);
     setBusyCellId(null);
@@ -227,9 +246,34 @@ export function BQUANTPane({ code }: FunctionPaneProps) {
   const interruptKernel = useCallback(async () => {
     const id = sessionRef.current;
     if (!id) return;
-    const payload = await callAction("kernel_interrupt", { session_id: id });
+    let payload: ActionPayload;
+    try {
+      payload = await callAction("kernel_interrupt", { session_id: id });
+    } catch (err) {
+      if (!mounted.current) return;
+      setNotice(requestErrorText(err, "The kernel did not answer the interrupt."));
+      return;
+    }
     if (!mounted.current) return;
     kernelFromPayload(payload);
+  }, [kernelFromPayload]);
+
+  /** A cell that could not finish is an error on that cell; the pane is never left BUSY. */
+  const failCell = useCallback((cellId: string, ename: string, evalue: string) => {
+    setCells((prev) => applyRunResult(prev, cellId, { status: "error", outputs: [{ type: "error", ename, evalue }] }));
+    setBusyCellId(null);
+  }, []);
+
+  /** After a failed request the kernel state is unknown: ask the backend instead of guessing. */
+  const refreshKernel = useCallback(async () => {
+    const id = sessionRef.current;
+    if (!id) return;
+    try {
+      const payload = await callAction("kernel_status", { session_id: id });
+      if (mounted.current) kernelFromPayload(payload);
+    } catch {
+      if (mounted.current) setKernelState("dead");
+    }
   }, [kernelFromPayload]);
 
   const runCell = useCallback(
@@ -246,20 +290,22 @@ export function BQUANTPane({ code }: FunctionPaneProps) {
       setBusyCellId(cellId);
       setKernelState("busy");
       const limit = timeoutS;
-      const started = await callAction(
-        "kernel_run",
-        { session_id: id, cell_id: cellId, code: cell.source, timeout_s: limit },
-        (limit + 30) * 1000 + REQUEST_SLACK_MS,
-      );
+      let started: ActionPayload;
+      try {
+        started = await callAction(
+          "kernel_run",
+          { session_id: id, cell_id: cellId, code: cell.source, timeout_s: limit },
+          (limit + 30) * 1000 + REQUEST_SLACK_MS,
+        );
+      } catch (err) {
+        if (!mounted.current) return;
+        failCell(cellId, "RequestFailed", requestErrorText(err, "The cell could not be sent to the kernel."));
+        void refreshKernel();
+        return;
+      }
       if (!mounted.current) return;
       if (started.request !== "ok" || !started.run?.run_id) {
-        setCells((prev) =>
-          applyRunResult(prev, cellId, {
-            status: "error",
-            outputs: [{ type: "error", ename: "RunNotStarted", evalue: started.reason ?? "The cell did not start." }],
-          }),
-        );
-        setBusyCellId(null);
+        failCell(cellId, "RunNotStarted", started.reason ?? "The cell did not start.");
         if (started.kernel) kernelFromPayload(started);
         return;
       }
@@ -267,26 +313,29 @@ export function BQUANTPane({ code }: FunctionPaneProps) {
       for (;;) {
         await new Promise((resolve) => window.setTimeout(resolve, POLL_MS));
         if (!mounted.current) return;
-        const polled = await callAction("kernel_poll", { session_id: id, run_id: runId });
+        let polled: ActionPayload;
+        try {
+          polled = await callAction("kernel_poll", { session_id: id, run_id: runId });
+        } catch (err) {
+          if (!mounted.current) return;
+          failCell(cellId, "RequestFailed", requestErrorText(err, "The kernel stopped answering while the cell ran."));
+          void refreshKernel();
+          return;
+        }
         if (!mounted.current) return;
         if (polled.request !== "ok" || !polled.run) {
-          setCells((prev) =>
-            applyRunResult(prev, cellId, {
-              status: "error",
-              outputs: [{ type: "error", ename: "RunLost", evalue: polled.reason ?? "The run was lost." }],
-            }),
-          );
-          break;
+          failCell(cellId, "RunLost", polled.reason ?? "The run was lost.");
+          return;
         }
         if (polled.run.status !== "running") {
           setCells((prev) => applyRunResult(prev, cellId, polled.run ?? {}));
           if (polled.kernel) kernelFromPayload(polled);
-          break;
+          setBusyCellId(null);
+          return;
         }
       }
-      setBusyCellId(null);
     },
-    [kernelFromPayload, timeoutS],
+    [failCell, kernelFromPayload, refreshKernel, timeoutS],
   );
 
   const runAll = useCallback(async () => {
@@ -332,18 +381,22 @@ export function BQUANTPane({ code }: FunctionPaneProps) {
     setEditingId(null);
   };
 
-  const requestReplace = (next: NotebookCell[], label: string) => {
+  /** The name changes only when the replacement actually happens (a cancelled replace keeps the old name). */
+  const requestReplace = (next: NotebookCell[], label: string, name: string) => {
     const hasWork = cellsRef.current.some((c) => c.source.trim() !== "");
-    if (hasWork) setPendingReplace({ cells: next, label });
-    else replaceNotebook(next);
+    if (hasWork) {
+      setPendingReplace({ cells: next, label, name });
+      return;
+    }
+    setNotebookName(name);
+    replaceNotebook(next);
   };
 
   const onFilePicked = async (file: File | undefined) => {
     if (!file) return;
     try {
       const parsed = ipynbToCells(JSON.parse(await file.text()) as unknown);
-      setNotebookName(file.name.replace(/\.ipynb$/i, "") || "bquant-notebook");
-      requestReplace(parsed.cells, file.name);
+      requestReplace(parsed.cells, file.name, file.name.replace(/\.ipynb$/i, "") || "bquant-notebook");
     } catch (err) {
       setNotice(err instanceof Error ? err.message : "This file could not be opened.");
     }
@@ -364,7 +417,14 @@ export function BQUANTPane({ code }: FunctionPaneProps) {
 
   const openExample = async (name: string, title: string) => {
     setNotice(null);
-    const payload = await callAction("example", { name });
+    let payload: ActionPayload;
+    try {
+      payload = await callAction("example", { name });
+    } catch (err) {
+      if (!mounted.current) return;
+      setNotice(requestErrorText(err, "The example could not be loaded."));
+      return;
+    }
     if (!mounted.current) return;
     if (payload.request !== "ok") {
       setNotice(payload.reason ?? "The example could not be opened.");
@@ -372,8 +432,7 @@ export function BQUANTPane({ code }: FunctionPaneProps) {
     }
     try {
       const parsed = ipynbToCells(payload.notebook);
-      setNotebookName(name.replace(/\.ipynb$/i, ""));
-      requestReplace(parsed.cells, title);
+      requestReplace(parsed.cells, title, name.replace(/\.ipynb$/i, ""));
       setTab("notebook");
     } catch (err) {
       setNotice(err instanceof Error ? err.message : "The example could not be read.");
@@ -508,7 +567,10 @@ export function BQUANTPane({ code }: FunctionPaneProps) {
         destructive
         onCancel={() => setPendingReplace(null)}
         onConfirm={() => {
-          if (pendingReplace) replaceNotebook(pendingReplace.cells);
+          if (pendingReplace) {
+            setNotebookName(pendingReplace.name);
+            replaceNotebook(pendingReplace.cells);
+          }
           setPendingReplace(null);
         }}
       />
@@ -1015,8 +1077,8 @@ function ReadinessTab({ code }: { code: string }) {
         <div className="u-grid-gap-14" style={{ display: "grid", gap: 10 }}>
           {!configured ? (
             <div role="note" style={warnStyle} aria-label="BQUANT not-configured notice">
-              <strong>BQuant is not configured.</strong> {payload?.reason ?? "No mounted Jupyter runtime was detected."} This
-              pane intentionally renders NO notebook surface.
+              <strong>BQuant is not configured.</strong> {payload?.reason ?? "No mounted Jupyter runtime was detected."} The
+              Notebook tab does not need this bridge.
             </div>
           ) : null}
           <div role="note" style={noteStyle} aria-label="BQUANT would-render note">

@@ -230,3 +230,49 @@ def test_frozen_sidecar_without_python_on_path_reports_clearly(monkeypatch: pyte
 
 def test_examples_dir_default_is_backend_examples() -> None:
     assert bquant_mod._examples_dir(None) == bquant_mod._backend_root() / "examples"
+
+
+EXAMPLES_DIR = Path(__file__).resolve().parents[1] / "examples"
+# GP and HP are price-history aliases served by the /api/fn route, not FunctionRegistry classes.
+_ROUTE_ALIAS_CODES = {"GP", "HP"}
+
+
+def _example_code_cells(name: str) -> list[str]:
+    nb = json.loads((EXAMPLES_DIR / name).read_text(encoding="utf-8"))
+    return ["".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "code"]
+
+
+def test_every_bundled_example_is_valid_nbformat_45_with_cell_ids() -> None:
+    """Cell ids are required from nbformat 4.5; the pane preserves them on save."""
+    names = sorted(p.name for p in EXAMPLES_DIR.glob("*.ipynb"))
+    assert len(names) == 5
+    for name in names:
+        nb = json.loads((EXAMPLES_DIR / name).read_text(encoding="utf-8"))
+        assert nb["nbformat"] == 4 and nb["nbformat_minor"] >= 5, name
+        ids = [c.get("id") for c in nb["cells"]]
+        assert all(isinstance(i, str) and i for i in ids), name
+        assert len(set(ids)) == len(ids), name
+        assert nb["metadata"]["showme"]["tier"] in {"Beginner", "Intermediate", "Hard"}, name
+
+
+def test_example_notebooks_use_sm_and_never_a_http_route_without_a_token() -> None:
+    """The HTTP form of the examples answered 401 whenever SHOWME_AUTH_TOKEN was set."""
+    for path in sorted(EXAMPLES_DIR.glob("*.ipynb")):
+        for source in _example_code_cells(path.name):
+            assert "requests." not in source, path.name
+            assert "http://" not in source and "https://" not in source, path.name
+
+
+def test_example_notebooks_call_only_registered_showme_functions() -> None:
+    import re
+
+    from showme.engine.services.function_factory import _ensure_functions_registered
+
+    _ensure_functions_registered()
+    called: set[str] = set()
+    for path in sorted(EXAMPLES_DIR.glob("*.ipynb")):
+        for source in _example_code_cells(path.name):
+            called.update(re.findall(r'sm\.fn\("([A-Z0-9_]+)"', source))
+    assert called, "the examples should call at least one showMe function"
+    for code in called - _ROUTE_ALIAS_CODES:
+        assert FunctionRegistry.get(code) is not None, code

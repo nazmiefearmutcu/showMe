@@ -1,5 +1,4 @@
-// Writes the BQUANT example notebook library (nbformat 4.5) and tags the two
-// existing examples with showme metadata (tier, title, topic).
+// Writes the BQUANT example notebook library (nbformat 4.5, every cell has an id).
 // Run: node scripts/build_notebook_examples.cjs
 const fs = require("fs");
 const path = require("path");
@@ -26,6 +25,25 @@ function notebook(meta, cells) {
 }
 
 const library = {
+  // Quickstart and backtest call sm.fn in the kernel. The earlier HTTP versions
+  // sent no X-ShowMe-Token and failed with 401 whenever the sidecar requires one.
+  "01_quickstart.ipynb": notebook(
+    { tier: "Beginner", title: "Quickstart", topic: "platform" },
+    [
+      md("d1b2c3d4-0001-4000-8000-000000000001", "# showMe Quickstart\n\nRun showMe functions from a notebook with `sm.fn(code, **params)`. Each call returns the payload the panes render: `data`, `sources`, `warnings` and `fetched_at`.\n\n- `sm.codes()` lists the registered function codes.\n- A missing provider shows up in `warnings` and as an empty `data`, never as a zero.\n\nThe `sm` helper calls the engine inside this kernel, so no server address or token is needed.\n"),
+      code("d1b2c3d4-0002-4000-8000-000000000002", "print(len(sm.codes()), \"registered functions\")\n\ndes = sm.fn(\"DES\", symbol=\"MSFT\")\nprint(\"sources:\", des.get(\"sources\"), \"| fetched:\", des.get(\"fetched_at\"))\ndes.get(\"data\")\n"),
+      code("d1b2c3d4-0003-4000-8000-000000000003", "# Upcoming high-impact calendar rows (MEET). Empty means the provider returned none.\nmeet = sm.fn(\"MEET\", impact=\"high\")\nupcoming = (meet.get(\"data\") or {}).get(\"upcoming\") or []\nfor row in upcoming[:5]:\n    print(row.get(\"when_utc\"), \"-\", row.get(\"title\"))\nif not upcoming:\n    print(\"No rows:\", meet.get(\"warnings\"))\n"),
+    ],
+  ),
+  "02_backtest.ipynb": notebook(
+    { tier: "Intermediate", title: "Backtest a symbol", topic: "strategy" },
+    [
+      md("d2b2c3d4-0001-4000-8000-000000000001", "# Backtest a symbol (paper, deterministic)\n\nThe `BTFW` function runs the bundled walk-forward backtest on the same engine the bots use. No keys are required; results are computed locally.\n"),
+      code("d2b2c3d4-0002-4000-8000-000000000002", "bt = sm.fn(\"BTFW\", symbol=\"BTCUSDT\", interval=\"1h\", days=90)\nprint(\"sources:\", bt.get(\"sources\"), \"| warnings:\", len(bt.get(\"warnings\") or []))\ndata = bt.get(\"data\") or {}\nprint(\"keys:\", list(data)[:12])\n"),
+      code("d2b2c3d4-0003-4000-8000-000000000003", "# Risk parity weights across a mixed universe (RPAR)\nrpar = sm.fn(\"RPAR\", symbols=\"AAPL,MSFT,BTCUSDT,EURUSD,GC=F\", live_risk=\"true\")\nmeta = rpar.get(\"metadata\") or {}\nprint(\"fallback:\", meta.get(\"fallback\"), meta.get(\"fallback_reason\"))\n(rpar.get(\"data\") or {}).get(\"rows\", [])[:5]\n"),
+      md("d2b2c3d4-0004-4000-8000-000000000004", "Extend freely: every pane's exact payload is reproducible here, so notebook work and terminal work share one contract.\n"),
+    ],
+  ),
   "03_company_snapshot.ipynb": notebook(
     { tier: "Beginner", title: "Company snapshot", topic: "equity" },
     [
@@ -56,14 +74,4 @@ for (const [name, nb] of Object.entries(library)) {
   fs.writeFileSync(path.join(root, name), JSON.stringify(nb, null, 1) + "\n", "utf8");
 }
 
-// Tag the two existing examples without changing their cells.
-for (const [name, meta] of Object.entries({
-  "01_quickstart.ipynb": { tier: "Beginner", title: "Quickstart", topic: "platform" },
-  "02_backtest.ipynb": { tier: "Intermediate", title: "Backtest a symbol", topic: "strategy" },
-})) {
-  const file = path.join(root, name);
-  const nb = JSON.parse(fs.readFileSync(file, "utf8"));
-  nb.metadata = { ...(nb.metadata || {}), showme: meta };
-  fs.writeFileSync(file, JSON.stringify(nb, null, 1) + "\n", "utf8");
-}
 console.log("examples written");
