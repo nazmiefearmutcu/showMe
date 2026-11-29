@@ -394,3 +394,4 @@ def test_economic_duplicate_with_released_actual_makes_merged_state_released():
     assert details["revised"] is True
     assert details["actual_state"] == "released"
     assert details["actual_note"] is None
+    assert details["status"] == "released"  # not the first row's stale "scheduled"

@@ -500,6 +500,9 @@ def economic_rows(
                 if "actual_state" in prev["details"]:
                     prev["details"]["actual_state"] = "released"
                     prev["details"]["actual_note"] = None
+                # The Awareness status of the first row (scheduled / actual_unavailable) is stale now too.
+                if "status" in prev["details"]:
+                    prev["details"]["status"] = "released"
             continue
         row_source = str(item.get("provider") or source).strip() or source
         row = {
