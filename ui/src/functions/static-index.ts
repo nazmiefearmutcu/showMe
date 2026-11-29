@@ -824,6 +824,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": "S&P 500 sector ETF day/MTD/QTD/YTD performance heatmap."
   },
   {
+    "code": "SHEET",
+    "name": "Spreadsheet",
+    "category": "misc",
+    "description": "Local spreadsheet: report whether the autosaved workspace exists on this machine (status only; never returns rows)."
+  },
+  {
     "code": "SOSC",
     "name": "Social Sentiment",
     "category": "news",

@@ -193,6 +193,9 @@ DAPI_CURATED_ROUTES: list[dict[str, str]] = [
     {"method": "GET/PUT", "path": "/api/trading/risk-limits", "purpose": "Read or update pre-trade risk limits (null field = limit off).", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/trading/risk-limits"},
     {"method": "GET/POST", "path": "/api/news/bookmarks", "purpose": "List saved news bookmarks (reading list), or save one.", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/news/bookmarks"},
     {"method": "DELETE", "path": "/api/news/bookmarks/{article_id}", "purpose": "Remove one saved news bookmark.", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/news/bookmarks/<article_id>"},
+    {"method": "GET/PUT", "path": "/api/sheet/workspace", "purpose": "Read or save the autosaved spreadsheet workspace (sheets, cells, formulas) in the app data folder.", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/sheet/workspace"},
+    {"method": "POST", "path": "/api/sheet/xlsx/export", "purpose": "Export spreadsheet sheets to an .xlsx file (values and formulas).", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/sheet/xlsx/export"},
+    {"method": "POST", "path": "/api/sheet/xlsx/import", "purpose": "Import an .xlsx file into spreadsheet sheets (size and cell caps apply).", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/sheet/xlsx/import"},
 ]
 
 

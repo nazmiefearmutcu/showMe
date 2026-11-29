@@ -899,6 +899,13 @@ def _function_usage(
             "inputs": ["action", "id", "title", "document"],
             "steps": ["Set action to list to see saved reports, newest first, with id, title, block count and saved time.", "Set action to save with a title and a document object that has a blocks list; leave id empty to derive one from the title, or pass an existing id to replace that report.", "Set action to load with the id of a saved report to get its document back unchanged.", "Set action to delete with the id of a saved report; the result says whether a file was removed.", "Ids are lowercase slugs of 1 to 64 characters; any other id is refused with input_error, and documents above 2 MB are refused."],
         }
+    if upper == "SHEET":
+        return {
+            "purpose": "Tell the palette and other callers whether a saved spreadsheet workspace exists on this machine, and how many sheets and when it was last saved.",
+            "scope": "Local state under the app data directory; no provider, no login; rows is always empty.",
+            "inputs": ["action (only 'status' is supported; any other value returns input_error)"],
+            "steps": ["Call with action=status (or no action).", "Read data.saved (bool), data.sheet_count, data.saved_at (UTC ISO) and data.limits (row_cap 10000, col_cap 200, import_max_bytes, export_max_sheets).", "Cell values are never returned: the workbook lives in the browser and the autosave file is state/sheet/workspace.json."],
+        }
     if upper == "GEO":
         return {
             "purpose": "Geopolitical events on a world map: GDELT headlines by country, GDELT places with coordinates and optional ACLED conflict events, with country hotspots.",
