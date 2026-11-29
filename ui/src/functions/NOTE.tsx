@@ -1,0 +1,759 @@
+/**
+ * NOTE — local Markdown notes.
+ *
+ * Notes are stored on this device by the backend NOTE handler (notes.json in the
+ * app data folder). The pane lists them with views (Active, Favourites, Archived,
+ * All), a category rail, search and sort, and edits one note at a time.
+ *
+ * Saving: autosaves about 2.5 s after typing stops, shows the last saved time in
+ * UTC, and asks before discarding unsaved edits. Ticker chips (from the tickers
+ * field or $TICKER in the body) open the Description page for that symbol.
+ */
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+import {
+  ConfirmDialog,
+  DataGrid,
+  type DataGridColumn,
+  Empty,
+  Pane,
+  PaneBody,
+  PaneFooter,
+  PaneHeader,
+  Pill,
+  Tabs,
+} from "@/design-system";
+import { runFunction } from "@/lib/functions";
+import { useFunction } from "@/lib/useFunction";
+import { confirmAction } from "@/lib/confirm";
+import { navigateToFunction } from "@/lib/palette-actions";
+import { toast } from "@/lib/toast";
+import { Markdown } from "./notesfiles/markdown";
+import {
+  NOTE_AUTOSAVE_MS,
+  NOTE_PRIORITIES,
+  NOTE_SENTIMENTS,
+  draftFromNote,
+  draftToParams,
+  emptyDraft,
+  formatSavedAt,
+  isDraftDirty,
+  canAutosave,
+  noteSymbols,
+  priorityLabel,
+  sentimentLabel,
+  type NoteDraft,
+  type NotePriority,
+  type NoteRow,
+  type NoteSentiment,
+  type NoteView,
+} from "./notesfiles/notes-model";
+import type { FunctionPaneProps } from "./registry-types";
+
+interface NoteListPayload {
+  status?: string;
+  rows: NoteRow[];
+  totals: { total: number; active: number; favourites: number; archived: number };
+  categories: { name: string; count: number }[];
+  as_of: string;
+  source: string;
+  warnings?: string[];
+}
+
+interface NoteSavePayload {
+  status: string;
+  reason?: string;
+  note?: NoteRow;
+  as_of?: string;
+}
+
+type SortKey = "updated" | "title" | "priority";
+
+const VIEW_TABS: { id: NoteView; label: string }[] = [
+  { id: "active", label: "Active" },
+  { id: "favourites", label: "Favourites" },
+  { id: "archived", label: "Archived" },
+  { id: "all", label: "All" },
+];
+
+const SORT_OPTIONS: { id: SortKey; label: string }[] = [
+  { id: "updated", label: "Recently updated" },
+  { id: "title", label: "Title" },
+  { id: "priority", label: "Priority" },
+];
+
+const CHIP_BUTTON = {
+  border: "1px solid var(--border-subtle)",
+  borderRadius: 4,
+  background: "var(--surface-2)",
+  color: "var(--text-primary)",
+  padding: "2px 8px",
+  fontSize: "var(--font-size-xs, 12px)",
+  cursor: "pointer",
+} as const;
+
+const FIELD_LABEL = {
+  display: "grid",
+  gap: 4,
+  fontSize: "var(--font-size-xs, 12px)",
+  color: "var(--text-mute)",
+} as const;
+
+const INPUT = {
+  background: "var(--surface-1)",
+  color: "var(--text-primary)",
+  border: "1px solid var(--border-subtle)",
+  borderRadius: 4,
+  padding: "6px 8px",
+  font: "inherit",
+} as const;
+
+function useDebounced<T>(value: T, ms: number): T {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebounced(value), ms);
+    return () => window.clearTimeout(t);
+  }, [value, ms]);
+  return debounced;
+}
+
+function openDescription(symbol: string): void {
+  navigateToFunction("DES", symbol);
+}
+
+export function NOTEPane(_props: FunctionPaneProps) {
+  const [view, setView] = useState<NoteView>("active");
+  const [category, setCategory] = useState("all");
+  const [query, setQuery] = useState("");
+  const debouncedQuery = useDebounced(query, 250);
+  const [sort, setSort] = useState<SortKey>("updated");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [draft, setDraft] = useState<NoteDraft>(() => emptyDraft());
+  const [baseline, setBaseline] = useState<NoteDraft>(() => emptyDraft());
+  const [saving, setSaving] = useState(false);
+  const [savedAt, setSavedAt] = useState<string | null>(null);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const savingRef = useRef(false);
+
+  const listParams = useMemo(
+    () => ({ action: "list", view, category, q: debouncedQuery, sort }),
+    [view, category, debouncedQuery, sort],
+  );
+  const list = useFunction<NoteListPayload>({ code: "NOTE", params: listParams });
+  const payload = list.data?.data;
+  const rows = useMemo(() => payload?.rows ?? [], [payload]);
+  const selected = useMemo(
+    () => rows.find((n) => n.id === selectedId) ?? null,
+    [rows, selectedId],
+  );
+  const dirty = isDraftDirty(draft, baseline);
+  const totals = payload?.totals ?? { total: 0, active: 0, favourites: 0, archived: 0 };
+
+  async function saveDraft(target: NoteDraft): Promise<NoteRow | null> {
+    if (savingRef.current) return null;
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      const result = await runFunction<NoteSavePayload>("NOTE", {
+        params: draftToParams(target),
+        timeoutMs: 15_000,
+      });
+      const data = result.data;
+      if (!data || data.status !== "saved" || !data.note) {
+        toast.error(data?.reason ?? "The note could not be saved.");
+        return null;
+      }
+      const next = draftFromNote(data.note);
+      // Keep edits typed while the save was in flight. When nothing changed, adopt the
+      // normalised server copy so the draft does not stay dirty after a save.
+      setDraft((current) =>
+        isDraftDirty(current, target) ? { ...current, id: next.id } : next,
+      );
+      setBaseline(next);
+      setSelectedId(data.note.id);
+      setSavedAt(data.note.updated_at);
+      list.refetch();
+      return data.note;
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "The note could not be saved.");
+      return null;
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  }
+
+  const saveRef = useRef(saveDraft);
+  useEffect(() => {
+    saveRef.current = saveDraft;
+  });
+
+  // Autosave: a dirty draft with a title saves once typing has paused.
+  useEffect(() => {
+    if (!canAutosave(draft, isDraftDirty(draft, baseline))) return;
+    const t = window.setTimeout(() => {
+      void saveRef.current(draft);
+    }, NOTE_AUTOSAVE_MS);
+    return () => window.clearTimeout(t);
+  }, [draft, baseline]);
+
+  async function discardGuard(): Promise<boolean> {
+    if (!isDraftDirty(draft, baseline)) return true;
+    return confirmAction({
+      title: "Discard unsaved changes?",
+      body: "This note has edits that have not been saved yet.",
+      primary: "Discard",
+      destructive: true,
+    });
+  }
+
+  async function selectNote(note: NoteRow): Promise<void> {
+    if (note.id === selectedId) return;
+    if (!(await discardGuard())) return;
+    setSelectedId(note.id);
+    const next = draftFromNote(note);
+    setDraft(next);
+    setBaseline(next);
+    setSavedAt(note.updated_at);
+  }
+
+  async function newNote(): Promise<void> {
+    if (!(await discardGuard())) return;
+    const next = emptyDraft(category === "all" ? undefined : category);
+    setSelectedId(null);
+    setDraft(next);
+    setBaseline(next);
+    setSavedAt(null);
+  }
+
+  async function cancelEdits(): Promise<void> {
+    if (!dirty) return;
+    const ok = await confirmAction({
+      title: "Discard changes?",
+      body: "Your edits will be replaced with the last saved version.",
+      primary: "Discard",
+      destructive: true,
+    });
+    if (ok) setDraft(baseline);
+  }
+
+  async function runAction(
+    params: Record<string, unknown>,
+    success: string,
+  ): Promise<boolean> {
+    try {
+      const result = await runFunction<{ status?: string; reason?: string }>("NOTE", {
+        params,
+      });
+      if (result.data?.status === "input_error" || result.data?.status === "write_error") {
+        toast.error(result.data.reason ?? "The change was not saved.");
+        return false;
+      }
+      toast.success(success);
+      list.refetch();
+      return true;
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "The change was not saved.");
+      return false;
+    }
+  }
+
+  async function toggleFlag(flag: "favourite" | "archived"): Promise<void> {
+    if (!selected) return;
+    const next = !selected[flag];
+    await runAction(
+      { action: "flag", id: selected.id, [flag]: next },
+      flag === "favourite"
+        ? next
+          ? "Added to favourites"
+          : "Removed from favourites"
+        : next
+          ? "Note archived"
+          : "Note restored",
+    );
+  }
+
+  async function exportSelected(): Promise<void> {
+    if (!selected) return;
+    try {
+      const result = await runFunction<{
+        status?: string;
+        file?: { name: string };
+        reason?: string;
+      }>("NOTE", {
+        params: { action: "export", id: selected.id },
+      });
+      if (result.data?.status === "exported" && result.data.file) {
+        toast.success(`Exported ${result.data.file.name} to the File Manager`);
+      } else {
+        toast.error(result.data?.reason ?? "The note could not be exported.");
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "The note could not be exported.");
+    }
+  }
+
+  async function deleteSelected(): Promise<void> {
+    setConfirmDeleteOpen(false);
+    if (!selected) return;
+    const ok = await runAction({ action: "delete", id: selected.id }, "Note deleted");
+    if (ok) {
+      setSelectedId(null);
+      const next = emptyDraft();
+      setDraft(next);
+      setBaseline(next);
+      setSavedAt(null);
+    }
+  }
+
+  const columns: DataGridColumn<NoteRow>[] = [
+    {
+      key: "title",
+      header: "Title",
+      width: "34%",
+      render: (row) => (
+        <span style={{ display: "inline-flex", gap: 6, alignItems: "baseline" }}>
+          {row.favourite ? (
+            <span aria-label="favourite" title="Favourite">
+              ★
+            </span>
+          ) : null}
+          <span>{row.title}</span>
+        </span>
+      ),
+    },
+    { key: "category", header: "Category", width: "18%", render: (row) => row.category },
+    {
+      key: "priority",
+      header: "Priority",
+      width: "12%",
+      render: (row) => priorityLabel(row.priority),
+    },
+    {
+      key: "symbols",
+      header: "Tickers",
+      width: "16%",
+      render: (row) => (row.symbols.length ? row.symbols.slice(0, 3).join(" ") : "—"),
+    },
+    {
+      key: "updated_at",
+      header: "Updated",
+      width: "20%",
+      align: "right",
+      numeric: true,
+      render: (row) => formatSavedAt(row.updated_at),
+    },
+  ];
+
+  const symbols = noteSymbols(draft);
+  const asOf = payload?.as_of ?? null;
+  const footerSource = payload?.source ?? "local notes store";
+
+  return (
+    <Pane>
+      <PaneHeader
+        code="NOTE"
+        title="Notes"
+        subtitle="Markdown notes on this device"
+        trailing={
+          <button type="button" onClick={() => void newNote()} style={CHIP_BUTTON}>
+            New note
+          </button>
+        }
+      />
+      <PaneBody style={{ padding: 0 }}>
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "minmax(150px, 180px) minmax(0, 1fr)",
+            gap: 0,
+            minHeight: 0,
+            height: "100%",
+          }}
+        >
+          <aside
+            aria-label="Note categories"
+            style={{
+              borderRight: "1px solid var(--border-subtle)",
+              padding: 10,
+              display: "grid",
+              gap: 10,
+              alignContent: "start",
+            }}
+          >
+            <label style={FIELD_LABEL}>
+              Search
+              <input
+                type="search"
+                value={query}
+                onChange={(e: ChangeEvent<HTMLInputElement>) => setQuery(e.target.value)}
+                placeholder="Title, body, tag, ticker"
+                style={INPUT}
+              />
+            </label>
+            <label style={FIELD_LABEL}>
+              Sort
+              <select
+                value={sort}
+                onChange={(e) => setSort(e.target.value as SortKey)}
+                style={INPUT}
+              >
+                {SORT_OPTIONS.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div role="group" aria-label="Categories" style={{ display: "grid", gap: 2 }}>
+              <button
+                type="button"
+                aria-pressed={category === "all"}
+                onClick={() => setCategory("all")}
+                style={categoryButton(category === "all")}
+              >
+                All categories
+              </button>
+              {(payload?.categories ?? []).map((c) => (
+                <button
+                  key={c.name}
+                  type="button"
+                  aria-pressed={category === c.name}
+                  onClick={() => setCategory(c.name)}
+                  style={categoryButton(category === c.name)}
+                >
+                  <span>{c.name}</span>
+                  <span
+                    style={{
+                      fontVariantNumeric: "tabular-nums",
+                      color: "var(--text-mute)",
+                    }}
+                  >
+                    {c.count}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </aside>
+          <section
+            aria-label="Notes"
+            style={{
+              display: "grid",
+              gridTemplateRows: "auto minmax(120px, 34%) minmax(0, 1fr)",
+              minHeight: 0,
+            }}
+          >
+            <div style={{ padding: "8px 10px" }}>
+              <Tabs
+                items={VIEW_TABS.map((t) => ({
+                  id: t.id,
+                  label: t.label,
+                  badge:
+                    t.id === "active"
+                      ? totals.active
+                      : t.id === "favourites"
+                        ? totals.favourites
+                        : t.id === "archived"
+                          ? totals.archived
+                          : totals.total,
+                }))}
+                active={view}
+                onChange={(id) => setView(id as NoteView)}
+                variant="segmented"
+                ariaLabel="Note views"
+              />
+            </div>
+            <div style={{ minHeight: 0, overflow: "auto" }}>
+              {list.state === "ok" && rows.length === 0 ? (
+                <Empty
+                  title={totals.total === 0 ? "No notes yet" : "No notes match this view"}
+                  body={
+                    totals.total === 0
+                      ? "Write a note with Markdown, and add $TICKER mentions to link it to symbols."
+                      : "Change the view, category or search to see other notes."
+                  }
+                  action={
+                    totals.total === 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => void newNote()}
+                        style={CHIP_BUTTON}
+                      >
+                        New note
+                      </button>
+                    ) : undefined
+                  }
+                />
+              ) : (
+                <DataGrid
+                  ariaLabel="Notes list"
+                  columns={columns}
+                  rows={rows}
+                  rowKey={(row) => row.id}
+                  rowClassName={(row) =>
+                    row.id === selectedId ? "is-selected" : undefined
+                  }
+                  onRowClick={(row) => void selectNote(row)}
+                  density="compact"
+                />
+              )}
+            </div>
+            <div
+              style={{
+                borderTop: "1px solid var(--border-subtle)",
+                padding: 10,
+                overflow: "auto",
+                minHeight: 0,
+              }}
+            >
+              <div
+                style={{
+                  display: "grid",
+                  gap: 8,
+                  gridTemplateColumns: "minmax(0, 2fr) minmax(0, 1fr)",
+                }}
+              >
+                <label style={FIELD_LABEL}>
+                  Title
+                  <input
+                    aria-label="Note title"
+                    value={draft.title}
+                    onChange={(e) => setDraft({ ...draft, title: e.target.value })}
+                    maxLength={200}
+                    style={INPUT}
+                  />
+                </label>
+                <label style={FIELD_LABEL}>
+                  Category
+                  <input
+                    aria-label="Note category"
+                    value={draft.category}
+                    onChange={(e) => setDraft({ ...draft, category: e.target.value })}
+                    maxLength={40}
+                    style={INPUT}
+                  />
+                </label>
+                <label style={FIELD_LABEL}>
+                  Priority
+                  <select
+                    aria-label="Note priority"
+                    value={draft.priority}
+                    onChange={(e) =>
+                      setDraft({ ...draft, priority: e.target.value as NotePriority })
+                    }
+                    style={INPUT}
+                  >
+                    {NOTE_PRIORITIES.map((p) => (
+                      <option key={p} value={p}>
+                        {priorityLabel(p)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label style={FIELD_LABEL}>
+                  Sentiment
+                  <select
+                    aria-label="Note sentiment"
+                    value={draft.sentiment}
+                    onChange={(e) =>
+                      setDraft({ ...draft, sentiment: e.target.value as NoteSentiment })
+                    }
+                    style={INPUT}
+                  >
+                    {NOTE_SENTIMENTS.map((s) => (
+                      <option key={s || "none"} value={s}>
+                        {sentimentLabel(s)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label style={FIELD_LABEL}>
+                  Tags (comma separated)
+                  <input
+                    aria-label="Note tags"
+                    value={draft.tags}
+                    onChange={(e) => setDraft({ ...draft, tags: e.target.value })}
+                    style={INPUT}
+                  />
+                </label>
+                <label style={FIELD_LABEL}>
+                  Tickers (comma separated)
+                  <input
+                    aria-label="Note tickers"
+                    value={draft.tickers}
+                    onChange={(e) => setDraft({ ...draft, tickers: e.target.value })}
+                    style={INPUT}
+                  />
+                </label>
+              </div>
+              <label style={{ ...FIELD_LABEL, marginTop: 8 }}>
+                Body (Markdown; use $TICKER to link a symbol)
+                <textarea
+                  aria-label="Note body"
+                  value={draft.body}
+                  onChange={(e) => setDraft({ ...draft, body: e.target.value })}
+                  rows={6}
+                  style={{
+                    ...INPUT,
+                    fontFamily: "JetBrains Mono, monospace",
+                    resize: "vertical",
+                  }}
+                />
+              </label>
+              <div
+                style={{
+                  display: "flex",
+                  gap: 8,
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  marginTop: 8,
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => void saveDraft(draft)}
+                  disabled={saving || draft.title.trim() === ""}
+                  style={{ ...CHIP_BUTTON, fontWeight: 600 }}
+                >
+                  Save
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void cancelEdits()}
+                  disabled={!dirty}
+                  style={CHIP_BUTTON}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void exportSelected()}
+                  disabled={!selected}
+                  style={CHIP_BUTTON}
+                >
+                  Export .md
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={selected?.favourite ?? false}
+                  onClick={() => void toggleFlag("favourite")}
+                  disabled={!selected}
+                  style={CHIP_BUTTON}
+                >
+                  {selected?.favourite ? "Unfavourite" : "Favourite"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void toggleFlag("archived")}
+                  disabled={!selected}
+                  style={CHIP_BUTTON}
+                >
+                  {selected?.archived ? "Unarchive" : "Archive"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteOpen(true)}
+                  disabled={!selected}
+                  style={{ ...CHIP_BUTTON, color: "var(--negative)" }}
+                >
+                  Delete
+                </button>
+                <span
+                  style={{
+                    marginLeft: "auto",
+                    fontSize: "var(--font-size-xs, 12px)",
+                    color: "var(--text-mute)",
+                  }}
+                  aria-live="polite"
+                >
+                  {saving
+                    ? "Saving…"
+                    : dirty
+                      ? "Unsaved changes"
+                      : savedAt
+                        ? `Saved ${formatSavedAt(savedAt)}`
+                        : "Not saved yet"}
+                </span>
+              </div>
+              {symbols.length > 0 ? (
+                <div
+                  aria-label="Linked tickers"
+                  style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}
+                >
+                  {symbols.map((s) => (
+                    <button
+                      key={s}
+                      type="button"
+                      onClick={() => openDescription(s)}
+                      style={CHIP_BUTTON}
+                      aria-label={`Open ${s} in Description`}
+                    >
+                      ${s}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+              {draft.body.trim() ? (
+                <div
+                  style={{
+                    marginTop: 10,
+                    borderTop: "1px dashed var(--border-subtle)",
+                    paddingTop: 8,
+                  }}
+                >
+                  <div
+                    style={{
+                      fontSize: "var(--font-size-xs, 12px)",
+                      color: "var(--text-mute)",
+                      marginBottom: 4,
+                    }}
+                  >
+                    Preview
+                  </div>
+                  <Markdown source={draft.body} onTicker={openDescription} />
+                </div>
+              ) : null}
+            </div>
+          </section>
+        </div>
+      </PaneBody>
+      <PaneFooter>
+        <span style={{ fontSize: "var(--font-size-xs, 12px)", color: "var(--text-mute)" }}>
+          Source: {footerSource} · as of {formatSavedAt(asOf)} ·{" "}
+          <span style={{ fontVariantNumeric: "tabular-nums" }}>
+            {totals.total} notes, {totals.favourites} favourite, {totals.archived} archived
+          </span>
+        </span>
+        {payload?.status === "empty" ? <Pill tone="muted">no notes stored</Pill> : null}
+      </PaneFooter>
+      <ConfirmDialog
+        open={confirmDeleteOpen}
+        title="Delete this note?"
+        body="The note is removed from this device and cannot be recovered. Export it first if you want a copy."
+        confirmLabel="Delete note"
+        destructive
+        onConfirm={() => void deleteSelected()}
+        onCancel={() => setConfirmDeleteOpen(false)}
+      />
+    </Pane>
+  );
+}
+
+function categoryButton(active: boolean) {
+  return {
+    display: "flex",
+    justifyContent: "space-between",
+    gap: 8,
+    width: "100%",
+    textAlign: "left",
+    background: active ? "var(--surface-2)" : "transparent",
+    color: "var(--text-primary)",
+    border: "1px solid transparent",
+    borderLeft: active ? "2px solid var(--accent)" : "2px solid transparent",
+    borderRadius: 4,
+    padding: "4px 6px",
+    cursor: "pointer",
+    font: "inherit",
+  } as const;
+}
+
+export default NOTEPane;
