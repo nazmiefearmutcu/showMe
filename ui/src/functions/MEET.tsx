@@ -42,6 +42,7 @@ import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { ProviderHealthStrip } from "./awareness/ProviderHealthStrip";
 import type { AwarenessMeta, DatasetFreshness } from "./awareness/types";
 import {
+  CancelledPill,
   EconStatusPill,
   FrozenSourcePill,
   type EconStateInput,
@@ -1539,6 +1540,7 @@ function CalendarSection({
         render: (r) => (
           <span style={econEventCellStyle}>
             <span style={titleStyle}>{r.title}</span>
+            <CancelledPill status={econStateOf(r.details).status} />
             <EconStatusPill row={econStateOf(r.details)} />
             <FrozenSourcePill row={econStateOf(r.details)} />
           </span>
@@ -2161,7 +2163,8 @@ function econStateOf(details: MeetRowDetails | undefined): EconStateInput {
   const d = (details ?? {}) as Record<string, unknown>;
   return {
     actual_state: typeof d.actual_state === "string" ? d.actual_state : null,
-    status: null,
+    // The backend copies the calendar `status` into details (world_events.py _ECON_V2_DETAIL_KEYS).
+    status: typeof d.status === "string" ? d.status : null,
     stale: d.stale === true,
     stale_note: typeof d.stale_note === "string" ? d.stale_note : null,
     actual_note: typeof d.actual_note === "string" ? d.actual_note : null,

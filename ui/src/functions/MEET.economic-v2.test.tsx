@@ -111,6 +111,17 @@ describe("MEET calendar economic rows (Awareness v2 release state)", () => {
     expect(screen.getByText(/econ data stale/)).toBeTruthy();
   });
 
+  it("shows a cancelled marker from details.status even when actual_state is awaiting", () => {
+    setCalendar([
+      econRow("cancel", "Cancelled Print", { status: "cancelled", actual_state: "awaiting", actual: null }),
+    ]);
+    const { container } = render(<MEETPane code="MEET" />);
+    const cancelled = container.querySelector<HTMLElement>(".aw-state[data-state='cancelled']");
+    expect(cancelled?.textContent).toBe("cancelled");
+    const pills = Array.from(container.querySelectorAll<HTMLElement>(".aw-state")).map((el) => el.textContent);
+    expect(pills).toContain("awaiting");
+  });
+
   it("renders no release pill for an economic row without the v2 keys", () => {
     setCalendar([econRow("legacy", "Legacy Print", { actual: "2.0%" })]);
     const { container } = render(<MEETPane code="MEET" />);
