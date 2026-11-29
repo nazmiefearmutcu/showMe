@@ -38,6 +38,17 @@
         "ui/src/functions/APPL.tsx"
       ]
     },
+    "ARENA": {
+      "keys": [
+        "action",
+        "config"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/ARENA.tsx"
+      ]
+    },
     "AV": {
       "keys": [
         "limit",

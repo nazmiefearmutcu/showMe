@@ -44,6 +44,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": ""
   },
   {
+    "code": "ARENA",
+    "name": "Alpha Arena",
+    "category": "portfolio",
+    "description": "Paper-only LLM trading competition: several model agents trade the same hourly snapshot in separate paper books with fees and slippage. Leaderboard, decision log, equity curves and report bundle."
+  },
+  {
     "code": "AV",
     "name": "Audio/Video Archive",
     "category": "news",
