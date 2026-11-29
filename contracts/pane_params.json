@@ -1735,7 +1735,9 @@
       ]
     },
     "TPCL": {
-      "keys": [],
+      "keys": [
+        "mode"
+      ],
       "conditional": [],
       "dynamic": true,
       "files": [
@@ -2033,35 +2035,35 @@
       "why": "params expression not resolvable (Identifier)"
     },
     {
-      "where": "ui/src/functions/POLY-detail.tsx:293",
+      "where": "ui/src/functions/POLY-detail.tsx:328",
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/POLY-detail.tsx:298",
+      "where": "ui/src/functions/POLY-detail.tsx:333",
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/POLY-detail.tsx:303",
+      "where": "ui/src/functions/POLY-detail.tsx:338",
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/POLY-detail.tsx:308",
+      "where": "ui/src/functions/POLY-detail.tsx:343",
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/POLY-detail.tsx:313",
+      "where": "ui/src/functions/POLY-detail.tsx:348",
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/POLY-detail.tsx:318",
+      "where": "ui/src/functions/POLY-detail.tsx:353",
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/POLY-detail.tsx:323",
+      "where": "ui/src/functions/POLY-detail.tsx:358",
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/POLY-detail.tsx:1008",
+      "where": "ui/src/functions/POLY-detail.tsx:1046",
       "why": "code not resolvable to a registry entry"
     },
     {
