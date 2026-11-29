@@ -169,10 +169,11 @@ class DVDFunction(BaseFunction):
         today_text = today.isoformat()
         has_rows = bool(upcoming or history)
         relied = relied_calendar_providers(symbol, ("dividend",))
-        # Yahoo backs the history rows (source yfinance), so it counts as a row family when history is present.
+        # History rows come from showme's own live yfinance call, not from Awareness's corp.yahoo collector,
+        # so only the Awareness items decide which relied providers back this answer.
         families = row_families(corporate.data or [])
-        if history:
-            families = frozenset({"yahoo"}) | (families or frozenset())
+        if families is None and history and not upcoming:
+            families = frozenset()  # every row is live yfinance history: no Awareness provider backs this answer
         fresh = calendar_freshness([corporate], providers=relied, row_families=families)
         warnings.extend(fresh.warnings)
         status, outage_reason = calendar_status(has_rows, fresh)

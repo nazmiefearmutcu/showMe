@@ -190,3 +190,22 @@ def test_dvd_unavailable_still_answers_unavailable():
 
     fn._awareness = Down()
     assert _run(fn.execute(symbol="AAPL", history=False)).data["status"] == "provider_unavailable"
+
+
+def test_dvd_live_yfinance_history_is_not_staled_by_awareness_yahoo_being_down():
+    class _YF:
+        async def fetch(self, *args, **kwargs):
+            raise AssertionError("not used")
+
+    fn = DVDFunction(FunctionDeps())
+    fn._awareness = Routes({"/calendar/corporate": []}, providers=[OK_ZACKS, YAHOO_DOWN])
+    import showme.engine.functions.equity.dvd as dvd_mod
+    original = dvd_mod._history_rows
+    dvd_mod._history_rows = lambda events, symbol: [{"symbol": symbol, "date": _day(-30), "amount": 0.26, "source": "yfinance"}]
+    try:
+        result = _run(fn.execute(symbol="AAPL"))
+    finally:
+        dvd_mod._history_rows = original
+    assert result.data["status"] == "ok"
+    assert result.metadata.get("data_mode") != "cached_snapshot"
+    assert any("contributes no rows" in w for w in result.warnings)

@@ -294,11 +294,13 @@ class CACTFunction(BaseFunction):
         unique.sort(key=lambda r: str(r.get("event_date") or ""), reverse=True)
         unique = unique[:200]
         relied = relied_calendar_providers(symbol, ("dividend", "split", "filing"))
-        # Rows from the Yahoo supplement (source yfinance) are Yahoo's; Awareness rows name their own providers.
-        families = row_families([*(corporate.data or [] if corporate is not None else []),
-                                 *(filings.data or [] if filings is not None else [])])
-        if any(r.get("source") == "yfinance" for r in unique):
-            families = frozenset({"yahoo"}) | (families or frozenset())
+        # The yfinance supplement is showme's own live call, not Awareness's corp.yahoo collector, so only the
+        # Awareness items decide which relied providers back this answer.
+        aw_items = [*(corporate.data or [] if corporate is not None else []),
+                    *(filings.data or [] if filings is not None else [])]
+        families = row_families(aw_items)
+        if families is None and not aw_items and unique:
+            families = frozenset()  # every row is the live yfinance supplement: no Awareness provider backs it
         fresh = calendar_freshness(responses, providers=relied, row_families=families)
         warnings.extend(fresh.warnings)
         status, outage_reason = calendar_status(bool(unique), fresh)

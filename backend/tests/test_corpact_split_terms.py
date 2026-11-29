@@ -164,3 +164,9 @@ def test_cact_split_without_any_ratio_is_dropped_not_invented():
     fn._awareness = Routes({"/calendar/corporate": [bare]})
     rows = _run(fn.execute(symbol="AAA", days_back=30, days_ahead=30)).data["rows"]
     assert not [r for r in rows if r["action_type"] == "split"]
+
+
+def test_split_ratio_whose_quotient_overflows_is_no_value_and_no_exception():
+    assert split_new_per_old({"ratio_first": "1", "ratio_second": "1e-320"}) is None
+    assert split_new_per_old({"ratio_first": "1e308", "ratio_second": "1e-308"}) is None
+    assert split_new_per_old({"ratio_first": "1e-320", "ratio_second": "1e300"}) is None

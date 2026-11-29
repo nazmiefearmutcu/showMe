@@ -850,7 +850,7 @@ def _function_usage(
             "steps": [
                 "Set the look-ahead window in days (default 14), an optional lookback, and the types (dividend, split).",
                 "Optionally pick a market (all, us or tr), a minimum market cap in USD millions, or a symbol watchlist, then Run.",
-                "Read the rows by ex-date and market cap; split factors read as text (1-for-19, 3-for-2); missing values show as blank.",
+                "Read the rows by ex-date and market cap; split factors read as text (1-for-19, 3-for-2); missing values show as — (the missing sentinel).",
             ],
             "example": {"days_ahead": 14, "market": "us", "types": "dividend,split"},
         }

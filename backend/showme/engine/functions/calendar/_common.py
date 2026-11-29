@@ -8,6 +8,7 @@ reason, stale providers flip ``live`` off, and nothing is ever invented.
 from __future__ import annotations
 
 import asyncio
+import math
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
@@ -298,7 +299,9 @@ def row_families(items: Iterable[Any]) -> frozenset[str] | None:
     """The provider families that back an answer's raw Awareness items, or None when no item names a provider.
 
     None means unknown: the caller cannot tell which providers its rows came from, so every stale relied-on
-    provider counts (the rule before row families existed). Pass the raw items, not the shaped rows.
+    provider counts (the rule before row families existed, which also explains an empty answer as an outage).
+    Pass the raw items, not the shaped rows. A caller whose rows all come from outside Awareness passes an
+    empty set itself.
     """
     families: set[str] = set()
     for item in items:
@@ -697,11 +700,16 @@ def split_new_per_old(fields: dict[str, Any]) -> float | None:
     first = parse_float(fields.get("ratio_first"))
     second = parse_float(fields.get("ratio_second"))
     if first is not None and second is not None and first > 0 and second > 0:
-        return first / second
+        value = first / second
+        if math.isfinite(value) and value > 0:
+            return value
+        return None  # the quotient over- or underflowed: no usable ratio
     to_units = parse_float(fields.get("ratio_to"))
     from_units = parse_float(fields.get("ratio_from"))
     if to_units and from_units and to_units > 0 and from_units > 0:
-        return to_units / from_units
+        value = to_units / from_units
+        if math.isfinite(value) and value > 0:
+            return value
     return None
 
 
