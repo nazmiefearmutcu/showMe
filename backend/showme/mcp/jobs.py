@@ -27,6 +27,7 @@ from typing import Any
 JOB_STATES = ("queued", "running", "done", "failed", "timeout")
 TERMINAL_STATES = frozenset({"done", "failed", "timeout"})
 MAX_JOBS = 500
+ABANDONED_ERROR = "the sidecar restarted before this job finished"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS mcp_jobs (
@@ -73,6 +74,14 @@ class JobRegistry:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             with contextlib.closing(self._connect()) as con:
                 con.execute(_SCHEMA)
+                # A worker thread dies with the sidecar. A job still queued or running
+                # in the file was therefore abandoned: settle it honestly as failed.
+                stamp = _now()
+                con.execute(
+                    "UPDATE mcp_jobs SET state='failed', error=?, updated_at=? "
+                    "WHERE state IN ('queued', 'running')",
+                    [ABANDONED_ERROR, stamp],
+                )
                 con.commit()
 
     def _connect(self) -> sqlite3.Connection:

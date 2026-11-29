@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from showme.mcp.client import PROTOCOL_VERSION
-from showme.mcp.jobs import JobRegistry
+from showme.mcp.jobs import ABANDONED_ERROR, JobRegistry
 from showme.mcp.jsonrpc import McpError
 from showme.mcp.manager import ManagerError, McpManager
 from showme.mcp.registry import ServerRegistry
@@ -206,3 +206,30 @@ def test_job_routes_submit_poll_and_refuse(client):
 
     assert client.get("/api/mcp/jobs/" + "a" * 32).status_code == 404
     assert client.get("/api/mcp/jobs/not-a-job").status_code == 422
+
+
+def test_tool_error_result_settles_as_failed_not_done(manager, monkeypatch):
+    job = manager.jobs.create(server_id="s", tool="t")
+    error_result = {"server_id": "s", "tool": "t", "ok": False, "is_error": True, "result_id": None,
+                    "truncated": False, "result": {"content": [{"type": "text", "text": "bad input"}]}}
+    monkeypatch.setattr(manager, "call", lambda *args, **kwargs: error_result)
+    manager._run_job(job["job_id"], "s", "t", {})
+    settled = manager.jobs.get(job["job_id"])
+    assert settled["state"] == "failed"
+    assert settled["error"] == "the tool returned an error result"
+    # The server's own error content is kept so the caller can read what it said.
+    assert settled["output"]["result"]["content"][0]["text"] == "bad input"
+
+
+def test_jobs_abandoned_by_a_restart_settle_as_failed(tmp_path):
+    path = tmp_path / "jobs.sqlite"
+    first = JobRegistry(path)
+    queued = first.create(server_id="s", tool="t")
+    running = first.create(server_id="s", tool="t")
+    first.update(running["job_id"], state="running")
+    # A new registry over the same file is what a restarted sidecar builds.
+    second = JobRegistry(path)
+    for job in (queued, running):
+        row = second.get(job["job_id"])
+        assert row["state"] == "failed" and row["terminal"] is True
+        assert row["error"] == ABANDONED_ERROR

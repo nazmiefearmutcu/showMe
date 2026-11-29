@@ -201,6 +201,29 @@ def test_parallel_run_never_executes_write_functions_and_reports_them(store):
     assert called == ["TMOK"]
 
 
+def test_read_category_functions_that_write_local_state_are_excluded_and_reported(store):
+    # PEOP (contact upsert/delete) and TSAR (archive upsert/delete) sit in read-only
+    # categories but write state, so a team must never run them.
+    assert studio.is_read_only_code("PEOP") is False
+    assert studio.is_read_only_code("TSAR") is False
+    agent = {"id": "x2", "name": "Writer-adjacent", "functions": ["PEOP", "TSAR", "TMOK"]}
+    called = []
+
+    async def executor(code, params):
+        called.append(code)
+        return {"data": [], "metadata": {"data_mode": "live"}}
+
+    result = asyncio.run(teams.run_team(
+        {"id": "t2", "name": "T2", "mode": "parallel", "members": ["x2"], "leader_id": None},
+        {"x2": agent}, query="q", symbol=None, memory=[], executor=executor, llm=None))
+    assert called == ["TMOK"]
+    assert result["members"][0]["excluded_functions"] == ["PEOP", "TSAR"]
+    # The run result also names the exclusions at top level, not only per member.
+    assert result["excluded_functions"] == [
+        {"agent_id": "x2", "agent_name": "Writer-adjacent", "codes": ["PEOP", "TSAR"]}
+    ]
+
+
 def test_parallel_run_skips_members_that_were_deleted(store):
     a = _agent(store, "Alpha")
     team = {"id": "t", "name": "T", "mode": "parallel", "members": [a["id"], "gone"], "leader_id": None}

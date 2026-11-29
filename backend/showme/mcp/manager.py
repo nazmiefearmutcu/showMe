@@ -435,10 +435,14 @@ class McpManager:
         except Exception as exc:  # noqa: BLE001 - a worker must always settle its job
             self.jobs.update(job_id, state="failed", error=(str(exc) or type(exc).__name__)[:500])
             return
+        # A tool that answered with isError is a failed job, not a done one; its
+        # own error content is still kept so the caller can read what it said.
+        failed = bool(out.get("is_error"))
         self.jobs.update(
             job_id,
-            state="done",
+            state="failed" if failed else "done",
             result_id=out.get("result_id"),
+            error="the tool returned an error result" if failed else None,
             # Only inline results are kept on the job row; a truncated result is
             # read page by page through the results store with its result_id.
             output=None if out.get("truncated") else out,

@@ -47,8 +47,9 @@ MAX_TEAMS_IMPORT = 20
 READ_ONLY_CATEGORIES = frozenset(
     {"equity", "bond", "fx", "commodity", "macro", "news", "derivative", "calendar", "comm"}
 )
-# Codes that write state even inside an otherwise read-only category.
-WRITE_CODES = frozenset({"ALRT"})
+# Codes that write state even inside an otherwise read-only category:
+# ALRT (alert rules), PEOP (local contact directory: upsert/delete), TSAR (news archive: upsert/delete).
+WRITE_CODES = frozenset({"ALRT", "PEOP", "TSAR"})
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _CODE_RE = re.compile(r"^[A-Z0-9]{1,12}$")
 

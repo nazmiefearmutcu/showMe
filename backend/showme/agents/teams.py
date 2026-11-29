@@ -448,6 +448,12 @@ def _result(
         "query": query,
         "symbol": symbol or None,
         "members": members,
+        # Destructive or write functions a member was given but never ran (see is_read_only_code).
+        "excluded_functions": [
+            {"agent_id": m["agent_id"], "agent_name": m.get("agent_name"), "codes": list(m["excluded_functions"])}
+            for m in members
+            if m.get("excluded_functions")
+        ],
         "llm": llm,
         "delegation": delegation,
         "synthesis": synthesis,
