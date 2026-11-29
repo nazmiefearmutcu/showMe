@@ -423,6 +423,16 @@ function BasketRow({
     range: "1Y",
     autoSubscribe: false,
   });
+  // A global refresh re-fetches the YTD bars for this row too.
+  const epoch = useHomeRefreshEpoch();
+  const refetchBars = useRef(bars.refetch);
+  refetchBars.current = bars.refetch;
+  const seenEpoch = useRef(epoch);
+  useEffect(() => {
+    if (seenEpoch.current === epoch) return;
+    seenEpoch.current = epoch;
+    refetchBars.current();
+  }, [epoch]);
   const value = useMemo(
     () =>
       bars.state === "ready" || bars.state === "refreshing"

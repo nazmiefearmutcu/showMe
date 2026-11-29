@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import type { QuoteView } from "@/lib/market-data";
 import { useChartSeries, useLiveQuotes } from "@/lib/market-data";
+import { requestHomeRefresh } from "../home-refresh";
 import { useFunction } from "@/lib/useFunction";
 import { askStream } from "@/lib/ask";
 import { fetchHealth } from "@/lib/sidecar";
@@ -181,6 +182,28 @@ describe("widget tiles", () => {
     expect(screen.getByTestId("basket-day")).toHaveTextContent("+1.00%");
     expect(screen.getByTestId("basket-ytd")).toHaveTextContent("+20.00%");
     expect(screen.getByText(/YTD reported for 4 of 5/)).toBeInTheDocument();
+  });
+
+  it("basket rows re-fetch their YTD bars on a global refresh", () => {
+    mockQuotes({
+      AAPL: quote("AAPL", 1),
+      MSFT: quote("MSFT", 1),
+      NVDA: quote("NVDA", 1),
+      AMZN: quote("AMZN", 1),
+      GOOGL: quote("GOOGL", 1),
+    });
+    const refetch = vi.fn();
+    vi.mocked(useChartSeries).mockReturnValue({
+      state: "ready",
+      bars: [],
+      refetch,
+    } as never);
+    render(<>{renderHomeWidget("basket-performance")}</>);
+    expect(refetch).not.toHaveBeenCalled();
+    act(() => {
+      requestHomeRefresh();
+    });
+    expect(refetch.mock.calls.length).toBeGreaterThanOrEqual(5);
   });
 
   it("options snapshot shows the OMON stats and the provider as-of", () => {
