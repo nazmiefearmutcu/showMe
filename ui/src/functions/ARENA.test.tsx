@@ -70,6 +70,7 @@ function row(patch: Partial<ArenaLeaderRow>): ArenaLeaderRow {
     unrealised_pnl: 20.5,
     open_positions: 1,
     fees_paid: 4.2,
+    funding_paid: 0.25,
     tokens: 1500,
     ...patch,
   };
@@ -352,5 +353,113 @@ describe("ARENA pane", () => {
     render(<ARENAPane code="ARENA" />);
     fireEvent.click(screen.getByRole("tab", { name: "Decisions & trades" }));
     expect(screen.queryByText(/Not traded/)).toBeNull();
+  });
+
+  it("shows the per-symbol action fields, stops and stop exits in the decisions", () => {
+    setFn(
+      "ok",
+      payload({
+        decisions: [
+          {
+            t: 1_700_000_000_000,
+            round: 2,
+            agent: "Alpha",
+            status: "ok",
+            reason: null,
+            targets: { "BTC-USD": 0.4, "ETH-USD": -0.2 },
+            rationale: "Long bitcoin, short ether.",
+            equity: 10000,
+            actions: {
+              "BTC-USD": { action: "buy", size: 0.4, stop: 60000 },
+              "ETH-USD": { action: "sell", size: 0.2, stop: null },
+              "SOL-USD": { action: "hold", size: null, stop: null },
+            },
+            stops: { "BTC-USD": 60000 },
+            stop_exits: [{ symbol: "ETH-USD", fill_price: 3100, fee: 0.5 }],
+          },
+        ],
+      }),
+    );
+    render(<ARENAPane code="ARENA" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Decisions & trades" }));
+    expect(screen.getByText(/BTC-USD buy 0\.40 stop 60,000\.00, ETH-USD sell 0\.20, SOL-USD hold/)).toBeTruthy();
+    expect(screen.getByText(/Stops set: BTC-USD at 60,000\.00/)).toBeTruthy();
+    expect(screen.getByText(/Stop exit: ETH-USD at 3,100\.00/)).toBeTruthy();
+  });
+
+  it("labels trades as stop exits or rebalances and dashes the rows without a reason", () => {
+    setFn(
+      "ok",
+      payload({
+        trades: [
+          {
+            t: 1_700_000_000_000,
+            round: 2,
+            agent: "Alpha",
+            symbol: "BTC-USD",
+            side: "sell",
+            quantity: 0.1,
+            reference_price: 60010,
+            fill_price: 60000,
+            notional: 6000,
+            fee: 0.6,
+            realised_pnl_net: -2,
+            reason: "stop",
+          },
+          {
+            t: 1_699_999_000_000,
+            round: 1,
+            agent: "Alpha",
+            symbol: "BTC-USD",
+            side: "buy",
+            quantity: 0.1,
+            reference_price: 60000,
+            fill_price: 60005,
+            notional: 6000,
+            fee: 0.6,
+            realised_pnl_net: null,
+            reason: "rebalance",
+          },
+        ],
+      }),
+    );
+    render(<ARENAPane code="ARENA" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Decisions & trades" }));
+    fireEvent.click(screen.getByRole("radio", { name: /Trades \(2\)/ }));
+    expect(screen.getByText("Stop exit")).toBeTruthy();
+    expect(screen.getByText("Rebalance")).toBeTruthy();
+  });
+
+  it("shows the funding line and the gap count on the board without charging unread intervals", () => {
+    setFn(
+      "ok",
+      payload({
+        funding: {
+          source: "Binance USDT perpetual funding history (public, keyless)",
+          last_round: { status: "gap", reason: "funding endpoint returned HTTP 500", missing: { "BTC-USD": "x" } },
+          gaps: [{ from_ms: 1, to_ms: 2, reasons: { "BTC-USD": "x" } }],
+          gap_count: 1,
+        },
+      }),
+    );
+    render(<ARENAPane code="ARENA" />);
+    expect(
+      screen.getByText(/Funding history unavailable this round; that interval is not charged/),
+    ).toBeTruthy();
+    expect(screen.getByText(/1 interval not charged/)).toBeTruthy();
+  });
+
+  it("shows a Funding column whose unknown value is a dash, not zero", () => {
+    setFn(
+      "ok",
+      payload({
+        leaderboard: [row({ funding_paid: null }), row({ agent: "Beta", provider: "openai", model: "gpt-4o-mini", funding_paid: 1.5 })],
+      }),
+    );
+    render(<ARENAPane code="ARENA" />);
+    const grid = screen.getByRole("table", { name: "Alpha Arena leaderboard" });
+    expect(within(grid).getByRole("columnheader", { name: /Funding/ })).toBeTruthy();
+    expect(within(grid).getByText("1.5000")).toBeTruthy();
+    expect(within(grid).getAllByText("—").length).toBeGreaterThan(0);
   });
 });

@@ -59,6 +59,10 @@ class _Runtime:
 RUNTIME = _Runtime()
 
 
+FUNDING_SOURCE = "Binance USDT perpetual funding history (public, keyless); perpetual symbols only"
+FUNDING_GAPS_SHOWN = 20
+
+
 def _now_ms() -> int:
     if RUNTIME.clock is not None:
         return int(RUNTIME.clock())
@@ -293,6 +297,12 @@ class ARENAFunction(BaseFunction):
             "round_seconds": cfg.round_seconds,
             "next_round_at": _iso_ms(state.next_round_ms) if not state.paused else None,
             "last_round": {k: v for k, v in last.items() if k != "agents"},
+            "funding": {
+                "source": FUNDING_SOURCE,
+                "last_round": last.get("funding"),
+                "gaps": list(state.funding_gaps[-FUNDING_GAPS_SHOWN:]),
+                "gap_count": len(state.funding_gaps),
+            },
             "last_round_agents": last.get("agents", []),
             "config": cfg.to_public(),
             "keys": keys,
