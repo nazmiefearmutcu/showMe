@@ -92,6 +92,14 @@ class MICROFunction(BaseFunction):
         # Anything else is explicit_unavailable — never a synthetic ladder.
         if instrument.asset_class != AssetClass.CRYPTO:
             is_trades = str(params.get("mode") or "").strip().lower() == "trades"
+            # Equities have no free L2 feed, but the live quote carries a real
+            # top-of-book bid/ask. Serve it as an honest L1 card (no sizes, no
+            # synthetic levels); a failed or template quote keeps the explicit
+            # unavailable state below.
+            if instrument.asset_class == AssetClass.EQUITY and not is_trades:
+                l1 = await _equity_l1_result(self.code, instrument, sym)
+                if l1 is not None:
+                    return l1
             reason = (
                 "No free public trade feed is wired for this asset class; the tape is Binance spot only."
                 if is_trades
@@ -402,6 +410,89 @@ class MICROFunction(BaseFunction):
                 "methodology": "binance_spot_l2_microstructure_v3",
             },
         )
+
+
+def _finite_positive(value: Any) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number) or number <= 0:
+        return None
+    return number
+
+
+async def _equity_l1_result(code: str, instrument: Instrument, sym: str) -> FunctionResult | None:
+    """Top-of-book (L1) card for an equity from the live quote snapshot.
+
+    Returns None whenever a clean two-sided quote is not available (provider
+    error, template fallback, missing or crossed bid/ask), so the caller falls
+    back to the explicit_unavailable payload. Sizes are never fabricated: the
+    quote carries prices only, so each side has a single level with size None.
+    """
+    from showme import quotes
+
+    try:
+        snap = await quotes.fetch_quote_snapshot(sym)
+    except Exception:  # noqa: BLE001 - any provider failure means no L1
+        return None
+    if not isinstance(snap, dict):
+        return None
+    source = str(snap.get("source") or "")
+    if not source or source == "showme_quote_template":
+        return None
+    bid = _finite_positive(snap.get("bid"))
+    ask = _finite_positive(snap.get("ask"))
+    if bid is None or ask is None or ask < bid:
+        return None
+    mid = (bid + ask) / 2
+    spread = ask - bid
+    spread_bps = (spread / mid) * 10_000 if mid else None
+    as_of = str(snap.get("fetched_at") or datetime.now(timezone.utc).isoformat())
+    warning = (
+        "Level 2 depth needs a broker feed; this is the top-of-book quote only "
+        f"(source: {source}). Sizes and depth levels are not available."
+    )
+    payload = _unavailable_microstructure(
+        sym,
+        data_mode="l1_quote_only",
+        status="ok",
+        reason="top-of-book quote only",
+        next_action="Connect a broker with Level 2 depth to see the full book.",
+        as_of=as_of,
+    )
+    payload.update(
+        {
+            "bids": [{"price": bid, "size": None}],
+            "asks": [{"price": ask, "size": None}],
+            "best_bid": bid,
+            "best_ask": ask,
+            "mid": mid,
+            "spread": spread,
+            "spread_bps": spread_bps,
+            "microprice": None,
+            "imbalance": None,
+            "top10_imbalance": None,
+            "level_mode": "L1",
+            "quote_source": source,
+            "methodology": (
+                "Top-of-book quote from the live equity snapshot. Mid = (bid + ask) / 2, "
+                "spread_bps = spread / mid * 10000. No sizes are published by this feed, "
+                "so imbalance and microprice are not computed."
+            ),
+            "cards": {"symbol": sym, "bid": bid, "ask": ask, "spread_bps": spread_bps,
+                      "data_mode": "l1_quote_only", "as_of": as_of, "source": source},
+            "provider_notes": [warning],
+        }
+    )
+    return FunctionResult(
+        code=code,
+        instrument=instrument,
+        data=payload,
+        sources=[source],
+        warnings=[warning],
+        metadata={"book_levels": 2, "depth_limit": 1, "level_mode": "L1"},
+    )
 
 
 def _normalize_trades_limit(raw: Any) -> int:
