@@ -138,6 +138,10 @@ export function StoryRow({
   const showLang = row.language && row.language !== "en";
   const sentimentModel = row.sentiment_model ?? null;
   const body = resolveNewsBody(row);
+  // OPEN DEVIATION from brief rule 4 ("N sources" counting independent sources): the row
+  // payload carries only story_size (collapsed reports), not an independent-source count.
+  // The independent count exists only on the story detail (after expansion). Until the
+  // backend adds a row-level field or the brief owner accepts "reports", the row says reports.
   const corro = reportsLabel(row.story_size);
   const relTag = relevanceTag(row.relevance);
 
