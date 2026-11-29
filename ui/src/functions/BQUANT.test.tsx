@@ -19,6 +19,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { BQUANTPane } from "./BQUANT";
 
+/* The readiness probe moved behind the Readiness tab; the Notebook tab is the default view. */
+function renderReadiness() {
+  const result = render(<BQUANTPane code="BQUANT" />);
+  fireEvent.click(screen.getByRole("tab", { name: /Readiness/i }));
+  return result;
+}
+
+const runFunctionMock = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/functions", () => ({ runFunction: runFunctionMock }));
+
 /* ── useFunction mock ──────────────────────────────────────────────── */
 
 interface MockFnState {
@@ -138,7 +148,7 @@ afterEach(() => {
 describe("BQUANT pane — load states", () => {
   it("renders a skeleton while loading", () => {
     setMockFn({ state: "loading", data: undefined });
-    const { container } = render(<BQUANTPane code="BQUANT" />);
+    const { container } = renderReadiness();
     expect(container.querySelector('[aria-busy="true"]')).not.toBeNull();
   });
 
@@ -148,7 +158,7 @@ describe("BQUANT pane — load states", () => {
       data: undefined,
       error: new Error("sidecar exploded"),
     });
-    render(<BQUANTPane code="BQUANT" />);
+    renderReadiness();
     expect(screen.getByText(/sidecar exploded/i)).toBeInTheDocument();
   });
 });
@@ -156,7 +166,7 @@ describe("BQUANT pane — load states", () => {
 describe("BQUANT pane — not-configured honesty", () => {
   it("renders the explicit not-configured state with reason + next actions", () => {
     setMockFn({ state: "ok", ...notConfiguredPayload });
-    render(<BQUANTPane code="BQUANT" />);
+    renderReadiness();
     expect(screen.getByText(/BQuant is not configured/i)).toBeInTheDocument();
     expect(
       screen.getByText(/No mounted Jupyter runtime/i),
@@ -169,15 +179,15 @@ describe("BQUANT pane — not-configured honesty", () => {
 
   it("states what the pane WOULD render once configured", () => {
     setMockFn({ state: "ok", ...notConfiguredPayload });
-    render(<BQUANTPane code="BQUANT" />);
+    renderReadiness();
     expect(
-      screen.getByText(/would render a notebook launcher/i),
+      screen.getByText(/bridge is ready for/i),
     ).toBeInTheDocument();
   });
 
   it("renders the readiness checklist rows", () => {
     setMockFn({ state: "ok", ...notConfiguredPayload });
-    const { container } = render(<BQUANTPane code="BQUANT" />);
+    const { container } = renderReadiness();
     expect(container.textContent).toContain("Notebook route");
     expect(container.textContent).toContain("Kernel modules");
     expect(container.textContent).toContain("Examples");
@@ -185,8 +195,8 @@ describe("BQUANT pane — not-configured honesty", () => {
 
   it("never fakes a notebook surface while unconfigured", () => {
     setMockFn({ state: "ok", ...notConfiguredPayload });
-    const { container } = render(<BQUANTPane code="BQUANT" />);
-    expect(container.textContent).toContain("renders NO notebook surface");
+    const { container } = renderReadiness();
+    expect(container.textContent).toContain("does not need this bridge");
     expect(screen.queryByTitle("Open notebook")).toBeNull();
     expect(screen.queryByText(/Launch notebook/i)).toBeNull();
   });
@@ -195,7 +205,7 @@ describe("BQUANT pane — not-configured honesty", () => {
 describe("BQUANT pane — configured payload", () => {
   it("flips the readiness pills positive when status=ok", () => {
     setMockFn({ state: "ok", ...configuredPayload });
-    render(<BQUANTPane code="BQUANT" />);
+    renderReadiness();
     expect(screen.getByText(/notebook ready/i)).toBeInTheDocument();
     expect(screen.queryByText(/BQuant is not configured/i)).toBeNull();
   });
@@ -204,7 +214,7 @@ describe("BQUANT pane — configured payload", () => {
 describe("BQUANT pane — probe-based readiness copy", () => {
   it("does not claim modules are preloaded and says readiness comes from the probe", () => {
     setMockFn({ state: "ok", ...notConfiguredPayload });
-    render(<BQUANTPane code="BQUANT" />);
+    renderReadiness();
     const note = screen.getByLabelText("BQUANT would-render note").textContent ?? "";
     expect(note).not.toMatch(/preloaded/i);
     expect(note).toMatch(/answers its probe/i);
@@ -214,7 +224,7 @@ describe("BQUANT pane — probe-based readiness copy", () => {
 describe("BQUANT pane — retry", () => {
   it("re-checks readiness after a failed probe", () => {
     setMockFn({ state: "error", error: new Error("Readiness probe failed") });
-    render(<BQUANTPane code="BQUANT" />);
+    renderReadiness();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(refetch).toHaveBeenCalledTimes(1);
   });
@@ -223,7 +233,7 @@ describe("BQUANT pane — retry", () => {
 describe("BQUANT pane — readiness grid upgrade (L7)", () => {
   it("sorts readiness rows by status rank from the header", () => {
     setMockFn({ state: "ok", ...notConfiguredPayload });
-    const { container } = render(<BQUANTPane code="BQUANT" />);
+    const { container } = renderReadiness();
     // Original order: route (not_configured), modules (available), examples (missing).
     expect(container.querySelector("tbody tr")?.textContent).toContain("Notebook route");
     fireEvent.click(screen.getByRole("columnheader", { name: /Readiness/i }));
@@ -238,9 +248,178 @@ describe("BQUANT pane — readiness grid upgrade (L7)", () => {
       configurable: true,
     });
     setMockFn({ state: "ok", ...notConfiguredPayload });
-    render(<BQUANTPane code="BQUANT" />);
+    renderReadiness();
     fireEvent.click(screen.getByTitle("Copy Notebook route value"));
     expect(writeText).toHaveBeenCalledWith("/notebook");
     Reflect.deleteProperty(navigator, "clipboard");
+  });
+});
+
+/* ── notebook tab ──────────────────────────────────────────────────── */
+
+describe("BQUANT notebook — kernel is opt-in", () => {
+  beforeEach(() => {
+    runFunctionMock.mockReset();
+    window.localStorage.clear();
+    setMockFn({ state: "idle", data: undefined });
+  });
+
+  it("opens on the Notebook tab with no kernel started and nothing executed", () => {
+    render(<BQUANTPane code="BQUANT" />);
+    expect(screen.getByRole("button", { name: "Start kernel" })).toBeInTheDocument();
+    expect(screen.getByText("KERNEL NOT STARTED")).toBeInTheDocument();
+    expect(runFunctionMock).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Run cell 2" })).toBeDisabled();
+  });
+
+  it("starts the kernel only when the user clicks Start kernel", async () => {
+    runFunctionMock.mockResolvedValueOnce({
+      data: { request: "ok", session_id: "s1", kernel: { kernel_state: "idle", python: "3.13.15", packages: { numpy: "2.4.4" } } },
+    });
+    render(<BQUANTPane code="BQUANT" />);
+    fireEvent.click(screen.getByRole("button", { name: "Start kernel" }));
+    expect(await screen.findByText("KERNEL IDLE")).toBeInTheDocument();
+    expect(runFunctionMock).toHaveBeenCalledWith("BQUANT", expect.objectContaining({ params: { action: "kernel_start" } }));
+    expect(screen.getByRole("button", { name: "Stop kernel" })).toBeInTheDocument();
+  });
+
+  it("shows the reason when no interpreter is available", async () => {
+    runFunctionMock.mockResolvedValueOnce({
+      data: { request: "error", reason: "No Python interpreter was found on PATH, so notebook cells cannot run." },
+    });
+    render(<BQUANTPane code="BQUANT" />);
+    fireEvent.click(screen.getByRole("button", { name: "Start kernel" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("No Python interpreter");
+    expect(screen.getByText("KERNEL NOT STARTED")).toBeInTheDocument();
+  });
+
+  it("a cell whose request fails is an error on that cell and the pane is not left BUSY", async () => {
+    runFunctionMock
+      .mockResolvedValueOnce({ data: { request: "ok", session_id: "s1", kernel: { kernel_state: "idle" } } })
+      .mockRejectedValueOnce(new Error("sidecar went away"))
+      .mockResolvedValueOnce({ data: { request: "ok", session_id: "s1", kernel: { kernel_state: "idle" } } });
+    render(<BQUANTPane code="BQUANT" />);
+    fireEvent.click(screen.getByRole("button", { name: "Start kernel" }));
+    await screen.findByText("KERNEL IDLE");
+    fireEvent.click(screen.getByRole("button", { name: "Run cell 2" }));
+    expect(await screen.findByText(/RequestFailed: sidecar went away/, {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(screen.getByText("KERNEL IDLE")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Run cell 2" })).toBeEnabled();
+  });
+
+  it("runs a cell through submit and poll and shows its output", async () => {
+    runFunctionMock
+      .mockResolvedValueOnce({ data: { request: "ok", session_id: "s1", kernel: { kernel_state: "idle" } } })
+      .mockResolvedValueOnce({ data: { request: "ok", session_id: "s1", run: { run_id: "r1", status: "running" } } })
+      .mockResolvedValueOnce({
+        data: {
+          request: "ok",
+          session_id: "s1",
+          run: { run_id: "r1", status: "ok", outputs: [{ type: "text", text: "6" }], execution_count: 1, duration_ms: 4, python: "3.13.15" },
+          kernel: { kernel_state: "idle" },
+        },
+      });
+    render(<BQUANTPane code="BQUANT" />);
+    fireEvent.click(screen.getByRole("button", { name: "Start kernel" }));
+    await screen.findByText("KERNEL IDLE");
+    fireEvent.click(screen.getByRole("button", { name: "Run cell 2" }));
+    expect(await screen.findByText("6", {}, { timeout: 3000 })).toBeInTheDocument();
+    const submit = runFunctionMock.mock.calls[1][1] as { params: Record<string, unknown> };
+    expect(submit.params.action).toBe("kernel_run");
+    expect(submit.params.session_id).toBe("s1");
+    expect(submit.params.timeout_s).toBe(60);
+  });
+
+  it("runs the code cell on Ctrl+Enter and reports a failed cell as an error", async () => {
+    runFunctionMock
+      .mockResolvedValueOnce({ data: { request: "ok", session_id: "s1", kernel: { kernel_state: "idle" } } })
+      .mockResolvedValueOnce({ data: { request: "ok", session_id: "s1", run: { run_id: "r1", status: "running" } } })
+      .mockResolvedValueOnce({
+        data: {
+          request: "ok",
+          session_id: "s1",
+          run: {
+            run_id: "r1",
+            status: "timeout",
+            outputs: [{ type: "error", ename: "TimeoutError", evalue: "limit" }],
+            reset_note: "The cell hit its time limit; the kernel was stopped and its variables are lost.",
+          },
+          kernel: { kernel_state: "dead" },
+        },
+      });
+    render(<BQUANTPane code="BQUANT" />);
+    fireEvent.click(screen.getByRole("button", { name: "Start kernel" }));
+    await screen.findByText("KERNEL IDLE");
+    const editor = screen.getByLabelText("Code source 2");
+    fireEvent.keyDown(editor, { key: "Enter", ctrlKey: true });
+    expect(await screen.findByText(/TimeoutError: limit/, {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(screen.getByText(/variables are lost/)).toBeInTheDocument();
+    expect(screen.getByText("KERNEL STOPPED · restarts on next run")).toBeInTheDocument();
+  });
+
+  it("renders markdown cells as text and escapes anything that looks like HTML", () => {
+    render(<BQUANTPane code="BQUANT" />);
+    expect(screen.getByRole("heading", { level: 1, name: "Notebook" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "+ Text" }));
+    const editor = screen.getByLabelText("Text source 3");
+    fireEvent.change(editor, { target: { value: "<img src=x onerror=alert(1)> **safe**" } });
+    fireEvent.blur(editor);
+    const rendered = screen.getByRole("button", { name: /Text cell 3/ });
+    expect(rendered.querySelector("img")).toBeNull();
+    expect(rendered.textContent).toContain("<img src=x onerror=alert(1)>");
+  });
+
+  it("asks before deleting a cell and removes it on confirm", () => {
+    render(<BQUANTPane code="BQUANT" />);
+    const before = screen.getAllByRole("region", { name: /cell \d+/i }).length;
+    fireEvent.click(screen.getByRole("button", { name: "Delete cell 1" }));
+    expect(screen.getByText("Delete this cell?")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Delete cell" }));
+    expect(screen.getAllByRole("region", { name: /cell \d+/i })).toHaveLength(before - 1);
+  });
+
+  it("moves and duplicates cells", () => {
+    render(<BQUANTPane code="BQUANT" />);
+    fireEvent.click(screen.getByRole("button", { name: "Duplicate cell 2" }));
+    expect(screen.getAllByRole("region", { name: /cell \d+/i })).toHaveLength(3);
+    fireEvent.click(screen.getByRole("button", { name: "Move cell 2 up" }));
+    expect(screen.getByRole("region", { name: "Code cell 1" })).toBeInTheDocument();
+  });
+
+  it("lists examples in the Library tab and opens one as a copy after confirmation", async () => {
+    setMockFn({
+      state: "ok",
+      data: {
+        data: {
+          request: "ok",
+          examples: [
+            { name: "01_quickstart.ipynb", title: "Quickstart", tier: "Beginner", topic: "platform", cells: 4, readable: true },
+            { name: "02_backtest.ipynb", title: "Backtest a symbol", tier: "Intermediate", topic: "strategy", cells: 3, readable: true },
+          ],
+        },
+      },
+    });
+    runFunctionMock.mockResolvedValueOnce({
+      data: {
+        request: "ok",
+        name: "01_quickstart.ipynb",
+        notebook: {
+          nbformat: 4,
+          nbformat_minor: 5,
+          metadata: {},
+          cells: [{ cell_type: "markdown", id: "ex1", metadata: {}, source: "# Example copy\n" }],
+        },
+      },
+    });
+    render(<BQUANTPane code="BQUANT" />);
+    fireEvent.click(screen.getByRole("tab", { name: /Library/i }));
+    expect(screen.getByText("Backtest a symbol")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Intermediate 1" }));
+    expect(screen.queryByText("Quickstart")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Beginner 1" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open Quickstart as a copy" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Replace" }));
+    expect(await screen.findByRole("heading", { name: "Example copy" })).toBeInTheDocument();
+    expect(runFunctionMock).toHaveBeenCalledWith("BQUANT", expect.objectContaining({ params: { action: "example", name: "01_quickstart.ipynb" } }));
   });
 });
