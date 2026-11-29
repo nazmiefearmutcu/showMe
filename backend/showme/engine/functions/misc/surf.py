@@ -1,0 +1,711 @@
+"""SURF — Surface Catalogue and computed surfaces.
+
+One function serves every surface that the Surfaces pane can draw:
+
+  catalogue       the grouped list of surfaces, their views and their data tier
+  oas             ICE BofA US corporate OAS by rating x date (FRED, keyless)
+  forward_curve   futures settlement by contract month x date (yfinance)
+  crack_crush     3-2-1 refining crack and soybean board crush, with 21D average
+  realised_vol    annualised realised vol by window x date (yfinance)
+  policy_path     implied policy rate (100 minus price) by contract x date
+  fx_forward_points  CIP forward points by pair x date (FRED spot and rates)
+  basket_var      historical and parametric VaR by confidence x horizon
+  rolling_beta    rolling beta by window x end date
+  rolling_drawdown  worst drawdown inside each window by window x date
+  pca             PCA of basket asset returns (scree and loadings)
+  stress_pnl      linear scenario P&L by scenario x position
+  custom_csv      a user CSV (x, y, z) validated into a grid, labelled USER CSV
+
+Honesty rules: a missing observation is a gap (null), never zero; every
+payload carries lineage (sources, as-of, fetch log) and a missing list; a
+provider failure returns status provider_unavailable with the reason and no
+numbers. Tests replace ``download_closes`` and the FRED adapter, so no test
+reaches the network.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import math
+import time
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pandas as pd
+
+from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
+from showme.engine.core.instrument import Instrument
+from showme.engine.functions._fred_csv import fred_with_keyless_fallback
+from showme.engine.functions.bond._curve_surface import series_from_frame
+from showme.engine.functions.misc import _surf_math as m
+
+DEFAULT_SURFACE = "catalogue"
+DEFAULT_DAYS = 756
+DEFAULT_TIMEOUT = 12.0
+
+# FRED ICE BofA US corporate option-adjusted spread (percent), by rating.
+OAS_SERIES: dict[str, str] = {
+    "AAA": "BAMLC0A1CAAA",
+    "AA": "BAMLC0A2CAA",
+    "A": "BAMLC0A3CA",
+    "BBB": "BAMLC0A4CBBB",
+    "BB": "BAMLH0A1HYBB",
+    "B": "BAMLH0A2HYB",
+    "CCC": "BAMLH0A3HYC",
+}
+OAS_RATINGS = list(OAS_SERIES)
+
+# Futures roots: exchange suffix on Yahoo's contract symbols.
+FORWARD_ROOTS: dict[str, str] = {"CL": "NYM", "NG": "NYM", "GC": "CMX", "ZC": "CBT", "ZS": "CBT"}
+# Continuous front-month symbols used for spreads and realised vol.
+CONTINUOUS = {"RB": "RB=F", "HO": "HO=F", "CL": "CL=F", "ZS": "ZS=F", "ZM": "ZM=F", "ZL": "ZL=F"}
+REALISED_ROOTS = ("CL", "NG", "GC", "ZC", "ZS", "RB", "HO")
+
+# Policy futures: Fed funds (ZQ, CBT) and 1M SOFR (SR1, CME); implied = 100 - price.
+POLICY_ROOTS: dict[str, str] = {"ZQ": "CBT", "SR1": "CME"}
+
+# FX pairs: FRED spot series (quoted as in FRED) and CIP quote / base currencies.
+# ``rate_base``/``rate_quote`` name the 3M rate series; USD uses daily DGS3MO.
+FX_PAIRS: dict[str, dict[str, Any]] = {
+    "EURUSD": {"spot": "DEXUSEU", "base": "EUR", "quote": "USD", "pip": 1e-4},
+    "GBPUSD": {"spot": "DEXUSUK", "base": "GBP", "quote": "USD", "pip": 1e-4},
+    "AUDUSD": {"spot": "DEXUSAL", "base": "AUD", "quote": "USD", "pip": 1e-4},
+    "USDJPY": {"spot": "DEXJPUS", "base": "USD", "quote": "JPY", "pip": 1e-2},
+    "USDCAD": {"spot": "DEXCAUS", "base": "USD", "quote": "CAD", "pip": 1e-4},
+    "USDCHF": {"spot": "DEXSZUS", "base": "USD", "quote": "CHF", "pip": 1e-4},
+}
+FX_RATE_SERIES: dict[str, str] = {
+    "USD": "DGS3MO",
+    "EUR": "IR3TIB01EZM156N",
+    "GBP": "IR3TIB01GBM156N",
+    "AUD": "IR3TIB01AUM156N",
+    "JPY": "IR3TIB01JPM156N",
+    "CAD": "IR3TIB01CAM156N",
+    "CHF": "IR3TIB01CHM156N",
+}
+
+CONFIDENCES = (0.90, 0.95, 0.99)
+HORIZONS = (1, 5, 10, 20)
+ROLL_WINDOWS = (21, 63, 126, 252)
+VOL_WINDOWS = (21, 63, 126)
+DEFAULT_SCENARIOS: dict[str, float] = {
+    "Benchmark -10%": -0.10,
+    "Benchmark -20%": -0.20,
+    "Benchmark -30%": -0.30,
+    "Benchmark +10%": 0.10,
+}
+
+CATEGORIES = ("Volatility", "Rates", "Credit", "Commodities", "FX", "Risk", "Custom")
+VIEW_IDS = ("3d", "heat", "lines", "table")
+
+# id, title, category, description, views, tier, source, deep-link function, needs
+CATALOGUE: list[dict[str, Any]] = [
+    {"id": "gc3d", "title": "Yield curve surface (tenor x date)", "category": "Rates", "description": "US Treasury par yields by tenor and date.", "views": ["3d", "heat", "lines", "table"], "tier": "live", "source": "FRED DGS* (keyless)", "function": "GC3D", "needs": None},
+    {"id": "crvf", "title": "Yield curve (single date)", "category": "Rates", "description": "Current curve shape with spreads.", "views": ["lines", "table"], "tier": "live", "source": "FRED DGS* (keyless)", "function": "CRVF", "needs": None},
+    {"id": "policy_path", "title": "Implied policy path (contract x date)", "category": "Rates", "description": "Fed funds and 1M SOFR futures, implied rate = 100 minus price.", "views": ["heat", "lines", "table"], "tier": "computed", "source": "Yahoo futures (keyless, coverage varies)", "function": "SURF", "needs": None},
+    {"id": "oas", "title": "Corporate OAS (rating x date)", "category": "Credit", "description": "ICE BofA option-adjusted spreads by rating, in basis points. Not CDS.", "views": ["3d", "heat", "lines", "table"], "tier": "live", "source": "FRED BAML OAS (keyless)", "function": "SURF", "needs": None},
+    {"id": "ivol", "title": "Equity implied vol (strike x expiry)", "category": "Volatility", "description": "Option chain implied vol surface and skew.", "views": ["3d", "heat", "lines", "table"], "tier": "live", "source": "Option chains (keyless)", "function": "IVOL", "needs": None},
+    {"id": "ovdv", "title": "FX option vol (delta x tenor)", "category": "Volatility", "description": "FX vol by delta and tenor, reference or user inputs.", "views": ["heat", "table"], "tier": "reference", "source": "Reference model or user inputs", "function": "OVDV", "needs": "A vendor OTC vol feed for live quotes"},
+    {"id": "gex", "title": "Greeks and gamma exposure by strike", "category": "Volatility", "description": "Gamma exposure across strikes for one underlying.", "views": ["lines", "table"], "tier": "live", "source": "Option chains (keyless)", "function": "GEX", "needs": None},
+    {"id": "realised_vol", "title": "Realised vol (window x date)", "category": "Volatility", "description": "Annualised realised vol of futures roots by window.", "views": ["3d", "heat", "lines", "table"], "tier": "computed", "source": "Yahoo futures (keyless)", "function": "SURF", "needs": None},
+    {"id": "forward_curve", "title": "Commodity forward curve (contract x date)", "category": "Commodities", "description": "Settlement by contract month. Missing months are gaps.", "views": ["3d", "heat", "lines", "table"], "tier": "computed", "source": "Yahoo futures (keyless, coverage varies)", "function": "SURF", "needs": None},
+    {"id": "crack_crush", "title": "Crack and crush spreads", "category": "Commodities", "description": "3-2-1 refining crack and soybean board crush with 21D average.", "views": ["lines", "table"], "tier": "computed", "source": "Yahoo continuous futures (keyless)", "function": "SURF", "needs": None},
+    {"id": "fx_forward_points", "title": "FX forward points (pair x date)", "category": "FX", "description": "Covered-interest-parity 3M forward points, rate source per leg.", "views": ["heat", "lines", "table"], "tier": "computed", "source": "FRED spot and 3M rates (keyless, rates monthly)", "function": "SURF", "needs": None},
+    {"id": "basket_var", "title": "Basket VaR (confidence x horizon)", "category": "Risk", "description": "Historical and parametric VaR of an equal-weight basket.", "views": ["3d", "heat", "table"], "tier": "computed", "source": "Yahoo daily history (keyless)", "function": "SURF", "needs": None},
+    {"id": "rolling_beta", "title": "Rolling beta (window x date)", "category": "Risk", "description": "Rolling beta of a basket against a benchmark.", "views": ["3d", "heat", "lines", "table"], "tier": "computed", "source": "Yahoo daily history (keyless)", "function": "SURF", "needs": None},
+    {"id": "rolling_drawdown", "title": "Rolling drawdown (window x date)", "category": "Risk", "description": "Worst peak-to-trough fall inside each window.", "views": ["heat", "lines", "table"], "tier": "computed", "source": "Yahoo daily history (keyless)", "function": "SURF", "needs": None},
+    {"id": "pca", "title": "Basket PCA (scree and loadings)", "category": "Risk", "description": "Explained variance and asset loadings of basket returns.", "views": ["heat", "lines", "table"], "tier": "computed", "source": "Yahoo daily history (keyless)", "function": "SURF", "needs": None},
+    {"id": "stress_pnl", "title": "Scenario P&L (scenario x position)", "category": "Risk", "description": "Linear stress P&L from betas and your position values.", "views": ["heat", "table"], "tier": "computed", "source": "Yahoo daily history plus your positions", "function": "SURF", "needs": "Your positions"},
+    {"id": "custom_csv", "title": "Your CSV surface (x, y, z)", "category": "Custom", "description": "Import a CSV. Shown as USER CSV, never as live data.", "views": ["3d", "heat", "lines", "table"], "tier": "user", "source": "USER CSV", "function": "SURF", "needs": "A CSV file"},
+    {"id": "vol_cube_equity", "title": "Equity vol term structure", "category": "Volatility", "description": "Not yet served by a keyless provider.", "views": [], "tier": "unavailable", "source": None, "function": None, "needs": "Licensed option-quote feed (for example Databento OPRA)"},
+    {"id": "cds_curve", "title": "CDS spread curve", "category": "Credit", "description": "Not served by a keyless provider; OAS above is not a CDS.", "views": [], "tier": "unavailable", "source": None, "function": None, "needs": "Licensed CDS quote feed"},
+]
+
+_METHOD = {
+    "oas": "FRED ICE BofA US corporate option-adjusted spreads by rating, converted from percent to basis points. OAS is not a CDS spread.",
+    "forward_curve": "Daily settlement for each listed contract month (Yahoo symbol root + month code + year + exchange). Missing contracts are gaps and listed.",
+    "crack_crush": "3-2-1 crack = (2 x RBOB + heating oil) x 42 / 3 - WTI ($/bbl). Board crush = 0.022 x meal + 0.11 x oil - beans ($/bu). Continuous front-month series; roll dates are not adjusted.",
+    "realised_vol": "Annualised standard deviation of daily log returns over each trailing window, times sqrt(252).",
+    "policy_path": "Implied rate = 100 minus the settlement price of each listed contract. A risk-neutral read, not a forecast.",
+    "fx_forward_points": "Covered interest parity with money-market ACT/360 for 3M: F = S x (1 + r_quote x t) / (1 + r_base x t); points = (F - S) / pip. Rates are the latest value no older than 45 days.",
+    "basket_var": "Equal-weight daily basket. Historical: quantile of overlapping h-day compounded returns. Parametric: normal approximation. Loss shown as a positive percent of value.",
+    "rolling_beta": "OLS beta = cov(asset, benchmark) / var(benchmark) over each trailing window of daily returns.",
+    "rolling_drawdown": "Worst peak-to-trough fall ending inside each trailing window of adjusted closes (dividends and splits applied).",
+    "pca": "Eigen-decomposition of the correlation matrix of complete-case daily returns.",
+    "stress_pnl": "P&L = position value x beta x benchmark move. Betas from the lookback regression; a position without a beta is a gap.",
+    "custom_csv": "User-supplied grid, validated per line. Shown as USER CSV, never as market data.",
+}
+
+_FIELDS = {
+    "surface": "Grid of values: z[y][x], with x_labels and y_labels.",
+    "lineage": "Sources, as-of date, row counts and the fetch log.",
+    "missing": "Requested items with no data (gaps, not zeros).",
+    "status": "ok, provider_unavailable or input_error.",
+}
+
+
+def _days(raw: Any, default: int) -> int:
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        value = default
+    return max(60, min(value, 3650))
+
+
+def _symbols(raw: Any, default: str) -> list[str]:
+    text = str(raw or default)
+    seen: list[str] = []
+    for part in text.replace(";", ",").split(","):
+        sym = part.strip().upper()
+        if sym and sym not in seen:
+            seen.append(sym)
+    return seen[:12]
+
+
+def _positions(raw: Any) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for part in str(raw or "").replace(";", ",").split(","):
+        if ":" not in part:
+            continue
+        sym, _, value = part.partition(":")
+        try:
+            amount = float(value)
+        except ValueError:
+            continue
+        if math.isfinite(amount) and sym.strip():
+            out[sym.strip().upper()] = amount
+    return out
+
+
+def download_closes(symbols: list[str], days: int, timeout: float) -> dict[str, pd.Series]:
+    """Daily adjusted closes per symbol from yfinance; a failed symbol is absent."""
+    out: dict[str, pd.Series] = {}
+    try:
+        import yfinance as yf
+    except Exception:  # noqa: BLE001 - yfinance missing means no live data
+        return out
+    for sym in symbols:
+        try:
+            frame = yf.download(sym, period=f"{max(days, 5)}d", interval="1d", progress=False,
+                                threads=False, timeout=timeout, auto_adjust=True)
+        except Exception:  # noqa: BLE001
+            continue
+        if frame is None or frame.empty:
+            continue
+        close = frame["Close"] if "Close" in frame else frame.get("close")
+        if close is None:
+            continue
+        if isinstance(close, pd.DataFrame):
+            close = close.iloc[:, 0]
+        series = pd.to_numeric(close, errors="coerce").dropna()
+        if series.empty:
+            continue
+        index = pd.to_datetime(series.index)
+        if index.tz is not None:
+            index = index.tz_localize(None)
+        series.index = index
+        out[sym] = series.groupby(level=0).last().sort_index()
+    return out
+
+
+def _iso_dates(series_map: dict[str, pd.Series], last_n: int) -> list[str]:
+    dates = sorted({d for s in series_map.values() for d in s.index})
+    return [pd.Timestamp(d).date().isoformat() for d in dates[-last_n:]]
+
+
+@FunctionRegistry.register
+class SURFFunction(BaseFunction):
+    """SURF — the surface catalogue and every computed surface behind it."""
+
+    code = "SURF"
+    name = "Surface Catalogue"
+    category = "misc"
+    description = "Grouped catalogue of every surface showMe draws, plus computed surfaces from keyless data."
+
+    async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
+        surface = str(params.get("surface") or DEFAULT_SURFACE).strip().lower()
+        timeout = float(params.get("provider_timeout", DEFAULT_TIMEOUT))
+        if surface == DEFAULT_SURFACE:
+            return self._catalogue()
+        builders = {
+            "oas": self._oas,
+            "forward_curve": self._forward_curve,
+            "crack_crush": self._crack_crush,
+            "realised_vol": self._realised_vol,
+            "policy_path": self._policy_path,
+            "fx_forward_points": self._fx_forward_points,
+            "basket_var": self._basket_var,
+            "rolling_beta": self._rolling_beta,
+            "rolling_drawdown": self._rolling_drawdown,
+            "pca": self._pca,
+            "stress_pnl": self._stress_pnl,
+            "custom_csv": self._custom_csv,
+        }
+        builder = builders.get(surface)
+        if builder is None:
+            known = ", ".join(["catalogue", *builders])
+            return FunctionResult(
+                code=self.code, instrument=None,
+                data={"status": "input_error", "reason": f"Unknown surface {surface!r}.",
+                      "surface": surface, "next_actions": [f"Choose one of: {known}."]},
+                warnings=[f"Unknown surface {surface!r}."],
+            )
+        try:
+            return await builder(params, timeout)
+        except Exception as exc:  # noqa: BLE001 - a builder failure is a provider state, not a crash
+            reason = f"{surface} could not be computed: {type(exc).__name__}."
+            return self._unavailable(surface, reason, [])
+
+    # ------------------------------------------------------------ envelope
+
+    def _catalogue(self) -> FunctionResult:
+        groups = [
+            {"category": cat, "surfaces": [dict(s) for s in CATALOGUE if s["category"] == cat]}
+            for cat in CATEGORIES
+        ]
+        counts = {"live": 0, "computed": 0, "reference": 0, "user": 0, "unavailable": 0}
+        for item in CATALOGUE:
+            counts[item["tier"]] = counts.get(item["tier"], 0) + 1
+        return FunctionResult(
+            code=self.code, instrument=None,
+            data={
+                "status": "ok",
+                "surface": "catalogue",
+                "categories": list(CATEGORIES),
+                "groups": groups,
+                "surfaces": [dict(s) for s in CATALOGUE],
+                "counts": counts,
+                "views": list(VIEW_IDS),
+                "summary": {"source_mode": "catalogue", "as_of": None, "points": 0, "surfaces": len(CATALOGUE)},
+                "methodology": "Catalogue of every surface showMe can draw, with its data tier and the views it supports. Unavailable surfaces name the feed they need.",
+                "field_dictionary": {
+                    "tier": "live (provider series), computed (derived from keyless history), reference (labelled model), user (your CSV), unavailable (no keyless source).",
+                    "views": "Views this surface supports: 3d, heat, lines, table.",
+                    "function": "Pane that owns the surface; SURF panes are computed here.",
+                },
+                "rows": [],
+                "next_actions": ["Select a surface to draw it."],
+            },
+            sources=[],
+            warnings=[],
+            metadata={"live": False, "data_mode": "catalogue"},
+        )
+
+    def _unavailable(self, surface: str, reason: str, missing: list[str], fetch_log: list[dict[str, Any]] | None = None) -> FunctionResult:
+        return FunctionResult(
+            code=self.code, instrument=None,
+            data={
+                "status": "provider_unavailable",
+                "reason": reason,
+                "surface": surface,
+                "surface_grid": None,
+                "missing": missing,
+                "lineage": {"sources": [], "as_of": None, "rows": 0, "fetch_log": fetch_log or []},
+                "summary": {"source_mode": "unavailable", "as_of": None, "points": 0},
+                "methodology": _METHOD.get(surface, ""),
+                "field_dictionary": _FIELDS,
+                "next_actions": ["Retry later; the provider did not return usable observations.",
+                                 "Check the keyless provider or widen the window."],
+            },
+            sources=[],
+            warnings=[reason],
+            metadata={"live": False, "data_mode": "unavailable", "surface": surface},
+        )
+
+    def _ok(
+        self,
+        surface: str,
+        title: str,
+        unit: str,
+        grid_data: dict[str, Any],
+        *,
+        sources: list[str],
+        as_of: str | None,
+        missing: list[str],
+        fetch_log: list[dict[str, Any]],
+        warnings: list[str],
+        extra: dict[str, Any] | None = None,
+        source_label: str | None = None,
+    ) -> FunctionResult:
+        finite, total = m.cell_count(grid_data)
+        payload: dict[str, Any] = {
+            "status": "ok" if finite else "provider_unavailable",
+            "surface": surface,
+            "title": title,
+            "unit": unit,
+            "surface_grid": grid_data,
+            "missing": missing,
+            "lineage": {
+                "sources": sources,
+                "source_label": source_label or ", ".join(sources),
+                "as_of": as_of,
+                "rows": finite,
+                "cells": total,
+                "fetch_log": fetch_log,
+            },
+            "summary": {"source_mode": "computed" if surface not in {"oas"} else "fred",
+                        "as_of": as_of, "points": finite, "cells": total},
+            "methodology": _METHOD.get(surface, ""),
+            "field_dictionary": _FIELDS,
+            "next_actions": ["Gaps are missing observations; they are not zeros."] if missing else [],
+        }
+        if extra:
+            payload.update(extra)
+        if not finite:
+            payload["reason"] = "No finite observation was returned for this surface."
+        return FunctionResult(
+            code=self.code, instrument=None,
+            data=payload,
+            sources=sources,
+            warnings=[*warnings],
+            metadata={"live": bool(finite), "data_mode": "computed" if finite else "unavailable", "surface": surface},
+        )
+
+    # ------------------------------------------------------------- fetchers
+
+    async def _fetch_fred(self, ids: dict[str, str], days: int, timeout: float, log: list[dict[str, Any]]) -> dict[str, dict[str, float]]:
+        fred = fred_with_keyless_fallback(self.deps.fred, client=getattr(self, "_http_client", None))
+        start = (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%d")
+
+        async def one(name: str, sid: str) -> tuple[str, dict[str, float]]:
+            began = time.perf_counter()
+            try:
+                frame = await asyncio.wait_for(fred.series(sid, start=start), timeout=timeout)
+                values = series_from_frame(frame)
+                ok = bool(values)
+                err = None if ok else "no observations"
+            except Exception as exc:  # noqa: BLE001
+                values, ok, err = {}, False, type(exc).__name__
+            log.append({"source": "fred", "target": sid, "ok": ok, "rows": len(values),
+                        "ms": round((time.perf_counter() - began) * 1000, 1), "error": err})
+            return name, values
+
+        results = await asyncio.gather(*(one(n, s) for n, s in ids.items()))
+        return {name: values for name, values in results if values}
+
+    async def _fetch_closes(self, symbols: list[str], days: int, timeout: float, log: list[dict[str, Any]]) -> dict[str, pd.Series]:
+        began = time.perf_counter()
+        try:
+            series = await asyncio.to_thread(download_closes, symbols, days, timeout)
+        except Exception as exc:  # noqa: BLE001
+            series, err = {}, type(exc).__name__
+        else:
+            err = None
+        for sym in symbols:
+            log.append({"source": "yfinance", "target": sym, "ok": sym in series,
+                        "rows": int(len(series.get(sym, []))), "ms": round((time.perf_counter() - began) * 1000, 1),
+                        "error": None if sym in series else (err or "no data")})
+        return series
+
+    # ------------------------------------------------------------ builders
+
+    async def _oas(self, params: dict[str, Any], timeout: float) -> FunctionResult:
+        days = _days(params.get("days"), 730)
+        log: list[dict[str, Any]] = []
+        raw = await self._fetch_fred(OAS_SERIES, days, timeout, log)
+        if not raw:
+            return self._unavailable("oas", "FRED returned no OAS observations.", list(OAS_RATINGS), log)
+        surface = m.oas_grid(raw, OAS_RATINGS)
+        missing = [r for r in OAS_RATINGS if r not in raw]
+        as_of = surface["x_labels"][-1] if surface["x_labels"] else None
+        return self._ok("oas", "Corporate OAS by rating (bp)", "bp", surface,
+                        sources=["fred"], as_of=as_of, missing=missing, fetch_log=log,
+                        warnings=[f"No FRED observations for {', '.join(missing)}."] if missing else [],
+                        source_label="FRED ICE BofA OAS (keyless)")
+
+    async def _forward_curve(self, params: dict[str, Any], timeout: float) -> FunctionResult:
+        root = str(params.get("root") or "CL").strip().upper()
+        if root not in FORWARD_ROOTS:
+            return FunctionResult(code=self.code, instrument=None,
+                                  data={"status": "input_error", "reason": f"root must be one of {', '.join(FORWARD_ROOTS)}.",
+                                        "next_actions": ["Choose a supported root."]}, warnings=[])
+        exchange = FORWARD_ROOTS[root]
+        months = m.contract_months(datetime.now(UTC).date(), 12)
+        symbols = {m.contract_symbol(root, exchange, y, mo): label for y, mo, label in months}
+        log: list[dict[str, Any]] = []
+        closes_raw = await self._fetch_closes(list(symbols), 180, timeout, log)
+        closes = {symbols[sym]: series for sym, series in closes_raw.items()}
+        labels = [label for _, _, label in months]
+        dates = _iso_dates(closes, 30) if closes else []
+        if not dates:
+            return self._unavailable("forward_curve", f"No {root} contract returned settlements.", labels, log)
+        curve = m.forward_curve(closes, labels, dates)
+        missing = curve["missing_contracts"]
+        extra = {"structure": curve["structure"], "front_spread": curve["front_spread"], "root": root,
+                 "missing_contracts": missing}
+        warn = [f"Contracts with no data (gaps): {', '.join(missing)}."] if missing else []
+        return self._ok("forward_curve", f"{root} forward curve (settlement by contract x date)", "$",
+                        curve["surface"], sources=["yfinance"], as_of=dates[-1], missing=missing,
+                        fetch_log=log, warnings=warn, extra=extra,
+                        source_label=f"Yahoo {root} futures {exchange} (keyless)")
+
+    async def _crack_crush(self, params: dict[str, Any], timeout: float) -> FunctionResult:
+        kind = str(params.get("spread") or "crack321").strip().lower()
+        days = _days(params.get("days"), 730)
+        log: list[dict[str, Any]] = []
+        if kind == "crush":
+            symbols = [CONTINUOUS["ZS"], CONTINUOUS["ZM"], CONTINUOUS["ZL"]]
+        else:
+            kind = "crack321"
+            symbols = [CONTINUOUS["RB"], CONTINUOUS["HO"], CONTINUOUS["CL"]]
+        closes = await self._fetch_closes(symbols, days, timeout, log)
+        legs = [s for s in symbols if s not in closes]
+        if legs:
+            return self._unavailable("crack_crush", f"Missing futures legs: {', '.join(legs)}.", legs, log)
+        dicts = [{_iso(d): float(v) for d, v in closes[s].items()} for s in symbols]
+        if kind == "crush":
+            spread = m.crush_board(*dicts)
+            name, unit = "Soybean board crush ($/bu)", "$/bu"
+        else:
+            spread = m.crack_321(*dicts)
+            name, unit = "3-2-1 refining crack ($/bbl)", "$/bbl"
+        if not spread:
+            return self._unavailable("crack_crush", "The legs share no common trading day.", [], log)
+        avg = m.rolling_mean(spread, 21)
+        dates = sorted(spread)[-504:]
+        surface = m.grid(dates, [name, "21D average"],
+                         {name: {d: spread.get(d) for d in dates}, "21D average": {d: avg.get(d) for d in dates}})
+        return self._ok("crack_crush", name, unit, surface, sources=["yfinance"], as_of=dates[-1] if dates else None,
+                        missing=[], fetch_log=log, warnings=[],
+                        extra={"spread": kind, "contract_basis": "continuous front-month, rolls not adjusted"},
+                        source_label="Yahoo continuous futures (keyless)")
+
+    async def _realised_vol(self, params: dict[str, Any], timeout: float) -> FunctionResult:
+        root = str(params.get("root") or "CL").strip().upper()
+        if root not in REALISED_ROOTS:
+            return FunctionResult(code=self.code, instrument=None,
+                                  data={"status": "input_error", "reason": f"root must be one of {', '.join(REALISED_ROOTS)}.",
+                                        "next_actions": ["Choose a supported root."]}, warnings=[])
+        sym = f"{root}=F"
+        log: list[dict[str, Any]] = []
+        closes = await self._fetch_closes([sym], 520, timeout, log)
+        if sym not in closes:
+            return self._unavailable("realised_vol", f"No history for {sym}.", [sym], log)
+        result = m.realised_vol_grid(closes[sym], VOL_WINDOWS, last_n=252)
+        dates = [d for d in result["surface"]["x_labels"]]
+        return self._ok("realised_vol", f"{root} realised volatility (window x date, %)", "%", result["surface"],
+                        sources=["yfinance"], as_of=dates[-1] if dates else None, missing=[], fetch_log=log,
+                        warnings=[], extra={"latest": result["latest"], "root": root,
+                                            "observations": result["observations"]},
+                        source_label=f"Yahoo {sym} daily (keyless)")
+
+    async def _policy_path(self, params: dict[str, Any], timeout: float) -> FunctionResult:
+        log: list[dict[str, Any]] = []
+        months = m.contract_months(datetime.now(UTC).date(), 12)
+        index: dict[str, str] = {}
+        for root, exch in POLICY_ROOTS.items():
+            for y, mo, label in months:
+                index[m.contract_symbol(root, exch, y, mo)] = f"{root} {label}"
+        closes_raw = await self._fetch_closes(list(index), 200, timeout, log)
+        rates: dict[str, pd.Series] = {}
+        for sym, series in closes_raw.items():
+            implied = series.map(lambda p: m.implied_rate(p)).dropna()
+            if not implied.empty:
+                rates[index[sym]] = implied
+        labels = [f"{root} {label}" for root in POLICY_ROOTS for _, _, label in months]
+        missing = [lbl for lbl in labels if lbl not in rates]
+        dates = _iso_dates(rates, 60) if rates else []
+        if not dates:
+            return self._unavailable("policy_path", "No policy futures contract returned settlements.", labels, log)
+        values = {lbl: {d: (float(rates[lbl].loc[pd.Timestamp(d)]) if lbl in rates and pd.Timestamp(d) in rates[lbl].index else None) for d in dates} for lbl in rates}
+        surface = m.grid(dates, [lbl for lbl in labels if lbl in rates], values)
+        last_implied = {lbl: values[lbl].get(dates[-1]) for lbl in surface["y_labels"]}
+        return self._ok("policy_path", "Implied policy rate by contract (%)", "%", surface,
+                        sources=["yfinance"], as_of=dates[-1], missing=missing, fetch_log=log,
+                        warnings=[f"Contracts with no data (gaps): {', '.join(missing)}."] if missing else [],
+                        extra={"latest_implied": last_implied},
+                        source_label="Yahoo ZQ and SR1 futures (keyless); implied = 100 - price")
+
+    async def _fx_forward_points(self, params: dict[str, Any], timeout: float) -> FunctionResult:
+        days = _days(params.get("days"), 400)
+        log: list[dict[str, Any]] = []
+        ids: dict[str, str] = {}
+        for pair in FX_PAIRS.values():
+            ids[pair["spot"]] = pair["spot"]
+        for ccy, sid in FX_RATE_SERIES.items():
+            ids[f"rate:{ccy}"] = sid
+        raw = await self._fetch_fred(ids, days, timeout, log)
+        pairs: dict[str, dict[str, float]] = {}
+        missing: list[str] = []
+        spot_dates = sorted({d for p in FX_PAIRS.values() for d in raw.get(p["spot"], {})})
+        dates = spot_dates[-60:]
+        for name, pair in FX_PAIRS.items():
+            spot = raw.get(pair["spot"])
+            base_rate = raw.get(f"rate:{pair['base']}")
+            quote_rate = raw.get(f"rate:{pair['quote']}")
+            if not spot or not base_rate or not quote_rate:
+                missing.append(name)
+                continue
+            row: dict[str, float] = {}
+            for day in dates:
+                s = m.asof_value(spot, day, 7)
+                rb = m.asof_value(base_rate, day, 45)
+                rq = m.asof_value(quote_rate, day, 45)
+                if s is None or rb is None or rq is None:
+                    continue
+                row[day] = m.cip_forward_points(s, rb, rq, 91, pair["pip"])["points"]
+            pairs[name] = row
+        if not pairs:
+            return self._unavailable("fx_forward_points", "FRED returned no spot or rate series for any pair.", missing, log)
+        listed = [p for p in FX_PAIRS if p in pairs]
+        surface = m.grid(dates, listed, pairs)
+        return self._ok("fx_forward_points", "CIP 3M forward points (pips, pair x date)", "pips", surface,
+                        sources=["fred"], as_of=dates[-1] if dates else None, missing=missing, fetch_log=log,
+                        warnings=[f"No spot or rate series for {', '.join(missing)}."] if missing else [],
+                        extra={"tenor_days": 91, "rate_series": FX_RATE_SERIES, "spot_series": {k: v["spot"] for k, v in FX_PAIRS.items()}},
+                        source_label="FRED spot (DEX*) and 3M rates (DGS3MO, IR3TIB01*)")
+
+    async def _returns_for(self, symbols: list[str], days: int, timeout: float, log: list[dict[str, Any]]) -> tuple[pd.DataFrame, list[str]]:
+        closes = await self._fetch_closes(symbols, days, timeout, log)
+        missing = [s for s in symbols if s not in closes]
+        if not closes:
+            return pd.DataFrame(), missing
+        prices = pd.DataFrame({s: closes[s] for s in closes}).sort_index()
+        return prices.pct_change(fill_method=None).iloc[1:], missing
+
+    async def _basket_var(self, params: dict[str, Any], timeout: float) -> FunctionResult:
+        symbols = _symbols(params.get("symbols"), "SPY,TLT,GLD")
+        days = _days(params.get("days"), DEFAULT_DAYS)
+        log: list[dict[str, Any]] = []
+        rets, missing = await self._returns_for(symbols, days, timeout, log)
+        basket = m.basket_returns(rets) if not rets.empty else pd.Series(dtype=float)
+        if basket.empty:
+            return self._unavailable("basket_var", "No common history for the basket symbols.", missing, log)
+        hist = m.historical_var_grid(basket, CONFIDENCES, HORIZONS)
+        para = m.parametric_var_grid(basket, CONFIDENCES, HORIZONS)
+        method = str(params.get("method") or "historical").strip().lower()
+        chosen = hist if method != "parametric" else para
+        warn = [f"Short sample: {len(basket)} daily observations; values below 60 windows are gaps."] if len(basket) < 252 else []
+        if missing:
+            warn.append(f"No history for {', '.join(missing)}; excluded from the basket.")
+        return self._ok("basket_var", f"Basket VaR, % of value ({method})", "%", chosen,
+                        sources=["yfinance"], as_of=str(basket.index[-1].date()), missing=missing, fetch_log=log,
+                        warnings=warn,
+                        extra={"method": method, "parametric": para, "historical": hist,
+                               "basket": symbols, "observations": int(len(basket))},
+                        source_label="Yahoo daily history (keyless)")
+
+    async def _rolling_beta(self, params: dict[str, Any], timeout: float) -> FunctionResult:
+        symbols = _symbols(params.get("symbols"), "SPY")
+        bench = str(params.get("benchmark") or "SPY").strip().upper()
+        days = _days(params.get("days"), DEFAULT_DAYS)
+        log: list[dict[str, Any]] = []
+        rets, missing = await self._returns_for(list({*symbols, bench}), days, timeout, log)
+        if rets.empty or bench not in rets.columns:
+            return self._unavailable("rolling_beta", f"No history for the benchmark {bench}.", [bench], log)
+        basket = m.basket_returns(rets[[s for s in symbols if s in rets.columns]]) if any(s in rets.columns for s in symbols) else pd.Series(dtype=float)
+        if basket.empty:
+            return self._unavailable("rolling_beta", "No history for the basket symbols.", symbols, log)
+        result = m.rolling_beta_grid(basket, rets[bench], ROLL_WINDOWS)
+        dates = result["surface"]["x_labels"]
+        return self._ok("rolling_beta", f"Rolling beta vs {bench} (window x end date)", "β", result["surface"],
+                        sources=["yfinance"], as_of=dates[-1] if dates else None, missing=missing, fetch_log=log,
+                        warnings=[], extra={"latest": result["latest"], "benchmark": bench, "basket": symbols},
+                        source_label=f"Yahoo daily history vs {bench} (keyless)")
+
+    async def _rolling_drawdown(self, params: dict[str, Any], timeout: float) -> FunctionResult:
+        symbols = _symbols(params.get("symbols"), "SPY,TLT,GLD")
+        days = _days(params.get("days"), DEFAULT_DAYS)
+        log: list[dict[str, Any]] = []
+        rets, missing = await self._returns_for(symbols, days, timeout, log)
+        basket = m.basket_returns(rets) if not rets.empty else pd.Series(dtype=float)
+        if basket.empty:
+            return self._unavailable("rolling_drawdown", "No common history for the basket symbols.", missing, log)
+        path = (1.0 + basket).cumprod()
+        result = m.rolling_drawdown_grid(path, ROLL_WINDOWS)
+        dates = result["surface"]["x_labels"]
+        return self._ok("rolling_drawdown", "Rolling worst drawdown (%, window x date)", "%", result["surface"],
+                        sources=["yfinance"], as_of=dates[-1] if dates else None, missing=missing, fetch_log=log,
+                        warnings=[], extra={"worst": result["worst"], "basket": symbols,
+                                            "price_basis": "adjusted closes (dividends and splits applied)"},
+                        source_label="Yahoo adjusted daily history (keyless)")
+
+    async def _pca(self, params: dict[str, Any], timeout: float) -> FunctionResult:
+        symbols = _symbols(params.get("symbols"), "SPY,TLT,GLD,QQQ")
+        days = _days(params.get("days"), 504)
+        log: list[dict[str, Any]] = []
+        rets, missing = await self._returns_for(symbols, days, timeout, log)
+        if rets.empty:
+            return self._unavailable("pca", "No history for the PCA symbols.", missing, log)
+        result = m.pca_decomposition(rets)
+        if result.get("status") != "ok":
+            return self._unavailable("pca", "PCA needs at least two assets and 30 complete daily returns.", missing, log)
+        assets = result["assets"]
+        comps = result["components"]
+        loadings = {a: {c: result["loadings"][i][j] for j, c in enumerate(comps)} for i, a in enumerate(assets)}
+        surface = m.grid(comps, assets, loadings)
+        return self._ok("pca", "Basket PCA: loadings by asset and component", "loading", surface,
+                        sources=["yfinance"], as_of=None, missing=missing, fetch_log=log, warnings=[],
+                        extra={"explained": result["explained"], "cumulative": result["cumulative"],
+                               "observations": result["observations"], "assets": assets, "components": comps},
+                        source_label="Yahoo daily history (keyless)")
+
+    async def _stress_pnl(self, params: dict[str, Any], timeout: float) -> FunctionResult:
+        positions = _positions(params.get("positions"))
+        bench = str(params.get("benchmark") or "SPY").strip().upper()
+        days = _days(params.get("days"), 252)
+        if not positions:
+            return FunctionResult(code=self.code, instrument=None,
+                                  data={"status": "input_error", "reason": "Enter positions as SYMBOL:VALUE pairs, for example SPY:50000,TLT:20000.",
+                                        "surface": "stress_pnl", "next_actions": ["Add positions to the Positions field."]},
+                                  warnings=["No positions supplied."])
+        log: list[dict[str, Any]] = []
+        syms = list({*positions, bench})
+        rets, missing = await self._returns_for(syms, days, timeout, log)
+        if rets.empty or bench not in rets.columns:
+            return self._unavailable("stress_pnl", f"No history for the benchmark {bench}.", [bench], log)
+        betas: dict[str, float | None] = {}
+        for sym in positions:
+            if sym == bench and sym in rets.columns:
+                betas[sym] = 1.0  # the benchmark's beta to itself is 1 by definition
+            elif sym in rets.columns:
+                pair = rets[[sym, bench]].dropna()
+                var = pair[bench].var()
+                betas[sym] = float(pair[sym].cov(pair[bench]) / var) if len(pair) >= 60 and var else None
+            else:
+                betas[sym] = None
+        scen = dict(DEFAULT_SCENARIOS)
+        custom = params.get("custom_shock")
+        try:
+            custom_value = float(custom)
+            if math.isfinite(custom_value):
+                scen[f"Custom {custom_value * 100:+.1f}%"] = custom_value
+        except (TypeError, ValueError):
+            pass
+        result = m.stress_pnl(positions, betas, scen)
+        surface = result["surface"]
+        unpriced = [s for s, b in betas.items() if b is None]
+        warn = [f"No beta for {', '.join(unpriced)}; those positions are gaps, not zero."] if unpriced else []
+        return self._ok("stress_pnl", f"Scenario P&L vs {bench} (currency units)", "$", surface,
+                        sources=["yfinance"], as_of=str(rets.index[-1].date()), missing=unpriced, fetch_log=log,
+                        warnings=warn,
+                        extra={"totals": result["totals"], "betas": betas, "benchmark": bench, "lookback_days": days,
+                               "positions": positions},
+                        source_label="Yahoo daily history and your positions")
+
+    async def _custom_csv(self, params: dict[str, Any], timeout: float) -> FunctionResult:
+        text = params.get("csv_text")
+        if not str(text or "").strip():
+            return FunctionResult(code=self.code, instrument=None,
+                                  data={"status": "input_error", "reason": "No CSV supplied. Columns: x, y, z (header names may vary).",
+                                        "surface": "custom_csv", "next_actions": ["Choose a CSV file to import."]},
+                                  warnings=["No CSV supplied."])
+        parsed = m.parse_surface_csv(str(text))
+        if parsed["status"] != "ok" or parsed["surface"] is None:
+            return FunctionResult(code=self.code, instrument=None,
+                                  data={"status": "input_error", "reason": "The CSV did not validate.", "surface": "custom_csv",
+                                        "errors": parsed["errors"], "missing": [],
+                                        "next_actions": ["Fix the listed lines and import again."]},
+                                  warnings=[e["message"] for e in parsed["errors"][:5]])
+        warnings = [f"Line {e['line']}: {e['message']}" for e in parsed["errors"][:10]]
+        return self._ok("custom_csv", "Your CSV surface (USER CSV)", "", parsed["surface"],
+                        sources=["user_csv"], as_of=None, missing=[], fetch_log=[{"source": "user_csv", "ok": True, "rows": parsed["rows"]}],
+                        warnings=warnings, extra={"errors": parsed["errors"], "preview": parsed["preview"], "data_label": "USER CSV"},
+                        source_label="USER CSV (imported, not market data)")
+
+
+def _iso(day: Any) -> str:
+    return pd.Timestamp(day).date().isoformat()
+
+
+__all__ = ["SURFFunction", "CATALOGUE", "download_closes"]

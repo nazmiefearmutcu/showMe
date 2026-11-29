@@ -1,0 +1,566 @@
+"""Pure, network-free maths for the SURF surface catalogue.
+
+Every function here takes already-fetched observations and returns plain
+dicts/lists/numbers. A missing observation is ``None`` (a gap), never zero:
+the builders in ``surf.py`` pass gaps through unchanged so the UI can show
+them as empty cells.
+"""
+
+from __future__ import annotations
+
+import csv
+import math
+from datetime import date
+from typing import Any, Iterable, Mapping, Sequence
+
+import numpy as np
+import pandas as pd
+
+TRADING_DAYS = 252
+
+# CME/NYMEX month codes, January first.
+MONTH_CODES = "FGHJKMNQUVXZ"
+MONTH_LABELS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def _finite(value: Any) -> float | None:
+    """Return ``value`` as a finite float, or None for gaps and non-numbers."""
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    return out if math.isfinite(out) else None
+
+
+def _iso(day: Any) -> str:
+    return pd.Timestamp(day).date().isoformat()
+
+
+# ---------------------------------------------------------------- contracts
+
+
+def contract_symbol(root: str, exchange: str, year: int, month: int) -> str:
+    """Yahoo futures symbol for one contract, e.g. ``CLZ26.NYM``."""
+    if not 1 <= month <= 12:
+        raise ValueError(f"month must be 1..12, got {month}")
+    return f"{root}{MONTH_CODES[month - 1]}{year % 100:02d}.{exchange}"
+
+
+def contract_months(start: date, count: int) -> list[tuple[int, int, str]]:
+    """``count`` consecutive (year, month, label) tuples starting at ``start``'s month."""
+    out: list[tuple[int, int, str]] = []
+    year, month = start.year, start.month
+    for _ in range(max(0, count)):
+        out.append((year, month, f"{MONTH_LABELS[month - 1]} {year % 100:02d}"))
+        month += 1
+        if month > 12:
+            month = 1
+            year += 1
+    return out
+
+
+def grid(
+    x_labels: Sequence[str],
+    y_labels: Sequence[str],
+    values: Mapping[str, Mapping[str, float | None]],
+) -> dict[str, Any]:
+    """Build a surface grid ``z[iy][ix]`` from ``values[y_label][x_label]``.
+
+    Columns follow ``x_labels`` and rows follow ``y_labels``; any missing
+    cell is ``None``. Numeric ``x``/``y`` are ordinal positions so the viz
+    kit can place the labels.
+    """
+    z: list[list[float | None]] = []
+    for y in y_labels:
+        row = values.get(y, {})
+        z.append([_finite(row.get(x)) for x in x_labels])
+    return {
+        "x": list(range(len(x_labels))),
+        "y": list(range(len(y_labels))),
+        "x_labels": list(x_labels),
+        "y_labels": list(y_labels),
+        "z": z,
+    }
+
+
+def cell_count(surface: Mapping[str, Any]) -> tuple[int, int]:
+    """Return (finite cells, total cells) of a grid."""
+    total = 0
+    finite = 0
+    for row in surface.get("z", []):
+        for value in row:
+            total += 1
+            if value is not None:
+                finite += 1
+    return finite, total
+
+
+def forward_curve(
+    closes: Mapping[str, pd.Series],
+    labels: Sequence[str],
+    dates: Sequence[str],
+) -> dict[str, Any]:
+    """Settlement grid: y = date (one curve per row), x = contract label.
+
+    ``closes[label]`` is a date-indexed settlement series. Missing contracts
+    and missing days stay gaps. ``structure`` describes the front two
+    contracts on the latest date with both present: contango when the
+    second settles above the first, backwardation when below.
+    """
+    values: dict[str, dict[str, float | None]] = {}
+    for day in dates:
+        row: dict[str, float | None] = {}
+        for label in labels:
+            series = closes.get(label)
+            if series is None or series.empty:
+                row[label] = None
+                continue
+            key = pd.Timestamp(day)
+            row[label] = _finite(series.loc[key]) if key in series.index else None
+        values[day] = row
+    surface = grid(list(labels), list(dates), values)
+    missing = [label for label in labels if label not in closes or closes[label].empty]
+    structure = None
+    spread = None
+    for day in reversed(list(dates)):
+        row = values.get(day, {})
+        present = [label for label in labels if row.get(label) is not None]
+        if len(present) >= 2:
+            spread = row[present[1]] - row[present[0]]
+            structure = "contango" if spread > 0 else "backwardation" if spread < 0 else "flat"
+            break
+    return {
+        "surface": surface,
+        "missing_contracts": missing,
+        "structure": structure,
+        "front_spread": spread,
+    }
+
+
+# ------------------------------------------------------------ credit / OAS
+
+
+def oas_grid(
+    series_by_rating: Mapping[str, Mapping[str, float]],
+    ratings: Sequence[str],
+) -> dict[str, Any]:
+    """Option-adjusted spread grid in basis points: y = rating, x = date.
+
+    FRED publishes the ICE BofA OAS series in percent; values are converted
+    to basis points (x100). A rating with no observations is an empty row.
+    """
+    dates = sorted({day for values in series_by_rating.values() for day in values})
+    values: dict[str, dict[str, float | None]] = {}
+    for rating in ratings:
+        raw = series_by_rating.get(rating, {})
+        values[rating] = {
+            day: (None if _finite(raw.get(day)) is None else float(raw[day]) * 100.0) for day in dates
+        }
+    return grid(dates, list(ratings), values)
+
+
+# ----------------------------------------------------------------- spreads
+
+
+def _joined(series: Mapping[str, Mapping[str, float]]) -> pd.DataFrame:
+    frame = pd.DataFrame({name: pd.Series(dict(values), dtype=float) for name, values in series.items()})
+    frame.index = pd.to_datetime(frame.index)
+    return frame.sort_index()
+
+
+def crack_321(
+    rb_gal: Mapping[str, float], ho_gal: Mapping[str, float], cl_bbl: Mapping[str, float]
+) -> dict[str, float]:
+    """3-2-1 refining crack in $/bbl: (2 x RBOB + 1 x heating oil) x 42 / 3 minus WTI.
+
+    RBOB and heating oil quotes are $/gal; a date is used only when all three
+    legs print that day (no interpolation).
+    """
+    frame = _joined({"rb": rb_gal, "ho": ho_gal, "cl": cl_bbl}).dropna(how="any")
+    out: dict[str, float] = {}
+    for day, row in frame.iterrows():
+        out[_iso(day)] = float((2.0 * row["rb"] * 42.0 + 1.0 * row["ho"] * 42.0) / 3.0 - row["cl"])
+    return out
+
+
+def crush_board(
+    zs_cents: Mapping[str, float], zm_usd: Mapping[str, float], zl_cents: Mapping[str, float]
+) -> dict[str, float]:
+    """Soybean board crush in $/bu: 0.022 x meal + 0.11 x oil - beans.
+
+    One bushel is 60 lb: 44 lb meal (0.022 short ton at $/short ton) and 11 lb
+    oil (at cents/lb). Beans arrive in cents/bu. A date needs all three legs.
+    """
+    frame = _joined({"zs": zs_cents, "zm": zm_usd, "zl": zl_cents}).dropna(how="any")
+    out: dict[str, float] = {}
+    for day, row in frame.iterrows():
+        out[_iso(day)] = float(0.022 * row["zm"] + 0.11 * row["zl"] - row["zs"] / 100.0)
+    return out
+
+
+def rolling_mean(values: Mapping[str, float], window: int) -> dict[str, float | None]:
+    """Trailing mean over ``window`` observations; None until the window fills."""
+    out: dict[str, float | None] = {}
+    buf: list[float] = []
+    for day, value in sorted(values.items()):
+        buf.append(float(value))
+        if len(buf) > window:
+            buf.pop(0)
+        out[day] = (sum(buf) / len(buf)) if len(buf) == window else None
+    return out
+
+
+# ------------------------------------------------------------- volatility
+
+
+def realised_vol_grid(closes: pd.Series, windows: Sequence[int], last_n: int = 252) -> dict[str, Any]:
+    """Annualised realised vol (%) per trailing window over the last ``last_n`` days.
+
+    y = window (trading days), x = date. Uses log returns with sample (ddof=1)
+    standard deviation; a cell needs a full window of returns, else a gap.
+    """
+    clean = pd.to_numeric(closes, errors="coerce").dropna()
+    clean = clean[clean > 0]
+    log_ret = np.log(clean).diff().dropna()
+    dates = [_iso(d) for d in clean.index[-last_n:]]
+    values: dict[str, dict[str, float | None]] = {}
+    for window in windows:
+        rolled = log_ret.rolling(window).std(ddof=1) * math.sqrt(TRADING_DAYS) * 100.0
+        series = {_iso(d): _finite(v) for d, v in rolled.items()}
+        values[f"{window}D"] = {d: series.get(d) for d in dates}
+    labels = [f"{w}D" for w in windows]
+    latest = {label: (values[label].get(dates[-1]) if dates else None) for label in labels}
+    return {"surface": grid(dates, labels, values), "latest": latest, "observations": int(log_ret.shape[0])}
+
+
+# ------------------------------------------------------------- rates path
+
+
+def implied_rate(price: float | None) -> float | None:
+    """Implied rate in percent from a 100-minus-price futures quote."""
+    value = _finite(price)
+    return None if value is None else 100.0 - value
+
+
+def asof_value(series: Mapping[str, float], day: str, max_age_days: int) -> float | None:
+    """Latest observation on or before ``day`` no older than ``max_age_days``."""
+    candidates = [d for d in series if d <= day]
+    if not candidates:
+        return None
+    best_day = max(candidates)
+    age = (date.fromisoformat(day) - date.fromisoformat(best_day)).days
+    if age > max_age_days:
+        return None
+    return _finite(series[best_day])
+
+
+def cip_forward_points(
+    spot: float,
+    base_rate_pct: float,
+    quote_rate_pct: float,
+    tenor_days: int,
+    pip: float,
+    basis: int = 360,
+) -> dict[str, float]:
+    """Covered-interest-parity forward for a pair quoted as quote per base.
+
+    F = S x (1 + r_quote x t) / (1 + r_base x t), t = tenor_days / basis (money
+    market ACT/360). Returns the forward, and points = (F - S) / pip.
+    """
+    t = tenor_days / float(basis)
+    forward = spot * (1.0 + quote_rate_pct / 100.0 * t) / (1.0 + base_rate_pct / 100.0 * t)
+    return {"forward": forward, "points": (forward - spot) / pip}
+
+
+# ------------------------------------------------------------------ risk
+
+
+def basket_returns(returns: pd.DataFrame) -> pd.Series:
+    """Equal-weight daily basket return over the dates every column has."""
+    clean = returns.dropna(how="any")
+    if clean.empty:
+        return pd.Series(dtype=float)
+    return clean.mean(axis=1)
+
+
+def _conf_label(conf: float) -> str:
+    return f"{conf * 100:.0f}%"
+
+
+def historical_var_grid(
+    returns: pd.Series,
+    confidences: Sequence[float],
+    horizons: Sequence[int],
+    min_obs: int = 60,
+) -> dict[str, Any]:
+    """Historical VaR in % of value: y = confidence, x = horizon (days).
+
+    h-day returns are compounded from overlapping daily windows. Loss is
+    reported as a positive number. A horizon with fewer than ``min_obs``
+    windows is a gap.
+    """
+    rets = pd.to_numeric(returns, errors="coerce").dropna()
+    values: dict[str, dict[str, float | None]] = {}
+    for conf in confidences:
+        row: dict[str, float | None] = {}
+        for h in horizons:
+            if len(rets) < h + min_obs - 1:
+                row[str(h)] = None
+                continue
+            compounded = (1.0 + rets).rolling(h).apply(np.prod, raw=True) - 1.0
+            sample = compounded.dropna()
+            row[str(h)] = None if len(sample) < min_obs else float(-np.quantile(sample.to_numpy(), 1.0 - conf) * 100.0)
+        values[_conf_label(conf)] = row
+    return grid([str(h) for h in horizons], [_conf_label(c) for c in confidences], values)
+
+
+def parametric_var_grid(
+    returns: pd.Series,
+    confidences: Sequence[float],
+    horizons: Sequence[int],
+    min_obs: int = 60,
+) -> dict[str, Any]:
+    """Normal-approximation VaR in % of value: (sigma x sqrt(h) x z - mu x h)."""
+    from statistics import NormalDist
+
+    rets = pd.to_numeric(returns, errors="coerce").dropna()
+    enough = len(rets) >= min_obs
+    mu = float(rets.mean()) if enough else 0.0
+    sigma = float(rets.std(ddof=1)) if enough else 0.0
+    values: dict[str, dict[str, float | None]] = {}
+    for conf in confidences:
+        z = NormalDist().inv_cdf(conf)
+        values[_conf_label(conf)] = {
+            str(h): (float((sigma * math.sqrt(h) * z - mu * h) * 100.0) if enough else None) for h in horizons
+        }
+    return grid([str(h) for h in horizons], [_conf_label(c) for c in confidences], values)
+
+
+def rolling_beta_grid(asset: pd.Series, bench: pd.Series, windows: Sequence[int], last_n: int = 252) -> dict[str, Any]:
+    """Rolling OLS beta: cov(asset, bench) / var(bench) per trailing window.
+
+    y = window (trading days), x = end date over the last ``last_n`` dates.
+    """
+    frame = pd.concat({"a": asset, "b": bench}, axis=1, sort=True).dropna(how="any")
+    dates = [_iso(d) for d in frame.index[-last_n:]]
+    values: dict[str, dict[str, float | None]] = {}
+    for window in windows:
+        cov = frame["a"].rolling(window).cov(frame["b"])
+        var = frame["b"].rolling(window).var()
+        beta = (cov / var).dropna()
+        series = {_iso(d): _finite(v) for d, v in beta.items()}
+        values[f"{window}D"] = {d: series.get(d) for d in dates}
+    labels = [f"{w}D" for w in windows]
+    latest = {label: (values[label].get(dates[-1]) if dates else None) for label in labels}
+    return {"surface": grid(dates, labels, values), "latest": latest, "observations": int(len(frame))}
+
+
+def rolling_drawdown(prices: pd.Series, window: int) -> pd.Series:
+    """Worst drawdown inside each trailing window, as a fraction (<= 0).
+
+    For day t, the value is min over s in [t-window+1, t] of
+    P_s / max(P_u, u in [t-window+1, s]) - 1: the deepest peak-to-trough fall
+    that ends inside the window. Days before the first full window are dropped.
+    """
+    clean = pd.to_numeric(prices, errors="coerce").dropna()
+    arr = clean.to_numpy(dtype=float)
+    index: list[Any] = []
+    values: list[float] = []
+    for t in range(window - 1, len(arr)):
+        start = t - window + 1
+        peak = -math.inf
+        worst = 0.0
+        for s in range(start, t + 1):
+            peak = max(peak, arr[s])
+            worst = min(worst, arr[s] / peak - 1.0)
+        index.append(clean.index[t])
+        values.append(worst)
+    return pd.Series(values, index=index, dtype=float)
+
+
+def rolling_drawdown_grid(prices: pd.Series, windows: Sequence[int], last_n: int = 252) -> dict[str, Any]:
+    """Drawdown (%) grid: y = window (trading days), x = date over the last ``last_n``."""
+    values: dict[str, dict[str, float | None]] = {}
+    dates: list[str] = []
+    worst: dict[str, float | None] = {}
+    for window in windows:
+        dd = rolling_drawdown(prices, window)
+        series = {_iso(d): _finite(v * 100.0) for d, v in dd.items()}
+        if not dates:
+            dates = sorted(series)[-last_n:]
+        values[f"{window}D"] = {d: series.get(d) for d in dates}
+        finite = [v for v in series.values() if v is not None]
+        worst[f"{window}D"] = min(finite) if finite else None
+    labels = [f"{w}D" for w in windows]
+    return {"surface": grid(dates, labels, values), "worst": worst}
+
+
+def pca_decomposition(returns: pd.DataFrame) -> dict[str, Any]:
+    """PCA of asset returns on the correlation matrix (complete cases only).
+
+    Returns explained variance ratio, cumulative variance, and loadings with one
+    row per asset and one column per component, sorted by variance. The sign of
+    each component is fixed so its loadings sum to a non-negative value.
+    """
+    clean = returns.dropna(how="any")
+    n_obs, n_assets = clean.shape
+    if n_assets < 2 or n_obs < 30:
+        return {"status": "insufficient_data", "observations": int(n_obs), "assets": list(clean.columns)}
+    corr = np.corrcoef(clean.to_numpy(dtype=float), rowvar=False)
+    eigvals, eigvecs = np.linalg.eigh(corr)
+    order = np.argsort(eigvals)[::-1]
+    eigvals = np.clip(eigvals[order], 0.0, None)
+    eigvecs = eigvecs[:, order]
+    for col in range(eigvecs.shape[1]):
+        if eigvecs[:, col].sum() < 0:
+            eigvecs[:, col] = -eigvecs[:, col]
+    total = float(eigvals.sum()) or 1.0
+    ratios = eigvals / total
+    return {
+        "status": "ok",
+        "observations": int(n_obs),
+        "assets": list(clean.columns),
+        "components": [f"PC{i + 1}" for i in range(n_assets)],
+        "explained": [float(v) for v in ratios],
+        "cumulative": [float(v) for v in np.cumsum(ratios)],
+        "loadings": [[float(v) for v in row] for row in eigvecs],
+    }
+
+
+def stress_pnl(
+    exposures: Mapping[str, float],
+    betas: Mapping[str, float | None],
+    scenarios: Mapping[str, float],
+) -> dict[str, Any]:
+    """Linear scenario P&L: P&L_i = exposure_i x beta_i x benchmark move.
+
+    ``exposures`` are signed market values; ``betas`` come from the lookback
+    regression (None means no beta, so that position is a gap, not zero).
+    ``scenarios`` maps a scenario name to a benchmark move (e.g. -0.2).
+    Output grid: y = scenario, x = position; totals sum the priced positions.
+    """
+    names = list(exposures)
+    values: dict[str, dict[str, float | None]] = {}
+    totals: dict[str, float | None] = {}
+    for scenario, shock in scenarios.items():
+        row: dict[str, float | None] = {}
+        total = 0.0
+        priced = 0
+        for name in names:
+            beta = _finite(betas.get(name))
+            if beta is None:
+                row[name] = None
+                continue
+            pnl = float(exposures[name]) * beta * float(shock)
+            row[name] = pnl
+            total += pnl
+            priced += 1
+        values[scenario] = row
+        totals[scenario] = total if priced else None
+    return {"surface": grid(names, list(scenarios), values), "totals": totals}
+
+
+# ------------------------------------------------------------- CSV import
+
+_ALIASES: dict[str, tuple[str, ...]] = {
+    "x": ("x", "col", "column", "strike", "moneyness", "date"),
+    "y": ("y", "row", "row_key", "rowkey", "dte", "expiry", "tenor", "delta", "rating", "series"),
+    "z": ("z", "value", "val", "iv", "vol", "level", "metric"),
+}
+
+MAX_IMPORT_ROWS = 5000
+MAX_IMPORT_AXIS = 200
+MAX_ERRORS = 50
+
+
+def _detect_delimiter(header: str) -> str:
+    counts = {d: header.count(d) for d in (",", ";", "\t")}
+    best = max(counts, key=lambda d: counts[d])
+    return best if counts[best] else ","
+
+
+def _resolve_header(fields: Iterable[str]) -> tuple[dict[str, int], list[str]]:
+    lowered = [f.strip().lower().replace(" ", "_") for f in fields]
+    found: dict[str, int] = {}
+    for axis, aliases in _ALIASES.items():
+        for alias in aliases:
+            if alias in lowered:
+                found[axis] = lowered.index(alias)
+                break
+    missing = [axis for axis in ("x", "y", "z") if axis not in found]
+    return found, missing
+
+
+def _split(line: str, delim: str) -> list[str]:
+    return next(csv.reader([line], delimiter=delim))
+
+
+def parse_surface_csv(text: str) -> dict[str, Any]:
+    """Validate a user CSV and return a grid plus errors with line numbers.
+
+    Accepts comma, semicolon or tab delimiters and header aliases (strike,
+    tenor, dte, ... for x; row, expiry, rating, ... for y; value, iv, ... for
+    z). Non-numeric z, empty keys, duplicate (x, y) pairs and too many rows or
+    axis values are reported per line. A missing (x, y) pair is a gap; nothing
+    is coerced to zero.
+    """
+    result: dict[str, Any] = {"status": "ok", "errors": [], "surface": None, "preview": [], "rows": 0}
+    lines = [line for line in (text or "").splitlines() if line.strip()]
+    if not lines:
+        result.update(status="input_error", errors=[{"line": 0, "message": "The file is empty."}])
+        return result
+    delim = _detect_delimiter(lines[0])
+    cols, missing = _resolve_header(_split(lines[0], delim))
+    if missing:
+        accepted = "; ".join(f"{axis}: {', '.join(names[:4])}" for axis, names in _ALIASES.items())
+        result.update(
+            status="input_error",
+            errors=[{"line": 1, "message": f"Missing column(s): {', '.join(missing)}. Accepted names: {accepted}."}],
+        )
+        return result
+    cells: dict[tuple[str, str], float] = {}
+    x_order: list[str] = []
+    y_order: list[str] = []
+    errors: list[dict[str, Any]] = []
+    for data_no, raw in enumerate(lines[1:], start=1):
+        line_no = data_no + 1
+        if data_no > MAX_IMPORT_ROWS:
+            errors.append({"line": line_no, "message": f"More than {MAX_IMPORT_ROWS} data rows; the rest are ignored."})
+            break
+        fields = _split(raw, delim)
+        if len(fields) <= max(cols.values()):
+            errors.append({"line": line_no, "message": "Row has fewer columns than the header."})
+            continue
+        x_raw = fields[cols["x"]].strip()
+        y_raw = fields[cols["y"]].strip()
+        z_raw = fields[cols["z"]].strip()
+        if not x_raw or not y_raw:
+            errors.append({"line": line_no, "message": "Empty x or y key."})
+            continue
+        z_val = _finite(z_raw)
+        if z_val is None:
+            errors.append({"line": line_no, "message": f"z is not a finite number: {z_raw!r}."})
+            continue
+        key = (x_raw, y_raw)
+        if key in cells:
+            errors.append({"line": line_no, "message": f"Duplicate cell for x={x_raw}, y={y_raw}."})
+            continue
+        if x_raw not in x_order:
+            x_order.append(x_raw)
+        if y_raw not in y_order:
+            y_order.append(y_raw)
+        if len(x_order) > MAX_IMPORT_AXIS or len(y_order) > MAX_IMPORT_AXIS:
+            errors.append({"line": line_no, "message": f"Grid axes are capped at {MAX_IMPORT_AXIS} values."})
+            break
+        cells[key] = z_val
+    result["rows"] = len(cells)
+    result["errors"] = errors[:MAX_ERRORS]
+    if not cells:
+        result["status"] = "input_error"
+        return result
+    values: dict[str, dict[str, float | None]] = {
+        y: {x: cells.get((x, y)) for x in x_order} for y in y_order
+    }
+    result["surface"] = grid(x_order, y_order, values)
+    result["preview"] = [{"x": x, "y": y, "z": z} for (x, y), z in list(cells.items())[:20]]
+    return result
