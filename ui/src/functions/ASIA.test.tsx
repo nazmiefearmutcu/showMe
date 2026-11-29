@@ -301,4 +301,77 @@ describe("ASIA pane", () => {
     expect(screen.queryByRole("button", { name: /refresh/i })).toBeNull();
     expect(screen.queryByText(/^refresh$/i)).toBeNull();
   });
+
+  it("offers eight explorer categories as a segmented control and filters the catalogue by the chosen one", () => {
+    window.localStorage.clear();
+    setState("ok", okPayload({ view: "explorer", catalog_only: true, rows: [] }));
+    window.localStorage.setItem("asia.view", "explorer");
+    render(<ASIAPane code="ASIA" />);
+    const group = screen.getByLabelText("Category");
+    expect(within(group).getAllByRole("button")).toHaveLength(8);
+    // Realtime is the default tab, so the Historical candles are not listed yet.
+    expect(screen.queryByText("Daily candles")).toBeNull();
+    fireEvent.click(within(group).getByRole("button", { name: "Historical" }));
+    expect(screen.getByText("Daily candles")).toBeTruthy();
+    expect(screen.queryByText("Stock Connect daily")).toBeNull();
+  });
+
+  it("sends the region filter with an executed endpoint and re-requests when the region changes", () => {
+    window.localStorage.clear();
+    setState("ok", okPayload({ view: "explorer", catalog_only: true, rows: [] }));
+    window.localStorage.setItem("asia.view", "explorer");
+    render(<ASIAPane code="ASIA" />);
+    fireEvent.click(
+      within(screen.getByLabelText("Category")).getByRole("button", { name: "Historical" }),
+    );
+    fireEvent.click(screen.getByText("Daily candles"));
+    fireEvent.click(screen.getByRole("button", { name: "Execute" }));
+    expect(mockArgs.current?.params).toMatchObject({
+      view: "explorer",
+      endpoint: "kline_daily",
+      region: "ALL",
+    });
+    const region = screen.getByLabelText("Region");
+    expect(within(region).getAllByRole("button")).toHaveLength(5);
+    fireEvent.click(within(region).getByRole("button", { name: "CN B" }));
+    expect(mockArgs.current?.params).toMatchObject({ endpoint: "kline_daily", region: "CN B" });
+  });
+
+  it("names a region filter that could not be applied instead of hiding it", () => {
+    window.localStorage.clear();
+    setState(
+      "ok",
+      okPayload({
+        view: "explorer",
+        endpoint: "top_holders",
+        endpoint_title: "Top free-float holders",
+        warnings: [
+          "This endpoint has no per-stock symbols, so the HK region filter is not applied.",
+        ],
+        rows: [{ holder: "Example Fund", rank: 1 }],
+      }),
+    );
+    window.localStorage.setItem("asia.view", "explorer");
+    window.localStorage.setItem("asia.endpoint", "top_holders");
+    window.localStorage.setItem("asia.region", "HK");
+    render(<ASIAPane code="ASIA" />);
+    expect(screen.getByText(/region filter is not applied/)).toBeTruthy();
+  });
+
+  it("says how many hot-ranking names the quote lookup could not resolve", () => {
+    window.localStorage.setItem("asia.view", "hot");
+    setState(
+      "ok",
+      okPayload({
+        view: "hot",
+        summary: { market: "CN", count: 2, scope: "popularity ranking" },
+        rows: [
+          { rank: 1, symbol: "000158.SZ", code: "000158", exchange: "SZ", name: "Changshan" },
+          { rank: 2, symbol: "600410.SS", code: "600410", exchange: "SS", name: null },
+        ],
+      }),
+    );
+    render(<ASIAPane code="ASIA" />);
+    expect(screen.getByText(/1 of 2 names could not be resolved/)).toBeTruthy();
+  });
 });

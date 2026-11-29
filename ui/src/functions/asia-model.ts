@@ -24,6 +24,19 @@ export const SORT_OPTIONS = ["turnover", "change", "volume"] as const;
 export const FLOW_OPTIONS = ["hsgt", "margin", "fund_flow"] as const;
 export const BOARD_KIND_OPTIONS = ["industry", "concept"] as const;
 export const DAY_OPTIONS = [5, 10, 20, 60, 120] as const;
+/** Explorer categories, in the order the segmented control shows them. Mirrors backend CATALOG. */
+export const ENDPOINT_CATEGORIES = [
+  "Realtime",
+  "Historical",
+  "Margin and HSGT",
+  "Fund flow",
+  "Boards",
+  "Holders",
+  "Financials",
+  "Hot news",
+] as const;
+/** Explorer region filter by exchange suffix. ALL keeps every row. */
+export const EXPLORER_REGION_OPTIONS = ["ALL", "CN A", "CN B", "HK", "US"] as const;
 export const BASKET_OPTIONS: ReadonlyArray<{ id: string; label: string }> = [
   { id: "india", label: "India" },
   { id: "china_adr", label: "China ADRs" },
@@ -54,6 +67,14 @@ export const ENDPOINT_CATALOG: ReadonlyArray<{
     title: "Hong Kong ranking",
     description: "Top listings by turnover, change or volume, HKD.",
     params: ["sort", "limit"],
+  },
+  {
+    id: "kline_daily",
+    category: "Historical",
+    title: "Daily candles",
+    description:
+      "Daily open, high, low, close, volume and turnover for one A-share or HK stock, forward-adjusted.",
+    params: ["symbol", "days"],
   },
   {
     id: "hsgt_daily",
@@ -116,7 +137,7 @@ export const ENDPOINT_CATALOG: ReadonlyArray<{
     id: "hot_rank",
     category: "Hot news",
     title: "Popularity ranking",
-    description: "Stock popularity ranking from the public feed; names are not supplied.",
+    description: "Stock popularity ranking from the public feed, with names from a batched quote lookup (a dash where the lookup fails).",
     params: ["limit"],
   },
 ];
@@ -381,6 +402,11 @@ export function describeState(
     default:
       return null;
   }
+}
+
+/** Catalogue entries in one explorer category, in catalogue order. */
+export function endpointsIn(category: string): ReadonlyArray<(typeof ENDPOINT_CATALOG)[number]> {
+  return ENDPOINT_CATALOG.filter((entry) => entry.category === category);
 }
 
 /** Human "as of" text in UTC from an ISO timestamp, or a dash. */

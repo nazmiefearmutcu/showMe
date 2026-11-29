@@ -67,6 +67,9 @@ class FakeAdapter:
     async def hot_rank(self, *, limit: int = 50) -> list[dict[str, Any]]:
         return self._answer("hot_rank")
 
+    async def kline_daily(self, sym: Any, *, days: int = 120) -> list[dict[str, Any]]:
+        return self._answer("kline_daily")
+
 
 def _fn(adapter: FakeAdapter) -> ASIAFunction:
     fn = ASIAFunction()
@@ -107,7 +110,7 @@ def test_manifest_declares_exactly_the_inputs_the_handler_reads() -> None:
     names = {spec.name for spec in REGISTRY.get("ASIA").inputs}
     assert names == {
         "view", "market", "sort", "flow", "board_kind", "board", "symbol",
-        "basket", "endpoint", "days", "limit",
+        "basket", "endpoint", "region", "days", "limit",
     }
 
 
@@ -303,7 +306,8 @@ def test_explorer_executes_a_listed_endpoint() -> None:
     adapter = FakeAdapter(hot_rank=[{"rank": 1, "symbol": "000158.SZ"}])
     data = _run(_fn(adapter), view="explorer", endpoint="hot_rank", limit=20)
     assert data["endpoint"] == "hot_rank"
-    assert data["endpoint_params"] == {"limit": 20}
+    # region is echoed too (ALL = no filter) since the explorer gained a region filter.
+    assert data["endpoint_params"] == {"limit": 20, "region": "ALL"}
     assert data["rows"][0]["symbol"] == "000158.SZ"
 
 

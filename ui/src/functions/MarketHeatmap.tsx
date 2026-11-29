@@ -9,9 +9,10 @@ import type { FunctionPaneProps } from "./registry-types";
 import { MarketMapHistory } from "./MarketMapHistory";
 import { useMarketMapLive } from "./useMarketMapLive";
 import {
-  availableWeights, basketsToMapPayload, compact, groupHeaderHeight, heatStyle, layoutMap, marketName, normalizeMapRows, pct, rowWeight,
+  availableWeights, basketsToMapPayload, boardRowsToMap, compact, groupHeaderHeight, heatStyle, layoutMap, marketName, normalizeMapRows, pct, rowWeight,
   type MapGrouping, type MapMarket, type MapPayload, type MapView, type MapWeight, type MarketMapRow, type Positioned,
 } from "./market-map-model";
+import type { AsiaPayload } from "./asia-model";
 import "./market-map.css";
 
 const VIEWS: { id: MapView; label: string; description: string }[] = [
@@ -21,6 +22,7 @@ const VIEWS: { id: MapView; label: string; description: string }[] = [
   { id: "sectors", label: "Sectors", description: "US sector ETF performance" },
   { id: "indices", label: "Indices", description: "Major world equity indices" },
   { id: "baskets", label: "Baskets", description: "Regional equity baskets: India, China ADRs, Japan, Korea, Hong Kong, US megacaps" },
+  { id: "cn_boards", label: "CN boards", description: "China industry or concept boards, from the ASIA board snapshot" },
 ];
 const DEFAULT_MARKETS: MapMarket[] = [
   { code: "US", name: "United States", index: "SPX", has_equities: true },
@@ -29,7 +31,8 @@ const DEFAULT_MARKETS: MapMarket[] = [
   { code: "FR", name: "France", index: "CAC", has_equities: true },
   { code: "GB", name: "United Kingdom", index: "FTSE", has_equities: true },
 ];
-const WEIGHT_NAMES: Record<MapWeight, string> = { market_cap: "Market cap", volume: "Traded value", equal: "Equal tiles" };
+const WEIGHT_NAMES: Record<MapWeight, string> = { market_cap: "Market cap", volume: "Traded value", equal: "Equal tiles", constituents: "Stocks in board" };
+type DrillRow = { symbol?: string | null; name?: string | null; last?: number | null; change_pct?: number | null; turnover?: number | null };
 const PERIODS = ["1D", "MTD", "QTD", "YTD"];
 
 export function MarketHeatmapPane({ code }: FunctionPaneProps) {
@@ -42,6 +45,9 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
   const [sector, setSector] = useState("");
   const [query, setQuery] = useState("");
   const [presentation, setPresentation] = useState("map");
+  const [boardKind, setBoardKind] = useState<"industry" | "concept">("industry");
+  // A clicked China board opens its member list below the map; null keeps the map alone.
+  const [boardDrill, setBoardDrill] = useState<{ code: string; name: string } | null>(null);
   const [scale, setScale] = useState(3);
   const [expanded, setExpanded] = useState(false);
   const [hovered, setHovered] = useState<MarketMapRow | null>(null);
@@ -52,32 +58,49 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
     setSector(""); setQuery(""); setHovered(null); setHistoryRow(null);
   }, [code]);
   const setFocusedTarget = useWorkspace(s => s.setFocusedTarget);
+  const isBoards = view === "cn_boards";
+  const isBaskets = view === "baskets";
   // Baskets come from the ASIA baskets view (all baskets quoted at once) and are adapted to the map's row shape.
+  // China boards come from the ASIA board ranking; the MAP handler is asked for neither.
   // The MAP request stays the last hook call so its argument record keeps describing the map feed.
   const basketFn = useFunction<unknown>({
     code: "ASIA",
-    enabled: view === "baskets",
+    enabled: isBaskets,
     params: { view: "baskets", basket: "all" },
   });
-  const mapFn = useFunction<MapPayload>({
+  const boardFetch = useFunction<AsiaPayload>({
+    code: "ASIA",
+    enabled: isBoards,
+    params: { view: "boards", board_kind: boardKind, limit: 100, with_totals: true },
+  });
+  // Members of the clicked board. Only asked while a board is open.
+  const drillFetch = useFunction<AsiaPayload>({
+    code: "ASIA",
+    enabled: isBoards && boardDrill !== null,
+    params: { view: "boards", board: boardDrill?.code ?? "", limit: 100 },
+  });
+  const mapFetch = useFunction<MapPayload>({
     code: "MAP",
-    enabled: view !== "baskets",
+    enabled: !isBoards && !isBaskets,
     params: { view, market: view === "crypto" ? "CRYPTO" : view === "equities" ? market : undefined, index: view === "equities" ? index || undefined : undefined,
       period: view === "sectors" ? period : "1D", live: true, live_screen: true, quote_timeout: 4, screen_timeout: 10 },
   });
   const basketPayload = useMemo<MapPayload | undefined>(
-    () => (view === "baskets" && basketFn.data ? basketsToMapPayload(basketFn.data.data) : undefined),
-    [view, basketFn.data],
+    () => (isBaskets && basketFn.data ? basketsToMapPayload(basketFn.data.data) : undefined),
+    [isBaskets, basketFn.data],
   );
-  const state = view === "baskets" ? basketFn.state : mapFn.state;
-  const error = view === "baskets" ? basketFn.error : mapFn.error;
-  const mapData = mapFn.data;
+  const state = isBoards ? boardFetch.state : isBaskets ? basketFn.state : mapFetch.state;
+  const error = isBoards ? boardFetch.error : isBaskets ? basketFn.error : mapFetch.error;
+  const mapData = mapFetch.data;
   const data = useMemo(
-    () => (view === "baskets"
-      ? basketFn.data && basketPayload ? { ...basketFn.data, data: basketPayload, warnings: basketFn.data.warnings } as typeof mapData : undefined
-      : mapData),
-    [view, basketFn.data, basketPayload, mapData],
+    () => (isBoards
+      ? undefined
+      : isBaskets
+        ? basketFn.data && basketPayload ? { ...basketFn.data, data: basketPayload, warnings: basketFn.data.warnings } as typeof mapData : undefined
+        : mapData),
+    [isBoards, isBaskets, basketFn.data, basketPayload, mapData],
   );
+  const boardPayload = isBoards ? boardFetch.data?.data : undefined;
   useEffect(() => {
     if (!expanded) return;
     const onKey = (event: globalThis.KeyboardEvent) => { if (event.key === "Escape") setExpanded(false); };
@@ -86,23 +109,30 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
   }, [expanded]);
 
   const payload = data?.data;
-  const baseRows = useMemo(() => normalizeMapRows(payload?.rows), [payload]);
+  const baseRows = useMemo(
+    () => isBoards ? boardRowsToMap(boardPayload?.rows, boardPayload?.source, boardPayload?.as_of) : normalizeMapRows(payload?.rows),
+    [isBoards, boardPayload, payload],
+  );
   const { rows, feed } = useMarketMapLive(baseRows);
   const markets = payload?.markets?.length ? payload.markets.filter(m => m.code !== "CRYPTO") : DEFAULT_MARKETS;
   const indices = payload?.indices?.filter(i => i.market === market) ?? [];
   const sectors = useMemo(() => [...new Set(rows.map(r => r.sector))].filter(s => s !== "Other").sort(), [rows]);
   const filtered = useMemo(() => rows.filter(r => (!sector || r.sector === sector) &&
     `${r.symbol} ${r.name} ${r.country} ${r.sector}`.toLowerCase().includes(query.trim().toLowerCase())), [rows, sector, query]);
-  const weights = view === "world" || view === "indices" || view === "sectors" ? ["equal" as const] : availableWeights(filtered);
+  const boardSized = isBoards && baseRows.some(r => r.constituents != null);
+  const weights: MapWeight[] = isBoards ? (boardSized ? ["constituents", "equal"] : ["equal"])
+    : view === "world" || view === "indices" || view === "sectors" ? ["equal"] : availableWeights(filtered);
   const effectiveWeight = weights.includes(weight) ? weight : weights[0];
   const effectiveGrouping = view === "equities" ? grouping : "none";
   const excluded = filtered.filter(r => rowWeight(r, effectiveWeight) <= 0).length;
   const deliveredPeriod = payload?.change_pct_period || rows[0]?.change_pct_period || payload?.period || (view === "crypto" ? "24h" : "1D");
   const requestedPeriod = view === "sectors" ? period : "1D";
   const mismatch = view === "sectors" && deliveredPeriod !== requestedPeriod;
-  const warnings = [...new Set([...(data?.warnings ?? []), ...(payload?.warnings ?? [])])];
+  const warnings = [...new Set([...(data?.warnings ?? []), ...(payload?.warnings ?? []), ...(boardPayload?.warnings ?? [])])];
   const model = payload?.status === "model" || (rows.length > 0 && rows.every(r => r.quote_type === "model"));
-  const degraded = !model && (data?.metadata?.degraded === true || payload?.status === "provider_unavailable");
+  const degraded = !model && (data?.metadata?.degraded === true || payload?.status === "provider_unavailable" || boardPayload?.status === "provider_unavailable");
+  const footerSources = isBoards ? (boardPayload?.source ? [boardPayload.source] : [])
+    : [...(data?.sources ?? []), ...(feed.lastTick ? ["binance"] : [])];
   const up = filtered.filter(r => r.change_pct != null && r.change_pct > 0).length;
   const down = filtered.filter(r => r.change_pct != null && r.change_pct < 0).length;
   const flat = filtered.filter(r => r.change_pct === 0).length;
@@ -111,7 +141,15 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
   const selected = hovered && filtered.find(r => r.id === hovered.id) || null;
   const latest = rows.map(r => r.as_of).filter((s): s is string => !!s).sort().at(-1);
 
-  const selectView = (next: MapView) => { setView(next); setSector(""); setQuery(""); setHovered(null); };
+  const selectView = (next: MapView) => { setView(next); setSector(""); setQuery(""); setHovered(null); setBoardDrill(null); };
+  const drillRows = useMemo(() => (drillFetch.data?.data?.rows ?? []) as DrillRow[], [drillFetch.data]);
+  const drillColumns = useMemo<DataGridColumn<DrillRow>[]>(() => [
+    { key: "symbol", header: "Symbol", width: 110, render: r => r.symbol || "—" },
+    { key: "name", header: "Name", width: 220, render: r => r.name || "—" },
+    { key: "last", header: "Last", numeric: true, width: 110, render: r => r.last == null ? "—" : formatPrice(r.last) },
+    { key: "change_pct", header: "Change", numeric: true, width: 100, render: r => <b className={deltaClass(r.change_pct)}>{pct(r.change_pct ?? null)}</b> },
+    { key: "turnover", header: "Turnover", numeric: true, width: 130, render: r => r.turnover == null ? "—" : compact(r.turnover, "CNY") },
+  ], []);
   const openSecurity = useCallback((row: MarketMapRow) => {
     if (!row.symbol) return;
     if (row.country === "CRYPTO" && row.source === "coingecko") {
@@ -122,7 +160,9 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
     navigate(`/symbol/${encodeURIComponent(row.symbol)}/GP`);
   }, [setFocusedTarget]);
   const pick = useCallback((row: MarketMapRow) => {
-    if (view === "world") {
+    if (view === "cn_boards") {
+      if (row.id) setBoardDrill({ code: row.id, name: row.name });
+    } else if (view === "world") {
       const destination = row.drilldown || row.country;
       setSector(""); setQuery(""); setHovered(null);
       if (destination === "CRYPTO") setView("crypto");
@@ -131,7 +171,7 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
   }, [view, openSecurity]);
 
   const columns = useMemo<DataGridColumn<MarketMapRow>[]>(() => [
-    { key: "symbol", header: "Symbol", width: 105, render: r => <button className="mm-table-link" onClick={() => pick(r)}>{r.symbol || r.country}</button> },
+    { key: "symbol", header: "Symbol", width: 105, render: r => <button className="mm-table-link" onClick={() => pick(r)}>{r.symbol || (view === "cn_boards" ? r.name : r.country)}</button> },
     { key: "name", header: view === "world" ? "Country / market" : "Name", width: 230 },
     { key: "sector", header: "Sector", width: 170 },
     { key: "last", header: "Last", numeric: true, width: 110, render: r => r.last == null ? "—" : formatPrice(r.last) },
@@ -141,7 +181,8 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
     { key: "source", header: "Source", width: 100, render: row => row.quote_source ?? row.source },
   ], [view, deliveredPeriod, pick]);
 
-  const sizeNote = view === "world" ? "Equal market areas. Country returns are ETF proxies; Crypto uses the labeled basket/proxy."
+  const sizeNote = isBoards ? (effectiveWeight === "constituents" ? "Tile area = stocks in the board (provider member count). Color = board change. Select a board to list its stocks." : "Equal tile areas. Color = board change. Select a board to list its stocks.")
+    : view === "world" ? "Equal market areas. Country returns are ETF proxies; Crypto uses the labeled basket/proxy."
     : effectiveWeight === "market_cap" ? `Tile area = market capitalization (${filtered.find(r => r.market_cap_currency)?.market_cap_currency ?? "—"}). Color = percentage change.`
       : effectiveWeight === "volume" ? `Tile area = traded value (${filtered.find(r => r.currency)?.currency ?? "—"}). Color = percentage change.`
         : "Equal tile areas. Color = percentage change; market-cap weights are not applied.";
@@ -168,6 +209,9 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
             <option value="sector">Sector</option><option value="country">Country</option><option value="none">No groups</option>
           </select></label>}
           {view === "equities" && sectors.length > 0 && <label>Sector<select aria-label="Sector filter" value={sector} onChange={e => setSector(e.target.value)}><option value="">All sectors</option>{sectors.map(s => <option key={s}>{s}</option>)}</select></label>}
+          {isBoards && <label>Board type<select aria-label="Board type" value={boardKind} onChange={e => setBoardKind(e.target.value === "concept" ? "concept" : "industry")}>
+            <option value="industry">Industry</option><option value="concept">Concept</option>
+          </select></label>}
           <label>Size<select aria-label="Tile size" value={effectiveWeight} onChange={e => setWeight(e.target.value as MapWeight)}>{weights.map(w => <option key={w} value={w}>{WEIGHT_NAMES[w]}</option>)}</select></label>
           {view === "sectors" && <div className="mm-periods" aria-label="Return period">{PERIODS.map(p => <button key={p} aria-pressed={period === p} onClick={() => setPeriod(p)}>{p}</button>)}</div>}
           <label className="mm-search-label"><span className="mm-sr-only">Search the map</span><input aria-label="Search the map" placeholder="Find a market or symbol…" value={query} onChange={e => setQuery(e.target.value)} type="search" /></label>
@@ -185,14 +229,14 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
           {!mismatch && warnings.length > 0 && <div className="mm-notice" role="status" data-testid="map-warnings-notice">{warnings.join(" ")}</div>}
           {degraded && (payload?.reason || warnings.length === 0) && <div className="mm-notice" role="status">{payload?.reason || "Some market data is unavailable. Reconnecting automatically."}</div>}
           {state === "error" && <div className="mm-notice" role="status">{error?.message || "Unable to load market data."}{data && " Showing the last received snapshot."}</div>}
-          {loading ? <div aria-busy="true" aria-live="polite"><Skeleton height={520} /></div> : rows.length === 0 ? <Empty title="No market map data" body={payload?.reason || "Waiting for provider data. Updates arrive automatically."} /> : <>
+          {loading ? <div aria-busy="true" aria-live="polite"><Skeleton height={520} /></div> : rows.length === 0 ? <Empty title="No market map data" body={payload?.reason || boardPayload?.warnings?.[0] || "Waiting for provider data. Updates arrive automatically."} /> : <>
             <div className="mm-summary">
               <div className="mm-breadth"><span>Market breadth</span><div className="mm-breadth-track"><div className="mh-breadth-fill" style={{ "--u-pct": `${up + down ? up / (up + down) * 100 : 0}%` } as CSSProperties} /></div><b className="mm-delta--up">▲ {up}</b><b className="mm-delta--down">▼ {down}</b><small>{flat} flat{missing ? ` / ${missing} unavailable` : ""}</small></div>
-              <div><span>Best</span><strong>{(view === "world" ? ranked[0]?.country : ranked[0]?.symbol) || "—"}</strong><b className={deltaClass(ranked[0]?.change_pct)}>{pct(ranked[0]?.change_pct ?? null)}</b></div>
-              <div><span>Worst</span><strong>{(view === "world" ? ranked.at(-1)?.country : ranked.at(-1)?.symbol) || "—"}</strong><b className={deltaClass(ranked.at(-1)?.change_pct)}>{pct(ranked.at(-1)?.change_pct ?? null)}</b></div>
-              <div className="mm-coverage"><span>Coverage</span><strong>{filtered.length} {view === "world" ? "markets" : "instruments"}</strong><small>{payload?.coverage?.expected ? `${payload.coverage.listed ?? rows.length} / ${payload.coverage.expected} roster` : `${rows.filter(r => r.last != null).length} prices available`}{payload?.coverage?.complete === false ? " / partial" : ""}</small></div>
+              <div><span>Best</span><strong>{(view === "world" ? ranked[0]?.country : isBoards ? ranked[0]?.name : ranked[0]?.symbol) || "—"}</strong><b className={deltaClass(ranked[0]?.change_pct)}>{pct(ranked[0]?.change_pct ?? null)}</b></div>
+              <div><span>Worst</span><strong>{(view === "world" ? ranked.at(-1)?.country : isBoards ? ranked.at(-1)?.name : ranked.at(-1)?.symbol) || "—"}</strong><b className={deltaClass(ranked.at(-1)?.change_pct)}>{pct(ranked.at(-1)?.change_pct ?? null)}</b></div>
+              <div className="mm-coverage"><span>Coverage</span><strong>{filtered.length} {view === "world" ? "markets" : isBoards ? "boards" : "instruments"}</strong><small>{isBoards ? `${rows.filter(r => r.change_pct != null).length} with a change` : payload?.coverage?.expected ? `${payload.coverage.listed ?? rows.length} / ${payload.coverage.expected} roster` : `${rows.filter(r => r.last != null).length} prices available`}{payload?.coverage?.complete === false ? " / partial" : ""}</small></div>
             </div>
-            <div className="mm-map-heading"><h3>{view === "world" ? "World markets" : view === "equities" ? `${marketName(market)} equities` : view === "crypto" ? "Crypto markets" : view === "sectors" ? "US sectors" : view === "baskets" ? "Regional equity baskets" : "World indices"}</h3><span>{view === "crypto" ? "Rolling 24h returns" : view === "world" ? "Country ETFs: 1D / Crypto: 24h" : `${deliveredPeriod} returns`}</span><label>Color range<select aria-label="Color scale range" value={scale} onChange={e => setScale(Number(e.target.value))}><option value={3}>±3%</option><option value={5}>±5%</option><option value={10}>±10%</option><option value={20}>±20%</option></select></label></div>
+            <div className="mm-map-heading"><h3>{view === "world" ? "World markets" : view === "equities" ? `${marketName(market)} equities` : view === "crypto" ? "Crypto markets" : view === "cn_boards" ? "China boards" : view === "sectors" ? "US sectors" : view === "baskets" ? "Regional equity baskets" : "World indices"}</h3><span>{view === "crypto" ? "Rolling 24h returns" : view === "world" ? "Country ETFs: 1D / Crypto: 24h" : `${deliveredPeriod} returns`}</span><label>Color range<select aria-label="Color scale range" value={scale} onChange={e => setScale(Number(e.target.value))}><option value={3}>±3%</option><option value={5}>±5%</option><option value={10}>±10%</option><option value={20}>±20%</option></select></label></div>
             <div className={`mm-visual${presentation === "table" ? " mm-visual--table" : ""}`}>
               <div className="mm-main">
                 {presentation === "map" && (filtered.length ? <Treemap rows={filtered} metric={effectiveWeight} grouping={effectiveGrouping} scale={scale} world={view === "world"} isModel={model} onPick={pick} onInspect={setHovered} onGroup={setSector} /> : <Empty title="No matching instruments" body="Clear the search or sector filter to see the map." />)}
@@ -201,18 +245,25 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
                   {[-1, -2 / 3, -1 / 3, -1 / 6, 0, 1 / 6, 1 / 3, 2 / 3, 1].map((r, i) => <div key={i} style={heatStyle(r * scale, scale)}><span>{r === 0 ? "0%" : `${r > 0 ? "+" : "−"}${Number(Math.abs(r * scale).toFixed(1))}%`}</span></div>)}
                   <div className="mm-legend-missing" style={heatStyle(null)}>— No data</div>
                 </div>
-                <p className="mm-size-note" data-testid="map-sizing-note">{sizeNote}{excluded > 0 && ` ${excluded} missing-weight instruments remain in the table.`}</p>
+                <p className="mm-size-note" data-testid="map-sizing-note">{sizeNote}{excluded > 0 && ` ${excluded} missing-weight ${isBoards ? "boards" : "instruments"} remain in the table.`}</p>
               </div>
               <aside className="mm-rail" aria-label="Market map details">
-                <QuoteDetail row={selected} view={view} onOpen={row => view === "world" && row.country === "CRYPTO" ? pick(row) : openSecurity(row)} />
-                <MoverList title="Leaders" rows={ranked.filter(r => r.change_pct! > 0).slice(0, 4)} onPick={view === "world" ? pick : openSecurity} />
-                <MoverList title="Laggards" rows={ranked.filter(r => r.change_pct! < 0).slice(-4).reverse()} onPick={view === "world" ? pick : openSecurity} />
+                <QuoteDetail row={selected} view={view} onOpen={row => view === "cn_boards" || (view === "world" && row.country === "CRYPTO") ? pick(row) : openSecurity(row)} />
+                <MoverList title="Leaders" rows={ranked.filter(r => r.change_pct! > 0).slice(0, 4)} onPick={pick} />
+                <MoverList title="Laggards" rows={ranked.filter(r => r.change_pct! < 0).slice(-4).reverse()} onPick={pick} />
               </aside>
             </div>
-            {presentation === "map" && <details className="mm-data-table"><summary>Explore all {filtered.length} instruments in a table</summary><DataGrid columns={columns} rows={filtered} rowKey={r => r.id} density="compact" ariaLabel={view === "world" ? "Country heatmap rows" : view === "sectors" ? "Sector heatmap rows" : "Market map rows"} /></details>}
+            {isBoards && boardDrill && <section className="mm-board-drill" aria-label={`${boardDrill.name} constituents`}>
+              <div className="mm-map-heading"><h3>{boardDrill.name} stocks</h3><span>{drillFetch.data?.data?.source ? `${drillFetch.data.data.source}${drillFetch.data.data.as_of ? ` · ${timeLabel(drillFetch.data.data.as_of)}` : ""}` : "Awaiting board members"}</span><button onClick={() => setBoardDrill(null)}>All boards</button></div>
+              {drillFetch.state === "error" ? <div className="mm-notice" role="status">{drillFetch.error?.message || "Unable to load the board members."}</div> : null}
+              {drillRows.length > 0
+                ? <DataGrid columns={drillColumns} rows={drillRows} rowKey={(r, i) => `${r.symbol ?? "row"}-${i}`} density="compact" ariaLabel="Board constituents" />
+                : drillFetch.state !== "loading" && drillFetch.state !== "idle" ? <Empty title="No members returned" body={drillFetch.data?.data?.warnings?.[0] ?? "The provider returned no members for this board right now."} /> : <Skeleton height={120} />}
+            </section>}
+            {presentation === "map" && <details className="mm-data-table"><summary>Explore all {filtered.length} {isBoards ? "boards" : "instruments"} in a table</summary><DataGrid columns={columns} rows={filtered} rowKey={r => r.id} density="compact" ariaLabel={view === "world" ? "Country heatmap rows" : view === "sectors" ? "Sector heatmap rows" : "Market map rows"} /></details>}
           </>}
         </PaneBody>
-        <PaneFooter><span>{[...(data?.sources ?? []), ...(feed.lastTick ? ["binance"] : [])].filter((source, index, all) => all.indexOf(source) === index).join(", ") || "Awaiting sources"}</span><span>{model ? "Reference only" : "Automatic provider updates"}{data?.elapsed_ms != null ? ` / ${data.elapsed_ms.toFixed(0)} ms` : ""}</span></PaneFooter>
+        <PaneFooter><span>{footerSources.filter((source, index, all) => all.indexOf(source) === index).join(", ") || "Awaiting sources"}</span><span>{isBoards ? `Board snapshot ${boardPayload?.as_of ? timeLabel(boardPayload.as_of) : "time unavailable"}` : model ? "Reference only" : "Automatic provider updates"}{!isBoards && data?.elapsed_ms != null ? ` / ${data.elapsed_ms.toFixed(0)} ms` : ""}</span></PaneFooter>
       </Pane>
       {historyRow && <MarketMapHistory key={historyRow.id} row={historyRow} onClose={closeHistory} />}
     </div>
@@ -297,7 +348,7 @@ function rectStyle(rect: { x: number; y: number; width: number; height: number }
 function QuoteDetail({ row, view, onOpen }: { row: MarketMapRow | null; view: MapView; onOpen: (row: MarketMapRow) => void }) {
   return <div className="mm-quote" aria-live="polite">
     <span className="mm-detail-heading">{row ? "Instrument detail" : "Inside the map"}</span>
-    {row ? <><h4>{row.country === "CRYPTO" && view === "world" ? "Crypto" : row.symbol}</h4><p>{row.name}</p><strong className={`mm-quote-return mm-delta--${row.change_pct == null || row.change_pct === 0 ? "flat" : row.change_pct > 0 ? "up" : "down"}`}>{pct(row.change_pct)} <small>{row.change_pct_period}</small></strong>
+    {row ? <><h4>{row.country === "CRYPTO" && view === "world" ? "Crypto" : row.symbol || row.name}</h4><p>{row.name}</p><strong className={`mm-quote-return mm-delta--${row.change_pct == null || row.change_pct === 0 ? "flat" : row.change_pct > 0 ? "up" : "down"}`}>{pct(row.change_pct)} <small>{row.change_pct_period}</small></strong>
       <dl><dt>Last</dt><dd>{row.last == null ? "—" : formatPrice(row.last)} {row.currency}</dd><dt>Market cap</dt><dd>{compact(row.market_cap, row.market_cap_currency)}</dd><dt>Traded value</dt><dd>{compact(row.dollar_volume, row.currency)}</dd><dt>Source</dt><dd>{row.quote_source ?? row.source}{row.live_pair ? ` / ${row.live_pair}` : ""}</dd><dt>Observed</dt><dd>{row.as_of ? timeLabel(row.as_of) : "Unavailable"}</dd></dl>
       {row.quote_basis && <p className="mm-quote-basis">{row.quote_state === "stale" ? "Last exchange quote; reconnecting. " : ""}{row.quote_basis}</p>}
       {row.symbol && <button onClick={() => onOpen(row)}>{view === "world" && row.country === "CRYPTO" ? "Explore Crypto market" : `Open ${row.symbol} chart`}</button>}
@@ -305,7 +356,7 @@ function QuoteDetail({ row, view, onOpen }: { row: MarketMapRow | null; view: Ma
   </div>;
 }
 function MoverList({ title, rows, onPick }: { title: string; rows: MarketMapRow[]; onPick: (row: MarketMapRow) => void }) {
-  return <div className="mm-movers"><h4>{title}</h4>{rows.length ? rows.map(row => <button key={row.id} onClick={() => onPick(row)}><span>{row.symbol || row.country}<small>{row.name}</small></span><b className={`mm-delta--${row.change_pct! > 0 ? "up" : "down"}`}>{pct(row.change_pct)}</b></button>) : <p>No reported {title.toLowerCase()}.</p>}</div>;
+  return <div className="mm-movers"><h4>{title}</h4>{rows.length ? rows.map(row => <button key={row.id} onClick={() => onPick(row)}><span>{row.symbol || (row.quote_type === "board" ? row.name : row.country)}{row.quote_type !== "board" && <small>{row.name}</small>}</span><b className={`mm-delta--${row.change_pct! > 0 ? "up" : "down"}`}>{pct(row.change_pct)}</b></button>) : <p>No reported {title.toLowerCase()}.</p>}</div>;
 }
 function timeLabel(value: string): string {
   const d = new Date(value);

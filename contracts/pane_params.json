@@ -62,7 +62,11 @@
     "ASIA": {
       "keys": [
         "basket",
-        "view"
+        "board",
+        "board_kind",
+        "limit",
+        "view",
+        "with_totals"
       ],
       "conditional": [],
       "dynamic": false,
@@ -1487,6 +1491,16 @@
         "ui/src/functions/PMAC.tsx"
       ]
     },
+    "PMHL": {
+      "keys": [
+        "headlines"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/awareness/PredictionMarkets.tsx"
+      ]
+    },
     "PNAV": {
       "keys": [
         "benchmark"
@@ -2129,15 +2143,15 @@
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/awareness/NearbyInfra.tsx:47",
+      "where": "ui/src/functions/awareness/NearbyInfra.tsx:82",
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/awareness/StoryDrawer.tsx:56",
+      "where": "ui/src/functions/awareness/StoryDrawer.tsx:96",
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/awareness/StoryRow.tsx:110",
+      "where": "ui/src/functions/awareness/StoryRow.tsx:116",
       "why": "code not resolvable to a registry entry"
     },
     {

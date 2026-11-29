@@ -112,6 +112,14 @@ def asia() -> FunctionManifest:
                 description="Explorer endpoint id; empty lists the catalogue.",
             ),
             InputSpec(
+                name="region",
+                label="Region",
+                control=ControlKind.SELECT,
+                required=False,
+                description="Explorer region filter by exchange suffix: CN A, CN B (B-shares), HK or US; ALL keeps every row.",
+                options=["ALL", "CN A", "CN B", "HK", "US"],
+            ),
+            InputSpec(
                 name="days",
                 label="Days",
                 control=ControlKind.NUMBER,

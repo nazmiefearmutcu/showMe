@@ -98,8 +98,15 @@ function jsonInit(method: string, body: unknown): RequestInit {
   };
 }
 
-export function fetchMonitorsState(): Promise<MonitorsState> {
-  return call<MonitorsState>("/api/news/monitors/state");
+/** Reads the monitor state; a reply missing its lists or hit map is read as empty, never as a crash. */
+export async function fetchMonitorsState(): Promise<MonitorsState> {
+  const raw = await call<Partial<MonitorsState> | null>("/api/news/monitors/state");
+  const body = raw && typeof raw === "object" ? raw : {};
+  return {
+    ...body,
+    monitors: Array.isArray(body.monitors) ? body.monitors : [],
+    hits: body.hits && typeof body.hits === "object" ? body.hits : {},
+  } as MonitorsState;
 }
 
 export async function createMonitorRequest(input: MonitorInput): Promise<Monitor> {
@@ -260,7 +267,7 @@ export function useMonitors(): Monitors {
   const state = current.state;
 
   const hitsFor = useCallback(
-    (storyId: string) => state?.hits[storyId] ?? NO_HITS,
+    (storyId: string) => state?.hits?.[storyId] ?? NO_HITS,
     [state],
   );
 

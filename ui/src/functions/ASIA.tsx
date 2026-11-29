@@ -41,6 +41,9 @@ import {
   dateCategories,
   describeState,
   ENDPOINT_CATALOG,
+  ENDPOINT_CATEGORIES,
+  EXPLORER_REGION_OPTIONS,
+  endpointsIn,
   explorerColumns,
   filterRows,
   FLOW_OPTIONS,
@@ -554,21 +557,30 @@ function CompanyView({
 
 function HotView({ payload }: { payload: AsiaPayload }) {
   const rows = useMemo(() => payload.rows ?? [], [payload.rows]);
+  const unnamed = rows.filter((r) => !textOrNull(r.name)).length;
   return (
-    <DataGrid
-      columns={[
-        numCol("rank", "Rank", (v) =>
-          numberOrNull(v) === null ? DASH : String(numberOrNull(v)),
-        ),
-        textCol("symbol", "Symbol"),
-        textCol("name", "Name"),
-      ]}
-      rows={rows}
-      rowKey={(r, i) => `${String(r.symbol ?? i)}-${i}`}
-      density="compact"
-      ariaLabel="Popularity ranking"
-      empty={<Empty title="No ranking" body="The popularity feed returned no rows." />}
-    />
+    <div className="u-grid-gap-14">
+      {unnamed > 0 ? (
+        <div role="status" style={{ fontSize: 12, color: "var(--text-mute)" }}>
+          {unnamed} of {rows.length} names could not be resolved by the quote lookup; those rows
+          show a dash.
+        </div>
+      ) : null}
+      <DataGrid
+        columns={[
+          numCol("rank", "Rank", (v) =>
+            numberOrNull(v) === null ? DASH : String(numberOrNull(v)),
+          ),
+          textCol("symbol", "Symbol"),
+          textCol("name", "Name"),
+        ]}
+        rows={rows}
+        rowKey={(r, i) => `${String(r.symbol ?? i)}-${i}`}
+        density="compact"
+        ariaLabel="Popularity ranking"
+        empty={<Empty title="No ranking" body="The popularity feed returned no rows." />}
+      />
+    </div>
   );
 }
 
@@ -664,6 +676,10 @@ function BasketsView({
 // ─────────────────────────────────────────── Explorer
 
 interface ExplorerState {
+  category: string;
+  onCategory: (c: string) => void;
+  region: string;
+  onRegion: (r: string) => void;
   endpoint: string;
   onEndpoint: (id: string) => void;
   symbol: string;
@@ -679,15 +695,15 @@ interface ExplorerState {
 }
 
 function ExplorerView({ payload, state }: { payload: AsiaPayload; state: ExplorerState }) {
+  // A search looks across every category; without one the category tab decides the list.
   const catalog = useMemo(
     () =>
-      filterRows<AsiaRow>(ENDPOINT_CATALOG as unknown as AsiaRow[], state.query, [
-        "id",
-        "category",
-        "title",
-        "description",
-      ]),
-    [state.query],
+      filterRows<AsiaRow>(
+        (state.query.trim() ? ENDPOINT_CATALOG : endpointsIn(state.category)) as unknown as AsiaRow[],
+        state.query,
+        ["id", "category", "title", "description"],
+      ),
+    [state.query, state.category],
   );
   const selected = ENDPOINT_CATALOG.find((e) => e.id === state.endpoint);
   const takes = new Set<string>(selected?.params ?? []);
@@ -698,12 +714,23 @@ function ExplorerView({ payload, state }: { payload: AsiaPayload; state: Explore
   const resultColumns = useMemo(() => explorerColumns(results), [results]);
   return (
     <div className="u-grid-gap-14">
-      <input
-        aria-label="Search endpoints"
-        placeholder="Search endpoints"
-        value={state.query}
-        onChange={(event) => state.onQuery(event.target.value)}
-      />
+      <Toolbar>
+        <input
+          aria-label="Search endpoints"
+          placeholder="Search endpoints"
+          value={state.query}
+          onChange={(event) => state.onQuery(event.target.value)}
+          style={{ minWidth: 180 }}
+        />
+      </Toolbar>
+      <div style={{ overflowX: "auto" }}>
+        <SegmentedControl
+          label="Category"
+          value={state.category}
+          options={ENDPOINT_CATEGORIES.map((c) => ({ value: c, label: c }))}
+          onChange={(v) => state.onCategory(String(v))}
+        />
+      </div>
       <DataGrid
         columns={[
           textCol("category", "Category"),
@@ -739,6 +766,12 @@ function ExplorerView({ payload, state }: { payload: AsiaPayload; state: Explore
             style={{ minWidth: 100 }}
           />
         ) : null}
+        <SegmentedControl
+          label="Region"
+          value={state.region}
+          options={EXPLORER_REGION_OPTIONS.map((r) => ({ value: r, label: r }))}
+          onChange={(v) => state.onRegion(String(v))}
+        />
         <button type="button" disabled={!selected} onClick={state.onExecute}>
           Execute
         </button>
@@ -885,6 +918,7 @@ function paramsFor(
     basket: string;
     endpoint: string;
     board: string;
+    region: string;
     runNonce: number;
   },
 ): Record<string, unknown> {
@@ -907,15 +941,17 @@ function paramsFor(
       return { view, basket: c.basket };
     case "explorer":
       // Nothing is requested until EXECUTE; the run counter makes each press a new request.
+      // The region filter applies to a result that is already on screen, so it is sent with it.
       return c.endpoint && c.runNonce > 0
         ? {
             view,
             endpoint: c.endpoint,
             symbol: c.symbol,
             board: c.board,
-            days: 20,
+            days: 60,
             limit: ROW_LIMIT,
             sort: "turnover",
+            region: c.region,
             run: c.runNonce,
           }
         : { view };
@@ -953,6 +989,16 @@ export function ASIAPane({ code }: FunctionPaneProps) {
   const [catalogQuery, setCatalogQuery] = useState("");
   const [runNonce, setRunNonce] = useState(0);
   const [executed, setExecuted] = useState(false);
+  const [category, setCategory] = usePersistentOption(
+    "asia.explorerCategory",
+    ENDPOINT_CATEGORIES,
+    "Realtime",
+  );
+  const [region, setRegion] = usePersistentOption(
+    "asia.region",
+    EXPLORER_REGION_OPTIONS,
+    "ALL",
+  );
 
   const params = useMemo(
     () =>
@@ -967,6 +1013,7 @@ export function ASIAPane({ code }: FunctionPaneProps) {
         basket,
         endpoint,
         board,
+        region,
         runNonce,
       }),
     [
@@ -981,6 +1028,7 @@ export function ASIAPane({ code }: FunctionPaneProps) {
       basket,
       endpoint,
       board,
+      region,
       runNonce,
     ],
   );
@@ -993,10 +1041,14 @@ export function ASIAPane({ code }: FunctionPaneProps) {
   const { state, data, error } = result;
   const payload: AsiaPayload | undefined = data?.data;
   const rows = payload?.rows?.length ?? 0;
-  const notice = describeState(
-    payload,
-    state === "error" ? (error ?? new Error("The request failed.")) : undefined,
-  );
+  const notice =
+    describeState(
+      payload,
+      state === "error" ? (error ?? new Error("The request failed.")) : undefined,
+    ) ??
+    (payload?.warnings?.length
+      ? { title: "Note", body: payload.warnings.join(" ") }
+      : null);
 
   const controls: ViewControls = {
     market,
@@ -1018,6 +1070,12 @@ export function ASIAPane({ code }: FunctionPaneProps) {
     basket,
     setBasket,
     explorer: {
+      category,
+      onCategory: (value) => setCategory(value as typeof category),
+      region,
+      onRegion: (value) => {
+        setRegion(value as typeof region);
+      },
       endpoint,
       onEndpoint: (id) => {
         setEndpoint(id);

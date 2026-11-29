@@ -47,8 +47,12 @@ class AsiaSymbol:
 
 
 def _cn_exchange_for_bare(code: str) -> str | None:
-    """Exchange suffix for a bare six-digit A-share code, from its leading digits."""
-    if code.startswith(("6", "5")):
+    """Exchange suffix for a bare six-digit A-share code, from its leading digits.
+
+    Shanghai B-shares (900xxx) resolve to SS and Shenzhen B-shares (2xxxxx) to SZ.
+    Other 9xxxxx codes are refused: they are not a listed range.
+    """
+    if code.startswith(("6", "5")) or code.startswith("900"):
         return "SS"
     if code.startswith(("92", "4", "8")):
         return "BJ"
@@ -100,4 +104,54 @@ def eastmoney_symbol(code: str, market_code: str) -> AsiaSymbol | None:
     return normalise_symbol(code)
 
 
-__all__ = ["AsiaSymbol", "eastmoney_symbol", "normalise_symbol"]
+REGIONS: tuple[str, ...] = ("CN A", "CN B", "HK", "US")
+
+_US_TICKER_RE = re.compile(r"^[A-Z]{1,5}(-[A-Z])?$")
+
+
+def is_b_share(sym: AsiaSymbol) -> bool:
+    """True for Shanghai B-shares (900xxx.SS) and Shenzhen B-shares (2xxxxx.SZ)."""
+    if not sym.is_cn:
+        return False
+    return (sym.exchange == "SS" and sym.code.startswith("900")) or (
+        sym.exchange == "SZ" and sym.code.startswith("2")
+    )
+
+
+def region_of(raw: object) -> str | None:
+    """Listing region of a ticker by its exchange suffix: CN A, CN B, HK or US.
+
+    Returns None for tickers that are neither a resolvable CN/HK code nor a plain
+    US ticker (for example Tokyo ``.T`` or Korean ``.KS``), so a region filter
+    never claims a listing it cannot place.
+    """
+    text = str(raw or "").strip().upper()
+    if not text:
+        return None
+    if _US_TICKER_RE.match(text):
+        return "US"
+    sym = normalise_symbol(text)
+    if sym is None:
+        return None
+    if sym.market == "HK":
+        return "HK"
+    return "CN B" if is_b_share(sym) else "CN A"
+
+
+def bare_numeric_symbol(raw: object) -> AsiaSymbol | None:
+    """Resolve a bare digit code only (600519, 0700); suffixed or alphabetic tickers are not touched."""
+    text = str(raw or "").strip()
+    if not _BARE_DIGITS_RE.match(text):
+        return None
+    return normalise_symbol(text)
+
+
+__all__ = [
+    "REGIONS",
+    "AsiaSymbol",
+    "bare_numeric_symbol",
+    "eastmoney_symbol",
+    "is_b_share",
+    "normalise_symbol",
+    "region_of",
+]

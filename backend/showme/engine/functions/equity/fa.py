@@ -19,6 +19,7 @@ from showme.engine.core.base_data_source import DataKind, DataRequest
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.functions.equity import fa_analytics
+from showme.engine.functions.equity._cn import resolve_bare_cn_instrument
 
 
 @FunctionRegistry.register
@@ -32,6 +33,9 @@ class FAFunction(BaseFunction):
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
         if instrument is None:
             raise ValueError("FA requires an instrument")
+        # Bare CN/HK codes (600519, 700) become Yahoo tickers (600519.SS, 0700.HK) for yfinance.
+        # SEC EDGAR covers US filers only, so it is not asked about a CN/HK listing.
+        instrument, cn_resolved = resolve_bare_cn_instrument(instrument)
         period = params.get("period", "annual")
         if period not in SUPPORTED_PERIODS:
             return FunctionResult(
@@ -58,7 +62,7 @@ class FAFunction(BaseFunction):
 
         sec_data = None
         try:
-            if self.deps.sec_edgar:
+            if self.deps.sec_edgar and not cn_resolved:
                 sec_data = await asyncio.wait_for(
                     self.deps.sec_edgar.standard_fundamentals(instrument.symbol, period=period),
                     timeout=float(params.get("sec_timeout", 8)),

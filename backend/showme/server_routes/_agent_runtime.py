@@ -1116,6 +1116,13 @@ def _function_usage(
             "inputs": ["dataset: 'country' or 'yield_curve'", "country: TE country name, required for yield_curve", "indicator: optional TE indicator name for dataset country"],
             "steps": ["Pick dataset with the DATASET control; choose COUNTRY (required for the yield curve).", "If TRADINGECONOMICS_API_KEY is unset the pane shows the key-required banner and no rows.", "Otherwise rows show the TE country and indicator name with value and date; the yield curve shows tenor points with a two-date overlay against the previous close."],
         }
+    if upper == "PMHL":
+        return {
+            "purpose": "List open prediction markets that share distinctive words with the headlines the user is viewing, showing market-implied yes probability and volume, labelled as odds not a forecast.",
+            "scope": "News headlines on screen (NI or TOP side panel)",
+            "inputs": ["headlines: list of headline strings from the visible feed"],
+            "steps": ["Pass the visible headlines as headlines.", "Read rows: question (market), source (polymarket or manifold), yes_probability, volume.", "Read history for a selected market; null points are gaps, not zeros.", "If a source is down or empty, the panel names the source and reason; no market is invented for a headline without two shared distinctive words."],
+        }
     if upper == "GEO":
         return {
             "purpose": "Geopolitical events on a world map: GDELT headlines by country, GDELT places with coordinates and optional ACLED conflict events, with country hotspots.",

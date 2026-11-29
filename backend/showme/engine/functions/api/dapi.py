@@ -235,6 +235,16 @@ DAPI_CURATED_ROUTES: list[dict[str, str]] = [
     {"method": "GET", "path": "/api/pricing-explorer/fred-rate", "purpose": "Fred Rate", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "no", "example": "/api/pricing-explorer/fred-rate"},
     {"method": "GET", "path": "/api/pricing-explorer/live-spot", "purpose": "Live Spot", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "no", "example": "/api/pricing-explorer/live-spot"},
     {"method": "POST", "path": "/api/pricing-explorer/run", "purpose": "Run", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/pricing-explorer/run"},
+    {"method": "GET/PUT", "path": "/api/news/alert-settings", "purpose": "GET: Get Alert Settings PUT: Put Alert Settings", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/news/alert-settings"},
+    {"method": "GET", "path": "/api/news/alerts", "purpose": "News Alerts", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "no", "example": "/api/news/alerts"},
+    {"method": "POST", "path": "/api/news/monitors", "purpose": "Create Monitor", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/news/monitors"},
+    {"method": "GET", "path": "/api/news/monitors/state", "purpose": "Monitors State", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "no", "example": "/api/news/monitors/state"},
+    {"method": "PATCH/DELETE", "path": "/api/news/monitors/{monitor_id}", "purpose": "PATCH: Update Monitor DELETE: Delete Monitor", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/news/monitors/<monitor_id>"},
+    {"method": "GET/POST", "path": "/api/news/sources", "purpose": "GET: List Sources POST: Add Source", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/news/sources"},
+    {"method": "GET", "path": "/api/news/sources/items", "purpose": "Source Items", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "no", "example": "/api/news/sources/items"},
+    {"method": "POST", "path": "/api/news/sources/probe", "purpose": "Probe Source", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/news/sources/probe"},
+    {"method": "PATCH/DELETE", "path": "/api/news/sources/{source_id}", "purpose": "PATCH: Edit Source DELETE: Delete Source", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/news/sources/<source_id>"},
+    {"method": "POST", "path": "/api/news/sources/{source_id}/test", "purpose": "Test Source", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/news/sources/<source_id>/test"},
 ]
 
 

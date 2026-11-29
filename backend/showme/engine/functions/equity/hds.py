@@ -11,6 +11,7 @@ import pandas as pd
 from showme.engine.core.base_data_source import DataKind, DataRequest
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import AssetClass, Instrument
+from showme.engine.functions.equity._cn import resolve_bare_cn_instrument
 from showme.engine.functions.equity._common import FIELD_DICTIONARIES, finite, frame_rows
 
 
@@ -24,6 +25,8 @@ class HDSFunction(BaseFunction):
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
         if instrument is None:
             raise ValueError("HDS requires a symbol")
+        # Bare CN/HK codes become Yahoo tickers for yfinance; SEC 13F is US-only and is skipped for them.
+        instrument, cn_resolved = resolve_bare_cn_instrument(instrument)
         if instrument.asset_class not in {AssetClass.EQUITY, AssetClass.ETF}:
             return FunctionResult(
                 code=self.code,
@@ -107,7 +110,7 @@ class HDSFunction(BaseFunction):
         # resolved to its SEC filer name and matched on the normalized name.
         sec_top: list[dict[str, Any]] = []
         sec_13f = getattr(self.deps, "sec_13f", None)
-        if sec_13f:
+        if sec_13f and not cn_resolved:
             try:
                 top = await asyncio.wait_for(
                     _query_13f_for_ticker(

@@ -106,7 +106,10 @@ describe("MAP baskets view", () => {
     render(<MarketHeatmapPane code="MAP" />);
     fireEvent.click(screen.getByRole("button", { name: "Baskets" }));
 
-    const asiaCall = [...calls.current].reverse().find((c) => c.code === "ASIA");
+    // The pane also holds the CN boards ASIA requests; pick the baskets one by its params.
+    const asiaCall = [...calls.current]
+      .reverse()
+      .find((c) => c.code === "ASIA" && (c.params as { view?: string } | undefined)?.view === "baskets");
     expect(asiaCall?.enabled).toBe(true);
     expect(asiaCall?.params).toEqual({ view: "baskets", basket: "all" });
     const mapCall = [...calls.current].reverse().find((c) => c.code === "MAP");

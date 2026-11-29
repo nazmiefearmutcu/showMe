@@ -34,12 +34,14 @@ from showme.engine.data_sources.asia.eastmoney import (
     begin_fetch_record,
     oldest_fetch_iso,
 )
-from showme.engine.data_sources.asia.symbols import AsiaSymbol, normalise_symbol
+from showme.engine.data_sources.asia.symbols import REGIONS, AsiaSymbol, normalise_symbol, region_of
 from showme.engine.data_sources.macro.explorer.common import ProviderError
 from showme.quotes import fetch_quote_snapshot
 
 VIEWS = ("board", "flows", "boards", "company", "hot", "baskets", "explorer")
 MARKETS = ("CN", "HK")
+# Explorer region filter: "ALL" keeps every row; the others keep rows whose exchange suffix places them there.
+EXPLORER_REGIONS = ("ALL", *REGIONS)
 SORTS = ("turnover", "change", "volume")
 FLOWS = ("hsgt", "margin", "fund_flow")
 BOARD_KINDS = ("industry", "concept")
@@ -151,6 +153,9 @@ CATALOG: list[dict[str, Any]] = [
      "description": "Top listings by turnover, change or volume, CNY.", "params": ["sort", "limit"]},
     {"id": "hk_spot", "category": "Realtime", "title": "Hong Kong ranking",
      "description": "Top listings by turnover, change or volume, HKD.", "params": ["sort", "limit"]},
+    {"id": "kline_daily", "category": "Historical", "title": "Daily candles",
+     "description": "Daily open, high, low, close, volume and turnover for one A-share or HK stock, forward-adjusted.",
+     "params": ["symbol", "days"]},
     {"id": "hsgt_daily", "category": "Margin and HSGT", "title": "Stock Connect daily",
      "description": "Northbound and southbound turnover per day; net is null where not published.", "params": ["days"]},
     {"id": "margin_daily", "category": "Margin and HSGT", "title": "Market margin balances",
@@ -168,14 +173,15 @@ CATALOG: list[dict[str, Any]] = [
     {"id": "financial_summary", "category": "Financials", "title": "Financial summary",
      "description": "Revenue, profit, EPS, ROE and growth by reporting period.", "params": ["symbol", "limit"]},
     {"id": "hot_rank", "category": "Hot news", "title": "Popularity ranking",
-     "description": "Stock popularity ranking from the public feed; names are not supplied.", "params": ["limit"]},
+     "description": "Stock popularity ranking from the public feed, with names from a batched quote lookup (a dash where the lookup fails).", "params": ["limit"]},
 ]
 
 METHODOLOGY = (
     "China A-share and Hong Kong data comes from public Eastmoney endpoints without a key, read directly "
     "over HTTPS and cached briefly (quotes 60 s, boards 5 min, flows 1 h, company data 6 h). Bare codes "
-    "resolve by exchange digit range: 6xxxxx and 5xxxxx to .SS, 0/1/2/3xxxxx to .SZ, 4/8/92xxxx to .BJ, and "
-    "1-5 digit codes to Hong Kong .HK. Ambiguous codes are refused rather than guessed. Turnover and volume "
+    "resolve by exchange digit range: 6xxxxx, 5xxxxx and 900xxx (B-share) to .SS, 0/1/2/3xxxxx (2xxxxx is a "
+    "B-share) to .SZ, 4/8/92xxxx to .BJ, and 1-5 digit codes to Hong Kong .HK. Ambiguous codes are refused rather than guessed. "
+    "The explorer region filter reads the same suffixes: CN A, CN B (B-shares), HK or US (plain letters). Turnover and volume "
     "are in the listing currency. HSGT turnover is the provider's DEAL_AMT field; a net figure is shown only "
     "where the provider publishes it. Margin balances are CNY. Missing values are null, never zero. "
     "Regional baskets are short, curated lists of large names, not full indices; their median and breadth "
@@ -188,6 +194,8 @@ FIELD_DICTIONARY = {
     "turnover": "Traded value over the day in the listing currency (null when not returned).",
     "net": "Net flow (inflow minus outflow); null when the provider does not publish it.",
     "financing_balance": "Outstanding margin financing balance, CNY.",
+    "region": "Listing region from the exchange suffix: CN A, CN B (B-shares), HK, US, or ALL for no filter.",
+    "volume": "Traded volume as the provider publishes it (A-share candles in lots of 100 shares).",
 }
 
 _ERROR_STATES = {"input_error": "input_error"}
@@ -212,6 +220,30 @@ def _choice(params: dict[str, Any], key: str, allowed: tuple[str, ...], default:
 
 def _now_iso() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def _filter_region(rows: list[dict[str, Any]], region: str) -> tuple[list[dict[str, Any]], str | None]:
+    """Keep the rows whose ``symbol`` suffix places them in ``region``.
+
+    An endpoint whose rows carry no symbol (holders, financial periods, Stock
+    Connect days) cannot be filtered; the rows are returned unchanged with a note.
+    """
+    if not rows:
+        return rows, None
+    if not any("symbol" in row for row in rows):
+        return rows, f"This endpoint has no per-stock symbols, so the {region} region filter is not applied."
+    kept = [row for row in rows if region_of(row.get("symbol")) == region]
+    if not kept:
+        return kept, f"No listing in this result sits in {region}."
+    return kept, None
+
+
+def _flag(params: dict[str, Any], key: str) -> bool:
+    """A true/false input: booleans, or the text 1, true, yes and on."""
+    value = params.get(key)
+    if isinstance(value, bool):
+        return value
+    return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _median(values: list[float]) -> float | None:
@@ -456,6 +488,18 @@ class ASIAFunction(BaseFunction):
             rows = await provider.board_ranking(kind, limit=limit)
         except ProviderError as exc:
             return self._provider_failure(instrument, "boards", EASTMONEY_SOURCE, exc, extra={"board_kind": kind})
+        warnings: list[str] = []
+        if rows and _flag(params, "with_totals"):
+            # Member counts cost one request per board, so they are asked for only when a caller sizes by them.
+            sizes = await provider.board_sizes([str(row.get("board_code") or "") for row in rows])
+            for row in rows:
+                row["constituents"] = sizes.get(str(row.get("board_code") or ""))
+            missing = sum(1 for row in rows if row["constituents"] is None)
+            if missing:
+                warnings.append(
+                    f"{missing} of {len(rows)} boards have no member count yet (the provider is paced or returned none "
+                    "within the time budget); they are shown as gaps and fill in on a later refresh."
+                )
         return self._envelope(
             instrument,
             "boards",
@@ -463,6 +507,7 @@ class ASIAFunction(BaseFunction):
             rows=rows,
             source=EASTMONEY_SOURCE,
             summary={"board_kind": kind, "count": len(rows), "order": "change_pct desc"},
+            warnings=warnings,
             extra={"board_kind": kind},
             next_actions=["Open a board to see its constituents"],
         )
@@ -585,10 +630,13 @@ class ASIAFunction(BaseFunction):
             )
         provider = self._provider()
         used: dict[str, Any] = {}
+        region = _choice(params, "region", EXPLORER_REGIONS, "ALL")
         try:
             if endpoint in {"cn_spot", "hk_spot"}:
                 used = {"sort": _choice(params, "sort", SORTS, "turnover"), "limit": _int(params, "limit", 50, 5, 100)}
-                rows = await provider.spot_board("HK" if endpoint == "hk_spot" else "CN", sort=used["sort"], limit=used["limit"])
+                # The A-share ranking carries no B-shares; the CN B region reads the B-share listings instead.
+                market = "HK" if endpoint == "hk_spot" else ("CN B" if region == "CN B" else "CN")
+                rows = await provider.spot_board(market, sort=used["sort"], limit=used["limit"])
             elif endpoint == "hsgt_daily":
                 used = {"days": _int(params, "days", 20, 5, 120)}
                 rows = await provider.hsgt_daily(days=used["days"])
@@ -624,19 +672,32 @@ class ASIAFunction(BaseFunction):
                 if sym is None:
                     raise ProviderError("input_error", "financials need an A-share symbol", "Enter 600519 or 000001.")
                 rows = await provider.financials(sym, periods=used["limit"])
+            elif endpoint == "kline_daily":
+                sym = normalise_symbol(params.get("symbol"))
+                used = {"symbol": sym.symbol if sym else str(params.get("symbol") or ""),
+                        "days": _int(params, "days", 120, 5, 500)}
+                if sym is None:
+                    raise ProviderError("input_error", "candles need an A-share or Hong Kong symbol", "Enter 600519, 000001 or 0700.")
+                rows = await provider.kline_daily(sym, days=used["days"])
             else:
                 used = {"limit": _int(params, "limit", 50, 5, 100)}
                 rows = await provider.hot_rank(limit=used["limit"])
         except ProviderError as exc:
             return self._provider_failure(instrument, "explorer", EASTMONEY_SOURCE, exc,
                                           extra={"endpoint": endpoint, "endpoint_params": used})
+        used["region"] = region
+        region_note: str | None = None
+        if region != "ALL":
+            rows, region_note = _filter_region(rows, region)
+        warnings = [region_note] if region_note else []
         return self._envelope(
             instrument,
             "explorer",
             status="ok" if rows else "empty",
             rows=rows,
             source=EASTMONEY_SOURCE,
-            summary={"endpoint": endpoint, "count": len(rows)},
+            summary={"endpoint": endpoint, "count": len(rows), "region": region},
+            warnings=warnings,
             extra={"endpoint": endpoint, "endpoint_title": entry["title"], "endpoint_params": used},
             next_actions=["Run another endpoint"],
         )
