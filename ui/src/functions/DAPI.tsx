@@ -30,6 +30,7 @@ import { PaneState } from "@/design-system/PaneState";
 import { copyTextToClipboard } from "@/design-system/clipboard";
 import { sidecarBaseUrl } from "@/lib/sidecar";
 import { useFunction } from "@/lib/useFunction";
+import { oneOf, usePaneState } from "@/lib/workspace";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 
@@ -91,11 +92,13 @@ function mutatesBadge(state: string): { label: string; tone: "negative" | "warn"
 }
 
 type StateFilter = "all" | "read" | "mutating";
+const isStateFilter = oneOf<StateFilter>(["all", "read", "mutating"]);
+const isString = (value: unknown): value is string => typeof value === "string";
 
 export function DAPIPane({ code }: FunctionPaneProps) {
-  const [filter, setFilter] = useState("");
-  const [methodFilter, setMethodFilter] = useState("ALL");
-  const [stateFilter, setStateFilter] = useState<StateFilter>("all");
+  const [filter, setFilter] = usePaneState<string>("filter", "", isString);
+  const [methodFilter, setMethodFilter] = usePaneState<string>("method", "ALL", isString);
+  const [stateFilter, setStateFilter] = usePaneState<StateFilter>("state", "all", isStateFilter);
   const [expanded, setExpanded] = useState<string | null>(null);
   const { state, data, error, refetch } = useFunction<DAPIData>({ code });
 

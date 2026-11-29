@@ -8,7 +8,7 @@
  * Honesty: no events are invented. An unreachable awareness service renders
  * AwarenessUnavailable; an empty window says so.
  */
-import { useMemo, useState, type CSSProperties } from "react";
+import { useMemo, type CSSProperties } from "react";
 import {
   DataGrid,
   type DataGridColumn,
@@ -29,6 +29,7 @@ import {
   type GridCsvColumn,
 } from "@/design-system/grid-csv";
 import { useFunction } from "@/lib/useFunction";
+import { oneOf, usePaneState } from "@/lib/workspace";
 import { defaultSymbolForFunction } from "@/lib/symbols";
 import { formatMissing } from "@/lib/format";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
@@ -64,13 +65,14 @@ interface EvtsPayload {
 
 const TYPE_FILTERS = ["all", "earnings", "dividend", "split", "ipo", "filing"] as const;
 type TypeFilter = (typeof TYPE_FILTERS)[number];
+const isTypeFilter = oneOf(TYPE_FILTERS);
 
 interface DisplayRow extends EvtsRow {
   group: "upcoming" | "recent";
 }
 
 export function EVTSPane({ code, symbol }: FunctionPaneProps) {
-  const [typeFilter, setTypeFilter] = useState<TypeFilter>("all");
+  const [typeFilter, setTypeFilter] = usePaneState<TypeFilter>("type-filter", "all", isTypeFilter);
   const effectiveSymbol = symbol || defaultSymbolForFunction(code, ["EQUITY", "ETF"]);
   const { state, data, error, refetch } = useFunction<EvtsPayload>({
     code,

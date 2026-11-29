@@ -25,6 +25,7 @@
  */
 import { lazy, Suspense, useEffect, useRef } from "react";
 import {
+  PaneRestoreKeyContext,
   useWorkspace,
   type LeafNode,
   type SplitNode,
@@ -156,7 +157,9 @@ function Leaf({ node }: { node: LeafNode }) {
         />
       )}
       <div className="ws-leaf__body">
-        <PaneContent leafId={node.id} code={node.code} symbol={node.symbol} />
+        <PaneRestoreKeyContext.Provider value={node.restoreKey ?? null}>
+          <PaneContent leafId={node.id} code={node.code} symbol={node.symbol} />
+        </PaneRestoreKeyContext.Provider>
       </div>
     </div></PaneVisibilityContext.Provider>
   );
