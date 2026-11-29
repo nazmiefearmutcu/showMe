@@ -13,6 +13,7 @@ from showme.engine.functions.calendar._common import (
     calendar_freshness,
     calendar_metadata,
     calendar_status,
+    aw_freshness,
     data_meta,
     iso_day,
     parse_int,
@@ -139,6 +140,7 @@ class IPOFunction(BaseFunction):
                 "filters": {"days_back": days_back, "days_ahead": days_ahead,
                             "from": window["from"], "to": window["to"], "status": wanted or None},
                 "meta": data_meta(responses),
+                "dataset_freshness": await aw_freshness(self, "corp"),
                 "methodology": (
                     "IPO groups Awareness IPO calendar rows by their status (priced, upcoming, withdrawn) and "
                     "SEC registration filings (S-1 and F-1 variants) as filed; RW filings count as withdrawn. "

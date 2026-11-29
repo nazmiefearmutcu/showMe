@@ -16,6 +16,7 @@ from showme.engine.core.base_function import BaseFunction, FunctionRegistry, Fun
 from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.functions.calendar._common import (
     aw_get,
+    aw_freshness,
     data_meta,
     calendar_freshness,
     relied_calendar_providers,
@@ -163,6 +164,7 @@ class DVDFunction(BaseFunction):
                 "history": history,
                 "summary": _summary(history, upcoming, today_text),
                 "meta": data_meta([corporate]),
+                "dataset_freshness": await aw_freshness(self, "corp"),
                 "freshness": fresh.freshness,
                 "methodology": _METHODOLOGY,
                 "field_dictionary": _FIELD_DICTIONARY,

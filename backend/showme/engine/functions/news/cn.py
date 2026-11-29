@@ -16,6 +16,7 @@ from showme.engine.functions.news.awareness_news import (
     bounded_int,
     client_for,
     fetch_news,
+    news_freshness,
     filters_echo,
     input_required_result,
     ok_result,
@@ -83,7 +84,7 @@ class CNFunction(BaseFunction):
                     "filters": {"story_id": story_id},
                     "hidden_note": None if story else "story not found in the Awareness service",
                 }
-                return ok_result(self.code, instrument, data, responses)
+                return ok_result(self.code, instrument, data, responses, freshness=await news_freshness(client))
 
             hours = bounded_int(params.get("hours"), 168, 1, 720)
             limit = bounded_int(params.get("limit"), 50, 1, 200)
@@ -105,4 +106,4 @@ class CNFunction(BaseFunction):
         }
         if not rows:
             data["next_actions"] = ["Widen the hours window or check the symbol spelling."]
-        return ok_result(self.code, instrument, data, [response])
+        return ok_result(self.code, instrument, data, [response], freshness=await news_freshness(client))

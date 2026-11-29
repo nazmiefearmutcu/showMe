@@ -21,6 +21,7 @@ from showme.engine.data_sources.awareness import (
     AwarenessUnavailable,
     get_awareness_client,
 )
+from showme.engine.data_sources.awareness.freshness import NEWS, dataset_freshness
 from showme.engine.data_sources.awareness.mapping import news_row
 
 NEWS_SOURCE = "awareness:news"
@@ -131,10 +132,15 @@ def ok_result(
     data: dict[str, Any],
     responses: list[AwarenessResponse],
     extra_warnings: Iterable[str] = (),
+    freshness: list[dict[str, Any]] | None = None,
 ) -> FunctionResult:
     summary = _summary(responses)
     data["meta"] = meta_block(responses)
-    live = not summary["stale"]
+    if freshness is not None:
+        data["dataset_freshness"] = freshness
+    # A dataset Awareness calls stale or down makes the answer a cached snapshot even when every provider says ok.
+    stale_datasets = [row["dataset"] for row in freshness or [] if row.get("status") in {"stale", "down"}]
+    live = not summary["stale"] and not stale_datasets
     metadata = {
         "data_mode": "live_official" if live else "cached_snapshot",
         "live": live,
@@ -144,6 +150,7 @@ def ok_result(
         "generated_at": summary["generated_at"],
         "notes": summary["notes"],
         "provider_errors": summary["errors"],
+        "stale_datasets": stale_datasets,
     }
     return FunctionResult(
         code=code,
@@ -187,6 +194,11 @@ def input_required_result(code: str, instrument: Instrument | None, reason: str,
         "next_actions": [example],
     }
     return FunctionResult(code=code, instrument=instrument, data=data, sources=[], metadata={"live": False})
+
+
+async def news_freshness(client: AwarenessClient) -> list[dict[str, Any]]:
+    """``data.dataset_freshness`` for the news functions: the standard+ news dataset."""
+    return await dataset_freshness(client, (NEWS,))
 
 
 async def fetch_news(client: AwarenessClient, query: dict[str, Any]) -> tuple[AwarenessResponse, list[dict[str, Any]]]:

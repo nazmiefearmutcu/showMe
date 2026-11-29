@@ -19,6 +19,7 @@ from showme.engine.functions.calendar._common import (
     relied_calendar_providers,
     calendar_metadata,
     calendar_status,
+    aw_freshness,
     data_meta,
     iso_day,
     parse_bool,
@@ -180,6 +181,7 @@ class EVTSFunction(BaseFunction):
                 "freshness": fresh.freshness,
                 "filters": {**window, "days_back": days_back, "days_ahead": days_ahead, "types": requested},
                 "meta": data_meta(responses),
+                "dataset_freshness": await aw_freshness(self, "corp"),
                 "methodology": (
                     "EVTS lists earnings, dividend, split, IPO and SEC filing rows for the symbol from the "
                     "Awareness corporate calendar and filings index (SEC filings for US issuers, KAP disclosures for "

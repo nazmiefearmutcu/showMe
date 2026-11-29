@@ -22,6 +22,7 @@ from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.data_sources.awareness import AwarenessResponse, AwarenessUnavailable
 from showme.engine.functions.calendar._common import (
     client_for,
+    aw_freshness,
     data_meta,
     iso_day,
     parse_day,
@@ -201,6 +202,7 @@ class EEFunction(BaseFunction):
             "supplement_sources": supplement_sources,
             "reason": reason,
             "meta": data_meta(responses),
+            "dataset_freshness": await aw_freshness(self, "corp"),
             "methodology": _METHODOLOGY,
             "field_dictionary": _FIELD_DICTIONARY,
         }

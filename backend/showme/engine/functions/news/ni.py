@@ -17,6 +17,7 @@ from showme.engine.functions.news.awareness_news import (
     bounded_int,
     client_for,
     fetch_news,
+    news_freshness,
     filters_echo,
     ok_result,
     story_detail,
@@ -69,7 +70,7 @@ class NIFunction(BaseFunction):
                     "filters": {"story_id": story_id},
                     "hidden_note": None if story else "story not found in the Awareness service",
                 }
-                return ok_result(self.code, instrument, data, responses)
+                return ok_result(self.code, instrument, data, responses, freshness=await news_freshness(client))
 
             requested = text_param(params.get("topic")).upper() or DEFAULT_TOPIC
             hidden_note = None
@@ -104,4 +105,4 @@ class NIFunction(BaseFunction):
         }
         if not rows:
             data["next_actions"] = ["Widen the hours window or pick another topic."]
-        return ok_result(self.code, instrument, data, [response])
+        return ok_result(self.code, instrument, data, [response], freshness=await news_freshness(client))

@@ -250,6 +250,8 @@ class BRIEFFunction(BaseFunction):
 def _leg_from_result(tag: str, section: str, res: FunctionResult) -> _Leg:
     data = res.data if isinstance(res.data, dict) else {}
     meta = res.metadata if isinstance(res.metadata, dict) else {}
+    if isinstance(data.get("dataset_freshness"), list):
+        meta = {**meta, "dataset_freshness": data["dataset_freshness"]}
     status = str(data.get("status") or "")
     if status not in {"ok", "empty"}:
         reason = str(data.get("reason") or "awareness returned no usable answer")
@@ -385,6 +387,7 @@ def _assemble(
             "notes": notes,
             "feed_health": feed_health,
         },
+        "dataset_freshness": _legs_freshness(legs),
     }
     if reason is not None:
         data["reason"] = reason
@@ -414,6 +417,15 @@ def _assemble(
             "as_of": datetime.now(timezone.utc).isoformat(),
         },
     )
+
+
+def _legs_freshness(legs: list[_Leg]) -> list[dict[str, Any]]:
+    """The news dataset freshness every TOP/CN leg read from the shared ``/status`` snapshot (first answer wins)."""
+    for leg in legs:
+        rows = leg.metadata.get("dataset_freshness")
+        if isinstance(rows, list) and rows:
+            return rows
+    return []
 
 
 def _merge_providers(legs: list[_Leg]) -> list[dict[str, Any]]:

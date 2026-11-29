@@ -47,7 +47,7 @@ def _utc_now() -> datetime:
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import Instrument
 from showme.engine.data_sources.awareness import AwarenessResponse
-from showme.engine.functions.calendar._common import aw_get, data_meta, parse_float, parse_int, provenance_metadata
+from showme.engine.functions.calendar._common import aw_freshness, aw_get, data_meta, parse_float, parse_int, provenance_metadata
 from showme.engine.services import country_gates as cg
 from showme.engine.services import world_events as we
 
@@ -331,6 +331,7 @@ class MEETFunction(BaseFunction):
             )
             empty_data["data_gates"] = gate_statuses
             empty_data["meta"] = data_meta(aw_responses)
+            empty_data["dataset_freshness"] = await aw_freshness(self, "econ", "news")
             empty_data["meta"]["failed_calls"] = failed_calls
             return FunctionResult(
                 code=self.code,
@@ -481,6 +482,7 @@ class MEETFunction(BaseFunction):
         payload["symbols_requested"] = symbols
         payload["data_gates"] = gate_statuses
         payload["meta"] = data_meta(aw_responses)
+        payload["dataset_freshness"] = await aw_freshness(self, "econ", "news")
         payload["meta"]["failed_calls"] = failed_calls
         payload["country_gate_report"] = {
             "min_events_per_7d": cg.MEET_GATE_MIN_EVENTS,

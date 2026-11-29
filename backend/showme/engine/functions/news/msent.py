@@ -19,6 +19,7 @@ from showme.engine.data_sources.awareness import (
     awareness_base_url,
     get_awareness_client,
 )
+from showme.engine.data_sources.awareness.freshness import SENTIMENT_MARKET, dataset_freshness
 
 DEFAULT_HISTORY_DAYS = 90
 MAX_HISTORY_DAYS = 365
@@ -124,9 +125,12 @@ class MSENTFunction(BaseFunction):
         has_social = bool(social and (social["stocks"] or social["crypto"]))
         status = "ok" if sections_present or has_social else "empty"
 
+        freshness = await dataset_freshness(self._client(), (SENTIMENT_MARKET,))
+        stale_datasets = [row["dataset"] for row in freshness if row.get("status") in {"stale", "down"}]
         stale = response.stale_providers
-        live = not stale
+        live = not stale and not stale_datasets
         errors = [f"stale or failing provider: {p}" for p in stale]
+        errors += [f"dataset {name} is stale" for name in stale_datasets]
         return FunctionResult(
             code=self.code,
             instrument=instrument,
@@ -138,6 +142,7 @@ class MSENTFunction(BaseFunction):
                 "social": social,
                 "sources": raw.get("sources") if isinstance(raw.get("sources"), dict) else {},
                 "history_days": history_days,
+                "dataset_freshness": freshness,
                 "meta": {
                     "providers": response.providers,
                     "generated_at": response.generated_at,

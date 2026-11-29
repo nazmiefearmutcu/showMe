@@ -18,6 +18,7 @@ from showme.engine.functions.news.awareness_news import (
     choice,
     client_for,
     fetch_news,
+    news_freshness,
     filters_echo,
     input_required_result,
     ok_result,
@@ -64,7 +65,7 @@ class NSEFunction(BaseFunction):
                     "filters": {"story_id": story_id},
                     "hidden_note": None if story else "story not found in the Awareness service",
                 }
-                return ok_result(self.code, instrument, data, responses)
+                return ok_result(self.code, instrument, data, responses, freshness=await news_freshness(client))
 
             hours = bounded_int(params.get("hours"), 720, 1, 1440)
             limit = bounded_int(params.get("limit"), 50, 1, 200)
@@ -94,7 +95,7 @@ class NSEFunction(BaseFunction):
         }
         if not rows:
             data["next_actions"] = ["Try the company name instead of a ticker, or widen the hours window."]
-        return ok_result(self.code, instrument, data, [response])
+        return ok_result(self.code, instrument, data, [response], freshness=await news_freshness(client))
 
 
 async def _lower_floor_note(client: AwarenessClient, base_query: dict[str, Any]) -> str:

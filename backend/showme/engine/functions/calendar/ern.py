@@ -12,6 +12,7 @@ from showme.engine.functions.calendar._common import (
     calendar_freshness,
     calendar_metadata,
     calendar_status,
+    aw_freshness,
     data_meta,
     iso_day,
     parse_csv,
@@ -124,6 +125,7 @@ class ERNFunction(BaseFunction):
         fresh = calendar_freshness([calendar])
         warnings.extend(fresh.warnings)
         meta = data_meta(responses)
+        dataset_fresh = await aw_freshness(self, "corp")
         status, reason = calendar_status(bool(rows), fresh)
         return FunctionResult(
             code=self.code,
@@ -132,6 +134,7 @@ class ERNFunction(BaseFunction):
                 "status": status,
                 "reason": reason,
                 "freshness": fresh.freshness,
+                "dataset_freshness": dataset_fresh,
                 "rows": rows,
                 "by_day": by_day,
                 "count": len(rows),

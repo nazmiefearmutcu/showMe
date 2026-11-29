@@ -54,6 +54,7 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
         instant,
         integrations,
         manifest,
+        awareness_status,
         market_gauge,
         mis,
         portfolio,
@@ -74,6 +75,7 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
     function_index.register(app, deps)
     manifest.register(app, deps)
     market_gauge.register(app, deps)
+    awareness_status.register(app, deps)
     quote.register(app, deps)
     scanner.register(app, deps)
     mis.register(app, deps)
