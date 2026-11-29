@@ -422,3 +422,34 @@ def test_every_vsl_seed_input_is_read_by_the_handler():
     src = P(vsl.__file__).read_text(encoding="utf-8")
     unread = [spec.name for spec in vsl_seed.vsl.inputs if f'"{spec.name}"' not in src]
     assert unread == []
+
+
+def test_lookup_reports_when_the_static_data_was_stored(_isolate):
+    _seed_store(_isolate)
+    d = _run(vsl.VSLFunction().execute(view="lookup", imo="9321483")).data
+    vessel = next(v for v in d["vessels"] if v["imo"] == 9321483)
+    assert vessel["static_updated"] == store.utc_iso(NOW)
+    assert vessel["static_age_min"] is not None and 0 <= vessel["static_age_min"] < 60
+
+
+def test_lookup_static_age_grows_for_an_older_static_message(_isolate):
+    conn = store.connect(_isolate)
+    old = NOW - timedelta(minutes=30)
+    store.write_snapshot(
+        conn, [],
+        [{"mmsi": 477000009, "imo": 9555555, "name": "OLD STATIC", "destination": None, "ship_type": 70}],
+        now=old,
+    )
+    conn.close()
+    d = _run(vsl.VSLFunction().execute(view="lookup", imo="9555555")).data
+    vessel = d["vessels"][0]
+    assert vessel["static_updated"] == store.utc_iso(old)
+    assert 29 <= vessel["static_age_min"] <= 31
+    assert d["not_found"] == []
+
+
+def test_static_age_is_null_when_the_row_carries_no_stored_time():
+    now = datetime.now(timezone.utc)
+    public = vsl._vessel_public({"mmsi": 1, "imo": None, "name": None, "ts": None}, now)
+    assert public["static_updated"] is None
+    assert public["static_age_min"] is None

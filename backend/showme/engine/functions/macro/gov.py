@@ -166,6 +166,7 @@ HDX_THEMES: tuple[tuple[str, str], ...] = (
 )
 HDX_COUNTRY_LIMIT = 60
 HDX_PUBLISHER_LIMIT = 12
+HDX_MAX_START = 10000  # CKAN/Solr refuses deeper offsets; the pane pages within this window.
 _HDX_LOCATION = re.compile(r"^[a-z]{3}$")
 
 
@@ -184,6 +185,7 @@ async def _humanitarian(params: dict[str, Any]) -> tuple[dict[str, Any], list[st
     country = str(params.get("country") or "").strip().lower()
     theme = str(params.get("theme") or "").strip()[:120]
     limit = parse_int(params.get("rows"), default=20, floor=1, ceiling=100)
+    start = parse_int(params.get("start"), default=0, floor=0, ceiling=HDX_MAX_START)
     if country and not _HDX_LOCATION.match(country):
         msg = f"Location must be an HDX code such as syr or ukr, got '{country}'."
         return _envelope(status="input_error", reason=msg, source=HDX_LABEL, as_of=None,
@@ -200,6 +202,7 @@ async def _humanitarian(params: dict[str, Any]) -> tuple[dict[str, Any], list[st
             "q": theme or "*:*",
             "fq": f"groups:{country}",
             "rows": limit,
+            "start": start,
             "sort": "metadata_modified desc",
         }
         calls.append(gd.ckan_action(api, "package_search", dataset_params))
@@ -278,6 +281,8 @@ async def _humanitarian(params: dict[str, Any]) -> tuple[dict[str, Any], list[st
         view="humanitarian",
         country=country or None,
         theme=theme or None,
+        start=start,
+        rows=limit,
         countries=countries,
         themes=themes,
         organizations=publishers,

@@ -29,7 +29,9 @@ export interface TpclInput {
   key: string;
   /** Null when the optional input was not given. */
   value: number | null;
-  source: "user" | "assumption" | "missing";
+  /** "data" is a World Bank value fetched by the server; the others are typed or assumed here. */
+  source: "user" | "assumption" | "missing" | "data";
+  year?: number | null;
 }
 
 interface TpclScenario {
@@ -65,6 +67,10 @@ export interface TpclPayload {
   grid_axes?: { tariff_pct: number[]; elasticity: number[] };
   // trade_gdp
   trade_to_gdp_pct?: number | null;
+  /** "data" when the World Bank value is shown; "user" for a typed fallback; null when neither. */
+  source?: "data" | "user" | null;
+  year?: number | null;
+  country?: string;
   // viner
   switch_to_member?: boolean;
   diversion_cost_usd?: number | null;
@@ -97,6 +103,7 @@ export interface TpclDraft {
   passThrough?: string;
   trade?: string;
   gdp?: string;
+  country?: string;
   nonmember?: string;
   costRatio?: string;
   creation?: string;
@@ -116,6 +123,8 @@ interface FieldSpec {
   label: string;
   placeholder: string;
   aria?: string;
+  /** Free text (an ISO3 code), not a number. */
+  text?: boolean;
 }
 
 const MODE_FIELDS: Record<TpclMode, FieldSpec[]> = {
@@ -126,6 +135,14 @@ const MODE_FIELDS: Record<TpclMode, FieldSpec[]> = {
     { field: "passThrough", param: "pass_through", label: "Pass-through 0 to 1 (blank = 1.0 assumption)", placeholder: "1.0", aria: "Pass-through" },
   ],
   trade_gdp: [
+    {
+      field: "country",
+      param: "country",
+      label: "Country (ISO3, World Bank share)",
+      placeholder: "USA",
+      aria: "Country ISO3",
+      text: true,
+    },
     { field: "trade", param: "trade_usd", label: "Exports plus imports (USD)", placeholder: "500000000000" },
     { field: "gdp", param: "gdp_usd", label: "GDP (USD, same year)", placeholder: "2000000000000" },
   ],
@@ -179,6 +196,11 @@ export function buildTpclParams(d: TpclDraft): Record<string, number | string> {
   const mode: TpclMode = d.mode ?? "tariff";
   const out: Record<string, number | string> = {};
   for (const spec of MODE_FIELDS[mode]) {
+    if (spec.text) {
+      const code = (d[spec.field] ?? "").trim().toUpperCase();
+      if (code) out[spec.param] = code;
+      continue;
+    }
     const n = toNumber(d[spec.field]);
     if (n !== undefined) out[spec.param] = n;
   }
@@ -190,6 +212,7 @@ export function buildTpclParams(d: TpclDraft): Record<string, number | string> {
 function fieldProblem(d: TpclDraft): string | null {
   const mode: TpclMode = d.mode ?? "tariff";
   for (const spec of MODE_FIELDS[mode]) {
+    if (spec.text) continue;
     const raw = d[spec.field] ?? "";
     if (raw.trim() && toNumber(raw) === undefined) {
       return `${spec.label.replace(/ \(.*\)$/, "")} must be a number.`;
@@ -220,7 +243,15 @@ interface Metric {
 function metricsFor(mode: TpclMode, p: TpclPayload): Metric[] {
   switch (mode) {
     case "trade_gdp":
-      return [{ label: "Trade to GDP", value: pct(p.trade_to_gdp_pct) }];
+      return [
+        {
+          label:
+            p.source === "data" && p.year != null
+              ? `Trade to GDP, World Bank ${p.year}`
+              : "Trade to GDP",
+          value: pct(p.trade_to_gdp_pct),
+        },
+      ];
     case "viner":
       return [
         { label: "Switch to member", value: p.switch_to_member == null ? "—" : p.switch_to_member ? "Yes" : "No" },
@@ -312,7 +343,11 @@ export function TPCLPane({ code }: FunctionPaneProps) {
         <PaneHeader
           code={code}
           title="Trade Policy Calculator"
-          subtitle="Your inputs, your assumptions · no market data is fetched · formulas shown"
+          subtitle={
+            shownMode === "trade_gdp"
+              ? "Your inputs, your assumptions · World Bank trade share on request · formulas shown"
+              : "Your inputs, your assumptions · no market data is fetched · formulas shown"
+          }
           trailing={
             <FunctionControlGroup>
               <LoadStatePill state={state} status={payload?.status ?? null} />
@@ -336,7 +371,7 @@ export function TPCLPane({ code }: FunctionPaneProps) {
               <label className="vsl-field" key={`${mode}-${spec.field}`}>
                 <span>{spec.label}</span>
                 <input
-                  inputMode="decimal"
+                  inputMode={spec.text ? "text" : "decimal"}
                   value={draft[spec.field] ?? ""}
                   onChange={(e) => setField(spec.field, e.target.value)}
                   aria-label={spec.aria ?? spec.label}
@@ -345,7 +380,9 @@ export function TPCLPane({ code }: FunctionPaneProps) {
               </label>
             ))}
             <button type="submit" className="btn">
-              Calculate
+              {shownMode === "trade_gdp" && (draft.country ?? "").trim()
+                ? "Fetch trade share"
+                : "Calculate"}
             </button>
           </form>
           {formError && (
@@ -356,6 +393,11 @@ export function TPCLPane({ code }: FunctionPaneProps) {
           {error && (
             <div className="vsl-notice vsl-notice--warn" role="alert">
               Request failed: {error.message}
+            </div>
+          )}
+          {ok && payload?.reason && (
+            <div className="vsl-notice vsl-notice--warn" role="status">
+              {payload.reason}
             </div>
           )}
           {payload && payload.status !== "ok" && (
@@ -420,11 +462,13 @@ export function TPCLPane({ code }: FunctionPaneProps) {
                               : "—"}
                           </td>
                           <td>
-                            {i.source === "user"
-                              ? "your input"
-                              : i.source === "assumption"
-                                ? "assumption"
-                                : "not set"}
+                            {i.source === "data"
+                              ? `World Bank${i.year != null ? `, ${i.year}` : ""}`
+                              : i.source === "user"
+                                ? "your input"
+                                : i.source === "assumption"
+                                  ? "assumption"
+                                  : "not set"}
                           </td>
                         </tr>
                       ))}
@@ -453,7 +497,14 @@ export function TPCLPane({ code }: FunctionPaneProps) {
           )}
         </PaneBody>
         <PaneFooter>
-          <StatusSection label="source" value="your inputs (no market data)" />
+          <StatusSection
+            label="source"
+            value={
+              shownMode === "trade_gdp" && payload?.source === "data"
+                ? `World Bank NE.TRD.GNFS.ZS, ${payload.year ?? "latest year"}`
+                : "your inputs (no market data)"
+            }
+          />
           <StatusSection
             label="model"
             value={

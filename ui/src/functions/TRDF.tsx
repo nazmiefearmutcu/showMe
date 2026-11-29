@@ -101,7 +101,27 @@ const FLOW_OPTIONS = [
   { value: "imports", label: "Imports" },
 ] as const;
 const FLOW_IDS = FLOW_OPTIONS.map((o) => o.value) as TrdfFlow[];
-const TOP_OPTIONS = [10, 15, 25, 50] as const;
+/** Backend ceiling for "All": every partner the preview reports for the year. */
+const ALL_PARTNERS_TOP_N = 300;
+const TOP_OPTIONS: { value: number; label: string }[] = [
+  { value: 10, label: "10" },
+  { value: 15, label: "15" },
+  { value: 25, label: "25" },
+  { value: 50, label: "50" },
+  { value: ALL_PARTNERS_TOP_N, label: "All" },
+];
+type OrderKey = "partner" | "exports" | "imports" | "total" | "balance" | "share" | "yoy";
+/** Partner table ordering. Each option is also a sortable column header. */
+const ORDER_OPTIONS: { value: OrderKey; label: string; defaultDir: "ascending" | "descending" }[] = [
+  { value: "total", label: "Total", defaultDir: "descending" },
+  { value: "exports", label: "Exports", defaultDir: "descending" },
+  { value: "imports", label: "Imports", defaultDir: "descending" },
+  { value: "balance", label: "Balance", defaultDir: "descending" },
+  { value: "share", label: "Share", defaultDir: "descending" },
+  { value: "yoy", label: "Change vs prior year", defaultDir: "descending" },
+  { value: "partner", label: "Partner name", defaultDir: "ascending" },
+];
+const ORDER_IDS = ORDER_OPTIONS.map((o) => o.value);
 /** Partners drawn on the chord; the rest stay in the table. */
 const CHORD_PARTNERS = 12;
 /** Commodity chapters drawn as bars; the full list stays in the CSV. */
@@ -173,6 +193,55 @@ export function buildChordModel(
   return { labels, codes, matrix };
 }
 
+/** The value a partner row is ordered by; null sorts last whichever way the order runs. */
+export function orderValue(
+  row: TrdfPartner,
+  key: OrderKey,
+  absoluteBalance: boolean,
+): number | string | null {
+  switch (key) {
+    case "partner":
+      return partnerLabel(row).toLocaleLowerCase("en-US");
+    case "exports":
+      return row.exports_usd ?? null;
+    case "imports":
+      return row.imports_usd ?? null;
+    case "total":
+      return row.total_usd ?? null;
+    case "balance":
+      if (row.balance_usd == null) return null;
+      return absoluteBalance ? Math.abs(row.balance_usd) : row.balance_usd;
+    case "share":
+      return row.share ?? null;
+    case "yoy":
+      return row.yoy ?? null;
+  }
+}
+
+/** Stable ordering of partner rows; gaps stay last in both directions. */
+export function orderPartners(
+  rows: TrdfPartner[],
+  key: OrderKey,
+  dir: "ascending" | "descending",
+  absoluteBalance: boolean,
+): TrdfPartner[] {
+  const sign = dir === "ascending" ? 1 : -1;
+  return rows
+    .map((row, index) => ({ row, index, value: orderValue(row, key, absoluteBalance) }))
+    .sort((a, b) => {
+      if (a.value == null || b.value == null) {
+        if (a.value == null && b.value == null) return a.index - b.index;
+        return a.value == null ? 1 : -1;
+      }
+      const cmp =
+        typeof a.value === "string" && typeof b.value === "string"
+          ? a.value.localeCompare(b.value, "en-US")
+          : Number(a.value) - Number(b.value);
+      return cmp * sign || a.index - b.index;
+    })
+    .map((entry) => entry.row);
+}
+
 function csvNumber(value: number | null | undefined): number | string {
   return value == null || !Number.isFinite(value) ? "" : value;
 }
@@ -229,6 +298,13 @@ export function TRDFPane({ code }: FunctionPaneProps) {
   const [commodity, setCommodity] = useState<string>("TOTAL");
   const [commodityDraft, setCommodityDraft] = useState<string>("TOTAL");
   const [topN, setTopN] = useState<number>(15);
+  const [orderBy, setOrderBy] = usePersistentOption<OrderKey>(
+    "showme.trdf.order",
+    ORDER_IDS,
+    "total",
+  );
+  const [orderDir, setOrderDir] = useState<"ascending" | "descending">("descending");
+  const [absoluteBalance, setAbsoluteBalance] = useState(false);
   const [view, setView] = useState<View>("flows");
   const [selectedCode, setSelectedCode] = useState<number | null>(null);
 
@@ -239,7 +315,12 @@ export function TRDFPane({ code }: FunctionPaneProps) {
   const payload: TrdfPayload = data?.data ?? {};
   const status = payload.status ?? "ok";
   const partners = useMemo(() => payload.partners ?? [], [payload.partners]);
+  const orderedPartners = useMemo(
+    () => orderPartners(partners, orderBy, orderDir, absoluteBalance),
+    [partners, orderBy, orderDir, absoluteBalance],
+  );
   const isOk = status === "ok" && partners.length > 0;
+  const showAll = (payload.top_n ?? topN) >= ALL_PARTNERS_TOP_N;
 
   const year = payload.year ?? yearOverride ?? currentYear - 2;
   const reporterLabel = payload.reporter?.iso3 ?? payload.reporter?.name ?? reporter;
@@ -373,8 +454,24 @@ export function TRDFPane({ code }: FunctionPaneProps) {
     "prior_total_usd",
   ];
 
+  function chooseOrder(next: OrderKey) {
+    const option = ORDER_OPTIONS.find((o) => o.value === next);
+    setOrderBy(next);
+    setOrderDir(option?.defaultDir ?? "descending");
+  }
+
+  function handleSort(key: string) {
+    const next = key as OrderKey;
+    if (next === orderBy) {
+      setOrderDir((dir) => (dir === "descending" ? "ascending" : "descending"));
+    } else {
+      chooseOrder(next);
+    }
+  }
+
   function exportCsv() {
-    const rows = partners.map((p) => [
+    // The CSV follows the grid: same order, same rows.
+    const rows = orderedPartners.map((p) => [
       p.partner_code,
       p.partner ?? "",
       p.iso3 ?? "",
@@ -482,18 +579,20 @@ export function TRDFPane({ code }: FunctionPaneProps) {
           <span>{scopeLabel} imports {usdMillions(totals?.imports_usd)} $M</span>
           <span>Balance {usdMillions(totals?.balance_usd)} $M</span>
           <span>
-            Showing top {partners.length} of {payload.partner_count ?? partners.length}{" "}
-            partners
+            {showAll
+              ? `Showing all ${partners.length} partners`
+              : `Showing top ${partners.length} of ${payload.partner_count ?? partners.length} partners`}
           </span>
         </div>
         <DataGrid
           columns={tableColumns}
-          rows={partners}
+          rows={orderedPartners}
           rowKey={(r) => r.partner_code}
           density="compact"
           ariaLabel={`Trade partners of ${reporterLabel} in ${year}`}
-          defaultSortKey="total"
-          defaultSortDir="descending"
+          sortBy={orderBy}
+          sortDir={orderDir}
+          onSort={handleSort}
           onRowClick={(r) =>
             setSelectedCode((prev) => (prev === r.partner_code ? null : r.partner_code))
           }
@@ -651,6 +750,33 @@ export function TRDFPane({ code }: FunctionPaneProps) {
                 </button>
               </form>
               <label style={labelStyle}>
+                <span>ORDER</span>
+                <select
+                  className="input"
+                  value={orderBy}
+                  onChange={(e) => chooseOrder(e.target.value as OrderKey)}
+                  aria-label="Order partners by"
+                >
+                  {ORDER_OPTIONS.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label
+                style={labelStyle}
+                title="Rank by the size of the balance, ignoring its sign"
+              >
+                <input
+                  type="checkbox"
+                  checked={absoluteBalance}
+                  disabled={orderBy !== "balance"}
+                  onChange={(e) => setAbsoluteBalance(e.target.checked)}
+                />
+                <span>Balance by size</span>
+              </label>
+              <label style={labelStyle}>
                 <span>TOP</span>
                 <select
                   className="input"
@@ -658,9 +784,9 @@ export function TRDFPane({ code }: FunctionPaneProps) {
                   onChange={(e) => setTopN(Number(e.target.value))}
                   aria-label="Number of partners"
                 >
-                  {TOP_OPTIONS.map((n) => (
-                    <option key={n} value={n}>
-                      {n}
+                  {TOP_OPTIONS.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
                     </option>
                   ))}
                 </select>

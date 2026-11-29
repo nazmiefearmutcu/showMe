@@ -89,6 +89,9 @@ def _vessel_public(row: dict[str, Any], now: datetime) -> dict[str, Any]:
         "ship_type": row.get("ship_type"),
         "last_ais_utc": row.get("ts"),
         "age_min": age_min,
+        # When the static message (name, IMO, destination) was last stored, and how old that is.
+        "static_updated": row.get("updated"),
+        "static_age_min": _age_min(row.get("updated"), now),
     }
 
 

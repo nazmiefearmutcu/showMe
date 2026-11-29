@@ -8,8 +8,10 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+import pandas as pd
 import pytest
 
+from showme.engine.data_sources.macro.worldbank_adapter import WorldBankAdapter
 from showme.engine.data_sources.trade import gta
 from showme.engine.functions.trade.gtai import GTAIFunction
 from showme.engine.functions.trade.tpcl import TPCLFunction
@@ -188,3 +190,85 @@ def test_every_gtai_seed_input_is_read_by_the_handler():
     src = Path(module.__file__).read_text(encoding="utf-8")
     unread = [spec.name for spec in gtai_seed.gtai.inputs if f'"{spec.name}"' not in src]
     assert unread == []
+
+
+# TPCL trade-to-GDP from the World Bank ------------------------------------------------------
+
+def _wb_frame(values: dict[int, float]) -> pd.DataFrame:
+    return pd.DataFrame({"value": list(values.values())}, index=list(values.keys()))
+
+
+def _stub_wb(monkeypatch: pytest.MonkeyPatch, answer, calls: list[tuple[str, str]] | None = None):
+    async def fake_indicator(self, country, indicator, **_kwargs):
+        if calls is not None:
+            calls.append((country, indicator))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(WorldBankAdapter, "indicator", fake_indicator)
+
+
+def test_trade_gdp_with_a_country_fetches_the_latest_world_bank_value(monkeypatch: pytest.MonkeyPatch):
+    calls: list[tuple[str, str]] = []
+    _stub_wb(monkeypatch, _wb_frame({2021: 50.1, 2022: 52.0, 2023: 55.3}), calls)
+    res = _run(TPCLFunction().execute(mode="trade_gdp", country="usa"))
+    assert calls == [("USA", "NE.TRD.GNFS.ZS")]
+    assert res.data["status"] == "ok"
+    assert res.data["trade_to_gdp_pct"] == 55.3
+    assert res.data["source"] == "data"
+    assert res.data["year"] == 2023
+    assert res.data["inputs"][0]["source"] == "data"
+    assert res.data["inputs"][0]["year"] == 2023
+    assert res.metadata["live"] is True
+    assert res.sources == ["worldbank:NE.TRD.GNFS.ZS"]
+
+
+def test_trade_gdp_fetch_failure_names_the_reason_and_keeps_the_typed_fallback(monkeypatch: pytest.MonkeyPatch):
+    _stub_wb(monkeypatch, RuntimeError("boom"))
+    res = _run(TPCLFunction().execute(mode="trade_gdp", country="USA", trade_usd=600.0, gdp_usd=1000.0))
+    assert "did not answer" in res.data["reason"]
+    assert res.data["trade_to_gdp_pct"] == 60.0
+    assert res.data["source"] == "user"
+    assert res.data["status"] == "ok"
+    assert res.metadata["live"] is False
+
+
+def test_trade_gdp_fetch_failure_without_typed_inputs_is_null_not_zero(monkeypatch: pytest.MonkeyPatch):
+    _stub_wb(monkeypatch, RuntimeError("down"))
+    res = _run(TPCLFunction().execute(mode="trade_gdp", country="DEU"))
+    assert res.data["status"] == "provider_unavailable"
+    assert res.data["trade_to_gdp_pct"] is None
+    assert res.data["source"] is None
+    assert "did not answer" in res.data["reason"]
+
+
+def test_trade_gdp_with_no_series_value_says_so_and_is_null(monkeypatch: pytest.MonkeyPatch):
+    _stub_wb(monkeypatch, pd.DataFrame())
+    res = _run(TPCLFunction().execute(mode="trade_gdp", country="ATA"))
+    assert res.data["trade_to_gdp_pct"] is None
+    assert "has no NE.TRD.GNFS.ZS value for ATA" in res.data["reason"]
+
+
+def test_trade_gdp_rejects_a_malformed_country_without_a_network_call(monkeypatch: pytest.MonkeyPatch):
+    calls: list[tuple[str, str]] = []
+    _stub_wb(monkeypatch, _wb_frame({2023: 1.0}), calls)
+    res = _run(TPCLFunction().execute(mode="trade_gdp", country="United States"))
+    assert res.data["status"] == "input_error"
+    assert calls == []
+
+
+def test_trade_gdp_without_a_country_keeps_the_user_path_and_makes_no_call(monkeypatch: pytest.MonkeyPatch):
+    calls: list[tuple[str, str]] = []
+    _stub_wb(monkeypatch, _wb_frame({2023: 1.0}), calls)
+    res = _run(TPCLFunction().execute(mode="trade_gdp", trade_usd=600.0, gdp_usd=1000.0))
+    assert calls == []
+    assert res.data["trade_to_gdp_pct"] == 60.0
+    assert res.metadata["live"] is False
+
+
+def test_tpcl_country_input_is_declared_and_read():
+    from showme.manifest.seeds import tpcl_seed
+
+    names = [spec.name for spec in tpcl_seed.tpcl.inputs]
+    assert "country" in names

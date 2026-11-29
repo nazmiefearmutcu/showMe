@@ -32,6 +32,9 @@ export interface VslVessel {
   ship_type: number | null;
   last_ais_utc: string | null;
   age_min: number | null;
+  /** UTC stamp of the stored static message (name, IMO, destination); null when unknown. */
+  static_updated?: string | null;
+  static_age_min?: number | null;
 }
 
 export type SpeedBand = "anchored" | "slow" | "cruise" | "fast" | "unknown";

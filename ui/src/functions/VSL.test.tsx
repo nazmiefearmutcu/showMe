@@ -166,3 +166,49 @@ describe("VSLPane", () => {
     expect(screen.queryByRole("button", { name: /refresh/i })).toBeNull();
   });
 });
+
+describe("VSL selected vessel static data", () => {
+  const vessel = {
+    mmsi: 211000001,
+    imo: 9321483,
+    name: "EXAMPLE TANKER",
+    lat: 51.9,
+    lon: 4.1,
+    sog: 10,
+    cog: null,
+    heading: null,
+    speed_band: "cruise",
+    moving: true,
+    destination: "ROTTERDAM",
+    ship_type: 80,
+    last_ais_utc: "2026-11-29T11:58:00Z",
+    age_min: 2,
+    static_updated: "2026-11-29T11:30:00Z",
+    static_age_min: 30,
+  };
+
+  it("shows how long ago the static data of the selected vessel was cached", () => {
+    setPayload({
+      status: "ok",
+      vessels: [vessel],
+      kpis: { loaded: 1, in_region: null, moving: 1, moving_known: 1, avg_speed_kn: 10 },
+      sources: [{ id: "local_store", status: "ok" }],
+    } as unknown as VslPayload);
+    render(<VSLPane code="VSL" />);
+    fireEvent.click(screen.getByText("EXAMPLE TANKER"));
+    const detail = screen.getByLabelText("Selected vessel");
+    expect(detail.textContent).toContain("Static data cached 30 min ago");
+  });
+
+  it("shows a dash rather than a guess when the static time is unknown", () => {
+    setPayload({
+      status: "ok",
+      vessels: [{ ...vessel, static_updated: null, static_age_min: null }],
+      kpis: { loaded: 1, in_region: null, moving: 1, moving_known: 1, avg_speed_kn: 10 },
+      sources: [{ id: "local_store", status: "ok" }],
+    } as unknown as VslPayload);
+    render(<VSLPane code="VSL" />);
+    fireEvent.click(screen.getByText("EXAMPLE TANKER"));
+    expect(screen.getByLabelText("Selected vessel").textContent).toContain("Static data cached —");
+  });
+});

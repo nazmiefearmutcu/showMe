@@ -24,6 +24,9 @@ from showme.engine.functions.calendar._common import parse_int
 SOURCE_LABEL = "UN Comtrade public preview (keyless)"
 SOURCE_ID = "un_comtrade:preview"
 DEFAULT_REPORTER = "USA"
+DEFAULT_TOP_N = 15
+# TOP "All" in the pane sends this ceiling: every partner the preview reports for the year (partner_count says how many).
+ALL_PARTNERS_TOP_N = 300
 MIN_YEAR = 1988
 WORLD_CODE = 0
 FLOW_CODES = {"exports": "X", "imports": "M", "both": "X,M"}
@@ -246,7 +249,7 @@ class TRDFFunction(BaseFunction):
         ceiling = now.year
         flow_text = str(params.get("flow") or "both").strip().lower()
         flow = {"x": "exports", "m": "imports", "xm": "both", "mx": "both"}.get(flow_text, flow_text)
-        top_n = parse_int(params.get("top_n"), default=15, floor=1, ceiling=50)
+        top_n = parse_int(params.get("top_n"), default=DEFAULT_TOP_N, floor=1, ceiling=ALL_PARTNERS_TOP_N)
         year, year_error = _parse_year(params.get("year"), ceiling)
         commodity, commodity_error = _parse_commodity(params.get("commodity"))
         reporter_token = str(params.get("reporter") or DEFAULT_REPORTER)
