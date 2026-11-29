@@ -17,7 +17,7 @@
  * shown. CDS is reported as unavailable; the SRSK risk score is a separate,
  * computed view and is not presented as CDS.
  */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   DataGrid,
   type DataGridColumn,
@@ -78,7 +78,9 @@ interface SovHistory {
 }
 
 interface SovData {
-  status?: "ok" | "partial" | "provider_unavailable" | "not_requested";
+  status?: "ok" | "partial" | "provider_unavailable" | "not_requested" | "loading";
+  /** Set while the backend cache is still filling: ask again after this many seconds. */
+  retry_after_s?: number | null;
   reason?: string | null;
   source?: string;
   as_of?: string | null;
@@ -126,6 +128,7 @@ const BENCHMARKS: readonly Benchmark[] = ["DEU", "USA", "JPN", "CHN"];
 
 const STATUS_TITLE: Record<string, string> = {
   provider_unavailable: "Yields unavailable",
+  loading: "Loading yields",
   partial: "Partial yields",
   not_requested: "Live data off",
 };
@@ -158,6 +161,18 @@ export function SOVRPane({ code }: FunctionPaneProps) {
 
   const main = useFunction<SovData>({ code });
   const payload = main.data?.data;
+  // A cold FRED cache answers "loading" while the downloads finish; ask again
+  // soon instead of waiting for the hourly refresh (visible tab only).
+  const retryAfter = payload?.status === "loading" ? (payload.retry_after_s ?? 15) : null;
+  const refetchRef = useRef(main.refetch);
+  refetchRef.current = main.refetch;
+  useEffect(() => {
+    if (retryAfter == null) return;
+    const id = window.setTimeout(() => {
+      if (document.visibilityState === "visible") refetchRef.current();
+    }, retryAfter * 1000);
+    return () => window.clearTimeout(id);
+  }, [retryAfter, payload]);
   const isOk =
     main.state === "ok" && (payload?.status === "ok" || payload?.status === "partial");
   const countries = useMemo(() => payload?.countries ?? [], [payload]);

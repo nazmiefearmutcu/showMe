@@ -150,7 +150,7 @@ async def _ckan(params: dict[str, Any]) -> tuple[dict[str, Any], list[str], bool
     if portal is None:
         return _envelope(status="input_error", reason=error, source="CKAN", as_of=None, source_key="ckan",
                          view=None), [error or ""], False
-    label = f"CKAN · {portal['label']}"
+    label = f"{'Catalog' if portal.get('flavor') == 'datagov_catalog' else 'CKAN'} · {portal['label']}"
     view = str(params.get("view") or "datasets").strip().lower()
     if view not in ("datasets", "organizations"):
         msg = f"View must be datasets or organizations, got '{view}'."
@@ -197,8 +197,10 @@ async def _ckan(params: dict[str, Any]) -> tuple[dict[str, Any], list[str], bool
         return _envelope(status="provider_unavailable", reason=reason, source=label, as_of=None,
                          source_key="ckan", view=view, query=query), [reason], False
     datasets = [_dataset_row(pkg, portal) for pkg in (result.get("results") or []) if isinstance(pkg, dict)]
-    # The data.gov catalog pages with a cursor and reports no total.
-    count = result.get("count") if isinstance(result.get("count"), int) else len(datasets)
+    # The data.gov catalog pages with a cursor and reports no total: count stays None.
+    count = result.get("count") if isinstance(result.get("count"), int) else (
+        None if portal.get("flavor") == "datagov_catalog" else len(datasets)
+    )
     if not datasets:
         reason = f"No datasets match '{query}' on {portal['label']}." if query else f"{portal['label']} returned no datasets."
         return _envelope(status="no_data", reason=reason, source=label, as_of=_iso_now(), source_key="ckan",

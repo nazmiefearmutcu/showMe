@@ -114,7 +114,7 @@ interface GovData {
   fetched_at?: string | null;
   source_mode?: string;
   view?: string | null;
-  count?: number;
+  count?: number | null;
   datasets?: GovDataset[];
   organizations?: GovOrganization[];
   preview?: GovPreview | null;
@@ -506,8 +506,9 @@ function CkanView({
       >
         <div className="u-grid-gap-14">
           <p className="u-text-mute" style={noteStyle} role="status">
-            {payload?.count ?? datasets.length} datasets match on{" "}
-            {payload?.source?.replace(/^CKAN · /, "")} · showing {datasets.length}
+            {payload?.count != null
+              ? `${payload.count} datasets match on ${payload?.source?.replace(/^(CKAN|Catalog) · /, "") ?? ""} · showing ${datasets.length}`
+              : `Top ${datasets.length} matches on ${payload?.source?.replace(/^(CKAN|Catalog) · /, "") ?? ""} (the catalog does not report a total)`}
           </p>
           <DataGrid<GovDataset>
             columns={datasetColumns}

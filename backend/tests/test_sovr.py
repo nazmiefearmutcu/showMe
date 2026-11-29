@@ -258,3 +258,31 @@ def test_sovr_answers_within_budget_and_names_late_sources(monkeypatch):
     assert rows["DEU"]["yield_10y_pct"] == 2.6
     assert rows["ITA"]["yield_10y_pct"] is None
     assert "no answer within" in (rows["ITA"]["yield_gap_reason"] or "")
+
+
+def test_sovr_cold_cache_is_loading_with_a_retry_hint(monkeypatch):
+    import asyncio as _asyncio
+
+    import showme.engine.functions.macro.sovr as sovr_mod
+
+    monkeypatch.setattr(sovr_mod, "SOURCE_BUDGET_S", 0.2)
+
+    async def slow_series(series_id, lookback_days):
+        await _asyncio.sleep(3)
+        return [("2026-11-01", 4.0)], None
+
+    async def no_ecb(months):
+        return None, "ECB skipped in test"
+
+    async def no_ratings():
+        return None, "ratings skipped in test"
+
+    monkeypatch.setattr(sovr_mod.sov, "fetch_fred_series", slow_series)
+    monkeypatch.setattr(sovr_mod.sov, "fetch_ecb_aaa_10y", no_ecb)
+    monkeypatch.setattr(sovr_mod.sov, "fetch_ratings_page", no_ratings)
+
+    res = _asyncio.run(sovr_mod.SOVRFunction().execute(countries="DEU,ITA"))
+    assert res.data["status"] == "loading"
+    assert res.data["retry_after_s"] == sovr_mod.RETRY_AFTER_S
+    assert res.metadata["data_mode"] == "unavailable"
+    assert "still loading" in res.data["reason"]

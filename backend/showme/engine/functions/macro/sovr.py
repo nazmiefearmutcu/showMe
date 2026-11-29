@@ -80,6 +80,8 @@ def _normalise_countries(raw: Any) -> tuple[list[str], list[str]]:
 # within this budget; late fetches keep running and fill the 15-minute FRED
 # cache for the next refresh instead of being thrown away.
 SOURCE_BUDGET_S = 11.0
+# How soon the pane should ask again when some sources were still loading.
+RETRY_AFTER_S = 15
 
 
 class _Late(Exception):
@@ -240,7 +242,16 @@ class SOVRFunction(BaseFunction):
 
         with_yield = [r for r in rows if r["yield_10y_pct"] is not None]
         first_error = next((r["yield_gap_reason"] for r in rows if r["yield_gap_reason"]), None)
-        if not with_yield:
+        any_late = any(isinstance(res, _Late) for res in results)
+        if not with_yield and any_late:
+            # Cold FRED cache: the fetches are still running and fill the cache;
+            # the pane asks again shortly instead of waiting for the hourly refresh.
+            status = "loading"
+            reason = (
+                "FRED's keyless download is slow on a cold start; the yields are still loading "
+                f"and are shown on the next refresh (about {RETRY_AFTER_S} s)."
+            )
+        elif not with_yield:
             status = "provider_unavailable"
             reason = f"No 10Y yield could be read for the selected countries ({first_error or 'provider gave no data'})."
         elif len(with_yield) < len(rows):
@@ -329,7 +340,11 @@ class SOVRFunction(BaseFunction):
             "reason": reason,
             "source": SOURCE_LABEL,
             "source_key": "sovereign_monitor",
-            "source_mode": "live_official" if status in ("ok", "partial") else status,
+            "source_mode": (
+                "live_official" if status in ("ok", "partial") else "unavailable" if status == "loading" else status
+            ),
+            # Set while a cold cache is still filling: the pane asks again after this many seconds.
+            "retry_after_s": RETRY_AFTER_S if status == "loading" else None,
             "as_of": as_of if status in ("ok", "partial") else None,
             "fetched_at": now.isoformat(),
             "countries": countries,
