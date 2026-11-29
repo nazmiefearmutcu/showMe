@@ -212,8 +212,69 @@ def build_key_stats(raw: dict[str, Any], *, as_of: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Short interest
 # ---------------------------------------------------------------------------
-def build_short_interest(raw: dict[str, Any], *, as_of: str) -> dict[str, Any]:
-    """Short interest from provider fields. Explicitly unavailable when absent."""
+SHORT_INTEREST_STALE_DAYS = 45
+FINRA_SHORT_SOURCE = "FINRA consolidated short interest"
+
+
+def _age_in_days(settlement: str | None, as_of: str) -> int | None:
+    if not settlement:
+        return None
+    try:
+        return (datetime.fromisoformat(as_of[:10]).date() - datetime.fromisoformat(settlement[:10]).date()).days
+    except ValueError:
+        return None
+
+
+def _finra_short_interest(raw: dict[str, Any], finra: dict[str, Any], *, as_of: str) -> dict[str, Any]:
+    """Short interest from the FINRA settlement file, dated by its settlement date."""
+    settlement = str(finra["settlement_date"])
+    shares = _num(finra.get("shares_short"))
+    shares = shares if shares is not None and shares >= 0 else None
+    float_shares = _positive_num(raw.get("floatShares"))
+    pct: float | None = None
+    pct_note: str | None = None
+    if shares is None:
+        pct_note = "FINRA returned no shares-short value for this symbol."
+    elif float_shares is None:
+        pct_note = "Float not reported by the market-data provider; percent of float is not computed."
+    elif shares / float_shares > 1.0:
+        pct_note = "Shares short exceed the reported float; percent of float is not computed (float data may be stale)."
+    else:
+        pct = shares / float_shares
+    published = _positive_num(finra.get("days_to_cover_published"))
+    adv = _positive_num(finra.get("average_daily_volume"))
+    days_to_cover: float | None = None
+    dtc_basis: str | None = None
+    if published is not None:
+        days_to_cover, dtc_basis = published, "FINRA published days to cover"
+    elif shares is not None and adv is not None:
+        days_to_cover, dtc_basis = shares / adv, "computed: FINRA shares short / FINRA average daily volume"
+    age = _age_in_days(settlement, as_of)
+    prior = _num(finra.get("shares_short_prior"))
+    return {
+        "status": "ok",
+        "source": FINRA_SHORT_SOURCE,
+        "source_url": finra.get("source_url"),
+        "as_of": as_of,
+        "settlement_date": settlement,
+        "settlement_date_note": None,
+        "age_days": age,
+        "is_stale": age is not None and age > SHORT_INTEREST_STALE_DAYS,
+        "stale_after_days": SHORT_INTEREST_STALE_DAYS,
+        "short_percent_of_float": pct,
+        "short_percent_note": pct_note,
+        "percent_of_float_basis": "FINRA shares short / floatShares from the market-data provider" if pct is not None else None,
+        "float_shares": float_shares,
+        "shares_short": shares,
+        "shares_short_prior_month": prior if prior is not None and prior >= 0 else None,
+        "shares_short_prior_note": "Shares short at the previous FINRA settlement date.",
+        "days_to_cover": days_to_cover,
+        "days_to_cover_basis": dtc_basis,
+    }
+
+
+def _provider_short_interest(raw: dict[str, Any], *, as_of: str) -> dict[str, Any]:
+    """Fallback from the market-data provider. Values without a settlement date are withheld."""
     pct = _num(raw.get("shortPercentOfFloat"))
     shares_short = _positive_num(raw.get("sharesShort"))
     if pct is None and shares_short is None:
@@ -223,8 +284,17 @@ def build_short_interest(raw: dict[str, Any], *, as_of: str) -> dict[str, Any]:
             "source": "yfinance",
             "as_of": as_of,
         }
-    prior = _positive_num(raw.get("sharesShortPriorMonth"))
     settlement = _epoch_to_date(raw.get("dateShortInterest"))
+    if settlement is None:
+        return {
+            "status": "unavailable",
+            "reason": ("The market-data provider returned short-interest values without a settlement date. "
+                       "They are withheld because a value that cannot be dated is not shown."),
+            "source": "yfinance",
+            "as_of": as_of,
+            "settlement_date": None,
+        }
+    prior = _positive_num(raw.get("sharesShortPriorMonth"))
     ratio_days = _positive_num(raw.get("shortRatio"))
     avg_volume = _positive_num(raw.get("averageVolume"))
     days_to_cover: float | None = None
@@ -233,18 +303,47 @@ def build_short_interest(raw: dict[str, Any], *, as_of: str) -> dict[str, Any]:
         days_to_cover, dtc_basis = ratio_days, "provider"
     elif shares_short is not None and avg_volume is not None:
         days_to_cover, dtc_basis = shares_short / avg_volume, "computed: shares short / average volume"
+    age = _age_in_days(settlement, as_of)
     return {
         "status": "ok",
-        "source": "yfinance",
+        "source": "yfinance (fallback)",
         "as_of": as_of,
         "settlement_date": settlement,
-        "settlement_date_note": None if settlement else "Settlement date not reported by the provider.",
+        "settlement_date_note": None,
+        "age_days": age,
+        "is_stale": age is not None and age > SHORT_INTEREST_STALE_DAYS,
+        "stale_after_days": SHORT_INTEREST_STALE_DAYS,
         "short_percent_of_float": pct if pct is not None and pct >= 0 else None,
+        "short_percent_note": None,
+        "percent_of_float_basis": "provider-reported percent of float",
         "shares_short": shares_short,
         "shares_short_prior_month": prior,
         "days_to_cover": days_to_cover,
         "days_to_cover_basis": dtc_basis,
     }
+
+
+def build_short_interest(
+    raw: dict[str, Any], *, as_of: str, finra: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Short interest, dated by its settlement date.
+
+    FINRA's consolidated settlement file is the primary source when it lists the
+    symbol. Otherwise the market-data provider is used as a labelled fallback, and
+    only when that fallback carries a settlement date. ``finra`` is the lookup result
+    from ``FINRAShortInterest.short_interest_for`` (or None when not attempted).
+    """
+    if finra is not None and finra.get("status") == "ok":
+        return _finra_short_interest(raw, finra, as_of=as_of)
+    block = _provider_short_interest(raw, as_of=as_of)
+    if finra is not None:
+        block["primary_source"] = {
+            "source": FINRA_SHORT_SOURCE,
+            "status": finra.get("status"),
+            "reason": finra.get("reason"),
+            "settlement_date": finra.get("settlement_date"),
+        }
+    return block
 
 
 # ---------------------------------------------------------------------------

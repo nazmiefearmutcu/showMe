@@ -20,6 +20,8 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 
+from showme.analytical import deal_parser as dp
+from showme.analytical import deal_store as store_mod
 from showme.analytical import mna as m
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import AssetClass, Instrument
@@ -39,7 +41,7 @@ _METHODOLOGY = (
     "cash sweep, IRR/MOIC), accretion/dilution with breakeven synergies, exchange ratios and "
     "collars, synergy NPV, offer premium against reference prices, a football-field range "
     "summary and a seeded Monte Carlo simulation. Deal scanning reads SEC EDGAR full-text "
-    "search hits; fields not stated in the hit snippet are returned as null."
+    "search hits; the matched filing document is read and its merger terms are extracted only where the text states them (other fields are null). The deal store keeps the scanned deals and medians are computed from it."
 )
 
 
@@ -62,27 +64,78 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+_INDUSTRY_BASIS = "SIC description of the filing's EDGAR filer (the filer may be the acquirer)"
+_BODY_CONCURRENCY = 3
+_BODY_TIMEOUT_S = 15.0
+_SCAN_BUDGET_S = 45.0
+_SIC_TIMEOUT_S = 6.0
+_SIC_BUDGET_S = 20.0
+UNCLASSIFIED = store_mod.UNCLASSIFIED
+
+_SCAN_FIELD_DICTIONARY = {
+    "field_status": "parsed (the document states the term), not_stated (the document does not state it), or not_fetched (the document was not read: reader missing, timed out or errored; see fetch_status).",
+    "offer_premium": "Premium stated in the filing text as a decimal fraction (0.32 = 32%). Null unless stated; never computed from prices.",
+    "fields": "Per-field extraction: value, status, source_url of the document it came from, and a short quote of the stated sentence.",
+    "premium_median": "Median of stated premiums across all deals in the local deal store (not just this scan).",
+    "industry_medians": "Deals grouped by filer SIC description, with premium median and consideration mix.",
+    "consideration_mix": "Count of stored deals by consideration type: cash, stock, mixed, or not_stated.",
+}
+
+
+def _apply_terms(row: dict[str, Any]) -> None:
+    """Copy parsed terms onto the row's headline columns and set its overall field status."""
+    fields = row.get("fields")
+    row["target"] = _field_value(fields, "target")
+    row["acquirer"] = _field_value(fields, "acquirer")
+    row["offer_premium"] = _field_value(fields, "premium")
+    row["field_status"] = dp.field_summary(fields) if fields else "not_fetched"
+
+
+def median_or_none(values: list[float]) -> float | None:
+    return store_mod.median(values)
+
+
 def _deal_row(hit: dict[str, Any]) -> dict[str, Any]:
     snippet = str(hit.get("snippet") or "")
     items = sorted({f"Item {g}" for g in _ITEM_RE.findall(snippet)})
     return {
         "company": hit.get("company"),
         "symbol": hit.get("symbol"),
+        "cik": hit.get("cik"),
         "form": hit.get("form"),
+        "file_type": hit.get("file_type"),
+        "document": hit.get("document"),
+        "document_url": hit.get("document_url"),
         "filing_date": hit.get("filing_date"),
         "url": hit.get("url"),
         "accession": hit.get("accession"),
         "snippet": snippet or None,
         "items_in_snippet": items,
         "merger_language_in_snippet": bool(_MERGER_RE.search(snippet)),
-        # Terms are read from the filing body, which this scan does not open.
-        # They are reported as null with an explicit status instead of a guess.
+        # Terms are read from the matched filing document (see _read_terms). Until a
+        # document is read they are null; a term the text does not state stays null.
         "target": None,
         "acquirer": None,
         "deal_value": None,
         "offer_premium": None,
-        "field_status": "not_in_snippet",
+        "fields": None,
+        "fetch_status": "not_requested",
+        "industry": None,
+        "field_status": "not_fetched",
     }
+
+
+def _field_value(fields: dict[str, Any] | None, name: str) -> Any:
+    field = (fields or {}).get(name) or {}
+    return field.get("value") if field.get("status") == "parsed" else None
+
+
+def _truthy(value: Any, default: bool) -> bool:
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
 
 
 @FunctionRegistry.register
@@ -173,13 +226,15 @@ class MNAFunction(BaseFunction):
         forms = [str(f).strip() for f in (forms_raw if isinstance(forms_raw, list) else str(forms_raw).split(",")) if str(f).strip()]
         date_from = params.get("date_from") or payload.get("date_from") or None
         date_to = params.get("date_to") or payload.get("date_to") or None
+        fetch_terms = _truthy(params.get("fetch_terms", payload.get("fetch_terms")), True)
         try:
             limit = max(1, min(int(params.get("limit") or payload.get("limit") or 50), 100))
         except (TypeError, ValueError):
             return self._error("deal_scan", instrument, "'limit' must be an integer.")
         sec = getattr(self.deps, "sec_efts", None)
         base = {"analysis": "deal_scan", "query": query, "forms": forms, "date_from": date_from,
-                "date_to": date_to, "as_of": _now(), "methodology": _METHODOLOGY}
+                "date_to": date_to, "as_of": _now(), "methodology": _METHODOLOGY,
+                "field_dictionary": _SCAN_FIELD_DICTIONARY}
         if sec is None:
             return FunctionResult(code=self.code, instrument=instrument, sources=["no_live_source"],
                                   data={**base, "status": "provider_unavailable", "rows": [], "total_hits": None,
@@ -193,10 +248,35 @@ class MNAFunction(BaseFunction):
                                   data={**base, "status": "provider_unavailable", "rows": [], "total_hits": None,
                                         "reason": f"sec_efts raised: {str(exc) or type(exc).__name__}"},
                                   metadata={"data_mode": "provider_unavailable"})
-        rows = [_deal_row(h) for h in _normalise_hits(hits, None)][:limit]
-        counts: dict[str, int] = {}
+        raw_hits = [h for h in (hits or []) if isinstance(h, dict)][:limit]
+        rows: list[dict[str, Any]] = []
+        for hit in raw_hits:
+            normal = _normalise_hits([hit], None)
+            if not normal:
+                continue
+            merged = {**normal[0], "document": hit.get("document"), "document_url": hit.get("document_url"),
+                      "file_type": hit.get("file_type")}
+            rows.append(_deal_row(merged))
+        await self._read_terms(rows, fetch_terms)
+        industries = await self._industries(rows)
+        for row in rows:
+            row["industry"] = industries.get(str(row.get("cik") or ""), (UNCLASSIFIED, "no CIK on the hit"))[0]
+            _apply_terms(row)
+
+        store_block, premium_summary = self._update_store(rows, as_of=base["as_of"])
+        scan_premiums = [r["offer_premium"] for r in rows if isinstance(r.get("offer_premium"), (int, float))]
+        counts = {"parsed": 0, "not_stated": 0, "not_fetched": 0}
         for r in rows:
-            counts[str(r["form"])] = counts.get(str(r["form"]), 0) + 1
+            counts[r["field_status"] if r["field_status"] in counts else "not_fetched"] += 1
+        counts_by_form: dict[str, int] = {}
+        for r in rows:
+            counts_by_form[str(r["form"])] = counts_by_form.get(str(r["form"]), 0) + 1
+        store_premium = premium_summary["premium"]
+        premium_status = (
+            f"median of {store_premium['n']} stated premiums in the deal store ({premium_summary['deal_count']} deals)"
+            if store_premium["median"] is not None
+            else "not_computed: no stored deal states a premium yet"
+        )
         return FunctionResult(
             code=self.code,
             instrument=instrument,
@@ -205,15 +285,136 @@ class MNAFunction(BaseFunction):
                 "status": "ok" if rows else "empty",
                 "rows": rows,
                 "returned": len(rows),
-                "count_by_form": counts,
+                "total_hits": getattr(hits, "total", None),
+                "count_by_form": counts_by_form,
                 "item_1_01_or_2_01_hits": sum(1 for r in rows if r["items_in_snippet"]),
-                "premium_median": None,
-                "premium_median_status": "not_computed: premiums need filing bodies, which this scan does not open",
+                "terms": {
+                    "fetch_requested": fetch_terms,
+                    "parsed_rows": counts["parsed"],
+                    "not_stated_rows": counts["not_stated"],
+                    "not_fetched_rows": counts["not_fetched"],
+                    "scan_premium_median": median_or_none(scan_premiums),
+                },
+                "premium_median": store_premium["median"],
+                "premium_median_status": premium_status,
+                "premium_basis": "premium stated in filing text, across the deal store",
+                "consideration_mix": premium_summary["consideration_mix"],
+                "industry_medians": premium_summary["by_industry"],
+                "store": store_block,
+                "industry_basis": _INDUSTRY_BASIS,
             },
-            sources=["sec_efts"],
+            sources=["sec_efts", "sec_filing_bodies"] if fetch_terms else ["sec_efts"],
             metadata={"query": query, "forms": forms, "count": len(rows), "live": True,
                       "data_mode": "live_official"},
         )
+
+    async def _read_terms(self, rows: list[dict[str, Any]], enabled: bool) -> None:
+        """Read each matched document and extract its terms. Failures stay on the row."""
+        if not enabled:
+            for row in rows:
+                row["fetch_status"] = "not_requested"
+            return
+        bodies = getattr(self.deps, "sec_filing_bodies", None)
+        if bodies is None:
+            for row in rows:
+                row["fetch_status"] = "not_fetched: the SEC filing-body reader is not configured"
+            return
+        sem = asyncio.Semaphore(_BODY_CONCURRENCY)
+
+        async def one(row: dict[str, Any]) -> None:
+            url = row.get("document_url")
+            if not url:
+                row["fetch_status"] = "not_fetched: EDGAR did not name a document for this hit"
+                return
+            try:
+                async with sem:
+                    doc = await asyncio.wait_for(bodies.document(url), timeout=_BODY_TIMEOUT_S)
+            except Exception as exc:  # one document failing never fails the scan
+                row["fetch_status"] = f"error: {str(exc) or type(exc).__name__}"
+                return
+            label = str(row.get("file_type") or row.get("form") or "document")
+            row["fields"] = dp.parse_deal_document(str(doc.get("text") or ""), url=url, label=label)
+            row["fetch_status"] = "truncated" if doc.get("truncated") else "fetched"
+
+        for row in rows:
+            row["fetch_status"] = "pending"
+        try:
+            await asyncio.wait_for(asyncio.gather(*(one(r) for r in rows)), timeout=_SCAN_BUDGET_S)
+        except asyncio.TimeoutError:
+            pass
+        for row in rows:
+            if row["fetch_status"] == "pending":
+                row["fetch_status"] = "not_fetched: scan time budget used up before this document"
+
+    async def _industries(self, rows: list[dict[str, Any]]) -> dict[str, tuple[str, str]]:
+        """SIC description of each filer CIK that produced parsed terms. Unknown stays unclassified."""
+        sec = getattr(self.deps, "sec_edgar", None)
+        ciks = sorted({str(r.get("cik")) for r in rows if r.get("fields") and r.get("cik")})
+        if sec is None:
+            return {cik: (store_mod.UNCLASSIFIED, "EDGAR submissions adapter is not configured") for cik in ciks}
+        out: dict[str, tuple[str, str]] = {}
+        sem = asyncio.Semaphore(_BODY_CONCURRENCY)
+
+        async def one(cik: str) -> None:
+            try:
+                async with sem:
+                    body = await asyncio.wait_for(sec.submissions(cik), timeout=_SIC_TIMEOUT_S)
+                desc = str((body or {}).get("sicDescription") or "").strip()
+                out[cik] = (desc or store_mod.UNCLASSIFIED, _INDUSTRY_BASIS if desc else "EDGAR gave no SIC code")
+            except Exception as exc:
+                out[cik] = (store_mod.UNCLASSIFIED, f"EDGAR submissions did not answer: {str(exc) or type(exc).__name__}")
+
+        # Filer lookups run in parallel under one budget, so a slow EDGAR cannot stall the scan.
+        try:
+            await asyncio.wait_for(asyncio.gather(*(one(c) for c in ciks)), timeout=_SIC_BUDGET_S)
+        except asyncio.TimeoutError:
+            pass
+        for cik in ciks:
+            out.setdefault(cik, (store_mod.UNCLASSIFIED, "EDGAR submissions did not answer within the scan budget"))
+        return out
+
+    def _update_store(self, rows: list[dict[str, Any]], *, as_of: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Write scanned deals to the local store and return its block and summary."""
+        path = store_mod.store_path()
+        store = store_mod.load_store(path)
+        block: dict[str, Any] = {"path": "state/mna/deal_store.json", "updated": None}
+        if store.get("load_error"):
+            # A file that could not be read is never overwritten: the scan reports the problem instead.
+            block["load_error"] = store["load_error"]
+            block["write_skipped"] = "the existing deal store was left unchanged"
+            summary = store_mod.summarise(store.get("deals", {}).values())
+            block["deal_count"] = summary["deal_count"]
+            return block, summary
+        changed = False
+        for row in rows:
+            if not row.get("fields"):
+                continue
+            target = _field_value(row["fields"], "target")
+            if not (target or row.get("accession")):
+                continue  # nothing to key the deal on; never merge unrelated documents
+            industry, basis = row.get("industry") or store_mod.UNCLASSIFIED, _INDUSTRY_BASIS
+            store_mod.upsert_deal(
+                store,
+                target=target,
+                accession=row.get("accession"),
+                fields=row["fields"],
+                filing={"accession": row.get("accession"), "form": row.get("form"),
+                        "file_type": row.get("file_type"), "filing_date": row.get("filing_date"),
+                        "url": row.get("url"), "document_url": row.get("document_url")},
+                industry=industry,
+                industry_basis=basis,
+                now=as_of,
+            )
+            changed = True
+        if changed:
+            try:
+                store_mod.save_store(path, store)
+                block["updated"] = as_of
+            except OSError as exc:
+                block["save_error"] = f"deal store could not be written: {str(exc) or type(exc).__name__}"
+        summary = store_mod.summarise(store.get("deals", {}).values())
+        block["deal_count"] = summary["deal_count"]
+        return block, summary
 
     def _error(self, analysis: str, instrument: Instrument | None, reason: str) -> FunctionResult:
         return FunctionResult(

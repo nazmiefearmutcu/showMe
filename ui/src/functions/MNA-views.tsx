@@ -953,6 +953,105 @@ export function SimulationResult({
 
 /* ----------------------------------------------------- Deal scanner */
 
+type FieldName =
+  | "target"
+  | "acquirer"
+  | "per_share_price"
+  | "unaffected_price"
+  | "premium"
+  | "consideration"
+  | "advisors"
+  | "breakup_fee"
+  | "expected_close";
+
+interface StoredField {
+  status: "parsed" | "not_stated" | "not_fetched" | string;
+  value?: unknown;
+  quote?: string | null;
+  source_url?: string | null;
+  document?: string | null;
+}
+
+function fieldOf(row: Record<string, unknown>, name: FieldName): StoredField | null {
+  const fields = obj(row.fields);
+  if (Object.keys(fields).length === 0) return null;
+  return obj(fields[name]) as unknown as StoredField;
+}
+
+function usdMillions(value: number): string {
+  return `$${formatNumber(value / 1e6, 1)}M`;
+}
+
+function considerationLabel(value: unknown): string {
+  const c = obj(value);
+  const kind = text(c.type);
+  if (kind === "cash") return "All cash";
+  if (kind === "stock") return "All stock";
+  if (kind === "mixed") {
+    const cash = num(c.cash_pct);
+    const stock = num(c.stock_pct);
+    if (cash != null && stock != null)
+      return `Mixed: ${fmtPctValue(cash, 0)} cash, ${fmtPctValue(stock, 0)} stock`;
+    return "Mixed (no split stated)";
+  }
+  return "Not stated";
+}
+
+function advisorsLabel(value: unknown): string {
+  return arr(value)
+    .map((a) => {
+      const name = text(a.name);
+      const advises = text(a.advises);
+      return advises ? `${name} (for ${advises})` : name;
+    })
+    .filter((s) => s.length > 0)
+    .join("; ");
+}
+
+const FIELD_FORMATS: Record<FieldName, (value: unknown) => string> = {
+  target: (v) => text(v),
+  acquirer: (v) => text(v),
+  per_share_price: (v) => (num(v) != null ? `$${(num(v) as number).toFixed(2)}` : "—"),
+  unaffected_price: (v) => (num(v) != null ? `$${(num(v) as number).toFixed(2)}` : "—"),
+  premium: (v) => fmtPctValue(num(v)),
+  consideration: considerationLabel,
+  advisors: advisorsLabel,
+  breakup_fee: (v) => (num(v) != null ? usdMillions(num(v) as number) : "—"),
+  expected_close: (v) => text(v),
+};
+
+/** One term cell: the stated value (with its quoted sentence on hover), or Not stated / Not read. */
+function TermCell({ row, name }: { row: Record<string, unknown>; name: FieldName }) {
+  const field = fieldOf(row, name);
+  if (field == null)
+    return <span style={mutedCell} data-field-status="not_fetched">Not read</span>;
+  if (field.status === "parsed") {
+    const shown = FIELD_FORMATS[name](field.value);
+    // The quoted sentence is reachable by keyboard (focus) as well as by hover.
+    return (
+      <span
+        title={field.quote ?? undefined}
+        tabIndex={field.quote ? 0 : undefined}
+        aria-label={field.quote ? `${shown}. Filing text: ${field.quote}` : undefined}
+        data-field-status="parsed"
+      >
+        {shown}
+      </span>
+    );
+  }
+  if (field.status === "not_stated")
+    return <span style={mutedCell} data-field-status="not_stated">Not stated</span>;
+  return <span style={mutedCell} data-field-status="not_fetched">Not read</span>;
+}
+
+const mutedCell: CSSProperties = { color: "var(--text-mute)" };
+
+function fetchNote(row: Record<string, unknown>): string | null {
+  const status = text(row.fetch_status);
+  if (!status || status === "fetched" || status === "not_requested") return null;
+  return status;
+}
+
 export function ScanResult({
   data,
   asOf,
@@ -963,6 +1062,15 @@ export function ScanResult({
   const rows = arr(data.rows);
   const counts = obj(data.count_by_form);
   const countKeys = Object.keys(counts);
+  const terms = obj(data.terms);
+  const store = obj(data.store);
+  const industries = arr(data.industry_medians);
+  const mix = obj(data.consideration_mix);
+  const premiumMedian = num(data.premium_median);
+  const parsedRows = num(terms.parsed_rows) ?? 0;
+  const notStatedRows = num(terms.not_stated_rows) ?? 0;
+  const notFetchedRows = num(terms.not_fetched_rows) ?? 0;
+  const fetchRequested = terms.fetch_requested !== false;
   return (
     <div style={{ display: "grid", gap: 12, minWidth: 0 }}>
       <StatRow>
@@ -976,14 +1084,29 @@ export function ScanResult({
           }
         />
         <Stat
-          label="Item 1.01 / 2.01 markers"
-          value={formatNumber(num(data.item_1_01_or_2_01_hits) ?? 0)}
-          caption="in the snippet"
+          label="Terms read"
+          value={fetchRequested ? `${parsedRows} of ${rows.length}` : "Off"}
+          caption={
+            fetchRequested
+              ? `${notStatedRows} not stated · ${notFetchedRows} not read`
+              : "filing text not opened"
+          }
         />
         <Stat
           label="Premium median"
-          value={NOT_COMPUTED}
+          value={premiumMedian == null ? NOT_COMPUTED : fmtPctValue(premiumMedian)}
           caption={text(data.premium_median_status)}
+        />
+        <Stat
+          label="Deals in store"
+          value={formatNumber(num(store.deal_count) ?? 0)}
+          caption={
+            store.load_error || store.save_error
+              ? text(store.load_error ?? store.save_error)
+              : store.updated
+                ? `updated ${text(store.updated)}`
+                : "local deal store"
+          }
         />
       </StatRow>
       {countKeys.length > 0 && (
@@ -1000,42 +1123,84 @@ export function ScanResult({
           exportName="mna-scan-forms"
         />
       )}
+      {industries.length > 0 && (
+        <DataGrid<Record<string, unknown>>
+          columns={[
+            { key: "industry", header: "Industry (filer SIC)", render: (r) => text(r.industry) },
+            { key: "deal_count", header: "Deals", align: "right", numeric: true,
+              render: (r) => formatNumber(num(r.deal_count) ?? 0) },
+            { key: "premium_median", header: "Premium median", align: "right", numeric: true,
+              render: (r) =>
+                num(r.premium_median) == null
+                  ? `${NOT_COMPUTED} (n=${formatNumber(num(r.premium_n) ?? 0)})`
+                  : `${fmtPctValue(num(r.premium_median))} (n=${formatNumber(num(r.premium_n) ?? 0)})` },
+            { key: "consideration", header: "Cash / stock / mixed",
+              render: (r) => {
+                const c = obj(r.consideration);
+                return `${formatNumber(num(c.cash) ?? 0)} / ${formatNumber(num(c.stock) ?? 0)} / ${formatNumber(num(c.mixed) ?? 0)}`;
+              } },
+          ]}
+          rows={industries}
+          rowKey={(r, i) => `${text(r.industry)}-${i}`}
+          density="compact"
+          ariaLabel="Premium and consideration by industry"
+        />
+      )}
+      {industries.length > 0 && (
+        <p style={noteStyle}>
+          Medians use only premiums a filing states. Industry is the SIC description of the filing&apos;s
+          EDGAR filer, which may be the acquirer. Across {formatNumber(num(mix.cash) ?? 0)} cash,{" "}
+          {formatNumber(num(mix.stock) ?? 0)} stock, {formatNumber(num(mix.mixed) ?? 0)} mixed and{" "}
+          {formatNumber(num(mix.not_stated) ?? 0)} unstated consideration deals.
+        </p>
+      )}
       <DataGrid<Record<string, unknown>>
         columns={[
-          { key: "company", header: "Company", render: (r) => text(r.company) },
-          { key: "form", header: "Form" },
-          { key: "filing_date", header: "Filed" },
           {
-            key: "items_in_snippet",
-            header: "Items",
-            render: (r) =>
-              Array.isArray(r.items_in_snippet) && r.items_in_snippet.length > 0
-                ? (r.items_in_snippet as string[]).join(", ")
-                : "none in snippet",
-          },
-          {
-            key: "target",
-            header: "Target, acquirer, price",
-            render: () => "not in snippet",
-          },
-          {
-            key: "url",
+            key: "company",
             header: "Filing",
-            render: (r) =>
-              typeof r.url === "string" && r.url ? (
-                <a href={r.url} target="_blank" rel="noreferrer">
-                  Open
-                </a>
-              ) : (
-                "—"
-              ),
+            render: (r) => (
+              <span>
+                {text(r.company)}{" "}
+                <span style={mutedCell}>
+                  {text(r.form)} · {text(r.filing_date)} · {text(r.file_type)}
+                </span>
+                {typeof r.document_url === "string" && r.document_url ? (
+                  <>
+                    {" "}
+                    <a href={r.document_url} target="_blank" rel="noreferrer">
+                      Open
+                    </a>
+                  </>
+                ) : null}
+                {fetchNote(r) && <span style={noteStyle}> {fetchNote(r)}</span>}
+              </span>
+            ),
           },
+          { key: "target", header: "Target", render: (r) => <TermCell row={r} name="target" /> },
+          { key: "acquirer", header: "Acquirer", render: (r) => <TermCell row={r} name="acquirer" /> },
+          { key: "per_share_price", header: "Price per share", align: "right",
+            render: (r) => <TermCell row={r} name="per_share_price" /> },
+          { key: "unaffected_price", header: "Unaffected", align: "right",
+            render: (r) => <TermCell row={r} name="unaffected_price" /> },
+          { key: "premium", header: "Premium", align: "right", render: (r) => <TermCell row={r} name="premium" /> },
+          { key: "consideration", header: "Consideration", render: (r) => <TermCell row={r} name="consideration" /> },
+          { key: "breakup_fee", header: "Break fee", align: "right", render: (r) => <TermCell row={r} name="breakup_fee" /> },
+          { key: "advisors", header: "Advisors", render: (r) => <TermCell row={r} name="advisors" /> },
+          { key: "expected_close", header: "Expected close", render: (r) => <TermCell row={r} name="expected_close" /> },
         ]}
         rows={rows}
         rowKey={(r, i) => `${String(r.accession ?? "")}-${i}`}
         density="compact"
-        ariaLabel="Merger filings"
+        ariaLabel="Merger filings and stated terms"
       />
+      <p style={noteStyle}>
+        Stated = the filing text says it; hover a value to see the quoted sentence. Not stated = the
+        document was read and does not say it. Not read = the document was not opened. Values are never
+        computed or filled from other fields.
+      </p>
     </div>
   );
 }
+
+const noteStyle: CSSProperties = { margin: 0, color: "var(--text-mute)", fontSize: 12 };

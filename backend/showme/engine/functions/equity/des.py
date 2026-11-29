@@ -35,6 +35,8 @@ _OVERVIEW_CLASSES = (AssetClass.EQUITY, AssetClass.ETF, AssetClass.FUND, AssetCl
 # Filings are company (issuer) documents: only single-company equities and REITs.
 _FILINGS_CLASSES = (AssetClass.EQUITY, AssetClass.REIT)
 _FILINGS_TIMEOUT_S = 3.0
+# FINRA's settlement file is ~2 MB; the first pull after a cache miss can be slow.
+_FINRA_TIMEOUT_S = 12.0
 
 
 async def _filings_block(sec: Any, symbol: str, as_of: str) -> dict[str, Any]:
@@ -71,6 +73,20 @@ async def _filings_block(sec: Any, symbol: str, as_of: str) -> dict[str, Any]:
     return build_filings(rows or [], cik=str(cik), as_of=as_of)
 
 
+async def _finra_short_lookup(deps: Any, instrument: Instrument) -> dict[str, Any] | None:
+    """FINRA settlement-dated short interest for an equity; None when not applicable."""
+    if instrument.asset_class is not AssetClass.EQUITY:
+        return None
+    source = getattr(deps, "finra_short_interest", None)
+    if source is None:
+        return {"status": "unavailable", "reason": "The FINRA short-interest source is not configured."}
+    try:
+        return await asyncio.wait_for(source.short_interest_for(instrument.symbol), timeout=_FINRA_TIMEOUT_S)
+    except Exception as exc:  # provider outage is reported, not hidden
+        return {"status": "unavailable",
+                "reason": f"The FINRA short-interest file did not answer: {str(exc) or type(exc).__name__}"}
+
+
 async def _attach_overview(
     data: dict[str, Any],
     raw: dict[str, Any],
@@ -80,7 +96,8 @@ async def _attach_overview(
     """Attach key stats, short interest, ownership, verdicts, sector KPIs and filings to ``data``."""
     as_of = now_iso()
     data["key_stats"] = build_key_stats(raw, as_of=as_of)
-    data["short_interest"] = build_short_interest(raw, as_of=as_of)
+    finra = await _finra_short_lookup(deps, instrument)
+    data["short_interest"] = build_short_interest(raw, as_of=as_of, finra=finra)
     ownership = build_ownership(raw, as_of=as_of)
     if ownership is not None:
         data["ownership"] = ownership

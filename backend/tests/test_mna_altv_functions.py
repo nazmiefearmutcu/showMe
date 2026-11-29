@@ -8,7 +8,15 @@ from __future__ import annotations
 import asyncio
 import json
 
+import pytest
+
 from showme.engine.core.base_function import FunctionDeps, FunctionRegistry
+
+
+@pytest.fixture(autouse=True)
+def _isolated_app_home(tmp_path, monkeypatch):
+    """Deal scans write a local deal store; keep it out of the real app state directory."""
+    monkeypatch.setenv("SHOWME_HOME", str(tmp_path / "home"))
 
 
 def _run(coro):
@@ -142,7 +150,10 @@ def test_deal_scan_flags_item_markers_and_leaves_terms_null():
     assert row["items_in_snippet"] == ["Item 1.01"]
     assert row["merger_language_in_snippet"] is True
     assert row["offer_premium"] is None and row["deal_value"] is None
-    assert row["field_status"] == "not_in_snippet"
+    # No filing-body reader is wired in this test, so the document is not read: the
+    # terms stay not_fetched rather than being guessed from the snippet.
+    assert row["field_status"] == "not_fetched"
+    assert row["fetch_status"].startswith("not_fetched")
     assert res.data["premium_median"] is None
     assert stub.calls[0]["forms"] == ["8-K", "S-4", "DEFM14A"]
 

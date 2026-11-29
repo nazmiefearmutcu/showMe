@@ -67,6 +67,19 @@ def _filing_index_url(cik: Any, accession: str | None) -> str | None:
     )
 
 
+def _document_url(cik: Any, accession: str | None, document: str | None) -> str | None:
+    """Direct URL of the matched document inside the filing folder (None when any part is missing)."""
+    cik_digits = re.sub(r"\D", "", str(cik or ""))
+    if not cik_digits or not accession or not re.fullmatch(r"\d{10}-\d{2}-\d{6}", accession):
+        return None
+    if not document or "/" in document or ".." in document:
+        return None
+    return (
+        f"https://www.sec.gov/Archives/edgar/data/{int(cik_digits)}/"
+        f"{accession.replace('-', '')}/{document}"
+    )
+
+
 def _total_hits(raw: Any) -> int | None:
     """EFTS reports ``hits.total`` as ``{"value": n, "relation": "eq"}`` (or a bare int in old responses)."""
     if isinstance(raw, dict):
@@ -155,8 +168,13 @@ class SECFullTextSearch(BaseDataSource):
             src = h.get("_source") or {}
             adsh = (h.get("_id") or "").split(":")[0]
             cik = (src.get("ciks") or [None])[0] if isinstance(src.get("ciks"), list) else None
+            # EFTS hits are per document: _id is "<accession>:<document file name>".
+            doc_name = (h.get("_id") or "").split(":", 1)[1] if ":" in str(h.get("_id") or "") else None
             out.append({
                 "accession": adsh,
+                "document": doc_name or None,
+                "file_type": src.get("file_type") or None,
+                "document_url": _document_url(cik, adsh, doc_name),
                 "form": src.get("forms", [None])[0] if isinstance(src.get("forms"), list) else src.get("form"),
                 "filing_date": src.get("file_date") or src.get("filing_date"),
                 "company": src.get("display_names", [None])[0] if isinstance(src.get("display_names"), list) else None,

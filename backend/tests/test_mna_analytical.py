@@ -327,3 +327,391 @@ def test_monte_carlo_growth_below_minus_one_gives_finite_nonnegative_revenue_pat
     r = mna.monte_carlo_valuation(_mc(7) | {"growth_mean": -0.9, "growth_sd": 0.6})
     assert all(v == v for v in r["per_share_percentiles"].values())  # no NaN
     assert r["per_share_percentiles"]["p5"] <= r["per_share_percentiles"]["p95"]
+
+
+# ---------------------------------------------------------------------------
+# Deal scanner: term extraction from recorded filing text, deal store, medians.
+# Fixtures under tests/fixtures/mna are excerpts of the Dayforce filings for the
+# Thoma Bravo merger (accession 0001193125-25-184632), recorded from EDGAR on
+# 2026-11-30. No test touches the network.
+# ---------------------------------------------------------------------------
+
+import asyncio
+import json
+from pathlib import Path
+
+import httpx
+
+
+from showme.analytical import deal_parser as dp
+from showme.analytical import deal_store as store_mod
+from showme.engine.core.base_function import FunctionDeps, FunctionRegistry
+
+_FIX = Path(__file__).parent / "fixtures" / "mna"
+_ACC = "0001193125-25-184632"
+_BASE = "https://www.sec.gov/Archives/edgar/data/1725057/000119312525184632/"
+_PR_URL = _BASE + "d949165dex991.htm"
+_EX21_URL = _BASE + "d949165dex21.htm"
+_K8_URL = _BASE + "d949165d8k.htm"
+
+
+@pytest.fixture(autouse=True)
+def _isolated_app_home(tmp_path, monkeypatch):
+    """The deal store lives under the app state directory; keep tests out of it."""
+    monkeypatch.setenv("SHOWME_HOME", str(tmp_path / "home"))
+
+
+def _fixture(name: str) -> str:
+    return (_FIX / name).read_text(encoding="utf-8")
+
+
+def _parse(text: str, url: str = "https://example.test/doc", label: str = "EX-99.1"):
+    return dp.parse_deal_document(text, url=url, label=label)
+
+
+# ---- parser: recorded press release (EX-99.1) ------------------------------
+
+def test_press_release_states_price_premium_consideration_advisors_and_close():
+    fields = _parse(_fixture("dayforce_pr_ex991.txt"), url=_PR_URL)
+    assert fields["per_share_price"]["status"] == "parsed"
+    assert fields["per_share_price"]["value"] == 70.0
+    assert fields["premium"]["value"] == 0.32  # "a 32% Premium to the Unaffected Share Price"
+    assert fields["premium"]["source_url"] == _PR_URL
+    assert "32%" in fields["premium"]["quote"]
+    assert fields["consideration"]["value"]["type"] == "cash"  # "all-cash transaction"
+    assert fields["expected_close"]["value"] == "in early 2026"
+    names = [a["name"] for a in fields["advisors"]["value"]]
+    assert names == ["Evercore", "Goldman Sachs & Co. LLC", "J.P. Morgan Securities LLC"]
+    assert fields["advisors"]["value"][0]["advises"] == "Dayforce"
+
+
+def test_press_release_does_not_invent_an_unaffected_dollar_price_or_an_acquirer():
+    fields = _parse(_fixture("dayforce_pr_ex991.txt"), url=_PR_URL)
+    # The release states a 32% premium over the unaffected close but no dollar figure for it.
+    assert fields["unaffected_price"]["status"] == "not_stated"
+    assert fields["unaffected_price"]["value"] is None
+    assert fields["acquirer"]["status"] == "not_stated"
+    assert fields["breakup_fee"]["status"] == "not_stated"
+
+
+# ---- parser: recorded merger agreement excerpt (EX-2.1) and 8-K ------------
+
+def test_merger_agreement_excerpt_states_target_and_acquirer_from_defined_terms():
+    fields = _parse(_fixture("dayforce_ex21_excerpt.txt"), url=_EX21_URL, label="EX-2.1")
+    assert fields["target"]["value"] == "Dayforce, Inc."
+    assert fields["acquirer"]["value"] == "Dawn Bidco, LLC"
+    assert fields["target"]["source_url"] == _EX21_URL
+    assert fields["premium"]["status"] == "not_stated"
+
+
+def test_8k_states_per_share_cash_and_target_paid_breakup_fee_not_the_reverse_fee():
+    fields = _parse(_fixture("dayforce_8k_excerpt.txt"), url=_K8_URL, label="8-K")
+    assert fields["per_share_price"]["value"] == 70.0  # "$70.00 in cash"; the $0.01 par value is skipped
+    # "termination fee of $351 million" is the target-paid fee; the $702 million reverse fee is not reported.
+    assert fields["breakup_fee"]["value"] == 351_000_000.0
+    assert fields["acquirer"]["value"] == "Dawn Bidco, LLC"
+
+
+# ---- parser: rules that must hold on any text ------------------------------
+
+def test_premium_is_never_computed_from_two_prices():
+    text = ("Each share will be converted into the right to receive $10.00 in cash. "
+            "The unaffected share price was $8.00 per share.")
+    fields = _parse(text)
+    assert fields["premium"]["status"] == "not_stated"
+    assert fields["unaffected_price"]["value"] == 8.0
+
+
+def test_par_value_is_not_taken_as_the_offer_price():
+    text = ("Common Stock, par value $0.01 per share. "
+            "Each share will be converted into the right to receive $25.00 in cash.")
+    assert _parse(text)["per_share_price"]["value"] == 25.0
+
+
+def test_reverse_termination_fee_alone_is_not_reported_as_breakup_fee():
+    text = "Parent will pay the Company a reverse termination fee of $702 million in certain circumstances."
+    assert _parse(text)["breakup_fee"]["status"] == "not_stated"
+
+
+def test_mixed_consideration_takes_the_stated_percentages():
+    text = "Stockholders may elect 60% in cash and 40% in shares of Parent common stock."
+    assert _parse(text)["consideration"]["value"] == {"type": "mixed", "cash_pct": 0.6, "stock_pct": 0.4}
+
+
+def test_text_without_deal_terms_is_entirely_not_stated():
+    fields = _parse("The Company reported quarterly results and declared a dividend.")
+    assert dp.field_summary(fields) == "not_stated"
+    assert all(f["status"] == "not_stated" for f in fields.values())
+
+
+def test_merge_keeps_the_first_document_that_states_a_field():
+    a = _parse(_fixture("dayforce_ex21_excerpt.txt"), url=_EX21_URL, label="EX-2.1")
+    b = _parse(_fixture("dayforce_pr_ex991.txt"), url=_PR_URL, label="EX-99.1")
+    merged = dp.merge_field_sets([a, b])
+    assert merged["target"]["source_url"] == _EX21_URL  # only the agreement states it
+    assert merged["premium"]["source_url"] == _PR_URL  # only the release states it
+    assert merged["per_share_price"]["value"] == 70.0
+
+
+def test_html_to_text_unescapes_entities_and_drops_markup():
+    raw = "<p>Dayforce&#8217;s&nbsp;stockholders <b>receive</b> US$70.00&#160;in cash.</p><script>x()</script>"
+    text = dp.html_to_text(raw)
+    assert "Dayforce's stockholders receive US$70.00 in cash." in text
+    assert "x()" not in text
+
+
+# ---- deal store and statistics ---------------------------------------------
+
+def _deal_fields(premium=None, consideration=None, target=None):
+    fields = _parse("")  # every field not_stated
+    if premium is not None:
+        fields["premium"] = {"status": "parsed", "value": premium, "source_url": "u", "document": "d", "quote": "q"}
+    if consideration is not None:
+        fields["consideration"] = {"status": "parsed",
+                                   "value": {"type": consideration, "cash_pct": None, "stock_pct": None},
+                                   "source_url": "u", "document": "d", "quote": "q"}
+    if target is not None:
+        fields["target"] = {"status": "parsed", "value": target, "source_url": "u", "document": "d", "quote": "q"}
+    return fields
+
+
+def _filing(accession):
+    return {"accession": accession, "form": "8-K", "file_type": "EX-99.1", "url": None, "document_url": None}
+
+
+def test_store_merges_documents_of_one_filing_into_one_deal():
+    store = store_mod.empty_store()
+    k1 = store_mod.upsert_deal(store, target="Dayforce, Inc.", accession="A-1",
+                               fields=_deal_fields(target="Dayforce, Inc."), filing=_filing("A-1"),
+                               industry="Software", industry_basis="SIC", now="2026-11-30T00:00:00+00:00")
+    k2 = store_mod.upsert_deal(store, target=None, accession="A-1", fields=_deal_fields(premium=0.32),
+                               filing=_filing("A-1"), industry="Software", industry_basis="SIC",
+                               now="2026-11-30T00:00:00+00:00")
+    assert k1 == k2
+    deal = store["deals"][k1]
+    assert deal["fields"]["premium"]["value"] == 0.32
+    assert deal["fields"]["target"]["value"] == "Dayforce, Inc."
+    assert len(deal["filings"]) == 1
+
+
+def test_store_round_trip_and_unreadable_file_reads_as_empty_with_reason(tmp_path):
+    path = tmp_path / "state" / "mna" / "deal_store.json"
+    store = store_mod.empty_store()
+    store_mod.upsert_deal(store, target="Acme Corp", accession="B-1", fields=_deal_fields(premium=0.25),
+                          filing=_filing("B-1"), industry="Banks", industry_basis="SIC")
+    store_mod.save_store(path, store)
+    assert list(store_mod.load_store(path)["deals"]) == ["target:acme corp"]
+    path.write_text("{not json", encoding="utf-8")
+    broken = store_mod.load_store(path)
+    assert broken["deals"] == {} and "could not be read" in broken["load_error"]
+    assert store_mod.load_store(tmp_path / "absent.json")["deals"] == {}
+
+
+def test_summary_medians_and_industry_groups_use_only_stated_premiums():
+    store = store_mod.empty_store()
+    rows = [
+        ("A", "Software", 0.20, "cash"),
+        ("B", "Software", 0.40, "stock"),
+        ("C", "Software", None, "mixed"),
+        ("D", "Banks", 0.30, None),
+    ]
+    for name, industry, premium, consideration in rows:
+        store_mod.upsert_deal(store, target=name, accession=f"X-{name}",
+                              fields=_deal_fields(premium=premium, consideration=consideration, target=name),
+                              filing=_filing(f"X-{name}"), industry=industry, industry_basis="SIC")
+    summary = store_mod.summarise(store["deals"].values())
+    assert summary["deal_count"] == 4
+    assert summary["premium"] == {"n": 3, "median": 0.3, "min": 0.2, "max": 0.4}
+    assert summary["consideration_mix"] == {"cash": 1, "stock": 1, "mixed": 1, "not_stated": 1}
+    software = next(g for g in summary["by_industry"] if g["industry"] == "Software")
+    assert software["deal_count"] == 3 and software["premium_n"] == 2 and software["premium_median"] == 0.3
+    banks = next(g for g in summary["by_industry"] if g["industry"] == "Banks")
+    assert banks["premium_median"] == 0.3 and banks["consideration"]["not_stated"] == 1
+
+
+def test_no_stated_premium_gives_no_median_not_zero():
+    summary = store_mod.summarise([{"fields": _deal_fields(), "industry": "Software"}])
+    assert summary["premium"]["median"] is None
+    assert summary["by_industry"][0]["premium_median"] is None
+
+
+# ---- deal scan handler (stubbed EDGAR; recorded text) ----------------------
+
+class _StubEfts:
+    def __init__(self, hits):
+        self._hits = hits
+
+    async def search(self, query, *, forms=None, start=None, end=None, limit=50, **_):
+        return list(self._hits)
+
+
+class _StubBodies:
+    def __init__(self, docs, fail=()):
+        self._docs = docs
+        self._fail = set(fail)
+        self.calls: list[str] = []
+
+    async def document(self, url):
+        self.calls.append(url)
+        if url in self._fail:
+            raise RuntimeError("boom")
+        return {"url": url, "text": self._docs[url], "truncated": False, "bytes": len(self._docs[url])}
+
+
+class _StubEdgar:
+    def __init__(self, sic="Services-Prepackaged Software"):
+        self._sic = sic
+
+    async def submissions(self, cik):
+        return {"cik": cik, "sicDescription": self._sic}
+
+
+def _hit(document, file_type, form="8-K"):
+    return {"company": "Dayforce, Inc.", "symbol": "DAY", "cik": "0001725057", "form": form,
+            "filing_date": "2025-08-21", "accession": _ACC, "url": _BASE + "x-index.htm",
+            "snippet": "Item 1.01 Entry into a Material Definitive Agreement.", "document": document,
+            "document_url": _BASE + document, "file_type": file_type}
+
+
+def _scan_hits():
+    return [_hit("d949165dex21.htm", "EX-2.1"), _hit("d949165d8k.htm", "8-K"),
+            _hit("d949165dex991.htm", "EX-99.1")]
+
+
+def _docs():
+    return {_EX21_URL: _fixture("dayforce_ex21_excerpt.txt"), _K8_URL: _fixture("dayforce_8k_excerpt.txt"),
+            _PR_URL: _fixture("dayforce_pr_ex991.txt")}
+
+
+def _run_scan(deps, **params):
+    import showme.engine.functions.equity.mna  # noqa: F401  (registers MNA)
+
+    cls = FunctionRegistry.get("MNA")
+    return asyncio.run(cls(deps=deps).execute(None, analysis="deal_scan", **params))
+
+
+def test_deal_scan_reads_documents_extracts_terms_stores_deal_and_medians():
+    bodies = _StubBodies(_docs())
+    deps = FunctionDeps(sec_efts=_StubEfts(_scan_hits()), sec_filing_bodies=bodies, sec_edgar=_StubEdgar())
+    data = _run_scan(deps).data
+    assert data["status"] == "ok"
+    assert sorted(bodies.calls) == sorted([_EX21_URL, _K8_URL, _PR_URL])
+    by_doc = {r["document"]: r for r in data["rows"]}
+    assert by_doc["d949165dex991.htm"]["offer_premium"] == 0.32
+    assert by_doc["d949165dex21.htm"]["target"] == "Dayforce, Inc."
+    assert by_doc["d949165dex21.htm"]["fields"]["target"]["source_url"] == _EX21_URL
+    assert by_doc["d949165dex21.htm"]["industry"] == "Services-Prepackaged Software"
+    assert by_doc["d949165dex991.htm"]["fetch_status"] == "fetched"
+    # The three documents are one filing, so they are one deal in the store.
+    assert data["store"]["deal_count"] == 1
+    assert data["premium_median"] == 0.32
+    assert data["consideration_mix"]["cash"] == 1
+    assert data["industry_medians"][0]["industry"] == "Services-Prepackaged Software"
+    assert data["terms"]["parsed_rows"] == 3
+    stored = json.loads(store_mod.store_path().read_text(encoding="utf-8"))
+    assert len(stored["deals"]) == 1
+
+
+def test_deal_scan_with_fetch_terms_off_reads_nothing_and_says_so():
+    bodies = _StubBodies(_docs())
+    deps = FunctionDeps(sec_efts=_StubEfts(_scan_hits()), sec_filing_bodies=bodies, sec_edgar=_StubEdgar())
+    data = _run_scan(deps, fetch_terms=False).data
+    assert bodies.calls == []
+    assert all(r["fetch_status"] == "not_requested" for r in data["rows"])
+    assert data["premium_median"] is None  # nothing stored, so no stated premium yet
+    assert data["terms"]["fetch_requested"] is False
+
+
+def test_deal_scan_one_failed_document_does_not_fail_the_scan():
+    bodies = _StubBodies(_docs(), fail={_K8_URL})
+    deps = FunctionDeps(sec_efts=_StubEfts(_scan_hits()), sec_filing_bodies=bodies, sec_edgar=_StubEdgar())
+    data = _run_scan(deps).data
+    by_doc = {r["document"]: r for r in data["rows"]}
+    assert by_doc["d949165d8k.htm"]["fetch_status"].startswith("error: boom")
+    assert by_doc["d949165d8k.htm"]["field_status"] == "not_fetched"
+    assert by_doc["d949165dex991.htm"]["offer_premium"] == 0.32
+
+
+def test_deal_scan_without_sic_source_files_deals_as_unclassified():
+    deps = FunctionDeps(sec_efts=_StubEfts(_scan_hits()), sec_filing_bodies=_StubBodies(_docs()), sec_edgar=None)
+    data = _run_scan(deps).data
+    assert data["industry_medians"][0]["industry"] == "unclassified"
+
+
+def test_deal_scan_without_body_reader_says_terms_were_not_fetched():
+    data = _run_scan(FunctionDeps(sec_efts=_StubEfts(_scan_hits()))).data
+    assert all(r["field_status"] == "not_fetched" for r in data["rows"])
+    assert all("not configured" in r["fetch_status"] for r in data["rows"])
+
+
+def test_efts_hits_carry_their_own_document_name_and_url(monkeypatch):
+    from showme.engine.data_sources.equity.sec_efts_adapter import SECFullTextSearch
+
+    body = {"hits": {"total": {"value": 1, "relation": "eq"}, "hits": [{
+        "_id": f"{_ACC}:d949165dex21.htm", "_score": 2.0,
+        "_source": {"ciks": ["0001725057"], "forms": ["8-K"], "file_date": "2025-08-21",
+                    "display_names": ["Dayforce, Inc.  (DAY)  (CIK 0001725057)"], "file_type": "EX-2.1"},
+        "highlight": {"text": ["merger"]}}]}}
+    adapter = SECFullTextSearch()
+    client = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, json=body)))
+
+    async def _client():
+        return client
+
+    monkeypatch.setattr(adapter, "_client_", _client)
+    hits = asyncio.run(adapter.search("agreement and plan of merger", forms=["8-K"], limit=5))
+    assert hits[0]["document"] == "d949165dex21.htm"
+    assert hits[0]["file_type"] == "EX-2.1"
+    assert hits[0]["document_url"] == _EX21_URL
+    assert hits[0]["accession"] == _ACC
+
+
+def test_filing_body_reader_caps_the_read_and_refuses_other_hosts(monkeypatch):
+    from showme.engine.core.base_data_source import DataSourceError
+    from showme.engine.data_sources.equity import sec_filing_bodies as bodies_mod
+
+    monkeypatch.setattr(bodies_mod, "MAX_BYTES", 120)
+    big = b"<html><body>" + (b"<p>Stockholders receive $10.00 in cash per share.</p>" * 20) + b"</body></html>"
+    reader = bodies_mod.SECFilingBodies(transport=httpx.MockTransport(lambda request: httpx.Response(200, content=big)))
+    doc = asyncio.run(reader.document(_PR_URL))
+    assert doc["truncated"] is True
+    assert doc["bytes"] == 120
+    with pytest.raises(DataSourceError):
+        asyncio.run(reader.document("https://example.test/not-edgar.htm"))
+
+
+def test_unreadable_deal_store_is_reported_and_never_overwritten():
+    path = store_mod.store_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{not valid json", encoding="utf-8")
+    deps = FunctionDeps(sec_efts=_StubEfts(_scan_hits()), sec_filing_bodies=_StubBodies(_docs()),
+                        sec_edgar=_StubEdgar())
+    data = _run_scan(deps).data
+    assert path.read_text(encoding="utf-8") == "{not valid json"
+    assert "could not be read" in data["store"]["load_error"]
+    assert data["store"]["write_skipped"]
+    assert data["store"]["updated"] is None
+
+
+def test_all_cash_financing_phrase_is_not_reported_as_consideration():
+    text = "Parent is an all-cash buyer with committed funds. The Company is the target."
+    assert _parse(text)["consideration"]["status"] == "not_stated"
+    deal = _parse("Each share will be converted into the right to receive $20.00 in an all-cash transaction "
+                  "under the merger agreement.")
+    assert deal["consideration"]["value"] == {"type": "cash", "cash_pct": 1.0, "stock_pct": 0.0}
+
+
+def test_slow_filer_lookup_is_bounded_by_the_scan_budget(monkeypatch):
+    import showme.engine.functions.equity.mna as mna_mod
+
+    class _SlowEdgar:
+        async def submissions(self, cik):
+            await asyncio.sleep(30)
+            return {}
+
+    monkeypatch.setattr(mna_mod, "_SIC_BUDGET_S", 0.05)
+    deps = FunctionDeps(sec_efts=_StubEfts(_scan_hits()), sec_filing_bodies=_StubBodies(_docs()),
+                        sec_edgar=_SlowEdgar())
+    data = _run_scan(deps).data
+    assert data["industry_medians"][0]["industry"] == "unclassified"
+    assert data["industry_medians"][0]["deal_count"] == 1
