@@ -18,7 +18,7 @@ import re
 from datetime import date
 from typing import Any
 
-from showme.engine.data_sources.macro.explorer import bls, dbnomics, eurostat, fred, sdmx_ecb, worldbank
+from showme.engine.data_sources.macro.explorer import bls, dbnomics, eurostat, fred, ilostat, owid, sdmx_ecb, unesco, wto, worldbank
 from showme.engine.data_sources.macro.explorer import ons_statcan_bcb_eia as national
 from showme.engine.data_sources.macro.explorer.common import FetchResult, ProviderError
 from showme.engine.data_sources.macro.explorer.presets import PRESETS, find, preset_keys
@@ -45,6 +45,14 @@ PROVIDERS: tuple[dict[str, Any], ...] = (
      "searchable": False, "fetch_format": "SGS CODE"},
     {"code": "eia", "label": "US EIA", "key_env": national.EIA_KEY_ENV, "key_required": True,
      "searchable": False, "fetch_format": "SERIES ID (catalogue)"},
+    {"code": "ilostat", "label": "ILO ILOSTAT (labour, SDMX)", "key_env": None, "key_required": False,
+     "searchable": False, "fetch_format": "DATAFLOW/KEY (+ country, {area} token)"},
+    {"code": "unesco", "label": "UNESCO UIS (education)", "key_env": None, "key_required": False,
+     "searchable": False, "fetch_format": "INDICATOR (+ country ISO3)"},
+    {"code": "owid", "label": "Our World in Data (grapher)", "key_env": None, "key_required": False,
+     "searchable": False, "fetch_format": "GRAPHER SLUG (+ country or OWID_WRL)"},
+    {"code": "wto", "label": "WTO trade statistics (key required)", "key_env": wto.KEY_ENV,
+     "key_required": True, "searchable": False, "fetch_format": "INDICATOR/REPORTER (M49)"},
 )
 PROVIDER_CODES = tuple(item["code"] for item in PROVIDERS)
 _DBN_SOURCE = "DBnomics (FRED mirror, provider FED)"
@@ -112,6 +120,15 @@ async def fetch(
         return await national.fetch_bcb(sid, start=start, today=today)
     if provider == "eia":
         return await national.fetch_eia(sid, start=start)
+    country = str(opts.get("country") or "").strip() or None
+    if provider == "ilostat":
+        return await ilostat.fetch_series(sid, country=country, start_year=start_year, end_year=end_year)
+    if provider == "unesco":
+        return await unesco.fetch_series(sid, country=country, start_year=start_year, end_year=end_year)
+    if provider == "owid":
+        return await owid.fetch_series(sid, country=country, start_year=start_year, end_year=end_year)
+    if provider == "wto":
+        return await wto.fetch_series(sid, start_year=start_year, end_year=end_year)
     raise ProviderError("input_error", f"unknown provider {provider!r}", f"Use one of: {', '.join(PROVIDER_CODES)}.")
 
 

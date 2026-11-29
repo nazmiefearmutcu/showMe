@@ -199,13 +199,15 @@ async def _request(
     params: dict[str, Any] | None = None,
     json_body: Any = None,
     min_gap_s: float = 0.5,
+    headers: dict[str, str] | None = None,
 ) -> httpx.Response:
     host = httpx.URL(url).host
     await _pace(host, min_gap_s)
+    merged = {"User-Agent": USER_AGENT, **(headers or {})}
     try:
         async with httpx.AsyncClient(
             timeout=TIMEOUT_S,
-            headers={"User-Agent": USER_AGENT},
+            headers=merged,
             transport=_TRANSPORT,
         ) as client:
             response = await client.request(method, url, params=params, json=json_body)
@@ -228,9 +230,12 @@ async def request_json(
     params: dict[str, Any] | None = None,
     json_body: Any = None,
     min_gap_s: float = 0.5,
+    headers: dict[str, str] | None = None,
 ) -> Any:
     """GET/POST returning parsed JSON; a non-JSON body is provider_unavailable."""
-    response = await _request(method, url, params=params, json_body=json_body, min_gap_s=min_gap_s)
+    response = await _request(
+        method, url, params=params, json_body=json_body, min_gap_s=min_gap_s, headers=headers,
+    )
     try:
         return response.json()
     except ValueError as exc:
@@ -246,9 +251,10 @@ async def request_text(
     *,
     params: dict[str, Any] | None = None,
     min_gap_s: float = 0.5,
+    headers: dict[str, str] | None = None,
 ) -> str:
     """GET returning the response text (CSV endpoints)."""
-    response = await _request("GET", url, params=params, min_gap_s=min_gap_s)
+    response = await _request("GET", url, params=params, min_gap_s=min_gap_s, headers=headers)
     return response.text
 
 

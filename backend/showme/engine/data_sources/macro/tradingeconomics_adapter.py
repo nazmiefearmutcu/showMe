@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
-from showme.secret_store import LiveVaultKey
 from typing import Any
+from urllib.parse import quote
+
+from showme.secret_store import LiveVaultKey
 
 import httpx
 
@@ -64,3 +66,33 @@ class TradingEconomicsAdapter(LiveVaultKey, BaseDataSource):
                                    params={"c": self.api_key, "f": "json"}, secrets=(self.api_key,))
             return r.json()
         raise DataSourceError(f"unsupported kind {request.kind}")
+
+    def has_key(self) -> bool:
+        """True when a real key resolves (env or OS vault); the guest key does not count."""
+        key = (self.api_key or "").strip()
+        return bool(key) and key.casefold() != "guest:guest"
+
+    def _require_key(self) -> str:
+        if not self.has_key():
+            raise DataSourceError("TRADINGECONOMICS_API_KEY not set")
+        return self.api_key.strip()
+
+    async def country_history(self, country: str, indicator: str) -> list[dict[str, Any]]:
+        """Historical rows of one indicator for one TE country name (``/historical/country/...``).
+
+        Each row is what TE returns: ``Country``, ``Category``, ``Date``, ``Value``, ``Frequency``.
+        """
+        key = self._require_key()
+        client = await self._client_()
+        path = f"/historical/country/{quote(country.strip().lower(), safe='')}/indicator/{quote(indicator.strip().lower(), safe='')}"
+        response = await get_redacted(client, path, params={"c": key, "f": "json"}, secrets=(key,))
+        rows = response.json()
+        return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+    async def bond_yields(self) -> list[dict[str, Any]]:
+        """Government bond rows from ``/markets/bonds`` (``Country``, ``Name``, ``Last``, ``Previous``, ``Date``)."""
+        key = self._require_key()
+        client = await self._client_()
+        response = await get_redacted(client, "/markets/bonds", params={"c": key, "f": "json"}, secrets=(key,))
+        rows = response.json()
+        return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []

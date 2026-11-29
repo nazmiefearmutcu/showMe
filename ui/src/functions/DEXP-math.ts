@@ -25,6 +25,10 @@ export const PROVIDER_CODES = [
   "statcan",
   "bcb",
   "eia",
+  "ilostat",
+  "unesco",
+  "owid",
+  "wto",
 ] as const;
 export type DexpProvider = (typeof PROVIDER_CODES)[number];
 
@@ -40,7 +44,14 @@ export const PROVIDER_FALLBACK_LABELS: Record<DexpProvider, string> = {
   statcan: "Statistics Canada",
   bcb: "Banco Central do Brasil (SGS)",
   eia: "US EIA",
+  ilostat: "ILO ILOSTAT (labour, SDMX)",
+  unesco: "UNESCO UIS (education)",
+  owid: "Our World in Data (grapher)",
+  wto: "WTO trade statistics (key required)",
 };
+
+/** Providers whose series take an ISO3 country (or OWID entity) in the Country field. */
+export const COUNTRY_PROVIDERS: readonly string[] = ["worldbank", "ilostat", "unesco", "owid"];
 
 /** Providers that answer a free-text search in the backend explorer. */
 export const SEARCHABLE_PROVIDERS: readonly string[] = ["dbnomics", "worldbank", "fred"];

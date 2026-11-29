@@ -35,6 +35,7 @@ from ..spec import (
 _PROVIDER_CODES = [
     "dbnomics", "ecb", "worldbank", "eurostat", "bls",
     "fred", "ons", "statcan", "bcb", "eia",
+    "ilostat", "unesco", "owid", "wto",
 ]
 _PRESET_KEYS = [
     "ecb-dfr", "ecb-mro", "ecb-hicp",
@@ -47,6 +48,10 @@ _PRESET_KEYS = [
     "statcan-cpi",
     "bcb-selic-target", "bcb-ipca", "bcb-usd",
     "eia-henry-hub", "eia-wti", "eia-gas-storage",
+    "ilo-unemployment", "ilo-lfpr",
+    "unesco-primary-completion", "unesco-adult-literacy", "unesco-edu-spend",
+    "owid-life-expectancy", "owid-co2-per-capita",
+    "wb-health-spend", "wb-life-expectancy", "wb-under5-mortality", "wb-physicians",
 ]
 
 
@@ -57,8 +62,9 @@ def dexp() -> FunctionManifest:
         name="Data Explorer",
         category=Category.MACRO,
         intent=(
-            "Browse and chart official macro series from ten sources (DBnomics, ECB, World Bank, "
-            "Eurostat, BLS, FRED, ONS, Statistics Canada, BCB, EIA) as one normalised series."
+            "Browse and chart official macro series from fourteen sources (DBnomics, ECB, World Bank, "
+            "Eurostat, BLS, FRED, ONS, Statistics Canada, BCB, EIA, ILOSTAT, UNESCO UIS, OWID, WTO) "
+            "as one normalised series."
         ),
         asset_classes=[],
         inputs=[
@@ -93,7 +99,8 @@ def dexp() -> FunctionManifest:
                 required=False,
                 description=(
                     "Provider code: DBnomics PROVIDER/DATASET/SERIES, ECB FLOW/KEY, World Bank indicator, "
-                    "Eurostat dataset, BLS id, FRED id, ONS CDID/DATASET, StatCan vector, BCB SGS code, EIA id."
+                    "Eurostat dataset, BLS id, FRED id, ONS CDID/DATASET, StatCan vector, BCB SGS code, EIA id, "
+                    "ILOSTAT DATAFLOW/KEY, UNESCO UIS indicator, OWID grapher slug, WTO INDICATOR/REPORTER."
                 ),
             ),
             InputSpec(
@@ -130,7 +137,7 @@ def dexp() -> FunctionManifest:
                 label="Country",
                 control=ControlKind.TEXT,
                 required=False,
-                description="World Bank country code (ISO3, for example USA or WLD). Used by the worldbank provider.",
+                description="ISO3 country code (for example USA or WLD; OWID_WRL for the OWID world entity). Used by the worldbank, ilostat, unesco and owid providers.",
             ),
             InputSpec(
                 name="filters",

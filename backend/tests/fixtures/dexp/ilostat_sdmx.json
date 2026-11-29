@@ -1,0 +1,28 @@
+{
+  "header": {"id": "fixture", "prepared": "2026-01-01T00:00:00"},
+  "dataSets": [
+    {
+      "series": {
+        "0:0:0": {
+          "observations": {
+            "0": [5.1],
+            "1": [null],
+            "2": [4.8]
+          }
+        }
+      }
+    }
+  ],
+  "structure": {
+    "dimensions": {
+      "series": [
+        {"id": "FREQ", "values": [{"id": "A", "name": "Annual"}]},
+        {"id": "REF_AREA", "values": [{"id": "USA", "name": "United States"}]},
+        {"id": "SEX", "values": [{"id": "T", "name": "Total"}]}
+      ],
+      "observation": [
+        {"id": "TIME_PERIOD", "values": [{"id": "2019", "name": "2019"}, {"id": "2020", "name": "2020"}, {"id": "2021", "name": "2021"}]}
+      ]
+    }
+  }
+}
