@@ -135,105 +135,69 @@ describe("OVDV pane — ATM term structure wire truth", () => {
     expect(screen.getByText("+0.75 pp")).toBeInTheDocument();
   });
 
-  it("names the surface grid for assistive tech", () => {
+  it("names the surface for assistive tech through the shared SurfaceView region", () => {
     render(<OVDVPane code="OVDV" />);
-    expect(
-      screen.getByRole("grid", { name: "OVDV vol surface grid" }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("radiogroup", { name: "Surface view" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "Table" }));
+    expect(screen.getByRole("region", { name: /Grid of Vol .*: 2 Tenor rows by 5 Delta columns/ })).toBeInTheDocument();
   });
 });
 
-describe("OVDV pane — design-system HeatCell adoption", () => {
-  it("renders every surface cell with the kit HeatCell", () => {
-    const { container } = render(<OVDVPane code="OVDV" />);
-    // 2 tenors × 5 deltas. The local HeatCell implementation is gone.
-    expect(container.querySelectorAll(".showme-heat-cell").length).toBe(10);
-    expect(
-      screen.getByRole("button", {
-        name: "1W × 10P vol 6.90 percent",
-      }),
-    ).toBeInTheDocument();
+/* The surface is drawn by the shared SurfaceView. jsdom has no 2D canvas, so the
+ * heat and 3D views are stubbed and the Table view carries the values. */
+describe("OVDV pane — shared SurfaceView surface", () => {
+  const originalGetContext = HTMLCanvasElement.prototype.getContext;
+  beforeEach(() => {
+    (globalThis as { ResizeObserver?: unknown }).ResizeObserver = class {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    };
+    HTMLCanvasElement.prototype.getContext = (() => null) as typeof HTMLCanvasElement.prototype.getContext;
+    localStorage.removeItem("showme.ovdv.surface-view");
+  });
+  afterEach(() => {
+    HTMLCanvasElement.prototype.getContext = originalGetContext;
+    localStorage.removeItem("showme.ovdv.surface-view");
+  });
+
+  it("draws the tenor x delta grid in the shared SurfaceView with every quote in the table view", () => {
+    localStorage.setItem("showme.ovdv.surface-view", "table");
+    render(<OVDVPane code="OVDV" />);
+    expect(screen.getByTestId("ovdv-surface")).toBeInTheDocument();
+    const table = document.querySelector(".surface-table") as HTMLElement;
+    // 2 tenors x 5 deltas: 2 body rows, 10 quoted values, percent with 2 decimals.
+    expect(table.querySelectorAll("tbody tr")).toHaveLength(2);
+    expect(within(table).getByText("6.45%")).toBeInTheDocument();
+    expect(within(table).getByText("7.40%")).toBeInTheDocument();
+  });
+
+  it("shows a quote missing from the payload as a gap, never as zero", () => {
+    localStorage.setItem("showme.ovdv.surface-view", "table");
+    const payload = okPayload();
+    payload.data.data.surface = payload.data.data.surface.filter(
+      (cell) => !(cell.tenor === "1W" && cell.delta === "ATM"),
+    );
+    mockFn.data = payload.data;
+    render(<OVDVPane code="OVDV" />);
+    const table = document.querySelector(".surface-table") as HTMLElement;
+    expect(table.querySelectorAll('td[aria-label="no value"]')).toHaveLength(1);
+    expect(table.textContent).not.toMatch(/0\.00%/);
+  });
+
+  it("remembers the last view the user picked", () => {
+    render(<OVDVPane code="OVDV" />);
+    fireEvent.click(screen.getByRole("radio", { name: "Table" }));
+    expect(localStorage.getItem("showme.ovdv.surface-view")).toBe("table");
   });
 
   it("omits the grid when the surface is empty (PaneState empty branch)", () => {
     const payload = okPayload();
     (payload.data.data as { surface: unknown[] }).surface = [];
     mockFn.data = payload.data;
-    const { container } = render(<OVDVPane code="OVDV" />);
-    expect(container.querySelector('[data-testid="pane-state-empty"]')).not.toBeNull();
-    expect(container.querySelectorAll(".showme-heat-cell").length).toBe(0);
-  });
-
-  it("keeps the minimum-vol cell visible (no transparent heat hole)", () => {
     render(<OVDVPane code="OVDV" />);
-    // FIX R2-#4: min cell (6.45) mapped to intensity 0 → `transparent`.
-    const minCell = screen.getByRole("button", {
-      name: "1W × ATM vol 6.45 percent",
-    });
-    const minStyle = minCell.getAttribute("style") ?? "";
-    expect(minStyle).toMatch(/--heat-pos-/);
-    expect(minStyle).not.toMatch(/transparent/);
-    // The span still drives the top of the scale.
-    const maxCell = screen.getByRole("button", {
-      name: "1M × 10P vol 7.70 percent",
-    });
-    expect(maxCell.getAttribute("style")).toMatch(/--heat-pos-5/);
-  });
-});
-
-describe("OVDV pane — keyboard grid", () => {
-  it("keeps one roving tab stop on the kit buttons and moves it with the arrow keys", () => {
-    const { container } = render(<OVDVPane code="OVDV" />);
-    expect(container.querySelectorAll("td[data-cell]").length).toBe(10);
-    // FIX R1-F2: the kit HeatCell button owns the tab stop — the wrapper
-    // <td> must not add a second one (10 cells → exactly 1 tab stop).
-    expect(container.querySelectorAll('.showme-heat-cell[tabindex="0"]').length).toBe(1);
-    expect(container.querySelectorAll('.showme-heat-cell[tabindex="-1"]').length).toBe(9);
-    expect(container.querySelectorAll('td[data-cell][tabindex="0"]').length).toBe(0);
-    const readout = screen.getByTestId("ovdv-readout");
-    // Default active cell = first tenor × ATM.
-    expect(readout.textContent).toBe("1W × ATM · 6.45%");
-
-    fireEvent.keyDown(container.querySelector('[data-cell="0-2"]')!, {
-      key: "ArrowRight",
-    });
-    const next = container.querySelector(
-      '[data-cell="0-3"] .showme-heat-cell',
-    )!;
-    expect(next.getAttribute("tabindex")).toBe("0");
-    expect(document.activeElement).toBe(next);
-    expect(readout.textContent).toBe("1W × 25C · 6.50%");
-
-    fireEvent.keyDown(container.querySelector('[data-cell="0-3"]')!, {
-      key: "ArrowDown",
-    });
-    expect(readout.textContent).toBe("1M × 25C · 7.30%");
-  });
-
-  it("snaps the roving tab stop to a present cell on a ragged surface (R3-N2)", () => {
-    const payload = okPayload();
-    // Remove the fallback cell (tenor 0 × ATM) so the preferred active cell
-    // has no value; without the snap the grid would have ZERO tab stops.
-    payload.data.data.surface = payload.data.data.surface.filter(
-      (cell) => !(cell.tenor === "1W" && cell.delta === "ATM"),
-    );
-    mockFn.data = payload.data;
-    const { container } = render(<OVDVPane code="OVDV" />);
-    const tabbable = container.querySelectorAll('.showme-heat-cell[tabindex="0"]');
-    expect(tabbable.length).toBe(1);
-    expect(tabbable[0].getAttribute("aria-label")).not.toMatch(/1W × ATM/);
-  });
-
-  it("updates the compact readout on cell click", () => {
-    render(<OVDVPane code="OVDV" />);
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "1M × 25P vol 7.40 percent",
-      }),
-    );
-    expect(screen.getByTestId("ovdv-readout").textContent).toBe(
-      "1M × 25P · 7.40%",
-    );
+    expect(document.querySelector('[data-testid="pane-state-empty"]')).not.toBeNull();
+    expect(screen.queryByTestId("ovdv-surface")).toBeNull();
   });
 });
 
