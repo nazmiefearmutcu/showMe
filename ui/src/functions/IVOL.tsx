@@ -290,7 +290,7 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
   );
   const [xAxis, setXAxis] = usePersistentOption<XAxis>(AXIS_STORAGE_KEY, X_AXES, "strike");
   const [dteRange, setDteRange] = usePersistentOption<DteRange>(DTE_STORAGE_KEY, DTE_RANGE_IDS, "all");
-  const [windowPct, setWindowPct] = usePersistentOption<WindowPct>(WINDOW_STORAGE_KEY, WINDOW_OPTIONS, 0);
+  const [windowPct, setWindowPct] = usePersistentOption<WindowPct>(WINDOW_STORAGE_KEY, WINDOW_OPTIONS, 30);
 
   const payload = useMemo<IvolPayload>(
     () =>
