@@ -196,13 +196,13 @@ def trend_scanning_labels(
     n = p.size
     labels: list[int | None] = []
     for t in range(n):
-        if t + window_min >= n:
+        # A label needs the full longest window; a truncated window would make
+        # the tail labels follow a different rule and hide the purge length.
+        if t + window_max >= n:
             labels.append(None)
             continue
         best_t = 0.0
         for w in range(window_min, window_max + 1):
-            if t + w >= n:
-                break
             tt = _t_stat_slope(logp[t : t + w + 1])
             if abs(tt) > abs(best_t):
                 best_t = tt

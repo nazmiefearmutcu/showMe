@@ -156,10 +156,14 @@ def topk_dropout(
 def summarise_rotation(result: RotationResult) -> dict:
     values = [v for v in result.equity if v is not None]
     total = (values[-1] - 1.0) if values else None
-    avg_turn = float(np.mean(result.turnover)) if result.turnover else None
+    # The first entry is the initial build of K positions (turnover 1.0 by
+    # construction); it is not a rebalance, so it is left out of the average.
+    rebalance_turns = result.turnover[1:]
+    avg_turn = float(np.mean(rebalance_turns)) if rebalance_turns else None
+    # The drawdown runs from the starting capital of 1.0, not from the first rebalance.
     return {
         "total_return": total,
-        "max_drawdown": _max_drawdown(values) if values else None,
+        "max_drawdown": _max_drawdown([1.0] + values) if values else None,
         "avg_turnover": avg_turn,
         "rebalances": len(result.dates),
         "missing_name_periods": result.missing_name_periods,

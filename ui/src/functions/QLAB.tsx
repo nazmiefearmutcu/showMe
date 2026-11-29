@@ -491,31 +491,58 @@ function TopkView({ payload }: { payload: QlabPayload }) {
   );
 }
 
-function StatsView({ payload }: { payload: QlabPayload }) {
-  const result = payload.result as Record<string, unknown> | null;
-  if (!result) return <Unavailable payload={payload} />;
-  const rows = Object.entries(result).filter(
-    ([, v]) => typeof v === "number" || typeof v === "string" || v === null,
-  );
+const COUNT_KEYS = new Set(["n", "dof", "n_boot", "n_perm", "dates"]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function statValue(key: string, value: unknown): string {
+  if (key.includes("p_value")) return fmtPValue(value);
+  if (typeof value === "number") {
+    if (COUNT_KEYS.has(key) && Number.isInteger(value)) return String(value);
+    return fmtNum(value, 6);
+  }
+  if (value === null || value === undefined) return "—";
+  return String(value);
+}
+
+function StatsTable({ caption, rows }: { caption: string; rows: [string, unknown][] }) {
   return (
-    <table style={TABLE_STYLE} aria-label="Statistics">
+    <table style={TABLE_STYLE} aria-label={caption}>
+      <caption style={{ textAlign: "left", fontSize: 12, color: "var(--text-mute)", padding: "4px 0" }}>
+        {caption}
+      </caption>
       <tbody>
         {rows.map(([k, v]) => (
           <tr key={k}>
             <td style={CELL_LEFT}>{k.replace(/_/g, " ")}</td>
-            <td style={CELL_RIGHT}>
-              {k.includes("p_value")
-                ? fmtPValue(v)
-                : typeof v === "number"
-                  ? fmtNum(v, 6)
-                  : v === null
-                    ? "—"
-                    : String(v)}
-            </td>
+            <td style={CELL_RIGHT}>{statValue(k, v)}</td>
           </tr>
         ))}
       </tbody>
     </table>
+  );
+}
+
+/** Flat results (t-test, bootstrap, permutation, sample size) form one table; the trend
+ *  result nests a model per section (linear, quadratic), each rendered as its own table. */
+function StatsView({ payload }: { payload: QlabPayload }) {
+  const result = payload.result;
+  if (!isRecord(result)) return <Unavailable payload={payload} />;
+  const flat = Object.entries(result).filter(([, v]) => !isRecord(v)) as [string, unknown][];
+  const nested = Object.entries(result).filter(([, v]) => isRecord(v)) as [string, Record<string, unknown>][];
+  return (
+    <>
+      {flat.length > 0 ? <StatsTable caption="Statistics" rows={flat} /> : null}
+      {nested.map(([name, model]) => (
+        <StatsTable
+          key={name}
+          caption={`${name.replace(/_/g, " ")} trend`}
+          rows={Object.entries(model)}
+        />
+      ))}
+    </>
   );
 }
 
@@ -573,7 +600,10 @@ export function QLABPane({ symbol }: FunctionPaneProps) {
   const { state, data } = useFunction<QlabPayload>({ code: "QLAB", params, enabled: true });
   const payload = data?.data as QlabPayload | undefined;
   const meta = QLAB_TOOLS.find((t) => t.id === tool);
-  const computed = isComputed(payload?.status);
+  // A book walk that exceeds displayed depth still prices the filled part; show it with its named state.
+  const computed =
+    isComputed(payload?.status) ||
+    (tool === "book" && payload?.status === "exceeds_displayed_depth");
 
   let body: ReactNode;
   if (!payload) {

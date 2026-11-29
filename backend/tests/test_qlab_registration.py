@@ -168,3 +168,80 @@ def test_avs_mode_is_a_pure_model():
     data = _run(mode="avs", mid=100, inventory=2, gamma=0.1, sigma=0.02, time_left=1, k=1.5)
     assert data["status"] == "ok"
     assert data["quotes"]["bid"] < data["quotes"]["ask"]
+
+
+def test_book_invalid_side_is_refused_before_any_depth_fetch():
+    calls: list[str] = []
+
+    async def _depth(symbol):
+        calls.append(symbol)
+        return {"asks": [["101", "2"]], "bids": [["99", "1"]]}
+
+    qlab.RUNTIME.depth = _depth
+    data = _run(mode="book", symbol="BTCUSDT", side="hold", size=1)
+    assert data["status"] == "invalid_input"
+    assert calls == []
+
+
+def test_book_rate_limit_is_a_provider_state_not_no_data(monkeypatch):
+    class _Resp:
+        status_code = 429
+
+        def json(self):
+            return {}
+
+    class _Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def get(self, url, params=None):
+            return _Resp()
+
+    monkeypatch.setattr(qlab.httpx, "AsyncClient", lambda **kwargs: _Client())
+    data = _run(mode="book", symbol="BTCUSDT", side="buy", size=1)
+    assert data["status"] == "provider_unavailable"
+    assert data["walk"] is None
+
+
+def test_book_unknown_symbol_400_is_no_data(monkeypatch):
+    class _Resp:
+        status_code = 400
+
+    class _Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def get(self, url, params=None):
+            return _Resp()
+
+    monkeypatch.setattr(qlab.httpx, "AsyncClient", lambda **kwargs: _Client())
+    data = _run(mode="book", symbol="NOPE", side="buy", size=1)
+    assert data["status"] == "no_data"
+
+
+def test_book_depth_exceeded_keeps_the_partial_walk():
+    async def _depth(symbol):
+        return {"asks": [["101", "2"]], "bids": [["99", "1"]]}
+
+    qlab.RUNTIME.depth = _depth
+    data = _run(mode="book", symbol="BTCUSDT", side="buy", size=5)
+    assert data["status"] == "exceeds_displayed_depth"
+    assert data["walk"]["filled"] == pytest.approx(2.0)
+    assert data["walk"]["unfilled"] == pytest.approx(3.0)
+
+
+def test_factor_and_rotation_payloads_name_their_source():
+    async def _fetch(symbol, days, interval):
+        return _ohlcv(symbol, seed=len(symbol) * 5)
+
+    qlab.RUNTIME.ohlcv = _fetch
+    factor = _run(mode="factor", universe="AAA,BBB,CCC", expression="close / delay(close, 5) - 1")
+    assert factor["source"] == "yfinance"
+    rot = _run(mode="topk", universe="AAA,BBB,CCC", k=2, n_drop=1, rebalance_every=10)
+    assert rot["source"] == "yfinance"

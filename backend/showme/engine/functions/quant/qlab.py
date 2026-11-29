@@ -272,6 +272,7 @@ class QLABFunction(BaseFunction):
         return _envelope(
             "factor",
             "ok",
+            source="yfinance",
             expression=expr,
             processors=processors,
             as_of_bar=str(last.index[-1].date()) if hasattr(last.index[-1], "date") else str(last.index[-1]),
@@ -328,6 +329,7 @@ class QLABFunction(BaseFunction):
         return _envelope(
             "topk",
             "ok" if result.dates else "empty",
+            source="yfinance",
             expression=expr,
             k=k,
             n_drop=n_drop,
@@ -415,6 +417,8 @@ async def _run_book(symbol: str, params: dict[str, Any]) -> tuple[dict[str, Any]
     if not symbol:
         return _envelope("book", "needs_input", reason="Enter a crypto symbol such as BTCUSDT.", walk=None), []
     side = str(params.get("side") or "buy")
+    if side not in ("buy", "sell"):
+        return _envelope("book", "invalid_input", reason="side must be 'buy' or 'sell'", walk=None), []
     try:
         size = _float_param(params, "size", 1.0, 1e-12, 1e12)
     except ValueError as exc:
@@ -441,12 +445,18 @@ async def _run_book(symbol: str, params: dict[str, Any]) -> tuple[dict[str, Any]
 
 
 async def _fetch_depth(symbol: str) -> dict | None:
+    """Return the ladder, None when Binance rejects the symbol (400), and raise for any other failure.
+
+    A rate limit or outage must not be reported as "no data for this symbol".
+    """
     if RUNTIME.depth is not None:
         return await RUNTIME.depth(symbol)
     async with httpx.AsyncClient(timeout=FETCH_TIMEOUT_S) as client:
         resp = await client.get(_BINANCE_DEPTH_URL, params={"symbol": symbol, "limit": 500})
-        if resp.status_code != 200:
+        if resp.status_code == 400:
             return None
+        if resp.status_code != 200:
+            raise RuntimeError(f"Binance depth returned HTTP {resp.status_code}")
         return resp.json()
 
 

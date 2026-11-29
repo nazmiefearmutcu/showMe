@@ -91,4 +91,46 @@ describe("QLABPane", () => {
     fireEvent.click(screen.getByRole("radio", { name: "Book walk" }));
     expect(screen.getByText("49.5 bps")).toBeTruthy();
   });
+
+  it("renders each trend model as its own table with the slope and p-value", () => {
+    mockPayload = {
+      mode: "cfa",
+      status: "ok",
+      analysis: "trend",
+      source: "yfinance",
+      as_of: "2026-11-29T00:00:00+00:00",
+      result: {
+        linear: { model: "linear", slope: 0.00123, t_stat: 3.2, p_value: 0.0021, n: 120, dof: 118 },
+        quadratic: { model: "quadratic", quadratic_coef: -0.00001, p_value: 0.4 },
+      },
+    };
+    render(<QLABPane code="QLAB" symbol="AAPL" />);
+    fireEvent.click(screen.getByRole("radio", { name: "Statistics" }));
+    expect(screen.getByRole("table", { name: "linear trend" })).toBeTruthy();
+    expect(screen.getByText("0.001230")).toBeTruthy();
+    expect(screen.getByText("0.0021")).toBeTruthy();
+    expect(screen.getByText("118")).toBeTruthy();
+    expect(screen.getByRole("table", { name: "quadratic trend" })).toBeTruthy();
+  });
+
+  it("shows the partial fill when the book walk exceeds displayed depth", () => {
+    mockPayload = {
+      mode: "book",
+      status: "exceeds_displayed_depth",
+      source: "binance L2 depth (keyless)",
+      walk: {
+        status: "exceeds_displayed_depth",
+        avg_fill: 100.5,
+        slippage_bps: 49.5,
+        filled: 2,
+        unfilled: 3,
+        levels_used: 1,
+        best_price: 101,
+      },
+    };
+    render(<QLABPane code="QLAB" symbol="BTCUSDT" />);
+    fireEvent.click(screen.getByRole("radio", { name: "Book walk" }));
+    expect(screen.getByText("49.5 bps")).toBeTruthy();
+    expect(screen.getAllByText(/Size exceeds displayed depth/i).length).toBeGreaterThan(0);
+  });
 });

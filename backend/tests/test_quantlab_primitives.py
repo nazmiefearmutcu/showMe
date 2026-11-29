@@ -327,3 +327,27 @@ def test_avellaneda_stoikov_rejects_bad_inputs():
         microstructure.avellaneda_stoikov(mid=100, inventory=0, gamma=0.0, sigma=0.1, time_left=1.0)
     with pytest.raises(microstructure.BookError):
         microstructure.avellaneda_stoikov(mid=0, inventory=0, gamma=0.1, sigma=0.1, time_left=1.0)
+
+
+# ---- review fixes -------------------------------------------------------------
+
+
+def test_trend_scanning_tail_labels_are_null_not_truncated_windows():
+    # The last window_max bars cannot see a full window, so they carry no label
+    # (a truncated window would follow a different rule than the purge length).
+    close = [100 * math.exp(0.01 * i) for i in range(40)]
+    res = labels.trend_scanning_labels(close, window_min=5, window_max=10, t_threshold=2.0)
+    assert all(v is None for v in res.labels[-10:])
+    assert res.labels[0] == 1
+
+
+def test_topk_average_turnover_excludes_initial_build_and_drawdown_starts_at_one():
+    idx = pd.date_range("2024-01-01", periods=4, freq="D")
+    # first period loses 10%; the drawdown must count from starting capital 1.0
+    prices = pd.DataFrame({"A": [100.0, 90.0, 90.0, 90.0], "B": [100.0, 90.0, 90.0, 90.0]}, index=idx)
+    scores = pd.DataFrame({"A": [2.0] * 4, "B": [1.0] * 4}, index=idx)
+    res = topk.topk_dropout(scores, prices, k=2, n_drop=0, rebalance_every=1, cost_bps=0)
+    summary = topk.summarise_rotation(res)
+    assert res.turnover[0] == pytest.approx(1.0)  # the initial build is still recorded
+    assert summary["avg_turnover"] == pytest.approx(0.0)  # but not counted as a rebalance
+    assert summary["max_drawdown"] == pytest.approx(-0.1)
