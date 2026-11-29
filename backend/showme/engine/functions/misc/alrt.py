@@ -147,6 +147,10 @@ class ALRTFunction(BaseFunction):
     category = "misc"
 
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
+        # /api/fn binds a `symbol` field into the Instrument and drops it from the
+        # params; the symbol + threshold form needs it back.
+        if instrument is not None and not params.get("symbol"):
+            params["symbol"] = instrument.symbol
         action = params.get("action", "list")
         with _STORE_LOCK:
             alerts, load_warning = _load_alerts()

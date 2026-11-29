@@ -132,6 +132,10 @@ class PAPRFunction(BaseFunction):
     )
 
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
+        # /api/fn binds a `symbol` field into the Instrument and drops it from the
+        # params, so an order placed from the pane arrives with the symbol there.
+        if instrument is not None and not params.get("symbol"):
+            params["symbol"] = instrument.symbol
         action = str(params.get("action") or "overview").strip().lower()
         handler = _ACTIONS.get(action)
         if handler is None:
