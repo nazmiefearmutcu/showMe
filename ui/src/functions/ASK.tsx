@@ -78,6 +78,7 @@ import { AttachmentBar, type AttachedFile } from "./ask-extras/AttachmentBar";
 import { DictateButton } from "./ask-extras/DictateButton";
 import { PromptOptimizer } from "./ask-extras/PromptOptimizer";
 import { RunHistory } from "./ask-extras/RunHistory";
+import { AskTasks } from "./ask-extras/AskTasks";
 import { ToolCatalog } from "./ask-extras/ToolCatalog";
 import { guardText } from "@/lib/ai-extras-api";
 import { composeQuery } from "@/lib/ask-attach";
@@ -102,7 +103,7 @@ import { sidecarFetch } from "@/lib/sidecar";
 import type { FunctionPaneProps } from "./registry-types";
 
 /** Views under the status strip: the chat, the tool catalogue and the run history. */
-type AskView = "chat" | "tools" | "history";
+type AskView = "chat" | "tools" | "tasks" | "history";
 
 const SUGGESTION_CHIPS = [
   "What's driving NVDA today?",
@@ -949,6 +950,7 @@ export function ASKPane({ code }: FunctionPaneProps) {
             items={[
               { id: "chat", label: "Chat" },
               { id: "tools", label: "Tools" },
+              { id: "tasks", label: "Tasks" },
               { id: "history", label: "History" },
             ]}
             active={view}
@@ -1266,6 +1268,8 @@ export function ASKPane({ code }: FunctionPaneProps) {
               setView("chat");
             }}
           />
+        ) : view === "tasks" ? (
+          <AskTasks sessionId={activeSessionId} />
         ) : (
           <RunHistory
             onOpenSession={(id) => {

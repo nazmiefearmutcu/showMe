@@ -8,6 +8,10 @@
 * POST /api/ask/sessions                 create a conversation
 * GET/PATCH/DELETE /api/ask/sessions/{id}  read, rename, delete
 * GET  /api/ask/sessions/{id}/export     Markdown (default) or JSON export
+* POST /api/ask/tasks                    start a background task (queued, runs in the server)
+* GET  /api/ask/tasks[/{id}]             list tasks, or one task with progress and result
+* POST /api/ask/tasks/{id}/pause|resume|cancel|reply   task controls (409 on an invalid state)
+* DELETE /api/ask/tasks/{id}             delete a finished task
 """
 from __future__ import annotations
 
@@ -212,5 +216,119 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         if text is None:
             raise HTTPException(status_code=404, detail="session not found")
         return PlainTextResponse(text, media_type="text/markdown; charset=utf-8")
+
+    # -- Background tasks (assistant/tasks.py) --------------------------------
+
+    def _task_error(exc: Exception) -> HTTPException:
+        from showme.assistant.tasks import InvalidTransition, TaskError, TaskNotFound
+
+        if isinstance(exc, TaskNotFound):
+            return HTTPException(status_code=404, detail="task not found")
+        if isinstance(exc, InvalidTransition):
+            return HTTPException(status_code=409, detail=str(exc))
+        if isinstance(exc, TaskError):
+            return HTTPException(status_code=400, detail=str(exc))
+        return HTTPException(status_code=500, detail=str(exc) or type(exc).__name__)
+
+    @router.post("/api/ask/tasks", status_code=201)
+    async def create_task(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        from showme.assistant.conversations import default_store
+        from showme.assistant.tasks import MODES, TaskError, get_runner
+
+        body = payload or {}
+        query = str(body.get("query") or "").strip()[:MAX_QUERY_CHARS]
+        if not query:
+            raise HTTPException(status_code=400, detail="query is required")
+        mode = str(body.get("mode") or "lite").lower()
+        if mode not in MODES:
+            raise HTTPException(status_code=400, detail="mode must be 'lite' or 'deep'")
+        session_id = body.get("session_id")
+        if session_id is not None:
+            session_id = str(session_id)
+            found = await asyncio.to_thread(default_store().get_session, session_id)
+            if found is None:
+                raise HTTPException(status_code=404, detail="session not found")
+        engine_deps = _engine_deps(deps, _safe_import)
+        runner = get_runner()
+        try:
+            task = await asyncio.to_thread(runner.submit, query, session_id=session_id, mode=mode)
+        except TaskError as exc:
+            raise _task_error(exc) from exc
+        await runner.start(task["id"], engine_deps)
+        return task
+
+    @router.get("/api/ask/tasks")
+    async def list_tasks(state: str | None = Query(default=None, max_length=20),
+                         limit: int = Query(default=50, ge=1, le=200)) -> dict[str, Any]:
+        from showme.assistant.tasks import STATES, get_runner
+
+        if state is not None and state not in STATES:
+            raise HTTPException(status_code=400, detail="unknown state")
+        rows = await asyncio.to_thread(get_runner().store.list, state=state, limit=limit)
+        return {"tasks": rows, "count": len(rows)}
+
+    @router.get("/api/ask/tasks/{task_id}")
+    async def get_task(task_id: str) -> dict[str, Any]:
+        from showme.assistant.tasks import get_runner
+
+        found = await asyncio.to_thread(get_runner().store.get, task_id)
+        if found is None:
+            raise HTTPException(status_code=404, detail="task not found")
+        return found
+
+    @router.post("/api/ask/tasks/{task_id}/pause")
+    async def pause_task(task_id: str) -> dict[str, Any]:
+        from showme.assistant.tasks import TaskError, get_runner
+
+        try:
+            return await asyncio.to_thread(get_runner().pause, task_id)
+        except TaskError as exc:
+            raise _task_error(exc) from exc
+
+    @router.post("/api/ask/tasks/{task_id}/resume")
+    async def resume_task(task_id: str) -> dict[str, Any]:
+        from showme.assistant.tasks import TaskError, get_runner
+
+        engine_deps = _engine_deps(deps, _safe_import)
+        try:
+            return await get_runner().resume(task_id, engine_deps)
+        except TaskError as exc:
+            raise _task_error(exc) from exc
+
+    @router.post("/api/ask/tasks/{task_id}/cancel")
+    async def cancel_task(task_id: str) -> dict[str, Any]:
+        from showme.assistant.tasks import TaskError, get_runner
+
+        # Runs on the event loop: cancel() touches the asyncio task and its wake event,
+        # which are not thread-safe. The store write is one short SQLite statement.
+        try:
+            return get_runner().cancel(task_id)
+        except TaskError as exc:
+            raise _task_error(exc) from exc
+
+    @router.post("/api/ask/tasks/{task_id}/reply")
+    async def reply_task(task_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        from showme.assistant.tasks import TaskError, get_runner
+
+        text = (payload or {}).get("reply")
+        if not isinstance(text, str):
+            raise HTTPException(status_code=400, detail="reply must be a string")
+        engine_deps = _engine_deps(deps, _safe_import)
+        try:
+            return await get_runner().reply(task_id, text, engine_deps)
+        except TaskError as exc:
+            raise _task_error(exc) from exc
+
+    @router.delete("/api/ask/tasks/{task_id}")
+    async def delete_task(task_id: str) -> dict[str, Any]:
+        from showme.assistant.tasks import TaskError, get_runner
+
+        try:
+            deleted = await asyncio.to_thread(get_runner().store.delete, task_id)
+        except TaskError as exc:
+            raise _task_error(exc) from exc
+        if not deleted:
+            raise HTTPException(status_code=404, detail="task not found")
+        return {"deleted": True, "id": task_id}
 
     app.include_router(router)

@@ -171,9 +171,36 @@ def _quick_scan_unavailable(plan: Plan, reason: str) -> dict[str, Any]:
     }
 
 
+def _step_block_reason(code: str) -> str | None:
+    """Guard stage for plan steps: refuse a destructive function, recording why.
+
+    A code is destructive when it is on the ASK deny list or its registered
+    category is not callable by the assistant. Unknown codes are left to the
+    existing "unknown code" path so their behaviour does not change.
+    """
+    from ..assistant.ask_policy import DENIED_CODES, decide
+    from ..assistant.guardrails import plan_step_blocked
+    from ..engine.core.base_function import FunctionRegistry
+
+    upper = code.upper()
+    cls = FunctionRegistry.get(upper)
+    extra: set[str] = set()
+    if cls is not None and not decide(upper, getattr(cls, "category", None)).allowed:
+        extra.add(upper)
+    return plan_step_blocked(upper, set(DENIED_CODES) | extra)
+
+
 async def _function(plan: Plan, deps: Any, *, code: str,
                     instrument_symbol: str | None = None) -> dict[str, Any]:
     """Execute any ShowMe function by code, optionally with an instrument."""
+    try:
+        blocked = _step_block_reason(code)
+    except Exception as exc:  # noqa: BLE001 - a guard fault must not run the step
+        blocked = f"guard unavailable for {code}: {str(exc) or type(exc).__name__}"
+    if blocked:
+        LOG.warning("plan step refused: %s", blocked)
+        return {"kind": "blocked", "data": None, "warnings": [blocked],
+                "guard": {"code": code.upper(), "blocked": True, "reason": blocked}}
     try:
         from showme.engine.core.base_function import FunctionRegistry
         from showme.engine.core.instrument import AssetClass, Instrument

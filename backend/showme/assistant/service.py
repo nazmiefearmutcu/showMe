@@ -31,6 +31,7 @@ from typing import Any
 
 from ..llm import CostEntry, CostLedger, Provider, build_default_providers, cost_for, daily_cap_usd
 from .conversations import ConversationStore
+from .guardrails import COMPLIANCE_MESSAGE, compliance_decision, scan_untrusted
 from .grounding import (
     NARRATION_SYSTEM_PROMPT,
     Evidence,
@@ -240,6 +241,7 @@ def _method_label(method: str, reason: str, model: str | None) -> str:
         "no_tool_evidence": "Deterministic answer: no function returned data for the LLM to use",
         "no_evidence": "Deterministic answer: no function returned data",
         "time_budget": "Deterministic answer: time budget reached",
+        "compliance_advice": "Declined: personalised investment advice (compliance preset)",
     }
     return labels.get(reason, "Deterministic answer")
 
@@ -273,6 +275,46 @@ async def stream_answer(
         reason_pre = ""
     llm_allowed = not reason_pre
 
+    # Guard stage 1: personalised-advice requests get the fixed decline with no
+    # planner, function or model call. The decision is recorded in the trace.
+    guard_log: list[dict[str, Any]] = []
+    decision = compliance_decision(query)
+    guard_log.append({"stage": "compliance", **decision.to_dict()})
+    if decision.advice_request:
+        yield ("phase", {"name": "compliance", "status": "done", "output": {"decision": "declined"}})
+        answer = decision.message or COMPLIANCE_MESSAGE
+        for chunk in word_chunks(answer):
+            yield ("delta", {"text": chunk})
+        trace = {"calls": [], "plan": None, "phases": [], "tool_calls": [], "guard": guard_log}
+        elapsed_ms = round((sdeps.clock() - started) * 1000, 1)
+        envelope = {
+            "query": query,
+            "mode": mode,
+            "answer": answer,
+            "method": "deterministic",
+            "method_label": _method_label("deterministic", "compliance_advice", None),
+            "method_reason": "compliance_advice",
+            "model_used": None,
+            "provider": None,
+            "cost_usd": 0.0,
+            "dropped_sentences": 0,
+            "evidence": [],
+            "trace": trace,
+            "warnings": [],
+            "elapsed_ms": elapsed_ms,
+            "generated_at": _now_iso(),
+            "session_id": session_id,
+        }
+        if session_id and sdeps.store is not None:
+            saved = sdeps.store.append_turn(
+                session_id, query, answer, trace=trace,
+                meta={"method": "deterministic", "method_reason": "compliance_advice", "model": None,
+                      "provider": None, "cost_usd": 0.0, "mode": mode, "dropped_sentences": 0},
+            )
+            if saved is None:
+                envelope["warnings"].append("session no longer exists; answer not saved")
+        yield ("done", envelope)
+        return
     memory = _load_memory(sdeps, query)
     # Entries the model actually received for this answer (empty when no LLM ran).
     memory_sent: list[dict[str, Any]] = []
@@ -306,6 +348,11 @@ async def stream_answer(
 
     warnings: list[str] = list(getattr(res, "warnings", []) or [])
     total_cost = float(getattr(res, "cost_usd", 0.0) or 0.0)
+    # Guard stage 2: a plan step refused by the planner guard is recorded here.
+    plan_guard = (getattr(res, "search", None) or {}).get("guard")
+    if isinstance(plan_guard, dict):
+        guard_log.append({"stage": "plan", **plan_guard})
+        warnings.append(str(plan_guard.get("reason") or "plan step refused by guard"))
     tool_calls: list[dict[str, Any]] = []
     tool_text: str | None = None
     loop_result: ToolLoopResult | None = None
@@ -357,8 +404,10 @@ async def stream_answer(
                     warnings=call.warnings,
                 )
                 evidence.append(item)
-                tool_calls.append({**_trace_event(item), "params": call.params})
+                tool_calls.append({**_trace_event(item), "params": call.params, "guard": call.guard})
                 yield ("function", {**_trace_event(item), "params": call.params})
+                if call.guard and (call.guard.get("flags") or call.guard.get("truncated")):
+                    guard_log.append({"stage": "tool_output", "code": call.code, **call.guard})
             if loop_result.error:
                 warnings.append(f"tool loop stopped: {loop_result.error}")
             yield ("phase", {"name": "tools", "status": "done",
@@ -430,6 +479,16 @@ async def stream_answer(
             method = "llm"
             model_used, provider_name = prov.model, prov.name
 
+    narration_flagged = False
+    if candidate is not None:
+        # Guard stage 3: narration is scanned like any other untrusted text.
+        scanned = scan_untrusted(candidate)
+        if scanned.flags:
+            narration_flagged = True
+            guard_log.append({"stage": "narration", "flags": list(scanned.flags),
+                              "removed": scanned.removed, "truncated": scanned.truncated})
+            warnings.append("narration contained instruction-like text; it was removed")
+        candidate = scanned.text
     if candidate is not None:
         # Memory is background context, never evidence: a figure that only appears in a
         # saved note must not pass as grounded, so the corpus is the evidence payload alone.
@@ -454,7 +513,7 @@ async def stream_answer(
             yield ("delta", {"text": chunk})
         if not reason:
             reason = "lite" if mode == "lite" else "no_llm_key"
-    elif method == "llm_tools" or (method == "llm" and dropped):
+    elif method == "llm_tools" or narration_flagged or (method == "llm" and dropped):
         # The provisional stream may hold sentences that were dropped; restate the
         # validated answer so the reader sees exactly what the envelope carries.
         if streamed_provisional:
@@ -475,6 +534,7 @@ async def stream_answer(
                    for p in getattr(res, "phases", []) or []],
         "tool_calls": tool_calls,
         "injected_memory": memory_sent,
+        "guard": guard_log,
     }
     envelope: dict[str, Any] = {
         "query": query,
