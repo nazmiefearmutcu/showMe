@@ -79,7 +79,7 @@ def sovr() -> FunctionManifest:
         ),
         caching=CachingPolicy(ttl_seconds=3600, scope="per_input", persist=True),
         output_contract=OutputContract(
-            must_have=["countries", "benchmarks", "ratings", "cds", "status"],
+            must_have=["countries", "benchmarks", "ratings", "cds", "curves", "status"],
             rows=True,
             series=True,
             cards=False,
@@ -87,7 +87,9 @@ def sovr() -> FunctionManifest:
             next_actions=True,
         ),
         methodology=(
-            "SOVR reads the monthly OECD long-term government yield per country from FRED (keyless). Spreads are "
+            "SOVR reads the monthly OECD long-term government yield per country from FRED (keyless). Full curves "
+            "(U.S. Treasury, ECB AAA, Japan MoF, Bank of Canada) give the latest yield per tenor and a modeled "
+            "1-year-forward implied move (not a forecast). Spreads are "
             "yield differences in basis points against Germany, the US, Japan and China, computed only when both "
             "latest observations are within 62 days. Ratings come from the Wikipedia sovereign ratings table at the "
             "revision shown; ungraded cells are null. CDS has no free licensable source and is reported unavailable."
@@ -99,6 +101,9 @@ def sovr() -> FunctionManifest:
             "countries[].rating": FieldDef(description="Agency grades as listed on the source page; null when not listed.", source="wikipedia_sovereign_ratings"),
             "countries[].cds_bp": FieldDef(unit="bp", description="Always null: no free licensable CDS feed.", source="unavailable"),
             "history[].points[].v": FieldDef(unit="%", description="Monthly 10Y yield.", source="fred_oecd_10y"),
+            "curves.countries[].points[].yield_pct": FieldDef(unit="%", description="Latest published yield at the tenor; a tenor the source does not publish is omitted, never zero.", source="sovereign_curves"),
+            "curves.countries[].implied[].implied_move_bp": FieldDef(unit="bp", description="Modeled: 1-year-forward yield minus the current yield for the maturity; not a forecast.", source="derived"),
+            "curves.not_covered[].reason": FieldDef(description="Why a selected sovereign has no curve in this view.", source="unavailable"),
         },
         provenance=ProvenanceSpec(require_source_list=True, require_as_of=True, require_latency_ms=True),
         alerting=None,

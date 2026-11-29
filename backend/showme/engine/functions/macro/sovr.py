@@ -22,11 +22,36 @@ from typing import Any
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import Instrument
 from showme.engine.data_sources.macro import sovereign_adapter as sov
+from showme.engine.data_sources.macro import sovereign_curve_adapter as cv
 from showme.engine.functions.calendar._common import parse_int
+from showme.engine.functions.macro._curve_math import IMPLIED_METHOD_NOTE, implied_moves
 
 BENCHMARKS: tuple[str, ...] = ("DEU", "USA", "JPN", "CHN")
 MAX_PAIR_GAP_DAYS = 62
 SOURCE_LABEL = "FRED OECD 10Y yields · ECB euro-area AAA · Wikipedia sovereign ratings"
+# Full yield curves (several tenors): id -> (display name, source label). The UK has no tenor map yet.
+CURVE_SOURCES: dict[str, tuple[str, str]] = {
+    "USA": ("United States", "U.S. Treasury daily par yield curve"),
+    "EA-AAA": ("Euro area AAA (ECB)", "ECB AAA government spot curve (Svensson)"),
+    "JPN": ("Japan", "Ministry of Finance JGB yields"),
+    "CAN": ("Canada", "Bank of Canada benchmark bond yields (Valet)"),
+}
+CURVE_SOURCE_KEYS: dict[str, str] = {
+    "USA": "us_treasury_par",
+    "EA-AAA": "ecb_aaa",
+    "JPN": "mof_jgb",
+    "CAN": "boc_benchmark",
+}
+CURVE_GAP_REASON = (
+    "No keyless official curve source is wired for this sovereign yet; the 10Y OECD yield above is the only "
+    "yield shown for it."
+)
+CURVE_GAP_REASONS: dict[str, str] = {
+    "GBR": (
+        "The Bank of England nominal curve is published as a workbook archive whose tenor map is not wired "
+        "yet; only the 10Y OECD yield is shown."
+    ),
+}
 CDS_REASON = (
     "No free, licensable CDS quote feed is wired. The SRSK proxy spread is a modelled figure, "
     "not a market quote, and is not shown here as CDS."
@@ -166,6 +191,13 @@ class SOVRFunction(BaseFunction):
                 history_months=history_months,
                 ratings={"status": "not_requested", "reason": "live overlay is off"},
                 as_of=None,
+                curves=self._curves_block(
+                    status="not_requested",
+                    reason="Live overlay is off, so no yield curves were requested.",
+                    entries=[],
+                    not_covered=[],
+                    now=now,
+                ),
                 now=now,
             )
             return self._result(data, warnings, live=False)
@@ -175,6 +207,9 @@ class SOVRFunction(BaseFunction):
         tasks: list[Any] = [sov.fetch_fred_series(sov.country_by_iso3(c)[3], lookback_days) for c in wanted]
         tasks.append(sov.fetch_ecb_aaa_10y(history_months))
         tasks.append(sov.fetch_ratings_page())
+        curve_base = len(tasks)
+        curve_ids = list(CURVE_SOURCES)
+        tasks.extend([cv.fetch_us_curve(), cv.fetch_ecb_aaa_curve(), cv.fetch_jgb_curve(), cv.fetch_boc_curve()])
         results = await _gather_within(tasks, SOURCE_BUDGET_S)
 
         series: dict[str, tuple[list[tuple[str, float]] | None, str | None]] = {}
@@ -183,6 +218,26 @@ class SOVRFunction(BaseFunction):
             series[iso3] = (obs, error)
         ecb_obs, ecb_error = _unpack(results[len(wanted)])
         page, ratings_error = _unpack(results[len(wanted) + 1])
+        curve_entries = []
+        any_curve_late = False
+        for offset, curve_id in enumerate(curve_ids):
+            raw = results[curve_base + offset]
+            any_curve_late = any_curve_late or isinstance(raw, _Late)
+            curve, curve_error = _unpack(raw)
+            name, label = CURVE_SOURCES[curve_id]
+            curve_entries.append(self._curve_entry(curve_id, name, label, curve, curve_error))
+        not_covered = [
+            {"iso3": c, "name": sov.country_by_iso3(c)[2], "reason": CURVE_GAP_REASONS.get(c, CURVE_GAP_REASON)}
+            for c in selected
+            if c not in CURVE_SOURCES
+        ]
+        curves = self._curves_block(
+            status=self._curves_status(curve_entries, any_curve_late),
+            reason=None,
+            entries=curve_entries,
+            not_covered=not_covered,
+            now=now,
+        )
 
         table, ratings_status, ratings_reason = self._ratings(page, ratings_error, selected)
 
@@ -278,6 +333,7 @@ class SOVRFunction(BaseFunction):
                 "license": "Wikipedia text, CC BY-SA 4.0",
             },
             as_of=as_of,
+            curves=curves,
             now=now,
         )
         sources = ["fred_oecd_10y"] if with_yield else []
@@ -285,6 +341,7 @@ class SOVRFunction(BaseFunction):
             sources.append("ecb_yield_curve")
         if ratings_status == "ok":
             sources.append("wikipedia_sovereign_ratings")
+        sources.extend(e["source_key"] for e in curve_entries if e["points"])
         return self._result(data, warnings, live=status in ("ok", "partial"), sources=sources)
 
     @staticmethod
@@ -304,6 +361,70 @@ class SOVRFunction(BaseFunction):
         if not any(code in table for code in selected):
             return table, "no_match", "None of the selected countries is listed in the ratings table."
         return table, "ok", None
+
+    @staticmethod
+    def _curve_entry(
+        curve_id: str,
+        name: str,
+        label: str,
+        curve: dict[str, list[tuple[str, float]]] | None,
+        error: str | None,
+    ) -> dict[str, Any]:
+        points = cv.latest_points(curve) if curve else []
+        dates = [p["as_of"] for p in points]
+        return {
+            "id": curve_id,
+            "name": name,
+            "source": label,
+            "source_key": CURVE_SOURCE_KEYS[curve_id],
+            "as_of": max(dates) if dates else None,
+            "points": points,
+            "implied": implied_moves(points) if points else [],
+            "gap_reason": None if points else (error or "no observations"),
+        }
+
+    @staticmethod
+    def _curves_status(entries: list[dict[str, Any]], any_late: bool) -> str:
+        with_points = [e for e in entries if e["points"]]
+        if not with_points:
+            return "loading" if any_late else "provider_unavailable"
+        return "ok" if len(with_points) == len(entries) else "partial"
+
+    @staticmethod
+    def _curves_block(
+        *,
+        status: str,
+        reason: str | None,
+        entries: list[dict[str, Any]],
+        not_covered: list[dict[str, Any]],
+        now: datetime,
+    ) -> dict[str, Any]:
+        tenors: dict[str, float] = {}
+        for entry in entries:
+            for point in entry["points"]:
+                tenors[point["tenor"]] = point["years"]
+        dates = [e["as_of"] for e in entries if e["as_of"]]
+        if reason is None and status != "ok":
+            failed = [e for e in entries if not e["points"]]
+            if status == "partial":
+                reason = f"{len(entries) - len(failed)} of {len(entries)} curves have points; the others show a reason."
+            elif status == "loading":
+                reason = "Curve sources are still loading and are shown on the next refresh."
+            elif status == "provider_unavailable" and failed:
+                reason = f"No curve source answered ({failed[0]['gap_reason']})."
+            elif status == "provider_unavailable":
+                reason = "No yield curve was requested."
+        return {
+            "status": status,
+            "reason": reason,
+            "as_of": max(dates) if dates and status in ("ok", "partial") else None,
+            "fetched_at": now.isoformat(),
+            "tenors": [{"label": t, "years": y} for t, y in sorted(tenors.items(), key=lambda item: item[1])],
+            "countries": entries,
+            "not_covered": not_covered,
+            "method": IMPLIED_METHOD_NOTE,
+            "source": "U.S. Treasury · ECB AAA · Ministry of Finance Japan · Bank of Canada",
+        }
 
     @staticmethod
     def _gap_row(iso3: str, reason: str) -> dict[str, Any]:
@@ -333,9 +454,11 @@ class SOVRFunction(BaseFunction):
         history_months: int,
         ratings: dict[str, Any],
         as_of: str | None,
+        curves: dict[str, Any],
         now: datetime,
     ) -> dict[str, Any]:
         return {
+            "curves": curves,
             "status": status,
             "reason": reason,
             "source": SOURCE_LABEL,

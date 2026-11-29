@@ -4,7 +4,9 @@ One function, four sources selected by ``source``:
 
 * ``ckan``: dataset and organisation search on a curated CKAN portal (data.gov,
   data.gov.uk, open.canada.ca, HDX) or a user CKAN base URL, plus a preview of
-  one CSV or JSON resource as a table.
+  one CSV or JSON resource as a table. ``view=humanitarian`` is the HDX preset:
+  datasets per location, crisis-theme text counts, publishers and the dataset
+  list for one HDX location code.
 * ``treasury``: US Treasury Fiscal Data (keyless) average interest rates or the
   Debt to the Penny series.
 * ``census``: Census ACS 5-year state estimates (API key optional).
@@ -18,6 +20,9 @@ or unreachable provider is reported as ``provider_unavailable`` with the reason.
 
 from __future__ import annotations
 
+import asyncio
+import json
+import re
 from collections import Counter
 from datetime import UTC, datetime
 from typing import Any
@@ -145,7 +150,150 @@ def _dataset_row(pkg: dict[str, Any], portal: dict[str, str]) -> dict[str, Any]:
     }
 
 
+# ── HDX humanitarian preset ─────────────────────────────────────────────
+
+HDX_LABEL = "Humanitarian Data Exchange (HDX) · humanitarian"
+# Crisis themes are counted as HDX text matches (the portal's tag filter does not match these words).
+HDX_THEMES: tuple[tuple[str, str], ...] = (
+    ("conflict", "Conflict and violence"),
+    ("flood", "Floods"),
+    ("drought", "Drought"),
+    ("earthquake", "Earthquakes"),
+    ("cholera", "Cholera and disease"),
+    ("refugee", "Refugees and displacement"),
+    ("food security", "Food security"),
+    ("population", "Population"),
+)
+HDX_COUNTRY_LIMIT = 60
+HDX_PUBLISHER_LIMIT = 12
+_HDX_LOCATION = re.compile(r"^[a-z]{3}$")
+
+
+def _count(result: Any) -> int | None:
+    value = result.get("count") if isinstance(result, dict) else None
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+async def _humanitarian(params: dict[str, Any]) -> tuple[dict[str, Any], list[str], bool]:
+    """HDX humanitarian preset: datasets by location, crisis themes, publishers and a dataset list.
+
+    Every number is an HDX count at fetch time; a failed section names its own error and the others still
+    answer. ``country`` is an HDX location code (ISO3, lower case), for example ``syr``.
+    """
+    api = gd.resolve_portal("hdx", None)[0]["api"]
+    country = str(params.get("country") or "").strip().lower()
+    theme = str(params.get("theme") or "").strip()[:120]
+    limit = parse_int(params.get("rows"), default=20, floor=1, ceiling=100)
+    if country and not _HDX_LOCATION.match(country):
+        msg = f"Location must be an HDX code such as syr or ukr, got '{country}'."
+        return _envelope(status="input_error", reason=msg, source=HDX_LABEL, as_of=None,
+                         source_key="hdx_humanitarian", view="humanitarian"), [msg], False
+
+    facet_params = {"q": "*:*", "rows": 0, "facet.field": json.dumps(["groups"]), "facet.limit": HDX_COUNTRY_LIMIT}
+    calls: list[Any] = [
+        gd.ckan_action(api, "package_search", facet_params),
+        gd.ckan_organizations(api, HDX_PUBLISHER_LIMIT),
+    ]
+    calls.extend(gd.ckan_action(api, "package_search", {"q": term, "rows": 0}) for term, _ in HDX_THEMES)
+    if country:
+        dataset_params = {
+            "q": theme or "*:*",
+            "fq": f"groups:{country}",
+            "rows": limit,
+            "sort": "metadata_modified desc",
+        }
+        calls.append(gd.ckan_action(api, "package_search", dataset_params))
+    answers = await asyncio.gather(*calls)
+
+    facets, facet_error, facet_cached = answers[0]
+    orgs, org_error, org_cached = answers[1]
+    theme_answers = answers[2 : 2 + len(HDX_THEMES)]
+    dataset_answer = answers[-1] if country else (None, None, False)
+
+    countries: list[dict[str, Any]] = []
+    groups = (
+        (facets or {}).get("search_facets", {}).get("groups", {}).get("items", [])
+        if isinstance(facets, dict) else []
+    )
+    for item in groups:
+        if isinstance(item, dict) and item.get("name"):
+            countries.append({
+                "code": _text(item.get("name"), 12),
+                "name": _text(item.get("display_name") or item.get("name"), 120),
+                "dataset_count": item.get("count") if isinstance(item.get("count"), int) else None,
+            })
+    # HDX does not guarantee facet order; the most-published locations come first, gaps last.
+    countries.sort(key=lambda c: (c["dataset_count"] is None, -(c["dataset_count"] or 0), c["code"] or ""))
+
+    themes: list[dict[str, Any]] = []
+    for (term, title), (result, error, _cached) in zip(HDX_THEMES, theme_answers, strict=True):
+        themes.append({
+            "term": term,
+            "label": title,
+            "dataset_count": _count(result),
+            "gap_reason": None if _count(result) is not None else (error or "HDX did not return a count"),
+        })
+
+    publishers = [{
+        "name": _text(o.get("name"), 120),
+        "title": _text(o.get("title") or o.get("name"), 200),
+        "package_count": o.get("package_count") if isinstance(o.get("package_count"), int) else None,
+    } for o in (orgs or []) if isinstance(o, dict)]
+
+    datasets: list[dict[str, Any]] = []
+    dataset_count: int | None = None
+    dataset_error: str | None = None
+    if country:
+        result, dataset_error, _ = dataset_answer
+        if isinstance(result, dict):
+            hdx_portal = gd.resolve_portal("hdx", None)[0]
+            datasets = [_dataset_row(pkg, hdx_portal) for pkg in (result.get("results") or [])
+                        if isinstance(pkg, dict)]
+            dataset_count = _count(result)
+        elif dataset_error is None:
+            dataset_error = "HDX returned no dataset list"
+
+    sections_ok = [
+        facet_error is None and isinstance(facets, dict),
+        org_error is None and orgs is not None,
+        any(_count(r) is not None for r, _e, _c in theme_answers),
+    ]
+    if not any(sections_ok):
+        reason = f"HDX did not answer ({facet_error or org_error or 'no section returned'})."
+        return _envelope(status="provider_unavailable", reason=reason, source=HDX_LABEL, as_of=None,
+                         source_key="hdx_humanitarian", view="humanitarian", country=country or None,
+                         theme=theme or None), [reason], False
+    cached = bool(facet_cached and org_cached)
+    notes = {
+        "countries": None if facet_error is None else f"HDX location counts did not answer ({facet_error}).",
+        "organizations": None if org_error is None else f"HDX publishers did not answer ({org_error}).",
+        "datasets": dataset_error and f"HDX datasets did not answer ({dataset_error}).",
+    }
+    data = _envelope(
+        status="ok",
+        reason=None,
+        source=HDX_LABEL,
+        as_of=_iso_now(),
+        source_key="hdx_humanitarian",
+        view="humanitarian",
+        country=country or None,
+        theme=theme or None,
+        countries=countries,
+        themes=themes,
+        organizations=publishers,
+        datasets=datasets,
+        dataset_count=dataset_count,
+        section_notes={k: v for k, v in notes.items() if v},
+    )
+    return data, [v for v in notes.values() if v], cached
+
+
 async def _ckan(params: dict[str, Any]) -> tuple[dict[str, Any], list[str], bool]:
+    if str(params.get("view") or "").strip().lower() == "humanitarian":
+        if not str(params.get("resource_url") or "").strip():
+            return await _humanitarian(params)
+        # A resource preview ignores the view; keep the preset's other inputs out of the way.
+        params = {**params, "view": "datasets"}
     portal, error = gd.resolve_portal(str(params.get("portal") or "data_gov"), params.get("base_url"))
     if portal is None:
         return _envelope(status="input_error", reason=error, source="CKAN", as_of=None, source_key="ckan",

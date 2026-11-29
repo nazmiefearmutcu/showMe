@@ -1,0 +1,143 @@
+{
+ "help": "https://data.humdata.org/api/3/action/help_show?name=package_search",
+ "success": true,
+ "result": {
+  "count": 390,
+  "results": [
+   {
+    "id": "29cfa81a-4b38-4778-b51e-a4efb14d2472",
+    "name": "cerf-allocations-syr",
+    "title": "Syrian Arab Republic - CERF Allocations",
+    "metadata_modified": "2026-11-29T06:03:11.865406",
+    "notes": "This dataset lists project funding allocations from OCHA's Central Emergency Response Fund (CERF) for Syrian Arab Republic. CERF allocations are made to ensure a rapid response to sudden-onset emergen",
+    "organization": {
+     "name": "cerf",
+     "title": "Central Emergency Response Fund"
+    },
+    "tags": [
+     {
+      "display_name": "funding",
+      "id": "2bfc754f-deee-4e10-a85c-61ad8b8983f3",
+      "name": "funding",
+      "state": "active",
+      "vocabulary_id": "b891512e-9516-4bf5-962a-7a289772a2a1"
+     }
+    ],
+    "resources": [
+     {
+      "id": "f6801b4d-8be2-4973-81b4-46c4eca06b5d",
+      "name": "SYR CERF Allocations.csv",
+      "format": "CSV",
+      "url": "https://data.humdata.org/dataset/29cfa81a-4b38-4778-b51e-a4efb14d2472/resource/f6801b4d-8be2-4973-81b4-46c4eca06b5d/download/syr-cerf-allocations.csv",
+      "size": 46423,
+      "last_modified": "2026-11-29T06:03:09.619627"
+     },
+     {
+      "id": "18a8f7a6-0b3f-4ab5-928c-dab00036d4f7",
+      "name": "CERF Allocations.json",
+      "format": "JSON",
+      "url": "http://cerfgms-webapi.unocha.org/v1/hdxproject/all.json",
+      "size": 7417330,
+      "last_modified": "2026-11-28T08:44:10.771511"
+     }
+    ]
+   },
+   {
+    "id": "c91a88f6-6d00-44d0-8681-367c79f8b21e",
+    "name": "syr-glide-events",
+    "title": "Syrian Arab Republic - GLIDE Disaster Events",
+    "metadata_modified": "2026-11-28T14:48:25.406958",
+    "notes": "GLIDEnumbers are GLobal unique IDEntifiers for Disasters. Each disaster is registered\nin a record that contains a GLIDEnumber that uniquely identifies it and allows\ninformation to be interoperable acr",
+    "organization": {
+     "name": "glide-initiative",
+     "title": "GLIDE Initiative"
+    },
+    "tags": [
+     {
+      "display_name": "climate hazards",
+      "id": "ba8322b6-72e7-4475-b015-72d200bf5957",
+      "name": "climate hazards",
+      "state": "active",
+      "vocabulary_id": "b891512e-9516-4bf5-962a-7a289772a2a1"
+     },
+     {
+      "display_name": "complex emergency-conflict-security",
+      "id": "964a4ed8-0527-4b90-b929-ccea14fc2851",
+      "name": "complex emergency-conflict-security",
+      "state": "active",
+      "vocabulary_id": "b891512e-9516-4bf5-962a-7a289772a2a1"
+     },
+     {
+      "display_name": "disease",
+      "id": "2a4e3877-8487-4a62-b010-8dafdc1ba6d8",
+      "name": "disease",
+      "state": "active",
+      "vocabulary_id": "b891512e-9516-4bf5-962a-7a289772a2a1"
+     },
+     {
+      "display_name": "drought",
+      "id": "34a5c9d1-5554-4f9e-91fa-5983f0c9a721",
+      "name": "drought",
+      "state": "active",
+      "vocabulary_id": "b891512e-9516-4bf5-962a-7a289772a2a1"
+     }
+    ],
+    "resources": [
+     {
+      "id": "cdfd8fd7-66f0-4a68-9dea-32a27383db12",
+      "name": "syr_glide_events.csv",
+      "format": "CSV",
+      "url": "https://data.humdata.org/dataset/c91a88f6-6d00-44d0-8681-367c79f8b21e/resource/cdfd8fd7-66f0-4a68-9dea-32a27383db12/download/syr_glide_events.csv",
+      "size": 21051,
+      "last_modified": "2026-09-15T20:05:43.856453"
+     },
+     {
+      "id": "b4f7c904-c396-4954-8934-c6a8358d2a5a",
+      "name": "syr_glide_events.geojson",
+      "format": "GeoJSON",
+      "url": "https://data.humdata.org/dataset/c91a88f6-6d00-44d0-8681-367c79f8b21e/resource/b4f7c904-c396-4954-8934-c6a8358d2a5a/download/syr_glide_events.geojson",
+      "size": 39432,
+      "last_modified": "2026-09-30T14:47:46.160426"
+     }
+    ]
+   },
+   {
+    "id": "c25366cc-4d2f-435d-bc47-3f6681e920c3",
+    "name": "global-humanitarian-overview-2024-figures",
+    "title": "Humanitarian Needs and Funding 2010-2024",
+    "metadata_modified": "2026-11-28T10:33:28.265626",
+    "notes": "This dataset shows the number of People in Need (PiN), funds required, and funds received by country over the years, from 2010 to 2024.",
+    "organization": {
+     "name": "un-ocha",
+     "title": "OCHA HQ"
+    },
+    "tags": [
+     {
+      "display_name": "funding",
+      "id": "2bfc754f-deee-4e10-a85c-61ad8b8983f3",
+      "name": "funding",
+      "state": "active",
+      "vocabulary_id": "b891512e-9516-4bf5-962a-7a289772a2a1"
+     },
+     {
+      "display_name": "people in need-pin",
+      "id": "3e0df740-714b-476a-ad14-4fc6fc4fc0ba",
+      "name": "people in need-pin",
+      "state": "active",
+      "vocabulary_id": "b891512e-9516-4bf5-962a-7a289772a2a1"
+     }
+    ],
+    "resources": [
+     {
+      "id": "4089ee9d-59cd-4bac-a544-e7be9cfa9eff",
+      "name": "Humanitarian Needs and Funding 2010-2021.xlsx",
+      "format": "XLSX",
+      "url": "https://docs.google.com/spreadsheets/d/1wjccjUFnuwSgJrCKyxAaNlFOLrtft8cB89ar-oojZaQ/export#format=xlsx",
+      "size": 185414,
+      "last_modified": "2025-08-26T10:43:53.995853"
+     }
+    ]
+   }
+  ]
+ }
+}

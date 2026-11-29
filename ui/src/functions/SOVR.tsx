@@ -6,9 +6,12 @@
  * and China, the euro-area AAA curve (ECB) and the agency ratings listed on the
  * Wikipedia "List of sovereign credit ratings" page.
  *
- * Three views behind Tabs:
+ * Four views behind Tabs:
  *  - Yields: benchmark KPI ribbon, then the country table with yield, spreads,
  *    ratings and the CDS column (always unavailable: no free licensable feed).
+ *  - Curves: full yield curves by tenor (U.S. Treasury, ECB AAA, Japan MoF, Bank
+ *    of Canada) as lines over tenors, plus the modeled 1-year-forward implied move
+ *    per maturity. The implied move is a model output, not a forecast.
  *  - Map: the WorldMap coloured by 10Y yield or by spread against a benchmark.
  *  - History: monthly yields as a time-series chart; chips toggle countries.
  *
@@ -32,14 +35,14 @@ import {
   StatusSection,
   Tabs,
 } from "@/design-system";
-import { TimeSeriesChart, WorldMap, type TsSeries } from "@/viz";
+import { BarChart, TimeSeriesChart, WorldMap, type BarSeries, type TsSeries } from "@/viz";
 import { useFunction } from "@/lib/useFunction";
 import { FunctionControlGroup, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 
 type Benchmark = "DEU" | "USA" | "JPN" | "CHN";
-type SovView = "yields" | "map" | "history";
+type SovView = "yields" | "curves" | "map" | "history";
 type MapMode = "yield" | Benchmark;
 
 interface SovRating {
@@ -77,8 +80,54 @@ interface SovHistory {
   points: { t: number; v: number }[];
 }
 
+interface SovCurvePoint {
+  tenor: string;
+  years: number;
+  yield_pct: number | null;
+  as_of: string | null;
+}
+
+interface SovImplied {
+  maturity: string;
+  years: number;
+  current_pct: number | null;
+  forward_1y_pct: number | null;
+  implied_move_bp: number | null;
+  method: string | null;
+  gap_reason: string | null;
+}
+
+interface SovCurveCountry {
+  id: string;
+  name: string;
+  source: string;
+  as_of: string | null;
+  points: SovCurvePoint[];
+  implied: SovImplied[];
+  gap_reason: string | null;
+}
+
+interface SovCurves {
+  status?: "ok" | "partial" | "provider_unavailable" | "loading" | "not_requested";
+  reason?: string | null;
+  as_of?: string | null;
+  tenors?: { label: string; years: number }[];
+  countries?: SovCurveCountry[];
+  not_covered?: { iso3: string; name: string; reason: string }[];
+  method?: string;
+  source?: string;
+}
+
+interface CurveImpliedRow extends SovImplied {
+  rowKey: string;
+  curveName: string;
+  curveSource: string;
+  curveGap: string | null;
+}
+
 interface SovData {
-  status?: "ok" | "partial" | "provider_unavailable" | "not_requested" | "loading";
+  curves?: SovCurves;
+  status?:"ok" | "partial" | "provider_unavailable" | "not_requested" | "loading";
   /** Set while the backend cache is still filling: ask again after this many seconds. */
   retry_after_s?: number | null;
   reason?: string | null;
@@ -104,6 +153,7 @@ interface SovData {
 
 const VIEW_OPTIONS: { id: SovView; label: string }[] = [
   { id: "yields", label: "Yields" },
+  { id: "curves", label: "Curves" },
   { id: "map", label: "Map" },
   { id: "history", label: "History" },
 ];
@@ -142,6 +192,11 @@ function bp(value: number | null | undefined): string {
   return `${value > 0 ? "+" : ""}${value.toFixed(0)}`;
 }
 
+function bpOne(value: number | null | undefined): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "—";
+  return `${value > 0 ? "+" : ""}${value.toFixed(1)}`;
+}
+
 function grade(value: string | null | undefined): string {
   return value && value.length > 0 ? value : "—";
 }
@@ -178,6 +233,7 @@ export function SOVRPane({ code }: FunctionPaneProps) {
   const countries = useMemo(() => payload?.countries ?? [], [payload]);
   const benchmarks = useMemo(() => payload?.benchmarks ?? [], [payload]);
   const history = useMemo(() => payload?.history ?? [], [payload]);
+  const curves = payload?.curves;
 
   const yieldMap = useMemo(() => {
     const out: Record<string, number | null> = {};
@@ -437,6 +493,160 @@ export function SOVRPane({ code }: FunctionPaneProps) {
     </div>
   );
 
+  const curveCategories = useMemo(() => (curves?.tenors ?? []).map((t) => t.label), [curves]);
+
+  const curveSeries = useMemo<BarSeries[]>(
+    () =>
+      (curves?.countries ?? [])
+        .filter((c) => c.points.length > 0)
+        .map((c) => ({
+          id: c.id,
+          label: c.name,
+          kind: "line" as const,
+          values: curveCategories.map(
+            (label) => c.points.find((p) => p.tenor === label)?.yield_pct ?? null,
+          ),
+        })),
+    [curves, curveCategories],
+  );
+
+  const impliedRows = useMemo<CurveImpliedRow[]>(
+    () =>
+      (curves?.countries ?? []).flatMap((c) =>
+        c.implied.map((row) => ({
+          ...row,
+          rowKey: `${c.id}-${row.maturity}`,
+          curveName: c.name,
+          curveSource: c.source,
+          curveGap: c.gap_reason,
+        })),
+      ),
+    [curves],
+  );
+
+  const impliedColumns = useMemo<DataGridColumn<CurveImpliedRow>[]>(
+    () => [
+      {
+        key: "curve",
+        header: "Curve",
+        width: 180,
+        render: (r) => (
+          <span title={r.curveSource}>
+            {r.curveName} {r.curveGap ? <span className="u-text-mute">no points</span> : null}
+          </span>
+        ),
+      },
+      {
+        key: "maturity",
+        header: "Maturity",
+        width: 84,
+        render: (r) => <span style={numericStyle}>{r.maturity}</span>,
+      },
+      {
+        key: "current",
+        header: "Current",
+        numeric: true,
+        width: 96,
+        sortable: true,
+        sortValue: (r) => r.current_pct,
+        render: (r) => <span style={numericStyle}>{pct(r.current_pct)}</span>,
+      },
+      {
+        key: "forward",
+        header: "1Y-forward (modeled)",
+        numeric: true,
+        width: 150,
+        sortable: true,
+        sortValue: (r) => r.forward_1y_pct,
+        render: (r) => <span style={numericStyle}>{pct(r.forward_1y_pct)}</span>,
+      },
+      {
+        key: "move",
+        header: "Implied move bp",
+        numeric: true,
+        width: 140,
+        sortable: true,
+        sortValue: (r) => r.implied_move_bp,
+        render: (r) => (
+          <span
+            style={numericStyle}
+            title={r.gap_reason ?? r.curveGap ?? "Forward minus current yield"}
+          >
+            {bpOne(r.implied_move_bp)}
+          </span>
+        ),
+      },
+      {
+        key: "basis",
+        header: "Basis",
+        width: 230,
+        render: (r) => (
+          <span className="u-text-mute">
+            {r.implied_move_bp == null
+              ? (r.gap_reason ?? r.curveGap ?? "no value")
+              : (r.method ?? "")}
+          </span>
+        ),
+      },
+    ],
+    [],
+  );
+
+  const curvesView = (
+    <div className="u-grid-gap-14">
+      {curveSeries.length > 0 ? (
+        <BarChart
+          categories={curveCategories}
+          series={curveSeries}
+          height={300}
+          valueFormat={{ suffix: "%", decimals: 2 }}
+          title="Yield curves by tenor"
+          source={curves?.source ?? null}
+          asOf={curves?.as_of ?? null}
+          exportName="sovr-curves"
+          showValues="never"
+          emptyText="No curve points for the sources that answered"
+        />
+      ) : (
+        <Empty
+          title={
+            curves?.status === "loading"
+              ? "Loading curves"
+              : curves?.status === "not_requested"
+                ? "Live data off"
+                : "No yield curve"
+          }
+          body={curves?.reason ?? "No sovereign yield curve could be read."}
+          icon="∿"
+        />
+      )}
+      {impliedRows.length > 0 ? (
+        <DataGrid<CurveImpliedRow>
+          columns={impliedColumns}
+          rows={impliedRows}
+          rowKey={(r) => r.rowKey}
+          ariaLabel="Modeled 1-year-forward implied moves"
+          density="compact"
+        />
+      ) : null}
+      <div className="u-grid-gap-8">
+        <p role="note" className="u-text-mute" style={noteStyle}>
+          {curves?.method ??
+            "Modeled, not a forecast: the 1-year-forward yield is implied by the published curve."}
+        </p>
+        {(curves?.not_covered ?? []).length > 0 ? (
+          <div role="note" className="u-text-mute" style={noteStyle}>
+            {(curves?.not_covered ?? []).map((n) => (
+              <p key={n.iso3} style={noteStyle}>
+                {n.name}: {n.reason}
+              </p>
+            ))}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+
   const body = (
     <PaneState
       state={main.state}
@@ -455,7 +665,13 @@ export function SOVRPane({ code }: FunctionPaneProps) {
           variant="segmented"
           ariaLabel="Sovereign views"
         />
-        {view === "map" ? mapView : view === "history" ? historyView : yieldsView}
+        {view === "curves"
+          ? curvesView
+          : view === "map"
+            ? mapView
+            : view === "history"
+              ? historyView
+              : yieldsView}
       </div>
     </PaneState>
   );

@@ -24,6 +24,18 @@ def _isolated_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(gd, "CACHE_DIR", tmp_path / "cache")
 
 
+@pytest.fixture(autouse=True)
+def _no_live_curves(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The sovereign curve sources (added with the SOVR curves view) never reach the network in tests."""
+    from showme.engine.data_sources.macro import sovereign_curve_adapter as cv
+
+    async def offline(*_args: Any, **_kwargs: Any) -> tuple[None, str]:
+        return None, "offline test"
+
+    for name in ("fetch_us_curve", "fetch_ecb_aaa_curve", "fetch_jgb_curve", "fetch_boc_curve"):
+        monkeypatch.setattr(cv, name, offline)
+
+
 def _series_map() -> dict[str, list[tuple[str, float]]]:
     """Monthly observations keyed by FRED series id. Dates are fixed fixtures, not market data."""
     return {

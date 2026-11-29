@@ -106,7 +106,26 @@ interface GovBill {
   url?: string | null;
 }
 
+interface GovHdxCountry {
+  code?: string | null;
+  name?: string | null;
+  dataset_count?: number | null;
+}
+
+interface GovHdxTheme {
+  term: string;
+  label: string;
+  dataset_count?: number | null;
+  gap_reason?: string | null;
+}
+
 interface GovData {
+  countries?: GovHdxCountry[];
+  themes?: GovHdxTheme[];
+  dataset_count?: number | null;
+  country?: string | null;
+  theme?: string | null;
+  section_notes?: Record<string, string>;
   status?: "ok" | "no_data" | "provider_unavailable" | "input_error" | "needs_key";
   reason?: string | null;
   source?: string;
@@ -139,7 +158,7 @@ const SOURCE_OPTIONS: { value: GovSource; label: string }[] = [
 const SOURCE_IDS = SOURCE_OPTIONS.map((o) => o.value);
 
 type PortalId = "data_gov" | "data_gov_uk" | "open_canada" | "hdx" | "custom";
-type CkanViewId = "datasets" | "organizations";
+type CkanViewId = "datasets" | "organizations" | "humanitarian";
 type TreasuryId = "avg_interest_rates" | "debt_to_the_penny";
 type CensusVariableId = "B01003_001E" | "B19013_001E" | "B25001_001E";
 
@@ -155,6 +174,7 @@ const PORTAL_IDS: readonly PortalId[] = PORTAL_OPTIONS.map((o) => o.value);
 const CKAN_VIEW_OPTIONS: { value: CkanViewId; label: string }[] = [
   { value: "datasets", label: "Datasets" },
   { value: "organizations", label: "Publishers" },
+  { value: "humanitarian", label: "Humanitarian" },
 ];
 const CKAN_VIEW_IDS: readonly CkanViewId[] = CKAN_VIEW_OPTIONS.map((o) => o.value);
 
@@ -330,6 +350,7 @@ function CkanView({
       query,
       rows: 20,
     },
+    enabled: view !== "humanitarian",
   });
   const payload = main.data?.data;
   const isOk = main.state === "ok" && payload?.status === "ok";
@@ -470,6 +491,24 @@ function CkanView({
       </form>
     </>
   );
+
+  if (view === "humanitarian") {
+    return (
+      <HumanitarianView
+        code={code}
+        source={source}
+        onSource={onSource}
+        trailing={
+          <SegmentedControl
+            label="VIEW"
+            value={view}
+            options={CKAN_VIEW_OPTIONS}
+            onChange={setView}
+          />
+        }
+      />
+    );
+  }
 
   let body: ReactNode;
   if (view === "organizations") {
@@ -639,6 +678,288 @@ function CkanPreview({
         empty={<span className="u-text-mute">No rows in this resource.</span>}
       />
     </div>
+  );
+}
+
+/* ── Humanitarian preset (HDX) ───────────────────────────────────────── */
+
+function countText(value: number | null | undefined): string {
+  return typeof value === "number" && Number.isFinite(value) ? value.toLocaleString("en-US") : "—";
+}
+
+const hdxChipRowStyle = { display: "flex", flexWrap: "wrap", gap: 6 } as const;
+
+function HumanitarianView({
+  code,
+  source,
+  onSource,
+  trailing,
+}: {
+  code: string;
+  source: GovSource;
+  onSource: (next: GovSource) => void;
+  trailing: ReactNode;
+}) {
+  const [country, setCountry] = useState("");
+  const [theme, setTheme] = useState("");
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+
+  const main = useFunction<GovData>({
+    code,
+    params: { source: "ckan", view: "humanitarian", country, theme, rows: 20 },
+  });
+  const payload = main.data?.data;
+  const countries = useMemo(() => payload?.countries ?? [], [payload]);
+  const themes = useMemo(() => payload?.themes ?? [], [payload]);
+  const publishers = useMemo(() => payload?.organizations ?? [], [payload]);
+  const datasets = useMemo(() => payload?.datasets ?? [], [payload]);
+  const notes = payload?.section_notes ?? {};
+  const countryName =
+    countries.find((c) => c.code === country)?.name ?? country.toUpperCase();
+
+  const preview = useFunction<GovData>({
+    code,
+    params: { source: "ckan", resource_url: previewUrl ?? "" },
+    enabled: previewUrl !== null,
+  });
+  const previewPayload = preview.data?.data;
+  const previewColumns = useMemo<DataGridColumn<Record<string, unknown>>[]>(
+    () =>
+      (previewPayload?.preview?.columns ?? []).map((column) => ({
+        key: column,
+        header: column,
+        render: (row: Record<string, unknown>) => (
+          <span style={numericStyle}>{ratioCell(row[column])}</span>
+        ),
+      })),
+    [previewPayload],
+  );
+
+  const countryColumns = useMemo<DataGridColumn<GovHdxCountry>[]>(
+    () => [
+      {
+        key: "name",
+        header: "Location",
+        width: 260,
+        render: (c) => (
+          <button
+            type="button"
+            className="btn"
+            aria-pressed={country === c.code}
+            onClick={() => setCountry(country === c.code ? "" : (c.code ?? ""))}
+          >
+            {c.name ?? c.code ?? "—"}
+          </button>
+        ),
+      },
+      {
+        key: "count",
+        header: "Datasets",
+        numeric: true,
+        width: 110,
+        sortable: true,
+        sortValue: (c) => c.dataset_count ?? null,
+        render: (c) => <span style={numericStyle}>{countText(c.dataset_count)}</span>,
+      },
+    ],
+    [country],
+  );
+
+  const datasetColumns = useMemo<DataGridColumn<GovDataset>[]>(
+    () => [
+      {
+        key: "title",
+        header: "Dataset",
+        width: 300,
+        render: (d) => {
+          const href = safeHref(d.url);
+          const label = d.title ?? d.name;
+          return href ? (
+            <a href={href} target="_blank" rel="noopener noreferrer">
+              {label}
+            </a>
+          ) : (
+            <span>{label}</span>
+          );
+        },
+      },
+      {
+        key: "organization",
+        header: "Publisher",
+        width: 200,
+        render: (d) => <span className="u-text-mute">{d.organization ?? "—"}</span>,
+      },
+      {
+        key: "modified",
+        header: "Modified",
+        width: 110,
+        render: (d) => <span style={numericStyle}>{dayPart(d.modified)}</span>,
+      },
+      {
+        key: "formats",
+        header: "Formats",
+        width: 130,
+        render: (d) => <span className="u-text-mute">{(d.formats ?? []).join(", ") || "—"}</span>,
+      },
+      {
+        key: "preview",
+        header: "Preview",
+        width: 120,
+        render: (d) => {
+          const previewable = (d.resources ?? []).filter(
+            (r) => isPreviewable(r.format) && safeHref(r.url) !== null,
+          );
+          if (previewable.length === 0) return <span className="u-text-mute">—</span>;
+          return (
+            <span className="u-grid-gap-8">
+              {previewable.map((r) => (
+                <button
+                  key={r.id ?? r.url ?? r.name ?? "resource"}
+                  type="button"
+                  className="btn"
+                  aria-label={`Preview ${r.name ?? "resource"}`}
+                  onClick={() => setPreviewUrl(r.url ?? null)}
+                >
+                  {r.format}
+                </button>
+              ))}
+            </span>
+          );
+        },
+      },
+    ],
+    [],
+  );
+
+  const publisherColumns = useMemo<DataGridColumn<GovOrganization>[]>(
+    () => [
+      {
+        key: "title",
+        header: "Publisher",
+        width: 340,
+        render: (o) => <span>{o.title ?? o.name ?? "—"}</span>,
+      },
+      {
+        key: "package_count",
+        header: "Datasets",
+        numeric: true,
+        width: 110,
+        render: (o) => <span style={numericStyle}>{countText(o.package_count)}</span>,
+      },
+    ],
+    [],
+  );
+
+  const subtitle = `${payload?.source ?? "HDX humanitarian"} · ${
+    payload?.as_of ? `fetched ${payload.as_of.slice(0, 16).replace("T", " ")}` : "live"
+  }`;
+
+  const content = (
+    <div className="u-grid-gap-14">
+      <div className="u-grid-gap-8">
+        <div role="group" aria-label="HDX topics" style={hdxChipRowStyle}>
+          {themes.map((t) => (
+            <button
+              key={t.term}
+              type="button"
+              className="btn"
+              aria-pressed={theme === t.term}
+              title={t.gap_reason ?? `HDX text matches for "${t.term}"`}
+              onClick={() => setTheme(theme === t.term ? "" : t.term)}
+            >
+              {t.label} <span className="u-text-mute">{countText(t.dataset_count)}</span>
+            </button>
+          ))}
+        </div>
+        <p role="note" className="u-text-mute" style={noteStyle}>
+          Topic counts are HDX text matches for each word at fetch time. A chosen topic filters the
+          datasets of the selected location.
+        </p>
+      </div>
+      <DataGrid<GovHdxCountry>
+        columns={countryColumns}
+        rows={countries}
+        rowKey={(c, i) => c.code ?? i}
+        ariaLabel="HDX locations by dataset count"
+        density="compact"
+        defaultSortKey="count"
+        defaultSortDir="descending"
+        empty={<span className="u-text-mute">HDX returned no locations.</span>}
+      />
+      {country ? (
+        <div className="u-grid-gap-8">
+          <p role="note" className="u-text-mute" style={noteStyle}>
+            {countryName}: {countText(payload?.dataset_count)} datasets in HDX
+            {theme ? `, filtered by "${theme}"` : ""}. Showing the newest {datasets.length}.
+          </p>
+          <DataGrid<GovDataset>
+            columns={datasetColumns}
+            rows={datasets}
+            rowKey={(d, i) => d.id ?? d.name ?? i}
+            ariaLabel="HDX datasets for the selected location"
+            density="compact"
+            empty={<span className="u-text-mute">No datasets for this location and topic.</span>}
+          />
+          {previewUrl ? (
+            <div className="u-grid-gap-8">
+              <p className="u-text-mute" style={noteStyle}>
+                Resource preview (first rows, read from the publisher file).
+              </p>
+              <CkanPreview
+                state={preview.state}
+                error={preview.error}
+                payload={previewPayload}
+                columns={previewColumns}
+              />
+            </div>
+          ) : null}
+        </div>
+      ) : (
+        <p role="note" className="u-text-mute" style={noteStyle}>
+          Choose a location to list its datasets and preview a CSV or JSON resource.
+        </p>
+      )}
+      {publishers.length > 0 ? (
+        <DataGrid<GovOrganization>
+          columns={publisherColumns}
+          rows={publishers}
+          rowKey={(o, i) => o.name ?? i}
+          ariaLabel="HDX publishers"
+          density="compact"
+        />
+      ) : null}
+      {Object.values(notes).map((text) => (
+        <p key={text} role="status" className="u-text-mute" style={noteStyle}>
+          {text}
+        </p>
+      ))}
+      <p role="note" className="u-text-mute" style={noteStyle}>
+        Source: Humanitarian Data Exchange (data.humdata.org). Each dataset keeps its own licence.
+      </p>
+    </div>
+  );
+
+  return (
+    <GovFrame
+      code={code}
+      source={source}
+      onSource={onSource}
+      subtitle={subtitle}
+      trailing={trailing}
+      footer={footerFor(payload?.source, payload?.as_of, payload?.fetched_at)}
+    >
+      <PaneState
+        state={main.state}
+        error={main.error}
+        empty={!payload || payload.status !== "ok"}
+        emptyTitle={STATUS_TITLE[payload?.status ?? ""] ?? "No HDX answer"}
+        emptyBody={payload?.reason ?? "HDX did not answer."}
+        emptyIcon="◎"
+        onRetry={main.refetch}
+      >
+        {content}
+      </PaneState>
+    </GovFrame>
   );
 }
 
