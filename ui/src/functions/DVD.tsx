@@ -261,6 +261,7 @@ export function DVDPane({ code, symbol }: FunctionPaneProps) {
           feedHealth={meta.feed_health}
           generatedAt={meta.generated_at}
           datasets={payload.dataset_freshness}
+          relied={(payload as { freshness?: unknown } | null | undefined)?.freshness}
         />
         <PaneBody>{body}</PaneBody>
         <PaneFooter>

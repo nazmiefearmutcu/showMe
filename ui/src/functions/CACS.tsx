@@ -265,6 +265,7 @@ export function CACSPane({ code }: FunctionPaneProps) {
           feedHealth={meta.feed_health}
           generatedAt={meta.generated_at}
           datasets={payload.dataset_freshness}
+          relied={(payload as { freshness?: unknown } | null | undefined)?.freshness}
         />
         <PaneBody>
           {droppedNoCap > 0 || warnings.length > 0 ? (

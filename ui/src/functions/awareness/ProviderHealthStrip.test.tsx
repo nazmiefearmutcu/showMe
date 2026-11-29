@@ -65,6 +65,42 @@ describe("ProviderHealthStrip", () => {
   });
 });
 
+describe("ProviderHealthStrip relied providers", () => {
+  const YAHOO_DOWN = { provider: "corp.yahoo", status: "down" as const, last_error: "429 no usable crumb" };
+  const NASDAQ_DOWN = { provider: "corp.nasdaq", status: "down" as const, last_ok_at: "2026-11-08T10:00:00Z" };
+  const ZACKS_OK = { provider: "corp.zacks", status: "ok" as const, last_ok_at: "2026-11-08T11:58:00Z" };
+
+  it("a down provider that backs no row is a muted coverage note, not the warning", () => {
+    render(
+      <ProviderHealthStrip
+        nowMs={NOW}
+        providers={[ZACKS_OK, YAHOO_DOWN]}
+        relied={[
+          { provider: "corp.zacks", backs_rows: true },
+          { provider: "corp.yahoo", backs_rows: false },
+        ]}
+      />,
+    );
+    const strip = screen.getByRole("status");
+    expect(strip.className).not.toContain("aw-health--warn");
+    expect(screen.getByTestId("aw-health-coverage")).toHaveTextContent("corp.yahoo is down; no row here comes from it");
+  });
+
+  it("a provider the function does not rely on never warns", () => {
+    render(<ProviderHealthStrip nowMs={NOW} providers={[ZACKS_OK, YAHOO_DOWN]} relied={[{ provider: "corp.zacks", backs_rows: true }]} />);
+    expect(screen.getByRole("status").className).not.toContain("aw-health--warn");
+  });
+
+  it("a down relied provider that backs rows still warns", () => {
+    render(
+      <ProviderHealthStrip nowMs={NOW} providers={[NASDAQ_DOWN, ZACKS_OK]} relied={[{ provider: "corp.nasdaq", backs_rows: true }]} />,
+    );
+    const strip = screen.getByRole("status");
+    expect(strip.className).toContain("aw-health--warn");
+    expect(strip).toHaveTextContent("corp.nasdaq failing");
+  });
+});
+
 describe("ProviderHealthStrip long errors", () => {
   it("caps a long provider error to one short line and keeps the full text in the title", () => {
     const long = `FetchError: ERR https://api.example.org/doc: all queries failed: ${"429 rate limited; ".repeat(20)}`;

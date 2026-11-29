@@ -15,7 +15,25 @@ export interface ProviderHealthStripProps {
   generatedAt?: string | null;
   /** `data.dataset_freshness` rows (Awareness `/status`) for the datasets this pane shows. */
   datasets?: DatasetFreshness[] | null;
+  /**
+   * `data.freshness` rows of a calendar answer: the providers the function relies on, each with
+   * `backs_rows`. When given, a failing provider that is not relied on, or that backs no row of the
+   * answer, is a muted coverage note instead of the warning (the backend already said so).
+   */
+  relied?: unknown;
   nowMs?: number;
+}
+
+interface ReliedRow {
+  provider: string;
+  backs_rows?: boolean;
+}
+
+function reliedRows(raw: unknown): ReliedRow[] | null {
+  if (!Array.isArray(raw)) return null;
+  return raw.filter(
+    (r): r is ReliedRow => Boolean(r) && typeof (r as { provider?: unknown }).provider === "string",
+  );
 }
 
 const DATASET_PROBLEM = new Set(["stale", "down", "empty"]);
@@ -53,9 +71,18 @@ export function ProviderHealthStrip({
   feedHealth,
   generatedAt,
   datasets,
+  relied,
   nowMs = Date.now(),
 }: ProviderHealthStripProps) {
-  const failing = providers.filter((p) => p.status === "degraded" || p.status === "down");
+  const down = providers.filter((p) => p.status === "degraded" || p.status === "down");
+  const reliedList = reliedRows(relied);
+  const backing = reliedList
+    ? new Map(reliedList.map((r) => [r.provider, r.backs_rows !== false]))
+    : null;
+  // Without relied rows every failing provider warns (unchanged). With them, only a relied provider
+  // that backs rows warns; the others only miss coverage.
+  const failing = backing ? down.filter((p) => backing.get(p.provider) === true) : down;
+  const coverageOnly = backing ? down.filter((p) => backing.get(p.provider) !== true) : [];
   const sets = (datasets ?? []).filter((d) => d && typeof d.dataset === "string");
   const behind = sets.filter((d) => DATASET_PROBLEM.has(String(d.status)));
   const lastOk = providers
@@ -96,6 +123,17 @@ export function ProviderHealthStrip({
 
   return (
     <div className="aw-health" role="status">
+      {coverageOnly.length > 0 ? (
+        <span
+          className="aw-health__coverage"
+          data-testid="aw-health-coverage"
+          title={coverageOnly.map((p) => `${p.provider}: ${p.last_error ?? p.status}`).join(" | ")}
+        >
+          <span className="aw-dot aw-dot--warn" aria-hidden="true" /> {coverageOnly.map((p) => p.provider).join(", ")}{" "}
+          {coverageOnly.length === 1 ? "is" : "are"} down; no row here comes from{" "}
+          {coverageOnly.length === 1 ? "it" : "them"}
+        </span>
+      ) : null}
       {sets.length > 0 ? (
         <span className="aw-health__datasets" data-testid="aw-health-datasets">
           {sets.map((d, i) => {

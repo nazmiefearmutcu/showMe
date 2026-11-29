@@ -499,6 +499,7 @@ export function ECOPane({ code }: FunctionPaneProps) {
           feedHealth={meta.feed_health}
           generatedAt={meta.generated_at}
           datasets={payload.dataset_freshness}
+          relied={(payload as { freshness?: unknown } | null | undefined)?.freshness}
           nowMs={now}
         />
         <PaneBody>{body}</PaneBody>
