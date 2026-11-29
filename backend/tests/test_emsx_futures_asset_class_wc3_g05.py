@@ -82,3 +82,18 @@ def test_equity_symbol_declared_equity_is_unchanged() -> None:
     res, alpaca, ibkr = _run(inst)
     assert res.data["status"] == "preview", res.data
     assert res.data["asset_class"] == "EQUITY"
+
+
+# quant-slippage-walk-book: a live submit reads the book touch for TCA metadata. These
+# tests never reach the quote network, so the touch reader is pinned to "no touch".
+import pytest as _touch_pytest  # noqa: E402
+
+
+@_touch_pytest.fixture(autouse=True)
+def _no_network_touch_price(monkeypatch):
+    from showme.trading_safety import guard as _guard
+
+    async def _no_touch(symbol, side):
+        return None
+
+    monkeypatch.setattr(_guard, "fetch_touch_price", _no_touch)

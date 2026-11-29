@@ -253,6 +253,11 @@ class EMSXFunction(BaseFunction):
             time_in_force=TimeInForce(tif),
             leverage=ticket["leverage"] if strict_ticket else params.get("leverage"),
         )
+        # Record the book touch on the consumed side before sending, so TCA can
+        # measure touch-basis slippage once fills land. None when unavailable.
+        from showme.trading_safety.guard import fetch_touch_price
+
+        touch_price = await fetch_touch_price(instrument.symbol, side)
         order_id = await broker.place_order(order)
         # Per PY-LINT-05 P0: do NOT silently swallow audit-write failures
         # after a real broker fill. The local audit row is the regulatory /
@@ -267,7 +272,7 @@ class EMSXFunction(BaseFunction):
                 side=order.side.value, quantity=order.quantity,
                 price=order.price, leverage=order.leverage,
                 type=order.order_type.value, tif=order.time_in_force.value,
-                metadata={"client_order_id": order.client_order_id},
+                metadata={"client_order_id": order.client_order_id, "touch_price": touch_price},
             )
         except Exception:
             LOG.exception(
