@@ -1,14 +1,41 @@
-"""Natural-language `/api/ask` route."""
+"""Natural-language `/api/ask` routes.
+
+* POST /api/ask                          stateless one-shot answer (unchanged)
+* POST /api/ask/stream                   Server-Sent Events answer with phases,
+                                         function trace, provisional deltas and a
+                                         final ``done`` envelope
+* GET  /api/ask/sessions                 list conversations (``?q=`` searches titles and messages)
+* POST /api/ask/sessions                 create a conversation
+* GET/PATCH/DELETE /api/ask/sessions/{id}  read, rename, delete
+* GET  /api/ask/sessions/{id}/export     Markdown (default) or JSON export
+"""
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
-from fastapi import APIRouter, FastAPI, HTTPException
+from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
+from fastapi.responses import PlainTextResponse, StreamingResponse
 
 from . import AppDeps
 
 LOG = logging.getLogger("showme.server.ask")
+MAX_QUERY_CHARS = 2_000
+
+
+def _engine_deps(deps: AppDeps, _safe_import: Any) -> Any:
+    if not deps.boot_state.get("engine_attached"):
+        raise HTTPException(status_code=503, detail="ShowMe engine not attached")
+    factory_mod = _safe_import("showme.engine.services.function_factory")
+    if factory_mod is None:
+        raise HTTPException(status_code=503, detail="ShowMe modules unavailable")
+    try:
+        factory = factory_mod.get_factory()
+    except Exception as exc:  # noqa: BLE001
+        LOG.exception("get_factory failed")
+        raise HTTPException(status_code=500, detail=f"factory: {str(exc) or type(exc).__name__}") from exc
+    return getattr(factory, "deps", None)
 
 
 def register(app: FastAPI, deps: AppDeps) -> None:
@@ -20,16 +47,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
     async def ask_endpoint(payload: dict[str, Any] | None = None) -> dict[str, Any]:
         from showme.agents import AskRequest, ask
         from showme.agents.orchestrator import normalize_history
-        if not deps.boot_state.get("engine_attached"):
-            raise HTTPException(status_code=503, detail="ShowMe engine not attached")
-        factory_mod = _safe_import("showme.engine.services.function_factory")
-        if factory_mod is None:
-            raise HTTPException(status_code=503, detail="ShowMe modules unavailable")
-        try:
-            factory = factory_mod.get_factory()
-        except Exception as exc:  # noqa: BLE001
-            LOG.exception("get_factory failed")
-            raise HTTPException(status_code=500, detail=f"factory: {str(exc) or type(exc).__name__}") from exc
+        engine_deps = _engine_deps(deps, _safe_import)
         body = payload or {}
         # Optional multi-turn history (G4 OPP wave): sanitized here so a
         # malformed body is dropped, never trusted. The pane persists its
@@ -38,7 +56,114 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             query=str(body.get("query") or ""),
             history=normalize_history(body.get("history")),
         )
-        result = await ask(req, getattr(factory, "deps", None))
+        result = await ask(req, engine_deps)
         return result.to_dict()
+
+    @router.post("/api/ask/stream")
+    async def ask_stream(request: Request, payload: dict[str, Any] | None = None) -> StreamingResponse:
+        from showme.agents.orchestrator import ask, normalize_history
+        from showme.assistant.conversations import default_store
+        from showme.assistant.service import AskStreamDeps, stream_answer
+        from showme.assistant.streaming import sse_frame
+
+        body = payload or {}
+        query = str(body.get("query") or "").strip()[:MAX_QUERY_CHARS]
+        if not query:
+            raise HTTPException(status_code=400, detail="query is required")
+        mode = str(body.get("mode") or "lite").lower()
+        if mode not in ("lite", "deep"):
+            raise HTTPException(status_code=400, detail="mode must be 'lite' or 'deep'")
+        store = default_store()
+        session_id = body.get("session_id")
+        if session_id is not None:
+            session_id = str(session_id)
+            found = await asyncio.to_thread(store.get_session, session_id)
+            if found is None:
+                raise HTTPException(status_code=404, detail="session not found")
+        engine_deps = _engine_deps(deps, _safe_import)
+        history = normalize_history(body.get("history"))
+        sdeps = AskStreamDeps(ask_fn=ask, store=store)
+
+        async def frames():
+            async for event, data in stream_answer(
+                query,
+                engine_deps=engine_deps,
+                sdeps=sdeps,
+                history=history,
+                mode=mode,
+                session_id=session_id,
+            ):
+                if await request.is_disconnected():
+                    LOG.info("ask stream client disconnected; stopping")
+                    return
+                yield sse_frame(event, data)
+
+        return StreamingResponse(
+            frames(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @router.get("/api/ask/sessions")
+    async def list_sessions(q: str | None = Query(default=None, max_length=200),
+                            limit: int = Query(default=100, ge=1, le=500)) -> dict[str, Any]:
+        from showme.assistant.conversations import default_store
+
+        rows = await asyncio.to_thread(default_store().list_sessions, q, limit)
+        return {"sessions": rows, "count": len(rows), "query": q or ""}
+
+    @router.post("/api/ask/sessions", status_code=201)
+    async def create_session(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        from showme.assistant.conversations import default_store
+
+        title = (payload or {}).get("title")
+        if title is not None and not isinstance(title, str):
+            raise HTTPException(status_code=400, detail="title must be a string")
+        return await asyncio.to_thread(default_store().create_session, title)
+
+    @router.get("/api/ask/sessions/{session_id}")
+    async def get_session(session_id: str) -> dict[str, Any]:
+        from showme.assistant.conversations import default_store
+
+        found = await asyncio.to_thread(default_store().get_session, session_id)
+        if found is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        return found
+
+    @router.patch("/api/ask/sessions/{session_id}")
+    async def rename_session(session_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        from showme.assistant.conversations import default_store
+
+        title = (payload or {}).get("title")
+        if not isinstance(title, str) or not title.strip():
+            raise HTTPException(status_code=400, detail="title is required")
+        found = await asyncio.to_thread(default_store().rename_session, session_id, title)
+        if found is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        return found
+
+    @router.delete("/api/ask/sessions/{session_id}")
+    async def delete_session(session_id: str) -> dict[str, Any]:
+        from showme.assistant.conversations import default_store
+
+        deleted = await asyncio.to_thread(default_store().delete_session, session_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="session not found")
+        return {"deleted": True, "id": session_id}
+
+    @router.get("/api/ask/sessions/{session_id}/export", response_model=None)
+    async def export_session(session_id: str, format: str = Query(default="md", pattern="^(md|json)$")):
+        from showme.assistant.conversations import default_store
+
+        store = default_store()
+        if format == "json":
+            found = await asyncio.to_thread(store.get_session, session_id)
+            if found is None:
+                raise HTTPException(status_code=404, detail="session not found")
+            return found
+        text = await asyncio.to_thread(store.export_markdown, session_id)
+        if text is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        return PlainTextResponse(text, media_type="text/markdown; charset=utf-8")
 
     app.include_router(router)

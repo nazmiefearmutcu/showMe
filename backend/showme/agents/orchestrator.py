@@ -123,7 +123,7 @@ class AskResponse:
         }
 
 
-async def ask(req: AskRequest, deps: Any) -> AskResponse:
+async def ask(req: AskRequest, deps: Any, *, use_llm_planner: bool = True) -> AskResponse:
     started = time.perf_counter()
     function_codes = _function_codes()
     # History plumbing (G4): sanitize once, thread only where it is consumed.
@@ -141,7 +141,8 @@ async def ask(req: AskRequest, deps: Any) -> AskResponse:
     # before/after ledger delta could. A deterministic plan (no providers,
     # cap hit, or any LLM fallback) yields ``None`` ⇒ $0 / no model.
     p_started = time.perf_counter()
-    providers = build_default_providers()
+    # Lite mode (use_llm_planner=False) never spends on the planner.
+    providers = build_default_providers() if use_llm_planner else []
     cost_entry: CostEntry | None = None
     if providers:
         try:
