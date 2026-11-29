@@ -18,6 +18,7 @@ import {
   useState,
 } from "react";
 import { DataGrid, type DataGridColumn, Empty, Pill, Tabs } from "@/design-system";
+import { useScheduleDoneNotices } from "@/lib/schedule-notices";
 import { WorkflowsView } from "./WorkflowsView";
 import {
   AGENT_MODELS,
@@ -116,6 +117,7 @@ export function AgentStudio({ hidden }: { hidden: boolean }) {
   const [schedules, setSchedules] = useState<StudioSchedule[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  useScheduleDoneNotices(schedules);
 
   const refreshAgents = useCallback(async () => {
     setAgents(await listStudioAgents());
