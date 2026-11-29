@@ -201,6 +201,24 @@ export const WIDGET_KINDS: readonly WidgetKindDef[] = [
     minW: 3,
     minH: 5,
   },
+  {
+    kind: "notes-recent",
+    title: "Recent notes",
+    description: "Favourite notes first, then the latest five. Opens Notes.",
+    w: 4,
+    h: 6,
+    minW: 3,
+    minH: 4,
+  },
+  {
+    kind: "recent-files",
+    title: "Recent files",
+    description: "The eight newest files in the managed store. Opens Files.",
+    w: 4,
+    h: 6,
+    minW: 3,
+    minH: 4,
+  },
 ];
 
 const BY_KIND = new Map(WIDGET_KINDS.map((d) => [d.kind, d] as const));
