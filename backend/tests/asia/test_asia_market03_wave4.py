@@ -161,4 +161,23 @@ def test_boards_view_adds_constituents_only_when_asked(monkeypatch) -> None:
     flagged = asyncio.run(fn.execute(view="boards", board_kind="industry", with_totals=True)).data
     assert sized == [["BK0475", "BK0477"]]
     assert [r["constituents"] for r in flagged["rows"]] == [40, None]
-    assert any("returned no member count" in w for w in flagged["warnings"])
+    assert any("have no member count yet" in w for w in flagged["warnings"])
+
+
+def test_board_sizes_stops_at_the_time_budget_and_keeps_the_rest_as_gaps(monkeypatch) -> None:
+    """push2 is paced, so a sweep of many boards must not outlive one page load (gaps, not waits)."""
+    import time
+
+    async def slow_call(self, method, url, *, params=None, json_body=None):
+        await asyncio.sleep(0.2)
+        return _diff_payload([], total=9)
+
+    monkeypatch.setattr(EastmoneyAsiaAdapter, "_call", slow_call)
+    codes = [f"BK{n:04d}" for n in range(1, 41)]
+    started = time.monotonic()
+    sizes = _run(EastmoneyAsiaAdapter(use_cache=False).board_sizes(codes, budget_s=0.5))
+    elapsed = time.monotonic() - started
+    assert set(sizes) == set(codes)
+    assert elapsed < 1.5
+    assert any(value == 9 for value in sizes.values())
+    assert any(value is None for value in sizes.values())

@@ -212,9 +212,9 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
           {loading ? <div aria-busy="true" aria-live="polite"><Skeleton height={520} /></div> : rows.length === 0 ? <Empty title="No market map data" body={payload?.reason || boardPayload?.warnings?.[0] || "Waiting for provider data. Updates arrive automatically."} /> : <>
             <div className="mm-summary">
               <div className="mm-breadth"><span>Market breadth</span><div className="mm-breadth-track"><div className="mh-breadth-fill" style={{ "--u-pct": `${up + down ? up / (up + down) * 100 : 0}%` } as CSSProperties} /></div><b className="mm-delta--up">▲ {up}</b><b className="mm-delta--down">▼ {down}</b><small>{flat} flat{missing ? ` / ${missing} unavailable` : ""}</small></div>
-              <div><span>Best</span><strong>{(view === "world" ? ranked[0]?.country : ranked[0]?.symbol) || "—"}</strong><b className={deltaClass(ranked[0]?.change_pct)}>{pct(ranked[0]?.change_pct ?? null)}</b></div>
-              <div><span>Worst</span><strong>{(view === "world" ? ranked.at(-1)?.country : ranked.at(-1)?.symbol) || "—"}</strong><b className={deltaClass(ranked.at(-1)?.change_pct)}>{pct(ranked.at(-1)?.change_pct ?? null)}</b></div>
-              <div className="mm-coverage"><span>Coverage</span><strong>{filtered.length} {view === "world" ? "markets" : "instruments"}</strong><small>{payload?.coverage?.expected ? `${payload.coverage.listed ?? rows.length} / ${payload.coverage.expected} roster` : `${rows.filter(r => r.last != null).length} prices available`}{payload?.coverage?.complete === false ? " / partial" : ""}</small></div>
+              <div><span>Best</span><strong>{(view === "world" ? ranked[0]?.country : isBoards ? ranked[0]?.name : ranked[0]?.symbol) || "—"}</strong><b className={deltaClass(ranked[0]?.change_pct)}>{pct(ranked[0]?.change_pct ?? null)}</b></div>
+              <div><span>Worst</span><strong>{(view === "world" ? ranked.at(-1)?.country : isBoards ? ranked.at(-1)?.name : ranked.at(-1)?.symbol) || "—"}</strong><b className={deltaClass(ranked.at(-1)?.change_pct)}>{pct(ranked.at(-1)?.change_pct ?? null)}</b></div>
+              <div className="mm-coverage"><span>Coverage</span><strong>{filtered.length} {view === "world" ? "markets" : isBoards ? "boards" : "instruments"}</strong><small>{isBoards ? `${rows.filter(r => r.change_pct != null).length} with a change` : payload?.coverage?.expected ? `${payload.coverage.listed ?? rows.length} / ${payload.coverage.expected} roster` : `${rows.filter(r => r.last != null).length} prices available`}{payload?.coverage?.complete === false ? " / partial" : ""}</small></div>
             </div>
             <div className="mm-map-heading"><h3>{view === "world" ? "World markets" : view === "equities" ? `${marketName(market)} equities` : view === "crypto" ? "Crypto markets" : view === "cn_boards" ? "China boards" : view === "sectors" ? "US sectors" : "World indices"}</h3><span>{view === "crypto" ? "Rolling 24h returns" : view === "world" ? "Country ETFs: 1D / Crypto: 24h" : `${deliveredPeriod} returns`}</span><label>Color range<select aria-label="Color scale range" value={scale} onChange={e => setScale(Number(e.target.value))}><option value={3}>±3%</option><option value={5}>±5%</option><option value={10}>±10%</option><option value={20}>±20%</option></select></label></div>
             <div className={`mm-visual${presentation === "table" ? " mm-visual--table" : ""}`}>
@@ -225,7 +225,7 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
                   {[-1, -2 / 3, -1 / 3, -1 / 6, 0, 1 / 6, 1 / 3, 2 / 3, 1].map((r, i) => <div key={i} style={heatStyle(r * scale, scale)}><span>{r === 0 ? "0%" : `${r > 0 ? "+" : "−"}${Number(Math.abs(r * scale).toFixed(1))}%`}</span></div>)}
                   <div className="mm-legend-missing" style={heatStyle(null)}>— No data</div>
                 </div>
-                <p className="mm-size-note" data-testid="map-sizing-note">{sizeNote}{excluded > 0 && ` ${excluded} missing-weight instruments remain in the table.`}</p>
+                <p className="mm-size-note" data-testid="map-sizing-note">{sizeNote}{excluded > 0 && ` ${excluded} missing-weight ${isBoards ? "boards" : "instruments"} remain in the table.`}</p>
               </div>
               <aside className="mm-rail" aria-label="Market map details">
                 <QuoteDetail row={selected} view={view} onOpen={row => view === "cn_boards" || (view === "world" && row.country === "CRYPTO") ? pick(row) : openSecurity(row)} />
@@ -240,7 +240,7 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
                 ? <DataGrid columns={drillColumns} rows={drillRows} rowKey={(r, i) => `${r.symbol ?? "row"}-${i}`} density="compact" ariaLabel="Board constituents" />
                 : drillFetch.state !== "loading" && drillFetch.state !== "idle" ? <Empty title="No members returned" body={drillFetch.data?.data?.warnings?.[0] ?? "The provider returned no members for this board right now."} /> : <Skeleton height={120} />}
             </section>}
-            {presentation === "map" && <details className="mm-data-table"><summary>Explore all {filtered.length} instruments in a table</summary><DataGrid columns={columns} rows={filtered} rowKey={r => r.id} density="compact" ariaLabel={view === "world" ? "Country heatmap rows" : view === "sectors" ? "Sector heatmap rows" : "Market map rows"} /></details>}
+            {presentation === "map" && <details className="mm-data-table"><summary>Explore all {filtered.length} {isBoards ? "boards" : "instruments"} in a table</summary><DataGrid columns={columns} rows={filtered} rowKey={r => r.id} density="compact" ariaLabel={view === "world" ? "Country heatmap rows" : view === "sectors" ? "Sector heatmap rows" : "Market map rows"} /></details>}
           </>}
         </PaneBody>
         <PaneFooter><span>{footerSources.filter((source, index, all) => all.indexOf(source) === index).join(", ") || "Awaiting sources"}</span><span>{isBoards ? `Board snapshot ${boardPayload?.as_of ? timeLabel(boardPayload.as_of) : "time unavailable"}` : model ? "Reference only" : "Automatic provider updates"}{!isBoards && data?.elapsed_ms != null ? ` / ${data.elapsed_ms.toFixed(0)} ms` : ""}</span></PaneFooter>
@@ -328,7 +328,7 @@ function rectStyle(rect: { x: number; y: number; width: number; height: number }
 function QuoteDetail({ row, view, onOpen }: { row: MarketMapRow | null; view: MapView; onOpen: (row: MarketMapRow) => void }) {
   return <div className="mm-quote" aria-live="polite">
     <span className="mm-detail-heading">{row ? "Instrument detail" : "Inside the map"}</span>
-    {row ? <><h4>{row.country === "CRYPTO" && view === "world" ? "Crypto" : row.symbol}</h4><p>{row.name}</p><strong className={`mm-quote-return mm-delta--${row.change_pct == null || row.change_pct === 0 ? "flat" : row.change_pct > 0 ? "up" : "down"}`}>{pct(row.change_pct)} <small>{row.change_pct_period}</small></strong>
+    {row ? <><h4>{row.country === "CRYPTO" && view === "world" ? "Crypto" : row.symbol || row.name}</h4><p>{row.name}</p><strong className={`mm-quote-return mm-delta--${row.change_pct == null || row.change_pct === 0 ? "flat" : row.change_pct > 0 ? "up" : "down"}`}>{pct(row.change_pct)} <small>{row.change_pct_period}</small></strong>
       <dl><dt>Last</dt><dd>{row.last == null ? "—" : formatPrice(row.last)} {row.currency}</dd><dt>Market cap</dt><dd>{compact(row.market_cap, row.market_cap_currency)}</dd><dt>Traded value</dt><dd>{compact(row.dollar_volume, row.currency)}</dd><dt>Source</dt><dd>{row.quote_source ?? row.source}{row.live_pair ? ` / ${row.live_pair}` : ""}</dd><dt>Observed</dt><dd>{row.as_of ? timeLabel(row.as_of) : "Unavailable"}</dd></dl>
       {row.quote_basis && <p className="mm-quote-basis">{row.quote_state === "stale" ? "Last exchange quote; reconnecting. " : ""}{row.quote_basis}</p>}
       {row.symbol && <button onClick={() => onOpen(row)}>{view === "world" && row.country === "CRYPTO" ? "Explore Crypto market" : `Open ${row.symbol} chart`}</button>}
@@ -336,7 +336,7 @@ function QuoteDetail({ row, view, onOpen }: { row: MarketMapRow | null; view: Ma
   </div>;
 }
 function MoverList({ title, rows, onPick }: { title: string; rows: MarketMapRow[]; onPick: (row: MarketMapRow) => void }) {
-  return <div className="mm-movers"><h4>{title}</h4>{rows.length ? rows.map(row => <button key={row.id} onClick={() => onPick(row)}><span>{row.symbol || row.country}<small>{row.name}</small></span><b className={`mm-delta--${row.change_pct! > 0 ? "up" : "down"}`}>{pct(row.change_pct)}</b></button>) : <p>No reported {title.toLowerCase()}.</p>}</div>;
+  return <div className="mm-movers"><h4>{title}</h4>{rows.length ? rows.map(row => <button key={row.id} onClick={() => onPick(row)}><span>{row.symbol || (row.quote_type === "board" ? row.name : row.country)}{row.quote_type !== "board" && <small>{row.name}</small>}</span><b className={`mm-delta--${row.change_pct! > 0 ? "up" : "down"}`}>{pct(row.change_pct)}</b></button>) : <p>No reported {title.toLowerCase()}.</p>}</div>;
 }
 function timeLabel(value: string): string {
   const d = new Date(value);

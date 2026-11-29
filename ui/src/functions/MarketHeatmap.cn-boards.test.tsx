@@ -215,4 +215,24 @@ describe("MarketHeatmap - CN boards view", () => {
     fireEvent.click(screen.getByRole("button", { name: "CN boards" }));
     expect(screen.getAllByText(/is unreachable/).length).toBeGreaterThan(0);
   });
+
+  it("names the best and worst board and the leaders by board name, never a dash or the country code", () => {
+    render(<MarketHeatmapPane code="MAP" />);
+    fireEvent.click(screen.getByRole("button", { name: "CN boards" }));
+    const best = screen.getByText("Best").parentElement as HTMLElement;
+    expect(within(best).getByText("Banks")).toBeTruthy();
+    const worst = screen.getByText("Worst").parentElement as HTMLElement;
+    expect(within(worst).getByText("Liquor")).toBeTruthy();
+    const leaders = screen.getByText("Leaders").parentElement as HTMLElement;
+    expect(within(leaders).getByText("Banks")).toBeTruthy();
+    expect(within(leaders).queryByText("CN")).toBeNull();
+  });
+
+  it("counts boards and their changes in the coverage line rather than instruments or prices", () => {
+    render(<MarketHeatmapPane code="MAP" />);
+    fireEvent.click(screen.getByRole("button", { name: "CN boards" }));
+    expect(screen.getByText(/with a change/)).toBeTruthy();
+    expect(screen.queryByText(/prices available/)).toBeNull();
+    expect(screen.queryByText(/instruments/)).toBeNull();
+  });
 });

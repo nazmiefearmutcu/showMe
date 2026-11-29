@@ -480,7 +480,10 @@ class ASIAFunction(BaseFunction):
                 row["constituents"] = sizes.get(str(row.get("board_code") or ""))
             missing = sum(1 for row in rows if row["constituents"] is None)
             if missing:
-                warnings.append(f"{missing} of {len(rows)} boards returned no member count; they are shown as gaps.")
+                warnings.append(
+                    f"{missing} of {len(rows)} boards have no member count yet (the provider is paced or returned none "
+                    "within the time budget); they are shown as gaps and fill in on a later refresh."
+                )
         return self._envelope(
             instrument,
             "boards",

@@ -45,6 +45,8 @@ TTL_FLOW_S = 3600
 TTL_BOARD_S = 300
 TTL_COMPANY_S = 6 * 3600
 TTL_HOT_S = 300
+# Seconds one page load may spend on board member counts (push2 is paced at MIN_GAP_S per call).
+BOARD_SIZE_BUDGET_S = 12.0
 
 # Eastmoney market filters (fs). CN covers Shanghai, Shenzhen main, ChiNext, STAR and Beijing.
 CN_SPOT_FS = "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048"
@@ -567,16 +569,32 @@ class EastmoneyAsiaAdapter:
             return None
         return int(rows[0]["count"]) if rows else None
 
-    async def board_sizes(self, codes: list[str]) -> dict[str, int | None]:
-        """Member counts for several boards, four requests at a time; a failed board is None."""
+    async def board_sizes(self, codes: list[str], *, budget_s: float = BOARD_SIZE_BUDGET_S) -> dict[str, int | None]:
+        """Member counts for several boards within ``budget_s`` seconds.
+
+        The push2 host is paced (one call per ``MIN_GAP_S``), so a full sweep of 100
+        boards cannot finish inside a page load. Boards answered within the budget keep
+        their count; the rest stay None (a gap, never estimated). Answers that arrived
+        are cached by ``board_size``, so later requests reuse them.
+        """
+        sizes: dict[str, int | None] = {code: None for code in codes}
         semaphore = asyncio.Semaphore(4)
 
-        async def one(code: str) -> int | None:
+        async def one(code: str) -> None:
             async with semaphore:
-                return await self.board_size(code)
+                sizes[code] = await self.board_size(code)
 
-        counts = await asyncio.gather(*(one(code) for code in codes))
-        return dict(zip(codes, counts, strict=True))
+        tasks = [asyncio.ensure_future(one(code)) for code in dict.fromkeys(codes)]
+        if tasks:
+            done, pending = await asyncio.wait(tasks, timeout=budget_s)
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            for task in done:
+                if not task.cancelled() and task.exception() is not None:
+                    raise task.exception()  # type: ignore[misc]
+        return sizes
 
     async def board_members(self, board_code: str, *, limit: int = 50) -> list[dict[str, Any]]:
         """Constituent stocks of one board (BKxxxx), by change."""
