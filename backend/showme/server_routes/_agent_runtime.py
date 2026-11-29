@@ -948,6 +948,17 @@ def _function_usage(
                 "Rows flatten CALL/PUT contracts into a chain table and IV heatmap.",
             ],
         }
+    if upper == "PNAV":
+        return {
+            "purpose": "Daily portfolio NAV and cash-flow-adjusted TWR from the local tax-lot ledger, against a benchmark.",
+            "scope": "portfolio",
+            "inputs": ["benchmark", "account", "mc_horizon", "mc_seed"],
+            "steps": [
+                "Record buys and sells with LOTS so the local tax-lot ledger holds your trades.",
+                "Choose a benchmark and Run. Days with a held symbol but no price are shown as gaps, never zeros.",
+                "The Monte Carlo tab is a labelled simulation of future outcomes, not history.",
+            ],
+        }
     steps: list[str] = []
     inputs: list[str] = []
     if symbol_required:
