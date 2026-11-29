@@ -189,3 +189,17 @@ def test_account_filter_restricts_the_ledger(monkeypatch, tmp_path: Path) -> Non
     )
     assert result.data["contributions"] == pytest.approx(1000.0)
     assert result.data["holdings"]["AAA"]["quantity"] == pytest.approx(10.0)
+
+
+def test_timing_warning_is_stated_once_and_flow_count_excludes_the_terminal_nav(monkeypatch, tmp_path: Path) -> None:
+    spy = _series("2023-12-01", np.full(160, 100.0))
+    aaa = pd.Series(np.linspace(100.0, 150.0, len(spy)), index=spy.index)
+    result = _run(
+        monkeypatch, tmp_path,
+        lots=[("a", "AAA", 10, 100.0, "2024-01-02", "main")],
+        closes={"AAA": aaa, "SPY": spy},
+    )
+    timing = [w for w in result.data["warnings"] if w.startswith("Cash-flow timing:")]
+    assert len(timing) == 1
+    # One ledger buy: the open book is the terminal NAV, not a listed flow.
+    assert result.data["flows"]["total"] == len(result.data["cash_flows"]) == 1

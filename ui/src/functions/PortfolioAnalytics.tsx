@@ -1976,6 +1976,12 @@ function hubTone(value: number | null | undefined): string {
   return value < 0 ? "u-text-negative" : "u-text-positive";
 }
 
+/** StatCard tone for a signed figure; a missing figure stays neutral, never coloured. */
+function hubStatTone(value: number | null | undefined): "positive" | "negative" | "neutral" {
+  if (value == null || value === 0 || !Number.isFinite(value)) return "neutral";
+  return value < 0 ? "negative" : "positive";
+}
+
 function hubRecord(value: unknown): Row | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   return value as Row;
@@ -2257,7 +2263,7 @@ function HubTabBody({ tab, report, points, asOf, benchmark, opt, universe }: Hub
           <StatCard
             label="TWR since first trade"
             value={hubPct(kpis?.twr_total ?? null, true)}
-            tone={(kpis?.twr_total ?? 0) < 0 ? "negative" : "positive"}
+            tone={hubStatTone(kpis?.twr_total)}
           />
           <StatCard label="CAGR" value={hubPct(kpis?.cagr ?? null, true)} />
           <StatCard label="Volatility (ann.)" value={hubPct(kpis?.vol_annual ?? null)} />
@@ -2265,7 +2271,7 @@ function HubTabBody({ tab, report, points, asOf, benchmark, opt, universe }: Hub
           <StatCard
             label="Max drawdown"
             value={hubPct(kpis?.max_drawdown ?? null)}
-            tone="negative"
+            tone={hubStatTone(kpis?.max_drawdown)}
             caption={`Now ${hubPct(kpis?.current_drawdown ?? null)}`}
           />
         </div>

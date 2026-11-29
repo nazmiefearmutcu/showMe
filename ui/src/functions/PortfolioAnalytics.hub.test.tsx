@@ -296,3 +296,31 @@ describe("PortfolioAnalyticsHubPane empty and error states", () => {
     expect(screen.getByText("universe too small")).toBeTruthy();
   });
 });
+
+describe("PortfolioAnalyticsHubPane stat tone", () => {
+  it("leaves the TWR and drawdown tiles neutral when the figure is missing", () => {
+    ok("PNAV", {
+      ...PNAV_OK,
+      kpis: { ...PNAV_OK.kpis, twr_total: null, max_drawdown: null },
+    });
+    render(<PortfolioAnalyticsHubPane code="PORT_HUB" />);
+    const twr = screen.getByText("TWR since first trade").closest(".stat-card");
+    const dd = screen.getByText("Max drawdown").closest(".stat-card");
+    expect(twr?.className).toContain("stat-card--neutral");
+    expect(dd?.className).toContain("stat-card--neutral");
+  });
+
+  it("colours a negative TWR as negative and a positive one as positive", () => {
+    ok("PNAV", { ...PNAV_OK, kpis: { ...PNAV_OK.kpis, twr_total: -0.05 } });
+    const { unmount } = render(<PortfolioAnalyticsHubPane code="PORT_HUB" />);
+    expect(
+      screen.getByText("TWR since first trade").closest(".stat-card")?.className,
+    ).toContain("stat-card--negative");
+    unmount();
+    ok("PNAV", PNAV_OK);
+    render(<PortfolioAnalyticsHubPane code="PORT_HUB" />);
+    expect(
+      screen.getByText("TWR since first trade").closest(".stat-card")?.className,
+    ).toContain("stat-card--positive");
+  });
+});

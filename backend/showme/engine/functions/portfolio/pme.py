@@ -260,7 +260,11 @@ class PMEXFunction(BaseFunction):
                 **{**common, "as_of": end_day.isoformat(), "warnings": warnings},
             ), sources, benchmark)
 
-        warnings.extend(w for w in result.warnings if w not in warnings)
+        # The timing convention is already stated once above; compute_pme repeats it in its own words.
+        warnings.extend(
+            w for w in result.warnings
+            if w not in warnings and not w.startswith("Cash-flow timing:")
+        )
         if result.pme is None:
             status = "unavailable"
         elif result.unvalued_flows or result.direct_alpha is None:
@@ -293,7 +297,8 @@ class PMEXFunction(BaseFunction):
             nav_end=nav_end,
             index_as_of=index_last.date().isoformat(),
             flows={
-                "total": result.n_flows,
+                # Ledger flows only: the terminal NAV is shown separately as nav_end.
+                "total": len(flows),
                 "unvalued": result.unvalued_flows,
                 "contributions": sum(1 for f in flows if f["amount"] < 0),
                 "distributions": sum(1 for f in flows if f["amount"] > 0),

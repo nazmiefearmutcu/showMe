@@ -490,8 +490,10 @@ async def _fetch_benchmark_returns(
             timeout=timeout,
         )
         series = close_to_daily_returns(df)
-    except Exception:
-        series = pd.Series(dtype=float)
+    except Exception as exc:
+        # Name the failure: a dead feed and an unknown ticker are different things to the user.
+        detail = str(exc) or type(exc).__name__
+        return None, f"min_tracking_error not computed: yfinance could not price benchmark {symbol} ({detail})."
     if series.empty:
         return None, f"min_tracking_error not computed: no yfinance history for benchmark {symbol}."
     return series, None

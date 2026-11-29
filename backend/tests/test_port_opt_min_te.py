@@ -124,3 +124,23 @@ def test_port_opt_methods_include_min_te_and_exp_cov_is_applied():
 def test_exp_cov_is_reported_as_unapplied_for_legacy_modes():
     result = _port(_NAMES, mode="max_sharpe", risk_model="exp_cov")
     assert "risk_model" in result.data["unapplied_inputs"]
+
+
+class _FlakyBenchmarkFeed(_FakeYFinance):
+    """Prices the assets, but the benchmark's provider call fails outright."""
+
+    async def fetch(self, request):
+        if request.instrument.symbol == "BENCH":
+            raise RuntimeError("feed down")
+        return await super().fetch(request)
+
+
+def test_benchmark_feed_failure_is_named_in_the_warning():
+    from showme.engine.functions.portfolio.port_opt import PortOptFunction
+
+    fn = PortOptFunction(deps=FunctionDeps(yfinance=_FlakyBenchmarkFeed(_NAMES)))
+    result = asyncio.run(fn.execute(
+        symbols=_NAMES, live=True, days=756, mode="min_tracking_error", risk_free=0.0, benchmark="BENCH",
+    ))
+    assert "min_tracking_error" not in result.data
+    assert any("BENCH" in w and "feed down" in w for w in result.warnings)
