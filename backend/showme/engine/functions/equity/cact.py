@@ -20,6 +20,8 @@ from showme.engine.functions.calendar._common import (
     relied_calendar_providers,
     calendar_metadata,
     calendar_status,
+    aw_freshness,
+    with_dataset_freshness,
     data_meta,
     iso_day,
     parse_float,
@@ -270,7 +272,7 @@ class CACTFunction(BaseFunction):
             sources.append("awareness:filings")
         if yahoo_error is None and self.deps.yfinance and any(r.get("source") == "yfinance" for r in unique):
             sources.append("yfinance")
-        return FunctionResult(
+        result = FunctionResult(
             code=self.code,
             instrument=instrument,
             data={
@@ -289,6 +291,7 @@ class CACTFunction(BaseFunction):
                 },
                 "duplicates_dropped": dropped,
                 "meta": data_meta(responses),
+                "dataset_freshness": await aw_freshness(self, "corp"),
                 "window": window,
                 "methodology": _METHODOLOGY,
                 "field_dictionary": FIELD_DICTIONARIES["corporate_actions"],
@@ -303,3 +306,4 @@ class CACTFunction(BaseFunction):
             metadata=calendar_metadata(responses, fresh, has_rows=bool(unique), provider_errors=warnings,
                                        extra={"symbol": symbol}),
         )
+        return with_dataset_freshness(result)

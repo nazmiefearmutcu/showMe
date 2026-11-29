@@ -18,6 +18,7 @@ from showme.engine.functions.news.awareness_news import (
     bounded_int,
     client_for,
     fetch_news,
+    news_freshness,
     filters_echo,
     ok_result,
     unavailable_result,
@@ -85,4 +86,4 @@ class NewsAlertFunction(BaseFunction):
         }
         if not rows:
             data["next_actions"] = ["Lower min_importance or widen the hours window."]
-        return ok_result(self.code, instrument, data, [response])
+        return ok_result(self.code, instrument, data, [response], freshness=await news_freshness(client))

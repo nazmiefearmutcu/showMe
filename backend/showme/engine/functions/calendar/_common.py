@@ -23,6 +23,7 @@ from showme.engine.data_sources.awareness import (
     AwarenessUnavailable,
     get_awareness_client,
 )
+from showme.engine.data_sources.awareness.freshness import dataset_freshness, with_dataset_freshness
 
 PROVIDER = "awareness"
 NO_LIVE_SOURCE = "no_live_source"
@@ -120,6 +121,14 @@ def client_for(fn: Any) -> AwarenessClient:
     """Injected test seam (``fn._awareness``) or the process-wide client."""
     injected = getattr(fn, "_awareness", None)
     return injected if injected is not None else get_awareness_client()
+
+
+async def aw_freshness(fn: Any, *datasets: str) -> list[dict[str, Any]]:
+    """``data.dataset_freshness`` rows for the named Awareness datasets (e.g. ``"econ"``, ``"corp"``).
+
+    Reads the shared, cached ``/status`` snapshot, so calling it from several functions costs one request per minute.
+    """
+    return await dataset_freshness(client_for(fn), datasets)
 
 
 async def aw_get(fn: Any, path: str, params: dict[str, Any] | None = None) -> tuple[AwarenessResponse | None, str | None]:

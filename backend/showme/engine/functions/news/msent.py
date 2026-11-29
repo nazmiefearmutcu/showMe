@@ -20,6 +20,7 @@ from showme.engine.data_sources.awareness import (
     awareness_base_url,
     get_awareness_client,
 )
+from showme.engine.data_sources.awareness.freshness import SENTIMENT_MARKET, apply_freshness, dataset_freshness
 from showme.engine.data_sources.awareness.sentiment import fetch_positioning, fetch_regime
 
 DEFAULT_HISTORY_DAYS = 90
@@ -145,9 +146,20 @@ class MSENTFunction(BaseFunction):
         has_social = bool(social and (social["stocks"] or social["crypto"]))
         status = "ok" if sections_present or has_social else "empty"
 
+        freshness = await dataset_freshness(self._client(), (SENTIMENT_MARKET,))
         stale = response.stale_providers
         live = not stale
         errors = [f"stale or failing provider: {p}" for p in stale]
+        metadata: dict[str, Any] = {
+            **response.provenance(),
+            "history_days": history_days,
+            "sections": sections_present,
+            "data_mode": "live_official" if live else "cached_snapshot",
+            "live": live,
+            "provider_errors": errors,
+            "service_url": awareness_base_url(),
+        }
+        dataset_warnings = apply_freshness(metadata, freshness)
         return FunctionResult(
             code=self.code,
             instrument=instrument,
@@ -161,6 +173,7 @@ class MSENTFunction(BaseFunction):
                 "positioning": positioning,
                 "sources": raw.get("sources") if isinstance(raw.get("sources"), dict) else {},
                 "history_days": history_days,
+                "dataset_freshness": freshness,
                 "meta": {
                     "providers": response.providers,
                     "generated_at": response.generated_at,
@@ -169,16 +182,8 @@ class MSENTFunction(BaseFunction):
                 },
             },
             sources=["awareness:sentiment"],
-            warnings=list(dict.fromkeys(response.notes + errors + extra_warnings)),
-            metadata={
-                **response.provenance(),
-                "history_days": history_days,
-                "sections": sections_present,
-                "data_mode": "live_official" if live else "cached_snapshot",
-                "live": live,
-                "provider_errors": errors,
-                "service_url": awareness_base_url(),
-            },
+            warnings=list(dict.fromkeys(response.notes + errors + extra_warnings + dataset_warnings)),
+            metadata=metadata,
         )
 
     def _unavailable(

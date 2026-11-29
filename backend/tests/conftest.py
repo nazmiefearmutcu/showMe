@@ -27,8 +27,55 @@ os.environ.setdefault("SHOWME_DISABLE_BOTS", "1")
 os.environ.setdefault("SHOWME_ALLOW_PLAINTEXT_VAULT", "1")
 
 
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "real_awareness_status: keep the real Awareness /status freshness path (no offline stub).",
+    )
+
+
 def pytest_unconfigure(config):  # noqa: ARG001 - pytest hook signature
     shutil.rmtree(_TEST_HOME, ignore_errors=True)
+
+
+# Every dataset the Awareness functions ask /status about.
+_STUB_FRESH_DATASETS = ("news", "econ", "corp", "sentiment.market", "sentiment.positioning", "sentiment.social")
+
+
+@pytest.fixture(autouse=True)
+def _awareness_status_offline(request, monkeypatch):
+    """Answer Awareness ``/status`` from a fresh in-memory stub, so no test reaches the live service.
+
+    Freshness is a liveness gate: a dataset that is missing, empty or unreadable makes an answer non-live. Suites
+    that assert live answers therefore need every dataset reported fresh, and they must not depend on whatever the
+    running Awareness service reports today. Tests that exercise the freshness path itself carry the
+    ``real_awareness_status`` marker and keep the real client.
+    """
+    if request.node.get_closest_marker("real_awareness_status") is not None:
+        yield
+        return
+    from datetime import datetime, timezone
+
+    from showme.engine.data_sources.awareness import freshness
+
+    async def _fresh_stub(client):  # noqa: ARG001 - signature of freshness.load_status
+        now = datetime.now(timezone.utc).isoformat()
+        rows = [
+            {
+                "dataset": name,
+                "description": f"stub {name}",
+                "newest_at": now,
+                "age_minutes": 0.0,
+                "fresh_within_minutes": 120,
+                "status": "fresh",
+                "providers": [],
+            }
+            for name in _STUB_FRESH_DATASETS
+        ]
+        return freshness.StatusSnapshot(fetched_mono=0.0, rows=rows, reason=None, generated_at=now)
+
+    monkeypatch.setattr(freshness, "load_status", _fresh_stub)
+    yield
 
 
 @pytest.fixture(autouse=True)

@@ -19,6 +19,7 @@ from showme.engine.functions.news.awareness_news import (
     csv_list,
     fetch_news,
     filters_echo,
+    news_freshness,
     ok_result,
     prefer_substantive,
     story_detail,
@@ -55,7 +56,8 @@ class TOPFunction(BaseFunction):
                     "filters": {"story_id": story_id},
                     "hidden_note": None if story else "story not found in the Awareness service",
                 }
-                return ok_result(self.code, instrument, data, responses)
+                freshness = await news_freshness(client)
+                return ok_result(self.code, instrument, data, responses, freshness=freshness)
 
             hours = _hours(params)
             limit = bounded_int(params.get("limit"), 50, 1, 200)
@@ -102,7 +104,8 @@ class TOPFunction(BaseFunction):
         }
         if not rows:
             data["next_actions"] = ["Widen the hours window or remove the topic, asset class or country filters."]
-        return ok_result(self.code, instrument, data, [response], extra_warnings=floor_warnings)
+        freshness = await news_freshness(client)
+        return ok_result(self.code, instrument, data, [response], extra_warnings=floor_warnings, freshness=freshness)
 
 
 # TOP never shows low-quality news: the floor is premium or standard only.

@@ -21,6 +21,7 @@ from showme.engine.data_sources.awareness import (
     AwarenessUnavailable,
     get_awareness_client,
 )
+from showme.engine.data_sources.awareness.freshness import NEWS, apply_freshness, dataset_freshness
 from showme.engine.data_sources.awareness.mapping import news_row
 
 NEWS_SOURCE = "awareness:news"
@@ -131,9 +132,12 @@ def ok_result(
     data: dict[str, Any],
     responses: list[AwarenessResponse],
     extra_warnings: Iterable[str] = (),
+    freshness: list[dict[str, Any]] | None = None,
 ) -> FunctionResult:
     summary = _summary(responses)
     data["meta"] = meta_block(responses)
+    if freshness is not None:
+        data["dataset_freshness"] = freshness
     live = not summary["stale"]
     metadata = {
         "data_mode": "live_official" if live else "cached_snapshot",
@@ -145,13 +149,16 @@ def ok_result(
         "notes": summary["notes"],
         "provider_errors": summary["errors"],
     }
+    # A dataset that is stale, down, empty or unreadable makes the answer a cached snapshot even when every provider
+    # says ok. Freshness that cannot be shown is not presented as current.
+    dataset_warnings = apply_freshness(metadata, freshness or [])
     return FunctionResult(
         code=code,
         instrument=instrument,
         data=data,
         sources=[NEWS_SOURCE],
         metadata=metadata,
-        warnings=[*extra_warnings, *summary["notes"]],
+        warnings=[*extra_warnings, *summary["notes"], *dataset_warnings],
     )
 
 
@@ -187,6 +194,11 @@ def input_required_result(code: str, instrument: Instrument | None, reason: str,
         "next_actions": [example],
     }
     return FunctionResult(code=code, instrument=instrument, data=data, sources=[], metadata={"live": False})
+
+
+async def news_freshness(client: AwarenessClient) -> list[dict[str, Any]]:
+    """``data.dataset_freshness`` for the news functions: the standard+ news dataset."""
+    return await dataset_freshness(client, (NEWS,))
 
 
 async def fetch_news(client: AwarenessClient, query: dict[str, Any]) -> tuple[AwarenessResponse, list[dict[str, Any]]]:

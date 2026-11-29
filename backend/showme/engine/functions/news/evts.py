@@ -19,6 +19,8 @@ from showme.engine.functions.calendar._common import (
     relied_calendar_providers,
     calendar_metadata,
     calendar_status,
+    aw_freshness,
+    with_dataset_freshness,
     data_meta,
     iso_day,
     parse_bool,
@@ -166,7 +168,7 @@ class EVTSFunction(BaseFunction):
         warnings.extend(fresh.warnings)
         status, outage_reason = calendar_status(bool(ordered), fresh)
         sources = [f"awareness:{area}" for area in (["corporate"] if corporate_types else []) + (["filings"] if filings_requested and days_back > 0 else [])]
-        return FunctionResult(
+        result = FunctionResult(
             code=self.code,
             instrument=instrument,
             data={
@@ -180,6 +182,7 @@ class EVTSFunction(BaseFunction):
                 "freshness": fresh.freshness,
                 "filters": {**window, "days_back": days_back, "days_ahead": days_ahead, "types": requested},
                 "meta": data_meta(responses),
+                "dataset_freshness": await aw_freshness(self, "corp"),
                 "methodology": (
                     "EVTS lists earnings, dividend, split, IPO and SEC filing rows for the symbol from the "
                     "Awareness corporate calendar and filings index (SEC filings for US issuers, KAP disclosures for "
@@ -196,3 +199,4 @@ class EVTSFunction(BaseFunction):
             metadata=calendar_metadata(responses, fresh, has_rows=bool(ordered), provider_errors=warnings,
                                        extra={"symbol": symbol}),
         )
+        return with_dataset_freshness(result)

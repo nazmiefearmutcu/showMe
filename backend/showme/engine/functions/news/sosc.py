@@ -31,6 +31,7 @@ from showme.engine.data_sources.awareness import (
     awareness_base_url,
     get_awareness_client,
 )
+from showme.engine.data_sources.awareness.freshness import NEWS, SENTIMENT_SOCIAL, apply_freshness, dataset_freshness
 from showme.engine.data_sources.awareness.sentiment import fetch_symbol_card, number
 from showme.engine.services.awareness_social import build_social_chip, find_symbol_entry
 
@@ -360,6 +361,19 @@ class SOSCFunction(BaseFunction):
             "feed_health": feed_health,
         }
 
+        freshness = await dataset_freshness(client, (NEWS, SENTIMENT_SOCIAL))
+        metadata: dict[str, Any] = {
+            **entity.provenance(),
+            "symbol": base,
+            "window": window,
+            "bucket": bucket,
+            "data_mode": "live_official" if live else "cached_snapshot",
+            "live": live,
+            "provider_errors": errors,
+            "feed_health": feed_health,
+            "service_url": awareness_base_url(),
+        }
+        dataset_warnings = apply_freshness(metadata, freshness)
         return FunctionResult(
             code=self.code,
             instrument=instrument,
@@ -376,20 +390,11 @@ class SOSCFunction(BaseFunction):
                 "methodology": _methodology(base, window, bucket, models),
                 "field_dictionary": _FIELD_DICT,
                 "meta": meta,
+                "dataset_freshness": freshness,
             },
             sources=["awareness:sentiment"],
-            warnings=list(dict.fromkeys(notes + errors)),
-            metadata={
-                **entity.provenance(),
-                "symbol": base,
-                "window": window,
-                "bucket": bucket,
-                "data_mode": "live_official" if live else "cached_snapshot",
-                "live": live,
-                "provider_errors": errors,
-                "feed_health": feed_health,
-                "service_url": awareness_base_url(),
-            },
+            warnings=list(dict.fromkeys(notes + errors + dataset_warnings)),
+            metadata=metadata,
         )
 
     def _unavailable(

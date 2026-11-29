@@ -22,6 +22,8 @@ from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.data_sources.awareness import AwarenessResponse, AwarenessUnavailable
 from showme.engine.functions.calendar._common import (
     client_for,
+    aw_freshness,
+    with_dataset_freshness,
     data_meta,
     earnings_date_status,
     earnings_extras,
@@ -207,10 +209,11 @@ class EEFunction(BaseFunction):
             "supplement_sources": supplement_sources,
             "reason": reason,
             "meta": data_meta(responses),
+            "dataset_freshness": await aw_freshness(self, "corp"),
             "methodology": _METHODOLOGY,
             "field_dictionary": _FIELD_DICTIONARY,
         }
-        return FunctionResult(
+        result = FunctionResult(
             code=self.code,
             instrument=instrument,
             data=data,
@@ -223,6 +226,7 @@ class EEFunction(BaseFunction):
                        "earnings_history_endpoint": endpoint_state, **extra_meta},
             ),
         )
+        return with_dataset_freshness(result)
 
 
 async def _aw_call(fn: Any, path: str, params: dict[str, Any] | None = None) -> tuple[AwarenessResponse | None, str | None, int | None]:

@@ -88,6 +88,9 @@ def _client(respond: Respond) -> tuple[AwarenessClient, list[httpx.Request]]:
     seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/markets/status":
+            # Dataset freshness is read from /status; this router does not model it, so it answers "no datasets".
+            return httpx.Response(200, json={"data": [], "meta": {}})
         seen.append(request)
         status, body = respond(request.url.path, dict(request.url.params), request)
         return httpx.Response(status, json=body)

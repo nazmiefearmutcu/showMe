@@ -1,0 +1,221 @@
+{
+ "data": [
+  {
+   "dataset": "news",
+   "description": "standard+ news (newest publication time)",
+   "newest_at": "2026-11-28T21:43:10+00:00",
+   "age_minutes": 127.3,
+   "fresh_within_minutes": 120,
+   "status": "stale",
+   "providers": [
+    {
+     "provider": "news.feeds",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T23:47:28.776027+00:00",
+     "last_error": null,
+     "items_last_ok": 0
+    },
+    {
+     "provider": "news.gnews",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T23:39:29.161765+00:00",
+     "last_error": null,
+     "items_last_ok": 1
+    }
+   ]
+  },
+  {
+   "dataset": "econ",
+   "description": "economic calendar (last change by any provider)",
+   "newest_at": "2026-11-28T23:49:43+00:00",
+   "age_minutes": 0.7,
+   "fresh_within_minutes": 120,
+   "status": "fresh",
+   "providers": [
+    {
+     "provider": "econ.mql5",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T23:49:41.194670+00:00",
+     "last_error": null,
+     "items_last_ok": 332
+    },
+    {
+     "provider": "econ.forexfactory",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T22:51:16.654973+00:00",
+     "last_error": null,
+     "items_last_ok": 75
+    },
+    {
+     "provider": "econ.us_actuals",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T23:49:44.849351+00:00",
+     "last_error": null,
+     "items_last_ok": 0
+    },
+    {
+     "provider": "econ.census",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T23:49:35.756158+00:00",
+     "last_error": null,
+     "items_last_ok": 41
+    },
+    {
+     "provider": "econ.bea",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T20:50:44.123341+00:00",
+     "last_error": null,
+     "items_last_ok": 19
+    },
+    {
+     "provider": "econ.central_banks",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T20:50:47.477766+00:00",
+     "last_error": null,
+     "items_last_ok": 176
+    },
+    {
+     "provider": "econ.kalshi",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T23:49:41.976566+00:00",
+     "last_error": null,
+     "items_last_ok": 22
+    },
+    {
+     "provider": "econ.reconcile",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T23:49:43.792963+00:00",
+     "last_error": null,
+     "items_last_ok": 890
+    }
+   ]
+  },
+  {
+   "dataset": "corp",
+   "description": "corporate calendar (last change by any provider)",
+   "newest_at": "2026-11-28T23:50:17+00:00",
+   "age_minutes": 0.2,
+   "fresh_within_minutes": 480,
+   "status": "fresh",
+   "providers": [
+    {
+     "provider": "corp.sec_earnings",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T23:50:17.105809+00:00",
+     "last_error": null,
+     "items_last_ok": 146
+    },
+    {
+     "provider": "corp.kap",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T23:46:51.998369+00:00",
+     "last_error": null,
+     "items_last_ok": 4
+    },
+    {
+     "provider": "corp.kap_expected",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T20:50:53.660843+00:00",
+     "last_error": null,
+     "items_last_ok": 12
+    },
+    {
+     "provider": "corp.reconcile",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T23:49:31.632305+00:00",
+     "last_error": null,
+     "items_last_ok": 4507
+    }
+   ]
+  },
+  {
+   "dataset": "sentiment.market",
+   "description": "fear & greed, VIX term structure, put/call, macro risk",
+   "newest_at": "2026-11-28T00:00:00+00:00",
+   "age_minutes": 1430.5,
+   "fresh_within_minutes": 2880,
+   "status": "fresh",
+   "providers": [
+    {
+     "provider": "sent.cnn_fng",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T23:22:35.298633+00:00",
+     "last_error": null,
+     "items_last_ok": 2012
+    },
+    {
+     "provider": "sent.cboe_vix",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T20:51:24.724945+00:00",
+     "last_error": null,
+     "items_last_ok": 1200
+    },
+    {
+     "provider": "sent.crypto_fng",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T22:51:43.302309+00:00",
+     "last_error": null,
+     "items_last_ok": 60
+    }
+   ]
+  },
+  {
+   "dataset": "sentiment.positioning",
+   "description": "COT, short volume, crypto derivatives",
+   "newest_at": "2026-11-28T23:50:22+00:00",
+   "age_minutes": 0.1,
+   "fresh_within_minutes": 2880,
+   "status": "fresh",
+   "providers": [
+    {
+     "provider": "sent.cftc_cot",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T23:50:03.104780+00:00",
+     "last_error": null,
+     "items_last_ok": 5580
+    },
+    {
+     "provider": "sent.finra_shvol",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T23:50:24.728487+00:00",
+     "last_error": null,
+     "items_last_ok": 10302
+    },
+    {
+     "provider": "sent.crypto_derivs",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T23:50:27.756123+00:00",
+     "last_error": null,
+     "items_last_ok": 4543
+    }
+   ]
+  },
+  {
+   "dataset": "sentiment.social",
+   "description": "social buzz and polarity",
+   "newest_at": "2026-11-28T23:00:00+00:00",
+   "age_minutes": 50.5,
+   "fresh_within_minutes": 480,
+   "status": "fresh",
+   "providers": [
+    {
+     "provider": "sent.apewisdom",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T23:23:07.484563+00:00",
+     "last_error": null,
+     "items_last_ok": 300
+    }
+   ]
+  }
+ ],
+ "meta": {
+  "generated_at": "2026-11-28T23:50:27.981511+00:00",
+  "count": 6,
+  "providers": [],
+  "filters": {},
+  "notes": [
+   "news: stale"
+  ],
+  "cooling_hosts": {}
+ }
+}

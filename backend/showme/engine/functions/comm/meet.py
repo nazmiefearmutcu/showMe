@@ -48,6 +48,7 @@ from showme.engine.core.base_function import BaseFunction, FunctionRegistry, Fun
 from showme.engine.core.instrument import Instrument
 from showme.engine.data_sources.awareness import AwarenessResponse
 from showme.engine.functions.calendar._common import (
+    aw_freshness,
     aw_get,
     data_meta,
     economic_actual_state,
@@ -55,6 +56,7 @@ from showme.engine.functions.calendar._common import (
     parse_float,
     parse_int,
     provenance_metadata,
+    with_dataset_freshness,
 )
 from showme.engine.services import country_gates as cg
 from showme.engine.services import world_events as we
@@ -339,8 +341,9 @@ class MEETFunction(BaseFunction):
             )
             empty_data["data_gates"] = gate_statuses
             empty_data["meta"] = data_meta(aw_responses)
+            empty_data["dataset_freshness"] = await aw_freshness(self, "econ", "news")
             empty_data["meta"]["failed_calls"] = failed_calls
-            return FunctionResult(
+            empty_result = FunctionResult(
                 code=self.code,
                 instrument=instrument,
                 data=empty_data,
@@ -354,6 +357,7 @@ class MEETFunction(BaseFunction):
                     "requested_mode": provider_mode,
                 },
             )
+            return with_dataset_freshness(empty_result)
 
         # Followed symbols (owner 2026-09-16: "btc ekledim bana onun olayları
         # gösterilmiyor"): match the followed tickers' terms (BTC -> bitcoin,
@@ -489,13 +493,14 @@ class MEETFunction(BaseFunction):
         payload["symbols_requested"] = symbols
         payload["data_gates"] = gate_statuses
         payload["meta"] = data_meta(aw_responses)
+        payload["dataset_freshness"] = await aw_freshness(self, "econ", "news")
         payload["meta"]["failed_calls"] = failed_calls
         payload["country_gate_report"] = {
             "min_events_per_7d": cg.MEET_GATE_MIN_EVENTS,
             "window_days": cg.MEET_GATE_WINDOW_DAYS,
             "countries": gate_report,
         }
-        return FunctionResult(
+        result = FunctionResult(
             code=self.code,
             instrument=instrument,
             data=payload,
@@ -513,6 +518,7 @@ class MEETFunction(BaseFunction):
                 },
             }),
         )
+        return with_dataset_freshness(result)
 
     async def _calendar_events(
         self, *, now: datetime, days_ahead: float, timeout: float, days_back: float = 0,
