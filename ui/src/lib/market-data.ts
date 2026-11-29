@@ -52,6 +52,15 @@ import {
   __tapeRecordTransport,
   __tapeRelease,
 } from "./tape-health";
+// Data-hub inspector (Preferences > Streams): the same observer pattern, one
+// registry row per quote topic with subscriber, publish and error counters.
+import {
+  quoteTopic,
+  recordTopicPublish,
+  recordTopicTransport,
+  resetDataHubInspector,
+  setTopicSubscribers,
+} from "./datahub-inspector";
 
 // ---------- public types ----------
 
@@ -440,6 +449,7 @@ export function __resetMultiplexForTests(): void {
     bucket.clear();
   }
   __knownSubscribers.clear();
+  resetDataHubInspector();
 }
 
 const __knownSubscribers = new Set<typeof subscribeQuote>();
@@ -498,6 +508,7 @@ export function subscribeQuoteMultiplexed(
     // before the first status callback arrives (test doubles and slow
     // sockets included). "connecting" is the honest initial transport.
     __tapeRecordTransport(target, "connecting");
+    const topic = quoteTopic(target);
     // Open the shared upstream subscription. This is the only place where
     // `subscribeQuoteStream` (and thereby the underlying WebSocket) is
     // exercised — all other callers attach to the existing entry.
@@ -507,6 +518,7 @@ export function subscribeQuoteMultiplexed(
       onTick: (tick) => {
         newEntry.lastTick = tick;
         __tapeRecordTick(target, tick.ts);
+        recordTopicPublish(topic);
         for (const listener of newEntry.listeners) {
           try {
             listener.onTick(tick);
@@ -519,6 +531,7 @@ export function subscribeQuoteMultiplexed(
       onTransportState: (state, info) => {
         newEntry.lastTransportState = state;
         __tapeRecordTransport(target, state);
+        recordTopicTransport(topic, state, info);
         for (const listener of newEntry.listeners) {
           try {
             listener.onTransportState(state, info);
@@ -549,6 +562,7 @@ export function subscribeQuoteMultiplexed(
     onTransportState: opts.onTransportState,
   };
   entry.listeners.add(listener);
+  setTopicSubscribers(quoteTopic(target), entry.listeners.size);
 
   // Replay the most recent state so the joiner can paint immediately. The
   // upstream pushes future events as they arrive.
@@ -575,6 +589,7 @@ export function subscribeQuoteMultiplexed(
       const live = bucket.get(target);
       if (!live) return;
       live.listeners.delete(listener);
+      setTopicSubscribers(quoteTopic(target), live.listeners.size);
       if (live.listeners.size === 0) {
         live.upstream.close();
         bucket.delete(target);

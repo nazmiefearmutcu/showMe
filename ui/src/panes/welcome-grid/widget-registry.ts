@@ -147,6 +147,33 @@ export const WIDGET_KINDS: readonly WidgetKindDef[] = [
     minW: 3,
     minH: 2,
   },
+  {
+    kind: "approval-queue",
+    title: "Approval queue",
+    description: "Orders waiting for your approval, with the account label or a reason.",
+    w: 4,
+    h: 8,
+    minW: 3,
+    minH: 5,
+  },
+  {
+    kind: "working-orders",
+    title: "Working orders",
+    description: "Open broker orders across accounts, with inline cancel.",
+    w: 4,
+    h: 8,
+    minW: 3,
+    minH: 5,
+  },
+  {
+    kind: "kill-switch",
+    title: "Kill switch",
+    description: "Cancel open orders and stop bots on chosen accounts, after typed confirmation.",
+    w: 4,
+    h: 8,
+    minW: 3,
+    minH: 5,
+  },
 ];
 
 const BY_KIND = new Map(WIDGET_KINDS.map((d) => [d.kind, d] as const));

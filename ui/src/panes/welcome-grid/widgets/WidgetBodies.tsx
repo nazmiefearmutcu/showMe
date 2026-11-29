@@ -9,6 +9,7 @@ import { TickerStripTile, MoversTile, MarketPulseTile, BasketTile } from "./Quot
 import { OptionsSnapshotTile, MaxPainOiTile } from "./OptionTiles";
 import { CryptoTapeTile, MacroSeriesTile, AiQuickAskTile } from "./FeedTiles";
 import { CryptoTopTile } from "./CryptoTopTile";
+import { ApprovalQueueTile, KillSwitchTile, WorkingOrdersTile } from "./TradeDeskTiles";
 
 export function renderHomeWidget(kind: string): ReactNode | undefined {
   switch (kind) {
@@ -34,6 +35,12 @@ export function renderHomeWidget(kind: string): ReactNode | undefined {
       return <AiQuickAskTile />;
     case "status-clock":
       return <StatusClockTile />;
+    case "approval-queue":
+      return <ApprovalQueueTile />;
+    case "working-orders":
+      return <WorkingOrdersTile />;
+    case "kill-switch":
+      return <KillSwitchTile />;
     default:
       return undefined;
   }
