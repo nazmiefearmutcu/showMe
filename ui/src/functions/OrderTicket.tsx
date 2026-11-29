@@ -26,7 +26,11 @@ import {
   type OrderType,
   type OrderSide,
   type TimeInForce,
+  type MarginMode,
+  type TicketState,
 } from "@/lib/trading-store";
+import { useQuote } from "@/lib/market-data";
+import { formatPrice } from "@/lib/format";
 
 interface Props {
   credentialId: string;
@@ -47,6 +51,26 @@ const SYMBOL_SHAPE_EQUITY = /^[A-Z][A-Z0-9.]{0,9}$/;            // AAPL, BRK.B
 
 const EQUITY_EXCHANGE_IDS = new Set(["alpaca"]);
 const PERP_EXCHANGE_IDS = new Set(["deribit", "dydx"]);
+
+/** Leverage steps offered in the ticket. The engine accepts 1-125x. */
+const LEVERAGE_STEPS = [1, 2, 3, 5, 10, 20, 50, 100, 125];
+
+/** Crypto symbol shapes (spot, swap, perp). Leverage applies to these only. */
+export function isCryptoSymbolShape(symbol: string): boolean {
+  return (
+    SYMBOL_SHAPE_SWAP.test(symbol) || SYMBOL_SHAPE_SPOT.test(symbol) || SYMBOL_SHAPE_PERP.test(symbol)
+  );
+}
+
+/** PAPER portfolio brokers are named `paper:<id>` by the broker factory. */
+export function isPaperPortfolioBroker(brokerName: string): boolean {
+  return brokerName.startsWith("paper:");
+}
+
+/** True when the ticket carries a margin value that differs from the default. */
+function hasMarginSet(t: TicketState): boolean {
+  return (t.leverage ?? 1) !== 1 || (t.marginMode ?? "cross") !== "cross" || t.reduceOnly === true;
+}
 
 /**
  * Decide which symbol shape(s) are valid for the selected exchange adapter.
@@ -120,6 +144,20 @@ export function OrderTicket({ credentialId, brokerName, accountLabel }: Props) {
     }
   }, [isMyTicket]);
 
+  // Margin controls exist only for PAPER portfolio tickets on crypto symbols.
+  // If the ticket leaves that scope, drop any margin value so it can never be
+  // sent to a venue that would refuse it.
+  const marginCapable =
+    isMyTicket && ticket != null &&
+    isPaperPortfolioBroker(ticket.brokerName) && isCryptoSymbolShape(ticket.symbol);
+  useEffect(() => {
+    if (!isMyTicket || !ticket || marginCapable || !hasMarginSet(ticket)) return;
+    setField("leverage", 1);
+    setField("marginMode", "cross");
+    setField("reduceOnly", false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reset once per scope change
+  }, [isMyTicket, marginCapable]);
+
   if (!isMyTicket) {
     return (
       <div className="order-ticket-closed">
@@ -155,6 +193,9 @@ export function OrderTicket({ credentialId, brokerName, accountLabel }: Props) {
   const limitValid = !showLimit || (!limitErr && t.limitPrice != null && t.limitPrice > 0);
   const stopValid = !showStop || (!stopErr && t.stopPrice != null && t.stopPrice > 0);
   const formValid = symbolValid && qtyValid && limitValid && stopValid && !submitting;
+  const showMargin = marginCapable;
+  const cryptoOnLiveVenue =
+    !isPaperPortfolioBroker(brokerName) && symbolValid && isCryptoSymbolShape(t.symbol);
 
   return (
     <div className="order-ticket">
@@ -265,6 +306,13 @@ export function OrderTicket({ credentialId, brokerName, accountLabel }: Props) {
             )}
           </label>
         )}
+        {showLimit && symbolValid && (
+          <BookFill symbol={t.symbol} onPick={(price) => {
+            setLimitRaw(String(price));
+            setLimitErr(false);
+            setField("limitPrice", price);
+          }} />
+        )}
         {showStop && (
           <label className="order-ticket__field">
             <span>Stop price</span>
@@ -300,11 +348,51 @@ export function OrderTicket({ credentialId, brokerName, accountLabel }: Props) {
             {TIFS.map((v) => <option key={v} value={v}>{v.toUpperCase()}</option>)}
           </select>
         </label>
+        {showMargin && (
+          <>
+            <label className="order-ticket__field">
+              <span>Leverage</span>
+              <select
+                value={t.leverage ?? 1}
+                onChange={(e) => setField("leverage", Number(e.target.value))}
+                data-testid="order-ticket-leverage"
+              >
+                {LEVERAGE_STEPS.map((x) => <option key={x} value={x}>{x}x</option>)}
+              </select>
+            </label>
+            <label className="order-ticket__field">
+              <span>Margin mode</span>
+              <select
+                value={t.marginMode ?? "cross"}
+                onChange={(e) => setField("marginMode", e.target.value as MarginMode)}
+                data-testid="order-ticket-margin-mode"
+              >
+                <option value="cross">Cross</option>
+                <option value="isolated">Isolated</option>
+              </select>
+            </label>
+            <label className="order-ticket__field">
+              <span>Reduce only</span>
+              <input
+                type="checkbox"
+                checked={t.reduceOnly === true}
+                onChange={(e) => setField("reduceOnly", e.target.checked)}
+                data-testid="order-ticket-reduce-only"
+              />
+            </label>
+          </>
+        )}
         <label className="order-ticket__field order-ticket__field--wide">
           <span>Notes</span>
           <input value={t.notes} onChange={(e) => setField("notes", e.target.value)} maxLength={64} />
         </label>
       </div>
+
+      {cryptoOnLiveVenue && (
+        <div className="order-ticket__hint" data-testid="order-ticket-margin-note">
+          Leverage, margin mode and reduce-only are PAPER-only. This live order is sent without them.
+        </div>
+      )}
 
       <button
         type="button"
@@ -333,6 +421,47 @@ export function OrderTicket({ credentialId, brokerName, accountLabel }: Props) {
         pending.origin !== "chart" && (
         <ConfirmModal accountLabel={accountLabel || t.accountLabel} />
       )}
+    </div>
+  );
+}
+
+/**
+ * Limit-from-book: fills the limit price from the live best bid / best ask.
+ * A snapshot from the offline template (source `showme_quote_template`) is
+ * synthetic, so its bid/ask are never offered as a book price.
+ */
+export function BookFill({ symbol, onPick }: { symbol: string; onPick: (price: number) => void }) {
+  const view = useQuote(symbol);
+  const snap = view.snapshot;
+  const live = snap != null && snap.source !== "showme_quote_template";
+  const bid = live && snap ? snap.bid : null;
+  const ask = live && snap ? snap.ask : null;
+  return (
+    <div className="order-ticket__field order-ticket__book" role="group" aria-label="Limit from order book">
+      <span>From book</span>
+      <div>
+        <button
+          type="button"
+          className="btn btn--ghost"
+          disabled={bid == null}
+          onClick={() => { if (bid != null) onPick(bid); }}
+          data-testid="order-ticket-book-bid"
+        >
+          Best bid {formatPrice(bid)}
+        </button>{" "}
+        <button
+          type="button"
+          className="btn btn--ghost"
+          disabled={ask == null}
+          onClick={() => { if (ask != null) onPick(ask); }}
+          data-testid="order-ticket-book-ask"
+        >
+          Best ask {formatPrice(ask)}
+        </button>
+      </div>
+      <div className="order-ticket__hint">
+        {live && snap ? `Source ${snap.source}` : "No live bid or ask for this symbol."}
+      </div>
     </div>
   );
 }

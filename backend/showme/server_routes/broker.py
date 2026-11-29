@@ -253,6 +253,22 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             hint_price = await _paper_market_hint(payload.symbol)
             if hint_price is not None:
                 notes = f"{notes} last:{hint_price}".strip()
+        from showme.brokers.paper_book import PaperPortfolioBroker
+
+        is_portfolio = isinstance(broker, PaperPortfolioBroker)
+        leverage = payload.leverage if payload.leverage is not None else 1.0
+        margin_mode = (payload.margin_mode or "cross").strip().lower()
+        margin_requested = leverage != 1.0 or margin_mode != "cross" or payload.reduce_only
+        if margin_requested and not is_portfolio:
+            raise HTTPException(
+                status_code=400,
+                detail="leverage, margin_mode and reduce_only are only supported on PAPER portfolios",
+            )
+        margin_kwargs: dict[str, Any] = (
+            {"leverage": leverage, "margin_mode": margin_mode, "reduce_only": bool(payload.reduce_only)}
+            if is_portfolio
+            else {}
+        )
         try:
             order = await broker.submit_order(
                 symbol=payload.symbol.upper(),
@@ -263,6 +279,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                 limit_price=payload.limit_price,
                 stop_price=payload.stop_price,
                 notes=notes,
+                **margin_kwargs,
             )
         except BrokerError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

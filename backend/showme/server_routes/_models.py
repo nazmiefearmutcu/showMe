@@ -64,6 +64,10 @@ class OrderRequest(BaseModel):
     stop_price: float | None = Field(default=None, ge=0, le=1e12)
     notes: str = Field(default="", max_length=512)
     leverage: float | None = Field(default=None, ge=0, le=125)
+    # Margin fields are honoured only by PAPER portfolios (paper:<id>); any other
+    # venue rejects non-default values instead of silently dropping them.
+    margin_mode: str | None = Field(default=None, max_length=8)
+    reduce_only: bool = False
     # Required typed-confirmation. Backwards-compat alias
     # ``confirm_account_label`` accepted so callers that already use the
     # bots-route field name keep working (see bots.py:349/426).

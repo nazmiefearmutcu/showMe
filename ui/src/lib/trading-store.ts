@@ -53,6 +53,7 @@ function _newIdempotencyKey(): string {
 export type OrderSide = "buy" | "sell";
 export type OrderType = "market" | "limit" | "stop" | "stop_limit";
 export type TimeInForce = "day" | "gtc" | "ioc" | "fok";
+export type MarginMode = "cross" | "isolated";
 
 export type ConfirmKind = "submit" | "close" | "cancel";
 
@@ -86,6 +87,10 @@ export interface TicketState {
   stopPrice: number | null;
   tif: TimeInForce;
   notes: string;
+  /** PAPER portfolios only. Omitted from the body at the defaults (1x, cross, not reduce-only). */
+  leverage?: number;
+  marginMode?: MarginMode;
+  reduceOnly?: boolean;
 }
 
 export interface PendingConfirm {
@@ -151,7 +156,7 @@ const _DEFAULT_TICKET = (
 });
 
 function _ticketToBody(t: TicketState): Record<string, unknown> {
-  return {
+  const body: Record<string, unknown> = {
     broker: t.brokerName,
     symbol: t.symbol,
     side: t.side,
@@ -162,6 +167,12 @@ function _ticketToBody(t: TicketState): Record<string, unknown> {
     stop_price: t.orderType === "stop" || t.orderType === "stop_limit" ? t.stopPrice : null,
     notes: t.notes,
   };
+  // Margin fields are sent only when they differ from the defaults, so plain
+  // orders keep the exact body they always had.
+  if (t.leverage != null && t.leverage !== 1) body.leverage = t.leverage;
+  if (t.marginMode && t.marginMode !== "cross") body.margin_mode = t.marginMode;
+  if (t.reduceOnly) body.reduce_only = true;
+  return body;
 }
 
 export const useTradingStore = create<TradingStoreShape>((set, get) => ({
