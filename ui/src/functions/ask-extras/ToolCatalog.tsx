@@ -1,25 +1,39 @@
 /**
- * Tool catalogue for ASK: every function the assistant can call, grouped by
- * category, with a text filter, a detail panel and copy-code.
+ * Tool catalogue for ASK and the agent editor: every function the assistant can
+ * call, grouped by category, with a text filter and a detail panel.
  *
- * Source: the function index already loaded into the app store (the same list
- * behind the command palette). Per-function call counts are not exposed by the
- * index, so the panel says so instead of showing a number.
+ * Sources, each named on screen:
+ * - the function index already loaded into the app store (list, description, usage example);
+ * - the function's manifest and read-only flag (/api/ask/tools/{code}), fetched when a row is selected;
+ * - call counts from saved ASK conversations only (/api/ask/tools/usage). Calls made
+ *   elsewhere are not counted, and an unloaded count is shown as unknown, never as zero.
  */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  fetchToolDetail,
+  fetchToolUsage,
+  type AskToolDetail,
+  type AskToolUsage,
+  type AskToolUsageRow,
+} from "@/lib/ask";
 import type { FunctionEntry } from "@/lib/sidecar";
 import { useAppStore } from "@/lib/store";
 import { copyText } from "@/lib/ask-markdown";
+import { fuzzyScore } from "@/lib/fuzzy";
 
 export const CATALOG_ALL = "all";
+/** An agent may hold at most this many functions (backend studio limit). */
+export const MAX_AGENT_FUNCTIONS = 12;
 
-/** Case-insensitive match across code, name, category and description. */
+/**
+ * Filter across code, name and category with the Palette's fuzzy ranker, plus a
+ * plain substring match on the description (the ranker does not read it).
+ */
 export function matchesCatalogFilter(entry: FunctionEntry, filter: string): boolean {
-  const term = filter.trim().toLowerCase();
+  const term = filter.trim();
   if (!term) return true;
-  return [entry.code, entry.name, entry.category, entry.description].some((field) =>
-    (field ?? "").toLowerCase().includes(term),
-  );
+  if (fuzzyScore(entry, term) !== null) return true;
+  return (entry.description ?? "").toLowerCase().includes(term.toLowerCase());
 }
 
 /** Entries sorted by category, then code, grouped for display. */
@@ -41,14 +55,64 @@ export function groupByCategory(
     }));
 }
 
+/**
+ * Adds one code to an agent's comma-separated allowed-functions text. Codes are
+ * upper-cased and deduplicated; a full list is refused with the reason.
+ */
+export function appendAgentFunction(
+  current: string,
+  code: string,
+): { value: string; added: boolean; error: string | null } {
+  const existing = current
+    .split(/[\s,]+/)
+    .map((part) => part.trim().toUpperCase())
+    .filter((part) => part.length > 0);
+  const upper = code.trim().toUpperCase();
+  if (existing.includes(upper)) return { value: current, added: false, error: null };
+  if (existing.length >= MAX_AGENT_FUNCTIONS) {
+    return {
+      value: current,
+      added: false,
+      error: `An agent may use at most ${MAX_AGENT_FUNCTIONS} functions. Remove one first.`,
+    };
+  }
+  return { value: [...existing, upper].join(", "), added: true, error: null };
+}
+
+/** Plain wording for one code's saved-conversation count. Null means not loaded. */
+export function describeUsage(row: AskToolUsageRow | null, loaded: boolean): string {
+  if (!loaded) return "Usage not loaded yet.";
+  if (!row) return "Not called in saved conversations.";
+  const times = row.calls === 1 ? "1 time" : `${row.calls} times`;
+  const when = row.last_used_at ? `, last used ${formatWhen(row.last_used_at)}` : "";
+  return `Called ${times} in saved conversations${when}.`;
+}
+
+function formatWhen(iso: string): string {
+  const parsed = Date.parse(iso);
+  if (Number.isNaN(parsed)) return iso;
+  return new Date(parsed).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
+}
+
+type Loaded<T> =
+  | { status: "idle" }
+  | { status: "loading" }
+  | { status: "ready"; data: T }
+  | { status: "error"; message: string };
+
 export interface ToolCatalogProps {
   /** Test seam; defaults to the app store's function index. */
   entries?: readonly FunctionEntry[];
   /** Called with a code when the user asks to ask about it. */
   onUseInAsk?: (code: string) => void;
+  /**
+   * Called with a code when the user adds it to an agent. The button is only
+   * enabled for read-only functions; the agent editor applies the change.
+   */
+  onAddToAgent?: (code: string) => void;
 }
 
-export function ToolCatalog({ entries: entriesProp, onUseInAsk }: ToolCatalogProps) {
+export function ToolCatalog({ entries: entriesProp, onUseInAsk, onAddToAgent }: ToolCatalogProps) {
   const storeEntries = useAppStore((s) => s.functionIndex);
   const entries = entriesProp ?? storeEntries;
   const [filter, setFilter] = useState("");
@@ -56,11 +120,9 @@ export function ToolCatalog({ entries: entriesProp, onUseInAsk }: ToolCatalogPro
   const [selected, setSelected] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const [copyBlocked, setCopyBlocked] = useState(false);
+  const [detail, setDetail] = useState<Loaded<AskToolDetail>>({ status: "idle" });
+  const [usage, setUsage] = useState<Loaded<AskToolUsage>>({ status: "idle" });
 
-  const categories = useMemo(
-    () => groupByCategory(entries).map((g) => g.category),
-    [entries],
-  );
   const groups = useMemo(() => {
     const visible = entries.filter(
       (e) =>
@@ -69,8 +131,49 @@ export function ToolCatalog({ entries: entriesProp, onUseInAsk }: ToolCatalogPro
     );
     return groupByCategory(visible);
   }, [entries, filter, category]);
+  const categories = useMemo(() => groupByCategory(entries).map((g) => g.category), [entries]);
 
-  const detail = entries.find((e) => e.code === selected) ?? null;
+  const selectedEntry = entries.find((e) => e.code === selected) ?? null;
+  // A detail loaded for the previous selection must never gate the current one.
+  const currentDetail: Loaded<AskToolDetail> =
+    detail.status === "ready" && detail.data.code !== selected ? { status: "loading" } : detail;
+
+  // Manifest detail for the selected code. Cancelled when the selection moves on.
+  useEffect(() => {
+    if (!selected) {
+      setDetail({ status: "idle" });
+      return;
+    }
+    let cancelled = false;
+    setDetail({ status: "loading" });
+    fetchToolDetail(selected).then(
+      (data) => {
+        if (!cancelled) setDetail({ status: "ready", data });
+      },
+      (err: unknown) => {
+        if (!cancelled) {
+          setDetail({ status: "error", message: err instanceof Error ? err.message : String(err) });
+        }
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [selected]);
+
+  // Saved-conversation usage is requested once, the first time a tool is opened.
+  // Not cancelled on re-render: the result is the same for every tool.
+  const usageRequested = useRef(false);
+  useEffect(() => {
+    if (!selected || usageRequested.current) return;
+    usageRequested.current = true;
+    setUsage({ status: "loading" });
+    fetchToolUsage().then(
+      (data) => setUsage({ status: "ready", data }),
+      (err: unknown) =>
+        setUsage({ status: "error", message: err instanceof Error ? err.message : String(err) }),
+    );
+  }, [selected]);
 
   const copyCode = async (code: string) => {
     const ok = await copyText(code);
@@ -89,6 +192,12 @@ export function ToolCatalog({ entries: entriesProp, onUseInAsk }: ToolCatalogPro
       </section>
     );
   }
+
+  const visibleCount = groups.reduce((n, g) => n + g.items.length, 0);
+  const usageRow =
+    usage.status === "ready"
+      ? usage.data.usage.find((row) => row.code === selected) ?? null
+      : null;
 
   return (
     <section
@@ -134,8 +243,7 @@ export function ToolCatalog({ entries: entriesProp, onUseInAsk }: ToolCatalogPro
           </select>
         </div>
         <div style={{ fontSize: 11, color: "var(--text-mute)" }}>
-          {groups.reduce((n, g) => n + g.items.length, 0)} of {entries.length} tools ·
-          source: function index
+          {visibleCount} of {entries.length} tools · source: function index
         </div>
         <div
           style={{
@@ -206,7 +314,7 @@ export function ToolCatalog({ entries: entriesProp, onUseInAsk }: ToolCatalogPro
         </div>
       </div>
       <div style={{ minHeight: 0, overflow: "auto" }} aria-live="polite">
-        {detail ? (
+        {selectedEntry ? (
           <article
             style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: 12 }}
           >
@@ -214,50 +322,78 @@ export function ToolCatalog({ entries: entriesProp, onUseInAsk }: ToolCatalogPro
               style={{ display: "flex", gap: 8, alignItems: "baseline", flexWrap: "wrap" }}
             >
               <strong style={{ fontSize: 14, fontVariantNumeric: "tabular-nums" }}>
-                {detail.code}
+                {selectedEntry.code}
               </strong>
-              <span>{detail.name}</span>
-              <span style={{ color: "var(--text-mute)" }}>{detail.category}</span>
+              <span>{selectedEntry.name}</span>
+              <span style={{ color: "var(--text-mute)" }}>{selectedEntry.category}</span>
             </header>
-            {detail.description ? <p style={{ margin: 0 }}>{detail.description}</p> : null}
-            {detail.usage?.purpose ? (
+            {selectedEntry.description ? (
+              <p style={{ margin: 0 }}>{selectedEntry.description}</p>
+            ) : null}
+            {selectedEntry.usage?.purpose ? (
               <p style={{ margin: 0 }}>
-                <b>Purpose:</b> {detail.usage.purpose}
+                <b>Purpose:</b> {selectedEntry.usage.purpose}
               </p>
             ) : null}
-            {detail.usage?.scope ? (
+            {selectedEntry.usage?.scope ? (
               <p style={{ margin: 0 }}>
-                <b>Scope:</b> {detail.usage.scope}
+                <b>Scope:</b> {selectedEntry.usage.scope}
               </p>
             ) : null}
-            {detail.usage?.inputs && detail.usage.inputs.length > 0 ? (
-              <div>
-                <b>Inputs</b>
-                <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>
-                  {detail.usage.inputs.map((input) => (
-                    <li key={input}>{input}</li>
-                  ))}
-                </ul>
-              </div>
-            ) : null}
-            {detail.usage?.steps && detail.usage.steps.length > 0 ? (
+            {selectedEntry.usage?.steps && selectedEntry.usage.steps.length > 0 ? (
               <div>
                 <b>Steps</b>
                 <ol style={{ margin: "4px 0 0", paddingLeft: 18 }}>
-                  {detail.usage.steps.map((step) => (
+                  {selectedEntry.usage.steps.map((step) => (
                     <li key={step}>{step}</li>
                   ))}
                 </ol>
               </div>
             ) : null}
-            <p style={{ margin: 0, color: "var(--text-mute)" }}>
-              Call counts: not exposed by the function index in this build.
-            </p>
-            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            {selectedEntry.usage?.example !== undefined ? (
+              <div>
+                <b>Usage example</b>
+                <pre
+                  className="u-mono"
+                  style={{
+                    margin: "4px 0 0",
+                    padding: 8,
+                    fontSize: 11,
+                    background: "var(--surface-2)",
+                    borderRadius: 4,
+                    overflow: "auto",
+                  }}
+                >
+                  {JSON.stringify(selectedEntry.usage.example, null, 2)}
+                </pre>
+              </div>
+            ) : null}
+
+            <ManifestSection detail={currentDetail} />
+
+            <section aria-label="Saved usage" style={{ display: "grid", gap: 2 }}>
+              <b>Usage</b>
+              <span style={{ color: "var(--text-mute)" }}>From saved conversations only.</span>
+              {usage.status === "error" ? (
+                <span role="status" style={{ color: "var(--warn)" }}>
+                  Usage unavailable: {usage.message}
+                </span>
+              ) : (
+                <span data-testid="ask-tool-usage" style={{ fontVariantNumeric: "tabular-nums" }}>
+                  {usage.status === "ready"
+                    ? describeUsage(usageRow, true)
+                    : usage.status === "loading"
+                      ? "Loading saved usage…"
+                      : "Usage not loaded yet."}
+                </span>
+              )}
+            </section>
+
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
               <button
                 type="button"
                 className="btn btn--ghost"
-                onClick={() => void copyCode(detail.code)}
+                onClick={() => void copyCode(selectedEntry.code)}
               >
                 Copy code
               </button>
@@ -265,12 +401,22 @@ export function ToolCatalog({ entries: entriesProp, onUseInAsk }: ToolCatalogPro
                 <button
                   type="button"
                   className="btn btn--ghost"
-                  onClick={() => onUseInAsk(detail.code)}
+                  onClick={() => onUseInAsk(selectedEntry.code)}
                 >
-                  Ask about {detail.code}
+                  Ask about {selectedEntry.code}
                 </button>
               ) : null}
-              {copied === detail.code ? (
+              {onAddToAgent ? (
+                <button
+                  type="button"
+                  className="btn btn--ghost"
+                  disabled={currentDetail.status !== "ready" || !currentDetail.data.read_only}
+                  onClick={() => onAddToAgent(selectedEntry.code)}
+                >
+                  Add to agent
+                </button>
+              ) : null}
+              {copied === selectedEntry.code ? (
                 <span role="status" style={{ color: "var(--text-mute)" }}>
                   Copied
                 </span>
@@ -281,13 +427,72 @@ export function ToolCatalog({ entries: entriesProp, onUseInAsk }: ToolCatalogPro
                 </span>
               ) : null}
             </div>
+            {onAddToAgent && currentDetail.status === "ready" && !currentDetail.data.read_only ? (
+              <p style={{ margin: 0, color: "var(--text-mute)" }}>
+                Agents can only use read-only functions, so this one cannot be added.
+              </p>
+            ) : null}
           </article>
         ) : (
           <p style={{ fontSize: 12, color: "var(--text-mute)", margin: 0 }}>
-            Select a tool to see its inputs and steps.
+            Select a tool to see its parameters, provider and saved usage.
           </p>
         )}
       </div>
     </section>
+  );
+}
+
+/** Manifest parameters, provider chain and agent eligibility for the selected tool. */
+function ManifestSection({ detail }: { detail: Loaded<AskToolDetail> }) {
+  if (detail.status === "idle") return null;
+  if (detail.status === "loading") {
+    return <p style={{ margin: 0, color: "var(--text-mute)" }}>Loading parameters…</p>;
+  }
+  if (detail.status === "error") {
+    return (
+      <p role="status" style={{ margin: 0, color: "var(--warn)" }}>
+        Parameters unavailable: {detail.message}
+      </p>
+    );
+  }
+  const tool = detail.data;
+  if (!tool.registered) {
+    return (
+      <p style={{ margin: 0, color: "var(--text-mute)" }}>
+        This code is not registered with the engine, so it has no parameters.
+      </p>
+    );
+  }
+  return (
+    <div style={{ display: "grid", gap: 6 }}>
+      <b>Parameters (manifest)</b>
+      {tool.parameters.length === 0 ? (
+        <span style={{ color: "var(--text-mute)" }}>This function takes no manifest parameters.</span>
+      ) : (
+        <ul style={{ margin: 0, paddingLeft: 18 }}>
+          {tool.parameters.map((p) => (
+            <li key={p.name}>
+              <span className="u-mono">{p.name}</span>
+              {p.required ? " (required)" : ""}
+              {p.unit ? ` · ${p.unit}` : ""}
+              {p.description ? ` — ${p.description}` : ""}
+            </li>
+          ))}
+        </ul>
+      )}
+      {tool.provider ? (
+        <span style={{ color: "var(--text-mute)" }}>
+          Provider: {tool.provider.primary}
+          {tool.provider.fallbacks.length > 0 ? `, then ${tool.provider.fallbacks.join(", ")}` : ""}
+          {tool.provider.acceptable_modes.length > 0
+            ? ` · data modes: ${tool.provider.acceptable_modes.join(", ")}`
+            : ""}
+        </span>
+      ) : null}
+      <span style={{ color: "var(--text-mute)" }}>
+        {tool.read_only ? "Read-only: agents may use it." : "Not read-only: agents may not use it."}
+      </span>
+    </div>
   );
 }

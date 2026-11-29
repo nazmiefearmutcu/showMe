@@ -1518,13 +1518,14 @@ function ChatBubble({
             </Card>
 
             {/* Editable plan: edit, reorder, remove, then run the enabled steps. */}
-            {plan.steps.length > 0 || plan.running ? (
+            {plan.steps.length > 0 || plan.running || r.plan.rationale || r.usage !== undefined ? (
               <ASKPlanCard
                 steps={plan.steps}
                 rationale={r.plan.rationale}
                 running={plan.running}
                 onChange={plan.onChange}
                 onRun={plan.onRun}
+                usage={r.usage ?? null}
               />
             ) : null}
           </div>

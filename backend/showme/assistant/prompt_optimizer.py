@@ -11,11 +11,14 @@ user accepts or keeps the original.
 """
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
+
+_log = logging.getLogger(__name__)
 
 MAX_DRAFT_CHARS = 2_000
 MAX_REWRITE_CHARS = 1_000
@@ -151,42 +154,57 @@ async def optimize_with_llm(
     envelope and returns ``{"plan_json": text, "input_tokens", "output_tokens"}``.
     The cap is checked before the call and the cost is recorded in the ledger.
     """
-    from showme.llm import CostEntry, cost_for
+    from showme.llm import cost_for
 
     spent = ledger.today_spend()
     if spent >= cap_usd:
         raise RuntimeError(f"daily cap exhausted: {spent:.4f} of {cap_usd:.2f}")
     last_error: Exception | None = None
     for prov in providers:
+        # Only the provider call and the rewrite check decide whether to fall
+        # through to the next provider. A failed ledger write must never make
+        # us call another paid provider for the same answer.
         try:
             res = await prov.call(
                 {"system": REWRITE_SYSTEM_PROMPT, "user": draft, "model": prov.model}
             )
             rewrite = _clean_rewrite(str(res.get("plan_json") or ""), draft)
-            in_tokens = int(res.get("input_tokens") or 0)
-            out_tokens = int(res.get("output_tokens") or 0)
-            usd = cost_for(prov.name, prov.model, in_tokens, out_tokens)
-            ledger.append(
-                CostEntry(
-                    ts=datetime.now(tz=timezone.utc).isoformat(),
-                    provider=prov.name,
-                    model=prov.model,
-                    input_tokens=in_tokens,
-                    output_tokens=out_tokens,
-                    usd=usd,
-                    purpose="prompt_optimizer",
-                )
-            )
-            ledger.save()
             if rewrite is None:
                 raise RuntimeError("the model returned no usable rewrite")
-            return rewrite, usd
         except Exception as exc:  # noqa: BLE001 - try the next provider
             last_error = exc
             continue
+        # The call succeeded and is paid for: record it, but never fall through
+        # to another paid provider because of a bookkeeping error.
+        in_tokens = int(res.get("input_tokens") or 0)
+        out_tokens = int(res.get("output_tokens") or 0)
+        usd = cost_for(prov.name, prov.model, in_tokens, out_tokens)
+        _record_spend(ledger, prov, in_tokens, out_tokens, usd)
+        return rewrite, usd
     if last_error is not None:
         raise RuntimeError(f"no provider produced a rewrite: {last_error}")
     raise RuntimeError("no provider configured")
+
+
+def _record_spend(ledger: Any, prov: Any, in_tokens: int, out_tokens: int, usd: float) -> None:
+    """Write the call to the cost ledger. A failure is logged, never raised."""
+    from showme.llm import CostEntry
+
+    try:
+        ledger.append(
+            CostEntry(
+                ts=datetime.now(tz=timezone.utc).isoformat(),
+                provider=prov.name,
+                model=prov.model,
+                input_tokens=in_tokens,
+                output_tokens=out_tokens,
+                usd=usd,
+                purpose="prompt_optimizer",
+            )
+        )
+        ledger.save()
+    except Exception:  # noqa: BLE001 - the rewrite is already paid for; keep it
+        _log.warning("prompt optimizer: could not record the LLM cost in the ledger", exc_info=True)
 
 
 async def optimize(draft: str, *, mode: str = "lite") -> OptimizeResult:

@@ -1,6 +1,13 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FunctionEntry } from "@/lib/sidecar";
+
+const detailMock = vi.hoisted(() => vi.fn());
+const usageMock = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/ask", () => ({
+  fetchToolDetail: detailMock,
+  fetchToolUsage: usageMock,
+}));
 
 vi.mock("@/lib/ask-markdown", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/ask-markdown")>();
@@ -8,7 +15,14 @@ vi.mock("@/lib/ask-markdown", async (importOriginal) => {
 });
 
 import { copyText } from "@/lib/ask-markdown";
-import { ToolCatalog, groupByCategory, matchesCatalogFilter } from "./ToolCatalog";
+import {
+  MAX_AGENT_FUNCTIONS,
+  ToolCatalog,
+  appendAgentFunction,
+  describeUsage,
+  groupByCategory,
+  matchesCatalogFilter,
+} from "./ToolCatalog";
 
 const ENTRIES: FunctionEntry[] = [
   {
@@ -20,6 +34,7 @@ const ENTRIES: FunctionEntry[] = [
       purpose: "Profile a company",
       inputs: ["symbol"],
       steps: ["Resolve symbol", "Fetch profile"],
+      example: { symbol: "<ticker>" },
     },
   },
   {
@@ -30,6 +45,41 @@ const ENTRIES: FunctionEntry[] = [
   },
   { code: "CRYPTO", name: "Crypto scan", category: "crypto", description: "Scan coins" },
 ];
+
+const DETAIL_READ_ONLY = {
+  code: "DES",
+  registered: true,
+  read_only: true,
+  has_manifest: true,
+  name: "Description",
+  intent: "Company profile",
+  parameters: [
+    {
+      name: "symbol",
+      label: "Symbol",
+      control: "text",
+      required: true,
+      description: "Ticker to look up",
+      unit: null,
+      options: [],
+    },
+  ],
+  provider: { primary: "sec_edgar", fallbacks: ["yahoo"], acceptable_modes: ["live", "cached"] },
+};
+
+const USAGE = {
+  usage: [{ code: "DES", calls: 3, last_used_at: "2026-11-28T09:00:00+00:00" }],
+  count: 1,
+  source: "saved ASK conversations only",
+  as_of: "2026-11-29T10:00:00+00:00",
+};
+
+beforeEach(() => {
+  detailMock.mockReset();
+  usageMock.mockReset();
+  detailMock.mockResolvedValue(DETAIL_READ_ONLY);
+  usageMock.mockResolvedValue(USAGE);
+});
 
 afterEach(() => cleanup());
 
@@ -46,6 +96,35 @@ describe("ToolCatalog helpers", () => {
     expect(groups.map((g) => g.category)).toEqual(["crypto", "equity"]);
     expect(groups[1].items.map((i) => i.code)).toEqual(["DES", "FA"]);
   });
+
+  it("adds a code to an agent's allowed list upper-cased and without duplicates", () => {
+    expect(appendAgentFunction("DES", "fa")).toEqual({ value: "DES, FA", added: true, error: null });
+    expect(appendAgentFunction("DES, FA", "des")).toEqual({
+      value: "DES, FA",
+      added: false,
+      error: null,
+    });
+    expect(appendAgentFunction("", "DES")).toEqual({ value: "DES", added: true, error: null });
+  });
+
+  it("refuses a thirteenth function and says why", () => {
+    const full = Array.from({ length: MAX_AGENT_FUNCTIONS }, (_, i) => `F${i}`).join(", ");
+    const result = appendAgentFunction(full, "DES");
+    expect(result.added).toBe(false);
+    expect(result.value).toBe(full);
+    expect(result.error).toMatch(/at most 12 functions/);
+  });
+
+  it("names the saved-conversation count, and never shows zero for an unloaded count", () => {
+    expect(describeUsage(null, false)).toBe("Usage not loaded yet.");
+    expect(describeUsage(null, true)).toBe("Not called in saved conversations.");
+    expect(describeUsage({ code: "DES", calls: 1, last_used_at: null }, true)).toBe(
+      "Called 1 time in saved conversations.",
+    );
+    expect(describeUsage({ code: "DES", calls: 3, last_used_at: null }, true)).toBe(
+      "Called 3 times in saved conversations.",
+    );
+  });
 });
 
 describe("ToolCatalog", () => {
@@ -57,13 +136,40 @@ describe("ToolCatalog", () => {
     expect(screen.queryByRole("button", { name: /DES/ })).toBeNull();
   });
 
-  it("shows detail for the selected tool and says call counts are not exposed", () => {
+  it("shows the usage example, the manifest parameters and the saved usage for the selected tool", async () => {
     render(<ToolCatalog entries={ENTRIES} />);
     fireEvent.click(screen.getByRole("button", { name: /DES/ }));
     expect(screen.getByText("Profile a company")).toBeInTheDocument();
-    expect(screen.getByText("symbol")).toBeInTheDocument();
     expect(screen.getByText("Fetch profile")).toBeInTheDocument();
-    expect(screen.getByText(/Call counts: not exposed/)).toBeInTheDocument();
+    expect(screen.getByText(/"symbol": "<ticker>"/)).toBeInTheDocument();
+    expect(await screen.findByText("Parameters (manifest)")).toBeInTheDocument();
+    expect(screen.getByText(/Ticker to look up/)).toBeInTheDocument();
+    expect(screen.getByText(/Provider: sec_edgar, then yahoo/)).toBeInTheDocument();
+    expect(screen.getByText("From saved conversations only.")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByTestId("ask-tool-usage")).toHaveTextContent(
+        /Called 3 times in saved conversations, last used/,
+      ),
+    );
+    expect(detailMock).toHaveBeenCalledWith("DES");
+  });
+
+  it("says the usage is unavailable instead of showing zero when the usage call fails", async () => {
+    usageMock.mockRejectedValueOnce(new Error("sidecar down"));
+    render(<ToolCatalog entries={ENTRIES} />);
+    fireEvent.click(screen.getByRole("button", { name: /DES/ }));
+    expect(await screen.findByText(/Usage unavailable: sidecar down/)).toBeInTheDocument();
+    expect(screen.queryByText(/Called 0 times/)).toBeNull();
+  });
+
+  it("says a tool no saved answer called is not called in saved conversations", async () => {
+    render(<ToolCatalog entries={ENTRIES} />);
+    fireEvent.click(screen.getByRole("button", { name: /FA/ }));
+    await waitFor(() =>
+      expect(screen.getByTestId("ask-tool-usage")).toHaveTextContent(
+        "Not called in saved conversations.",
+      ),
+    );
   });
 
   it("copies the function code and confirms it", async () => {
@@ -91,6 +197,26 @@ describe("ToolCatalog", () => {
     fireEvent.click(screen.getByRole("button", { name: /CRYPTO/ }));
     fireEvent.click(screen.getByRole("button", { name: "Ask about CRYPTO" }));
     expect(onUse).toHaveBeenCalledWith("CRYPTO");
+  });
+
+  it("adds a read-only function to the agent through the handler", async () => {
+    const onAdd = vi.fn();
+    render(<ToolCatalog entries={ENTRIES} onAddToAgent={onAdd} />);
+    fireEvent.click(screen.getByRole("button", { name: /DES/ }));
+    const addButton = screen.getByRole("button", { name: "Add to agent" });
+    await waitFor(() => expect(addButton).toBeEnabled());
+    fireEvent.click(addButton);
+    expect(onAdd).toHaveBeenCalledWith("DES");
+  });
+
+  it("keeps Add to agent disabled for a function agents may not use, and says why", async () => {
+    detailMock.mockResolvedValueOnce({ ...DETAIL_READ_ONLY, code: "ALRT", read_only: false });
+    const onAdd = vi.fn();
+    render(<ToolCatalog entries={[...ENTRIES, { code: "ALRT", name: "Alerts", category: "misc", description: "" }]} onAddToAgent={onAdd} />);
+    fireEvent.click(screen.getByRole("button", { name: /ALRT/ }));
+    expect(await screen.findByText(/Agents can only use read-only functions/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add to agent" })).toBeDisabled();
+    expect(onAdd).not.toHaveBeenCalled();
   });
 
   it("says when the index has not loaded instead of showing an empty list", () => {

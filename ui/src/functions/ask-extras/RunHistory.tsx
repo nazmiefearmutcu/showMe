@@ -8,6 +8,7 @@
  * updated.
  */
 import { useEffect, useRef, useState } from "react";
+import { Pill } from "@/design-system";
 import {
   getAskSession,
   listAskSessions,
@@ -24,9 +25,47 @@ import {
 
 export type HistoryFilter = "all" | "answered" | "unanswered";
 
-/** A conversation with an answer has at least one question and one answer (even count). */
-export function isAnswered(session: Pick<AskSessionSummary, "message_count">): boolean {
-  return session.message_count >= 2 && session.message_count % 2 === 0;
+export type RunStatus = "answered" | "failed" | "unanswered";
+
+/**
+ * How a saved run ended. A recorded outcome wins. Older conversations have none,
+ * so they keep the original rule: at least one question and one answer (even count).
+ */
+export function runStatus(
+  session: Pick<AskSessionSummary, "message_count" | "outcome">,
+): RunStatus {
+  if (session.outcome === "answered") return "answered";
+  if (session.outcome === "failed") return "failed";
+  return session.message_count >= 2 && session.message_count % 2 === 0 ? "answered" : "unanswered";
+}
+
+export function isAnswered(
+  session: Pick<AskSessionSummary, "message_count" | "outcome">,
+): boolean {
+  return runStatus(session) === "answered";
+}
+
+const STATUS_LABEL: Record<RunStatus, string> = {
+  answered: "Answered",
+  failed: "Failed",
+  unanswered: "Unanswered",
+};
+
+// Same tones as the bot manager's status pills, so a status reads the same across panes.
+const STATUS_TONE: Record<RunStatus, "positive" | "negative" | "warn"> = {
+  answered: "positive",
+  failed: "negative",
+  unanswered: "warn",
+};
+
+function StatusPill({ status }: { status: RunStatus }) {
+  return (
+    <span aria-label={`Status: ${STATUS_LABEL[status]}`}>
+      <Pill tone={STATUS_TONE[status]} variant="soft" withDot={false}>
+        {STATUS_LABEL[status]}
+      </Pill>
+    </span>
+  );
 }
 
 export function filterSessions(
@@ -231,13 +270,9 @@ export function RunHistory({ onOpenSession }: RunHistoryProps) {
               >
                 {s.title || "Untitled conversation"}
               </span>
-              <span
-                style={{
-                  color: isAnswered(s) ? "var(--positive)" : "var(--warn)",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                {isAnswered(s) ? "Answered" : "Unanswered"} · {formatWhen(s.updated_at)}
+              <span style={{ display: "inline-flex", gap: 6, alignItems: "center", whiteSpace: "nowrap" }}>
+                <StatusPill status={runStatus(s)} />
+                <span style={{ color: "var(--text-mute)" }}>{formatWhen(s.updated_at)}</span>
               </span>
             </button>
             {openId === s.id ? (

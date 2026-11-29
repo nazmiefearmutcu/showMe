@@ -246,7 +246,18 @@ async def stream_answer(
         )
     except Exception as exc:  # noqa: BLE001 - surface as a terminal event, not a 500 mid-stream
         LOG.exception("ask failed")
-        yield ("error", {"code": "ask_failed", "message": str(exc) or type(exc).__name__})
+        message = str(exc) or type(exc).__name__
+        # Keep the failed run in the saved conversation so the history shows it
+        # as Failed instead of silently dropping the question.
+        if session_id and sdeps.store is not None:
+            sdeps.store.append_turn(
+                session_id, query, f"The answer could not be produced: {message}",
+                trace=None,
+                meta={"method": "deterministic", "method_reason": "ask_failed",
+                      "model": None, "provider": None, "cost_usd": 0.0, "mode": mode},
+                outcome="failed",
+            )
+        yield ("error", {"code": "ask_failed", "message": message})
         return
 
     for phase in getattr(res, "phases", []) or []:
@@ -264,6 +275,14 @@ async def stream_answer(
 
     warnings: list[str] = list(getattr(res, "warnings", []) or [])
     total_cost = float(getattr(res, "cost_usd", 0.0) or 0.0)
+    # Token accounting for the envelope. The planner's tokens come straight from
+    # its CostEntry (zero on the deterministic path); tool-loop and narration
+    # tokens are added as they are spent, so ``usage`` covers the whole ask.
+    plan_cost = total_cost
+    plan_method = str(getattr(res, "plan_method", "") or "deterministic")
+    plan_in = int(getattr(res, "plan_input_tokens", 0) or 0)
+    plan_out = int(getattr(res, "plan_output_tokens", 0) or 0)
+    usage_in, usage_out = plan_in, plan_out
     tool_calls: list[dict[str, Any]] = []
     tool_text: str | None = None
     loop_result: ToolLoopResult | None = None
@@ -299,6 +318,8 @@ async def stream_answer(
                 total_cost += _record_cost(ledger, anth.name, anth.model,
                                            loop_result.input_tokens, loop_result.output_tokens,
                                            "ask_tools")
+                usage_in += int(loop_result.input_tokens or 0)
+                usage_out += int(loop_result.output_tokens or 0)
             for call in loop_result.calls:
                 item = evidence_from_call(
                     len(evidence) + 1,
@@ -378,6 +399,8 @@ async def stream_answer(
         if usage["input_tokens"] or usage["output_tokens"]:
             total_cost += _record_cost(ledger, prov.name, prov.model,
                                        usage["input_tokens"], usage["output_tokens"], "ask_narration")
+            usage_in += usage["input_tokens"]
+            usage_out += usage["output_tokens"]
         if candidate is not None:
             method = "llm"
             model_used, provider_name = prov.model, prov.name
@@ -421,6 +444,19 @@ async def stream_answer(
                    for p in getattr(res, "phases", []) or []],
         "tool_calls": tool_calls,
     }
+    usage_payload: dict[str, Any] = {
+        "input_tokens": usage_in,
+        "output_tokens": usage_out,
+        "plan": {
+            "method": plan_method,
+            "model": getattr(res, "model_used", None),
+            "provider": getattr(res, "provider", None),
+            "input_tokens": plan_in,
+            "output_tokens": plan_out,
+            "cost_usd": round(plan_cost, 6),
+        },
+        "answer_cost_usd": round(max(0.0, total_cost - plan_cost), 6),
+    }
     envelope: dict[str, Any] = {
         "query": query,
         "mode": mode,
@@ -431,6 +467,7 @@ async def stream_answer(
         "model_used": model_used,
         "provider": provider_name,
         "cost_usd": round(total_cost, 6),
+        "usage": usage_payload,
         "dropped_sentences": dropped,
         "evidence": [e.to_payload() for e in evidence],
         "trace": trace,
@@ -443,9 +480,11 @@ async def stream_answer(
         saved = sdeps.store.append_turn(
             session_id, query, answer,
             trace=trace,
+            outcome="answered",
             meta={"method": method, "method_reason": reason, "model": model_used,
                   "provider": provider_name, "cost_usd": envelope["cost_usd"],
-                  "mode": mode, "dropped_sentences": dropped},
+                  "mode": mode, "dropped_sentences": dropped,
+                  "plan_method": plan_method, "usage": usage_payload},
         )
         if saved is None:
             envelope["warnings"].append("session no longer exists; answer not saved")

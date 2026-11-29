@@ -114,6 +114,9 @@ class AskResponse:
     provider: str | None = None          # "anthropic" | "openai" | None
     cost_usd: float = 0.0                 # real CostEntry.usd for this ask
     was_llm_called: bool = False
+    # Provider-reported token counts for the PLAN call (0 on the deterministic path).
+    plan_input_tokens: int = 0
+    plan_output_tokens: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -170,6 +173,8 @@ async def ask(req: AskRequest, deps: Any, *, use_llm_planner: bool = True) -> As
     model_used = cost_entry.model if cost_entry else None
     provider_name = cost_entry.provider if cost_entry else None
     plan_cost_usd = float(cost_entry.usd) if cost_entry else 0.0
+    plan_in_tokens = int(cost_entry.input_tokens) if cost_entry else 0
+    plan_out_tokens = int(cost_entry.output_tokens) if cost_entry else 0
 
     plan_phase = AskPhase(
         name="plan",
@@ -241,6 +246,8 @@ async def ask(req: AskRequest, deps: Any, *, use_llm_planner: bool = True) -> As
         provider=provider_name,
         cost_usd=plan_cost_usd,
         was_llm_called=was_llm_called,
+        plan_input_tokens=plan_in_tokens,
+        plan_output_tokens=plan_out_tokens,
     )
 
 

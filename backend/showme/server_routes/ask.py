@@ -8,6 +8,8 @@
 * POST /api/ask/sessions                 create a conversation
 * GET/PATCH/DELETE /api/ask/sessions/{id}  read, rename, delete
 * GET  /api/ask/sessions/{id}/export     Markdown (default) or JSON export
+* GET  /api/ask/tools/usage              calls per function code across saved conversations
+* GET  /api/ask/tools/{code}             one function's manifest parameters, provider and read-only flag
 """
 from __future__ import annotations
 
@@ -212,5 +214,28 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         if text is None:
             raise HTTPException(status_code=404, detail="session not found")
         return PlainTextResponse(text, media_type="text/markdown; charset=utf-8")
+
+    @router.get("/api/ask/tools/usage")
+    async def tool_usage() -> dict[str, Any]:
+        """Calls per function code, counted from saved answers' traces only."""
+        from datetime import datetime, timezone
+
+        from showme.assistant.conversations import default_store
+        from showme.assistant.tool_catalog import usage_payload
+
+        rows = await asyncio.to_thread(default_store().function_usage)
+        as_of = datetime.now(tz=timezone.utc).isoformat(timespec="seconds")
+        return usage_payload(rows, as_of)
+
+    @router.get("/api/ask/tools/{code}")
+    async def tool_detail(code: str) -> dict[str, Any]:
+        """Parameters, provider chain and read-only status for one function code. No provider call."""
+        from showme.assistant.tool_catalog import normalise_code, tool_detail as build_detail
+
+        try:
+            normalise_code(code)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return await asyncio.to_thread(build_detail, code)
 
     app.include_router(router)

@@ -47,6 +47,14 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS messages_session_idx ON messages(session_id, id);
 """
 
+# Columns added after the first release. Each is applied only when missing, so
+# opening an older database upgrades it in place and a second open is a no-op.
+_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
+    # (table, column, column definition)
+    ("messages", "outcome", "TEXT"),
+)
+OUTCOMES = ("answered", "failed")
+
 
 def _now() -> str:
     return datetime.now(tz=timezone.utc).isoformat(timespec="seconds")
@@ -66,6 +74,7 @@ class ConversationStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
             conn.executescript(_SCHEMA)
+            _apply_migrations(conn)
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -100,7 +109,9 @@ class ConversationStore:
                 rows = conn.execute(
                     """
                     SELECT s.id, s.title, s.created_at, s.updated_at,
-                           (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS message_count
+                           (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS message_count,
+                           (SELECT m.outcome FROM messages m WHERE m.session_id = s.id
+                             AND m.role = 'assistant' ORDER BY m.id DESC LIMIT 1) AS outcome
                     FROM sessions s
                     WHERE s.title LIKE ? ESCAPE '\\'
                        OR EXISTS (SELECT 1 FROM messages m
@@ -113,7 +124,9 @@ class ConversationStore:
                 rows = conn.execute(
                     """
                     SELECT s.id, s.title, s.created_at, s.updated_at,
-                           (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS message_count
+                           (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS message_count,
+                           (SELECT m.outcome FROM messages m WHERE m.session_id = s.id
+                             AND m.role = 'assistant' ORDER BY m.id DESC LIMIT 1) AS outcome
                     FROM sessions s ORDER BY s.updated_at DESC LIMIT ?
                     """,
                     (capped,),
@@ -129,7 +142,7 @@ class ConversationStore:
             if row is None:
                 return None
             msgs = conn.execute(
-                "SELECT id, role, content, trace_json, meta_json, created_at "
+                "SELECT id, role, content, trace_json, meta_json, created_at, outcome "
                 "FROM messages WHERE session_id = ? ORDER BY id",
                 (session_id,),
             ).fetchall()
@@ -142,6 +155,7 @@ class ConversationStore:
                 "trace": _loads(m["trace_json"]),
                 "meta": _loads(m["meta_json"]),
                 "created_at": m["created_at"],
+                "outcome": m["outcome"],
             })
         return {**dict(row), "message_count": len(messages), "messages": messages}
 
@@ -204,9 +218,16 @@ class ConversationStore:
         *,
         trace: dict[str, Any] | None = None,
         meta: dict[str, Any] | None = None,
+        outcome: str | None = None,
     ) -> dict[str, Any] | None:
-        """Store one user question and its answer. Returns None for an unknown session."""
+        """Store one user question and its answer. Returns None for an unknown session.
+
+        ``outcome`` records how the answer ended: ``answered`` or ``failed``.
+        Anything else (including None, used for turns from before outcomes were
+        recorded) is stored as NULL, so the reader falls back to the old rule.
+        """
         now = _now()
+        clean_outcome = outcome if outcome in OUTCOMES else None
         with self._connect() as conn:
             exists = conn.execute("SELECT title FROM sessions WHERE id = ?", (session_id,)).fetchone()
             if exists is None:
@@ -217,9 +238,9 @@ class ConversationStore:
                 (session_id, _clip(query, QUERY_MAX), now),
             )
             conn.execute(
-                "INSERT INTO messages (session_id, role, content, trace_json, meta_json, created_at) "
-                "VALUES (?, 'assistant', ?, ?, ?, ?)",
-                (session_id, _clip(answer, CONTENT_MAX), _dumps(trace), _dumps(meta), now),
+                "INSERT INTO messages (session_id, role, content, trace_json, meta_json, created_at, outcome) "
+                "VALUES (?, 'assistant', ?, ?, ?, ?, ?)",
+                (session_id, _clip(answer, CONTENT_MAX), _dumps(trace), _dumps(meta), now, clean_outcome),
             )
             title = exists["title"]
             if title == _TITLE_FALLBACK and query.strip():
@@ -229,6 +250,33 @@ class ConversationStore:
                 (title, now, session_id),
             )
         return self.get_session(session_id)
+
+    def function_usage(self) -> list[dict[str, Any]]:
+        """Calls per function code across every saved answer's trace.
+
+        Each row is ``{code, calls, last_used_at}``. ``last_used_at`` is the
+        newest answer that called the code. Codes never called in a saved
+        answer are not listed.
+        """
+        totals: dict[str, dict[str, Any]] = {}
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT trace_json, created_at FROM messages "
+                "WHERE role = 'assistant' AND trace_json IS NOT NULL ORDER BY id"
+            ).fetchall()
+        for row in rows:
+            trace = _loads(row["trace_json"])
+            calls = trace.get("calls") if isinstance(trace, dict) else None
+            for call in calls or []:
+                code = call.get("code") if isinstance(call, dict) else None
+                if not isinstance(code, str) or not code:
+                    continue
+                key = code.upper()
+                entry = totals.setdefault(key, {"code": key, "calls": 0, "last_used_at": None})
+                entry["calls"] += 1
+                if entry["last_used_at"] is None or row["created_at"] > entry["last_used_at"]:
+                    entry["last_used_at"] = row["created_at"]
+        return sorted(totals.values(), key=lambda r: (-r["calls"], r["code"]))
 
     def export_markdown(self, session_id: str) -> str | None:
         session = self.get_session(session_id)
@@ -259,6 +307,14 @@ class ConversationStore:
             if msg["role"] == "assistant" and meta.get("method"):
                 lines += [f"_Method: {meta.get('method')}. Model: {meta.get('model') or 'none'}._", ""]
         return "\n".join(lines).rstrip() + "\n"
+
+
+def _apply_migrations(conn: sqlite3.Connection) -> None:
+    """Add missing columns in place. Safe to run on every open."""
+    for table, column, definition in _MIGRATIONS:
+        present = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        if column not in present:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
 
 def _dumps(value: Any) -> str | None:

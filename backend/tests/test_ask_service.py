@@ -275,3 +275,77 @@ async def test_unknown_session_is_reported_as_warning_not_saved(tmp_path):
 
 def test_unknown_mode_is_treated_as_lite_by_default_contract():
     assert svc.MODES == ("lite", "deep")
+
+
+def _planned_response(*, plan_method, in_tok, out_tok, cost, search=None):
+    res = _ask_response(search=search or _des_search(), cost=cost)
+    res.plan_method = plan_method
+    res.plan_input_tokens = in_tok
+    res.plan_output_tokens = out_tok
+    res.model_used = "gpt-4o-mini" if plan_method == "llm" else None
+    res.provider = "openai" if plan_method == "llm" else None
+    return res
+
+
+@pytest.mark.asyncio
+async def test_usage_sums_planner_and_narration_tokens_and_persists_them(tmp_path):
+    async def ask_fn(req, deps, *, use_llm_planner=True):
+        return _planned_response(plan_method="llm", in_tok=300, out_tok=20, cost=0.0002)
+
+    async def fake_openai(**kwargs):
+        yield ("delta", "AAPL closed at 190 [1]. ")
+        yield ("usage", {"input_tokens": 1000, "output_tokens": 50})
+
+    prov = Provider(name="openai", model="gpt-4o-mini", call=None)
+    sdeps = _sdeps(ask_fn, tmp_path, providers=lambda: [prov], stream_openai=fake_openai)
+    session = sdeps.store.create_session("usage")
+    events = await _collect(stream_answer("price", engine_deps=None, sdeps=sdeps,
+                                          mode="deep", session_id=session["id"]))
+    done = _done(events)
+
+    usage = done["usage"]
+    assert usage["input_tokens"] == 1300
+    assert usage["output_tokens"] == 70
+    assert usage["plan"]["method"] == "llm"
+    assert usage["plan"]["model"] == "gpt-4o-mini"
+    assert usage["plan"]["input_tokens"] == 300
+    assert usage["plan"]["output_tokens"] == 20
+    assert usage["plan"]["cost_usd"] == pytest.approx(0.0002)
+    assert usage["answer_cost_usd"] >= 0.0
+
+    saved = sdeps.store.get_session(session["id"])
+    stored_meta = saved["messages"][1]["meta"]
+    assert stored_meta["usage"]["input_tokens"] == 1300
+    assert stored_meta["plan_method"] == "llm"
+
+
+@pytest.mark.asyncio
+async def test_deterministic_ask_reports_zero_usage_and_no_model(tmp_path):
+    async def ask_fn(req, deps, *, use_llm_planner=True):
+        return _planned_response(plan_method="deterministic", in_tok=0, out_tok=0, cost=0.0,
+                                 search={"kind": "noop", "warnings": []})
+
+    sdeps = _sdeps(ask_fn, tmp_path)
+    events = await _collect(stream_answer("hello", engine_deps=None, sdeps=sdeps, mode="lite"))
+    usage = _done(events)["usage"]
+    assert usage["input_tokens"] == 0 and usage["output_tokens"] == 0
+    assert usage["plan"]["method"] == "deterministic"
+    assert usage["plan"]["model"] is None
+    assert usage["plan"]["cost_usd"] == 0
+
+
+@pytest.mark.asyncio
+async def test_failed_ask_is_saved_with_failed_outcome(tmp_path):
+    async def ask_fn(req, deps, *, use_llm_planner=True):
+        raise RuntimeError("planner exploded")
+
+    sdeps = _sdeps(ask_fn, tmp_path)
+    session = sdeps.store.create_session("failing")
+    events = await _collect(stream_answer("price", engine_deps=None, sdeps=sdeps,
+                                          mode="lite", session_id=session["id"]))
+    assert _events_named(events, "error")[0]["code"] == "ask_failed"
+    saved = sdeps.store.get_session(session["id"])
+    assert saved["message_count"] == 2
+    assert saved["messages"][1]["outcome"] == "failed"
+    assert "planner exploded" in saved["messages"][1]["content"]
+    assert sdeps.store.list_sessions()[0]["outcome"] == "failed"

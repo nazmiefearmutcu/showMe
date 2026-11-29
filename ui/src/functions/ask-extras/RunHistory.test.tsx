@@ -18,7 +18,7 @@ import {
   type AskSessionSummary,
 } from "@/lib/ask";
 import { downloadText } from "@/lib/ask-markdown";
-import { RunHistory, filterSessions, isAnswered } from "./RunHistory";
+import { RunHistory, filterSessions, isAnswered, runStatus } from "./RunHistory";
 
 const listMock = listAskSessions as unknown as ReturnType<typeof vi.fn>;
 const getMock = getAskSession as unknown as ReturnType<typeof vi.fn>;
@@ -86,7 +86,8 @@ describe("RunHistory", () => {
       ).toBeInTheDocument(),
     );
     expect(screen.getByText("Apple week")).toBeInTheDocument();
-    expect(screen.getByText(/Unanswered ·/)).toBeInTheDocument();
+    // The status is a pill now (it was inline text); the label names it for assistive tech.
+    expect(screen.getByLabelText("Status: Unanswered")).toBeInTheDocument();
   });
 
   it("applies the status filter without refetching", async () => {
@@ -159,5 +160,40 @@ describe("RunHistory transcript loading", () => {
     fireEvent.click(screen.getByRole("button", { name: "Expand question" }));
     expect(screen.getByText("Second question")).toBeInTheDocument();
     expect(screen.queryByText("First question")).toBeNull();
+  });
+});
+
+describe("run status from the recorded outcome", () => {
+  it("prefers a recorded outcome over the message-count rule", () => {
+    expect(runStatus({ message_count: 1, outcome: "answered" })).toBe("answered");
+    expect(runStatus({ message_count: 2, outcome: "failed" })).toBe("failed");
+  });
+
+  it("falls back to the parity rule for conversations saved before outcomes", () => {
+    expect(runStatus({ message_count: 2, outcome: null })).toBe("answered");
+    expect(runStatus({ message_count: 2 })).toBe("answered");
+    expect(runStatus({ message_count: 1, outcome: null })).toBe("unanswered");
+    expect(runStatus({ message_count: 0 })).toBe("unanswered");
+    expect(isAnswered({ message_count: 2, outcome: "failed" })).toBe(false);
+  });
+
+  it("shows a failed run as Failed, not Unanswered, and keeps it out of the Answered filter", async () => {
+    const FAILED: AskSessionSummary = { ...ANSWERED, id: "s9", title: "Broken feed", outcome: "failed" };
+    listMock.mockResolvedValue({ sessions: [ANSWERED, FAILED], count: 2, query: "" });
+    render(<RunHistory onOpenSession={vi.fn()} />);
+    await screen.findByText("Broken feed");
+    expect(screen.getByLabelText("Status: Failed")).toBeInTheDocument();
+    expect(screen.getByLabelText("Status: Answered")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Answered" }));
+    expect(screen.queryByText("Broken feed")).not.toBeInTheDocument();
+    expect(screen.getByText("Apple week")).toBeInTheDocument();
+  });
+
+  it("labels a legacy one-question conversation Unanswered", async () => {
+    listMock.mockResolvedValue({ sessions: [OPEN], count: 1, query: "" });
+    render(<RunHistory onOpenSession={vi.fn()} />);
+    await screen.findByText("Rates");
+    expect(screen.getByLabelText("Status: Unanswered")).toBeInTheDocument();
   });
 });
