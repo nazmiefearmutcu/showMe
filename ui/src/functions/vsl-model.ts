@@ -1,0 +1,237 @@
+/**
+ * VSL (Maritime) pure helpers: payload types, speed categories, map markers and display formats.
+ *
+ * Nothing here invents a value. A null speed, heading, age or progress stays null and is shown as
+ * an em dash by the formatters, never as zero.
+ */
+
+export const VSL_VIEWS = ["fleet", "lookup", "area", "track", "ports", "routes"] as const;
+export type VslView = (typeof VSL_VIEWS)[number];
+
+export const VSL_VIEW_LABELS: Record<VslView, string> = {
+  fleet: "Fleet",
+  lookup: "IMO / MMSI",
+  area: "Area",
+  track: "Track",
+  ports: "Ports",
+  routes: "Routes",
+};
+
+export interface VslVessel {
+  mmsi: number | null;
+  imo: number | null;
+  name: string | null;
+  lat: number | null;
+  lon: number | null;
+  sog: number | null;
+  cog: number | null;
+  heading: number | null;
+  speed_band: SpeedBand;
+  moving: boolean | null;
+  destination: string | null;
+  ship_type: number | null;
+  last_ais_utc: string | null;
+  age_min: number | null;
+}
+
+export type SpeedBand = "anchored" | "slow" | "cruise" | "fast" | "unknown";
+
+export interface VslSource {
+  id: string;
+  status: string;
+  count?: number | null;
+  reason?: string | null;
+}
+
+export interface VslRoute {
+  destination: string;
+  vessels: number;
+  moving: number;
+  avg_speed_kn: number | null;
+  progress: number | null;
+}
+
+export interface VslPort {
+  name: string | null;
+  display_name?: string | null;
+  lat: number;
+  lon: number;
+  class?: string | null;
+  type?: string | null;
+}
+
+export interface VslTrackPoint {
+  ts: string;
+  lat: number;
+  lon: number;
+  sog: number | null;
+  cog: number | null;
+  heading: number | null;
+  speed_band: SpeedBand;
+}
+
+export interface VslSnapshotMeta {
+  status: string;
+  reason?: string | null;
+  cached?: boolean;
+  listen_seconds?: number;
+  messages?: number;
+  elapsed_s?: number;
+}
+
+/** Union of the VSL payload fields the panes read; each view fills the subset it owns. */
+export interface VslPayload {
+  view?: VslView;
+  status: string;
+  reason?: string | null;
+  as_of?: string | null;
+  vessels?: VslVessel[];
+  not_found?: string[];
+  rejected?: string[];
+  total?: number;
+  kpis?: {
+    loaded: number;
+    in_region: number | null;
+    moving: number;
+    moving_known: number;
+    avg_speed_kn: number | null;
+  };
+  snapshot?: VslSnapshotMeta;
+  routes?: VslRoute[];
+  ports?: VslPort[];
+  points?: VslTrackPoint[];
+  history_starts?: string | null;
+  sources?: VslSource[];
+  notes?: string[];
+  next_actions?: string[];
+}
+
+export const SPEED_LABELS: Record<SpeedBand, string> = {
+  anchored: "Anchored or drifting (under 0.5 kn)",
+  slow: "Slow (0.5 to 8 kn)",
+  cruise: "Cruising (8 to 15 kn)",
+  fast: "Fast (over 15 kn)",
+  unknown: "Speed not reported",
+};
+
+/** Human label for a speed band, used as the map category and legend key. */
+export function speedBandLabel(band: SpeedBand | null | undefined): string {
+  return SPEED_LABELS[band ?? "unknown"];
+}
+
+export function formatKn(value: number | null | undefined): string {
+  return typeof value === "number" && Number.isFinite(value)
+    ? `${value.toFixed(1)} kn`
+    : "—";
+}
+
+export function formatCount(value: number | null | undefined): string {
+  return typeof value === "number" && Number.isFinite(value) ? String(value) : "—";
+}
+
+export function formatPct(value: number | null | undefined): string {
+  return typeof value === "number" && Number.isFinite(value)
+    ? `${Math.round(value * 100)}%`
+    : "—";
+}
+
+export function formatAge(minutes: number | null | undefined): string {
+  if (typeof minutes !== "number" || !Number.isFinite(minutes)) return "—";
+  if (minutes < 1) return "under 1 min ago";
+  if (minutes < 60) return `${Math.round(minutes)} min ago`;
+  const hours = minutes / 60;
+  return `${Math.round(hours)} h ago`;
+}
+
+export function formatAsOf(iso: string | null | undefined): string {
+  if (!iso) return "no fix yet";
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime())
+    ? iso
+    : `${d.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+
+export function vesselLabel(v: VslVessel): string {
+  return v.name ?? (v.mmsi != null ? `MMSI ${v.mmsi}` : "Unnamed vessel");
+}
+
+export function hasPosition(v: VslVessel): v is VslVessel & { lat: number; lon: number } {
+  return (
+    typeof v.lat === "number" &&
+    Number.isFinite(v.lat) &&
+    typeof v.lon === "number" &&
+    Number.isFinite(v.lon)
+  );
+}
+
+export interface VslMapMarker {
+  id: string;
+  lat: number;
+  lon: number;
+  label: string;
+  category: string;
+  detail: string[];
+}
+
+/** Stable id for a vessel pin, shared by the map marker and the selection handler. */
+export function vesselKey(v: VslVessel): string {
+  return `vsl-${v.mmsi ?? v.imo ?? `${v.lat},${v.lon}`}`;
+}
+
+/** Markers for vessels with a position. Heading and speed go in the detail lines, not the pin. */
+export function vesselMarkers(vessels: readonly VslVessel[]): VslMapMarker[] {
+  return vessels.filter(hasPosition).map((v) => ({
+    id: vesselKey(v),
+    lat: v.lat,
+    lon: v.lon,
+    label: vesselLabel(v),
+    category: speedBandLabel(v.speed_band),
+    detail: [
+      `Speed: ${formatKn(v.sog)}`,
+      `Heading: ${v.heading == null ? "not reported" : `${Math.round(v.heading)}°`}`,
+      `Last AIS: ${formatAge(v.age_min)}`,
+      v.destination
+        ? `Destination (self-reported): ${v.destination}`
+        : "Destination not reported",
+    ],
+  }));
+}
+
+/** Parses the id tokens typed in the lookup box, mirroring the server rule (7 or 9 digits). */
+export function splitIds(
+  raw: string,
+  digits: 7 | 9,
+): { valid: string[]; rejected: string[] } {
+  const valid: string[] = [];
+  const rejected: string[] = [];
+  const pattern = new RegExp(`^\\d{${digits}}$`);
+  for (const token of raw.split(/[\s,;]+/).filter(Boolean)) {
+    if (pattern.test(token)) {
+      if (!valid.includes(token)) valid.push(token);
+    } else {
+      rejected.push(token);
+    }
+  }
+  return { valid, rejected };
+}
+
+/** Client-side check of a bbox string so the box can say what is wrong before a request. */
+export function bboxProblem(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const parts = trimmed.split(",").map((p) => p.trim());
+  if (parts.length !== 4 || parts.some((p) => p === "" || Number.isNaN(Number(p)))) {
+    return "Enter four numbers: lat_min,lon_min,lat_max,lon_max";
+  }
+  const [latMin, lonMin, latMax, lonMax] = parts.map(Number);
+  if (
+    Math.abs(latMin) > 90 ||
+    Math.abs(latMax) > 90 ||
+    Math.abs(lonMin) > 180 ||
+    Math.abs(lonMax) > 180
+  ) {
+    return "Latitudes must be within ±90 and longitudes within ±180";
+  }
+  if (latMin > latMax) return "lat_min must not exceed lat_max";
+  return null;
+}
