@@ -43,6 +43,8 @@ export function isFiniteNumber(v: unknown): v is number {
 /** Format with a fixed unit and decimals: 1234567 → "1.23M". */
 export function formatScaled(v: number | null | undefined, unit: UnitScale, decimals: number): string {
   if (!isFiniteNumber(v)) return "—";
+  /* zero has no unit: "0", never "0K" */
+  if (v === 0) return (0).toLocaleString("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
   const scaled = v / unit.divisor;
   return `${scaled.toLocaleString("en-US", {
     minimumFractionDigits: decimals,

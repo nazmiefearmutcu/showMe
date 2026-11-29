@@ -314,7 +314,7 @@ describe("labels and formats", () => {
   it("uses one unit for the whole axis and keeps ticks distinct", () => {
     const fmt = axisLabelFormatter({ min: 0, max: 2_000_000 });
     expect(fmt(1_000_000)).toBe("1.0M");
-    expect(fmt(0)).toBe("0.0M");
+    expect(fmt(0)).toBe("0.0"); // zero carries no unit
     const pct = axisLabelFormatter({ min: -0.02, max: 0.02 }, { multiplier: 100, suffix: "%" });
     expect(pct(0.01)).toBe("1%");
     expect(pct(-0.02)).toBe("-2%");

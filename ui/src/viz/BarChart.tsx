@@ -144,10 +144,17 @@ function buildModel(
 
   const primaryLineDomain = lineDomain(primaryLines.map((x) => x.series.values));
   // Bars need the zero baseline; a lines-only chart is scaled to its lines alone.
-  const primaryDomain =
+  const rawPrimary =
     segments.length > 0
       ? mergeDomain(segmentDomain(segments), primaryLineDomain)
       : (primaryLineDomain ?? { min: 0, max: 1 });
+  /* Back-to-back bars are compared by length, so both sides share one
+     symmetric extent (an asymmetric axis makes equal values look unequal). */
+  const mirrorExtent = Math.max(Math.abs(rawPrimary.min), Math.abs(rawPrimary.max));
+  const primaryDomain =
+    mode === "mirror" && segments.length > 0 && mirrorExtent > 0
+      ? { min: -mirrorExtent, max: mirrorExtent }
+      : rawPrimary;
   return {
     reason,
     visible,
@@ -394,7 +401,9 @@ function paintBars(ctx: CanvasRenderingContext2D, size: CanvasSize, scene: Scene
   }
 
   // Value axes.
-  const primaryLabel = axisLabelFormatter(geo.primaryDomain, fmt);
+  const baseLabel = axisLabelFormatter(geo.primaryDomain, fmt);
+  /* mirror: both sides are magnitudes — the left side is not "negative" */
+  const primaryLabel = scene.mode === "mirror" ? (v: number) => baseLabel(Math.abs(v)) : baseLabel;
   if (vertical) {
     drawVerticalTicks(ctx, value, rect, theme, "left", primaryLabel, true);
     if (secondary && geo.secondaryDomain) {
@@ -433,17 +442,31 @@ function paintBars(ctx: CanvasRenderingContext2D, size: CanvasSize, scene: Scene
         const segmentPx = Math.abs(r.val1 - r.val0);
         if (scene.mode === "stacked" && !stackedLabelRoom(orientation, segmentPx, textPx)) continue;
       }
+      /* Outside the bar end by default; a label that would leave the plot
+         (and run over the category axis) moves inside the bar, or is
+         dropped when the bar is too short to hold it. */
+      const barLen = Math.abs(r.val1 - r.val0);
       if (vertical) {
         const up = r.val1 <= r.val0;
+        const lo = Math.min(r.val0, r.val1);
+        const hi = Math.max(r.val0, r.val1);
+        const outside = up ? lo - 3 - 11 >= rect.y : hi + 3 + 11 <= rect.y + rect.h;
+        if (!outside && barLen < 15) continue;
         ctx.textAlign = "center";
-        ctx.textBaseline = up ? "bottom" : "top";
-        const y = up ? Math.min(r.val0, r.val1) - 3 : Math.max(r.val0, r.val1) + 3;
+        ctx.textBaseline = up === outside ? "bottom" : "top";
+        ctx.fillStyle = outside ? theme.text : theme.bg;
+        const y = up ? (outside ? lo - 3 : lo + 3) : outside ? hi + 3 : hi - 3;
         ctx.fillText(text, r.band0 + r.bandSize / 2, y);
       } else {
         const right = r.val1 >= r.val0;
-        ctx.textAlign = right ? "left" : "right";
+        const lo = Math.min(r.val0, r.val1);
+        const hi = Math.max(r.val0, r.val1);
+        const outside = right ? hi + 4 + textPx <= rect.x + rect.w : lo - 4 - textPx >= rect.x;
+        if (!outside && barLen < textPx + 8) continue;
+        ctx.textAlign = right === outside ? "left" : "right";
         ctx.textBaseline = "middle";
-        const x = right ? Math.max(r.val0, r.val1) + 4 : Math.min(r.val0, r.val1) - 4;
+        ctx.fillStyle = outside ? theme.text : theme.bg;
+        const x = right ? (outside ? hi + 4 : hi - 4) : outside ? lo - 4 : lo + 4;
         ctx.fillText(text, x, r.band0 + r.bandSize / 2);
       }
     }

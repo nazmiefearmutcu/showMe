@@ -118,10 +118,12 @@ export function drawTimeAxis(
     }
     const label = formatTimeTick(t, ticks.step);
     const w = ctx.measureText(label).width;
-    if (x - w / 2 < lastRight + 8) continue;
-    lastRight = x + w / 2;
+    /* keep edge labels whole: slide them inside the plot instead of clipping */
+    const tx = Math.max(rect.x + w / 2, Math.min(rect.x + rect.w - w / 2, x));
+    if (tx - w / 2 < lastRight + 8) continue;
+    lastRight = tx + w / 2;
     ctx.fillStyle = theme.textMute;
-    ctx.fillText(label, x, rect.y + rect.h + 6);
+    ctx.fillText(label, tx, rect.y + rect.h + 6);
   }
 }
 

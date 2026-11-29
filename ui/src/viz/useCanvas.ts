@@ -85,9 +85,13 @@ export function useCanvas(paint: PaintFn, deps: readonly unknown[]): UseCanvasRe
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [size, repaint, ...deps]);
 
+  /* Cancel a pending paint on unmount — and forget its id: StrictMode's
+     simulated unmount/remount runs this cleanup, and a stale id would make
+     every later repaint() think a frame is already queued (blank canvas). */
   useEffect(
     () => () => {
       if (frame.current != null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame.current);
+      frame.current = null;
     },
     [],
   );
