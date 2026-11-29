@@ -19,6 +19,7 @@ ladder, exactly as the manifest's
 from __future__ import annotations
 
 import asyncio
+import math
 from datetime import datetime, timezone
 from typing import Any
 
@@ -30,6 +31,9 @@ from showme.engine.core.instrument import AssetClass, Instrument
 
 _SPOT_DEPTH_URL = "https://api.binance.com/api/v3/depth"
 _SPOT_KLINES_URL = "https://api.binance.com/api/v3/klines"
+_SPOT_AGG_TRADES_URL = "https://api.binance.com/api/v3/aggTrades"
+_TRADES_DEFAULT_LIMIT = 500
+_TRADES_MAX_LIMIT = 1000
 
 _FIELD_DICTIONARY: dict[str, str] = {
     "as_of": "UTC time the depth request was sent. Binance depth has no server timestamp, so the snapshot was taken no earlier than this. Null when no depth request was sent.",
@@ -100,6 +104,17 @@ class MICROFunction(BaseFunction):
                 ),
                 sources=["binance"],
                 warnings=["L2 order-book depth is only available for crypto (Binance) in the local provider set."],
+            )
+
+        # Time & sales mode: the same handler serves the recent-trades tape so
+        # the pane needs no new function code. Cheap single REST call (aggTrades).
+        if str(params.get("mode") or "").strip().lower() == "trades":
+            return await _recent_trades_result(
+                self.code,
+                instrument,
+                sym,
+                limit=_normalize_trades_limit(params.get("trade_limit")),
+                timeout=float(params.get("timeout", 8) or 8),
             )
 
         depth_limit = _normalize_depth_limit(
@@ -376,6 +391,138 @@ class MICROFunction(BaseFunction):
                 "methodology": "binance_spot_l2_microstructure_v3",
             },
         )
+
+
+def _normalize_trades_limit(raw: Any) -> int:
+    try:
+        value = int(raw)
+    except Exception:
+        value = _TRADES_DEFAULT_LIMIT
+    return max(1, min(value, _TRADES_MAX_LIMIT))
+
+
+def parse_agg_trades(rows: Any) -> list[dict[str, Any]]:
+    """Normalise Binance aggTrades rows (a=id, p=price, q=qty, T=time ms, m=buyer is maker).
+
+    A buyer-maker print was initiated by a seller (taker sell). Malformed,
+    non-finite or non-positive rows are dropped, never zero-filled.
+    """
+    out: list[tuple[int, dict[str, Any]]] = []
+    if not isinstance(rows, list):
+        return []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        try:
+            agg_id = int(row["a"])
+            price = float(row["p"])
+            size = float(row["q"])
+            stamp = int(row["T"])
+            buyer_is_maker = bool(row["m"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not (math.isfinite(price) and math.isfinite(size)):
+            continue
+        if price <= 0 or size <= 0:
+            continue
+        out.append(
+            (
+                agg_id,
+                {
+                    "id": str(agg_id),
+                    "t": stamp,
+                    "price": price,
+                    "size": size,
+                    "side": "sell" if buyer_is_maker else "buy",
+                },
+            )
+        )
+    out.sort(key=lambda item: (item[1]["t"], item[0]))
+    return [trade for _, trade in out]
+
+
+async def _recent_trades_result(
+    code: str,
+    instrument: Instrument,
+    sym: str,
+    *,
+    limit: int,
+    timeout: float,
+) -> FunctionResult:
+    """Recent Binance spot aggregated trades for the Time & Sales tape (keyless REST)."""
+    requested_at = datetime.now(timezone.utc).isoformat()
+    methodology = (
+        "Recent Binance spot aggregated trades (GET /api/v3/aggTrades). Side is the taker "
+        "side: buyer-is-maker prints are sell-initiated. The tape is the latest window of "
+        "prints returned by one request, not a complete trade history; covered_ms reports "
+        "the span actually covered."
+    )
+
+    def _unavailable(reason: str) -> FunctionResult:
+        return FunctionResult(
+            code=code,
+            instrument=instrument,
+            data={
+                "status": "provider_unavailable",
+                "data_mode": "provider_unavailable",
+                "as_of": requested_at,
+                "symbol": sym,
+                "mode": "trades",
+                "reason": reason,
+                "next_action": "Retry shortly; the tape never shows fabricated prints.",
+                "trades": [],
+                "methodology": methodology,
+            },
+            sources=["binance"],
+            warnings=[reason],
+        )
+
+    try:
+        async with httpx.AsyncClient(
+            timeout=timeout, headers={"User-Agent": "showMe/1.0 (research; contact@example.com)"}
+        ) as client:
+            resp = await client.get(_SPOT_AGG_TRADES_URL, params={"symbol": sym, "limit": limit})
+    except Exception as exc:
+        return _unavailable(f"binance aggTrades request failed: {str(exc) or type(exc).__name__}")
+
+    if getattr(resp, "status_code", None) != 200:
+        return _unavailable(f"binance aggTrades status {getattr(resp, 'status_code', '??')}")
+    try:
+        trades = parse_agg_trades(resp.json())
+    except Exception as exc:
+        return _unavailable(f"binance aggTrades unreadable: {str(exc) or type(exc).__name__}")
+
+    oldest = trades[0]["t"] if trades else None
+    newest = trades[-1]["t"] if trades else None
+    buy_count = sum(1 for t in trades if t["side"] == "buy")
+    return FunctionResult(
+        code=code,
+        instrument=instrument,
+        data={
+            "status": "ok",
+            "data_mode": "live_exchange",
+            "as_of": requested_at,
+            "symbol": sym,
+            "mode": "trades",
+            "trades": trades,
+            "trade_count": len(trades),
+            "buy_count": buy_count,
+            "sell_count": len(trades) - buy_count,
+            "oldest_trade_ms": oldest,
+            "newest_trade_ms": newest,
+            "covered_ms": (newest - oldest) if trades else 0,
+            "methodology": methodology,
+            "field_dictionary": {
+                "trades[].t": "Trade time, epoch milliseconds (Binance T).",
+                "trades[].side": "buy = taker buy, sell = taker sell (Binance buyer-is-maker flag).",
+                "trades[].size": "Base-asset quantity (Binance q).",
+                "covered_ms": "Span between the oldest and newest returned print.",
+            },
+        },
+        sources=["binance"],
+        warnings=[],
+        metadata={"trade_limit": limit, "trade_count": len(trades)},
+    )
 
 
 def _normalize_depth_limit(raw: Any) -> int:
