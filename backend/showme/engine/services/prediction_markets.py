@@ -117,6 +117,7 @@ def match_headlines(
             "matched_terms": sorted(best_shared)[:6],
             "match_score": len(best_shared),
             "headline_index": best_idx,
+            "headline": headlines[best_idx],
         })
     matches.sort(key=lambda m: (-m["match_score"], -(m.get("volume") or 0.0), m["question"]))
     return matches[:limit]
@@ -297,9 +298,13 @@ async def linked_markets(
     """Pool, match and (optionally) attach history. Never raises; source failures are named in ``sources``."""
     markets, sources = await load_pool(client)
     if not markets:
+        if any(s["status"] == "ok" for s in sources):
+            # A source answered with no open binary markets: that is an empty result, not an outage.
+            return {"status": "empty", "markets": [], "sources": sources, "reason": None}
+        failures = "; ".join(f"{s['id']}: {s['reason']}" for s in sources if s["reason"])
         return {"status": "provider_unavailable", "markets": [], "sources": sources,
-                "reason": "Neither Polymarket nor Manifold answered: " + "; ".join(
-                    f"{s['id']}: {s['reason']}" for s in sources if s["reason"]) if sources else "no sources"}
+                "reason": f"Neither Polymarket nor Manifold answered: {failures}" if failures
+                else "Neither Polymarket nor Manifold answered."}
     matches = match_headlines(markets, headlines)
     if with_history and matches:
         owns = client is None

@@ -324,7 +324,7 @@ export function SourcesDrawer() {
           {items.items.map((item: SourceItem, idx) => (
             <li key={`${item.provenance.source_id}-${idx}`}>
               <span className="aw-chip aw-mono">{item.provenance.label}</span>{" "}
-              {item.link ? (
+              {item.link && /^https?:\/\//i.test(item.link) ? (
                 <a href={item.link} target="_blank" rel="noreferrer noopener">
                   {item.title}
                 </a>

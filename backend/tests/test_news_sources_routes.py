@@ -251,3 +251,24 @@ def test_default_builtin_list_deduplicates_and_matches_the_adapter():
     urls = builtin_feed_urls()
     assert len(urls) == len(set(urls))
     assert set(urls) == set(rss_adapter._MARKET_FEEDS) | set(rss_adapter._CRYPTO_FEEDS)
+
+
+SCRIPT_LINK_URL = "https://scripted.example/feed.xml"
+SCRIPT_LINK_RSS = (
+    '<?xml version="1.0"?><rss version="2.0"><channel><title>Scripted</title>'
+    "<item><title>Looks normal</title><link>javascript:alert(1)</link>"
+    "<pubDate>Sat, 28 Nov 2026 12:00:00 GMT</pubDate></item>"
+    "<item><title>Real link</title><link>https://scripted.example/ok</link>"
+    "<pubDate>Sat, 28 Nov 2026 11:00:00 GMT</pubDate></item></channel></rss>"
+)
+
+
+def test_items_drop_non_http_links_so_the_drawer_never_renders_a_script_href(client):
+    FEEDS[SCRIPT_LINK_URL] = (200, SCRIPT_LINK_RSS, "application/rss+xml")
+    try:
+        client.post("/api/news/sources", json={"url": SCRIPT_LINK_URL, "name": "Scripted"})
+        items = {i["title"]: i for i in client.get("/api/news/sources/items").json()["items"]}
+    finally:
+        FEEDS.pop(SCRIPT_LINK_URL, None)
+    assert items["Looks normal"]["link"] is None
+    assert items["Real link"]["link"] == "https://scripted.example/ok"

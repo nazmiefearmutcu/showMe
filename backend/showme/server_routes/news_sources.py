@@ -93,6 +93,15 @@ def _public_probe(probe: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in probe.items() if k != "entries"}
 
 
+def _http_link(value: Any) -> str | None:
+    """A feed item link only when it is a plain http(s) URL; anything else (javascript:, data:) is dropped."""
+    text = str(value or "").strip()
+    parsed = urlparse(text)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return None
+    return text
+
+
 def _summary(text: Any) -> str | None:
     value = str(text or "").strip()
     return value[:SUMMARY_CHARS] if value else None
@@ -250,7 +259,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:  # noqa: ARG001 - deps unused
             for entry in probe.get("entries") or []:
                 items.append({
                     "title": str(entry.get("title") or "").strip() or None,
-                    "link": entry.get("link") or None,
+                    "link": _http_link(entry.get("link")),
                     "summary": _summary(entry.get("summary")),
                     "published_at": entry.get("published_at"),
                     "feed": entry.get("feed") or row["name"],

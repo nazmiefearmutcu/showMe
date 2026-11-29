@@ -278,3 +278,20 @@ def test_pool_is_cached_between_calls(monkeypatch):
     _run(pm.load_pool())
     _run(pm.load_pool())
     assert calls["n"] == 1
+
+
+def test_sources_that_answer_with_no_open_markets_are_empty_not_an_outage(monkeypatch):
+    _fake_sources(monkeypatch, poly_error=None, manifold_rows=[])
+    result = _run(PMHLFunction().execute(headlines=["Fed cut odds"]))
+    assert result.data["status"] == "empty"
+    assert result.data["reason"] is None
+    assert result.data["markets"] == []
+    assert all(s["status"] == "ok" for s in result.data["sources"])
+
+
+def test_each_match_carries_the_headline_text_it_was_matched_to():
+    markets = [{"source": "manifold", "market_id": "m1", "question": "Will the Fed cut rates in March?",
+                "volume": 10.0}]
+    matches = pm.match_headlines(markets, ["Quiet day in markets", "Fed signals rate cut in March"])
+    assert matches[0]["headline_index"] == 1
+    assert matches[0]["headline"] == "Fed signals rate cut in March"

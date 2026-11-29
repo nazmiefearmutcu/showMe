@@ -223,6 +223,28 @@ describe("SourcesDrawer", () => {
     expect(screen.getByText(/not merged with these/)).toBeInTheDocument();
   });
 
+  it("never renders a feed item link that is not http or https as a clickable link", async () => {
+    api.listSourceItems.mockResolvedValue({
+      items: [
+        {
+          title: "Unsafe headline",
+          link: "javascript:alert(1)",
+          summary: null,
+          published_at: null,
+          feed: "My wire",
+          provenance: { kind: "user", label: "USR", source_id: "u1", source_name: "My wire", url: "https://mine.example/rss.xml" },
+        },
+      ],
+      count: 1,
+      sources: [],
+      as_of: "2026-11-29T09:00:00+00:00",
+      note: "n",
+    });
+    render(<SourcesDrawer />);
+    expect(await screen.findByText("Unsafe headline")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Unsafe headline" })).not.toBeInTheDocument();
+  });
+
   it("says when no feed is enabled rather than showing an empty list silently", async () => {
     api.listSourceItems.mockResolvedValue(emptyItems);
     render(<SourcesDrawer />);

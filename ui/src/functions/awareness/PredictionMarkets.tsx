@@ -25,7 +25,15 @@ export interface PmhlMarket {
   currency: string;
   matched_terms: string[];
   headline_index: number;
+  /** The headline text the backend matched this market to (the cleaned list the backend saw). */
+  headline?: string;
   history?: PmhlHistory;
+}
+
+/** The headline a market was matched to: the backend's text when sent, else the list index as a fallback. */
+export function matchedHeadline(market: PmhlMarket, headlines: string[]): string | null {
+  if (typeof market.headline === "string" && market.headline.trim()) return market.headline;
+  return headlines[market.headline_index] ?? null;
 }
 
 export interface PmhlSource {
@@ -153,6 +161,7 @@ function PmktBody({
         {payload.markets.map((m) => {
           const key = `${m.source}:${m.market_id}`;
           const on = key === activeKey;
+          const headline = matchedHeadline(m, headlines);
           return (
             <li key={key} className="aw-pmkt__row">
               <button
@@ -177,9 +186,7 @@ function PmktBody({
               <span className="aw-pmkt__meta aw-mono">
                 vol {formatCompact(m.volume)} {m.currency.startsWith("M$") ? "M$" : "USD"}
                 {m.matched_terms.length ? ` · matched ${m.matched_terms.join(", ")}` : ""}
-                {headlines[m.headline_index]
-                  ? ` · “${headlines[m.headline_index].slice(0, 80)}”`
-                  : ""}
+                {headline ? ` · “${headline.slice(0, 80)}”` : ""}
               </span>
             </li>
           );

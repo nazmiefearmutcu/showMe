@@ -186,6 +186,19 @@ describe("PredictionMarketsPanel", () => {
     expect(screen.getByText(/shares at least two distinctive words/)).toBeInTheDocument();
   });
 
+  it("names the headline the backend matched each market to, not a list index guess", () => {
+    ready({
+      status: "ok",
+      markets: [market({ headline: "Fed signals rate cut in March", headline_index: 0 })],
+      sources: [{ id: "polymarket", status: "ok", count: 1, reason: null }],
+      label: "x",
+      as_of: "2026-11-29T09:00:00+00:00",
+    });
+    render(<PredictionMarketsPanel headlines={["Unrelated headline about oil"]} />);
+    expect(screen.getByText(/Fed signals rate cut in March/)).toBeInTheDocument();
+    expect(screen.queryByText(/Unrelated headline/)).not.toBeInTheDocument();
+  });
+
   it("shows a loading line while the link-up runs", () => {
     useFunctionMock.mockReturnValue({ state: "loading", refetch: () => undefined });
     render(<PredictionMarketsPanel headlines={["Fed"]} />);
