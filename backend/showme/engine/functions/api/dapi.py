@@ -204,6 +204,11 @@ DAPI_CURATED_ROUTES: list[dict[str, str]] = [
     {"method": "DELETE", "path": "/api/ask/sessions/{session_id}/turns/last", "purpose": "Drop the newest stored question/answer pair (Regenerate replaces it instead of appending).", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/ask/sessions/<session_id>/turns/last"},
     {"method": "POST", "path": "/api/news/analyze", "purpose": "Analyse one story with the configured LLM (summary, entities, market relevance); returns a not-configured state without an LLM key.", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/news/analyze"},
     {"method": "POST", "path": "/api/news/translate", "purpose": "Translate one story's headline and summary with the configured LLM; returns a not-configured state without an LLM key.", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/news/translate"},
+    {"method": "GET", "path": "/api/alerts/fires", "purpose": "Recent alert fires from the background evaluator (rule, value, time) for the notification centre.", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "no", "example": "/api/alerts/fires"},
+    {"method": "GET/PUT", "path": "/api/logging/settings", "purpose": "Read or set log level and retention for the app log files.", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/logging/settings"},
+    {"method": "POST", "path": "/api/storage/clear", "purpose": "Clear one storage category (caches or rotated logs only; user data is never removed).", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/storage/clear"},
+    {"method": "POST", "path": "/api/storage/sql", "purpose": "Run one read-only SELECT on a listed local SQLite database (time and row capped; secret stores are never listed).", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/storage/sql"},
+    {"method": "GET", "path": "/api/storage/usage", "purpose": "Disk usage of the app data folder by category, with the local databases the SQL console may read.", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "no", "example": "/api/storage/usage"},
 ]
 
 
