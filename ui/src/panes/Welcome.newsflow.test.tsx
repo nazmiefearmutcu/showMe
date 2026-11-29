@@ -185,6 +185,7 @@ describe("Newsflow reads the Awareness TOP rows", () => {
       rows: [
         row({ id: "x3", title: "Unnamed", url: "https://ex.example/u", publisher: "", source: null }),
         row({ id: "x4", title: "Linked only", url: null, link: "https://ex.example/l", publisher: "Ex" }),
+        row({ id: "x5", title: "Blank url", url: "", link: "https://ex.example/b", publisher: "Ex" }),
       ],
     };
     render(<Welcome />);
@@ -192,7 +193,7 @@ describe("Newsflow reads the Awareness TOP rows", () => {
     const links = [
       ...newsflow().querySelectorAll<HTMLAnchorElement>("a.terminal-newsflow__item"),
     ];
-    expect(links.map((a) => a.getAttribute("href"))).toEqual(["https://ex.example/l"]);
+    expect(links.map((a) => a.getAttribute("href"))).toEqual(["https://ex.example/l", "https://ex.example/b"]);
   });
 
   it("header reads N headlines · Awareness with no cached note on a live answer", () => {

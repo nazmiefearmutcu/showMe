@@ -9,6 +9,8 @@ entities, topics, excerpt).
 
 from __future__ import annotations
 
+import math
+
 from typing import Any
 
 
@@ -28,6 +30,8 @@ def _int_or_none(value: Any) -> int | None:
     """An integer count, or None when Awareness gave none (bools and text are not counts)."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
+    if isinstance(value, float) and (not math.isfinite(value) or not value.is_integer()):
+        return None  # NaN/inf or a fractional "count" is not a count
     return int(value)
 
 

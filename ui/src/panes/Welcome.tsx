@@ -333,9 +333,14 @@ function safeNewsHref(raw: string | null | undefined): string | undefined {
 }
 
 /** A Newsflow line needs a named publisher and a valid http(s) link (url, else link). */
+/** The row's own url when it is non-blank (a non-http url stays unsafe), else its link. */
+function newsRowLink(row: NewsRow): string | null | undefined {
+  return typeof row.url === "string" && row.url.trim() !== "" ? row.url : row.link;
+}
+
 function isSourcedNewsRow(row: NewsRow): boolean {
   const named = (row.publisher ?? row.source ?? "").trim();
-  return named.length > 0 && safeNewsHref(row.url ?? row.link) !== undefined;
+  return named.length > 0 && safeNewsHref(newsRowLink(row)) !== undefined;
 }
 
 function newsRowSource(row: NewsRow): string {
@@ -2159,7 +2164,7 @@ function NewsflowPanel({ ready, tz }: { ready: boolean; tz: string }) {
         {!outage &&
           rows.map((row, idx) => {
             const title = row.title?.trim() || "(untitled)";
-            const href = safeNewsHref(row.url ?? row.link);
+            const href = safeNewsHref(newsRowLink(row));
             const tone = newsRowTone(row);
             const source = newsRowSource(row);
             const stamp = row.published_at ? formatNewsTimestamp(row.published_at, tz) : "";

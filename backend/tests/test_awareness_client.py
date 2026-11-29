@@ -115,4 +115,7 @@ def test_news_row_passes_story_corroboration_as_int_or_none() -> None:
     assert news_row({**ITEM, "story_corroboration": 2.0})["story_corroboration"] == 2
     assert news_row({**ITEM, "story_corroboration": None})["story_corroboration"] is None
     assert news_row({**ITEM, "story_corroboration": "3"})["story_corroboration"] is None
+    assert news_row({**ITEM, "story_corroboration": float("nan")})["story_corroboration"] is None
+    assert news_row({**ITEM, "story_corroboration": float("inf")})["story_corroboration"] is None
+    assert news_row({**ITEM, "story_corroboration": 2.7})["story_corroboration"] is None
     assert news_row({"title": "x"})["story_corroboration"] is None
