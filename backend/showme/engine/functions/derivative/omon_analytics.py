@@ -70,6 +70,21 @@ def pcr(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
     put_oi, put_oi_n = _sum_known(r.get("put_oi") for r in rows)
     call_vol, _ = _sum_known(r.get("call_volume") for r in rows)
     put_vol, _ = _sum_known(r.get("put_volume") for r in rows)
+    total = len(rows)
+    missing_oi = sum(
+        1 for r in rows if _finite(r.get("call_oi")) is None or _finite(r.get("put_oi")) is None
+    )
+    if call_oi_n == 0 or put_oi_n == 0:
+        caveat: str | None = (
+            "No usable open interest for one side, so the open-interest ratio is not computed."
+        )
+    elif missing_oi > 0:
+        caveat = (
+            f"Open interest missing on {missing_oi} of {total} strikes; the ratio sums only "
+            "the strikes that report it."
+        )
+    else:
+        caveat = None
     return {
         "pcr_oi": _ratio(put_oi, call_oi),
         "pcr_volume": _ratio(put_vol, call_vol),
@@ -78,12 +93,7 @@ def pcr(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
         "call_volume": call_vol,
         "put_volume": put_vol,
         "basis": "open_interest and traded volume, summed over strikes reporting each side",
-        "caveat": (
-            "Ratios use only strikes that report the side; a null total means the provider "
-            "supplied no usable values for that side."
-            if call_oi_n == 0 or put_oi_n == 0
-            else None
-        ),
+        "caveat": caveat,
     }
 
 

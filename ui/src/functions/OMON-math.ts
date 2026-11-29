@@ -264,6 +264,41 @@ export interface BuildupRow {
   state: string | null;
 }
 
+/** State counts over the rows of ONE side (the table shows one side at a time). */
+export function buildupCountsForSide(
+  rows: readonly BuildupRow[],
+  side: OmonSide,
+): Record<string, number> {
+  const counts: Record<string, number> = Object.fromEntries(
+    Object.keys(BUILDUP_LABELS).map((k) => [k, 0]),
+  );
+  for (const r of rows) {
+    if (r.side !== side || r.state == null) continue;
+    if (r.state in counts) counts[r.state] += 1;
+  }
+  return counts;
+}
+
+/** Latest snapshot timestamp (the as-of of an intraday series), or null when empty. */
+export function lastSnapshotTs(points: readonly { ts: string }[]): string | null {
+  let best: string | null = null;
+  let bestMs = -Infinity;
+  for (const p of points) {
+    const t = Date.parse(p.ts);
+    if (Number.isFinite(t) && t > bestMs) {
+      bestMs = t;
+      best = p.ts;
+    }
+  }
+  return best;
+}
+
+/** Percent text for a decimal ratio in an input box, without float noise (0.07 -> "7"). */
+export function decimalToPctInput(v: number | null): string {
+  if (v == null || !Number.isFinite(v)) return "";
+  return String(Math.round(v * 1e8) / 1e6);
+}
+
 /** Build-up rows for one side, strongest open-interest change first (null last). */
 export function rankBuildup(rows: readonly BuildupRow[], side: OmonSide): BuildupRow[] {
   return rows

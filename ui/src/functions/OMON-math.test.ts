@@ -10,6 +10,9 @@ import {
   filtersToSearch,
   isActiveFilter,
   isItm,
+  buildupCountsForSide,
+  decimalToPctInput,
+  lastSnapshotTs,
   rankBuildup,
   sideField,
   type BuildupRow,
@@ -205,5 +208,36 @@ describe("rankBuildup", () => {
     ];
     const ranked = rankBuildup(rows, "call").map((r) => r.strike);
     expect(ranked).toEqual([100, 90, 110]);
+  });
+});
+
+describe("review fixes: screener input text and build-up counts", () => {
+  it("renders decimal IV bounds as clean percent text (no float noise)", () => {
+    expect(decimalToPctInput(0.07)).toBe("7");
+    expect(decimalToPctInput(0.255)).toBe("25.5");
+    expect(decimalToPctInput(null)).toBe("");
+    expect(decimalToPctInput(Number.NaN)).toBe("");
+  });
+
+  it("counts build-up states for the selected side only", () => {
+    const rows: BuildupRow[] = [
+      { strike: 100, side: "call", ltp: 1, ltp_prev: 0, ltp_change_pct: null, oi: 2, oi_prev: 1, oi_change: 1, oi_change_pct: null, state: "long_buildup" },
+      { strike: 100, side: "put", ltp: 1, ltp_prev: 2, ltp_change_pct: null, oi: 2, oi_prev: 1, oi_change: 1, oi_change_pct: null, state: "short_buildup" },
+      { strike: 110, side: "put", ltp: 1, ltp_prev: 2, ltp_change_pct: null, oi: 2, oi_prev: 1, oi_change: 1, oi_change_pct: null, state: "short_buildup" },
+    ];
+    expect(buildupCountsForSide(rows, "call").long_buildup).toBe(1);
+    expect(buildupCountsForSide(rows, "call").short_buildup).toBe(0);
+    expect(buildupCountsForSide(rows, "put").short_buildup).toBe(2);
+  });
+
+  it("uses the latest parseable snapshot timestamp as the intraday as-of", () => {
+    expect(lastSnapshotTs([])).toBeNull();
+    expect(
+      lastSnapshotTs([
+        { ts: "2026-11-27T15:00:00+00:00" },
+        { ts: "2026-11-27T15:10:00+00:00" },
+        { ts: "not a date" },
+      ]),
+    ).toBe("2026-11-27T15:10:00+00:00");
   });
 });

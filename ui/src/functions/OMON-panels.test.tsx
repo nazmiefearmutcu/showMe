@@ -134,4 +134,51 @@ describe("BuildupPanel", () => {
     );
     expect(screen.getByText(/chain not live/)).toBeInTheDocument();
   });
+
+  it("counts build-up states for the side on screen, not both sides", () => {
+    const put = (strike: number, state: string) => ({
+      strike,
+      side: "put" as const,
+      ltp: 2,
+      ltp_prev: 1,
+      ltp_change_pct: 100,
+      oi: 10,
+      oi_prev: 5,
+      oi_change: 5,
+      oi_change_pct: 100,
+      state,
+    });
+    render(
+      <BuildupPanel
+        buildup={{
+          status: "ok",
+          baseline_date: "2026-11-26",
+          collecting_since: null,
+          live: true,
+          counts: { short_buildup: 2 },
+          rows: [put(100, "short_buildup"), put(110, "short_buildup")],
+        }}
+        side="call"
+        source="yfinance"
+        asOf="2026-11-27"
+      />,
+    );
+    // The call side has no rows, so the Short build-up count shown here is 0.
+    expect(screen.getByText("Short build-up:")).toHaveTextContent("Short build-up: 0");
+  });
+
+  it("writes IV bounds back as clean percent text", () => {
+    render(
+      <ScreenerPanel
+        rows={rows}
+        spot={100}
+        side="call"
+        filters={{ ...EMPTY_FILTERS, ivMin: 0.07 }}
+        onChange={vi.fn()}
+        source="yfinance"
+        asOf="2026-11-27"
+      />,
+    );
+    expect(screen.getByLabelText("IV minimum percent")).toHaveValue(7);
+  });
 });

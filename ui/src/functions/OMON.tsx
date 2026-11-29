@@ -1029,7 +1029,8 @@ function fmtRatio(v: unknown): string {
 }
 
 function maxPainCaption(strike: number | null | undefined, spot: number | null): string {
-  if (strike == null || spot == null || spot <= 0) return "writer payout minimum";
+  if (strike == null) return "not computed: no open interest";
+  if (spot == null || spot <= 0) return "writer payout minimum";
   const pct = ((strike - spot) / spot) * 100;
   return `${pct >= 0 ? "+" : ""}${pct.toFixed(1)}% from spot`;
 }

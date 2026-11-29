@@ -105,36 +105,47 @@ def record_snapshot(
     atm_iv: float | None,
     strikes: dict[float, list[Any]],
     live: bool,
+    day: str | None = None,
     path: Path | None = None,
 ) -> dict[str, bool]:
     """Persist one chain observation. Returns what was written.
 
     ``strikes`` maps strike to ``[call_oi, put_oi, call_last, put_last]``.
-    The daily entry for the day is replaced by each newer observation (the
-    last observation of the day is the close proxy). An intraday point is
-    appended only for a live chain and only after the minimum gap.
+    ``day`` is the trading day the chain represents (its newest trade date);
+    it defaults to the fetch day. The daily entry for that day is replaced by
+    each newer observation (the last observation of the day is the close
+    proxy). An intraday point is appended only for a live chain and only after
+    the minimum gap.
     """
     if not strikes:
         return {"daily": False, "intraday": False}
     now = now.astimezone(timezone.utc)
-    day = now.date().isoformat()
+    # The daily key is the trading day the chain describes (its newest trade
+    # date). A stale chain fetched on a later day must not be filed under the
+    # fetch day, or the IV history and build-up baseline would repeat old data.
+    day = day or now.date().isoformat()
     ts = now.isoformat()
     with _LOCK:
         doc = _load(path)
         under = doc["underliers"].setdefault(underlier.upper(), {"daily": {}, "intraday": {}})
+        before = json.dumps(doc, sort_keys=True, separators=(",", ":"))
         day_entry = under["daily"].setdefault(day, {"spot": None, "expiries": {}})
         if spot is not None:
             day_entry["spot"] = round(float(spot), 4)
         # ATM IV is kept per expiry: an IV history that mixed maturities would be wrong.
-        day_entry["expiries"][expiry] = {
+        new_exp = {
             "strikes": _strike_map_to_store(strikes),
             "atm_iv": round(float(atm_iv), 6) if atm_iv is not None else None,
-            "ts": ts,
         }
+        old_exp = day_entry["expiries"].get(expiry)
+        # Keep the stored timestamp when the data is unchanged, so an identical poll is a no-op.
+        if old_exp is None or {k: old_exp.get(k) for k in new_exp} != new_exp:
+            day_entry["expiries"][expiry] = {**new_exp, "ts": ts}
 
         intraday_written = False
         if live:
-            key = f"{expiry}|{day}"
+            # Intraday is keyed by the fetch day: it only ever holds live polls.
+            key = f"{expiry}|{now.date().isoformat()}"
             points = under["intraday"].setdefault(key, [])
             last_ts = points[-1]["ts"] if points else None
             gap_ok = True
@@ -156,7 +167,9 @@ def record_snapshot(
                 intraday_written = True
 
         _prune(under, now)
-        _save(doc, path)
+        # The page polls every 30 s; rewrite the file only when something changed.
+        if json.dumps(doc, sort_keys=True, separators=(",", ":")) != before:
+            _save(doc, path)
     return {"daily": True, "intraday": intraday_written}
 
 

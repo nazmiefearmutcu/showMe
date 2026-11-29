@@ -94,3 +94,42 @@ def test_file_structure_is_plain_json(tmp_path):
     doc = json.loads(path.read_text(encoding="utf-8"))
     assert "AAA" in doc["underliers"]  # symbols are stored upper-case
     assert doc["underliers"]["AAA"]["daily"]["2026-11-27"]["expiries"]["2026-12-18"]["atm_iv"] == 0.2
+
+
+def test_stale_chain_is_filed_under_its_trading_day_not_the_fetch_day(tmp_path):
+    # A last-session chain fetched on 2026-11-27 describes 2026-11-24.
+    path = tmp_path / "h.json"
+    written = hist.record_snapshot(
+        "AAA", "2026-12-18", now=_now(), spot=100.0, atm_iv=0.25,
+        strikes=_strikes(), live=False, day="2026-11-24", path=path,
+    )
+    assert written == {"daily": True, "intraday": False}
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    assert list(doc["underliers"]["AAA"]["daily"]) == ["2026-11-24"]
+    assert doc["underliers"]["AAA"]["intraday"] == {}
+    # No entry exists for the fetch day, so today cannot rank against stale data.
+    assert hist.prior_strikes("AAA", "2026-12-18", "2026-11-28", path=path)[0] == "2026-11-24"
+
+
+def test_identical_repoll_does_not_rewrite_the_history_file(tmp_path, monkeypatch):
+    path = tmp_path / "h.json"
+    saves: list[int] = []
+    real_save = hist._save
+
+    def counting_save(doc, target=None):
+        saves.append(1)
+        real_save(doc, target)
+
+    monkeypatch.setattr(hist, "_save", counting_save)
+    hist.record_snapshot("AAA", "2026-12-18", now=_now(0), spot=100.0, atm_iv=0.2,
+                         strikes=_strikes(), live=False, path=path)
+    assert len(saves) == 1
+    # Same chain again, not live: nothing changed, so no rewrite.
+    hist.record_snapshot("AAA", "2026-12-18", now=_now(2), spot=100.0, atm_iv=0.2,
+                         strikes=_strikes(), live=False, path=path)
+    assert len(saves) == 1
+    # A new strike value is a real change and is saved.
+    changed = {100.0: [11, 20, 1.5, 2.5], 105.0: [5, None, 0.5, None]}
+    hist.record_snapshot("AAA", "2026-12-18", now=_now(4), spot=100.0, atm_iv=0.2,
+                         strikes=changed, live=False, path=path)
+    assert len(saves) == 2

@@ -12,6 +12,8 @@ import {
   applyScreener,
   atmIndex,
   BUILDUP_LABELS,
+  buildupCountsForSide,
+  decimalToPctInput,
   isActiveFilter,
   rankBuildup,
   sideField,
@@ -197,7 +199,7 @@ export function ScreenerPanel({
             min={0}
             step={0.5}
             aria-label="IV minimum percent"
-            value={filters.ivMin == null ? "" : filters.ivMin * 100}
+            value={decimalToPctInput(filters.ivMin)}
             onChange={(e) => setNumber("ivMin", e.target.value, 100)}
             style={numInputStyle}
           />
@@ -209,7 +211,7 @@ export function ScreenerPanel({
             min={0}
             step={0.5}
             aria-label="IV maximum percent"
-            value={filters.ivMax == null ? "" : filters.ivMax * 100}
+            value={decimalToPctInput(filters.ivMax)}
             onChange={(e) => setNumber("ivMax", e.target.value, 100)}
             style={numInputStyle}
           />
@@ -384,8 +386,19 @@ export function BuildupPanel({ buildup, side, source, asOf }: BuildupPanelProps)
     [],
   );
 
+  const sideCounts = useMemo(
+    () => buildupCountsForSide(buildup.rows, side),
+    [buildup.rows, side],
+  );
+
   if (buildup.status === "collecting_since" || buildup.rows.length === 0) {
     const since = buildup.collecting_since;
+    const message =
+      buildup.status === "no_common_strikes"
+        ? `The stored baseline (${buildup.baseline_date ?? "—"}) shares no strikes with this chain, so no build-up can be classified.`
+        : since
+          ? `Collecting since ${since}. Build-up compares this chain with the previous trading day's close, so it appears after the next trading day.`
+          : "No local history yet. Build-up appears once a live chain has been stored on a previous day.";
     return (
       <section
         aria-label="OI build-up"
@@ -393,9 +406,7 @@ export function BuildupPanel({ buildup, side, source, asOf }: BuildupPanelProps)
         style={{ display: "grid", gap: 6 }}
       >
         <div role="status" style={{ fontSize: "var(--font-size-sm)" }}>
-          {since
-            ? `Collecting since ${since}. Build-up compares this chain with the previous day's close, so it appears after the next trading day.`
-            : "No local history yet. Build-up appears once a live chain has been stored on a previous day."}
+          {message}
         </div>
         <div style={{ fontSize: "var(--font-size-2xs)", color: "var(--text-mute)" }}>
           Source {source} · local snapshots · as of {asOf ?? "—"}
@@ -418,7 +429,7 @@ export function BuildupPanel({ buildup, side, source, asOf }: BuildupPanelProps)
           <span key={key} style={{ color: STATE_TONE[key] ?? "var(--text-primary)" }}>
             {label}:{" "}
             <span style={{ fontVariantNumeric: "tabular-nums" }}>
-              {buildup.counts[key] ?? 0}
+              {sideCounts[key] ?? 0}
             </span>
           </span>
         ))}

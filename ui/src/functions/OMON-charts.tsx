@@ -14,7 +14,12 @@
 import { useMemo } from "react";
 import { BarChart, TimeSeriesChart, type BarSeries, type TsSeries } from "@/viz";
 import type { ChainRow } from "./OMON-math";
-import { clockLabel, countIntradayGaps, type IntradayPoint } from "./OMON-math";
+import {
+  clockLabel,
+  countIntradayGaps,
+  lastSnapshotTs,
+  type IntradayPoint,
+} from "./OMON-math";
 
 export interface MaxPainCurvePoint {
   strike: number;
@@ -277,7 +282,7 @@ export function IntradayOiChart({ oiHistory, source }: IntradayOiChartProps) {
         series={series}
         height={240}
         source={source}
-        asOf={oiHistory.accumulating_since}
+        asOf={lastSnapshotTs(oiHistory.points)}
         emptyText={
           hasAny
             ? undefined

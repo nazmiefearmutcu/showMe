@@ -550,6 +550,9 @@ class OMONFunction(BaseFunction):
         mp_block = analytics.max_pain(rows)
         atm_k = analytics.atm_strike(rows, spot)
         today = now_utc.date().isoformat()
+        # The trading day this chain describes. A stale chain (last session) is
+        # filed and compared under its own day, never under the fetch day.
+        as_of_day = last_trade.date().isoformat() if last_trade is not None else today
         live_chain = is_live and not spot_unavailable
 
         # Local history (never back-filled): record this observation when the
@@ -570,6 +573,7 @@ class OMONFunction(BaseFunction):
                     atm_iv=atm_iv,
                     strikes=strike_map,
                     live=live_chain,
+                    day=as_of_day,
                 )
                 history_block.update(
                     recorded=written["daily"], intraday_appended=written["intraday"]
@@ -579,8 +583,8 @@ class OMONFunction(BaseFunction):
 
         # File-backed history is read off the event loop.
         iv_hist = await asyncio.to_thread(history.daily_atm_iv, underlier, expiry)
-        iv_block = analytics.iv_rank(iv_hist, atm_iv, today)
-        prior = await asyncio.to_thread(history.prior_strikes, underlier, expiry, today)
+        iv_block = analytics.iv_rank(iv_hist, atm_iv, as_of_day)
+        prior = await asyncio.to_thread(history.prior_strikes, underlier, expiry, as_of_day)
         if prior is None:
             buildup_block: dict[str, Any] = {
                 "status": "collecting_since",

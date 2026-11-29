@@ -7,6 +7,7 @@ and point SHOWME_HOME at a temp dir so the local history is isolated.
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -305,3 +306,30 @@ def test_handler_explicit_oi_strike_param_is_honoured(monkeypatch, tmp_path):
     res = asyncio.run(omon_mod.OMONFunction().execute(instrument=None, underlier="PARAM", oi_strike=105))
     assert res.data["oi_history"]["strike"] == 105.0
     assert res.data["oi_history"]["strike_source"] == "param"
+
+
+def test_pcr_caveat_names_strikes_missing_open_interest():
+    rows = [
+        _row(90, call_oi=100, put_oi=50),
+        _row(100, call_oi=None, put_oi=50),
+        _row(110, call_oi=100, put_oi=None),
+    ]
+    block = an.pcr(rows)
+    # Each side sums only the strikes that report it; the caveat counts the affected strikes.
+    assert block["caveat"] is not None
+    assert "2 of 3 strikes" in block["caveat"]
+    complete = an.pcr([_row(90, call_oi=100, put_oi=50)])
+    assert complete["caveat"] is None
+
+
+def test_handler_files_a_stale_chain_under_its_trade_day(monkeypatch, tmp_path):
+    monkeypatch.setenv("SHOWME_HOME", str(tmp_path))
+    calls, puts = _chain(spot_trade_age_min=60 * 24 * 3)
+    _patch(monkeypatch, calls=calls, puts=puts)
+    res = asyncio.run(omon_mod.OMONFunction().execute(instrument=None, underlier="LASTSESS"))
+    trade_day = (datetime.now(timezone.utc) - timedelta(minutes=60 * 24 * 3)).date().isoformat()
+    doc = json.loads((tmp_path / "state" / hist.HISTORY_FILE).read_text(encoding="utf-8"))
+    assert list(doc["underliers"]["LASTSESS"]["daily"]) == [trade_day]
+    assert res.data["iv_rank"]["status"] == "building_history"
+    # The snapshot is its own day, so it never becomes its own build-up baseline.
+    assert res.data["buildup"]["status"] == "collecting_since"
