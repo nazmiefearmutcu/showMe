@@ -977,7 +977,7 @@ const chipRowStyle: CSSProperties = {
 };
 
 const paramsStyle: CSSProperties = {
-  fontFamily: "JetBrains Mono, monospace",
+  fontFamily: "var(--font-mono)",
   fontSize: "var(--font-size-2xs)",
   letterSpacing: "0.05em",
 };
@@ -1014,7 +1014,7 @@ const studyHeadStyle: CSSProperties = {
 };
 
 const studyTitleStyle: CSSProperties = {
-  fontFamily: "JetBrains Mono, monospace",
+  fontFamily: "var(--font-mono)",
   fontSize: "var(--font-size-2xs)",
   letterSpacing: "0.08em",
   color: "var(--accent)",
@@ -1053,7 +1053,7 @@ const ratingNoteStyle: CSSProperties = {
 };
 
 const ratingStrongStyle: CSSProperties = {
-  fontFamily: "JetBrains Mono, monospace",
+  fontFamily: "var(--font-mono)",
   fontVariantNumeric: "tabular-nums",
   fontWeight: 600,
 };
@@ -1065,7 +1065,7 @@ const cardGridStyle: CSSProperties = {
 };
 
 const monoStrongStyle: CSSProperties = {
-  fontFamily: "JetBrains Mono, monospace",
+  fontFamily: "var(--font-mono)",
   fontVariantNumeric: "tabular-nums",
   color: "var(--text-primary)",
   fontWeight: 600,

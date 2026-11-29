@@ -62,6 +62,7 @@ function payload(sentiment: unknown) {
     peer_median_pe: 30,
     implied_price: {
       price: 100,
+      currency: "USD",
       items: [
         {
           multiple: "P/E",
@@ -145,6 +146,28 @@ describe("RV implied price panel", () => {
     const panel = screen.getByLabelText("RV valuation panels");
     expect(panel.textContent).toContain("Peer set: MSFT, GOOG, AMZN");
     expect(panel.textContent).toContain("Not computed: EV/EBITDA");
+  });
+
+  it("labels the implied prices with the target's quote currency, not a hard-coded dollar sign", () => {
+    mockFn.state = "ok";
+    const tryPayload = payload(sentiment("ok", 6));
+    tryPayload.implied_price.currency = "TRY";
+    mockFn.data = { data: tryPayload };
+    render(<RVPane code="RV" symbol="AAPL" />);
+    const ribbon = screen.getByLabelText("RV implied price ribbon");
+    expect(ribbon.textContent).toContain("TRY 120.00");
+    expect(ribbon.textContent).not.toContain("$120.00");
+  });
+
+  it("shows a bare number when the provider returned no currency", () => {
+    mockFn.state = "ok";
+    const noCcy = payload(sentiment("ok", 6));
+    noCcy.implied_price.currency = null as never;
+    mockFn.data = { data: noCcy };
+    render(<RVPane code="RV" symbol="AAPL" />);
+    const ribbon = screen.getByLabelText("RV implied price ribbon");
+    expect(ribbon.textContent).toContain("120.00");
+    expect(ribbon.textContent).not.toContain("$");
   });
 
   it("explains the absence when no price is available", () => {

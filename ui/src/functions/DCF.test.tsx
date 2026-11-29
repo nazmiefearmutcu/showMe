@@ -291,6 +291,16 @@ describe("DCF pane — model inputs", () => {
     expect(lastParams).not.toHaveProperty("wacc");
   });
 
+  it("sends the MARK price to the reverse solver only once the user sets it", () => {
+    setMockFn({ state: "ok", ...okPayload() });
+    render(<DCFPane code="DCF" symbol="AAPL" />);
+    expect(lastParams).not.toHaveProperty("market_price");
+    fireEvent.change(screen.getByLabelText("Market price per share for comparison"), {
+      target: { value: "15" },
+    });
+    expect(lastParams?.market_price).toBe(15);
+  });
+
   it("switches the forecast horizon via the segmented control", () => {
     setMockFn({ state: "ok", ...okPayload() });
     render(<DCFPane code="DCF" symbol="AAPL" />);

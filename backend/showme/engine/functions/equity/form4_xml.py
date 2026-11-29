@@ -24,7 +24,9 @@ CODE_LABELS: dict[str, tuple[str, str]] = {
     "M": ("option_exercise", "Derivative exercise or conversion"),
     "G": ("gift", "Gift"),
     "F": ("other", "Tax withholding"),
-    "D": ("sell", "Disposition to issuer"),
+    # Disposition to the issuer is not an open-market sale: it is not a "sell" for the
+    # buy/sell tallies and never enters the Rule 10b5-1 sales share.
+    "D": ("other", "Disposition to issuer"),
     "C": ("other", "Conversion of derivative"),
     "J": ("other", "Other acquisition or disposition"),
 }
@@ -133,7 +135,12 @@ def plan_sales_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
     dropping it silently would change the denominator, so it withholds the share too.
     An unknown flag never reads as discretionary.
     """
-    all_sales = [r for r in rows if r.get("transaction_type") == "sell"]
+    # Only open-market sales (code S). A disposition to the issuer (code D) or a tax
+    # withholding (F) is not a sale, so it must not change the plan-share denominator.
+    all_sales = [
+        r for r in rows
+        if r.get("transaction_type") == "sell" and str(r.get("code") or "").upper() == "S"
+    ]
     sales = [r for r in all_sales if r.get("value") is not None]
     unpriced = len(all_sales) - len(sales)
     sold_total = sum(abs(r["value"]) for r in sales)

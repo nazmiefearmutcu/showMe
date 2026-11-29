@@ -145,6 +145,9 @@ export function DCFPane({ code, symbol }: FunctionPaneProps) {
       growth_high: round6(growthPct / 100),
       growth_terminal: round6(termPct / 100),
       ...(waccOverridePct != null ? { wacc: round6(waccOverridePct / 100) } : {}),
+      // The MARK price is the reverse-DCF target as well as the upside reference, so the
+      // solver and the upside card read the same number (sent only when the user set one).
+      ...(markPct > 0 ? { market_price: markPct } : {}),
       years,
       growth_fade: fade === "on",
     },
@@ -172,7 +175,7 @@ export function DCFPane({ code, symbol }: FunctionPaneProps) {
   const reverseCaption = (() => {
     if (reverse?.status === "ok") {
       return reverse.market_price != null
-        ? `STAGE-1 GROWTH AT $${reverse.market_price.toFixed(2)}`
+        ? `STAGE-1 GROWTH AT MARK ${reverse.market_price.toFixed(2)}`
         : "STAGE-1 GROWTH";
     }
     if (reverse?.status === "outside_bounds") return "PRICE OUTSIDE -20% TO 60% GROWTH";
