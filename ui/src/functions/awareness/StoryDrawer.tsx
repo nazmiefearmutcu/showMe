@@ -5,9 +5,18 @@ import { EntityChip } from "./EntityChip";
 import { ImportanceMeter } from "./ImportanceMeter";
 import { SentimentChip } from "./SentimentChip";
 import { TierBadge } from "./TierBadge";
-import { hhmmUtc, parseQualityReason, prettyToken } from "./format";
+import { SubstanceBadge } from "./SubstanceBadge";
+import {
+  SUBSTANCE_LABELS,
+  SUBSTANCE_LETTERS,
+  hhmmUtc,
+  isSubstance,
+  parseQualityReason,
+  prettyToken,
+  resolveNewsBody,
+} from "./format";
 import { QualityTag, qualityText } from "./QualityPill";
-import { openArticle, safeArticleUrl } from "./StoryRow";
+import { NewsBodyBlock, openArticle, safeArticleUrl } from "./StoryRow";
 import type { NewsPayload, NewsRow } from "./news-types";
 
 export interface StoryDrawerProps {
@@ -55,7 +64,13 @@ export function StoryDrawer({
   const detail = story.data?.data?.story ?? null;
   const items = detail?.items ?? [];
   const sorted = [...items].sort((a, b) => a.published_at.localeCompare(b.published_at));
+  const sources = [...(detail?.sources ?? [])].sort((a, b) =>
+    (a.published_at ?? "").localeCompare(b.published_at ?? ""),
+  );
   const firstSeen = detail?.first_seen_at ?? row.first_seen_at ?? row.published_at;
+  // The story time is the newest publication in the group, falling back to the last update.
+  const storyTime = detail?.latest_published_at ?? detail?.last_updated_at ?? null;
+  const independent = detail?.corroboration ?? (sources.length > 0 ? sources.length : null);
   const url = safeArticleUrl(row.url) ?? safeArticleUrl(row.link);
 
   useEffect(() => {
@@ -98,6 +113,9 @@ export function StoryDrawer({
           <span className="aw-mono aw-drawer__meta">
             {row.story_size} sources, first seen {hhmmUtc(firstSeen)} UTC
           </span>
+          {storyTime ? (
+            <span className="aw-mono aw-drawer__meta">latest {hhmmUtc(storyTime)} UTC</span>
+          ) : null}
           <span className="aw-row__spacer" />
           <button
             type="button"
@@ -132,6 +150,7 @@ export function StoryDrawer({
             <span className="aw-row__publisher">{row.publisher}</span>
             <TierBadge tier={row.publisher_tier} />
             <span className="aw-badge">Lead</span>
+            <SubstanceBadge substance={row.substance} />
             <span className="aw-mono">
               {hhmmUtc(row.published_at)} UTC
               {relativeTimeLabel(row.published_at, nowMs)
@@ -140,11 +159,7 @@ export function StoryDrawer({
             </span>
           </div>
           <h3 className="aw-drawer__headline">{row.title}</h3>
-          {(row.excerpt ?? row.summary) ? (
-            <p className="aw-drawer__excerpt">
-              {(row.excerpt ?? row.summary ?? "").slice(0, 400)}
-            </p>
-          ) : null}
+          <NewsBodyBlock body={resolveNewsBody(row)} maxChars={400} />
           <div className="aw-drawer__actions">
             <button
               type="button"
@@ -235,8 +250,47 @@ export function StoryDrawer({
           className="aw-drawer__section aw-drawer__section--grow"
           aria-label="All sources"
         >
-          <h4 className="aw-drawer__h">All sources, oldest first</h4>
-          {!row.story_id ? (
+          <h4 className="aw-drawer__h">
+            {independent !== null
+              ? `${independent} independent sources`
+              : "Sources, oldest first"}
+          </h4>
+          {sources.length > 0 ? (
+            <>
+              <p className="aw-drawer__legend">
+                F / S / H = full text / summary / headline only. Syndicated copies and
+                verbatim wire reposts count once.
+              </p>
+              <ul className="aw-source-chips">
+                {sources.map((s) => {
+                  const sUrl = safeArticleUrl(s.url);
+                  const letter = isSubstance(s.substance) ? SUBSTANCE_LETTERS[s.substance] : null;
+                  return (
+                    <li key={s.item_id}>
+                      <span className="aw-source-chip">
+                        {sUrl ? (
+                          <a href={sUrl} target="_blank" rel="noopener noreferrer">
+                            {s.publisher_name}
+                          </a>
+                        ) : (
+                          <span>{s.publisher_name}</span>
+                        )}
+                        <TierBadge tier={s.tier} />
+                        {letter && isSubstance(s.substance) ? (
+                          <span
+                            className="aw-source-chip__sub"
+                            title={SUBSTANCE_LABELS[s.substance]}
+                          >
+                            {letter}
+                          </span>
+                        ) : null}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
+          ) : !row.story_id ? (
             <div className="aw-corro__loading">No story group for this item.</div>
           ) : story.state === "loading" || story.state === "idle" ? (
             <div className="aw-corro__loading">Loading sources</div>

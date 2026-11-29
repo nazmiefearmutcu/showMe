@@ -119,3 +119,129 @@ export function floorOption(floor: string): { value: string; label: string } {
 export function hourOption(hours: number): { value: number; label: string } {
   return { value: hours, label: hourLabel(hours) };
 }
+
+/** Labels for the substance badge (`substance` from the Awareness payload). */
+export const SUBSTANCE_LABELS: Record<"full" | "summary" | "headline", string> = {
+  full: "Full text",
+  summary: "Summary",
+  headline: "Headline only",
+};
+
+/** One-letter codes for the story drawer chips: F / S / H. */
+export const SUBSTANCE_LETTERS: Record<"full" | "summary" | "headline", string> = {
+  full: "F",
+  summary: "S",
+  headline: "H",
+};
+
+export function isSubstance(value: unknown): value is "full" | "summary" | "headline" {
+  return value === "full" || value === "summary" || value === "headline";
+}
+
+/** Friendly names for the signed score components shown in the "why shown" line. */
+export function whyShownName(name: string): string {
+  if (/^tier\d+$/.test(name)) return name;
+  if (name === "relevance") return "relevance";
+  if (name.startsWith("depth_body")) return "full text";
+  if (name.startsWith("depth_summary")) return "summary";
+  if (name === "author") return "author";
+  if (name === "time_precise") return "precise time";
+  if (name === "corroboration") return "corroboration";
+  if (name === "topic") return "topic";
+  return name;
+}
+
+export interface WhyShownPart {
+  label: string;
+  points: number;
+  text: string;
+}
+
+/**
+ * The signed score components of `quality_reasons` (entries like `tier3:+28`), with
+ * friendly names. Caps and rejections carry no signed number and are not listed.
+ * The first `max` entries are kept, in the order the backend sent them.
+ */
+export function whyShownParts(reasons: readonly string[] | null | undefined, max = 4): WhyShownPart[] {
+  const out: WhyShownPart[] = [];
+  for (const raw of reasons ?? []) {
+    if (out.length >= max) break;
+    if (!/:[+-]\d/.test(raw)) continue;
+    const parsed = parseQualityReason(raw);
+    if (parsed.points === null) continue;
+    const label = whyShownName(parsed.name);
+    const sign = parsed.points > 0 ? "+" : parsed.points < 0 ? MINUS : "";
+    out.push({
+      label,
+      points: parsed.points,
+      text: `${label} ${sign}${Math.abs(parsed.points)}`,
+    });
+  }
+  return out;
+}
+
+/** The relevance class to show as a muted tag. The market class shows nothing. */
+export function relevanceTag(
+  relevance: { class?: string | null } | null | undefined,
+): string | null {
+  const cls = (relevance?.class ?? "").trim();
+  if (!cls || cls === "market") return null;
+  return cls;
+}
+
+export interface NewsBodySource {
+  substance?: string | null;
+  excerpt?: string | null;
+  summary?: string | null;
+  summary_source?: string | null;
+  display_summary?: string | null;
+  display_summary_publisher?: string | null;
+  display_summary_url?: string | null;
+}
+
+export type NewsBody =
+  | { kind: "own"; text: string }
+  | {
+      kind: "attributed";
+      text: string;
+      publisher: string;
+      publisherUrl: string | null;
+      /** Text after the publisher name, e.g. " · publisher summary". */
+      suffix: string;
+    };
+
+/**
+ * The body text a news row may show. Rules (Awareness v2 contract):
+ * - a `headline` row shows no body at all;
+ * - the row's own excerpt/summary (the backend blanks it for borrowed text) comes first;
+ * - otherwise `display_summary`, only together with its publisher. Never without one.
+ */
+export function resolveNewsBody(row: NewsBodySource): NewsBody | null {
+  if (row.substance === "headline") return null;
+  const own = (row.excerpt ?? row.summary ?? "").trim();
+  if (own) return { kind: "own", text: own };
+  const text = (row.display_summary ?? "").trim();
+  const publisher = (row.display_summary_publisher ?? "").trim();
+  if (!text || !publisher) return null;
+  const source = row.summary_source ?? null;
+  const suffix =
+    source === "feed" || source === "meta"
+      ? " · publisher summary"
+      : source === "lead" || source === "corroborating"
+        ? ", another outlet on this story"
+        : "";
+  return {
+    kind: "attributed",
+    text,
+    publisher,
+    publisherUrl: (row.display_summary_url ?? "").trim() || null,
+    suffix,
+  };
+}
+
+/** Corroboration count label: "1 source", "3 sources". Null when the count is absent. */
+export function sourcesLabel(count: number | null | undefined): string | null {
+  if (typeof count !== "number" || !Number.isFinite(count) || count < 1) return null;
+  const n = Math.round(count);
+  return `${n} ${n === 1 ? "source" : "sources"}`;
+}

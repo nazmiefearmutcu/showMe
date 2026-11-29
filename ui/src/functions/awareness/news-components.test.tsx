@@ -8,8 +8,20 @@ import { StoryList } from "./StoryList";
 import { StoryRow, openArticle, safeArticleUrl } from "./StoryRow";
 import { TierBadge } from "./TierBadge";
 import { EntityChip } from "./EntityChip";
-import { hhmmUtc, hourLabel, parseQualityReason, signedValue } from "./format";
+import { NewsFrame } from "./NewsFrame";
+import { SubstanceBadge } from "./SubstanceBadge";
+import {
+  hhmmUtc,
+  hourLabel,
+  parseQualityReason,
+  relevanceTag,
+  resolveNewsBody,
+  signedValue,
+  whyShownParts,
+} from "./format";
 import type { NewsRow, NewsPayload } from "./news-types";
+import type { DatasetFreshness } from "./types";
+import type { FunctionCallResult } from "@/lib/functions";
 import type { UseFunctionResult } from "@/lib/useFunction";
 
 const useFunctionMock = vi.fn();
@@ -637,5 +649,287 @@ describe("StoryList o key (N4)", () => {
       expect.anything(),
     );
     open.mockRestore();
+  });
+});
+
+describe("substance badge and body rules", () => {
+  it.each([
+    ["full", "Full text"],
+    ["summary", "Summary"],
+    ["headline", "Headline only"],
+  ])("labels substance %s as %s", (substance, label) => {
+    render(<SubstanceBadge substance={substance} />);
+    expect(screen.getByText(label)).toBeInTheDocument();
+  });
+
+  it("renders no badge when substance is null or unknown", () => {
+    const { container } = render(<SubstanceBadge substance={null} />);
+    expect(container).toBeEmptyDOMElement();
+    const other = render(<SubstanceBadge substance="unknown" />);
+    expect(other.container).toBeEmptyDOMElement();
+  });
+
+  it("a headline row says so and shows no body text", () => {
+    render(
+      <StoryRow
+        row={makeRow({ substance: "headline", summary: "Regulators expanded restrictions." })}
+        code="TOP"
+      />,
+    );
+    expect(screen.getByText("Headline only")).toBeInTheDocument();
+    expect(screen.queryByText("Regulators expanded restrictions.")).toBeNull();
+  });
+
+  it("shows display_summary with its publisher attribution and links the publisher", () => {
+    render(
+      <StoryRow
+        row={makeRow({
+          substance: "summary",
+          summary: null,
+          excerpt: null,
+          summary_source: "lead",
+          display_summary: "Chip rules were tightened on Tuesday.",
+          display_summary_publisher: "Bloomberg",
+          display_summary_url: "https://bbg.example/chips",
+        })}
+        code="TOP"
+      />,
+    );
+    expect(screen.getByText("Chip rules were tightened on Tuesday.")).toBeInTheDocument();
+    expect(screen.getByText(/Summary from/)).toHaveTextContent(
+      "Summary from Bloomberg, another outlet on this story",
+    );
+    expect(screen.getByRole("link", { name: "Bloomberg" })).toHaveAttribute(
+      "href",
+      "https://bbg.example/chips",
+    );
+  });
+
+  it("marks a feed summary as the publisher summary and skips a non-http link", () => {
+    render(
+      <StoryRow
+        row={makeRow({
+          summary: null,
+          excerpt: null,
+          summary_source: "feed",
+          display_summary: "Own feed summary.",
+          display_summary_publisher: "Reuters",
+          display_summary_url: "javascript:alert(1)",
+        })}
+        code="TOP"
+      />,
+    );
+    expect(screen.getByText(/Summary from/)).toHaveTextContent(
+      "Summary from Reuters · publisher summary",
+    );
+    expect(screen.queryByRole("link", { name: "Reuters" })).toBeNull();
+  });
+
+  it("never shows display_summary without its publisher", () => {
+    render(
+      <StoryRow
+        row={makeRow({
+          summary: null,
+          excerpt: null,
+          display_summary: "Unattributed text",
+          display_summary_publisher: null,
+        })}
+        code="TOP"
+      />,
+    );
+    expect(screen.queryByText("Unattributed text")).toBeNull();
+    expect(screen.queryByText(/Summary from/)).toBeNull();
+  });
+
+  it("the row's own summary wins over display_summary", () => {
+    render(
+      <StoryRow
+        row={makeRow({
+          summary: "Own text.",
+          display_summary: "Borrowed text.",
+          display_summary_publisher: "Reuters",
+        })}
+        code="TOP"
+      />,
+    );
+    expect(screen.getByText("Own text.")).toBeInTheDocument();
+    expect(screen.queryByText("Borrowed text.")).toBeNull();
+  });
+
+  it("resolveNewsBody returns null for a headline even with a display summary", () => {
+    expect(
+      resolveNewsBody({
+        substance: "headline",
+        display_summary: "x",
+        display_summary_publisher: "P",
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("why-shown line, relevance and corroboration", () => {
+  it("lists the first four signed components with friendly names and skips caps", () => {
+    render(
+      <StoryRow
+        row={makeRow({
+          quality_reasons: [
+            "tier4_cap",
+            "tier3:+28",
+            "premium_cap",
+            "relevance:+19",
+            "depth_body120:+12",
+            "author:+5",
+            "time_precise:+1",
+          ],
+        })}
+        code="TOP"
+      />,
+    );
+    expect(
+      screen.getByText("why shown: tier3 +28 · relevance +19 · full text +12 · author +5"),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps an unknown key as is and uses a minus sign for negatives", () => {
+    expect(
+      whyShownParts(["custom_thing:+3", "corroboration:-4", "depth_summary140:+8"]),
+    ).toEqual([
+      { label: "custom_thing", points: 3, text: "custom_thing +3" },
+      { label: "corroboration", points: -4, text: "corroboration −4" },
+      { label: "summary", points: 8, text: "summary +8" },
+    ]);
+  });
+
+  it("shows no why line when no component is signed", () => {
+    render(<StoryRow row={makeRow({ quality_reasons: ["stale", "missing_url"] })} code="TOP" />);
+    expect(screen.queryByText(/why shown/)).toBeNull();
+  });
+
+  it("shows the relevance class except the market class", () => {
+    expect(relevanceTag({ class: "market" })).toBeNull();
+    expect(relevanceTag({ class: "offtopic" })).toBe("offtopic");
+    render(<StoryRow row={makeRow({ relevance: { class: "promo" } })} code="TOP" />);
+    expect(screen.getByText("promo")).toBeInTheDocument();
+  });
+
+  it("shows the corroboration as N sources from story_size", () => {
+    render(<StoryRow row={makeRow({ story_size: 3 })} code="TOP" />);
+    expect(screen.getByText("3 sources")).toBeInTheDocument();
+  });
+});
+
+describe("StoryDrawer sources and story time", () => {
+  const drawerStory = (extra: Record<string, unknown>) => ({
+    state: "ok",
+    refetch: () => undefined,
+    data: { data: { status: "ok", story: { id: "s1", items: [], corroboration: 3, ...extra } } },
+  });
+  const drawerProps = {
+    code: "TOP",
+    hasPrev: false,
+    hasNext: false,
+    onPrev: () => undefined,
+    onNext: () => undefined,
+    onClose: () => undefined,
+  };
+
+  it("renders source chips with F / S / H and links only http(s) sources", () => {
+    useFunctionMock.mockReturnValue(
+      drawerStory({
+        sources: [
+          {
+            item_id: "i1",
+            publisher_name: "Reuters",
+            tier: 1,
+            url: "https://reuters.example/a",
+            substance: "full",
+          },
+          {
+            item_id: "i2",
+            publisher_name: "Blog",
+            tier: 4,
+            url: "javascript:alert(1)",
+            substance: "headline",
+          },
+          { item_id: "i3", publisher_name: "Wire", tier: 2, url: null, substance: null },
+        ],
+      }),
+    );
+    render(<StoryDrawer row={makeRow()} {...drawerProps} />);
+    expect(screen.getByText("3 independent sources")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Reuters/ })).toHaveAttribute(
+      "href",
+      "https://reuters.example/a",
+    );
+    expect(screen.queryByRole("link", { name: /Blog/ })).toBeNull();
+    expect(screen.getByText("F")).toBeInTheDocument();
+    expect(screen.getByText("H")).toBeInTheDocument();
+    expect(screen.queryByText("S")).toBeNull();
+    expect(
+      screen.getByText(/F \/ S \/ H = full text \/ summary \/ headline only/),
+    ).toBeInTheDocument();
+  });
+
+  it("uses latest_published_at as the story time", () => {
+    useFunctionMock.mockReturnValue(
+      drawerStory({
+        latest_published_at: "2026-11-08T10:45:00Z",
+        last_updated_at: "2026-11-08T11:30:00Z",
+      }),
+    );
+    render(<StoryDrawer row={makeRow()} {...drawerProps} />);
+    expect(screen.getByText("latest 10:45 UTC")).toBeInTheDocument();
+  });
+
+  it("falls back to last_updated_at when latest_published_at is absent", () => {
+    useFunctionMock.mockReturnValue(
+      drawerStory({ latest_published_at: null, last_updated_at: "2026-11-08T11:30:00Z" }),
+    );
+    render(<StoryDrawer row={makeRow()} {...drawerProps} />);
+    expect(screen.getByText("latest 11:30 UTC")).toBeInTheDocument();
+  });
+});
+
+describe("NewsFrame datasets", () => {
+  const NOW = Date.parse("2026-11-08T12:00:00Z");
+  const stale: DatasetFreshness[] = [
+    {
+      dataset: "news",
+      status: "stale",
+      reason: "no new items",
+      newest_at: "2026-11-08T08:00:00Z",
+      providers: [],
+      source: "awareness:/status",
+      live: true,
+    },
+  ];
+  const data = {
+    status: "ok",
+    data: { status: "ok", rows: [makeRow({ id: "nf1" })], dataset_freshness: stale },
+    metadata: {},
+  } as unknown as FunctionCallResult<NewsPayload>;
+  const frameProps = {
+    code: "TOP",
+    subject: "news",
+    state: "ok" as const,
+    data,
+    nowMs: NOW,
+    toolbar: <div />,
+    emptyTitle: "No stories",
+    emptyBody: "Nothing",
+    ariaLabel: "Top news stories",
+    summary: "1 story",
+  };
+
+  it("passes datasets to the health strip so a stale news dataset shows the warn strip", () => {
+    const { container } = render(<NewsFrame {...frameProps} datasets={stale} />);
+    const warn = container.querySelector(".aw-health--warn");
+    expect(warn).not.toBeNull();
+    expect(warn).toHaveTextContent("news data stale: no new items");
+  });
+
+  it("shows no warn strip when no datasets are passed", () => {
+    const { container } = render(<NewsFrame {...frameProps} />);
+    expect(container.querySelector(".aw-health--warn")).toBeNull();
   });
 });

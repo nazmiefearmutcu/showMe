@@ -7,6 +7,7 @@ import { StoryList } from "./StoryList";
 import { newsMeta, type NewsPayload, type NewsRow } from "./news-types";
 import { uniqueCount } from "./format";
 import type { PaneStateKind } from "@/design-system/PaneState";
+import type { DatasetFreshness } from "./types";
 
 export interface NewsFrameProps {
   code: string;
@@ -31,6 +32,8 @@ export interface NewsFrameProps {
   summary: string;
   /** Switch the quality floor to show low-quality items that were hidden. */
   onShowLow?: () => void;
+  /** `data.dataset_freshness` rows for the news datasets, shown in the health strip. */
+  datasets?: DatasetFreshness[] | null;
 }
 
 /**
@@ -55,6 +58,7 @@ export function NewsFrame({
   renderLeading,
   summary,
   onShowLow,
+  datasets,
 }: NewsFrameProps) {
   const payload = data?.data;
   const status = payload?.status ?? data?.status;
@@ -84,6 +88,7 @@ export function NewsFrame({
         providers={meta.providers}
         feedHealth={meta.feed_health}
         generatedAt={meta.generated_at}
+        datasets={datasets}
         nowMs={nowMs}
       />
       <PaneState

@@ -200,6 +200,7 @@ export function TOPPane({ code }: FunctionPaneProps) {
             state={state}
             error={error}
             data={data}
+            datasets={data?.data?.dataset_freshness}
             onRetry={refetch}
             toolbar={toolbar}
             emptyTitle="No stories match these filters"

@@ -284,3 +284,48 @@ describe("BRIEF pane — controls", () => {
     ).toBeInTheDocument();
   });
 });
+
+describe("BRIEF pane — Awareness news fields on article rows", () => {
+  it("a headline row shows 'Headline only' and no body; an attributed summary names its publisher", () => {
+    setMockFn({
+      state: "ok",
+      data: {
+        data: {
+          status: "ok",
+          articles: [
+            {
+              title: "Headline row",
+              link: "https://ex.example/h",
+              source: "Reuters",
+              substance: "headline",
+              section: "top_stories",
+              summary: "Should not show.",
+              quality_reasons: ["tier3:+28"],
+            },
+            {
+              title: "Attributed row",
+              link: "https://ex.example/a",
+              source: "Fortune",
+              substance: "summary",
+              section: "top_stories",
+              summary: null,
+              excerpt: null,
+              summary_source: "feed",
+              display_summary: "Attributed body.",
+              display_summary_publisher: "Fortune",
+              display_summary_url: "https://fortune.example/a",
+            },
+          ],
+        },
+      },
+    });
+    render(<BRIEFPane code="BRIEF" />);
+    expect(screen.getByText("Headline only")).toBeInTheDocument();
+    expect(screen.queryByText("Should not show.")).toBeNull();
+    expect(screen.getByText("Attributed body.")).toBeInTheDocument();
+    expect(screen.getByText(/Summary from/)).toHaveTextContent(
+      "Summary from Fortune · publisher summary",
+    );
+    expect(screen.getByText("why shown: tier3 +28")).toBeInTheDocument();
+  });
+});

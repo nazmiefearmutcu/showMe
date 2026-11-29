@@ -4,7 +4,7 @@
  * Mirrors `showme-payload-contract.md` "News" section: rows are `mapping.news_row`
  * output, flat sentiment fields, story detail via `story_id`.
  */
-import type { AwarenessMeta } from "./types";
+import type { AwarenessMeta, DatasetFreshness } from "./types";
 
 export type NewsQuality = "premium" | "standard" | "low" | "rejected";
 export type NewsContentType =
@@ -22,6 +22,20 @@ export interface EntitySentiment {
   label: SentimentLabel;
   score: number;
   confidence?: number | null;
+  model?: string | null;
+}
+
+/** How much of the article the backend holds: full text, a summary, or the headline only. */
+export type NewsSubstance = "full" | "summary" | "headline";
+/** Where a row's summary text came from. `lead`/`corroborating` belong to another outlet. */
+export type NewsSummarySource = "feed" | "meta" | "lead" | "corroborating";
+
+export interface NewsRelevance {
+  class?: string | null;
+  market?: number | null;
+  promo?: number | null;
+  offtopic?: number | null;
+  probs?: Record<string, number>;
   model?: string | null;
 }
 
@@ -62,6 +76,16 @@ export interface NewsRow {
   is_paywalled: boolean;
   /** NALRT only: `critical` when importance >= 85, otherwise `high`. */
   severity?: "critical" | "high";
+  /** Awareness v2 fields. Absent on older payloads. */
+  substance?: NewsSubstance | null;
+  summary_source?: NewsSummarySource | null;
+  /** Set together or all null. Never shown without `display_summary_publisher`. */
+  display_summary?: string | null;
+  display_summary_publisher?: string | null;
+  display_summary_url?: string | null;
+  relevance?: NewsRelevance | null;
+  origin_publisher?: string | null;
+  resolved_from?: string | null;
 }
 
 export interface StoryItem {
@@ -74,14 +98,28 @@ export interface StoryItem {
   quality_label?: NewsQuality | null;
 }
 
+/** One entry of `story.sources[]` (Awareness v2 story drawer). */
+export interface StorySource {
+  item_id: string;
+  publisher_id?: string | null;
+  publisher_name: string;
+  tier?: number | null;
+  url?: string | null;
+  published_at?: string | null;
+  substance?: NewsSubstance | null;
+  quality_label?: NewsQuality | null;
+}
+
 export interface StoryDetail {
   id: string;
   title?: string | null;
   corroboration?: number | null;
   publishers?: Array<{ id: string; name: string; tier: number }>;
   items: StoryItem[];
+  sources?: StorySource[];
   first_seen_at?: string | null;
   last_updated_at?: string | null;
+  latest_published_at?: string | null;
 }
 
 export interface NewsPayload {
@@ -95,6 +133,8 @@ export interface NewsPayload {
   relax?: { min_quality?: string } | null;
   story?: StoryDetail | null;
   meta?: AwarenessMeta;
+  /** `data.dataset_freshness` (Awareness /status) for the news datasets. */
+  dataset_freshness?: DatasetFreshness[] | null;
 }
 
 /** Narrow the untyped `data.meta` (or envelope metadata) to the awareness meta shape. */

@@ -2,6 +2,8 @@ import { foldSearchText } from "@/lib/search-fold";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Pill, Skeleton, Sparkline } from "@/design-system";
 import { TierBadge } from "@/functions/awareness/TierBadge";
+import { SubstanceBadge } from "@/functions/awareness/SubstanceBadge";
+import { isSubstance } from "@/functions/awareness/format";
 import { navigate } from "@/lib/router";
 import { toast } from "@/lib/toast";
 import { useSentimentStore, isGaugeStale, type MarketGauge } from "@/lib/sentiment-store";
@@ -125,6 +127,8 @@ interface BriefItem {
   source?: string;
   /** Article link (http/https only). */
   url?: string;
+  /** Awareness substance of the article: full | summary | headline. */
+  substance?: "full" | "summary" | "headline";
 }
 
 /**
@@ -253,6 +257,7 @@ interface BriefArticle {
   sentiment?: string;
   severity?: string;
   importance_score?: number;
+  substance?: string | null;
 }
 
 interface BriefResponse {
@@ -289,6 +294,7 @@ interface NewsRow {
   published_at?: string | null;
   sentiment?: string | null;
   quality_label?: string | null;
+  substance?: string | null;
 }
 
 /** TOP's `data` dict: status, rows and, on an Awareness outage, a reason. */
@@ -372,7 +378,8 @@ export function buildBriefItems(
       if (!source || !url) return null;
       const sym = String(a.matched_symbol ?? a.symbol ?? "").toUpperCase();
       const tag = !sym || sym === "MACRO" ? "MARKET" : sym;
-      return { tag, tone: briefArticleTone(a), text, source, url } as BriefItem;
+      const substance = isSubstance(a.substance) ? a.substance : undefined;
+      return { tag, tone: briefArticleTone(a), text, source, url, substance } as BriefItem;
     })
     .filter((item): item is BriefItem => !!item)
     .slice(0, limit);
@@ -867,6 +874,7 @@ export function Welcome() {
                       {item.text}
                     </span>
                   )}
+                  <SubstanceBadge substance={item.substance} />
                   <span className="terminal-brief-ribbon__source">
                     {item.source ?? "—"}
                   </span>
@@ -2101,6 +2109,7 @@ function NewsflowPanel({ ready, tz }: { ready: boolean; tz: string }) {
                   {typeof row.publisher_tier === "number" && (
                     <TierBadge tier={row.publisher_tier} />
                   )}
+                  <SubstanceBadge substance={row.substance} />
                   <span className="terminal-newsflow__title">{title}</span>
                 </span>
               </>

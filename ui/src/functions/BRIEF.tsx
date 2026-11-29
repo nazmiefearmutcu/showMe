@@ -27,6 +27,9 @@ import {
   StatusSection,
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
+import { NewsBodyBlock, WhyShown } from "./awareness/StoryRow";
+import { SubstanceBadge } from "./awareness/SubstanceBadge";
+import { resolveNewsBody } from "./awareness/format";
 import {
   FunctionControlGroup,
   LoadStatePill,
@@ -41,6 +44,14 @@ interface BRIEFArticle {
   link?: string | null;
   url?: string | null;
   summary?: string | null;
+  /** Awareness v2 news fields (BRIEF articles are Awareness news rows). */
+  excerpt?: string | null;
+  substance?: string | null;
+  summary_source?: string | null;
+  display_summary?: string | null;
+  display_summary_publisher?: string | null;
+  display_summary_url?: string | null;
+  quality_reasons?: string[] | null;
   published_at?: string | null;
   source?: string | null;
   feed?: string | null;
@@ -355,6 +366,7 @@ function ArticleItem({ article }: { article: BRIEFArticle }) {
             </span>
           </>
         )}
+        <SubstanceBadge substance={article.substance} />
         {severity === "medium" && (
           <Pill tone="warn" variant="soft" withDot={false}>
             medium
@@ -369,11 +381,8 @@ function ArticleItem({ article }: { article: BRIEFArticle }) {
       <div className="u-text-mute" style={citationStyle}>
         {citationParts(article).join(" · ")}
       </div>
-      {article.summary ? (
-        <p className="u-text-mute" style={summaryStyle}>
-          {article.summary}
-        </p>
-      ) : null}
+      <NewsBodyBlock body={resolveNewsBody(article)} />
+      <WhyShown reasons={article.quality_reasons} />
     </li>
   );
 }
@@ -471,9 +480,4 @@ const citationStyle: CSSProperties = {
   fontSize: "var(--font-size-sm)",
   marginTop: 2,
   fontFamily: "JetBrains Mono, monospace",
-};
-const summaryStyle: CSSProperties = {
-  fontSize: "var(--font-size-md)",
-  margin: "4px 0 0",
-  maxWidth: 860,
 };
