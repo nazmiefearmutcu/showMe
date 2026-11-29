@@ -83,7 +83,7 @@ def port_opt() -> FunctionManifest:
                 label="Risk model",
                 control=ControlKind.SELECT,
                 required=True,
-                description="Covariance estimator. Only sample_cov is applied; other choices are reported in unapplied_inputs.",
+                description="Covariance estimator. sample_cov applies everywhere; ledoit_wolf applies to the covariance-driven methods (METHODS, HRP, inverse-vol, max-diversification, equal-weight). Other choices are reported in unapplied_inputs.",
                 options=[
                     "sample_cov",
                     "ledoit_wolf",

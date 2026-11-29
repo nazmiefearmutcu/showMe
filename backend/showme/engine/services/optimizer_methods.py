@@ -1,6 +1,6 @@
 """Additional long-only allocation methods for PORT_OPT (numpy / pandas only).
 
-* Hierarchical risk parity (Lopez de Prado 2016): average-linkage clustering
+* Hierarchical risk parity (Lopez de Prado 2016): single-linkage clustering
   on the correlation distance sqrt(0.5 (1 - rho)), quasi-diagonalisation of
   the dendrogram leaves, then recursive bisection with inverse-variance
   allocation inside each cluster.
@@ -79,8 +79,11 @@ def project_simplex(v: np.ndarray) -> np.ndarray:
 
 # ---------------------------------------------------------------- HRP ---
 
-def _average_linkage(dist: np.ndarray) -> list[tuple[int, int]]:
-    """Agglomerative average-linkage merges. Returns the merge order as pairs of cluster ids.
+def _single_linkage(dist: np.ndarray) -> list[tuple[int, int]]:
+    """Agglomerative single-linkage merges. Returns the merge order as pairs of cluster ids.
+
+    Single linkage (the minimum pairwise distance between two clusters) is the
+    linkage used by the original HRP paper.
 
     Cluster ids follow the scipy convention: leaves are 0..n-1 and the k-th
     merge creates id n + k.
@@ -96,7 +99,7 @@ def _average_linkage(dist: np.ndarray) -> list[tuple[int, int]]:
         for ai in range(len(active)):
             for bi in range(ai + 1, len(active)):
                 a, b = active[ai], active[bi]
-                d = float(np.mean(dist[np.ix_(members[a], members[b])]))
+                d = float(np.min(dist[np.ix_(members[a], members[b])]))
                 if d < best_d:
                     best_d = d
                     best = (a, b)
@@ -142,7 +145,7 @@ def hrp_weights(cov: np.ndarray) -> np.ndarray:
     corr = _cov_to_corr(cov)
     dist = np.sqrt(np.clip(0.5 * (1.0 - corr), 0.0, None))
     np.fill_diagonal(dist, 0.0)
-    merges = _average_linkage(dist)
+    merges = _single_linkage(dist)
     order = _leaf_order(merges, n)
     weights = np.ones(n)
     clusters: list[list[int]] = [order]
@@ -333,9 +336,11 @@ def buy_and_hold_backtest(
     sub = returns[cols].dropna()
     if sub.empty:
         return {"status": "no_overlap", "series": [], "stats": {}}
-    growth = (1.0 + sub.to_numpy(dtype=float)) .cumprod(axis=0)
+    growth = (1.0 + sub.to_numpy(dtype=float)).cumprod(axis=0)
     # value_t = sum_i w_i * growth_i,t  (units invested at the first date)
     value = np.concatenate([[1.0], (growth * w).sum(axis=1)])
+    # The base (100) is shown on the first common date; the close of that same date
+    # follows it, so the first two plotted points share that date.
     dates = [pd.Timestamp(sub.index[0]).date().isoformat()] + [
         pd.Timestamp(d).date().isoformat() for d in sub.index
     ]
@@ -384,8 +389,9 @@ def discrete_allocation(
 ) -> dict[str, Any]:
     """Whole-share allocation of ``weights`` with ``capital`` and leftover cash.
 
-    Symbols without a positive price are left out and reported. Each share is
-    bought only when its price fits the remaining cash.
+    Symbols without a positive price are left out and reported. A share is bought
+    only when its price fits the remaining cash and its symbol is still below
+    target value, so no symbol is pushed above target by the leftover-cash pass.
     """
     if not math.isfinite(capital) or capital <= 0:
         raise ValueError("capital must be a positive number")
@@ -400,7 +406,12 @@ def discrete_allocation(
     shares = {s: int(math.floor(target[s] / prices[s])) for s in usable}
     cash = capital - sum(shares[s] * prices[s] for s in usable)
     while True:
-        fitting = [s for s in usable if prices[s] <= cash + 1e-9]
+        # Only a symbol still below its target may take an extra share; otherwise
+        # leftover cash stays visible instead of overweighting a symbol.
+        fitting = [
+            s for s in usable
+            if prices[s] <= cash + 1e-9 and target[s] - shares[s] * prices[s] > 0.0
+        ]
         if not fitting:
             break
         best = max(fitting, key=lambda s: (target[s] - shares[s] * prices[s]) / prices[s])

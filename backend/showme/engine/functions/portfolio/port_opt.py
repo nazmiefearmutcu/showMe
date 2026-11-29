@@ -402,6 +402,8 @@ class PortOptFunction(BaseFunction):
             "risk_free": rf,
             "allow_short": allow_short,
             "lookback_calendar_days": days,
+            # Estimator behind the covariance-driven methods (None when no such method ran).
+            "covariance_model": out.get("covariance_model"),
         }
         out["methodology"] = (
             "Estimate daily return covariance and annualized expected returns for the selected universe. "
@@ -441,8 +443,16 @@ def _backtest_section(rets: pd.DataFrame, out: dict[str, Any], params: dict[str,
     """
     columns = list(rets.columns)
     raw_current = params.get("current_weights")
+    current: dict[str, float] = {}
     if isinstance(raw_current, dict) and raw_current:
-        current = {str(k).upper(): float(v) for k, v in raw_current.items() if v is not None}
+        # Match case-insensitively onto the universe's own column names, so a
+        # lowercase universe keeps its current book.
+        by_key = {str(c).strip().upper(): c for c in columns}
+        for k, v in raw_current.items():
+            column = by_key.get(str(k).strip().upper())
+            if column is not None and v is not None:
+                current[column] = float(v)
+    if current:
         current_label = "Current weights"
         current_source = "current_weights input"
     else:
