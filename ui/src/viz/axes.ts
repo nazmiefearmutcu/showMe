@@ -47,6 +47,8 @@ export interface ValueAxisOptions {
   suffix?: string;
   /** Multiply before printing (100 for ratios shown as %). */
   multiplier?: number;
+  /** Fixed decimals for every label; derived from the tick step when omitted. */
+  decimals?: number;
   grid?: boolean;
   tickCount?: number;
 }
@@ -63,7 +65,12 @@ export function drawValueAxis(
   const ticks = scale.ticks(tickCount);
   const maxAbs = Math.max(...ticks.values.map((v) => Math.abs(v * multiplier)), 0);
   const unit = opts.unit ?? (suffix ? { divisor: 1, suffix: "" } : unitFor(maxAbs));
-  const decimals = scale.log ? 2 : decimalsForStep((ticks.step * multiplier) / unit.divisor);
+  const decimals =
+    opts.decimals != null && Number.isFinite(opts.decimals)
+      ? Math.max(0, Math.min(8, Math.round(opts.decimals)))
+      : scale.log
+        ? 2
+        : decimalsForStep((ticks.step * multiplier) / unit.divisor);
   setFont(ctx, theme, 10);
   ctx.textBaseline = "middle";
   for (const v of ticks.values) {

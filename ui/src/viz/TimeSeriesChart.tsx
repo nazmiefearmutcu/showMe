@@ -145,6 +145,8 @@ interface PointerHandlers {
   leave: () => void;
   wheel: (pos: Pos, deltaY: number) => void;
   reset: () => void;
+  /** Keyboard: ←/→ pan, +/− zoom about the centre, 0 / Home reset. Returns true when handled. */
+  key: (key: string) => boolean;
 }
 
 interface Tip {
@@ -271,7 +273,7 @@ function baselineOf(pd: PaneDomain): number {
 function axisOptions(fmt: TsValueFormat | undefined, mode: TsNormalize): ValueAxisOptions {
   if (mode === "percent") return { suffix: "%" };
   if (mode === "index100") return {};
-  return { suffix: fmt?.suffix ?? "", multiplier: fmt?.multiplier ?? 1 };
+  return { suffix: fmt?.suffix ?? "", multiplier: fmt?.multiplier ?? 1, decimals: fmt?.decimals };
 }
 
 /** Bar slots per axis group, keyed by pane and id so bars of one axis share the band. */
@@ -589,6 +591,12 @@ function PlotPane({ spec, label, handlers, grow = false, heightPx, exportCanvas 
       className={`viz-host ts-pane${role === "lower" ? " ts-pane--lower" : ""}`}
       role="img"
       aria-label={label}
+      aria-keyshortcuts={role === "lower" ? undefined : "ArrowLeft ArrowRight + - 0"}
+      title={role === "lower" ? undefined : "Drag or ←/→ to pan · wheel or +/− to zoom · double-click or 0 to reset"}
+      tabIndex={role === "lower" ? -1 : 0}
+      onKeyDown={(e) => {
+        if (handlers.key(e.key)) e.preventDefault();
+      }}
       data-pane={role}
       style={grow ? { flex: "1 1 0", height: "auto", minHeight: 96 } : { height: heightPx }}
       onPointerDown={(e: ReactPointerEvent<HTMLDivElement>) => {
@@ -785,6 +793,29 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
     reset: () => {
       setRange(null);
       setPreset("ALL");
+    },
+    key: (key) => {
+      const L = latest.current;
+      if (key === "0" || key === "Home") {
+        setRange(null);
+        setPreset("ALL");
+        return true;
+      }
+      if (!L.bounds || !L.range) return false;
+      const span = L.range.t1 - L.range.t0;
+      if (key === "ArrowLeft" || key === "ArrowRight") {
+        setRange(panRange(L.range, (key === "ArrowLeft" ? -0.1 : 0.1) * span, L.bounds));
+        setPreset("");
+        return true;
+      }
+      if (key === "+" || key === "=" || key === "-" || key === "_") {
+        const zoomIn = key === "+" || key === "=";
+        const centre = L.range.t0 + span / 2;
+        setRange(zoomRange(L.range, centre, zoomIn ? 0.8 : 1.25, L.bounds, L.minSpan));
+        setPreset("");
+        return true;
+      }
+      return false;
     },
   };
 

@@ -276,6 +276,23 @@ describe("TimeSeriesChart pointer maths", () => {
     expect(all.getAttribute("aria-checked")).toBe("true");
   });
 
+  it("zooms with + and pans with the arrow keys when focused, and 0 resets", () => {
+    renderChart();
+    const host = sizedPane();
+    expect(host.getAttribute("tabindex")).toBe("0");
+    const range = screen.getByRole("radiogroup", { name: "Time range" });
+    const all = within(range).getByRole("radio", { name: "ALL" });
+    fireEvent.keyDown(host, { key: "+" });
+    expect(all.getAttribute("aria-checked")).toBe("false");
+    fireEvent.pointerMove(host, { clientX: dayX(4), clientY: 20 });
+    const before = screen.getByRole("tooltip").textContent;
+    fireEvent.keyDown(host, { key: "ArrowLeft" });
+    fireEvent.pointerMove(host, { clientX: dayX(4), clientY: 20 });
+    expect(screen.getByRole("tooltip").textContent).not.toBe(before);
+    fireEvent.keyDown(host, { key: "0" });
+    expect(all.getAttribute("aria-checked")).toBe("true");
+  });
+
   it("pans a zoomed window by dragging, so the readout at the same pixel moves in time", () => {
     renderChart();
     const host = sizedPane();
