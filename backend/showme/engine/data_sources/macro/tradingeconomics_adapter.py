@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from showme.secret_store import resolve_env
+from showme.secret_store import LiveVaultKey
 from typing import Any
 
 import httpx
@@ -12,7 +12,7 @@ from showme.engine.core.base_data_source import BaseDataSource, DataKind, DataRe
 from showme.providers.base import get_redacted
 
 
-class TradingEconomicsAdapter(BaseDataSource):
+class TradingEconomicsAdapter(LiveVaultKey, BaseDataSource):
     name = "tradingeconomics"
     supported_kinds = (DataKind.ECON_SERIES, DataKind.EVENTS)
     rate_limit_rps = 1.0
@@ -21,7 +21,6 @@ class TradingEconomicsAdapter(BaseDataSource):
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:
         super().__init__(config)
-        self.api_key = resolve_env(self.api_key_env).strip()
         self.base_url = (config or {}).get("base_url", "https://api.tradingeconomics.com")
         self._client: httpx.AsyncClient | None = None
 

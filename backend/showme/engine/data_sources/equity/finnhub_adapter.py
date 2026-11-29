@@ -9,7 +9,7 @@ DATA PIPELINE:
 from __future__ import annotations
 
 import os
-from showme.secret_store import resolve_env
+from showme.secret_store import LiveVaultKey
 from datetime import datetime, timezone
 from typing import Any
 
@@ -51,7 +51,7 @@ def _epoch_seconds(dt: datetime) -> int:
     return int(_ensure_utc(dt).timestamp())
 
 
-class FinnhubAdapter(BaseDataSource):
+class FinnhubAdapter(LiveVaultKey, BaseDataSource):
     name = "finnhub"
     supported_kinds = (
         DataKind.QUOTE, DataKind.OHLCV, DataKind.REFDATA,
@@ -63,7 +63,6 @@ class FinnhubAdapter(BaseDataSource):
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:
         super().__init__(config)
-        self.api_key = resolve_env(self.api_key_env)
         self.base_url = (config or {}).get("base_url", "https://finnhub.io/api/v1")
         self._client: httpx.AsyncClient | None = None
 

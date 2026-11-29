@@ -3,7 +3,7 @@
 Provider chain (try in order, skip if no API key):
     Anthropic Haiku → Sonnet → Opus
     OpenAI    GPT-4o-mini → GPT-4o
-    Mistral   small      → large
+    Mistral   (docstring only: no client is implemented; never selected)
 
 Budget cap: per-day $X via env LLM_DAILY_BUDGET_USD.
 Logs every call to ``runtime/llm_calls.jsonl``.
@@ -123,8 +123,34 @@ class LLMRouter:
     def __init__(self) -> None:
         self.daily_budget = float(os.environ.get("LLM_DAILY_BUDGET_USD", "5"))
         self.spent_today = self._load_today_spend()
-        self.anthropic_key = os.environ.get("ANTHROPIC_API_KEY")
-        self.openai_key = os.environ.get("OPENAI_API_KEY")
+        self._anthropic_override: str | None = None
+        self._openai_override: str | None = None
+
+    # Keys resolve on every use: environment variable first, then the OS vault
+    # entry saved from Preferences (showme.secret_store). Assigning overrides.
+    @property
+    def anthropic_key(self) -> str | None:
+        if self._anthropic_override is not None:
+            return self._anthropic_override
+        from showme.secret_store import resolve_key
+
+        return resolve_key("anthropic")[0]
+
+    @anthropic_key.setter
+    def anthropic_key(self, value: str | None) -> None:
+        self._anthropic_override = value
+
+    @property
+    def openai_key(self) -> str | None:
+        if self._openai_override is not None:
+            return self._openai_override
+        from showme.secret_store import resolve_key
+
+        return resolve_key("openai")[0]
+
+    @openai_key.setter
+    def openai_key(self, value: str | None) -> None:
+        self._openai_override = value
 
     def _load_today_spend(self) -> float:
         """Sum today's per-call USD cost from the JSONL ledger.

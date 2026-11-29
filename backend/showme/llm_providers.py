@@ -158,7 +158,9 @@ async def test_connection(
         root = _OPENAI_BASE if provider == "openai" else _compat_base(base_url)
         url = f"{root}/chat/completions"
         headers = _bearer_headers(key)
-        body = {"model": model, "max_tokens": 1,
+        # api.openai.com takes max_completion_tokens (max_tokens is rejected by newer models).
+        token_key = "max_completion_tokens" if provider == "openai" else "max_tokens"
+        body = {"model": model, token_key: 1,
                 "messages": [{"role": "user", "content": "ping"}]}
     else:
         return {"ok": False, "latency_ms": None, "model": model, "error": "unknown_provider",
@@ -176,6 +178,17 @@ async def test_connection(
         return {"ok": False, "latency_ms": latency, "model": model, "error": "http_error",
                 "message": _http_error_text(resp, secrets)}
     return {"ok": True, "latency_ms": latency, "model": model, "error": None, "message": None}
+
+
+def _data_body_error(body: dict[str, Any]) -> str | None:
+    """Return the provider's own error text when a 200 body reports a failure."""
+    if "Error Message" in body or "error" in body:
+        return str(body.get("Error Message") or body.get("error"))
+    if str(body.get("Response", "")).lower() == "error":
+        return str(body.get("Message") or "error")
+    if str(body.get("status", "")) == "0" and str(body.get("message", "")).upper() == "NOTOK":
+        return str(body.get("result") or "NOTOK")
+    return None
 
 
 async def probe_data_key(provider_id: str, *, transport: httpx.AsyncBaseTransport | None = None) -> ProviderResult:
@@ -214,10 +227,14 @@ async def probe_data_key(provider_id: str, *, transport: httpx.AsyncBaseTranspor
         body = resp.json()
     except ValueError:
         body = None
-    if isinstance(body, dict) and ("Error Message" in body or "error" in body):
-        detail = _scrub(str(body.get("Error Message") or body.get("error")), secrets)
-        return {"ok": False, "latency_ms": latency, "error": "provider_error",
-                "message": detail}
+    # Some providers answer 200 with an error body for a bad key: Alpha Vantage
+    # ("Error Message"), CryptoCompare ("Response": "Error"), Etherscan
+    # ("status": "0", "message": "NOTOK", result = "Invalid API Key").
+    if isinstance(body, dict):
+        failure = _data_body_error(body)
+        if failure is not None:
+            return {"ok": False, "latency_ms": latency, "error": "provider_error",
+                    "message": _scrub(failure, secrets)}
     return {"ok": True, "latency_ms": latency, "error": None, "message": None}
 
 

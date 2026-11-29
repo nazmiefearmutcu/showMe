@@ -9,7 +9,7 @@ DATA PIPELINE:
 from __future__ import annotations
 
 import os
-from showme.secret_store import resolve_env
+from showme.secret_store import LiveVaultKey
 from typing import Any
 
 import httpx
@@ -20,7 +20,7 @@ from showme.engine.core.base_data_source import (
 from showme.engine.utils.throttle import throttle
 
 
-class EtherscanAdapter(BaseDataSource):
+class EtherscanAdapter(LiveVaultKey, BaseDataSource):
     name = "etherscan"
     supported_kinds = (DataKind.OTHER,)
     rate_limit_rps = 5.0
@@ -40,7 +40,6 @@ class EtherscanAdapter(BaseDataSource):
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:
         super().__init__(config)
-        self.api_key = resolve_env(self.api_key_env)
         self._client: httpx.AsyncClient | None = None
 
     async def _client_(self) -> httpx.AsyncClient:

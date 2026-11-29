@@ -176,7 +176,8 @@ export function LlmSection() {
       <CardBody>
         <p className="about-llm-desc">
           The chosen provider drives AI Chat, agents and the natural-language planner. Keys are read from the
-          environment first, then from the OS vault. Nothing here is sent until you save or press Test.
+          environment first, then from the OS vault. The model list is read from the provider when a key is set (a
+          list request, no completion). A completion is sent only when you press Test.
         </p>
 
         {loadError && (

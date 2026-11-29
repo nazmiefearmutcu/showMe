@@ -468,7 +468,8 @@ async def _openai_call(
             {"role": "user", "content": envelope["user"]},
         ],
         "temperature": temperature,
-        "max_tokens": max_tokens,
+        # api.openai.com rejects max_tokens for newer models; compatible servers keep it.
+        ("max_completion_tokens" if base_url == _OPENAI_URL else "max_tokens"): max_tokens,
     }
     if json_mode:
         body["response_format"] = {"type": "json_object"}

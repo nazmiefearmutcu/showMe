@@ -9,7 +9,7 @@ DATA PIPELINE:
 from __future__ import annotations
 
 import os
-from showme.secret_store import resolve_env
+from showme.secret_store import LiveVaultKey
 from typing import Any
 
 import httpx
@@ -22,7 +22,7 @@ from showme.engine.utils.throttle import throttle
 from showme.providers.base import get_redacted
 
 
-class AlphaVantageAdapter(BaseDataSource):
+class AlphaVantageAdapter(LiveVaultKey, BaseDataSource):
     name = "alphavantage"
     supported_kinds = (DataKind.QUOTE, DataKind.OHLCV, DataKind.FUNDAMENTALS)
     rate_limit_rps = 0.083
@@ -31,7 +31,6 @@ class AlphaVantageAdapter(BaseDataSource):
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:
         super().__init__(config)
-        self.api_key = resolve_env(self.api_key_env)
         self.base_url = (config or {}).get(
             "base_url", "https://www.alphavantage.co/query"
         )

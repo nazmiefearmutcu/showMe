@@ -270,10 +270,33 @@ def catalog_ids() -> list[str]:
     return [p.id for p in CATALOG]
 
 
+
+class LiveVaultKey:
+    """Mixin for data adapters: the key is read on every use (env first, then the OS vault).
+
+    A key saved in Preferences therefore applies to the next request without a
+    sidecar restart. Subclasses set ``api_key_env`` to the catalog env name.
+    Assigning ``api_key`` overrides the lookup (tests and explicit injection).
+    """
+
+    _api_key_override: str | None = None
+
+    @property
+    def api_key(self) -> str:
+        if self._api_key_override is not None:
+            return self._api_key_override
+        return resolve_env(getattr(self, "api_key_env", None) or "")
+
+    @api_key.setter
+    def api_key(self, value: str | None) -> None:
+        self._api_key_override = value
+
+
 __all__ = [
     "CATALOG",
     "ProviderSpec",
     "SecretStoreError",
+    "LiveVaultKey",
     "catalog_ids",
     "delete_key",
     "key_status",

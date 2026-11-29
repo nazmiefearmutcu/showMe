@@ -8,7 +8,7 @@ DATA PIPELINE:
 from __future__ import annotations
 
 import os
-from showme.secret_store import resolve_env
+from showme.secret_store import LiveVaultKey
 from typing import Any
 
 import httpx
@@ -20,7 +20,7 @@ from showme.engine.core.base_data_source import (
 )
 
 
-class EIAAdapter(BaseDataSource):
+class EIAAdapter(LiveVaultKey, BaseDataSource):
     name = "eia"
     supported_kinds = (DataKind.ECON_SERIES, DataKind.QUOTE)
     rate_limit_rps = 1.0
@@ -29,7 +29,6 @@ class EIAAdapter(BaseDataSource):
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:
         super().__init__(config)
-        self.api_key = resolve_env(self.api_key_env)
         self.base_url = (config or {}).get("base_url", "https://api.eia.gov/v2")
         self._client: httpx.AsyncClient | None = None
 
