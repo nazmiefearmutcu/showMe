@@ -271,13 +271,46 @@ export function FILESPane(_props: FunctionPaneProps) {
 
   async function deleteNames(names: string[]) {
     setConfirmDeleteNames(null);
-    const result = await call({ action: "delete", names });
-    if (result !== "failed") {
+    setBusy(true);
+    try {
+      const result = await runFunction<{
+        status?: string;
+        reason?: string;
+        deleted?: string[];
+        failed?: { name: string; reason: string }[];
+      }>("FILES", { params: { action: "delete", names }, timeoutMs: 30_000 });
+      const data = result.data;
+      if (!data || data.status === "input_error" || data.status === "write_error") {
+        toast.error(data?.reason ?? "The files were not moved to the trash.");
+        return;
+      }
+      // Report what actually moved: the backend can move some names and refuse others.
+      const deleted = data.deleted ?? [];
+      const failed = data.failed ?? [];
       setChecked(new Set());
-      if (previewName && names.includes(previewName)) setPreviewName(null);
-      toast.success(
-        `Moved ${names.length} ${names.length === 1 ? "file" : "files"} to the trash`,
+      if (previewName && deleted.includes(previewName)) setPreviewName(null);
+      list.refetch();
+      if (deleted.length === 0) {
+        toast.error(
+          failed[0]
+            ? `No file was moved: ${failed[0].name} ${failed[0].reason}.`
+            : "No file was moved to the trash.",
+        );
+      } else if (failed.length > 0) {
+        toast.warn(
+          `Moved ${deleted.length} to the trash; ${failed.length} could not be moved (${failed[0]!.name}: ${failed[0]!.reason}).`,
+        );
+      } else {
+        toast.success(
+          `Moved ${deleted.length} ${deleted.length === 1 ? "file" : "files"} to the trash`,
+        );
+      }
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "The files were not moved to the trash.",
       );
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -301,6 +334,10 @@ export function FILESPane(_props: FunctionPaneProps) {
       event.preventDefault();
       setRenaming(selectedRows[0]!.name);
       setRenameValue(selectedRows[0]!.name);
+    } else if (event.key === "Enter" && selectedRows.length === 1) {
+      event.preventDefault();
+      setPreviewName(selectedRows[0]!.name);
+      setRenaming(null);
     } else if (event.key === "Delete" && selectedRows.length > 0) {
       event.preventDefault();
       setConfirmDeleteNames(selectedRows.map((r) => r.name));
@@ -675,10 +712,13 @@ export function FILESPane(_props: FunctionPaneProps) {
               <div style={MUTED}>
                 Select a file to preview it. Previews show the first 65,536 characters.
               </div>
-            ) : preview.state === "error" ? (
+            ) : preview.state === "error" || (previewData && !previewData.row) ? (
               <Empty
                 title="Preview unavailable"
-                body="The file could not be read. It may have been moved."
+                body={
+                  previewData?.reason ??
+                  "The file could not be read. It may have been moved."
+                }
               />
             ) : previewData?.row ? (
               <>
@@ -750,7 +790,14 @@ export function FILESPane(_props: FunctionPaneProps) {
                       setSaveName(`copy-of-${previewData.row!.name}`);
                       setSaveContent(previewData.text ?? "");
                     }}
-                    disabled={previewData.binary || previewData.empty}
+                    disabled={
+                      previewData.binary || previewData.empty || previewData.truncated
+                    }
+                    title={
+                      previewData.truncated
+                        ? "Copies are not made from a capped preview"
+                        : undefined
+                    }
                   >
                     Save a copy
                   </button>

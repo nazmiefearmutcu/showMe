@@ -199,3 +199,78 @@ describe("NOTE pane", () => {
     expect(screen.getByText(/as of 14:03:22 UTC/)).toBeInTheDocument();
   });
 });
+
+const MSFT: NoteRow = {
+  ...AAPL,
+  id: "n2",
+  title: "MSFT notes",
+  body: "Cloud growth",
+  category: "Equities",
+  tags: [],
+  symbols: [],
+  body_mentions: [],
+  preview: "Cloud growth",
+  updated_at: "2026-11-03T09:00:00+00:00",
+};
+
+describe("NOTE pane review fixes", () => {
+  it("says the notes file cannot be read instead of showing an empty notebook", () => {
+    mockList({ ...listPayload([]), status: "unreadable" });
+    render(<NOTEPane code="NOTE" />);
+    expect(screen.getByText("Notes file cannot be read")).toBeInTheDocument();
+    expect(screen.queryByText("No notes yet")).toBeNull();
+  });
+
+  it("never writes a late save result into the note now on screen", async () => {
+    mockList(listPayload([AAPL, MSFT]));
+    let resolveSave: (value: unknown) => void = () => undefined;
+    vi.mocked(runFunction).mockImplementation(
+      () => new Promise((resolve) => (resolveSave = resolve)) as never,
+    );
+    vi.mocked(confirmAction).mockResolvedValue(true);
+    render(<NOTEPane code="NOTE" />);
+    fireEvent.click(screen.getByText("AAPL thesis"));
+    fireEvent.change(await screen.findByLabelText("Note title"), {
+      target: { value: "AAPL edited" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(runFunction).toHaveBeenCalled());
+    fireEvent.click(screen.getByText("MSFT notes"));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Note title")).toHaveValue("MSFT notes"),
+    );
+    resolveSave({
+      data: { status: "saved", created: false, note: { ...AAPL, title: "AAPL edited" } },
+    });
+    await waitFor(() =>
+      expect(screen.getByLabelText("Note title")).toHaveValue("MSFT notes"),
+    );
+    expect(screen.queryByText("Unsaved changes")).toBeNull();
+    expect(screen.getByLabelText("Note body")).toHaveValue("Cloud growth");
+  });
+
+  it("keeps Unarchive available for a note archived from the Active view", async () => {
+    mockList(listPayload([AAPL]));
+    vi.mocked(runFunction).mockResolvedValue({
+      data: { status: "flagged", note: { ...AAPL, archived: true } },
+    } as never);
+    const { rerender } = render(<NOTEPane code="NOTE" />);
+    fireEvent.click(screen.getByText("AAPL thesis"));
+    await screen.findByLabelText("Note title");
+    fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Note archived"));
+    mockList(listPayload([]));
+    rerender(<NOTEPane code="NOTE" />);
+    expect(await screen.findByRole("button", { name: "Unarchive" })).toBeEnabled();
+  });
+
+  it("disables Export while the open note has unsaved edits", async () => {
+    mockList(listPayload([AAPL]));
+    render(<NOTEPane code="NOTE" />);
+    fireEvent.click(screen.getByText("AAPL thesis"));
+    fireEvent.change(await screen.findByLabelText("Note title"), {
+      target: { value: "changed" },
+    });
+    expect(screen.getByRole("button", { name: "Export .md" })).toBeDisabled();
+  });
+});

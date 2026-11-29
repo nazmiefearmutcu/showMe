@@ -249,3 +249,35 @@ def test_write_managed_file_rejects_unknown_source(home: Path) -> None:
 def test_write_managed_file_rejects_oversize(home: Path) -> None:
     with pytest.raises(ValueError, match="larger than"):
         write_managed_file("big.bin", b"\x00" * (20 * 1024 * 1024 + 1), source="UPLOAD")
+
+
+@pytest.mark.asyncio
+async def test_oversize_base64_is_refused_before_decoding(home: Path) -> None:
+    """The 20 MB cap applies to the encoded text too, so a huge payload is never decoded."""
+    from showme.engine.functions.misc.files import MAX_WRITE_BYTES
+
+    huge = "A" * ((MAX_WRITE_BYTES * 4) // 3 + 1024)
+    out = await _run(action="upload", name="big.bin", content=huge, encoding="base64")
+    assert out.data["status"] == "input_error"
+    assert "MB limit" in out.data["reason"]
+    assert not any(managed_root().iterdir())
+
+
+@pytest.mark.asyncio
+async def test_rename_is_rolled_back_when_the_index_cannot_be_written(home: Path, monkeypatch) -> None:
+    """If the index write fails after the rename, the file must return to its old name."""
+    import showme.engine.functions.misc.files as files_mod
+
+    await _run(action="upload", name="a.txt", content="x")
+    real_write = files_mod._write_json
+
+    def failing_write(path, value):  # noqa: ANN001
+        if path == files_mod._index_file():
+            raise OSError("disk full")
+        real_write(path, value)
+
+    monkeypatch.setattr(files_mod, "_write_json", failing_write)
+    out = await _run(action="rename", name="a.txt", new_name="b.txt")
+    assert out.data["status"] == "write_error"
+    assert (managed_root() / "a.txt").is_file()
+    assert not (managed_root() / "b.txt").exists()

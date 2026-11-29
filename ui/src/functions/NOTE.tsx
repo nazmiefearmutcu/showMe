@@ -132,7 +132,11 @@ export function NOTEPane(_props: FunctionPaneProps) {
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<string | null>(null);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [current, setCurrent] = useState<NoteRow | null>(null);
   const savingRef = useRef(false);
+  // Bumped whenever the editor moves to another note, so a save that finishes late
+  // cannot write its result into the note that is on screen now.
+  const sessionRef = useRef(0);
 
   const listParams = useMemo(
     () => ({ action: "list", view, category, q: debouncedQuery, sort }),
@@ -141,9 +145,13 @@ export function NOTEPane(_props: FunctionPaneProps) {
   const list = useFunction<NoteListPayload>({ code: "NOTE", params: listParams });
   const payload = list.data?.data;
   const rows = useMemo(() => payload?.rows ?? [], [payload]);
+  // The open note stays selected when a flag change moves it out of the current view
+  // (for example archiving it from Active), so its Unarchive control stays usable.
   const selected = useMemo(
-    () => rows.find((n) => n.id === selectedId) ?? null,
-    [rows, selectedId],
+    () =>
+      rows.find((n) => n.id === selectedId) ??
+      (current && current.id === selectedId ? current : null),
+    [rows, selectedId, current],
   );
   const dirty = isDraftDirty(draft, baseline);
   const totals = payload?.totals ?? { total: 0, active: 0, favourites: 0, archived: 0 };
@@ -151,6 +159,7 @@ export function NOTEPane(_props: FunctionPaneProps) {
   async function saveDraft(target: NoteDraft): Promise<NoteRow | null> {
     if (savingRef.current) return null;
     savingRef.current = true;
+    const session = sessionRef.current;
     setSaving(true);
     try {
       const result = await runFunction<NoteSavePayload>("NOTE", {
@@ -161,6 +170,13 @@ export function NOTEPane(_props: FunctionPaneProps) {
       if (!data || data.status !== "saved" || !data.note) {
         toast.error(data?.reason ?? "The note could not be saved.");
         return null;
+      }
+      setCurrent(data.note);
+      if (session !== sessionRef.current) {
+        // The editor moved to another note while this save was in flight. Keep the list
+        // fresh, but leave the editor, its draft and its baseline alone.
+        list.refetch();
+        return data.note;
       }
       const next = draftFromNote(data.note);
       // Keep edits typed while the save was in flight. When nothing changed, adopt the
@@ -187,14 +203,16 @@ export function NOTEPane(_props: FunctionPaneProps) {
     saveRef.current = saveDraft;
   });
 
-  // Autosave: a dirty draft with a title saves once typing has paused.
+  // Autosave: a dirty draft with a title saves once typing has paused. `saving` is a
+  // dependency so edits made while a save was in flight are scheduled when it ends.
   useEffect(() => {
+    if (saving) return;
     if (!canAutosave(draft, isDraftDirty(draft, baseline))) return;
     const t = window.setTimeout(() => {
       void saveRef.current(draft);
     }, NOTE_AUTOSAVE_MS);
     return () => window.clearTimeout(t);
-  }, [draft, baseline]);
+  }, [draft, baseline, saving]);
 
   async function discardGuard(): Promise<boolean> {
     if (!isDraftDirty(draft, baseline)) return true;
@@ -209,7 +227,9 @@ export function NOTEPane(_props: FunctionPaneProps) {
   async function selectNote(note: NoteRow): Promise<void> {
     if (note.id === selectedId) return;
     if (!(await discardGuard())) return;
+    sessionRef.current += 1;
     setSelectedId(note.id);
+    setCurrent(note);
     const next = draftFromNote(note);
     setDraft(next);
     setBaseline(next);
@@ -218,8 +238,10 @@ export function NOTEPane(_props: FunctionPaneProps) {
 
   async function newNote(): Promise<void> {
     if (!(await discardGuard())) return;
+    sessionRef.current += 1;
     const next = emptyDraft(category === "all" ? undefined : category);
     setSelectedId(null);
+    setCurrent(null);
     setDraft(next);
     setBaseline(next);
     setSavedAt(null);
@@ -239,28 +261,30 @@ export function NOTEPane(_props: FunctionPaneProps) {
   async function runAction(
     params: Record<string, unknown>,
     success: string,
-  ): Promise<boolean> {
+  ): Promise<{ ok: boolean; note?: NoteRow }> {
     try {
-      const result = await runFunction<{ status?: string; reason?: string }>("NOTE", {
-        params,
-      });
+      const result = await runFunction<{
+        status?: string;
+        reason?: string;
+        note?: NoteRow;
+      }>("NOTE", { params });
       if (result.data?.status === "input_error" || result.data?.status === "write_error") {
         toast.error(result.data.reason ?? "The change was not saved.");
-        return false;
+        return { ok: false };
       }
       toast.success(success);
       list.refetch();
-      return true;
+      return { ok: true, note: result.data?.note };
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "The change was not saved.");
-      return false;
+      return { ok: false };
     }
   }
 
   async function toggleFlag(flag: "favourite" | "archived"): Promise<void> {
     if (!selected) return;
     const next = !selected[flag];
-    await runAction(
+    const { ok, note } = await runAction(
       { action: "flag", id: selected.id, [flag]: next },
       flag === "favourite"
         ? next
@@ -270,6 +294,7 @@ export function NOTEPane(_props: FunctionPaneProps) {
           ? "Note archived"
           : "Note restored",
     );
+    if (ok && note) setCurrent(note);
   }
 
   async function exportSelected(): Promise<void> {
@@ -295,9 +320,11 @@ export function NOTEPane(_props: FunctionPaneProps) {
   async function deleteSelected(): Promise<void> {
     setConfirmDeleteOpen(false);
     if (!selected) return;
-    const ok = await runAction({ action: "delete", id: selected.id }, "Note deleted");
+    const { ok } = await runAction({ action: "delete", id: selected.id }, "Note deleted");
     if (ok) {
+      sessionRef.current += 1;
       setSelectedId(null);
+      setCurrent(null);
       const next = emptyDraft();
       setDraft(next);
       setBaseline(next);
@@ -463,7 +490,17 @@ export function NOTEPane(_props: FunctionPaneProps) {
               />
             </div>
             <div style={{ minHeight: 0, overflow: "auto" }}>
-              {list.state === "ok" && rows.length === 0 ? (
+              {list.state === "error" ? (
+                <Empty
+                  title="Notes unavailable"
+                  body="The notes could not be loaded. Nothing has been changed."
+                />
+              ) : payload?.status === "unreadable" ? (
+                <Empty
+                  title="Notes file cannot be read"
+                  body="Changes are refused until the notes file is readable again. Review it in the app data folder."
+                />
+              ) : list.state === "ok" && rows.length === 0 ? (
                 <Empty
                   title={totals.total === 0 ? "No notes yet" : "No notes match this view"}
                   body={
@@ -627,7 +664,8 @@ export function NOTEPane(_props: FunctionPaneProps) {
                 <button
                   type="button"
                   onClick={() => void exportSelected()}
-                  disabled={!selected}
+                  disabled={!selected || dirty}
+                  title={dirty ? "Wait for the note to save, then export" : undefined}
                   style={CHIP_BUTTON}
                 >
                   Export .md

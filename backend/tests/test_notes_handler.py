@@ -217,3 +217,14 @@ def test_body_mentions_strips_trailing_punctuation_and_dedupes() -> None:
 def test_body_mentions_ignores_money_amounts_and_words_with_a_dollar_inside() -> None:
     assert body_mentions("price 100$ and x$y and $ alone") == []
     assert json.dumps(body_mentions("")) == "[]"
+
+
+@pytest.mark.asyncio
+async def test_unreadable_store_reports_unreadable_status_not_empty(home: Path) -> None:
+    """An unreadable notes file must not look like an empty notebook ("No notes yet")."""
+    store = _store(home)
+    store.parent.mkdir(parents=True, exist_ok=True)
+    store.write_text("{broken", encoding="utf-8")
+    out = await _run(action="list")
+    assert out.data["status"] == "unreadable"
+    assert out.data["totals"]["total"] == 0

@@ -320,7 +320,8 @@ class NOTEFunction(BaseFunction):
             code=self.code,
             instrument=None,
             data={
-                "status": "ok" if notes else "empty",
+                # An unreadable store is not an empty one: say so instead of "No notes yet".
+                "status": "unreadable" if load_warning else ("ok" if notes else "empty"),
                 "rows": rows,
                 "count": len(rows),
                 "totals": {

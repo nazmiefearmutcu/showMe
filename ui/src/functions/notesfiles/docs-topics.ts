@@ -89,7 +89,7 @@ A note has a title, a Markdown body, a category, a priority, an optional sentime
 
 - Type $AAPL in the body, or list AAPL in the tickers field. Either one links the note to that symbol.
 - Click a ticker chip to open its Description (DES) page for that symbol.
-- Changes save automatically a few seconds after you stop typing. The header shows the last saved time in UTC.
+- Changes save automatically a few seconds after you stop typing. The editor shows the last saved time in UTC.
 - Favourite a note to pin it to the Favourites view. Archive a note to hide it from the Active view without deleting it.
 - Export writes the note as a Markdown file into the managed file store, where the File Manager lists it.
 

@@ -419,6 +419,9 @@ class FILESFunction(BaseFunction):
             raise ValueError("content must be text")
         encoding = str(params.get("encoding") or "text").strip().lower()
         if encoding == "base64":
+            # Refuse oversize payloads before decoding them: base64 is 4 chars per 3 bytes.
+            if len(content) > (MAX_WRITE_BYTES * 4) // 3 + 4:
+                raise ValueError(f"file is larger than the {MAX_WRITE_BYTES // (1024 * 1024)} MB limit")
             try:
                 data = base64.b64decode(content, validate=True)
             except (binascii.Error, ValueError) as exc:
@@ -468,7 +471,12 @@ class FILESFunction(BaseFunction):
             os.replace(src, root / new)
             if old in index:
                 index[new] = index.pop(old)
-                _write_json(_index_file(), index)
+                try:
+                    _write_json(_index_file(), index)
+                except OSError:
+                    # Put the file back so the index (which still names it `old`) stays true.
+                    os.replace(root / new, src)
+                    raise
             row = _row(root / new, index)
         return FunctionResult(
             code=self.code,

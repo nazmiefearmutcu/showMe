@@ -235,3 +235,89 @@ describe("FILES pane", () => {
     );
   });
 });
+
+describe("FILES pane review fixes", () => {
+  it("does not report a delete as successful when the backend moved nothing", async () => {
+    wire();
+    vi.mocked(runFunction).mockResolvedValue({
+      data: {
+        status: "nothing_deleted",
+        deleted: [],
+        failed: [{ name: "legacy.csv", reason: "not found in the managed store" }],
+      },
+    } as never);
+    render(<FILESPane code="FILES" />);
+    fireEvent.click(screen.getByLabelText("Select legacy.csv"));
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash (Del)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/No file was moved/)),
+    );
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it("warns about the names that could not be moved when only some were", async () => {
+    wire();
+    vi.mocked(runFunction).mockResolvedValue({
+      data: {
+        status: "deleted",
+        deleted: ["aapl-thesis.md"],
+        failed: [{ name: "legacy.csv", reason: "not found in the managed store" }],
+      },
+    } as never);
+    render(<FILESPane code="FILES" />);
+    fireEvent.click(screen.getByLabelText("Select aapl-thesis.md"));
+    fireEvent.click(screen.getByLabelText("Select legacy.csv"));
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash (Del)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    await waitFor(() =>
+      expect(toast.warn).toHaveBeenCalledWith(expect.stringMatching(/could not be moved/)),
+    );
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it("shows the reason instead of loading forever when the previewed file is gone", async () => {
+    wire({
+      preview: {
+        status: "input_error",
+        reason: "aapl-thesis.md is not in the managed store (it may have been moved).",
+        rows: [],
+        binary: false,
+        empty: false,
+        truncated: false,
+        text: null,
+        total_bytes: 0,
+        notice: null,
+      },
+    });
+    render(<FILESPane code="FILES" />);
+    fireEvent.click(screen.getByText("aapl-thesis.md"));
+    expect(await screen.findByText("Preview unavailable")).toBeInTheDocument();
+    expect(screen.getByText(/may have been moved/)).toBeInTheDocument();
+    expect(screen.queryByText("Loading preview…")).toBeNull();
+  });
+
+  it("does not offer Save a copy for a capped preview, which would drop the rest of the file", async () => {
+    wire({
+      preview: previewPayload({
+        truncated: true,
+        notice: "Showing the first 65,536 characters of a file that is 200,000 bytes.",
+      }),
+    });
+    render(<FILESPane code="FILES" />);
+    fireEvent.click(screen.getByText("aapl-thesis.md"));
+    const copy = await screen.findByRole("button", { name: "Save a copy" });
+    expect(copy).toBeDisabled();
+  });
+
+  it("opens the preview of the selected row when Enter is pressed", async () => {
+    wire({ preview: previewPayload() });
+    render(<FILESPane code="FILES" />);
+    fireEvent.click(screen.getByLabelText("Select aapl-thesis.md"));
+    fireEvent.keyDown(screen.getByRole("table", { name: "Managed files" }), {
+      key: "Enter",
+    });
+    const aside = screen.getByLabelText("File preview");
+    expect(await within(aside).findByText(/source NOTE/)).toBeInTheDocument();
+  });
+});
