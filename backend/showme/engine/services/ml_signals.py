@@ -65,12 +65,14 @@ _DEFAULT_HP: dict[str, dict[str, Any]] = {
     "gbm": {},
 }
 # Tuning grids for the members that have a regularisation or neighbourhood knob.
-# Trees are not tuned here; the report says so per candidate.
+# Tree members are tuned on their depth or leaf-size knob; the report says so per candidate.
 ML_TUNE_GRIDS: dict[str, dict[str, list[float]]] = {
     "logistic": {"l2": [0.01, 0.1, 1.0, 10.0]},
     "ridge": {"alpha": [0.1, 1.0, 10.0, 100.0]},
     "lasso": {"alpha": [0.001, 0.01, 0.1]},
     "knn": {"k": [5, 15, 30, 60]},
+    "random_forest": {"min_samples_leaf": [5, 20, 50]},
+    "gbm": {"max_depth": [3, 5]},
 }
 _BACKEND_NAMES = {
     "logistic": "logistic_numpy",
@@ -341,7 +343,8 @@ def _fit_random_forest(Xtr, ytr, names, hp, preferred=None) -> _Fit:
     except Exception as exc:
         raise _Unavailable("scikit-learn is not installed") from exc
     _require_two_classes(ytr)
-    m = RandomForestClassifier(n_estimators=200, min_samples_leaf=5, random_state=RANDOM_SEED, n_jobs=1)
+    leaf = int(hp.get("min_samples_leaf", 5))
+    m = RandomForestClassifier(n_estimators=200, min_samples_leaf=leaf, random_state=RANDOM_SEED, n_jobs=1)
     m.fit(Xtr, ytr.astype(int))
 
     def proba(X: np.ndarray) -> np.ndarray:
@@ -376,7 +379,7 @@ def _fit_gbm_backend(backend: str, Xtr, ytr, names, hp) -> _Fit:
         imp = m.feature_importances_
     else:
         from sklearn.ensemble import GradientBoostingClassifier  # type: ignore
-        m = GradientBoostingClassifier(n_estimators=200, max_depth=3, learning_rate=0.05)
+        m = GradientBoostingClassifier(n_estimators=200, max_depth=int(hp.get("max_depth", 3)), learning_rate=0.05)
         m.fit(Xtr, ytr.astype(int))
         imp = m.feature_importances_
 

@@ -254,3 +254,43 @@ def test_latest_prediction_is_consistent_with_latest_probability(no_tree_package
 
 def test_too_few_rows_is_an_error() -> None:
     assert "error" in fit_predict(make_features(_walk(n=120), horizon=1))
+
+
+def test_random_forest_is_tuned_on_leaf_size_through_its_fitter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fake scikit-learn forest records the leaf size each fit receives, so the test
+    proves the tuned value reaches the tree, not only the report."""
+    import types
+
+    leaves: list[int] = []
+
+    class FakeForest:
+        def __init__(self, n_estimators, min_samples_leaf, random_state, n_jobs):
+            self.min_samples_leaf = min_samples_leaf
+
+        def fit(self, X, y):
+            leaves.append(self.min_samples_leaf)
+            self.classes_ = np.array([0, 1])
+            self.feature_importances_ = np.full(X.shape[1], 1.0 / X.shape[1])
+            self._p = float(np.mean(y))
+            return self
+
+        def predict_proba(self, X):
+            p = np.full(len(X), self._p)
+            return np.column_stack([1.0 - p, p])
+
+    ensemble = types.ModuleType("sklearn.ensemble")
+    ensemble.RandomForestClassifier = FakeForest
+    root = types.ModuleType("sklearn")
+    monkeypatch.setitem(sys.modules, "sklearn", root)
+    monkeypatch.setitem(sys.modules, "sklearn.ensemble", ensemble)
+    for name in ("lightgbm", "xgboost"):
+        monkeypatch.setitem(sys.modules, name, None)
+
+    report = fit_predict(_features(), model_family="random_forest", tune=True, search_mode="grid")
+    row = next(r for r in report["candidates"] if r["model"] == "random_forest")
+    assert row["status"] == "ok"
+    assert row["tuned"] is True
+    assert row["tuning_trials"] == 3
+    assert row["params"]["min_samples_leaf"] in {5, 20, 50}
+    # The last fit is the final walk-forward model; it must carry the tuned leaf size.
+    assert leaves[-1] == int(row["params"]["min_samples_leaf"])
