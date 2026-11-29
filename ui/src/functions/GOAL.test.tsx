@@ -202,4 +202,34 @@ describe("GOALPane", () => {
     expect(field.value).toBe("35");
     expect(mockFn.calls[mockFn.calls.length - 1].current_age).toBe(35);
   });
+
+  it("shows rates as percentages and sends the typed percentage as a fraction", () => {
+    setFn("ok", report());
+    render(<GOALPane code="GOAL" />);
+    const field = screen.getByLabelText("Expected return (%)") as HTMLInputElement;
+    expect(field.value).toBe("6");
+    fireEvent.change(field, { target: { value: "7.5" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(mockFn.calls[mockFn.calls.length - 1].expected_return).toBeCloseTo(0.075, 12);
+  });
+
+  it("exposes contribution growth and the simulation controls", () => {
+    setFn("ok", report());
+    render(<GOALPane code="GOAL" />);
+    const growth = screen.getByLabelText("Contribution growth (%)") as HTMLInputElement;
+    expect(growth.value).toBe("2");
+    fireEvent.change(growth, { target: { value: "3" } });
+    fireEvent.keyDown(growth, { key: "Enter" });
+    expect(mockFn.calls[mockFn.calls.length - 1].contribution_growth).toBeCloseTo(0.03, 12);
+
+    const trials = screen.getByLabelText("Simulation trials") as HTMLInputElement;
+    fireEvent.change(trials, { target: { value: "500" } });
+    fireEvent.keyDown(trials, { key: "Enter" });
+    expect(mockFn.calls[mockFn.calls.length - 1].mc_trials).toBe(500);
+
+    const seed = screen.getByLabelText("Random seed") as HTMLInputElement;
+    fireEvent.change(seed, { target: { value: "7" } });
+    fireEvent.keyDown(seed, { key: "Enter" });
+    expect(mockFn.calls[mockFn.calls.length - 1].mc_seed).toBe(7);
+  });
 });

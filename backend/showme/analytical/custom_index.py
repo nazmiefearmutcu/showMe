@@ -153,6 +153,36 @@ def _is_positive(value: float | None) -> bool:
         return False
 
 
+def naive_day_index(index: Any) -> pd.DatetimeIndex:
+    """Calendar dates (midnight, no timezone) from a provider index.
+
+    A timezone-aware index keeps its local wall-clock date (converting to UTC could move
+    an Asian session's date back one day).
+    """
+    idx = pd.DatetimeIndex(pd.to_datetime(index, errors="coerce"))
+    if idx.tz is not None:
+        idx = idx.tz_localize(None)
+    return idx.normalize()
+
+
+def split_adjust_closes(close: pd.Series, splits: pd.Series | None) -> pd.Series:
+    """Back-adjust closes for stock splits so a price series is continuous across split dates.
+
+    ``splits`` holds the split ratio on the day it takes effect (0 or NaN on other days,
+    as yfinance reports it). A close before a split is divided by the product of the
+    ratios of every later split; the split day itself is already post-split and is not
+    adjusted. Dividends are not handled here (the index is a price return).
+    """
+    if splits is None or close.empty:
+        return close
+    ratios = pd.to_numeric(splits.reindex(close.index), errors="coerce").fillna(0.0)
+    ratios = ratios.where(ratios > 0, 1.0).astype(float)
+    # cum[t] = product of ratios on days >= t; the factor for day t is cum[t+1] (days strictly after t).
+    cum = ratios[::-1].cumprod()[::-1]
+    after = cum.shift(-1).fillna(1.0)
+    return close / after
+
+
 def _normalise(raw: Mapping[str, float | None]) -> dict[str, float] | None:
     vals = {k: float(v) for k, v in raw.items() if v is not None and np.isfinite(v) and v > 0}
     total = sum(vals.values())
@@ -364,7 +394,8 @@ def build_index(
     for day in clean.index:
         if day in rebal_set:
             if shares is not None:
-                value = float(level.loc[:day].dropna().iloc[-1])
+                # Mark the holdings to today's close before trading, so the day's return is kept.
+                value = float(np.dot(shares, clean.loc[day].to_numpy(dtype=float)))
             res = target_weights(
                 method,
                 clean,
@@ -409,7 +440,10 @@ def build_index(
 
     level = level.dropna()
     if level.empty:
-        return IndexBuild("insufficient_history", "no rebalance date with complete closes",
+        waiting = [r["reason"] for r in rebal_log if r.get("status") == "waiting_for_history" and r.get("reason")]
+        reason = (f"not enough history to weight the index yet: {waiting[-1]}" if waiting
+                  else "no rebalance date with complete closes")
+        return IndexBuild("insufficient_history", reason,
                           empty, pd.DataFrame(), rebal_log, dropped, {}, method)
     # Rebase so the first valued day equals ``base``.
     level = level / float(level.iloc[0]) * base
@@ -468,7 +502,9 @@ __all__ = [
     "cap_weights",
     "index_metrics",
     "min_variance_weights",
+    "naive_day_index",
     "rebalance_dates",
     "risk_parity_weights",
+    "split_adjust_closes",
     "target_weights",
 ]

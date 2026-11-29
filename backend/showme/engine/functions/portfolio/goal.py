@@ -20,6 +20,7 @@ from typing import Any
 
 import pandas as pd
 
+from showme.analytical import custom_index as ci
 from showme.analytical import goal_planning as gp
 from showme.engine.core.base_data_source import DataKind, DataRequest
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
@@ -34,8 +35,9 @@ HISTORY_YEARS = 10
 _METHODOLOGY = (
     "GOAL projects savings with monthly compounding at the annual return you set (or the proxy's history). "
     "Withdrawals are a fixed share of the retirement balance in year one and indexed to inflation after that. "
-    "The Monte Carlo draws lognormal annual returns with the given mean and volatility from a seeded generator; "
-    "it is a labelled simulation of assumptions, not a forecast or advice. Real values are deflated by inflation."
+    "The Monte Carlo draws lognormal annual returns whose median equals the given compound return, with the given "
+    "volatility, from a seeded generator; it is a labelled simulation of assumptions, not a forecast or advice. "
+    "Real values are deflated by inflation."
 )
 
 
@@ -54,12 +56,18 @@ def _num(params: dict[str, Any], key: str, default: float, lo: float, hi: float)
     return value, None
 
 
-def _calendar_returns(close: pd.Series) -> list[float]:
-    """Year-end to year-end simple returns from daily closes."""
+def _calendar_returns(close: pd.Series, current_year: int | None = None) -> list[float]:
+    """Year-end to year-end simple returns from daily closes.
+
+    The current calendar year is still open, so its last close is not a year-end
+    and is excluded; only complete calendar years enter the history.
+    """
     if close.empty:
         return []
-    year_end = close.groupby(close.index.year).last()
-    vals = year_end.astype(float).tolist()
+    year_end = close.groupby(close.index.year).last().astype(float)
+    if current_year is not None:
+        year_end = year_end[year_end.index < current_year]
+    vals = year_end.tolist()
     return [b / a - 1.0 for a, b in zip(vals[:-1], vals[1:]) if a > 0]
 
 
@@ -219,18 +227,15 @@ class GOALFunction(BaseFunction):
             return None, f"{type(exc).__name__}: {exc}".strip()
         if frame is None or frame.empty or "close" not in frame.columns:
             return None, f"no daily closes for {proxy}"
-        close = frame["close"].astype(float)
-        idx = pd.to_datetime(close.index, errors="coerce")
-        try:
-            idx = idx.tz_convert(None)  # type: ignore[union-attr]
-        except (AttributeError, TypeError):
-            try:
-                idx = idx.tz_localize(None)  # type: ignore[union-attr]
-            except (AttributeError, TypeError):
-                pass
-        close.index = pd.DatetimeIndex(idx)
+        days = ci.naive_day_index(frame.index)
+        close = pd.Series(frame["close"].astype(float).to_numpy(), index=days)
+        if "splits" in frame.columns:
+            # Unadjusted closes: a split inside the window must not read as a fall.
+            splits = pd.Series(pd.to_numeric(frame["splits"], errors="coerce").to_numpy(), index=days)
+            close = ci.split_adjust_closes(close, splits.groupby(level=0).max())
         close = close[~close.index.isna()].sort_index()
-        return gp.historical_assumptions(_calendar_returns(close)), None
+        current_year = datetime.now(timezone.utc).year
+        return gp.historical_assumptions(_calendar_returns(close, current_year)), None
 
 
 __all__ = ["GOALFunction"]

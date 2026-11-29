@@ -164,17 +164,24 @@ def monte_carlo(
 ) -> dict[str, Any]:
     """Seeded lognormal simulation. Returns percentile fans and the success probability.
 
-    Annual returns are drawn as exp(N(ln(1+mean) - sigma^2/2, sigma)) - 1 so that
-    the arithmetic mean is ``mean_return``. The same seed always gives the same output.
+    ``mean_return`` is the compound annual return: annual growth factors are drawn as
+    exp(N(ln(1+mean_return), sigma)), so the median path grows at exactly ``mean_return``
+    (the same convention as the deterministic path) and zero volatility reproduces it.
+    The arithmetic mean of the simulated returns is then (1+mean)*exp(sigma^2/2) - 1.
+    Contributions are monthly, as in the deterministic path: a year's contribution
+    stream is compounded month by month at the simulated year's rate. The same seed
+    always gives the same output.
     """
     if trials < 1:
         raise PlanInputError("trials must be at least 1")
     if volatility < 0:
         raise PlanInputError("volatility must be zero or more")
+    if mean_return <= -1.0:
+        raise PlanInputError("mean return must be greater than -100%")
     total = years_to_retire + years_in_retirement
     rng = np.random.default_rng(seed)
     sigma = float(volatility)
-    mu_log = math.log1p(mean_return) - 0.5 * sigma * sigma
+    mu_log = math.log1p(mean_return)
     shocks = rng.normal(mu_log, sigma, size=(trials, total))
     rets = np.exp(shocks) - 1.0
 
@@ -184,8 +191,13 @@ def monte_carlo(
     draw_nominal = np.zeros(trials)
     for t in range(total):
         if t < years_to_retire:
-            monthly_growth = annual_contribution * ((1.0 + contribution_growth) ** t)
-            bal = bal * (1.0 + rets[:, t]) + monthly_growth
+            year_contribution = annual_contribution * ((1.0 + contribution_growth) ** t)
+            # Year-end value of twelve end-of-month contributions of year_contribution/12 at the
+            # simulated annual rate r: (year_contribution/12) * r / m, with m the monthly rate.
+            monthly = (1.0 + rets[:, t]) ** (1.0 / MONTHS_PER_YEAR) - 1.0
+            safe_m = np.where(np.abs(monthly) < 1e-12, 1.0, monthly)
+            annuity = np.where(np.abs(monthly) < 1e-12, float(MONTHS_PER_YEAR), rets[:, t] / safe_m)
+            bal = bal * (1.0 + rets[:, t]) + (year_contribution / MONTHS_PER_YEAR) * annuity
         else:
             if t == years_to_retire:
                 draw_nominal = withdrawal_rate * bal

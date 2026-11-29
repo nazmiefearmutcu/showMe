@@ -38,7 +38,8 @@ _METHODOLOGY = (
     "CIDX values a base-100 index from daily closes. Weights come from the chosen method at each "
     "rebalance date, using only prices up to that date. Market-cap and float-adjusted weights use the "
     "current reference snapshot at every rebalance (no point-in-time share history). Fundamental weights "
-    "use only user-supplied values. Dates with a missing close for any constituent are dropped, not filled."
+    "use only user-supplied values. Dates with a missing close for any constituent are dropped, not filled. "
+    "Closes are back-adjusted for splits where the feed reports them; dividends are not reinvested (price return)."
 )
 
 
@@ -185,7 +186,9 @@ class CIDXFunction(BaseFunction):
                 refdata[sym] = res if isinstance(res, dict) else {"market_cap": None, "shares_float": None}
 
         prices = pd.DataFrame({s: closes[s] for s in symbols})
-        build = ci.build_index(
+        unadjusted = [s for s in symbols if not closes[s].attrs.get("split_adjusted", False)]
+        build = await asyncio.to_thread(
+            ci.build_index,
             prices,
             method=method,
             frequency=frequency,
@@ -212,7 +215,9 @@ class CIDXFunction(BaseFunction):
         if bench_series is not None:
             on_dates = bench_series.reindex(build.level.index).dropna()
             if len(on_dates) >= 2:
-                bench_rebased = on_dates / float(on_dates.iloc[0]) * build.level.iloc[0]
+                # Anchor on the first date both series share, so the two lines start at the same level there.
+                anchor = on_dates.index[0]
+                bench_rebased = on_dates / float(on_dates.iloc[0]) * float(build.level.loc[anchor])
         metrics = ci.index_metrics(build.level, bench_rebased)
 
         constituents = []
@@ -244,12 +249,21 @@ class CIDXFunction(BaseFunction):
             warnings.append(f"Benchmark {benchmark} has no price history; benchmark columns are null.")
         if build.dropped_dates:
             warnings.append(f"{len(build.dropped_dates)} date(s) dropped where a constituent had no close.")
+        if unadjusted:
+            warnings.append(
+                "Closes not split-adjusted (no split actions from the price feed) for "
+                + ", ".join(unadjusted) + "; a split may show as a fall."
+            )
+        warnings.append("Price return index: dividends are not reinvested.")
+        # The as-of date of a price panel is the last close used, not the moment the request ran.
+        last_close = build.level.index[-1].date().isoformat()
 
         data: dict[str, Any] = {
             **extra,
             "status": "ok",
             "reason": None,
-            "as_of": as_of,
+            "as_of": last_close,
+            "computed_on": as_of,
             "level": _iso_points(build.level),
             "benchmark_level": _iso_points(bench_rebased) if bench_rebased is not None else None,
             "constituents": constituents,
@@ -265,7 +279,7 @@ class CIDXFunction(BaseFunction):
             code="CIDX",
             instrument=None,
             data=data,
-            metadata={"data_state": "ok", "as_of": as_of, "live": True, "data_mode": "delayed_reference",
+            metadata={"data_state": "ok", "as_of": last_close, "live": True, "data_mode": "delayed_reference",
                       "method": method, "benchmark": benchmark},
             sources=[PRICE_SOURCE],
             warnings=warnings,
@@ -281,19 +295,18 @@ class CIDXFunction(BaseFunction):
         )
         if frame is None or frame.empty or "close" not in frame.columns:
             return pd.Series(dtype=float)
-        close = frame["close"].astype(float)
-        idx = pd.to_datetime(close.index, errors="coerce")
-        try:
-            idx = idx.tz_convert(None)  # type: ignore[union-attr]
-        except (AttributeError, TypeError):
-            try:
-                idx = idx.tz_localize(None)  # type: ignore[union-attr]
-            except (AttributeError, TypeError):
-                pass
-        close.index = pd.DatetimeIndex(idx).normalize()
+        days = ci.naive_day_index(frame.index)
+        close = pd.Series(frame["close"].astype(float).to_numpy(), index=days)
+        # The adapter reports unadjusted closes plus split actions; back-adjust so a split is not a fall.
+        has_splits = "splits" in frame.columns
+        if has_splits:
+            splits = pd.Series(pd.to_numeric(frame["splits"], errors="coerce").to_numpy(), index=days)
+            close = ci.split_adjust_closes(close, splits.groupby(level=0).max())
         close = close[~close.index.isna()]
         close = close[~close.index.duplicated(keep="last")]
-        return close.sort_index()
+        close = close.sort_index()
+        close.attrs["split_adjusted"] = has_splits
+        return close
 
     async def _fetch_ref(self, symbol: str, timeout: float) -> dict[str, float | None]:
         if self.deps.yfinance is None:

@@ -49,11 +49,7 @@ const TABS: { id: TabId; label: string }[] = [
 
 const SOURCE_LINE = "User inputs; proxy-index history when selected";
 const PCT = { fromFraction: true, digits: 1 } as const;
-const MONEY_INPUTS: ReadonlySet<GoalInputKey> = new Set([
-  "current_savings",
-  "annual_contribution",
-  "goal_amount",
-]);
+/** Rates are typed and shown as percentages; the request still carries the fraction. */
 const PERCENT_INPUTS: ReadonlySet<GoalInputKey> = new Set([
   "contribution_growth",
   "withdrawal_rate",
@@ -61,6 +57,10 @@ const PERCENT_INPUTS: ReadonlySet<GoalInputKey> = new Set([
   "volatility",
   "inflation",
 ]);
+
+function draftFor(value: number, percent: boolean): string {
+  return percent ? String(Number((value * 100).toFixed(4))) : String(value);
+}
 
 function money(v: number | null | undefined): string {
   if (typeof v !== "number" || !Number.isFinite(v)) return formatMissing;
@@ -88,44 +88,45 @@ const ASSUMPTION_COLUMNS: DataGridColumn<GoalAssumption>[] = [
   { key: "source", header: "Source", sortable: false },
 ];
 
-/** A labelled number field that commits on Enter or blur. */
+/** A labelled number field that commits on Enter or blur. Rates are shown and typed as percent. */
 function NumberField({
   label,
   value,
   onCommit,
-  step,
+  percent = false,
 }: {
   label: string;
   value: number;
   onCommit: (next: number) => void;
-  step?: number;
+  percent?: boolean;
 }) {
-  const [draft, setDraft] = useState<string>(String(value));
+  const [draft, setDraft] = useState<string>(draftFor(value, percent));
   // Keep the draft in step with the committed value when it changes elsewhere.
   const [seen, setSeen] = useState(value);
   if (seen !== value) {
     setSeen(value);
-    setDraft(String(value));
+    setDraft(draftFor(value, percent));
   }
   const commit = () => {
     const parsed = parseGoalNumber(draft);
-    if (parsed === null || parsed === value) {
-      setDraft(String(value));
+    const next = parsed === null ? null : percent ? parsed / 100 : parsed;
+    if (next === null || Math.abs(next - value) < 1e-12) {
+      setDraft(draftFor(value, percent));
       return;
     }
-    onCommit(parsed);
+    onCommit(next);
   };
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter") commit();
   };
+  const shownLabel = percent ? `${label} (%)` : label;
   return (
     <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12 }}>
-      <span>{label}</span>
+      <span>{shownLabel}</span>
       <input
-        aria-label={label}
+        aria-label={shownLabel}
         type="text"
         inputMode="decimal"
-        step={step}
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
         onBlur={commit}
@@ -355,6 +356,7 @@ export function GOALPane({ code }: FunctionPaneProps) {
               "end_age",
               "current_savings",
               "annual_contribution",
+              "contribution_growth",
             ] as GoalInputKey[]
           ).map((k) => (
             <NumberField
@@ -362,7 +364,7 @@ export function GOALPane({ code }: FunctionPaneProps) {
               label={GOAL_INPUT_LABELS[k]}
               value={inputs[k]}
               onCommit={setInput(k)}
-              step={MONEY_INPUTS.has(k) ? 1000 : undefined}
+              percent={PERCENT_INPUTS.has(k)}
             />
           ))}
         </div>
@@ -382,7 +384,17 @@ export function GOALPane({ code }: FunctionPaneProps) {
               label={GOAL_INPUT_LABELS[k]}
               value={inputs[k]}
               onCommit={setInput(k)}
-              step={PERCENT_INPUTS.has(k) ? 0.005 : undefined}
+              percent={PERCENT_INPUTS.has(k)}
+            />
+          ))}
+        </div>
+        <div style={{ padding: "0 12px 8px", display: "flex", flexWrap: "wrap", gap: 8 }}>
+          {(["mc_trials", "mc_seed"] as GoalInputKey[]).map((k) => (
+            <NumberField
+              key={k}
+              label={GOAL_INPUT_LABELS[k]}
+              value={inputs[k]}
+              onCommit={setInput(k)}
             />
           ))}
         </div>

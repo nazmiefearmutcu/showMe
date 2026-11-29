@@ -120,8 +120,9 @@ def goal() -> FunctionManifest:
         methodology=(
             "GOAL compounds monthly contributions at the annual return set by the user (or the proxy's calendar-year "
             "CAGR). Withdrawals are a fixed share of the retirement balance in year one and then indexed to inflation. "
-            "The Monte Carlo draws lognormal annual returns with the given arithmetic mean and volatility from a seeded "
-            "generator and reports the share of paths that last to the plan age. It is a labelled simulation, not advice."
+            "The Monte Carlo draws lognormal annual returns whose median equals the given compound return, with the given "
+            "volatility, from a seeded generator, and reports the share of paths that last to the plan age. It is a "
+            "labelled simulation, not advice."
         ),
         field_dict={
             "retirement": FieldDef(description="Balance at retirement, deterministic path and withdrawal depletion year.", source="model"),
