@@ -13,10 +13,21 @@
 import type { SurfaceData, SurfaceZFormat } from "@/viz";
 
 export type SurfaceKind =
-  "iv" | "delta" | "gamma" | "vega" | "theta" | "skew" | "liquidity" | "dividend";
+  | "iv"
+  | "sabr"
+  | "local_vol"
+  | "delta"
+  | "gamma"
+  | "vega"
+  | "theta"
+  | "skew"
+  | "liquidity"
+  | "dividend";
 
 export const SURFACE_KINDS: readonly SurfaceKind[] = [
   "iv",
+  "sabr",
+  "local_vol",
   "delta",
   "gamma",
   "vega",
@@ -28,6 +39,8 @@ export const SURFACE_KINDS: readonly SurfaceKind[] = [
 
 export const SURFACE_KIND_LABELS: Record<SurfaceKind, string> = {
   iv: "IV",
+  sabr: "SABR",
+  local_vol: "Local vol",
   delta: "Delta",
   gamma: "Gamma",
   vega: "Vega",
@@ -77,6 +90,8 @@ export type SkewBucket = (typeof SKEW_BUCKETS)[number];
 
 export const GRID_KEYS = [
   "iv",
+  "sabr_iv",
+  "local_vol",
   "delta",
   "gamma",
   "vega",
@@ -111,6 +126,20 @@ export interface DividendRow {
   strikes_used: number;
 }
 
+export interface SabrFit {
+  expiry: string;
+  dte: number;
+  status: string;
+  n_points: number;
+  alpha: number | null;
+  beta: number;
+  rho: number | null;
+  nu: number | null;
+  rmse: number | null;
+  max_abs_error: number | null;
+  residuals: { strike: number; residual: number }[];
+}
+
 export interface SurfaceAnalytics {
   status: string;
   spot: number;
@@ -122,6 +151,7 @@ export interface SurfaceAnalytics {
   skew: SkewRow[];
   implied_dividend: DividendRow[];
   methods: Record<string, string>;
+  sabr: SabrFit[];
 }
 
 /** One chain cell as the pane already normalises it (strike, side and decimal vol). */
@@ -227,7 +257,38 @@ export function parseSurfaceAnalytics(raw: unknown): SurfaceAnalytics | null {
     skew,
     implied_dividend,
     methods: (a.methods ?? {}) as Record<string, string>,
+    sabr: parseSabr(a.sabr),
   };
+}
+
+function parseSabr(raw: unknown): SabrFit[] {
+  if (!Array.isArray(raw)) return [];
+  return (raw as Record<string, unknown>[]).flatMap((r) => {
+    const dte = finiteOrNull(r?.dte);
+    if (typeof r?.expiry !== "string" || dte === null) return [];
+    const residuals = Array.isArray(r.residuals)
+      ? (r.residuals as Record<string, unknown>[]).flatMap((x) => {
+          const strike = finiteOrNull(x?.strike);
+          const residual = finiteOrNull(x?.residual);
+          return strike === null || residual === null ? [] : [{ strike, residual }];
+        })
+      : [];
+    return [
+      {
+        expiry: r.expiry,
+        dte,
+        status: typeof r.status === "string" ? r.status : "unknown",
+        n_points: finiteOrNull(r.n_points) ?? 0,
+        alpha: finiteOrNull(r.alpha),
+        beta: finiteOrNull(r.beta) ?? 0.5,
+        rho: finiteOrNull(r.rho),
+        nu: finiteOrNull(r.nu),
+        rmse: finiteOrNull(r.rmse),
+        max_abs_error: finiteOrNull(r.max_abs_error),
+        residuals,
+      },
+    ];
+  });
 }
 
 /** The IV grid built from raw chain cells: the OTM side per (expiry, strike). */
@@ -302,6 +363,8 @@ const Z_FORMAT: Record<
   { label: string; fmt: SurfaceZFormat }
 > = {
   iv: { label: "IV", fmt: { multiplier: 100, suffix: "%", decimals: 1 } },
+  sabr_iv: { label: "SABR fitted IV", fmt: { multiplier: 100, suffix: "%", decimals: 1 } },
+  local_vol: { label: "Local vol (Dupire)", fmt: { multiplier: 100, suffix: "%", decimals: 1 } },
   delta: { label: "Delta", fmt: { decimals: 3 } },
   gamma: { label: "Gamma", fmt: { decimals: 4 } },
   vega: { label: "Vega (per vol point)", fmt: { decimals: 3 } },
@@ -318,6 +381,10 @@ const Z_FORMAT: Record<
 
 export function gridKeyFor(kind: SurfaceKind, liquidity: LiquidityMetric): GridKey | null {
   switch (kind) {
+    case "sabr":
+      return "sabr_iv";
+    case "local_vol":
+      return "local_vol";
     case "iv":
     case "delta":
     case "gamma":

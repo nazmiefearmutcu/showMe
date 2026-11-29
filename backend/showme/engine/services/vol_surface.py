@@ -27,6 +27,7 @@ import statistics
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable
 
+from showme.engine.services.sabr_localvol import calibrate_sabr, dupire_local_vol, sabr_grid
 from showme.engine.services.greeks import (
     bs_delta_call,
     bs_delta_put,
@@ -57,6 +58,9 @@ METHOD_NOTES: dict[str, str] = {
     "liquidity_spread_pct": "Quoted (ask - bid) divided by mid for the OTM option, in percent of mid. Missing when bid, ask or mid is absent.",
     "skew": "25-delta risk reversal = 25D call IV minus 25D put IV. Butterfly = mean of the 25D wings minus ATM IV. Each wing interpolates its OTM IV on |delta|; a target outside the observed delta range is null.",
     "implied_dividend": "Median over strikes within 10% of spot of q = -ln((C - P + K e^(-rT)) / S) / T, using call and put mids at the same strike. Reports the strike count and their standard deviation.",
+    "sabr_iv": "SABR implied vol (Hagan 2002 approximation, beta fixed at 0.5) per expiry, fitted by Levenberg-Marquardt to the OTM implied vols within |ln(K/F)| <= 0.5. Null where the expiry has fewer than 4 usable strikes or the fit failed; never extrapolated.",
+    "local_vol": "Dupire local volatility on the provider IV grid by finite differences in total variance (Gatheral form, forward-based log-moneyness). Approximation from a sparse, noisy grid: null where a neighbouring expiry or strike is missing, the denominator is not positive, or the time derivative is not positive. Edge expiries are null.",
+    "sabr": "Per-expiry SABR fit status and parameters (alpha, rho, nu; beta fixed) with RMSE, max absolute error and the per-strike residuals used for the fit.",
 }
 
 
@@ -328,6 +332,11 @@ def build_surface_analytics(
         ),
         "liquidity_spread_pct": _grid(cells, strikes, expiries, _spread_pct),
     }
+    sabr_fits = _sabr_fits(grids["iv"], strikes, expiries, spot, risk_free, dividend_yield)
+    times = [e["t"] for e in expiries]
+    forwards = [spot * math.exp((risk_free - dividend_yield) * t) for t in times]
+    grids["sabr_iv"] = sabr_grid(forwards, times, strikes, sabr_fits)
+    grids["local_vol"] = dupire_local_vol(spot, risk_free, dividend_yield, times, strikes, grids["iv"])
     return {
         "status": "ok" if strikes and expiries else "unavailable",
         "spot": spot,
@@ -335,7 +344,34 @@ def build_surface_analytics(
         "dividend_yield_input": dividend_yield,
         "axes": {"strikes": strikes, "expiries": expiries},
         "grids": grids,
+        "sabr": [
+            {"expiry": e["expiry"], "dte": e["dte"], **fit} for e, fit in zip(expiries, sabr_fits)
+        ],
         "skew": skew_by_expiry(rows, spot, risk_free, dividend_yield, now),
         "implied_dividend": implied_dividend_by_expiry(rows, spot, risk_free, now),
         "methods": METHOD_NOTES,
     }
+
+
+def _sabr_fits(
+    iv_grid: list[list[float | None]],
+    strikes: list[float],
+    expiries: list[dict[str, Any]],
+    spot: float,
+    risk_free: float,
+    dividend_yield: float,
+) -> list[dict[str, Any]]:
+    """One SABR calibration per expiry from the IV grid cells that are present."""
+    fits: list[dict[str, Any]] = []
+    for exp, line in zip(expiries, iv_grid):
+        forward = spot * math.exp((risk_free - dividend_yield) * exp["t"])
+        pairs = [(k, v) for k, v in zip(strikes, line) if v is not None]
+        fits.append(
+            calibrate_sabr(
+                forward,
+                exp["t"],
+                [k for k, _ in pairs],
+                [v for _, v in pairs],
+            )
+        )
+    return fits
