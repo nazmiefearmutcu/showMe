@@ -17,6 +17,7 @@ from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.functions.calendar._common import (
     aw_get,
     calendar_freshness,
+    row_families,
     relied_calendar_providers,
     calendar_metadata,
     calendar_status,
@@ -293,7 +294,12 @@ class CACTFunction(BaseFunction):
         unique.sort(key=lambda r: str(r.get("event_date") or ""), reverse=True)
         unique = unique[:200]
         relied = relied_calendar_providers(symbol, ("dividend", "split", "filing"))
-        fresh = calendar_freshness(responses, providers=relied)
+        # Rows from the Yahoo supplement (source yfinance) are Yahoo's; Awareness rows name their own providers.
+        families = row_families([*(corporate.data or [] if corporate is not None else []),
+                                 *(filings.data or [] if filings is not None else [])])
+        if any(r.get("source") == "yfinance" for r in unique):
+            families = frozenset({"yahoo"}) | (families or frozenset())
+        fresh = calendar_freshness(responses, providers=relied, row_families=families)
         warnings.extend(fresh.warnings)
         status, outage_reason = calendar_status(bool(unique), fresh)
         sources = []

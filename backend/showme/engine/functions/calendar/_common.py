@@ -247,8 +247,8 @@ def _instant(value: Any) -> datetime | None:
 _US_PROVIDERS_BY_TYPE: dict[str, frozenset[str]] = {
     "earnings": frozenset({"corp.zacks", "corp.yahoo", "corp.sec_earnings", "corp.reconcile", "corp.nasdaq",
                            "corp.alphavantage", "corp.finnhub"}),
-    "dividend": frozenset({"corp.nasdaq", "corp.yahoo"}),
-    "split": frozenset({"corp.nasdaq"}),
+    "dividend": frozenset({"corp.zacks_actions", "corp.nasdaq", "corp.yahoo"}),
+    "split": frozenset({"corp.zacks_actions", "corp.nasdaq"}),
     "ipo": frozenset({"corp.sec_ipo", "corp.nasdaq"}),
     "filing": frozenset({"corp.sec_filings", "corp.sec_submissions"}),
 }
@@ -282,21 +282,56 @@ def relied_calendar_providers(symbol: str, types: Iterable[str] | None = None) -
     return frozenset(out)
 
 
+def provider_family(name: Any) -> str:
+    """The provider family behind a health row or a row source.
+
+    ``corp.`` is stripped, then the text before the first ``_`` is taken: ``corp.zacks_actions`` -> ``zacks``,
+    ``corp.sec_ipo`` -> ``sec``, ``corp.kap_detail`` -> ``kap``, ``yahoo`` -> ``yahoo``.
+    """
+    text = str(name or "").strip().lower()
+    if text.startswith("corp."):
+        text = text[len("corp."):]
+    return text.split("_", 1)[0]
+
+
+def row_families(items: Iterable[Any]) -> frozenset[str] | None:
+    """The provider families that back an answer's raw Awareness items, or None when no item names a provider.
+
+    None means unknown: the caller cannot tell which providers its rows came from, so every stale relied-on
+    provider counts (the rule before row families existed). Pass the raw items, not the shaped rows.
+    """
+    families: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        for source in item.get("sources") or []:
+            if isinstance(source, dict) and str(source.get("provider") or "").strip():
+                families.add(provider_family(source["provider"]))
+    return frozenset(families) if families else None
+
+
 def calendar_freshness(
     responses: Iterable[AwarenessResponse],
     *,
     now: datetime | None = None,
     stale_after_hours: float = CALENDAR_STALE_AFTER_HOURS,
     providers: Iterable[str] | None = None,
+    row_families: Iterable[str] | None = None,
 ) -> CalendarFreshness:
     """Inspect ``meta.providers`` of the calendar answers the function relies on.
 
     A provider is stale when its status is down or degraded, or when its ``last_ok_at`` is older than
     ``stale_after_hours``. Rows are never dropped here; callers label them through ``calendar_metadata``.
     A provider with no ``last_ok_at`` gets no age warning (its age is unknown, not invented).
+
+    ``row_families`` (see ``row_families``) names the provider families that back the answer's rows. A stale
+    provider whose family backs at least one row makes the answer a stale snapshot. A stale provider that
+    backs no row only adds a coverage warning and leaves ``data_mode`` alone. None keeps the rule that every
+    stale relied-on provider counts.
     """
     clock = now or datetime.now(timezone.utc)
     wanted = frozenset(providers) if providers is not None else None
+    backing = frozenset(row_families) if row_families is not None else None
     by_name: dict[str, dict[str, Any]] = {}
     for resp in responses:
         for item in resp.providers:
@@ -317,17 +352,32 @@ def calendar_freshness(
         age = round(max(0.0, (clock - last_ok).total_seconds() / 3600.0), 1) if last_ok else None
         down = status in _DOWN_PROVIDER_STATUSES
         aged = age is not None and age > stale_after_hours
+        backs_rows = backing is None or provider_family(name) in backing
         freshness.append({
             "provider": name,
             "status": status,
             "last_ok_at": str(last_ok_raw) if last_ok_raw else None,
             "age_hours": age,
             "stale": down or aged,
+            "backs_rows": backs_rows,
         })
         if not (down or aged):
             continue
-        stale.append(name)
         last_text = f"last_ok_at {last_ok_raw}" if last_ok_raw else "no last_ok_at recorded"
+        if not backs_rows:
+            # Down or old, yet no row of this answer comes from it: coverage is missing, the rows are current.
+            if down:
+                warnings.append(
+                    f"{name} is {status} ({last_text}): it contributes no rows to this answer; "
+                    "coverage from it is missing."
+                )
+            else:
+                warnings.append(
+                    f"{name} {last_text} is {age}h old (threshold {stale_after_hours:g}h): it contributes no rows "
+                    "to this answer; coverage from it is missing."
+                )
+            continue
+        stale.append(name)
         if down:
             error = str(item.get("last_error") or "").strip()
             warning = (
@@ -384,6 +434,10 @@ def calendar_metadata(
     if fresh.stale and has_rows:
         out["data_mode"] = "cached_snapshot"
         out["live"] = False
+    elif not fresh.stale:
+        # Only a provider that backs a row can make the answer a snapshot; the provenance block alone does not.
+        out["data_mode"] = "live_official"
+        out["live"] = True
     if not has_rows and fresh.outage:
         out.update({"fallback": True, "live": False, "data_mode": "provider_unavailable"})
     return out

@@ -105,7 +105,7 @@ def test_down_provider_is_named_with_last_ok_at_and_listed_in_freshness():
     assert by_name["corp.nasdaq"] == {
         "provider": "corp.nasdaq", "status": "down", "last_ok_at": NASDAQ_DOWN_LAST_OK,
         "age_hours": round((NOW - datetime(2026, 11, 9, 12, 55, 17, tzinfo=UTC)).total_seconds() / 3600, 1),
-        "stale": True,
+        "stale": True, "backs_rows": True,
     }
     assert by_name["corp.kap_expected"]["stale"] is False
     assert fresh.outage and "corp.nasdaq" in fresh.outage
@@ -285,9 +285,10 @@ def test_cact_filings_still_answer_when_calendar_is_down_without_claiming_ok_for
     fn._awareness = Routes({"/calendar/corporate": [], "/filings": [filing]}, providers=[NASDAQ_DOWN])
     result = _run(fn.execute(symbol="KO"))
     assert result.data["status"] == "ok"
-    assert result.metadata["stale"] is True
-    assert result.metadata["data_mode"] == "cached_snapshot"
-    assert any("corp.nasdaq" in w for w in result.warnings)
+    # corp.nasdaq backs none of the filing rows: a coverage warning, not a stale snapshot.
+    assert result.metadata["stale"] is False
+    assert result.metadata["data_mode"] == "live_official"
+    assert any("corp.nasdaq" in w and "contributes no rows" in w for w in result.warnings)
 
 
 # ── EVTS ───────────────────────────────────────────────────────────────
@@ -369,8 +370,9 @@ def test_relied_providers_per_type_for_us_symbols():
         "corp.zacks", "corp.yahoo", "corp.sec_earnings", "corp.reconcile", "corp.nasdaq",
         "corp.alphavantage", "corp.finnhub",
     })
-    assert common.relied_calendar_providers("AAPL", ("dividend",)) == frozenset({"corp.nasdaq", "corp.yahoo"})
-    assert common.relied_calendar_providers("AAPL", ("split",)) == frozenset({"corp.nasdaq"})
+    assert common.relied_calendar_providers("AAPL", ("dividend",)) == frozenset(
+        {"corp.zacks_actions", "corp.nasdaq", "corp.yahoo"})
+    assert common.relied_calendar_providers("AAPL", ("split",)) == frozenset({"corp.zacks_actions", "corp.nasdaq"})
     assert common.relied_calendar_providers("AAPL", ("ipo",)) == frozenset({"corp.sec_ipo", "corp.nasdaq"})
     assert common.relied_calendar_providers("AAPL", ("filing",)) == frozenset({"corp.sec_filings", "corp.sec_submissions"})
     # A dividend answer does not depend on the SEC filing pipelines or on KAP.
