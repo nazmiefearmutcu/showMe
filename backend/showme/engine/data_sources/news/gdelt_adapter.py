@@ -104,7 +104,17 @@ class GDELTAdapter(BaseDataSource):
                         pass
                 self._next_request = time.monotonic() + wait
             r.raise_for_status()
-            payload = r.json()
+            try:
+                payload = r.json()
+            except ValueError:
+                # GDELT answers some throttled or malformed queries with a 200
+                # plain-text notice instead of JSON; report it in words.
+                text = " ".join(r.text.split())[:160]
+                if "limit requests" in text.lower():
+                    self._backoff = min(self._backoff + 1, 6)
+                    self._next_request = time.monotonic() + min(30 * 2 ** (self._backoff - 1), 900)
+                    raise DataSourceError("GDELT is rate limiting requests (one every 5 s); retrying later") from None
+                raise DataSourceError(f"GDELT answered with text instead of JSON: {text or 'empty body'}") from None
             if not isinstance(payload, dict) or not isinstance(payload.get("articles"), list):
                 raise DataSourceError("GDELT returned an invalid article response")
             self._backoff = 0

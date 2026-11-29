@@ -114,7 +114,8 @@ def _result(data: dict[str, Any], *, warnings: list[str] | None = None) -> Funct
         instrument=None,
         data=data,
         sources=["paper_book", "live_quotes"],
-        metadata={"label": PAPER_LABEL, "status": data.get("status")},
+        # Simulated PAPER book: the chrome shows PAPER, never a live venue.
+        metadata={"label": PAPER_LABEL, "status": data.get("status"), "data_mode": "paper", "live": False},
         warnings=list(warnings or []),
     )
 

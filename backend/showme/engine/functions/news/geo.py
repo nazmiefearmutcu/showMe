@@ -24,6 +24,7 @@ import httpx
 
 from showme.engine.core.base_function import BaseFunction, FunctionDeps, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import Instrument
+from showme.engine.core.base_data_source import DataSourceError
 from showme.engine.data_sources.news import gdelt_events, geo_feeds
 from showme.engine.data_sources.news.gdelt_adapter import GDELTAdapter
 from showme.engine.services import geo_events as ge
@@ -218,7 +219,8 @@ class GEOFunction(BaseFunction):
         acled_truncated = False
         for name, outcome in zip(tasks, results, strict=True):
             if isinstance(outcome, BaseException):
-                reason = str(outcome) if isinstance(outcome, geo_feeds.GeoFeedError) else f"{type(outcome).__name__}: {str(outcome)[:160]}"
+                readable = isinstance(outcome, (geo_feeds.GeoFeedError, DataSourceError))
+                reason = str(outcome)[:200] if readable else f"{type(outcome).__name__}: {str(outcome)[:160]}"
                 sources.append({"id": name, "status": "error", "count": None, "reason": reason})
                 warnings.append(f"{name} unavailable: {reason}")
                 chunks[name] = []
