@@ -50,8 +50,8 @@ def note() -> FunctionManifest:
                 label="Action",
                 control=ControlKind.SELECT,
                 required=True,
-                description="list, get, save, delete, flag or export.",
-                options=["list", "get", "save", "delete", "flag", "export"],
+                description="list, get, save, delete, flag, export or digest (AI digest of selected notes; needs an LLM key).",
+                options=["list", "get", "save", "delete", "flag", "export", "digest"],
             ),
             InputSpec(
                 name="id",
@@ -191,6 +191,7 @@ def note() -> FunctionManifest:
         ),
         field_dict={
             "rows[].symbols": FieldDef(description="Explicit tickers plus $TICKER tokens in the body.", source="store"),
+            "rows[].sentiment_tag": FieldDef(description="Machine sentiment of the note text from the shared news scorer (label, score, model). Null when the note has no text or the scorer failed. Separate from the user-set sentiment.", source="derived"),
             "rows[].updated_at": FieldDef(unit="iso8601", description="UTC time of the last save.", source="store"),
             "rows[].preview": FieldDef(description="First 180 characters of the body with whitespace collapsed.", source="store"),
             "totals": FieldDef(description="Counts of total, active, favourite and archived notes.", source="store"),

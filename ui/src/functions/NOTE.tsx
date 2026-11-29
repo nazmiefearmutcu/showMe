@@ -41,6 +41,7 @@ import {
   noteSymbols,
   priorityLabel,
   sentimentLabel,
+  sentimentTagView,
   type NoteDraft,
   type NotePriority,
   type NoteRow,
@@ -58,6 +59,28 @@ interface NoteListPayload {
   source: string;
   warnings?: string[];
 }
+
+interface NoteDigestPayload {
+  status: string;
+  reason?: string;
+  digest?: string;
+  model?: string;
+  label?: string;
+  notes?: { id: string; title: string }[];
+  as_of?: string;
+}
+
+interface DigestState {
+  status: string;
+  reason?: string;
+  digest?: string;
+  model?: string;
+  label?: string;
+  count: number;
+}
+
+/** Largest view the digest reads at once; the backend refuses more. */
+const DIGEST_MAX_NOTES = 20;
 
 interface NoteSavePayload {
   status: string;
@@ -133,6 +156,8 @@ export function NOTEPane(_props: FunctionPaneProps) {
   const [savedAt, setSavedAt] = useState<string | null>(null);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [current, setCurrent] = useState<NoteRow | null>(null);
+  const [digest, setDigest] = useState<DigestState | null>(null);
+  const [digestBusy, setDigestBusy] = useState(false);
   const savingRef = useRef(false);
   // Bumped whenever the editor moves to another note, so a save that finishes late
   // cannot write its result into the note that is on screen now.
@@ -155,6 +180,36 @@ export function NOTEPane(_props: FunctionPaneProps) {
   );
   const dirty = isDraftDirty(draft, baseline);
   const totals = payload?.totals ?? { total: 0, active: 0, favourites: 0, archived: 0 };
+
+  /** Runs only when the user presses the button: the notes in this view, up to the limit. */
+  async function runDigest(): Promise<void> {
+    const ids = rows.slice(0, DIGEST_MAX_NOTES).map((r) => r.id);
+    if (ids.length === 0 || digestBusy) return;
+    setDigestBusy(true);
+    try {
+      const result = await runFunction<NoteDigestPayload>("NOTE", {
+        params: { action: "digest", ids: ids.join(",") },
+        timeoutMs: 60_000,
+      });
+      const data = result.data;
+      setDigest({
+        status: data?.status ?? "llm_error",
+        reason: data?.reason ?? "The digest returned no result.",
+        digest: data?.digest,
+        model: data?.model,
+        label: data?.label,
+        count: ids.length,
+      });
+    } catch (err) {
+      setDigest({
+        status: "llm_error",
+        reason: err instanceof Error ? err.message : "The digest could not be built.",
+        count: ids.length,
+      });
+    } finally {
+      setDigestBusy(false);
+    }
+  }
 
   async function saveDraft(target: NoteDraft): Promise<NoteRow | null> {
     if (savingRef.current) return null;
@@ -345,6 +400,16 @@ export function NOTEPane(_props: FunctionPaneProps) {
             </span>
           ) : null}
           <span>{row.title}</span>
+          {sentimentTagView(row.sentiment_tag) ? (
+            <span
+              className="aw-mono"
+              title={sentimentTagView(row.sentiment_tag)?.title}
+              aria-label={`Machine sentiment ${sentimentTagView(row.sentiment_tag)?.text}`}
+              style={{ fontSize: "var(--font-size-xs, 12px)", color: "var(--text-mute)" }}
+            >
+              {sentimentTagView(row.sentiment_tag)?.text}
+            </span>
+          ) : null}
         </span>
       ),
     },
@@ -382,12 +447,64 @@ export function NOTEPane(_props: FunctionPaneProps) {
         title="Notes"
         subtitle="Markdown notes on this device"
         trailing={
-          <button type="button" onClick={() => void newNote()} style={CHIP_BUTTON}>
-            New note
-          </button>
+          <span style={{ display: "inline-flex", gap: 6 }}>
+            <button
+              type="button"
+              onClick={() => void runDigest()}
+              style={CHIP_BUTTON}
+              disabled={rows.length === 0 || digestBusy}
+              title={`AI digest of up to ${DIGEST_MAX_NOTES} notes in this view. Runs only when pressed.`}
+            >
+              {digestBusy ? "Digesting…" : "AI digest"}
+            </button>
+            <button type="button" onClick={() => void newNote()} style={CHIP_BUTTON}>
+              New note
+            </button>
+          </span>
         }
       />
       <PaneBody style={{ padding: 0 }}>
+        {digest ? (
+          <section
+            aria-label="AI digest"
+            style={{
+              margin: "8px 10px 0",
+              padding: "8px 10px",
+              maxHeight: 220,
+              overflow: "auto",
+              border: "1px solid var(--border-subtle)",
+              borderRadius: 4,
+              background: "var(--surface-1)",
+              fontSize: "var(--font-size-sm, 13px)",
+            }}
+          >
+            <div style={{ display: "flex", gap: 8, alignItems: "baseline", marginBottom: 6 }}>
+              <strong>AI digest</strong>
+              <span style={{ color: "var(--text-mute)", fontSize: "var(--font-size-xs, 12px)" }}>
+                {digest.count} notes in this view
+              </span>
+              <span style={{ marginLeft: "auto" }}>
+                <button type="button" onClick={() => setDigest(null)} style={CHIP_BUTTON}>
+                  Close
+                </button>
+              </span>
+            </div>
+            {digest.status === "ok" && digest.digest ? (
+              <>
+                <Markdown source={digest.digest} onTicker={openDescription} />
+                <div style={{ color: "var(--text-mute)", fontSize: "var(--font-size-xs, 12px)", marginTop: 6 }}>
+                  {digest.label} Model: {digest.model}.
+                </div>
+              </>
+            ) : (
+              <div role="status" style={{ color: "var(--text-mute)" }}>
+                {digest.status === "not_configured"
+                  ? "AI digest needs an LLM key. Add one in Preferences; nothing was sent."
+                  : `AI digest did not run: ${digest.reason ?? "unknown error"}`}
+              </div>
+            )}
+          </section>
+        ) : null}
         <div
           style={{
             display: "grid",

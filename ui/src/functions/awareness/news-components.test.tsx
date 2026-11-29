@@ -137,15 +137,17 @@ describe("SentimentChip", () => {
       />,
     );
     const title = screen.getByLabelText(/ProsusAI\/finbert/).getAttribute("title") ?? "";
-    expect(title.split("\n")[0]).toBe("Positive +0.71, ProsusAI/finbert, confidence 0.93");
-    expect(title).toMatch(/Scale -1 .* to \+1/);
-    expect(title).toMatch(/Neutral band: within 0\.15/);
+    expect(title).toBe(
+      "Positive +0.71 on a −1 to +1 scale (neutral band ±0.15), scored by ProsusAI/finbert, confidence 0.93",
+    );
   });
 
   it("calls a score inside the neutral band Neutral when no label is given", () => {
     const { container } = render(<SentimentChip score={0.05} />);
     const chip = container.querySelector(".aw-sent--neu") as HTMLElement;
-    expect(chip.getAttribute("title")?.split("\n")[0]).toBe("Neutral +0.05, unknown model");
+    expect(chip.getAttribute("title")).toBe(
+      "Neutral +0.05 on a −1 to +1 scale (neutral band ±0.15), scored by unknown model",
+    );
   });
 
   it("renders nothing when the score is missing (no default value)", () => {

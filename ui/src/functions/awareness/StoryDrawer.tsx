@@ -4,6 +4,7 @@ import { useFunction } from "@/lib/useFunction";
 import { EntityChip } from "./EntityChip";
 import { ImportanceMeter } from "./ImportanceMeter";
 import { SentimentChip } from "./SentimentChip";
+import { NearbyInfra } from "./NearbyInfra";
 import { TierBadge } from "./TierBadge";
 import { hhmmUtc, parseQualityReason, prettyToken } from "./format";
 import { QualityTag, qualityText } from "./QualityPill";
@@ -142,9 +143,9 @@ export function StoryDrawer({
                 : ""}
             </span>
           </div>
-          <h3 className="aw-drawer__headline">{row.title}</h3>
+          <h3 className="aw-drawer__headline" dir="auto">{row.title}</h3>
           {(row.excerpt ?? row.summary) ? (
-            <p className="aw-drawer__excerpt">
+            <p className="aw-drawer__excerpt" dir="auto">
               {(row.excerpt ?? row.summary ?? "").slice(0, 400)}
             </p>
           ) : null}
@@ -265,6 +266,8 @@ export function StoryDrawer({
             </div>
           )}
         </section>
+
+        <NearbyInfra row={row} />
 
         <section
           className="aw-drawer__section aw-drawer__section--grow"

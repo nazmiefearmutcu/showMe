@@ -57,6 +57,9 @@ export interface NewsRow {
   quality_label: NewsQuality;
   quality_score: number;
   quality_reasons: string[];
+  /** Optional geocode of the story location (WGS84). Absent when the feed carries none. */
+  lat?: number | null;
+  lon?: number | null;
   story_id?: string | null;
   story_size: number;
   is_paywalled: boolean;

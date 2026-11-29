@@ -11,9 +11,17 @@ export type NotePriority = "low" | "normal" | "high";
 export type NoteSentiment = "" | "bullish" | "neutral" | "bearish";
 export type NoteView = "active" | "favourites" | "archived" | "all";
 
+/** Machine sentiment of the note text from the news scorer. Null when there is no text or no score. */
+export interface NoteSentimentTag {
+  label: string;
+  score: number | null;
+  model: string;
+}
+
 export interface NoteRow {
   id: string;
   title: string;
+  sentiment_tag?: NoteSentimentTag | null;
   body: string;
   category: string;
   priority: NotePriority;
@@ -160,6 +168,25 @@ export function formatSavedAt(iso: string | null | undefined): string {
 /** Display label for a priority or sentiment value. */
 export function priorityLabel(value: NotePriority): string {
   return value.charAt(0).toUpperCase() + value.slice(1);
+}
+
+/**
+ * Short tone text for the machine sentiment tag, with its tooltip. Returns null when the
+ * tag has no score, so a missing value is never shown as zero.
+ */
+export function sentimentTagView(
+  tag: NoteSentimentTag | null | undefined,
+): { text: string; title: string } | null {
+  if (!tag || tag.score === null || !Number.isFinite(tag.score)) return null;
+  const score = tag.score;
+  const glyph = score >= 0.15 ? "\u25B2" : score <= -0.15 ? "\u25BC" : "\u25CF";
+  const signed = (score > 0 ? "+" : score < 0 ? "\u2212" : "") + Math.abs(score).toFixed(2);
+  return {
+    text: `${glyph} ${signed}`,
+    title:
+      `Machine sentiment ${signed} on a \u22121 to +1 scale (neutral band \u00B10.15), ` +
+      `scored by ${tag.model}. Your own sentiment field is separate.`,
+  };
 }
 
 export function sentimentLabel(value: NoteSentiment): string {

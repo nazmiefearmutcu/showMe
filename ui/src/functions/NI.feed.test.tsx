@@ -30,6 +30,10 @@ vi.mock("@/lib/portfolio-store", () => {
 vi.mock("@/lib/watchlist", () => ({
   ensureWatchlistLoaded: async () => [],
   subscribeWatchlist: () => () => undefined,
+  // The ticker action menu reads the store and the watched state.
+  useWatchlistStore: () => null,
+  isWatched: () => false,
+  addSymbol: async () => undefined,
 }));
 vi.mock("@/viz", async () => {
   const React = await import("react");
