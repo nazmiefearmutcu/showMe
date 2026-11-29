@@ -319,3 +319,54 @@ describe("fitPriceToVisible — replay bound", () => {
     expect(full.range().max).toBeGreaterThan(900);
   });
 });
+
+describe("fitPriceToVisible — level reach cap", () => {
+  /* Bar range 100..110 (range 10): the reach cap is 0.5 x 10 = 5 beyond the
+     bar high/low. */
+  const bars: Bar[] = Array.from({ length: 20 }, (_, i) => ({
+    t: 1_700_000_000_000 + i * 60_000,
+    o: 105,
+    h: 110,
+    l: 100,
+    c: 105,
+    v: 1,
+  }));
+
+  function fitWith(levels: readonly number[] | undefined) {
+    const time = createTimeScale();
+    time.setViewport(VIEWPORT);
+    time.setRange(0, 19);
+    const price = createPriceScale();
+    price.setViewport(VIEWPORT);
+    fitPriceToVisible(price, bars, time, 0, undefined, levels);
+    return price.range();
+  }
+
+  it("expands the range to a level inside the reach cap", () => {
+    const base = fitWith(undefined);
+    const withLevel = fitWith([114]);
+    expect(base.max).toBeLessThan(114);
+    expect(withLevel.max).toBeGreaterThanOrEqual(114);
+  });
+
+  it("expands the range downward to a level inside the reach cap", () => {
+    const base = fitWith(undefined);
+    const withLevel = fitWith([96]);
+    expect(withLevel.min).toBeLessThanOrEqual(96);
+    expect(withLevel.min).toBeLessThan(base.min);
+  });
+
+  it("ignores a level beyond the reach cap (3x the bar range)", () => {
+    const base = fitWith(undefined);
+    const far = fitWith([140]);
+    expect(far.max).toBeCloseTo(base.max, 9);
+    expect(far.min).toBeCloseTo(base.min, 9);
+  });
+
+  it("ignores non-finite levels", () => {
+    const base = fitWith(undefined);
+    const bad = fitWith([Number.NaN, Number.POSITIVE_INFINITY]);
+    expect(bad.max).toBeCloseTo(base.max, 9);
+    expect(bad.min).toBeCloseTo(base.min, 9);
+  });
+});

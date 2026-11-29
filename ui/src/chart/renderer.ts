@@ -1409,6 +1409,15 @@ function drawLegend(
   }
 }
 
+/** Explicit reach cap for level-aware autofit: a level (position entry,
+ *  working order, pivot, auto S/R) only widens the price range when it lies
+ *  within `LEVEL_REACH_BAR_RANGE_FRAC` x the visible bar range beyond the
+ *  bar high/low, or within `LEVEL_REACH_PRICE_FRAC` of the price itself when
+ *  the bars are nearly flat. Anything further away is ignored, so one stale
+ *  level cannot flatten the candles. */
+export const LEVEL_REACH_BAR_RANGE_FRAC = 0.5;
+export const LEVEL_REACH_PRICE_FRAC = 0.002;
+
 /** Autofit helper the shell calls when data/viewport changes. `lastIndex`
  *  (bar replay) excludes bars after the cursor from the fit. */
 export function fitPriceToVisible(
@@ -1417,9 +1426,10 @@ export function fitPriceToVisible(
   time: TimeScale,
   padFrac = 0.08,
   lastIndex?: number,
-  /** Locked levels (position entries, working orders) the fit should keep in
-   *  view — only those within half the bar range of it, so a far-away order
-   *  never flattens the candles. */
+  /** Level prices (position entries, working orders, visible overlay pivots
+   *  and S/R) the fit should keep in view. Each is accepted only inside the
+   *  reach cap above (0.5x the bar range, floor 0.2% of price), so a far-away
+   *  level never flattens the candles. */
   extraLevels?: readonly number[],
 ): void {
   const rng = time.range();
@@ -1438,7 +1448,10 @@ export function fitPriceToVisible(
   }
   if (min > max) return;
   if (extraLevels && extraLevels.length > 0) {
-    const reach = Math.max((max - min) * 0.5, Math.abs(max) * 0.002);
+    const reach = Math.max(
+      (max - min) * LEVEL_REACH_BAR_RANGE_FRAC,
+      Math.abs(max) * LEVEL_REACH_PRICE_FRAC,
+    );
     for (const level of extraLevels) {
       if (!Number.isFinite(level)) continue;
       if (level < min && level >= min - reach) min = level;
