@@ -128,16 +128,20 @@ def parse_form4_xml(xml_text: str) -> dict[str, Any]:
 def plan_sales_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Share of sold value executed under a Rule 10b5-1 plan.
 
-    Only sales with a priced share count. ``plan_share_pct`` is None unless every
-    counted sale carries a known flag, so an unknown flag never reads as discretionary.
+    Only priced sales enter the sold value. ``plan_share_pct`` is None unless every
+    sale carries a known flag AND a price: an unpriced sale cannot be weighted, and
+    dropping it silently would change the denominator, so it withholds the share too.
+    An unknown flag never reads as discretionary.
     """
-    sales = [r for r in rows if r.get("transaction_type") == "sell" and r.get("value") is not None]
+    all_sales = [r for r in rows if r.get("transaction_type") == "sell"]
+    sales = [r for r in all_sales if r.get("value") is not None]
+    unpriced = len(all_sales) - len(sales)
     sold_total = sum(abs(r["value"]) for r in sales)
     flagged_value = sum(abs(r["value"]) for r in sales if r.get("aff_10b5_1") is True)
     unknown = sum(1 for r in sales if r.get("aff_10b5_1") is None)
     flagged_count = sum(1 for r in sales if r.get("aff_10b5_1") is True)
     share = None
-    if sold_total > 0 and unknown == 0:
+    if sold_total > 0 and unknown == 0 and unpriced == 0:
         share = round(100.0 * flagged_value / sold_total, 1)
     return {
         "sales_count": len(sales),
@@ -145,9 +149,10 @@ def plan_sales_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "sales_value_10b5_1": round(flagged_value, 2) if sales else None,
         "flagged_sales_count": flagged_count,
         "flag_unknown_count": unknown,
+        "unpriced_sales_count": unpriced,
         "plan_share_pct": share,
         "note": (
             "Share of sold value (shares x price) under a Rule 10b5-1 plan, from the aff10b5One "
-            "element of each Form 4. Null when any counted sale has no flag."
+            "element of each Form 4. Null when any sale has no flag or no price."
         ),
     }

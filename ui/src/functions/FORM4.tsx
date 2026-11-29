@@ -62,6 +62,7 @@ interface FORM4PlanSales {
   sales_value?: number | null;
   sales_value_10b5_1?: number | null;
   flag_unknown_count?: number;
+  unpriced_sales_count?: number;
   plan_share_pct?: number | null;
 }
 
@@ -886,7 +887,13 @@ export function planSummary(p: FORM4PlanSales): string {
   const sales = p.sales_count ?? 0;
   if (sales === 0) return "no open-market sales among the parsed trades";
   if (p.plan_share_pct == null) {
-    return `Rule 10b5-1 share not computed: ${p.flag_unknown_count ?? 0} of ${sales} sale(s) carry no 10b5-1 flag in the XML`;
+    const unpriced = p.unpriced_sales_count ?? 0;
+    const unflagged = p.flag_unknown_count ?? 0;
+    const reasons = [
+      unflagged > 0 ? `${unflagged} of ${sales} sale(s) carry no 10b5-1 flag in the XML` : null,
+      unpriced > 0 ? `${unpriced} sale(s) have no price in the XML` : null,
+    ].filter((r): r is string => r !== null);
+    return `Rule 10b5-1 share not computed: ${reasons.join("; ") || "sale data incomplete"}`;
   }
   return `${p.plan_share_pct.toFixed(1)}% of sold value (${fmtMoney(p.sales_value_10b5_1 ?? null)} of ${fmtMoney(p.sales_value ?? null)}) was executed under a Rule 10b5-1 plan`;
 }

@@ -224,8 +224,12 @@ class RVFunction(BaseFunction):
             else:
                 body = entity.data if isinstance(entity.data, dict) else {}
                 headlines = [_headline(h) for h in (body.get("headlines") or []) if isinstance(h, dict)][:25]
+                # A count the provider did not return is not zero: fall back to the
+                # headlines actually received, so a missing field does not read as
+                # "No scored headlines in the window".
+                count_raw = finite(body.get("count"))
                 news_block = {
-                    "headline_count": int(finite(body.get("count")) or 0),
+                    "headline_count": int(count_raw) if count_raw is not None else len(headlines),
                     "mean": body.get("mean"),
                     "weighted_mean": body.get("weighted_mean"),
                 }

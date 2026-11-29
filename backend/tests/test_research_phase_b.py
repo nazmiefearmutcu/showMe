@@ -503,3 +503,40 @@ def test_dcf_execute_solves_reverse_dcf_from_the_provider_price() -> None:
     # solver answers with a growth figure or an explicit bounds state, never a null status.
     assert reverse["status"] in {"ok", "outside_bounds"}
     assert reverse["market_price"] == 100.0
+
+
+def test_plan_share_is_null_when_a_sale_has_no_price() -> None:
+    # An unpriced sale cannot be weighted; dropping it would change the denominator.
+    rows = [
+        {"transaction_type": "sell", "value": 1000.0, "aff_10b5_1": True},
+        {"transaction_type": "sell", "value": None, "aff_10b5_1": True},
+    ]
+    summary = plan_sales_summary(rows)
+    assert summary["unpriced_sales_count"] == 1
+    assert summary["plan_share_pct"] is None
+    assert summary["sales_count"] == 1
+
+
+class _AwarenessNoCount(_Awareness):
+    async def get(self, path: str, params: Any = None) -> Any:
+        res = await super().get(path, params)
+        if path.startswith("/sentiment/entity/"):
+            body = {k: v for k, v in res.data.items() if k != "count"}
+            return SimpleNamespace(data=body, generated_at=res.generated_at)
+        return res
+
+
+def test_rv_missing_awareness_count_falls_back_to_received_headlines(monkeypatch) -> None:
+    # A count the provider omits is not zero: the headlines received are the count.
+    monkeypatch.setattr(rv_mod, "get_awareness_client", lambda: _AwarenessNoCount(6))
+    by_symbol = {
+        "AAPL": _rv_raw(25.0, 3.0),
+        "MSFT": _rv_raw(20.0, 4.0),
+        "GOOG": _rv_raw(30.0, 6.0),
+        "AMZN": _rv_raw(40.0, 8.0),
+    }
+    fn = RVFunction(SimpleNamespace(yfinance=_RvYF(by_symbol, _bars()), finnhub=None))
+    res = asyncio.run(fn.execute(AAPL, peers=["MSFT", "GOOG", "AMZN"]))
+    sentiment = res.data["sentiment"]
+    assert sentiment["headline_count"] == 5
+    assert sentiment["status"] == "ok"
