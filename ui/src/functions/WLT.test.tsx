@@ -9,7 +9,15 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { WLTPane } from "./WLT";
+import {
+  TOP_HOLDINGS,
+  WLTPane,
+  filterByVerification,
+  holdingsTotals,
+  otherRow,
+  splitHoldings,
+  type WalletHolding,
+} from "./WLT";
 
 const { mockState, useFunctionSpy } = vi.hoisted(() => ({
   mockState: {
@@ -115,6 +123,155 @@ function activityPayload() {
     warnings: [],
   };
 }
+
+function row(partial: Partial<WalletHolding> & { contract: string }): WalletHolding {
+  return {
+    symbol: null,
+    name: null,
+    balance: 1,
+    price_usd: null,
+    usd_value: null,
+    price_source: null,
+    priced: false,
+    flagged: false,
+    verified: null,
+    share: null,
+    ...partial,
+  };
+}
+
+/** One native coin, four tokens with each verification state (one unpriced), and nine more verified tokens. */
+function verificationRows(): WalletHolding[] {
+  const rows: WalletHolding[] = [
+    row({ symbol: "ETH", contract: "native", priced: true, usd_value: 1000, price_usd: 1000 }),
+    row({ symbol: "GOOD", contract: "0xgood", priced: true, usd_value: 500, verified: true }),
+    row({ symbol: "BAD", contract: "0xbad", priced: true, usd_value: 300, verified: false }),
+    row({ symbol: "UNK", contract: "0xunk", priced: true, usd_value: 200, verified: null }),
+  ];
+  for (let i = 1; i <= 9; i += 1) {
+    rows.push(row({ symbol: `X${i}`, contract: `0xx${i}`, priced: true, usd_value: 10, verified: true }));
+  }
+  rows.push(row({ symbol: "NOPRICE", contract: "0xnp", priced: false, verified: null }));
+  return rows;
+}
+
+describe("WLT holdings: verification, tail and total", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    mockState.state = "ok";
+    mockState.error = null;
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("filters tokens by verification and keeps the native coin visible", () => {
+    const rows = verificationRows();
+    const verified = filterByVerification(rows, "verified").map((r) => r.symbol);
+    expect(verified).toContain("ETH");
+    expect(verified).toContain("GOOD");
+    expect(verified).not.toContain("BAD");
+    expect(verified).not.toContain("UNK");
+    const unverified = filterByVerification(rows, "unverified").map((r) => r.symbol);
+    expect(unverified).toContain("ETH");
+    expect(unverified).toContain("BAD");
+    expect(unverified).toContain("UNK");
+    expect(unverified).toContain("NOPRICE");
+    expect(unverified).not.toContain("GOOD");
+    expect(filterByVerification(rows, "all")).toHaveLength(rows.length);
+  });
+
+  it("totals only priced USD and counts unpriced rows separately", () => {
+    const totals = holdingsTotals(verificationRows());
+    expect(totals.pricedUsd).toBe(1000 + 500 + 300 + 200 + 90);
+    expect(totals.priced).toBe(13);
+    expect(totals.unpriced).toBe(1);
+    expect(totals.shown).toBe(14);
+  });
+
+  it("groups the tail beyond the top holdings into one OTHER row", () => {
+    const rows = verificationRows();
+    const { head, tail } = splitHoldings(rows);
+    expect(TOP_HOLDINGS).toBe(10);
+    expect(head).toHaveLength(10);
+    expect(tail.map((r) => r.symbol)).toEqual(["X7", "X8", "X9", "NOPRICE"]);
+    const other = otherRow(tail);
+    expect(other.other).toBe(true);
+    expect(other.count).toBe(4);
+    expect(other.unpriced).toBe(1);
+    expect(other.usd_value).toBe(30);
+    expect(other.balance).toBeNull();
+  });
+
+  it("shows OTHER by default, reveals the tail on Show all, and badges unverified tokens", () => {
+    mockState.data = {
+      data: {
+        status: "ok",
+        data_mode: "delayed_reference",
+        section: "holdings",
+        as_of: "2026-11-29T10:00:00+00:00",
+        source: ["blockscout"],
+        total_usd: 2100,
+        priced_count: 13,
+        unpriced_count: 1,
+        flagged_count: 0,
+        rows: verificationRows(),
+      },
+      sources: ["blockscout"],
+      warnings: [],
+    };
+    render(<WLTPane code="WLT" />);
+    fireEvent.change(screen.getByLabelText("Address"), { target: { value: ADDR } });
+    fireEvent.click(screen.getByRole("button", { name: "Read wallet" }));
+
+    expect(screen.getByText("OTHER · 4 tokens · 1 unpriced")).toBeTruthy();
+    expect(screen.getByText("unverified")).toBeTruthy();
+    expect(screen.getByText("verification unknown")).toBeTruthy();
+    expect(screen.getByText(/2 tokens with unknown verification/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Show all 14" }));
+    expect(screen.queryByText("OTHER · 4 tokens · 1 unpriced")).toBeNull();
+    expect(screen.getAllByText("verification unknown")).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Show top 10 + OTHER" })).toBeTruthy();
+  });
+
+  it("shows a total footer with the shown and unpriced counts", () => {
+    mockState.data = {
+      data: { status: "ok", section: "holdings", total_usd: 2100, rows: verificationRows() },
+      sources: [],
+      warnings: [],
+    };
+    render(<WLTPane code="WLT" />);
+    fireEvent.change(screen.getByLabelText("Address"), { target: { value: ADDR } });
+    fireEvent.click(screen.getByRole("button", { name: "Read wallet" }));
+    const total = screen.getByTestId("wlt-total");
+    expect(total.textContent).toContain("14 shown");
+    expect(total.textContent).toContain("1 unpriced");
+  });
+
+  it("the Verified filter hides unverified tokens and their badge", () => {
+    mockState.data = {
+      data: { status: "ok", section: "holdings", total_usd: 2100, rows: verificationRows() },
+      sources: [],
+      warnings: [],
+    };
+    render(<WLTPane code="WLT" />);
+    fireEvent.change(screen.getByLabelText("Address"), { target: { value: ADDR } });
+    fireEvent.click(screen.getByRole("button", { name: "Read wallet" }));
+    expect(screen.getByText("unverified")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Verified" }));
+    expect(screen.queryByText("unverified")).toBeNull();
+    expect(screen.queryByText("verification unknown")).toBeNull();
+    const total = screen.getByTestId("wlt-total");
+    expect(total.textContent).toContain("11 shown");
+    expect(total.textContent).toContain("0 unpriced");
+    expect(screen.getByRole("button", { name: "Show all 11" })).toBeTruthy();
+    // The filtered total includes the native coin, so the caption must say so.
+    expect(screen.getByText(/priced verified holdings \(native coin included\)/)).toBeTruthy();
+  });
+});
 
 describe("WLT pane", () => {
   beforeEach(() => {

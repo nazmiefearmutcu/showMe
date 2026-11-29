@@ -42,17 +42,24 @@ interface WalletLeg {
   contract: string;
 }
 
-interface WalletHolding {
+export interface WalletHolding {
   symbol?: string | null;
   name?: string | null;
   contract: string;
-  balance: number;
+  balance: number | null;
   price_usd?: number | null;
   usd_value?: number | null;
   price_source?: string | null;
   priced: boolean;
   flagged?: boolean;
+  /** Token verification from the provider: true, false, or null when the payload sent no flag. */
+  verified?: boolean | null;
   share?: number | null;
+  /** Synthetic tail row ("OTHER") built in the UI; never sent by the backend. */
+  other?: boolean;
+  /** For the OTHER row: how many tokens it groups, and how many of those are unpriced. */
+  count?: number;
+  unpriced?: number;
 }
 
 interface WalletActivity {
@@ -79,6 +86,9 @@ interface WalletPayload {
   priced_count?: number;
   unpriced_count?: number;
   flagged_count?: number;
+  verified_count?: number;
+  unverified_count?: number;
+  verification_unknown_count?: number;
   type_counts?: Record<string, number>;
   unclassified_count?: number;
   methodology?: string;
@@ -109,6 +119,85 @@ const TYPE_OPTIONS = [
 ] as const;
 type TypeId = (typeof TYPE_OPTIONS)[number]["id"];
 const TYPE_IDS = TYPE_OPTIONS.map((o) => o.id);
+
+/** Holdings shown before the long tail is grouped into OTHER (Show all lifts the cap). */
+export const TOP_HOLDINGS = 10;
+export type VerificationFilter = "all" | "verified" | "unverified";
+const VERIFICATION_IDS: readonly VerificationFilter[] = ["all", "verified", "unverified"];
+const VERIFICATION_OPTIONS = [
+  { value: "all", label: "All" },
+  { value: "verified", label: "Verified" },
+  { value: "unverified", label: "Unverified" },
+] as const;
+
+/**
+ * Verification filter over holdings. The native coin has no contract to verify, so the filter never
+ * hides it. "Unverified" includes tokens whose status is unknown, because the provider sent no flag.
+ */
+export function filterByVerification(
+  rows: readonly WalletHolding[],
+  filter: VerificationFilter,
+): WalletHolding[] {
+  if (filter === "all") return [...rows];
+  return rows.filter((r) => {
+    if (r.contract === "native") return true;
+    return filter === "verified" ? r.verified === true : r.verified !== true;
+  });
+}
+
+/** Totals over a set of holdings: priced USD sum, priced and unpriced counts, rows shown. */
+export function holdingsTotals(rows: readonly WalletHolding[]): {
+  pricedUsd: number;
+  priced: number;
+  unpriced: number;
+  shown: number;
+} {
+  let pricedUsd = 0;
+  let priced = 0;
+  let unpriced = 0;
+  for (const r of rows) {
+    if (typeof r.usd_value === "number" && Number.isFinite(r.usd_value)) {
+      pricedUsd += r.usd_value;
+      priced += 1;
+    } else {
+      unpriced += 1;
+    }
+  }
+  return { pricedUsd, priced, unpriced, shown: rows.length };
+}
+
+/** Head (largest by USD, already sorted) and the long tail beyond `top`. */
+export function splitHoldings(
+  rows: readonly WalletHolding[],
+  top: number = TOP_HOLDINGS,
+): { head: WalletHolding[]; tail: WalletHolding[] } {
+  return { head: rows.slice(0, top), tail: rows.slice(top) };
+}
+
+/** One synthetic OTHER row for the tail. Its value is the priced tail sum; unpriced tokens stay gaps. */
+export function otherRow(tail: readonly WalletHolding[]): WalletHolding {
+  const totals = holdingsTotals(tail);
+  const shareSum = tail.reduce(
+    (acc, r) => (typeof r.share === "number" ? acc + r.share : acc),
+    0,
+  );
+  return {
+    symbol: "OTHER",
+    name: null,
+    contract: "__other__",
+    balance: null,
+    price_usd: null,
+    usd_value: totals.priced > 0 ? totals.pricedUsd : null,
+    price_source: null,
+    priced: totals.priced > 0,
+    flagged: false,
+    verified: null,
+    share: totals.priced > 0 ? shareSum : null,
+    other: true,
+    count: tail.length,
+    unpriced: totals.unpriced,
+  };
+}
 
 export function WLTPane({ code }: FunctionPaneProps) {
   const [chain, setChain] = usePersistentOption<ChainId>(
@@ -248,41 +337,63 @@ export function WLTPane({ code }: FunctionPaneProps) {
 }
 
 function HoldingsView({ payload }: { payload: WalletPayload }) {
-  const rows = useMemo(() => (payload.rows ?? []) as WalletHolding[], [payload.rows]);
+  const all = useMemo(() => (payload.rows ?? []) as WalletHolding[], [payload.rows]);
+  const [verification, setVerification] = usePersistentOption<VerificationFilter>(
+    "showme.wlt-verification",
+    VERIFICATION_IDS,
+    "all",
+  );
+  const [showAll, setShowAll] = useState(false);
   const total = typeof payload.total_usd === "number" ? payload.total_usd : null;
+
+  const filtered = useMemo(() => filterByVerification(all, verification), [all, verification]);
+  const totals = useMemo(() => holdingsTotals(filtered), [filtered]);
+  const { head, tail } = useMemo(() => splitHoldings(filtered), [filtered]);
+  const tableRows = useMemo<WalletHolding[]>(
+    () => (showAll || tail.length === 0 ? filtered : [...head, otherRow(tail)]),
+    [showAll, tail, head, filtered],
+  );
   const slices = useMemo<DonutSlice[]>(
     () =>
-      rows
+      filtered
         .filter((r) => r.priced && typeof r.usd_value === "number" && r.usd_value > 0)
         .map((r) => ({
           id: r.contract,
           label: r.symbol || shortAddress(r.contract),
           value: r.usd_value as number,
         })),
-    [rows],
+    [filtered],
   );
+  const unknownTokens = all.filter((r) => r.contract !== "native" && r.verified == null).length;
+
   const cols = useMemo<DataGridColumn<WalletHolding>[]>(
     () => [
       {
         key: "token",
         header: "Token",
-        render: (r) => (
-          <span>
-            {r.symbol || shortAddress(r.contract)}
-            {r.flagged ? (
-              <Pill tone="negative" variant="soft" withDot={false}>
-                flagged
-              </Pill>
-            ) : null}
-          </span>
-        ),
+        render: (r) =>
+          r.other ? (
+            <span style={mutedStyle}>
+              OTHER · {r.count ?? 0} tokens
+              {r.unpriced ? ` · ${r.unpriced} unpriced` : ""}
+            </span>
+          ) : (
+            <span>
+              {r.symbol || shortAddress(r.contract)}
+              {r.flagged ? (
+                <Pill tone="negative" variant="soft" withDot={false}>
+                  flagged
+                </Pill>
+              ) : null}
+            </span>
+          ),
       },
       {
         key: "balance",
         header: "Balance",
         numeric: true,
         width: 120,
-        render: (r) => fmtAmount(r.balance),
+        render: (r) => (r.other ? "—" : fmtAmount(r.balance)),
       },
       {
         key: "price",
@@ -303,29 +414,32 @@ function HoldingsView({ payload }: { payload: WalletPayload }) {
         header: "% of port",
         numeric: true,
         width: 96,
-        render: (r) =>
-          typeof r.share === "number" ? `${(r.share * 100).toFixed(2)}%` : "—",
+        render: (r) => (typeof r.share === "number" ? `${(r.share * 100).toFixed(2)}%` : "—"),
       },
       {
         key: "status",
         header: "Status",
-        width: 110,
-        render: (r) =>
-          r.priced ? (
-            <Pill tone="positive" variant="soft" withDot={false}>
-              priced
-            </Pill>
-          ) : (
-            <Pill tone="muted" variant="soft" withDot={false}>
-              unpriced
-            </Pill>
-          ),
+        width: 200,
+        render: (r) => (
+          <span style={statusCellStyle}>
+            {r.other ? null : r.priced ? (
+              <Pill tone="positive" variant="soft" withDot={false}>
+                priced
+              </Pill>
+            ) : (
+              <Pill tone="muted" variant="soft" withDot={false}>
+                unpriced
+              </Pill>
+            )}
+            <VerificationBadge row={r} />
+          </span>
+        ),
       },
     ],
     [],
   );
 
-  if (rows.length === 0) {
+  if (all.length === 0) {
     return (
       <Empty
         title="No holdings"
@@ -334,13 +448,21 @@ function HoldingsView({ payload }: { payload: WalletPayload }) {
       />
     );
   }
+
+  const filterLabel = VERIFICATION_OPTIONS.find((o) => o.value === verification)?.label ?? "All";
   return (
     <div className="u-grid-gap-14">
       <section style={statRow} aria-label="Wallet summary">
         <StatCard
           label="Priced total"
-          value={fmtUsd(total)}
-          caption="USD, priced holdings"
+          value={fmtUsd(
+            verification === "all" ? total : totals.priced > 0 ? totals.pricedUsd : null,
+          )}
+          caption={
+            verification === "all"
+              ? "USD, priced holdings"
+              : `USD, priced ${filterLabel.toLowerCase()} holdings (native coin included)`
+          }
           tone="neutral"
         />
         <StatCard
@@ -362,6 +484,31 @@ function HoldingsView({ payload }: { payload: WalletPayload }) {
           tone="neutral"
         />
       </section>
+      <div style={controlRowStyle}>
+        <SegmentedControl
+          label="Tokens"
+          title="Token verification filter"
+          value={verification}
+          options={VERIFICATION_OPTIONS}
+          onChange={(v) => setVerification(v as VerificationFilter)}
+        />
+        {filtered.length > TOP_HOLDINGS ? (
+          <button
+            type="button"
+            aria-pressed={showAll}
+            onClick={() => setShowAll((v) => !v)}
+            style={showAllStyle}
+          >
+            {showAll ? `Show top ${TOP_HOLDINGS} + OTHER` : `Show all ${filtered.length}`}
+          </button>
+        ) : null}
+      </div>
+      {unknownTokens > 0 ? (
+        <p style={methodStyle}>
+          {unknownTokens} token{unknownTokens === 1 ? "" : "s"} with unknown verification: the provider sent
+          no verification flag. They appear under Unverified and are never labelled verified.
+        </p>
+      ) : null}
       {slices.length > 0 ? (
         <Donut
           slices={slices}
@@ -377,9 +524,57 @@ function HoldingsView({ payload }: { payload: WalletPayload }) {
           testId="wlt-donut"
         />
       ) : null}
-      <DataGrid columns={cols} rows={rows} rowKey={(r, idx) => `${r.contract}-${idx}`} density="compact" />
+      {filtered.length === 0 ? (
+        <Empty
+          title="No holdings match this filter"
+          body="Switch the token filter to All to see every holding."
+          icon="◇"
+        />
+      ) : (
+        <>
+          <DataGrid
+            columns={cols}
+            rows={tableRows}
+            rowKey={(r, idx) => `${r.contract}-${idx}`}
+            density="compact"
+          />
+          <div style={totalRowStyle} data-testid="wlt-total">
+            <span style={totalLabelStyle}>Total</span>
+            <span>{totals.shown} shown</span>
+            <span>priced {fmtUsd(totals.pricedUsd)}</span>
+            <span>{totals.unpriced} unpriced</span>
+          </div>
+        </>
+      )}
       {payload.methodology ? <p style={methodStyle}>{payload.methodology}</p> : null}
     </div>
+  );
+}
+
+function VerificationBadge({ row }: { row: WalletHolding }) {
+  if (row.other || row.contract === "native") return null;
+  if (row.verified === true) {
+    return (
+      <Pill tone="positive" variant="soft" withDot={false}>
+        verified
+      </Pill>
+    );
+  }
+  if (row.verified === false) {
+    return (
+      <span title="The provider marks this token unverified">
+        <Pill tone="warn" variant="soft" withDot={false}>
+          unverified
+        </Pill>
+      </span>
+    );
+  }
+  return (
+    <span title="The provider sent no verification flag for this token">
+      <Pill tone="muted" variant="soft" withDot={false}>
+        verification unknown
+      </Pill>
+    </span>
   );
 }
 
@@ -547,6 +742,41 @@ const labelStyle: CSSProperties = {
   letterSpacing: "0.06em",
 };
 const tabBarStyle: CSSProperties = { padding: "8px 16px" };
+const controlRowStyle: CSSProperties = {
+  display: "flex",
+  flexWrap: "wrap",
+  gap: 10,
+  alignItems: "center",
+  justifyContent: "space-between",
+};
+const showAllStyle: CSSProperties = {
+  padding: "4px 10px",
+  cursor: "pointer",
+  border: "1px solid var(--border-subtle)",
+  borderRadius: "var(--radius-sm)",
+  background: "var(--surface-3)",
+  color: "var(--text-secondary)",
+  fontSize: "var(--font-size-xs)",
+};
+const statusCellStyle: CSSProperties = { display: "inline-flex", flexWrap: "wrap", gap: 4 };
+const mutedStyle: CSSProperties = { color: "var(--text-mute)" };
+const totalRowStyle: CSSProperties = {
+  display: "flex",
+  flexWrap: "wrap",
+  gap: 16,
+  padding: "8px 10px",
+  borderTop: "1px solid var(--border-strong)",
+  fontVariantNumeric: "tabular-nums",
+  fontSize: "var(--font-size-xs)",
+  color: "var(--text-secondary)",
+};
+const totalLabelStyle: CSSProperties = {
+  color: "var(--text-primary)",
+  fontWeight: 600,
+  textTransform: "uppercase",
+  letterSpacing: "0.06em",
+};
+
 const filterRow: CSSProperties = { display: "flex", flexWrap: "wrap", gap: 8 };
 const statRow: CSSProperties = {
   display: "grid",

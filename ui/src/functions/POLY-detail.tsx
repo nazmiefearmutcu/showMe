@@ -19,6 +19,20 @@ import {
   StatCard,
   Tabs,
 } from "@/design-system";
+import {
+  buildTicketPayload,
+  expectedValue,
+  immediatePrice,
+  maxGain,
+  maxLoss,
+  orderNotional,
+  parseTicketNumber,
+  snapToTick,
+  validatePrice,
+  validateSize,
+  type TicketOrderType,
+  type TicketSide,
+} from "./POLY-ticket";
 import { openFunctionTarget } from "@/lib/palette-actions";
 import {
   DepthChart,
@@ -79,6 +93,10 @@ export interface PolydHolder {
   trader: string;
   amount: number;
   avg_price: number | null;
+  /** Total PnL (realized plus unrealized) from include_pnl=true; null when the provider omits it. */
+  pnl?: number | null;
+  realized_pnl?: number | null;
+  unrealized_pnl?: number | null;
   outcome_index: number;
 }
 
@@ -109,8 +127,13 @@ export interface PolydPayload {
     slug?: string | null;
     condition_id?: string | null;
     end_date?: string | null;
+    /** Gamma order rules: minimum size in shares and price tick. Null when the market omits them. */
+    order_min_size?: number | null;
+    order_tick_size?: number | null;
   };
   outcomes?: string[];
+  /** CLOB token id per outcome, same order as outcomes. */
+  token_ids?: string[];
   outcome_index?: number;
   rows?: { outcome: string; price: number | null; implied_prob: number | null }[];
   cards?: PolydCard[];
@@ -292,12 +315,50 @@ const TABS = [
   { id: "overview", label: "Overview" },
   { id: "book", label: "Order book" },
   { id: "history", label: "Chart" },
+  { id: "trade", label: "Trade" },
   { id: "trades", label: "Trades" },
   { id: "holders", label: "Holders" },
   { id: "related", label: "Related" },
   { id: "comments", label: "Comments" },
 ] as const;
 type TabId = (typeof TABS)[number]["id"];
+const TAB_IDS: readonly TabId[] = TABS.map((t) => t.id);
+
+/** Query parameter that holds the active detail tab, so a shared link restores the view. */
+export const POLY_TAB_PARAM = "poly_tab";
+
+/** Tab named by the page URL, or overview when absent or unknown. Never throws. */
+export function readTabFromUrl(search: string = typeof window !== "undefined" ? window.location.search : ""): TabId {
+  try {
+    const value = new URLSearchParams(search).get(POLY_TAB_PARAM);
+    return TAB_IDS.find((id) => id === value) ?? "overview";
+  } catch {
+    return "overview";
+  }
+}
+
+/**
+ * Mirror the tab into the page URL with replaceState (no history entries, no storage).
+ * The overview tab is the default, so it removes the parameter instead of writing it.
+ */
+export function writeTabToUrl(tab: TabId): void {
+  try {
+    if (typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    if (tab === "overview") url.searchParams.delete(POLY_TAB_PARAM);
+    else url.searchParams.set(POLY_TAB_PARAM, tab);
+    if (url.href !== window.location.href) window.history.replaceState(window.history.state, "", url.href);
+  } catch {
+    /* history unavailable: the tab stays in this session only */
+  }
+}
+
+/** Human label for a backend data_mode value. Unknown or missing values are not labelled. */
+export function dataModeLabel(mode: string | null | undefined): string | null {
+  if (mode === "delayed_reference") return "reference data, delayed";
+  if (mode === "not_configured") return "not configured";
+  return null;
+}
 
 const INTERVALS = [
   { id: "1h", label: "1H" },
@@ -317,7 +378,11 @@ export interface POLYMarketDetailProps {
 }
 
 export function POLYMarketDetail({ slug, question, onClose }: POLYMarketDetailProps) {
-  const [tab, setTab] = useState<TabId>("overview");
+  const [tab, setTabState] = useState<TabId>(() => readTabFromUrl());
+  const setTab = (id: TabId) => {
+    setTabState(id);
+    writeTabToUrl(id);
+  };
   const [interval, setInterval] = usePersistentOption<IntervalId>(
     "showme.poly-detail-interval",
     INTERVAL_IDS,
@@ -330,10 +395,11 @@ export function POLYMarketDetail({ slug, question, onClose }: POLYMarketDetailPr
     params: { slug, section: "overview" },
     enabled: Boolean(slug),
   });
+  // The Trade tab reads the same book request as the Order book tab (shared cache).
   const book = useFunction<PolydPayload>({
     code: CODE,
     params: { slug, section: "book", outcome_index: outcome },
-    enabled: Boolean(slug) && tab === "book",
+    enabled: Boolean(slug) && (tab === "book" || tab === "trade"),
   });
   const history = useFunction<PolydPayload>({
     code: CODE,
@@ -438,6 +504,16 @@ export function POLYMarketDetail({ slug, question, onClose }: POLYMarketDetailPr
             onInterval={(v) => setInterval(v)}
           />
         ) : null}
+        {tab === "trade" ? (
+          <TradeBody
+            state={book}
+            slug={slug}
+            head={head}
+            outcomes={outcomes}
+            outcome={outcome}
+            onOutcome={setOutcome}
+          />
+        ) : null}
         {tab === "trades" ? <TradesBody state={trades} slug={slug} /> : null}
         {tab === "holders" ? (
           <HoldersBody state={holders} slug={slug} outcomes={outcomes} />
@@ -488,11 +564,27 @@ function SectionStatus({ state, emptyHint }: { state: SectionState; emptyHint: s
   return null;
 }
 
-function SourceLine({ asOf, note }: { asOf?: string | null; note?: string }) {
+/** Source text for a chart kit `source` prop, with the backend data mode appended when known. */
+export function sourceWithMode(source: string, mode: string | null | undefined): string {
+  const label = dataModeLabel(mode ?? null);
+  return label ? `${source} · ${label}` : source;
+}
+
+function SourceLine({
+  asOf,
+  note,
+  mode,
+}: {
+  asOf?: string | null;
+  note?: string;
+  mode?: string | null;
+}) {
   const time = fmtAsOf(asOf ?? null);
+  const label = dataModeLabel(mode ?? null);
   return (
     <div style={sourceStyle}>
       Source: Polymarket{time ? ` · as of ${time}` : ""}
+      {label ? ` · ${label}` : ""}
       {note ? ` · ${note}` : ""}
     </div>
   );
@@ -569,7 +661,7 @@ function OverviewBody({ state }: { state: SectionState }) {
         />
       ) : null}
       {payload.description ? <p style={descStyle}>{payload.description}</p> : null}
-      <SourceLine asOf={payload.as_of} note="Gamma market metadata" />
+      <SourceLine asOf={payload.as_of} mode={payload.data_mode} note="Gamma market metadata" />
     </div>
   );
 }
@@ -655,7 +747,7 @@ function BookBody({
           asks={book.asks.map((l) => [l.price, l.size] as const)}
           title={`Order book depth${book.tick_size ? ` · tick ${book.tick_size}` : ""}`}
           priceDecimals={tickDecimals(book.tick_size)}
-          source="Polymarket CLOB"
+          source={sourceWithMode("Polymarket CLOB", payload.data_mode)}
           asOf={book.as_of}
           exportName={`poly-${slug}-book-${outcome}`}
           emptyText="The order book is empty for this outcome."
@@ -747,7 +839,7 @@ function HistoryBody({
         series={[{ id: "outcome", label, points, kind: "line" }]}
         valueFormat={{ suffix: "%", decimals: 1 }}
         normalize="none"
-        source="Polymarket CLOB prices-history"
+        source={sourceWithMode("Polymarket CLOB prices-history", payload?.data_mode)}
         asOf={payload?.as_of ?? null}
         exportName={`poly-${slug}-${interval}-${outcome}`}
         emptyText={payload?.reason ?? "No price history is published for this window."}
@@ -804,7 +896,7 @@ function TradesBody({ state, slug }: { state: SectionState; slug: string }) {
         emptyText="No recent trades were returned for this market."
         testId="poly-tape"
       />
-      <SourceLine asOf={payload.as_of} note="Data API trades" />
+      <SourceLine asOf={payload.as_of} mode={payload.data_mode} note="Data API trades" />
     </div>
   );
 }
@@ -855,6 +947,7 @@ function RelatedBody({ state }: { state: SectionState }) {
       <DataGrid columns={cols} rows={rows} rowKey={(r) => r.slug} density="compact" />
       <SourceLine
         asOf={payload?.as_of}
+        mode={payload?.data_mode}
         note={payload?.event?.title ? `event: ${payload.event.title}` : "Gamma event"}
       />
     </div>
@@ -902,7 +995,7 @@ function CommentsBody({ state }: { state: SectionState }) {
           </li>
         ))}
       </ul>
-      <SourceLine asOf={payload?.as_of} note="Gamma comments, plain text" />
+      <SourceLine asOf={payload?.as_of} mode={payload?.data_mode} note="Gamma comments, plain text" />
     </div>
   );
 }
@@ -955,6 +1048,13 @@ function HoldersBody({
       align: "right",
       numeric: true,
       render: (r) => fmtCents(r.avg_price),
+    },
+    {
+      key: "pnl",
+      header: "PnL",
+      align: "right",
+      numeric: true,
+      render: (r) => (r.pnl == null ? "—" : fmtSignedUsd(r.pnl)),
     },
   ];
   const rows = holders.map((h) => ({ ...h, share: total > 0 ? h.amount / total : 0 }));
@@ -1014,7 +1114,315 @@ function HoldersBody({
           Export CSV
         </button>
       </div>
-      <SourceLine asOf={payload.as_of} note="Data API holders" />
+      <SourceLine asOf={payload.as_of} mode={payload.data_mode} note="Data API holders" />
+    </div>
+  );
+}
+
+// ── Trade tab: prediction-market order ticket (preview only) ─────────────
+
+const SIDE_OPTIONS = [
+  { id: "BUY", label: "Buy" },
+  { id: "SELL", label: "Sell" },
+] as const;
+const ORDER_TYPE_OPTIONS = [
+  { id: "GTC", label: "GTC" },
+  { id: "FOK", label: "FOK" },
+  { id: "FAK", label: "FAK" },
+] as const;
+const ORDER_TYPE_HINT: Record<TicketOrderType, string> = {
+  GTC: "Good till cancelled: rests on the book until it fills or you cancel.",
+  FOK: "Fill or kill: fills completely at once, or not at all.",
+  FAK: "Fill and kill: fills what it can at once and cancels the rest.",
+};
+/** Shown whenever an order could be placed. Preview only: no backend write endpoint exists. */
+export const TICKET_NOT_CONNECTED =
+  "Not connected: order placement needs a signed Polymarket account.";
+
+function TradeBody({
+  state,
+  slug,
+  head,
+  outcomes,
+  outcome,
+  onOutcome,
+}: {
+  state: SectionState;
+  slug: string;
+  head: PolydPayload | undefined;
+  outcomes: string[];
+  outcome: number;
+  onOutcome: (n: number) => void;
+}) {
+  const payload = sectionPayload(state);
+  const book = payload?.book;
+  const market = head?.market;
+  const [side, setSide] = useState<TicketSide>("BUY");
+  const [orderType, setOrderType] = useState<TicketOrderType>("GTC");
+  // null means "not edited yet": the price then follows the book (best ask for BUY, best bid for SELL).
+  const [priceEdit, setPriceEdit] = useState<string | null>(null);
+  const [sizeText, setSizeText] = useState("");
+  const [reviewOpen, setReviewOpen] = useState(false);
+
+  const picker =
+    outcomes.length > 1 ? (
+      <Segmented
+        ariaLabel="Outcome to trade"
+        options={outcomes.map((label, idx) => ({ id: String(idx), label }))}
+        value={String(outcome)}
+        onChange={(v) => {
+          setPriceEdit(null);
+          onOutcome(Number(v));
+        }}
+      />
+    ) : null;
+
+  if (!book) {
+    return (
+      <div>
+        {picker}
+        <SectionStatus
+          state={state}
+          emptyHint="The order book is not available for this outcome, so no order can be priced."
+        />
+      </div>
+    );
+  }
+
+  // Tick: the book's tick first, then the market's order rules. Minimum: Gamma's orderMinSize.
+  const tick = book.tick_size ?? market?.order_tick_size ?? null;
+  const minSize = market?.order_min_size ?? null;
+  const fill = immediatePrice(side, book);
+  const priceText = priceEdit ?? (fill != null ? String(fill) : "");
+  const price = parseTicketNumber(priceText);
+  const size = parseTicketNumber(sizeText);
+  const priceCheck = validatePrice(price, tick);
+  const sizeCheck = validateSize(size, minSize);
+  const valid = priceCheck.ok && sizeCheck.ok && price != null && size != null;
+  const notional = orderNotional(price, size);
+  const loss = maxLoss(side, price, size);
+  const gain = maxGain(side, price, size);
+  const ev = expectedValue(side, price, size, book.mid);
+  const outcomeLabel = outcomes[outcome] ?? `Outcome ${outcome}`;
+
+  /** Price picked from the book (quick pick or level). Snapped to the tick grid when the tick is known. */
+  const pickPrice = (value: number) => {
+    setPriceEdit(String(tick ? snapToTick(value, tick) : value));
+  };
+
+  const payloadObject =
+    valid && price != null && size != null
+      ? buildTicketPayload({
+          slug,
+          conditionId: market?.condition_id ?? null,
+          outcome: outcomeLabel,
+          tokenId: head?.token_ids?.[outcome] ?? null,
+          side,
+          price,
+          size,
+          orderType,
+          tick,
+        })
+      : null;
+
+  const quickPicks: { label: string; value: number | null }[] = [
+    { label: "Best bid", value: book.best_bid },
+    { label: "Mid", value: book.mid },
+    { label: "Best ask", value: book.best_ask },
+  ];
+
+  return (
+    <div>
+      {picker}
+      <div style={ticketRowStyle}>
+        <Segmented
+          ariaLabel="Side"
+          options={SIDE_OPTIONS.map((o) => ({ id: o.id, label: o.label }))}
+          value={side}
+          onChange={(v) => {
+            setSide(v as TicketSide);
+            setPriceEdit(null);
+          }}
+        />
+        <Segmented
+          ariaLabel="Order type"
+          options={ORDER_TYPE_OPTIONS.map((o) => ({ id: o.id, label: o.label }))}
+          value={orderType}
+          onChange={(v) => setOrderType(v as TicketOrderType)}
+        />
+      </div>
+      <p style={mutedStyle}>{ORDER_TYPE_HINT[orderType]}</p>
+
+      <div style={ticketFieldsStyle}>
+        <label style={fieldStyle}>
+          <span style={fieldLabelStyle}>Price (0 to 1)</span>
+          <input
+            inputMode="decimal"
+            value={priceText}
+            onChange={(e) => setPriceEdit(e.target.value)}
+            aria-invalid={priceText !== "" && !priceCheck.ok}
+            aria-describedby="poly-ticket-price-hint"
+            style={inputStyle}
+          />
+          <span id="poly-ticket-price-hint" style={hintStyle}>
+            {tick != null
+              ? `Tick ${tick}. Price is a probability: 62¢ is 0.62.`
+              : "Tick size not published: the price cannot be validated."}
+          </span>
+        </label>
+        <label style={fieldStyle}>
+          <span style={fieldLabelStyle}>Size (shares)</span>
+          <input
+            inputMode="decimal"
+            value={sizeText}
+            onChange={(e) => setSizeText(e.target.value)}
+            aria-invalid={sizeText !== "" && !sizeCheck.ok}
+            aria-describedby="poly-ticket-size-hint"
+            style={inputStyle}
+          />
+          <span id="poly-ticket-size-hint" style={hintStyle}>
+            {minSize != null ? `Minimum ${minSize} shares` : "Minimum size not published for this market"}
+          </span>
+        </label>
+      </div>
+
+      <div style={quickRowStyle} role="group" aria-label="Pick price from the book">
+        {quickPicks.map((q) => (
+          <button
+            key={q.label}
+            type="button"
+            style={closeStyle}
+            disabled={q.value == null}
+            onClick={() => q.value != null && pickPrice(q.value)}
+          >
+            {q.label} {q.value == null ? "—" : fmtCents(q.value)}
+          </button>
+        ))}
+      </div>
+
+      {priceText !== "" && !priceCheck.ok ? (
+        <p role="alert" style={warnStyle}>
+          {priceCheck.message}
+        </p>
+      ) : null}
+      {sizeText !== "" && !sizeCheck.ok ? (
+        <p role="alert" style={warnStyle}>
+          {sizeCheck.message}
+        </p>
+      ) : null}
+
+      <div style={statGridStyle}>
+        <StatCard
+          label={side === "BUY" ? "Cost" : "Proceeds"}
+          value={fmtUsd(notional)}
+          caption="price times size"
+        />
+        <StatCard
+          label="Max loss"
+          value={fmtUsd(loss)}
+          caption={side === "BUY" ? "if the outcome fails" : "if the outcome resolves"}
+        />
+        <StatCard label="Max gain" value={fmtUsd(gain)} caption={side === "BUY" ? "if the outcome resolves" : "if the outcome fails"} />
+        <StatCard
+          label="Expected value"
+          value={ev == null ? "—" : fmtSignedUsd(ev)}
+          caption="at the displayed mid (derived)"
+        />
+      </div>
+
+      <div style={levelsStyle}>
+        <LevelList title="Asks (buy at)" levels={book.asks.slice(0, 5)} onPick={pickPrice} />
+        <LevelList title="Bids (sell at)" levels={book.bids.slice(0, 5)} onPick={pickPrice} />
+      </div>
+
+      <div style={submitRowStyle}>
+        <button
+          type="button"
+          style={closeStyle}
+          disabled={!valid}
+          onClick={() => setReviewOpen(true)}
+        >
+          Review order
+        </button>
+        <button
+          type="button"
+          style={closeStyle}
+          disabled
+          aria-disabled="true"
+          title={TICKET_NOT_CONNECTED}
+        >
+          Place order
+        </button>
+      </div>
+      <p role="status" style={mutedStyle}>
+        {TICKET_NOT_CONNECTED}
+      </p>
+
+      {reviewOpen && payloadObject ? (
+        <section
+          role="dialog"
+          aria-label="Review order"
+          style={reviewStyle}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setReviewOpen(false);
+          }}
+        >
+          <div style={eyebrowStyle}>Review · nothing is sent</div>
+          <p style={descStyle}>
+            {side === "BUY" ? "Buy" : "Sell"} {size} shares of &ldquo;{outcomeLabel}&rdquo; at{" "}
+            {fmtCents(price)} ({orderType}).{" "}
+            {side === "BUY" ? "Cost" : "Proceeds"} {fmtUsd(notional)}.
+          </p>
+          <pre style={payloadStyle} aria-label="Exact order payload">
+            {JSON.stringify(payloadObject, null, 2)}
+          </pre>
+          <div style={submitRowStyle}>
+            <button type="button" style={closeStyle} autoFocus onClick={() => setReviewOpen(false)}>
+              Back to ticket
+            </button>
+            <button type="button" style={closeStyle} disabled aria-disabled="true">
+              Submit order
+            </button>
+          </div>
+          <p style={mutedStyle}>Submission stays off until a signed account is connected.</p>
+        </section>
+      ) : null}
+
+      <SourceLine
+        asOf={book.as_of}
+        mode={payload?.data_mode}
+        note="CLOB book · preview only, nothing is sent"
+      />
+    </div>
+  );
+}
+
+function LevelList({
+  title,
+  levels,
+  onPick,
+}: {
+  title: string;
+  levels: PolydLevel[];
+  onPick: (price: number) => void;
+}) {
+  return (
+    <div>
+      <div style={fieldLabelStyle}>{title}</div>
+      {levels.length === 0 ? (
+        <div style={mutedStyle}>No levels</div>
+      ) : (
+        <ul style={levelListStyle}>
+          {levels.map((l, i) => (
+            <li key={`${l.price}-${i}`}>
+              <button type="button" style={levelBtnStyle} onClick={() => onPick(l.price)}>
+                <span>{fmtCents(l.price)}</span>
+                <span style={mutedStyle}>{formatCompact(l.size, 2)}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }
@@ -1226,6 +1634,83 @@ const sourceStyle: CSSProperties = {
 const mutedStyle: CSSProperties = {
   color: "var(--text-mute)",
   fontSize: "var(--font-size-xs)",
+};
+const fieldStyle: CSSProperties = { display: "grid", gap: 4, minWidth: 0 };
+const fieldLabelStyle: CSSProperties = {
+  color: "var(--text-mute)",
+  fontSize: "var(--font-size-2xs)",
+  textTransform: "uppercase",
+  letterSpacing: "0.06em",
+};
+const hintStyle: CSSProperties = { color: "var(--text-mute)", fontSize: "var(--font-size-2xs)" };
+const inputStyle: CSSProperties = {
+  padding: "6px 8px",
+  border: "1px solid var(--border-subtle)",
+  borderRadius: "var(--radius-sm)",
+  background: "var(--surface-1)",
+  color: "var(--text-primary)",
+  fontVariantNumeric: "tabular-nums",
+  fontSize: "var(--font-size-sm)",
+  minWidth: 0,
+};
+const ticketRowStyle: CSSProperties = {
+  display: "flex",
+  flexWrap: "wrap",
+  gap: 10,
+  alignItems: "center",
+  margin: "6px 0",
+};
+const ticketFieldsStyle: CSSProperties = {
+  display: "grid",
+  gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))",
+  gap: 10,
+  margin: "8px 0",
+};
+const quickRowStyle: CSSProperties = { display: "flex", flexWrap: "wrap", gap: 6, margin: "4px 0" };
+const warnStyle: CSSProperties = {
+  margin: "4px 0",
+  color: "var(--warn)",
+  fontSize: "var(--font-size-xs)",
+};
+const levelsStyle: CSSProperties = {
+  display: "grid",
+  gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))",
+  gap: 12,
+  margin: "8px 0",
+};
+const levelListStyle: CSSProperties = { listStyle: "none", margin: "4px 0 0", padding: 0, display: "grid", gap: 2 };
+const levelBtnStyle: CSSProperties = {
+  width: "100%",
+  display: "flex",
+  justifyContent: "space-between",
+  gap: 8,
+  padding: "3px 6px",
+  border: "none",
+  background: "transparent",
+  color: "var(--text-primary)",
+  cursor: "pointer",
+  fontVariantNumeric: "tabular-nums",
+  fontSize: "var(--font-size-xs)",
+};
+const submitRowStyle: CSSProperties = { display: "flex", flexWrap: "wrap", gap: 8, margin: "10px 0 4px" };
+const reviewStyle: CSSProperties = {
+  marginTop: 10,
+  padding: 12,
+  border: "1px solid var(--border-strong)",
+  borderRadius: "var(--radius-md)",
+  background: "var(--surface-1)",
+  display: "grid",
+  gap: 8,
+};
+const payloadStyle: CSSProperties = {
+  margin: 0,
+  padding: 8,
+  overflowX: "auto",
+  border: "1px solid var(--border-subtle)",
+  borderRadius: "var(--radius-sm)",
+  color: "var(--text-secondary)",
+  fontSize: "var(--font-size-2xs)",
+  fontFamily: "JetBrains Mono, monospace",
 };
 const descStyle: CSSProperties = {
   color: "var(--text-secondary)",

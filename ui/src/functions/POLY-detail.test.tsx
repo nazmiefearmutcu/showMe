@@ -4,11 +4,16 @@
  * is driven explicitly. Chart components are stubbed to keep jsdom simple;
  * their own behaviour is covered by the viz kit tests.
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import {
   POLYLeaderboardPane,
   POLYMarketDetail,
+  POLY_TAB_PARAM,
+  TICKET_NOT_CONNECTED,
+  dataModeLabel,
+  readTabFromUrl,
+  sourceWithMode,
   fmtCents,
   fmtSignedUsd,
   historyToPoints,
@@ -87,6 +92,8 @@ afterEach(() => {
   cleanup();
   fixtures.current = {};
   useFunctionSpy.mockClear();
+  // The active tab lives in the page URL (poly_tab); clear it so tests do not inherit a tab.
+  window.history.replaceState(null, "", "/");
 });
 
 describe("pure helpers", () => {
@@ -359,5 +366,123 @@ describe("POLYD review fixes", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Holders" }));
     expect(screen.getByText("No holder positions")).toBeTruthy();
     expect(screen.getAllByText("—").length).toBeGreaterThan(1);
+  });
+});
+
+const BOOK = {
+  status: "ok",
+  data_mode: "delayed_reference",
+  as_of: AS_OF,
+  outcomes: ["Yes", "No"],
+  outcome_index: 0,
+  book: {
+    bids: [{ price: 0.6, size: 10 }],
+    asks: [{ price: 0.64, size: 20 }],
+    best_bid: 0.6,
+    best_ask: 0.64,
+    mid: 0.62,
+    spread: 0.04,
+    microprice: null,
+    imbalance_top10: null,
+    tick_size: 0.01,
+    last_trade_price: null,
+    as_of: AS_OF,
+  },
+};
+
+describe("POLY detail: Trade tab and URL state", () => {
+  beforeEach(() => {
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("reads the tab from the URL and falls back to overview for unknown values", () => {
+    expect(readTabFromUrl("?poly_tab=holders")).toBe("holders");
+    expect(readTabFromUrl("?poly_tab=trade")).toBe("trade");
+    expect(readTabFromUrl("?poly_tab=nope")).toBe("overview");
+    expect(readTabFromUrl("")).toBe("overview");
+    expect(POLY_TAB_PARAM).toBe("poly_tab");
+  });
+
+  it("restores a shared link to the tab named in the URL", () => {
+    window.history.replaceState(null, "", `/?${POLY_TAB_PARAM}=holders`);
+    fixtures.current = {
+      overview: OVERVIEW,
+      holders: { status: "empty", holders: {}, concentration: {}, as_of: AS_OF },
+    };
+    render(<POLYMarketDetail slug="fed-cut" />);
+    expect(screen.getByRole("tab", { name: "Holders" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByText("No holder positions")).toBeTruthy();
+  });
+
+  it("writes the active tab to the URL and removes it on overview", () => {
+    fixtures.current = { overview: OVERVIEW, trades: { status: "empty", trades: [], as_of: AS_OF } };
+    render(<POLYMarketDetail slug="fed-cut" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Trades" }));
+    expect(new URLSearchParams(window.location.search).get(POLY_TAB_PARAM)).toBe("trades");
+    fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
+    expect(window.location.search).toBe("");
+  });
+
+  it("renders the Trade tab with a disabled Place order and the not-connected note", () => {
+    fixtures.current = { overview: OVERVIEW, book: BOOK };
+    render(<POLYMarketDetail slug="fed-cut" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Trade" }));
+    const place = screen.getByRole("button", { name: "Place order" }) as HTMLButtonElement;
+    expect(place.disabled).toBe(true);
+    expect(screen.getByText(TICKET_NOT_CONNECTED)).toBeTruthy();
+  });
+
+  it("prefills the price from the best ask and blocks a price off the tick grid", () => {
+    fixtures.current = { overview: OVERVIEW, book: BOOK };
+    render(<POLYMarketDetail slug="fed-cut" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Trade" }));
+    const price = screen.getByLabelText(/Price \(0 to 1\)/) as HTMLInputElement;
+    expect(price.value).toBe("0.64");
+    fireEvent.change(screen.getByLabelText(/Size \(shares\)/), { target: { value: "10" } });
+    const review = screen.getByRole("button", { name: "Review order" }) as HTMLButtonElement;
+    expect(review.disabled).toBe(false);
+    fireEvent.change(price, { target: { value: "0.625" } });
+    expect(screen.getByText(/multiple of the tick size 0.01/)).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Review order" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("shows cost and max loss for a BUY and an exact payload in the review dialog", () => {
+    fixtures.current = { overview: OVERVIEW, book: BOOK };
+    render(<POLYMarketDetail slug="fed-cut" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Trade" }));
+    fireEvent.change(screen.getByLabelText(/Size \(shares\)/), { target: { value: "10" } });
+    // Cost is 0.64 * 10 = 6.4 USD; the stat card shows it in compact USD.
+    expect(document.body.textContent ?? "").toMatch(/\$6\.4/);
+    fireEvent.click(screen.getByRole("button", { name: "Review order" }));
+    const dialog = screen.getByRole("dialog", { name: "Review order" });
+    expect(dialog).toBeTruthy();
+    const payload = screen.getByLabelText("Exact order payload").textContent ?? "";
+    expect(payload).toContain('"side": "BUY"');
+    expect(payload).toContain('"submitted": false');
+    const submit = screen.getByRole("button", { name: "Submit order" }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+  });
+
+  it("names the data mode and source on the Trade tab", () => {
+    fixtures.current = { overview: OVERVIEW, book: BOOK };
+    render(<POLYMarketDetail slug="fed-cut" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Trade" }));
+    expect(screen.getByText(/reference data, delayed/)).toBeTruthy();
+  });
+});
+
+describe("POLY detail source helpers", () => {
+  it("labels known data modes and leaves unknown ones unlabelled", () => {
+    expect(dataModeLabel("delayed_reference")).toBe("reference data, delayed");
+    expect(dataModeLabel("not_configured")).toBe("not configured");
+    expect(dataModeLabel("weird")).toBeNull();
+    expect(dataModeLabel(undefined)).toBeNull();
+  });
+
+  it("appends the mode to a chart source only when it is known", () => {
+    expect(sourceWithMode("Polymarket CLOB", "delayed_reference")).toBe(
+      "Polymarket CLOB · reference data, delayed",
+    );
+    expect(sourceWithMode("Polymarket CLOB", undefined)).toBe("Polymarket CLOB");
   });
 });

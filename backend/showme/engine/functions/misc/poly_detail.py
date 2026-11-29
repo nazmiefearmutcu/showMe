@@ -21,6 +21,7 @@ from showme.engine.data_sources.alt import polymarket_detail as pd
 
 SECTIONS = ("overview", "book", "history", "trades", "holders", "leaderboard", "related", "comments")
 _NOT_CONFIGURED_STATUSES = frozenset({"provider_unavailable", "invalid_input", "not_found", "unavailable"})
+HOLDERS_LIMIT = 50  # top holders per outcome; concentration is over this listed set
 _SLUG_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789-_")
 
 
@@ -75,7 +76,8 @@ class POLYDFunction(BaseFunction):
         tokens = pd.token_ids(market)
         labels = pd.outcome_labels(market)
         condition_id = market.get("conditionId")
-        base = {"market": _market_header(market), "outcomes": labels, "outcome_index": outcome_index}
+        base = {"market": _market_header(market), "outcomes": labels, "outcome_index": outcome_index,
+                "token_ids": tokens}
 
         if section == "overview":
             return {**base, **_overview(market, labels)}
@@ -123,7 +125,7 @@ class POLYDFunction(BaseFunction):
         # holders
         if not condition_id:
             return {**base, "status": "unavailable", "reason": "Market has no condition id for holders."}
-        by_outcome = await pd.fetch_holders(client, str(condition_id))
+        by_outcome = await pd.fetch_holders(client, str(condition_id), limit=HOLDERS_LIMIT)
         concentrations = {
             key: {**pd.concentration([h["amount"] for h in rows]), "listed_holders": len(rows)}
             for key, rows in by_outcome.items()
@@ -187,6 +189,9 @@ def _market_header(market: dict[str, Any]) -> dict[str, Any]:
         "end_date": market.get("endDate"),
         "closed": market.get("closed"),
         "active": market.get("active"),
+        # Gamma's order rules: minimum order size (shares) and price tick. Null when the market omits them.
+        "order_min_size": _num(market.get("orderMinSize")),
+        "order_tick_size": _num(market.get("orderPriceMinTickSize")),
     }
 
 

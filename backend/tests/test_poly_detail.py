@@ -71,7 +71,7 @@ GAMMA = "gamma-api.polymarket.com/markets/slug/fed-cut-dec"
 BOOK = "clob.polymarket.com/book"
 HIST = "clob.polymarket.com/prices-history"
 TRADES = "data-api.polymarket.com/trades"
-HOLD = "data-api.polymarket.com/holders"
+HOLD = "data-api.polymarket.com/v2/holders"  # v1 /holders is retired
 LB = "data-api.polymarket.com/v1/leaderboard"
 
 
@@ -227,8 +227,7 @@ def test_trades_and_holders_use_condition_id():
             assert request.url.params["market"] == "0xabc"
             return httpx.Response(200, json=[{"price": 0.6, "size": 5, "side": "BUY", "timestamp": 10}])
         if path == HOLD:
-            return httpx.Response(200, json=[{"token": "111", "holders": [
-                {"proxyWallet": "0x1", "amount": 10, "outcomeIndex": 0}]}])
+            return httpx.Response(200, json=HOLDERS_V2)
         return httpx.Response(404)
 
     trades = _run(handler, slug="fed-cut-dec", section="trades").data
@@ -315,12 +314,67 @@ def test_holder_concentration_reports_how_many_holders_it_covers():
         if path == GAMMA:
             return httpx.Response(200, json=MARKET)
         if path == HOLD:
-            return httpx.Response(200, json=[{"token": "111", "holders": [
-                {"proxyWallet": "0x1", "amount": 300, "outcomeIndex": 0},
-                {"proxyWallet": "0x2", "amount": 100, "outcomeIndex": 0},
-            ]}])
+            return httpx.Response(200, json={"data": [{"token_id": "111", "holders": [
+                {"proxy_wallet": "0x1", "amount": 300, "outcome_index": 0},
+                {"proxy_wallet": "0x2", "amount": 100, "outcome_index": 0},
+            ]}], "pagination": {"has_more": False}})
         return httpx.Response(404)
 
     conc = _run(handler, slug="fed-cut-dec", section="holders").data["concentration"]["0"]
     assert conc["listed_holders"] == 2
     assert conc["hhi"] == pytest.approx(0.75**2 * 1e4 + 0.25**2 * 1e4, abs=0.1)
+
+
+HOLDERS_V2 = {"data": [{"token_id": "111", "holders": [
+    {"proxy_wallet": "0x1", "amount": 10, "outcome_index": 0, "total_pnl": 2.5, "avg_price": 0.4},
+]}], "pagination": {"has_more": False}}
+
+
+def test_holders_use_v2_condition_with_pnl_and_limit_50():
+    seen = {}
+
+    def handler(request):
+        path = request.url.host + request.url.path
+        if path == GAMMA:
+            return httpx.Response(200, json=MARKET)
+        if path == HOLD:
+            seen.update(dict(request.url.params))
+            return httpx.Response(200, json=HOLDERS_V2)
+        return httpx.Response(404)
+
+    result = _run(handler, slug="fed-cut-dec", section="holders")
+    assert seen == {"condition": "0xabc", "limit": "50", "include_pnl": "true"}
+    assert result.data["status"] == "ok"
+    assert result.data["holders"]["0"][0]["pnl"] == 2.5
+
+
+def test_parse_holders_v2_keeps_pnl_and_missing_pnl_is_a_gap():
+    by = pd.parse_holders({"data": [{"token_id": "1", "holders": [
+        {"proxy_wallet": "0xaaaaaaaaaaaaaaaa", "amount": 5, "outcome_index": 1, "total_pnl": -1.25,
+         "realized_pnl": 0, "unrealized_pnl": -1.25},
+        {"proxy_wallet": "0xbbbbbbbbbbbbbbbb", "amount": 3, "outcome_index": 1},
+    ]}]})
+    rows = by["1"]
+    assert rows[0]["trader"].startswith("0xaaaa")
+    assert rows[0]["pnl"] == -1.25 and rows[0]["realized_pnl"] == 0.0
+    assert rows[1]["pnl"] is None and rows[1]["avg_price"] is None
+
+
+def test_market_header_carries_order_rules_and_token_ids():
+    market = {**MARKET, "orderMinSize": 5, "orderPriceMinTickSize": 0.001}
+    result = _run(_router({GAMMA: market}), slug="fed-cut-dec", section="overview").data
+    assert result["market"]["order_min_size"] == 5
+    assert result["market"]["order_tick_size"] == 0.001
+    assert result["token_ids"] == ["111", "222"]
+
+
+def test_market_header_omitted_order_rules_are_gaps():
+    result = _run(_router({GAMMA: MARKET}), slug="fed-cut-dec", section="overview").data
+    assert result["market"]["order_min_size"] is None
+    assert result["market"]["order_tick_size"] is None
+
+
+def test_poly_detail_is_registered():
+    from showme.engine.core.base_function import FunctionRegistry
+
+    assert FunctionRegistry.get("POLYD") is not None

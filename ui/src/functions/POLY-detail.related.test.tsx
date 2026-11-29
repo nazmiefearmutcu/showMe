@@ -43,6 +43,8 @@ afterEach(() => {
   fixtures.current = {};
   useFunctionSpy.mockClear();
   vi.mocked(openFunctionTarget).mockClear();
+  // The active tab lives in the page URL (poly_tab); clear it so tests do not inherit a tab.
+  window.history.replaceState(null, "", "/");
 });
 
 describe("newsSubject", () => {
