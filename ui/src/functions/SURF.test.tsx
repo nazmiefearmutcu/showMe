@@ -311,6 +311,36 @@ describe("user CSV", () => {
     expect(screen.getByText(/Line 3: z is not a finite number/)).toBeTruthy();
     expect(screen.getByText(/smile\.csv/)).toBeTruthy();
   });
+
+  it("previews the first 20 parsed points as USER CSV, not market data", async () => {
+    const preview = Array.from({ length: 25 }, (_, i) => ({ x: "100", y: String(30 + i), z: 0.2 + i / 1000 }));
+    byKey.custom_csv = {
+      state: "ok",
+      data: {
+        data: {
+          status: "ok",
+          surface: "custom_csv",
+          title: "Your CSV surface (USER CSV)",
+          unit: "",
+          surface_grid: { x: [0], y: [0], x_labels: ["100"], y_labels: ["30"], z: [[0.2]] },
+          missing: [],
+          lineage: { sources: ["user_csv"], source_label: "USER CSV (imported, not market data)", as_of: null, rows: 25, cells: 25, fetch_log: [] },
+          summary: { source_mode: "computed", as_of: null, points: 25, cells: 25 },
+          errors: [],
+          preview,
+        },
+      },
+    };
+    localStorage.setItem("showme.surf.surface", "custom_csv");
+    render(<SURFPane code="SURF" />);
+    const input = screen.getByLabelText("Choose CSV") as HTMLInputElement;
+    fireEvent.change(input, {
+      target: { files: [new File(["x,y,z\n100,30,0.2\n"], "pts.csv", { type: "text/csv" })] },
+    });
+    const section = await screen.findByRole("region", { name: "Imported CSV preview" });
+    expect(within(section).getByText(/First 20 imported points · USER CSV \(not market data\)/)).toBeTruthy();
+    expect(within(section).getAllByRole("row")).toHaveLength(21); // header + 20 rows
+  });
 });
 
 describe("xccy basis controls", () => {

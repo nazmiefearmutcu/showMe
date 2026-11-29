@@ -155,6 +155,7 @@ class STRSFunction(BaseFunction):
                                   warnings=compare_warnings,
                                   data={"comparisons": data,
                                         "rows": data,
+                                        "as_of": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                                         "summary": {
                                             "scenarios": len(data),
                                             "positions": len(positions_payload),

@@ -69,6 +69,7 @@ from showme.engine.core.base_function import BaseFunction, FunctionRegistry, Fun
 from showme.engine.core.instrument import Instrument
 from showme.engine.functions.portfolio.return_series import close_to_daily_returns
 from showme.analytical import forecast as fx
+from showme.engine.services import var_grid
 from showme.engine.portfolio.state import PortfolioState
 
 
@@ -280,14 +281,33 @@ class PVARFunction(BaseFunction):
                     f"Monte Carlo VaR needs at least 60 horizon P&L observations; got {len(port_returns_h)}."
                 )
 
-        # Selected method drives the headline VaR/ES; both are always reported.
+        # Cornish-Fisher: skew- and kurtosis-adjusted VaR. It has no closed-form
+        # ES, so its ES is the historical tail and the payload says so (es_method).
+        cf_var_pct = var_grid.cornish_fisher_loss(port_returns, confidence, horizon_days)
+        if method == "cornish_fisher" and cf_var_pct is None:
+            return _input_error(
+                self.code, params, instrument,
+                "cornish_fisher needs at least 30 daily return observations.",
+                "Use parametric or historical, or lengthen the lookback window.",
+            )
+        # The grid and back-test describe live history only. With live_risk=false the
+        # returns are simulated, so the grid is withheld rather than shown as data.
+        grid = var_grid.build_grid(port_returns) if live else None
+
+        # Selected method drives the headline VaR/ES; every method is also reported.
         if method == "historical":
             var_pct = hist_var_pct
             es_pct = hist_es_pct
+            es_method = "historical"
+        elif method == "cornish_fisher":
+            var_pct = float(cf_var_pct)
+            es_pct = hist_es_pct
+            es_method = "historical"
         elif method == "monte_carlo" and mc_var_pct is not None:
             var_pct = mc_var_pct
             # Expected shortfall is not simulated here; the historical tail is reported.
             es_pct = hist_es_pct
+            es_method = "historical"
             warnings.append(
                 "PVAR Monte Carlo: expected shortfall is the historical tail estimate, not simulated."
             )
@@ -302,6 +322,7 @@ class PVARFunction(BaseFunction):
         else:
             var_pct = param_var_pct
             es_pct = param_es_pct
+            es_method = "parametric"
         # ES must dominate VaR (Euler / coherence); guard numeric edge cases.
         es_pct = max(es_pct, var_pct)
 
@@ -370,6 +391,16 @@ class PVARFunction(BaseFunction):
                 # Reproducibility for the simulated estimate: the seed and draw count behind it.
                 "monte_carlo_seed": _MC_SEED if mc_var_pct is not None else None,
                 "monte_carlo_n_sims": _MC_SIMS if mc_var_pct is not None else None,
+                "cornish_fisher_var_dollar": (cf_var_pct * total) if cf_var_pct is not None else None,
+                "es_method": es_method,
+                # SURFCMP: method x confidence x horizon grid and exceedance back-test.
+                # Gaps (null) mark cells the sample cannot support.
+                "var_grid": grid["rows"] if grid else [],
+                "grid_methods": grid["methods"] if grid else [],
+                "grid_confidences": grid["confidences"] if grid else [],
+                "grid_horizons": grid["horizons"] if grid else [],
+                "backtests": grid["backtests"] if grid else [],
+                "sample_warning": grid["sample_warning"] if grid else None,
                 "portfolio_total_notional": total,
                 "portfolio_annualized_vol": port_vol,
                 # Legacy aliases kept for old bindings. PVAR#5: they use the same
@@ -444,7 +475,7 @@ class PVARFunction(BaseFunction):
 _HORIZON_MAP = {"1d": 1, "5d": 5, "10d": 10, "20d": 20}
 # Must equal pvar_seed defaults["confidence_level"].
 _DEFAULT_CONFIDENCE = 0.99
-_SUPPORTED_METHODS = frozenset({"parametric", "historical", "monte_carlo"})
+_SUPPORTED_METHODS = frozenset({"parametric", "historical", "cornish_fisher", "monte_carlo"})
 # Must equal pvar_seed defaults["method"].
 _DEFAULT_METHOD = "historical"
 # Monte Carlo draws and seed; the seed is echoed in the result for reproducibility.

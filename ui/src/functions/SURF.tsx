@@ -713,6 +713,9 @@ export function SURFPane({ code }: FunctionPaneProps) {
               {userCsv && payload?.errors?.length ? (
                 <CsvErrorList errors={payload.errors} />
               ) : null}
+              {userCsv && payload?.preview?.length ? (
+                <CsvPreview preview={payload.preview} />
+              ) : null}
               {surfaceBody}
               <div>
                 <button
@@ -980,6 +983,60 @@ function SurfaceControls({
   }
   return null;
 }
+
+/**
+ * The first 20 imported points, as the backend parsed them (after alias and delimiter
+ * resolution), so the user can check the mapping before reading the surface.
+ */
+function CsvPreview({ preview }: { preview: Array<{ x: string; y: string; z: number }> }) {
+  const shown = preview.slice(0, 20);
+  return (
+    <section aria-label="Imported CSV preview" style={noteStyle}>
+      <strong>
+        First {shown.length} imported point{shown.length === 1 ? "" : "s"} · USER CSV (not market data)
+      </strong>
+      <table style={previewTableStyle}>
+        <thead>
+          <tr>
+            <th scope="col" style={previewHeadStyle}>x</th>
+            <th scope="col" style={previewHeadStyle}>y</th>
+            <th scope="col" style={{ ...previewHeadStyle, textAlign: "right" }}>z</th>
+          </tr>
+        </thead>
+        <tbody>
+          {shown.map((point, i) => (
+            <tr key={`${point.x}-${point.y}-${i}`}>
+              <td style={previewCellStyle}>{point.x}</td>
+              <td style={previewCellStyle}>{point.y}</td>
+              <td style={{ ...previewCellStyle, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                {Number.isFinite(point.z) ? point.z : "—"}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
+const previewTableStyle: CSSProperties = {
+  width: "100%",
+  borderCollapse: "collapse",
+  marginTop: 6,
+  fontSize: 12,
+};
+
+const previewHeadStyle: CSSProperties = {
+  textAlign: "left",
+  fontWeight: 600,
+  padding: "3px 6px",
+  borderBottom: "1px solid var(--border-subtle)",
+};
+
+const previewCellStyle: CSSProperties = {
+  padding: "2px 6px",
+  borderBottom: "1px solid var(--border-subtle)",
+};
 
 function CsvErrorList({ errors }: { errors: Array<{ line: number; message: string }> }) {
   return (

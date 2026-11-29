@@ -101,11 +101,13 @@ def pvar() -> FunctionManifest:
                 control=ControlKind.MODEL_ASSUMPTION,
                 required=True,
                 description=(
-                    "Computation method — each has different distributional assumptions. "
-                    "Monte Carlo draws seeded Student-t returns matched to the sample moments "
-                    "(expected shortfall stays historical)."
+                    "Computation method — each has different distributional assumptions: "
+                    "parametric (normal), historical (empirical tail), cornish_fisher "
+                    "(normal adjusted for skew and kurtosis) or monte_carlo (seeded Student-t "
+                    "draws matched to the sample moments; expected shortfall stays historical). "
+                    "The grid reports parametric, historical and cornish_fisher."
                 ),
-                options=["parametric", "historical", "monte_carlo"],
+                options=["parametric", "historical", "cornish_fisher", "monte_carlo"],
             ),
             InputSpec(
                 name="lookback_window",
