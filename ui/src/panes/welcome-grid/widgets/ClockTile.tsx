@@ -9,7 +9,7 @@ import { useLiveQuotes } from "@/lib/market-data";
 import { describeNyseMarketState, getNyseMarketState } from "@/lib/market-state";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { StatCell, TileFooter, asOfLabel } from "./TileParts";
-import { useChoice } from "./widget-storage";
+import { CLOCK_ZONE_DEFAULT, useChoice } from "./widget-storage";
 import { formatUtcClock } from "./widget-math";
 
 const HEALTH_INTERVAL_MS = 30_000;
@@ -69,7 +69,11 @@ export function StatusClockTile() {
     };
   }, [healthTick]);
 
-  const [zone, setZone] = useChoice<"utc" | "local">("clock-zone", ["utc", "local"], "utc");
+  const [zone, setZone] = useChoice<"utc" | "local">(
+    "clock-zone",
+    ["utc", "local"],
+    CLOCK_ZONE_DEFAULT,
+  );
   const now = new Date();
   const market = describeNyseMarketState(getNyseMarketState(now));
   const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "local";

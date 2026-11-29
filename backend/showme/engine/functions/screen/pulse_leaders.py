@@ -32,7 +32,10 @@ BOARDS: tuple[tuple[str, str, str | None, int], ...] = (
     ("nyse", "NYSE-listed S&P 500 top 20", "NYSE", 20),
     ("nasdaq", "Nasdaq-listed S&P 500 top 10", "NASDAQ", 10),
 )
-_FETCH_TIMEOUT_SECONDS = 12.0
+# The ~500-name universe runs as ~3 sequential 250-name chunks, each allowed the
+# adapter's 8 s request timeout. A shorter outer timeout would cancel the whole
+# batch (and every partial chunk) and blank the boards.
+_FETCH_TIMEOUT_SECONDS = 25.0
 
 
 def _finite(value: Any) -> float | None:
@@ -50,7 +53,8 @@ def venue_of(full_exchange_name: Any) -> str | None:
     name = str(full_exchange_name or "").strip().upper()
     if not name:
         return None
-    if name.startswith("NYSE") and "ARCA" not in name:
+    # Exact match: NYSE American, NYSE Arca and NYSE Texas are not the NYSE board.
+    if name == "NYSE":
         return "NYSE"
     if name.startswith("NASDAQ"):
         return "NASDAQ"

@@ -14,7 +14,7 @@ import { ask } from "@/lib/ask";
 import { fetchHealth } from "@/lib/sidecar";
 import { renderHomeWidget } from "./WidgetBodies";
 import { PULSE_BREADTH_BASKET } from "./QuoteTiles";
-import { widgetStorageKey } from "./widget-storage";
+import { CLOCK_ZONE_DEFAULT, widgetStorageKey } from "./widget-storage";
 
 vi.mock("@/lib/market-data", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/market-data")>()),
@@ -613,6 +613,12 @@ describe("widget tiles", () => {
     fireEvent.click(screen.getByTestId("clock-zone-toggle"));
     expect(screen.getByRole("button", { name: "Show UTC" })).toBeInTheDocument();
     expect(window.localStorage.getItem(widgetStorageKey("clock-zone"))).toBe('"local"');
+  });
+
+  it("status clock starts on the shared clock-zone default, the same zone the status bar starts on", () => {
+    render(<>{renderHomeWidget("status-clock")}</>);
+    expect(CLOCK_ZONE_DEFAULT).toBe("utc");
+    expect(screen.getByRole("button", { name: "Show local time" })).toBeInTheDocument();
   });
 
   it("macro tile shows the latest observation and its change", () => {

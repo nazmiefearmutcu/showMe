@@ -32,6 +32,13 @@ export function readWidgetValue(name: string): unknown {
  */
 export const WIDGET_VALUE_EVENT = "showme:widget-value";
 
+/**
+ * Default for the shared "clock-zone" choice. The status bar clock and the
+ * status clock tile both read it, so they must share one fallback or they show
+ * different zones until the first click.
+ */
+export const CLOCK_ZONE_DEFAULT = "utc" as const;
+
 export function writeWidgetValue(name: string, value: unknown): void {
   try {
     window.localStorage.setItem(widgetStorageKey(name), JSON.stringify(value));

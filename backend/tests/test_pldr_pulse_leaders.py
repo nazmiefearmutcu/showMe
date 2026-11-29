@@ -56,6 +56,14 @@ def test_registration_and_manifest_are_present():
     assert PulseLeadersFunction.description
 
 
+def test_outer_timeout_covers_the_chunked_batch():
+    # 503 names at 250 per chunk is three sequential chunks, each allowed 8 s by the adapter.
+    from showme.engine.functions.screen import pulse_leaders as pl
+
+    assert pl._FETCH_TIMEOUT_SECONDS >= 3 * 8.0
+    assert len(load_universe()) > 250 * 2
+
+
 def test_universe_is_the_bundled_sp500_snapshot():
     universe = load_universe()
     assert len(universe) > 480
@@ -68,6 +76,8 @@ def test_venue_classification_separates_nyse_and_nasdaq_and_skips_arca():
     assert venue_of("NasdaqGS") == "NASDAQ"
     assert venue_of("NasdaqGM") == "NASDAQ"
     assert venue_of("NYSEArca") is None
+    assert venue_of("NYSE American") is None
+    assert venue_of("NYSE Texas") is None
     assert venue_of("") is None
     assert venue_of(None) is None
 

@@ -7,7 +7,7 @@ import { describeNyseMarketState, getNyseMarketState } from "@/lib/market-state"
 import { worldClocks } from "@/lib/world-clocks";
 import { useTapeHealth, TAPE_LABEL, formatTickAge } from "@/lib/tape-health";
 import { formatLatencyMs, useDeskHealth } from "@/lib/pane-contract-store";
-import { useChoice } from "@/panes/welcome-grid/widgets/widget-storage";
+import { CLOCK_ZONE_DEFAULT, useChoice } from "@/panes/welcome-grid/widgets/widget-storage";
 
 /**
  * TapeHealthSection — the one honest "is my tape alive" pill (campaign
@@ -121,7 +121,11 @@ export function Statusbar() {
 
   // Shared with the status clock tile (same persisted key). "local" keeps the
   // display timezone preference this bar has always shown.
-  const [zone, setZone] = useChoice<"utc" | "local">("clock-zone", ["utc", "local"], "local");
+  const [zone, setZone] = useChoice<"utc" | "local">(
+    "clock-zone",
+    ["utc", "local"],
+    CLOCK_ZONE_DEFAULT,
+  );
   const clock =
     zone === "utc"
       ? `${formatTime(now, { tz: "UTC", seconds: true })} UTC`
