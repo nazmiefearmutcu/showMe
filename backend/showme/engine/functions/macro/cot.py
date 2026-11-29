@@ -69,7 +69,7 @@ _FIELD_DICTIONARY: dict[str, str] = {
     "speculative_net": "Speculator long minus short.",
     "nonreportable_net": "Small traders (non-reportable) long minus short.",
     "spread": "Speculator spread positions, as published.",
-    "*_chg": "Change from the previous weekly report; null for the first week served.",
+    "*_chg": "Change from the previous weekly report; null when either week's value is missing.",
     "*_pctl": "Trailing three-year percentile (0-100) of the field; null until 52 weeks exist.",
 }
 
@@ -170,6 +170,13 @@ def _with_percentiles(history: list[dict[str, Any]]) -> None:
             record[f"{field}_pctl"] = pctl
 
 
+def _read(net: Any, reader: Any, percentile: float | None) -> dict[str, str]:
+    """Positioning label. A latest week with a missing leg is 'not published', not 'short history'."""
+    if net is None:
+        return {"bias": "not published", "reading": "not computed"}
+    return reader(percentile)
+
+
 def _sentiment(history: list[dict[str, Any]]) -> dict[str, Any]:
     latest = history[-1]
     comm_pctl = latest.get("commercial_net_pctl")
@@ -188,7 +195,7 @@ def _sentiment(history: list[dict[str, Any]]) -> dict[str, Any]:
             "percentile": comm_pctl,
             "sample_weeks": sample_size(history, "commercial_net"),
             "window_weeks": PERCENTILE_WINDOW_WEEKS,
-            **commercial_read(comm_pctl),
+            **_read(latest.get("commercial_net"), commercial_read, comm_pctl),
         },
         "speculative": {
             "net": latest.get("speculative_net"),
@@ -196,7 +203,7 @@ def _sentiment(history: list[dict[str, Any]]) -> dict[str, Any]:
             "percentile": spec_pctl,
             "sample_weeks": sample_size(history, "speculative_net"),
             "window_weeks": PERCENTILE_WINDOW_WEEKS,
-            **speculative_read(spec_pctl),
+            **_read(latest.get("speculative_net"), speculative_read, spec_pctl),
         },
         "open_interest": {
             "value": latest.get("open_interest"),
@@ -292,8 +299,13 @@ class COTFunction(BaseFunction):
                 report_type=report_type,
                 lookback=lookback,
                 mode=mode,
-                data_mode="live_official",
+                data_mode="cached_snapshot" if cache_state == "stale" else "live_official",
                 extra={"search": matches, "query": text, "cache_state": cache_state},
+                warnings=(
+                    ["CFTC API unreachable; showing the last cached market search, which may miss new markets."]
+                    if cache_state == "stale"
+                    else []
+                ),
             )
 
         code = market_param or _DEFAULT_MARKET

@@ -96,7 +96,7 @@ def cot() -> FunctionManifest:
             "COT reads the CFTC public reporting API (Socrata, keyless) for the futures-only Legacy, "
             "Disaggregated and Traders in Financial Futures datasets. Each weekly row is one report date. "
             "Net position = long minus short per trader group; a missing leg makes the net null. "
-            "Week-on-week change is taken from the previous report served. The three-year percentile ranks "
+            "Week-on-week change is taken from the previous report in the fetched history. The three-year percentile ranks "
             "the current net position against the trailing 156 weeks and is withheld until 52 weeks exist. "
             "Results are cached on disk until the next Friday release. A stale cached answer is served only "
             "with a warning that names its report date; with no answer the function reports provider_unavailable."

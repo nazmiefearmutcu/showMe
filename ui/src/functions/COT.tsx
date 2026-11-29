@@ -323,8 +323,8 @@ export function COTPane({ code }: FunctionPaneProps) {
               <section aria-label="Weekly report" className="cot-panel">
                 <div className="cot-toolbar">
                   <span className="cot-hint">
-                    {history.length} weekly reports · changes are week on week · blank means
-                    not published
+                    {history.length} weekly reports · changes are week on week · — means not
+                    published or not reported
                   </span>
                   <button type="button" className="btn" onClick={exportCsv} disabled={!ok}>
                     Export CSV

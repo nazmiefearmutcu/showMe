@@ -308,3 +308,28 @@ def test_every_report_type_is_queried_against_its_own_dataset(report_type: str) 
     data = _run(_fn(adapter), market="088691", report_type=report_type)
     assert data["report_type"] == report_type
     assert data["status"] == "ok"
+
+
+def test_stale_market_search_is_flagged_with_a_warning() -> None:
+    search_rows = [
+        {
+            "cftc_contract_market_code": "088691",
+            "market_and_exchange_names": "GOLD - COMMODITY EXCHANGE INC.",
+            "commodity_name": "GOLD",
+        }
+    ]
+    result = asyncio.run(_fn(FakeAdapter(search=search_rows, state="stale")).execute(query="gold"))
+    assert result.data["status"] == "ok"
+    assert result.metadata["data_mode"] == "cached_snapshot"
+    assert result.warnings and "cached market search" in result.warnings[0]
+
+
+def test_latest_week_with_a_missing_leg_is_not_published_not_short_history() -> None:
+    dates = _weeks_desc(60)
+    rows = [_raw(dates[0], comm_long=None)] + [_raw(d) for d in dates[1:]]
+    data = _run(_fn(FakeAdapter(rows)), market="088691")
+    comm = data["sentiment"]["commercial"]
+    assert comm["net"] is None
+    assert comm["bias"] == "not published"
+    assert comm["percentile"] is None
+    assert data["sentiment"]["speculative"]["bias"] != "not published"
