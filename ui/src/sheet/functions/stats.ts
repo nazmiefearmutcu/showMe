@@ -1,3 +1,5 @@
+import { MAX_ROWS } from "../address";
+import { isWholeColumn } from "../formula/rewrite";
 import { err, isError, isMatrix, parseNumberText, type Scalar } from "../values";
 import {
   type Args,
@@ -232,7 +234,15 @@ export const STATS_FUNCTIONS: FunctionSpec[] = [
     name: "COUNTBLANK",
     min: 1,
     max: 1,
-    fn: (a) => flatValues(a.value(0)).filter((c) => c === null || c === "").length,
+    fn: (a) => {
+      const value = a.value(0);
+      const blanks = flatValues(value).filter((c) => c === null || c === "").length;
+      // A whole-column reference is read only down to the last used row; every row below is blank.
+      const node = a.node(0);
+      if (node.t !== "ref" || !isWholeColumn(node)) return blanks;
+      const held = isMatrix(value) ? value.rows : 1;
+      return blanks + Math.max(0, MAX_ROWS - held);
+    },
   },
   {
     name: "MEDIAN",

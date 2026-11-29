@@ -135,7 +135,9 @@ export function WACCPane({ code, symbol }: FunctionPaneProps) {
   // Headline outputs for SHEET's MODEL("WACC", name). A partial or synthetic-beta result is not
   // published: those are labelled estimates, and a sheet should not carry them as the model.
   const publishable =
-    payload.data_state !== "partial" && payload.data_state !== "synthetic_beta";
+    payload.data_state !== "partial" &&
+    payload.data_state !== "synthetic_beta" &&
+    !sources.some((s) => String(s).toLowerCase() === "synthetic_beta");
   useEffect(() => {
     publishModelOutputs(
       "WACC",

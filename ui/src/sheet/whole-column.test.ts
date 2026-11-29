@@ -71,3 +71,30 @@ describe("whole-column references", () => {
     expect(valueAt(wb, "C1")).toBe(13);
   });
 });
+
+describe("whole-column ROWS and COUNTBLANK", () => {
+  it("ROWS of a whole column is the full grid height, not the used rows", () => {
+    const wb = new Workbook();
+    put(wb, "A1", 1);
+    put(wb, "A2", 2);
+    put(wb, "B1", "=ROWS(A:A)");
+    expect(valueAt(wb, "B1")).toBe(1048576);
+  });
+
+  it("COUNTBLANK of a whole column counts the blank rows below the used area", () => {
+    const wb = new Workbook();
+    put(wb, "A1", 1);
+    put(wb, "A3", 2);
+    put(wb, "B1", "=COUNTBLANK(A:A)");
+    // A2 is blank inside the used area; every row from A4 down is blank too.
+    expect(valueAt(wb, "B1")).toBe(1048576 - 2);
+  });
+
+  it("COUNTBLANK of a bounded range is unchanged", () => {
+    const wb = new Workbook();
+    put(wb, "A1", 1);
+    put(wb, "A3", 2);
+    put(wb, "B1", "=COUNTBLANK(A1:A4)");
+    expect(valueAt(wb, "B1")).toBe(2);
+  });
+});

@@ -106,6 +106,7 @@ type Notice = { tone: "ok" | "warn" | "error"; text: string } | null;
 type Pending =
   | { kind: "new" }
   | { kind: "open"; id: string }
+  | { kind: "file"; name: string; text: string; size: number }
   | { kind: "template"; template: ReportTemplate }
   | { kind: "delete"; meta: SavedReportMeta }
   | null;
@@ -289,32 +290,40 @@ export function RPTPane({ code }: FunctionPaneProps) {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  /** Replaces the canvas with a report read from disk. Callers check for unsaved changes first. */
+  const loadFileText = (name: string, text: string, size: number) => {
+    const parsed = readReportFileText(name, text, size);
+    if (!parsed.ok || !parsed.doc) {
+      setNotice({ tone: "error", text: parsed.reason ?? `${name} could not be opened.` });
+      return;
+    }
+    setHist(reset(parsed.doc));
+    // A file opened from disk is not in the report folder yet, so it starts unsaved.
+    setReportId(null);
+    setSavedFingerprint(null);
+    setSelectedId(null);
+    setSnapshots({});
+    setMode("edit");
+    setTab("properties");
+    setNotice({
+      tone: parsed.dropped > 0 ? "warn" : "ok",
+      text:
+        parsed.dropped > 0
+          ? `Opened ${name}. ${parsed.dropped} block(s) were not recognised and were left out.`
+          : `Opened ${name}. Save it to add it to the report folder.`,
+    });
+  };
+
   const openFile = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
     setBusy(true);
     try {
-      const parsed = readReportFileText(file.name, await file.text(), file.size);
-      if (!parsed.ok || !parsed.doc) {
-        setNotice({ tone: "error", text: parsed.reason ?? `${file.name} could not be opened.` });
-        return;
-      }
-      setHist(reset(parsed.doc));
-      // A file opened from disk is not in the report folder yet, so it starts unsaved.
-      setReportId(null);
-      setSavedFingerprint(null);
-      setSelectedId(null);
-      setSnapshots({});
-      setMode("edit");
-      setTab("properties");
-      setNotice({
-        tone: parsed.dropped > 0 ? "warn" : "ok",
-        text:
-          parsed.dropped > 0
-            ? `Opened ${file.name}. ${parsed.dropped} block(s) were not recognised and were left out.`
-            : `Opened ${file.name}. Save it to add it to the report folder.`,
-      });
+      const text = await file.text();
+      // Opening a file replaces the canvas, so unsaved edits are confirmed first, like New and Open.
+      if (dirty) setPending({ kind: "file", name: file.name, text, size: file.size });
+      else loadFileText(file.name, text, file.size);
     } catch (err) {
       setNotice({
         tone: "error",
@@ -382,6 +391,7 @@ export function RPTPane({ code }: FunctionPaneProps) {
     if (!action) return;
     if (action.kind === "new") newBlank();
     else if (action.kind === "open") void openSaved(action.id);
+    else if (action.kind === "file") loadFileText(action.name, action.text, action.size);
     else if (action.kind === "template") applyTemplate(action.template);
     else if (action.kind === "delete") void removeSaved(action.meta);
   };
