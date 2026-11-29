@@ -68,6 +68,7 @@ def _norm_ppf(p: float) -> float:
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import Instrument
 from showme.engine.functions.portfolio.return_series import close_to_daily_returns
+from showme.analytical import forecast as fx
 from showme.engine.portfolio.state import PortfolioState
 
 
@@ -259,10 +260,45 @@ class PVARFunction(BaseFunction):
             hist_var_pct = param_var_pct
             hist_es_pct = param_es_pct
 
+        # Monte Carlo VaR: seeded Student-t draws matched to the sample moments of
+        # the same horizon P&L sample used for the historical estimate
+        # (showme.analytical.forecast.var_four_ways). Simulated only when requested.
+        mc_var_pct: float | None = None
+        mc_error: str | None = None
+        if method == "monte_carlo":
+            if len(port_returns_h) >= 60:
+                four = fx.var_four_ways(
+                    np.asarray(port_returns_h, dtype=float),
+                    confidence=confidence,
+                    horizon=1,
+                    n_sims=_MC_SIMS,
+                    seed=_MC_SEED,
+                )
+                mc_var_pct = float(four["monte_carlo_var"])
+            else:
+                mc_error = (
+                    f"Monte Carlo VaR needs at least 60 horizon P&L observations; got {len(port_returns_h)}."
+                )
+
         # Selected method drives the headline VaR/ES; both are always reported.
         if method == "historical":
             var_pct = hist_var_pct
             es_pct = hist_es_pct
+        elif method == "monte_carlo" and mc_var_pct is not None:
+            var_pct = mc_var_pct
+            # Expected shortfall is not simulated here; the historical tail is reported.
+            es_pct = hist_es_pct
+            warnings.append(
+                "PVAR Monte Carlo: expected shortfall is the historical tail estimate, not simulated."
+            )
+        elif method == "monte_carlo":
+            # Not enough sample for a simulated estimate: an explicit input error,
+            # never a historical number labelled as Monte Carlo.
+            return _input_error(
+                self.code, params, instrument,
+                mc_error or "Monte Carlo VaR unavailable for this sample.",
+                "Use a longer lookback, or pass method=historical.",
+            )
         else:
             var_pct = param_var_pct
             es_pct = param_es_pct
@@ -330,6 +366,10 @@ class PVARFunction(BaseFunction):
                 "parametric_es_dollar": param_es_pct * total,
                 "historical_var_dollar": hist_var_pct * total,
                 "historical_es_dollar": hist_es_pct * total,
+                "monte_carlo_var_dollar": (mc_var_pct * total) if mc_var_pct is not None else None,
+                # Reproducibility for the simulated estimate: the seed and draw count behind it.
+                "monte_carlo_seed": _MC_SEED if mc_var_pct is not None else None,
+                "monte_carlo_n_sims": _MC_SIMS if mc_var_pct is not None else None,
                 "portfolio_total_notional": total,
                 "portfolio_annualized_vol": port_vol,
                 # Legacy aliases kept for old bindings. PVAR#5: they use the same
@@ -404,9 +444,12 @@ class PVARFunction(BaseFunction):
 _HORIZON_MAP = {"1d": 1, "5d": 5, "10d": 10, "20d": 20}
 # Must equal pvar_seed defaults["confidence_level"].
 _DEFAULT_CONFIDENCE = 0.99
-_SUPPORTED_METHODS = frozenset({"parametric", "historical"})
+_SUPPORTED_METHODS = frozenset({"parametric", "historical", "monte_carlo"})
 # Must equal pvar_seed defaults["method"].
 _DEFAULT_METHOD = "historical"
+# Monte Carlo draws and seed; the seed is echoed in the result for reproducibility.
+_MC_SIMS = 20000
+_MC_SEED = 42
 # Minimum shared return dates before a covariance-based VaR is reported.
 _MIN_COMMON_SAMPLES = 20
 

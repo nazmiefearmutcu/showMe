@@ -46,6 +46,9 @@ interface PvarPayload {
   expected_shortfall_pct?: number | null;
   parametric_var_dollar?: number | null;
   historical_var_dollar?: number | null;
+  monte_carlo_var_dollar?: number | null;
+  monte_carlo_seed?: number | null;
+  monte_carlo_n_sims?: number | null;
   portfolio_total_notional?: number | null;
   portfolio_annualized_vol?: number | null;
   positions_analyzed?: number;
@@ -211,7 +214,7 @@ const COMPONENT_COLUMNS: DataGridColumn<Row>[] = [
 
 export function PositionVarPane({ code }: FunctionPaneProps) {
   // PVAR#2-RQ: mirrors the backend default (pvar_seed method="historical").
-  const [method, setMethod] = useState<"parametric" | "historical">("historical");
+  const [method, setMethod] = useState<"parametric" | "historical" | "monte_carlo">("historical");
   // Initial value mirrors the backend default (pvar_seed confidence_level 0.99).
   const [confidence, setConfidence] = useState<0.95 | 0.99>(0.99);
   const [live, setLive] = useState(true);
@@ -315,6 +318,15 @@ export function PositionVarPane({ code }: FunctionPaneProps) {
                   value: fmtMoney(payload?.historical_var_dollar),
                 },
                 {
+                  key: "monte_carlo",
+                  label: "Monte Carlo VaR",
+                  value: fmtMoney(payload?.monte_carlo_var_dollar),
+                  title:
+                    payload?.monte_carlo_seed != null && payload?.monte_carlo_n_sims != null
+                      ? `Seeded Student-t simulation matched to the sample moments (seed ${payload.monte_carlo_seed}, ${payload.monte_carlo_n_sims.toLocaleString("en-US")} draws)`
+                      : "Seeded Student-t simulation matched to the sample moments; shown when method is monte carlo",
+                },
+                {
                   key: "positions",
                   label: "Positions / samples",
                   value: `${payload?.positions_analyzed ?? rows.length} / ${payload?.samples ?? "—"}`,
@@ -412,7 +424,11 @@ export function PositionVarPane({ code }: FunctionPaneProps) {
               <SegmentedControl
                 label="METHOD"
                 value={method}
-                options={["parametric", "historical"]}
+                options={[
+                  { value: "parametric", label: "parametric" },
+                  { value: "historical", label: "historical" },
+                  { value: "monte_carlo", label: "monte carlo" },
+                ]}
                 onChange={setMethod}
               />
               <SegmentedControl

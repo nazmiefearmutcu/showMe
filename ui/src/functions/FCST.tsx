@@ -36,6 +36,7 @@ import {
   BarChart,
   TimeSeriesChart,
   formatPct,
+  Histogram,
   type BarSeries,
   type TsMarker,
   type TsSeries,
@@ -143,6 +144,9 @@ interface DecomposeData {
 interface TestStat {
   statistic?: number;
   critical?: Record<string, number>;
+  p_value?: number | null;
+  /** Set when the interpolated p-value sits outside the published table (KPSS). */
+  p_truncated?: string | null;
   reject_5pct?: boolean;
   lags?: number;
   n_used?: number;
@@ -159,6 +163,8 @@ interface TestsData {
       acf?: (number | null)[];
       pacf?: (number | null)[];
       band?: number;
+      acf_band?: (number | null)[];
+      band_note?: string;
       n?: number;
       on_differenced_order?: number;
       suggested_order?: { p: number; q: number };
@@ -177,6 +183,9 @@ interface TestsData {
       excess_kurtosis?: number;
       error?: string;
     };
+    return_sample?: (number | null)[];
+    return_sample_n?: number;
+    return_sample_percentiles?: Record<string, number | null> | null;
     moments?: {
       mean?: number;
       std?: number;
@@ -267,6 +276,13 @@ const MODEL_OPTIONS = [
   { value: "arima", label: "ARIMA" },
   { value: "holt_winters", label: "Holt-Winters" },
   { value: "naive", label: "Naive" },
+  { value: "seasonal_naive", label: "Seasonal naive" },
+  { value: "drift", label: "Drift" },
+  { value: "linear", label: "Linear (lagged)" },
+  { value: "ridge", label: "Ridge (lagged)" },
+  { value: "lasso", label: "Lasso (lagged)" },
+  { value: "elastic_net", label: "Elastic net (lagged)" },
+  { value: "knn", label: "k-nearest neighbours (lagged)" },
 ] as const;
 const MODEL_IDS = MODEL_OPTIONS.map((o) => o.value);
 
@@ -289,6 +305,7 @@ const ANOMALY_OPTIONS = [
   { value: "residual_mad", label: "Residual MAD" },
   { value: "zscore", label: "Z-score" },
   { value: "iqr", label: "IQR" },
+  { value: "isolation_forest", label: "Isolation forest" },
 ] as const;
 const ANOMALY_IDS = ANOMALY_OPTIONS.map((o) => o.value);
 
@@ -325,6 +342,11 @@ const MODEL_LABEL: Record<string, string> = {
   naive: "Naive",
   seasonal_naive: "Seasonal naive",
   drift: "Drift",
+  linear: "Linear (lagged)",
+  ridge: "Ridge (lagged)",
+  lasso: "Lasso (lagged)",
+  elastic_net: "Elastic net (lagged)",
+  knn: "k-nearest neighbours (lagged)",
 };
 
 /* ── helpers ───────────────────────────────────────────────────────── */
@@ -707,8 +729,9 @@ function ForecastTab({
         points: at(fc.fan.p90),
       });
       if (fc.fan.p25 && fc.fan.p75) {
-        series.push({ id: "p25", label: "Fan 25%", dashed: true, width: 1, hidden: true, points: at(fc.fan.p25) });
-        series.push({ id: "p75", label: "Fan 75%", dashed: true, width: 1, hidden: true, points: at(fc.fan.p75) });
+        // The inner 25/75 pair is on by default with the 10/90 pair, so the fan reads as a fan.
+        series.push({ id: "p25", label: "Fan 25%", dashed: true, width: 1, points: at(fc.fan.p25) });
+        series.push({ id: "p75", label: "Fan 75%", dashed: true, width: 1, points: at(fc.fan.p75) });
       }
     }
   }
@@ -952,7 +975,12 @@ function DecomposeTab({
           label="Threshold"
           value={num(payload.anomalies?.threshold, 2)}
           caption={
-            ({ residual_mad: "residual MAD", zscore: "z-score", iqr: "IQR" } as Record<string, string>)[
+            ({
+              residual_mad: "residual MAD",
+              zscore: "z-score",
+              iqr: "IQR",
+              isolation_forest: "isolation score",
+            } as Record<string, string>)[
               payload.anomalies?.method ?? ""
             ] ?? (payload.anomalies?.method ?? "").replace(/_/g, " ")
           }
@@ -1032,6 +1060,28 @@ function TestsTab({
   if (cg?.acf) acfSeries.push({ id: "acf", label: "ACF", values: cg.acf.slice(1) });
   if (cg?.pacf)
     acfSeries.push({ id: "pacf", label: "PACF", values: cg.pacf.slice(1), kind: "line" });
+  // Bartlett 95% band for the ACF, one value per lag (drawn as a pair of lines).
+  const acfBand = cg?.acf_band ?? null;
+  // The PACF keeps the white-noise bound (1.96 / sqrt n), drawn per lag next to its own bars.
+  if (cg?.band != null && cg.pacf) {
+    const pacfBound = cg.pacf.slice(1).map(() => cg.band as number);
+    acfSeries.push({ id: "pacf_band_hi", label: "PACF 95% band", values: pacfBound, kind: "line" });
+    acfSeries.push({ id: "pacf_band_lo", label: "PACF 95% band (lower)", values: pacfBound.map((v) => -v), kind: "line" });
+  }
+  if (acfBand) {
+    acfSeries.push({
+      id: "acf_band_hi",
+      label: "ACF 95% band",
+      values: acfBand.slice(0),
+      kind: "line",
+    });
+    acfSeries.push({
+      id: "acf_band_lo",
+      label: "ACF 95% band (lower)",
+      values: acfBand.slice(0).map((v) => (v == null ? null : -v)),
+      kind: "line",
+    });
+  }
   const verdictTone =
     st?.verdict === "stationary"
       ? "positive"
@@ -1076,6 +1126,14 @@ function TestsTab({
     },
   ];
   const mom = t.moments;
+  const returnValues = (t.return_sample ?? []).filter(
+    (v): v is number => typeof v === "number" && Number.isFinite(v),
+  );
+  // Markers come from the same capped sample the bars are drawn from (not the full-history moments).
+  const pctLines = (["p5", "p25", "p75", "p95"] as const).flatMap((k) => {
+    const v = t.return_sample_percentiles?.[k];
+    return typeof v === "number" && Number.isFinite(v) ? [{ value: v, label: k }] : [];
+  });
   return (
     <div className="u-grid-gap-8">
       {controls}
@@ -1091,12 +1149,12 @@ function TestsTab({
         <StatCard
           label="ADF τ"
           value={num(st?.adf?.statistic, 2)}
-          caption={`5% crit ${num(st?.adf?.critical?.["5%"], 2)}`}
+          caption={`p ${fmt(st?.adf?.p_value, 3)} · 5% crit ${num(st?.adf?.critical?.["5%"], 2)}`}
         />
         <StatCard
           label="KPSS η"
           value={fmt(st?.kpss?.statistic, 3)}
-          caption={`5% crit ${num(st?.kpss?.critical?.["5%"], 3)}`}
+          caption={`p ${st?.kpss?.p_truncated ? (st.kpss.p_truncated === "greater_than_0.10" ? ">0.10" : "<0.01") : fmt(st?.kpss?.p_value, 3)} · 5% crit ${num(st?.kpss?.critical?.["5%"], 3)}`}
         />
         <StatCard
           label="Recommended d"
@@ -1120,11 +1178,6 @@ function TestsTab({
           height={220}
           title="Correlogram"
           subtitle={`on the series differenced ${cg.on_differenced_order ?? 0}×; suggested (p, q) = (${cg.suggested_order?.p ?? formatMissing}, ${cg.suggested_order?.q ?? formatMissing}), heuristic`}
-          refLines={
-            cg.band != null
-              ? [{ value: cg.band, label: "95% band" }, { value: -cg.band }]
-              : undefined
-          }
           showValues="never"
           source={payload.series?.source ?? null}
           asOf={payload.series?.as_of ?? null}
@@ -1146,6 +1199,20 @@ function TestsTab({
       )}
       <div className="u-grid-gap-8">
         <h3 className="u-fs-14 u-m-0">Return distribution</h3>
+        {returnValues.length > 0 ? (
+          <Histogram
+            title="Daily return distribution"
+            subtitle={`Last ${t.return_sample_n ?? returnValues.length} daily returns; fitted normal density; markers at p5, p25, p75 and p95 of this sample`}
+            values={returnValues}
+            normalOverlay
+            refLines={pctLines}
+            height={220}
+            source={payload.series?.source ?? undefined}
+            asOf={payload.series?.as_of ?? undefined}
+            exportName="fcst-return-histogram"
+            emptyText="No returns for this series."
+          />
+        ) : null}
         {mom ? (
           <Caption>
             Mean {fmt(mom.mean, 5)} · std {fmt(mom.std, 5)} · skew {num(mom.skew, 2)} ·

@@ -84,14 +84,18 @@ def test_out_of_range_confidence_is_an_input_error_not_a_silent_default(monkeypa
 # ── PVAR#3: an unsupported method is an input error, not a silent swap ────
 
 
-def test_monte_carlo_request_is_not_silently_replaced_by_historical(monkeypatch) -> None:
+def test_monte_carlo_request_is_computed_and_labelled_not_swapped(monkeypatch) -> None:
+    # cmpquant: method=monte_carlo is now implemented (shared estimator with FCST risk),
+    # so the old input_error expectation no longer holds. The request must still be
+    # answered by the Monte Carlo estimate itself, never a historical number.
     monkeypatch.setattr(pvar_mod, "PortfolioState", _Book)
     monkeypatch.setattr(pvar_mod, "_download_returns", _fake_download)
     res = _run(pvar_mod.PVARFunction().execute(method="monte_carlo", confidence=0.99))
-    # Red today: status is "ok" and method silently reads "historical".
-    assert res.data["status"] == "input_error", res.data["status"]
-    assert "monte_carlo" in str(res.data.get("reason", ""))
-    assert res.data["var"] is None
+    assert res.data["status"] == "ok", res.data.get("reason")
+    assert res.data["method"] == "monte_carlo"
+    mc = res.data["monte_carlo_var_dollar"]
+    assert mc is not None and mc > 0
+    assert res.data["var"] == pytest.approx(mc)
 
 
 # ── PVAR#4: equity + crypto must share one return calendar ────────────────
@@ -204,3 +208,21 @@ def test_missing_live_close_falls_back_to_cost_with_a_warning(monkeypatch) -> No
     # Red today: weights use MSFT avg_cost silently (no warning, no field).
     assert d.get("cost_basis_fallback_symbols") == ["MSFT"], d.get("cost_basis_fallback_symbols")
     assert any("MSFT" in w and "cost" in w.lower() for w in res.warnings), res.warnings
+
+
+def test_monte_carlo_result_echoes_seed_and_draw_count(monkeypatch) -> None:
+    # Review fix: the simulated estimate is reproducible only if the seed and draw count are in the result.
+    monkeypatch.setattr(pvar_mod, "PortfolioState", _Book)
+    monkeypatch.setattr(pvar_mod, "_download_returns", _fake_download)
+    res = _run(pvar_mod.PVARFunction().execute(method="monte_carlo", confidence=0.99))
+    assert res.data["status"] == "ok", res.data.get("reason")
+    assert res.data["monte_carlo_seed"] == pvar_mod._MC_SEED
+    assert res.data["monte_carlo_n_sims"] == pvar_mod._MC_SIMS
+
+
+def test_historical_result_has_no_monte_carlo_seed(monkeypatch) -> None:
+    monkeypatch.setattr(pvar_mod, "PortfolioState", _Book)
+    monkeypatch.setattr(pvar_mod, "_download_returns", _fake_download)
+    res = _run(pvar_mod.PVARFunction().execute(method="historical", confidence=0.99))
+    assert res.data["status"] == "ok", res.data.get("reason")
+    assert res.data["monte_carlo_seed"] is None

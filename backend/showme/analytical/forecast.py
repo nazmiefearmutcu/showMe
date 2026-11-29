@@ -596,7 +596,114 @@ def drift_forecast(y: np.ndarray, h: int) -> np.ndarray:
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# Lagged-feature regressors (linear, ridge, lasso, elastic net, kNN)
+# ---------------------------------------------------------------------------
+
+ML_MODEL_NAMES: tuple[str, ...] = ("linear", "ridge", "lasso", "elastic_net", "knn")
+_ML_ALPHA = 0.01        # lasso / elastic-net penalty on standardised features
+_ML_RIDGE_ALPHA = 1.0   # ridge penalty on the sum of squares (sklearn convention)
+_ML_KNN_K = 5
+
+
+def ml_lag_count(season: int) -> int:
+    """Number of lagged values used as features: at least the seasonal period
+    and at least five, capped so a 120-observation history still has rows."""
+    return int(min(max(int(season), 5), 20))
+
+
+def _lag_design(y: np.ndarray, lags: int) -> tuple[np.ndarray, np.ndarray]:
+    """Rows are times t = lags..n-1; column j-1 holds y[t-j]."""
+    n = len(y)
+    X = np.column_stack([y[lags - j:n - j] for j in range(1, lags + 1)])
+    return X, y[lags:]
+
+
+def _coordinate_descent(Z: np.ndarray, t: np.ndarray, alpha: float, l1_ratio: float, iters: int = 300) -> np.ndarray:
+    """Elastic net by cyclic coordinate descent on (1/2n)||t - Zb||^2 +
+    alpha (l1_ratio |b|_1 + (1 - l1_ratio) |b|^2 / 2). Lasso is l1_ratio = 1."""
+    n, p = Z.shape
+    beta = np.zeros(p)
+    col_sq = (Z * Z).sum(axis=0) / n
+    resid = t.copy()
+    for _ in range(iters):
+        max_move = 0.0
+        for j in range(p):
+            if col_sq[j] <= 0:
+                continue
+            old = beta[j]
+            rho = float(Z[:, j] @ resid) / n + col_sq[j] * old
+            num = np.sign(rho) * max(abs(rho) - alpha * l1_ratio, 0.0)
+            new = num / (col_sq[j] + alpha * (1.0 - l1_ratio))
+            if new != old:
+                resid += Z[:, j] * (old - new)
+                beta[j] = new
+                max_move = max(max_move, abs(new - old))
+        if max_move < 1e-7:
+            break
+    return beta
+
+
+def _ml_fit_predict(name: str, y: np.ndarray, lags: int):
+    """Fit a lagged-feature regressor on ``y`` and return a one-step predictor
+    that takes the most recent ``lags`` values, newest first."""
+    X, t = _lag_design(y, lags)
+    if X.shape[0] < lags + 10:
+        raise ValueError(f"need at least {2 * lags + 10} observations for {name}")
+    mu_x = X.mean(axis=0)
+    sd_x = X.std(axis=0)
+    sd_x = np.where(sd_x > 0, sd_x, 1.0)
+    Z = (X - mu_x) / sd_x
+    mu_t = float(t.mean())
+    sd_t = float(t.std())
+    if sd_t == 0:
+        raise ValueError("target is constant; regression is undefined")
+    ts = (t - mu_t) / sd_t
+    if name == "linear":
+        beta = np.linalg.pinv(Z.T @ Z) @ Z.T @ ts
+    elif name == "ridge":
+        beta = np.linalg.solve(Z.T @ Z + _ML_RIDGE_ALPHA * np.eye(Z.shape[1]), Z.T @ ts)
+    elif name == "lasso":
+        beta = _coordinate_descent(Z, ts, _ML_ALPHA, 1.0)
+    elif name == "elastic_net":
+        beta = _coordinate_descent(Z, ts, _ML_ALPHA, 0.5)
+    elif name == "knn":
+        k = min(_ML_KNN_K, Z.shape[0])
+
+        def predict_knn(recent: np.ndarray) -> float:
+            q = (recent - mu_x) / sd_x
+            dist = np.sqrt(((Z - q) ** 2).sum(axis=1))
+            nearest = np.argpartition(dist, k - 1)[:k]
+            return float(ts[nearest].mean() * sd_t + mu_t)
+
+        return predict_knn
+    else:
+        raise ValueError(f"unknown regressor {name!r}")
+
+    def predict(recent: np.ndarray) -> float:
+        q = (recent - mu_x) / sd_x
+        return float((q @ beta) * sd_t + mu_t)
+
+    return predict
+
+
+def _ml_forecast(name: str, train: np.ndarray, h: int, season: int) -> np.ndarray:
+    """Recursive multi-step forecast: each step feeds the previous prediction back
+    in as a lag. Errors compound with the horizon, which the backtest shows."""
+    lags = ml_lag_count(season)
+    predict = _ml_fit_predict(name, train, lags)
+    hist = list(map(float, train))
+    out = np.empty(h)
+    for i in range(h):
+        recent = np.array([hist[-j] for j in range(1, lags + 1)])
+        out[i] = predict(recent)
+        hist.append(out[i])
+    return out
+
+
 def _forecast_by_name(name: str, train: np.ndarray, h: int, season: int, d: int) -> dict[str, np.ndarray | None]:
+    if name in ML_MODEL_NAMES:
+        return {"mean": _ml_forecast(name, train, h, season), "lo80": None, "hi80": None}
     if name == "naive":
         return {"mean": naive_forecast(train, h), "lo80": None, "hi80": None}
     if name == "seasonal_naive":
@@ -613,7 +720,7 @@ def _forecast_by_name(name: str, train: np.ndarray, h: int, season: int, d: int)
     raise ValueError(f"unknown model {name!r}")
 
 
-MODEL_NAMES: tuple[str, ...] = ("naive", "seasonal_naive", "drift", "holt_winters", "arima")
+MODEL_NAMES: tuple[str, ...] = ("naive", "seasonal_naive", "drift", "holt_winters", "arima", *ML_MODEL_NAMES)
 
 
 ARIMA_MAX_ORDER = 3  # same search bound for the scored model and the published forecast
@@ -768,6 +875,60 @@ def classical_decompose(y: Any, period: int) -> dict[str, np.ndarray]:
     return {"trend": trend, "seasonal": seasonal, "resid": resid, "seasonal_index": idx}
 
 
+def _avg_path_c(n: float) -> float:
+    """Average path length of an unsuccessful BST search over n points (Liu et
+    al. 2008): the normaliser for isolation-forest path lengths."""
+    if n <= 1:
+        return 0.0
+    return 2.0 * (math.log(n - 1.0) + 0.5772156649015329) - 2.0 * (n - 1.0) / n
+
+
+def _isolation_tree_depths(sample: np.ndarray, query: np.ndarray, rng: np.random.Generator, depth_limit: int) -> np.ndarray:
+    """Path length of every query point through one random isolation tree grown
+    on ``sample``. Splits are uniform between the node's min and max."""
+    depths = np.zeros(query.shape[0])
+    # Each stack item: (indices into query, node sample values, depth)
+    stack: list[tuple[np.ndarray, np.ndarray, int]] = [(np.arange(query.shape[0]), sample, 0)]
+    while stack:
+        q_idx, values, depth = stack.pop()
+        size = values.size
+        lo, hi = (float(values.min()), float(values.max())) if size else (0.0, 0.0)
+        if depth >= depth_limit or size <= 1 or hi <= lo:
+            depths[q_idx] = depth + _avg_path_c(float(size))
+            continue
+        split = float(rng.uniform(lo, hi))
+        left_vals = values[values < split]
+        right_vals = values[values >= split]
+        go_left = query[q_idx] < split
+        stack.append((q_idx[go_left], left_vals, depth + 1))
+        stack.append((q_idx[~go_left], right_vals, depth + 1))
+    return depths
+
+
+def isolation_forest_scores(values: Any, n_trees: int = 100, max_samples: int = 256, seed: int = 42) -> np.ndarray:
+    """Anomaly score in (0, 1] per point (Liu, Ting and Zhou 2008). Values near 1
+    isolate quickly and are anomalous; values well below 0.5 look normal. The
+    forest is univariate on the value itself and seeded, so the same input gives
+    the same flags. NaN inputs are never scored."""
+    x = np.asarray(values, dtype=float).ravel()
+    finite = np.isfinite(x)
+    v = x[finite]
+    if v.size < 8:
+        raise ValueError("need at least 8 finite values for an isolation forest")
+    psi = int(min(max(2, max_samples), v.size))
+    depth_limit = int(math.ceil(math.log2(psi)))
+    rng = np.random.default_rng(seed)
+    total = np.zeros(v.size)
+    for _ in range(int(n_trees)):
+        sub = v[rng.choice(v.size, size=psi, replace=False)]
+        total += _isolation_tree_depths(sub, v, rng, depth_limit)
+    mean_depth = total / float(n_trees)
+    scores = np.full(x.shape, np.nan)
+    norm = _avg_path_c(float(psi))
+    scores[finite] = np.power(2.0, -mean_depth / norm) if norm > 0 else 0.5
+    return scores
+
+
 def detect_anomalies(values: Any, method: str = "residual_mad", threshold: float | None = None) -> dict[str, Any]:
     """Flag outliers. ``residual_mad``: robust z = 0.6745 (x - median) / MAD,
     flagged when |z| > threshold (default 3.5). ``zscore``: |x - mean| / std
@@ -806,8 +967,14 @@ def detect_anomalies(values: Any, method: str = "residual_mad", threshold: float
         flags = np.zeros(x.shape, dtype=bool)
         flags[finite] = (v < lo_f) | (v > hi_f)
         thr = k
+    elif method == "isolation_forest":
+        # Score cut-off 0.6 is the usual reading of Liu et al.: clearly isolated points.
+        thr = 0.6 if threshold is None else float(threshold)
+        scores = isolation_forest_scores(x)
+        flags = np.zeros(x.shape, dtype=bool)
+        flags[finite] = scores[finite] > thr
     else:
-        raise ValueError("method must be residual_mad, zscore or iqr")
+        raise ValueError("method must be residual_mad, zscore, iqr or isolation_forest")
     return {"flags": flags, "scores": scores, "threshold": float(thr), "method": method, "count": int(flags.sum())}
 
 
@@ -828,6 +995,23 @@ def _mackinnon_crit(n: int) -> dict[str, float]:
     for key, (b0, b1, b2, b3) in table.items():
         out[key] = b0 + b1 / n + b2 / n ** 2 + b3 / n ** 3
     return out
+
+
+def mackinnon_p_value(tau: float) -> float:
+    """MacKinnon (1994) approximate p-value for the ADF tau statistic with a
+    constant and no trend. Interpolated from the response polynomials, not a
+    table lookup: values beyond the tabulated range are clipped to 0 or 1."""
+    if not math.isfinite(tau):
+        return float("nan")
+    if tau > 1e9:
+        return 1.0
+    if tau < -18.83:
+        return 0.0
+    if tau <= -1.61:
+        z = 2.1659 + 1.4412 * tau + 0.038269 * tau * tau
+    else:
+        z = 1.7339 + 0.93202 * tau - 0.12745 * tau ** 2 - 0.010368 * tau ** 3
+    return float(min(max(norm_cdf(z), 0.0), 1.0))
 
 
 def adf_test(y: Any, max_lag: int | None = None) -> dict[str, Any]:
@@ -871,6 +1055,8 @@ def adf_test(y: Any, max_lag: int | None = None) -> dict[str, Any]:
         "lags": best["lags"],
         "n_used": best["n_used"],
         "critical": crit,
+        "p_value": mackinnon_p_value(best["tau"]),
+        "p_method": "MacKinnon (1994) interpolated",
         "reject_5pct": bool(reject),
         "null": "unit root",
     }
@@ -897,7 +1083,25 @@ def kpss_test(y: Any, lags: int | None = None) -> dict[str, Any]:
         raise ValueError("KPSS long-run variance is not positive")
     eta = float((s @ s) / (n * n * lrv))
     crit = {"10%": 0.347, "5%": 0.463, "2.5%": 0.574, "1%": 0.739}
-    return {"statistic": eta, "lags": lags, "critical": crit, "reject_5pct": bool(eta > crit["5%"]), "null": "level stationarity"}
+    p_value, truncated = _kpss_p_value(eta)
+    return {"statistic": eta, "lags": lags, "critical": crit, "p_value": p_value,
+            "p_truncated": truncated, "p_method": "interpolated from Kwiatkowski et al. (1992) critical values",
+            "reject_5pct": bool(eta > crit["5%"]), "null": "level stationarity"}
+
+
+_KPSS_STATS = (0.347, 0.463, 0.574, 0.739)
+_KPSS_PVALS = (0.10, 0.05, 0.025, 0.01)
+
+
+def _kpss_p_value(eta: float) -> tuple[float, str | None]:
+    """Linear interpolation of the KPSS p-value between the published critical
+    values. Outside that range the bound is reported with a truncation flag
+    ('greater_than_0.10' or 'less_than_0.01') instead of an extrapolated value."""
+    if eta <= _KPSS_STATS[0]:
+        return float(_KPSS_PVALS[0]), "greater_than_0.10"
+    if eta >= _KPSS_STATS[-1]:
+        return float(_KPSS_PVALS[-1]), "less_than_0.01"
+    return float(np.interp(eta, _KPSS_STATS, _KPSS_PVALS)), None
 
 
 def stationarity_verdict(y: Any) -> dict[str, Any]:
@@ -965,21 +1169,45 @@ def acf_pacf(y: Any, nlags: int = 20) -> dict[str, Any]:
         pacf[k] = phi_kk
         phi_prev = phi_new
     band = Z95 / math.sqrt(n)
-    return {"acf": acf, "pacf": pacf, "band": band, "nlags": nlags, "n": n}
+    # Bartlett (1946) standard error for the ACF at lag k: the variance grows with
+    # the squared autocorrelations of the earlier lags. The PACF keeps the
+    # white-noise bound (Z95 / sqrt(n)), which is the usual convention for it.
+    acf_band = [0.0]
+    cum = 0.0
+    for k in range(1, nlags + 1):
+        acf_band.append(Z95 * math.sqrt((1.0 + 2.0 * cum) / n))
+        cum += float(acf[k]) ** 2
+    return {"acf": acf, "pacf": pacf, "band": band, "acf_band": np.array(acf_band[1:]), "nlags": nlags, "n": n}
 
 
-def suggested_order(acf: np.ndarray, pacf: np.ndarray, band: float, max_order: int = 5) -> dict[str, int]:
+def suggested_order(
+    acf: np.ndarray,
+    pacf: np.ndarray,
+    band: Any,
+    max_order: int = 5,
+    pacf_band: float | None = None,
+) -> dict[str, int]:
     """Heuristic (p, q): last lag before the first insignificant run of PACF
-    (p) and ACF (q). Labelled heuristic in the UI."""
-    def cutoff(vals: np.ndarray) -> int:
+    (p) and ACF (q). ``band`` is a scalar white-noise bound or a per-lag
+    Bartlett band array for the ACF (index 0 is lag 1). ``pacf_band`` is the
+    PACF bound; it defaults to ``band`` when ``band`` is a scalar. Labelled
+    heuristic in the UI."""
+
+    def cutoff(vals: np.ndarray, bounds: Any) -> int:
         k = 0
         for lag in range(1, len(vals)):
-            if abs(vals[lag]) > band:
+            limit = float(bounds[lag - 1]) if np.ndim(bounds) else float(bounds)
+            if abs(vals[lag]) > limit:
                 k = lag
             else:
                 break
         return min(k, max_order)
-    return {"p": cutoff(pacf), "q": cutoff(acf)}
+
+    if pacf_band is None:
+        if np.ndim(band):
+            raise ValueError("pacf_band is required when the ACF band is per lag")
+        pacf_band = float(band)
+    return {"p": cutoff(pacf, pacf_band), "q": cutoff(acf, band)}
 
 
 def ljung_box(y: Any, lags: int = 10, fitted_params: int = 0) -> dict[str, Any]:

@@ -246,3 +246,21 @@ describe("PVAR VaR exception read (real derivation)", () => {
     expect(screen.getByRole("img", { name: /Loss distribution histogram/i })).toBeInTheDocument();
   });
 });
+
+describe("PVAR Monte Carlo method (cmpquant)", () => {
+  it("offers monte carlo as a method and shows the simulated VaR as its own figure", () => {
+    ok({ ...LIVE_PAYLOAD, monte_carlo_var_dollar: 1234 });
+    render(<PositionVarPane code="PVAR" />);
+    fireEvent.click(screen.getByRole("button", { name: "monte carlo" }));
+    expect(screen.getByRole("button", { name: "monte carlo" })).toBeDisabled();
+    expect(screen.getByText("Monte Carlo VaR")).toBeTruthy();
+  });
+
+  it("shows a dash, not zero, when the backend sends no Monte Carlo figure", () => {
+    ok({ ...LIVE_PAYLOAD, monte_carlo_var_dollar: null });
+    render(<PositionVarPane code="PVAR" />);
+    const label = screen.getByText("Monte Carlo VaR");
+    const card = label.closest("div")?.parentElement ?? label.parentElement;
+    expect(card?.textContent ?? "").not.toMatch(/\$0(\.00)?\b/);
+  });
+});
