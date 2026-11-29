@@ -103,7 +103,10 @@ class GDELTAdapter(BaseDataSource):
                     except (ValueError, TypeError):
                         pass
                 self._next_request = time.monotonic() + wait
-            r.raise_for_status()
+                raise DataSourceError(f"GDELT is rate limiting requests (HTTP 429); retrying in {wait:.0f} s")
+            if r.status_code >= 400:
+                # Never surface the request URL (it carries the full query) in a user-facing reason.
+                raise DataSourceError(f"GDELT answered HTTP {r.status_code}")
             try:
                 payload = r.json()
             except ValueError:

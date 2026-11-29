@@ -44,7 +44,7 @@ async def test_429_retry_after_prevents_next_network_request():
 
     adapter = GDELTAdapter()
     adapter._client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(DataSourceError, match="rate limiting"):
         await adapter.search("inflation")
     assert adapter._next_request - time.monotonic() > 119
     with pytest.raises(DataSourceError, match="backoff"):
