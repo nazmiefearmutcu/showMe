@@ -122,9 +122,12 @@ def scan_untrusted(text: str, *, max_chars: int = MAX_UNTRUSTED_CHARS) -> GuardR
 
 
 ADVICE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # The action verb must follow the modal closely, so "should I explain why shares
+    # sell off" or "should I know before I buy a bond" are not read as advice.
     re.compile(
-        r"\b(should i|shall i|should we|do you think i should)\b[^?.\n]{0,60}"
-        r"\b(buy|sell|short|invest|go long|exit|add to|dump)\b",
+        r"\b(should i|shall i|should we|do you think i should)\s+"
+        r"(?:(?:now|still|also|maybe|actually|right now)\s+)?"
+        r"(buy|sell|short|invest|go long|exit|add to|dump)\b",
         re.IGNORECASE,
     ),
     re.compile(

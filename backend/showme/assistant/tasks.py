@@ -499,6 +499,13 @@ class TaskRunner:
             if self._runs.get(task_id) is me:
                 self._runs.pop(task_id, None)
 
+    def _input_question(self, query: str) -> str | None:
+        try:
+            return self.missing_input(query)
+        except Exception as exc:  # noqa: BLE001 - the check is advisory; run the question as asked
+            LOG.warning("input check failed: %s", exc)
+            return None
+
     async def _execute(self, task_id: str, context: Any) -> None:
         rec = self._require(task_id)
         if rec["state"] == "queued":
@@ -508,16 +515,12 @@ class TaskRunner:
         query = rec["query"]
         if rec["reply"]:
             query = f"{query}\n\nUser reply: {rec['reply']}"
-        else:
-            try:
-                question = self.missing_input(query)
-            except Exception as exc:  # noqa: BLE001 - the check is advisory; run the question as asked
-                LOG.warning("input check failed for task %s: %s", task_id, exc)
-                question = None
-            if question:
-                self.store.transition(task_id, "needs_input", question=question)
-                self._append(task_id, {"kind": "input", "question": question})
-                return
+        # The check runs on the reply too: a reply that still names no symbol asks again.
+        question = self._input_question(query)
+        if question:
+            self.store.transition(task_id, "needs_input", question=question)
+            self._append(task_id, {"kind": "input", "question": question})
+            return
 
         mode, note = self.mode_for(rec["mode"], float(rec["cost_usd"] or 0.0))
         if note:
@@ -545,11 +548,16 @@ class TaskRunner:
             if aclose is not None:
                 await aclose()
 
+        # A pause or cancel can land after the last event was read: hold or stop before finishing.
+        if await self._gate(task_id) != "running":
+            return
         if error is not None or envelope is None:
             self._fail(task_id, error or "the ask pipeline produced no answer")
             return
         summary = summarize_envelope(envelope)
         current = self._require(task_id)
+        if current["state"] != "running":
+            return
         self.store.transition(
             task_id, "done", result=summary,
             cost_usd=float(current["cost_usd"] or 0.0) + float(summary["cost_usd"]),

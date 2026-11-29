@@ -19,6 +19,7 @@ import {
   resumeAskTask,
   type AskTask,
   type AskTaskAction,
+  type AskTaskCall,
   type AskTaskGuardEntry,
   type AskTaskMode,
   type AskTaskProgress,
@@ -68,6 +69,15 @@ export function progressLine(step: AskTaskProgress): string {
     return step.note ?? "Budget reached";
   }
   return step.question ?? "Waiting for input";
+}
+
+/** One line per data call the answer used: code, status, rows and the as-of time it reported. */
+export function callLine(call: AskTaskCall): string {
+  const code = call.code ?? "function";
+  const status = call.status ?? "status unknown";
+  const rows = typeof call.rows === "number" ? `${call.rows} ${call.rows === 1 ? "row" : "rows"}` : "rows —";
+  const asOf = call.as_of ? `as of ${formatWhen(call.as_of)}` : "as of not reported";
+  return `${code} · ${status} · ${rows} · ${asOf}`;
 }
 
 /** Short text for guard decisions in a result, or null when nothing was removed. */
@@ -525,6 +535,19 @@ function TaskDetail({
               ? ` · generated ${formatWhen(task.result.generated_at)}`
               : ""}
           </span>
+          {(task.result.trace.calls ?? []).length > 0 ? (
+            <section aria-label="Data used" style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+              <span style={mutedText}>Data used (each line states its own as-of time)</span>
+              {(task.result.trace.calls ?? []).map((call, index) => (
+                <span
+                  key={`${call.code ?? "call"}-${index}`}
+                  style={{ fontSize: 11, fontVariantNumeric: "tabular-nums" }}
+                >
+                  {callLine(call)}
+                </span>
+              ))}
+            </section>
+          ) : null}
           {task.result.warnings.map((w) => (
             <span key={w} style={{ fontSize: 11, color: "var(--warn)" }}>
               {w}

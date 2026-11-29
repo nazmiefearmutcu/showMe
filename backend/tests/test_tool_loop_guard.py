@@ -270,3 +270,21 @@ async def test_planner_refusal_is_recorded_in_the_trace(tmp_path):
     plan_stage = [g for g in done["trace"]["guard"] if g["stage"] == "plan"]
     assert plan_stage and plan_stage[0]["blocked"] is True
     assert any("destructive" in w for w in done["warnings"])
+
+
+@pytest.mark.parametrize("query", [
+    "What should I know before I buy a bond?",
+    "Should I explain why shares sell off on earnings?",
+    "How should I read the exit multiple in this model?",
+])
+def test_advice_rule_does_not_read_educational_wording_as_advice(query):
+    assert guardrails.compliance_decision(query).advice_request is False
+
+
+@pytest.mark.parametrize("query", [
+    "Should I buy AAPL now?",
+    "should I actually sell my NVDA",
+    "Is it a good time to buy?",
+])
+def test_advice_rule_still_declines_direct_advice(query):
+    assert guardrails.compliance_decision(query).advice_request is True

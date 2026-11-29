@@ -448,3 +448,80 @@ def test_reply_needs_a_string(task_client):
 def test_session_must_exist_when_given(task_client):
     res = task_client.post("/api/ask/tasks", json={"query": "q", "session_id": "missing"})
     assert res.status_code == 404
+
+
+# ---------------------------------------------------------------- review fixes
+
+@pytest.mark.asyncio
+async def test_a_reply_that_still_names_no_symbol_asks_again(tmp_path):
+    store = _store(tmp_path)
+    runner = TaskRunner(
+        store,
+        pipeline=_pipeline_of(_done_event()),
+        missing_input=lambda q: None if "AAPL" in q else tk.MISSING_SYMBOL_QUESTION,
+    )
+    task = runner.submit("lookup the company")
+    await runner.start(task["id"], None)
+    await runner.wait_idle(task["id"])
+    assert store.get(task["id"])["state"] == "needs_input"
+
+    await runner.reply(task["id"], "the one from last week")
+    await runner.wait_idle(task["id"])
+    again = store.get(task["id"])
+    assert again["state"] == "needs_input"
+    assert again["question"] == tk.MISSING_SYMBOL_QUESTION
+
+    await runner.reply(task["id"], "AAPL")
+    await runner.wait_idle(task["id"])
+    assert store.get(task["id"])["state"] == "done"
+
+
+@pytest.mark.asyncio
+async def test_pause_after_the_last_event_holds_before_the_task_finishes(tmp_path):
+    store = _store(tmp_path)
+    hold = asyncio.Event()
+
+    def pipeline(query, mode, session_id, context):
+        async def gen():
+            yield _done_event()
+            await hold.wait()
+
+        return gen()
+
+    runner = TaskRunner(store, pipeline=pipeline, missing_input=lambda q: None)
+    task = runner.submit("q")
+    await runner.start(task["id"], None)
+    await asyncio.sleep(0.05)
+    runner.pause(task["id"])
+    hold.set()
+    await asyncio.sleep(0.05)
+    held = store.get(task["id"])
+    assert held["state"] == "paused"
+    assert held["result"] is None
+
+    await runner.resume(task["id"], None)
+    await runner.wait_idle(task["id"])
+    assert store.get(task["id"])["state"] == "done"
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_the_final_step_keeps_the_task_cancelled(tmp_path):
+    store = _store(tmp_path)
+    box: dict = {}
+
+    def pipeline(query, mode, session_id, context):
+        async def gen():
+            yield _done_event()
+            box["runner"].cancel(box["id"])
+
+        return gen()
+
+    runner = TaskRunner(store, pipeline=pipeline, missing_input=lambda q: None)
+    box["runner"] = runner
+    task = runner.submit("q")
+    box["id"] = task["id"]
+    await runner.start(task["id"], None)
+    await runner.wait_idle(task["id"])
+    final = store.get(task["id"])
+    assert final["state"] == "cancelled"
+    assert final["result"] is None

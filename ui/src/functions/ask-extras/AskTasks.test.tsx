@@ -25,6 +25,7 @@ import {
 import {
   activeCount,
   AskTasks,
+  callLine,
   guardNotes,
   progressLine,
   stateLabel,
@@ -150,6 +151,21 @@ describe("task helpers", () => {
   });
 });
 
+describe("data-used lines", () => {
+  it("states the as-of time of each data call, or says none was reported", () => {
+    const withTime = callLine({
+      code: "DES",
+      status: "ok",
+      rows: 1,
+      as_of: "2026-11-29T10:00:00+00:00",
+    });
+    expect(withTime.startsWith("DES · ok · 1 row · as of ")).toBe(true);
+    expect(callLine({ code: "TOP", status: "ok", rows: null, as_of: null })).toBe(
+      "TOP · ok · rows — · as of not reported",
+    );
+  });
+});
+
 describe("AskTasks pane", () => {
   it("lists tasks with their state and has no manual refresh control", async () => {
     render(<AskTasks />);
@@ -168,6 +184,30 @@ describe("AskTasks pane", () => {
     expect(detail.textContent).toContain("Deterministic answer (Lite mode, no LLM cost)");
     expect(screen.getByRole("button", { name: "Delete" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
+  });
+
+  it("shows which data calls the answer used, each with its own as-of", async () => {
+    const withCalls: AskTask = {
+      ...DONE,
+      id: "t9",
+      query: "news on NVDA",
+      result: {
+        ...(DONE.result as NonNullable<AskTask["result"]>),
+        trace: {
+          guard: [],
+          calls: [
+            { code: "TOP", status: "ok", rows: 3, as_of: "2026-11-29T10:00:00+00:00" },
+            { code: "DES", status: "ok", rows: null, as_of: null },
+          ],
+        },
+      },
+    };
+    listMock.mockResolvedValue({ tasks: [withCalls], count: 1 });
+    render(<AskTasks />);
+    fireEvent.click(await screen.findByRole("button", { name: /news on NVDA/ }));
+    const used = await screen.findByRole("region", { name: "Data used" });
+    expect(used.textContent).toContain("TOP · ok · 3 rows · as of ");
+    expect(used.textContent).toContain("DES · ok · rows — · as of not reported");
   });
 
   it("asks for a reply when the task needs input and sends the trimmed answer", async () => {

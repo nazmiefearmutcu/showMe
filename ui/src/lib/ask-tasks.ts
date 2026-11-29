@@ -42,6 +42,16 @@ export interface AskTaskGuardEntry {
   code?: string;
 }
 
+/** One data call the answer was built from; `as_of` is null when the function reported none. */
+export interface AskTaskCall {
+  code?: string;
+  status?: string;
+  rows?: number | null;
+  as_of?: string | null;
+  sources?: string[];
+  data_mode?: string | null;
+}
+
 export interface AskTaskResult {
   answer: string | null;
   method: string | null;
@@ -52,12 +62,7 @@ export interface AskTaskResult {
   cost_usd: number;
   warnings: string[];
   trace: {
-    calls?: Array<{
-      code?: string;
-      status?: string;
-      rows?: number | null;
-      as_of?: string | null;
-    }>;
+    calls?: AskTaskCall[];
     guard?: AskTaskGuardEntry[];
   };
   generated_at: string | null;

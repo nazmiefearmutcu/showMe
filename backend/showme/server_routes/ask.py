@@ -299,8 +299,10 @@ def register(app: FastAPI, deps: AppDeps) -> None:
     async def cancel_task(task_id: str) -> dict[str, Any]:
         from showme.assistant.tasks import TaskError, get_runner
 
+        # Runs on the event loop: cancel() touches the asyncio task and its wake event,
+        # which are not thread-safe. The store write is one short SQLite statement.
         try:
-            return await asyncio.to_thread(get_runner().cancel, task_id)
+            return get_runner().cancel(task_id)
         except TaskError as exc:
             raise _task_error(exc) from exc
 
