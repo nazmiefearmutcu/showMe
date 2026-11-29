@@ -310,6 +310,20 @@ def row_families(items: Iterable[Any]) -> frozenset[str] | None:
     return frozenset(families) if families else None
 
 
+def relied_market_providers(types: Iterable[str], market: str = "all") -> frozenset[str]:
+    """Providers a market-wide calendar answer relies on for the event types: the US table, the KAP table, or both.
+
+    ``market`` is ``us`` (US symbols), ``tr`` (Borsa Istanbul, .IS symbols) or ``all`` (the union of both).
+    """
+    wanted = [types] if isinstance(types, str) else list(types)
+    out: set[str] = set()
+    if market in ("us", "all"):
+        out |= relied_calendar_providers("US", wanted) or frozenset()
+    if market in ("tr", "all"):
+        out |= relied_calendar_providers("X.IS", wanted) or frozenset()
+    return frozenset(out)
+
+
 def calendar_freshness(
     responses: Iterable[AwarenessResponse],
     *,

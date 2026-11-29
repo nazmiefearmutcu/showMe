@@ -842,6 +842,18 @@ def _function_usage(
             ],
             "example": {"days_back": 30, "days_ahead": 60},
         }
+    if upper == "CACS":
+        return {
+            "purpose": "Market-wide dividend and split calendar by ex-date: US from Zacks, Borsa Istanbul from KAP, from the Awareness calendar.",
+            "scope": "global",
+            "inputs": ["days_ahead", "days_back", "types", "market", "min_market_cap_musd", "watchlist"],
+            "steps": [
+                "Set the look-ahead window in days (default 14), an optional lookback, and the types (dividend, split).",
+                "Optionally pick a market (all, us or tr), a minimum market cap in USD millions, or a symbol watchlist, then Run.",
+                "Read the rows by ex-date and market cap; split factors read as text (1-for-19, 3-for-2); missing values show as blank.",
+            ],
+            "example": {"days_ahead": 14, "market": "us", "types": "dividend,split"},
+        }
     if upper == "MLSIG":
         return {
             "purpose": "Train a directional classifier for one symbol and explain the feature drivers.",
@@ -1011,7 +1023,7 @@ def _canonical_route_symbol(symbol: Any, requested_asset_class: Any = None) -> s
 # Awareness-backed functions: routed calls pass only caller-supplied query/limit/days/symbols/
 # universe/news_timeout (see _route_function_params), including per-code probe values.
 AWARENESS_CODES = frozenset({
-    "TOP", "NI", "CN", "NALRT", "NSE", "SOSC", "MSENT",
+    "TOP", "NI", "CN", "NALRT", "NSE", "SOSC", "MSENT", "CACS",
     "ECO", "MEET", "EVTS", "DVD", "CACT", "TRDH", "ERN", "IPO",
 })
 # Route policy for /api/fn. The agent-probe base (_agent_probe_base) asks
