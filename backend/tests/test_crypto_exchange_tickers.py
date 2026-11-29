@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -351,11 +352,16 @@ class _FakeFeed:
 
     def __init__(self, events):
         self._events = events
+        self.released = False
 
     async def run(self):
-        for event in self._events:
-            yield event
-        await asyncio.Event().wait()
+        try:
+            for event in self._events:
+                yield event
+            await asyncio.Event().wait()
+        finally:
+            # Set when the route cancels this producer on client disconnect.
+            self.released = True
 
 
 @pytest.fixture
@@ -391,12 +397,22 @@ def test_route_coalesces_updates_into_one_frame(ticker_client, monkeypatch):
         xt.TickerUpdate("kraken", "BTC/USD", 3.0, 0.3, state="live", ts_ms=3),
         xt.VenueState("kraken", "live"),
     ]
+    feed = _FakeFeed(events)
     monkeypatch.setattr(
         "showme.server_routes.websocket._build_crypto_feeds",
-        lambda pairs: [_FakeFeed(events)],
+        lambda pairs: [feed],
     )
     with ticker_client.websocket_connect("/ws/crypto-ticker?pairs=kraken:BTC/USD") as socket:
         frame = socket.receive_json()
+        # Disconnect from inside the block and let the route release its
+        # producers before the context manager cancels the app task (the
+        # pattern used by test_bughunt_w4_py_server for ws/quote).
+        socket.close(1000)
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not feed.released:
+            time.sleep(0.02)
+        time.sleep(0.2)
+    assert feed.released, "crypto ticker producer leaked after client disconnect"
     assert frame["type"] == "ticks"
     assert len(frame["ticks"]) == 1
     assert frame["ticks"][0]["last"] == 3.0

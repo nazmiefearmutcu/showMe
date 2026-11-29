@@ -125,6 +125,58 @@ export function applyCryptoFrame(book: CryptoTickerBook, frame: unknown): Crypto
   return { ticks, venues, asOfMs };
 }
 
+/** The ticks carried by one `ticks` frame, validated; `[]` for anything else. */
+export function cryptoTicksFromFrame(frame: unknown): CryptoTick[] {
+  if (!frame || typeof frame !== "object") return [];
+  const f = frame as Record<string, unknown>;
+  if (f.type !== "ticks" || !Array.isArray(f.ticks)) return [];
+  const out: CryptoTick[] = [];
+  for (const item of f.ticks) {
+    const tick = parseTick(item);
+    if (tick) out.push(tick);
+  }
+  return out;
+}
+
+/** The venue states carried by one frame (only present when a state changed). */
+export function cryptoVenueStatesFromFrame(
+  frame: unknown,
+): Partial<Record<CryptoVenue, CryptoVenueState>> {
+  if (!frame || typeof frame !== "object") return {};
+  const f = frame as Record<string, unknown>;
+  if (f.type !== "ticks" || !f.venues || typeof f.venues !== "object") return {};
+  const out: Partial<Record<CryptoVenue, CryptoVenueState>> = {};
+  for (const [venue, state] of Object.entries(f.venues as Record<string, unknown>)) {
+    if (isCryptoVenue(venue) && typeof state === "string") {
+      out[venue] = state as CryptoVenueState;
+    }
+  }
+  return out;
+}
+
+/** Fold one parsed tick into a book; the as-of time only moves forward. */
+export function mergeCryptoTick(book: CryptoTickerBook, tick: CryptoTick): CryptoTickerBook {
+  const asOfMs =
+    tick.tsMs != null && (book.asOfMs == null || tick.tsMs > book.asOfMs) ? tick.tsMs : book.asOfMs;
+  return { ...book, ticks: { ...book.ticks, [pairKey(tick.venue, tick.symbol)]: tick }, asOfMs };
+}
+
+/** Fold venue states into a book; returns the same object when nothing changed. */
+export function mergeVenueStates(
+  book: CryptoTickerBook,
+  states: Partial<Record<CryptoVenue, CryptoVenueState>>,
+): CryptoTickerBook {
+  let venues = book.venues;
+  for (const venue of CRYPTO_VENUES) {
+    const next = states[venue];
+    if (next !== undefined && venues[venue] !== next) {
+      if (venues === book.venues) venues = { ...book.venues };
+      venues[venue] = next;
+    }
+  }
+  return venues === book.venues ? book : { ...book, venues };
+}
+
 /** Backoff between socket attempts: 1 s doubling, capped at 15 s. */
 export function cryptoBackoffMs(attempt: number): number {
   return Math.min(15_000, 1_000 * 2 ** Math.max(0, attempt));

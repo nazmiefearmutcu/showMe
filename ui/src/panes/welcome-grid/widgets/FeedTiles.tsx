@@ -13,15 +13,12 @@ import {
   CRYPTO_TICKER_PAIRS,
   CRYPTO_VENUES,
   CRYPTO_VENUE_LABEL,
-  applyCryptoFrame,
-  emptyCryptoBook,
   pairKey,
-  subscribeCryptoTicker,
   type CryptoPair,
   type CryptoTick,
-  type CryptoTickerBook,
   type CryptoVenue,
 } from "@/lib/crypto-ticker";
+import { useCryptoTickerBook } from "@/lib/market-data";
 import { tickFlashClass, useTickFlash } from "@/lib/tick-flash";
 import { useChoice } from "./widget-storage";
 import { useHomeRefreshEpoch } from "../home-refresh";
@@ -85,16 +82,10 @@ function CryptoTickerRow({ pair, tick }: { pair: CryptoPair; tick: CryptoTick | 
 }
 
 export function CryptoTickerStripTile() {
-  const [book, setBook] = useState<CryptoTickerBook>(emptyCryptoBook);
-  const [socket, setSocket] = useState<SocketStatus>("connecting");
-
-  useEffect(() => {
-    const handle = subscribeCryptoTicker(CRYPTO_TICKER_PAIRS, {
-      onFrame: (frame) => setBook((prev) => applyCryptoFrame(prev, frame)),
-      onSocket: (status) => setSocket(status),
-    });
-    return () => handle.close();
-  }, []);
+  // Exchange ticker topics in the quote channel: one shared upstream socket
+  // for all pairs (see market-data.ts useCryptoTickerBook).
+  const book = useCryptoTickerBook(CRYPTO_TICKER_PAIRS);
+  const socket: SocketStatus = book.socket;
 
   // One stream pill per exchange. A dropped socket overrides the venue state.
   const pillState = (venue: CryptoVenue): string => {
