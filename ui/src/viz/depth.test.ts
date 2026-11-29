@@ -123,7 +123,16 @@ describe("clipToRange and range choice", () => {
   it("auto picks the smallest preset with enough levels, else the whole book", () => {
     const many = Array.from({ length: 12 }, (_, i) => [100 + (i + 1) * 0.01, 1] as [number, number]);
     const book = sanitizeBook([], many);
-    expect(autoRangePct(book, 100)).toBe(0.5);
+    // fits the levels inside the first preset that holds enough of them
+    const auto = autoRangePct(book, 100);
+    expect(auto).toBeGreaterThan(0);
+    expect(auto).toBeLessThanOrEqual(0.5);
+    const tight = sanitizeBook(
+      Array.from({ length: 20 }, (_, i) => [59_317 - 0.01 * (i + 1), 1] as [number, number]),
+      Array.from({ length: 20 }, (_, i) => [59_317 + 0.01 * (i + 1), 1] as [number, number]),
+    );
+    // a 20-level BTC book spans ~0.0003%: the window hugs it instead of ±0.5%
+    expect(autoRangePct(tight, 59_317)).toBeLessThan(0.001);
     const thin = sanitizeBook([], [[150, 1]]);
     expect(autoRangePct(thin, 100)).toBe(Number.POSITIVE_INFINITY);
   });

@@ -123,9 +123,19 @@ export function clipToRange<T extends Level>(levels: readonly T[], mid: number, 
  * both sides; the full book (Infinity) when even the widest preset is thin.
  */
 export function autoRangePct(book: Book, mid: number, minLevels = 10): number {
+  /* Fit the levels that exist. A fixed ±0.5% floor drew BTC's 20-level book
+     (±$1 around ~$59k) as two flat blocks over ±$300; ladder data decides the
+     window, the presets only cap it so a stray far order cannot flatten it. */
+  if (!(mid > 0)) return Number.POSITIVE_INFINITY;
+  const levels = [...book.bids, ...book.asks];
+  if (levels.length < 2) return Number.POSITIVE_INFINITY;
   for (const pct of RANGE_PRESETS_PCT) {
     const count = clipToRange(book.bids, mid, pct).length + clipToRange(book.asks, mid, pct).length;
-    if (count >= minLevels) return pct;
+    if (count >= minLevels || count === levels.length) {
+      const inside = levels.filter((l) => Math.abs(l.price - mid) / mid <= pct / 100);
+      const extent = Math.max(...inside.map((l) => (Math.abs(l.price - mid) / mid) * 100));
+      return extent > 0 ? Math.min(pct, extent * 1.08) : pct;
+    }
   }
   return Number.POSITIVE_INFINITY;
 }
