@@ -60,7 +60,11 @@ import {
   type SavedSet,
 } from "./DEXP-math";
 import "./DEXP.css";
-import { clearExplorerHandoff, peekExplorerHandoff } from "@/lib/explorer-handoff";
+import {
+  clearExplorerHandoff,
+  EXPLORER_HANDOFF_EVENT,
+  peekExplorerHandoff,
+} from "@/lib/explorer-handoff";
 
 const SELECTION_KEY = "showme.dexp-selection";
 const SETS_KEY = "showme.dexp-sets";
@@ -333,6 +337,19 @@ export function DEXP({ code }: FunctionPaneProps) {
 
   useEffect(() => {
     clearExplorerHandoff();
+  }, []);
+  // An Explorer that is already open takes a hand-off queued while it is mounted (the
+  // initial state only reads it on mount).
+  useEffect(() => {
+    const onHandoff = () => {
+      setSlots((prev) => {
+        const next = applyExplorerHandoff(prev);
+        if (next !== prev) clearExplorerHandoff();
+        return next;
+      });
+    };
+    window.addEventListener(EXPLORER_HANDOFF_EVENT, onHandoff);
+    return () => window.removeEventListener(EXPLORER_HANDOFF_EVENT, onHandoff);
   }, []);
   useEffect(() => {
     writeStorage(SELECTION_KEY, serialiseSelection(slots));

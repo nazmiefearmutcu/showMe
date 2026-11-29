@@ -173,7 +173,10 @@ describe.each([
       state: "ok",
       data: {
         data: {
-          status: "key_missing",
+          // The real DEXP envelope for a missing key (dexp.py _state): the status is
+          // provider_unavailable and the finer reason is data_state.
+          status: "provider_unavailable",
+          data_state: "key_missing",
           reason: "EIA needs a free API key in EIA_API_KEY",
         },
         sources: [],
@@ -219,5 +222,15 @@ describe.each([
     const view = screen.getByTestId("gas-eia-view");
     expect(view.textContent).toContain("Last update: 2026-11-14");
     expect(view.textContent).toContain("Working gas in storage, Lower 48");
+  });
+});
+
+describe("BGAS basis is NG=F only", () => {
+  it("does not query the NG=F basis for another BGAS contract", () => {
+    render(<BGASPane code="BGAS" symbol="CL=F" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Basis" }));
+    // The basis is NG=F minus Henry Hub spot; labelling it with CL=F would be wrong.
+    expect(lastCall("BGAS", (c) => c.params?.view === "basis")?.enabled).toBe(false);
+    expect(screen.queryByTestId("gas-basis-loading")).toBeNull();
   });
 });

@@ -8,6 +8,8 @@
  */
 
 export const EXPLORER_HANDOFF_KEY = "showme.dexp-handoff";
+/** Fired on window after a hand-off is queued, so an Explorer that is already open can take it. */
+export const EXPLORER_HANDOFF_EVENT = "showme:explorer-handoff";
 
 export interface ExplorerHandoff {
   provider: string;
@@ -22,6 +24,11 @@ export function queueExplorerSeries(handoff: ExplorerHandoff): void {
     sessionStorage.setItem(EXPLORER_HANDOFF_KEY, JSON.stringify(handoff));
   } catch {
     // Storage blocked: the explorer still opens, just without the pre-added series.
+  }
+  try {
+    window.dispatchEvent(new Event(EXPLORER_HANDOFF_EVENT));
+  } catch {
+    // No window event support: an Explorer mounted later still reads the stored hand-off.
   }
 }
 

@@ -53,6 +53,8 @@ export interface GasEiaObservation {
 
 export interface GasEiaPayload {
   status?: string;
+  /** Finer reason from DEXP: the envelope status is provider_unavailable for a missing key. */
+  data_state?: string;
   reason?: string | null;
   next_actions?: string[];
   source?: string;
@@ -67,6 +69,14 @@ export interface GasEiaPayload {
 }
 
 const EIA_KEY_NAME = "EIA_API_KEY";
+
+/**
+ * DEXP reports a missing EIA key as status provider_unavailable with data_state key_missing
+ * (dexp.py _state), so the key state is read from data_state, not from status.
+ */
+function isEiaKeyMissing(payload: GasEiaPayload | undefined): boolean {
+  return payload?.data_state === "key_missing" || payload?.status === "key_missing";
+}
 
 export function GasBasisView({
   state,
@@ -217,11 +227,11 @@ export function GasEiaView({
         }
       />
     );
-  } else if (payload?.status === "key_missing") {
+  } else if (isEiaKeyMissing(payload)) {
     body = (
       <Empty
         title={`Needs ${EIA_KEY_NAME}`}
-        body={payload.reason ?? `EIA series need a free EIA key in ${EIA_KEY_NAME}.`}
+        body={payload?.reason ?? `EIA series need a free EIA key in ${EIA_KEY_NAME}.`}
         icon="∅"
         action={null}
       />

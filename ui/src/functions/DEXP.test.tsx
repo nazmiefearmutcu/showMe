@@ -311,6 +311,17 @@ describe("DEXP pane", () => {
     expect(window.sessionStorage.getItem("showme.dexp-handoff")).toBeNull();
   });
 
+  it("takes a hand-off queued while the explorer is already open", async () => {
+    render(<DEXP code="DEXP" />);
+    expect(screen.queryByTestId("dexp-chart")).toBeNull();
+    const { queueExplorerSeries } = await import("@/lib/explorer-handoff");
+    act(() => {
+      queueExplorerSeries({ provider: "fred", seriesId: "DFF", label: "Effective federal funds rate", unit: "%" });
+    });
+    await waitFor(() => expect(screen.getByTestId("dexp-chart")).toHaveAttribute("data-count", "1"));
+    expect(window.sessionStorage.getItem("showme.dexp-handoff")).toBeNull();
+  });
+
   it("adds a preset, draws the chart and shows cards with gaps as dashes", async () => {
     render(<DEXP code="DEXP" />);
     openTab("Presets");

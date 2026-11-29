@@ -156,12 +156,17 @@ export function CommoditySpotPane({ code, symbol, title }: CommoditySpotPaneProp
     EIA_SERIES_IDS,
     "eia-henry-hub",
   );
+  // The basis is always NG=F minus Henry Hub spot, so it is offered only when the pane's
+  // contract is NG=F. Any other contract keeps its explicit state instead of a basis that
+  // would be labelled with the wrong contract.
+  const basisContractServed =
+    !!effectiveSymbol && effectiveSymbol.trim().toUpperCase() === "NG=F";
   const basisQuery = useFunction<GasBasisPayload>({
     code,
     symbol: effectiveSymbol,
     params: { view: "basis", range, live: true },
     enabled:
-      isRangeWindow && gasTab === "basis" && !!effectiveSymbol && !unservedContract,
+      isRangeWindow && gasTab === "basis" && basisContractServed && !unservedContract,
   });
   const eiaQuery = useFunction<GasEiaPayload>({
     code: "DEXP",
@@ -389,6 +394,8 @@ export function CommoditySpotPane({ code, symbol, title }: CommoditySpotPaneProp
   const gasBody =
     !isRangeWindow || unservedContract || !effectiveSymbol
       ? body
+      : gasTab === "basis" && !basisContractServed
+        ? body
       : gasTab === "basis"
         ? (
           <GasBasisView

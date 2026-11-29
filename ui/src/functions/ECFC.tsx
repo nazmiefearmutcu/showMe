@@ -494,7 +494,7 @@ function YieldForecastPanel({
       },
       {
         key: "forecast_yield",
-        header: "Forecast yield",
+        header: "Futures-implied yield",
         width: 140,
         numeric: true,
         render: (row) => <span style={primaryNumStyle}>{fmtRate(row.forecast_yield)}</span>,
@@ -562,6 +562,10 @@ function YieldForecastPanel({
     <div className="u-grid-gap-12" data-testid="ecfc-yield-panel">
       <p role="note" style={yieldNoteStyle}>
         <strong>Formula.</strong> {yieldForecast.formula ?? "—"}
+      </p>
+      <p role="note" style={yieldNoteStyle} data-testid="ecfc-yield-caveat">
+        <strong>Read with care.</strong> These yields are market-implied (risk-neutral) rates
+        from policy-futures prices, not an economic forecast.
       </p>
       <p style={yieldSourceStyle}>
         Source: {yieldForecast.source ?? "no keyless source"} · as of {asOf}

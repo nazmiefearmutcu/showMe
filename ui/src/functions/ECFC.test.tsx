@@ -333,6 +333,21 @@ describe("ECFC yield implied move", () => {
     expect(within(panel).getByText("ZQ Mar 2027")).toBeTruthy();
   });
 
+  it("says the yields are futures-implied, not an economic forecast", () => {
+    setMockFn({
+      state: "ok",
+      data: {
+        data: { rows: ROWS, cards: [], yield_forecast: YIELD_OK },
+        sources: ["imf"],
+      },
+    });
+    render(<ECFCPane code="ECFC" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Yield implied move" }));
+    const panel = screen.getByTestId("ecfc-yield-panel");
+    expect(within(panel).getByTestId("ecfc-yield-caveat").textContent).toMatch(/market-implied/);
+    expect(within(panel).getByText("Futures-implied yield")).toBeTruthy();
+  });
+
   it("names the paid Trading Economics key for a non-US country and shows no estimate", () => {
     setMockFn({
       state: "ok",
