@@ -21,7 +21,6 @@ import {
 import { failingProviders } from "./ProviderHealthStrip";
 import type { AwarenessProvider } from "./types";
 import type { NewsRow } from "./news-types";
-import type { Bookmarks } from "./bookmarks";
 
 export interface FeedToolbarRowProps {
   sort: FeedSort;

@@ -98,6 +98,10 @@ export function WidgetGrid({ scope, renderWidget }: WidgetGridProps) {
   const narrow = useNarrowViewport();
   // Drag and resize need the twelve-column canvas; on phones the grid is read-only stacked.
   const editable = editing && !narrow;
+  // Phone width has no edit surface, so the grid leaves edit mode too (the Done button is hidden there).
+  useEffect(() => {
+    if (narrow) setEditing(false);
+  }, [narrow]);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [drag, setDrag] = useState<Drag | null>(null);
   const [width, setWidth] = useState(0);

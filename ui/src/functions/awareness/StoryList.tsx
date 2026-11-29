@@ -64,8 +64,9 @@ export function StoryList({
       const row = rows[current];
       openArticle(safeArticleUrl(row?.url) ?? safeArticleUrl(row?.link));
     } else if (e.key === "b" && bookmarks) {
+      // Wait for the reading list to load: toggling before that would add a duplicate of a saved story.
       const row = rows[current];
-      if (row) {
+      if (row && bookmarks.loaded) {
         e.preventDefault();
         void bookmarks.toggle(row);
       }

@@ -6,7 +6,7 @@ import type { NewsRow } from "./news-types";
 import type { UseFunctionResult } from "@/lib/useFunction";
 import type { NewsPayload } from "./news-types";
 
-const saveTextFileMock = vi.fn(() => true);
+const saveTextFileMock = vi.fn((_filename: string, _text: string) => true);
 const idle: UseFunctionResult<NewsPayload> = { state: "idle", refetch: () => undefined };
 
 vi.mock("@/lib/useFunction", () => ({ useFunction: () => idle }));

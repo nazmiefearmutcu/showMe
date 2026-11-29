@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { WidgetGrid } from "./WidgetGrid";
 
 function setNarrow(matches: boolean): void {
@@ -55,6 +55,38 @@ describe("WidgetGrid at phone width", () => {
     expect(screen.queryByTestId("grid-customize")).toBeNull();
     expect(screen.queryAllByTestId(/^grid-resize-/)).toHaveLength(0);
     expect(screen.queryAllByTestId(/^grid-remove-/)).toHaveLength(0);
+  });
+
+  it("leaves edit mode when the viewport narrows, so no Done button is stranded", () => {
+    let listener: (() => void) | null = null;
+    let matches = false;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: (query: string) => ({
+        get matches() {
+          return matches && query === "(max-width: 640px)";
+        },
+        media: query,
+        onchange: null,
+        addEventListener: (_: string, fn: () => void) => {
+          listener = fn;
+        },
+        removeEventListener: () => undefined,
+        addListener: () => undefined,
+        removeListener: () => undefined,
+        dispatchEvent: () => false,
+      }),
+    });
+    render(<WidgetGrid scope="alice" />);
+    fireEvent.click(screen.getByTestId("grid-customize"));
+    expect(screen.getByTestId("grid-customize")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getAllByTestId(/^grid-resize-/).length).toBeGreaterThan(0);
+    matches = true;
+    act(() => listener?.());
+    expect(screen.queryByTestId("grid-customize")).toBeNull();
+    expect(screen.queryByText("Done")).toBeNull();
+    expect(screen.queryAllByTestId(/^grid-resize-/)).toHaveLength(0);
   });
 
   it("keeps the twelve-column canvas and Customize above the phone breakpoint", () => {
