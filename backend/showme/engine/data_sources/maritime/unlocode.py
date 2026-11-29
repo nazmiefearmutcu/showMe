@@ -69,11 +69,16 @@ def normalise_code(raw: str | None) -> str | None:
 @dataclass
 class Catalogue:
     path: Path
+    # Every port row (with or without coordinates), used for the count.
     ports: list[dict[str, Any]] = field(default_factory=list)
+    # Only ports with coordinates can be pinned or resolved, so only they are indexed below.
     by_code: dict[str, dict[str, Any]] = field(default_factory=dict)
+    by_name: dict[str, dict[str, Any]] = field(default_factory=dict)
+    indexed: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
 
 
 _cache: dict[str, Any] = {"key": None, "catalogue": None}
+_last_error: str | None = None
 
 
 def _row_to_port(row: dict[str, str]) -> dict[str, Any] | None:
@@ -107,8 +112,24 @@ def load(path: Path | None = None) -> Catalogue | None:
     key = f"{target}:{stat.st_mtime_ns}:{stat.st_size}"
     if _cache["key"] == key:
         return _cache["catalogue"]
+    global _last_error
+    try:
+        cat = _parse(target)
+    except (OSError, UnicodeDecodeError, csv.Error, ValueError) as exc:
+        # An unreadable file is reported by status(); it never raises into the handler.
+        _last_error = f"{type(exc).__name__}: {exc}"
+        _cache.update({"key": key, "catalogue": None})
+        return None
+    _last_error = None
+    _cache.update({"key": key, "catalogue": cat})
+    return cat
+
+
+def _parse(target: Path) -> Catalogue:
     ports: list[dict[str, Any]] = []
     by_code: dict[str, dict[str, Any]] = {}
+    by_name: dict[str, dict[str, Any]] = {}
+    indexed: list[tuple[str, dict[str, Any]]] = []
     with target.open("r", encoding="utf-8-sig", newline="") as fh:
         reader = csv.reader(fh)
         first = True
@@ -125,10 +146,14 @@ def load(path: Path | None = None) -> Catalogue | None:
             if port is None:
                 continue
             ports.append(port)
+            if port["lat"] is None:
+                continue
+            folded = _fold(port["name_plain"] or "")
             by_code.setdefault(port["locode"], port)
-    cat = Catalogue(path=target, ports=ports, by_code=by_code)
-    _cache.update({"key": key, "catalogue": cat})
-    return cat
+            if folded:
+                by_name.setdefault(folded, port)
+            indexed.append((folded, port))
+    return Catalogue(path=target, ports=ports, by_code=by_code, by_name=by_name, indexed=indexed)
 
 
 def status(path: Path | None = None) -> dict[str, Any]:
@@ -144,8 +169,16 @@ def status(path: Path | None = None) -> dict[str, Any]:
             ),
         }
     cat = load(target)
-    return {"status": "configured", "path": str(target), "reason": None,
-            "ports": len(cat.ports) if cat else 0}
+    if cat is None:
+        return {
+            "status": "unreadable",
+            "path": str(target),
+            "reason": (
+                f"The UN/LOCODE file at {target} could not be read ({_last_error or 'unknown error'}). "
+                "The port search uses OpenStreetMap until the file is replaced."
+            ),
+        }
+    return {"status": "configured", "path": str(target), "reason": None, "ports": len(cat.ports)}
 
 
 def search(query: str, *, limit: int = 15, path: Path | None = None) -> list[dict[str, Any]]:
@@ -158,13 +191,11 @@ def search(query: str, *, limit: int = 15, path: Path | None = None) -> list[dic
         return []
     code_needle = normalise_code(query)
     ranked: list[tuple[int, dict[str, Any]]] = []
-    for port in cat.ports:
-        if port["lat"] is None:
-            continue  # a port without coordinates cannot be pinned
+    # Ports without coordinates are not indexed: they cannot be pinned.
+    for plain, port in cat.indexed:
         if code_needle and port["locode"] == code_needle:
             ranked.append((0, port))
             continue
-        plain = _fold(port["name_plain"] or "")
         if plain.startswith(needle):
             ranked.append((1, port))
         elif needle in plain:
@@ -182,11 +213,8 @@ def resolve_destination(text: str | None, *, path: Path | None = None) -> dict[s
     code = normalise_code(text)
     if code and code in cat.by_code:
         return _public(cat.by_code[code])
-    plain = _fold(text)
-    for port in cat.ports:
-        if _fold(port["name_plain"] or "") == plain and port["lat"] is not None:
-            return _public(port)
-    return None
+    port = cat.by_name.get(_fold(text))
+    return _public(port) if port else None
 
 
 def _public(port: dict[str, Any]) -> dict[str, Any]:

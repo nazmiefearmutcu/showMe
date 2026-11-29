@@ -357,12 +357,12 @@ export function VSLPane({ code }: FunctionPaneProps) {
           <button
             type="button"
             className="btn vsl-row-action"
-            aria-label={`Show a vessel bound for ${r.destination} on the map`}
+            aria-label={`Select a vessel bound for ${r.destination}`}
             onClick={() => {
               setSelected(v.mmsi);
             }}
           >
-            Show on map
+            Select vessel
           </button>
         ) : (
           "—"
@@ -678,8 +678,16 @@ export function VSLPane({ code }: FunctionPaneProps) {
               subtitle="Pins are coloured by speed band. Heading and speed are in the pin detail."
               markers={markers}
               onSelectMarker={(id) => {
+                // A port pin selects its row; a vessel pin selects the vessel. Destination and track
+                // pins are not selectable, so a click on them leaves the current selection alone.
+                if (view === "ports") {
+                  const index = id.startsWith("port-") ? Number(id.slice(5)) : Number.NaN;
+                  const port = Number.isInteger(index) ? ports[index] : undefined;
+                  if (port) setSelectedPort(portKey(port));
+                  return;
+                }
                 const v = vessels.find((x) => vesselKey(x) === id);
-                setSelected(v?.mmsi ?? null);
+                if (v) setSelected(v.mmsi);
               }}
               height={360}
               source={

@@ -460,7 +460,10 @@ class VSLFunction(BaseFunction):
             "progress is null rather than estimated.",
         ]
         if not resolving:
-            notes.append("Destinations are not pinned to ports: the UN/LOCODE catalogue file is not installed.")
+            notes.append(
+                "Destinations are not pinned to ports: the UN/LOCODE catalogue is not installed or could not be read "
+                "(see its source line)."
+            )
         return {
             "status": "ok" if out else "empty",
             "routes": out,

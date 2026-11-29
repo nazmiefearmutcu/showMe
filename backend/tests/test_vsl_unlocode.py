@@ -89,3 +89,18 @@ def test_header_row_is_honoured_when_present(tmp_path: Path):
         encoding="utf-8",
     )
     assert unlocode.search("antwerp", path=path)[0]["locode"] == "BEANR"
+
+
+def test_unreadable_file_is_reported_and_never_raised(tmp_path: Path):
+    path = tmp_path / "unlocode_loc.csv"
+    path.write_bytes(b"\xff\xfe\x81 not a text file \x80\x81\n")
+    status = unlocode.status(path=path)
+    assert status["status"] == "unreadable"
+    assert "could not be read" in status["reason"]
+    assert unlocode.search("rotterdam", path=path) == []
+    assert unlocode.resolve_destination("NLRTM", path=path) is None
+
+
+def test_ports_without_coordinates_do_not_resolve_by_code_or_name(catalogue: Path):
+    assert unlocode.resolve_destination("NLROT", path=catalogue) is None
+    assert unlocode.resolve_destination("ROTTERDAM ANCHORAGE", path=catalogue) is None

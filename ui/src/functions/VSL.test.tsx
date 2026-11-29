@@ -35,8 +35,24 @@ vi.mock("@/viz", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/viz")>();
   return {
     ...actual,
-    WorldMap: (props: { markers?: { id: string }[]; testId?: string }) => (
-      <div data-testid={props.testId ?? "map"}>markers:{props.markers?.length ?? 0}</div>
+    WorldMap: (props: {
+      markers?: { id: string }[];
+      testId?: string;
+      onSelectMarker?: (id: string) => void;
+    }) => (
+      <>
+        <div data-testid={props.testId ?? "map"}>markers:{props.markers?.length ?? 0}</div>
+        <button
+          type="button"
+          data-testid="pick-last-marker"
+          onClick={() => {
+            const last = props.markers?.[props.markers.length - 1];
+            if (last) props.onSelectMarker?.(last.id);
+          }}
+        >
+          pick last marker
+        </button>
+      </>
     ),
   };
 });
@@ -287,9 +303,25 @@ describe("VSLPane", () => {
     expect(grid.textContent).toContain("Rotterdam (NLRTM)");
     expect(grid.textContent).toContain("—");
     fireEvent.click(
-      screen.getByRole("button", { name: "Show a vessel bound for ROTTERDAM on the map" }),
+      screen.getByRole("button", { name: "Select a vessel bound for ROTTERDAM" }),
     );
     expect(screen.getByLabelText("Selected vessel").textContent).toContain("EXAMPLE TANKER");
+  });
+
+  it("selects the port row when its map pin is picked, and keeps the vessel selection for destination pins", () => {
+    setPayload({
+      status: "ok",
+      ports: [
+        { name: "Rotterdam", display_name: "Rotterdam, NL (NLRTM)", lat: 51.9, lon: 4.5, locode: "NLRTM", country: "NL" },
+        { name: "Hamburg", display_name: "Hamburg, DE (DEHAM)", lat: 53.5, lon: 10.0, locode: "DEHAM", country: "DE" },
+      ],
+      sources: [{ id: "unlocode", status: "ok", count: 2 }],
+    });
+    render(<VSLPane code="VSL" />);
+    fireEvent.click(screen.getByRole("button", { name: "Ports" }));
+    expect(screen.queryByLabelText("Selected port")).toBeNull();
+    fireEvent.click(screen.getByTestId("pick-last-marker"));
+    expect(screen.getByLabelText("Selected port").textContent).toContain("Hamburg");
   });
 
   it("renders a route row without a position as an em dash action, never a vessel", () => {
@@ -311,6 +343,6 @@ describe("VSLPane", () => {
     });
     render(<VSLPane code="VSL" />);
     fireEvent.click(screen.getByRole("button", { name: "Routes" }));
-    expect(screen.queryByRole("button", { name: /Show a vessel bound for SINGAPORE/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Select a vessel bound for SINGAPORE/ })).toBeNull();
   });
 });
