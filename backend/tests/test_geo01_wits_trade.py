@@ -37,6 +37,7 @@ def _run(coro):
 def _isolated_wits_cache(tmp_path, monkeypatch):
     monkeypatch.setattr(wits, "cache_dir", lambda: tmp_path / "wits-cache")
     monkeypatch.setattr(wits, "MIN_GAP_S", 0)
+    monkeypatch.setattr(wits, "_paused_until", {})
 
 
 def _client(handler) -> httpx.AsyncClient:
@@ -107,6 +108,32 @@ def test_non_json_body_is_a_named_failure():
         _run(go())
 
 
+def test_a_failed_answer_is_not_retried_during_the_pause():
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return httpx.Response(503, text="down")
+
+    with pytest.raises(wits.WitsError, match="HTTP 503"):
+        _run(wits.fetch_tariffs("USA", 2023, "all", "all", client=_client(handler)))
+    with pytest.raises(wits.WitsError, match="not retried"):
+        _run(wits.fetch_tariffs("USA", 2023, "all", "all", client=_client(handler)))
+    assert len(calls) == 1
+
+
+def test_a_successful_answer_with_no_rows_is_cached_so_it_is_not_refetched():
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return httpx.Response(200, json={"dataset": []})
+
+    assert _run(wits.fetch_tariffs("USA", 2023, "all", "all", client=_client(handler))) == []
+    assert _run(wits.fetch_tariffs("USA", 2023, "all", "all", client=_client(handler))) == []
+    assert len(calls) == 1
+
+
 def test_unreachable_host_is_a_named_failure():
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("no route", request=request)
@@ -171,6 +198,12 @@ def test_gtai_rejects_a_sector_that_is_not_a_hs_chapter(monkeypatch):
     result = _run(GTAIFunction().execute(sector="steel"))
     assert result.data["status"] == "input_error"
     assert "2-digit HS chapter" in result.data["reason"]
+
+
+@pytest.mark.parametrize("sector", ["00", "0", "100"])
+def test_gtai_rejects_sector_codes_outside_the_hs_chapter_range(sector):
+    result = _run(GTAIFunction().execute(sector=sector))
+    assert result.data["status"] == "input_error"
 
 
 def test_gtai_rejects_an_unknown_source():
@@ -243,6 +276,20 @@ def test_trdf_wits_can_be_switched_off_without_a_call(monkeypatch):
     block = _run(trdf_mod._wits_tariffs({"iso3": "USA"}, 2023, partners, want=False))
     assert block["status"] == "not_requested"
     assert partners[0]["tariff_pct"] is None
+
+
+def test_trdf_wits_rows_that_match_no_ranked_partner_are_no_data_not_ok(monkeypatch):
+    # WITS keys partners by numeric M49 code here, so no ISO3 partner can match. The block must say
+    # so instead of reporting ok with a column of dashes.
+    async def numeric_keys(*a, **k):
+        return wits.parse_rows({"dataset": [{"partner": "842", "value": 16.2}]})
+
+    monkeypatch.setattr(wits, "fetch_tariffs", numeric_keys)
+    partners = [{"iso3": "CHN"}, {"iso3": "DEU"}]
+    block = _run(trdf_mod._wits_tariffs({"iso3": "USA"}, 2023, partners, want=True))
+    assert block["status"] == "no_data"
+    assert "did not match" in block["reason"]
+    assert [p["tariff_pct"] for p in partners] == [None, None]
 
 
 def test_wits_fixture_is_json_serialisable_like_a_real_answer():

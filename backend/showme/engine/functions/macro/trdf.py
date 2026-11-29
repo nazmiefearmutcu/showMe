@@ -272,10 +272,21 @@ async def _wits_tariffs(
         key = str(row.get("partner") or "").upper()
         if key and key not in by_partner:
             by_partner[key] = row["value"]
+    matched = 0
     for row in partners:
         iso = str(row.get("iso3") or "").upper()
         row["tariff_pct"] = by_partner.get(iso) if iso else None
+        if row["tariff_pct"] is not None:
+            matched += 1
     listed = [{"partner_iso3": key, "tariff_pct": value} for key, value in sorted(by_partner.items())]
+    if matched == 0:
+        # WITS answered, but none of its partner keys is an ISO3 code the ranked partners carry
+        # (or no ranked partner has a value). Say so instead of presenting a column of dashes as ok.
+        return _wits_block(
+            "no_data",
+            f"WITS rows for {iso3} did not match any ranked partner by ISO3 code.",
+            listed,
+        )
     return _wits_block("ok", None, listed)
 
 

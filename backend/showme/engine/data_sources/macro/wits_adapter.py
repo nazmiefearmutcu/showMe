@@ -45,7 +45,9 @@ INDICATORS = {
 }
 PROVIDER_LABEL = "World Bank WITS tariffs (keyless)"
 
+FAILURE_PAUSE_S = 600.0
 _last_call_at = 0.0
+_paused_until: dict[str, float] = {}
 
 
 class WitsError(Exception):
@@ -141,12 +143,28 @@ async def fetch_tariffs(
     *,
     client: httpx.AsyncClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Return normalised tariff rows. Raises WitsError on any failure (cached when successful)."""
-    global _last_call_at
+    """Return normalised tariff rows. Raises WitsError on any failure.
+
+    A successful answer (even one with no rows) is cached for CACHE_TTL_S. A failure is not cached,
+    but the same URL is not retried for FAILURE_PAUSE_S, so a WITS outage does not add the full
+    request timeout to every panel refresh.
+    """
     url = build_url(reporter, year, partner, product, indicator)
     cached = _cache_load(url, CACHE_TTL_S)
     if cached is not None:
         return parse_rows(cached)
+    paused_until = _paused_until.get(url, 0.0)
+    if time.monotonic() < paused_until:
+        raise WitsError("WITS failed a few minutes ago; it is not retried until the pause ends")
+    try:
+        return await _fetch_live(url, client)
+    except WitsError:
+        _paused_until[url] = time.monotonic() + FAILURE_PAUSE_S
+        raise
+
+
+async def _fetch_live(url: str, client: httpx.AsyncClient | None) -> list[dict[str, Any]]:
+    global _last_call_at
     wait = MIN_GAP_S - (time.monotonic() - _last_call_at)
     if wait > 0:
         await asyncio.sleep(wait)
@@ -168,6 +186,5 @@ async def fetch_tariffs(
     except ValueError as exc:
         raise WitsError("WITS returned a non-JSON body") from exc
     rows = parse_rows(payload)
-    if rows:
-        _cache_save(url, payload)
+    _cache_save(url, payload)
     return rows

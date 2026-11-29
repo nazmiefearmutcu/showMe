@@ -286,7 +286,9 @@ export function WitsTariffPanel({
           ? `WITS MFN simple-average tariff on ${reporterLabel}'s imports, ${year ?? "—"}. Source: ${wits?.source ?? "World Bank WITS"}. Missing tariffs are dashes.`
           : status === "not_requested"
             ? "Tariff rates were not requested for this view."
-            : `WITS tariffs unavailable: ${wits?.reason ?? "the provider did not answer"}. Trade values are unaffected.`}
+            : status === "no_data"
+              ? `${wits?.reason ?? "WITS has no tariff rows for these partners."} Trade values are unaffected.`
+              : `WITS tariffs unavailable: ${wits?.reason ?? "the provider did not answer"}. Trade values are unaffected.`}
       </p>
       {status === "ok" && partners.length > 0 ? (
         <DataGrid
@@ -538,21 +540,6 @@ export function TRDFPane({ code }: FunctionPaneProps) {
   const views: Record<View, ReactNode> = {
     flows: (
       <div className="u-grid-gap-14" data-testid="trdf-flows">
-        <ChordDiagram
-          labels={chord.labels}
-          matrix={chord.matrix}
-          focus={0}
-          valueFormat={(v) => `$${formatCompact(v)}`}
-          onSelect={selectPartnerFromChord}
-          title={`${reporterLabel} trade with its top partners`}
-          subtitle={`${payload.flow ?? flow} · ${commodityLabel}`}
-          height={420}
-          source={sourceLabel}
-          asOf={asOfLabel}
-          exportName={fileBase}
-          emptyText="No partner flows to draw for this selection."
-          testId="trdf-chord"
-        />
         <div style={flowsGridStyle}>
           <div className="u-grid-gap-14">
             <ChordDiagram

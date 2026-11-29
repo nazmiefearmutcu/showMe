@@ -41,7 +41,7 @@ def _normalise_sector(value: Any) -> tuple[str | None, str | None]:
     text = str(value or "").strip()
     if not text or text.lower() == "all":
         return "all", None
-    if _HS_CHAPTER.match(text):
+    if _HS_CHAPTER.match(text) and 1 <= int(text) <= 99:
         return text.zfill(2), None
     return None, f"Sector must be all or a 2-digit HS chapter, got '{value}'."
 

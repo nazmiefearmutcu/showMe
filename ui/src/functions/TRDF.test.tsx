@@ -372,12 +372,35 @@ describe("TRDF WITS tariffs", () => {
     expect(screen.getByText(/Missing tariffs are dashes/)).toBeTruthy();
   });
 
+  it("draws the chord once in the flows view, beside the tariff panel", () => {
+    setPayload(okPayload({ wits: WITS_OK }));
+    render(<TRDFPane code="TRDF" />);
+    expect(screen.getAllByTestId("trdf-chord")).toHaveLength(1);
+    const flows = screen.getByTestId("trdf-flows");
+    expect(flows.contains(screen.getByTestId("trdf-wits"))).toBe(true);
+  });
+
   it("names the reason and keeps trade values when WITS is unavailable", () => {
     setPayload(okPayload({ wits: { status: "provider_unavailable", reason: "WITS HTTP 503" } }));
     render(<TRDFPane code="TRDF" />);
     expect(screen.getByText(/WITS tariffs unavailable: WITS HTTP 503/)).toBeTruthy();
     expect(screen.queryByRole("table", { name: /WITS partner tariffs/ })).toBeNull();
     expect(screen.getByTestId("trdf-flows")).toBeTruthy();
+  });
+
+  it("says no partner matched when WITS answers without a usable row, instead of a column of dashes", () => {
+    setPayload(
+      okPayload({
+        wits: {
+          status: "no_data",
+          reason: "WITS rows for USA did not match any ranked partner by ISO3 code.",
+          rows: [],
+        },
+      }),
+    );
+    render(<TRDFPane code="TRDF" />);
+    expect(screen.getByText(/did not match any ranked partner by ISO3 code/)).toBeTruthy();
+    expect(screen.queryByRole("table", { name: /WITS partner tariffs/ })).toBeNull();
   });
 
   it("says the tariffs were not requested when the payload carries none", () => {
