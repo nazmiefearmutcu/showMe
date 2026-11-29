@@ -13,6 +13,7 @@ import { PredictionStripTile } from "./PredictionTiles";
 import { VideoStreamTile } from "./VideoStreamTile";
 import { ScraperTile } from "./ScraperTile";
 import { ApprovalQueueTile, KillSwitchTile, WorkingOrdersTile } from "./TradeDeskTiles";
+import { VesselSummaryTile } from "./VesselSummaryTile";
 
 export function renderHomeWidget(kind: string): ReactNode | undefined {
   switch (kind) {
@@ -50,6 +51,8 @@ export function renderHomeWidget(kind: string): ReactNode | undefined {
       return <WorkingOrdersTile />;
     case "kill-switch":
       return <KillSwitchTile />;
+    case "vessel-summary":
+      return <VesselSummaryTile />;
     default:
       return undefined;
   }

@@ -3,12 +3,13 @@
  * performance. Every number comes from live quotes or daily bars; a symbol
  * without a value is shown as a gap and is never ranked or averaged as zero.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ChangeText, Empty, Tabs } from "@/design-system";
 import { useChartSeries, useLiveQuotes, type QuoteView } from "@/lib/market-data";
 import { formatPrice } from "@/lib/format";
 import { describeNyseMarketState, getNyseMarketState } from "@/lib/market-state";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
+import { useHomeRefreshEpoch } from "../home-refresh";
 import { ShareBar, StatCell, SymbolEditor, TileFooter, asOfLabel } from "./TileParts";
 import { useSymbolList } from "./widget-storage";
 import {
@@ -32,7 +33,18 @@ export const INDEX_PROXIES = [
 const QUOTE_SOURCE = "live quotes";
 
 function useQuotesFor(symbols: readonly string[]): Record<string, QuoteView> {
-  return useLiveQuotes([...symbols]);
+  const quotes = useLiveQuotes([...symbols]);
+  // Live quotes stream over the socket; a global refresh also forces a snapshot re-fetch per symbol.
+  const epoch = useHomeRefreshEpoch();
+  const latest = useRef(quotes);
+  latest.current = quotes;
+  const seen = useRef(epoch);
+  useEffect(() => {
+    if (seen.current === epoch) return;
+    seen.current = epoch;
+    for (const view of Object.values(latest.current)) view.refetch();
+  }, [epoch]);
+  return quotes;
 }
 
 function latestAsOf(quotes: readonly QuoteView[]): string {

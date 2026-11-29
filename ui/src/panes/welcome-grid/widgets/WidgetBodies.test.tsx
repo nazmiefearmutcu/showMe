@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -10,7 +11,7 @@ import {
 import type { QuoteView } from "@/lib/market-data";
 import { useChartSeries, useLiveQuotes } from "@/lib/market-data";
 import { useFunction } from "@/lib/useFunction";
-import { ask } from "@/lib/ask";
+import { askStream } from "@/lib/ask";
 import { fetchHealth } from "@/lib/sidecar";
 import { renderHomeWidget } from "./WidgetBodies";
 import { widgetStorageKey } from "./widget-storage";
@@ -21,7 +22,7 @@ vi.mock("@/lib/market-data", async (importOriginal) => ({
   useChartSeries: vi.fn(),
 }));
 vi.mock("@/lib/useFunction", () => ({ useFunction: vi.fn() }));
-vi.mock("@/lib/ask", () => ({ ask: vi.fn() }));
+vi.mock("@/lib/ask", () => ({ askStream: vi.fn() }));
 vi.mock("@/lib/sidecar", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/sidecar")>()),
   fetchHealth: vi.fn(),
@@ -266,12 +267,17 @@ describe("widget tiles", () => {
     expect(screen.getByTestId("clock-latency")).toHaveTextContent("—");
   });
 
-  it("quick ask sends one question and shows the whole answer", async () => {
-    vi.mocked(ask).mockResolvedValue({
-      query: "q",
-      narrative: "The answer is 42.",
-      warnings: [],
-    } as never);
+  it("quick ask streams the answer and shows the model it came from", async () => {
+    vi.mocked(askStream).mockImplementation(async (_q, _signal, onChunk) => {
+      onChunk({ type: "delta", text: "The answer " });
+      onChunk({ type: "delta", text: "is 42." });
+      return {
+        query: "what is it",
+        answer: "The answer is 42.",
+        model_used: "claude-haiku-4-5",
+        warnings: [],
+      } as never;
+    });
     render(<>{renderHomeWidget("ai-quick-ask")}</>);
     fireEvent.change(screen.getByPlaceholderText("Ask one question"), {
       target: { value: "what is it" },
@@ -280,11 +286,51 @@ describe("widget tiles", () => {
     expect(await screen.findByTestId("quick-ask-answer")).toHaveTextContent(
       "The answer is 42.",
     );
-    expect(ask).toHaveBeenCalledWith("what is it", expect.any(AbortSignal));
+    expect(screen.getByTestId("quick-ask-model")).toHaveTextContent(
+      "Model: claude-haiku-4-5",
+    );
+    expect(askStream).toHaveBeenCalledWith("what is it", expect.any(AbortSignal), expect.any(Function));
+  });
+
+  it("quick ask shows partial text while the answer is still streaming", async () => {
+    let emit!: (chunk: { type: "delta"; text: string } | { type: "reset" }) => void;
+    let finish!: (value: unknown) => void;
+    vi.mocked(askStream).mockImplementationOnce((_q, _signal, onChunk) => {
+      emit = onChunk;
+      return new Promise((resolve) => {
+        finish = resolve as never;
+      });
+    });
+    render(<>{renderHomeWidget("ai-quick-ask")}</>);
+    fireEvent.change(screen.getByPlaceholderText("Ask one question"), {
+      target: { value: "stream me" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+    act(() => emit({ type: "delta", text: "Partial " }));
+    act(() => emit({ type: "delta", text: "text" }));
+    expect(screen.getByTestId("quick-ask-answer")).toHaveTextContent("Partial text");
+    expect(screen.getByText("Streaming")).toBeInTheDocument();
+    act(() => emit({ type: "reset" }));
+    expect(screen.queryByTestId("quick-ask-answer")).toBeNull();
+    expect(screen.getByText("Waiting for the assistant")).toBeInTheDocument();
+    await act(async () => {
+      finish({
+        query: "stream me",
+        answer: "Final answer.",
+        model_used: null,
+        method_label: "deterministic",
+        warnings: [],
+      });
+    });
+    expect(screen.getByTestId("quick-ask-answer")).toHaveTextContent("Final answer.");
+    expect(screen.queryByText("Streaming")).toBeNull();
+    expect(screen.getByTestId("quick-ask-model")).toHaveTextContent(
+      "No model: deterministic",
+    );
   });
 
   it("quick ask shows the failure instead of an invented answer", async () => {
-    vi.mocked(ask).mockRejectedValue(new Error("assistant offline"));
+    vi.mocked(askStream).mockRejectedValue(new Error("assistant offline"));
     render(<>{renderHomeWidget("ai-quick-ask")}</>);
     fireEvent.change(screen.getByPlaceholderText("Ask one question"), {
       target: { value: "x" },
@@ -363,14 +409,14 @@ describe("widget tiles", () => {
 
   it("quick ask stays clickable while a question is in flight and aborts the old one", async () => {
     let firstSignal: AbortSignal | undefined;
-    vi.mocked(ask)
+    vi.mocked(askStream)
       .mockImplementationOnce((_q: string, signal?: AbortSignal) => {
         firstSignal = signal;
         return new Promise(() => undefined);
       })
       .mockResolvedValueOnce({
         query: "second",
-        narrative: "Second answer.",
+        answer: "Second answer.",
         warnings: [],
       } as never);
     render(<>{renderHomeWidget("ai-quick-ask")}</>);

@@ -2,6 +2,7 @@
  * ASKB orchestrator client — talks to the sidecar's `/api/ask` endpoint.
  */
 import { sidecarFetch } from "./sidecar";
+import { streamAsk, type AskStreamEnvelope } from "./ask-stream";
 
 export type AskIntent =
   | "scan"
@@ -125,6 +126,41 @@ export async function ask(
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
     signal,
+  });
+}
+
+/** One step of a streamed answer: a provisional text fragment, or a request to discard the text so far. */
+export type AskChunk = { type: "delta"; text: string } | { type: "reset" };
+
+/**
+ * Streams one answer from `POST /api/ask/stream` (same orchestrator, guardrails
+ * and tool policy as `ask`). `onChunk` receives each provisional delta as it
+ * arrives; the resolved envelope carries the final answer, the model id and the
+ * generation time. Aborting `signal` rejects with the fetch AbortError.
+ *
+ * `mode` "lite" never calls an LLM; "deep" lets the backend use the configured
+ * model when a key exists and the daily cost cap allows it, otherwise it says why.
+ */
+export async function askStream(
+  query: string,
+  signal: AbortSignal | undefined,
+  onChunk: (chunk: AskChunk) => void,
+  mode: "lite" | "deep" = "deep",
+): Promise<AskStreamEnvelope> {
+  return streamAsk({
+    query,
+    mode,
+    signal,
+    onFrame: (frame) => {
+      if (frame.event === "reset") {
+        onChunk({ type: "reset" });
+        return;
+      }
+      if (frame.event === "delta") {
+        const data = frame.data as { text?: unknown } | null;
+        if (data && typeof data.text === "string") onChunk({ type: "delta", text: data.text });
+      }
+    },
   });
 }
 

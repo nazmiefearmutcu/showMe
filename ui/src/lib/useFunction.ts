@@ -36,6 +36,7 @@ import { isInTauri } from "./tauri";
 import { functionLiveInterval, LEGACY_LIVE_POLLERS } from "./function-live-policy";
 import { scheduleFunctionUpdate } from "./function-live-scheduler";
 import { usePaneIsVisible } from "./pane-visibility";
+import { registerRefreshEntry } from "./refresh-registry";
 
 interface Args {
   code: string;
@@ -75,6 +76,17 @@ export function useFunction<T = unknown>({
     if (inflight.current) pendingRefetch.current = true;
     else setTick((t) => t + 1);
   }, []);
+
+  // Global refresh (F5, palette "Refresh all panes"): this pane is refetched
+  // only while it is enabled, visible and past sidecar boot. Hidden panes are skipped.
+  const activeRef = useRef(false);
+  useEffect(() => {
+    activeRef.current = enabled && visible && !waitingForSidecar;
+  }, [enabled, visible, waitingForSidecar]);
+  useEffect(
+    () => registerRefreshEntry({ refetch, isActive: () => activeRef.current }),
+    [refetch],
+  );
 
   // HIGH FIX (audit S11): JSON.stringify({a,b}) ≠ JSON.stringify({b,a}) which
   // caused the effect dep to flip every time a parent re-rendered with a new

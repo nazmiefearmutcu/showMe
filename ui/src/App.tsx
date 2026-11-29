@@ -22,6 +22,7 @@ import { refreshAutoTimezone } from "./lib/timezone";
 import { setLocale, locale } from "./i18n";
 import { useRoute, navigate, parseRoute, type Route } from "./lib/router";
 import { toast } from "./lib/toast";
+import { refreshAllPanes } from "./lib/refresh-all";
 import { useWorkspace } from "./lib/workspace";
 import { normalizeSymbolInput } from "./lib/symbols";
 import { mergeNativeFunctionIndex } from "./functions/registry";
@@ -270,6 +271,12 @@ export default function App() {
   //   ⌘W        close pane
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // F5 (no modifiers) refreshes every active live pane instead of reloading the webview.
+      if (e.key === "F5" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        refreshAllPanes();
+        return;
+      }
       if (!(e.metaKey || e.ctrlKey)) return;
       // HIGH #5: never intercept these shortcuts while the user is
       // typing into a text input / textarea / contenteditable. cmd+W in

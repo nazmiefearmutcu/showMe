@@ -19,6 +19,7 @@ import { loadPreset, savePreset } from "./presets";
 import { useAppStore } from "./store";
 import { readState, setDensity, setPreset, toggleTheme, type Preset } from "./theme";
 import { toast } from "./toast";
+import { refreshAllPanes } from "./refresh-all";
 import { findLeaf, firstLeafId, useWorkspace } from "./workspace";
 import { safeReadLocal, safeWriteLocal } from "./safe-storage";
 import { navigate } from "./router";
@@ -148,6 +149,15 @@ export function listPaletteActions(userPresetNames: string[] = []): PaletteActio
     },
   });
 
+  actions.push({
+    id: "workspace.refresh-all",
+    tag: "DATA",
+    name: "Refresh all panes",
+    group: "workspace",
+    run: () => {
+      refreshAllPanes();
+    },
+  });
   actions.push({
     id: "workspace.split-right",
     tag: "PANE",
