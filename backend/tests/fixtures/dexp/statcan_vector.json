@@ -1,0 +1,1 @@
+[{"status": "SUCCESS", "object": {"vectorId": 41690973, "coordinate": "1.0.0.0.0.0.0.0.0.0", "vectorDataPoint": [{"refPer": "2024-01-01", "value": 160.1, "decimals": 1, "scalarFactorCode": 0}, {"refPer": "2024-02-01", "value": 160.8, "decimals": 1, "scalarFactorCode": 0}, {"refPer": "2024-03-01", "value": null, "decimals": 1, "scalarFactorCode": 0}]}}]
