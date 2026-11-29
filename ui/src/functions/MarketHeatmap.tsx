@@ -9,9 +9,10 @@ import type { FunctionPaneProps } from "./registry-types";
 import { MarketMapHistory } from "./MarketMapHistory";
 import { useMarketMapLive } from "./useMarketMapLive";
 import {
-  availableWeights, compact, groupHeaderHeight, heatStyle, layoutMap, marketName, normalizeMapRows, pct, rowWeight,
+  availableWeights, boardRowsToMap, compact, groupHeaderHeight, heatStyle, layoutMap, marketName, normalizeMapRows, pct, rowWeight,
   type MapGrouping, type MapMarket, type MapPayload, type MapView, type MapWeight, type MarketMapRow, type Positioned,
 } from "./market-map-model";
+import type { AsiaPayload } from "./asia-model";
 import "./market-map.css";
 
 const VIEWS: { id: MapView; label: string; description: string }[] = [
@@ -20,6 +21,7 @@ const VIEWS: { id: MapView; label: string; description: string }[] = [
   { id: "crypto", label: "Crypto", description: "Cryptocurrencies by market capitalization" },
   { id: "sectors", label: "Sectors", description: "US sector ETF performance" },
   { id: "indices", label: "Indices", description: "Major world equity indices" },
+  { id: "cn_boards", label: "CN boards", description: "China industry or concept boards, from the ASIA board snapshot" },
 ];
 const DEFAULT_MARKETS: MapMarket[] = [
   { code: "US", name: "United States", index: "SPX", has_equities: true },
@@ -28,7 +30,7 @@ const DEFAULT_MARKETS: MapMarket[] = [
   { code: "FR", name: "France", index: "CAC", has_equities: true },
   { code: "GB", name: "United Kingdom", index: "FTSE", has_equities: true },
 ];
-const WEIGHT_NAMES: Record<MapWeight, string> = { market_cap: "Market cap", volume: "Traded value", equal: "Equal tiles" };
+const WEIGHT_NAMES: Record<MapWeight, string> = { market_cap: "Market cap", volume: "Traded value", equal: "Equal tiles", constituents: "Moving stocks" };
 const PERIODS = ["1D", "MTD", "QTD", "YTD"];
 
 export function MarketHeatmapPane({ code }: FunctionPaneProps) {
@@ -41,6 +43,7 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
   const [sector, setSector] = useState("");
   const [query, setQuery] = useState("");
   const [presentation, setPresentation] = useState("map");
+  const [boardKind, setBoardKind] = useState<"industry" | "concept">("industry");
   const [scale, setScale] = useState(3);
   const [expanded, setExpanded] = useState(false);
   const [hovered, setHovered] = useState<MarketMapRow | null>(null);
@@ -51,11 +54,24 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
     setSector(""); setQuery(""); setHovered(null); setHistoryRow(null);
   }, [code]);
   const setFocusedTarget = useWorkspace(s => s.setFocusedTarget);
-  const { state, data, error } = useFunction<MapPayload>({
+  const isBoards = view === "cn_boards";
+  // China boards come from the ASIA board ranking; the MAP handler is not asked for them.
+  // The MAP call stays last so the pane's own MAP request is the one read back for every other view.
+  const boardFetch = useFunction<AsiaPayload>({
+    code: "ASIA",
+    enabled: isBoards,
+    params: { view: "boards", board_kind: boardKind, limit: 100 },
+  });
+  const mapFetch = useFunction<MapPayload>({
     code: "MAP",
+    enabled: !isBoards,
     params: { view, market: view === "crypto" ? "CRYPTO" : view === "equities" ? market : undefined, index: view === "equities" ? index || undefined : undefined,
       period: view === "sectors" ? period : "1D", live: true, live_screen: true, quote_timeout: 4, screen_timeout: 10 },
   });
+  const { state, data, error } = isBoards
+    ? { state: boardFetch.state, data: undefined, error: boardFetch.error }
+    : mapFetch;
+  const boardPayload = isBoards ? boardFetch.data?.data : undefined;
   useEffect(() => {
     if (!expanded) return;
     const onKey = (event: globalThis.KeyboardEvent) => { if (event.key === "Escape") setExpanded(false); };
@@ -64,23 +80,29 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
   }, [expanded]);
 
   const payload = data?.data;
-  const baseRows = useMemo(() => normalizeMapRows(payload?.rows), [payload]);
+  const baseRows = useMemo(
+    () => isBoards ? boardRowsToMap(boardPayload?.rows, boardPayload?.source, boardPayload?.as_of) : normalizeMapRows(payload?.rows),
+    [isBoards, boardPayload, payload],
+  );
   const { rows, feed } = useMarketMapLive(baseRows);
   const markets = payload?.markets?.length ? payload.markets.filter(m => m.code !== "CRYPTO") : DEFAULT_MARKETS;
   const indices = payload?.indices?.filter(i => i.market === market) ?? [];
   const sectors = useMemo(() => [...new Set(rows.map(r => r.sector))].filter(s => s !== "Other").sort(), [rows]);
   const filtered = useMemo(() => rows.filter(r => (!sector || r.sector === sector) &&
     `${r.symbol} ${r.name} ${r.country} ${r.sector}`.toLowerCase().includes(query.trim().toLowerCase())), [rows, sector, query]);
-  const weights = view === "world" || view === "indices" || view === "sectors" ? ["equal" as const] : availableWeights(filtered);
+  const weights: MapWeight[] = isBoards ? ["constituents", "equal"]
+    : view === "world" || view === "indices" || view === "sectors" ? ["equal"] : availableWeights(filtered);
   const effectiveWeight = weights.includes(weight) ? weight : weights[0];
   const effectiveGrouping = view === "equities" ? grouping : "none";
   const excluded = filtered.filter(r => rowWeight(r, effectiveWeight) <= 0).length;
   const deliveredPeriod = payload?.change_pct_period || rows[0]?.change_pct_period || payload?.period || (view === "crypto" ? "24h" : "1D");
   const requestedPeriod = view === "sectors" ? period : "1D";
   const mismatch = view === "sectors" && deliveredPeriod !== requestedPeriod;
-  const warnings = [...new Set([...(data?.warnings ?? []), ...(payload?.warnings ?? [])])];
+  const warnings = [...new Set([...(data?.warnings ?? []), ...(payload?.warnings ?? []), ...(boardPayload?.warnings ?? [])])];
   const model = payload?.status === "model" || (rows.length > 0 && rows.every(r => r.quote_type === "model"));
-  const degraded = !model && (data?.metadata?.degraded === true || payload?.status === "provider_unavailable");
+  const degraded = !model && (data?.metadata?.degraded === true || payload?.status === "provider_unavailable" || boardPayload?.status === "provider_unavailable");
+  const footerSources = isBoards ? (boardPayload?.source ? [boardPayload.source] : [])
+    : [...(data?.sources ?? []), ...(feed.lastTick ? ["binance"] : [])];
   const up = filtered.filter(r => r.change_pct != null && r.change_pct > 0).length;
   const down = filtered.filter(r => r.change_pct != null && r.change_pct < 0).length;
   const flat = filtered.filter(r => r.change_pct === 0).length;
@@ -109,7 +131,7 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
   }, [view, openSecurity]);
 
   const columns = useMemo<DataGridColumn<MarketMapRow>[]>(() => [
-    { key: "symbol", header: "Symbol", width: 105, render: r => <button className="mm-table-link" onClick={() => pick(r)}>{r.symbol || r.country}</button> },
+    { key: "symbol", header: "Symbol", width: 105, render: r => <button className="mm-table-link" onClick={() => pick(r)}>{r.symbol || (view === "cn_boards" ? r.name : r.country)}</button> },
     { key: "name", header: view === "world" ? "Country / market" : "Name", width: 230 },
     { key: "sector", header: "Sector", width: 170 },
     { key: "last", header: "Last", numeric: true, width: 110, render: r => r.last == null ? "—" : formatPrice(r.last) },
@@ -119,7 +141,8 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
     { key: "source", header: "Source", width: 100, render: row => row.quote_source ?? row.source },
   ], [view, deliveredPeriod, pick]);
 
-  const sizeNote = view === "world" ? "Equal market areas. Country returns are ETF proxies; Crypto uses the labeled basket/proxy."
+  const sizeNote = isBoards ? "Tile area = stocks that rose or fell in the board (flat stocks are not in the feed). Color = board change."
+    : view === "world" ? "Equal market areas. Country returns are ETF proxies; Crypto uses the labeled basket/proxy."
     : effectiveWeight === "market_cap" ? `Tile area = market capitalization (${filtered.find(r => r.market_cap_currency)?.market_cap_currency ?? "—"}). Color = percentage change.`
       : effectiveWeight === "volume" ? `Tile area = traded value (${filtered.find(r => r.currency)?.currency ?? "—"}). Color = percentage change.`
         : "Equal tile areas. Color = percentage change; market-cap weights are not applied.";
@@ -146,6 +169,9 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
             <option value="sector">Sector</option><option value="country">Country</option><option value="none">No groups</option>
           </select></label>}
           {view === "equities" && sectors.length > 0 && <label>Sector<select aria-label="Sector filter" value={sector} onChange={e => setSector(e.target.value)}><option value="">All sectors</option>{sectors.map(s => <option key={s}>{s}</option>)}</select></label>}
+          {isBoards && <label>Board type<select aria-label="Board type" value={boardKind} onChange={e => setBoardKind(e.target.value === "concept" ? "concept" : "industry")}>
+            <option value="industry">Industry</option><option value="concept">Concept</option>
+          </select></label>}
           <label>Size<select aria-label="Tile size" value={effectiveWeight} onChange={e => setWeight(e.target.value as MapWeight)}>{weights.map(w => <option key={w} value={w}>{WEIGHT_NAMES[w]}</option>)}</select></label>
           {view === "sectors" && <div className="mm-periods" aria-label="Return period">{PERIODS.map(p => <button key={p} aria-pressed={period === p} onClick={() => setPeriod(p)}>{p}</button>)}</div>}
           <label className="mm-search-label"><span className="mm-sr-only">Search the map</span><input aria-label="Search the map" placeholder="Find a market or symbol…" value={query} onChange={e => setQuery(e.target.value)} type="search" /></label>
@@ -163,14 +189,14 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
           {!mismatch && warnings.length > 0 && <div className="mm-notice" role="status" data-testid="map-warnings-notice">{warnings.join(" ")}</div>}
           {degraded && (payload?.reason || warnings.length === 0) && <div className="mm-notice" role="status">{payload?.reason || "Some market data is unavailable. Reconnecting automatically."}</div>}
           {state === "error" && <div className="mm-notice" role="status">{error?.message || "Unable to load market data."}{data && " Showing the last received snapshot."}</div>}
-          {loading ? <div aria-busy="true" aria-live="polite"><Skeleton height={520} /></div> : rows.length === 0 ? <Empty title="No market map data" body={payload?.reason || "Waiting for provider data. Updates arrive automatically."} /> : <>
+          {loading ? <div aria-busy="true" aria-live="polite"><Skeleton height={520} /></div> : rows.length === 0 ? <Empty title="No market map data" body={payload?.reason || boardPayload?.warnings?.[0] || "Waiting for provider data. Updates arrive automatically."} /> : <>
             <div className="mm-summary">
               <div className="mm-breadth"><span>Market breadth</span><div className="mm-breadth-track"><div className="mh-breadth-fill" style={{ "--u-pct": `${up + down ? up / (up + down) * 100 : 0}%` } as CSSProperties} /></div><b className="mm-delta--up">▲ {up}</b><b className="mm-delta--down">▼ {down}</b><small>{flat} flat{missing ? ` / ${missing} unavailable` : ""}</small></div>
               <div><span>Best</span><strong>{(view === "world" ? ranked[0]?.country : ranked[0]?.symbol) || "—"}</strong><b className={deltaClass(ranked[0]?.change_pct)}>{pct(ranked[0]?.change_pct ?? null)}</b></div>
               <div><span>Worst</span><strong>{(view === "world" ? ranked.at(-1)?.country : ranked.at(-1)?.symbol) || "—"}</strong><b className={deltaClass(ranked.at(-1)?.change_pct)}>{pct(ranked.at(-1)?.change_pct ?? null)}</b></div>
               <div className="mm-coverage"><span>Coverage</span><strong>{filtered.length} {view === "world" ? "markets" : "instruments"}</strong><small>{payload?.coverage?.expected ? `${payload.coverage.listed ?? rows.length} / ${payload.coverage.expected} roster` : `${rows.filter(r => r.last != null).length} prices available`}{payload?.coverage?.complete === false ? " / partial" : ""}</small></div>
             </div>
-            <div className="mm-map-heading"><h3>{view === "world" ? "World markets" : view === "equities" ? `${marketName(market)} equities` : view === "crypto" ? "Crypto markets" : view === "sectors" ? "US sectors" : "World indices"}</h3><span>{view === "crypto" ? "Rolling 24h returns" : view === "world" ? "Country ETFs: 1D / Crypto: 24h" : `${deliveredPeriod} returns`}</span><label>Color range<select aria-label="Color scale range" value={scale} onChange={e => setScale(Number(e.target.value))}><option value={3}>±3%</option><option value={5}>±5%</option><option value={10}>±10%</option><option value={20}>±20%</option></select></label></div>
+            <div className="mm-map-heading"><h3>{view === "world" ? "World markets" : view === "equities" ? `${marketName(market)} equities` : view === "crypto" ? "Crypto markets" : view === "cn_boards" ? "China boards" : view === "sectors" ? "US sectors" : "World indices"}</h3><span>{view === "crypto" ? "Rolling 24h returns" : view === "world" ? "Country ETFs: 1D / Crypto: 24h" : `${deliveredPeriod} returns`}</span><label>Color range<select aria-label="Color scale range" value={scale} onChange={e => setScale(Number(e.target.value))}><option value={3}>±3%</option><option value={5}>±5%</option><option value={10}>±10%</option><option value={20}>±20%</option></select></label></div>
             <div className={`mm-visual${presentation === "table" ? " mm-visual--table" : ""}`}>
               <div className="mm-main">
                 {presentation === "map" && (filtered.length ? <Treemap rows={filtered} metric={effectiveWeight} grouping={effectiveGrouping} scale={scale} world={view === "world"} isModel={model} onPick={pick} onInspect={setHovered} onGroup={setSector} /> : <Empty title="No matching instruments" body="Clear the search or sector filter to see the map." />)}
@@ -190,7 +216,7 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
             {presentation === "map" && <details className="mm-data-table"><summary>Explore all {filtered.length} instruments in a table</summary><DataGrid columns={columns} rows={filtered} rowKey={r => r.id} density="compact" ariaLabel={view === "world" ? "Country heatmap rows" : view === "sectors" ? "Sector heatmap rows" : "Market map rows"} /></details>}
           </>}
         </PaneBody>
-        <PaneFooter><span>{[...(data?.sources ?? []), ...(feed.lastTick ? ["binance"] : [])].filter((source, index, all) => all.indexOf(source) === index).join(", ") || "Awaiting sources"}</span><span>{model ? "Reference only" : "Automatic provider updates"}{data?.elapsed_ms != null ? ` / ${data.elapsed_ms.toFixed(0)} ms` : ""}</span></PaneFooter>
+        <PaneFooter><span>{footerSources.filter((source, index, all) => all.indexOf(source) === index).join(", ") || "Awaiting sources"}</span><span>{isBoards ? `Board snapshot ${boardPayload?.as_of ? timeLabel(boardPayload.as_of) : "time unavailable"}` : model ? "Reference only" : "Automatic provider updates"}{!isBoards && data?.elapsed_ms != null ? ` / ${data.elapsed_ms.toFixed(0)} ms` : ""}</span></PaneFooter>
       </Pane>
       {historyRow && <MarketMapHistory key={historyRow.id} row={historyRow} onClose={closeHistory} />}
     </div>

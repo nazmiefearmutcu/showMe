@@ -1,6 +1,6 @@
 /** Pure market-map data, geometry and color rules. Areas never depend on returns. */
-export type MapView = "world" | "equities" | "crypto" | "sectors" | "indices";
-export type MapWeight = "market_cap" | "volume" | "equal";
+export type MapView = "world" | "equities" | "crypto" | "sectors" | "indices" | "cn_boards";
+export type MapWeight = "market_cap" | "volume" | "equal" | "constituents";
 export type MapGrouping = "sector" | "country" | "none";
 
 export interface MarketMapRow {
@@ -28,6 +28,8 @@ export interface MarketMapRow {
   quote_basis?: string;
   snapshot_as_of?: string | null;
   basket_constituents?: { id: string; market_cap: number }[];
+  /** Board tiles only: stocks in the board that rose or fell (the feed has no flat count). */
+  constituents?: number | null;
 }
 export interface MapMarket { code: string; name: string; etf?: string; index?: string; has_equities?: boolean }
 export interface MapPayload {
@@ -87,7 +89,41 @@ const MARKET_NAMES: Record<string, string> = {
 export const marketName = (code: string) => MARKET_NAMES[code] ?? code;
 
 export function rowWeight(row: MarketMapRow, metric: MapWeight): number {
-  return metric === "equal" ? 1 : metric === "market_cap" ? row.market_cap ?? 0 : row.dollar_volume ?? 0;
+  if (metric === "equal") return 1;
+  if (metric === "constituents") return row.constituents ?? 0;
+  return metric === "market_cap" ? row.market_cap ?? 0 : row.dollar_volume ?? 0;
+}
+
+/**
+ * China board ranking (ASIA view boards) as map tiles. A tile is one board: its
+ * name is the sector, its size is the count of member stocks that rose or fell
+ * (the provider gives no flat count, so the size is never a full constituent
+ * count), and its colour is the board's percentage change. A missing change or
+ * count stays a gap and the tile is not sized.
+ */
+export function boardRowsToMap(
+  rows: readonly Record<string, unknown>[] | null | undefined,
+  source: string | null | undefined,
+  asOf: string | null | undefined,
+): MarketMapRow[] {
+  if (!Array.isArray(rows)) return [];
+  return rows.flatMap((item, index) => {
+    if (item == null || typeof item !== "object") return [];
+    const r = item as Record<string, unknown>;
+    const name = str(r.name, str(r.board_code, `Board ${index + 1}`));
+    const code = str(r.board_code, `${name}:${index}`);
+    const up = finite(r.up_count);
+    const down = finite(r.down_count);
+    const moving = up != null && down != null ? up + down : null;
+    return [{
+      id: code, symbol: "", name, country: "CN", sector: name,
+      last: null, change_pct: finite(r.change_pct), change_pct_period: "1D",
+      quote_type: "board", market_cap: null, market_cap_currency: null,
+      currency: null, volume: null, dollar_volume: null,
+      as_of: str(asOf) || null, source: str(source, "board snapshot"),
+      constituents: moving != null && moving > 0 ? moving : null,
+    }];
+  });
 }
 
 /** A weighted canvas may only compare values expressed in a single known currency. */

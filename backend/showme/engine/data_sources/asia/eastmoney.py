@@ -31,7 +31,9 @@ SOURCE_LABEL = "Eastmoney public endpoints (keyless)"
 USER_AGENT = "Mozilla/5.0 (showme-terminal asia markets)"
 REFERER = "https://quote.eastmoney.com/"
 PUSH2_URL = "https://push2.eastmoney.com/api/qt/clist/get"
+PUSH2_ULIST_URL = "https://push2.eastmoney.com/api/qt/ulist.np/get"
 PUSH2HIS_FFLOW_URL = "https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get"
+PUSH2HIS_KLINE_URL = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
 DATACENTER_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
 HOT_RANK_URL = "https://emappdata.eastmoney.com/stockrank/getAllCurrentList"
 HOT_RANK_GLOBAL_ID = "786e4c21-70dc-435a-93bb-38"
@@ -250,8 +252,35 @@ class EastmoneyAsiaAdapter:
 
         return await self._cached("spot", key, TTL_SPOT_S, fetch)
 
+    async def _names_by_secid(self, secids: list[str]) -> dict[str, str]:
+        """Names for Eastmoney secids (``1.600519``, ``116.00700``) from one batched quote call.
+
+        A failed or partial lookup returns what it has; the caller keeps a name as None
+        when it is missing. Names are never invented from the code.
+        """
+        if not secids:
+            return {}
+        try:
+            payload = await self._call(
+                "GET",
+                PUSH2_ULIST_URL,
+                params={"fltt": 2, "invt": 2, "fields": "f12,f13,f14", "secids": ",".join(secids)},
+            )
+            diff = _push2_diff(payload)
+        except common.ProviderError:
+            return {}
+        names: dict[str, str] = {}
+        for item in diff:
+            market = _num(item.get("f13"))
+            code = str(item.get("f12") or "").strip()
+            name = str(item.get("f14") or "").strip()
+            if market is None or not code or not name or name in {"-", "--"}:
+                continue
+            names[f"{int(market)}.{code}"] = name
+        return names
+
     async def hot_rank(self, *, limit: int = 50) -> list[dict[str, Any]]:
-        """Stock popularity ranking (CN). The feed carries no names, so names stay None."""
+        """Stock popularity ranking (CN). Names come from one batched quote lookup; None when it fails."""
         key = {"limit": int(limit)}
 
         async def fetch() -> list[dict[str, Any]]:
@@ -272,12 +301,14 @@ class EastmoneyAsiaAdapter:
             if not isinstance(items, list):
                 raise common.ProviderError("provider_unavailable", "hot ranking returned no list", "Try again later.")
             rows: list[dict[str, Any]] = []
+            resolved: list[AsiaSymbol] = []
             for item in items:
                 if not isinstance(item, dict):
                     continue
                 sym = normalise_symbol(str(item.get("sc") or ""))
                 if sym is None:
                     continue
+                resolved.append(sym)
                 rank = _num(item.get("rk"))
                 rows.append({
                     "rank": int(rank) if rank is not None else None,
@@ -286,6 +317,9 @@ class EastmoneyAsiaAdapter:
                     "exchange": sym.exchange,
                     "name": None,
                 })
+            names = await self._names_by_secid([sym.secid for sym in resolved])
+            for row, sym in zip(rows, resolved, strict=True):
+                row["name"] = names.get(sym.secid)
             return rows
 
         return await self._cached("hot", key, TTL_HOT_S, fetch)
@@ -403,6 +437,56 @@ class EastmoneyAsiaAdapter:
             return rows[: int(days)]
 
         return await self._cached("fflow", key, TTL_FLOW_S, fetch)
+
+    async def kline_daily(self, sym: AsiaSymbol, *, days: int = 120) -> list[dict[str, Any]]:
+        """Daily forward-adjusted candles for one A-share or HK stock, newest first.
+
+        Volume is the provider's traded volume (A-shares in lots of 100 shares);
+        amplitude, change and turnover rate are the provider's own fields.
+        """
+        key = {"secid": sym.secid, "days": int(days)}
+
+        async def fetch() -> list[dict[str, Any]]:
+            payload = await self._call(
+                "GET",
+                PUSH2HIS_KLINE_URL,
+                params={
+                    "secid": sym.secid, "klt": 101, "fqt": 1, "lmt": int(days), "end": "20500101",
+                    "fields1": "f1,f2,f3,f4,f5,f6",
+                    "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61",
+                },
+            )
+            data = payload.get("data") if isinstance(payload, dict) else None
+            if not isinstance(data, dict) or not isinstance(data.get("klines"), list):
+                raise common.ProviderError("provider_unavailable", "kline returned no candles", "Try again later.")
+            rows: list[dict[str, Any]] = []
+            for line in data["klines"]:
+                parts = str(line).split(",")
+                date_text = _date_text(parts[0] if parts else "")
+                if date_text is None:
+                    continue
+
+                def part(index: int, _parts: list[str] = parts) -> float | None:
+                    return _num(_parts[index]) if index < len(_parts) else None
+
+                rows.append({
+                    "date": date_text,
+                    "symbol": sym.symbol,
+                    "open": part(1),
+                    "close": part(2),
+                    "high": part(3),
+                    "low": part(4),
+                    "volume": part(5),
+                    "turnover": part(6),
+                    "amplitude_pct": part(7),
+                    "change_pct": part(8),
+                    "change": part(9),
+                    "turnover_rate": part(10),
+                })
+            rows.sort(key=lambda r: r["date"], reverse=True)
+            return rows[: int(days)]
+
+        return await self._cached("kline", key, TTL_FLOW_S, fetch)
 
     # ------------------------------------------------------------ boards
 
