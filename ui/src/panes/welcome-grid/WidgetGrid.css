@@ -219,3 +219,38 @@
     min-height: 0;
   }
 }
+
+/* Phone width: widgets stack in layout order, full width, read-only. */
+.wx-grid__canvas--stacked {
+  height: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wx-grid__widget--stacked {
+  position: relative;
+  width: 100%;
+  min-height: 88px;
+}
+
+/* Touch: larger hit targets for the header drag and the corner resize handle. */
+.wx-grid__widget--editing .wx-grid__widget-head {
+  touch-action: none;
+}
+
+@media (pointer: coarse) {
+  .wx-grid__widget-head {
+    min-height: 44px;
+  }
+
+  .wx-grid__resize {
+    width: 28px;
+    height: 28px;
+  }
+
+  .wx-grid__remove {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}

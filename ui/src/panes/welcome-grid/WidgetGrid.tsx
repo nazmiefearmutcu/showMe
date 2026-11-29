@@ -39,6 +39,29 @@ import "./WidgetGrid.css";
 const ROW_HEIGHT = 44;
 const GAP = 8;
 const ARROW_KEYS: readonly string[] = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"];
+/** Phones: twelve columns are too narrow to read, so widgets stack in layout order. */
+export const NARROW_QUERY = "(max-width: 640px)";
+
+function matchesNarrow(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  return window.matchMedia(NARROW_QUERY).matches;
+}
+
+/** True while the viewport is phone width. Tracks changes; false when matchMedia is missing. */
+export function useNarrowViewport(): boolean {
+  const [narrow, setNarrow] = useState(matchesNarrow);
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return undefined;
+    }
+    const mql = window.matchMedia(NARROW_QUERY);
+    const onChange = (): void => setNarrow(mql.matches);
+    onChange();
+    mql.addEventListener?.("change", onChange);
+    return () => mql.removeEventListener?.("change", onChange);
+  }, []);
+  return narrow;
+}
 
 export interface WidgetGridProps {
   /** Viewer scope for layout persistence (user id, or "local"). */
@@ -72,6 +95,13 @@ type Drag =
 export function WidgetGrid({ scope, renderWidget }: WidgetGridProps) {
   const [layout, setLayout] = useState<GridLayout>(() => loadLayout(scope));
   const [editing, setEditing] = useState(false);
+  const narrow = useNarrowViewport();
+  // Drag and resize need the twelve-column canvas; on phones the grid is read-only stacked.
+  const editable = editing && !narrow;
+  // Phone width has no edit surface, so the grid leaves edit mode too (the Done button is hidden there).
+  useEffect(() => {
+    if (narrow) setEditing(false);
+  }, [narrow]);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [drag, setDrag] = useState<Drag | null>(null);
   const [width, setWidth] = useState(0);
@@ -144,7 +174,7 @@ export function WidgetGrid({ scope, renderWidget }: WidgetGridProps) {
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>, item: GridItem): void => {
-    if (!editing || !ARROW_KEYS.includes(event.key)) return;
+    if (!editable || !ARROW_KEYS.includes(event.key)) return;
     event.preventDefault();
     commit(moveByKeys(layout, item.id, event.key as ArrowKey, event.shiftKey));
   };
@@ -154,7 +184,7 @@ export function WidgetGrid({ scope, renderWidget }: WidgetGridProps) {
     item: GridItem,
     mode: "move" | "resize",
   ): void => {
-    if (!editing || event.button !== 0) return;
+    if (!editable || event.button !== 0) return;
     event.currentTarget.setPointerCapture?.(event.pointerId);
     event.preventDefault();
     setDrag(
@@ -227,16 +257,18 @@ export function WidgetGrid({ scope, renderWidget }: WidgetGridProps) {
       data-editing={editing ? "true" : "false"}
     >
       <div className="wx-grid__toolbar" role="toolbar" aria-label="Grid controls">
-        <button
-          type="button"
-          className="wx-grid__btn"
-          aria-pressed={editing}
-          onClick={() => setEditing((v) => !v)}
-          data-testid="grid-customize"
-        >
-          {editing ? "Done" : "Customize"}
-        </button>
-        {editing ? (
+        {narrow ? null : (
+          <button
+            type="button"
+            className="wx-grid__btn"
+            aria-pressed={editing}
+            onClick={() => setEditing((v) => !v)}
+            data-testid="grid-customize"
+          >
+            {editing ? "Done" : "Customize"}
+          </button>
+        )}
+        {editable ? (
           <>
             <button
               type="button"
@@ -302,17 +334,26 @@ export function WidgetGrid({ scope, renderWidget }: WidgetGridProps) {
         </div>
       ) : null}
 
+      {narrow ? (
+        <p className="wx-grid__muted" data-testid="grid-narrow-note">
+          Phone width: widgets stack in layout order. Open a wider window to rearrange them.
+        </p>
+      ) : null}
       <div
         ref={containerRef}
-        className="wx-grid__canvas"
-        style={{ height }}
+        className={`wx-grid__canvas${narrow ? " wx-grid__canvas--stacked" : ""}`}
+        style={narrow ? undefined : { height }}
         onPointerMove={onPointerMove}
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
         data-testid="grid-canvas"
         data-cols={GRID_COLS}
+        data-narrow={narrow ? "true" : "false"}
       >
-        {layout.items.map((item) => {
+        {(narrow
+          ? [...layout.items].sort((a, b) => a.y - b.y || a.x - b.x)
+          : layout.items
+        ).map((item) => {
           const previewItem =
             drag && drag.id === item.id
               ? drag.mode === "move"
@@ -330,26 +371,31 @@ export function WidgetGrid({ scope, renderWidget }: WidgetGridProps) {
           const rect = itemRect(previewItem, metrics);
           const def = widgetDef(item.kind);
           const title = def?.title ?? item.kind;
+          const stackedHeight = item.h * ROW_HEIGHT + Math.max(0, item.h - 1) * GAP;
           return (
             <div
               key={item.id}
-              className={`wx-grid__widget${editing ? " wx-grid__widget--editing" : ""}${drag?.id === item.id ? " wx-grid__widget--dragging" : ""}`}
-              style={{
-                left: rect.left,
-                top: rect.top,
-                width: rect.width,
-                height: rect.height,
-              }}
+              className={`wx-grid__widget${narrow ? " wx-grid__widget--stacked" : ""}${editable ? " wx-grid__widget--editing" : ""}${drag?.id === item.id ? " wx-grid__widget--dragging" : ""}`}
+              style={
+                narrow
+                  ? { height: stackedHeight }
+                  : {
+                      left: rect.left,
+                      top: rect.top,
+                      width: rect.width,
+                      height: rect.height,
+                    }
+              }
               data-testid={`grid-widget-${item.id}`}
               data-kind={item.kind}
               data-x={previewItem.x}
               data-y={previewItem.y}
               data-w={previewItem.w}
               data-h={previewItem.h}
-              tabIndex={editing ? 0 : -1}
+              tabIndex={editable ? 0 : -1}
               role="group"
               aria-roledescription="widget"
-              aria-label={`${title}, column ${previewItem.x + 1}, row ${previewItem.y + 1}, ${previewItem.w} by ${previewItem.h} cells. ${editing ? "Arrow keys move, Shift plus arrow keys resize." : ""}`}
+              aria-label={`${title}, column ${previewItem.x + 1}, row ${previewItem.y + 1}, ${previewItem.w} by ${previewItem.h} cells. ${editable ? "Arrow keys move, Shift plus arrow keys resize." : ""}`}
               onKeyDown={(e) => onKeyDown(e, item)}
             >
               <header
@@ -358,7 +404,7 @@ export function WidgetGrid({ scope, renderWidget }: WidgetGridProps) {
                 data-testid={`grid-drag-${item.id}`}
               >
                 <span className="wx-grid__widget-title">{title}</span>
-                {editing ? (
+                {editable ? (
                   <button
                     type="button"
                     className="wx-grid__remove"
@@ -373,7 +419,7 @@ export function WidgetGrid({ scope, renderWidget }: WidgetGridProps) {
               <div className="wx-grid__widget-body">
                 {renderBody(item.kind, renderWidget, refreshEpoch)}
               </div>
-              {editing ? (
+              {editable ? (
                 <div
                   className="wx-grid__resize"
                   onPointerDown={(e) => startDrag(e, item, "resize")}

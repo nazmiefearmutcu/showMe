@@ -18,6 +18,8 @@ import {
   newestPublished,
   type FeedSort,
 } from "./feed-model";
+import { failingProviders } from "./ProviderHealthStrip";
+import type { AwarenessProvider } from "./types";
 import type { NewsRow } from "./news-types";
 
 export interface FeedToolbarRowProps {
@@ -39,12 +41,24 @@ export interface FeedToolbarRowProps {
   onClearEntity: () => void;
   /** Bookmarked stories on the reading list (all panes). */
   savedCount: number;
+  /** Provider health from the same payload the health strip reads; keeps the status line honest. */
+  providers?: AwarenessProvider[];
 }
 
-/** Visible copy for the auto-refresh state; the pane's data carries the as-of time. */
-export function refreshStatusText(refresh: string): string {
-  if (refresh === "0") return "Auto-refresh off";
-  return `Polling every ${REFRESH_LABEL[refresh] ?? refresh}`;
+/**
+ * Visible copy for the feed status line. It reads the same provider list as the health strip
+ * under the list, so a failing provider shows here too. "Paused" is said only when the user
+ * turned auto-refresh off.
+ */
+export function refreshStatusText(refresh: string, providers: AwarenessProvider[] = []): string {
+  if (refresh === "0") return "Paused · auto-refresh off";
+  const every = `Polling every ${REFRESH_LABEL[refresh] ?? refresh}`;
+  const failing = failingProviders(providers);
+  if (failing.length === 0) return every;
+  const first = failing[0];
+  const state =
+    first.status === "never" ? "not collected yet" : first.status === "down" ? "failing" : "degraded";
+  return `${every} · ${first.provider} ${state}`;
 }
 
 export function FeedToolbarRow(p: FeedToolbarRowProps) {
@@ -63,7 +77,7 @@ export function FeedToolbarRow(p: FeedToolbarRowProps) {
         onChange={p.onRefresh}
       />
       <span className="aw-feed-status" aria-live="polite">
-        {refreshStatusText(p.refresh)}
+        {refreshStatusText(p.refresh, p.providers ?? [])}
       </span>
       {p.savedCount > 0 ? (
         <span className="aw-feed-status">{p.savedCount} saved</span>
@@ -105,27 +119,42 @@ export function FeedToolbarRow(p: FeedToolbarRowProps) {
 /**
  * Tracks stories newer than the last time the user looked. The first load of a window
  * counts as "seen"; a topic or window change starts the count again.
+ *
+ * The seen mark is stored with the query identity it belongs to, so a mark from one query
+ * never answers for another. When the identity changes, the rows still on screen belong to
+ * the previous query: no mark is taken from them, and the count stays at zero until rows
+ * from the new query arrive (a new rows array, not the old one).
  */
 export function useNewStoryCounter(
   rows: readonly NewsRow[],
   resetKey: string,
 ): { newCount: number; markSeen: (anchor: HTMLElement | null) => void } {
-  const [seenAt, setSeenAt] = useState<string | null>(null);
+  const [mark, setMark] = useState<{ key: string; at: string } | null>(null);
   const newest = newestPublished(rows);
-  const keyRef = useRef(resetKey);
+  // The rows on screen when the identity last changed; they belong to the previous query.
+  // Recorded during render (React re-renders at once) so the same pass already knows them.
+  const [track, setTrack] = useState<{
+    key: string;
+    staleRows: readonly NewsRow[] | null;
+  }>({ key: resetKey, staleRows: null });
+  if (track.key !== resetKey) {
+    setTrack({ key: resetKey, staleRows: rows });
+  }
+  const staleRows = track.key === resetKey ? track.staleRows : rows;
+  const fresh = staleRows === null || rows !== staleRows;
+
+  const seenAt = mark && mark.key === resetKey ? mark.at : null;
 
   useEffect(() => {
-    if (keyRef.current !== resetKey) {
-      keyRef.current = resetKey;
-      setSeenAt(null);
+    if (seenAt === null && newest && fresh) {
+      setMark({ key: resetKey, at: newest });
     }
-    if (seenAt === null && newest) setSeenAt(newest);
-  }, [resetKey, newest, seenAt]);
+  }, [seenAt, newest, fresh, resetKey]);
 
   return {
-    newCount: countNew(rows, seenAt),
+    newCount: seenAt === null ? 0 : countNew(rows, seenAt),
     markSeen: (anchor) => {
-      setSeenAt(newest);
+      if (newest) setMark({ key: resetKey, at: newest });
       // Bring the newest row into view; the anchor is any control inside the same pane.
       const first = anchor
         ?.closest(".u-pane-host")

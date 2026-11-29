@@ -4,6 +4,7 @@ import {
   buildFeedView,
   countNew,
   criticalRows,
+  aggregateTags,
   entitySummary,
   heldMatches,
   nextLimit,
@@ -146,14 +147,42 @@ describe("entitySummary", () => {
       }),
     ]);
     expect(summary.organisations).toEqual([
-      { key: "fed", name: "Federal Reserve", count: 2 },
+      { key: "fed", name: "Federal Reserve", count: 2, meanTone: 0 },
     ]);
-    expect(summary.people).toEqual([{ key: "powell", name: "Jerome Powell", count: 1 }]);
+    expect(summary.people).toEqual([
+      { key: "powell", name: "Jerome Powell", count: 1, meanTone: 0 },
+    ]);
     // Equal counts fall back to name order.
     expect(summary.countries).toEqual([
-      { key: "DE", name: "DE", count: 1 },
-      { key: "US", name: "US", count: 1 },
+      { key: "DE", name: "DE", count: 1, meanTone: 0 },
+      { key: "US", name: "US", count: 1, meanTone: 0 },
     ]);
+  });
+
+  it("ranks tickers from the symbols of the visible rows, with mean tone over scored rows", () => {
+    const summary = entitySummary([
+      row({ id: "1", symbols: ["AAPL", "MSFT"], sentiment_score: 0.5 }),
+      row({ id: "2", symbols: ["AAPL"], sentiment_score: -0.1 }),
+      row({ id: "3", symbols: ["AAPL", "AAPL"], sentiment_score: Number.NaN }),
+    ]);
+    expect(summary.tickers[0]).toEqual({ key: "AAPL", name: "AAPL", count: 3, meanTone: 0.2 });
+    expect(summary.tickers[1]).toEqual({ key: "MSFT", name: "MSFT", count: 1, meanTone: 0.5 });
+  });
+
+  it("gives a null mean tone when no tagged row is scored", () => {
+    const [top] = aggregateTags(
+      [row({ id: "1", sentiment_score: Number.NaN })],
+      () => [{ key: "x", name: "X" }],
+    );
+    expect(top).toEqual({ key: "x", name: "X", count: 1, meanTone: null });
+  });
+
+  it("counts a row once per tag key", () => {
+    const [top] = aggregateTags([row({ id: "1" })], () => [
+      { key: "k", name: "K" },
+      { key: "k", name: "K" },
+    ]);
+    expect(top.count).toBe(1);
   });
 
   it("matches a filter key against country codes and entity ids", () => {

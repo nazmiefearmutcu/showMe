@@ -139,7 +139,8 @@ describe("NI feed controls", () => {
     render(<NIPane code="NI" />);
     expect(screen.getByText("Polling every 1 min")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Off" }));
-    expect(screen.getByText("Auto-refresh off")).toBeTruthy();
+    // "Paused" is said only when the user turned polling off (copy updated in the completion pass).
+    expect(screen.getByText("Paused · auto-refresh off")).toBeTruthy();
   });
 
   it("does not offer the held filter when no positions or watchlist symbols exist", () => {

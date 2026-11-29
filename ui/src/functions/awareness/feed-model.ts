@@ -127,13 +127,65 @@ export function sentimentShare(rows: readonly NewsRow[]): SentimentShare {
 export interface EntityCount {
   key: string;
   name: string;
+  /** Rows that carry the tag. */
   count: number;
+  /** Mean sentiment score over the tagged rows that are scored, or null when none are. */
+  meanTone: number | null;
 }
 
 export interface EntitySummary {
   organisations: EntityCount[];
   people: EntityCount[];
   countries: EntityCount[];
+  tickers: EntityCount[];
+}
+
+function finiteScore(row: NewsRow): number | null {
+  const v = row.sentiment_score;
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
+/**
+ * Shared tag aggregator: counts rows per tag key and keeps the mean tone of the scored rows.
+ * Each row counts once per key. The feed summary ranks organisations, people, countries and
+ * tickers with it; any board that ranks tags across the visible rows can share it.
+ */
+export function aggregateTags(
+  rows: readonly NewsRow[],
+  tagsOf: (row: NewsRow) => { key: string; name: string }[],
+  limit = 8,
+): EntityCount[] {
+  const map = new Map<
+    string,
+    { key: string; name: string; count: number; tone: number; scored: number }
+  >();
+  for (const row of rows) {
+    const seen = new Set<string>();
+    const score = finiteScore(row);
+    for (const tag of tagsOf(row)) {
+      if (!tag.key || seen.has(tag.key)) continue;
+      seen.add(tag.key);
+      let hit = map.get(tag.key);
+      if (!hit) {
+        hit = { key: tag.key, name: tag.name || tag.key, count: 0, tone: 0, scored: 0 };
+        map.set(tag.key, hit);
+      }
+      hit.count += 1;
+      if (score !== null) {
+        hit.tone += score;
+        hit.scored += 1;
+      }
+    }
+  }
+  return Array.from(map.values())
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+    .slice(0, limit)
+    .map((h) => ({
+      key: h.key,
+      name: h.name,
+      count: h.count,
+      meanTone: h.scored > 0 ? h.tone / h.scored : null,
+    }));
 }
 
 const ORG_TYPES = new Set([
@@ -152,40 +204,34 @@ const PERSON_TYPES = new Set(["person", "people"]);
  * Entity types outside the three groups are left out rather than guessed at.
  */
 export function entitySummary(rows: readonly NewsRow[], limit = 8): EntitySummary {
-  const orgs = new Map<string, EntityCount>();
-  const people = new Map<string, EntityCount>();
-  const countries = new Map<string, EntityCount>();
-  const bump = (map: Map<string, EntityCount>, key: string, name: string) => {
-    const hit = map.get(key);
-    if (hit) hit.count += 1;
-    else map.set(key, { key, name, count: 1 });
+  const typed = (group: "org" | "person") => (row: NewsRow) =>
+    (row.entities ?? [])
+      .filter((e) => {
+        const type = (e.type ?? "").toLowerCase();
+        if (!e.id) return false;
+        return group === "org" ? ORG_TYPES.has(type) : PERSON_TYPES.has(type);
+      })
+      .map((e) => ({ key: e.id, name: e.name || e.id }));
+  return {
+    organisations: aggregateTags(rows, typed("org"), limit),
+    people: aggregateTags(rows, typed("person"), limit),
+    countries: aggregateTags(
+      rows,
+      (row) => (row.countries ?? []).map((c) => ({ key: c, name: c })),
+      limit,
+    ),
+    tickers: aggregateTags(
+      rows,
+      (row) => (row.symbols ?? []).map((s) => ({ key: s, name: s })),
+      limit,
+    ),
   };
-  for (const row of rows) {
-    const seen = new Set<string>();
-    for (const e of row.entities ?? []) {
-      if (!e.id) continue;
-      const type = (e.type ?? "").toLowerCase();
-      const tokenKey = `${type}:${e.id}`;
-      if (seen.has(tokenKey)) continue;
-      if (ORG_TYPES.has(type)) bump(orgs, e.id, e.name || e.id);
-      else if (PERSON_TYPES.has(type)) bump(people, e.id, e.name || e.id);
-      else continue;
-      seen.add(tokenKey);
-    }
-    for (const c of new Set(row.countries ?? [])) {
-      if (c) bump(countries, c, c);
-    }
-  }
-  const top = (map: Map<string, EntityCount>) =>
-    Array.from(map.values())
-      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
-      .slice(0, limit);
-  return { organisations: top(orgs), people: top(people), countries: top(countries) };
 }
 
 /** A row matches an entity filter when a country code or an entity id equals the key. */
 export function rowMatchesEntity(row: NewsRow, key: string): boolean {
   if ((row.countries ?? []).includes(key)) return true;
+  if ((row.symbols ?? []).includes(key)) return true;
   return (row.entities ?? []).some((e) => e.id === key);
 }
 

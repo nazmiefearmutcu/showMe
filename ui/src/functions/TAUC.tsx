@@ -264,9 +264,16 @@ export function TAUCPane({ code }: FunctionPaneProps) {
             value={nextDate}
             caption={
               nextRow
-                ? `${String(nextRow.security_type ?? "")} ${String(
-                    nextRow.term || nextRow.security_term || "",
-                  )}`.trim()
+                ? [
+                    `${String(nextRow.security_type ?? "")} ${String(
+                      nextRow.term || nextRow.security_term || "",
+                    )}`.trim(),
+                    action === "upcoming"
+                      ? auctionCountdown(String(nextRow.auction_date ?? ""))
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")
                 : "—"
             }
             tone="neutral"
@@ -416,6 +423,23 @@ function auctionStatus(r: TAUCRow): StatusInfo {
   const today = new Date().toISOString().slice(0, 10);
   if (d && d < today) return { label: "closed", tone: "warn" };
   return { label: "scheduled", tone: "muted" };
+}
+
+/**
+ * Days until an auction date, as copy. The feed gives a calendar date with no clock time, so
+ * the count is in whole days from today (UTC): "today", "tomorrow", "in N days". A past date
+ * or an unreadable one returns null rather than a guess.
+ */
+export function auctionCountdown(dateText: string, nowMs: number = Date.now()): string | null {
+  const day = String(dateText ?? "").slice(0, 10);
+  const t = Date.parse(`${day}T00:00:00Z`);
+  if (!Number.isFinite(t)) return null;
+  const today = Date.parse(`${new Date(nowMs).toISOString().slice(0, 10)}T00:00:00Z`);
+  const days = Math.round((t - today) / 86_400_000);
+  if (days < 0) return null;
+  if (days === 0) return "today";
+  if (days === 1) return "tomorrow";
+  return `in ${days} days`;
 }
 
 function dateKey(r: TAUCRow): number {

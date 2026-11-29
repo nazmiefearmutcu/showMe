@@ -27,11 +27,12 @@ export interface FeedSummaryProps {
   onEntity: (key: string, name: string) => void;
 }
 
-type EntityGroup = "organisations" | "people" | "countries";
+type EntityGroup = "organisations" | "people" | "countries" | "tickers";
 const GROUP_OPTIONS: readonly { value: EntityGroup; label: string }[] = [
   { value: "organisations", label: "Organisations" },
   { value: "people", label: "People" },
   { value: "countries", label: "Countries" },
+  { value: "tickers", label: "Tickers" },
 ];
 
 function signed(value: number): string {
@@ -129,7 +130,16 @@ export function FeedSummary({
                       aria-pressed={activeEntity === e.key}
                       onClick={() => onEntity(e.key, e.name)}
                     >
-                      {e.name} <span className="aw-mono">{e.count}</span>
+                      {e.name} <span className="aw-mono tabular-nums">{e.count}</span>
+                      {e.meanTone === null ? null : (
+                        <span
+                          className="aw-mono tabular-nums"
+                          title="Mean tone of the scored stories with this tag"
+                        >
+                          {" "}
+                          {signed(e.meanTone)}
+                        </span>
+                      )}
                     </button>
                   </li>
                 ))}

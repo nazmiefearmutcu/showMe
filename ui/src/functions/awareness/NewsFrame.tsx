@@ -7,6 +7,7 @@ import { StoryList, type OpenRequest } from "./StoryList";
 import { newsMeta, type NewsPayload, type NewsRow } from "./news-types";
 import { uniqueCount } from "./format";
 import type { PaneStateKind } from "@/design-system/PaneState";
+import type { Bookmarks } from "./bookmarks";
 
 export interface NewsFrameProps {
   code: string;
@@ -35,6 +36,8 @@ export interface NewsFrameProps {
   footerExtra?: ReactNode;
   /** Open the drawer for one story (the banner's Open story). */
   openRequest?: OpenRequest | null;
+  /** Reading-list state for the Bookmark control on each row. */
+  bookmarks?: Bookmarks;
 }
 
 /**
@@ -61,6 +64,7 @@ export function NewsFrame({
   onShowLow,
   footerExtra,
   openRequest,
+  bookmarks,
 }: NewsFrameProps) {
   const payload = data?.data;
   const status = payload?.status ?? data?.status;
@@ -133,6 +137,7 @@ export function NewsFrame({
           renderLeading={renderLeading}
           ariaLabel={ariaLabel}
           openRequest={openRequest}
+          bookmarks={bookmarks}
         />
       </PaneState>
       {hasRows ? (

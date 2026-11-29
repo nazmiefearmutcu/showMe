@@ -4,6 +4,7 @@ import { usePersistentOption } from "../function-control-state";
 import { StoryDrawer } from "./StoryDrawer";
 import { StoryRow, openArticle, safeArticleUrl, type ReadingDirection } from "./StoryRow";
 import { cleanTickers } from "./ticker-actions-model";
+import type { Bookmarks } from "./bookmarks";
 import type { NewsRow } from "./news-types";
 
 const DIRECTION_OPTIONS = ["auto", "ltr", "rtl"] as const;
@@ -32,11 +33,14 @@ export interface StoryListProps {
   ariaLabel: string;
   /** Open the drawer for this story when it is in the rows (handled once per nonce). */
   openRequest?: OpenRequest | null;
+  /** Reading-list state; enables the Bookmark control on rows and the b key. */
+  bookmarks?: Bookmarks;
 }
 
 /**
  * Story-first flat list. Keyboard: j/k move row focus, o opens the focused row's article,
- * Enter (on a focused row) opens the story drawer, Esc closes the drawer.
+ * b bookmarks the focused row (when the reading list is on), Enter (on a focused row) opens
+ * the story drawer, Esc closes the drawer.
  *
  * Row focus is looked up inside this list only, so j/k never move into another pane on
  * the same board. The open drawer is tracked by the row's id, so a refresh that reorders
@@ -51,6 +55,7 @@ export function StoryList({
   renderLeading,
   ariaLabel,
   openRequest,
+  bookmarks,
 }: StoryListProps) {
   const listRef = useRef<HTMLDivElement | null>(null);
   const [drawerId, setDrawerId] = useState<string | null>(null);
@@ -63,7 +68,7 @@ export function StoryList({
   // The ticker filter applies to the displayed rows; keyboard and drawer navigation
   // work on what is shown.
   const visibleRows = tickerFilter
-    ? rows.filter((r) => cleanTickers(r.symbols).includes(tickerFilter))
+    ? rows.filter((r) => cleanTickers(r.symbols ?? []).includes(tickerFilter))
     : rows;
   const drawerIndex =
     drawerId === null ? -1 : visibleRows.findIndex((r) => r.id === drawerId);
@@ -97,6 +102,13 @@ export function StoryList({
     } else if (e.key === "o") {
       const row = visibleRows[current];
       openArticle(safeArticleUrl(row?.url) ?? safeArticleUrl(row?.link));
+    } else if (e.key === "b" && bookmarks) {
+      // Wait for the reading list to load: toggling before that would add a duplicate of a saved story.
+      const row = visibleRows[current];
+      if (row && bookmarks.loaded) {
+        e.preventDefault();
+        void bookmarks.toggle(row);
+      }
     }
   };
 
@@ -146,6 +158,7 @@ export function StoryList({
             onFilterSymbol={setTickerFilter}
             leading={renderLeading?.(row)}
             onOpenDrawer={() => setDrawerId(row.id)}
+            bookmarks={bookmarks}
           />
         ))}
         {drawerOpen ? (
@@ -155,6 +168,7 @@ export function StoryList({
             symbol={symbol}
             nowMs={nowMs}
             hasPrev={drawerIndex > 0}
+            bookmarks={bookmarks}
             hasNext={drawerIndex < visibleRows.length - 1}
             onPrev={() => setDrawerId(visibleRows[Math.max(0, drawerIndex - 1)].id)}
             onNext={() =>

@@ -1,8 +1,10 @@
 import { useState, type ReactNode } from "react";
+import { copyTextToClipboard } from "@/design-system/clipboard";
 import { relativeTimeLabel } from "@/lib/time";
 import { useFunction } from "@/lib/useFunction";
 import { useWorkspace } from "@/lib/workspace";
 import { EntityChip } from "./EntityChip";
+import { articleMarkdown, markdownFilename, saveTextFile } from "./article-actions";
 import { ImportanceMeter } from "./ImportanceMeter";
 import { PriorityChip } from "./PriorityChip";
 import { QualityPill } from "./QualityPill";
@@ -11,7 +13,7 @@ import { TickerActionMenu } from "./TickerActionMenu";
 import { TierBadge } from "./TierBadge";
 import { cleanTickers } from "./ticker-actions-model";
 import { VelocityChip } from "./VelocityChip";
-import { useBookmarks } from "./bookmarks";
+import { useBookmarks, type Bookmarks } from "./bookmarks";
 import { hhmmUtc } from "./format";
 import type { NewsPayload, NewsRow, StoryItem } from "./news-types";
 
@@ -43,6 +45,8 @@ export interface StoryRowProps {
   direction?: ReadingDirection;
   /** Filter the host list to one ticker. Omit when the host cannot filter. */
   onFilterSymbol?: (symbol: string) => void;
+  /** Reading-list state; when given, the row shows the Bookmark control. */
+  bookmarks?: Bookmarks;
 }
 
 export type ReadingDirection = "auto" | "ltr" | "rtl";
@@ -79,6 +83,7 @@ export function StoryRow({
   index,
   direction = "auto",
   onFilterSymbol,
+  bookmarks: sharedBookmarks,
 }: StoryRowProps) {
   const [expanded, setExpanded] = useState(false);
   const setFocusedTarget = useWorkspace((s) => s.setFocusedTarget);
@@ -90,7 +95,9 @@ export function StoryRow({
   const showBadge = row.content_type && CONTENT_BADGES.has(row.content_type);
   const showLang = row.language && row.language !== "en";
   const sentimentModel = row.sentiment_model ?? null;
-  const bookmarks = useBookmarks();
+  // One reading list per feed when the host passes it, otherwise this row's own.
+  const ownBookmarks = useBookmarks();
+  const bookmarks = sharedBookmarks ?? ownBookmarks;
   const saved = bookmarks.isSaved(row);
 
   // The detail call is keyed by the row id (the lead item): awareness answers /news/{id}
@@ -162,7 +169,7 @@ export function StoryRow({
           reasons={row.quality_reasons}
         />
         <TickerActionMenu
-          symbols={cleanTickers([...row.symbols])}
+          symbols={cleanTickers([...(row.symbols ?? [])])}
           articleUrl={url}
           onFilterSymbol={onFilterSymbol}
           storyLabel={row.title}
@@ -177,6 +184,24 @@ export function StoryRow({
           onClick={() => void bookmarks.toggle(row)}
         >
           {saved ? "\u2605" : "\u2606"}
+        </button>
+        <button
+          type="button"
+          className="aw-row__open"
+          aria-label="Copy headline"
+          title="Copy headline"
+          onClick={() => copyTextToClipboard(row.title)}
+        >
+          {"\u2398"}
+        </button>
+        <button
+          type="button"
+          className="aw-row__open"
+          aria-label="Save as Markdown"
+          title="Save as Markdown"
+          onClick={() => saveTextFile(markdownFilename(row), articleMarkdown(row))}
+        >
+          {"\u2193"}
         </button>
         <button
           type="button"
