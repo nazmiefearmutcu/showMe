@@ -133,3 +133,51 @@ def test_offline_ok_responses_declare_data_mode() -> None:
     stale = sorted(code for code in ALLOWLIST if code in report["functions"]
                    and report["functions"][code].get("data_mode") is not None)
     assert not stale, f"allowlist entries that now declare a mode (remove them): {stale}"
+
+
+@pytest.mark.parametrize("status", ["reference", "computed", "found", "stale", "warming", "ready", "saved"])
+def test_non_failure_statuses_are_not_stamped_as_failures(status: str) -> None:
+    # Review fix (modesweep): "reference" was once read as a failure and stamped
+    # UNAVAILABLE on valid reference screens. Success-like statuses must pass through.
+    assert dm.failure_mode_for(status) is None
+    res = dm.apply_data_mode(_result({"status": status}), None)
+    assert "data_mode" not in res.metadata
+
+
+def test_reference_screen_status_keeps_no_failure_mode_with_declared_default() -> None:
+    res = dm.apply_data_mode(_result({"status": "reference"}), "reference")
+    assert res.metadata["data_mode"] == "reference"
+    assert res.metadata["live"] is False
+
+
+def test_stamped_mode_forces_live_false_even_if_handler_set_live_true() -> None:
+    # Review fix: setdefault("live", False) left a handler's live=True in place
+    # next to a stamped failure mode.
+    res = dm.apply_data_mode(_result({"status": "input_error"}, {"live": True}), "modeled")
+    assert res.metadata["data_mode"] == "unavailable"
+    assert res.metadata["live"] is False
+
+
+def test_modeled_default_is_partial_live_when_a_live_feed_was_consumed() -> None:
+    # Review fix: DCFS (yfinance dividend) and GREEKS (yfinance history, FRED rate)
+    # were labelled MODELED with no trace of the live inputs.
+    result = _result({"status": "ok"})
+    result.sources = ["black_scholes_model", "yfinance", "fred"]
+    res = dm.apply_data_mode(result, "modeled")
+    assert res.metadata["data_mode"] == "partial_live"
+    assert res.metadata["live"] is False
+
+
+def test_modeled_default_stays_modeled_without_live_inputs() -> None:
+    result = _result({"status": "ok"})
+    result.sources = ["black_scholes_model"]
+    assert dm.apply_data_mode(result, "modeled").metadata["data_mode"] == "modeled"
+
+
+def test_timeout_fallback_for_a_calculator_is_unavailable_not_provider_down() -> None:
+    # Review fix: a timed-out DCFS/ALRT/CDE is not a provider outage.
+    from showme import server
+
+    payload = server.fallback_function_payload("DCFS", {}, "function timed out after 8s", "TimeoutError")
+    assert payload["metadata"]["data_mode"] == "unavailable"
+    assert payload["metadata"]["live"] is False

@@ -2118,6 +2118,19 @@ def _payload_empty(value: Any) -> bool:
     return False
 
 
+def _fallback_data_mode(code: str) -> str:
+    """Failure mode for a fallback envelope: provider_unavailable for live feeds only."""
+    try:
+        from showme.engine.core.base_function import FunctionRegistry
+
+        handler = FunctionRegistry.get(str(code or "").upper())
+    except Exception:  # noqa: BLE001 - a broken registry must not break the envelope
+        handler = None
+    if handler is not None and getattr(handler, "DATA_MODE", None):
+        return "unavailable"
+    return "provider_unavailable"
+
+
 def fallback_function_payload(
     code: str,
     params: dict[str, Any],
@@ -2147,8 +2160,10 @@ def fallback_function_payload(
             "fallback": True,
             "degraded": True,
             # modesweep: a timed-out or crashed call never reaches the handler's
-            # own result, so the honest failure mode is stamped here.
-            "data_mode": "provider_unavailable",
+            # own result, so the honest failure mode is stamped here. Only a live
+            # feed can be "provider down"; a calculator or local store that timed
+            # out is "unavailable" (its failure is not a provider's).
+            "data_mode": _fallback_data_mode(code),
             "live": False,
             "exception_type_original": exception_type,
             "provider_errors": [reason] if reason else [],

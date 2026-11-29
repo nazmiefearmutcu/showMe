@@ -157,6 +157,7 @@ class FSRCFunction(BaseFunction):
         )
         warnings: list[str] = []
         sources = ["showme_fund_reference_universe"]
+        quoted = False
         if live and self.deps.yfinance:
             symbols = [str(row["symbol"]) for row in rows]
             # One batched Yahoo call covers the whole fund universe; the
@@ -177,12 +178,15 @@ class FSRCFunction(BaseFunction):
             if quotes:
                 rows = _merge_quote_rows(rows, quotes)
                 sources = ["yfinance", "showme_fund_reference_universe"]
+                quoted = True
             else:
                 warnings = [*warnings, "quote provider returned no usable rows"]
         # FSRC#1: AUM and YTD are not served. Every row says so explicitly, and
         # the payload warns, so no reader mistakes a missing value for a zero.
         rows = _label_fund_reference_rows(rows)
         warnings = [*warnings, _FUND_UNSERVED_WARNING]
+        # modesweep: the curated universe is reference data; a live mode only
+        # when a live quote was merged onto the rows.
         return _screen_result(
             self.code,
             rows,
@@ -191,6 +195,7 @@ class FSRCFunction(BaseFunction):
             sources=sources,
             field_dictionary=_FUND_FIELDS,
             warnings=warnings,
+            metadata_extra={"data_mode": "live_yfinance" if quoted else "reference", "live": quoted},
         )
 
 
