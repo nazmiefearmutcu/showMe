@@ -29,6 +29,8 @@ export interface FeedChromeInput {
   available: boolean;
   /** Number of rows the last request asked for (for the load-more line). */
   limit: number;
+  /** A larger page is loading; the rows on screen are the previous page. */
+  loadingMore?: boolean;
   /** Opens the drawer for the banner's lead story. */
   onOpenStory?: (row: NewsRow) => void;
 }
@@ -63,7 +65,17 @@ function heldNote(
 }
 
 export function useFeedChrome(input: FeedChromeInput): FeedChrome {
-  const { rawRows, data, feed, resetKey, windowLabel, available, limit, onOpenStory } = input;
+  const {
+    rawRows,
+    data,
+    feed,
+    resetKey,
+    windowLabel,
+    available,
+    limit,
+    loadingMore = false,
+    onOpenStory,
+  } = input;
   const view = useMemo(
     () =>
       buildFeedView(rawRows, {
@@ -128,7 +140,13 @@ export function useFeedChrome(input: FeedChromeInput): FeedChrome {
   );
 
   const footer = (
-    <FeedLoadMore loaded={rawRows.length} limit={limit} onMore={feed.loadMore} />
+    <FeedLoadMore
+      loaded={rawRows.length}
+      total={data?.data?.total ?? null}
+      limit={limit}
+      onMore={feed.loadMore}
+      loading={loadingMore}
+    />
   );
 
   const shown = view.rows.length;

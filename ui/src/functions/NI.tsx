@@ -20,6 +20,7 @@ import { SignalList } from "./awareness/SignalList";
 import type { OpenRequest } from "./awareness/StoryList";
 import { TickerStrip, useCriticalTicker } from "./awareness/TickerStrip";
 import { useFeedRefresh, useFeedState } from "./awareness/useFeedState";
+import { useProgressivePage } from "./awareness/useProgressivePage";
 import type { Bookmarks } from "./awareness/bookmarks";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
@@ -82,7 +83,16 @@ function NIBody({ code }: { code: string }) {
   );
   // Ticker first: its request must not displace the pane request in the render order.
   const ticker = useCriticalTicker();
-  const { state, data, error, refetch } = useFunction<NewsPayload>({ code, params });
+  const live = useFunction<NewsPayload>({ code, params });
+  const { refetch } = live;
+  // Load more keeps the rows on screen while the larger page loads (no skeleton, scroll kept).
+  const { state, data, error, loadingMore } = useProgressivePage<NewsPayload>({
+    state: live.state,
+    data: live.data,
+    error: live.error,
+    resetKey,
+    limit: feed.limit,
+  });
   useFeedRefresh(refetch, feed.refreshPeriodMs);
   const rows: NewsRow[] = useMemo(() => data?.data?.rows ?? [], [data]);
   const status = data?.data?.status ?? data?.status;
@@ -96,6 +106,7 @@ function NIBody({ code }: { code: string }) {
     windowLabel,
     available,
     limit: feed.limit,
+    loadingMore,
     onOpenStory: openStory,
   });
   const signals = data?.data?.signals ?? [];

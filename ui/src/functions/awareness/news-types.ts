@@ -122,6 +122,11 @@ export interface NewsPayload {
   rows?: NewsRow[];
   count?: number;
   next_cursor?: string | null;
+  /**
+   * Total stories matching the query, only when the provider reports one. The awareness feed
+   * reports next_cursor alone today, so the footer shows the loaded count without a total.
+   */
+  total?: number | null;
   filters?: Record<string, unknown>;
   hidden_note?: string | null;
   relax?: { min_quality?: string } | null;

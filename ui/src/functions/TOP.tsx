@@ -23,6 +23,7 @@ import { SignalList } from "./awareness/SignalList";
 import type { OpenRequest } from "./awareness/StoryList";
 import { TickerStrip, useCriticalTicker } from "./awareness/TickerStrip";
 import { useFeedRefresh, useFeedState } from "./awareness/useFeedState";
+import { useProgressivePage } from "./awareness/useProgressivePage";
 import { LoadStatePill, SegmentedControl, FunctionControlGroup } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
@@ -95,7 +96,16 @@ export function TOPPane({ code }: FunctionPaneProps) {
 
   // Ticker first: its request must not displace the pane request in the render order.
   const ticker = useCriticalTicker();
-  const { state, data, error, refetch } = useFunction<NewsPayload>({ code, params });
+  const live = useFunction<NewsPayload>({ code, params });
+  const { refetch } = live;
+  // Load more keeps the rows on screen while the larger page loads (no skeleton, scroll kept).
+  const { state, data, error, loadingMore } = useProgressivePage<NewsPayload>({
+    state: live.state,
+    data: live.data,
+    error: live.error,
+    resetKey,
+    limit: feed.limit,
+  });
 
   // Auto-refresh at the chosen interval while visible. The tick never enters params.
   useFeedRefresh(refetch, feed.refreshPeriodMs);
@@ -118,6 +128,7 @@ export function TOPPane({ code }: FunctionPaneProps) {
     windowLabel: `${hours}h`,
     available,
     limit: feed.limit,
+    loadingMore,
     onOpenStory: openStory,
   });
   const signals = data?.data?.signals ?? [];

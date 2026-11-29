@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { FeedLoadMore } from "./FeedControls";
+import { FeedLoadMore, loadedCountLabel } from "./FeedControls";
 
 type Callback = (entries: Array<{ isIntersecting: boolean }>) => void;
 
@@ -74,5 +74,42 @@ describe("FeedLoadMore near-bottom trigger", () => {
     vi.stubGlobal("IntersectionObserver", undefined);
     render(<FeedLoadMore loaded={50} limit={50} onMore={() => undefined} />);
     expect(screen.getByRole("button", { name: "Load 50 more" })).toBeTruthy();
+  });
+});
+
+describe("FeedLoadMore while a larger page loads", () => {
+  it("keeps the old count visible, says more is loading, and offers no second trigger", () => {
+    const onMore = vi.fn();
+    render(<FeedLoadMore loaded={50} limit={100} onMore={onMore} loading />);
+    expect(screen.getByRole("status").textContent).toContain("Showing 50. Loading more");
+    expect(screen.queryByRole("button", { name: /more/ })).toBeNull();
+    expect(observed).toHaveLength(0);
+    expect(onMore).not.toHaveBeenCalled();
+  });
+
+  it("does not claim the window is complete while the next page is in flight", () => {
+    render(<FeedLoadMore loaded={50} limit={100} onMore={() => undefined} loading />);
+    expect(screen.queryByText(/All 50 stories/)).toBeNull();
+    expect(screen.queryByText(/row maximum/)).toBeNull();
+  });
+});
+
+describe("FeedLoadMore loaded count", () => {
+  it("shows loaded of total when the provider reports a total larger than the loaded rows", () => {
+    render(<FeedLoadMore loaded={50} limit={50} total={340} onMore={() => undefined} />);
+    expect(screen.getByText(/Showing 50 of 340\./)).toBeTruthy();
+  });
+
+  it("shows only the loaded count when no total is reported", () => {
+    render(<FeedLoadMore loaded={50} limit={50} total={null} onMore={() => undefined} />);
+    expect(screen.getByText(/Showing 50\./)).toBeTruthy();
+    expect(screen.queryByText(/ of /)).toBeNull();
+  });
+
+  it("never shows a total that is not larger than the loaded rows", () => {
+    expect(loadedCountLabel(50, 50)).toBe("50");
+    expect(loadedCountLabel(50, 10)).toBe("50");
+    expect(loadedCountLabel(50, Number.NaN)).toBe("50");
+    expect(loadedCountLabel(50, 340)).toBe("50 of 340");
   });
 });

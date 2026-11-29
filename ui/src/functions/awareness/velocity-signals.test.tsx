@@ -1,9 +1,22 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FeedBanner } from "./FeedBanner";
+import { sortRows } from "./feed-model";
+import { StoryRow } from "./StoryRow";
 import { SignalList } from "./SignalList";
 import { VelocityChip } from "./VelocityChip";
-import type { NewsRow, NewsSignal, SignalsMeta } from "./news-types";
+import type { NewsPayload, NewsRow, NewsSignal, SignalsMeta } from "./news-types";
+import type { UseFunctionResult } from "@/lib/useFunction";
+
+// Story detail for the StoryRow expander: each test sets what the detail call returns.
+const detail = vi.hoisted(() => ({
+  current: { state: "idle", refetch: () => undefined } as unknown,
+}));
+vi.mock("@/lib/useFunction", () => ({ useFunction: () => detail.current }));
+vi.mock("@/lib/workspace", () => ({
+  useWorkspace: (selector: (s: { setFocusedTarget: () => void }) => unknown) =>
+    selector({ setFocusedTarget: () => undefined }),
+}));
 
 vi.mock("@/lib/sidecar", () => ({
   sidecarFetch: vi.fn(() => Promise.resolve({ items: [], count: 0 })),
@@ -188,5 +201,113 @@ describe("FeedBanner open", () => {
       />,
     );
     expect(screen.getByRole("status").textContent).toContain("No critical stories");
+  });
+});
+
+describe("importance sort: velocity tie-break", () => {
+  const at = (id: string, velocity: NewsRow["velocity"], over: Partial<NewsRow> = {}) =>
+    row(id, { importance: 70, velocity, ...over });
+  const rising = { trend: "rising" as const, recent: 5, prior: 1, window_min: 60 };
+  const falling = { trend: "falling" as const, recent: 1, prior: 3, window_min: 60 };
+  const stable = { trend: "stable" as const, recent: 2, prior: 2, window_min: 60 };
+
+  it("orders equal importance by net velocity, rising first", () => {
+    const rows = [at("fall", falling), at("rise", rising), at("flat", stable)];
+    expect(sortRows(rows, "importance").map((r) => r.id)).toEqual(["rise", "flat", "fall"]);
+  });
+
+  it("puts a story with unknown velocity last, never as a zero", () => {
+    const rows = [at("unknown", null), at("flat", stable), at("fall", falling)];
+    expect(sortRows(rows, "importance").map((r) => r.id)).toEqual(["flat", "fall", "unknown"]);
+  });
+
+  it("keeps importance ahead of velocity", () => {
+    const rows = [at("hot-but-minor", rising, { importance: 60 }), at("major", falling, { importance: 90 })];
+    expect(sortRows(rows, "importance").map((r) => r.id)).toEqual(["major", "hot-but-minor"]);
+  });
+
+  it("keeps the backend order for rows that tie on importance and velocity", () => {
+    const rows = [at("first", stable), at("second", stable), at("third", null)];
+    expect(sortRows(rows, "importance").map((r) => r.id)).toEqual(["first", "second", "third"]);
+  });
+
+  it("does not change the newest sort", () => {
+    const older = at("older", rising, { published_at: "2026-11-29T08:00:00Z" });
+    const newer = at("newer", falling, { published_at: "2026-11-29T09:00:00Z" });
+    expect(sortRows([older, newer], "newest").map((r) => r.id)).toEqual(["newer", "older"]);
+  });
+});
+
+describe("StoryRow other-source preview", () => {
+  const items = ["one", "two", "three", "four"].map((id) => ({
+    id: `item-${id}`,
+    title: `Alt headline ${id}`,
+    publisher_name: `Pub ${id}`,
+    publisher_tier: 2,
+    url: `https://news.example/${id}`,
+    published_at: "2026-11-29T10:05:00Z",
+    quality_label: "standard" as const,
+  }));
+
+  function storyRow(): NewsRow {
+    return row("lead", {
+      story_id: "story-lead",
+      story_size: 5,
+      title: "Lead headline",
+    });
+  }
+
+  function setDetail(state: UseFunctionResult<NewsPayload>["state"]) {
+    detail.current = {
+      state,
+      refetch: () => undefined,
+      data: state === "ok" ? { data: { status: "ok", rows: [], story: { id: "story-lead", items } } } : undefined,
+    };
+  }
+
+  afterEach(() => {
+    detail.current = { state: "idle", refetch: () => undefined };
+  });
+
+  it("shows the first two other-source titles and a show-all control", () => {
+    setDetail("ok");
+    render(<StoryRow row={storyRow()} code="TOP" />);
+    fireEvent.click(screen.getByRole("button", { name: "+4 sources ▾" }));
+    expect(screen.getByText("Alt headline one")).toBeTruthy();
+    expect(screen.getByText("Alt headline two")).toBeTruthy();
+    expect(screen.queryByText("Alt headline three")).toBeNull();
+    expect(screen.getByRole("button", { name: "Show all 4 sources" })).toBeTruthy();
+  });
+
+  it("reveals the full list on show-all and collapses back to two titles", () => {
+    setDetail("ok");
+    render(<StoryRow row={storyRow()} code="TOP" />);
+    fireEvent.click(screen.getByRole("button", { name: "+4 sources ▾" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show all 4 sources" }));
+    expect(screen.getByText("Alt headline four")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show fewer sources" }));
+    expect(screen.queryByText("Alt headline three")).toBeNull();
+  });
+
+  it("resets to the preview when the expander is closed and reopened", () => {
+    setDetail("ok");
+    render(<StoryRow row={storyRow()} code="TOP" />);
+    fireEvent.click(screen.getByRole("button", { name: "+4 sources ▾" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show all 4 sources" }));
+    fireEvent.click(screen.getByRole("button", { name: "+4 sources ▴" }));
+    fireEvent.click(screen.getByRole("button", { name: "+4 sources ▾" }));
+    expect(screen.queryByText("Alt headline three")).toBeNull();
+  });
+
+  it("shows no show-all control when there are only two other sources", () => {
+    detail.current = {
+      state: "ok",
+      refetch: () => undefined,
+      data: { data: { status: "ok", rows: [], story: { id: "story-lead", items: items.slice(0, 2) } } },
+    };
+    render(<StoryRow row={storyRow()} code="TOP" />);
+    fireEvent.click(screen.getByRole("button", { name: "+4 sources ▾" }));
+    expect(screen.queryByRole("button", { name: /Show (all|fewer) sources/ })).toBeNull();
+    expect(screen.getByText("Alt headline two")).toBeTruthy();
   });
 });
