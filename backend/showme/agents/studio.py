@@ -33,6 +33,11 @@ MAX_FUNCTIONS = 12
 MAX_MEMORY_ENTRIES = 500
 MAX_MEMORY_TEXT_CHARS = 500
 MAX_RUNS_KEPT = 200
+MAX_WORKFLOWS = 100
+MAX_WORKFLOW_CHARS = 2_000
+# Placeholders a workflow template may use. Filled per holding from the portfolio.
+WORKFLOW_PLACEHOLDERS = ("TICKER", "WEIGHT", "PORTFOLIO")
+_PLACEHOLDER_RE = re.compile(r"\{([A-Z][A-Z0-9_]{1,19})\}")
 MIN_SCHEDULE_MINUTES = 5
 MAX_SCHEDULE_MINUTES = 7 * 24 * 60
 MEMORY_TYPES = ("preference", "fact", "note")
@@ -191,6 +196,56 @@ def _stem(word: str) -> str:
     return word[:-1] if len(word) > 4 and word.endswith("s") and not word.endswith("ss") else word
 
 
+def template_placeholders(text: str) -> list[str]:
+    """Placeholder names written as ``{NAME}`` in ``text``, in first-use order."""
+    seen: list[str] = []
+    for match in _PLACEHOLDER_RE.finditer(text or ""):
+        if match.group(1) not in seen:
+            seen.append(match.group(1))
+    return seen
+
+
+def fill_template(text: str, values: dict[str, str | None]) -> tuple[str, list[str]]:
+    """Replace known placeholders with their values.
+
+    Returns the filled text and the placeholder names that stayed unfilled
+    (unknown name, or no value for it). Unfilled placeholders stay in the text
+    so the caller can refuse the run instead of sending a half-written query.
+    """
+    unfilled: list[str] = []
+
+    def replace(match: re.Match[str]) -> str:
+        name = match.group(1)
+        value = values.get(name)
+        if name not in WORKFLOW_PLACEHOLDERS or value is None or str(value) == "":
+            if name not in unfilled:
+                unfilled.append(name)
+            return match.group(0)
+        return str(value)
+
+    return _PLACEHOLDER_RE.sub(replace, text or ""), unfilled
+
+
+def validate_workflow(payload: Any) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise StudioError("workflow must be a JSON object")
+    name = str(payload.get("name") or "").strip()
+    if not name:
+        raise StudioError("workflow name is required")
+    if len(name) > MAX_NAME_CHARS:
+        raise StudioError(f"workflow name must be at most {MAX_NAME_CHARS} characters")
+    text = str(payload.get("text") or "").strip()
+    if not text:
+        raise StudioError("workflow text is required")
+    if len(text) > MAX_WORKFLOW_CHARS:
+        raise StudioError(f"workflow text must be at most {MAX_WORKFLOW_CHARS} characters")
+    unknown = [p for p in template_placeholders(text) if p not in WORKFLOW_PLACEHOLDERS]
+    if unknown:
+        allowed = ", ".join("{" + p + "}" for p in WORKFLOW_PLACEHOLDERS)
+        raise StudioError(f"unknown placeholder {{{unknown[0]}}}: use {allowed}")
+    return {"name": name, "text": text}
+
+
 def _tokens(text: str) -> set[str]:
     return {_stem(word) for word in _WORD_RE.findall(text.lower())}
 
@@ -268,7 +323,7 @@ class StudioStore:
 
     # -- persistence -------------------------------------------------------
     def _load(self) -> dict[str, Any]:
-        empty: dict[str, Any] = {"agents": {}, "memory": [], "schedules": [], "runs": [], "teams": {}}
+        empty: dict[str, Any] = {"agents": {}, "memory": [], "schedules": [], "runs": [], "teams": {}, "workflows": []}
         if not self._path.exists():
             return empty
         try:
@@ -567,6 +622,51 @@ class StudioStore:
             self._save(data)
         return count
 
+    # -- workflows ---------------------------------------------------------
+    def list_workflows(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = list(self._load()["workflows"])
+        return sorted(rows, key=lambda r: r.get("updated_at", ""), reverse=True)
+
+    def get_workflow(self, workflow_id: str) -> dict[str, Any]:
+        _check_id(workflow_id)
+        with self._lock:
+            for row in self._load()["workflows"]:
+                if row["id"] == workflow_id:
+                    return row
+        raise NotFound(workflow_id)
+
+    def save_workflow(self, payload: Any, workflow_id: str | None = None) -> dict[str, Any]:
+        clean = validate_workflow(payload)
+        with self._lock:
+            data = self._load()
+            rows: list[dict[str, Any]] = data["workflows"]
+            stamp = now_iso()
+            if workflow_id is None:
+                if len(rows) >= MAX_WORKFLOWS:
+                    raise StudioError(f"workflow library is full ({MAX_WORKFLOWS} workflows)")
+                row = {"id": _new_id(), **clean, "created_at": stamp, "updated_at": stamp}
+                rows.append(row)
+            else:
+                _check_id(workflow_id)
+                row = next((r for r in rows if r["id"] == workflow_id), None)
+                if row is None:
+                    raise NotFound(workflow_id)
+                row.update(clean)
+                row["updated_at"] = stamp
+            self._save(data)
+        return row
+
+    def delete_workflow(self, workflow_id: str) -> None:
+        _check_id(workflow_id)
+        with self._lock:
+            data = self._load()
+            before = len(data["workflows"])
+            data["workflows"] = [w for w in data["workflows"] if w["id"] != workflow_id]
+            if len(data["workflows"]) == before:
+                raise NotFound(workflow_id)
+            self._save(data)
+
     # -- schedules ---------------------------------------------------------
     def list_schedules(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -590,6 +690,28 @@ class StudioStore:
         """Enabled entries a run may use: the ``limit`` most relevant to ``query``."""
         enabled = [m for m in self.list_memory() if m.get("enabled")]
         return rank_memory(enabled, query)[:limit]
+
+    def set_schedule_conversation(self, schedule_id: str, conversation_id: str | None) -> None:
+        """Remember the saved conversation that holds this schedule's run history."""
+        with self._lock:
+            data = self._load()
+            for row in data["schedules"]:
+                if row["id"] == schedule_id:
+                    row["conversation_id"] = conversation_id
+                    self._save(data)
+                    return
+        raise NotFound(schedule_id)
+
+    def set_schedule_notify(self, schedule_id: str, notify: bool) -> dict[str, Any]:
+        _check_id(schedule_id)
+        with self._lock:
+            data = self._load()
+            for row in data["schedules"]:
+                if row["id"] == schedule_id:
+                    row["notify_on_done"] = bool(notify)
+                    self._save(data)
+                    return row
+        raise NotFound(schedule_id)
 
     def save_schedule(self, payload: Any) -> dict[str, Any]:
         if not isinstance(payload, dict):
@@ -627,6 +749,8 @@ class StudioStore:
                 "cron": cron_expr,
                 "interval_minutes": minutes,
                 "enabled": bool(payload.get("enabled", True)),
+                "notify_on_done": bool(payload.get("notify_on_done", False)),
+                "conversation_id": None,
                 "created_at": now_iso(),
                 "last_run_at": None,
                 "run_count": 0,

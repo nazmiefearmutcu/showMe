@@ -10,6 +10,7 @@
  */
 import { sidecarFetch } from "./sidecar";
 import type { AskTraceCall } from "./ask-stream";
+import type { AskStoredMessage } from "./ask";
 
 export type PlanStepStatus = "idle" | "running" | "done" | "error" | "blocked" | "skipped";
 
@@ -323,3 +324,159 @@ export async function runPlanSteps(
   }
   return current;
 }
+
+/** One finished run of a plan: when it started, the wall-clock total and each step's outcome. */
+export interface PlanRunStep {
+  code: string;
+  status: PlanStepStatus;
+  elapsed_ms: number | null;
+  rows: number | null;
+}
+
+export interface PlanRun {
+  ran_at: string;
+  elapsed_ms: number | null;
+  steps: PlanRunStep[];
+}
+
+/** Keeps the run history bounded, the same way the backend stores it. */
+export const MAX_PLAN_RUNS = 20;
+
+/** Builds the history record for a run that just finished. Gaps stay null. */
+export function planRunFromSteps(
+  steps: readonly PlanStep[],
+  ranAt: string,
+  elapsedMs: number | null,
+): PlanRun {
+  return {
+    ran_at: ranAt,
+    elapsed_ms: elapsedMs,
+    steps: steps
+      .filter((s) => s.enabled || s.status !== "idle")
+      .map((s) => ({
+        code: s.code,
+        status: s.status,
+        elapsed_ms: s.elapsed_ms,
+        rows: s.rows,
+      })),
+  };
+}
+
+export function appendPlanRun(runs: readonly PlanRun[], run: PlanRun): PlanRun[] {
+  return [...runs, run].slice(-MAX_PLAN_RUNS);
+}
+
+const STEP_STATUSES: ReadonlySet<string> = new Set([
+  "idle",
+  "done",
+  "error",
+  "blocked",
+  "skipped",
+]);
+
+function finiteOrNull(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Reads plan steps saved by the backend (`meta.ask_plan.steps`). A stored
+ * "running" status can only come from a run that never finished, so it is
+ * shown as not run. Malformed rows are dropped rather than trusted.
+ */
+export function planStepsFromStored(raw: unknown): PlanStep[] {
+  if (!Array.isArray(raw)) return [];
+  const steps: PlanStep[] = [];
+  raw.forEach((item, index) => {
+    if (!isRecord(item) || typeof item.code !== "string" || !item.code.trim()) return;
+    const code = item.code.trim().toUpperCase();
+    const status = typeof item.status === "string" && STEP_STATUSES.has(item.status)
+      ? (item.status as PlanStepStatus)
+      : "idle";
+    const blocked = isBlockedPlanCode(code);
+    steps.push({
+      id: typeof item.id === "string" && item.id ? item.id : `stored-${index}-${code}`,
+      code,
+      params: isRecord(item.params) ? item.params : {},
+      enabled: blocked ? false : item.enabled !== false,
+      status: blocked ? "blocked" : status,
+      elapsed_ms: finiteOrNull(item.elapsed_ms),
+      rows: finiteOrNull(item.rows),
+      error: blocked
+        ? "Blocked in Ask: destructive or account-changing function"
+        : typeof item.error === "string"
+          ? item.error
+          : null,
+    });
+  });
+  return steps;
+}
+
+/** Reads the saved run history (`meta.ask_plan.runs`), dropping malformed entries. */
+export function planRunsFromStored(raw: unknown): PlanRun[] {
+  if (!Array.isArray(raw)) return [];
+  const runs: PlanRun[] = [];
+  for (const item of raw) {
+    if (!isRecord(item)) continue;
+    const steps: PlanRunStep[] = [];
+    if (Array.isArray(item.steps)) {
+      for (const st of item.steps) {
+        if (!isRecord(st) || typeof st.code !== "string") continue;
+        const status = typeof st.status === "string" && (STEP_STATUSES.has(st.status) || st.status === "running" || st.status === "blocked")
+          ? (st.status as PlanStepStatus)
+          : "idle";
+        steps.push({
+          code: st.code,
+          status: status === "running" ? "idle" : status,
+          elapsed_ms: finiteOrNull(st.elapsed_ms),
+          rows: finiteOrNull(st.rows),
+        });
+      }
+    }
+    runs.push({
+      ran_at: typeof item.ran_at === "string" ? item.ran_at : "",
+      elapsed_ms: finiteOrNull(item.elapsed_ms),
+      steps,
+    });
+  }
+  return runs.slice(-MAX_PLAN_RUNS);
+}
+
+/** Counts a run's step outcomes for the history summary line. */
+export function summarizeRun(run: PlanRun): { done: number; failed: number; skipped: number; blocked: number } {
+  const count = (status: PlanStepStatus) => run.steps.filter((s) => s.status === status).length;
+  return { done: count("done"), failed: count("error"), skipped: count("skipped"), blocked: count("blocked") };
+}
+
+/** Metadata key under which the backend keeps an answer's edited plan and run history. */
+export const PLAN_META_KEY = "ask_plan";
+/** Edits are saved after the user pauses for this long (runs save at once). */
+export const PLAN_SAVE_DEBOUNCE_MS = 600;
+
+/** Stored assistant message id behind a turn id (`a-<id>`), or null for an answer that was not saved. */
+export function storedTurnNumber(turnId: string): number | null {
+  const match = /^a-(\d+)$/.exec(turnId);
+  return match ? Number(match[1]) : null;
+}
+
+/** Plan steps and run history saved with each answer of a conversation, keyed by turn id. */
+export function planStateFromMessages(
+  messages: readonly AskStoredMessage[],
+): { steps: Record<string, PlanStep[]>; runs: Record<string, PlanRun[]> } {
+  const steps: Record<string, PlanStep[]> = {};
+  const runs: Record<string, PlanRun[]> = {};
+  for (const m of messages) {
+    if (m.role !== "assistant" || !m.meta) continue;
+    const saved: unknown = m.meta[PLAN_META_KEY];
+    if (typeof saved !== "object" || saved === null) continue;
+    const record = saved as Record<string, unknown>;
+    const key = `a-${m.id}`;
+    steps[key] = planStepsFromStored(record.steps);
+    runs[key] = planRunsFromStored(record.runs);
+  }
+  return { steps, runs };
+}
+

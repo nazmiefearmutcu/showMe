@@ -43,6 +43,7 @@ import {
   getAskSession,
   listAskSessions,
   renameAskSession,
+  saveAskTurnPlan,
   type AskEvidence,
   type AskFanoutBranch,
   type AskHighlight,
@@ -66,9 +67,15 @@ import {
   sessionMarkdown,
 } from "@/lib/ask-markdown";
 import {
+  appendPlanRun,
+  planRunFromSteps,
+  planStateFromMessages,
+  PLAN_SAVE_DEBOUNCE_MS,
   runPlanSteps,
+  storedTurnNumber,
   sidecarPlanRunner,
   stepsFromCalls,
+  type PlanRun,
   type PlanStep,
 } from "@/lib/ask-plan";
 import { ASKSessionsSidebar } from "./ASK-sessions";
@@ -365,7 +372,15 @@ export function ASKPane({ code }: FunctionPaneProps) {
   const [streamingText, setStreamingText] = useState("");
   const [streamMode, setStreamMode] = useState<"lite" | "deep">("lite");
   const [planByTurn, setPlanByTurn] = useState<Record<string, PlanStep[]>>({});
+  const [planRunsByTurn, setPlanRunsByTurn] = useState<Record<string, PlanRun[]>>({});
   const [planRunningTurn, setPlanRunningTurn] = useState<string | null>(null);
+  // Mirrors of the plan state for the debounced save, which fires after a render.
+  const planByTurnRef = useRef(planByTurn);
+  planByTurnRef.current = planByTurn;
+  const planRunsRef = useRef(planRunsByTurn);
+  planRunsRef.current = planRunsByTurn;
+  // Edits waiting for their debounced save, per turn, with the conversation they belong to.
+  const pendingPlanSavesRef = useRef<Record<string, { sessionId: string; timer: number }>>({});
   const [notice, setNotice] = useState<string | null>(null);
   const [view, setView] = useState<AskView>("chat");
   const [attached, setAttached] = useState<AttachedFile[]>([]);
@@ -377,6 +392,50 @@ export function ASKPane({ code }: FunctionPaneProps) {
     "off",
   );
   const planAbortRef = useRef<AbortController | null>(null);
+
+  // Saves a stored answer's plan (steps + run history). Answers without a stored
+  // id stay in memory only, as before.
+  const savePlanNow = useCallback((sessionId: string, turnId: string, steps: PlanStep[], runs: PlanRun[]) => {
+    const pending = pendingPlanSavesRef.current[turnId];
+    if (pending) {
+      window.clearTimeout(pending.timer);
+      delete pendingPlanSavesRef.current[turnId];
+    }
+    const turnNumber = storedTurnNumber(turnId);
+    if (turnNumber === null) return;
+    saveAskTurnPlan(sessionId, turnNumber, { steps, runs }).catch((err: unknown) => {
+      if (mountedRef.current) {
+        setNotice(`Plan changes were not saved: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    });
+  }, []);
+
+  const schedulePlanSave = useCallback((sessionId: string, turnId: string) => {
+    const pending = pendingPlanSavesRef.current[turnId];
+    if (pending) window.clearTimeout(pending.timer);
+    const timer = window.setTimeout(() => {
+      delete pendingPlanSavesRef.current[turnId];
+      savePlanNow(sessionId, turnId, planByTurnRef.current[turnId] ?? [], planRunsRef.current[turnId] ?? []);
+    }, PLAN_SAVE_DEBOUNCE_MS);
+    pendingPlanSavesRef.current[turnId] = { sessionId, timer };
+  }, [savePlanNow]);
+
+  // A pending edit must not be lost when the pane unmounts: save it now.
+  useEffect(() => {
+    const pending = pendingPlanSavesRef.current;
+    return () => {
+      for (const [turnId, entry] of Object.entries(pending)) {
+        window.clearTimeout(entry.timer);
+        const turnNumber = storedTurnNumber(turnId);
+        delete pending[turnId];
+        if (turnNumber === null) continue;
+        saveAskTurnPlan(entry.sessionId, turnNumber, {
+          steps: planByTurnRef.current[turnId] ?? [],
+          runs: planRunsRef.current[turnId] ?? [],
+        }).catch(() => undefined);
+      }
+    };
+  }, []);
 
   const refreshSessions = useCallback(async () => {
     try {
@@ -411,6 +470,7 @@ export function ASKPane({ code }: FunctionPaneProps) {
       setActiveSessionId(created.id);
       setThread([]);
       setPlanByTurn({});
+      setPlanRunsByTurn({});
       setNotice(null);
       void refreshSessions();
     } catch (err) {
@@ -425,9 +485,15 @@ export function ASKPane({ code }: FunctionPaneProps) {
     try {
       const detail = await getAskSession(id);
       if (!mountedRef.current) return;
+      // Pending edits of the conversation being left are saved before switching.
+      for (const [turnId, entry] of Object.entries(pendingPlanSavesRef.current)) {
+        savePlanNow(entry.sessionId, turnId, planByTurnRef.current[turnId] ?? [], planRunsRef.current[turnId] ?? []);
+      }
       setActiveSessionId(detail.id);
       setThread(threadFromStored(detail.messages));
-      setPlanByTurn({});
+      const hydrated = planStateFromMessages(detail.messages);
+      setPlanByTurn(hydrated.steps);
+      setPlanRunsByTurn(hydrated.runs);
       setDraft("");
       setNotice(null);
     } catch (err) {
@@ -462,6 +528,13 @@ export function ASKPane({ code }: FunctionPaneProps) {
         setActiveSessionId(null);
         setThread([]);
         setPlanByTurn({});
+        setPlanRunsByTurn({});
+        for (const [turnId, entry] of Object.entries(pendingPlanSavesRef.current)) {
+          if (entry.sessionId === id) {
+            window.clearTimeout(entry.timer);
+            delete pendingPlanSavesRef.current[turnId];
+          }
+        }
       }
       void refreshSessions();
     } catch (err) {
@@ -521,7 +594,7 @@ export function ASKPane({ code }: FunctionPaneProps) {
     q: string,
     signal: AbortSignal,
     history: AskHistoryTurn[],
-  ): Promise<{ response: AskResponse; calls?: AskTraceCall[] }> => {
+  ): Promise<{ response: AskResponse; calls?: AskTraceCall[]; turnId?: number | null }> => {
     if (!activeSessionId) {
       return { response: await ask(q, signal, history) };
     }
@@ -536,7 +609,11 @@ export function ASKPane({ code }: FunctionPaneProps) {
         if (mountedRef.current) setStreamingText(state.text);
       },
     });
-    return { response: envelopeToResponse(env, q), calls: env.trace?.calls ?? [] };
+    return {
+      response: envelopeToResponse(env, q),
+      calls: env.trace?.calls ?? [],
+      turnId: env.turn_id ?? null,
+    };
   };
 
   const execute = async (q: string, regenerate: boolean) => {
@@ -585,7 +662,9 @@ export function ASKPane({ code }: FunctionPaneProps) {
       const r = outcome.response;
       if (!askFetch.isMounted()) return;
       const agentTurn: ChatTurn = {
-        id: `a-${Date.now()}`,
+        // A saved answer takes its stored id, so its plan edits can be addressed.
+        // Unsaved answers use an "n-" id so they never look like a stored "a-<id>" turn.
+        id: outcome.turnId != null ? `a-${outcome.turnId}` : `n-${Date.now()}`,
         role: "agent",
         result: r,
         trace: outcome.calls,
@@ -670,6 +749,7 @@ export function ASKPane({ code }: FunctionPaneProps) {
     if (running) return;
     setThread([]);
     setPlanByTurn({});
+    setPlanRunsByTurn({});
     if (!activeSessionId) return;
     const sid = activeSessionId;
     void clearAskTurns(sid)
@@ -696,9 +776,12 @@ export function ASKPane({ code }: FunctionPaneProps) {
     planAbortRef.current?.abort();
     const controller = new AbortController();
     planAbortRef.current = controller;
+    const sessionId = activeSessionId;
+    const startedAt = Date.now();
     setPlanRunningTurn(turnId);
+    let finalSteps: PlanStep[] = steps;
     try {
-      await runPlanSteps(
+      finalSteps = await runPlanSteps(
         steps,
         sidecarPlanRunner,
         (next) => {
@@ -709,6 +792,12 @@ export function ASKPane({ code }: FunctionPaneProps) {
     } finally {
       if (mountedRef.current) setPlanRunningTurn(null);
     }
+    // Every finished run is kept in the history and, for a saved answer, stored at once.
+    const run = planRunFromSteps(finalSteps, new Date(startedAt).toISOString(), Math.max(0, Date.now() - startedAt));
+    const nextRuns = appendPlanRun(planRunsRef.current[turnId] ?? [], run);
+    planRunsRef.current = { ...planRunsRef.current, [turnId]: nextRuns };
+    if (mountedRef.current) setPlanRunsByTurn((prev) => ({ ...prev, [turnId]: nextRuns }));
+    if (sessionId) savePlanNow(sessionId, turnId, finalSteps, nextRuns);
   };
 
   // U2 — cancel the in-flight ask (Esc or the Stop button). The abortable
@@ -1005,8 +1094,17 @@ export function ASKPane({ code }: FunctionPaneProps) {
                     onCopy={() => void copyAnswer(turn)}
                     plan={{
                       steps,
+                      runs: planRunsByTurn[turn.id] ?? [],
                       running: planRunningTurn === turn.id,
-                      onChange: (next) => setPlanByTurn((prev) => ({ ...prev, [turn.id]: next })),
+                      onChange: (next) => {
+                        setPlanByTurn((prev) => ({ ...prev, [turn.id]: next }));
+                        if (activeSessionId) {
+                          schedulePlanSave(activeSessionId, turn.id);
+                        } else if (storedTurnNumber(turn.id) !== null) {
+                          // Restored pane: the answer comes back without its conversation, so the edit cannot be saved yet.
+                          setNotice("Plan changes for a saved answer are kept only until you reopen its conversation from the sidebar.");
+                        }
+                      },
                       onRun: () => void runPlan(turn.id, steps),
                     }}
                   />
@@ -1340,6 +1438,7 @@ function ChatBubble({
   onCopy: () => void;
   plan: {
     steps: PlanStep[];
+    runs: PlanRun[];
     running: boolean;
     onChange: (steps: PlanStep[]) => void;
     onRun: () => void;
@@ -1556,6 +1655,7 @@ function ChatBubble({
                 running={plan.running}
                 onChange={plan.onChange}
                 onRun={plan.onRun}
+                runs={plan.runs}
               />
             ) : null}
           </div>

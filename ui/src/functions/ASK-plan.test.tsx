@@ -2,10 +2,10 @@
  * ASK plan card: editable steps (code, params JSON, enable, reorder, remove,
  * add) and the Run button, which is disabled when nothing is enabled.
  */
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ASKPlanCard } from "./ASK-plan";
-import type { PlanStep } from "@/lib/ask-plan";
+import { planStateFromMessages, storedTurnNumber, type PlanStep } from "@/lib/ask-plan";
 
 // The backend gate is mocked: EMSX is the one code it denies; everything else is allowed.
 const gateMock = vi.hoisted(() => vi.fn());
@@ -157,5 +157,97 @@ describe("ASKPlanCard", () => {
     expect(screen.getByTestId("ask-plan-step-status")).toHaveTextContent(
       /done · 12 ms · rows —/,
     );
+  });
+});
+
+describe("ASK plan run history and hydration", () => {
+  it("lists saved runs newest first with outcome counts, time and a null total as a dash", () => {
+    const runs = [
+      {
+        ran_at: "2026-11-28T09:00:00.000Z",
+        elapsed_ms: 30,
+        steps: [{ code: "QUOT", status: "done" as const, elapsed_ms: 10, rows: 2 }],
+      },
+      {
+        ran_at: "2026-11-29T09:00:00.000Z",
+        elapsed_ms: null,
+        steps: [
+          { code: "QUOT", status: "error" as const, elapsed_ms: 5, rows: null },
+          { code: "DES", status: "skipped" as const, elapsed_ms: null, rows: null },
+        ],
+      },
+    ];
+    render(
+      <ASKPlanCard
+        steps={steps}
+        rationale=""
+        running={false}
+        onChange={vi.fn()}
+        onRun={vi.fn()}
+        runs={runs}
+      />,
+    );
+    expect(screen.getByText("Run history · 2 saved")).toBeInTheDocument();
+    const list = screen.getByTestId("ask-plan-history");
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows).toHaveLength(2);
+    // Newest first: the failed run is the first row.
+    expect(rows[0]).toHaveTextContent("0 done · 1 failed · 1 skipped · time —");
+    expect(rows[0]).toHaveTextContent("QUOT error · DES skipped");
+    expect(rows[1]).toHaveTextContent("1 done · 0 failed · 0 skipped · 30 ms");
+  });
+
+  it("says so when no run has been saved yet", () => {
+    render(
+      <ASKPlanCard steps={steps} rationale="" running={false} onChange={vi.fn()} onRun={vi.fn()} />,
+    );
+    expect(screen.getByText("Run history · 0 saved")).toBeInTheDocument();
+    expect(screen.getByText(/No runs yet/)).toBeInTheDocument();
+  });
+
+  it("hydrates saved plan edits and run history from a loaded conversation", () => {
+    const messages = [
+      { id: 1, role: "user" as const, content: "q", trace: null, meta: null, created_at: "" },
+      {
+        id: 2,
+        role: "assistant" as const,
+        content: "a",
+        trace: null,
+        meta: {
+          method: "deterministic",
+          ask_plan: {
+            steps: [
+              { id: "x", code: "quot", params: { symbol: "MSFT" }, enabled: true, status: "running", rows: 4 },
+              { code: "EMSX", params: {}, enabled: true, status: "done" },
+              "not a step",
+            ],
+            runs: [{ ran_at: "2026-11-29T10:00:00Z", elapsed_ms: 12, steps: [{ code: "QUOT", status: "done", rows: 4 }] }],
+          },
+        },
+        created_at: "",
+      },
+    ];
+    const hydrated = planStateFromMessages(messages);
+    const turn = hydrated.steps["a-2"];
+    expect(turn.map((s) => s.code)).toEqual(["QUOT", "EMSX"]);
+    expect(turn[0].params).toEqual({ symbol: "MSFT" });
+    // A stored "running" is a run that never finished: it comes back as not run.
+    expect(turn[0].status).toBe("idle");
+    expect(turn[0].rows).toBe(4);
+    // A destructive code stored in a plan can never come back runnable.
+    expect(turn[1].status).toBe("blocked");
+    expect(turn[1].enabled).toBe(false);
+    expect(hydrated.runs["a-2"][0].steps[0]).toEqual({ code: "QUOT", status: "done", elapsed_ms: null, rows: 4 });
+    // Messages without a saved plan (and user turns) produce no entry at all.
+    expect(hydrated.steps["a-1"]).toBeUndefined();
+  });
+});
+
+describe("turn ids for plan saves", () => {
+  it("treats only a-<id> turns as stored, never an unsaved answer's timestamp id", () => {
+    expect(storedTurnNumber("a-42")).toBe(42);
+    // Unsaved answers carry an "n-<Date.now()>" id; that must never parse as a stored turn.
+    expect(storedTurnNumber("n-1732900000000")).toBeNull();
+    expect(storedTurnNumber("u-7")).toBeNull();
   });
 });

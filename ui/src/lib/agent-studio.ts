@@ -59,6 +59,10 @@ export interface StudioSchedule {
   /** Next due time from the backend scheduler (ISO, local offset), or null when paused. */
   next_run_at?: string | null;
   run_count: number;
+  /** Notify through the configured notifier channels when a run finishes ok. */
+  notify_on_done?: boolean;
+  /** The saved ASK conversation that holds this schedule's run history. */
+  conversation_id?: string | null;
 }
 
 export interface StudioRun {
@@ -72,6 +76,53 @@ export interface StudioRun {
   summary: string;
   started_at: string;
   elapsed_ms: number;
+  /** Channels that accepted the finished-run notice; null when notify was off, [] when none is configured. */
+  notified?: string[] | null;
+}
+
+/** A saved workflow: a question template with {TICKER}, {WEIGHT} and {PORTFOLIO} placeholders. */
+export interface StudioWorkflow {
+  id: string;
+  name: string;
+  text: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StudioPortfolio {
+  id: string;
+  name: string;
+  positions: number | null;
+  as_of?: string;
+  source?: string;
+  error?: string;
+}
+
+/** One holding's answer in a workflow run, with its own provenance. Gaps are null, never zero. */
+export interface WorkflowRow {
+  symbol: string;
+  weight_pct: number | null;
+  weight_basis: string;
+  query: string;
+  status: "ok" | "error";
+  answer: string | null;
+  method: string | null;
+  model_used: string | null;
+  cost_usd: number | null;
+  elapsed_ms: number | null;
+  error: string | null;
+}
+
+export interface WorkflowRunResult {
+  workflow: { id: string; name: string };
+  portfolio: StudioPortfolio;
+  rows: WorkflowRow[];
+  count: number;
+  answered: number;
+  truncated: boolean;
+  lite: boolean;
+  total_cost_usd: number;
+  generated_at: string;
 }
 
 export type TraceStatus = "ok" | "error" | "unavailable" | "skipped";
@@ -358,11 +409,62 @@ export async function recordStudioScheduleRun(
   return res.run;
 }
 
+export async function setStudioScheduleNotify(
+  id: string,
+  notify: boolean,
+): Promise<StudioSchedule> {
+  const res = await sidecarFetch<{ schedule: StudioSchedule }>(
+    `${BASE}/schedules/${encodeURIComponent(id)}`,
+    send("PATCH", { notify_on_done: notify }),
+  );
+  return res.schedule;
+}
+
 export async function listStudioScheduleRuns(id: string): Promise<StudioRun[]> {
   const res = await sidecarFetch<{ runs: StudioRun[] }>(
     `${BASE}/schedules/${encodeURIComponent(id)}/runs?limit=50`,
   );
   return res.runs;
+}
+
+export async function listStudioWorkflows(): Promise<StudioWorkflow[]> {
+  const res = await sidecarFetch<{ workflows: StudioWorkflow[] }>(`${BASE}/workflows`);
+  return res.workflows;
+}
+
+export async function saveStudioWorkflow(
+  input: { name: string; text: string },
+  id?: string,
+): Promise<StudioWorkflow> {
+  if (id) {
+    const res = await sidecarFetch<{ workflow: StudioWorkflow }>(
+      `${BASE}/workflows/${encodeURIComponent(id)}`,
+      send("PUT", input),
+    );
+    return res.workflow;
+  }
+  const res = await sidecarFetch<{ workflow: StudioWorkflow }>(`${BASE}/workflows`, json(input));
+  return res.workflow;
+}
+
+export async function deleteStudioWorkflow(id: string): Promise<void> {
+  await sidecarFetch(`${BASE}/workflows/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export async function listStudioPortfolios(): Promise<StudioPortfolio[]> {
+  const res = await sidecarFetch<{ portfolios: StudioPortfolio[] }>(`${BASE}/portfolios`);
+  return res.portfolios;
+}
+
+/** Runs a saved workflow once per holding of the portfolio. Refused runs reject with the server's message. */
+export async function runStudioWorkflow(
+  id: string,
+  portfolioId: string,
+): Promise<WorkflowRunResult> {
+  return sidecarFetch<WorkflowRunResult>(
+    `${BASE}/workflows/${encodeURIComponent(id)}/run`,
+    json({ portfolio_id: portfolioId }),
+  );
 }
 
 // ── Pure helpers (no I/O) ────────────────────────────────────────────────
@@ -485,4 +587,53 @@ export function formatInterval(minutes: number): string {
   if (minutes % 1440 === 0) return `Every ${minutes / 1440} d`;
   if (minutes % 60 === 0) return `Every ${minutes / 60} h`;
   return `Every ${minutes} min`;
+}
+
+/** Workflow placeholders the backend fills per holding. Anything else in braces is refused on save. */
+export const WORKFLOW_PLACEHOLDER_NAMES = ["TICKER", "WEIGHT", "PORTFOLIO"] as const;
+
+const WORKFLOW_PLACEHOLDER_RE = /\{([A-Z][A-Z0-9_]{1,19})\}/g;
+
+export interface WorkflowSegment {
+  text: string;
+  /** True for a {NAME} placeholder, so the editor can highlight it. */
+  placeholder: boolean;
+  /** False for a placeholder the backend would refuse (unknown name). */
+  known: boolean;
+}
+
+/** Splits a workflow template into plain and placeholder pieces, in order, for highlighting. */
+export function workflowSegments(text: string): WorkflowSegment[] {
+  const out: WorkflowSegment[] = [];
+  let last = 0;
+  for (const match of text.matchAll(WORKFLOW_PLACEHOLDER_RE)) {
+    const index = match.index ?? 0;
+    if (index > last) out.push({ text: text.slice(last, index), placeholder: false, known: true });
+    const name = match[1] ?? "";
+    out.push({
+      text: match[0],
+      placeholder: true,
+      known: (WORKFLOW_PLACEHOLDER_NAMES as readonly string[]).includes(name),
+    });
+    last = index + match[0].length;
+  }
+  if (last < text.length) out.push({ text: text.slice(last), placeholder: false, known: true });
+  return out;
+}
+
+/** Distinct placeholder names used in a template (known and unknown), in first-use order. */
+export function workflowPlaceholderNames(text: string): string[] {
+  const seen: string[] = [];
+  for (const match of text.matchAll(WORKFLOW_PLACEHOLDER_RE)) {
+    const name = match[1] ?? "";
+    if (!seen.includes(name)) seen.push(name);
+  }
+  return seen;
+}
+
+/** Placeholders the backend would refuse: names outside TICKER, WEIGHT and PORTFOLIO. */
+export function unknownWorkflowPlaceholders(text: string): string[] {
+  return workflowPlaceholderNames(text).filter(
+    (name) => !(WORKFLOW_PLACEHOLDER_NAMES as readonly string[]).includes(name),
+  );
 }

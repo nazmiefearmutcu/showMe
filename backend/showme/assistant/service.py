@@ -554,6 +554,7 @@ async def stream_answer(
         "elapsed_ms": elapsed_ms,
         "generated_at": _now_iso(),
         "session_id": session_id,
+        "turn_id": None,
     }
     if session_id and sdeps.store is not None:
         saved = sdeps.store.append_turn(
@@ -565,6 +566,11 @@ async def stream_answer(
         )
         if saved is None:
             envelope["warnings"].append("session no longer exists; answer not saved")
+        else:
+            # The stored assistant message id: the plan route addresses the answer by it.
+            assistant_rows = [m for m in saved.get("messages", []) if m.get("role") == "assistant"]
+            if assistant_rows:
+                envelope["turn_id"] = assistant_rows[-1]["id"]
     yield ("done", envelope)
 
 

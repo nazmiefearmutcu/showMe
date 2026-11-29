@@ -187,8 +187,16 @@ def register(app: FastAPI, deps: AppDeps) -> None:
 
     @router.patch("/schedules/{schedule_id}")
     async def toggle_schedule(schedule_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Switch a schedule on or off, and/or set ``notify_on_done`` when it is in the body."""
+        body = payload or {}
         try:
-            return {"schedule": store().set_schedule_enabled(schedule_id, bool((payload or {}).get("enabled", True)))}
+            if "notify_on_done" in body:
+                row = store().set_schedule_notify(schedule_id, bool(body.get("notify_on_done")))
+            else:
+                row = None
+            if "enabled" in body or row is None:
+                row = store().set_schedule_enabled(schedule_id, bool(body.get("enabled", True)))
+            return {"schedule": row}
         except studio.NotFound as exc:
             raise _not_found(exc) from exc
         except studio.StudioError as exc:
@@ -222,7 +230,13 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             "started_at": str(body.get("started_at") or "") or None,
             "elapsed_ms": float(body.get("elapsed_ms") or 0.0),
         }
-        return {"run": store().record_run(run)}
+        entry = store().record_run(run)
+        # Same history as a scheduler run: the result is searchable in the schedule's conversation.
+        from showme.agents.scheduler import log_run_to_conversation
+        from showme.assistant.conversations import default_store
+
+        await asyncio.to_thread(log_run_to_conversation, store(), default_store(), schedule, entry)
+        return {"run": entry}
 
     @router.get("/schedules/{schedule_id}/runs")
     async def list_schedule_runs(schedule_id: str, limit: int = 50) -> dict[str, Any]:
@@ -320,5 +334,86 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                 status_code=504,
                 detail=f"team run exceeded its {_TEAM_RUN_BUDGET_S:.0f}s budget",
             ) from exc
+
+    # -- workflows -----------------------------------------------------------
+    @router.get("/workflows")
+    async def list_workflows() -> dict[str, Any]:
+        return {"workflows": store().list_workflows()}
+
+    @router.post("/workflows")
+    async def create_workflow(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        try:
+            return {"workflow": store().save_workflow(payload or {})}
+        except studio.StudioError as exc:
+            raise _studio_error(exc) from exc
+
+    @router.put("/workflows/{workflow_id}")
+    async def update_workflow(workflow_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        try:
+            return {"workflow": store().save_workflow(payload or {}, workflow_id=workflow_id)}
+        except studio.NotFound as exc:
+            raise _not_found(exc) from exc
+        except studio.StudioError as exc:
+            raise _studio_error(exc) from exc
+
+    @router.delete("/workflows/{workflow_id}")
+    async def delete_workflow(workflow_id: str) -> dict[str, Any]:
+        try:
+            store().delete_workflow(workflow_id)
+        except studio.NotFound as exc:
+            raise _not_found(exc) from exc
+        return {"deleted": workflow_id}
+
+    @router.get("/portfolios")
+    async def list_portfolios() -> dict[str, Any]:
+        """Portfolios a workflow can run against (the local book today)."""
+        from showme.agents import workflows
+
+        try:
+            _holdings, meta = await asyncio.to_thread(workflows.load_portfolio, workflows.LOCAL_PORTFOLIO_ID)
+        except RuntimeError as exc:
+            return {"portfolios": [{"id": workflows.LOCAL_PORTFOLIO_ID, "name": workflows.LOCAL_PORTFOLIO_NAME,
+                                    "positions": None, "error": str(exc)}]}
+        return {"portfolios": [meta]}
+
+    @router.post("/workflows/{workflow_id}/run")
+    async def run_workflow(workflow_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Run a saved workflow once per holding of a portfolio and return the comparison table."""
+        from showme.agents import workflows
+        from showme.server import _safe_import
+        from showme.server_routes.ask import _engine_deps
+
+        body = payload or {}
+        portfolio_id = str(body.get("portfolio_id") or workflows.LOCAL_PORTFOLIO_ID)[:40]
+        try:
+            template = store().get_workflow(workflow_id)
+        except studio.NotFound as exc:
+            raise _not_found(exc) from exc
+        try:
+            holdings, meta = await asyncio.to_thread(workflows.load_portfolio, portfolio_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=f"not found: portfolio {portfolio_id}") from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        try:
+            prepared = workflows.expand_workflow(template["text"], holdings, meta["name"])
+        except workflows.WorkflowRefused as exc:
+            raise HTTPException(
+                status_code=400,
+                detail={"message": "run refused: the workflow cannot run against this portfolio", "problems": exc.problems},
+            ) from exc
+        engine_deps = _engine_deps(deps, _safe_import)
+        from showme.agents import AskRequest, ask
+
+        async def _ask(query: str, use_llm: bool) -> dict[str, Any]:
+            result = await ask(AskRequest(query=query), engine_deps, use_llm_planner=use_llm)
+            return result.to_dict()
+
+        outcome = await workflows.run_workflow(prepared, _ask, use_llm=workflows.has_llm_key())
+        return {
+            "workflow": {"id": template["id"], "name": template["name"]},
+            "portfolio": meta,
+            **outcome,
+        }
 
     app.include_router(router)

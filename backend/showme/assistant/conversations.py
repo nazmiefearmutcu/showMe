@@ -230,6 +230,41 @@ class ConversationStore:
             )
         return self.get_session(session_id)
 
+    def update_turn_plan(
+        self,
+        session_id: str,
+        turn_id: int,
+        plan_json: Any,
+        run_results_json: Any,
+    ) -> dict[str, Any] | None:
+        """Store the edited plan steps and run history of one saved answer.
+
+        The plan lives in the answer's ``meta_json`` under ``PLAN_META_KEY`` so
+        other provenance fields stay untouched. Returns the stored plan, or None
+        when the session or the assistant turn does not exist. Raises ValueError
+        for malformed payloads (the route turns that into a 400).
+        """
+        steps = clean_plan_steps(plan_json)
+        runs = clean_plan_runs(run_results_json)
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT meta_json FROM messages WHERE id = ? AND session_id = ? AND role = 'assistant'",
+                (int(turn_id), session_id),
+            ).fetchone()
+            if row is None:
+                return None
+            meta = _loads(row["meta_json"])
+            if not isinstance(meta, dict):
+                meta = {}
+            stored = {"steps": steps, "runs": runs, "updated_at": _now()}
+            meta[PLAN_META_KEY] = stored
+            conn.execute(
+                "UPDATE messages SET meta_json = ? WHERE id = ?",
+                (_dumps(meta), int(turn_id)),
+            )
+            conn.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", (_now(), session_id))
+        return {"turn_id": int(turn_id), **stored}
+
     def export_markdown(self, session_id: str) -> str | None:
         session = self.get_session(session_id)
         if session is None:
@@ -276,6 +311,80 @@ def _loads(raw: str | None) -> Any:
         return None
 
 
+PLAN_META_KEY = "ask_plan"
+PLAN_STEP_LIMIT = 50
+PLAN_RUN_LIMIT = 20
+_STEP_STATUSES = {"idle", "running", "done", "error", "blocked", "skipped"}
+
+
+def _number_or_none(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if value == value and abs(value) != float("inf") else None
+
+
+def _rows_or_none(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return int(value) if value == value and abs(value) != float("inf") else None
+
+
+def clean_plan_steps(raw: Any) -> list[dict[str, Any]]:
+    """Validate and bound plan steps. A null row count stays null (never zero)."""
+    if not isinstance(raw, list):
+        raise ValueError("steps must be a list")
+    out: list[dict[str, Any]] = []
+    for item in raw[:PLAN_STEP_LIMIT]:
+        if not isinstance(item, dict):
+            raise ValueError("each step must be an object")
+        code = str(item.get("code") or "").strip().upper()[:32]
+        params = item.get("params") if isinstance(item.get("params"), dict) else {}
+        if len(json.dumps(params, default=str)) > 8_000:
+            raise ValueError("step params are too large")
+        status = str(item.get("status") or "idle")
+        if status not in _STEP_STATUSES or status == "running":
+            status = "idle"
+        out.append({
+            "id": str(item.get("id") or "")[:64],
+            "code": code,
+            "params": params,
+            "enabled": bool(item.get("enabled", True)),
+            "status": status,
+            "elapsed_ms": _number_or_none(item.get("elapsed_ms")),
+            "rows": _rows_or_none(item.get("rows")),
+            "error": (str(item["error"])[:300] if isinstance(item.get("error"), str) else None),
+        })
+    return out
+
+
+def clean_plan_runs(raw: Any) -> list[dict[str, Any]]:
+    """Validate run history; keeps the newest PLAN_RUN_LIMIT runs."""
+    if not isinstance(raw, list):
+        raise ValueError("runs must be a list")
+    out: list[dict[str, Any]] = []
+    for item in raw[-PLAN_RUN_LIMIT:]:
+        if not isinstance(item, dict):
+            raise ValueError("each run must be an object")
+        steps_raw = item.get("steps") if isinstance(item.get("steps"), list) else []
+        steps: list[dict[str, Any]] = []
+        for st in steps_raw[:PLAN_STEP_LIMIT]:
+            if not isinstance(st, dict):
+                continue
+            status = str(st.get("status") or "idle")
+            steps.append({
+                "code": str(st.get("code") or "").strip().upper()[:32],
+                "status": status if status in _STEP_STATUSES else "idle",
+                "elapsed_ms": _number_or_none(st.get("elapsed_ms")),
+                "rows": _rows_or_none(st.get("rows")),
+            })
+        out.append({
+            "ran_at": str(item.get("ran_at") or "")[:40],
+            "elapsed_ms": _number_or_none(item.get("elapsed_ms")),
+            "steps": steps,
+        })
+    return out
+
+
 _DEFAULT: ConversationStore | None = None
 
 
@@ -290,4 +399,13 @@ def default_store() -> ConversationStore:
     return _DEFAULT
 
 
-__all__ = ["ConversationStore", "CONTENT_MAX", "QUERY_MAX", "TITLE_MAX", "default_store"]
+__all__ = [
+    "PLAN_META_KEY",
+    "ConversationStore",
+    "CONTENT_MAX",
+    "QUERY_MAX",
+    "TITLE_MAX",
+    "clean_plan_runs",
+    "clean_plan_steps",
+    "default_store",
+]

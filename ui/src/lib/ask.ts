@@ -239,3 +239,19 @@ export async function deleteAskSession(id: string): Promise<{ deleted: boolean; 
     { method: "DELETE" },
   );
 }
+
+/** Saves the edited plan steps and run history of one saved answer (PUT .../turns/{id}/plan). */
+export async function saveAskTurnPlan(
+  sessionId: string,
+  turnId: number,
+  plan: { steps: unknown[]; runs: unknown[] },
+): Promise<{ turn_id: number; steps: number; runs: number; updated_at: string }> {
+  return sidecarFetch<{ turn_id: number; steps: number; runs: number; updated_at: string }>(
+    `/api/ask/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(String(turnId))}/plan`,
+    {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(plan),
+    },
+  );
+}

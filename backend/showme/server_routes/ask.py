@@ -12,6 +12,8 @@
 * GET  /api/ask/tasks[/{id}]             list tasks, or one task with progress and result
 * POST /api/ask/tasks/{id}/pause|resume|cancel|reply   task controls (409 on an invalid state)
 * DELETE /api/ask/tasks/{id}             delete a finished task
+* PUT  /api/ask/sessions/{id}/turns/{turn_id}/plan
+                                         save the edited plan steps and run history of one answer
 """
 from __future__ import annotations
 
@@ -191,6 +193,31 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         }
         decisions = {code: decide(code, categories.get(code)).to_dict() for code in wanted}
         return {"decisions": decisions, "count": len(decisions)}
+
+    @router.put("/api/ask/sessions/{session_id}/turns/{turn_id}/plan")
+    async def save_turn_plan(session_id: str, turn_id: int, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Persist the edited plan steps and run history of a saved answer (survives reload)."""
+        from showme.assistant.conversations import default_store
+
+        body = payload or {}
+        try:
+            saved = await asyncio.to_thread(
+                default_store().update_turn_plan,
+                session_id,
+                turn_id,
+                body.get("steps"),
+                body.get("runs"),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if saved is None:
+            raise HTTPException(status_code=404, detail="answer not found in this conversation")
+        return {
+            "turn_id": saved["turn_id"],
+            "steps": len(saved["steps"]),
+            "runs": len(saved["runs"]),
+            "updated_at": saved["updated_at"],
+        }
 
     @router.delete("/api/ask/sessions/{session_id}/turns")
     async def clear_turns(session_id: str) -> dict[str, Any]:
