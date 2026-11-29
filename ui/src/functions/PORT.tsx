@@ -1236,6 +1236,8 @@ function PORTView({
             }
             density="compact"
             ariaLabel="Portfolio positions"
+            columnsMenu
+            persistKey="port-positions"
             sortBy={sortBy ?? undefined}
             sortDir={sortBy ? sortDir : "none"}
             onSort={onSort}

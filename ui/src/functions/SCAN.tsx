@@ -33,7 +33,6 @@ import {
   PaneHeader,
   Pill,
   Skeleton,
-  Sparkline,
   StatCard,
 } from "@/design-system";
 import {
@@ -45,6 +44,8 @@ import {
 } from "@/lib/scanner";
 import { useAbortableFetch } from "@/lib/useAbortableFetch";
 import { navigate } from "@/lib/router";
+import { useDailyTrends } from "@/lib/useDailyTrend";
+import { ScreenerTrendCell } from "./ScreenerTrendCell";
 import { addSymbol, useIsWatched } from "@/lib/watchlist";
 import { useWorkspace } from "@/lib/workspace";
 import {
@@ -99,10 +100,9 @@ function sortableHeader(
   );
 }
 
-/**
- * KPI sparklines were removed: the scanner payload carries ranked rows only,
- * with no history series, so any drawn trend would be invented.
- */
+/** Symbols whose 30-day daily-close trend is fetched per scan (bounded cost). */
+const TREND_SYMBOL_CAP = 100;
+
 
 /** Per-row "add to watchlist" control; duplicate-safe and reflects watch state. */
 function WatchAddButton({ symbol }: { symbol: string }) {
@@ -134,7 +134,8 @@ function buildColumns(
   setSortKey: (k: SortKey) => void,
   activeSymbol: string | null,
   onJumpDES: (sym: string) => void,
-  maxScore: number,
+  trends: Record<string, number[]>,
+  trendsLoaded: boolean,
 ): DataGridColumn<ScanRow>[] {
   return [
     {
@@ -235,20 +236,24 @@ function buildColumns(
       width: 96,
       render: (r) => {
         const v = r.score ?? 0;
-        const ratio = maxScore > 0 ? Math.min(1, Math.abs(v) / maxScore) : 0;
-        const tone = v > 0 ? "positive" : v < 0 ? "negative" : "neutral";
         return (
           <span className="u-inline-flex u-items-center u-gap-6">
-            <Sparkline
-              values={[0, ratio * (v >= 0 ? 1 : -1), ratio * (v >= 0 ? 1.4 : -1.4), ratio * (v >= 0 ? 1 : -1)]}
-              width={28}
-              height={14}
-              tone={tone}
-            />
             <ChangeText value={v} digits={3} />
           </span>
         );
       },
+    },
+    {
+      key: "trend30d",
+      header: "30d",
+      width: 88,
+      render: (r) => (
+        <ScreenerTrendCell
+          symbol={r.symbol}
+          closes={trends[r.symbol.toUpperCase()]}
+          loaded={trendsLoaded}
+        />
+      ),
     },
     {
       key: "change_pct",
@@ -356,28 +361,32 @@ export function SCANPane({ code }: FunctionPaneProps) {
       ),
     [sortedRows],
   );
-  // UA-HIGH-12 / UA-HIGH-18: stack-safe; sortedRows can be 3000+ on full-universe scan.
-  const maxScore = useMemo(
-    () => {
-      let m = 0;
-      for (const r of sortedRows) {
-        const v = Math.abs(r.score ?? 0);
-        if (v > m) m = v;
-      }
-      return m;
-    },
-    [sortedRows],
-  );
   const universeSize = useMemo(() => {
     const u = universes.find((x) => x.key === result?.universe_key);
     return u?.size ?? null;
   }, [universes, result?.universe_key]);
 
+  const trendSymbols = useMemo(
+    () =>
+      sortedRows
+        .filter((r) => !r.skipped && r.symbol)
+        .slice(0, TREND_SYMBOL_CAP)
+        .map((r) => r.symbol),
+    [sortedRows],
+  );
+  const trends = useDailyTrends(trendSymbols, { enabled: trendSymbols.length > 0 });
   const cols = useMemo(
     () =>
-      buildColumns(sortKey, setSortKey, openSymbol, (sym) => jumpToDES(sym), maxScore),
+      buildColumns(
+        sortKey,
+        setSortKey,
+        openSymbol,
+        (sym) => jumpToDES(sym),
+        trends,
+        trendSymbols.length > 0,
+      ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [sortKey, openSymbol, maxScore],
+    [sortKey, openSymbol, trends, trendSymbols.length],
   );
 
   // Drawer keyboard navigation: ←/→ between rows, ⌘↩ Open DES, Esc close.
@@ -820,6 +829,10 @@ export function SCANPane({ code }: FunctionPaneProps) {
                         rows={sortedRows}
                         rowKey={(r) => r.symbol}
                         density="compact"
+                        filterable
+                        columnsMenu
+                        persistKey="scan-results"
+                        pageSize={50}
                         onRowClick={onRowClick}
                         onRowDoubleClick={(r) => {
                           if (!r.skipped && r.symbol) jumpToDES(r.symbol);

@@ -10,6 +10,11 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+
+// Daily closes come from the GP candle path; keep the screener tests off the
+// network. Trend assertions live in ScreenerTrendCell.test.tsx.
+vi.mock("@/lib/useDailyTrend", () => ({ useDailyTrends: () => ({}) }));
+
 const runFunctionMock = vi.fn();
 vi.mock("@/lib/functions", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/functions")>();

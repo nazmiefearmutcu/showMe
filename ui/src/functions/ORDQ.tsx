@@ -513,33 +513,6 @@ export function ORDQPane({ code }: FunctionPaneProps) {
       width: 90,
       render: (r) => formatCountdown(secondsUntil(r.expires_at, nowMs)),
     },
-    {
-      key: "actions",
-      header: "Decision",
-      width: 180,
-      render: (r) => (
-        <span className="ordq-row-actions">
-          <button
-            type="button"
-            className="btn ordq-btn-approve"
-            onClick={() => openDecision("approve", r.id)}
-            disabled={busy || !labelFor(r.broker, accounts)}
-            aria-label={`Approve ${r.side} ${r.symbol} on ${r.broker}`}
-          >
-            Approve
-          </button>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => openDecision("reject", r.id)}
-            disabled={busy}
-            aria-label={`Reject ${r.side} ${r.symbol} on ${r.broker}`}
-          >
-            Reject
-          </button>
-        </span>
-      ),
-    },
   ];
 
   const recentColumns: DataGridColumn<QueueItem>[] = [
@@ -763,6 +736,22 @@ export function ORDQPane({ code }: FunctionPaneProps) {
                     rows={pending}
                     rowKey={(r) => r.id}
                     ariaLabel="Pending approvals"
+                    rowActionsHeader="Decision"
+                    rowActions={[
+                      {
+                        label: "Approve",
+                        ariaLabel: (r) => `Approve ${r.side} ${r.symbol} on ${r.broker}`,
+                        // Opens the DecisionPanel: approval still needs the typed account label.
+                        onClick: (r) => openDecision("approve", r.id),
+                        disabled: (r) => busy || !labelFor(r.broker, accounts),
+                      },
+                      {
+                        label: "Reject",
+                        ariaLabel: (r) => `Reject ${r.side} ${r.symbol} on ${r.broker}`,
+                        onClick: (r) => openDecision("reject", r.id),
+                        disabled: busy,
+                      },
+                    ]}
                     empty={
                       <Empty
                         title="Nothing waiting"
