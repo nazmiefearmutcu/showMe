@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
@@ -12,6 +13,11 @@ from showme.engine.functions._fred_csv import (
     _KeylessFredCSV,
     fetch_fred_csv_series,
     fred_with_keyless_fallback,
+)
+from showme.engine.functions.bond._curve_surface import (
+    latest_date,
+    series_from_frame,
+    snapshot_value,
 )
 
 LOG = logging.getLogger("showme.engine.functions.crvf")
@@ -199,7 +205,9 @@ def _empty_selection(tenor_filter: list[str] | None, curve: dict[str, float]) ->
     }
 
 
-async def _keyless_curve_with_dates(client: Any) -> tuple[dict[str, float], dict[str, str]]:
+async def _keyless_curve_with_dates(
+    client: Any, frames_out: dict[str, Any] | None = None,
+) -> tuple[dict[str, float], dict[str, str]]:
     """Latest value and FRED observation date per series, one fetch per series.
 
     Value and date come from the same frame. A failed fetch is not cached,
@@ -214,6 +222,8 @@ async def _keyless_curve_with_dates(client: Any) -> tuple[dict[str, float], dict
             frame = None
         if frame is None or frame.empty:
             continue
+        if frames_out is not None:
+            frames_out[series_id] = frame
         value = float(frame["value"].iloc[-1])
         if value != value:
             continue
@@ -246,10 +256,16 @@ async def _keyed_curve_with_dates(fred: Any) -> tuple[dict[str, float], dict[str
     return curve, dates
 
 
-async def _fetch_live_curve(fred: Any, client: Any) -> tuple[dict[str, float], dict[str, str], str]:
-    """Return (curve, as_of_by_tenor, failure_detail); detail is empty on success."""
+async def _fetch_live_curve(
+    fred: Any, client: Any, frames_out: dict[str, Any] | None = None,
+) -> tuple[dict[str, float], dict[str, str], str]:
+    """Return (curve, as_of_by_tenor, failure_detail); detail is empty on success.
+
+    On the keyless path the full FRED frames are also handed back through
+    ``frames_out`` so the snapshot overlay reuses them (no second request).
+    """
     if isinstance(fred, _KeylessFredCSV):
-        curve, dates = await _keyless_curve_with_dates(client)
+        curve, dates = await _keyless_curve_with_dates(client, frames_out)
         return curve, dates, "" if curve else "fredgraph.csv returned no usable DGS* yields"
     try:
         curve, dates = await _keyed_curve_with_dates(fred)
@@ -258,6 +274,83 @@ async def _fetch_live_curve(fred: Any, client: Any) -> tuple[dict[str, float], d
         LOG.warning("CRVF live curve fetch failed: %s", reason)
         return {}, {}, reason
     return curve, dates, "" if curve else "FRED returned no usable DGS* yields"
+
+
+# Overlay snapshots: each is the curve as published on (anchor - back days),
+# taken from the same FRED history. A tenor with no observation inside the
+# tolerance is a null gap, never a carried-forward or zero value.
+_SNAPSHOTS: tuple[tuple[str, str, int], ...] = (
+    ("today", "Today", 0),
+    ("1w", "1 week ago", 7),
+    ("1m", "1 month ago", 30),
+    ("3m", "3 months ago", 91),
+    ("1y", "1 year ago", 365),
+)
+_SNAPSHOT_TOLERANCE_DAYS = 7
+_HISTORY_LOOKBACK_DAYS = 400
+_HISTORY_TIMEOUT_S = 8.0
+
+
+async def _history_by_tenor(fred: Any) -> dict[str, dict[str, float]]:
+    """Dated FRED history per tenor for the snapshot overlay; failures are left out."""
+    if not hasattr(fred, "series"):
+        return {}
+    start = (datetime.now(timezone.utc) - timedelta(days=_HISTORY_LOOKBACK_DAYS)).strftime("%Y-%m-%d")
+    history: dict[str, dict[str, float]] = {}
+    for series_id in _KeylessFredCSV._CURVE_IDS:
+        tenor = _SERIES_TO_TENOR.get(series_id, series_id)
+        try:
+            frame = await asyncio.wait_for(fred.series(series_id, start=start), timeout=_HISTORY_TIMEOUT_S)
+        except Exception:  # noqa: BLE001 - a missing series is reported by absence
+            continue
+        values = series_from_frame(frame)
+        if values:
+            history[tenor] = values
+    return history
+
+
+def _history_from_frames(frames: dict[str, Any]) -> dict[str, dict[str, float]]:
+    """Dated history per tenor from frames already fetched for the live curve."""
+    history: dict[str, dict[str, float]] = {}
+    for series_id, frame in frames.items():
+        values = series_from_frame(frame)
+        if values:
+            history[_SERIES_TO_TENOR.get(series_id, series_id)] = values
+    return history
+
+
+def _snapshot_curves(
+    history: dict[str, dict[str, float]], tenor_filter: list[str] | None,
+) -> list[dict[str, Any]]:
+    """Curves on the anchor date and on each look-back date, all from one history."""
+    anchor = latest_date(history.values())
+    if anchor is None:
+        return []
+    tenors = sorted(
+        (t for t in history if tenor_filter is None or t in tenor_filter),
+        key=lambda t: _TENOR_YEARS.get(t, 0),
+    )
+    anchor_day = datetime.fromisoformat(anchor).date()
+    curves: list[dict[str, Any]] = []
+    for curve_id, label, back in _SNAPSHOTS:
+        target = (anchor_day - timedelta(days=back)).isoformat()
+        points: list[dict[str, Any]] = []
+        for tenor in tenors:
+            hit = snapshot_value(history[tenor], target, _SNAPSHOT_TOLERANCE_DAYS)
+            points.append({
+                "tenor": tenor,
+                "tenor_years": _TENOR_YEARS.get(tenor, 0),
+                "yield": hit[0] if hit else None,
+                "as_of": hit[1] if hit else None,
+            })
+        curves.append({
+            "id": curve_id,
+            "label": label,
+            "target_date": target,
+            "available_tenors": sum(1 for p in points if p["yield"] is not None),
+            "points": points,
+        })
+    return curves
 
 
 @FunctionRegistry.register
@@ -317,7 +410,8 @@ class CRVFFunction(BaseFunction):
         # provider_unavailable state; the model is never substituted.
         client = getattr(self, "_http_client", None)
         fred = fred_with_keyless_fallback(self.deps.fred, client=client)
-        curve, as_of_by_tenor, detail = await _fetch_live_curve(fred, client)
+        frames: dict[str, Any] = {}
+        curve, as_of_by_tenor, detail = await _fetch_live_curve(fred, client, frames)
         if not curve:
             reason = _LIVE_UNAVAILABLE_REASON.format(detail=detail or "no usable yields")
             return self._unavailable(country, tenor_filter, reason, next_actions=_LIVE_UNAVAILABLE_NEXT)
@@ -331,6 +425,14 @@ class CRVFFunction(BaseFunction):
             tenor_filter=tenor_filter,
         )
         live_data.update(_empty_selection(tenor_filter, curve))
+        # Overlay: the same FRED history gives today, 1W, 1M, 3M and 1Y curves.
+        # A history failure only drops the overlay; the live curve is unaffected.
+        if isinstance(fred, _KeylessFredCSV):
+            history = _history_from_frames(frames)
+        else:
+            history = await _history_by_tenor(fred)
+        live_data["curves"] = _snapshot_curves(history, tenor_filter)
+        live_data["summary"]["snapshot_anchor"] = latest_date(history.values())
         return FunctionResult(
             code=self.code,
             instrument=None,

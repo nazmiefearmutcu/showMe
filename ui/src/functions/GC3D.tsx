@@ -1,21 +1,20 @@
 /**
- * GC3D — Yield Curve Surface (date × tenor grid).
+ * GC3D — Yield Curve Surface (date × tenor grid over FRED).
  *
- * The backend returns a flat surface (date, tenor, tenor_years, yield);
- * the native 2D fallback renders it as a heat-tinted grid: tenors as rows,
- * snapshot dates as columns, each cell tinted by its yield relative to the
- * surface min/max (token-derived accent tints only). Header: look-back
- * days control (persisted `showme.gc3d.days`) + data-mode pill + refresh.
+ * Four datasets share one grid: nominal Treasury par yields (DGS*), TIPS real
+ * yields (DFII*), breakeven (nominal minus real, cross-checked against the
+ * FRED published T5YIE/T10YIE) and simple forwards between consecutive tenors.
+ * The grid renders through the shared SurfaceView (3D by default, Heat, Lines,
+ * Table) with CSV export; the Tracks tab shows the 2s10s and 5s30s slopes (or
+ * per-tenor tracks for the other datasets) through TimeSeriesChart.
  *
- * Data honesty: when live FRED is unavailable the backend serves a labelled
- * yield-curve model template (rolling dates, fixed reference levels) —
- * shown with a prominent MODEL FIXTURE pill + inline notice that quotes the
- * backend's own warning (the cause is not asserted here).
+ * Data honesty: the backend has no template. When FRED returns nothing the pane
+ * shows the backend's reason and no values. Gaps are null cells, counted as
+ * excluded in the metrics strip, never zeros. Every panel carries its source
+ * and as-of date.
  */
-import { useMemo, type CSSProperties } from "react";
+import { useMemo, useState, type CSSProperties } from "react";
 import {
-  DataGrid,
-  type DataGridColumn,
   Empty,
   Pane,
   PaneBody,
@@ -23,56 +22,71 @@ import {
   PaneHeader,
   Pill,
   Skeleton,
-  Sparkline,
   StatCard,
   StatusDivider,
   StatusSection,
+  Tabs,
 } from "@/design-system";
+import {
+  downloadCsv,
+  fileSlug,
+  SurfaceView,
+  TimeSeriesChart,
+  type TsSeries,
+} from "@/viz";
 import { useFunction } from "@/lib/useFunction";
 import { defaultSymbolForFunction } from "@/lib/symbols";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
-
-interface GC3DPoint {
-  date?: string;
-  tenor?: string;
-  tenor_years?: number;
-  yield?: number;
-}
+import {
+  buildSurfaceData,
+  datasetUnit,
+  GC3D_DATASETS,
+  gridMetrics,
+  LOOKBACK_IDS,
+  LOOKBACK_PRESETS,
+  longCsv,
+  spreadTrack,
+  tenorTrack,
+  type GC3DDataset,
+  type SurfacePoint,
+  type TrackPoint,
+} from "./surface-grid";
 
 interface GC3DData {
-  surface?: GC3DPoint[];
-  rows?: GC3DPoint[];
+  status?: string;
+  reason?: string;
+  surface?: SurfacePoint[];
+  rows?: SurfacePoint[];
   tenors?: string[];
   dates?: string[];
+  dataset?: string;
+  series_ids?: Record<string, string>;
+  missing_tenors?: string[];
+  crosscheck?: {
+    n?: number;
+    max_abs_diff_bp?: number | null;
+    mean_abs_diff_bp?: number | null;
+    series?: Record<string, string>;
+  };
   summary?: {
     source_mode?: string;
+    dataset?: string;
     dates?: number;
     tenors?: number;
     points?: number;
     days?: number;
+    as_of?: string | null;
   };
   methodology?: string;
   field_dictionary?: Record<string, unknown>;
 }
 
-interface GridRow {
-  tenor: string;
-  tenorYears: number | null;
-  values: Record<string, number | null>;
-}
-
-const DAYS_OPTIONS = [
-  { value: 90, label: "90d" },
-  { value: 180, label: "180d" },
-  { value: 365, label: "1y" },
-  { value: 730, label: "2y" },
-] as const;
-const DAYS_IDS = DAYS_OPTIONS.map((o) => o.value);
-
-/** Max date columns rendered before downsampling to keep the grid readable. */
-const MAX_DATE_COLS = 8;
+const DATASET_IDS = GC3D_DATASETS.map((d) => d.value);
+const DATASET_OPTIONS = GC3D_DATASETS.map((d) => ({ value: d.value, label: d.label }));
+const LOOKBACK_OPTIONS = LOOKBACK_PRESETS.map((o) => ({ value: o.value, label: o.label }));
+const DEFAULT_LOOKBACK = 365;
 
 export interface CurveSlope {
   shortTenor: string;
@@ -88,7 +102,7 @@ export interface CurveSlope {
  * skipped (no interpolation). Returns null when fewer than two distinct
  * maturities exist or no date carries both legs — the honest-drop path.
  */
-export function deriveCurveSlope(surface: GC3DPoint[]): CurveSlope | null {
+export function deriveCurveSlope(surface: SurfacePoint[]): CurveSlope | null {
   const years = new Map<string, number>();
   for (const p of surface) {
     if (p.tenor && typeof p.tenor_years === "number" && Number.isFinite(p.tenor_years)) {
@@ -117,89 +131,88 @@ export function deriveCurveSlope(surface: GC3DPoint[]): CurveSlope | null {
   }
   if (!longTenor || !shortTenor || longTenor === shortTenor) return null;
 
-  const byDate = new Map<string, Map<string, number>>();
-  for (const p of surface) {
-    if (!p.date || !p.tenor || typeof p.yield !== "number" || !Number.isFinite(p.yield)) continue;
-    let row = byDate.get(p.date);
-    if (!row) {
-      row = new Map<string, number>();
-      byDate.set(p.date, row);
-    }
-    row.set(p.tenor, p.yield);
-  }
-  const points = [...byDate.entries()]
-    .filter(([, row]) => row.has(longTenor as string) && row.has(shortTenor))
-    .map(([date, row]) => ({
-      date,
-      slope: (row.get(longTenor as string) as number) - (row.get(shortTenor) as number),
-    }))
-    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  const points = spreadTrack(surface, longTenor, shortTenor).map((p) => ({
+    date: p.date,
+    slope: p.value,
+  }));
   if (!points.length) return null;
   return { shortTenor, longTenor, points };
 }
 
+const toTs = (track: TrackPoint[], id: string, label: string, color?: string): TsSeries => ({
+  id,
+  label,
+  color,
+  kind: "line",
+  points: track.map((p) => ({ t: Date.parse(`${p.date}T00:00:00Z`), v: p.value })),
+});
+
 export function GC3DPane({ code, symbol }: FunctionPaneProps) {
-  const [days, setDays] = usePersistentOption<number>(
-    "showme.gc3d.days",
-    DAYS_IDS,
-    365,
+  const [days, setDays] = usePersistentOption<number>("showme.gc3d.days", LOOKBACK_IDS, DEFAULT_LOOKBACK);
+  const [dataset, setDataset] = usePersistentOption<GC3DDataset>(
+    "showme.gc3d.dataset",
+    DATASET_IDS,
+    "nominal",
   );
-  const effectiveSymbol =
-    symbol || defaultSymbolForFunction(code, ["EQUITY", "BOND"]);
+  const [tab, setTab] = useState<"surface" | "tracks">("surface");
+  const effectiveSymbol = symbol || defaultSymbolForFunction(code, ["EQUITY", "BOND"]);
   const { state, data, error, refetch } = useFunction<GC3DData>({
     code,
     symbol: effectiveSymbol,
-    params: { days },
+    params: { dataset, days },
     enabled: !!effectiveSymbol,
   });
 
   const payload = data?.data;
-  const surface: GC3DPoint[] = useMemo(
-    () =>
-      payload?.surface && payload.surface.length
-        ? payload.surface
-        : payload?.rows ?? [],
+  const surface: SurfacePoint[] = useMemo(
+    () => (payload?.surface && payload.surface.length ? payload.surface : payload?.rows ?? []),
     [payload],
   );
+  const activeDataset: GC3DDataset = (DATASET_IDS as string[]).includes(payload?.dataset ?? "")
+    ? (payload?.dataset as GC3DDataset)
+    : dataset;
+  const unit = datasetUnit(activeDataset);
+  const unavailable = payload?.status === "provider_unavailable" || payload?.status === "input_error";
+  const grid = useMemo(() => buildSurfaceData(surface, activeDataset), [surface, activeDataset]);
+  const metrics = useMemo(() => (grid ? gridMetrics(grid.z) : null), [grid]);
   const summary = payload?.summary;
-  const sourceMode = summary?.source_mode ?? "yield_curve_model";
-  const isModelFixture = sourceMode !== "fred";
+  const asOf = summary?.as_of ?? null;
+  const seriesLabel = Object.values(payload?.series_ids ?? {}).join(", ");
+  const sourceLine = `FRED ${seriesLabel || ""}`.trim();
+  const datasetTitle = GC3D_DATASETS.find((d) => d.value === activeDataset)?.title ?? "";
+  const methodNote = payload?.methodology ?? datasetTitle;
+  const crosscheck = payload?.crosscheck;
+  const exportBase = fileSlug("gc3d", activeDataset, `${days}d`);
+  const dataReady = !!grid && !unavailable && state !== "error" && state !== "loading" && state !== "idle";
+  // "FRED live" only once FRED data is on screen; a loading or failed request is not live.
+  const liveOk = dataReady && (state === "ok" || state === "refreshing");
+  // The published-breakeven cross-check names its FRED series (e.g. T5YIE (5Y)).
+  const crosscheckIds = Object.entries(crosscheck?.series ?? {})
+    .map(([tenor, sid]) => `${sid} (${tenor})`)
+    .join(", ");
 
-  const grid = useMemo(() => buildGrid(surface, payload), [surface, payload]);
-  // Secondary visual (campaign C1): curve slope derived from the same real
-  // surface points (10Y−2Y, or nearest available maturities).
-  const slope = useMemo(() => deriveCurveSlope(surface), [surface]);
-  const latestSlope = slope?.points.length ? slope.points[slope.points.length - 1].slope : null;
+  const tracks: TsSeries[] = useMemo(() => {
+    if (activeDataset === "nominal") {
+      const slopes: TsSeries[] = [];
+      const twoTen = spreadTrack(surface, "10Y", "2Y");
+      const fiveThirty = spreadTrack(surface, "30Y", "5Y");
+      if (twoTen.length) slopes.push(toTs(twoTen, "2s10s", "10Y − 2Y (2s10s)", "var(--accent)"));
+      if (fiveThirty.length) slopes.push(toTs(fiveThirty, "5s30s", "30Y − 5Y (5s30s)", "var(--text-mute)"));
+      return slopes;
+    }
+    return (grid?.xTickLabels ?? []).map((tenor) =>
+      toTs(tenorTrack(surface, tenor), `tenor-${tenor}`, tenor),
+    );
+  }, [activeDataset, surface, grid]);
 
-  const COLS: DataGridColumn<GridRow>[] = useMemo(() => {
-    const tenorCol: DataGridColumn<GridRow> = {
-      key: "tenor",
-      header: "Tenor",
-      width: 92,
-      render: (r) => (
-        <span style={monoStrongStyle}>
-          {r.tenor}
-          {r.tenorYears != null ? (
-            <span style={monoMutedStyle}> · {fmtYears(r.tenorYears)}y</span>
-          ) : null}
-        </span>
-      ),
-    };
-    const dateCols = grid.displayDates.map((date) => ({
-      key: date,
-      header: date.slice(5),
-      numeric: true,
-      render: (r: GridRow) => (
-        <HeatCell
-          value={r.values[date] ?? null}
-          min={grid.min}
-          max={grid.max}
-          title={r.values[date] != null ? `${r.tenor} ${date}` : `${r.tenor} ${date} (no data)`}
-        />
-      ),
-    }));
-    return [tenorCol, ...dateCols];
-  }, [grid]);
+  const exportLong = () => {
+    const csv = longCsv(surface, activeDataset);
+    downloadCsv(exportBase, csv.header, csv.rows, {
+      source: sourceLine || "FRED",
+      asOf,
+      note: `${datasetTitle}. Units: ${unit}. Gaps are not rows.`,
+    });
+  };
 
   const body =
     state === "loading" || state === "idle" ? (
@@ -220,10 +233,21 @@ export function GC3DPane({ code, symbol }: FunctionPaneProps) {
           </button>
         }
       />
-    ) : surface.length === 0 || grid.tenors.length === 0 ? (
+    ) : unavailable ? (
+      <Empty
+        title={`${datasetTitle.split(" (")[0] || "Surface"} unavailable`}
+        body={payload?.reason ?? "The backend returned no surface for this selection."}
+        icon="!"
+        action={
+          <button onClick={refetch} className="btn">
+            Retry
+          </button>
+        }
+      />
+    ) : !grid || !metrics ? (
       <Empty
         title="No surface returned"
-        body="The backend returned no date-by-tenor points — retry or widen the look-back window."
+        body="FRED returned no date-by-tenor observations for this selection — retry or widen the look-back window."
         icon="∅"
         action={
           <button onClick={refetch} className="btn">
@@ -233,82 +257,102 @@ export function GC3DPane({ code, symbol }: FunctionPaneProps) {
       />
     ) : (
       <div className="u-grid-gap-14">
-        {isModelFixture ? (
-          <div role="note" style={noticeStyle}>
-            <strong>Curve template.</strong>{" "}
-            {data?.warnings?.[0] ??
-              "The backend served its labelled yield-curve fixture."}{" "}
-            The values are fixed reference levels — NOT live Treasury
-            observations.
-          </div>
-        ) : null}
-        <section style={kpiGridStyle} aria-label="GC3D surface stats">
+        <section style={kpiGridStyle} aria-label="GC3D surface metrics">
           <StatCard
             label="Snapshots"
-            value={String(grid.dates.length)}
+            value={String(grid.y.length)}
             caption={`LOOK-BACK ${summary?.days ?? days}D`}
             tone="neutral"
           />
           <StatCard
-            label="Tenors"
-            value={String(grid.tenors.length)}
-            caption={`${grid.tenors[0] ?? "—"} → ${grid.tenors[grid.tenors.length - 1] ?? "—"}`}
+            label="Observed cells"
+            value={`${metrics.count} / ${metrics.total}`}
+            caption={`${metrics.excluded} GAP${metrics.excluded === 1 ? "" : "S"} EXCLUDED`}
             tone="neutral"
           />
           <StatCard
-            label="Yield range"
-            value={`${grid.min.toFixed(3)}–${grid.max.toFixed(3)}%`}
-            caption={`TINT = RELATIVE LEVEL`}
+            label="Range"
+            value={
+              metrics.min != null && metrics.max != null
+                ? `${metrics.min.toFixed(3)} – ${metrics.max.toFixed(3)} ${unit}`
+                : "—"
+            }
+            caption={`MEAN ${fmt(metrics.mean)} · MEDIAN ${fmt(metrics.median)}`}
             tone="neutral"
           />
           <StatCard
-            label="Points"
-            value={String(summary?.points ?? surface.length)}
-            caption={`MODE ${sourceMode.toUpperCase()}`}
+            label="Std dev"
+            value={metrics.std != null ? `${metrics.std.toFixed(3)} ${unit}` : "—"}
+            caption={`SKEW ${fmt(metrics.skew)} · EXCESS KURT ${fmt(metrics.kurtosis)}`}
             tone="neutral"
           />
         </section>
-        {slope && latestSlope != null ? (
-          <section style={slopePanelStyle} aria-label="GC3D curve slope">
-            <div style={slopeMetaStyle}>
-              <span style={slopeTitleStyle}>
-                {slope.longTenor} − {slope.shortTenor} slope
-              </span>
-              <span className="u-text-mute" style={slopeCaptionStyle}>
-                latest {latestSlope >= 0 ? "+" : ""}
-                {latestSlope.toFixed(3)} pp ·{" "}
-                {latestSlope < 0 ? "inverted" : "upward"} · {slope.points.length}{" "}
-                snapshot{slope.points.length === 1 ? "" : "s"} · derived from surface
-              </span>
-            </div>
-            {slope.points.length >= 2 ? (
-              <Sparkline
-                values={slope.points.map((p) => p.slope)}
-                width={220}
-                height={36}
-                tone={latestSlope < 0 ? "negative" : "accent"}
-                ariaLabel={`${slope.longTenor}-minus-${slope.shortTenor} curve slope across ${slope.points.length} snapshots`}
-              />
-            ) : null}
-          </section>
+        {crosscheck && activeDataset === "breakeven" ? (
+          <p style={noteStyle} role="note">
+            Cross-check against FRED published breakeven{crosscheckIds ? ` ${crosscheckIds}` : ""}:{" "}
+            {crosscheck.n && crosscheck.n > 0
+              ? `${crosscheck.n} shared observations, max |difference| ${fmt(crosscheck.max_abs_diff_bp)} bp, mean ${fmt(crosscheck.mean_abs_diff_bp)} bp.`
+              : "no shared dates with the published series in this window."}
+          </p>
         ) : null}
-        <div>
-          <div style={gridTitleStyle}>
-            date × tenor surface (yield %, accent tint = level vs range)
-          </div>
-          <DataGrid
-            columns={COLS}
-            rows={grid.rows}
-            rowKey={(r) => r.tenor}
-            density="compact"
-            ariaLabel="GC3D date-by-tenor surface"
+        {payload?.missing_tenors?.length ? (
+          <p style={noteStyle} role="note">
+            Not shown (FRED returned no data or the dataset has no series here):{" "}
+            {payload.missing_tenors.join(", ")}.
+          </p>
+        ) : null}
+        <Tabs
+          variant="segmented"
+          ariaLabel="GC3D views"
+          active={tab}
+          onChange={(id) => setTab(id as "surface" | "tracks")}
+          items={[
+            { id: "surface", label: "Surface" },
+            { id: "tracks", label: activeDataset === "nominal" ? "Slopes" : "Tenor tracks" },
+          ]}
+        />
+        {tab === "surface" ? (
+          <SurfaceView
+            data={grid}
+            views={["3d", "heat", "lines", "table"]}
+            defaultView="3d"
+            height={320}
+            source={sourceLine || "FRED"}
+            asOf={asOf}
+            note={methodNote}
+            exportName={exportBase}
+            testId="gc3d-surface"
           />
-          {grid.dates.length > grid.displayDates.length ? (
-            <div style={captionStyle}>
-              showing {grid.displayDates.length} of {grid.dates.length}{" "}
-              snapshot dates (downsampled for readability)
-            </div>
-          ) : null}
+        ) : tracks.length ? (
+          <TimeSeriesChart
+            series={tracks}
+            height={260}
+            valueFormat={{ suffix: unit === "pp" ? " pp" : "%", decimals: 3 }}
+            source={sourceLine || "FRED"}
+            asOf={asOf}
+            exportName={fileSlug("gc3d-tracks", activeDataset, `${days}d`)}
+            testId="gc3d-tracks"
+            note={
+              activeDataset === "nominal"
+                ? "Slopes are derived from the same FRED par yields (longer tenor minus shorter tenor)."
+                : "Each line is one tenor of the shown dataset."
+            }
+          />
+        ) : (
+          <Empty
+            title="No slope track"
+            body={
+              activeDataset === "nominal"
+                ? "2s10s needs the 2Y and 10Y tenors; 5s30s needs the 5Y and 30Y tenors. Select them to draw the slopes."
+                : "No tenor has observations to draw."
+            }
+            icon="∅"
+          />
+        )}
+        <div>
+          <button type="button" className="btn" onClick={exportLong} disabled={!dataReady}>
+            Export long CSV
+          </button>
         </div>
       </div>
     );
@@ -318,158 +362,55 @@ export function GC3DPane({ code, symbol }: FunctionPaneProps) {
       <Pane>
         <PaneHeader
           code={code}
-          title={`Yield Curve Surface — ${summary?.tenors ?? grid.tenors.length}×${summary?.dates ?? grid.dates.length}`}
-          subtitle={`${effectiveSymbol || "—"} · ${surface.length} points`}
+          title={`Yield Curve Surface — ${GC3D_DATASETS.find((d) => d.value === activeDataset)?.label ?? activeDataset}`}
+          subtitle={`${effectiveSymbol || "—"} · ${surface.length} points${asOf ? ` · as of ${asOf}` : ""}`}
           trailing={
             <FunctionControlGroup>
               <Pill tone="muted" variant="soft" withDot={false}>
                 {surface.length} pts
               </Pill>
               <Pill
-                tone={isModelFixture ? "warn" : "positive"}
+                tone={unavailable ? "warn" : liveOk ? "positive" : "muted"}
                 variant="soft"
-                withDot={!isModelFixture}
+                withDot={liveOk}
               >
-                {isModelFixture ? "model fixture" : "FRED live"}
+                {unavailable ? "unavailable" : liveOk ? "FRED live" : "FRED"}
               </Pill>
+              <SegmentedControl
+                label="DATASET"
+                value={dataset}
+                options={DATASET_OPTIONS}
+                onChange={setDataset}
+              />
               <SegmentedControl
                 label="LOOK-BACK"
                 value={days}
-                options={DAYS_OPTIONS}
+                options={LOOKBACK_OPTIONS}
                 onChange={setDays}
               />
-              <LoadStatePill state={state} status={sourceMode} />
-
+              <LoadStatePill state={state} status={payload?.summary?.source_mode ?? "fred"} />
             </FunctionControlGroup>
           }
         />
         <PaneBody>{body}</PaneBody>
         <PaneFooter>
-          <StatusSection
-            label="sources"
-            value={data?.sources?.join(", ") || "—"}
-          />
+          <StatusSection label="sources" value={data?.sources?.join(", ") || "—"} />
           <StatusDivider />
-          <StatusSection label="mode" value={sourceMode} />
+          <StatusSection label="dataset" value={activeDataset} />
           <StatusDivider />
-          <StatusSection label="points" value={surface.length} />
+          <StatusSection label="as of" value={asOf ?? "—"} />
           <StatusDivider />
-          <StatusSection
-            label="elapsed"
-            value={`${data?.elapsed_ms?.toFixed(0) ?? "—"} ms`}
-          />
+          <StatusSection label="elapsed" value={`${data?.elapsed_ms?.toFixed(0) ?? "—"} ms`} />
           <StatusDivider />
-          <StatusSection
-            label="days"
-            value={summary?.days ?? days}
-            tone="accent"
-          />
+          <StatusSection label="days" value={summary?.days ?? days} tone="accent" />
         </PaneFooter>
       </Pane>
     </div>
   );
 }
 
-/* ── grid assembly ─────────────────────────────────────────────────── */
-
-interface Grid {
-  tenors: string[];
-  dates: string[];
-  displayDates: string[];
-  rows: GridRow[];
-  min: number;
-  max: number;
-}
-
-function buildGrid(
-  surface: GC3DPoint[],
-  payload: GC3DData | undefined,
-): Grid {
-  const tenorYears = new Map<string, number>();
-  for (const p of surface) {
-    if (p.tenor && typeof p.tenor_years === "number") {
-      tenorYears.set(p.tenor, p.tenor_years);
-    }
-  }
-  const tenors = payload?.tenors?.length
-    ? [...payload.tenors]
-    : [...tenorYears.keys()];
-  tenors.sort(
-    (a, b) => (tenorYears.get(a) ?? 0) - (tenorYears.get(b) ?? 0),
-  );
-  const dateSet = new Set<string>();
-  const valueMap = new Map<string, number>();
-  const yields: number[] = [];
-  for (const p of surface) {
-    if (!p.date || !p.tenor || typeof p.yield !== "number") continue;
-    dateSet.add(p.date);
-    valueMap.set(`${p.date}|${p.tenor}`, p.yield);
-    yields.push(p.yield);
-  }
-  const dates = payload?.dates?.length ? [...payload.dates] : [...dateSet].sort();
-  dates.sort();
-  const min = yields.length ? Math.min(...yields) : 0;
-  const max = yields.length ? Math.max(...yields) : 0;
-
-  const rows: GridRow[] = tenors.map((tenor) => {
-    const values: Record<string, number | null> = {};
-    for (const date of dates) {
-      values[date] = valueMap.get(`${date}|${tenor}`) ?? null;
-    }
-    return { tenor, tenorYears: tenorYears.get(tenor) ?? null, values };
-  });
-
-  return { tenors, dates, displayDates: downsample(dates, MAX_DATE_COLS), rows, min, max };
-}
-
-/** Keep the first/last and evenly-spaced subset when there are too many columns. */
-function downsample(items: string[], max: number): string[] {
-  if (items.length <= max) return items;
-  const out: string[] = [];
-  for (let i = 0; i < max; i += 1) {
-    const idx = Math.round((i * (items.length - 1)) / (max - 1));
-    out.push(items[idx]);
-  }
-  return [...new Set(out)];
-}
-
-/* ── heat cell ─────────────────────────────────────────────────────── */
-
-function HeatCell({
-  value,
-  min,
-  max,
-  title,
-}: {
-  value: number | null;
-  min: number;
-  max: number;
-  title: string;
-}) {
-  if (value == null || !Number.isFinite(value)) {
-    return (
-      <span style={heatWrapStyle} title={title}>
-        <span style={heatTextStyle}>—</span>
-      </span>
-    );
-  }
-  const span = max - min;
-  const norm = span > 0 ? (value - min) / span : 0.5;
-  return (
-    <span style={heatWrapStyle} title={`${title}: ${value.toFixed(3)}%`}>
-      <span
-        aria-hidden="true"
-        style={{ ...heatFillStyle, opacity: 0.06 + 0.34 * norm }}
-      />
-      <span style={heatTextStyle}>{value.toFixed(3)}</span>
-    </span>
-  );
-}
-
-/* ── formatting ────────────────────────────────────────────────────── */
-
-function fmtYears(v: number): string {
-  return v < 1 ? v.toFixed(2) : String(v);
+function fmt(v: number | null | undefined): string {
+  return v == null || !Number.isFinite(v) ? "—" : v.toFixed(3);
 }
 
 /* ── styles ────────────────────────────────────────────────────────── */
@@ -480,94 +421,10 @@ const kpiGridStyle: CSSProperties = {
   gap: 10,
 };
 
-const noticeStyle: CSSProperties = {
-  border: "1px solid var(--warn, var(--text-mute))",
-  borderRadius: 6,
-  padding: "8px 10px",
-  fontSize: "var(--font-size-md)",
-  color: "var(--text-primary)",
-};
-
-const gridTitleStyle: CSSProperties = {
+const noteStyle: CSSProperties = {
+  margin: 0,
   fontFamily: "JetBrains Mono, monospace",
   fontSize: "var(--font-size-2xs)",
   color: "var(--text-mute)",
-  letterSpacing: "0.05em",
-  marginBottom: 6,
-};
-
-const captionStyle: CSSProperties = {
-  marginTop: 4,
-  fontFamily: "JetBrains Mono, monospace",
-  fontSize: "var(--font-size-2xs)",
-  color: "var(--text-mute)",
-};
-
-const slopePanelStyle: CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "space-between",
-  flexWrap: "wrap",
-  gap: 14,
-  border: "1px solid var(--border-subtle)",
-  background: "var(--surface-2)",
-  borderRadius: "var(--radius-sm)",
-  padding: "8px 10px",
-};
-
-const slopeMetaStyle: CSSProperties = {
-  display: "flex",
-  alignItems: "baseline",
-  flexWrap: "wrap",
-  gap: "4px 12px",
-  minWidth: 0,
-};
-
-const slopeTitleStyle: CSSProperties = {
-  fontFamily: "JetBrains Mono, monospace",
-  fontSize: "var(--font-size-xs)",
-  fontWeight: 700,
-  letterSpacing: "0.06em",
-  textTransform: "uppercase",
-  color: "var(--text-display)",
-};
-
-const slopeCaptionStyle: CSSProperties = {
-  fontSize: "var(--font-size-xs)",
-};
-
-const heatWrapStyle: CSSProperties = {
-  position: "relative",
-  display: "flex",
-  justifyContent: "flex-end",
-  padding: "1px 4px",
-  borderRadius: 3,
-  overflow: "hidden",
-};
-
-const heatFillStyle: CSSProperties = {
-  position: "absolute",
-  inset: 0,
-  background: "var(--accent)",
-};
-
-const heatTextStyle: CSSProperties = {
-  position: "relative",
-  fontFamily: "JetBrains Mono, monospace",
   fontVariantNumeric: "tabular-nums",
-  fontSize: "var(--font-size-sm)",
-  color: "var(--text-primary)",
-};
-
-const monoStrongStyle: CSSProperties = {
-  fontFamily: "JetBrains Mono, monospace",
-  fontVariantNumeric: "tabular-nums",
-  color: "var(--text-primary)",
-  fontWeight: 600,
-};
-
-const monoMutedStyle: CSSProperties = {
-  fontFamily: "JetBrains Mono, monospace",
-  fontVariantNumeric: "tabular-nums",
-  color: "var(--text-mute)",
 };

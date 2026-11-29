@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import sys
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -190,25 +189,13 @@ def test_gex_rejects_non_positive_spot_without_a_grid():
 # ── GC3D ───────────────────────────────────────────────────────────────────
 
 
-def test_gc3d_template_dates_are_rolling_not_hardcoded():
-    """Was: _surface_template used the literal strings '2026-04-01',
-    '2026-04-15', '2026-05-01' which read as stale weeks after the file
-    was written.
-    Now: dates are rolling offsets from today. (Since the 2026-09-08
-    default-polarity flip, GC3D is live by default — ``reference=true``
-    deterministically serves the template without touching the network.)"""
+def test_gc3d_reference_template_is_unavailable_not_numbers():
+    """The 2026-04 template was removed: reference=true yields no surface values."""
     fn = GC3DFunctionLive()
     result = _run(fn.execute(reference=True))
-    data = result.data
-    dates = data["dates"]
-    today = datetime.now(timezone.utc).date()
-    parsed = [datetime.strptime(d, "%Y-%m-%d").date() for d in dates]
-    # All template dates must lie within the last 90 days from "today".
-    for d in parsed:
-        assert (today - d).days <= 90, f"stale template date {d} (> 90 d old)"
-        assert (today - d).days >= 0, f"future template date {d}"
-    # And dates must be strictly increasing.
-    assert parsed == sorted(parsed)
+    assert result.data["status"] == "provider_unavailable"
+    assert result.data["surface"] == []
+    assert result.data["dates"] == []
 
 
 def test_gc3d_days_param_is_clamped():
@@ -222,10 +209,12 @@ def test_gc3d_days_param_is_clamped():
             raise RuntimeError("offline")
 
     fn._http_client = _BoomClient()
-    # The live attempt fails fast (offline), and the labelled template
-    # branch should still respond cleanly.
+    # The live attempt fails fast (offline). With no template to fall back on,
+    # the response is an explicit unavailable state with no surface values.
     result = _run(fn.execute(days=999_999_999))
-    assert result.data["summary"]["points"] > 0
+    assert result.data["status"] == "provider_unavailable"
+    assert result.data["surface"] == []
+    assert result.data["summary"]["points"] == 0
 
 
 # ── FXFC ───────────────────────────────────────────────────────────────────

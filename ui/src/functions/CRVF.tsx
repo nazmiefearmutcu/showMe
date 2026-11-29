@@ -2,17 +2,21 @@
  * CRVF — Yield Curve.
  *
  * Sovereign yield curve ordered by maturity. Header: tenor count + data-mode
- * pill + refresh. Body: inline-SVG maturity curve (tenor years → yield) +
- * headline cards (2s10s slope, long-short slope, 10Y reference) + tenor
- * table with spread-vs-reference in bps.
+ * pill + refresh. Body: headline cards (2s10s slope, long-short slope, 10Y
+ * reference, front yield), a multi-curve overlay through the shared SurfaceView
+ * (today, 1 week, 1 month, 3 months and 1 year ago, all from the same FRED
+ * history; legend toggles per curve), a change-vs-today bar track by tenor, and
+ * the tenor table with spread-vs-reference in bps.
  *
  * Data honesty: when the live FRED curve is not used, the backend returns its
  * labelled computed-model curve and the pane shows a MODEL FIXTURE pill plus
  * an inline notice with the backend's reason. A non-US country returns an
  * explicit unavailable state, never the US levels under another label.
- * The tenor chips send the `tenors` filter; with none picked the full curve
- * comes back. The country select sends `country` for non-US choices, and the
- * Live FRED switch sends `live_curve=false` to request the labelled model curve.
+ * A snapshot tenor with no observation inside the tolerance is a gap (—),
+ * never a carried-forward value. The tenor chips send the `tenors` filter; with
+ * none picked the full curve comes back. The country select sends `country`
+ * for non-US choices, and the Live FRED switch sends `live_curve=false` to
+ * request the labelled model curve.
  */
 import { useMemo, useState, type CSSProperties } from "react";
 import {
@@ -29,6 +33,7 @@ import {
   StatusDivider,
   StatusSection,
 } from "@/design-system";
+import { BarChart, SurfaceView, type BarSeries, type SurfaceData } from "@/viz";
 import { useFunction } from "@/lib/useFunction";
 import { defaultSymbolForFunction } from "@/lib/symbols";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
@@ -42,24 +47,38 @@ interface CRVFRow {
   as_of?: string;
 }
 
+interface CRVFSnapshotPoint {
+  tenor?: string;
+  tenor_years?: number;
+  yield?: number | null;
+  as_of?: string | null;
+}
+
+interface CRVFCurve {
+  id: string;
+  label: string;
+  target_date?: string;
+  available_tenors?: number;
+  points: CRVFSnapshotPoint[];
+}
+
 interface CRVFData {
   status?: string;
   reason?: string;
   rows?: CRVFRow[];
   curve?: CRVFRow[];
+  curves?: CRVFCurve[];
   summary?: {
     country?: string;
     tenors?: number;
     source_mode?: string;
     latest_10y?: number;
+    as_of?: string | null;
+    snapshot_anchor?: string | null;
   };
   methodology?: string;
   field_dictionary?: Record<string, unknown>;
 }
-
-const CHART_W = 620;
-const CHART_H = 190;
-const PAD = { top: 12, right: 14, bottom: 26, left: 38 };
 
 // Mirrors the CRVF manifest `tenors` options (backend crvf_seed.py).
 const TENOR_OPTIONS = ["1M", "3M", "6M", "1Y", "2Y", "3Y", "5Y", "7Y", "10Y", "20Y", "30Y"];
@@ -108,13 +127,39 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
   const summary = payload?.summary;
   const sourceMode = summary?.source_mode ?? "computed_model";
   const isUnavailable = payload?.status === "provider_unavailable";
-  const isModelFixture = sourceMode !== "fred";
+  // A model fixture is only a payload that says so: while loading there is no
+  // payload yet, so the header must not claim a model before the data exists.
+  const isModelFixture = !!payload && sourceMode !== "fred";
+  // Provenance follows the data actually drawn: the labelled model never carries the FRED label.
+  const curveSource = isModelFixture
+    ? "Computed model (labelled, not live)"
+    : "FRED DGS* Treasury curve";
+  const asOf = summary?.as_of ?? rows[rows.length - 1]?.as_of?.slice(0, 10) ?? null;
   // The backend reason for the fallback (a FRED failure, or reference mode
   // requested). Never a guessed cause such as a missing key.
   const fixtureCause = data?.warnings?.[0] ?? "reference curve requested";
 
   const ref = useMemo(() => deriveReference(rows, summary?.latest_10y), [rows, summary?.latest_10y]);
   const stats = useMemo(() => deriveCurveStats(rows), [rows]);
+
+  // Overlay curves from the backend; a fixture or unavailable payload falls back
+  // to the single live curve, so the overlay never invents history.
+  const curves: CRVFCurve[] = useMemo(() => {
+    const fromBackend = (payload?.curves ?? []).filter((c) => (c.available_tenors ?? 0) > 0);
+    if (fromBackend.length) return fromBackend;
+    if (!rows.length) return [];
+    return [
+      {
+        id: "live",
+        label: isModelFixture ? "Model curve" : "Live curve",
+        target_date: asOf ?? undefined,
+        available_tenors: rows.length,
+        points: rows.map((r) => ({ tenor: r.tenor, tenor_years: r.tenor_years, yield: r.yield, as_of: r.as_of ?? null })),
+      },
+    ];
+  }, [payload, rows, isModelFixture, asOf]);
+  const overlay = useMemo(() => overlayGrid(curves), [curves]);
+  const changes = useMemo(() => changeTrack(curves), [curves]);
 
   const COLS: DataGridColumn<CRVFRow>[] = useMemo(
     () => [
@@ -176,7 +221,7 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
   const body =
     state === "loading" || state === "idle" ? (
       <div className="u-grid-gap-8">
-        <Skeleton height={CHART_H} />
+        <Skeleton height={190} />
         <Skeleton height={20} />
         <Skeleton height={20} />
         <Skeleton height={20} width="80%" />
@@ -238,7 +283,13 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
           <StatCard
             label="2s10s slope"
             value={fmtSignedBps(stats.slope2s10s)}
-            caption={stats.slope2s10s != null && stats.slope2s10s < 0 ? "INVERTED" : "UPWARD"}
+            caption={
+              stats.slope2s10s == null
+                ? "NEEDS 2Y AND 10Y"
+                : stats.slope2s10s < 0
+                  ? "INVERTED"
+                  : "UPWARD"
+            }
             tone={stats.slope2s10s != null && stats.slope2s10s < 0 ? "negative" : "neutral"}
           />
           <StatCard
@@ -260,15 +311,37 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
             tone="neutral"
           />
         </section>
-        <figure style={figureStyle} aria-label="CRVF maturity curve chart">
-          <CurveChart rows={rows} />
-          <figcaption style={captionStyle}>
-            <span style={legendItemStyle}>
-              <span aria-hidden="true" style={swatchStyle} /> yield by maturity
-            </span>
-            <span>x-axis: maturity in years (sqrt-scaled for readability)</span>
-          </figcaption>
-        </figure>
+        {overlay ? (
+          <SurfaceView
+            data={overlay}
+            views={["lines", "table"]}
+            defaultView="lines"
+            height={230}
+            source={curveSource}
+            asOf={asOf}
+            note={
+              curves.length > 1
+                ? `Overlay: ${curves.map((c) => c.label).join(", ")}. Each curve is the FRED observation on or before its date (7-day tolerance); a gap means no observation in that window.`
+                : "Single curve: the overlay needs FRED history to draw earlier curves."
+            }
+            exportName="crvf-curves"
+            testId="crvf-overlay"
+          />
+        ) : null}
+        {changes ? (
+          <BarChart
+            title="Change vs today by tenor"
+            categories={changes.categories}
+            series={changes.series}
+            mode="grouped"
+            valueFormat={{ suffix: " bp", decimals: 0 }}
+            height={180}
+            source={curveSource}
+            asOf={asOf}
+            exportName="crvf-change-vs-today"
+            testId="crvf-change-track"
+          />
+        ) : null}
         <DataGrid
           columns={COLS}
           rows={rows}
@@ -285,25 +358,26 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
         <PaneHeader
           code={code}
           title={`Yield Curve — ${summary?.country ?? "US"}`}
-          subtitle={`${effectiveSymbol || "—"} · ${rows.length} tenors`}
+          subtitle={`${effectiveSymbol || "—"} · ${rows.length} tenors${asOf ? ` · as of ${asOf}` : ""}`}
           trailing={
             <FunctionControlGroup>
               <Pill tone="muted" variant="soft" withDot={false}>
                 {rows.length} tenors
               </Pill>
               <Pill
-                tone={isUnavailable ? "warn" : isModelFixture ? "warn" : "positive"}
+                tone={isUnavailable || isModelFixture ? "warn" : payload ? "positive" : "muted"}
                 variant="soft"
-                withDot={!isModelFixture && !isUnavailable}
+                withDot={!!payload && !isModelFixture && !isUnavailable}
               >
                 {isUnavailable
                   ? "unavailable"
                   : isModelFixture
                     ? "model fixture"
-                    : "FRED live"}
+                    : payload
+                      ? "FRED live"
+                      : "FRED"}
               </Pill>
               <LoadStatePill state={state} status={sourceMode} />
-
             </FunctionControlGroup>
           }
         />
@@ -369,6 +443,8 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
           <StatusDivider />
           <StatusSection label="tenors" value={rows.length} />
           <StatusDivider />
+          <StatusSection label="curves" value={curves.length} />
+          <StatusDivider />
           <StatusSection
             label="elapsed"
             value={`${data?.elapsed_ms?.toFixed(0) ?? "—"} ms`}
@@ -385,90 +461,58 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
   );
 }
 
-/* ── chart ─────────────────────────────────────────────────────────── */
+/* ── overlay ───────────────────────────────────────────────────────── */
 
-function CurveChart({ rows }: { rows: CRVFRow[] }) {
-  const points = useMemo(() => {
-    const yields = rows.map((r) => r.yield ?? 0);
-    const minY = Math.min(...yields);
-    const maxY = Math.max(...yields);
-    const spanY = maxY - minY || 1;
-    const maxX = Math.sqrt(Math.max(...rows.map((r) => r.tenor_years ?? 0), 0.0001));
-    const innerW = CHART_W - PAD.left - PAD.right;
-    const innerH = CHART_H - PAD.top - PAD.bottom;
-    const x = (ty: number) =>
-      PAD.left + (Math.sqrt(Math.max(ty, 0.0001)) / maxX) * innerW;
-    const y = (yld: number) =>
-      PAD.top + (1 - (yld - minY) / spanY) * innerH;
-    return {
-      line: rows
-        .map((r) => `${x(r.tenor_years ?? 0).toFixed(1)},${y(r.yield ?? 0).toFixed(1)}`)
-        .join(" "),
-      dots: rows.map((r) => ({
-        tenor: r.tenor ?? "?",
-        yld: r.yield ?? 0,
-        cx: x(r.tenor_years ?? 0),
-        cy: y(r.yield ?? 0),
-      })),
-      grid: [0, 0.5, 1].map((f) => ({
-        y: PAD.top + f * innerH,
-        yld: maxY - f * spanY,
-      })),
-      xLabels: rows
-        .filter((_, i) => i === 0 || i === rows.length - 1 || i === Math.floor(rows.length / 2))
-        .map((r) => ({
-          label: r.tenor ?? "",
-          cx: x(r.tenor_years ?? 0),
-        })),
-    };
-  }, [rows]);
+/** Curves as a shared grid: rows = curves (one line each), columns = tenors by maturity. */
+function overlayGrid(curves: CRVFCurve[]): SurfaceData | null {
+  const years = new Map<string, number>();
+  for (const curve of curves) {
+    for (const p of curve.points) {
+      if (p.tenor && !years.has(p.tenor)) years.set(p.tenor, p.tenor_years ?? 0);
+    }
+  }
+  const tenors = [...years.keys()].sort((a, b) => (years.get(a) ?? 0) - (years.get(b) ?? 0));
+  if (!tenors.length || !curves.length) return null;
+  return {
+    x: tenors.map((t) => years.get(t) ?? 0),
+    y: curves.map((_, i) => i),
+    z: curves.map((c) => tenors.map((t) => yieldOf(c.points, t))),
+    xLabel: "Maturity",
+    yLabel: "Curve",
+    zLabel: "Yield",
+    xTickLabels: tenors,
+    yTickLabels: curves.map((c) => (c.target_date ? `${c.label} · ${c.target_date}` : c.label)),
+    zFormat: { suffix: "%", decimals: 3 },
+  };
+}
 
-  return (
-    <svg
-      viewBox={`0 0 ${CHART_W} ${CHART_H}`}
-      role="img"
-      aria-label={`Maturity curve with ${rows.length} tenor points`}
-      style={svgStyle}
-    >
-      {points.grid.map((g, i) => (
-        <g key={i}>
-          <line
-            x1={PAD.left}
-            x2={CHART_W - PAD.right}
-            y1={g.y}
-            y2={g.y}
-            stroke="var(--grid-color, var(--text-mute))"
-            strokeWidth={1}
-          />
-          <text x={4} y={g.y + 3} style={axisTextStyle}>
-            {g.yld.toFixed(2)}
-          </text>
-        </g>
-      ))}
-      <polyline
-        points={points.line}
-        fill="none"
-        stroke="var(--accent)"
-        strokeWidth={1.6}
-      />
-      {points.dots.map((d) => (
-        <circle key={d.tenor} cx={d.cx} cy={d.cy} r={3.2} fill="var(--accent)">
-          <title>{`${d.tenor}: ${d.yld.toFixed(3)}%`}</title>
-        </circle>
-      ))}
-      {points.xLabels.map((l) => (
-        <text
-          key={l.label}
-          x={l.cx}
-          y={CHART_H - 8}
-          textAnchor="middle"
-          style={axisTextStyle}
-        >
-          {l.label}
-        </text>
-      ))}
-    </svg>
-  );
+/** Change versus the first (today) curve per tenor, in bp; a missing leg is a gap. */
+function changeTrack(
+  curves: CRVFCurve[],
+): { categories: string[]; series: BarSeries[] } | null {
+  const reference = curves.find((c) => c.id === "today") ?? curves[0];
+  if (!reference || curves.length < 2) return null;
+  const tenors = overlayGrid(curves)?.xTickLabels ?? [];
+  if (!tenors.length) return null;
+  const series: BarSeries[] = curves
+    .filter((c) => c !== reference)
+    .map((c) => ({
+      id: c.id,
+      label: c.label,
+      values: tenors.map((t) => {
+        const now = yieldOf(c.points, t);
+        const base = yieldOf(reference.points, t);
+        return now != null && base != null ? (now - base) * 100 : null;
+      }),
+    }))
+    .filter((s) => s.values.some((v) => v != null));
+  if (!series.length) return null;
+  return { categories: tenors, series };
+}
+
+function yieldOf(points: CRVFSnapshotPoint[], tenor: string): number | null {
+  const hit = points.find((p) => p.tenor === tenor);
+  return typeof hit?.yield === "number" && Number.isFinite(hit.yield) ? hit.yield : null;
 }
 
 /* ── stats helpers ─────────────────────────────────────────────────── */
@@ -586,44 +630,6 @@ const noticeStyle: CSSProperties = {
   padding: "8px 10px",
   fontSize: "var(--font-size-md)",
   color: "var(--text-primary)",
-};
-
-const figureStyle: CSSProperties = {
-  margin: 0,
-};
-
-const captionStyle: CSSProperties = {
-  display: "flex",
-  justifyContent: "space-between",
-  gap: 12,
-  marginTop: 4,
-  fontFamily: "JetBrains Mono, monospace",
-  fontSize: "var(--font-size-2xs)",
-  color: "var(--text-mute)",
-};
-
-const legendItemStyle: CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  gap: 5,
-};
-
-const swatchStyle: CSSProperties = {
-  width: 10,
-  height: 3,
-  background: "var(--accent)",
-};
-
-const svgStyle: CSSProperties = {
-  width: "100%",
-  height: "auto",
-  display: "block",
-};
-
-const axisTextStyle: CSSProperties = {
-  fontFamily: "JetBrains Mono, monospace",
-  fontSize: "var(--font-size-xs)",
-  fill: "var(--text-mute)",
 };
 
 const monoStrongStyle: CSSProperties = {
