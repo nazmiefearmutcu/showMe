@@ -6,7 +6,7 @@
  * available in jsdom).
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { VSLPane, buildVslParams } from "./VSL";
 import type { VslPayload } from "./vsl-model";
 
@@ -147,6 +147,32 @@ describe("VSLPane", () => {
       /at least one 7-digit IMO or 9-digit MMSI/,
     );
     expect(lastParams).toEqual({ view: "lookup", imo: "", mmsi: "" });
+  });
+
+  it("applies a port query after a pause while typing, and not for text under three characters", () => {
+    vi.useFakeTimers();
+    try {
+      setPayload(undefined);
+      render(<VSLPane code="VSL" />);
+      fireEvent.click(screen.getByRole("button", { name: "Ports" }));
+      const input = screen.getByLabelText("Port or place");
+      fireEvent.change(input, { target: { value: "Ro" } });
+      act(() => {
+        vi.advanceTimersByTime(2000);
+      });
+      expect(lastParams).toEqual({ view: "ports", query: "" });
+      fireEvent.change(input, { target: { value: "Rotterdam" } });
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(lastParams).toEqual({ view: "ports", query: "" });
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+      expect(lastParams).toEqual({ view: "ports", query: "Rotterdam" });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("submits an area box to the backend once it is valid", () => {

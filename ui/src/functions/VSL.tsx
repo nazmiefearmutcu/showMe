@@ -9,7 +9,7 @@
  * number carries its source and as-of; a null speed, heading or progress is an em dash, never zero.
  * Fleet refreshes through the shared live policy, so there is no manual refresh control.
  */
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import "./VSL.css";
 import {
   DataGrid,
@@ -69,6 +69,10 @@ interface Submitted {
 }
 
 const EMPTY_SUBMITTED: Submitted = { imo: "", mmsi: "", bbox: "", query: "" };
+
+/** Port search applies while typing once the text is this long and has paused for the delay. */
+const PORT_QUERY_MIN = 3;
+const PORT_DEBOUNCE_MS = 600;
 
 /** Only the parameters a view reads are sent, so a change in another view never refetches this one. */
 export function buildVslParams(view: VslView, s: Submitted): Record<string, unknown> {
@@ -147,6 +151,21 @@ export function VSLPane({ code }: FunctionPaneProps) {
   const [selectedPort, setSelectedPort] = useState<string | null>(null);
   const [circle, setCircle] = useState<CircleInput>({ lat: "", lon: "", radiusKm: "" });
   const [circleProblem, setCircleProblem] = useState<string | null>(null);
+
+  /* Ports: the query is applied after a short pause in typing (debounced), so the geocoder is
+     not called on every keystroke. The Apply button still applies at once. */
+  const portQuery = draft.query.trim();
+  const appliedPortQuery = applied.query.trim();
+  useEffect(() => {
+    if (view !== "ports" || portQuery.length < PORT_QUERY_MIN || portQuery === appliedPortQuery) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setApplied((a) => ({ ...a, query: portQuery }));
+      setSelected(null);
+    }, PORT_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [view, portQuery, appliedPortQuery]);
 
   const params = buildVslParams(view, applied);
   const { state, data, error } = useFunction<VslPayload>({ code, params });
