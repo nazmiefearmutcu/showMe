@@ -42,6 +42,29 @@ export interface DatasetFreshness {
   as_of?: string | null;
   source?: string | null;
   live?: boolean;
+  /** News language models (Awareness `/status` meta.nlp), on the news row only; null when not reported. */
+  nlp?: NlpStatus | null;
+}
+
+/** Awareness news language models: pipeline, FinBERT sentiment and learned relevance models. */
+export interface NlpStatus {
+  pipeline: "ready" | "building" | "unavailable" | "off" | string | null;
+  pipeline_error?: string | null;
+  sentiment?: {
+    requested?: string | null;
+    active?: string | null;
+    fallback?: boolean;
+    fallback_reason?: string | null;
+  };
+  learned?: {
+    state?: "disabled" | "not_loaded" | "ready" | "unavailable" | string | null;
+    model?: string | null;
+    embed_model?: string | null;
+    error?: string | null;
+  };
+  degraded: boolean;
+  /** `code` is for logic, `message` for display (Awareness wording). */
+  reasons: { code: string; message: string }[];
 }
 
 export interface AwarenessMeta {

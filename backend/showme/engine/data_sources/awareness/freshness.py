@@ -16,6 +16,11 @@ Honesty rules:
   newest row is now older than its window is reported ``stale``.
 * One shared cache per client (``STATUS_TTL_S``) so functions do not call ``/status``
   on every request; failures are cached for a shorter ``FAILURE_TTL_S``.
+
+The news language models (``meta.nlp`` of ``/status``: the news pipeline, FinBERT sentiment and the learned
+relevance models) ride on the ``news`` row as ``nlp``. A degraded block (sentiment from the lexicon fallback, a
+failed pipeline or failed learned models) adds Awareness's own reason messages to the warnings; it does not make
+the news itself stale. An Awareness without the block reports ``nlp: None``, never a guessed state.
 """
 
 from __future__ import annotations
@@ -54,6 +59,85 @@ SENTIMENT_MARKET = "sentiment.market"
 SENTIMENT_POSITIONING = "sentiment.positioning"
 SENTIMENT_SOCIAL = "sentiment.social"
 
+# Datasets whose rows are scored by the news language models: their freshness row carries ``nlp``.
+NLP_DATASETS = frozenset({NEWS})
+
+
+def _text_or_none(value: Any) -> str | None:
+    text = str(value).strip() if value is not None else ""
+    return text or None
+
+
+def _implied_reasons(pipeline: str | None, pipeline_error: str | None, sentiment: dict[str, Any], learned: dict[str, Any]) -> list[dict[str, str]]:
+    """Reasons for a failure the block states in its fields but not in ``reasons`` (a malformed or older payload).
+
+    Same codes and wording as Awareness, built from the fields themselves, so a failed pipeline, a lexicon fallback
+    or failed learned models is never shown as healthy.
+    """
+    out: list[dict[str, str]] = []
+    if pipeline == "unavailable":
+        out.append({"code": "pipeline_unavailable", "message": f"news pipeline unavailable: {pipeline_error or 'no reason given'}"})
+    if sentiment.get("fallback"):
+        reason = sentiment.get("fallback_reason") or "no reason given"
+        out.append({"code": "sentiment_fallback", "message": f"sentiment from lexicon fallback: FinBERT not loaded ({reason})"})
+    if learned.get("state") == "unavailable":
+        out.append({"code": "learned_unavailable", "message": f"learned relevance models unavailable: {learned.get('error') or 'no reason given'}"})
+    return out
+
+
+def normalise_nlp(raw: Any) -> dict[str, Any] | None:
+    """Awareness ``meta.nlp`` as a fixed-shape dict, or ``None`` when Awareness does not report it.
+
+    State words are kept as Awareness reported them. Each reason keeps Awareness's ``code`` (for logic) and
+    ``message`` (for display). ``degraded`` is true when Awareness says so or lists a reason; a failure stated only
+    in the fields (pipeline ``unavailable``, a sentiment fallback, learned models ``unavailable``) with no listed
+    reason gets the matching reason, so it is never shown as healthy. A malformed block never raises.
+    """
+    if not isinstance(raw, dict):
+        return None
+    sentiment_raw = raw.get("sentiment") if isinstance(raw.get("sentiment"), dict) else {}
+    learned_raw = raw.get("learned") if isinstance(raw.get("learned"), dict) else {}
+    reasons_raw = raw.get("reasons") if isinstance(raw.get("reasons"), list) else []
+    reasons: list[dict[str, str]] = []
+    for item in reasons_raw:
+        if not isinstance(item, dict):
+            continue
+        code = _text_or_none(item.get("code")) or "unknown"
+        message = _text_or_none(item.get("message")) or code.replace("_", " ")
+        reasons.append({"code": code, "message": message})
+    pipeline = _text_or_none(raw.get("pipeline"))
+    pipeline_error = _text_or_none(raw.get("pipeline_error"))
+    sentiment = {
+        "requested": _text_or_none(sentiment_raw.get("requested")),
+        "active": _text_or_none(sentiment_raw.get("active")),
+        "fallback": sentiment_raw.get("fallback") is True,
+        "fallback_reason": _text_or_none(sentiment_raw.get("fallback_reason")),
+    }
+    learned = {
+        "state": _text_or_none(learned_raw.get("state")),
+        "model": _text_or_none(learned_raw.get("model")),
+        "embed_model": _text_or_none(learned_raw.get("embed_model")),
+        "error": _text_or_none(learned_raw.get("error")),
+    }
+    if not reasons:
+        reasons = _implied_reasons(pipeline, pipeline_error, sentiment, learned)
+    return {
+        "pipeline": pipeline,
+        "pipeline_error": pipeline_error,
+        "sentiment": sentiment,
+        "learned": learned,
+        "degraded": raw.get("degraded") is True or bool(reasons),
+        "reasons": reasons,
+    }
+
+
+def nlp_warnings(nlp: Any) -> list[str]:
+    """Awareness's reason messages for a degraded ``nlp`` block (none when healthy, starting or absent)."""
+    if not isinstance(nlp, dict) or not nlp.get("degraded"):
+        return []
+    messages = [str(r.get("message")) for r in nlp.get("reasons") or [] if isinstance(r, dict) and r.get("message")]
+    return messages or ["awareness reports its news language models as degraded"]
+
 
 def _monotonic() -> float:
     return time.monotonic()
@@ -71,6 +155,7 @@ class StatusSnapshot:
     generated_at: str | None = None
     cooling_hosts: dict[str, Any] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
+    nlp: dict[str, Any] | None = None  # normalised meta.nlp; None when Awareness does not report it
 
     def fresh_enough(self, now_mono: float) -> bool:
         ttl = STATUS_TTL_S if self.rows is not None else FAILURE_TTL_S
@@ -121,7 +206,8 @@ async def load_status(client: AwarenessClient) -> StatusSnapshot:
             )
         else:
             rows = [row for row in (response.data or []) if isinstance(row, dict)]
-            cooling = response.meta.get("cooling_hosts") if isinstance(response.meta, dict) else None
+            meta = response.meta if isinstance(response.meta, dict) else {}
+            cooling = meta.get("cooling_hosts")
             snapshot = StatusSnapshot(
                 fetched_mono=_monotonic(),
                 rows=rows,
@@ -129,6 +215,7 @@ async def load_status(client: AwarenessClient) -> StatusSnapshot:
                 generated_at=response.generated_at,
                 cooling_hosts=dict(cooling) if isinstance(cooling, dict) else {},
                 notes=list(response.notes),
+                nlp=normalise_nlp(meta.get("nlp")),
             )
         _CACHE[client] = snapshot
         return snapshot
@@ -210,13 +297,16 @@ def freshness_rows(
     out: list[dict[str, Any]] = []
     for dataset in datasets:
         if snapshot.rows is None:
-            out.append(_unknown(dataset, snapshot.reason or "awareness /status is unavailable", None))
-            continue
-        row = next((r for r in snapshot.rows if r.get("dataset") == dataset), None)
-        if row is None:
-            out.append(_unknown(dataset, "awareness does not report this dataset", snapshot.generated_at))
-            continue
-        out.append(_row_for(dataset, row, snapshot.generated_at, clock))
+            item = _unknown(dataset, snapshot.reason or "awareness /status is unavailable", None)
+        else:
+            row = next((r for r in snapshot.rows if r.get("dataset") == dataset), None)
+            if row is None:
+                item = _unknown(dataset, "awareness does not report this dataset", snapshot.generated_at)
+            else:
+                item = _row_for(dataset, row, snapshot.generated_at, clock)
+        if dataset in NLP_DATASETS:
+            item["nlp"] = snapshot.nlp
+        out.append(item)
     return out
 
 
@@ -224,7 +314,8 @@ def freshness_verdict(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
     """The one liveness rule every Awareness-backed function applies to its dataset rows.
 
     An answer is live only when every requested dataset is ``fresh``. ``stale``/``down`` are listed as stale datasets;
-    ``empty``/``unknown`` are listed as unverified datasets. Neither may be presented as current.
+    ``empty``/``unknown`` are listed as unverified datasets. Neither may be presented as current. A degraded ``nlp``
+    block on a row adds its reason messages to the warnings without changing liveness.
     """
     items = list(rows)
     stale = [r["dataset"] for r in items if r.get("status") in STALE_DATASET_STATUSES]
@@ -237,6 +328,10 @@ def freshness_verdict(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
         if r.get("reason"):
             text += f": {r['reason']}"
         warnings.append(text)
+    for r in items:
+        for message in nlp_warnings(r.get("nlp")):
+            if message not in warnings:
+                warnings.append(message)
     return {
         "live": not stale and not unverified,
         "stale_datasets": stale,
@@ -280,6 +375,7 @@ async def status_overview(client: AwarenessClient) -> dict[str, Any]:
             "cooling_hosts": {},
             "generated_at": None,
             "notes": [],
+            "nlp": None,
         }
     names = [str(r.get("dataset")) for r in snapshot.rows if r.get("dataset")]
     return {
@@ -289,6 +385,7 @@ async def status_overview(client: AwarenessClient) -> dict[str, Any]:
         "cooling_hosts": snapshot.cooling_hosts,
         "generated_at": snapshot.generated_at,
         "notes": snapshot.notes,
+        "nlp": snapshot.nlp,
     }
 
 

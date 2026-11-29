@@ -163,6 +163,63 @@ describe("ProviderHealthStrip datasets", () => {
   });
 });
 
+describe("ProviderHealthStrip news language models", () => {
+  const FRESH_NEWS = { dataset: "news", status: "fresh", newest_at: "2026-11-08T11:56:00Z" };
+  const DEGRADED = {
+    pipeline: "ready",
+    sentiment: { requested: "auto", active: "lexicon:aw-fin-1", fallback: true, fallback_reason: "OSError: no network" },
+    learned: { state: "unavailable", error: "OSError: no network" },
+    degraded: true,
+    reasons: [
+      { code: "sentiment_fallback", message: "sentiment from lexicon fallback: FinBERT not loaded (OSError: no network)" },
+      { code: "learned_unavailable", message: "learned relevance models unavailable: OSError: no network" },
+    ],
+  };
+
+  it("warns with Awareness's own message when the models are degraded, even if the news is fresh", () => {
+    render(<ProviderHealthStrip nowMs={NOW} datasets={[{ ...FRESH_NEWS, nlp: DEGRADED }]} />);
+    const strip = screen.getByRole("status");
+    expect(strip.className).toContain("aw-health--warn");
+    expect(screen.getByTestId("aw-health-nlp")).toHaveTextContent(
+      "sentiment from lexicon fallback: FinBERT not loaded (OSError: no network) (+1 more)",
+    );
+    expect(screen.getByTestId("aw-health-nlp").getAttribute("title")).toContain("learned relevance models unavailable");
+  });
+
+  it("shows a muted loading note while the models load on a first run", () => {
+    const building = { pipeline: "building", sentiment: { active: null, fallback: false }, learned: { state: "not_loaded" }, degraded: false, reasons: [] };
+    render(<ProviderHealthStrip nowMs={NOW} datasets={[{ ...FRESH_NEWS, nlp: building }]} />);
+    const strip = screen.getByRole("status");
+    expect(strip.className).not.toContain("aw-health--warn");
+    expect(screen.getByTestId("aw-health-nlp-loading")).toHaveTextContent(
+      "News language models are loading; sentiment and relevance scores follow",
+    );
+  });
+
+  it("keeps the loading note next to a stale-dataset warning", () => {
+    const building = { pipeline: "building", degraded: false, reasons: [] };
+    render(
+      <ProviderHealthStrip
+        nowMs={NOW}
+        datasets={[{ dataset: "news", status: "stale", reason: "no new rows for 3 h", nlp: building }]}
+      />,
+    );
+    expect(screen.getByRole("status").className).toContain("aw-health--warn");
+    expect(screen.getByTestId("aw-health-dataset")).toHaveTextContent("news data stale");
+    expect(screen.getByTestId("aw-health-nlp-loading")).toBeInTheDocument();
+  });
+
+  it("says nothing about the models when they are ready or not reported", () => {
+    const ready = { pipeline: "ready", sentiment: { active: "finbert:ProsusAI/finbert", fallback: false }, learned: { state: "ready" }, degraded: false, reasons: [] };
+    const { unmount } = render(<ProviderHealthStrip nowMs={NOW} datasets={[{ ...FRESH_NEWS, nlp: ready }]} />);
+    expect(screen.queryByTestId("aw-health-nlp")).toBeNull();
+    expect(screen.queryByTestId("aw-health-nlp-loading")).toBeNull();
+    unmount();
+    render(<ProviderHealthStrip nowMs={NOW} datasets={[{ ...FRESH_NEWS, nlp: null }]} />);
+    expect(screen.getByRole("status").className).not.toContain("aw-health--warn");
+  });
+});
+
 describe("AwarenessUnavailable", () => {
   it("renders the verbatim reason, never rows, and retries", () => {
     const retry = vi.fn();

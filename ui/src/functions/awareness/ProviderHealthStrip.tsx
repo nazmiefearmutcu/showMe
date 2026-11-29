@@ -1,4 +1,4 @@
-import type { AwarenessProvider, DatasetFreshness, FeedHealth } from "./types";
+import type { AwarenessProvider, DatasetFreshness, FeedHealth, NlpStatus } from "./types";
 
 /**
  * 24px strip under a pane toolbar that tells the trader how fresh the data is.
@@ -6,8 +6,11 @@ import type { AwarenessProvider, DatasetFreshness, FeedHealth } from "./types";
  * - Normal variant: green/amber/red dots with feed counts (when `feedHealth` is
  *   given), each dataset's freshness (when `datasets` is given) and the newest
  *   successful provider update.
- * - Warn variant (a dataset stale/down/empty, or a provider degraded/down): keeps the
- *   data visible and says which dataset or provider is behind and since when.
+ * - Warn variant (a dataset stale/down/empty, a provider degraded/down, or the news
+ *   language models degraded): keeps the data visible and says which dataset, provider
+ *   or model is behind and since when.
+ * - The news row's `nlp` block (Awareness `/status` meta.nlp): a degraded block warns with
+ *   Awareness's own reason message; models still loading on a first run are a muted note.
  */
 export interface ProviderHealthStripProps {
   providers?: AwarenessProvider[];
@@ -54,6 +57,21 @@ function datasetLine(d: DatasetFreshness, nowMs: number): string {
   return `${d.dataset} data ${d.status}${d.reason ? `: ${d.reason}` : ""}${when}`;
 }
 
+/** The first dataset row's `nlp` block, if any (Awareness puts it on the news row only). */
+function nlpOf(sets: DatasetFreshness[]): NlpStatus | null {
+  for (const d of sets) {
+    const nlp = d.nlp;
+    if (nlp && typeof nlp === "object" && Array.isArray(nlp.reasons)) return nlp;
+  }
+  return null;
+}
+
+function nlpLine(nlp: NlpStatus): string {
+  const messages = nlp.reasons.map((r) => r.message || r.code).filter(Boolean);
+  const first = messages[0] ?? "news language models degraded";
+  return `${shortError(first)}${messages.length > 1 ? ` (+${messages.length - 1} more)` : ""}`;
+}
+
 function minutesAgo(iso: string, nowMs: number): number | null {
   const t = Date.parse(iso);
   if (Number.isNaN(t)) return null;
@@ -85,13 +103,23 @@ export function ProviderHealthStrip({
   const coverageOnly = backing ? down.filter((p) => backing.get(p.provider) !== true) : [];
   const sets = (datasets ?? []).filter((d) => d && typeof d.dataset === "string");
   const behind = sets.filter((d) => DATASET_PROBLEM.has(String(d.status)));
+  const nlp = nlpOf(sets);
+  const nlpDegraded = Boolean(nlp && (nlp.degraded || nlp.reasons.length > 0));
+  const modelsLoading = Boolean(nlp && !nlpDegraded && nlp.pipeline === "building");
   const lastOk = providers
     .map((p) => p.last_ok_at)
     .filter((v): v is string => Boolean(v))
     .sort()
     .at(-1);
 
-  if (failing.length > 0 || behind.length > 0) {
+  const loadingNote = modelsLoading ? (
+    <span className="aw-health__coverage" data-testid="aw-health-nlp-loading">
+      <span className="aw-dot aw-dot--warn" aria-hidden="true" /> News language models are loading; sentiment and
+      relevance scores follow
+    </span>
+  ) : null;
+
+  if (failing.length > 0 || behind.length > 0 || nlpDegraded) {
     // Staleness belongs to the failing provider: show its own last successful
     // fetch, never the global max (which can be fresh while this one is down).
     const first = failing[0];
@@ -117,12 +145,19 @@ export function ProviderHealthStrip({
             {failing.length > 1 ? ` (+${failing.length - 1} more)` : ""}
           </span>
         ) : null}
+        {nlp && nlpDegraded ? (
+          <span data-testid="aw-health-nlp" title={nlp.reasons.map((r) => r.message || r.code).join(" | ")}>
+            {nlpLine(nlp)}
+          </span>
+        ) : null}
+        {loadingNote}
       </div>
     );
   }
 
   return (
     <div className="aw-health" role="status">
+      {loadingNote}
       {coverageOnly.length > 0 ? (
         <span
           className="aw-health__coverage"

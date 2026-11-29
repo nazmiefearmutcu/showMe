@@ -36,6 +36,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                 "cooling_hosts": {},
                 "generated_at": None,
                 "notes": [],
+                "nlp": None,
             }
 
     app.include_router(router)
