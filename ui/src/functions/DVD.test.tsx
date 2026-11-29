@@ -6,7 +6,7 @@
  * and historical rows render in their own sections; summary values render.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { DVDPane } from "./DVD";
 
 interface MockFnState {
@@ -28,6 +28,14 @@ vi.mock("@/lib/useFunction", () => ({
       refetch: vi.fn(),
     };
   },
+}));
+
+const fetchIncomeMock = vi.fn();
+vi.mock("@/lib/ledger", () => ({
+  fetchDividendIncome: (...args: unknown[]) => fetchIncomeMock(...args),
+  listManualDividends: vi.fn(async () => ({ rows: [], total: 0 })),
+  recordDividend: vi.fn(),
+  deleteDividend: vi.fn(),
 }));
 
 function setMockFn(next: MockFnState) {
@@ -104,5 +112,15 @@ describe("DVDPane", () => {
     expect(screen.getByLabelText("Dividend history")).toBeTruthy();
     expect(screen.getByText("quarterly")).toBeTruthy();
     expect(screen.getAllByText("$1.04").length).toBeGreaterThan(0);
+  });
+
+  it("keeps the symbol view by default and opens the portfolio income view from its tab", async () => {
+    setMockFn({ state: "ok", data: { data: { status: "ok", upcoming: [], history: [] } } });
+    fetchIncomeMock.mockReturnValue(new Promise(() => undefined));
+    render(<DVDPane code="DVD" symbol="AAPL" />);
+    expect(fetchIncomeMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("tab", { name: "Portfolio income" }));
+    expect(await screen.findByText("Loading portfolio income…")).toBeTruthy();
+    expect(fetchIncomeMock).toHaveBeenCalledTimes(1);
   });
 });

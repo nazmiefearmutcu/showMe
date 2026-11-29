@@ -35,6 +35,7 @@ import {
   Pill,
   Skeleton,
   StatCard,
+  Tabs,
 } from "@/design-system";
 import { listTrades, type StateTrade } from "@/lib/state";
 import {
@@ -46,6 +47,7 @@ import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { useWorkspace } from "@/lib/workspace";
 import { navigate } from "@/lib/router";
 import { buildTradeCsv } from "./TXNS.csv";
+import { TXNSLedger } from "./TXNSLedger";
 import { FunctionControlGroup, LoadStatePill, RowLimitControl } from "./function-controls";
 import {
   ROW_LIMITS,
@@ -69,6 +71,7 @@ type SortKey =
   | "entry_price"
   | "exit_price";
 type SortDir = "ascending" | "descending";
+type TxnsView = "imported" | "ledger";
 
 export function TXNSPane({ code, symbol }: FunctionPaneProps) {
   const [filter, setFilter] = useState(symbol ?? "");
@@ -87,6 +90,9 @@ export function TXNSPane({ code, symbol }: FunctionPaneProps) {
   const [sortBy, setSortBy] = useState<SortKey>("closed_at");
   const [sortDir, setSortDir] = useState<SortDir>("descending");
   const setFocusedTarget = useWorkspace((s) => s.setFocusedTarget);
+  // Two views share this pane: the imported trade blotter (read-only history) and the
+  // manual ledger (tickets that write to the local tax-lot journal).
+  const [view, setView] = useState<TxnsView>("imported");
 
   useEffect(() => {
     if (symbol) setFilter(symbol);
@@ -399,6 +405,20 @@ export function TXNSPane({ code, symbol }: FunctionPaneProps) {
             </FunctionControlGroup>
           }
         />
+        <div className="u-row-gap" style={{ padding: "6px 12px" }}>
+          <Tabs
+            ariaLabel="Trade views"
+            variant="segmented"
+            active={view}
+            onChange={(id) => setView(id as TxnsView)}
+            items={[
+              { id: "imported", label: "Imported trades" },
+              { id: "ledger", label: "Manual ledger" },
+            ]}
+          />
+        </div>
+        {view === "imported" ? (
+        <>
         {/* H1 — provenance disclosure. Concise + honest: these are IMPORTED
             historical trades, not live broker fills nor ShowMe bot trades. */}
         <div
@@ -536,6 +556,12 @@ export function TXNSPane({ code, symbol }: FunctionPaneProps) {
             </>
           )}
         </PaneBody>
+        </>
+        ) : (
+          <PaneBody>
+            <TXNSLedger />
+          </PaneBody>
+        )}
         <PaneFooter>
           <span>refresh · {REFRESH_MS / 1000}s</span>
           <span>filter · {filter || "(all)"}</span>

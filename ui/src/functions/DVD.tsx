@@ -8,7 +8,7 @@
  * Honesty: the fabricated template default is gone. An empty payload renders
  * "No dividends" and never a made-up schedule. Unknown values show "—".
  */
-import { useMemo, type CSSProperties } from "react";
+import { useMemo, useState, type CSSProperties } from "react";
 import {
   DataGrid,
   type DataGridColumn,
@@ -23,7 +23,9 @@ import {
   StatCard,
   StatusDivider,
   StatusSection,
+  Tabs,
 } from "@/design-system";
+import { DividendIncomePanel } from "./DVD.income";
 import { useFunction } from "@/lib/useFunction";
 import { defaultSymbolForFunction } from "@/lib/symbols";
 import { formatMissing } from "@/lib/format";
@@ -73,6 +75,9 @@ export function DVDPane({ code, symbol }: FunctionPaneProps) {
     enabled: !!effectiveSymbol,
   });
 
+  // Two views: this symbol's declared and historical dividends, or the portfolio income
+  // built from the ledger (the income panel only loads when its tab is open).
+  const [view, setView] = useState<"symbol" | "income">("symbol");
   const payload: DvdPayload = data?.data ?? {};
   const status = payload.status ?? "—";
   const unavailable = status === "provider_unavailable";
@@ -255,7 +260,21 @@ export function DVDPane({ code, symbol }: FunctionPaneProps) {
           feedHealth={meta.feed_health}
           generatedAt={meta.generated_at}
         />
-        <PaneBody>{body}</PaneBody>
+        <PaneBody>
+          <div className="u-row-gap" style={{ marginBottom: 10 }}>
+            <Tabs
+              ariaLabel="Dividend views"
+              variant="segmented"
+              active={view}
+              onChange={(id) => setView(id as "symbol" | "income")}
+              items={[
+                { id: "symbol", label: "Symbol" },
+                { id: "income", label: "Portfolio income" },
+              ]}
+            />
+          </div>
+          {view === "income" ? <DividendIncomePanel /> : body}
+        </PaneBody>
         <PaneFooter>
           <StatusSection label="sources" value={data?.sources?.join(", ") || "awareness"} />
           <StatusDivider />

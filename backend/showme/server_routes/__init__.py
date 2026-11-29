@@ -75,6 +75,7 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
         manifest,
         mcp,
         mcp_export,
+        ledger,
         market_gauge,
         mis,
         portfolio,
@@ -112,6 +113,7 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
     mis.register(app, deps)
     portfolio.register(app, deps)
     portfolio_aggregate.register(app, deps)
+    ledger.register(app, deps)
     broker.register(app, deps)
     exchange.register(app, deps)
     instant.register(app, deps)
