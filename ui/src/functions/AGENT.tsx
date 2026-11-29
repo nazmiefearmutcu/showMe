@@ -47,6 +47,7 @@ import { navigate } from "@/lib/router";
 import { AgentStudio } from "./agent-studio/AgentStudio";
 import { useWorkspace } from "@/lib/workspace";
 import { formatNumber } from "@/lib/format";
+import { LlmStatusPill } from "./ask-extras/LlmStatusPill";
 import type { FunctionPaneProps } from "./registry-types";
 
 const DEFAULT_CANDIDATES = [
@@ -170,6 +171,7 @@ export function AGENTPane(_props: FunctionPaneProps) {
               >
                 {state}
               </Pill>
+              <LlmStatusPill />
               <Pill tone="accent" variant="soft" withDot={false}>
                 {candidates.length} cand
               </Pill>

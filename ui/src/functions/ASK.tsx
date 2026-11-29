@@ -77,6 +77,7 @@ import { ASKActivityTrace } from "./ASK-trace";
 import { AttachmentBar, type AttachedFile } from "./ask-extras/AttachmentBar";
 import { DictateButton } from "./ask-extras/DictateButton";
 import { PromptOptimizer } from "./ask-extras/PromptOptimizer";
+import { LlmStatusPill } from "./ask-extras/LlmStatusPill";
 import { RunHistory } from "./ask-extras/RunHistory";
 import { ToolCatalog } from "./ask-extras/ToolCatalog";
 import { guardText } from "@/lib/ai-extras-api";
@@ -875,6 +876,7 @@ export function ASKPane({ code }: FunctionPaneProps) {
           }
           trailing={
             <div style={headerTrailing}>
+              <LlmStatusPill />
               <Pill
                 tone={lastResult?.was_llm_called ? "accent" : "muted"}
                 variant="soft"
