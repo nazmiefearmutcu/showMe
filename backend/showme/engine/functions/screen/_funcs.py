@@ -157,6 +157,7 @@ class FSRCFunction(BaseFunction):
         )
         warnings: list[str] = []
         sources = ["showme_fund_reference_universe"]
+        quoted = False
         if live and self.deps.yfinance:
             symbols = [str(row["symbol"]) for row in rows]
             # One batched Yahoo call covers the whole fund universe; the
@@ -177,12 +178,15 @@ class FSRCFunction(BaseFunction):
             if quotes:
                 rows = _merge_quote_rows(rows, quotes)
                 sources = ["yfinance", "showme_fund_reference_universe"]
+                quoted = True
             else:
                 warnings = [*warnings, "quote provider returned no usable rows"]
         # FSRC#1: AUM and YTD are not served. Every row says so explicitly, and
         # the payload warns, so no reader mistakes a missing value for a zero.
         rows = _label_fund_reference_rows(rows)
         warnings = [*warnings, _FUND_UNSERVED_WARNING]
+        # modesweep: the curated universe is reference data; a live mode only
+        # when a live quote was merged onto the rows.
         return _screen_result(
             self.code,
             rows,
@@ -191,6 +195,7 @@ class FSRCFunction(BaseFunction):
             sources=sources,
             field_dictionary=_FUND_FIELDS,
             warnings=warnings,
+            metadata_extra={"data_mode": "live_yfinance" if quoted else "reference", "live": quoted},
         )
 
 
@@ -324,6 +329,12 @@ class SECFFunction(BaseFunction):
                 else:
                     quote_warnings = [*quote_warnings, "quote provider returned no usable rows"]
                 result.warnings = [*result.warnings, *quote_warnings]
+            if (result.data or {}).get("status") == "ok":
+                result.metadata = {
+                    **(result.metadata or {}),
+                    "data_mode": "live_yfinance" if "yfinance" in result.sources else "reference",
+                    "live": "yfinance" in result.sources,
+                }
             return result
 
         filtered = _security_text_search(rows, query)
@@ -368,6 +379,13 @@ class SECFFunction(BaseFunction):
                 "scanned": len(rows),
                 "limit": limit,
                 "live_quotes": live_quotes,
+                # SECF: a live mode only when a live quote is attached; the
+                # identity rows are the curated reference master (per-row labels).
+                **(
+                    {"data_mode": "live_yfinance" if live_quotes else "reference", "live": live_quotes}
+                    if filtered
+                    else {}
+                ),
             },
             warnings=warnings,
             sources=sources,

@@ -95,6 +95,8 @@ def _input_error(reason: str, missing: list[str]) -> FunctionResult:
 
 @FunctionRegistry.register
 class LOTSFunction(BaseFunction):
+    DATA_MODE = "user_supplied"
+
     code = "LOTS"
     name = "Tax Lots"
     category = "portfolio"

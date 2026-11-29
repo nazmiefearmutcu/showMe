@@ -13,7 +13,7 @@ import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.utils.helpers import datetime_now
@@ -79,6 +79,10 @@ class BaseFunction(ABC):
     asset_classes: tuple[AssetClass, ...] = ()
     category: str = "misc"
     description: str = ""
+    #: data_mode of an ok result that does not stamp its own. Only handlers that
+    #: never fetch a live feed declare one (e.g. "modeled", "user_supplied");
+    #: failure statuses are stamped regardless (see ``engine.core.data_mode``).
+    DATA_MODE: ClassVar[str | None] = None
 
     def __init__(self, deps: "FunctionDeps | None" = None) -> None:
         self.deps = deps or FunctionDeps()
@@ -139,7 +143,9 @@ class BaseFunction(ABC):
         t0 = time.perf_counter()
         result = await self.execute(instrument=instrument, **params)
         result.elapsed_ms = (time.perf_counter() - t0) * 1000
-        return result
+        from showme.engine.core.data_mode import apply_data_mode
+
+        return apply_data_mode(result, type(self).DATA_MODE)
 
 
 @dataclass

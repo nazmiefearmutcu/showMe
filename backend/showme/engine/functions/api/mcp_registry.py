@@ -70,6 +70,8 @@ def _snapshot() -> dict[str, Any]:
 
 @FunctionRegistry.register
 class MCPFunction(BaseFunction):
+    DATA_MODE = "reference"
+
     code = "MCP"
     name = "MCP Servers"
     category = "api"

@@ -142,6 +142,8 @@ def _save_alerts(alerts: list[Alert]) -> None:
 
 @FunctionRegistry.register
 class ALRTFunction(BaseFunction):
+    DATA_MODE = "user_supplied"
+
     code = "ALRT"
     name = "Alerts"
     category = "misc"
