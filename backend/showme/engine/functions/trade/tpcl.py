@@ -39,5 +39,5 @@ class TPCLFunction(BaseFunction):
             instrument=instrument,
             data={"as_of_fetch": now.isoformat(), **data},
             sources=["user_inputs"],
-            metadata={"model": "small_country_partial_equilibrium"},
+            metadata={"model": "small_country_partial_equilibrium", "data_mode": "modeled", "live": False},
         )

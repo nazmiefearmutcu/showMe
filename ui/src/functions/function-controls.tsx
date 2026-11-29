@@ -116,6 +116,9 @@ const WARN_STATUSES = new Set([
   "unavailable",
 ]);
 
+// Waiting on the user, not a fault and not data: neutral, no green dot.
+const NEUTRAL_STATUSES = new Set(["needs_input", "not_requested", "idle"]);
+
 export function LoadStatePill({
   state,
   status,
@@ -139,6 +142,8 @@ export function LoadStatePill({
         ? "negative"
         : normalized !== undefined && WARN_STATUSES.has(normalized)
           ? "warn"
+          : normalized !== undefined && NEUTRAL_STATUSES.has(normalized)
+            ? "muted"
           : state === "ok"
       ? "positive"
           : "muted";
