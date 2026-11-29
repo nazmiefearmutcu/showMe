@@ -32,6 +32,72 @@ import type { FunctionPaneProps } from "./registry-types";
 const SOL_MINT = "So11111111111111111111111111111111111111112";
 const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 
+/** Common Solana tokens by symbol; any other token can be entered as a mint. */
+const COMMON_TOKENS: readonly { symbol: string; mint: string }[] = [
+  { symbol: "SOL", mint: SOL_MINT },
+  { symbol: "USDC", mint: USDC_MINT },
+  { symbol: "USDT", mint: "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB" },
+  { symbol: "JUP", mint: "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN" },
+  { symbol: "BONK", mint: "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263" },
+  { symbol: "WIF", mint: "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm" },
+  { symbol: "JitoSOL", mint: "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn" },
+  { symbol: "mSOL", mint: "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So" },
+  { symbol: "RAY", mint: "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R" },
+  { symbol: "PYTH", mint: "HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3" },
+];
+const CUSTOM = "__custom__";
+
+/** Token picker: a symbol list, or a custom mint typed in. */
+function TokenField({
+  label,
+  mint,
+  onChange,
+}: {
+  label: string;
+  mint: string;
+  onChange: (mint: string) => void;
+}) {
+  const known = COMMON_TOKENS.find((t) => t.mint === mint);
+  const [custom, setCustom] = useState(!known);
+  return (
+    <label style={fieldStyle}>
+      <span style={labelStyle}>{label}</span>
+      <span style={{ display: "inline-flex", gap: 6 }}>
+        <select
+          aria-label={`${label} token`}
+          value={custom ? CUSTOM : (known?.mint ?? CUSTOM)}
+          onChange={(e) => {
+            if (e.target.value === CUSTOM) {
+              setCustom(true);
+            } else {
+              setCustom(false);
+              onChange(e.target.value);
+            }
+          }}
+        >
+          {COMMON_TOKENS.map((t) => (
+            <option key={t.mint} value={t.mint}>
+              {t.symbol}
+            </option>
+          ))}
+          <option value={CUSTOM}>Custom mint…</option>
+        </select>
+        {custom ? (
+          <input
+            aria-label={`${label} mint`}
+            value={mint}
+            onChange={(e) => onChange(e.target.value)}
+            spellCheck={false}
+            autoComplete="off"
+            placeholder="Token mint address"
+            style={{ minWidth: 240 }}
+          />
+        ) : null}
+      </span>
+    </label>
+  );
+}
+
 const SLIPPAGE_OPTIONS = [
   { value: "10", label: "0.1%" },
   { value: "50", label: "0.5%" },
@@ -173,26 +239,8 @@ export function SWQPane({ code }: FunctionPaneProps) {
           }
         />
         <form style={formStyle} onSubmit={submit}>
-          <label style={fieldStyle}>
-            <span style={labelStyle}>You pay (mint)</span>
-            <input
-              value={fromMint}
-              onChange={(e) => setFromMint(e.target.value)}
-              spellCheck={false}
-              autoComplete="off"
-              style={{ minWidth: 240 }}
-            />
-          </label>
-          <label style={fieldStyle}>
-            <span style={labelStyle}>You receive (mint)</span>
-            <input
-              value={toMint}
-              onChange={(e) => setToMint(e.target.value)}
-              spellCheck={false}
-              autoComplete="off"
-              style={{ minWidth: 240 }}
-            />
-          </label>
+          <TokenField label="You pay" mint={fromMint} onChange={setFromMint} />
+          <TokenField label="You receive" mint={toMint} onChange={setToMint} />
           <label style={fieldStyle}>
             <span style={labelStyle}>Amount</span>
             <input

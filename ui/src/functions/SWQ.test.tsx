@@ -132,3 +132,16 @@ describe("SWQ pane", () => {
     expect(lastParams.params.amount).toBe(1);
   });
 });
+
+describe("SWQ token picker", () => {
+  it("picks common tokens by symbol and still accepts a custom mint", () => {
+    render(<SWQPane code="SWQ" />);
+    const pay = screen.getByRole("combobox", { name: "You pay token" });
+    expect((pay as HTMLSelectElement).value).toBe("So11111111111111111111111111111111111111112");
+    fireEvent.change(pay, { target: { value: "__custom__" } });
+    const custom = screen.getByRole("textbox", { name: "You pay mint" });
+    fireEvent.change(custom, { target: { value: "MyMint111" } });
+    expect((custom as HTMLInputElement).value).toBe("MyMint111");
+  });
+});
+
