@@ -2,7 +2,7 @@
  * SCAN — Scanner Agent (Phase A + Phase B + Phase C/D enrichers).
  *
  * Bloomberg-grade redesign: filter rail with criteria chips, dense result
- * table with in-cell mini sparklines + volume hints, KPI summary strip,
+ * table with in-cell score magnitude bars + volume hints, KPI summary strip,
  * and a contextual analysis drawer with phase decomposition.
  *
  * Lets the trader phrase a coarse intent ("crypto opportunities", "energy
@@ -33,7 +33,6 @@ import {
   PaneHeader,
   Pill,
   Skeleton,
-  Sparkline,
   StatCard,
 } from "@/design-system";
 import {
@@ -101,7 +100,8 @@ function sortableHeader(
 
 /**
  * KPI sparklines were removed: the scanner payload carries ranked rows only,
- * with no history series, so any drawn trend would be invented.
+ * with no history series, so any drawn trend would be invented. The Score
+ * column shows a magnitude bar (one value, no time axis) rather than a line.
  */
 
 /** Per-row "add to watchlist" control; duplicate-safe and reflects watch state. */
@@ -234,17 +234,34 @@ function buildColumns(
       numeric: true,
       width: 96,
       render: (r) => {
-        const v = r.score ?? 0;
+        // A missing score is a gap: no bar and a dash, never a zero-magnitude bar.
+        if (r.score === null || r.score === undefined || !Number.isFinite(r.score)) {
+          return <span className="u-text-mute">—</span>;
+        }
+        const v = r.score;
         const ratio = maxScore > 0 ? Math.min(1, Math.abs(v) / maxScore) : 0;
         const tone = v > 0 ? "positive" : v < 0 ? "negative" : "neutral";
         return (
           <span className="u-inline-flex u-items-center u-gap-6">
-            <Sparkline
-              values={[0, ratio * (v >= 0 ? 1 : -1), ratio * (v >= 0 ? 1.4 : -1.4), ratio * (v >= 0 ? 1 : -1)]}
-              width={28}
-              height={14}
-              tone={tone}
-            />
+            <span
+              role="img"
+              aria-label={`Score magnitude ${(ratio * 100).toFixed(0)}% of the largest score in this scan`}
+              title="Score magnitude relative to the largest score in this scan (not a time series)"
+              className="scan-score-bar"
+              data-tone={tone}
+              style={{ width: 28, height: 6, display: "inline-block", position: "relative", borderRadius: 3, background: "var(--surface-2)", overflow: "hidden" }}
+            >
+              <span
+                style={{
+                  position: "absolute",
+                  top: 0,
+                  bottom: 0,
+                  left: 0,
+                  width: `${Math.round(ratio * 100)}%`,
+                  background: tone === "negative" ? "var(--negative)" : tone === "positive" ? "var(--positive)" : "var(--text-mute)",
+                }}
+              />
+            </span>
             <ChangeText value={v} digits={3} />
           </span>
         );

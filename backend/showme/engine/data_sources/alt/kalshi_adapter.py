@@ -68,6 +68,9 @@ def normalize_market(raw: dict[str, Any]) -> dict[str, Any] | None:
     no_bid = _dollar_price(raw, "no_bid")
     no_ask = _dollar_price(raw, "no_ask")
     last = _dollar_price(raw, "last_price")
+    # 24h change of the YES quote, only when the venue publishes the prior price.
+    # A missing prior price is a gap (None), never zero.
+    prev_yes = _dollar_price(raw, "previous_price")
 
     yes_mid = _mid(yes_bid, yes_ask)
     yes_price, yes_basis = (yes_mid, "mid") if yes_mid is not None else (last, "last_trade")
@@ -90,6 +93,11 @@ def normalize_market(raw: dict[str, Any]) -> dict[str, Any] | None:
         "no_price": no_price,
         "price_basis": yes_basis,
         "no_price_basis": no_basis,
+        "change_24h": (
+            round(yes_price - prev_yes, 6)
+            if yes_price is not None and prev_yes is not None
+            else None
+        ),
         "volume": _f(raw.get("volume")),
         "liquidity": _f(raw.get("liquidity_dollars")),
         "open_interest": _f(raw.get("open_interest")),

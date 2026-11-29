@@ -305,6 +305,7 @@ async def _execute_kalshi(
                 "price": price,
                 "implied_prob": round(price * 100.0, 6),
                 "price_basis": basis,
+                "change_24h": m.get("change_24h") if outcome == "YES" else None,
                 "liquidity_usd": m.get("liquidity"),
                 "volume": m.get("volume"),
                 "end_date": m.get("end_date"),
@@ -408,6 +409,7 @@ def _expand_outcome_rows(markets: list[dict[str, Any]]) -> list[dict[str, Any]]:
         for outcome, price in zip(outcomes, prices, strict=False):
             if price is None:
                 continue
+            is_yes = outcome.strip().lower() in {"yes", "up", "true"}
             rows.append(
                 {
                     "market_id": m.get("slug"),
@@ -415,6 +417,8 @@ def _expand_outcome_rows(markets: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     "outcome": outcome,
                     "price": price,
                     "implied_prob": round(price * 100.0, 6),
+                    # Gamma oneDayPriceChange is the YES-token move; gap when absent.
+                    "change_24h": m.get("change_24h") if is_yes else None,
                     "liquidity_usd": m.get("liquidity"),
                     "volume": m.get("volume"),
                     "end_date": m.get("end_date"),
@@ -472,6 +476,7 @@ def _shape_market(row: dict[str, Any]) -> dict[str, Any]:
         "liquidity": _to_float(row.get("liquidity")),
         "yes_price": yes_price,
         "no_price": no_price,
+        "change_24h": _to_float(row.get("oneDayPriceChange")),
         "best_outcome": best.get("outcome"),
         "best_price": best.get("price"),
         "outcomes": ", ".join(map(str, outcomes[:6])),

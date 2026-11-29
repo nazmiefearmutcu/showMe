@@ -19,6 +19,7 @@ import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { useLiveQuotes, type QuoteView } from "@/lib/market-data";
 import { useWorkspace } from "@/lib/workspace";
 import { HomeGrid } from "./welcome-grid/HomeGrid";
+import { OnboardingTour } from "@/shell/OnboardingTour";
 import { BUILTIN_PRESETS, loadBuiltinPreset } from "@/lib/builtinPresets";
 import {
   isFirstRunDone,
@@ -587,7 +588,12 @@ export function Welcome() {
   const [firstRunAnswered, setFirstRunAnswered] = useState(() => isFirstRunDone());
   const showFirstRunCard =
     !firstRunAnswered && isPristineHomeWorkspace(workspaceTree) && watchEmpty;
-  const onFirstRunAnswered = useCallback(() => setFirstRunAnswered(true), []);
+  // The guided tour is armed only by answering the first-run card in this session.
+  const [tourArmed, setTourArmed] = useState(false);
+  const onFirstRunAnswered = useCallback(() => {
+    setFirstRunAnswered(true);
+    setTourArmed(true);
+  }, []);
 
   // KPI strip: overlay live data where we have a quoteSymbol.
   const marketTiles = useMemo(
@@ -1290,6 +1296,7 @@ export function Welcome() {
         </aside>
       </section>
       <HomeGrid />
+      <OnboardingTour enabled={tourArmed} />
     </main>
   );
 }
