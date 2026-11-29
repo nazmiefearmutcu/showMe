@@ -48,8 +48,10 @@ import {
 import {
   compileCriteria,
   newCriterion,
+  readFacets,
   type Criterion,
 } from "@/lib/screener/criteria";
+import { freshnessClause, readFreshness } from "@/lib/screener/freshness";
 import {
   findSavedScreen,
   matchDelta,
@@ -406,6 +408,11 @@ export function EQSPane({ code }: FunctionPaneProps) {
       ? result.metadata.universe
       : universe;
   const isModeled = result?.metadata?.template === true;
+  // Region / exchange / sector values the last scan reported, for the builder pickers.
+  const facets = useMemo(() => readFacets(result?.metadata?.facets), [result?.metadata]);
+  // Provider as-of and cache age from the backend. Modeled rows have none.
+  const freshness = useMemo(() => readFreshness(result?.metadata), [result?.metadata]);
+  const freshnessText = isModeled ? "" : freshnessClause(freshness);
 
   // Derived KPI summaries
   const matchedCount = Number(result?.metadata?.matched ?? rows.length);
@@ -808,6 +815,7 @@ export function EQSPane({ code }: FunctionPaneProps) {
                       <div style={{ marginBottom: 10 }}>
                         <EQSCriteriaBuilder
                           criteria={criteria}
+                          facets={facets}
                           onChange={setCriteria}
                           onUseDsl={(dsl) => {
                             setQuery(dsl);
@@ -908,8 +916,15 @@ export function EQSPane({ code }: FunctionPaneProps) {
                 <p className="u-text-mute u-text-10" data-testid="eqs-provenance-line">
                   Source {(sources.join(", ") || "none").toUpperCase()}
                   {fetchedAt ? ` · received ${fetchedAt.slice(11, 19)} UTC` : ""}
+                  {freshnessText}
                   {" · KPI tiles show returned values only, no history is drawn."}
                 </p>
+                {!isModeled && matchedCount > rows.length && (
+                  <p className="u-text-mute u-text-10" data-testid="eqs-truncation-note">
+                    Showing the first {rows.length} of {matchedCount.toLocaleString("en-US")} matches
+                    {" "}— raise the row limit to see more.
+                  </p>
+                )}
                 {isModeled && (
                   <p className="u-text-mute u-text-10" data-testid="eqs-model-notice">
                     Rows are the labelled equity-screener model template — not live market data.

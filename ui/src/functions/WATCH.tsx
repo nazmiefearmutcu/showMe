@@ -86,6 +86,12 @@ const REFRESH_CHOICES = ["5", "15", "30", "60", "300"] as const;
 type RefreshChoice = (typeof REFRESH_CHOICES)[number];
 /** Columns the user may hide per list; symbol and remove are always shown. */
 const OPTIONAL_COLUMNS: Array<{ key: string; label: string }> = [
+  { key: "name", label: "Name" },
+  { key: "open", label: "Open" },
+  { key: "high", label: "High" },
+  { key: "low", label: "Low" },
+  { key: "bid", label: "Bid" },
+  { key: "ask", label: "Ask" },
   { key: "label", label: "Tag" },
   { key: "volume", label: "Volume" },
   { key: "notional", label: "Notional" },
@@ -94,7 +100,35 @@ const OPTIONAL_COLUMNS: Array<{ key: string; label: string }> = [
   { key: "stream", label: "Stream" },
   { key: "source", label: "Source" },
 ];
-const SORTABLE_COLUMNS = new Set(["symbol", "last", "change_pct", "volume", "notional"]);
+const SORTABLE_COLUMNS = new Set([
+  "symbol",
+  "name",
+  "last",
+  "change_pct",
+  "open",
+  "high",
+  "low",
+  "bid",
+  "ask",
+  "volume",
+  "notional",
+]);
+/** Quote fields WATCH reads from the snapshot. Structural, so no direct lib/quotes import. */
+interface QuoteDetail {
+  source: string;
+  volume?: number | null;
+  name?: string | null;
+  open?: number | null;
+  high?: number | null;
+  low?: number | null;
+  bid?: number | null;
+  ask?: number | null;
+}
+/**
+ * Quote-detail columns that start hidden so the default grid stays calm. They
+ * are one click away in the Columns menu. A list with no saved choice gets these.
+ */
+const DEFAULT_HIDDEN_COLUMNS: readonly string[] = ["name", "open", "high", "low", "bid", "ask"];
 const COLUMN_STORE_KEY = "showme.watch.hiddenColumns";
 /**
  * Cap the age display with an honest STALE badge while the live transport
@@ -108,6 +142,7 @@ function readHiddenColumns(listId: string): string[] {
     const raw = typeof localStorage === "undefined" ? null : localStorage.getItem(COLUMN_STORE_KEY);
     const map = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
     const value = map[listId];
+    if (value === undefined) return [...DEFAULT_HIDDEN_COLUMNS];
     return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
   } catch {
     return [];
@@ -435,8 +470,8 @@ export function WATCHPane({ code }: FunctionPaneProps) {
 
   /** Restore the default columns and sort for the active list. */
   const onResetLayout = () => {
-    setHiddenCols([]);
-    writeHiddenColumns(activeListId, []);
+    setHiddenCols([...DEFAULT_HIDDEN_COLUMNS]);
+    writeHiddenColumns(activeListId, [...DEFAULT_HIDDEN_COLUMNS]);
     writeWatchSort(activeListId, null);
     setGridEpoch((n) => n + 1);
   };
@@ -485,6 +520,27 @@ export function WATCHPane({ code }: FunctionPaneProps) {
             {r.symbol}
           </button>
         ),
+      },
+      {
+        key: "name",
+        header: "Name",
+        width: 170,
+        render: (r) => {
+          const view = quotes[r.symbol];
+          const name = view?.snapshot?.name;
+          if (name) {
+            return (
+              <span
+                className="u-text-secondary"
+                title={name}
+                style={{ display: "inline-block", maxWidth: 160, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", verticalAlign: "bottom" }}
+              >
+                {name}
+              </span>
+            );
+          }
+          return quoteFieldCell(view?.snapshot, "name", "Name");
+        },
       },
       {
         key: "label",
@@ -551,6 +607,41 @@ export function WATCHPane({ code }: FunctionPaneProps) {
             </FlashValue>
           );
         },
+      },
+      {
+        key: "open",
+        header: "Open",
+        numeric: true,
+        width: 92,
+        render: (r) => quoteFieldCell(quotes[r.symbol]?.snapshot, "open", "Open"),
+      },
+      {
+        key: "high",
+        header: "High",
+        numeric: true,
+        width: 92,
+        render: (r) => quoteFieldCell(quotes[r.symbol]?.snapshot, "high", "High"),
+      },
+      {
+        key: "low",
+        header: "Low",
+        numeric: true,
+        width: 92,
+        render: (r) => quoteFieldCell(quotes[r.symbol]?.snapshot, "low", "Low"),
+      },
+      {
+        key: "bid",
+        header: "Bid",
+        numeric: true,
+        width: 92,
+        render: (r) => quoteFieldCell(quotes[r.symbol]?.snapshot, "bid", "Bid"),
+      },
+      {
+        key: "ask",
+        header: "Ask",
+        numeric: true,
+        width: 92,
+        render: (r) => quoteFieldCell(quotes[r.symbol]?.snapshot, "ask", "Ask"),
       },
       {
         key: "volume",
@@ -1223,12 +1314,25 @@ function symbolTag(symbol: string): string {
 function sortAccessor(
   key: string,
   row: WatchlistRow,
-  quotes: Record<string, { price?: number | null; changePct?: number | null; snapshot?: { volume?: number | null } | null }>,
+  quotes: Record<
+    string,
+    {
+      price?: number | null;
+      changePct?: number | null;
+      snapshot?: QuoteDetail | null;
+    }
+  >,
 ): unknown {
   if (key === "symbol") return row.symbol;
   const view = quotes[row.symbol];
   if (key === "last") return view?.price ?? null;
   if (key === "change_pct") return view?.changePct ?? null;
+  if (key === "name") return view?.snapshot?.name ?? null;
+  if (key === "open" || key === "high" || key === "low" || key === "bid" || key === "ask") {
+    const snap = view?.snapshot;
+    if (!snap || snap.source === "showme_quote_template") return null;
+    return snap[key] ?? null;
+  }
   if (key === "volume") return view?.snapshot?.volume ?? null;
   if (key === "notional") {
     const vol = view?.snapshot?.volume;
@@ -1236,6 +1340,32 @@ function sortAccessor(
     return vol != null && price != null ? vol * price : null;
   }
   return null;
+}
+
+/**
+ * One quote-detail cell. A value the provider did not return (or a template
+ * quote, which is not market data) renders as a dash whose title says why.
+ * Nothing is zero-filled.
+ */
+function quoteFieldCell(
+  snapshot: QuoteDetail | null | undefined,
+  field: "name" | "open" | "high" | "low" | "bid" | "ask",
+  label: string,
+) {
+  if (!snapshot) {
+    return <span className="u-text-mute" title={`${label}: quote not loaded yet`}>{formatMissing}</span>;
+  }
+  if (snapshot.source === "showme_quote_template") {
+    return <span className="u-text-mute" title={`${label}: offline template quote, not market data`}>{formatMissing}</span>;
+  }
+  const value = snapshot[field];
+  if (field === "name") {
+    return <span className="u-text-mute" title={`${label}: not returned by ${snapshot.source}`}>{formatMissing}</span>;
+  }
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return <span className="u-text-mute" title={`${label}: not returned by ${snapshot.source}`}>{formatMissing}</span>;
+  }
+  return <span className="terminal-grid-numeric u-text-secondary">{formatPrice(value)}</span>;
 }
 
 function formatFreshness(ms: number | null): string {

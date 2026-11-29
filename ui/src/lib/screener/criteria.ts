@@ -54,6 +54,20 @@ export const CRITERION_FIELDS: readonly CriterionField[] = [
     kind: "text",
     unit: "exact sector name",
   },
+  {
+    key: "country",
+    label: "Region (country)",
+    dsl: "country",
+    kind: "text",
+    unit: "country name, e.g. United States",
+  },
+  {
+    key: "exchange",
+    label: "Exchange",
+    dsl: "exchange",
+    kind: "text",
+    unit: "exchange name or code, e.g. NYSE",
+  },
 ];
 
 export const NUMBER_OPS: readonly CriterionOp[] = [
@@ -195,6 +209,56 @@ export function compileCriteria(criteria: readonly Criterion[]): CompiledCriteri
   }
   if (issues.length) return { dsl: null, clauses, issues };
   return { dsl: clauses.join(" AND "), clauses, issues };
+}
+
+/** Field keys the universe pickers (Region, Exchange, Sector) drive. */
+export const UNIVERSE_PICKER_FIELDS = ["country", "exchange", "sector"] as const;
+export type UniversePickerField = (typeof UNIVERSE_PICKER_FIELDS)[number];
+
+/** Distinct values the last scan reported for each picker field. */
+export interface ScreenerFacets {
+  country: string[];
+  exchange: string[];
+  sector: string[];
+}
+
+export const EMPTY_FACETS: ScreenerFacets = { country: [], exchange: [], sector: [] };
+
+/** Reads the facet lists from a response's metadata, dropping anything malformed. */
+export function readFacets(raw: unknown): ScreenerFacets {
+  if (!raw || typeof raw !== "object") return EMPTY_FACETS;
+  const out: ScreenerFacets = { country: [], exchange: [], sector: [] };
+  for (const key of UNIVERSE_PICKER_FIELDS) {
+    const value = (raw as Record<string, unknown>)[key];
+    if (Array.isArray(value)) {
+      out[key] = value.filter((v): v is string => typeof v === "string" && v.trim() !== "");
+    }
+  }
+  return out;
+}
+
+/**
+ * Apply one universe-picker choice to the criteria rows. The picker is a view
+ * over the ordinary `field = value` rows, so it shares the DSL path: an empty
+ * value removes the picker's `=` rows for that field, a value updates the first
+ * such row, and otherwise a new row is appended. `!=` rows are never touched.
+ */
+export function applyUniversePick(
+  criteria: readonly Criterion[],
+  field: UniversePickerField,
+  value: string,
+): Criterion[] {
+  const trimmed = value.trim();
+  const matches = (c: Criterion) => c.field === field && c.op === "=";
+  if (!trimmed) return criteria.filter((c) => !matches(c));
+  const index = criteria.findIndex(matches);
+  if (index === -1) return [...criteria, newCriterion({ field, op: "=", value: trimmed })];
+  return criteria.map((c, i) => (i === index ? { ...c, value: trimmed } : c));
+}
+
+/** The current picker value for a field: the first `=` row's value, or "". */
+export function universePickValue(criteria: readonly Criterion[], field: UniversePickerField): string {
+  return criteria.find((c) => c.field === field && c.op === "=")?.value ?? "";
 }
 
 let idSeed = 0;

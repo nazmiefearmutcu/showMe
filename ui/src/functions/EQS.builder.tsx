@@ -8,31 +8,57 @@
 import type { CSSProperties } from "react";
 import {
   CRITERION_FIELDS,
+  EMPTY_FACETS,
   SECTORS,
+  applyUniversePick,
   compileCriteria,
   fieldByKey,
   newCriterion,
   opsFor,
+  universePickValue,
   type Criterion,
   type CriterionOp,
+  type ScreenerFacets,
+  type UniversePickerField,
 } from "@/lib/screener/criteria";
 
 export interface EQSCriteriaBuilderProps {
   criteria: Criterion[];
   onChange: (next: Criterion[]) => void;
   onUseDsl: (dsl: string) => void;
+  /** Region and exchange values seen in the last scan; empty before the first run. */
+  facets?: ScreenerFacets;
 }
 
 const SECTOR_FIELD = "sector";
+
+const PICKERS: ReadonlyArray<{
+  field: UniversePickerField;
+  label: string;
+  anyLabel: string;
+}> = [
+  { field: "country", label: "Region", anyLabel: "Any region" },
+  { field: "exchange", label: "Exchange", anyLabel: "Any exchange" },
+  { field: "sector", label: "Sector", anyLabel: "Any sector" },
+];
 
 export function EQSCriteriaBuilder({
   criteria,
   onChange,
   onUseDsl,
+  facets = EMPTY_FACETS,
 }: EQSCriteriaBuilderProps) {
   const compiled = compileCriteria(criteria);
   const hasRows = criteria.length > 0;
   const canUse = compiled.dsl != null && compiled.dsl.length > 0;
+
+  /** Options for a picker: scan facets (or the sector list), plus the current value so it never vanishes. */
+  const pickerOptions = (field: UniversePickerField): string[] => {
+    const base = field === "sector" ? [...SECTORS] : [...facets[field]];
+    const current = universePickValue(criteria, field);
+    if (current && !base.includes(current)) base.push(current);
+    return base;
+  };
 
   const update = (id: string, patch: Partial<Criterion>) =>
     onChange(
@@ -52,6 +78,39 @@ export function EQSCriteriaBuilder({
 
   return (
     <div data-testid="eqs-builder" className="u-flex u-flex-col u-gap-8">
+      <div
+        role="group"
+        aria-label="Universe filters"
+        data-testid="eqs-universe-pickers"
+        className="u-flex u-gap-6 u-flex-wrap u-items-center"
+      >
+        {PICKERS.map((p) => {
+          const current = universePickValue(criteria, p.field);
+          const options = pickerOptions(p.field);
+          const noScan = p.field !== "sector" && facets[p.field].length === 0;
+          return (
+            <label key={p.field} className="u-flex u-gap-4 u-items-center u-text-10 u-text-mute">
+              <span>{p.label}</span>
+              <select
+                aria-label={`${p.label} filter`}
+                value={current}
+                onChange={(e) => onChange(applyUniversePick(criteria, p.field, e.target.value))}
+                style={selectStyle}
+              >
+                <option value="">{p.anyLabel}</option>
+                {options.map((o) => (
+                  <option key={o} value={o}>
+                    {o}
+                  </option>
+                ))}
+              </select>
+              {noScan && (
+                <span className="u-text-10 u-text-mute">run a screen to list values</span>
+              )}
+            </label>
+          );
+        })}
+      </div>
       {criteria.map((c, index) => {
         const field = fieldByKey(c.field);
         const ops = opsFor(field);

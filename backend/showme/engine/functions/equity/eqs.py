@@ -16,6 +16,7 @@ import re
 import time
 import uuid
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any
 
 import pandas as pd
@@ -243,10 +244,12 @@ class EQSFunction(BaseFunction):
         universe, universe_label = _resolve_universe(universe_param)
         template_mode = not live
         rows: list[dict[str, Any]] = []
+        # Per-scan record of when each live row's provider data was fetched (epoch s).
+        stamps: dict[str, float] = {}
         if template_mode:
             rows = _screen_template_rows(instrument, universe)
         elif self.deps.yfinance:
-            rows = await self._live_equity_rows(universe, params)
+            rows = await self._live_equity_rows(universe, params, stamps)
         # F6 honesty fix: the live_screen=True path must never substitute the
         # 5-row template stub. Previously `rows < 3` silently loaded template
         # rows and still attributed them to `sources=["yfinance"]`. The
@@ -285,6 +288,8 @@ class EQSFunction(BaseFunction):
                     "data_mode": "provider_unavailable",
                     "universe": universe_label,
                     "universe_size": len(universe),
+                    **_freshness_metadata(stamps, [], live),
+                    "facets": {"country": [], "exchange": [], "sector": []},
                 },
             )
         if not rows:
@@ -292,6 +297,9 @@ class EQSFunction(BaseFunction):
         df = pd.DataFrame(rows)
         coverage = _enrichment_coverage(df)
         coverage_warnings = _coverage_warnings(coverage) if live else []
+        # Provider as-of and cache age for the rows that were scanned (live only).
+        freshness = _freshness_metadata(stamps, _frame_symbols(df), live)
+        facets = _facets(df) if live else {"country": [], "exchange": [], "sector": []}
         try:
             filtered = filter_dataframe(df, query)
         except Exception as e:
@@ -320,6 +328,8 @@ class EQSFunction(BaseFunction):
                     "live": live,
                     "universe": universe_label,
                     "universe_size": len(universe),
+                    **freshness,
+                    "facets": facets,
                 },
             )
         if filtered.empty:
@@ -349,6 +359,8 @@ class EQSFunction(BaseFunction):
                     "universe": universe_label,
                     "universe_size": len(universe),
                     "enrichment_coverage": coverage,
+                    **freshness,
+                    "facets": facets,
                 },
             )
         # S05 BUGHUNT B6: surface the actual universe label + size so the UI
@@ -381,6 +393,8 @@ class EQSFunction(BaseFunction):
                 "universe": universe_label,
                 "universe_size": len(universe),
                 "enrichment_coverage": coverage,
+                **freshness,
+                "facets": facets,
             },
         )
 
@@ -388,6 +402,7 @@ class EQSFunction(BaseFunction):
         self,
         universe: list[str],
         params: dict[str, Any],
+        stamps: dict[str, float] | None = None,
     ) -> list[dict[str, Any]]:
         """Live rows for the requested universe.
 
@@ -432,17 +447,28 @@ class EQSFunction(BaseFunction):
                     # outside its coverage) — an honest gap, never a stub.
                     continue
                 rows.append(_compose_live_row(key, batch, ref, master.get(key)))
+                if stamps is not None:
+                    times = []
+                    if batch is not None and key in _EQS_BATCH_FETCHED_AT:
+                        times.append(_EQS_BATCH_FETCHED_AT[key])
+                    if ref is not None and key in _EQS_REFDATA_FETCHED_AT:
+                        times.append(_EQS_REFDATA_FETCHED_AT[key])
+                    # The row is as old as its oldest contributing provider record.
+                    if times:
+                        stamps[key] = min(times)
             return rows
-        return await self._per_symbol_rows(universe, params)
+        return await self._per_symbol_rows(universe, params, stamps)
 
     async def _per_symbol_rows(
         self,
         universe: list[str],
         params: dict[str, Any],
+        stamps: dict[str, float] | None = None,
     ) -> list[dict[str, Any]]:
         """Legacy per-symbol REFDATA fan-out (no batch provider support)."""
         timeout = max(1.0, min(_param_float(params, "refdata_timeout", 2.0), 4.0))
         screen_timeout = max(2.0, min(_param_float(params, "screen_timeout", 4.0), 6.0))
+        fetch_started = time.time()
 
         async def _one(s: str):
             return await self.deps.yfinance.fetch(DataRequest(
@@ -468,8 +494,13 @@ class EQSFunction(BaseFunction):
             if result is None:
                 continue
             raw = (result.extras or {}).get("raw", {}) if hasattr(result, "extras") else {}
+            if stamps is not None:
+                # The per-symbol call has no provider timestamp of its own; the fetch start
+                # is the honest as-of for a row fetched on this scan.
+                stamps[str(sym).upper()] = fetch_started
             rows.append({
                 "symbol": sym,
+                "exchange": _clean_text(raw.get("fullExchangeName") or raw.get("exchange")),
                 "sector": result.sector or raw.get("sector"),
                 "industry": result.industry or raw.get("industry"),
                 "marketCap": result.market_cap or raw.get("marketCap"),
@@ -582,6 +613,10 @@ _EQS_REFDATA_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _EQS_REFDATA_CURSOR = 0
 # Last monotonic time a REFDATA call for the symbol finished (EQS#2 follow-up).
 _EQS_REFDATA_ATTEMPTED: dict[str, float] = {}
+# Wall-clock (epoch s) of the provider fetch behind each cached record. Monotonic
+# expiry stays in the caches above; these feed the as-of and cache-age metadata.
+_EQS_BATCH_FETCHED_AT: dict[str, float] = {}
+_EQS_REFDATA_FETCHED_AT: dict[str, float] = {}
 _SECURITY_MASTER_INDEX: dict[str, dict[str, Any]] | None = None
 
 
@@ -621,6 +656,7 @@ def _normalize_raw_fields(raw: dict[str, Any]) -> dict[str, Any]:
         "sector": raw.get("sector"),
         "industry": raw.get("industry"),
         "country": raw.get("country"),
+        "exchange": _clean_text(raw.get("fullExchangeName") or raw.get("exchange")),
     }
 
 
@@ -691,6 +727,11 @@ def _compose_live_row(
         "dividend_yield": dividend_yield,
         "beta": beta,
         "country": ref.get("country") or master.get("country") or batch.get("country"),
+        # Exchange: the quote record's full exchange name (e.g. "NYSE", "NasdaqGS") or its code.
+        "exchange": (
+            ref.get("exchange")
+            or _clean_text(batch.get("fullExchangeName") or batch.get("exchange"))
+        ),
     }
 
 
@@ -720,6 +761,72 @@ def _coverage_warnings(coverage: dict[str, dict[str, int]]) -> list[str]:
     return warnings
 
 
+def _clean_text(value: Any) -> str | None:
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def _iso_utc(epoch_s: float) -> str:
+    return datetime.fromtimestamp(epoch_s, timezone.utc).isoformat()
+
+
+def _frame_symbols(df: pd.DataFrame) -> list[str]:
+    if "symbol" not in df.columns:
+        return []
+    return [str(v) for v in df["symbol"].tolist()]
+
+
+def _freshness_metadata(
+    stamps: dict[str, float],
+    symbols: list[str],
+    live: bool,
+    now: float | None = None,
+) -> dict[str, Any]:
+    """Provider as-of and cache age for the scanned rows.
+
+    ``as_of`` is the OLDEST contributing provider fetch (the conservative bound),
+    ``as_of_newest`` the newest. ``cache_age_s`` is the age of the oldest. Every
+    value is null when there is no live provider record; nothing is invented.
+    """
+    empty: dict[str, Any] = {
+        "as_of": None,
+        "as_of_newest": None,
+        "cache_age_s": None,
+        "as_of_rows": 0,
+    }
+    if not live or not stamps:
+        return empty
+    times = [stamps[str(s).upper()] for s in symbols if str(s).upper() in stamps]
+    if not times:
+        return empty
+    clock = time.time() if now is None else now
+    oldest, newest = min(times), max(times)
+    return {
+        "as_of": _iso_utc(oldest),
+        "as_of_newest": _iso_utc(newest),
+        "cache_age_s": round(max(0.0, clock - oldest), 1),
+        "as_of_rows": len(times),
+    }
+
+
+_FACET_COLUMNS = ("country", "exchange", "sector")
+
+
+def _facets(df: pd.DataFrame) -> dict[str, list[str]]:
+    """Distinct non-empty values per facet column across the scanned rows."""
+    out: dict[str, list[str]] = {}
+    for column in _FACET_COLUMNS:
+        values: set[str] = set()
+        if column in df.columns:
+            for value in df[column].tolist():
+                text = _clean_text(value)
+                if text:
+                    values.add(text)
+        out[column] = sorted(values)
+    return out
+
+
 def _batch_cache_read(symbols: list[str]) -> dict[str, dict[str, Any]]:
     now = time.monotonic()
     out: dict[str, dict[str, Any]] = {}
@@ -733,9 +840,12 @@ def _batch_cache_read(symbols: list[str]) -> dict[str, dict[str, Any]]:
 
 def _batch_cache_write(payload: dict[str, dict[str, Any]]) -> None:
     expires_at = time.monotonic() + _EQS_BATCH_CACHE_TTL_S
+    fetched_at = time.time()
     for symbol, raw in payload.items():
         if isinstance(raw, dict) and raw:
-            _EQS_BATCH_CACHE[str(symbol).upper()] = (expires_at, raw)
+            key = str(symbol).upper()
+            _EQS_BATCH_CACHE[key] = (expires_at, raw)
+            _EQS_BATCH_FETCHED_AT[key] = fetched_at
 
 
 def _refdata_cache_read(symbol: str) -> dict[str, Any] | None:
@@ -746,10 +856,12 @@ def _refdata_cache_read(symbol: str) -> dict[str, Any] | None:
 
 
 def _refdata_cache_write(symbol: str, fields: dict[str, Any]) -> None:
-    _EQS_REFDATA_CACHE[str(symbol).upper()] = (
+    key = str(symbol).upper()
+    _EQS_REFDATA_CACHE[key] = (
         time.monotonic() + _EQS_REFDATA_CACHE_TTL_S,
         fields,
     )
+    _EQS_REFDATA_FETCHED_AT[key] = time.time()
 
 
 def _security_master_by_symbol() -> dict[str, dict[str, Any]]:

@@ -274,3 +274,96 @@ describe("EQS pane — selection and export", () => {
     expect(csv).toContain("AAPL");
   });
 });
+
+describe("EQS pane — universe pickers", () => {
+  it("lists the region values the last scan reported and adds a region row to the DSL", async () => {
+    runFunctionMock.mockResolvedValueOnce({
+      ...okResult(),
+      metadata: {
+        matched: 2,
+        scanned: 500,
+        facets: { country: ["France", "United States"], exchange: ["NYSE"], sector: [] },
+      },
+    });
+    render(<EQSPane code="EQS" />);
+    runQuery();
+    await screen.findByRole("checkbox", { name: "Select AAPL" });
+    const region = screen.getByLabelText("Region filter");
+    expect(within(region).getByRole("option", { name: "France" })).toBeInTheDocument();
+    fireEvent.change(region, { target: { value: "France" } });
+    expect(screen.getByTestId("eqs-generated-dsl")).toHaveTextContent('country = "France"');
+    expect(screen.getByLabelText("Criterion 1 field")).toHaveValue("country");
+    fireEvent.change(screen.getByLabelText("Region filter"), { target: { value: "" } });
+    expect(screen.queryByLabelText("Criterion 1 field")).toBeNull();
+  });
+
+  it("asks for a scan before listing regions and exchanges", () => {
+    render(<EQSPane code="EQS" />);
+    const region = screen.getByLabelText("Region filter");
+    expect(within(region).getByRole("option", { name: "Any region" })).toBeInTheDocument();
+    expect(screen.getAllByText("run a screen to list values")).toHaveLength(2);
+  });
+
+  it("keeps the sector picker on the fixed sector list", () => {
+    render(<EQSPane code="EQS" />);
+    fireEvent.change(screen.getByLabelText("Sector filter"), { target: { value: "Energy" } });
+    expect(screen.getByTestId("eqs-generated-dsl")).toHaveTextContent('sector = "Energy"');
+  });
+});
+
+describe("EQS pane — provider as-of and truncation", () => {
+  it("shows the provider as-of and cache age next to the received time", async () => {
+    runFunctionMock.mockResolvedValueOnce({
+      ...okResult(),
+      metadata: {
+        matched: 2,
+        scanned: 500,
+        as_of: "2026-11-29T14:02:11+00:00",
+        as_of_newest: "2026-11-29T14:02:11+00:00",
+        cache_age_s: 42,
+        as_of_rows: 2,
+      },
+    });
+    render(<EQSPane code="EQS" />);
+    runQuery();
+    const line = await screen.findByTestId("eqs-provenance-line");
+    expect(line).toHaveTextContent(/received \d{2}:\d{2}:\d{2} UTC/);
+    expect(line).toHaveTextContent("provider as of 14:02:11 UTC");
+    expect(line).toHaveTextContent("cache age 42s");
+  });
+
+  it("says when the matched set is larger than the rows returned", async () => {
+    runFunctionMock.mockResolvedValueOnce({
+      ...okResult(),
+      metadata: { matched: 120, scanned: 500 },
+    });
+    render(<EQSPane code="EQS" />);
+    runQuery();
+    const note = await screen.findByTestId("eqs-truncation-note");
+    expect(note).toHaveTextContent("Showing the first 2 of 120 matches");
+  });
+
+  it("does not show a truncation note when every match was returned", async () => {
+    render(<EQSPane code="EQS" />);
+    runQuery();
+    await screen.findByRole("checkbox", { name: "Select AAPL" });
+    expect(screen.queryByTestId("eqs-truncation-note")).toBeNull();
+  });
+
+  it("shows no provider as-of for modeled template rows", async () => {
+    runFunctionMock.mockResolvedValueOnce({
+      ...okResult(),
+      metadata: {
+        matched: 2,
+        scanned: 2,
+        template: true,
+        as_of: "2026-11-29T14:02:11+00:00",
+        cache_age_s: 5,
+      },
+    });
+    render(<EQSPane code="EQS" />);
+    runQuery();
+    const line = await screen.findByTestId("eqs-provenance-line");
+    expect(line).not.toHaveTextContent("provider as of");
+  });
+});
