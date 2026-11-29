@@ -46,8 +46,10 @@ def _payload(
     request: dict[str, Any] | None,
     fetched_at: str,
     catalogue: list[dict[str, Any]] | None = None,
+    columns: list[cn.Column] | None = None,
 ) -> dict[str, Any]:
     ok = status == "ok"
+    shown = columns if columns is not None else (endpoint.columns if endpoint is not None else ())
     return {
         "status": status,
         "reason": reason,
@@ -61,7 +63,7 @@ def _payload(
              "description": endpoint.description}
             if endpoint is not None else None
         ),
-        "columns": [{"key": c.key, "label": c.label} for c in endpoint.columns] if endpoint is not None else [],
+        "columns": [{"key": c.key, "label": c.label} for c in shown],
         "rows": rows,
         "row_count": len(rows),
         "request": request,
@@ -69,6 +71,31 @@ def _payload(
         "methodology": _METHODOLOGY,
         "field_dictionary": _FIELD_DICTIONARY,
     }
+
+
+def _quote_columns(endpoint: cn.Endpoint, rows: list[dict[str, Any]]) -> list[cn.Column]:
+    """Columns for a Sina quote line: the keys the rows really carry, in order.
+
+    Sina quote lines list fields by position. A position with a verified label keeps it; every other
+    position is shown as ``Field <index>``, so a declared label that the rows never produce cannot
+    show an empty column.
+    """
+    known = {c.key: c.label for c in endpoint.columns}
+    keys: list[str] = []
+    for row in rows:
+        for key in row:
+            if key not in keys:
+                keys.append(key)
+    columns: list[cn.Column] = []
+    for key in keys:
+        if key in known:
+            label = known[key]
+        elif key.startswith("field_"):
+            label = f"Field {key.split('_', 1)[1]}"
+        else:
+            label = key.replace("_", " ").capitalize()
+        columns.append(cn.Column(key, label))
+    return columns
 
 
 @FunctionRegistry.register
@@ -103,14 +130,16 @@ class AKSHFunction(BaseFunction):
                             request=None, fetched_at=now)
             return self._result(data, [reason], live=False)
         request = outcome.get("request")
+        rows = outcome.get("rows") or []
         data = _payload(
             status=outcome["status"],
             reason=outcome.get("reason"),
             endpoint=endpoint,
-            rows=outcome.get("rows") or [],
+            rows=rows,
             as_of=outcome.get("as_of"),
             request=request,
             fetched_at=outcome.get("fetched_at") or now,
+            columns=_quote_columns(endpoint, rows) if endpoint.parser == "sina_quote" and rows else None,
         )
         data["from_cache"] = bool(outcome.get("from_cache"))
         warnings = [outcome["reason"]] if outcome["status"] != "ok" and outcome.get("reason") else []

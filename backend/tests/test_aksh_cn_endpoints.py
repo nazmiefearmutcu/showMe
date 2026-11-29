@@ -397,3 +397,39 @@ def test_kline_rows_fill_no_missing_values_with_zero(monkeypatch: pytest.MonkeyP
     assert rows[1]["high"] is None
     assert rows[1]["volume"] is None
     assert all(r["close"] != 0 for r in rows if r["close"] is not None)
+
+
+def test_sina_futures_columns_are_the_fields_the_rows_carry() -> None:
+    _fake_quote = _gbk("sina_quote_futures.txt")
+    rows, _, _ = cn.parse_sina_quote(_fake_quote)
+    assert rows and "price" not in rows[0]
+    assert rows[0]["field_0"] == 83.246
+
+
+def test_sina_futures_answer_has_no_empty_declared_column(monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_fetch(monkeypatch, _gbk("sina_quote_futures.txt"))
+    data = _run(endpoint="sina_quote_futures", symbol="hf_CL")
+    assert data["status"] == "ok"
+    keys = [c["key"] for c in data["columns"]]
+    assert "price" not in keys
+    assert "field_0" in keys
+    labels = {c["key"]: c["label"] for c in data["columns"]}
+    assert labels["field_0"] == "Field 0"
+    assert all(all(k in row for k in keys) for row in data["rows"])
+
+
+def test_sina_fx_answer_shows_position_columns_not_a_time_column(monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_fetch(monkeypatch, _gbk("sina_quote_fx.txt"))
+    data = _run(endpoint="sina_quote_fx", symbol="fx_susdcny")
+    keys = [c["key"] for c in data["columns"]]
+    assert "time" not in keys
+    assert data["rows"][0]["field_0"] == "03:00:00"
+    assert "field_0" in keys
+
+
+def test_sina_named_quote_keeps_its_verified_labels(monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_fetch(monkeypatch, _gbk("sina_quote_us.txt"))
+    data = _run(endpoint="sina_quote_us", symbol="gb_aapl")
+    keys = [c["key"] for c in data["columns"]]
+    assert keys[:3] == ["symbol", "name", "price"]
+    assert "change_pct" in keys

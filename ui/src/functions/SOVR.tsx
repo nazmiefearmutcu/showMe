@@ -218,7 +218,11 @@ export function SOVRPane({ code }: FunctionPaneProps) {
   const payload = main.data?.data;
   // A cold FRED cache answers "loading" while the downloads finish; ask again
   // soon instead of waiting for the hourly refresh (visible tab only).
-  const retryAfter = payload?.status === "loading" ? (payload.retry_after_s ?? 15) : null;
+  // Also set while a curve download (slow Treasury file) is still running with the yields ready.
+  const retryAfter =
+    payload && (payload.status === "loading" || payload.retry_after_s != null)
+      ? (payload.retry_after_s ?? 15)
+      : null;
   const refetchRef = useRef(main.refetch);
   refetchRef.current = main.refetch;
   useEffect(() => {
@@ -234,6 +238,11 @@ export function SOVRPane({ code }: FunctionPaneProps) {
   const benchmarks = useMemo(() => payload?.benchmarks ?? [], [payload]);
   const history = useMemo(() => payload?.history ?? [], [payload]);
   const curves = payload?.curves;
+  const curvesReady = (curves?.countries ?? []).some((c) => c.points.length > 0);
+  const yieldsReady = isOk && countries.length > 0;
+  // Yields unavailable but curves answered: the Curves view stands alone, so the pane does not go blank.
+  const curvesOnly = !yieldsReady && curvesReady;
+  const activeView: SovView = curvesOnly ? "curves" : view;
 
   const yieldMap = useMemo(() => {
     const out: Record<string, number | null> = {};
@@ -634,15 +643,24 @@ export function SOVRPane({ code }: FunctionPaneProps) {
           {curves?.method ??
             "Modeled, not a forecast: the 1-year-forward yield is implied by the published curve."}
         </p>
-        {(curves?.not_covered ?? []).length > 0 ? (
-          <div role="note" className="u-text-mute" style={noteStyle}>
-            {(curves?.not_covered ?? []).map((n) => (
-              <p key={n.iso3} style={noteStyle}>
-                {n.name}: {n.reason}
-              </p>
-            ))}
-          </div>
-        ) : null}
+        <div role="note" className="u-text-mute" style={noteStyle}>
+          <p style={noteStyle}>
+            Tenors are spaced evenly along the axis (one slot per published tenor), not to scale by years.
+          </p>
+          {(curves?.countries ?? []).map((c) => (
+            <p key={c.id} style={noteStyle}>
+              {c.name} · {c.source} ·{" "}
+              {c.points.length > 0
+                ? `as of ${c.as_of ?? "unknown"}`
+                : `no points: ${c.gap_reason ?? "no observations"}`}
+            </p>
+          ))}
+          {(curves?.not_covered ?? []).map((n) => (
+            <p key={n.iso3} style={noteStyle}>
+              {n.name}: {n.reason}
+            </p>
+          ))}
+        </div>
       </div>
     </div>
   );
@@ -651,25 +669,32 @@ export function SOVRPane({ code }: FunctionPaneProps) {
     <PaneState
       state={main.state}
       error={main.error}
-      empty={!isOk || countries.length === 0}
+      empty={!yieldsReady && !curvesReady}
       emptyTitle={STATUS_TITLE[payload?.status ?? ""] ?? "No yields"}
       emptyBody={payload?.reason ?? "No sovereign 10Y yield could be read."}
       emptyIcon="◎"
       onRetry={main.refetch}
     >
       <div className="u-grid-gap-14">
-        <Tabs
-          items={VIEW_OPTIONS}
-          active={view}
-          onChange={(id) => setView(id as SovView)}
-          variant="segmented"
-          ariaLabel="Sovereign views"
-        />
-        {view === "curves"
+        {curvesOnly ? (
+          <p role="note" className="u-text-mute" style={noteStyle}>
+            Sovereign yields are unavailable ({payload?.reason ?? "no yield could be read"}); the yield
+            curves below still answered.
+          </p>
+        ) : (
+          <Tabs
+            items={VIEW_OPTIONS}
+            active={activeView}
+            onChange={(id) => setView(id as SovView)}
+            variant="segmented"
+            ariaLabel="Sovereign views"
+          />
+        )}
+        {activeView === "curves"
           ? curvesView
-          : view === "map"
+          : activeView === "map"
             ? mapView
-            : view === "history"
+            : activeView === "history"
               ? historyView
               : yieldsView}
       </div>

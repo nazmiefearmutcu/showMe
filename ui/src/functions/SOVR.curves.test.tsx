@@ -218,6 +218,36 @@ describe("SOVR pane — Curves view", () => {
     expect(screen.queryByTestId("curve-chart")).toBeNull();
   });
 
+  it("keeps the curves when the yields are unavailable instead of going blank", () => {
+    setState({
+      ...PAYLOAD,
+      status: "provider_unavailable",
+      reason: "No 10Y yield could be read for the selected countries (offline).",
+      countries: [{ ...COUNTRY, yield_10y_pct: null, yield_as_of: null, yield_gap_reason: "offline" }],
+    });
+    render(<SOVRPane code="SOVR" />);
+    expect(screen.queryByRole("tab", { name: "Yields" })).toBeNull();
+    expect(screen.getByTestId("curve-chart")).toBeTruthy();
+    expect(screen.getByText(/Sovereign yields are unavailable/)).toBeTruthy();
+  });
+
+  it("says each curve's source and as-of, or the reason it has no points", () => {
+    setState(PAYLOAD);
+    render(<SOVRPane code="SOVR" />);
+    openCurves();
+    expect(
+      screen.getByText(/United States · U\.S\. Treasury daily par yield curve · as of 2026-11-27/),
+    ).toBeTruthy();
+    expect(screen.getByText(/Japan · Ministry of Finance JGB yields · no points: HTTP 503/)).toBeTruthy();
+  });
+
+  it("states that the tenor axis is evenly spaced, not to scale", () => {
+    setState(PAYLOAD);
+    render(<SOVRPane code="SOVR" />);
+    openCurves();
+    expect(screen.getByText(/spaced evenly along the axis/)).toBeTruthy();
+  });
+
   it("shows no manual refresh control on the curves view", () => {
     setState(PAYLOAD);
     render(<SOVRPane code="SOVR" />);

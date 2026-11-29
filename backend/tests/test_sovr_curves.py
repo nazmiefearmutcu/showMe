@@ -343,3 +343,40 @@ def test_curve_sources_are_listed_in_the_result_sources(monkeypatch: pytest.Monk
 def test_sovr_is_still_registered_after_the_curve_extension() -> None:
     assert FunctionRegistry.get("SOVR") is not None
     assert sovr_mod.CURVE_SOURCES.keys() == {"USA", "EA-AAA", "JPN", "CAN"}
+
+
+def test_late_curve_while_yields_are_ready_asks_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fred(series_id: str, lookback_days: int) -> tuple[list[tuple[str, float]], None]:
+        return [("2026-10-01", 4.0)], None
+
+    async def ecb_yields(last_n: int) -> tuple[None, str]:
+        return None, "offline test"
+
+    async def ratings() -> tuple[None, str]:
+        return None, "offline test"
+
+    monkeypatch.setattr(sov, "fetch_fred_series", fred)
+    monkeypatch.setattr(sov, "fetch_ecb_aaa_10y", ecb_yields)
+    monkeypatch.setattr(sov, "fetch_ratings_page", ratings)
+    _curve_fakes(monkeypatch)
+
+    async def slow_us() -> tuple[None, str]:
+        await asyncio.sleep(3)
+        return None, "never reached"
+
+    monkeypatch.setattr(cv, "fetch_us_curve", slow_us)
+    monkeypatch.setattr(sovr_mod, "SOURCE_BUDGET_S", 0.2)
+    data = asyncio.run(SOVRFunction().execute(countries="DEU")).data
+    assert data["status"] == "ok"
+    assert data["curves"]["status"] == "partial"
+    assert data["retry_after_s"] == sovr_mod.RETRY_AFTER_S
+    us = next(c for c in data["curves"]["countries"] if c["id"] == "USA")
+    assert us["points"] == []
+    assert "still loading" in us["gap_reason"]
+
+
+def test_all_curves_answered_has_no_retry_hint(monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_yields(monkeypatch)
+    _curve_fakes(monkeypatch)
+    data = asyncio.run(SOVRFunction().execute()).data
+    assert data["retry_after_s"] is None

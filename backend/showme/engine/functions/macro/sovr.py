@@ -336,6 +336,10 @@ class SOVRFunction(BaseFunction):
             curves=curves,
             now=now,
         )
+        if any_curve_late and data["retry_after_s"] is None:
+            # A curve download (the Treasury file is slow) is still running while the yields are ready:
+            # ask again soon so the curve appears on the next answer, not at the hourly refresh.
+            data["retry_after_s"] = RETRY_AFTER_S
         sources = ["fred_oecd_10y"] if with_yield else []
         if ecb_last:
             sources.append("ecb_yield_curve")
