@@ -1,0 +1,49 @@
+/* FIIF — India institutional flows pane. Theme tokens only. */
+.fiif-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.fiif-panel {
+  display: grid;
+  gap: 10px;
+  padding-top: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.fiif-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.fiif-hint {
+  color: var(--text-mute);
+  font-size: 12px;
+  margin: 0;
+}
+
+.fiif-note {
+  color: var(--text-mute);
+  font-size: 12px;
+  margin: 0 0 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--surface-2);
+}
+
+.fiif-note--warn {
+  border-color: var(--warn);
+  color: var(--text-primary);
+}
+
+@media (max-width: 640px) {
+  .fiif-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
