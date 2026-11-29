@@ -67,7 +67,8 @@ const DIRECTIONS: { id: AlertDirection; label: string }[] = [
 
 /** Client-side evaluation cadence. Paused while the tab is hidden. */
 const POLL_MS = 45_000;
-/** Don't refire the same alert within this window (uses last_fired_at). */
+/** Default refire window when a row has no cooldown_minutes (uses last_fired_at).
+ *  Rows carry their own cooldown_minutes (1-1440, see lib/alerts.ts). */
 const FIRE_COOLDOWN_MS = 5 * 60_000;
 
 type AlertStatus = "triggered" | "armed" | "none";

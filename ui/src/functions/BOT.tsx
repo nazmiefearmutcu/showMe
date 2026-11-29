@@ -42,8 +42,6 @@ const FALLBACK_EQUITY_SOURCE = "fallback_10k";
 // always covers the FULL `signal_log` array (the wire payload is not windowed).
 const SIGNAL_LOG_WINDOW = 20;
 
-// F1 — map a bot's (enabled, mode) state to a design-system Pill tone and
-// an accessible status label.
 /** Local calendar day as YYYY-MM-DD, the same day boundary the backend uses
  *  for the daily loss latch (`risk_halt_date`). */
 function localDayIso(now: Date = new Date()): string {
@@ -52,6 +50,8 @@ function localDayIso(now: Date = new Date()): string {
   return `${now.getFullYear()}-${month}-${day}`;
 }
 
+// F1 — map a bot's (enabled, mode) state to a design-system Pill tone and
+// an accessible status label.
 function statusToneAndLabel(rec: { mode: string; enabled: boolean }):
   { tone: "negative" | "warn" | "muted"; label: string } {
   if (!rec.enabled) return { tone: "muted", label: "OFF" };

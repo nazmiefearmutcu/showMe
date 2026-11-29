@@ -449,6 +449,11 @@ def _donchian_frame(df: pd.DataFrame, params: dict[str, Any]) -> pd.DataFrame:
     return breadth.donchian(df["high"], df["low"], int(_param(params, "period", 20)))
 
 
+def _donchian_outputs(df: pd.DataFrame, params: dict[str, Any]) -> dict[str, pd.Series]:
+    frame = _donchian_frame(df, params)
+    return {"lower": frame["lower"], "mid": frame["mid"]}
+
+
 def _compute_donchian(df: pd.DataFrame, params: dict[str, Any]) -> pd.Series:
     """Primary output = upper band; ``{alias}_lower`` and ``{alias}_mid`` are
     exposed via the multi-output registry."""
@@ -507,10 +512,7 @@ _FUNCTIONS: dict[str, Callable[[pd.DataFrame, dict[str, Any]], pd.Series]] = {
 _MULTI_OUTPUTS: dict[
     str, Callable[[pd.DataFrame, dict[str, Any]], dict[str, pd.Series]]
 ] = {
-    "donchian": lambda df, p: {
-        "lower": _donchian_frame(df, p)["lower"],
-        "mid": _donchian_frame(df, p)["mid"],
-    },
+    "donchian": _donchian_outputs,
     "aroon": lambda df, p: {
         "down": breadth.aroon(df["high"], df["low"], int(_param(p, "period", 25)))["aroon_down"],
     },
