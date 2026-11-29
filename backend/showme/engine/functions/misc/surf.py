@@ -85,6 +85,30 @@ FX_RATE_SERIES: dict[str, str] = {
     "CHF": "IR3TIB01CHM156N",
 }
 
+# OIS basis proxy: constant-maturity Treasury yields (FRED DGS, bond-equivalent) minus SOFR.
+# DGS series are used, not DTB bill series, which FRED publishes on a discount basis.
+SOFR_SERIES = "SOFR"
+OIS_BILL_SERIES: dict[str, str] = {"1M": "DGS1MO", "3M": "DGS3MO", "6M": "DGS6MO", "1Y": "DGS1"}
+# Money-market rates quoted on ACT/365 (bond-equivalent UST, GBP, JPY, AUD, CAD) are
+# converted to ACT/360 before the 91-day accrual used by the implied basis.
+XCCY_ACT365_CURRENCIES = frozenset({"USD", "GBP", "JPY", "AUD", "CAD"})
+OIS_MAX_BILL_AGE_DAYS = 4
+OIS_WINDOW_DATES = 260
+
+# Long-term government bond yields by country: code -> (name, FRED series).
+COUNTRY_YIELD_SERIES: dict[str, tuple[str, str]] = {
+    "US": ("United States", "DGS10"),
+    "DE": ("Germany", "IRLTLT01DEM156N"),
+    "GB": ("United Kingdom", "IRLTLT01GBM156N"),
+    "FR": ("France", "IRLTLT01FRM156N"),
+    "IT": ("Italy", "IRLTLT01ITM156N"),
+    "JP": ("Japan", "IRLTLT01JPM156N"),
+    "CA": ("Canada", "IRLTLT01CAM156N"),
+    "AU": ("Australia", "IRLTLT01AUM156N"),
+}
+COUNTRY_YIELD_MONTHS = 60
+XCCY_TENOR_DAYS = 91
+
 CONFIDENCES = (0.90, 0.95, 0.99)
 HORIZONS = (1, 5, 10, 20)
 ROLL_WINDOWS = (21, 63, 126, 252)
@@ -120,6 +144,13 @@ CATALOGUE: list[dict[str, Any]] = [
     {"id": "custom_csv", "title": "Your CSV surface (x, y, z)", "category": "Custom", "description": "Import a CSV. Shown as USER CSV, never as live data.", "views": ["3d", "heat", "lines", "table"], "tier": "user", "source": "USER CSV", "function": "SURF", "needs": "A CSV file"},
     {"id": "vol_cube_equity", "title": "Equity vol term structure", "category": "Volatility", "description": "Not yet served by a keyless provider.", "views": [], "tier": "unavailable", "source": None, "function": None, "needs": "Licensed option-quote feed (for example Databento OPRA)"},
     {"id": "cds_curve", "title": "CDS spread curve", "category": "Credit", "description": "Not served by a keyless provider; OAS above is not a CDS.", "views": [], "tier": "unavailable", "source": None, "function": None, "needs": "Licensed CDS quote feed"},
+    {"id": "ois_basis", "title": "OIS basis proxy (tenor x date)", "category": "Rates", "description": "Constant-maturity Treasury yields minus SOFR in basis points. A labelled proxy, not a tenor-matched OIS basis.", "views": ["heat", "lines", "table"], "tier": "computed", "source": "FRED SOFR and DGS constant-maturity Treasury yields (keyless)", "function": "SURF", "needs": None},
+    {"id": "country_yields", "title": "Sovereign 10Y yields (country x month)", "category": "Rates", "description": "Long-term government bond yields for eight countries; US daily value, others OECD monthly.", "views": ["heat", "lines", "table"], "tier": "live", "source": "FRED OECD IRLTLT01 and DGS10 (keyless)", "function": "SURF", "needs": None},
+    {"id": "xccy_basis", "title": "Cross-currency basis, implied (pair)", "category": "FX", "description": "3M basis implied by covered interest parity from your market forward and FRED rates. Labelled implied.", "views": ["table"], "tier": "computed", "source": "FRED spot and 3M rates plus your forward (keyless)", "function": "SURF", "needs": "Your 3M market forward quote"},
+    {"id": "swaption_vol", "title": "Swaption volatility (expiry x tenor)", "category": "Volatility", "description": "No free keyless source; no numbers are generated.", "views": [], "tier": "unavailable", "source": None, "function": None, "needs": "Licensed swaption quote feed (for example a broker or exchange vol service)"},
+    {"id": "capfloor_vol", "title": "Cap and floor volatility (strike x maturity)", "category": "Volatility", "description": "No free keyless source; no numbers are generated.", "views": [], "tier": "unavailable", "source": None, "function": None, "needs": "Licensed cap and floor quote feed"},
+    {"id": "credit_transition", "title": "Rating transition matrix", "category": "Credit", "description": "Annual rating migration. Published agency study tables are not bundled; no matrix is generated.", "views": [], "tier": "unavailable", "source": None, "function": None, "needs": "Licensed rating-agency transition study"},
+    {"id": "recovery_rates", "title": "Recovery rate by seniority", "category": "Credit", "description": "Default recovery by seniority. Not bundled from agency studies; no values are generated.", "views": [], "tier": "unavailable", "source": None, "function": None, "needs": "Licensed default and recovery study"},
 ]
 
 _METHOD = {
@@ -127,7 +158,10 @@ _METHOD = {
     "forward_curve": "Daily settlement for each listed contract month (Yahoo symbol root + month code + year + exchange). Missing contracts are gaps and listed.",
     "crack_crush": "3-2-1 crack = (2 x RBOB + heating oil) x 42 / 3 - WTI ($/bbl). Board crush = 0.022 x meal + 0.11 x oil - beans ($/bu). Continuous front-month series; roll dates are not adjusted.",
     "realised_vol": "Annualised standard deviation of daily log returns over each trailing window, times sqrt(252).",
-    "policy_path": "Implied rate = 100 minus the settlement price of each listed contract. A risk-neutral read, not a forecast.",
+    "policy_path": "Implied rate = 100 minus the settlement price of each listed contract. A risk-neutral read, not a forecast. implied_move_bp is each contract's latest implied rate minus the front contract's, in basis points.",
+    "ois_basis": "Proxy only. Each row is a constant-maturity Treasury yield (1M DGS1MO, 3M DGS3MO, 6M DGS6MO, 1Y DGS1, bond-equivalent) minus SOFR, in basis points, on each date where SOFR is published; a Treasury value is used only if it is at most 4 days old. SOFR is an overnight act/360 rate, so this is not a tenor-matched OIS basis.",
+    "country_yields": "Long-term government bond yields. US is the 10Y Treasury (DGS10), the last daily value of each month. Other countries are OECD monthly values (IRLTLT01 series). Each cell is a month; months with no value are gaps.",
+    "xccy_basis": "Implied cross-currency basis. Spot and 3M rates come from FRED. Your market 3M forward F gives b from F = S x (1 + r_quote x t) / (1 + (r_base + b) x t), t = 91/360. Rates quoted on ACT/365 (USD, GBP, JPY, AUD, CAD) are converted to ACT/360 first. Negative basis means the base leg's effective rate is below its FRED rate. Implied from your quote, not an observed basis.",
     "fx_forward_points": "Covered interest parity with money-market ACT/360 for 3M: F = S x (1 + r_quote x t) / (1 + r_base x t); points = (F - S) / pip. Rates are the latest value no older than 45 days.",
     "basket_var": "Equal-weight daily basket. Historical: quantile of overlapping h-day compounded returns. Parametric: normal approximation. Loss shown as a positive percent of value.",
     "rolling_beta": "OLS beta = cov(asset, benchmark) / var(benchmark) over each trailing window of daily returns.",
@@ -241,6 +275,9 @@ class SURFFunction(BaseFunction):
             "pca": self._pca,
             "stress_pnl": self._stress_pnl,
             "custom_csv": self._custom_csv,
+            "ois_basis": self._ois_basis,
+            "country_yields": self._country_yields,
+            "xccy_basis": self._xccy_basis,
         }
         builder = builders.get(surface)
         if builder is None:
@@ -344,7 +381,7 @@ class SURFFunction(BaseFunction):
                 "cells": total,
                 "fetch_log": fetch_log,
             },
-            "summary": {"source_mode": "computed" if surface not in {"oas"} else "fred",
+            "summary": {"source_mode": "fred" if surface in {"oas", "country_yields"} else "computed",
                         "as_of": as_of, "points": finite, "cells": total},
             "methodology": _METHOD.get(surface, ""),
             "field_dictionary": _FIELDS,
@@ -532,10 +569,18 @@ class SURFFunction(BaseFunction):
         values = {lbl: {d: (float(rates[lbl].loc[pd.Timestamp(d)]) if lbl in rates and pd.Timestamp(d) in rates[lbl].index else None) for d in dates} for lbl in rates}
         surface = m.grid(dates, [lbl for lbl in labels if lbl in rates], values)
         last_implied = {lbl: values[lbl].get(dates[-1]) for lbl in surface["y_labels"]}
+        front_label = next((lbl for lbl in surface["y_labels"] if last_implied.get(lbl) is not None), None)
+        front = last_implied[front_label] if front_label is not None else None
+        implied_move = {
+            lbl: round((rate - front) * 100.0, 2)
+            for lbl, rate in last_implied.items()
+            if rate is not None and front is not None
+        }
         return self._ok("policy_path", "Implied policy rate by contract (%)", "%", surface,
                         sources=["yfinance"], as_of=dates[-1], missing=missing, fetch_log=log,
                         warnings=[f"Contracts with no data (gaps): {', '.join(missing)}."] if missing else [],
-                        extra={"latest_implied": last_implied},
+                        extra={"latest_implied": last_implied, "implied_move_bp": implied_move,
+                               "implied_move_base": front_label},
                         source_label="Yahoo ZQ and SR1 futures (keyless); implied = 100 - price")
 
     async def _fx_forward_points(self, params: dict[str, Any], timeout: float) -> FunctionResult:
@@ -724,6 +769,134 @@ class SURFFunction(BaseFunction):
                         sources=["user_csv"], as_of=None, missing=[], fetch_log=[{"source": "user_csv", "ok": True, "rows": parsed["rows"]}],
                         warnings=warnings, extra={"errors": parsed["errors"], "preview": parsed["preview"], "data_label": "USER CSV"},
                         source_label="USER CSV (imported, not market data)")
+
+
+    async def _ois_basis(self, params: dict[str, Any], timeout: float) -> FunctionResult:
+        days = _days(params.get("days"), 730)
+        log: list[dict[str, Any]] = []
+        ids: dict[str, str] = {SOFR_SERIES: SOFR_SERIES}
+        for tenor, sid in OIS_BILL_SERIES.items():
+            ids[f"bill:{tenor}"] = sid
+        raw = await self._fetch_fred(ids, days, timeout, log)
+        sofr = raw.get(SOFR_SERIES)
+        if not sofr:
+            return self._unavailable("ois_basis", "FRED returned no SOFR observations.", list(OIS_BILL_SERIES), log)
+        dates = sorted(sofr)[-OIS_WINDOW_DATES:]
+        rows: dict[str, dict[str, float | None]] = {}
+        missing: list[str] = []
+        for tenor in OIS_BILL_SERIES:
+            label = f"{tenor} bill minus SOFR"
+            bill = raw.get(f"bill:{tenor}")
+            if not bill:
+                missing.append(tenor)
+                continue
+            row: dict[str, float | None] = {}
+            for day in dates:
+                yld = m.asof_value(bill, day, OIS_MAX_BILL_AGE_DAYS)
+                row[day] = None if yld is None else (yld - sofr[day]) * 100.0
+            rows[label] = row
+        if not rows:
+            return self._unavailable("ois_basis", "No Treasury bill series returned observations.", missing, log)
+        listed = list(rows)
+        surface = m.grid(dates, listed, rows)
+        return self._ok("ois_basis", "OIS basis proxy: T-bill minus SOFR (bp, tenor x date)", "bp", surface,
+                        sources=["fred"], as_of=dates[-1], missing=missing, fetch_log=log,
+                        warnings=["Proxy: constant-maturity Treasury yields (bond-equivalent) minus SOFR (overnight, act/360). Not a tenor-matched OIS basis."]
+                        + ([f"No Treasury series for {', '.join(missing)}; rows are gaps, not zeros."] if missing else []),
+                        extra={"proxy": True, "treasury_series": OIS_BILL_SERIES, "sofr_series": SOFR_SERIES,
+                               "max_bill_age_days": OIS_MAX_BILL_AGE_DAYS},
+                        source_label="FRED SOFR and DTB bill yields (keyless), proxy")
+
+    async def _country_yields(self, params: dict[str, Any], timeout: float) -> FunctionResult:
+        days = _days(params.get("days"), 1825)
+        log: list[dict[str, Any]] = []
+        ids = {code: sid for code, (_name, sid) in COUNTRY_YIELD_SERIES.items()}
+        raw = await self._fetch_fred(ids, days, timeout, log)
+        names = [name for name, _sid in COUNTRY_YIELD_SERIES.values()]
+        if not raw:
+            return self._unavailable("country_yields", "FRED returned no sovereign yield observations.", names, log)
+        monthly = {code: _last_per_month(values) for code, values in raw.items()}
+        months = sorted({mo for values in monthly.values() for mo in values})[-COUNTRY_YIELD_MONTHS:]
+        rows = {COUNTRY_YIELD_SERIES[code][0]: {mo: monthly[code].get(mo) for mo in months} for code in monthly}
+        listed = [COUNTRY_YIELD_SERIES[code][0] for code in COUNTRY_YIELD_SERIES if code in monthly]
+        missing = [COUNTRY_YIELD_SERIES[code][0] for code in COUNTRY_YIELD_SERIES if code not in monthly]
+        surface = m.grid(months, listed, rows)
+        as_of = max(day for values in raw.values() for day in values)
+        return self._ok("country_yields", "Sovereign 10Y yield by country (%, monthly)", "%", surface,
+                        sources=["fred"], as_of=as_of, missing=missing, fetch_log=log,
+                        warnings=[f"No yield series for {', '.join(missing)}; rows are gaps, not zeros."] if missing else [],
+                        extra={"series": {COUNTRY_YIELD_SERIES[c][0]: COUNTRY_YIELD_SERIES[c][1] for c in COUNTRY_YIELD_SERIES}},
+                        source_label="FRED DGS10 and OECD IRLTLT01 monthly (keyless)")
+
+    async def _xccy_basis(self, params: dict[str, Any], timeout: float) -> FunctionResult:
+        pair_name = str(params.get("pair") or "EURUSD").strip().upper()
+        pair = FX_PAIRS.get(pair_name)
+        if pair is None:
+            return FunctionResult(code=self.code, instrument=None,
+                                  data={"status": "input_error", "reason": f"pair must be one of {', '.join(FX_PAIRS)}.",
+                                        "surface": "xccy_basis", "next_actions": ["Choose a supported pair."]},
+                                  warnings=["Unsupported pair."])
+        forward = _positive_float(params.get("forward"))
+        if forward is None:
+            reason = (f"Enter the 3M market forward for {pair_name}. showMe has no keyless market forward source, "
+                      "so the basis is implied from your quote and FRED rates.")
+            return FunctionResult(code=self.code, instrument=None,
+                                  data={"status": "input_error", "reason": reason, "surface": "xccy_basis",
+                                        "missing": ["forward"], "next_actions": ["Enter the 3M forward rate and apply."]},
+                                  warnings=[reason])
+        log: list[dict[str, Any]] = []
+        base_ccy, quote_ccy = pair["base"], pair["quote"]
+        ids = {pair["spot"]: pair["spot"], f"rate:{base_ccy}": FX_RATE_SERIES[base_ccy],
+               f"rate:{quote_ccy}": FX_RATE_SERIES[quote_ccy]}
+        raw = await self._fetch_fred(ids, 120, timeout, log)
+        spot_series = raw.get(pair["spot"])
+        if not spot_series:
+            return self._unavailable("xccy_basis", f"FRED returned no spot series for {pair_name}.", [pair_name], log)
+        as_of = max(spot_series)
+        spot = m.asof_value(spot_series, as_of, 7)
+        base_rate = m.asof_value(raw.get(f"rate:{base_ccy}", {}), as_of, 45)
+        quote_rate = m.asof_value(raw.get(f"rate:{quote_ccy}", {}), as_of, 45)
+        if spot is None or base_rate is None or quote_rate is None or spot <= 0:
+            return self._unavailable("xccy_basis", f"No current spot or 3M rates for {pair_name}.", [pair_name], log)
+        base_360 = _to_act360(base_rate, base_ccy)
+        quote_360 = _to_act360(quote_rate, quote_ccy)
+        result = m.xccy_implied_basis(spot, forward, base_360, quote_360, XCCY_TENOR_DAYS)
+        label = "3M implied cross-currency basis (bp)"
+        surface = m.grid([as_of], [label], {label: {as_of: result["basis_bp"]}})
+        return self._ok("xccy_basis", f"{pair_name} 3M implied cross-currency basis (bp)", "bp", surface,
+                        sources=["fred"], as_of=as_of, missing=[], fetch_log=log,
+                        warnings=["Implied from your market forward; not an observed basis quote.",
+                                  "ACT/365 rates are converted to ACT/360 (x 360/365) before the 91-day accrual."],
+                        extra={"pair": pair_name, "spot": spot, "base_rate_pct": base_rate, "quote_rate_pct": quote_rate,
+                               "base_rate_act360_pct": base_360, "quote_rate_act360_pct": quote_360,
+                               "market_forward": forward, "cip_forward": result["cip_forward"],
+                               "deviation": result["deviation"], "basis_bp": result["basis_bp"],
+                               "tenor_days": XCCY_TENOR_DAYS, "user_input": "forward",
+                               "convention": "Basis added to the base-currency leg rate; negative = base leg effective rate below its FRED rate."},
+                        source_label="FRED spot and 3M rates (keyless) with your forward, implied")
+
+
+def _last_per_month(values: dict[str, float]) -> dict[str, float]:
+    """Latest value in each calendar month, keyed by YYYY-MM."""
+    out: dict[str, float] = {}
+    for day in sorted(values):
+        out[day[:7]] = values[day]
+    return out
+
+
+def _to_act360(rate_pct: float, currency: str) -> float:
+    """Restate a money-market rate from ACT/365 to ACT/360 (same accrual, same percent)."""
+    if currency in XCCY_ACT365_CURRENCIES:
+        return rate_pct * 360.0 / 365.0
+    return rate_pct
+
+
+def _positive_float(raw: Any) -> float | None:
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) and value > 0 else None
 
 
 def _iso(day: Any) -> str:

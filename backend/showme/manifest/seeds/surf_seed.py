@@ -43,7 +43,12 @@ SURFACE_OPTIONS = [
     "pca",
     "stress_pnl",
     "custom_csv",
+    "ois_basis",
+    "country_yields",
+    "xccy_basis",
 ]
+
+XCCY_PAIR_OPTIONS = ["EURUSD", "GBPUSD", "AUDUSD", "USDJPY", "USDCAD", "USDCHF"]
 
 
 @manifest()
@@ -126,6 +131,21 @@ def surf() -> FunctionManifest:
                 control=ControlKind.NUMBER,
                 required=False,
                 description="stress_pnl: extra benchmark move as a fraction, for example -0.15.",
+            ),
+            InputSpec(
+                name="pair",
+                label="FX pair",
+                control=ControlKind.SELECT,
+                required=False,
+                description="xccy_basis: currency pair the implied 3M basis is computed for.",
+                options=XCCY_PAIR_OPTIONS,
+            ),
+            InputSpec(
+                name="forward",
+                label="3M market forward",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="xccy_basis: your 3M forward quote in the pair's quote currency per base unit.",
             ),
             InputSpec(
                 name="csv_text",

@@ -312,3 +312,54 @@ describe("user CSV", () => {
     expect(screen.getByText(/smile\.csv/)).toBeTruthy();
   });
 });
+
+describe("xccy basis controls", () => {
+  const XCCY_ENTRY = {
+    id: "xccy_basis",
+    title: "EURUSD 3M implied cross-currency basis",
+    category: "FX",
+    description: "Implied from your forward.",
+    views: ["table"],
+    tier: "computed",
+    source: "FRED spot and 3M rates plus your forward (keyless)",
+    function: "SURF",
+    needs: "Your 3M market forward quote",
+  };
+
+  beforeEach(() => {
+    byKey.catalogue = {
+      state: "ok",
+      data: { data: { ...CATALOGUE, surfaces: [...CATALOGUE.surfaces, XCCY_ENTRY] } },
+      error: null,
+    };
+  });
+
+  it("asks for the pair and the 3M forward, and sends them only when applied", () => {
+    localStorage.setItem("showme.surf.surface", "xccy_basis");
+    render(<SURFPane code="SURF" />);
+    const forward = screen.getByLabelText("3M market forward");
+    fireEvent.change(forward, { target: { value: "1.0850" } });
+    expect(calls.filter((c) => c?.surface === "xccy_basis").at(-1)?.forward).toBe("");
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    fireEvent.change(screen.getByLabelText("FX pair"), { target: { value: "GBPUSD" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    const last = calls.filter((c) => c?.surface === "xccy_basis").at(-1);
+    expect(last).toMatchObject({ surface: "xccy_basis", pair: "GBPUSD", forward: "1.0850" });
+  });
+
+  it("names the missing forward when the backend returns input_error", () => {
+    byKey.xccy_basis = {
+      state: "ok",
+      data: {
+        data: {
+          status: "input_error",
+          reason: "Enter the 3M market forward for EURUSD.",
+          surface: "xccy_basis",
+        },
+      },
+    };
+    localStorage.setItem("showme.surf.surface", "xccy_basis");
+    render(<SURFPane code="SURF" />);
+    expect(screen.getByText(/Enter the 3M market forward for EURUSD/)).toBeTruthy();
+  });
+});

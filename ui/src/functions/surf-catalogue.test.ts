@@ -13,6 +13,7 @@ import {
   toSurfaceData,
   SURF_AXES,
   SURF_COMPUTED_IDS,
+  XCCY_PAIR_OPTIONS,
   type SurfCatalogueEntry,
   type SurfGrid,
 } from "./surf-catalogue";
@@ -185,5 +186,34 @@ describe("rawJson", () => {
     const text = rawJson({ a: Number.NaN, b: 1 });
     expect(text).toContain('"a": null');
     expect(text).not.toContain("NaN");
+  });
+});
+
+describe("SURF extra surfaces", () => {
+  it("sends the pair and the typed forward only for the implied basis", () => {
+    expect(surfaceParams("xccy_basis", { ...controls, pair: "GBPUSD", forward: "1.27" })).toEqual({
+      surface: "xccy_basis",
+      pair: "GBPUSD",
+      forward: "1.27",
+    });
+    expect(surfaceParams("xccy_basis", controls)).toEqual({
+      surface: "xccy_basis",
+      pair: "EURUSD",
+      forward: "",
+    });
+    expect(surfaceParams("ois_basis", controls)).toEqual({ surface: "ois_basis" });
+  });
+
+  it("registers the three computed surfaces as computed with axis labels and units", () => {
+    for (const id of ["ois_basis", "country_yields", "xccy_basis"]) {
+      expect(SURF_COMPUTED_IDS).toContain(id);
+      expect(SURF_AXES[id]?.unit).toBeTruthy();
+    }
+    expect(SURF_AXES.ois_basis?.unit).toBe("bp");
+    expect(SURF_AXES.country_yields?.unit).toBe("%");
+  });
+
+  it("offers exactly the FX pairs the implied basis supports", () => {
+    expect([...XCCY_PAIR_OPTIONS]).toEqual(["EURUSD", "GBPUSD", "AUDUSD", "USDJPY", "USDCAD", "USDCHF"]);
   });
 });

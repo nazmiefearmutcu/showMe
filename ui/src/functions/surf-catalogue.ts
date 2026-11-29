@@ -48,11 +48,16 @@ export const SURF_COMPUTED_IDS = [
   "pca",
   "stress_pnl",
   "custom_csv",
+  "ois_basis",
+  "country_yields",
+  "xccy_basis",
 ] as const;
 
 export const SURF_ROOTS = ["CL", "NG", "GC", "ZC", "ZS", "RB", "HO"] as const;
 export const SURF_SPREADS = ["crack321", "crush"] as const;
 export const SURF_METHODS = ["historical", "parametric"] as const;
+/** FX pairs the implied cross-currency basis supports (matches the backend FX_PAIRS). */
+export const XCCY_PAIR_OPTIONS = ["EURUSD", "GBPUSD", "AUDUSD", "USDJPY", "USDCAD", "USDCHF"] as const;
 
 export const SURF_TIER_LABEL: Record<SurfTier, string> = {
   live: "LIVE",
@@ -199,6 +204,9 @@ export const SURF_AXES: Record<string, SurfGridLabels> = {
   pca: { xLabel: "Component", yLabel: "Asset", zLabel: "Loading" },
   stress_pnl: { xLabel: "Position", yLabel: "Scenario", zLabel: "P&L", unit: "$" },
   custom_csv: { xLabel: "x", yLabel: "y", zLabel: "z" },
+  ois_basis: { xLabel: "Date", yLabel: "Tenor", zLabel: "Bill minus SOFR", unit: "bp" },
+  country_yields: { xLabel: "Month", yLabel: "Country", zLabel: "10Y yield", unit: "%" },
+  xccy_basis: { xLabel: "As of", yLabel: "Tenor", zLabel: "Implied basis", unit: "bp" },
 };
 
 /** Parameters the backend needs for one surface; only the controls that surface reads. */
@@ -211,9 +219,13 @@ export function surfaceParams(
     symbols: string;
     positions: string;
     csvText: string;
+    pair?: string;
+    forward?: string;
   },
 ): Record<string, unknown> {
   switch (surface) {
+    case "xccy_basis":
+      return { surface, pair: controls.pair ?? "EURUSD", forward: controls.forward ?? "" };
     case "forward_curve":
     case "realised_vol":
       return { surface, root: controls.root };

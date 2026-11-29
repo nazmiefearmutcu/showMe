@@ -49,6 +49,7 @@ import {
   supportedViews,
   surfaceParams,
   toSurfaceData,
+  XCCY_PAIR_OPTIONS,
   type SurfCatalogueEntry,
   type SurfGrid,
 } from "./surf-catalogue";
@@ -156,6 +157,10 @@ export function SURFPane({ code }: FunctionPaneProps) {
   const [csvText, setCsvText] = useState("");
   const [csvName, setCsvName] = useState<string | null>(null);
   const [csvError, setCsvError] = useState<string | null>(null);
+  const [pairDraft, setPairDraft] = useState("EURUSD");
+  const [pair, setPair] = useState("EURUSD");
+  const [forwardDraft, setForwardDraft] = useState("");
+  const [forward, setForward] = useState("");
   const [inspect, setInspect] = useState(false);
   const [inspectTab, setInspectTab] = useState<"summary" | "raw" | "rows" | "log">(
     "summary",
@@ -169,7 +174,16 @@ export function SURFPane({ code }: FunctionPaneProps) {
   });
   const surfaceQuery = useFunction<SurfPayload>({
     code,
-    params: surfaceParams(surface, { root, spread, method, symbols, positions, csvText }),
+    params: surfaceParams(surface, {
+      root,
+      spread,
+      method,
+      symbols,
+      positions,
+      csvText,
+      pair,
+      forward,
+    }),
     enabled: isComputed && (surface !== "custom_csv" || csvText.trim().length > 0),
   });
 
@@ -684,6 +698,14 @@ export function SURFPane({ code }: FunctionPaneProps) {
                 positionsDraft={positionsDraft}
                 setPositionsDraft={setPositionsDraft}
                 onApplyPositions={() => setPositions(positionsDraft.trim())}
+                pairDraft={pairDraft}
+                setPairDraft={setPairDraft}
+                forwardDraft={forwardDraft}
+                setForwardDraft={setForwardDraft}
+                onApplyXccy={() => {
+                  setPair(pairDraft);
+                  setForward(forwardDraft.trim());
+                }}
                 onPickFile={onPickFile}
                 csvName={csvName}
                 csvError={csvError}
@@ -807,6 +829,11 @@ function SurfaceControls({
   positionsDraft,
   setPositionsDraft,
   onApplyPositions,
+  pairDraft,
+  setPairDraft,
+  forwardDraft,
+  setForwardDraft,
+  onApplyXccy,
   onPickFile,
   csvName,
   csvError,
@@ -818,10 +845,60 @@ function SurfaceControls({
   positionsDraft: string;
   setPositionsDraft: (v: string) => void;
   onApplyPositions: () => void;
+  pairDraft: string;
+  setPairDraft: (v: string) => void;
+  forwardDraft: string;
+  setForwardDraft: (v: string) => void;
+  onApplyXccy: () => void;
   onPickFile: (e: ChangeEvent<HTMLInputElement>) => void;
   csvName: string | null;
   csvError: string | null;
 }) {
+  if (surface === "xccy_basis") {
+    return (
+      <form
+        style={formStyle}
+        onSubmit={(e) => {
+          e.preventDefault();
+          onApplyXccy();
+        }}
+      >
+        <label style={{ fontSize: 12 }}>
+          FX pair
+          <select
+            className="input"
+            value={pairDraft}
+            onChange={(e) => setPairDraft(e.target.value)}
+            aria-label="FX pair"
+            style={{ marginLeft: 8 }}
+          >
+            {XCCY_PAIR_OPTIONS.map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label style={{ fontSize: 12 }}>
+          3M market forward
+          <input
+            className="input"
+            type="number"
+            step="any"
+            min="0"
+            value={forwardDraft}
+            onChange={(e) => setForwardDraft(e.target.value)}
+            placeholder="for example 1.0850"
+            aria-label="3M market forward"
+            style={{ marginLeft: 8, minWidth: 140 }}
+          />
+        </label>
+        <button type="submit" className="btn">
+          Apply
+        </button>
+      </form>
+    );
+  }
   const symbolSurfaces = ["basket_var", "rolling_beta", "rolling_drawdown", "pca"];
   if (symbolSurfaces.includes(surface)) {
     return (
