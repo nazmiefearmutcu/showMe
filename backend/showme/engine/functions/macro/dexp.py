@@ -39,7 +39,7 @@ _MAX_LIMIT = 300
 
 
 def window_start(date_range: Any, today: _dt.date) -> str | None:
-    """ISO start date for ``1Y``..``20Y`` ending today; None for ``MAX``.
+    """ISO start date for ``1Y``..``50Y`` (any whole number of years up to 100) ending today; None for ``MAX``.
 
     Anything else raises ``ValueError`` so the caller reports an input error
     instead of silently choosing a window.
@@ -49,7 +49,7 @@ def window_start(date_range: Any, today: _dt.date) -> str | None:
         return None
     match = _FULL_NAME_YEARS.match(text)
     if not match or not 1 <= int(match[1]) <= 100:
-        raise ValueError(f"unsupported date_range {date_range!r}: use 1Y, 3Y, 5Y, 10Y, 20Y or MAX")
+        raise ValueError(f"unsupported date_range {date_range!r}: use 1Y, 3Y, 5Y, 10Y, 20Y, 50Y or MAX")
     years = int(match[1])
     try:
         return today.replace(year=today.year - years).isoformat()

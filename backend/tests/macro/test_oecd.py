@@ -230,6 +230,13 @@ def test_exact_key_replaces_the_controls(monkeypatch):
     assert seen[-1].url.path.endswith("/data/QNA/M.DEU.B1GQ")
 
 
+def test_exact_key_names_its_own_frequency_and_warns_when_the_data_disagree(monkeypatch):
+    _serve(monkeypatch)
+    result = _run_fn(mode="data", dataflow="QNA", key="M.DEU.B1GQ", frequency="Q", countries="USA")
+    assert result.data["frequency"] == "monthly"
+    assert any("asks for monthly" in warning for warning in result.warnings)
+
+
 def test_window_filters_observations_but_cards_use_full_history(monkeypatch):
     _serve(monkeypatch)
     result = _run_fn(mode="data", dataflow="QNA", frequency="Q", countries="USA", start_year=2023, end_year=2023)

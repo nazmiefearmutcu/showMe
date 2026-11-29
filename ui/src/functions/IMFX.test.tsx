@@ -270,3 +270,15 @@ describe("IMFX pane", () => {
     );
   });
 });
+
+describe("IMFX units and scale", () => {
+  it("states the DataMapper scale beside the unit", async () => {
+    h.respond = (params) => {
+      if (params.mode !== "data") return respond(params);
+      return { state: "ok", data: { data: { ...dataPayload(params), scale: "Billions" } } };
+    };
+    render(<IMFX code="IMFX" />);
+    await waitFor(() => expect(screen.getByTestId("imfx-chart")).toBeInTheDocument());
+    expect(screen.getAllByText(/Percent change · scale Billions/).length).toBeGreaterThan(0);
+  });
+});

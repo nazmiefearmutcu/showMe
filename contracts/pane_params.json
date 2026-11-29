@@ -1013,21 +1013,6 @@
         "ui/src/functions/ICX.tsx"
       ]
     },
-    "IMFX": {
-      "keys": [
-        "countries",
-        "end_year",
-        "indicator",
-        "mode",
-        "query",
-        "start_year"
-      ],
-      "conditional": [],
-      "dynamic": false,
-      "files": [
-        "ui/src/functions/IMFX.tsx"
-      ]
-    },
     "IPO": {
       "keys": [
         "days_ahead",
@@ -1277,24 +1262,6 @@
       "dynamic": false,
       "files": [
         "ui/src/functions/NSIG.tsx"
-      ]
-    },
-    "OECD": {
-      "keys": [
-        "countries",
-        "dataflow",
-        "end_year",
-        "frequency",
-        "key",
-        "mode",
-        "query",
-        "rest",
-        "start_year"
-      ],
-      "conditional": [],
-      "dynamic": false,
-      "files": [
-        "ui/src/functions/OECD.tsx"
       ]
     },
     "OMON": {

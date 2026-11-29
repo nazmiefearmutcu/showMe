@@ -578,12 +578,6 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": "Major equity index constituents (Wikipedia-backed cache)."
   },
   {
-    "code": "IMFX",
-    "name": "IMF Indicator Explorer",
-    "category": "macro",
-    "description": "IMF DataMapper indicators for up to twelve countries over a year range; unit and scale as the catalogue states them, gaps kept as gaps."
-  },
-  {
     "code": "IPO",
     "name": "IPO Calendar",
     "category": "equity",
@@ -720,12 +714,6 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "name": "News Signals",
     "category": "news",
     "description": "Trending tickers from news mentions, category volume spikes against a 24-hour-minimum baseline, cross-story ticker signals, a country geography count and prediction markets matched to the top tickers, all derived from Awareness story leads."
-  },
-  {
-    "code": "OECD",
-    "name": "OECD Dataset Explorer",
-    "category": "macro",
-    "description": "OECD SDMX dataflows with a searchable catalogue, frequency and country controls, the SDMX key shown, and candidate keys when a key is ambiguous."
   },
   {
     "code": "OMON",

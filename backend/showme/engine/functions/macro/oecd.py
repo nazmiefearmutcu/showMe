@@ -69,6 +69,11 @@ def window_years(raw_start: Any, raw_end: Any) -> tuple[int | None, int | None]:
     return start, end
 
 
+def key_frequency(sdmx_key: str) -> str | None:
+    """The frequency the SDMX key names in its first position (A, Q or M), as a label, or None."""
+    return FREQUENCY_LABELS.get(sdmx_key.split(".")[0].strip().upper())
+
+
 def build_key(frequency: str, countries: list[str], rest: str) -> str:
     """The SDMX key: FREQ, then REF_AREA (several countries joined with '+'), then the rest."""
     head = frequency
@@ -188,12 +193,19 @@ class OECDFunction(BaseFunction):
             )
         cards = _cards(full, series.get("unit") or None)
         as_of = present[-1]["date"]
+        # The label follows the key that was actually requested (an exact key may
+        # name another frequency than the control); the observations are the check.
+        declared = key_frequency(sdmx_key)
+        inferred = series.get("frequency")
+        shown_frequency = declared or inferred or FREQUENCY_LABELS[frequency]
+        if declared and inferred and declared != inferred:
+            warnings.append(f"The key asks for {declared} data but the observations look {inferred}; check the key")
         data = {
             "mode": "data", "status": "ok", "data_state": "ok", "reason": None,
             "source_mode": "cache" if result.from_cache else "live",
             "dataflow": flow,
             "sdmx_key": sdmx_key,
-            "frequency": FREQUENCY_LABELS[frequency],
+            "frequency": shown_frequency,
             "series": series,
             "rows": list(reversed(window)),
             "cards": cards,

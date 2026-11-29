@@ -151,6 +151,38 @@ async def search_countries(query: str, *, limit: int = 300) -> list[dict[str, An
     return hits[:limit]
 
 
+MAX_RANK_PAGES = 20
+
+
+async def _all_pages(url: str, params: dict[str, Any]) -> Any:
+    """Every page of a World Bank answer, returned as one ``[meta, rows]`` list.
+
+    A rank needs every country, so a multi-page answer is followed page by
+    page. An answer with more pages than ``MAX_RANK_PAGES`` is refused rather
+    than ranking a partial set of countries.
+    """
+    first = await common.request_json("GET", url, params=params, min_gap_s=MIN_GAP_S)
+    _raise_if_message(first)
+    if not isinstance(first, list) or not first or not isinstance(first[0], dict):
+        return first
+    try:
+        pages = int(first[0].get("pages") or 1)
+    except (TypeError, ValueError):
+        pages = 1
+    if pages > MAX_RANK_PAGES:
+        raise ProviderError(
+            "provider_unavailable",
+            f"World Bank answered {pages} pages; the explorer reads at most {MAX_RANK_PAGES}",
+            "Narrow the date range and try again.",
+        )
+    rows = list(_rows(first))
+    for page in range(2, pages + 1):
+        more = await common.request_json("GET", url, params={**params, "page": page}, min_gap_s=MIN_GAP_S)
+        _raise_if_message(more)
+        rows.extend(_rows(more))
+    return [first[0], rows]
+
+
 async def rank_latest(
     indicator: str, country: str, *, start_year: int | None, end_year: int | None,
 ) -> dict[str, Any]:
@@ -167,7 +199,7 @@ async def rank_latest(
     url = f"{BASE}/country/all/indicator/{code}"
     payload, from_cache = await common.cached(
         "wb-rank", {"indicator": code, "date": params.get("date", "")}, common.TTL_OBSERVATIONS_S,
-        lambda: common.request_json("GET", url, params=params, min_gap_s=MIN_GAP_S),
+        lambda: _all_pages(url, params),
         usable=lambda value: isinstance(value, list) and len(value) > 0 and "message" not in (value[0] or {}),
     )
     _raise_if_message(payload)

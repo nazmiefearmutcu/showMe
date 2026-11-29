@@ -155,6 +155,10 @@ export function IMFX({ code }: FunctionPaneProps) {
   const countries = useMemo(() => payload?.countries ?? [], [payload]);
   const drawn = countries.filter((row) => row.has_values);
   const unit = payload?.indicator?.unit ?? payload?.unit ?? null;
+  const scale = payload?.indicator?.scale ?? payload?.scale ?? null;
+  // Unit and scale as DataMapper states them; a missing one is said, never guessed.
+  const unitText =
+    [unit, scale ? `scale ${scale}` : null].filter(Boolean).join(" · ") || "unit not stated";
   const indicatorLabel = payload?.indicator?.label ?? (indicatorOk ? indicator.trim() : "");
   const series: TsSeries[] = drawn.map((row) => ({
     id: row.iso3,
@@ -183,7 +187,7 @@ export function IMFX({ code }: FunctionPaneProps) {
 
   const subtitle = [
     indicatorLabel || "Choose an indicator",
-    unit ?? (payload ? "unit not stated" : null),
+    payload ? unitText : null,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -413,7 +417,7 @@ export function IMFX({ code }: FunctionPaneProps) {
           <div className="imfx-table-wrap">
             <h3 className="imfx-table-title">
               Latest published value{" "}
-              <span className="imfx-table-unit">({unit ?? "unit not stated"})</span>
+              <span className="imfx-table-unit">({unitText})</span>
             </h3>
             <div className="imfx-table-scroll">
               <table className="imfx-table" aria-label="Latest IMF values by country">

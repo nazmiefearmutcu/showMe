@@ -535,6 +535,34 @@ def test_worldbank_rank_without_the_country_in_the_window_is_empty(monkeypatch):
     assert info.value.state == "empty"
 
 
+def test_worldbank_rank_reads_every_page_of_a_long_answer(monkeypatch):
+    full = _wb_fixture("rank")
+    rows = full[1]
+    half = len(rows) // 2
+
+    def paged(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/country/all/indicator/NY.GDP.MKTP.CD"):
+            page = int(request.url.params.get("page", "1"))
+            chunk = rows[:half] if page == 1 else rows[half:]
+            return _json_response([dict(full[0], pages=2, page=page), chunk])
+        return _wb_responder(request)
+
+    seen = _serve(monkeypatch, paged)
+    ranked = _run(worldbank.rank_latest("NY.GDP.MKTP.CD", "DEU", start_year=1976, end_year=2026))
+    assert (ranked["year"], ranked["rank"], ranked["of"]) == ("2023", 2, 3)
+    rank_pages = {req.url.params.get("page") for req in seen if req.url.path.endswith("/NY.GDP.MKTP.CD")}
+    assert rank_pages == {None, "2"}
+
+
+def test_worldbank_rank_refuses_an_answer_with_too_many_pages(monkeypatch):
+    full = _wb_fixture("rank")
+    too_many = dict(full[0], pages=worldbank.MAX_RANK_PAGES + 1)
+    _serve(monkeypatch, lambda request: _json_response([too_many, full[1]]))
+    with pytest.raises(ProviderError) as info:
+        _run(worldbank.rank_latest("NY.GDP.MKTP.CD", "DEU", start_year=1976, end_year=2026))
+    assert info.value.state == "provider_unavailable"
+
+
 def test_dexp_rank_mode_reports_value_rank_and_as_of(monkeypatch):
     _serve(monkeypatch, _wb_responder)
 

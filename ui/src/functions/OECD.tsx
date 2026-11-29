@@ -180,9 +180,10 @@ export function OECD({ code }: FunctionPaneProps) {
   const cardByKey = (key: string) => cards.find((c) => c.key === key);
   const tableRows = useMemo(() => changeRows(series?.observations ?? []), [series]);
   const candidates = payload?.candidates ?? [];
+  // The frequency the key used (payload) wins over the control: an exact key can name another one.
   const subtitle = [
     payload?.dataflow ?? (flow.trim() || "Choose a dataset"),
-    FREQUENCY_LABELS[frequency],
+    payload?.frequency ?? FREQUENCY_LABELS[frequency],
   ]
     .filter(Boolean)
     .join(" · ");
