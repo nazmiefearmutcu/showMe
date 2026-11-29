@@ -57,13 +57,19 @@ export function useProgressivePage<T>(input: ProgressivePageInput<T>): Progressi
   }, [state, data, resetKey]);
 
   const previous = kept.current;
+  const sameQuery = previous !== null && previous.resetKey === resetKey;
   const pending = state === "loading" || state === "idle";
-  if (pending && previous && previous.resetKey === resetKey) {
+  // useFunction flips to "loading" in an effect, so the render that first sees a larger limit
+  // still carries the old "ok" data. That render is also a load in progress: the footer must
+  // not claim the window is complete for one frame.
+  const limitAhead = previous !== null && sameQuery && limit > previous.limit;
+  const staleOnScreen = state === "ok" && limitAhead && data === previous?.data;
+  if (previous !== null && sameQuery && (pending || staleOnScreen)) {
     return {
       state: "refreshing",
       data: previous.data,
       error: undefined,
-      loadingMore: limit > previous.limit,
+      loadingMore: limitAhead,
     };
   }
   return { state, data, error, loadingMore: false };

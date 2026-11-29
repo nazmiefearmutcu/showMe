@@ -59,6 +59,19 @@ describe("useProgressivePage", () => {
     expect(result.current.loadingMore).toBe(true);
   });
 
+  it("does not claim the window is complete in the render that first sees the larger limit", () => {
+    const first = page(["a", "b"]);
+    const { result, rerender } = renderHook(
+      (p: ProgressivePageInput<Payload>) => useProgressivePage(p),
+      { initialProps: input({ state: "ok", data: first, limit: 50 }) },
+    );
+    // Same old "ok" data, new limit: useFunction has not yet flipped to "loading".
+    rerender(input({ state: "ok", data: first, limit: 100 }));
+    expect(result.current.state).toBe("refreshing");
+    expect(result.current.data).toBe(first);
+    expect(result.current.loadingMore).toBe(true);
+  });
+
   it("shows the larger page once it arrives and stops loading-more", () => {
     const first = page(["a", "b"]);
     const bigger = page(["a", "b", "c"]);
