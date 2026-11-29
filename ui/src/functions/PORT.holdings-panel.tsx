@@ -5,7 +5,7 @@
  * Every chart comes from the viz kit; no ad-hoc SVG.
  */
 import { useMemo, useState } from "react";
-import { Treemap, Donut, Segmented, formatPct } from "@/viz";
+import { Treemap, Donut, Segmented, formatPct, hhi, topShare } from "@/viz";
 import "./PORT.holdings.css";
 import {
   buildHoldingsTreemap,
@@ -39,6 +39,44 @@ export interface HoldingsPanelProps {
   onSelectSymbol: (symbol: string) => void;
   onSelectSector: (sector: string) => void;
   asOf: string;
+}
+
+function ConcentrationBadges({
+  hhi: h,
+  effectiveN,
+  top3,
+}: {
+  hhi: number | null;
+  effectiveN: number | null;
+  top3: number | null;
+}) {
+  const items: { label: string; value: string; title: string }[] = [
+    {
+      label: "HHI",
+      value: h == null ? "n/a" : Math.round(h).toLocaleString("en-US"),
+      title: "Herfindahl-Hirschman index of holding weights, 0 to 10,000 (100% in one holding = 10,000)",
+    },
+    {
+      label: "Effective N",
+      value: effectiveN == null ? "n/a" : effectiveN.toFixed(1),
+      title: "10,000 divided by HHI: the number of equal-sized holdings with the same concentration",
+    },
+    {
+      label: "Top-3",
+      value: top3 == null ? "n/a" : formatPct(top3, 1, false),
+      title: "Share of the valued book held in the three largest holdings",
+    },
+  ];
+  return (
+    <dl className="port-concentration-badges" aria-label="Concentration">
+      {items.map((item) => (
+        <div key={item.label} className="port-concentration-badges__item" title={item.title}>
+          <dt className="port-label">{item.label}</dt>
+          <dd className="terminal-grid-numeric">{item.value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
 }
 
 function PerformerCard({
@@ -87,6 +125,17 @@ export function HoldingsPanel({
   );
   const slices = useMemo(() => buildSectorSlices(positions), [positions]);
   const performers = useMemo(() => buildPerformers(positions), [positions]);
+  // Concentration across the holdings (one tile per symbol, so a symbol held in
+  // two accounts counts once). Null when nothing is valued.
+  const concentration = useMemo(() => {
+    const weights = map.tiles.map((t) => t.value);
+    const h = hhi(weights);
+    return {
+      hhi: h,
+      effectiveN: h != null && h > 0 ? 10000 / h : null,
+      top3: topShare(weights, 3),
+    };
+  }, [map]);
 
   const colorLabel =
     colorMode === "day"
@@ -151,7 +200,9 @@ export function HoldingsPanel({
       ) : (
         <Donut
           slices={slices.map((s) => ({ id: s.id, label: s.label, value: s.value }))}
-          maxSlices={8}
+          // Every sector on the book is drawn: folding the tail into "Other" would
+          // hide sectors the blotter filter can still select.
+          maxSlices={Math.max(1, slices.length)}
           centerLabel="Valued book"
           onSelect={(id) => {
             // The kit's folded "Other" slice is not a sector on the book: ignore it
@@ -171,6 +222,12 @@ export function HoldingsPanel({
           testId="port-sector-donut"
         />
       )}
+
+      <ConcentrationBadges
+        hhi={concentration.hhi}
+        effectiveN={concentration.effectiveN}
+        top3={concentration.top3}
+      />
 
       <div className="port-performers" aria-label="Performers">
         <PerformerCard label="Best day" performer={performers.bestDay} />

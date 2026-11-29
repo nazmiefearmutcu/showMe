@@ -51,6 +51,9 @@ import {
   sectorOptions,
 } from "./PORT.holdings";
 import { HoldingsPanel } from "./PORT.holdings-panel";
+import { PortIncomeCard, PortRiskRibbon, SparkCell } from "./PORT.risk-view";
+import { OpenInMenu } from "./PORT.open-menu";
+import type { PortIncome, PortRisk, SparkBlock } from "./PORT.risk";
 import { OrderTicket, ConfirmModal as TradingConfirmModal } from "./OrderTicket";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
@@ -76,6 +79,8 @@ interface Position {
   day_change_pct?: number | null;
   /** Sector from the instrument profile; absent or null means unclassified. */
   sector?: string | null;
+  /** One-year daily closes for this holding (backend, cached); values null with a reason when missing. */
+  spark_1y?: SparkBlock | null;
   [key: string]: unknown;
 }
 
@@ -143,6 +148,10 @@ interface PortData {
   };
   by_asset_class?: Record<string, number>;
   by_currency?: Record<string, number>;
+  /** Risk KPIs over the past year of closes, current weights (back-cast). */
+  risk?: PortRisk | null;
+  /** Trailing-12-month dividend income for the book. */
+  income?: PortIncome | null;
   [key: string]: unknown;
 }
 
@@ -927,6 +936,8 @@ export function PORTPane({ code }: FunctionPaneProps) {
           pnlTone={pnlTone}
           pnlPct={pnlPct}
           brokerReadOnly={brokerSurfaced}
+          risk={brokerSurfaced ? null : data?.data?.risk}
+          income={brokerSurfaced ? null : data?.data?.income}
           onPreviewClose={previewClose}
           onClosePosition={closePosition}
         />
@@ -1006,12 +1017,16 @@ function PORTView({
   pnlTone,
   pnlPct,
   brokerReadOnly = false,
+  risk,
+  income,
   onPreviewClose,
   onClosePosition,
 }: {
   positions: Position[];
   totals?: PortData["totals"];
   byClass?: Record<string, number>;
+  risk?: PortRisk | null;
+  income?: PortIncome | null;
   closePreview: CloseResponse | null;
   closeError: string | null;
   busySymbol: string | null;
@@ -1181,6 +1196,8 @@ function PORTView({
         </div>
       </section>
 
+      {brokerReadOnly ? null : <PortRiskRibbon risk={risk} utcNow={utcNow} />}
+
       <div className="port-workbench">
         <section className="port-positions-panel">
           <header className="port-section-head">
@@ -1278,6 +1295,12 @@ function PORTView({
               ))}
             </div>
           </section>
+
+          {brokerReadOnly ? null : (
+            <section className="port-rail-panel">
+              <PortIncomeCard income={income} />
+            </section>
+          )}
 
           {closePreview || closeError ? (
             <ClosePreviewPanel preview={closePreview} error={closeError} />
@@ -1420,6 +1443,12 @@ function positionColumns({
       },
     },
     {
+      key: "spark_1y",
+      header: "1Y",
+      width: 98,
+      render: (p) => <SparkCell spark={p.spark_1y} />,
+    },
+    {
       key: "market_value",
       header: "MV",
       numeric: true,
@@ -1458,6 +1487,12 @@ function positionColumns({
       sortable: true,
       width: 88,
       render: (p) => <WeightFill pct={p.weight != null ? p.weight * 100 : null} />,
+    },
+    {
+      key: "open_in",
+      header: "Open",
+      width: 96,
+      render: (p) => <OpenInMenu symbol={p.symbol} />,
     },
     {
       key: "actions",

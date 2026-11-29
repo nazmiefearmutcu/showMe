@@ -225,3 +225,42 @@ describe("activeSectorFilter", () => {
     expect(activeSectorFilter(null, ["Energy"])).toBeNull();
   });
 });
+
+describe("buildHoldingsTreemap: one tile per symbol", () => {
+  const twoAccounts: HoldingLike[] = [
+    { symbol: "AAPL", quantity: 10, avg_cost: 100, market_value: 1000, unrealized_pnl: 0, day_change_pct: 1 },
+    { symbol: "AAPL", quantity: 5, avg_cost: 200, market_value: 1000, unrealized_pnl: -500, day_change_pct: 3 },
+    { symbol: "MSFT", quantity: 1, avg_cost: 1000, market_value: 1000, unrealized_pnl: 0, day_change_pct: 0 },
+  ];
+
+  it("never repeats a tile id when one symbol is held in several accounts", () => {
+    const map = buildHoldingsTreemap(twoAccounts, "day");
+    const ids = map.tiles.map((t) => t.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect([...ids].sort()).toEqual(["AAPL", "MSFT"]);
+  });
+
+  it("sums the market value of the folded rows and counts them", () => {
+    const map = buildHoldingsTreemap(twoAccounts, "weight");
+    const aapl = map.tiles.find((t) => t.id === "AAPL");
+    expect(aapl?.value).toBe(2000);
+    expect(aapl?.rows).toBe(2);
+    expect(map.total).toBe(3000);
+  });
+
+  it("weights the day change by exposure across the rows", () => {
+    const map = buildHoldingsTreemap(twoAccounts, "day");
+    const aapl = map.tiles.find((t) => t.id === "AAPL");
+    // equal exposure of +1% and +3% gives +2%
+    expect(aapl?.change).toBeCloseTo(0.02, 6);
+  });
+
+  it("is neutral (null) when any row of a symbol has no day change", () => {
+    const rows: HoldingLike[] = [
+      { symbol: "X", quantity: 1, market_value: 100, day_change_pct: 2 },
+      { symbol: "X", quantity: 1, market_value: 100 },
+    ];
+    const map = buildHoldingsTreemap(rows, "day");
+    expect(map.tiles[0].change).toBeNull();
+  });
+});

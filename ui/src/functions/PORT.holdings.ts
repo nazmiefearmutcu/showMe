@@ -87,11 +87,14 @@ export function activeSectorFilter(
 }
 
 export interface HoldingsTile {
+  /** Unique per symbol: a symbol held in several accounts is one tile. */
   id: string;
   label: string;
   value: number;
   change: number | null;
   sublabel: string | null;
+  /** Number of position rows (accounts) folded into this tile. */
+  rows: number;
 }
 
 export interface HoldingsTreemap {
@@ -103,9 +106,31 @@ export interface HoldingsTreemap {
 }
 
 /**
- * Tiles sized by market value. Colour follows the mode: day change, unrealized
- * return, or no colour in weight mode (weight is the tile size, so it is not
- * also a colour). A null colour value renders as a neutral tile, not a zero.
+ * Weighted average of per-row ratios for one symbol. A null row makes the tile's
+ * colour null, because an average over part of the holding would understate it.
+ */
+function aggregateRatio(
+  rows: readonly HoldingLike[],
+  ratio: (p: HoldingLike) => number | null,
+  weight: (p: HoldingLike) => number | null,
+): number | null {
+  let sum = 0;
+  let wsum = 0;
+  for (const p of rows) {
+    const r = ratio(p);
+    const w = weight(p);
+    if (r == null || w == null) return null;
+    sum += r * w;
+    wsum += w;
+  }
+  return wsum > 0 ? sum / wsum : null;
+}
+
+/**
+ * Tiles sized by market value, one per symbol (positions in several accounts are
+ * folded together, so ids never repeat). Colour follows the mode: day change,
+ * unrealized return, or no colour in weight mode (weight is the tile size, so it
+ * is not also a colour). A null colour value renders as a neutral tile, not a zero.
  */
 export function buildHoldingsTreemap(
   positions: readonly HoldingLike[],
@@ -113,7 +138,7 @@ export function buildHoldingsTreemap(
 ): HoldingsTreemap {
   let excluded = 0;
   let total = 0;
-  const valued: { p: HoldingLike; mv: number }[] = [];
+  const groups = new Map<string, { symbol: string; rows: HoldingLike[] }>();
   for (const p of positions) {
     const mv = valuedMarketValue(p);
     if (mv == null) {
@@ -121,18 +146,29 @@ export function buildHoldingsTreemap(
       continue;
     }
     total += mv;
-    valued.push({ p, mv });
+    const group = groups.get(p.symbol) ?? { symbol: p.symbol, rows: [] };
+    group.rows.push(p);
+    groups.set(p.symbol, group);
   }
-  const tiles = valued.map(({ p, mv }) => {
-    const share = total > 0 ? mv / total : 0;
-    const change =
-      mode === "day" ? dayReturn(p) : mode === "pnl" ? unrealizedReturn(p) : null;
+  const tiles: HoldingsTile[] = [...groups.values()].map((group) => {
+    const value = group.rows.reduce((acc, p) => acc + (valuedMarketValue(p) ?? 0), 0);
+    const share = total > 0 ? value / total : 0;
+    let change: number | null = null;
+    if (mode === "day") {
+      change = aggregateRatio(group.rows, dayReturn, valuedMarketValue);
+    } else if (mode === "pnl") {
+      change = aggregateRatio(group.rows, unrealizedReturn, (p) => {
+        const cost = costBasis(p);
+        return cost == null || cost === 0 ? null : Math.abs(cost);
+      });
+    }
     return {
-      id: p.symbol,
-      label: p.symbol,
-      value: mv,
+      id: group.symbol,
+      label: group.symbol,
+      value,
       change: mode === "weight" ? null : change,
       sublabel: `${(share * 100).toFixed(1)}%`,
+      rows: group.rows.length,
     };
   });
   return { tiles, excluded, total };
