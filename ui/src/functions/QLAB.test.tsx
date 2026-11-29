@@ -3,7 +3,7 @@
  * sidecar or network is involved.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { QLABPane } from "./QLAB";
 
 let mockPayload: Record<string, unknown> | undefined;
@@ -287,5 +287,141 @@ describe("QLAB rotation holdings view", () => {
     const select = screen.getByLabelText("Index constituents") as HTMLSelectElement;
     fireEvent.change(select, { target: { value: "NDX" } });
     expect((lastArgs.params as Record<string, unknown>).index).toBe("NDX");
+  });
+});
+
+describe("QLABPane factor library and feature selection", () => {
+  const AS_OF = "2026-11-29T00:00:00+00:00";
+  const LIBRARY = {
+    mode: "library",
+    status: "ok",
+    as_of: AS_OF,
+    source: "factor_library (documented formulas, evaluated on OHLCV)",
+    count: 2,
+    families: ["momentum", "reversal"],
+    factors: [
+      {
+        name: "mom_20",
+        family: "momentum",
+        expression: "close / delay(close, 20) - 1",
+        description: "One-month price momentum over 20 bars.",
+        citation: "Jegadeesh and Titman (1993).",
+        valid: true,
+        reason: null,
+      },
+      {
+        name: "rev_5",
+        family: "reversal",
+        expression: "-(close / delay(close, 5) - 1)",
+        description: "Negated 5-bar return.",
+        citation: "Jegadeesh (1990).",
+        valid: true,
+        reason: null,
+      },
+    ],
+  };
+
+  it("lists the documented library and fills a clicked factor into the expression", () => {
+    mockPayload = LIBRARY;
+    render(<QLABPane code="QLAB" symbol="AAPL" />);
+    fireEvent.click(screen.getByRole("radio", { name: "Factors" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Library" }));
+    expect((lastArgs.params as Record<string, unknown>).mode).toBe("library");
+    const list = screen.getByRole("list", { name: "Factor library" });
+    expect(list.textContent).toContain("mom_20");
+    expect(list.textContent).toContain("Jegadeesh and Titman (1993).");
+    fireEvent.click(screen.getByRole("button", { name: "Use mom_20" }));
+    const expression = screen.getByLabelText("Expression") as HTMLInputElement;
+    expect(expression.value).toBe("close / delay(close, 20) - 1");
+    expect((lastArgs.params as Record<string, unknown>).expression).toBe("close / delay(close, 20) - 1");
+  });
+
+  it("ranks factors by mean rank IC, marks the top K and names unknown factors", () => {
+    mockPayload = {
+      mode: "select",
+      status: "ok",
+      as_of: AS_OF,
+      source: "yfinance",
+      ic_horizon: 5,
+      top_k: 1,
+      universe_size: 3,
+      missing_symbols: [],
+      selected: ["mom_20"],
+      unknown_factors: ["nope"],
+      ranking: [
+        {
+          name: "mom_20", expression: "close / delay(close, 20) - 1", description: "",
+          status: "ok", reason: null, mean_ic: 0.42, ic_ir: 1.1, dates: 120,
+          direction: "positive", rank: 1, selected: true,
+        },
+        {
+          name: "rev_5", expression: "-(close / delay(close, 5) - 1)", description: "",
+          status: "ok", reason: null, mean_ic: -0.1, ic_ir: -0.3, dates: 120,
+          direction: "negative", rank: 2, selected: false,
+        },
+        {
+          name: "custom", expression: "foo(close)", description: "User expression.",
+          status: "invalid", reason: "unknown function 'foo'", mean_ic: null, ic_ir: null, dates: 0,
+          direction: null, rank: null, selected: false,
+        },
+      ],
+    };
+    render(<QLABPane code="QLAB" symbol="AAPL" />);
+    fireEvent.click(screen.getByRole("radio", { name: "Factors" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Select" }));
+    const params = lastArgs.params as Record<string, unknown>;
+    expect(params.mode).toBe("select");
+    expect(params.ic_horizon).toBe(5);
+    expect(params.factors).toBe("library");
+    const table = screen.getByRole("table", { name: "Feature selection by IC" });
+    expect(within(table).getByText("mom_20")).toBeTruthy();
+    expect(table.textContent).toContain("0.420");
+    expect(table.textContent).toContain("-0.100");
+    expect(table.textContent).toContain("negative");
+    expect(screen.getByText(/Unknown factor names: nope/)).toBeTruthy();
+  });
+
+  it("shows before and after statistics for each processor on the Evaluate view", () => {
+    mockPayload = {
+      mode: "factor",
+      status: "ok",
+      as_of: AS_OF,
+      source: "yfinance",
+      expression: "close",
+      processors: ["zscore"],
+      scores: [{ symbol: "AAA", score: 1, rank: 1 }],
+      processor_stats: [
+        {
+          processor: "zscore",
+          before: { n: 10, mean: 0.5, std: 1.2, min: 0, max: 2 },
+          after: { n: 10, mean: 0, std: 1, min: -1.5, max: 1.5 },
+        },
+      ],
+      missing_symbols: [],
+    };
+    render(<QLABPane code="QLAB" symbol="AAPL" />);
+    fireEvent.click(screen.getByRole("radio", { name: "Factors" }));
+    const table = screen.getByRole("table", { name: "Processor statistics" });
+    expect(within(table).getByText("zscore")).toBeTruthy();
+    expect(table.textContent).toContain("before");
+    expect(table.textContent).toContain("after");
+    expect(table.textContent).toContain("0.5000");
+    expect(table.textContent).toContain("-1.5000");
+  });
+
+  it("explains an empty selection with the reason the backend gives", () => {
+    mockPayload = {
+      mode: "select",
+      status: "empty",
+      as_of: AS_OF,
+      source: "yfinance",
+      reason: "No factor produced a measurable rank IC: check the universe size.",
+      ranking: [],
+      selected: [],
+    };
+    render(<QLABPane code="QLAB" symbol="AAPL" />);
+    fireEvent.click(screen.getByRole("radio", { name: "Factors" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Select" }));
+    expect(screen.getAllByText(/Empty|empty/).length).toBeGreaterThan(0);
   });
 });

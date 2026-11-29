@@ -144,3 +144,15 @@ def test_benchmark_feed_failure_is_named_in_the_warning():
     ))
     assert "min_tracking_error" not in result.data
     assert any("BENCH" in w and "feed down" in w for w in result.warnings)
+
+
+def test_decay_applies_to_the_methods_but_min_te_states_it_keeps_sample_estimates():
+    result = _port(_NAMES, mode="methods", risk_free=0.0, decay_half_life=63)
+    assert result.data["covariance_model"] == "decay_weighted_sample"
+    assert "min_tracking_error" in result.data and "hrp" in result.data
+    assert any("decay_half_life does not apply to min_tracking_error" in w for w in result.warnings)
+
+
+def test_min_te_without_decay_carries_no_decay_note():
+    result = _port(_NAMES, mode="min_tracking_error", risk_free=0.0)
+    assert not any("decay_half_life does not apply" in w for w in result.warnings)

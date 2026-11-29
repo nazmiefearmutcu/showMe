@@ -236,13 +236,29 @@ def apply_processors(df: pd.DataFrame, names: list[str]) -> pd.DataFrame:
     return out
 
 
+def apply_processors_traced(df: pd.DataFrame, names: list[str]) -> tuple[pd.DataFrame, list[dict]]:
+    """Apply processors left to right and record before and after statistics per step.
+
+    Each step is {"processor", "before", "after"} with describe_frame statistics
+    (n, mean, std, min, max). The result equals apply_processors(df, names).
+    """
+    out = df
+    steps: list[dict] = []
+    for name in names:
+        before = describe_frame(out)
+        out = apply_processors(out, [name])
+        steps.append({"processor": name, "before": before, "after": describe_frame(out)})
+    return out, steps
+
+
 def describe_frame(df: pd.DataFrame) -> dict[str, float | int | None]:
-    """Pooled statistics for a frame, used for before and after processor comparison."""
+    """Pooled statistics for a frame (n = finite observations), for before and after processor comparison."""
     values = df.to_numpy(dtype=float).ravel()
     finite = values[np.isfinite(values)]
     if finite.size == 0:
-        return {"count": 0, "missing": int(values.size), "mean": None, "std": None, "min": None, "max": None}
+        return {"n": 0, "count": 0, "missing": int(values.size), "mean": None, "std": None, "min": None, "max": None}
     return {
+        "n": int(finite.size),
         "count": int(finite.size),
         "missing": int(values.size - finite.size),
         "mean": float(np.mean(finite)),
@@ -278,16 +294,3 @@ def cross_sectional_ic(scores: pd.DataFrame, forward_returns: pd.DataFrame, min_
         "ic_ir": float(arr.mean() / sd) if sd > 0 else None,
         "dates": int(arr.size),
     }
-
-
-# Documented factor formulas. Each is evaluated by the same whitelist parser.
-FACTOR_LIBRARY: list[dict[str, str]] = [
-    {"name": "momentum_20", "expression": "close / delay(close, 20) - 1", "note": "20-bar price momentum"},
-    {"name": "reversal_5", "expression": "-(close / delay(close, 5) - 1)", "note": "5-bar short-term reversal"},
-    {"name": "ma_ratio_20", "expression": "ts_mean(close, 20) / close", "note": "moving-average distance"},
-    {"name": "volatility_20", "expression": "ts_std(close, 20) / close", "note": "relative 20-bar volatility"},
-    {"name": "range_position_20", "expression": "(close - ts_min(low, 20)) / (ts_max(high, 20) - ts_min(low, 20))", "note": "position inside the 20-bar range"},
-    {"name": "volume_ratio_10", "expression": "volume / ts_mean(volume, 10)", "note": "volume versus its 10-bar mean"},
-    {"name": "price_volume_corr_20", "expression": "ts_corr(close, volume, 20)", "note": "20-bar price and volume correlation"},
-    {"name": "rank_momentum_20", "expression": "rank(close / delay(close, 20))", "note": "cross-sectional rank of momentum"},
-]

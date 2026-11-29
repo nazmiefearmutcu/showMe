@@ -157,6 +157,23 @@ def port_opt() -> FunctionManifest:
                 description="Benchmark ticker for the min-tracking-error method (yfinance daily closes, default SPY).",
             ),
             InputSpec(
+                name="decay_half_life",
+                label="Decay half-life (days)",
+                control=ControlKind.NUMBER,
+                required=False,
+                description=(
+                    "Half-life in trading days of exponentially decayed scenario weights, applied to "
+                    "every optimiser: HRP, inverse-vol, max-diversification, equal-weight, min-CVaR, and "
+                    "the Markowitz modes (frontier, max-Sharpe, min-vol, risk parity). Recent days count "
+                    "more. 0 or empty keeps sample (equal-weight) estimates. Sections report the "
+                    "half-life and effective scenario count."
+                ),
+                min=0,
+                max=2520,
+                step=1,
+                unit="trading days",
+            ),
+            InputSpec(
                 name="provider_mode",
                 label="Data mode",
                 control=ControlKind.PROVIDER_MODE,

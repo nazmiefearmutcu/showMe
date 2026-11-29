@@ -60,6 +60,21 @@ def _annualize(mu: np.ndarray, cov: np.ndarray) -> tuple[np.ndarray, np.ndarray]
     return mu * _ANN, cov * _ANN
 
 
+def _daily_moments(returns: pd.DataFrame,
+                   moments: tuple[np.ndarray, np.ndarray] | None) -> tuple[np.ndarray, np.ndarray]:
+    """Daily (mean, covariance). ``moments`` replaces the sample estimates, e.g. the
+    exponentially decayed ones from optimizer_methods; its shapes must match the columns."""
+    if moments is None:
+        return returns.mean().values, returns.cov().values
+    mu, cov = moments
+    mu = np.asarray(mu, dtype=float)
+    cov = np.asarray(cov, dtype=float)
+    n = returns.shape[1]
+    if mu.shape != (n,) or cov.shape != (n, n):
+        raise ValueError("moments must match the number of return columns")
+    return mu, cov
+
+
 def _normalize(w: np.ndarray, allow_short: bool = False) -> np.ndarray:
     if not allow_short:
         w = np.clip(w, 0, None)
@@ -193,11 +208,11 @@ def _solve_unconstrained(mu: np.ndarray, cov: np.ndarray,
 
 
 def min_volatility(returns: pd.DataFrame, *, allow_short: bool = False,
-                   risk_free: float = 0.0, max_weight: float | None = None) -> PortfolioResult:
+                   risk_free: float = 0.0, max_weight: float | None = None,
+                   moments: tuple[np.ndarray, np.ndarray] | None = None) -> PortfolioResult:
     """Minimum-variance weights. ``max_weight`` caps each weight (long-only only);
     the closed-form short solution ignores it, so callers must not pass it with shorts."""
-    mu = returns.mean().values
-    cov = returns.cov().values
+    mu, cov = _daily_moments(returns, moments)
     mu_a, cov_a = _annualize(mu, cov)
     if allow_short:
         inv = np.linalg.pinv(cov_a)
@@ -248,9 +263,9 @@ def _max_sharpe_long_only_refine(
 
 
 def max_sharpe(returns: pd.DataFrame, *, risk_free: float = 0.0,
-                allow_short: bool = False, max_weight: float | None = None) -> PortfolioResult:
-    mu = returns.mean().values
-    cov = returns.cov().values
+                allow_short: bool = False, max_weight: float | None = None,
+               moments: tuple[np.ndarray, np.ndarray] | None = None) -> PortfolioResult:
+    mu, cov = _daily_moments(returns, moments)
     mu_a, cov_a = _annualize(mu, cov)
     inv = np.linalg.pinv(cov_a)
     excess = mu_a - risk_free
@@ -283,9 +298,9 @@ def max_sharpe(returns: pd.DataFrame, *, risk_free: float = 0.0,
 def efficient_frontier(returns: pd.DataFrame, *, points: int = 40,
                         allow_short: bool = False,
                         risk_free: float = 0.0,
-                        max_weight: float | None = None) -> list[PortfolioResult]:
-    mu = returns.mean().values
-    cov = returns.cov().values
+                        max_weight: float | None = None,
+                        moments: tuple[np.ndarray, np.ndarray] | None = None) -> list[PortfolioResult]:
+    mu, cov = _daily_moments(returns, moments)
     mu_a, cov_a = _annualize(mu, cov)
     targets = np.linspace(mu_a.min(), mu_a.max(), points)
     out: list[PortfolioResult] = []
@@ -354,7 +369,8 @@ def _erc_weights(cov: np.ndarray, *, max_sweeps: int) -> tuple[np.ndarray, bool,
 
 
 def risk_parity(returns: pd.DataFrame, iters: int = 5000, *,
-                risk_free: float = 0.0) -> PortfolioResult:
+                risk_free: float = 0.0,
+                moments: tuple[np.ndarray, np.ndarray] | None = None) -> PortfolioResult:
     """Equal Risk Contribution (ERC) long-only portfolio.
 
     ``iters`` caps the number of coordinate-descent sweeps. The result reports
@@ -364,8 +380,7 @@ def risk_parity(returns: pd.DataFrame, iters: int = 5000, *,
     Raises ValueError when an asset has no variance (its risk contribution is
     undefined).
     """
-    cov = returns.cov().values
-    mu = returns.mean().values
+    mu, cov = _daily_moments(returns, moments)
     mu_a, cov_a = _annualize(mu, cov)
     n = cov_a.shape[0]
     if n == 0:

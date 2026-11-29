@@ -1536,7 +1536,6 @@
       "conditional": [],
       "dynamic": false,
       "files": [
-        "ui/src/functions/PORT.tsx",
         "ui/src/panes/Welcome.tsx"
       ]
     },
@@ -1546,6 +1545,7 @@
         "backtest",
         "benchmark",
         "days",
+        "decay_half_life",
         "live",
         "mode",
         "risk_free",
@@ -2161,6 +2161,10 @@
       "why": "params expression not resolvable (AsExpression)"
     },
     {
+      "where": "ui/src/functions/CIDX.saved.tsx:89",
+      "why": "params expression not resolvable (CallExpression)"
+    },
+    {
       "where": "ui/src/functions/commodity-spot.tsx:128",
       "why": "code not resolvable to a registry entry"
     },
@@ -2233,6 +2237,10 @@
       "why": "code not resolvable to a registry entry"
     },
     {
+      "where": "ui/src/functions/PORT.tsx:701",
+      "why": "params expression not resolvable (Identifier)"
+    },
+    {
       "where": "ui/src/functions/portfolio/PerformanceAttribution.tsx:224",
       "why": "params expression not resolvable (Identifier)"
     },
@@ -2241,7 +2249,7 @@
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/QLAB.tsx:680",
+      "where": "ui/src/functions/QLAB.tsx:949",
       "why": "params expression not resolvable (Identifier)"
     },
     {

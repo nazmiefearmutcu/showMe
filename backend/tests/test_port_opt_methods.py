@@ -15,6 +15,7 @@ import pandas as pd
 import pytest
 
 from showme.engine.core.base_function import FunctionDeps, FunctionRegistry
+from showme.engine.services import optimizer as mv
 from showme.engine.services import optimizer_methods as om
 
 
@@ -76,7 +77,8 @@ def test_cvar_allocation_never_worse_than_equal_weight_and_is_long_only():
     assert alloc.weights.sum() == pytest.approx(1.0)
     assert np.all(alloc.weights >= -1e-12)
     assert alloc.extra["cvar_1d"] <= alloc.extra["equal_weight_cvar_1d"] + 1e-12
-    assert alloc.extra["method"].startswith("projected_subgradient")
+    # Default solver is the exact Rockafellar-Uryasev LP (was the projected subgradient before this package).
+    assert alloc.extra["method"].startswith("rockafellar_uryasev_lp")
 
 
 def test_cvar_rejects_invalid_tail_level():
@@ -239,3 +241,235 @@ def test_port_opt_summary_states_the_as_of_date_of_its_returns():
     # The methods panel prints this as its as-of; a missing date would show a dash on every run.
     result = _port(mode="methods", risk_model="ledoit_wolf", risk_free=0.0)
     assert result.data["summary"]["as_of"] == "2026-10-30"
+
+
+# ------------------------------------- exact CVaR LP, decay and sample size ---
+
+
+def _fixed_returns(seed: int = 9, n: int = 252, k: int = 4) -> pd.DataFrame:
+    rng = np.random.default_rng(seed)
+    sig = np.array([0.01, 0.015, 0.02, 0.03])[:k]
+    drift = np.array([0.0004, 0.0003, 0.0005, 0.0002])[:k]
+    raw = rng.standard_t(df=5, size=(n, k)) * sig + drift
+    return pd.DataFrame(raw, columns=list("ABCD")[:k])
+
+
+def test_cvar_lp_is_certified_and_agrees_with_the_subgradient_cross_check():
+    returns = _fixed_returns()
+    cov = returns.cov().to_numpy() * 252
+    lp = om.cvar_allocation(returns, cov, 0.0, alpha=0.05)
+    sg = om.cvar_allocation(returns, cov, 0.0, alpha=0.05, solver="subgradient", iterations=3000)
+    assert lp.extra["method"].startswith("rockafellar_uryasev_lp")
+    assert lp.extra["lp_status"] == "optimal"
+    assert lp.extra["lp_relative_gap"] < 1e-7
+    assert lp.converged is True
+    # The exact LP is never worse than the subgradient cross-check (float noise only).
+    assert lp.extra["cvar_1d"] <= sg.extra["cvar_1d"] + 1e-9
+    assert lp.extra["cvar_1d"] == pytest.approx(sg.extra["cvar_1d"], rel=0.01)
+    assert np.max(np.abs(lp.weights - sg.weights)) < 0.02
+    assert sg.extra["solver"] == "subgradient"
+
+
+def test_cvar_lp_objective_is_the_rockafellar_uryasev_value_of_its_weights():
+    returns = _fixed_returns(seed=3)
+    cov = returns.cov().to_numpy() * 252
+    lp = om.cvar_allocation(returns, cov, 0.0, alpha=0.1)
+    losses = -(returns.to_numpy() @ lp.weights)
+    _, cvar = om.rockafellar_uryasev_cvar(losses, 0.1)
+    assert lp.extra["cvar_1d"] == pytest.approx(cvar, abs=1e-12)
+    assert lp.extra["lp_objective_1d"] == pytest.approx(cvar, abs=1e-6)
+
+
+def test_rockafellar_uryasev_equals_the_tail_mean_when_alpha_times_t_is_whole():
+    losses = np.random.default_rng(1).normal(size=200)
+    _, cvar = om.rockafellar_uryasev_cvar(losses, 0.05)
+    assert cvar == pytest.approx(np.sort(losses)[-10:].mean(), abs=1e-12)
+
+
+def test_cvar_lp_runs_on_decayed_scenario_weights_and_reports_them():
+    returns = _fixed_returns(seed=11, n=300)
+    cov = returns.cov().to_numpy() * 252
+    alloc = om.cvar_allocation(returns, cov, 0.0, alpha=0.05, decay_half_life=60)
+    assert alloc.extra["lp_status"] == "optimal"
+    assert alloc.extra["decay_half_life"] == 60
+    assert alloc.extra["effective_scenarios"] < 300
+    assert alloc.weights.sum() == pytest.approx(1.0)
+
+
+def test_cvar_rejects_an_unknown_solver_name():
+    with pytest.raises(ValueError):
+        om.cvar_allocation(_fixed_returns(), np.eye(4), 0.0, solver="simplex")
+
+
+def test_decay_weights_are_normalised_ordered_and_halve_every_half_life():
+    p = om.decay_scenario_weights(300, 60)
+    assert p.sum() == pytest.approx(1.0)
+    assert np.all(np.diff(p) > 0)
+    assert p[-1] / p[-61] == pytest.approx(2.0)
+    assert np.allclose(om.decay_scenario_weights(10, None), 0.1)
+
+
+def test_decay_rejects_a_non_positive_half_life():
+    with pytest.raises(ValueError):
+        om.decay_scenario_weights(10, 0.0)
+    with pytest.raises(ValueError):
+        om.decay_scenario_weights(10, -3.0)
+
+
+def test_effective_scenarios_shrink_under_fast_decay():
+    assert om.effective_scenarios(om.decay_scenario_weights(252, None)) == pytest.approx(252.0)
+    assert om.effective_scenarios(om.decay_scenario_weights(252, 20)) < 126.0
+
+
+def test_decayed_covariance_tracks_recent_volatility():
+    rng = np.random.default_rng(4)
+    calm = rng.normal(0.0, 0.005, size=(200, 1))
+    wild = rng.normal(0.0, 0.03, size=(100, 1))
+    returns = pd.DataFrame(np.vstack([calm, wild]), columns=["A"])
+    plain_annual = float(returns.cov().to_numpy()[0, 0]) * 252.0
+    _, cov, _ = om._scenario_inputs(returns, np.zeros((1, 1)), 30)
+    assert cov[0, 0] > plain_annual
+
+
+def test_hrp_with_decay_changes_the_weights_and_reports_its_estimator():
+    returns = _fixed_returns(seed=5, n=300)
+    cov = returns.cov().to_numpy() * 252
+    plain = om.hrp_allocation(returns, cov, 0.0)
+    decayed = om.hrp_allocation(returns, cov, 0.0, decay_half_life=30)
+    assert decayed.extra["decay_half_life"] == 30
+    assert decayed.extra["effective_scenarios"] < 300
+    assert decayed.extra["covariance_estimator"] == "decay_weighted_sample"
+    assert decayed.weights.sum() == pytest.approx(1.0)
+    assert not np.allclose(plain.weights, decayed.weights)
+
+
+def test_risk_contributions_sum_to_one_and_follow_the_covariance():
+    cov = np.diag([0.04, 0.01])
+    rc = om.risk_contributions(np.array([0.5, 0.5]), cov)
+    assert rc.sum() == pytest.approx(1.0)
+    assert rc[0] > rc[1]
+
+
+def test_port_opt_warns_when_fewer_than_252_bars_are_used():
+    from showme.engine.functions.portfolio.port_opt import PortOptFunction
+
+    fn = PortOptFunction(deps=FunctionDeps(yfinance=_FakeYFinance(_NAMES, n_days=180)))
+    result = asyncio.run(fn.execute(symbols=_NAMES, live=True, days=756, mode="hrp", risk_free=0.0))
+    assert result.data["sample_size"]["sufficient"] is False
+    assert result.data["sample_size"]["samples"] < 252
+    assert any("fewer than 252" in w for w in result.warnings)
+
+
+def test_port_opt_has_no_sample_warning_with_a_full_year_of_returns():
+    result = _port(mode="hrp", risk_free=0.0)
+    assert result.data["sample_size"]["sufficient"] is True
+    assert not any("fewer than 252" in w for w in result.warnings)
+
+
+def test_port_opt_applies_decay_to_the_method_sections():
+    result = _port(mode="hrp", decay_half_life=60, risk_free=0.0)
+    assert result.data["hrp"]["decay_half_life"] == 60
+    assert result.data["covariance_model"] == "decay_weighted_sample"
+    assert result.data["sample_size"]["effective_scenarios"] > 0
+    assert "decay_half_life" not in result.data["unapplied_inputs"]
+
+
+def test_port_opt_applies_decay_to_the_markowitz_modes():
+    plain = _port(mode="all", risk_free=0.0)
+    decayed = _port(mode="all", decay_half_life=60, risk_free=0.0)
+    assert "decay_half_life" not in decayed.data["unapplied_inputs"]
+    for section in ("max_sharpe", "min_volatility", "risk_parity"):
+        assert decayed.data[section]["decay_half_life"] == 60, section
+        assert decayed.data[section]["covariance_estimator"] == "decay_weighted_sample", section
+        assert sum(decayed.data[section]["weights"].values()) == pytest.approx(1.0, abs=1e-6), section
+    assert decayed.data["min_volatility"]["weights"] != plain.data["min_volatility"]["weights"]
+    rc = decayed.data["min_volatility"]["risk_contribution"]
+    assert sum(rc.values()) == pytest.approx(1.0, abs=1e-9)
+
+
+def test_markowitz_solvers_accept_decayed_moments_and_default_to_sample_estimates():
+    returns = _fixed_returns(seed=9, n=300)
+    cov_plain = returns.cov().to_numpy()
+    mu_plain = returns.mean().to_numpy()
+    mu_a, cov_a, _ = om._scenario_inputs(returns, cov_plain * 252, 40)
+    moments = (mu_a / 252.0, cov_a / 252.0)
+    default = mv.min_volatility(returns, risk_free=0.0)
+    explicit = mv.min_volatility(returns, risk_free=0.0, moments=(mu_plain, cov_plain))
+    assert explicit.weights == pytest.approx(default.weights)
+    decayed = mv.min_volatility(returns, risk_free=0.0, moments=moments)
+    assert decayed.volatility != pytest.approx(default.volatility)
+    frontier = mv.efficient_frontier(returns, points=5, risk_free=0.0, moments=moments)
+    assert frontier and all(sum(p.weights.values()) == pytest.approx(1.0, abs=1e-6) for p in frontier)
+
+
+def test_markowitz_moments_with_the_wrong_shape_are_rejected():
+    returns = _fixed_returns(seed=9, n=50)
+    with pytest.raises(ValueError, match="moments must match"):
+        mv.risk_parity(returns, moments=(np.zeros(2), np.eye(2)))
+
+
+def test_port_opt_rejects_a_non_positive_decay_half_life():
+    result = _port(mode="hrp", decay_half_life=-5)
+    assert result.data["status"] == "input_error"
+
+
+def test_port_opt_reports_risk_contributions_that_sum_to_one_per_method():
+    result = _port(mode="methods", risk_model="ledoit_wolf", risk_free=0.0)
+    for name in ("hrp", "cvar", "equal_weight"):
+        rc = result.data[name]["risk_contribution"]
+        assert set(rc) == set(_NAMES), name
+        assert sum(rc.values()) == pytest.approx(1.0, abs=1e-9), name
+
+
+def test_cvar_lp_reaches_optimal_on_three_years_of_daily_returns_where_it_used_to_stall():
+    # Regression: 756 days x 10 assets at alpha 0.05 stalled the old interior point at
+    # ~2e-7 relative gap, so the exact LP was silently replaced by the subgradient.
+    rng = np.random.default_rng(7)
+    rng.normal(0.0004, 0.01, size=(252, 5))  # same stream position as the original repro
+    raw = rng.normal(0.0004, 0.01, size=(756, 10)) * np.linspace(0.6, 1.6, 10)
+    returns = pd.DataFrame(raw, columns=[f"A{i}" for i in range(10)])
+    cov = returns.cov().to_numpy() * 252
+    lp = om.cvar_allocation(returns, cov, 0.0, alpha=0.05)
+    sg = om.cvar_allocation(returns, cov, 0.0, alpha=0.05, solver="subgradient", iterations=3000)
+    assert lp.extra["lp_status"] == "optimal"
+    assert lp.extra["method"].startswith("rockafellar_uryasev_lp")
+    assert lp.extra["lp_iterations"] <= 120
+    assert lp.extra["lp_relative_gap"] < 1e-7
+    assert lp.converged is True
+    assert lp.extra["cvar_1d"] <= sg.extra["cvar_1d"] * (1.0 + 1e-4)
+
+
+def test_cvar_falls_back_to_the_subgradient_when_the_interior_point_stalls(monkeypatch):
+    returns = _fixed_returns()
+    cov = returns.cov().to_numpy() * 252
+    real_solver = om._lp_interior_point
+
+    def stalled(c, A, b, **kwargs):
+        x, info = real_solver(c, A, b, **kwargs)
+        return x, {**info, "status": "stalled"}
+
+    monkeypatch.setattr(om, "_lp_interior_point", stalled)
+    alloc = om.cvar_allocation(returns, cov, 0.0, alpha=0.05, iterations=50)
+    assert alloc.extra["method"] == "projected_subgradient_rockafellar_uryasev_fallback"
+    assert alloc.extra["solver"] == "subgradient"
+    assert alloc.extra["lp_status"] == "stalled"
+    assert alloc.converged is False
+    # The iteration count belongs to the solver that produced the weights, not the LP.
+    assert 0 < alloc.iterations <= 50
+    assert alloc.extra["lp_iterations"] > 0
+    assert alloc.weights.sum() == pytest.approx(1.0)
+
+
+def test_decay_on_a_shrinkage_covariance_warns_that_the_shrinkage_is_replaced():
+    result = _port(mode="hrp", decay_half_life=60, risk_model="ledoit_wolf", risk_free=0.0)
+    assert result.data["covariance_model"] == "decay_weighted_sample"
+    assert any("replaces the ledoit_wolf covariance" in w for w in result.warnings)
+
+
+def test_decay_input_help_text_matches_the_behaviour_it_describes():
+    # The help text once said Markowitz modes ignore decay; they apply it since wave 4 review.
+    from showme.manifest.seeds.port_opt_seed import port_opt
+
+    spec = next(i for i in port_opt.inputs if i.name == "decay_half_life")
+    assert "do not apply" not in spec.description
+    assert "Markowitz" in spec.description

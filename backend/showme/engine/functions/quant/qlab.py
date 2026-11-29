@@ -5,7 +5,12 @@ Modes (param ``mode``):
   labels  fixed_horizon | triple_barrier | trend_scanning | mean_reversion | bollinger
           labels on a symbol's closes
   factor  evaluate a factor expression over a universe, latest cross-sectional scores
-          (plus processors and, when a forward horizon is given, mean rank IC)
+          (plus processors with per-step before and after stats and, when a forward
+          horizon is given, mean rank IC)
+  library documented factor formulas (name, expression, description, citation),
+          each checked against the expression whitelist
+  select  evaluate library factors (or named ones, or a user expression) over a
+          universe, rank them by mean rank IC over ic_horizon and pick the top_k
   topk    TopK-Dropout rotation over a universe on an expression score; index=SPX/NDX/DJIA
           rotates over the bundled keyless constituent list instead of the user universe
   cfa     trend (linear, quadratic), bootstrap interval, one-sample t-test, sample size
@@ -32,9 +37,10 @@ from showme.engine.core.base_data_source import DataKind, DataRequest
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.functions.screen import icx as _icx
-from showme.engine.quantlab import cfa, factor_expr, labels, microstructure, topk
+from showme.engine.quantlab import cfa, factor_expr, factor_library, labels, microstructure, topk
 
-MODES = ("labels", "factor", "topk", "cfa", "book", "avs")
+MODES = ("labels", "factor", "topk", "cfa", "book", "avs", "library", "select")
+_SELECT_MIN_NAMES = 3
 MAX_UNIVERSE = 15
 FETCH_TIMEOUT_S = 10.0
 _BINANCE_DEPTH_URL = "https://api.binance.com/api/v3/depth"
@@ -274,6 +280,10 @@ class QLABFunction(BaseFunction):
             data, sources = await self._run_labels(symbol, params)
         elif mode == "factor":
             data, sources = await self._run_factor(params)
+        elif mode == "library":
+            data, sources = _run_library()
+        elif mode == "select":
+            data, sources = await self._run_select(params)
         else:
             data, sources = await self._run_topk(params)
         return FunctionResult(
@@ -385,7 +395,7 @@ class QLABFunction(BaseFunction):
             return _envelope("factor", "invalid_input", reason=str(exc), scores=None), sources
         processors = [p for p in str(params.get("processors") or "").split(",") if p.strip()]
         try:
-            processed = factor_expr.apply_processors(values, [p.strip() for p in processors])
+            processed, processor_stats = factor_expr.apply_processors_traced(values, [p.strip() for p in processors])
         except factor_expr.FactorExprError as exc:
             return _envelope("factor", "invalid_input", reason=str(exc), scores=None), sources
         last = processed.dropna(how="all")
@@ -408,8 +418,86 @@ class QLABFunction(BaseFunction):
             scores=table,
             before=factor_expr.describe_frame(values),
             after=factor_expr.describe_frame(processed),
+            processor_stats=processor_stats,
             ic=ic_block,
             missing_symbols=missing,
+        ), sources
+
+    async def _run_select(self, params: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+        symbols = _symbols(params)
+        if len(symbols) < 2:
+            return _envelope("select", "needs_input", reason="Enter at least two symbols.", ranking=None), []
+        try:
+            horizon = _int_param(params, "ic_horizon", 5, 1, 250)
+            top_k = _int_param(params, "top_k", 5, 1, 50)
+        except ValueError as exc:
+            return _envelope("select", "invalid_input", reason=str(exc), ranking=None), []
+        processors = [p.strip() for p in str(params.get("processors") or "").split(",") if p.strip()]
+        candidates, unknown = _select_candidates(params)
+        if not candidates:
+            return _envelope("select", "invalid_input", reason="No factor to evaluate.", ranking=None,
+                             unknown_factors=unknown), []
+        frames, missing, sources = await self._panel(symbols, params)
+        if len(frames) < 2:
+            return _envelope(
+                "select", "insufficient_universe",
+                reason=f"Need at least two priced symbols; got {len(frames)}.",
+                missing_symbols=missing, ranking=None,
+            ), sources
+        panel = _build_panel(frames)
+        fwd = panel["close"].shift(-horizon) / panel["close"] - 1.0
+        rows: list[dict[str, Any]] = []
+        for name, expr, description in candidates:
+            row: dict[str, Any] = {"name": name, "expression": expr, "description": description,
+                                   "status": "ok", "reason": None, "mean_ic": None, "ic_ir": None,
+                                   "dates": 0, "direction": None, "rank": None, "selected": False}
+            try:
+                values = factor_expr.evaluate(expr, panel)
+                processed, _stats = factor_expr.apply_processors_traced(values, processors)
+            except factor_expr.FactorExprError as exc:
+                row["status"] = "invalid"
+                row["reason"] = str(exc)
+                rows.append(row)
+                continue
+            ic = factor_expr.cross_sectional_ic(processed, fwd, min_names=_SELECT_MIN_NAMES)
+            row["dates"] = ic["dates"]
+            if ic["mean_ic"] is None:
+                row["status"] = "no_ic"
+                row["reason"] = "Too few paired names or dates to measure an information coefficient."
+            else:
+                row["mean_ic"] = ic["mean_ic"]
+                row["ic_ir"] = ic["ic_ir"]
+                row["direction"] = "positive" if ic["mean_ic"] >= 0 else "negative"
+            rows.append(row)
+        # Rank by the strength of the mean rank IC. The sign is kept in "direction":
+        # a negative IC is a usable factor read the other way round. Factors without
+        # an IC are listed after the ranked ones, unranked.
+        measured = sorted(
+            (r for r in rows if r["status"] == "ok"),
+            key=lambda r: (-abs(float(r["mean_ic"])), r["name"]),
+        )
+        for position, row in enumerate(measured, start=1):
+            row["rank"] = position
+            row["selected"] = position <= top_k
+        ranking = measured + [r for r in rows if r["status"] != "ok"]
+        selected = [r["name"] for r in measured if r["selected"]]
+        return _envelope(
+            "select",
+            "ok" if measured else "empty",
+            reason=None if measured else (
+                "No factor produced a measurable rank IC: check the universe size (at least "
+                f"{_SELECT_MIN_NAMES} names with data) and the IC horizon."
+            ),
+            source="yfinance",
+            ic_horizon=horizon,
+            top_k=top_k,
+            processors=processors,
+            min_names=_SELECT_MIN_NAMES,
+            universe_size=len(frames),
+            missing_symbols=missing,
+            ranking=ranking,
+            selected=selected,
+            unknown_factors=unknown,
         ), sources
 
     async def _panel(self, symbols: list[str], params: dict[str, Any]) -> tuple[dict[str, pd.DataFrame], list[str], list[str]]:
@@ -551,6 +639,49 @@ class QLABFunction(BaseFunction):
             bars=int(len(close)),
             result=result,
         ), ["yfinance"]
+
+
+def _run_library() -> tuple[dict[str, Any], list[str]]:
+    factors: list[dict[str, Any]] = []
+    for entry in factor_library.library_entries():
+        try:
+            factor_expr.validate_expression(entry["expression"])
+            valid, reason = True, None
+        except factor_expr.FactorExprError as exc:  # pragma: no cover - guarded by the test suite
+            valid, reason = False, str(exc)
+        factors.append({**entry, "valid": valid, "reason": reason})
+    return _envelope(
+        "library",
+        "ok",
+        source="factor_library (documented formulas, evaluated on OHLCV)",
+        count=len(factors),
+        families=sorted({f["family"] for f in factors}),
+        factors=factors,
+    ), []
+
+
+def _select_candidates(params: dict[str, Any]) -> tuple[list[tuple[str, str, str]], list[str]]:
+    """(name, expression, description) for each factor to score, plus unknown requested names.
+
+    factors = "library" (default) or a comma list of library names. A user expression
+    in ``expression`` is appended as the ``custom`` factor.
+    """
+    raw = str(params.get("factors") or "library").strip()
+    candidates: list[tuple[str, str, str]] = []
+    unknown: list[str] = []
+    if raw.lower() in ("", "library", "all"):
+        candidates = [(e["name"], e["expression"], e["description"]) for e in factor_library.library_entries()]
+    else:
+        for name in (p.strip() for p in raw.split(",") if p.strip()):
+            entry = factor_library.library_entry(name)
+            if entry is None:
+                unknown.append(name)
+            else:
+                candidates.append((entry["name"], entry["expression"], entry["description"]))
+    user = str(params.get("expression") or "").strip()
+    if user:
+        candidates.append(("custom", user, "User expression."))
+    return candidates, unknown
 
 
 def _date_label(value: Any) -> str:
