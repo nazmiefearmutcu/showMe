@@ -20,11 +20,13 @@ from showme.engine.functions.calendar._common import (
     with_dataset_freshness,
     data_meta,
     calendar_freshness,
+    row_families,
     relied_calendar_providers,
     calendar_metadata,
     calendar_status,
     iso_day,
     parse_bool,
+    row_provider,
     parse_float,
     unavailable_result,
     utc_today,
@@ -35,16 +37,24 @@ _UPCOMING_DAYS = 365
 _FREQUENCY = {1: "annual", 2: "semi-annual", 4: "quarterly", 12: "monthly"}
 _METHODOLOGY = (
     "DVD lists upcoming cash dividends from the Awareness corporate calendar (ex-date, record, pay and "
-    "announcement dates, amount per share and annualised amount as published) and the dividend history "
-    "from the live Yahoo event series. summary.annual_amount sums history over the last 12 months; "
-    "frequency_guess counts those payments. Nothing is estimated; empty sources stay empty."
+    "announcement dates, amount per share, annualised amount, yield, price and market cap as published) and "
+    "the dividend history from the live Yahoo event series. US dividends come from Zacks (corp.zacks_actions); "
+    "a row Nasdaq also had keeps Nasdaq's record, announcement and annual amount. Borsa Istanbul (.IS) dividends "
+    "come from KAP (corp.kap_detail), sparse until a disclosure states a payment date. "
+    "summary.annual_amount sums history over the last 12 months; frequency_guess counts those payments; "
+    "summary.yield_pct is the next upcoming row's yield as Zacks states it (not computed here). "
+    "Nothing is estimated; empty sources stay empty."
 )
 _FIELD_DICTIONARY = {
     "date": "Ex-dividend date.",
     "amount": "Cash dividend per share.",
     "annual_amount": "Annualised amount as published by the calendar.",
+    "yield_pct": "Annual dividend yield in percent, as the provider states it (Zacks).",
+    "price": "Share price the provider used for the yield, when stated.",
+    "market_cap_musd": "Market capitalisation in millions of USD, when stated.",
     "record_date": "Record date.",
     "pay_date": "Payment date.",
+    "provider": "Provider the row came from (Zacks for US, KAP for .IS).",
     "source": "Provider the row came from.",
 }
 
@@ -68,7 +78,11 @@ def _upcoming_row(item: dict[str, Any]) -> dict[str, Any]:
         "record_date": fields.get("record_date"),
         "pay_date": fields.get("pay_date"),
         "announcement_date": fields.get("announcement_date"),
+        "yield_pct": parse_float(fields.get("yield_pct")),
+        "price": parse_float(fields.get("price")),
+        "market_cap_musd": parse_float(fields.get("market_cap_musd")),
         "status": item.get("status"),
+        "provider": row_provider(item),
         "source": "awareness:corporate",
     }
 
@@ -79,12 +93,15 @@ def _summary(history: list[dict[str, Any]], upcoming: list[dict[str, Any]], toda
     if annual is None and upcoming:
         annual = parse_float(upcoming[0].get("annual_amount"))
     last = history[0] if history else None
+    # The next upcoming row (the one next_ex_date names): its yield, or None when that row states none.
+    next_row = next((r for r in upcoming if str(r.get("date") or "")[:10] >= today_text), None)
     frequency = _FREQUENCY.get(len(last_year), "irregular") if last_year else None
     return {
         "annual_amount": annual,
         "last_amount": parse_float(last.get("amount")) if last else None,
         "last_ex_date": str(last.get("date") or "")[:10] if last else None,
         "next_ex_date": next((r["date"] for r in upcoming if str(r.get("date") or "")[:10] >= today_text), None),
+        "yield_pct": next_row.get("yield_pct") if next_row else None,
         "frequency_guess": frequency,
         "payments_last_12m": len(last_year),
     }
@@ -152,7 +169,12 @@ class DVDFunction(BaseFunction):
         today_text = today.isoformat()
         has_rows = bool(upcoming or history)
         relied = relied_calendar_providers(symbol, ("dividend",))
-        fresh = calendar_freshness([corporate], providers=relied)
+        # History rows come from showme's own live yfinance call, not from Awareness's corp.yahoo collector,
+        # so only the Awareness items decide which relied providers back this answer.
+        families = row_families(corporate.data or [])
+        if families is None and history and not upcoming:
+            families = frozenset()  # every row is live yfinance history: no Awareness provider backs this answer
+        fresh = calendar_freshness([corporate], providers=relied, row_families=families)
         warnings.extend(fresh.warnings)
         status, outage_reason = calendar_status(has_rows, fresh)
         result = FunctionResult(

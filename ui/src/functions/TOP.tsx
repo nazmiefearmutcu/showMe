@@ -25,6 +25,7 @@ import {
 } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
+import "@/styles/awareness-corpact.css";
 
 const REFRESH_MS = 60_000;
 const HOUR_OPTIONS: readonly number[] = [6, 24, 72, 168];
@@ -58,6 +59,104 @@ const FLOOR_LABEL: Record<string, string> = {
   standard: "Standard and above",
 };
 
+/** The quality gate's counts for the window (Awareness /quality/gate, carried as data.gate). */
+export interface QualityGate {
+  available?: boolean;
+  reason?: string | null;
+  window_hours?: number | null;
+  total?: number | null;
+  by_label?: Partial<Record<"premium" | "standard" | "low" | "rejected", number>> | null;
+  reasons?: Array<{ key: string; count: number }> | null;
+}
+
+/** Friendly labels for the gate's reject and cap reasons. Unknown keys are shown as they come. */
+export const GATE_REASON_LABEL: Record<string, string> = {
+  non_finance: "Off-topic for markets",
+  substance: "Headline only, no summary",
+  tier4_cap: "Low-tier publisher cap",
+  low_relevance_cap: "Low market relevance",
+  future_timestamp: "Future timestamp",
+  premium_cap: "Premium cap (not rejected)",
+  learned_promo: "Promo / sponsored",
+  learned_offtopic: "Off-topic (model)",
+  title_too_short: "Title too short",
+  roundup_cap: "Roundup / listicle",
+};
+
+export function gateReasonLabel(key: string): string {
+  return GATE_REASON_LABEL[key] ?? key;
+}
+
+const GATE_EXPLAINER =
+  "Every shown item names its publisher, carries the publisher's own summary or full text, and lists why it passed. Reposts, listicles, sponsored and off-topic pieces stay out of the default view.";
+
+/** Sum of the given label counts, or null when none of them is reported (never a guessed zero). */
+function labelSum(
+  by: QualityGate["by_label"],
+  keys: Array<"premium" | "standard" | "low" | "rejected">,
+): number | null {
+  if (!by) return null;
+  const present = keys.map((k) => by[k]).filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+  if (present.length === 0) return null;
+  return present.reduce((n, v) => n + v, 0);
+}
+
+function countText(value: number | null): string {
+  return value === null ? "—" : value.toLocaleString("en-US");
+}
+
+export function QualityGatePanel({ gate, hours }: { gate: QualityGate | undefined; hours: number }) {
+  if (!gate) return null;
+  const windowHours = typeof gate.window_hours === "number" ? gate.window_hours : hours;
+  const heading = `Quality gate · last ${windowHours} h`;
+  if (gate.available !== true) {
+    // The gate is an aside: when it cannot be read, say why in one muted line and keep the news list.
+    return (
+      <aside className="aw-gate" aria-label="Quality gate">
+        <h3 className="aw-gate__title">{heading}</h3>
+        <p className="aw-gate__muted">
+          Quality gate counts unavailable{gate.reason ? `: ${gate.reason}` : "."}
+        </p>
+      </aside>
+    );
+  }
+  const by = gate.by_label ?? null;
+  const shown = labelSum(by, ["premium", "standard"]);
+  const held = labelSum(by, ["low"]);
+  const rejected = labelSum(by, ["rejected"]);
+  const reasons = Array.isArray(gate.reasons) ? gate.reasons : [];
+  return (
+    <aside className="aw-gate" aria-label="Quality gate">
+      <h3 className="aw-gate__title">{heading}</h3>
+      <dl className="aw-gate__counts">
+        <div className="aw-gate__count">
+          <dt>Shown</dt>
+          <dd>{countText(shown)}</dd>
+        </div>
+        <div className="aw-gate__count aw-gate__count--held">
+          <dt>Held back</dt>
+          <dd>{countText(held)}</dd>
+        </div>
+        <div className="aw-gate__count aw-gate__count--rejected">
+          <dt>Rejected</dt>
+          <dd>{countText(rejected)}</dd>
+        </div>
+      </dl>
+      {reasons.length > 0 ? (
+        <ul className="aw-gate__reasons" aria-label="Reasons held back or rejected">
+          {reasons.map((r) => (
+            <li key={r.key}>
+              <span>{gateReasonLabel(r.key)}</span>
+              <span>{countText(typeof r.count === "number" ? r.count : null)}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <p className="aw-gate__explain">{GATE_EXPLAINER}</p>
+    </aside>
+  );
+}
+
 export function TOPPane({ code }: FunctionPaneProps) {
   const [hours, setHours] = usePersistentOption("aw.top.hours", HOUR_OPTIONS, 24);
   const [floor, setFloor] = usePersistentOption("aw.top.floor", FLOOR_OPTIONS, "standard");
@@ -81,6 +180,7 @@ export function TOPPane({ code }: FunctionPaneProps) {
   }, [hours, floor, assetClass, topic, country, q]);
 
   const { state, data, error, refetch } = useFunction<NewsPayload>({ code, params });
+  const gate = (data?.data as { gate?: QualityGate } | undefined)?.gate;
 
   // Refresh every 60 s while visible. The tick is a trigger only and never enters params.
   const tick = useVisibilityTick(REFRESH_MS);
@@ -194,48 +294,53 @@ export function TOPPane({ code }: FunctionPaneProps) {
       <Pane>
         <PaneHeader code={code} title="Top news" subtitle="Awareness news, story-first" />
         <PaneBody>
-          <NewsFrame
-            code={code}
-            subject="news"
-            state={state}
-            error={error}
-            data={data}
-            datasets={data?.data?.dataset_freshness}
-            onRetry={refetch}
-            toolbar={toolbar}
-            emptyTitle="No stories match these filters"
-            emptyBody={
-              <>
-                Window {hours}h, quality {FLOOR_LABEL[floor] ?? floor}
-                {topic ? `, topic ${topic.replace(/_/g, " ")}` : ""}
-                {assetClass !== "all" ? `, asset class ${assetClass}` : ""}
-                {country ? `, country ${country}` : ""}
-                {q ? `, search "${q}"` : ""}.
-              </>
-            }
-            emptyAction={
-              <div className="aw-relaxers">
-                {hours < 168 ? (
-                  <button type="button" className="aw-btn" onClick={() => setHours(168)}>
-                    Widen to 7d
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  className="aw-btn aw-btn--ghost"
-                  onClick={clearFilters}
-                >
-                  Clear filters
-                </button>
-              </div>
-            }
-            ariaLabel="Top news stories"
-            onFilter={(kind, value) => {
-              if (kind === "topic") setTopic(value);
-              if (kind === "country") setCountry(value);
-            }}
-            summary={`${rows.length} stories in ${hours}h, quality ${FLOOR_LABEL[floor] ?? floor}`}
-          />
+          <div className="aw-top-split">
+            <div className="aw-top-split__main">
+              <NewsFrame
+                code={code}
+                subject="news"
+                state={state}
+                error={error}
+                data={data}
+                datasets={data?.data?.dataset_freshness}
+                onRetry={refetch}
+                toolbar={toolbar}
+                emptyTitle="No stories match these filters"
+                emptyBody={
+                  <>
+                    Window {hours}h, quality {FLOOR_LABEL[floor] ?? floor}
+                    {topic ? `, topic ${topic.replace(/_/g, " ")}` : ""}
+                    {assetClass !== "all" ? `, asset class ${assetClass}` : ""}
+                    {country ? `, country ${country}` : ""}
+                    {q ? `, search "${q}"` : ""}.
+                  </>
+                }
+                emptyAction={
+                  <div className="aw-relaxers">
+                    {hours < 168 ? (
+                      <button type="button" className="aw-btn" onClick={() => setHours(168)}>
+                        Widen to 7d
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="aw-btn aw-btn--ghost"
+                      onClick={clearFilters}
+                    >
+                      Clear filters
+                    </button>
+                  </div>
+                }
+                ariaLabel="Top news stories"
+                onFilter={(kind, value) => {
+                  if (kind === "topic") setTopic(value);
+                  if (kind === "country") setCountry(value);
+                }}
+                summary={`${rows.length} stories in ${hours}h, quality ${FLOOR_LABEL[floor] ?? floor}`}
+              />
+            </div>
+            <QualityGatePanel gate={gate} hours={hours} />
+          </div>
         </PaneBody>
       </Pane>
     </div>

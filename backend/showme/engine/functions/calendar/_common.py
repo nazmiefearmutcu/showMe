@@ -8,6 +8,7 @@ reason, stale providers flip ``live`` off, and nothing is ever invented.
 from __future__ import annotations
 
 import asyncio
+import math
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
@@ -247,8 +248,8 @@ def _instant(value: Any) -> datetime | None:
 _US_PROVIDERS_BY_TYPE: dict[str, frozenset[str]] = {
     "earnings": frozenset({"corp.zacks", "corp.yahoo", "corp.sec_earnings", "corp.reconcile", "corp.nasdaq",
                            "corp.alphavantage", "corp.finnhub"}),
-    "dividend": frozenset({"corp.nasdaq", "corp.yahoo"}),
-    "split": frozenset({"corp.nasdaq"}),
+    "dividend": frozenset({"corp.zacks_actions", "corp.nasdaq", "corp.yahoo"}),
+    "split": frozenset({"corp.zacks_actions", "corp.nasdaq"}),
     "ipo": frozenset({"corp.sec_ipo", "corp.nasdaq"}),
     "filing": frozenset({"corp.sec_filings", "corp.sec_submissions"}),
 }
@@ -282,21 +283,72 @@ def relied_calendar_providers(symbol: str, types: Iterable[str] | None = None) -
     return frozenset(out)
 
 
+def provider_family(name: Any) -> str:
+    """The provider family behind a health row or a row source.
+
+    ``corp.`` is stripped, then the text before the first ``_`` is taken: ``corp.zacks_actions`` -> ``zacks``,
+    ``corp.sec_ipo`` -> ``sec``, ``corp.kap_detail`` -> ``kap``, ``yahoo`` -> ``yahoo``.
+    """
+    text = str(name or "").strip().lower()
+    if text.startswith("corp."):
+        text = text[len("corp."):]
+    return text.split("_", 1)[0]
+
+
+def row_families(items: Iterable[Any]) -> frozenset[str] | None:
+    """The provider families that back an answer's raw Awareness items, or None when no item names a provider.
+
+    None means unknown: the caller cannot tell which providers its rows came from, so every stale relied-on
+    provider counts (the rule before row families existed, which also explains an empty answer as an outage).
+    Pass the raw items, not the shaped rows. A caller whose rows all come from outside Awareness passes an
+    empty set itself.
+    """
+    families: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        for source in item.get("sources") or []:
+            if isinstance(source, dict) and str(source.get("provider") or "").strip():
+                families.add(provider_family(source["provider"]))
+    return frozenset(families) if families else None
+
+
+def relied_market_providers(types: Iterable[str], market: str = "all") -> frozenset[str]:
+    """Providers a market-wide calendar answer relies on for the event types: the US table, the KAP table, or both.
+
+    ``market`` is ``us`` (US symbols), ``tr`` (Borsa Istanbul, .IS symbols) or ``all`` (the union of both).
+    """
+    wanted = [types] if isinstance(types, str) else list(types)
+    out: set[str] = set()
+    if market in ("us", "all"):
+        out |= relied_calendar_providers("US", wanted) or frozenset()
+    if market in ("tr", "all"):
+        out |= relied_calendar_providers("X.IS", wanted) or frozenset()
+    return frozenset(out)
+
+
 def calendar_freshness(
     responses: Iterable[AwarenessResponse],
     *,
     now: datetime | None = None,
     stale_after_hours: float = CALENDAR_STALE_AFTER_HOURS,
     providers: Iterable[str] | None = None,
+    row_families: Iterable[str] | None = None,
 ) -> CalendarFreshness:
     """Inspect ``meta.providers`` of the calendar answers the function relies on.
 
     A provider is stale when its status is down or degraded, or when its ``last_ok_at`` is older than
     ``stale_after_hours``. Rows are never dropped here; callers label them through ``calendar_metadata``.
     A provider with no ``last_ok_at`` gets no age warning (its age is unknown, not invented).
+
+    ``row_families`` (see ``row_families``) names the provider families that back the answer's rows. A stale
+    provider whose family backs at least one row makes the answer a stale snapshot. A stale provider that
+    backs no row only adds a coverage warning and leaves ``data_mode`` alone. None keeps the rule that every
+    stale relied-on provider counts.
     """
     clock = now or datetime.now(timezone.utc)
     wanted = frozenset(providers) if providers is not None else None
+    backing = frozenset(row_families) if row_families is not None else None
     by_name: dict[str, dict[str, Any]] = {}
     for resp in responses:
         for item in resp.providers:
@@ -317,17 +369,32 @@ def calendar_freshness(
         age = round(max(0.0, (clock - last_ok).total_seconds() / 3600.0), 1) if last_ok else None
         down = status in _DOWN_PROVIDER_STATUSES
         aged = age is not None and age > stale_after_hours
+        backs_rows = backing is None or provider_family(name) in backing
         freshness.append({
             "provider": name,
             "status": status,
             "last_ok_at": str(last_ok_raw) if last_ok_raw else None,
             "age_hours": age,
             "stale": down or aged,
+            "backs_rows": backs_rows,
         })
         if not (down or aged):
             continue
-        stale.append(name)
         last_text = f"last_ok_at {last_ok_raw}" if last_ok_raw else "no last_ok_at recorded"
+        if not backs_rows:
+            # Down or old, yet no row of this answer comes from it: coverage is missing, the rows are current.
+            if down:
+                warnings.append(
+                    f"{name} is {status} ({last_text}): it contributes no rows to this answer; "
+                    "coverage from it is missing."
+                )
+            else:
+                warnings.append(
+                    f"{name} {last_text} is {age}h old (threshold {stale_after_hours:g}h): it contributes no rows "
+                    "to this answer; coverage from it is missing."
+                )
+            continue
+        stale.append(name)
         if down:
             error = str(item.get("last_error") or "").strip()
             warning = (
@@ -384,6 +451,10 @@ def calendar_metadata(
     if fresh.stale and has_rows:
         out["data_mode"] = "cached_snapshot"
         out["live"] = False
+    elif not fresh.stale:
+        # Only a provider that backs a row can make the answer a snapshot; the provenance block alone does not.
+        out["data_mode"] = "live_official"
+        out["live"] = True
     if not has_rows and fresh.outage:
         out.update({"fallback": True, "live": False, "data_mode": "provider_unavailable"})
     return out
@@ -605,3 +676,96 @@ def market_implied_view(raw: Any) -> dict[str, Any] | None:
     if not isinstance(raw, dict) or not raw:
         return None
     return {key: raw.get(key) for key in _MARKET_IMPLIED_KEYS}
+
+
+# ── Corporate-action split terms (Awareness v2) ──
+
+_SPLIT_KINDS = frozenset({"forward", "reverse"})
+# Forward factors are shown as a small integer pair (3-for-2) only when one fits within this tolerance.
+_FACTOR_TOLERANCE = 0.01
+_FACTOR_MAX_DENOMINATOR = 10
+
+
+def _plain_number(value: float) -> str:
+    return f"{value:.4f}".rstrip("0").rstrip(".")
+
+
+def split_new_per_old(fields: dict[str, Any]) -> float | None:
+    """New shares per old share: ``ratio_first / ratio_second`` for every provider.
+
+    Awareness split rows carry ``ratio_first`` and ``ratio_second`` (Zacks ``"1.05:1"``, Nasdaq ``"1:40"``,
+    KAP bonus issues ``1.5 : 1``). ``ratio_to`` / ``ratio_from`` are read only when the first pair is missing.
+    Returns None when no usable pair exists: a value is never invented.
+    """
+    first = parse_float(fields.get("ratio_first"))
+    second = parse_float(fields.get("ratio_second"))
+    if first is not None and second is not None and first > 0 and second > 0:
+        value = first / second
+        if math.isfinite(value) and value > 0:
+            return value
+        return None  # the quotient over- or underflowed: no usable ratio
+    to_units = parse_float(fields.get("ratio_to"))
+    from_units = parse_float(fields.get("ratio_from"))
+    if to_units and from_units and to_units > 0 and from_units > 0:
+        value = to_units / from_units
+        if math.isfinite(value) and value > 0:
+            return value
+    return None
+
+
+def split_kind(fields: dict[str, Any], new_per_old: float | None) -> str | None:
+    """``forward`` or ``reverse``. Awareness's own ``kind`` wins; otherwise it is derived from the ratio.
+
+    With both ratio_first and ratio_second: first < second is reverse, first > second is forward, equal is None.
+    With only the fallback pair: the value decides (above 1 forward, below 1 reverse, exactly 1 None).
+    """
+    given = str(fields.get("kind") or "").strip().lower()
+    if given in _SPLIT_KINDS:
+        return given
+    first = parse_float(fields.get("ratio_first"))
+    second = parse_float(fields.get("ratio_second"))
+    if first is not None and second is not None and first > 0 and second > 0:
+        if first < second:
+            return "reverse"
+        if first > second:
+            return "forward"
+        return None
+    if new_per_old is None or new_per_old == 1:
+        return None
+    return "forward" if new_per_old > 1 else "reverse"
+
+
+def split_factor(kind: str | None, new_per_old: float | None) -> str | None:
+    """Display text for a split factor, never the raw decimal.
+
+    reverse: ``1-for-N`` with N = round(1 / value), e.g. 0.0526 -> ``1-for-19``.
+    forward: ``A-for-B`` from the smallest integer pair (denominator up to 10) within 1 percent of the value,
+    e.g. 1.5 -> ``3-for-2``, 2 -> ``2-for-1``. When no small pair fits, the value itself: ``1.05-for-1``.
+    """
+    if new_per_old is None or new_per_old <= 0:
+        return None
+    if kind == "reverse" or (kind is None and new_per_old < 1):
+        ratio = round(1.0 / new_per_old)
+        if ratio >= 1:
+            return f"1-for-{ratio}"
+    elif kind == "forward" or new_per_old == 1:
+        for denominator in range(1, _FACTOR_MAX_DENOMINATOR + 1):
+            numerator = round(new_per_old * denominator)
+            if numerator >= 1 and abs(numerator / denominator - new_per_old) <= _FACTOR_TOLERANCE * new_per_old:
+                return f"{numerator}-for-{denominator}"
+    return f"{_plain_number(new_per_old)}-for-1"
+
+
+def split_terms(fields: dict[str, Any]) -> dict[str, Any]:
+    """``{new_per_old, kind, factor}`` of one split row, all derived by the helpers above."""
+    value = split_new_per_old(fields)
+    kind = split_kind(fields, value)
+    return {"new_per_old": value, "kind": kind, "factor": split_factor(kind, value)}
+
+
+def row_provider(item: dict[str, Any]) -> str | None:
+    """The provider of a calendar row: its first source's provider, when the row names one."""
+    for source in item.get("sources") or []:
+        if isinstance(source, dict) and str(source.get("provider") or "").strip():
+            return str(source["provider"]).strip()
+    return None

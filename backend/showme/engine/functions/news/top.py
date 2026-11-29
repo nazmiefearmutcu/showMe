@@ -7,6 +7,7 @@ FinBERT sentiment already computed by awareness. No RSS, GDELT or model path.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
@@ -69,7 +70,9 @@ class TOPFunction(BaseFunction):
             query = text_param(params.get("q")) or text_param(params.get("query"))
             # ``_epoch`` is the Welcome feed's cache-buster: it changes the request key, never the data.
             _ = params.get("_epoch")
-            response, rows = await fetch_news(
+            # The quality-gate aside is fetched alongside the news call; its failure never fails TOP.
+            gate_call = quality_gate(client, hours)
+            news_call = fetch_news(
                 client,
                 {
                     "hours": hours,
@@ -81,6 +84,8 @@ class TOPFunction(BaseFunction):
                     "q": query,
                 },
             )
+            # The gate is started first, so the news request stays the last one the client sends.
+            gate, (response, rows) = await asyncio.gather(gate_call, news_call)
         except AwarenessUnavailable as exc:
             return unavailable_result(self.code, instrument, exc.reason)
 
@@ -101,6 +106,7 @@ class TOPFunction(BaseFunction):
                 q=query,
             ),
             "hidden_note": None,
+            "gate": gate,
         }
         if not rows:
             data["next_actions"] = ["Widen the hours window or remove the topic, asset class or country filters."]
@@ -123,6 +129,23 @@ def _quality_floor(value: Any) -> tuple[str, list[str]]:
         f"min_quality '{requested}' is not offered on TOP; showing standard and above "
         "(TOP never shows low-quality news)."
     ]
+
+
+async def quality_gate(client: AwarenessClient, hours: int) -> dict[str, Any]:
+    """``data.gate`` for TOP: the Awareness quality-gate counts for the window, or why they are unavailable.
+
+    Available: ``{"available": true, window_hours, total, by_label, reasons}``. Any failure (Awareness down, a
+    malformed answer) gives ``{"available": false, "reason": ...}``; it never fails the news answer.
+    """
+    try:
+        resp = await client.get("/quality/gate", {"hours": hours})
+    except AwarenessUnavailable as exc:
+        return {"available": False, "reason": exc.reason}
+    except Exception as exc:  # noqa: BLE001 - the gate is an aside on the board; the news answer still stands
+        return {"available": False, "reason": str(exc) or type(exc).__name__}
+    if not isinstance(resp.data, dict):
+        return {"available": False, "reason": "the quality gate answered without an object"}
+    return {"available": True, **resp.data}
 
 
 def _hours(params: dict[str, Any]) -> int:

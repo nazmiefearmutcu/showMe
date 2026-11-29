@@ -1,0 +1,191 @@
+/*
+ * Corporate-action lane styles: the CACS pane (corporate action calendar) and the TOP quality-gate side panel.
+ * Colors and spacing come from design tokens only (tokens.css). Nothing here is added to awareness.css.
+ */
+
+/* ── CACS: corporate action calendar ─────────────────────────────────────── */
+
+.aw-cacs__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-3, 12px);
+  padding: var(--space-2, 8px) var(--space-3, 12px);
+  border-bottom: 1px solid var(--border-row);
+}
+
+.aw-cacs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4, 16px);
+}
+
+.aw-cacs__day {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 8px);
+}
+
+.aw-cacs__dayhead {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--space-3, 12px);
+  flex-wrap: wrap;
+}
+
+.aw-cacs__dayname {
+  font-weight: 600;
+}
+
+.aw-cacs__daycount,
+.aw-cacs__note,
+.aw-cacs__kind {
+  color: var(--text-mute);
+  font-size: var(--font-size-xs, 12px);
+}
+
+.aw-cacs__note {
+  margin: 0;
+}
+
+.aw-cacs__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--font-size-sm, 13px);
+}
+
+.aw-cacs__table th,
+.aw-cacs__table td {
+  text-align: left;
+  padding: var(--space-1, 4px) var(--space-2, 8px);
+  border-bottom: 1px solid var(--border-row);
+  vertical-align: top;
+}
+
+.aw-cacs__table th {
+  color: var(--text-mute);
+  font-weight: 500;
+  font-size: var(--font-size-xs, 12px);
+}
+
+.aw-cacs__table .aw-num {
+  text-align: right;
+  font-family: var(--font-mono);
+}
+
+.aw-cacs__symbol {
+  display: flex;
+  flex-direction: column;
+}
+
+.aw-cacs__ticker {
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
+.aw-cacs__company {
+  color: var(--text-mute);
+  font-size: var(--font-size-xs, 12px);
+}
+
+.aw-cacs__factor {
+  font-family: var(--font-mono);
+}
+
+/* ── TOP: quality gate side panel ────────────────────────────────────────── */
+
+.aw-top-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(200px, 260px);
+  gap: var(--space-3, 12px);
+  align-items: start;
+}
+
+.aw-top-split__main {
+  min-width: 0;
+}
+
+.aw-gate {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 8px);
+  padding: var(--space-3, 12px);
+  background: var(--surface-2);
+  border: 1px solid var(--border-row);
+  border-radius: 6px;
+  font-size: var(--font-size-sm, 13px);
+}
+
+.aw-gate__title {
+  margin: 0;
+  font-size: var(--font-size-xs, 12px);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-mute);
+  text-transform: uppercase;
+}
+
+.aw-gate__counts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-2, 8px);
+  margin: 0;
+}
+
+.aw-gate__count {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.aw-gate__count dt {
+  color: var(--text-mute);
+  font-size: var(--font-size-xs, 12px);
+}
+
+.aw-gate__count dd {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
+.aw-gate__count--held dd {
+  color: var(--warn);
+}
+
+.aw-gate__count--rejected dd {
+  color: var(--negative);
+}
+
+.aw-gate__reasons {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.aw-gate__reasons li {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2, 8px);
+}
+
+.aw-gate__reasons span:last-child {
+  font-family: var(--font-mono);
+}
+
+.aw-gate__explain,
+.aw-gate__muted {
+  margin: 0;
+  color: var(--text-mute);
+  font-size: var(--font-size-xs, 12px);
+}
+
+@media (max-width: 720px) {
+  .aw-top-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

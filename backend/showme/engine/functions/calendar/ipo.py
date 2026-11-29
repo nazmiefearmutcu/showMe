@@ -10,6 +10,7 @@ from showme.engine.core.instrument import Instrument
 from showme.engine.functions.calendar._common import (
     aw_get,
     calendar_freshness,
+    row_families,
     calendar_metadata,
     calendar_status,
     aw_freshness,
@@ -173,7 +174,8 @@ class IPOFunction(BaseFunction):
             sections = {name: (rows if name == wanted else []) for name, rows in sections.items()}
         total = sum(len(rows) for rows in sections.values())
         responses = [ipo_resp]
-        fresh = calendar_freshness(responses, providers=IPO_PROVIDERS)
+        fresh = calendar_freshness(responses, providers=IPO_PROVIDERS,
+                                   row_families=row_families(ipo_resp.data or []))
         warnings.extend(fresh.warnings)
         status, reason = calendar_status(bool(total), fresh)
 

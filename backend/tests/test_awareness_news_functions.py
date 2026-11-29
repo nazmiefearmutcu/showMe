@@ -111,6 +111,8 @@ def _run(coro: Any) -> Any:
 
 def _news_only(rows: list[dict[str, Any]], *, providers: list[dict[str, Any]] | None = None, notes: list[str] | None = None) -> Respond:
     def respond(path: str, params: dict[str, str], request: httpx.Request) -> tuple[int, Any]:
+        if path == "/v1/markets/quality/gate":
+            return 404, {"detail": "quality gate not found"}  # TOP's gate aside is not under test here
         assert path == "/v1/markets/news", path
         return _envelope(rows, providers=providers, notes=notes)
 
@@ -130,7 +132,7 @@ def test_top_ok_maps_story_leads_and_sends_contract_params() -> None:
         hours="6", limit="20", min_quality="premium", topics="earnings, m_and_a",
         asset_classes="equities", countries="us", q="nvidia",
     ))
-    query = seen[0].url.params
+    query = seen[-1].url.params  # the quality gate is requested first, the news request last
     assert query["hours"] == "6" and query["limit"] == "20" and query["min_quality"] == "premium"
     assert query["topics"] == "earnings,m_and_a" and query["asset_classes"] == "equities"
     assert query["countries"] == "US" and query["q"] == "nvidia" and query["story"] == "true"
@@ -251,7 +253,7 @@ def test_top_story_hash_resolves_through_stories_to_lead() -> None:
              "first_seen_at": None, "last_updated_at": None}
 
     def respond(path: str, params: dict[str, str], request: httpx.Request) -> tuple[int, Any]:
-        if path == "/v1/markets/news/s1":
+        if path in ("/v1/markets/news/s1", "/v1/markets/stories/s1"):
             return 404, {"detail": "news item not found"}
         if path == "/v1/markets/stories":
             return _envelope([{"id": "s1", "lead_item_id": "a1", "lead": _item("a1")}])
@@ -273,12 +275,15 @@ def test_story_detail_by_lead_item_id_skips_the_stories_lookup() -> None:
     def respond(path: str, params: dict[str, str], request: httpx.Request) -> tuple[int, Any]:
         if path == "/v1/markets/news/a1":
             return 200, {"data": {**_item("a1"), "story": story}, "meta": {"providers": OK_PROVIDERS, "notes": []}}
+        if path == "/v1/markets/stories/a1":
+            return 404, {"detail": "story not found"}
         raise AssertionError(path)
 
     client, seen = _client(respond)
     result = _run(_fn(TOPFunction, client).execute(story_id="a1"))
     assert result.data["status"] == "ok" and result.data["story"]["id"] == "s1"
-    assert [r.url.path for r in seen] == ["/v1/markets/news/a1"]
+    # The single-story route is asked first (404 here); the lead item lookup answers, and the /stories list is never scanned.
+    assert [r.url.path for r in seen] == ["/v1/markets/stories/a1", "/v1/markets/news/a1"]
 
 
 def test_story_detail_encodes_the_story_id_in_the_path() -> None:
@@ -290,7 +295,8 @@ def test_story_detail_encodes_the_story_id_in_the_path() -> None:
 
     client = AwarenessClient("http://aw.test", transport=httpx.MockTransport(handler), autostart=False)
     _run(_fn(TOPFunction, client).execute(story_id="a/b?x=1"))
-    assert raw_paths[0] == "/v1/markets/news/a%2Fb%3Fx%3D1"
+    assert raw_paths[0] == "/v1/markets/stories/a%2Fb%3Fx%3D1"
+    assert "/v1/markets/news/a%2Fb%3Fx%3D1" in raw_paths
 
 
 def test_bounded_int_rejects_non_finite_numbers_without_overflow() -> None:

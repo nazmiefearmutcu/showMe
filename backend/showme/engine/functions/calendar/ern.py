@@ -10,6 +10,7 @@ from showme.engine.core.instrument import Instrument
 from showme.engine.functions.calendar._common import (
     aw_get,
     calendar_freshness,
+    row_families,
     calendar_metadata,
     calendar_status,
     aw_freshness,
@@ -147,7 +148,8 @@ class ERNFunction(BaseFunction):
         responses = [calendar] + ([watch_resp] if watch_resp is not None else [])
         # Freshness is judged on the calendar answer only; the watchlist is not an earnings source.
         # Scoped to the earnings providers, so an unrelated provider's outage does not flip data_mode.
-        fresh = calendar_freshness([calendar], providers=_EARNINGS_PROVIDERS)
+        fresh = calendar_freshness([calendar], providers=_EARNINGS_PROVIDERS,
+                                    row_families=row_families(calendar.data or []))
         warnings.extend(fresh.warnings)
         meta = data_meta(responses)
         dataset_fresh = await aw_freshness(self, "corp")

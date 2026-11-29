@@ -37,6 +37,7 @@ describe("function pane registry", () => {
     "BTMM",
     "BTUNE",
     // C
+    "CACS",
     "CACT",
     "CDE",
     "CHGS",
@@ -289,12 +290,12 @@ describe("158-function merged catalog invariant", () => {
     "TXNS",
   ];
 
-  it("static index is exactly 146 entries", () => {
-    expect(STATIC_FUNCTION_INDEX).toHaveLength(146);
+  it("static index is exactly 147 entries", () => {
+    expect(STATIC_FUNCTION_INDEX).toHaveLength(147);
   });
 
-  it("merged catalog is exactly 161 entries", () => {
-    expect(mergeNativeFunctionIndex(STATIC_FUNCTION_INDEX)).toHaveLength(161);
+  it("merged catalog is exactly 162 entries", () => {
+    expect(mergeNativeFunctionIndex(STATIC_FUNCTION_INDEX)).toHaveLength(162);
   });
 
   it("every native-only entry is appended after merge", () => {

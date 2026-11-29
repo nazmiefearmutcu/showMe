@@ -137,7 +137,8 @@ def test_brief_watchlist_leg_is_cn_symbols_and_btcusdt_maps_to_btc() -> None:
     symbol_calls = [p["symbols"] for p in sent if "symbols" in p]
     assert sorted(symbol_calls) == ["AAPL", "BTC"], "watchlist leg must be CN with the Awareness symbols filter"
     assert all("q" not in p for p in sent), "no full-text TOP(symbol=, query=) leg any more"
-    macro_calls = [p for p in sent if "symbols" not in p]
+    # The TOP news leg only: the quality-gate aside (corpact) is its own request without a story flag.
+    macro_calls = [p for p in sent if "symbols" not in p and "story" in p]
     assert len(macro_calls) == 1 and macro_calls[0]["story"] == "true", "one TOP macro call"
 
     tags = {a["id"]: a["matched_symbol"] for a in data["articles"]}
