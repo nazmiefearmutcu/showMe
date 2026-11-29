@@ -192,9 +192,11 @@ export function fmtMoney(v: number | null | undefined): string {
 
 export function fmtSigned(v: number | null | undefined): string {
   if (v == null || !Number.isFinite(v)) return formatMissing;
-  const body = formatNumber(Math.abs(v), 2, { minimumFractionDigits: 2 });
-  if (v > 0) return `+${body}`;
-  if (v < 0) return `-${body}`;
+  // Sign follows the shown (rounded) value, so float noise never prints "-0.00".
+  const shown = Math.round(v * 100) / 100;
+  const body = formatNumber(Math.abs(shown), 2, { minimumFractionDigits: 2 });
+  if (shown > 0) return `+${body}`;
+  if (shown < 0) return `-${body}`;
   return body;
 }
 
@@ -350,7 +352,7 @@ const labelStyle: CSSProperties = {
 };
 const kpiGridStyle: CSSProperties = {
   display: "grid",
-  gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))",
+  gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
   gap: 10,
 };
 const rowActionsStyle: CSSProperties = {

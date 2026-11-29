@@ -275,6 +275,8 @@ describe("PAPR helpers", () => {
   it("fmtSigned keeps the sign and renders a missing value as the dash glyph", () => {
     expect(fmtSigned(12.5)).toBe("+12.50");
     expect(fmtSigned(-3)).toBe("-3.00");
+    // float noise below a cent is zero, never "-0.00"
+    expect(fmtSigned(-0.0000004)).toBe("0.00");
     expect(fmtSigned(null)).toBe("—");
   });
 
