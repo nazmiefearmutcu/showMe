@@ -32,6 +32,7 @@ import type { FunctionPaneProps } from "./registry-types";
 import { StrsPriceBasis } from "./strs-basis";
 import { PcaScreePanel } from "./PcaScree";
 import { VarGridPanel } from "./VarGrid";
+import { MlsigCandidatesPanel } from "./MlsigCandidates";
 import { StressPnlPanel } from "./StressPnl";
 
 type Row = Record<string, unknown>;
@@ -1020,6 +1021,9 @@ function PortfolioAnalyticsView({
             action={action}
           />
         </div>
+        {/* MLSIG: a run can finish with no feature importances (e.g. kNN alone);
+            the model library still shows what was considered. */}
+        {code === "MLSIG" && payload?.status === "ok" ? <MlsigCandidatesPanel payload={payload} /> : null}
       </div>
     );
   }
@@ -1075,6 +1079,8 @@ function PortfolioAnalyticsView({
       {code === "PCAS" && payload?.status === "ok" ? <PcaScreePanel payload={payload} /> : null}
 
       {code === "PVAR" && payload?.status === "ok" ? <VarGridPanel payload={payload} /> : null}
+
+      {code === "MLSIG" && payload?.status === "ok" ? <MlsigCandidatesPanel payload={payload} /> : null}
 
       {code === "STRS" ? <StressPnlPanel payload={payload} /> : null}
 

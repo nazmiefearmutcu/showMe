@@ -114,18 +114,93 @@ def mlsig() -> FunctionManifest:
                 label="Model family",
                 control=ControlKind.SELECT,
                 required=True,
-                description="ML model class.",
-                options=["xgboost", "lightgbm", "random_forest", "logistic_l2", "ridge"],
+                description=(
+                    "auto runs the model zoo and selects the winner by the selection rule; ensemble averages "
+                    "the top-k probabilities; a single family runs only that model (the zoo runs instead, and "
+                    "the report says so, if it cannot run). lightgbm and xgboost fall through the "
+                    "gradient-boosting chain when not installed."
+                ),
+                options=[
+                    "auto",
+                    "ensemble",
+                    "logistic_l2",
+                    "ridge",
+                    "lasso",
+                    "knn",
+                    "random_forest",
+                    "lightgbm",
+                    "xgboost",
+                ],
+            ),
+            InputSpec(
+                name="selection_rule",
+                label="Selection rule",
+                control=ControlKind.SELECT,
+                required=False,
+                description=(
+                    "oos_logloss picks the model with the lowest mean out-of-sample log-loss; oos_sharpe picks the "
+                    "highest out-of-sample Sharpe of its positions. Both use walk-forward folds only."
+                ),
+                options=["oos_logloss", "oos_sharpe"],
+            ),
+            InputSpec(
+                name="ensemble_k",
+                label="Ensemble top-k",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="How many top-ranked models the ensemble averages.",
+                min=1,
+                max=10,
+                step=1,
+                unit="models",
             ),
             InputSpec(
                 name="train_pct",
-                label="Train split",
+                label="Initial train split",
                 control=ControlKind.NUMBER,
                 required=False,
-                description="In-sample vs OOS split.",
+                description="Share of labelled rows in the first training block; the rest is walk-forward OOS.",
                 min=0.3,
                 max=0.9,
                 step=0.05,
+            ),
+            InputSpec(
+                name="folds",
+                label="Walk-forward folds",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Number of expanding out-of-sample test blocks.",
+                min=2,
+                max=8,
+                step=1,
+            ),
+            InputSpec(
+                name="tune",
+                label="Tune hyperparameters",
+                control=ControlKind.BOOLEAN,
+                required=False,
+                description=(
+                    "Pick each tunable model's hyperparameters on an inner validation slice of the first training "
+                    "block, before any OOS row."
+                ),
+            ),
+            InputSpec(
+                name="search_mode",
+                label="Tuning search",
+                control=ControlKind.SELECT,
+                required=False,
+                description="grid tries every combination; random tries a seeded sample of n_samples.",
+                options=["grid", "random"],
+            ),
+            InputSpec(
+                name="n_samples",
+                label="Random samples",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Combinations tried when tuning uses random search.",
+                min=1,
+                max=50,
+                step=1,
             ),
             InputSpec(
                 name="frequency",
@@ -158,7 +233,13 @@ def mlsig() -> FunctionManifest:
             # Matches the horizon the routed run uses (_agent_runtime sets horizon 1).
             "label_horizon": 1,
             "label_type": "binary_updown",
-            "model_family": "lightgbm",
+            "model_family": "auto",
+            "selection_rule": "oos_logloss",
+            "ensemble_k": 3,
+            "folds": 4,
+            "tune": False,
+            "search_mode": "grid",
+            "n_samples": 8,
             "train_pct": 0.7,
             "frequency": "1d",
             "paper_mode": True,
@@ -229,11 +310,14 @@ def mlsig() -> FunctionManifest:
             "label_horizon: regression_return = return over the next H "
             "bars; binary_updown = sign of that return; ternary_signal "
             "= {down, flat, up} bucketed by volatility-adjusted "
-            "thresholds. The data is split chronologically by train_pct "
-            "(no leakage). The chosen model family fits on the train "
-            "slice; OOS predictions and validation metrics (AUC for "
-            "classification, R² for regression) come from the held-out "
-            "slice. Feature importances use tree gain (XGBoost / LightGBM "
+            "thresholds. Validation is purged walk-forward: an initial "
+            "train_pct block, then expanding OOS blocks, with the last "
+            "label_horizon training rows purged before each block. Every "
+            "zoo model is fit on the same blocks; the selection rule picks "
+            "the winner (or the top-k probability average for ensemble), "
+            "and each candidate reports train and OOS metrics. OOS "
+            "predictions and validation metrics come only from the held-out "
+            "blocks. Feature importances use tree gain (XGBoost / LightGBM "
             "/ RF) or normalized abs(coef) (linear). The latest_prediction "
             "is the model's view at the most recent bar — surfaced as "
             "research output, never auto-routed to execution."

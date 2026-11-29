@@ -165,3 +165,127 @@ describe("QLABPane label methods (quant01)", () => {
     expect(screen.getByLabelText("Horizon (bars)")).toBeTruthy();
   });
 });
+
+describe("QLAB rotation holdings view", () => {
+  const holdings = [
+    { date: "2024-01-01", holdings: ["AAA", "BBB"], turnover: 0 },
+    { date: "2024-01-08", holdings: ["AAA", "CCC"], turnover: 0.5 },
+  ];
+  const summary = { total_return: 0.01, max_drawdown: 0, avg_turnover: 0.25, rebalances: 2, missing_name_periods: 0 };
+
+  it("renders holdings over time as a heatmap of equal weights", () => {
+    mockPayload = {
+      mode: "topk",
+      status: "ok",
+      source: "yfinance",
+      as_of: "2024-01-08",
+      dates: ["2024-01-01", "2024-01-08"],
+      equity: [1, 1.01],
+      turnover: [0, 0.5],
+      holdings,
+      summary,
+    };
+    render(<QLABPane code="QLAB" symbol="" />);
+    fireEvent.click(screen.getByRole("radio", { name: "Rotation" }));
+
+    expect(screen.getByTestId("qlab-topk-holdings")).toBeTruthy();
+    expect(screen.getAllByText("Holdings over time").length).toBeGreaterThan(0);
+  });
+
+  it("states the index universe and that it is ranked by market cap", () => {
+    mockPayload = {
+      mode: "topk",
+      status: "ok",
+      source: "yfinance",
+      as_of: "2024-01-08",
+      dates: ["2024-01-01", "2024-01-08"],
+      equity: [1, 1.01],
+      turnover: [0, 0.5],
+      holdings,
+      universe_source: "index:SPX",
+      index: "SPX",
+      index_members_total: 503,
+      index_members_used: 15,
+      index_source: "ICX bundled constituent list + keyless Yahoo market caps",
+      universe_note: "Largest 15 of 503 SPX members by market cap (USD, keyless Yahoo quotes as of 2024-01-08).",
+      summary,
+    };
+    render(<QLABPane code="QLAB" symbol="" />);
+    fireEvent.click(screen.getByRole("radio", { name: "Rotation" }));
+
+    const note = screen.getByTestId("qlab-topk-universe");
+    expect(note.textContent).toContain("15 of 503 members");
+    expect(note.textContent).toContain("Largest 15 of 503");
+    expect(note.textContent).toContain("by market cap");
+  });
+
+  it("states that index ranking by today's market cap is survivorship biased", () => {
+    mockPayload = {
+      mode: "topk",
+      status: "ok",
+      source: "yfinance",
+      as_of: "2024-01-08",
+      dates: ["2024-01-01", "2024-01-08"],
+      equity: [1, 1.01],
+      turnover: [0, 0.5],
+      holdings,
+      universe_source: "index:SPX",
+      index: "SPX",
+      index_members_total: 503,
+      index_members_used: 15,
+      universe_note: "Largest 15 of 503 SPX members by market cap (USD, keyless Yahoo quotes as of 2024-01-08).",
+      index_selection_bias_note: "Members are ranked by today's market cap. That is survivorship and look-ahead bias.",
+      summary,
+    };
+    render(<QLABPane code="QLAB" symbol="" />);
+    fireEvent.click(screen.getByRole("radio", { name: "Rotation" }));
+
+    expect(screen.getByTestId("qlab-topk-bias").textContent).toContain("survivorship and look-ahead bias");
+  });
+
+  it("shows no bias note for a rotation over the user's own universe", () => {
+    mockPayload = {
+      mode: "topk",
+      status: "ok",
+      source: "yfinance",
+      as_of: "2024-01-08",
+      dates: ["2024-01-01", "2024-01-08"],
+      equity: [1, 1.01],
+      turnover: [0, 0.5],
+      holdings,
+      universe_source: "user",
+      summary,
+    };
+    render(<QLABPane code="QLAB" symbol="" />);
+    fireEvent.click(screen.getByRole("radio", { name: "Rotation" }));
+
+    expect(screen.queryByTestId("qlab-topk-universe")).toBeNull();
+    expect(screen.queryByTestId("qlab-topk-bias")).toBeNull();
+  });
+
+  it("shows an index with no bundled list as not configured, with the user-universe alternative", () => {
+    mockPayload = {
+      mode: "topk",
+      status: "not_configured",
+      reason: "No bundled constituent list for index 'NOPE'.",
+      alternative: "Enter symbols in Universe (up to 15) to run the rotation on your own list.",
+      equity: null,
+    };
+    render(<QLABPane code="QLAB" symbol="" />);
+    fireEvent.click(screen.getByRole("radio", { name: "Rotation" }));
+
+    expect(screen.getByText(/No bundled constituent list for index 'NOPE'/)).toBeTruthy();
+    expect(screen.getByText(/Enter symbols in Universe/)).toBeTruthy();
+    expect(screen.queryByTestId("qlab-topk-holdings")).toBeNull();
+  });
+
+  it("sends the chosen index to the backend from the rotation form", () => {
+    mockPayload = undefined;
+    render(<QLABPane code="QLAB" symbol="" />);
+    fireEvent.click(screen.getByRole("radio", { name: "Rotation" }));
+
+    const select = screen.getByLabelText("Index constituents") as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "NDX" } });
+    expect((lastArgs.params as Record<string, unknown>).index).toBe("NDX");
+  });
+});

@@ -38,6 +38,9 @@ export const QLAB_TOOLS: ReadonlyArray<{ id: QlabTool; label: string; note: stri
 export interface QlabForm {
   symbol: string;
   universe: string;
+  /** TopK only: "none" rotates over Universe; an index code rotates over its bundled constituents. */
+  index: "none" | "SPX" | "NDX" | "DJIA";
+  universeSize: number;
   expression: string;
   processors: string;
   labelMethod: LabelMethod;
@@ -61,6 +64,8 @@ export interface QlabForm {
 export const DEFAULT_QLAB_FORM: QlabForm = {
   symbol: "",
   universe: "",
+  index: "none",
+  universeSize: 15,
   expression: "ts_mean(close, 20) / close",
   processors: "",
   labelMethod: "triple_barrier",
@@ -105,6 +110,8 @@ export function buildQlabParams(tool: QlabTool, form: QlabForm): Record<string, 
         mode: "topk",
         universe: form.universe,
         expression: form.expression,
+        index: form.index,
+        universe_size: form.universeSize,
         k: form.k,
         n_drop: form.nDrop,
         rebalance_every: form.rebalanceEvery,
@@ -186,6 +193,49 @@ export function statusText(status: unknown): string {
         ? status.replace(/_/g, " ")
         : "Unknown state";
   }
+}
+
+/** One TopK rebalance: the names held after it and the turnover that produced them. */
+export interface HoldingsSnapshot {
+  date: string;
+  holdings: string[];
+  turnover?: number | null;
+}
+
+export interface HoldingsMatrix {
+  /** Row labels, most frequently held first. */
+  symbols: string[];
+  /** Column labels: one per rebalance, in order. */
+  dates: string[];
+  /** values[row][col] = equal weight held (1 / holdings count), 0 when not held. */
+  values: (number | null)[][];
+}
+
+/**
+ * Holdings over time as an equal-weight matrix for the heatmap. A zero is a real
+ * "not held" state. A snapshot with no holdings is a null column, never a zero.
+ */
+export function holdingsMatrix(snapshots: HoldingsSnapshot[] | undefined): HoldingsMatrix {
+  const list = (snapshots ?? []).filter(
+    (s): s is HoldingsSnapshot => !!s && typeof s.date === "string" && Array.isArray(s.holdings),
+  );
+  if (list.length === 0) return { symbols: [], dates: [], values: [] };
+  const frequency = new Map<string, number>();
+  for (const snap of list) {
+    for (const sym of new Set(snap.holdings)) frequency.set(sym, (frequency.get(sym) ?? 0) + 1);
+  }
+  const symbols = [...frequency.keys()].sort(
+    (a, b) => (frequency.get(b) ?? 0) - (frequency.get(a) ?? 0) || a.localeCompare(b),
+  );
+  const dates = list.map((snap) => snap.date);
+  const values = symbols.map((sym) =>
+    list.map((snap) => {
+      const held = new Set(snap.holdings);
+      if (held.size === 0) return null;
+      return held.has(sym) ? 1 / held.size : 0;
+    }),
+  );
+  return { symbols, dates, values };
 }
 
 export function isComputed(status: unknown): boolean {

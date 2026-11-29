@@ -99,7 +99,7 @@ class MLSIGFunction(BaseFunction):
             )
         features = make_features(df, horizon=horizon)
         labelled_rows = int(features["target"].notna().sum())
-        report = fit_predict(features)
+        report = fit_predict(features, **_fit_options(params, horizon))
         report = _enrich_report(
             report,
             symbol=instrument.symbol,
@@ -110,6 +110,7 @@ class MLSIGFunction(BaseFunction):
             samples=labelled_rows,
         )
         report["ignored_options"] = _ignored_options(params, report, interval)
+        report["bar_size"] = str(interval)
         return FunctionResult(
             code=self.code, instrument=instrument,
             data=report, sources=sources,
@@ -142,6 +143,33 @@ def _requested_live(params: dict[str, Any]) -> bool:
     return False
 
 
+def _number(params: dict[str, Any], key: str, default: float) -> float:
+    raw = params.get(key)
+    if not _present(raw):
+        return default
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return default
+
+
+def _fit_options(params: dict[str, Any], horizon: int) -> dict[str, Any]:
+    """Seed inputs mapped onto fit_predict. Every declared model input is read here."""
+    rule = params.get("selection_rule")
+    search_mode = params.get("search_mode")
+    return {
+        "model_family": str(params.get("model_family") or "auto").strip(),
+        "horizon": horizon,
+        "train_pct": _number(params, "train_pct", 0.7),
+        "folds": int(_number(params, "folds", 4)),
+        "selection_rule": str(rule).strip() if _present(rule) else "oos_logloss",
+        "ensemble_k": int(_number(params, "ensemble_k", 3)),
+        "tune": _truthy(params.get("tune")),
+        "search_mode": str(search_mode).strip() if _present(search_mode) else "grid",
+        "n_samples": int(_number(params, "n_samples", 8)),
+    }
+
+
 def _label_horizon(params: dict[str, Any]) -> int:
     """Label horizon in bars: the seed's ``label_horizon`` input, else legacy ``horizon``.
 
@@ -160,18 +188,29 @@ def _label_horizon(params: dict[str, Any]) -> int:
 def _ignored_options(params: dict[str, Any], report: dict[str, Any], interval: Any) -> list[dict[str, Any]]:
     """Declared inputs the caller sent that the run did not honour, with what ran instead.
 
-    The backend chain is LightGBM, XGBoost, then a NumPy linear-probability fit.
-    Only the sign-of-return label and a fixed built-in feature set are implemented.
+    A specific model_family that could not run falls back to the zoo selection; a
+    lightgbm or xgboost request falls through the gradient-boosting chain. Only the
+    sign-of-return label and a fixed built-in feature set are implemented.
     """
     rows: list[dict[str, Any]] = []
     backend = report.get("backend")
     family = params.get("model_family")
-    if _present(family) and str(family).strip() != backend:
+    family_text = str(family).strip().lower() if _present(family) else ""
+    requested = report.get("requested_model") if isinstance(report.get("requested_model"), dict) else None
+    if requested is not None and not requested.get("ran"):
         rows.append({
             "option": "model_family",
-            "requested": str(family).strip(),
+            "requested": family_text,
             "used": backend,
-            "reason": "The requested model family did not run; the backend shown is the model that ran.",
+            "reason": f"{requested.get('reason') or 'The requested model could not run'}; "
+                      "the model selection over the built-in zoo ran instead.",
+        })
+    elif family_text in ("lightgbm", "xgboost") and requested is not None and requested.get("backend") != family_text:
+        rows.append({
+            "option": "model_family",
+            "requested": family_text,
+            "used": requested.get("backend"),
+            "reason": f"{family_text} is not installed; the next gradient-boosting backend in the chain ran.",
         })
     label_type = params.get("label_type")
     if _present(label_type) and str(label_type).strip() != "binary_updown":
@@ -188,19 +227,6 @@ def _ignored_options(params: dict[str, Any], report: dict[str, Any], interval: A
             "used": "fixed built-in feature set",
             "reason": "Per-run feature selection is not implemented; the built-in feature set was used.",
         })
-    train_pct = params.get("train_pct")
-    if _present(train_pct):
-        try:
-            requested_pct = float(train_pct)
-        except (TypeError, ValueError):
-            requested_pct = None
-        if requested_pct is None or abs(requested_pct - 0.7) > 1e-9:
-            rows.append({
-                "option": "train_pct",
-                "requested": train_pct,
-                "used": 0.7,
-                "reason": "The train/test split is fixed at 70/30.",
-            })
     frequency = params.get("frequency")
     if _present(frequency) and str(frequency).strip() != str(interval):
         rows.append({
@@ -283,11 +309,17 @@ def _enrich_report(
             "strategy_sharpe": sharpe,
             "signal": signal,
             "backend": report.get("backend"),
+            "selected_model": report.get("selected_model"),
+            "noise_warning": report.get("noise_warning"),
             "source_mode": source_mode,
         },
         "methodology": (
-            "Classifier target = sign of the forward N-day close return. Features include lagged returns, RSI, MACD, ATR, "
-            "Bollinger percent, volume z-score, and day-of-week where available. The last 30% of samples are used as the test split."
+            "Classifier target = sign of the forward N-bar close return. Features include lagged returns, RSI, MACD, ATR, "
+            "Bollinger percent, volume z-score, and day-of-week where available. Validation is purged walk-forward: an "
+            "initial training block (train_pct), then expanding out-of-sample test blocks; the last label-horizon rows before "
+            "each block are purged. Each zoo model (logistic, ridge, lasso, kNN, and random forest or gradient boosting when "
+            "installed) is scored on the same blocks. The selection rule picks the winner (or the top-k average for ensemble), "
+            "and every candidate is listed with train and OOS numbers."
         ),
         "field_dictionary": {
             "test_accuracy": "Share of non-zero test labels where predicted direction matched realized direction.",
@@ -295,7 +327,15 @@ def _enrich_report(
                 "Annualized Sharpe of out-of-sample model positions (test split only) times the realised "
                 "next-bar return. In-sample fitted values are never used."
             ),
-            "importance": "Relative contribution reported by the selected model backend.",
+            "importance": "Relative contribution reported by the selected model backend (|coefficient| for linear models).",
+            "candidates": (
+                "Every model that was considered. status ok rows carry train_logloss (mean over walk-forward training "
+                "blocks) and OOS metrics; not_run rows carry the reason. The selected row and the ensemble row are marked."
+            ),
+            "noise_warning": (
+                "Set when the best single model is within one standard error of another model on the paired OOS "
+                "per-row score. Treat the ranking as unreliable in that case."
+            ),
             "latest_prediction": (
                 "Direction (up / down / flat) the model predicts for the most recent bar. Null when no live "
                 "prediction was made."

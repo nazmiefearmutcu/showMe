@@ -8,6 +8,7 @@ import {
   fmtNum,
   fmtPValue,
   fmtPct,
+  holdingsMatrix,
   isComputed,
   labelName,
   statusText,
@@ -81,6 +82,11 @@ describe("buildQlabParams", () => {
     });
   });
 
+  it("sends the index constituents choice with the rotation params", () => {
+    const params = buildQlabParams("topk", { ...DEFAULT_QLAB_FORM, index: "SPX", universeSize: 20 });
+    expect(params).toMatchObject({ mode: "topk", index: "SPX", universe_size: 20 });
+  });
+
   it("builds quote params with the model inputs", () => {
     expect(buildQlabParams("avs", DEFAULT_QLAB_FORM)).toMatchObject({
       mode: "avs",
@@ -131,5 +137,41 @@ describe("label methods with sigma thresholds (quant01)", () => {
     expect(band.k_sigma).toBe(DEFAULT_QLAB_FORM.kSigma);
     const fixed = buildQlabParams("labels", { ...DEFAULT_QLAB_FORM, labelMethod: "fixed_horizon" });
     expect("k_sigma" in fixed).toBe(false);
+  });
+});
+
+describe("holdingsMatrix", () => {
+  it("returns an empty matrix when there are no rebalance snapshots", () => {
+    expect(holdingsMatrix(undefined)).toEqual({ symbols: [], dates: [], values: [] });
+    expect(holdingsMatrix([])).toEqual({ symbols: [], dates: [], values: [] });
+  });
+
+  it("gives each held name an equal weight and a real zero when it is not held", () => {
+    const m = holdingsMatrix([
+      { date: "2024-01-01", holdings: ["AAA", "BBB"] },
+      { date: "2024-01-08", holdings: ["AAA", "CCC"] },
+    ]);
+    expect(m.dates).toEqual(["2024-01-01", "2024-01-08"]);
+    const row = (sym: string) => m.values[m.symbols.indexOf(sym)];
+    expect(row("AAA")).toEqual([0.5, 0.5]);
+    expect(row("BBB")).toEqual([0.5, 0]);
+    expect(row("CCC")).toEqual([0, 0.5]);
+  });
+
+  it("orders the rows by how often each name was held, then by name", () => {
+    const m = holdingsMatrix([
+      { date: "d1", holdings: ["ZZZ", "AAA"] },
+      { date: "d2", holdings: ["AAA", "MMM"] },
+      { date: "d3", holdings: ["AAA", "ZZZ"] },
+    ]);
+    expect(m.symbols).toEqual(["AAA", "ZZZ", "MMM"]);
+  });
+
+  it("keeps a rebalance with no holdings as a gap, never as zero", () => {
+    const m = holdingsMatrix([
+      { date: "d1", holdings: ["AAA"] },
+      { date: "d2", holdings: [] },
+    ]);
+    expect(m.values[0]).toEqual([1, null]);
   });
 });
