@@ -37,7 +37,14 @@ import {
 import { formatPercent } from "@/lib/format";
 import { navigate } from "@/lib/router";
 import { useDailyTrends } from "@/lib/useDailyTrend";
-import { addSymbol, isWatched } from "@/lib/watchlist";
+import {
+  addSymbol,
+  addSymbolToList,
+  isWatched,
+  normalizeWatchSymbol,
+  useWatchlistStore,
+  MAX_SYMBOLS_PER_WATCHLIST,
+} from "@/lib/watchlist";
 import {
   compileCriteria,
   newCriterion,
@@ -171,6 +178,8 @@ export function EQSPane({ code }: FunctionPaneProps) {
   const [actionStatus, setActionStatus] = useState<string | null>(null);
   const [fetchedAt, setFetchedAt] = useState<string | null>(null);
   const [runId, setRunId] = useState<string | null>(null);
+  const watchStore = useWatchlistStore();
+  const [targetListId, setTargetListId] = useState<string>("");
   const [resultDsl, setResultDsl] = useState<string>("");
 
   // TS-LINT-04 P1: cancel any in-flight EQS request on unmount.
@@ -191,6 +200,7 @@ export function EQSPane({ code }: FunctionPaneProps) {
     setRunning(true);
     setError(null);
     setResult(null);
+    setRunId(null);
     setElapsed(null);
     setSelected(new Set());
     setActionStatus(null);
@@ -215,7 +225,10 @@ export function EQSPane({ code }: FunctionPaneProps) {
       setElapsed(res.elapsed_ms);
       const now = new Date().toISOString();
       setFetchedAt(now);
-      setRunId(`eqs-${Date.now().toString(36)}`);
+      // The run id is minted by the backend (metadata.run_id) so an export can
+      // be traced to the server run. No client-side id is invented.
+      const serverRunId = res.metadata?.run_id;
+      setRunId(typeof serverRunId === "string" && serverRunId ? serverRunId : null);
       setResultDsl(q);
       const matchedNow = completedMatchCount(res);
       if (screen && matchedNow != null) {
@@ -264,21 +277,44 @@ export function EQSPane({ code }: FunctionPaneProps) {
       return next;
     });
 
+  const watchLists = watchStore?.lists ?? [];
+  const effectiveTargetId =
+    watchLists.find((l) => l.id === targetListId)?.id ?? watchStore?.activeId ?? "";
+
   const addSelectedToWatchlist = async () => {
     const symbols = [...selected];
+    const target = watchLists.find((l) => l.id === effectiveTargetId);
     let added = 0;
     let already = 0;
+    let full = 0;
+    let rejected = 0;
     try {
       for (const s of symbols) {
-        if (isWatched(s)) {
+        // The active list keeps the canonical isWatched check; other lists read their own rows.
+        const inTarget =
+          target && target.id !== watchStore?.activeId
+            ? target.rows.some((r) => r.symbol === s)
+            : isWatched(s);
+        if (inTarget) {
           already += 1;
-        } else {
+        } else if (target && target.rows.length + added >= MAX_SYMBOLS_PER_WATCHLIST) {
+          full += 1;
+        } else if (!target) {
           await addSymbol(s);
           added += 1;
+        } else {
+          // addSymbolToList silently ignores invalid symbols and full lists, so count
+          // a symbol as added only when the returned store really holds it.
+          const next = await addSymbolToList(target.id, s);
+          const sym = normalizeWatchSymbol(s);
+          const present = next.lists.find((l) => l.id === target.id)?.rows.some((r) => r.symbol === sym) ?? false;
+          if (present) added += 1;
+          else rejected += 1;
         }
       }
+      const listSuffix = watchLists.length > 1 && target ? ` "${target.name}"` : "";
       setActionStatus(
-        `Added ${added} to watchlist${already ? `, ${already} already watched` : ""}.`,
+        `Added ${added} to watchlist${listSuffix}${already ? `, ${already} already watched` : ""}${full ? `, ${full} skipped (list full)` : ""}${rejected ? `, ${rejected} not added (invalid symbol or list full)` : ""}.`,
       );
     } catch {
       setActionStatus("Could not update the watchlist. Try again.");
@@ -305,7 +341,7 @@ export function EQSPane({ code }: FunctionPaneProps) {
       asOf: fetchedAt ?? new Date().toISOString(),
       matched: result?.metadata?.matched != null ? Number(result.metadata.matched) : null,
       scanned: result?.metadata?.scanned != null ? Number(result.metadata.scanned) : null,
-      runId: runId ?? "unsaved",
+      runId: runId ?? "not-returned-by-server",
     });
     downloadGridCsv(gridCsvFilename("eqs"), csv);
   };
@@ -1025,6 +1061,20 @@ export function EQSPane({ code }: FunctionPaneProps) {
                         {selected.size > 0 && (
                           <div style={selectionBarStyle} data-testid="eqs-selection-bar">
                             <span className="u-text-10">{selected.size} selected</span>
+                            {watchLists.length > 1 && (
+                              <select
+                                aria-label="Target watchlist"
+                                value={effectiveTargetId}
+                                onChange={(e) => setTargetListId(e.target.value)}
+                                style={selectStyle}
+                              >
+                                {watchLists.map((l) => (
+                                  <option key={l.id} value={l.id}>
+                                    {l.name}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
                             <button type="button" className="btn btn--accent u-btn-mini" onClick={addSelectedToWatchlist}>
                               Add to watchlist
                             </button>
@@ -1039,7 +1089,7 @@ export function EQSPane({ code }: FunctionPaneProps) {
                                 if (first) navigate(`/symbol/${first}/BTFW`);
                               }}
                             >
-                              Open first in backtest
+                              Open first in backtest (BTFW takes one symbol)
                             </button>
                             <button
                               type="button"

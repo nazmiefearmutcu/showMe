@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+import uuid
 from dataclasses import dataclass
 from typing import Any
 
@@ -210,6 +211,11 @@ def filter_dataframe(df: pd.DataFrame, query: str) -> pd.DataFrame:
 
 
 # ── Function ──
+def _new_run_id() -> str:
+    """Server-minted run id: every EQS response carries one for export provenance."""
+    return f"eqs-{uuid.uuid4().hex[:16]}"
+
+
 @FunctionRegistry.register
 class EQSFunction(BaseFunction):
     code = "EQS"
@@ -223,6 +229,7 @@ class EQSFunction(BaseFunction):
 
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
         query = params.get("query", "marketCap > 0")
+        run_id = _new_run_id()
         live = _truthy(params.get("live_screen") or params.get("deep"))
         # Without a DuckDB-materialised view we operate on a small in-memory
         # universe seeded by yfinance. The default is a "Mega-cap 15" basket
@@ -269,6 +276,7 @@ class EQSFunction(BaseFunction):
                 sources=[],
                 warnings=[reason],
                 metadata={
+                    "run_id": run_id,
                     "query": query,
                     "matched": 0,
                     "scanned": len(universe),
@@ -305,6 +313,7 @@ class EQSFunction(BaseFunction):
                 },
                 warnings=[f"DSL parse error: {str(e) or type(e).__name__}"],
                 metadata={
+                    "run_id": run_id,
                     "query": query,
                     "matched": 0,
                     "scanned": int(len(df)),
@@ -330,6 +339,7 @@ class EQSFunction(BaseFunction):
                 sources=["yfinance"] if live else ["equity_screener_model"],
                 warnings=list(coverage_warnings),
                 metadata={
+                    "run_id": run_id,
                     "query": query,
                     "matched": 0,
                     "scanned": int(len(df)),
@@ -359,6 +369,7 @@ class EQSFunction(BaseFunction):
             sources=["yfinance"] if live else ["equity_screener_model"],
             warnings=warnings,
             metadata={
+                "run_id": run_id,
                 "query": query,
                 "matched": int(len(filtered)),
                 "returned": int(len(returned)),

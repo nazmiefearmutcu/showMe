@@ -114,6 +114,41 @@ function readHiddenColumns(listId: string): string[] {
   }
 }
 
+/** Persisted sort per list. Default is notional, largest first. */
+const SORT_STORE_KEY = "showme.watch.sort";
+type WatchSort = { key: string; dir: "ascending" | "descending" | "none" };
+const DEFAULT_WATCH_SORT: WatchSort = {
+  key: "notional",
+  dir: "descending",
+};
+
+/** Reads the saved sort for a list. `null` means nothing saved, so the default applies. */
+function readWatchSort(listId: string): WatchSort | null {
+  try {
+    const raw = typeof localStorage === "undefined" ? null : localStorage.getItem(SORT_STORE_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+    const value = map[listId] as { key?: unknown; dir?: unknown } | undefined;
+    if (!value || typeof value.key !== "string") return null;
+    if (value.dir !== "ascending" && value.dir !== "descending" && value.dir !== "none") return null;
+    return { key: value.key, dir: value.dir };
+  } catch {
+    return null;
+  }
+}
+
+function writeWatchSort(listId: string, sort: WatchSort | null): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    const raw = localStorage.getItem(SORT_STORE_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+    if (sort) map[listId] = sort;
+    else delete map[listId];
+    localStorage.setItem(SORT_STORE_KEY, JSON.stringify(map));
+  } catch {
+    /* Storage is a convenience; the in-memory sort still applies. */
+  }
+}
+
 function writeHiddenColumns(listId: string, hidden: string[]): void {
   try {
     if (typeof localStorage === "undefined") return;
@@ -131,6 +166,11 @@ export function WATCHPane({ code }: FunctionPaneProps) {
   const [lists, setLists] = useState<WatchlistSummary[]>([]);
   const [activeListId, setActiveListId] = useState<string>("");
   const [hiddenCols, setHiddenCols] = useState<string[]>([]);
+  const [gridEpoch, setGridEpoch] = useState(0);
+  // Sort is read straight from storage for the active list during render. Keeping
+  // it in state would lag one render behind a list switch, and the grid is
+  // uncontrolled, so it would keep the previous list's sort.
+  const watchSort: WatchSort = (activeListId && readWatchSort(activeListId)) || DEFAULT_WATCH_SORT;
   const [filterText, setFilterText] = useState("");
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const renameCancelled = useRef(false);
@@ -259,7 +299,9 @@ export function WATCHPane({ code }: FunctionPaneProps) {
   }, [refreshAll]);
 
   useEffect(() => {
-    if (activeListId) setHiddenCols(readHiddenColumns(activeListId));
+    if (activeListId) {
+      setHiddenCols(readHiddenColumns(activeListId));
+    }
   }, [activeListId]);
 
   // Sparkline fetch — small historical preview, intentionally separate from
@@ -389,6 +431,14 @@ export function WATCHPane({ code }: FunctionPaneProps) {
   const onMoveList = async (index: number, delta: number) => {
     await moveWatchlist(index, index + delta);
     setLists(listWatchlists());
+  };
+
+  /** Restore the default columns and sort for the active list. */
+  const onResetLayout = () => {
+    setHiddenCols([]);
+    writeHiddenColumns(activeListId, []);
+    writeWatchSort(activeListId, null);
+    setGridEpoch((n) => n + 1);
   };
 
   const onToggleColumn = (key: string) => {
@@ -655,6 +705,45 @@ export function WATCHPane({ code }: FunctionPaneProps) {
             </span>
           );
         },
+      },
+      {
+        key: "actions",
+        header: "",
+        width: 150,
+        render: (r) => (
+          <span className="u-inline-flex u-items-center u-gap-4">
+            <button
+              type="button"
+              className="btn btn--ghost u-btn-mini"
+              onClick={() => {
+                setFocusedTarget("GP", r.symbol);
+                navigate(`/symbol/${r.symbol}/GP`);
+              }}
+              aria-label={`Open ${r.symbol} in chart (GP)`}
+            >
+              GP
+            </button>
+            <button
+              type="button"
+              className="btn btn--ghost u-btn-mini"
+              onClick={() => navigate(`/symbol/${r.symbol}/BTFW`)}
+              aria-label={`Backtest ${r.symbol} (BTFW)`}
+            >
+              BT
+            </button>
+            <button
+              type="button"
+              className="btn btn--ghost u-btn-mini"
+              onClick={() => {
+                // Clipboard can be denied or absent (insecure context); a failed copy must not reject unhandled.
+                void navigator.clipboard?.writeText(r.symbol)?.catch(() => undefined);
+              }}
+              aria-label={`Copy symbol ${r.symbol}`}
+            >
+              Copy
+            </button>
+          </span>
+        ),
       },
       {
         key: "remove",
@@ -1010,6 +1099,9 @@ export function WATCHPane({ code }: FunctionPaneProps) {
                 </div>
               ) : null}
             </div>
+            <button type="button" className="btn btn--ghost" onClick={onResetLayout}>
+              Reset layout
+            </button>
             <label className="btn btn--ghost watch-toolbar__import">
               Import CSV
               <input
@@ -1082,7 +1174,14 @@ export function WATCHPane({ code }: FunctionPaneProps) {
                 ].filter(Boolean).join(" ");
               }}
               density="compact"
-              defaultSortKey=""
+              key={`${activeListId}:${gridEpoch}`}
+              defaultSortKey={watchSort.key}
+              defaultSortDir={watchSort.dir}
+              onSortChange={(key, dir) => {
+                // "none" is kept as an explicit no-sort, so a cleared sort stays cleared after a reload.
+                const next: WatchSort = dir === "none" ? { key: "", dir: "none" } : { key, dir };
+                writeWatchSort(activeListId, next);
+              }}
             />
           )}
           </div>
