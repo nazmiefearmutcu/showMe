@@ -38,6 +38,7 @@ def trdf() -> FunctionManifest:
             InputSpec(name='flow', label='Flow', control=ControlKind.SELECT, required=False, description='exports, imports or both. Ranks partners and drives the chord.', options=['both', 'exports', 'imports']),
             InputSpec(name='commodity', label='Commodity', control=ControlKind.TEXT, required=False, description='TOTAL or a 2-digit HS chapter (01 to 99). Default TOTAL.'),
             InputSpec(name='top_n', label='Top partners', control=ControlKind.NUMBER, required=False, description='Partners returned, ranked by the selected flow. 1 to 300 (300 returns every partner the source reports), default 15.'),
+            InputSpec(name='wits', label='WITS tariffs', control=ControlKind.SELECT, required=False, description='on adds the WITS MFN simple-average tariff per partner (keyless). off skips it. Default on.', options=['on', 'off']),
         ],
         provider_chain=ProviderChain(
             primary="un_comtrade",

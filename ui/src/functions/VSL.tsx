@@ -167,6 +167,16 @@ export function VSLPane({ code }: FunctionPaneProps) {
     return () => window.clearTimeout(timer);
   }, [view, portQuery, appliedPortQuery]);
 
+  // Selecting a fleet vessel loads its recorded track (locally stored fixes only, never sampled).
+  // This call is declared first so the view's main request stays the last one issued per render.
+  const trackMmsi = view === "fleet" && selected != null ? String(selected) : null;
+  const trackCall = useFunction<VslPayload>({
+    code,
+    params: { view: "track", mmsi: trackMmsi ?? "" },
+    enabled: trackMmsi != null,
+  });
+  const selectedTrack: VslTrackPoint[] = trackCall.data?.data?.points ?? [];
+
   const params = buildVslParams(view, applied);
   const { state, data, error } = useFunction<VslPayload>({ code, params });
   const payload = data?.data;
@@ -725,6 +735,33 @@ export function VSLPane({ code }: FunctionPaneProps) {
               <span className="u-text-mute">
                 Static data cached {formatAge(selectedVessel.static_age_min)}
               </span>
+            </div>
+          )}
+
+          {selectedVessel && trackMmsi != null && (
+            <div className="vsl-track" data-testid="vsl-selected-track">
+              {selectedTrack.length > 0 ? (
+                <>
+                  <div className="vsl-notice vsl-notice--muted" role="note">
+                    Recorded fixes for this vessel, latest last. History starts{" "}
+                    {formatAsOf(trackCall.data?.data?.history_starts ?? null)}; archived AIS history
+                    is not free, so older positions are not shown.
+                  </div>
+                  <DataGrid
+                    columns={trackColumns}
+                    rows={selectedTrack.slice(-50)}
+                    rowKey={(p) => p.ts}
+                    density="compact"
+                    ariaLabel="Selected vessel track"
+                  />
+                </>
+              ) : (
+                <div className="vsl-notice vsl-notice--muted" role="note">
+                  {trackCall.state === "loading" || trackCall.state === "idle"
+                    ? "Loading the recorded track for this vessel."
+                    : "No fixes recorded for this vessel yet. The track fills as AIS positions arrive."}
+                </div>
+              )}
             </div>
           )}
 

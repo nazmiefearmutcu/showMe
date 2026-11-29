@@ -953,7 +953,9 @@
       "keys": [
         "country",
         "days",
-        "keyword"
+        "keyword",
+        "sector",
+        "source"
       ],
       "conditional": [],
       "dynamic": false,
@@ -1885,6 +1887,7 @@
     },
     "VSL": {
       "keys": [
+        "mmsi",
         "view"
       ],
       "conditional": [],
