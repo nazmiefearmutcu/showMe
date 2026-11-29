@@ -1568,7 +1568,11 @@ def var_four_ways(
     rng = np.random.default_rng(seed)
     draws = rng.standard_t(nu, size=n_sims) * (s_t * math.sqrt(horizon))
     sim_returns = mu_h + draws
-    mc_var = float(np.quantile(-sim_returns, confidence))
+    sim_losses = -sim_returns
+    mc_var = float(np.quantile(sim_losses, confidence))
+    # Simulated expected shortfall: mean simulated loss beyond the simulated VaR.
+    sim_tail = sim_losses[sim_losses >= mc_var]
+    mc_cvar = float(sim_tail.mean()) if sim_tail.size else mc_var
     estimates = {"parametric": param_var, "historical": hist_var, "monte_carlo": mc_var}
     lo, hi = min(estimates.values()), max(estimates.values())
     ratio = float(hi / lo) if lo > 0 else float("inf")
@@ -1584,6 +1588,7 @@ def var_four_ways(
         "parametric_var": float(param_var),
         "historical_var": hist_var,
         "monte_carlo_var": mc_var,
+        "monte_carlo_cvar": mc_cvar,
         "historical_cvar": hist_es,
         "disagreement_ratio": ratio,
         "disagreement": bool(ratio > disagreement_ratio),

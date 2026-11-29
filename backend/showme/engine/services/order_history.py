@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import sqlite3
 import time
+from collections.abc import Iterable
 from typing import Any
 
 from showme.app_paths import runtime_path
@@ -99,3 +101,48 @@ def update_status(order_id: str, status: str) -> bool:
     n = cur.rowcount
     con.close()
     return n > 0
+
+
+def record_fill_snapshot(*, brokers: Iterable[str], order_id: str,
+                         filled_qty: float, avg_fill: float) -> bool:
+    """Merge a broker-reported execution average into the matching order row.
+
+    Writes ``metadata.filled_qty`` and ``metadata.avg_fill`` (the fields TCA reads
+    when no per-fill list exists) plus the observation time and source. Only an
+    existing row is updated: nothing is invented for an order that was never
+    recorded. Returns True when a row was updated, False otherwise (no match, or
+    the broker reported no positive execution).
+    """
+    if not order_id or not math.isfinite(filled_qty) or filled_qty <= 0:
+        return False
+    if not math.isfinite(avg_fill) or avg_fill <= 0:
+        return False
+    names = sorted({str(b) for b in brokers if b})
+    if not names:
+        return False
+    con = _db()
+    try:
+        placeholders = ",".join("?" * len(names))
+        found = con.execute(
+            "SELECT id, metadata FROM orders WHERE order_id = ? AND broker IN ("
+            + placeholders + ") ORDER BY ts DESC, id DESC LIMIT 1",
+            [str(order_id), *names],
+        ).fetchone()
+        if found is None:
+            return False
+        rid, raw = found
+        try:
+            md = json.loads(raw or "{}")
+        except Exception:  # noqa: BLE001 - corrupt metadata is replaced by a fresh dict
+            md = {}
+        if not isinstance(md, dict):
+            md = {}
+        md["filled_qty"] = float(filled_qty)
+        md["avg_fill"] = float(avg_fill)
+        md["fill_source"] = "broker_order_poll"
+        md["fill_observed_at"] = int(time.time())
+        con.execute("UPDATE orders SET metadata = ? WHERE id = ?", [json.dumps(md), rid])
+        con.commit()
+        return True
+    finally:
+        con.close()

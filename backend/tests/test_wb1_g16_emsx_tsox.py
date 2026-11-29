@@ -188,3 +188,18 @@ def test_tsox_seed_status_doc_lists_input_error_and_analytics() -> None:
     desc = tsox.field_dict["status"].description
     assert "input_error" in desc
     assert "not_computed" in desc
+
+
+# quant-slippage-walk-book: a live submit reads the book touch for TCA metadata. These
+# tests never reach the quote network, so the touch reader is pinned to "no touch".
+import pytest as _touch_pytest  # noqa: E402
+
+
+@_touch_pytest.fixture(autouse=True)
+def _no_network_touch_price(monkeypatch):
+    from showme.trading_safety import guard as _guard
+
+    async def _no_touch(symbol, side):
+        return None
+
+    monkeypatch.setattr(_guard, "fetch_touch_price", _no_touch)

@@ -56,6 +56,19 @@ def _select_broker(deps: Any, asset_class: AssetClass) -> Any:
     return getattr(deps, pref.get(asset_class, "binance_broker"), None)
 
 
+# Last closed-orders lookup per broker (monotonic seconds); see AIMFunction._ingest_fills.
+_CLOSED_LOOKUP_LAST: dict[str, float] = {}
+_CLOSED_LOOKUP_MIN_INTERVAL_S = 60.0
+
+
+def _first_present(raw: dict[str, Any], *keys: str) -> Any:
+    """First non-None value among ``keys`` (broker dumps name the same field differently)."""
+    for key in keys:
+        if raw.get(key) is not None:
+            return raw.get(key)
+    return None
+
+
 @FunctionRegistry.register
 class EMSXFunction(BaseFunction):
     """EMSX — Execution Management."""
@@ -253,6 +266,11 @@ class EMSXFunction(BaseFunction):
             time_in_force=TimeInForce(tif),
             leverage=ticket["leverage"] if strict_ticket else params.get("leverage"),
         )
+        # Record the book touch on the consumed side before sending, so TCA can
+        # measure touch-basis slippage once fills land. None when unavailable.
+        from showme.trading_safety.guard import fetch_touch_price
+
+        touch_price = await fetch_touch_price(instrument.symbol, side)
         order_id = await broker.place_order(order)
         # Per PY-LINT-05 P0: do NOT silently swallow audit-write failures
         # after a real broker fill. The local audit row is the regulatory /
@@ -267,7 +285,7 @@ class EMSXFunction(BaseFunction):
                 side=order.side.value, quantity=order.quantity,
                 price=order.price, leverage=order.leverage,
                 type=order.order_type.value, tif=order.time_in_force.value,
-                metadata={"client_order_id": order.client_order_id},
+                metadata={"client_order_id": order.client_order_id, "touch_price": touch_price},
             )
         except Exception:
             LOG.exception(
@@ -386,9 +404,72 @@ class AIMFunction(BaseFunction):
             "type": raw.get("type") or raw.get("order_type"),
             "tif": raw.get("tif") or raw.get("time_in_force"),
             "status": status,
-            "filled_qty": raw.get("filled_qty") if raw.get("filled_qty") is not None else raw.get("filledQty"),
-            "avg_fill_px": raw.get("avg_fill_px") if raw.get("avg_fill_px") is not None else raw.get("avgFillPx"),
+            "filled_qty": _first_present(raw, "filled_qty", "filledQty"),
+            "avg_fill_px": _first_present(raw, "avg_fill_px", "avgFillPx", "filled_avg_price"),
         }
+
+    @staticmethod
+    def _to_positive_float(value: Any) -> float | None:
+        try:
+            out = float(value)
+        except (TypeError, ValueError):
+            return None
+        return out if math.isfinite(out) and out > 0 else None
+
+    # Pending fill lookups only look at local rows written this recently; older
+    # unfilled rows (cancelled, expired) stop costing a closed-orders request.
+    _FILL_LOOKBACK_S = 7 * 24 * 3600
+
+    async def _ingest_fills(self, name: str, broker: Any, open_orders: list[Any]) -> None:
+        """Record broker-reported executions on existing local order rows.
+
+        Fills come from the broker's own order reads (open orders now, closed
+        orders for rows that left the open list). Only rows already recorded at
+        submit are updated, so this never invents an order. The stored average
+        is the broker's execution average; TCA reads it when no per-fill list exists.
+        """
+        import time as _time
+
+        from showme.engine.services.order_history import list_orders, record_fill_snapshot
+
+        idents = self._broker_identities(name, broker)
+        for raw in open_orders:
+            live = self._normalise_order(name, raw, from_history=False)
+            qty = self._to_positive_float(live.get("filled_qty"))
+            px = self._to_positive_float(live.get("avg_fill_px"))
+            if live.get("order_id") is not None and qty is not None and px is not None:
+                record_fill_snapshot(brokers=idents, order_id=str(live["order_id"]),
+                                     filled_qty=qty, avg_fill=px)
+        fetch_closed = getattr(broker, "get_closed_orders", None)
+        if not callable(fetch_closed):
+            return
+        cutoff = _time.time() - self._FILL_LOOKBACK_S
+        pending: set[str] = set()
+        for ident in idents:
+            for row in list_orders(broker=ident, limit=200) or []:
+                md = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+                if md.get("avg_fill") is None and row.get("order_id") is not None \
+                        and float(row.get("ts") or 0) >= cutoff:
+                    pending.add(str(row["order_id"]))
+        if not pending:
+            return
+        # A row that never fills (cancelled, expired) stays pending for the lookback, so
+        # without a throttle every poll would send a closed-orders request. One lookup per
+        # broker per _CLOSED_LOOKUP_MIN_INTERVAL_S; a failed lookup still counts as the attempt.
+        now = _time.monotonic()
+        last = _CLOSED_LOOKUP_LAST.get(name)
+        if last is not None and now - last < _CLOSED_LOOKUP_MIN_INTERVAL_S:
+            return
+        _CLOSED_LOOKUP_LAST[name] = now
+        for raw in (await fetch_closed(limit=200)) or []:
+            live = self._normalise_order(name, raw, from_history=False)
+            oid = live.get("order_id")
+            if oid is None or str(oid) not in pending:
+                continue
+            qty = self._to_positive_float(live.get("filled_qty"))
+            px = self._to_positive_float(live.get("avg_fill_px"))
+            if qty is not None and px is not None:
+                record_fill_snapshot(brokers=idents, order_id=str(oid), filled_qty=qty, avg_fill=px)
 
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
         provider_errors: list[str] = []
@@ -425,6 +506,10 @@ class AIMFunction(BaseFunction):
                 warnings.append(f"{name} unavailable: {str(exc) or type(exc).__name__}")
                 continue
             brokers_online.append(name)
+            try:
+                await self._ingest_fills(name, broker, list(open_orders or []))
+            except Exception as exc:  # noqa: BLE001 - fill capture must never break the working-orders view
+                provider_errors.append(f"{name} fill ingestion: {str(exc) or type(exc).__name__}")
             for raw in (open_orders or []):
                 live_row = self._normalise_order(name, raw, from_history=False)
                 # Only a live broker listing proves an order is working now.

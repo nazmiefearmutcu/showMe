@@ -71,6 +71,32 @@ async def fetch_reference_price(symbol: str) -> float | None:
     return price if price > 0 else None
 
 
+async def fetch_touch_price(symbol: str, side: Any) -> float | None:
+    """Book touch on the consumed side at submit time: best ask for a buy, best bid for a sell.
+
+    This is the reference that TCA's touch-basis slippage is measured against, so it
+    is recorded on the order row as ``metadata.touch_price``. Returns None when the
+    live quote is unavailable, carries no touch on that side, or is a template
+    snapshot (the offline fallback has synthetic bid/ask). Never raises.
+    """
+    from showme.quotes import fetch_quote_snapshot
+
+    touch_field = "ask" if _text(side) == "buy" else "bid"
+    try:
+        snapshot = await asyncio.wait_for(fetch_quote_snapshot(symbol), timeout=QUOTE_TIMEOUT_S)
+    except Exception:  # noqa: BLE001 - no quote means no touch; the order is not blocked by it
+        return None
+    if not isinstance(snapshot, dict):
+        return None
+    if "template" in str(snapshot.get("source") or "").lower():
+        return None
+    try:
+        touch = float(snapshot.get(touch_field))
+    except (TypeError, ValueError):
+        return None
+    return touch if touch > 0 and touch != float("inf") else None
+
+
 def _local_today() -> str:
     return datetime.now().astimezone().date().isoformat()
 

@@ -37,6 +37,7 @@ _PUT_STRIPPED_FIELDS = (
     "updated_at",
     "enabled",
     "risk_halt_date",
+    "halt_reason",
 )
 
 
@@ -48,6 +49,7 @@ def _carry_stored_risk_state(payload: dict[str, Any], existing: Any) -> None:
     the caps cannot silently remove one); an explicit ``null`` clears a cap.
     """
     payload["risk_halt_date"] = existing.risk_halt_date
+    payload["halt_reason"] = getattr(existing, "halt_reason", None)
     for cap in ("max_daily_loss", "max_order_value"):
         if cap not in payload:
             payload[cap] = getattr(existing, cap)
@@ -364,7 +366,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         from showme.bots.record import BotRecord
         if not isinstance(payload, dict):
             raise HTTPException(400, detail="payload must be a JSON object")
-        for k in ("id", "created_at", "updated_at", "signal_log", "last_processed_event", "risk_halt_date"):
+        for k in ("id", "created_at", "updated_at", "signal_log", "last_processed_event", "risk_halt_date", "halt_reason"):
             payload.pop(k, None)
         # Faz 2 / M-1 — reject unknown ``mode`` instead of silently
         # coercing to "shadow"; users typing "yolo" should learn about it.

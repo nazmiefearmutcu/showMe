@@ -225,4 +225,8 @@ def test_historical_result_has_no_monte_carlo_seed(monkeypatch) -> None:
     monkeypatch.setattr(pvar_mod, "_download_returns", _fake_download)
     res = _run(pvar_mod.PVARFunction().execute(method="historical", confidence=0.99))
     assert res.data["status"] == "ok", res.data.get("reason")
-    assert res.data["monte_carlo_seed"] is None
+    # Monte Carlo is now always one of the four side-by-side estimates, so the seed
+    # is reported on every request; the headline stays historical.
+    assert res.data["method"] == "historical"
+    assert res.data["monte_carlo_seed"] == pvar_mod._MC_SEED
+    assert res.data["es_method"] == "historical"

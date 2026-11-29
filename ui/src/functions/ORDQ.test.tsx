@@ -351,6 +351,9 @@ describe("ORDQ pane — kill switch", () => {
     render(<ORDQPane code="ORDQ" />);
     fireEvent.click(screen.getByRole("tab", { name: /Kill switch/ }));
     fireEvent.click(screen.getByRole("checkbox", { name: "paper (paper)" }));
+    await waitFor(() =>
+      expect((screen.getByLabelText("Type KILL to confirm") as HTMLInputElement).disabled).toBe(false),
+    );
     const run = () =>
       screen.getByRole("button", {
         name: /Run kill switch on 1 account/,
@@ -395,6 +398,9 @@ describe("ORDQ pane — kill switch", () => {
     render(<ORDQPane code="ORDQ" />);
     fireEvent.click(screen.getByRole("tab", { name: /Kill switch/ }));
     fireEvent.click(screen.getByRole("checkbox", { name: "paper (paper)" }));
+    await waitFor(() =>
+      expect((screen.getByLabelText("Type KILL to confirm") as HTMLInputElement).disabled).toBe(false),
+    );
     fireEvent.change(screen.getByLabelText("Type KILL to confirm"), {
       target: { value: "KILL" },
     });
@@ -562,5 +568,146 @@ describe("ORDQ pane — review fixes", () => {
     await waitFor(() => expect(within(table).getByText("PEPE")).toBeTruthy());
     expect(within(table).getByText("0.00000012")).toBeTruthy();
     expect(within(table).queryByText(/e-/)).toBeNull();
+  });
+});
+
+const PREVIEW_ROUTE: Route = {
+  match: (p) => p.startsWith("/api/trading/kill-switch/preview"),
+  reply: (p) => {
+    if (p.includes(encodeURIComponent("alpaca:c2"))) {
+      return {
+        accounts: [
+          {
+            account: "alpaca:c2",
+            paper: false,
+            pending_orders: 2,
+            positions: 3,
+            will_close: 3,
+            error: null,
+          },
+        ],
+        positions_to_close: 3,
+        bots_to_stop: 1,
+        bots_error: null,
+        as_of: AS_OF,
+      };
+    }
+    return {
+      accounts: [
+        {
+          account: "paper",
+          paper: true,
+          pending_orders: 0,
+          positions: 2,
+          will_close: 0,
+          error: null,
+        },
+      ],
+      positions_to_close: 0,
+      bots_to_stop: 0,
+      bots_error: null,
+      as_of: AS_OF,
+    };
+  },
+};
+
+describe("ORDQ pane — kill switch preview", () => {
+  it("counts the positions, bots and queued orders before KILL is accepted", async () => {
+    installRoutes([CREDS_ROUTE, ORDERS_ROUTE, PREVIEW_ROUTE]);
+    render(<ORDQPane code="ORDQ" />);
+    fireEvent.click(screen.getByRole("tab", { name: /Kill switch/ }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: "alpaca:c2" }));
+    const status = await screen.findByRole("status", { name: "Kill switch preview" });
+    await waitFor(() => expect(status.textContent).toContain("Open positions are left as they are"));
+    expect(status.textContent).toContain("1 enabled bot(s) will be stopped.");
+    expect(status.textContent).toContain("2 queued order(s) will be rejected.");
+    expect(status.textContent).toContain("alpaca:c2: 3 open position(s)");
+    expect((screen.getByLabelText("Type KILL to confirm") as HTMLInputElement).disabled).toBe(false);
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Flatten live positions with market orders" }),
+    );
+    await waitFor(() => expect(status.textContent).toContain("3 open position(s) will be closed at market."));
+    expect(status.querySelector("strong")?.textContent).toBe("3");
+    const call = fetchSpy.mock.calls.find((c) => String(c[0]).startsWith("/api/trading/kill-switch/preview"));
+    expect(call?.[0]).toBe("/api/trading/kill-switch/preview?accounts=alpaca%3Ac2");
+  });
+
+  it("keeps KILL locked and the run button disabled while the preview is still counting", async () => {
+    installRoutes([
+      CREDS_ROUTE,
+      ORDERS_ROUTE,
+      { match: (p) => p.startsWith("/api/trading/kill-switch/preview"), reply: () => new Promise(() => {}) },
+    ]);
+    render(<ORDQPane code="ORDQ" />);
+    fireEvent.click(screen.getByRole("tab", { name: /Kill switch/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "paper (paper)" }));
+    expect(await screen.findByText(/Counting open positions and enabled bots/)).toBeTruthy();
+    expect((screen.getByLabelText("Type KILL to confirm") as HTMLInputElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Type KILL to confirm"), { target: { value: "KILL" } });
+    fireEvent.change(screen.getByLabelText("Label for paper"), { target: { value: "paper" } });
+    expect(
+      (screen.getByRole("button", { name: /Run kill switch on 1 account/ }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+  });
+
+  it("says the counts are unknown when the preview fails, and still lets the switch run", async () => {
+    installRoutes([
+      CREDS_ROUTE,
+      ORDERS_ROUTE,
+      {
+        match: (p) => p.startsWith("/api/trading/kill-switch/preview"),
+        reply: () => {
+          throw new Error("sidecar down");
+        },
+      },
+    ]);
+    render(<ORDQPane code="ORDQ" />);
+    fireEvent.click(screen.getByRole("tab", { name: /Kill switch/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "paper (paper)" }));
+    expect(await screen.findByText(/Preview unavailable \(sidecar down\)/)).toBeTruthy();
+    await waitFor(() =>
+      expect((screen.getByLabelText("Type KILL to confirm") as HTMLInputElement).disabled).toBe(false),
+    );
+    fireEvent.change(screen.getByLabelText("Type KILL to confirm"), { target: { value: "KILL" } });
+    fireEvent.change(screen.getByLabelText("Label for paper"), { target: { value: "paper" } });
+    expect(
+      (screen.getByRole("button", { name: /Run kill switch on 1 account/ }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+  });
+
+  it("reports paper positions as never flattened, not as closable", async () => {
+    installRoutes([CREDS_ROUTE, ORDERS_ROUTE, PREVIEW_ROUTE]);
+    render(<ORDQPane code="ORDQ" />);
+    fireEvent.click(screen.getByRole("tab", { name: /Kill switch/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "paper (paper)" }));
+    const status = await screen.findByRole("status", { name: "Kill switch preview" });
+    await waitFor(() =>
+      expect(within(status).getByText("paper account, 2 position(s) never flattened", { exact: false })).toBeTruthy(),
+    );
+  });
+
+  it("says the bot count is unknown, not zero, when the bot store cannot be read", async () => {
+    const unreadable: Route = {
+      match: (p) => p.startsWith("/api/trading/kill-switch/preview"),
+      reply: () => ({
+        accounts: [
+          { account: "paper", paper: true, pending_orders: 0, positions: 0, will_close: 0, error: null },
+        ],
+        positions_to_close: 0,
+        bots_to_stop: null,
+        bots_error: "bot store locked",
+        as_of: AS_OF,
+      }),
+    };
+    installRoutes([CREDS_ROUTE, ORDERS_ROUTE, unreadable]);
+    render(<ORDQPane code="ORDQ" />);
+    fireEvent.click(screen.getByRole("tab", { name: /Kill switch/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "paper (paper)" }));
+    const status = await screen.findByRole("status", { name: "Kill switch preview" });
+    await waitFor(() =>
+      expect(status.textContent).toContain("The enabled bots cannot be counted (bot store unreadable)."),
+    );
+    expect(status.textContent).not.toContain("0 enabled bot(s)");
+    expect(status.textContent).toContain("Bot store unreadable: bot store locked");
   });
 });

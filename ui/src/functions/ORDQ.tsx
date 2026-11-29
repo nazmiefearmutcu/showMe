@@ -111,6 +111,25 @@ interface AccountOrders {
   as_of: string;
 }
 
+/** Read-only kill-switch preview: what the switch would do right now (GET /api/trading/kill-switch/preview). */
+interface KillPreviewAccount {
+  account: string;
+  paper: boolean;
+  pending_orders: number;
+  positions: number | null;
+  will_close: number | null;
+  error: string | null;
+}
+
+interface KillPreview {
+  accounts: KillPreviewAccount[];
+  positions_to_close: number | null;
+  /** Store-wide count of enabled bots (the switch stops all of them); null when the bot store is unreadable. */
+  bots_to_stop: number | null;
+  bots_error: string | null;
+  as_of: string;
+}
+
 interface KillAccountStep {
   step: string;
   status: string;
@@ -450,6 +469,44 @@ export function ORDQPane({ code }: FunctionPaneProps) {
 
   const killSelectedNames = accounts.filter((a) => killSelected[a.name]).map((a) => a.name);
   const killCheck = killReady(killSelectedNames, killWord, killLabels, accounts);
+  // The preview counts what the switch would close before the KILL word can be typed.
+  // It is read-only and runs only while the kill tab is open and the selection changes.
+  const [killPreview, setKillPreview] = useState<KillPreview | null>(null);
+  const [killPreviewState, setKillPreviewState] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const [killPreviewError, setKillPreviewError] = useState<string | null>(null);
+  const [killPreviewNonce, setKillPreviewNonce] = useState(0);
+  const killKey = JSON.stringify(killSelectedNames);
+  const previewSettled = killPreviewState === "ready" || killPreviewState === "error";
+
+  useEffect(() => {
+    if (tab !== "kill") return undefined;
+    const names = JSON.parse(killKey) as string[];
+    if (names.length === 0) {
+      setKillPreview(null);
+      setKillPreviewError(null);
+      setKillPreviewState("idle");
+      return undefined;
+    }
+    let cancelled = false;
+    setKillPreviewState("loading");
+    const query = names.map((n) => "accounts=" + encodeURIComponent(n)).join("&");
+    sidecarFetch<KillPreview>("/api/trading/kill-switch/preview?" + query)
+      .then((body) => {
+        if (cancelled) return;
+        setKillPreview(body);
+        setKillPreviewError(null);
+        setKillPreviewState("ready");
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setKillPreview(null);
+        setKillPreviewError(err instanceof Error ? err.message : String(err));
+        setKillPreviewState("error");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, killKey, killPreviewNonce]);
 
   async function runKill() {
     if (!killCheck.ok) return;
@@ -474,6 +531,7 @@ export function ORDQPane({ code }: FunctionPaneProps) {
       setKillWord("");
       setKillLabels({});
       refetch();
+      setKillPreviewNonce((n) => n + 1);
     } catch (err) {
       setKillError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -927,6 +985,7 @@ export function ORDQPane({ code }: FunctionPaneProps) {
                         value={killWord}
                         onChange={(e) => setKillWord(e.target.value)}
                         autoComplete="off"
+                        disabled={!previewSettled}
                         aria-label={`Type ${KILL_CONFIRMATION} to confirm`}
                       />
                     </label>
@@ -950,12 +1009,60 @@ export function ORDQPane({ code }: FunctionPaneProps) {
                         </label>
                       );
                     })}
+                    <div className="ordq-kill-preview" role="status" aria-live="polite" aria-label="Kill switch preview">
+                      {killPreviewState === "loading" && (
+                        <p className="ordq-muted">Counting open positions and enabled bots before you confirm.</p>
+                      )}
+                      {killPreviewState === "error" && (
+                        <p className="ordq-note ordq-note--warn">
+                          Preview unavailable ({killPreviewError}). Position counts are unknown; the kill switch still runs when confirmed.
+                        </p>
+                      )}
+                      {killPreviewState === "ready" && killPreview && (
+                        <>
+                          <p>
+                            {flatten ? (
+                              <>
+                                <strong>{killPreview.positions_to_close ?? "Unknown"}</strong> open position(s) will be closed at market.
+                              </>
+                            ) : (
+                              <>Open positions are left as they are (flatten is off).</>
+                            )}{" "}
+                            {stopBots ? (
+                              <>
+                                {killPreview.bots_to_stop == null
+                                  ? "The enabled bots cannot be counted (bot store unreadable)."
+                                  : `${killPreview.bots_to_stop} enabled bot(s) will be stopped.`}
+                              </>
+                            ) : (
+                              <>Bots keep running (stop bots is off).</>
+                            )}{" "}
+                            {killPreview.accounts.reduce((n, a) => n + a.pending_orders, 0)} queued order(s) will be rejected.
+                          </p>
+                          <ul className="ordq-muted" aria-label="Kill switch counts per account">
+                            {killPreview.accounts.map((a) => (
+                              <li key={a.account}>
+                                {a.account}:{" "}
+                                {a.error
+                                  ? `positions unknown (${a.error})`
+                                  : a.paper
+                                    ? `paper account, ${a.positions ?? 0} position(s) never flattened`
+                                    : `${a.positions ?? 0} open position(s)`}
+                              </li>
+                            ))}
+                          </ul>
+                          {killPreview.bots_error && (
+                            <p className="ordq-note ordq-note--warn">Bot store unreadable: {killPreview.bots_error}</p>
+                          )}
+                        </>
+                      )}
+                    </div>
                     {!killCheck.ok && <p className="ordq-muted">{killCheck.reason}</p>}
                     <button
                       type="button"
                       className="btn ordq-btn-danger"
                       onClick={() => void runKill()}
-                      disabled={busy || !killCheck.ok}
+                      disabled={busy || !killCheck.ok || !previewSettled}
                     >
                       Run kill switch on {killSelectedNames.length} account
                       {killSelectedNames.length === 1 ? "" : "s"}

@@ -628,3 +628,164 @@ def test_approval_refuses_when_the_limits_file_is_unreadable(client):
     assert "fail closed" in r.json()["detail"]
     assert client.fakes["fakeexch"].submits == []
     assert client.get("/api/trading/queue?status=pending").json()["count"] == 1
+
+
+# ---------------------------------------------------------------------------
+# Kill-switch preview (position counts before the KILL word), halt reasons.
+# ---------------------------------------------------------------------------
+
+
+def test_kill_preview_counts_positions_bots_and_pending_orders(client):
+    client.put("/api/trading/risk-limits", json={"queue_automated_orders": True})
+    broker = client.fakes["fakeexch"]
+    broker.positions = [
+        Position(symbol="ETH", side=OrderSide.BUY, quantity=1),
+        Position(symbol="SOL", side=OrderSide.BUY, quantity=2),
+    ]
+    client.post("/api/broker/orders", json={
+        "broker": "fakeexch", "symbol": "BTC", "side": "buy", "quantity": 1,
+        "order_type": "limit", "limit_price": 100, "origin": "bot", "confirmation_token": "fakeexch",
+    })
+    r = client.get("/api/trading/kill-switch/preview", params={"accounts": ["fakeexch"]})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    row = body["accounts"][0]
+    assert row["account"] == "fakeexch"
+    assert row["paper"] is False
+    assert row["positions"] == 2 and row["will_close"] == 2
+    assert row["pending_orders"] == 1
+    assert body["positions_to_close"] == 2
+    assert body["as_of"]
+    # The preview is read-only: nothing was closed or cancelled.
+    assert broker.closed == []
+
+
+def test_kill_preview_never_counts_paper_positions_as_closable(client):
+    paper = FakeBroker("paper")
+    paper.positions = [Position(symbol="BTC", side=OrderSide.BUY, quantity=1)]
+    client.fakes["paper"] = paper
+    body = client.get("/api/trading/kill-switch/preview", params={"accounts": ["paper"]}).json()
+    row = body["accounts"][0]
+    assert row["paper"] is True
+    assert row["positions"] == 1
+    assert row["will_close"] == 0
+    assert body["positions_to_close"] == 0
+
+
+def test_kill_preview_reports_unknown_count_as_null_not_zero(client):
+    broker = client.fakes["fakeexch"]
+
+    async def _boom() -> list:
+        raise RuntimeError("positions feed down")
+
+    broker.list_positions = _boom  # type: ignore[method-assign]
+    body = client.get("/api/trading/kill-switch/preview", params={"accounts": ["fakeexch"]}).json()
+    row = body["accounts"][0]
+    assert row["positions"] is None and row["will_close"] is None
+    assert "positions feed down" in row["error"]
+    assert body["positions_to_close"] is None
+
+
+def test_kill_preview_total_adds_accounts_and_refuses_unknown(client):
+    client.fakes["fakeexch"].positions = [Position(symbol="ETH", side=OrderSide.BUY, quantity=1)]
+    client.fakes["otherexch"].positions = [
+        Position(symbol="SOL", side=OrderSide.BUY, quantity=1),
+        Position(symbol="ADA", side=OrderSide.BUY, quantity=1),
+    ]
+    body = client.get(
+        "/api/trading/kill-switch/preview",
+        params={"accounts": ["fakeexch", "otherexch"]},
+    ).json()
+    assert body["positions_to_close"] == 3
+    assert [r["account"] for r in body["accounts"]] == ["fakeexch", "otherexch"]
+    assert client.get("/api/trading/kill-switch/preview").status_code == 400
+    assert client.get("/api/trading/kill-switch/preview", params={"accounts": ["nope"]}).status_code == 404
+
+
+def test_kill_switch_records_halt_reason_on_stopped_bots(client, tmp_path):
+    from showme.bots.record import BotRecord
+    from showme.bots.store import BotStore
+
+    store = BotStore.fresh()
+    bot = store.save(BotRecord(
+        strategy_id="strat-kill", credential_id="fakeexch", exchange_id="fakeexch",
+        symbol="BTC/USDT", enabled=True, mode="shadow",
+    ))
+    r = client.post("/api/trading/kill-switch", json={
+        "accounts": ["fakeexch"], "confirmation": "KILL", "account_labels": {"fakeexch": "fakeexch"},
+    })
+    assert r.status_code == 200, r.text
+    assert bot.id in r.json()["bots"]["stopped"]
+    stored = BotStore.fresh().get(bot.id)
+    assert stored.enabled is False
+    assert stored.halt_reason == "kill switch: operator request"
+
+
+def test_enable_clears_the_halt_reason(monkeypatch, tmp_path):
+    from showme.bots.record import BotRecord
+    from showme.bots.runner import BotRunner
+    from showme.bots.store import BotStore
+
+    store = BotStore(tmp_path / "bots")
+    bot = store.save(BotRecord(
+        strategy_id="strat-halt", credential_id="c1", exchange_id="binance",
+        symbol="BTC/USDT", enabled=True, mode="shadow",
+    ))
+    runner = BotRunner()
+    rec = asyncio.run(runner.disable(bot.id, store, halt_reason="kill switch: test"))
+    assert rec.enabled is False and rec.halt_reason == "kill switch: test"
+    # No loop may start in a unit test: keep the spawn offline.
+    monkeypatch.setattr(runner, "_spawn", lambda *a, **k: None)
+    monkeypatch.setattr(runner, "is_running", lambda *a, **k: True)
+    rec = asyncio.run(runner.enable(bot.id, store))
+    assert rec.enabled is True and rec.halt_reason is None
+    assert store.get(bot.id).halt_reason is None
+
+
+def test_disable_without_reason_leaves_an_existing_halt_reason(tmp_path):
+    from showme.bots.record import BotRecord
+    from showme.bots.runner import BotRunner
+    from showme.bots.store import BotStore
+
+    store = BotStore(tmp_path / "bots")
+    bot = store.save(BotRecord(
+        strategy_id="strat-plain", credential_id="c1", exchange_id="binance",
+        symbol="BTC/USDT", enabled=True, mode="shadow", halt_reason="kill switch: earlier",
+    ))
+    rec = asyncio.run(BotRunner().disable(bot.id, store))
+    assert rec.enabled is False
+    assert rec.halt_reason == "kill switch: earlier"
+
+
+def test_kill_preview_bot_count_is_store_wide_not_matched_by_account_name(client):
+    # _stop_bots disables every enabled bot, whatever account it trades on. The preview
+    # must count them all, even though a bot's exchange:credential never equals a broker name.
+    from showme.bots.record import BotRecord
+    from showme.bots.store import BotStore
+
+    store = BotStore.fresh()
+    for cred in ("other-a", "other-b"):
+        store.save(BotRecord(
+            strategy_id=f"strat-{cred}", credential_id=cred, exchange_id="binance",
+            symbol="BTC/USDT", enabled=True, mode="shadow",
+        ))
+    store.save(BotRecord(
+        strategy_id="strat-off", credential_id="other-c", exchange_id="binance",
+        symbol="BTC/USDT", enabled=False, mode="shadow",
+    ))
+    body = client.get("/api/trading/kill-switch/preview", params={"accounts": ["fakeexch"]}).json()
+    assert body["bots_to_stop"] == 2
+    assert body["bots_error"] is None
+    assert "bots_enabled" not in body["accounts"][0]
+
+
+def test_kill_preview_reports_unknown_bot_count_as_null_when_store_unreadable(client, monkeypatch):
+    from showme.bots import store as bot_store_module
+
+    def _broken() -> None:
+        raise OSError("bot store locked")
+
+    monkeypatch.setattr(bot_store_module.BotStore, "fresh", classmethod(lambda cls: _broken()))
+    body = client.get("/api/trading/kill-switch/preview", params={"accounts": ["fakeexch"]}).json()
+    assert body["bots_to_stop"] is None
+    assert "bot store locked" in body["bots_error"]

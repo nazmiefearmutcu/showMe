@@ -24,8 +24,66 @@ def _is_paper(broker: Any) -> bool:
     return str(getattr(broker, "name", "")).lower() == "paper"
 
 
-async def _stop_bots() -> dict[str, Any]:
-    """Disable every enabled bot. Returns ids stopped and per-account mapping."""
+async def preview_kill_switch(
+    *, accounts: list[str], get_broker: Callable[[str], Any]
+) -> dict[str, Any]:
+    """Read-only: what a kill switch on these accounts would do right now.
+
+    Position counts come from the same broker position read the working-orders
+    view uses. A failed read is reported as null, never as zero, and the total
+    to close is null whenever any account's count is unknown.
+    """
+    from showme.bots.store import BotStore
+
+    # _stop_bots disables every enabled bot, whichever account it trades on, so the
+    # bot count is a store-wide total. None (unknown) when the store cannot be read.
+    bots_to_stop: int | None = None
+    bots_error: str | None = None
+    try:
+        bots_to_stop = sum(1 for bot in BotStore.fresh().list() if bot.enabled)
+    except Exception as exc:  # noqa: BLE001
+        bots_error = str(exc) or type(exc).__name__
+    pending = approval_queue.list_items(status="pending")
+
+    rows: list[dict[str, Any]] = []
+    for name in accounts:
+        row: dict[str, Any] = {
+            "account": name,
+            "paper": False,
+            "pending_orders": sum(1 for item in pending if item.get("broker") == name),
+            "positions": None,
+            "will_close": None,
+            "error": None,
+        }
+        rows.append(row)
+        try:
+            broker = get_broker(name)
+        except Exception as exc:  # noqa: BLE001
+            row["error"] = f"broker unavailable: {exc}"
+            continue
+        row["paper"] = _is_paper(broker)
+        try:
+            count = len(await broker.list_positions())
+        except Exception as exc:  # noqa: BLE001
+            row["error"] = str(exc) or type(exc).__name__
+            continue
+        row["positions"] = count
+        # Paper accounts are never flattened, so they close nothing.
+        row["will_close"] = 0 if row["paper"] else count
+
+    closes = [row["will_close"] for row in rows]
+    total_close = None if any(v is None for v in closes) else sum(closes)
+    return {
+        "accounts": rows,
+        "positions_to_close": total_close,
+        "bots_to_stop": bots_to_stop,
+        "bots_error": bots_error,
+        "as_of": datetime.now(tz=timezone.utc).isoformat(),
+    }
+
+
+async def _stop_bots(reason: str) -> dict[str, Any]:
+    """Disable every enabled bot, recording the kill reason on each. Returns ids stopped and per-account mapping."""
     from showme.bots.lifespan import get_runner
     from showme.bots.store import BotStore
 
@@ -42,7 +100,7 @@ async def _stop_bots() -> dict[str, Any]:
         try:
             if runner is None:
                 runner = get_runner()
-            await runner.disable(bot.id, store)
+            await runner.disable(bot.id, store, halt_reason=f"kill switch: {reason}")
         except Exception as exc:  # noqa: BLE001
             result["failed"].append({"bot_id": bot.id, "account": account,
                                      "error": str(exc) or type(exc).__name__})
@@ -89,10 +147,10 @@ async def run_kill_switch(
     flatten: bool,
     stop_bots: bool,
     get_broker: Callable[[str], Any],
-    reason: str = "kill switch",
+    reason: str = "operator request",
 ) -> dict[str, Any]:
     started = datetime.now(tz=timezone.utc).isoformat()
-    bots = await _stop_bots() if stop_bots else {"stopped": [], "failed": [], "by_account": {}, "error": None,
+    bots = await _stop_bots(reason) if stop_bots else {"stopped": [], "failed": [], "by_account": {}, "error": None,
                                                  "skipped": True}
     out_accounts: list[dict[str, Any]] = []
     for name in accounts:

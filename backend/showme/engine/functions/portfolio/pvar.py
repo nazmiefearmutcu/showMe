@@ -264,10 +264,14 @@ class PVARFunction(BaseFunction):
         # Monte Carlo VaR: seeded Student-t draws matched to the sample moments of
         # the same horizon P&L sample used for the historical estimate
         # (showme.analytical.forecast.var_four_ways). Simulated only when requested.
+        # The simulated estimate is always computed (it is one of the four side-by-side
+        # estimates the disagreement check compares); it is the headline only for
+        # method=monte_carlo. Seeded, so repeated requests return identical numbers.
         mc_var_pct: float | None = None
+        mc_es_pct: float | None = None
         mc_error: str | None = None
-        if method == "monte_carlo":
-            if len(port_returns_h) >= 60:
+        if len(port_returns_h) >= 60:
+            try:
                 four = fx.var_four_ways(
                     np.asarray(port_returns_h, dtype=float),
                     confidence=confidence,
@@ -276,10 +280,13 @@ class PVARFunction(BaseFunction):
                     seed=_MC_SEED,
                 )
                 mc_var_pct = float(four["monte_carlo_var"])
-            else:
-                mc_error = (
-                    f"Monte Carlo VaR needs at least 60 horizon P&L observations; got {len(port_returns_h)}."
-                )
+                mc_es_pct = float(four["monte_carlo_cvar"])
+            except ValueError as exc:
+                mc_error = f"Monte Carlo VaR unavailable: {exc}"
+        else:
+            mc_error = (
+                f"Monte Carlo VaR needs at least 60 horizon P&L observations; got {len(port_returns_h)}."
+            )
 
         # Cornish-Fisher: skew- and kurtosis-adjusted VaR. It has no closed-form
         # ES, so its ES is the historical tail and the payload says so (es_method).
@@ -303,14 +310,11 @@ class PVARFunction(BaseFunction):
             var_pct = float(cf_var_pct)
             es_pct = hist_es_pct
             es_method = "historical"
-        elif method == "monte_carlo" and mc_var_pct is not None:
+        elif method == "monte_carlo" and mc_var_pct is not None and mc_es_pct is not None:
             var_pct = mc_var_pct
-            # Expected shortfall is not simulated here; the historical tail is reported.
-            es_pct = hist_es_pct
-            es_method = "historical"
-            warnings.append(
-                "PVAR Monte Carlo: expected shortfall is the historical tail estimate, not simulated."
-            )
+            # ES is simulated from the same seeded draws (mean loss beyond the simulated VaR).
+            es_pct = mc_es_pct
+            es_method = "monte_carlo"
         elif method == "monte_carlo":
             # Not enough sample for a simulated estimate: an explicit input error,
             # never a historical number labelled as Monte Carlo.
@@ -323,6 +327,29 @@ class PVARFunction(BaseFunction):
             var_pct = param_var_pct
             es_pct = param_es_pct
             es_method = "parametric"
+        # Four VaR estimates side by side and an estimator-disagreement flag: the spread
+        # between the widest and narrowest estimate, as a ratio. Disagreement is flagged
+        # when the ratio exceeds _VAR_DISAGREEMENT_RATIO, or when the estimates straddle
+        # zero (one says loss, another says gain). Missing estimators are gaps, not zeros.
+        estimate_pcts: dict[str, float | None] = {
+            "parametric": param_var_pct,
+            "historical": hist_var_pct,
+            "monte_carlo": mc_var_pct,
+            "cornish_fisher": cf_var_pct,
+        }
+        present_pcts = [
+            float(v) for v in estimate_pcts.values() if v is not None and math.isfinite(float(v))
+        ]
+        disagreement_ratio: float | None = None
+        disagreement: bool | None = None
+        if len(present_pcts) >= 2:
+            lo_pct, hi_pct = min(present_pcts), max(present_pcts)
+            if lo_pct > 0:
+                disagreement_ratio = float(hi_pct / lo_pct)
+                disagreement = disagreement_ratio > _VAR_DISAGREEMENT_RATIO
+            else:
+                # Ratio undefined at a non-positive narrowest estimate; flag only sign splits.
+                disagreement = lo_pct <= 0 < hi_pct
         # ES must dominate VaR (Euler / coherence); guard numeric edge cases.
         es_pct = max(es_pct, var_pct)
 
@@ -392,6 +419,18 @@ class PVARFunction(BaseFunction):
                 "monte_carlo_seed": _MC_SEED if mc_var_pct is not None else None,
                 "monte_carlo_n_sims": _MC_SIMS if mc_var_pct is not None else None,
                 "cornish_fisher_var_dollar": (cf_var_pct * total) if cf_var_pct is not None else None,
+                "monte_carlo_es_dollar": (mc_es_pct * total) if mc_es_pct is not None else None,
+                "monte_carlo_error": mc_error,
+                # Four estimates side by side (portfolio ccy, positive = loss). A null
+                # estimator is a gap: its sample or method could not support it.
+                "var_estimates": {
+                    k: (float(v) * total if v is not None else None)
+                    for k, v in estimate_pcts.items()
+                },
+                "estimator_n": int(len(port_returns_h)),
+                "disagreement_ratio": disagreement_ratio,
+                "disagreement_threshold": _VAR_DISAGREEMENT_RATIO,
+                "disagreement": disagreement,
                 "es_method": es_method,
                 # SURFCMP: method x confidence x horizon grid and exceedance back-test.
                 # Gaps (null) mark cells the sample cannot support.
@@ -481,6 +520,9 @@ _DEFAULT_METHOD = "historical"
 # Monte Carlo draws and seed; the seed is echoed in the result for reproducibility.
 _MC_SIMS = 20000
 _MC_SEED = 42
+# Estimator disagreement threshold: widest / narrowest of the four VaR estimates above this
+# ratio is flagged. A named constant so the UI and tests read the same number from the payload.
+_VAR_DISAGREEMENT_RATIO = 1.25
 # Minimum shared return dates before a covariance-based VaR is reported.
 _MIN_COMMON_SAMPLES = 20
 

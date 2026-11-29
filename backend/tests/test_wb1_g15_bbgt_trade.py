@@ -318,3 +318,18 @@ def test_bbgt_missing_tif_or_type_on_preview_is_input_required(missing: str) -> 
     res = _run(fn.execute(instrument=MSFT, quantity=2, **kwargs))
     assert res.data["status"] == "input_required", res.data
     assert res.data["field"] == {"tif": "tif", "type": "order_type"}[missing]
+
+
+# quant-slippage-walk-book: a live submit reads the book touch for TCA metadata. These
+# tests never reach the quote network, so the touch reader is pinned to "no touch".
+import pytest as _touch_pytest  # noqa: E402
+
+
+@_touch_pytest.fixture(autouse=True)
+def _no_network_touch_price(monkeypatch):
+    from showme.trading_safety import guard as _guard
+
+    async def _no_touch(symbol, side):
+        return None
+
+    monkeypatch.setattr(_guard, "fetch_touch_price", _no_touch)

@@ -28,6 +28,7 @@ import numpy as np
 
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import AssetClass, Instrument
+from showme.engine.quantlab import microstructure
 
 _SPOT_DEPTH_URL = "https://api.binance.com/api/v3/depth"
 _SPOT_KLINES_URL = "https://api.binance.com/api/v3/klines"
@@ -52,6 +53,16 @@ _FIELD_DICTIONARY: dict[str, str] = {
     "kyle_lambda_proxy": "Kyle's lambda: OLS slope of 1-interval log return on signed dollar taker flow (log-return per USD; estimated from klines, not tick data). Larger magnitude = more price impact per USD.",
     "kyle_lambda_intercept": "OLS intercept of the same regression (average log return per interval at zero net flow).",
     "kyle_lambda_r2": "R-squared of the Kyle regression; low values mean flow explains little of the return.",
+    "walk": "Pre-trade slippage walk over the fetched snapshot (crypto only). Present only when walk_size is requested. Null when not requested.",
+    "walk.side": "buy walks the asks; sell walks the bids.",
+    "walk.size": "Order size in base units the walk fills.",
+    "walk.avg_fill": "Average fill price over the levels consumed; null when no depth.",
+    "walk.slippage_bps": "Average fill against the touch: sign * (avg_fill - touch) / touch * 10000, positive = worse fill.",
+    "walk.levels_used": "Price levels consumed by the walk.",
+    "walk.filled": "Base units filled from displayed depth.",
+    "walk.unfilled": "Base units the displayed depth could not fill; status exceeds_displayed_depth when above zero.",
+    "walk.depth_total": "Total displayed size on the walked side (levels fetched per side).",
+    "walk.curve": "Size-to-depth curve: for each displayed level, the cumulative size and the slippage a fill of that size would carry.",
     "kyle_lambda_bps_per_1m_usd": "Price impact in bps per $1M of net taker flow = lambda * 1,000,000 * 10,000.",
 }
 
@@ -321,6 +332,12 @@ class MICROFunction(BaseFunction):
             kyle_warning = f"binance klines status {getattr(klines, 'status_code', '??')}"
 
         warnings = [kyle_warning] if kyle_warning else []
+        walk = _slippage_walk(raw_bids, raw_asks, depth_limit, params)
+        if walk is not None and walk.get("status") == "exceeds_displayed_depth":
+            warnings.append(
+                f"walk size exceeds the {depth_limit} levels per side fetched: "
+                f"{walk['unfilled']:g} base units unfilled, the fill shown is partial."
+            )
 
         return FunctionResult(
             code=self.code,
@@ -379,6 +396,7 @@ class MICROFunction(BaseFunction):
                 ),
                 "kyle_lambda_scaled_equation": "bps per $1M = lambda * 1,000,000 * 10,000",
                 "top10_imbalance": depth_table[1]["imbalance"] if len(depth_table) > 1 else None,
+                "walk": walk,
                 "methodology": (
                     "Snapshot of the Binance spot L2 order book "
                     "(GET /api/v3/depth?symbol={SYMBOL}&limit={depth_levels}). "
@@ -645,6 +663,43 @@ async def _recent_trades_result(
         warnings=[],
         metadata={"trade_limit": limit, "trade_count": len(trades)},
     )
+
+
+def _slippage_walk(
+    raw_bids: list[tuple[float, float]],
+    raw_asks: list[tuple[float, float]],
+    depth_limit: int,
+    params: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Pre-trade slippage: walk the fetched Binance ladder for walk_size (base units).
+
+    Returns None when no walk was requested. The walk uses the same levels the pane
+    displays (depth_limit per side), so a size beyond them is reported, not extrapolated.
+    """
+    raw_size = params.get("walk_size")
+    if raw_size is None or str(raw_size).strip() == "":
+        return None
+    side = str(params.get("walk_side") or "buy").strip().lower()
+    try:
+        size = float(raw_size)
+    except (TypeError, ValueError):
+        return {"status": "invalid_input", "side": side, "size": None,
+                "reason": "walk_size must be a number of base units"}
+    if not math.isfinite(size) or size <= 0:
+        return {"status": "invalid_input", "side": side, "size": None,
+                "reason": "walk_size must be a positive number of base units"}
+    asks = raw_asks[:depth_limit]
+    bids = raw_bids[:depth_limit]
+    try:
+        walk = microstructure.walk_book(asks, bids, side, size)
+        curve = microstructure.size_curve(asks, bids, side)
+    except microstructure.BookError as exc:
+        return {"status": "invalid_input", "side": side, "size": size, "reason": str(exc)}
+    walk["levels_per_side"] = depth_limit
+    walk["curve"] = curve
+    walk["touch_basis"] = "best ask at snapshot" if side == "buy" else "best bid at snapshot"
+    walk["source"] = "binance spot L2 snapshot (keyless)"
+    return walk
 
 
 def _normalize_depth_limit(raw: Any) -> int:

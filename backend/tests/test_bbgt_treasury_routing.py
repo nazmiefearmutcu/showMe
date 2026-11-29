@@ -158,3 +158,18 @@ def test_ordinary_non_derivative_class_is_not_refused_for_a_non_treasury_symbol(
         quantity=1, side="BUY", type="MARKET", tif="DAY",
     ))
     assert res.data.get("status") != "input_error"
+
+
+# quant-slippage-walk-book: a live submit reads the book touch for TCA metadata. These
+# tests never reach the quote network, so the touch reader is pinned to "no touch".
+import pytest as _touch_pytest  # noqa: E402
+
+
+@_touch_pytest.fixture(autouse=True)
+def _no_network_touch_price(monkeypatch):
+    from showme.trading_safety import guard as _guard
+
+    async def _no_touch(symbol, side):
+        return None
+
+    monkeypatch.setattr(_guard, "fetch_touch_price", _no_touch)

@@ -203,6 +203,8 @@ export const ARENA_DEFINITIONS: Record<string, string> = {
   funding:
     "Perpetual funding paid by the agent over the intervals whose funding history was read. Positive means paid, negative received. An interval whose history could not be read is not charged and is listed as a gap.",
   tokens: "Input plus output tokens reported by the model provider.",
+  trend:
+    "Paper equity per completed round for this agent, drawn from its own curve. A dash means fewer than two rounds; missing rounds are skipped, not drawn as zero.",
 };
 
 export const ARENA_SHARPE_MIN_RETURNS = 10;
