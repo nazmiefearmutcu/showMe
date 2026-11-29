@@ -13,6 +13,15 @@ export interface WidgetKindDef extends Required<WidgetDefaults> {
 
 export const WIDGET_KINDS: readonly WidgetKindDef[] = [
   {
+    kind: "crypto-ticker",
+    title: "Crypto ticker",
+    description: "Push-only crypto prices from Binance, Kraken and HyperLiquid.",
+    w: 6,
+    h: 4,
+    minW: 4,
+    minH: 3,
+  },
+  {
     kind: "ticker-strip",
     title: "Ticker strip",
     description: "Live quotes for symbols you choose.",

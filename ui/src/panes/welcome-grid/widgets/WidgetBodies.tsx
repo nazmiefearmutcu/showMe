@@ -7,7 +7,7 @@ import "./widgets.css";
 import { StatusClockTile } from "./ClockTile";
 import { TickerStripTile, MoversTile, MarketPulseTile, BasketTile } from "./QuoteTiles";
 import { OptionsSnapshotTile, MaxPainOiTile } from "./OptionTiles";
-import { CryptoTapeTile, AiQuickAskTile } from "./FeedTiles";
+import { CryptoTapeTile, CryptoTickerStripTile, AiQuickAskTile } from "./FeedTiles";
 import { MacroSeriesTile } from "./MacroSeriesTile";
 import { CryptoTopTile } from "./CryptoTopTile";
 import { PredictionStripTile } from "./PredictionTiles";
@@ -18,6 +18,8 @@ import { ApprovalQueueTile, KillSwitchTile, WorkingOrdersTile } from "./TradeDes
 
 export function renderHomeWidget(kind: string): ReactNode | undefined {
   switch (kind) {
+    case "crypto-ticker":
+      return <CryptoTickerStripTile />;
     case "ticker-strip":
       return <TickerStripTile />;
     case "movers":

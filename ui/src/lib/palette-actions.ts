@@ -24,6 +24,7 @@ import { safeReadLocal, safeWriteLocal } from "./safe-storage";
 import { navigate } from "./router";
 import { recordRecentCode } from "./palette-recents";
 import { pushRecentSymbol } from "./symbols";
+import { requestTickerEditorFocus } from "./ticker-focus";
 import { fuzzyRankDetailed } from "./fuzzy";
 import type { ParsedCommand } from "./command-parse";
 
@@ -101,6 +102,18 @@ export function listPaletteActions(userPresetNames: string[] = []): PaletteActio
     group: "theme",
     run: () => {
       toggleTheme();
+    },
+  });
+
+  actions.push({
+    id: "ticker.edit-symbols",
+    tag: "TICKER",
+    name: "Edit ticker symbols",
+    group: "preferences",
+    run: () => {
+      // Home hosts the ticker strip; the request also waits for it to mount.
+      navigateToFunction("HOME");
+      requestTickerEditorFocus();
     },
   });
 

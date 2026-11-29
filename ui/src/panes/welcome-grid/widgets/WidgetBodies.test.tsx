@@ -14,6 +14,13 @@ import { ask } from "@/lib/ask";
 import { fetchHealth } from "@/lib/sidecar";
 import { renderHomeWidget } from "./WidgetBodies";
 import { widgetStorageKey } from "./widget-storage";
+import { openFunctionTarget } from "@/lib/palette-actions";
+import { DEFAULT_TICKERS } from "./QuoteTiles";
+
+vi.mock("@/lib/palette-actions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/palette-actions")>()),
+  openFunctionTarget: vi.fn(),
+}));
 
 vi.mock("@/lib/market-data", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/market-data")>()),
@@ -425,5 +432,78 @@ describe("widget tiles", () => {
   it("crypto trade tape uses the MICRO feed for BTCUSDT", () => {
     render(<>{renderHomeWidget("crypto-trade-tape")}</>);
     expect(screen.getByTestId("tape-stub")).toHaveTextContent("BTCUSDT");
+  });
+});
+
+/** Installs a matchMedia stub; `reduce` decides the reduced-motion answer. */
+function stubReducedMotion(reduce: boolean) {
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: reduce && query.includes("prefers-reduced-motion"),
+    media: query,
+    onchange: null,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    addListener: () => undefined,
+    removeListener: () => undefined,
+    dispatchEvent: () => false,
+  })) as unknown as typeof window.matchMedia;
+}
+
+describe("ticker strip marquee, DES hand-off and palette focus", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    mockQuotes({
+      SPY: quote("SPY", 0.5, 500),
+      QQQ: quote("QQQ", -0.25, 420),
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    window.localStorage.clear();
+    delete (window as { matchMedia?: unknown }).matchMedia;
+  });
+
+  it("double-click on a ticker item opens that symbol in DES", () => {
+    render(<>{renderHomeWidget("ticker-strip")}</>);
+    fireEvent.doubleClick(screen.getByTestId("ticker-SPY"));
+    expect(openFunctionTarget).toHaveBeenCalledWith("DES", "SPY");
+  });
+
+  it("Enter on a focused ticker item also opens DES", () => {
+    render(<>{renderHomeWidget("ticker-strip")}</>);
+    const item = screen.getByTestId("ticker-QQQ");
+    expect(item).toHaveAttribute("tabindex", "0");
+    fireEvent.keyDown(item, { key: "Enter" });
+    expect(openFunctionTarget).toHaveBeenCalledWith("DES", "QQQ");
+  });
+
+  it("scrolls a hidden copy of the list when motion is allowed", () => {
+    stubReducedMotion(false);
+    const { container } = render(<>{renderHomeWidget("ticker-strip")}</>);
+    expect(screen.getByTestId("ticker-viewport")).toHaveAttribute("data-motion", "marquee");
+    const copy = container.querySelector('ul[aria-hidden="true"]');
+    expect(copy).not.toBeNull();
+    expect(copy?.querySelectorAll("li")).toHaveLength(DEFAULT_TICKERS.length);
+    // The copy is not an interactive duplicate: no test id, not focusable.
+    expect(copy?.querySelector("[data-testid]")).toBeNull();
+    expect(copy?.querySelector("li")).toHaveAttribute("tabindex", "-1");
+  });
+
+  it("under reduced motion shows the static list with no animated copy", () => {
+    stubReducedMotion(true);
+    const { container } = render(<>{renderHomeWidget("ticker-strip")}</>);
+    expect(screen.getByTestId("ticker-viewport")).toHaveAttribute("data-motion", "static");
+    expect(container.querySelector('ul[aria-hidden="true"]')).toBeNull();
+    expect(screen.getByRole("list", { name: "Live quotes" })).toBeInTheDocument();
+    expect(screen.getByTestId("ticker-SPY")).toBeInTheDocument();
+  });
+
+  it("a pending palette request focuses the ticker symbol input on mount", async () => {
+    const { requestTickerEditorFocus } = await import("@/lib/ticker-focus");
+    requestTickerEditorFocus();
+    render(<>{renderHomeWidget("ticker-strip")}</>);
+    expect(document.activeElement).toBe(document.getElementById("ticker-editor-input"));
   });
 });

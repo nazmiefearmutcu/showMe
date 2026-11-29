@@ -7,7 +7,14 @@ import { useEffect, useMemo, useState } from "react";
 import { ChangeText, Empty, Tabs } from "@/design-system";
 import { useChartSeries, useLiveQuotes, type QuoteView } from "@/lib/market-data";
 import { formatPrice } from "@/lib/format";
+import { useReducedMotion } from "@/lib/a11y";
+import { openFunctionTarget } from "@/lib/palette-actions";
 import { describeNyseMarketState, getNyseMarketState } from "@/lib/market-state";
+import {
+  TICKER_EDITOR_FOCUS_EVENT,
+  consumeTickerEditorFocusRequest,
+  focusTickerEditorInput,
+} from "@/lib/ticker-focus";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { ShareBar, StatCell, SymbolEditor, TileFooter, asOfLabel } from "./TileParts";
 import { useSymbolList } from "./widget-storage";
@@ -66,10 +73,63 @@ function QuoteState({ view }: { view: QuoteView | undefined }) {
 
 /* ---------- ticker strip ---------- */
 
+/**
+ * Scrolling price strip. The run is rendered twice so the -50% loop is seamless;
+ * the copy is aria-hidden and not focusable. Hover or keyboard focus pauses the
+ * scroll. Under reduced motion there is no animation and no copy: a static list.
+ * Double-click (or Enter on a focused item) opens the symbol in DES.
+ */
 export function TickerStripTile() {
   const [symbols, setSymbols] = useSymbolList("ticker-symbols", DEFAULT_TICKERS);
   const quotes = useQuotesFor(symbols);
   const views = symbols.map((s) => quotes[s]).filter((v): v is QuoteView => v != null);
+  const reducedMotion = useReducedMotion();
+  const motion = reducedMotion ? "static" : "marquee";
+
+  useEffect(() => {
+    // A palette request may arrive before or after this strip mounts.
+    if (consumeTickerEditorFocusRequest()) focusTickerEditorInput();
+    const onRequest = () => {
+      consumeTickerEditorFocusRequest();
+      focusTickerEditorInput();
+    };
+    window.addEventListener(TICKER_EDITOR_FOCUS_EVENT, onRequest);
+    return () => window.removeEventListener(TICKER_EDITOR_FOCUS_EVENT, onRequest);
+  }, []);
+
+  const renderItems = (primary: boolean) =>
+    symbols.map((s) => {
+      const v = quotes[s];
+      const open = () => openFunctionTarget("DES", s);
+      return (
+        <li
+          key={s}
+          className="wgt__ticker-item"
+          data-testid={primary ? `ticker-${s}` : undefined}
+          tabIndex={primary ? 0 : -1}
+          title={`Double-click to open ${s} in DES`}
+          onDoubleClick={open}
+          onKeyDown={
+            primary
+              ? (event) => {
+                  if (event.key === "Enter") open();
+                }
+              : undefined
+          }
+        >
+          <span className="wgt__sym">{s}</span>
+          {v?.price != null ? (
+            <span className="wgt__num">{formatPrice(v.price)}</span>
+          ) : (
+            <QuoteState view={v} />
+          )}
+          <span className="wgt__num">
+            <ChangeText value={v?.changePct ?? null} suffix="%" />
+          </span>
+          {v?.stale && v.price != null ? <span className="wgt__pill">stale</span> : null}
+        </li>
+      );
+    });
 
   return (
     <div className="wgt" data-testid="widget-ticker-strip">
@@ -82,27 +142,22 @@ export function TickerStripTile() {
       {symbols.length === 0 ? (
         <Empty title="No symbols" body="Add a ticker above to start the strip." />
       ) : (
-        <ul className="wgt__ticker" aria-label="Live quotes">
-          {symbols.map((s) => {
-            const v = quotes[s];
-            return (
-              <li key={s} className="wgt__ticker-item" data-testid={`ticker-${s}`}>
-                <span className="wgt__sym">{s}</span>
-                {v?.price != null ? (
-                  <span className="wgt__num">{formatPrice(v.price)}</span>
-                ) : (
-                  <QuoteState view={v} />
-                )}
-                <span className="wgt__num">
-                  <ChangeText value={v?.changePct ?? null} suffix="%" />
-                </span>
-                {v?.stale && v.price != null ? (
-                  <span className="wgt__pill">stale</span>
-                ) : null}
-              </li>
-            );
-          })}
-        </ul>
+        <div
+          className="wgt__ticker-viewport"
+          data-motion={motion}
+          data-testid="ticker-viewport"
+        >
+          <div className="wgt__ticker-run">
+            <ul className="wgt__ticker" aria-label="Live quotes">
+              {renderItems(true)}
+            </ul>
+            {reducedMotion ? null : (
+              <ul className="wgt__ticker" aria-hidden="true">
+                {renderItems(false)}
+              </ul>
+            )}
+          </div>
+        </div>
       )}
       <TileFooter source={sourcesOf(views)} asOf={latestAsOf(views)} />
     </div>

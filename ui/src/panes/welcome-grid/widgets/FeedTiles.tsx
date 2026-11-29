@@ -1,10 +1,23 @@
 /**
- * Feed tiles: the crypto trade tape (the MICRO aggTrades feed) and a one-line
- * question to the ASK assistant. The macro series tile lives in MacroSeriesTile.tsx.
+ * Feed tiles: the crypto trade tape (the MICRO aggTrades feed), the push-only
+ * crypto ticker strip and a one-line question to the ASK assistant. The macro series tile lives in MacroSeriesTile.tsx.
  */
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { ChangeText } from "@/design-system";
 import { MicroTapePanel } from "@/functions/MICRO-tape";
 import { ask, type AskResponse } from "@/lib/ask";
+import { formatPrice } from "@/lib/format";
+import {
+  CRYPTO_TICKER_PAIRS,
+  CRYPTO_VENUES,
+  CRYPTO_VENUE_LABEL,
+  pairKey,
+  type CryptoPair,
+  type CryptoTick,
+  type CryptoVenue,
+} from "@/lib/crypto-ticker";
+import { useCryptoTickerBook } from "@/lib/market-data";
+import { tickFlashClass, useTickFlash } from "@/lib/tick-flash";
 import { TileFooter, asOfLabel } from "./TileParts";
 
 export const TAPE_SYMBOL = "BTCUSDT";
@@ -17,6 +30,105 @@ export function CryptoTapeTile() {
   return (
     <div className="wgt wgt--tape" data-testid="widget-crypto-trade-tape">
       <MicroTapePanel code="MICRO" symbol={TAPE_SYMBOL} />
+    </div>
+  );
+}
+
+/* ---------- crypto ticker strip (push-only exchange WebSockets) ---------- */
+
+const CRYPTO_SOURCE = "Binance, Kraken and HyperLiquid public WebSockets (no key)";
+type SocketStatus = "connecting" | "open" | "reconnecting" | "offline";
+
+/** Share of aggressor buys over the flow window, or null when not measured. */
+export function buyShareLabel(tick: CryptoTick | undefined): string | null {
+  if (!tick || tick.buyFlow == null || tick.sellFlow == null) return null;
+  const total = tick.buyFlow + tick.sellFlow;
+  if (!(total > 0)) return null;
+  return `${Math.round((tick.buyFlow / total) * 100)}% buy`;
+}
+
+/** Venue states in which a held price is no longer being refreshed. */
+const STALE_VENUE_STATES: readonly string[] = ["reconnecting", "degraded", "offline"];
+
+function CryptoTickerRow({
+  pair,
+  tick,
+  venueState,
+}: {
+  pair: CryptoPair;
+  tick: CryptoTick | undefined;
+  venueState: string;
+}) {
+  const key = pairKey(pair.venue, pair.symbol);
+  const last = tick?.last ?? null;
+  const flash = useTickFlash(last, key);
+  const flashClass = tickFlashClass(flash);
+  const share = buyShareLabel(tick);
+  // A price held from a venue that stopped refreshing is labelled, not shown as live.
+  const stale = tick != null && STALE_VENUE_STATES.includes(venueState);
+  return (
+    <li
+      className={`wgt__ticker-item${flashClass ? ` ${flashClass}` : ""}`}
+      data-testid={`crypto-row-${key}`}
+      data-stale={stale ? "true" : undefined}
+    >
+      <span className="wgt__sym">
+        {CRYPTO_VENUE_LABEL[pair.venue]} {pair.symbol}
+      </span>
+      <span className="wgt__num">
+        {last != null ? formatPrice(last) : <span className="wgt__muted">—</span>}
+      </span>
+      <span className="wgt__num">
+        <ChangeText value={tick?.changePct24h ?? null} suffix="%" />
+      </span>
+      {share != null ? (
+        <span className="wgt__num wgt__muted" title="Aggressor buy share over the last 60 s">
+          {share}
+        </span>
+      ) : null}
+      {stale ? <span className="wgt__pill">stale</span> : null}
+    </li>
+  );
+}
+
+export function CryptoTickerStripTile() {
+  // Exchange ticker topics in the quote channel: one shared upstream socket
+  // for all pairs (see market-data.ts useCryptoTickerBook).
+  const book = useCryptoTickerBook(CRYPTO_TICKER_PAIRS);
+  const socket: SocketStatus = book.socket;
+
+  // One stream pill per exchange. A dropped socket overrides the venue state.
+  const pillState = (venue: CryptoVenue): string => {
+    if (socket === "reconnecting" || socket === "offline") return socket;
+    return book.venues[venue] ?? (socket === "open" ? "connecting" : socket);
+  };
+
+  return (
+    <div className="wgt" data-testid="widget-crypto-ticker">
+      <div className="wgt__pill-row" role="list" aria-label="Exchange streams">
+        {CRYPTO_VENUES.map((venue) => (
+          <span
+            key={venue}
+            role="listitem"
+            className="wgt__pill"
+            data-testid={`crypto-pill-${venue}`}
+            data-state={pillState(venue)}
+          >
+            {CRYPTO_VENUE_LABEL[venue]}: {pillState(venue)}
+          </span>
+        ))}
+      </div>
+      <ul className="wgt__ticker" aria-label="Crypto ticker">
+        {CRYPTO_TICKER_PAIRS.map((pair) => (
+          <CryptoTickerRow
+            key={pairKey(pair.venue, pair.symbol)}
+            pair={pair}
+            tick={book.ticks[pairKey(pair.venue, pair.symbol)]}
+            venueState={pillState(pair.venue)}
+          />
+        ))}
+      </ul>
+      <TileFooter source={CRYPTO_SOURCE} asOf={asOfLabel(book.asOfMs)} />
     </div>
   );
 }
