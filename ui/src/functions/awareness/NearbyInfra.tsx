@@ -81,7 +81,11 @@ function NinfBody({ payload }: { payload: NinfPayload | null }) {
       </p>
     );
   }
-  if (payload.status === "invalid_location" || payload.status === "invalid_radius") {
+  if (
+    payload.status === "invalid_location" ||
+    payload.status === "invalid_radius" ||
+    payload.status === "invalid_kinds"
+  ) {
     return (
       <p className="aw-drawer__empty">{payload.reason ?? "The lookup was rejected."}</p>
     );

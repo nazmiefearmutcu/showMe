@@ -1,6 +1,13 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 import { createPortal } from "react-dom";
-import { addSymbol, isWatched } from "@/lib/watchlist";
+import { addSymbol, ensureWatchlistLoaded, isWatched } from "@/lib/watchlist";
 import { toast } from "@/lib/toast";
 import { useWorkspace } from "@/lib/workspace";
 import { openArticle } from "./StoryRow";
@@ -65,10 +72,24 @@ export function StoryActionsMenu({
     {
       openPane: (code, sym) => setFocusedTarget(code, sym),
       addToWatchlist: (sym) =>
-        addToWatchlistChecked(sym, { isWatched, addSymbol: (s) => addSymbol(s) }),
+        addToWatchlistChecked(sym, {
+          // Hydrate first: isWatched reads a cache that is empty until the store loads.
+          isWatched: async (s) => {
+            await ensureWatchlistLoaded();
+            return isWatched(s);
+          },
+          addSymbol: (s) => addSymbol(s),
+        }),
       copyText: (text) => {
-        if (typeof navigator !== "undefined")
-          void navigator.clipboard?.writeText(text).catch(() => undefined);
+        const clip = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
+        if (!clip) {
+          toast.error("Clipboard is not available here.");
+          return;
+        }
+        clip.writeText(text).then(
+          () => toast.success("Headline copied."),
+          () => toast.error("The headline could not be copied."),
+        );
       },
       openSource: (url) => openArticle(url),
       notify: (tone, text) => {
@@ -86,7 +107,11 @@ export function StoryActionsMenu({
       ) ?? menuRef.current?.querySelector<HTMLElement>('[role^="menuitem"]:not(:disabled)');
     first?.focus();
     const onPointerDown = (e: PointerEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) onClose();
+      const target = e.target as Node;
+      if (menuRef.current?.contains(target)) return;
+      // The trigger toggles the menu through its own click; closing here would reopen it.
+      if (returnFocus?.contains(target)) return;
+      onClose();
     };
     document.addEventListener("pointerdown", onPointerDown);
     return () => {
@@ -138,7 +163,7 @@ export function StoryActionsMenu({
       }
       onKeyDown={onKeyDown}
       onClick={(e) => e.stopPropagation()}
-      onContextMenu={(e) => e.preventDefault()}
+      onContextMenu={stopContextMenu}
     >
       {tickers.length > 0 ? (
         <div className="aw-menu__group" role="group" aria-label="Ticker">
@@ -180,6 +205,15 @@ export function StoryActionsMenu({
   );
 
   return typeof document === "undefined" ? null : createPortal(menu, document.body);
+}
+
+/**
+ * Portal events still bubble through the React tree: a right click inside the menu must not
+ * reach the row's own context-menu handler, which would move the menu to the new point.
+ */
+function stopContextMenu(e: ReactMouseEvent<HTMLDivElement>): void {
+  e.preventDefault();
+  e.stopPropagation();
 }
 
 function openableUrl(row: NewsRow): string | null {

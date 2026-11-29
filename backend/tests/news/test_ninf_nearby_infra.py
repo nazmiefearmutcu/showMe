@@ -127,3 +127,16 @@ def test_handler_returns_the_named_state_without_a_dataset(monkeypatch, tmp_path
     assert result.data["status"] == "dataset_missing"
     assert result.data["items"] == []
     assert result.warnings
+
+
+def test_only_unknown_kinds_are_refused_not_widened_to_every_kind():
+    out = ni.nearby(51.5, -0.12, radius_km=150, kinds=["bogus"], dataset=_dataset())
+    assert out["status"] == "invalid_kinds"
+    assert out["items"] == []
+    assert "port" in out["reason"]
+
+
+def test_a_kind_filter_keeps_only_the_requested_kind():
+    out = ni.nearby(51.5, -0.12, radius_km=150, kinds=["airport"], dataset=_dataset())
+    assert out["status"] == "ok"
+    assert [i["kind"] for i in out["items"]] == ["airport"]

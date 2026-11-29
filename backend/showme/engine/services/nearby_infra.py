@@ -122,7 +122,9 @@ def nearby(
     """
     point = parse_location(lat, lon)
     radius = parse_radius(radius_km)
-    wanted = [k for k in (kinds or list(KINDS)) if k in KINDS] or list(KINDS)
+    requested = [str(k).strip() for k in kinds if str(k).strip()] if kinds else []
+    valid_kinds = [k for k in dict.fromkeys(requested) if k in KINDS]
+    wanted = valid_kinds or list(KINDS)
     base: dict[str, Any] = {
         "center": {"lat": point[0], "lon": point[1]} if point else None,
         "radius_km": radius,
@@ -138,6 +140,10 @@ def nearby(
     if radius is None:
         return {**base, "status": "invalid_radius",
                 "reason": f"radius_km must be between 0 and {MAX_RADIUS_KM:g} km."}
+    if requested and not valid_kinds:
+        # An unknown kind must not silently widen the search to every kind.
+        return {**base, "status": "invalid_kinds",
+                "reason": f"kinds must be one or more of: {', '.join(KINDS)}."}
 
     if dataset is None:
         if dataset_problem is None:

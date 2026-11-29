@@ -153,3 +153,20 @@ async def test_digest_with_unknown_ids_names_the_problem(home: Path) -> None:
     out = (await _run(action="digest", ids="abc")).data
     # No store yet: the ids do not resolve, so the digest names that instead of an LLM call.
     assert out["status"] == "input_error"
+
+
+@pytest.mark.asyncio
+async def test_a_scorer_that_recovers_fills_the_tag_on_the_next_list(home: Path, monkeypatch) -> None:
+    healthy = sentiment_service.score_text
+    state = {"up": False}
+
+    def flaky(text: str) -> dict:
+        if not state["up"]:
+            raise RuntimeError("model still loading")
+        return healthy(text)
+
+    monkeypatch.setattr(sentiment_service, "score_text", flaky)
+    await _save("Q3 beat", "Revenue beat consensus")
+    assert (await _run(action="list")).data["rows"][0]["sentiment_tag"] is None
+    state["up"] = True
+    assert (await _run(action="list")).data["rows"][0]["sentiment_tag"]["label"] == "positive"

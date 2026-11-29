@@ -157,21 +157,22 @@ def auto_sentiment_tag(note: dict[str, Any]) -> dict[str, Any] | None:
     key = (str(note.get("id")), str(note.get("updated_at")), len(text))
     if key in _SENTIMENT_CACHE:
         return _SENTIMENT_CACHE[key]
-    tag: dict[str, Any] | None
     try:
         from showme.engine.services import sentiment as sentiment_service
 
         scored = sentiment_service.score_text(text[:1500])
         score = scored.get("score")
-        tag = {
+        if score is None:
+            # No number from the scorer: no tag, and not cached, so a later call retries it.
+            return None
+        tag: dict[str, Any] | None = {
             "label": str(scored.get("label") or "neutral"),
-            "score": round(float(score), 3) if score is not None else None,
+            "score": round(float(score), 3),
             "model": str(scored.get("model") or "unknown"),
         }
-        if tag["score"] is None:
-            tag = None
     except Exception:
-        tag = None
+        # A failing scorer is not pinned for the note's lifetime: the next list call retries it.
+        return None
     if len(_SENTIMENT_CACHE) > 2000:
         _SENTIMENT_CACHE.clear()
     _SENTIMENT_CACHE[key] = tag

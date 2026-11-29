@@ -8,6 +8,7 @@ const useFunctionMock = vi.fn();
 const setFocusedTargetMock = vi.fn();
 const isWatchedMock = vi.fn();
 const addSymbolMock = vi.fn();
+const ensureLoadedMock = vi.fn();
 const toastMock = vi.hoisted(() => ({
   info: vi.fn(),
   success: vi.fn(),
@@ -26,6 +27,7 @@ vi.mock("@/lib/workspace", () => ({
 vi.mock("@/lib/watchlist", () => ({
   isWatched: (s: string) => isWatchedMock(s),
   addSymbol: (s: string) => addSymbolMock(s),
+  ensureWatchlistLoaded: () => ensureLoadedMock(),
 }));
 vi.mock("@/lib/toast", () => ({ toast: toastMock }));
 
@@ -63,6 +65,7 @@ beforeEach(() => {
   setFocusedTargetMock.mockReset();
   isWatchedMock.mockReset().mockReturnValue(false);
   addSymbolMock.mockReset().mockResolvedValue([{ symbol: "NVDA" }]);
+  ensureLoadedMock.mockReset().mockResolvedValue([]);
   Object.values(toastMock).forEach((fn) => fn.mockReset());
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
@@ -134,11 +137,59 @@ describe("StoryRow quick actions", () => {
     expect(toastMock.info).toHaveBeenCalledWith("NVDA is already on the watchlist.");
   });
 
-  it("copies the headline", () => {
+  it("copies the headline", async () => {
     render(<StoryRow row={makeRow()} code="NI" index={0} />);
     fireEvent.click(screen.getByRole("button", { name: "Story actions for Reuters" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Copy headline" }));
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith("Chip export rules tighten");
+    await vi.waitFor(() => expect(toastMock.success).toHaveBeenCalledWith("Headline copied."));
+  });
+
+  it("reports a failed copy instead of failing silently", async () => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: vi.fn(async () => Promise.reject(new Error("denied"))) },
+    });
+    render(<StoryRow row={makeRow()} code="NI" index={0} />);
+    fireEvent.click(screen.getByRole("button", { name: "Story actions for Reuters" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy headline" }));
+    await vi.waitFor(() =>
+      expect(toastMock.error).toHaveBeenCalledWith("The headline could not be copied."),
+    );
+  });
+
+  it("checks membership after the watchlist hydrates, so a held symbol is not reported as added", async () => {
+    isWatchedMock.mockImplementation((s: string) => s === "NVDA");
+    ensureLoadedMock.mockClear();
+    render(<StoryRow row={makeRow()} code="NI" index={0} />);
+    fireEvent.click(screen.getByRole("button", { name: "Story actions for Reuters" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Add to watchlist NVDA" }));
+    await vi.waitFor(() => expect(toastMock.info).toHaveBeenCalled());
+    expect(ensureLoadedMock).toHaveBeenCalled();
+    expect(addSymbolMock).not.toHaveBeenCalled();
+  });
+
+  it("closes the menu when its trigger is pressed again", () => {
+    render(<StoryRow row={makeRow()} code="NI" index={0} />);
+    const trigger = screen.getByRole("button", { name: "Story actions for Reuters" });
+    fireEvent.click(trigger);
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    fireEvent.pointerDown(trigger);
+    fireEvent.click(trigger);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("keeps the menu where it is when a right click lands inside it", () => {
+    render(<StoryRow row={makeRow()} code="NI" index={0} />);
+    fireEvent.click(screen.getByRole("button", { name: "Story actions for Reuters" }));
+    const menu = screen.getByRole("menu");
+    const before = menu.getAttribute("style");
+    fireEvent.contextMenu(screen.getByRole("menuitem", { name: "Copy headline" }), {
+      clientX: 600,
+      clientY: 500,
+    });
+    expect(screen.getByRole("menu")).toBe(menu);
+    expect(screen.getByRole("menu").getAttribute("style")).toBe(before);
   });
 
   it("shows disabled items with a reason when the story has no ticker", () => {

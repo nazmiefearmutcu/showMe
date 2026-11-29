@@ -56,6 +56,28 @@ describe("addToWatchlistChecked", () => {
     expect(out).toEqual({ status: "error", symbol: "NVDA", reason: "disk full" });
   });
 
+  it("waits for an async membership check before deciding", async () => {
+    const addSymbol = vi.fn();
+    const out = await addToWatchlistChecked("NVDA", {
+      isWatched: async () => true,
+      addSymbol,
+    });
+    expect(out.status).toBe("already");
+    expect(addSymbol).not.toHaveBeenCalled();
+  });
+
+  it("names a failed membership read and does not add", async () => {
+    const addSymbol = vi.fn();
+    const out = await addToWatchlistChecked("NVDA", {
+      isWatched: async () => {
+        throw new Error("store unreadable");
+      },
+      addSymbol,
+    });
+    expect(out).toEqual({ status: "error", symbol: "NVDA", reason: "store unreadable" });
+    expect(addSymbol).not.toHaveBeenCalled();
+  });
+
   it("refuses an empty ticker", async () => {
     const out = await addToWatchlistChecked("  ", {
       isWatched: () => false,

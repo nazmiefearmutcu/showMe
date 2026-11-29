@@ -14,7 +14,8 @@ export type WatchAddOutcome =
   | { status: "error"; symbol: string; reason: string };
 
 export interface WatchAddDeps {
-  isWatched: (symbol: string) => boolean;
+  /** May be async: the store must be hydrated before membership is known. */
+  isWatched: (symbol: string) => boolean | Promise<boolean>;
   addSymbol: (symbol: string) => Promise<WatchlistRow[]>;
 }
 
@@ -25,7 +26,15 @@ export async function addToWatchlistChecked(
 ): Promise<WatchAddOutcome> {
   const sym = symbol.trim().toUpperCase();
   if (!sym) return { status: "not_added", symbol: sym, reason: "No ticker to add." };
-  if (deps.isWatched(sym)) return { status: "already", symbol: sym };
+  try {
+    if (await deps.isWatched(sym)) return { status: "already", symbol: sym };
+  } catch (err) {
+    return {
+      status: "error",
+      symbol: sym,
+      reason: err instanceof Error ? err.message : "The watchlist could not be read.",
+    };
+  }
   try {
     const rows = await deps.addSymbol(sym);
     if (rows.some((r) => r.symbol === sym)) return { status: "added", symbol: sym };
