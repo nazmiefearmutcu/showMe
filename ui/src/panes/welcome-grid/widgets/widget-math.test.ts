@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  BREADTH_STRONG_MOVE_PCT,
   MAX_BREADTH_SYMBOLS,
+  isPlaceholderQuoteSource,
   sessionRows,
   breadth,
   distanceFromSpotPct,
@@ -112,6 +114,38 @@ describe("breadth", () => {
     const b = breadth([{ symbol: "A", changePct: null }]);
     expect(b.advanceShare).toBeNull();
     expect(b.meanChangePct).toBeNull();
+  });
+
+  it("counts strong moves only beyond plus or minus 0.3 percent", () => {
+    const b = breadth([
+      { symbol: "A", changePct: 0.31 },
+      { symbol: "B", changePct: 0.3 },
+      { symbol: "C", changePct: 0.1 },
+      { symbol: "D", changePct: -0.3 },
+      { symbol: "E", changePct: -0.5 },
+      { symbol: "F", changePct: null },
+    ]);
+    expect(BREADTH_STRONG_MOVE_PCT).toBe(0.3);
+    expect(b.strongAdvancers).toBe(1);
+    expect(b.strongDecliners).toBe(1);
+    expect(b.advancers).toBe(3);
+    expect(b.decliners).toBe(2);
+  });
+
+  it("reports zero strong moves when nothing is priced, never a gap as a move", () => {
+    const b = breadth([{ symbol: "A", changePct: null }]);
+    expect(b.strongAdvancers).toBe(0);
+    expect(b.strongDecliners).toBe(0);
+  });
+});
+
+describe("isPlaceholderQuoteSource", () => {
+  it("flags offline template sources and leaves real or missing sources alone", () => {
+    expect(isPlaceholderQuoteSource("showme_quote_template")).toBe(true);
+    expect(isPlaceholderQuoteSource("Placeholder feed")).toBe(true);
+    expect(isPlaceholderQuoteSource("showme_quotes")).toBe(false);
+    expect(isPlaceholderQuoteSource("live quotes")).toBe(false);
+    expect(isPlaceholderQuoteSource(null)).toBe(false);
   });
 });
 

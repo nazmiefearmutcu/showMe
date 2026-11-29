@@ -85,12 +85,19 @@ export function rankMovers(members: readonly MemberChange[], topN = 5): MoversRe
   return { universe: members.length, priced: priced.length, unpriced, gainers, losers };
 }
 
+/** A move beyond this many percent either way counts as a strong move. */
+export const BREADTH_STRONG_MOVE_PCT = 0.3;
+
 export interface Breadth {
   basket: number;
   priced: number;
   advancers: number;
   decliners: number;
   unchanged: number;
+  /** Advancers whose move is above +BREADTH_STRONG_MOVE_PCT. */
+  strongAdvancers: number;
+  /** Decliners whose move is below -BREADTH_STRONG_MOVE_PCT. */
+  strongDecliners: number;
   /** advancers / priced, or null when nothing is priced. */
   advanceShare: number | null;
   /** Mean daily change over the priced members (percent), or null. */
@@ -102,15 +109,23 @@ export function breadth(members: readonly MemberChange[]): Breadth {
   let advancers = 0;
   let decliners = 0;
   let unchanged = 0;
+  let strongAdvancers = 0;
+  let strongDecliners = 0;
   let sum = 0;
   for (const m of members) {
     const c = finiteOrNull(m.changePct);
     if (c == null) continue;
     priced += 1;
     sum += c;
-    if (c > 0) advancers += 1;
-    else if (c < 0) decliners += 1;
-    else unchanged += 1;
+    if (c > 0) {
+      advancers += 1;
+      if (c > BREADTH_STRONG_MOVE_PCT) strongAdvancers += 1;
+    } else if (c < 0) {
+      decliners += 1;
+      if (c < -BREADTH_STRONG_MOVE_PCT) strongDecliners += 1;
+    } else {
+      unchanged += 1;
+    }
   }
   return {
     basket: members.length,
@@ -118,9 +133,22 @@ export function breadth(members: readonly MemberChange[]): Breadth {
     advancers,
     decliners,
     unchanged,
+    strongAdvancers,
+    strongDecliners,
     advanceShare: priced > 0 ? advancers / priced : null,
     meanChangePct: priced > 0 ? sum / priced : null,
   };
+}
+
+/**
+ * True when a quote's source names an offline placeholder template. Templates
+ * carry invented prices and changes, so breadth never counts them. A missing
+ * source is not treated as a placeholder (the price itself is still checked).
+ */
+export function isPlaceholderQuoteSource(source: string | null | undefined): boolean {
+  if (!source) return false;
+  const s = source.toLowerCase();
+  return s.includes("template") || s.includes("placeholder");
 }
 
 /** Session state of one exchange on the Hours board. */

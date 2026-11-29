@@ -12,12 +12,15 @@ import { formatTime } from "@/lib/timezone";
 import { describeNyseMarketState, getNyseMarketState } from "@/lib/market-state";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { ShareBar, StatCell, SymbolEditor, TileFooter, asOfLabel } from "./TileParts";
+import { LeadersPanel } from "./PulseLeaders";
 import { useSymbolList } from "./widget-storage";
 import {
+  BREADTH_STRONG_MOVE_PCT,
   MAX_BREADTH_SYMBOLS,
   breadth,
   equalWeightMean,
   formatChangePct,
+  isPlaceholderQuoteSource,
   rankMovers,
   sessionRows,
   ytdReturnPct,
@@ -212,9 +215,10 @@ function MoverList({
 
 /* ---------- market pulse ---------- */
 
-type PulseTab = "breadth" | "indices" | "hours";
+type PulseTab = "breadth" | "leaders" | "indices" | "hours";
 const PULSE_TABS = [
   { id: "breadth", label: "Breadth" },
+  { id: "leaders", label: "Leaders" },
   { id: "indices", label: "Indices" },
   { id: "hours", label: "Hours" },
 ] as const;
@@ -231,6 +235,7 @@ export function MarketPulseTile() {
         ariaLabel="Market pulse view"
       />
       {tab === "breadth" ? <BreadthPanel /> : null}
+      {tab === "leaders" ? <LeadersPanel /> : null}
       {tab === "indices" ? <IndexPanel /> : null}
       {tab === "hours" ? <HoursPanel /> : null}
     </div>
@@ -244,10 +249,18 @@ function BreadthPanel() {
     MAX_BREADTH_SYMBOLS,
   );
   const quotes = useQuotesFor(basket, BREADTH_POLL_MS);
+  // Offline placeholder quotes are never breadth: they are dropped, not counted as zero.
+  const live = basket
+    .map((s) => quotes[s])
+    .filter((v): v is QuoteView => v != null && !isPlaceholderQuoteSource(v.source));
+  const liveSymbols = new Set(live.map((v) => v.symbol));
   const b = breadth(
-    basket.map((s) => ({ symbol: s, changePct: quotes[s]?.changePct ?? null })),
+    basket.map((s) => ({
+      symbol: s,
+      changePct: liveSymbols.has(s) ? (quotes[s]?.changePct ?? null) : null,
+    })),
   );
-  const views = basket.map((s) => quotes[s]).filter((v): v is QuoteView => v != null);
+  const views = live;
   const share = b.advanceShare;
   return (
     <div className="wgt__stack">
@@ -290,6 +303,9 @@ function BreadthPanel() {
               testId="pulse-mean"
             />
           </div>
+          <p className="wgt__muted" data-testid="pulse-strong">
+            Beyond ±{BREADTH_STRONG_MOVE_PCT}%: {b.strongAdvancers} up, {b.strongDecliners} down
+          </p>
         </>
       )}
       <TileFooter source={sourcesOf(views)} asOf={latestAsOf(views)} />

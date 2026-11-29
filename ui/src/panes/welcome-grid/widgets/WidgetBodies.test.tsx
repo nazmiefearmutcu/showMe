@@ -158,6 +158,19 @@ describe("widget tiles", () => {
     expect(screen.getByTestId("pulse-decliners")).toHaveTextContent("1");
   });
 
+  it("market pulse breadth reports strong moves and drops offline placeholder quotes", () => {
+    mockQuotes({
+      AAPL: quote("AAPL", 1.2),
+      MSFT: quote("MSFT", -0.5),
+      NVDA: quote("NVDA", 0.1),
+      AMZN: { ...quote("AMZN", 9), source: "showme_quote_template" } as QuoteView,
+    });
+    render(<>{renderHomeWidget("market-pulse")}</>);
+    expect(screen.getByTestId("pulse-coverage")).toHaveTextContent("3 of 50 quoted");
+    expect(screen.getByTestId("pulse-advancers")).toHaveTextContent("2");
+    expect(screen.getByTestId("pulse-strong")).toHaveTextContent("1 up, 1 down");
+  });
+
   it("market pulse breadth defaults to a fixed 50-name large-cap basket with coverage", () => {
     expect(PULSE_BREADTH_BASKET).toHaveLength(50);
     expect(new Set(PULSE_BREADTH_BASKET).size).toBe(50);
@@ -224,6 +237,94 @@ describe("widget tiles", () => {
     render(<>{renderHomeWidget("market-pulse")}</>);
     fireEvent.click(screen.getByRole("tab", { name: "Hours" }));
     expect(screen.getByTestId("pulse-session-XTKS")).toHaveAttribute("data-state", "loading");
+  });
+
+  it("market pulse leaders shows ranked rows, coverage and the universe caption", () => {
+    const row = (symbol: string, cap: number, price: number | null, change: number | null) => ({
+      symbol,
+      name: `${symbol} Inc`,
+      exchange: "NYSE",
+      price,
+      change_pct: change,
+      market_cap: cap,
+      currency: "USD",
+      as_of: "2026-11-28T20:00:00+00:00",
+    });
+    mockFunction({
+      state: "ok",
+      data: {
+        data: {
+          status: "ok",
+          universe_size: 503,
+          quoted: 480,
+          capped: 470,
+          as_of: "2026-11-28T20:00:00+00:00",
+          boards: {
+            sp500: {
+              label: "S&P 500 top 20",
+              venue: null,
+              eligible: 470,
+              rows: [row("MSFT", 3e12, 410.5, 0.8), row("AAPL", 2.9e12, null, -0.2)],
+            },
+            nyse: { label: "NYSE-listed S&P 500 top 20", venue: "NYSE", eligible: 0, rows: [] },
+            nasdaq: { label: "Nasdaq-listed S&P 500 top 10", venue: "NASDAQ", eligible: 0, rows: [] },
+          },
+        },
+      },
+    });
+    render(<>{renderHomeWidget("market-pulse")}</>);
+    fireEvent.click(screen.getByRole("tab", { name: "Leaders" }));
+    expect(screen.getByTestId("pulse-leader-MSFT")).toHaveTextContent("410.50");
+    expect(screen.getByTestId("pulse-leader-MSFT")).toHaveTextContent("+0.80%");
+    // A missing price is a gap, never a zero.
+    expect(screen.getByTestId("pulse-leader-AAPL")).toHaveTextContent("—");
+    expect(screen.getByTestId("pulse-leaders-caption")).toHaveTextContent(
+      "S&P 500 top 20: 2 shown of 470 ranked. 480 of 503 S&P 500 names priced.",
+    );
+  });
+
+  it("market pulse leaders names the outage reason instead of showing rows", () => {
+    mockFunction({
+      state: "ok",
+      data: {
+        data: {
+          status: "provider_unavailable",
+          reason: "quote batch returned no rows",
+          boards: {},
+        },
+      },
+    });
+    render(<>{renderHomeWidget("market-pulse")}</>);
+    fireEvent.click(screen.getByRole("tab", { name: "Leaders" }));
+    expect(screen.getByText("Leader boards unavailable")).toBeInTheDocument();
+    expect(screen.getByText("quote batch returned no rows")).toBeInTheDocument();
+    expect(screen.queryByTestId("pulse-leaders-table")).toBeNull();
+  });
+
+  it("market pulse leaders says nothing is ranked when a board has no eligible name", () => {
+    mockFunction({
+      state: "ok",
+      data: {
+        data: {
+          status: "ok",
+          universe_size: 503,
+          quoted: 0,
+          boards: {
+            sp500: { label: "S&P 500 top 20", venue: null, eligible: 0, rows: [] },
+          },
+        },
+      },
+    });
+    render(<>{renderHomeWidget("market-pulse")}</>);
+    fireEvent.click(screen.getByRole("tab", { name: "Leaders" }));
+    expect(screen.getByText("Nothing ranked yet")).toBeInTheDocument();
+  });
+
+  it("market pulse leaders shows loading before the batch answers", () => {
+    mockFunction({ state: "loading" });
+    render(<>{renderHomeWidget("market-pulse")}</>);
+    fireEvent.click(screen.getByRole("tab", { name: "Leaders" }));
+    expect(screen.getByTestId("pulse-leaders-loading")).toBeInTheDocument();
   });
 
   it("basket performance shows equal-weight day and YTD, with a gap where history is missing", () => {
