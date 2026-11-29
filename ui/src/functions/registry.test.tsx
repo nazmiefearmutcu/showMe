@@ -217,6 +217,9 @@ describe("function pane registry", () => {
     "NOTE",
     "FILES",
     "DOCS",
+    "SUPH",
+    "WLT",
+    "SWQ",
   ];
 
   it("registers the COMPLETE native pane set (exact pin — deletions fail CI)", () => {
@@ -319,13 +322,13 @@ describe("158-function merged catalog invariant", () => {
     "NODE",
   ];
 
-  it("static index is exactly 174 entries", () => {
-    expect(STATIC_FUNCTION_INDEX).toHaveLength(174);
+  it("static index is exactly 177 entries", () => {
+    expect(STATIC_FUNCTION_INDEX).toHaveLength(177);
   });
 
   it("merged catalog consolidates the sector map into MAP", () => {
     const merged = mergeNativeFunctionIndex(STATIC_FUNCTION_INDEX);
-    expect(merged).toHaveLength(189);
+    expect(merged).toHaveLength(192);
     expect(merged.some(entry => entry.code === "SECT")).toBe(false);
     expect(merged.find(entry => entry.code === "MAP")?.name).toBe("Market Map");
     expect(resolvePane("SECT")).toBe(resolvePane("MAP"));

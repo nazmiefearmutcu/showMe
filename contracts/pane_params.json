@@ -1310,6 +1310,7 @@
     },
     "POLY": {
       "keys": [
+        "exchange",
         "min_liquidity_usd",
         "query",
         "status"
@@ -1527,6 +1528,16 @@
         "ui/src/functions/PortfolioAnalytics.tsx"
       ]
     },
+    "SUPH": {
+      "keys": [
+        "days"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/SUPH.tsx"
+      ]
+    },
     "SURF": {
       "keys": [
         "surface"
@@ -1551,6 +1562,19 @@
       "dynamic": false,
       "files": [
         "ui/src/functions/SWPM.tsx"
+      ]
+    },
+    "SWQ": {
+      "keys": [
+        "amount",
+        "from_mint",
+        "slippage_bps",
+        "to_mint"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/SWQ.tsx"
       ]
     },
     "TAUC": {
@@ -1827,6 +1851,18 @@
         "ui/src/functions/WIRP.tsx"
       ]
     },
+    "WLT": {
+      "keys": [
+        "address",
+        "chain",
+        "section"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/WLT.tsx"
+      ]
+    },
     "YAS": {
       "keys": [
         "asset_class",
@@ -1907,27 +1943,35 @@
       "why": "params expression not resolvable (Identifier)"
     },
     {
-      "where": "ui/src/functions/POLY-detail.tsx:247",
+      "where": "ui/src/functions/POLY-detail.tsx:293",
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/POLY-detail.tsx:252",
+      "where": "ui/src/functions/POLY-detail.tsx:298",
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/POLY-detail.tsx:257",
+      "where": "ui/src/functions/POLY-detail.tsx:303",
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/POLY-detail.tsx:262",
+      "where": "ui/src/functions/POLY-detail.tsx:308",
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/POLY-detail.tsx:267",
+      "where": "ui/src/functions/POLY-detail.tsx:313",
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/POLY-detail.tsx:835",
+      "where": "ui/src/functions/POLY-detail.tsx:318",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/functions/POLY-detail.tsx:323",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/functions/POLY-detail.tsx:1008",
       "why": "code not resolvable to a registry entry"
     },
     {

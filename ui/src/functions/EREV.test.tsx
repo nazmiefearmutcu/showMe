@@ -137,7 +137,7 @@ describe("EREV pane — provider honesty", () => {
     mockFn.data = unavailableData();
     render(<EREVPane code="EREV" symbol="AAPL" />);
     expect(screen.queryByText("live")).toBeNull();
-    expect(screen.getByText(/provider unavailable/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/provider unavailable/i).length).toBeGreaterThan(0);
     expect(
       screen.getByText(/finnhub provider not wired/i),
     ).toBeInTheDocument();

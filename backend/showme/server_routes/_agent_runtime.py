@@ -948,6 +948,27 @@ def _function_usage(
             "inputs": ["action (catalog or function)", "code", "q", "category"],
             "steps": ["Call action=catalog with optional q and category to list functions with code, name, category, intent and input_count.", "Call action=function with code (for example DES) to get one function page: inputs, fields, methodology, providers and semantic tests."],
         }
+    if upper == "SUPH":
+        return {
+            "purpose": "Implied circulating supply history for a crypto asset, with the reported total and max supply as reference lines. Burned supply is always a gap because no free verifiable source is wired.",
+            "scope": "symbol",
+            "inputs": ["symbol", "days"],
+            "steps": ["Pass the crypto ticker as symbol, for example BTC, ETH or SOL.", "Set days to 30, 90, 365 or max (default 365).", "Read series[].implied_circulating (derived: market cap divided by price) and series[].price_usd.", "Read snapshot.total_supply and snapshot.max_supply for reference lines; they are null when CoinGecko does not report them.", "snapshot.burned_supply is always null."],
+        }
+    if upper == "WLT":
+        return {
+            "purpose": "Read a public on-chain address: token and native holdings priced in USD with portfolio share, or classified transaction activity. Read-only.",
+            "scope": "address",
+            "inputs": ["chain", "address", "section"],
+            "steps": ["Set chain to ethereum, base or solana.", "Pass the public address: 0x-prefixed 40 hex on EVM chains, base58 on Solana.", "Set section to holdings (balances, USD value, share, unpriced gaps) or activity (classified transactions).", "Read rows; unpriced holdings have usd_value null and no share.", "Nothing is signed or sent; no key is needed."],
+        }
+    if upper == "SWQ":
+        return {
+            "purpose": "Preview a Solana token swap quote (read-only) from the Jupiter public quote API, with minimum received, price impact and route legs.",
+            "scope": "pair",
+            "inputs": ["from_mint", "to_mint", "amount", "slippage_bps"],
+            "steps": ["Pass from_mint and to_mint as base58 Solana token mint addresses.", "Pass amount as a positive number of whole input tokens.", "Set slippage_bps to 10, 50, 100 or 300 (default 50).", "Read quote.out_amount, quote.min_received, quote.price_impact_pct and quote.route.", "status empty means no route was found; a quote is never invented."],
+        }
     if upper == "GEO":
         return {
             "purpose": "Geopolitical events on a world map: GDELT headlines by country, GDELT places with coordinates and optional ACLED conflict events, with country hotspots.",

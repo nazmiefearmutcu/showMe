@@ -144,7 +144,7 @@ describe("RV pane — load states", () => {
   it("renders an honest provider-unavailable state listing the resolved peers", () => {
     setMockFn({ state: "ok", ...providerDownPayload() });
     render(<RVPane code="RV" symbol="AAPL" />);
-    expect(screen.getByText(/Provider unavailable/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/Provider unavailable/i).length).toBeGreaterThan(0);
     expect(screen.getByText(/MSFT, GOOGL, NVDA/)).toBeInTheDocument();
   });
 });

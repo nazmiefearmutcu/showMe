@@ -297,6 +297,15 @@ const FILESPane = lazy(() => import("./FILES").then((m) => ({ default: m.FILESPa
 // Fincept parity
 const DOCSPane = lazy(() => import("./DOCS").then((m) => ({ default: m.DOCSPane })));
 
+// Fincept parity
+const SUPHPane = lazy(() => import("./SUPH").then((m) => ({ default: m.SUPHPane })));
+
+// Fincept parity
+const WLTPane = lazy(() => import("./WLT").then((m) => ({ default: m.WLTPane })));
+
+// Fincept parity
+const SWQPane = lazy(() => import("./SWQ").then((m) => ({ default: m.SWQPane })));
+
 const PANES: Record<string, PaneComponent> = {
   AGENT: AGENTPane,
   ANR: ANRPane,
@@ -498,6 +507,9 @@ const PANES: Record<string, PaneComponent> = {
   NOTE: NOTEPane,
   FILES: FILESPane,
   DOCS: DOCSPane,
+  SUPH: SUPHPane,
+  WLT: WLTPane,
+  SWQ: SWQPane,
 };
 
 const NATIVE_FUNCTION_ENTRIES: FunctionEntry[] = [

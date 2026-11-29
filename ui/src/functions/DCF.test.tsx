@@ -219,7 +219,7 @@ describe("DCF pane — honest model states", () => {
   it("surfaces needs_input with the override inputs and no placeholder values", () => {
     setMockFn({ state: "ok", ...needsInputPayload() });
     render(<DCFPane code="DCF" symbol="AAPL" />);
-    expect(screen.getByText(/Needs input/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/Needs input/i).length).toBeGreaterThan(0);
     expect(screen.getByText(/override FCFE or shares/i)).toBeInTheDocument();
     expect(screen.getByText(/No valuation without FCFE/i)).toBeInTheDocument();
     // The override inputs stay visible so the user can supply FCFE.

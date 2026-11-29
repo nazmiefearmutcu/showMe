@@ -890,6 +890,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": "Apply historical and custom shock scenarios to portfolio."
   },
   {
+    "code": "SUPH",
+    "name": "Supply History",
+    "category": "misc",
+    "description": "Crypto supply history: implied circulating supply over time (market cap over price) with reported total and max supply as reference lines. Burn history is a gap."
+  },
+  {
     "code": "SURF",
     "name": "Surface Catalogue",
     "category": "misc",
@@ -900,6 +906,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "name": "Swap Manager",
     "category": "derivative",
     "description": "Plain-vanilla fixed-vs-floating IRS on the FRED Treasury par-yield curve: swap value to payer or receiver, par swap rate, fixed and floating leg PVs, DV01 by leg (+1bp re-bootstrap), fixed and floating cash-flow schedules, optional SOFR first fixing, curve table and leg-PV chart. Fixed rate is required for swap value and fixed leg (input_required otherwise)."
+  },
+  {
+    "code": "SWQ",
+    "name": "Swap Quote",
+    "category": "misc",
+    "description": "Read-only Solana swap quote preview: indicative output, minimum received at slippage, reported price impact and route legs. Never signs or submits."
   },
   {
     "code": "TAUC",
@@ -1038,6 +1050,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "name": "World Interest Rate Probability",
     "category": "macro",
     "description": ""
+  },
+  {
+    "code": "WLT",
+    "name": "Wallet",
+    "category": "misc",
+    "description": "Read-only public-address wallet: holdings with USD value and share, and classified SWAP, SEND, RECEIVE or OTHER activity. No key, no signing."
   },
   {
     "code": "YAS",
