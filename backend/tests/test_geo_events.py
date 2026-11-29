@@ -141,7 +141,9 @@ def test_country_hotspots_ranks_counts_and_builds_daily_sparkline():
     assert spots[0]["count"] == 3
     assert spots[0]["undated"] == 1
     assert spots[0]["bucket"] == "day"
-    assert len(spots[0]["sparkline"]) == 7
+    # 7d spans 8 UTC days when the window start falls on an earlier day than now: the first
+    # (partial) day is kept so events in it are plotted, not dropped from the sparkline.
+    assert len(spots[0]["sparkline"]) == 8
     # 1h and 30h old rows are inside 7d; the undated row is not in the sparkline.
     assert sum(p["count"] for p in spots[0]["sparkline"]) == 2
     assert spots[1]["iso2"] == "UA"
@@ -150,8 +152,29 @@ def test_country_hotspots_ranks_counts_and_builds_daily_sparkline():
 def test_country_hotspots_hourly_sparkline_for_24h():
     spots = ge.country_hotspots([_row("a", ["TR"], 1)], now=NOW, window="24h")
     assert spots[0]["bucket"] == "hour"
-    assert len(spots[0]["sparkline"]) == 24
+    # 24 hours back from 12:00 touches 25 hourly buckets (the window start hour is kept).
+    assert len(spots[0]["sparkline"]) == 25
     assert sum(p["count"] for p in spots[0]["sparkline"]) == 1
+
+
+def test_country_hotspots_sparkline_keeps_the_first_partial_bucket():
+    # 6.5 days back is inside the 7d window, in the window's first UTC day (Nov 13).
+    spots = ge.country_hotspots([_row("early", ["TR"], 6.5 * 24)], now=NOW, window="7d")
+    assert spots[0]["count"] == 1
+    assert sum(p["count"] for p in spots[0]["sparkline"]) == 1
+    assert spots[0]["sparkline"][0]["t"] == "2026-11-13"
+
+
+def test_country_hotspots_hourly_sparkline_keeps_the_window_start_hour():
+    # 23h30m back is inside 24h, in the hour bucket 12:00 of the previous day's window start.
+    spots = ge.country_hotspots([_row("edge", ["TR"], 23.5)], now=NOW, window="24h")
+    assert sum(p["count"] for p in spots[0]["sparkline"]) == 1
+    assert spots[0]["sparkline"][0]["t"] == "2026-11-19T12:00Z"
+
+
+def test_country_counts_covers_every_tagged_country_not_only_the_ranking():
+    rows = [_row("a", ["TR", "UA"], 1), _row("b", ["TR"], 2), _row("c", [], 3)]
+    assert ge.country_counts(rows) == {"TR": 2, "UA": 1}
 
 
 def test_summarize_geocoded_share_is_none_without_events():

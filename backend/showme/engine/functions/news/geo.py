@@ -127,9 +127,12 @@ class GEOFunction(BaseFunction):
         payload = await geo_feeds.fetch_gdelt_points(query, timespan, client=self._client())
         return ge.parse_geo_points(payload)
 
-    async def _acled_rows(self, start: datetime, now: datetime) -> list[dict[str, Any]]:
+    async def _acled_rows(self, start: datetime, now: datetime) -> tuple[list[dict[str, Any]], bool]:
         payload = await geo_feeds.fetch_acled(start, now, client=self._client())
-        return ge.parse_acled(payload)
+        raw = payload.get("data")
+        # ACLED answers at most ACLED_LIMIT rows per request and has no paging here.
+        truncated = isinstance(raw, list) and len(raw) >= geo_feeds.ACLED_LIMIT
+        return ge.parse_acled(payload), truncated
 
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
         now = _utc_now()
@@ -144,6 +147,12 @@ class GEOFunction(BaseFunction):
             return self._input_error(instrument, f"window must be one of 24h, 7d, 30d (got {window!r})")
         if category not in ge.CATEGORIES:
             return self._input_error(instrument, f"category must be one of {', '.join(ge.CATEGORIES)}")
+        # An unknown country must not silently widen the result to every country.
+        if country and not ge.resolve_iso(country):
+            return self._input_error(
+                instrument,
+                f"country not recognised: {country!r}. Use an ISO2 code or an English country name.",
+            )
 
         start = ge.window_start(window, now)
         timespan = ge.WINDOWS[window]["gdelt_timespan"]
@@ -166,6 +175,7 @@ class GEOFunction(BaseFunction):
         sources: list[dict[str, Any]] = []
         warnings: list[str] = []
         chunks: dict[str, list[dict[str, Any]]] = {}
+        acled_truncated = False
         for name, outcome in zip(tasks, results, strict=True):
             if isinstance(outcome, BaseException):
                 reason = str(outcome) if isinstance(outcome, geo_feeds.GeoFeedError) else f"{type(outcome).__name__}: {str(outcome)[:160]}"
@@ -173,8 +183,11 @@ class GEOFunction(BaseFunction):
                 warnings.append(f"{name} unavailable: {reason}")
                 chunks[name] = []
             else:
-                chunks[name] = list(outcome)
-                sources.append({"id": name, "status": "ok", "count": len(outcome), "reason": None})
+                rows = outcome
+                if name == "acled":
+                    rows, acled_truncated = outcome
+                chunks[name] = list(rows)
+                sources.append({"id": name, "status": "ok", "count": len(chunks[name]), "reason": None})
 
         if not want_geo:
             sources.append({"id": "gdelt_geo", "status": "skipped", "count": None,
@@ -188,8 +201,10 @@ class GEOFunction(BaseFunction):
 
         # The keyword and the category are part of each upstream query; the rows are not
         # re-filtered on headline text, so a body-only match is not dropped.
+        # ACLED is not queried by keyword, so its rows are matched on the keyword here.
+        acled_rows = ge.filter_events(chunks.get("acled", []), keyword=keyword)
         events = ge.filter_events(
-            chunks.get("gdelt_doc", []) + chunks.get("acled", []),
+            chunks.get("gdelt_doc", []) + acled_rows,
             category=category, country=country, city=city, window_from=start,
         )
         events.sort(key=lambda r: str(r.get("when_utc") or ""), reverse=True)
@@ -213,6 +228,11 @@ class GEOFunction(BaseFunction):
         notes: list[str] = []
         if doc_failed and any_ok:
             notes.append("Headline source unavailable; the map shows only the remaining sources.")
+        if acled_truncated:
+            notes.append(
+                f"ACLED returned the maximum of {geo_feeds.ACLED_LIMIT} rows for this window; "
+                "some coded events may be missing."
+            )
 
         return FunctionResult(
             code=self.code,
@@ -232,6 +252,7 @@ class GEOFunction(BaseFunction):
                 "events_total": len(events),
                 "locations": [_location_public(r) for r in locations[:limit]],
                 "hotspots": hotspots,
+                "country_counts": ge.country_counts(events),
                 "sources": sources,
                 "acled": acled,
                 "notes": notes,

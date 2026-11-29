@@ -256,14 +256,22 @@ def filter_events(
 
 
 def _bucket_keys(now: datetime, window: str) -> list[str]:
-    spec = WINDOWS[window]
+    """Every bucket from the one holding the window start to the one holding now (inclusive).
+
+    The window start is inside its bucket, so the first bucket must be kept; otherwise events
+    in the first partial bucket would be counted in the total but missing from the sparkline.
+    """
+    bucket = WINDOWS[window]["bucket"]
+    start = window_start(window, now).astimezone(timezone.utc)
     utc_now = now.astimezone(timezone.utc)
-    if spec["bucket"] == "hour":
-        base = utc_now.replace(minute=0, second=0, microsecond=0)
-        return [(base - timedelta(hours=h)).strftime("%Y-%m-%dT%H:00Z") for h in range(23, -1, -1)]
-    days = int(spec["delta"].total_seconds() // 86400)
-    base_day = utc_now.date()
-    return [(base_day - timedelta(days=d)).strftime("%Y-%m-%d") for d in range(days - 1, -1, -1)]
+    if bucket == "hour":
+        first = start.replace(minute=0, second=0, microsecond=0)
+        last = utc_now.replace(minute=0, second=0, microsecond=0)
+        steps = int((last - first).total_seconds() // 3600)
+        return [(first + timedelta(hours=h)).strftime("%Y-%m-%dT%H:00Z") for h in range(steps + 1)]
+    first_day = start.date()
+    steps = (utc_now.date() - first_day).days
+    return [(first_day + timedelta(days=d)).strftime("%Y-%m-%d") for d in range(steps + 1)]
 
 
 def _bucket_key(when: datetime, bucket: str) -> str:
@@ -316,6 +324,15 @@ def country_hotspots(
     return out
 
 
+def country_counts(rows: Iterable[dict[str, Any]]) -> dict[str, int]:
+    """Event count for every country tagged in the rows (not just the top of the ranking)."""
+    counts: Counter[str] = Counter()
+    for row in rows:
+        for code in row.get("countries") or []:
+            counts[code] += 1
+    return dict(counts)
+
+
 def summarize(events: list[dict[str, Any]], locations: list[dict[str, Any]]) -> dict[str, Any]:
     """KPI figures derived from the rows that are shown. ``geocoded_share`` is None with no events."""
     total = len(events)
@@ -342,6 +359,7 @@ __all__ = [
     "DEFAULT_WINDOW",
     "WINDOWS",
     "category_for_row",
+    "country_counts",
     "country_hotspots",
     "filter_events",
     "geo_query",

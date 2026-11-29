@@ -214,3 +214,64 @@ def test_geo_parse_points_drops_invalid_coordinates_in_function():
     res = _run(_fn({**DOC_OK, **GEO_OK}), window="7d")
     assert len(res.data["locations"]) == 1
     assert res.data["locations"][0]["lon"] == 32.85
+
+
+def _acled_event(event_id: str, notes: str, lat: str = "37.0", lon: str = "38.0") -> dict:
+    return {
+        "event_id_cnty": event_id,
+        "event_type": "Battles",
+        "latitude": lat,
+        "longitude": lon,
+        "country": "Turkey",
+        "event_date": (datetime.now(timezone.utc) - timedelta(hours=2)).date().isoformat(),
+        "fatalities": "0",
+        "notes": notes,
+    }
+
+
+def test_geo_unknown_country_is_an_input_error_not_an_unfiltered_map():
+    res = _run(_fn({**DOC_OK, **GEO_OK}), window="7d", country="Narnia")
+    assert res.data["status"] == "input_error"
+    assert "Narnia" in res.data["reason"]
+    assert res.data["events"] == [] and res.data["locations"] == []
+
+
+def test_geo_country_name_resolves_and_is_reported():
+    res = _run(_fn({**DOC_OK, **GEO_OK}), window="7d", country="Turkey")
+    assert res.data["status"] == "ok"
+    assert res.data["filters"]["country"] == "Turkey"
+
+
+def test_geo_keyword_is_applied_to_acled_rows_that_the_query_never_matches(monkeypatch):
+    monkeypatch.setenv("SHOWME_ACLED_KEY", "k")
+    monkeypatch.setenv("SHOWME_ACLED_EMAIL", "analyst@example.org")
+    acled = {"data": [_acled_event("T1", "Clash near Ankara market"), _acled_event("U1", "Shelling in Kharkiv", "49.9", "36.2")]}
+    routes = {**DOC_OK, **GEO_OK, "api.acleddata.com/acled/read": httpx.Response(200, json=acled)}
+    res = _run(_fn(routes), window="7d", keyword="Ankara")
+    acled_rows = [e for e in res.data["events"] if e["source"] == "acled"]
+    assert [e["id"] for e in acled_rows] == ["acled:T1"]
+
+
+def test_geo_acled_at_the_row_cap_is_disclosed_as_possibly_incomplete(monkeypatch):
+    monkeypatch.setenv("SHOWME_ACLED_KEY", "k")
+    monkeypatch.setenv("SHOWME_ACLED_EMAIL", "analyst@example.org")
+    rows = [_acled_event(f"E{i}", "event") for i in range(geo_feeds.ACLED_LIMIT)]
+    routes = {**DOC_OK, **GEO_OK, "api.acleddata.com/acled/read": httpx.Response(200, json={"data": rows})}
+    res = _run(_fn(routes), window="7d")
+    assert any("maximum" in n and str(geo_feeds.ACLED_LIMIT) in n for n in res.data["notes"])
+
+
+def test_geo_acled_below_the_cap_has_no_truncation_note(monkeypatch):
+    monkeypatch.setenv("SHOWME_ACLED_KEY", "k")
+    monkeypatch.setenv("SHOWME_ACLED_EMAIL", "analyst@example.org")
+    routes = {**DOC_OK, **GEO_OK, "api.acleddata.com/acled/read": httpx.Response(200, json={"data": [_acled_event("T1", "x")]})}
+    res = _run(_fn(routes), window="7d")
+    assert not any("maximum" in n for n in res.data["notes"])
+
+
+def test_geo_payload_carries_country_counts_beyond_the_hotspot_ranking():
+    res = _run(_fn({**DOC_OK, **GEO_OK}), window="7d")
+    counts = res.data["country_counts"]
+    assert isinstance(counts, dict)
+    assert all(isinstance(v, int) and v > 0 for v in counts.values())
+    assert sum(counts.values()) == sum(h["count"] for h in res.data["hotspots"])

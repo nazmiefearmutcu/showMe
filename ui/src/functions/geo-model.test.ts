@@ -3,6 +3,7 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  safeHttpUrl,
   DEFAULT_FILTERS,
   buildCentroids,
   buildMapMarkers,
@@ -264,5 +265,25 @@ describe("rankHotspots and countryOptions", () => {
     const names = options.map((o) => o.name);
     expect(names).toEqual([...names].sort((a, b) => a.localeCompare(b)));
     expect(new Set(options.map((o) => o.iso2)).size).toBe(options.length);
+  });
+});
+
+describe("countryValues with payload counts", () => {
+  it("uses the full per-country counts when the payload carries them", () => {
+    expect(countryValues([], { tr: 4, FR: 1, XX: 0 })).toEqual({ TR: 4, FR: 1 });
+  });
+});
+
+describe("safeHttpUrl", () => {
+  it("keeps plain http and https links", () => {
+    expect(safeHttpUrl(" https://news.example/a ")).toBe("https://news.example/a");
+    expect(safeHttpUrl("http://news.example/b")).toBe("http://news.example/b");
+  });
+  it("drops script, data and malformed links and empty values", () => {
+    expect(safeHttpUrl("javascript:alert(1)")).toBeNull();
+    expect(safeHttpUrl("data:text/html,hi")).toBeNull();
+    expect(safeHttpUrl("not a url")).toBeNull();
+    expect(safeHttpUrl("")).toBeNull();
+    expect(safeHttpUrl(null)).toBeNull();
   });
 });

@@ -121,6 +121,7 @@ export interface GeoPayload {
   events_total?: number;
   locations?: GeoLocation[];
   hotspots?: GeoHotspot[];
+  country_counts?: Record<string, number>;
   sources?: GeoSourceState[];
   acled?: { status?: string; reason?: string | null } | null;
   notes?: string[];
@@ -202,13 +203,41 @@ export function buildCentroids(iso2s: readonly string[]): Map<string, LonLat> {
   return out;
 }
 
-/** Country shading values: only countries with a real count. */
-export function countryValues(hotspots: readonly GeoHotspot[]): Record<string, number> {
+/**
+ * Country shading values: only countries with a real count. The full per-country counts
+ * from the payload shade every tagged country; the hotspot ranking (top N) is the fallback
+ * for a payload that does not carry them.
+ */
+export function countryValues(
+  hotspots: readonly GeoHotspot[],
+  countryCounts?: Readonly<Record<string, number>> | null,
+): Record<string, number> {
   const out: Record<string, number> = {};
+  if (countryCounts) {
+    for (const [iso, count] of Object.entries(countryCounts)) {
+      if (iso && Number.isFinite(count) && count > 0) out[iso.toUpperCase()] = count;
+    }
+    return out;
+  }
   for (const h of hotspots) {
     if (h.iso2 && Number.isFinite(h.count)) out[h.iso2.toUpperCase()] = h.count;
   }
   return out;
+}
+
+/**
+ * A source link is rendered only when it is a plain http(s) URL. Feed-supplied values such as
+ * javascript: or data: links never reach an href.
+ */
+export function safeHttpUrl(url: string | null | undefined): string | null {
+  const text = String(url ?? "").trim();
+  if (!text) return null;
+  try {
+    const parsed = new URL(text);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : null;
+  } catch {
+    return null;
+  }
 }
 
 /**

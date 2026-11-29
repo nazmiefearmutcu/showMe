@@ -5,8 +5,9 @@
  * drives one branch deterministically (the canvas kit is not available in jsdom).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { GEOPane } from "./GEO";
+import { GEO_AUTO_REFRESH_MS } from "./geo-model";
 import { downloadCsv } from "@/viz";
 
 interface MockState {
@@ -18,6 +19,7 @@ interface MockState {
 }
 
 const mock: MockState = { state: "idle", data: undefined, error: null };
+const refetchSpy = vi.hoisted(() => vi.fn());
 let lastArgs: {
   code: string;
   params?: Record<string, unknown>;
@@ -35,7 +37,7 @@ vi.mock("@/lib/useFunction", () => ({
       state: mock.state,
       data: mock.data,
       error: mock.error ?? undefined,
-      refetch: vi.fn(),
+      refetch: refetchSpy,
     };
   },
 }));
@@ -170,6 +172,7 @@ beforeEach(() => {
   lastArgs = null;
   localStorage.clear();
   vi.mocked(downloadCsv).mockClear();
+  refetchSpy.mockClear();
   setMock({
     state: "ok",
     data: {
@@ -327,11 +330,12 @@ describe("GEOPane filters and refresh", () => {
     expect(localStorage.getItem("showme.geo.window")).toBe("30d");
   });
 
-  it("refreshes every 5 minutes only when auto-refresh is opted in", () => {
+  it("persists the auto-refresh opt-in and keeps the hook timer off", () => {
     render(<GEOPane code="GEO" />);
     expect(lastArgs?.autoRefreshMs).toBe(false);
     fireEvent.click(screen.getByRole("checkbox", { name: "Auto-refresh every 5 min" }));
-    expect(lastArgs?.autoRefreshMs).toBe(5 * 60 * 1000);
+    // The hook never gets a timer for GEO (the shared live policy has no entry); the pane runs its own 5-minute timer.
+    expect(lastArgs?.autoRefreshMs).toBe(false);
     expect(localStorage.getItem("showme.geo.autorefresh")).toBe("on");
   });
 
@@ -349,5 +353,62 @@ describe("GEOPane filters and refresh", () => {
   it("feeds the map the country shading from the hotspot counts only", () => {
     render(<GEOPane code="GEO" />);
     expect(screen.getByTestId("geo-map-stub").getAttribute("data-shaded")).toBe("TR,UA");
+  });
+});
+
+describe("GEOPane refresh, shading and links", () => {
+  it("refetches every 5 minutes only after auto-refresh is switched on", () => {
+    vi.useFakeTimers();
+    try {
+      render(<GEOPane code="GEO" />);
+      expect(lastArgs?.autoRefreshMs).toBe(false);
+      act(() => {
+        vi.advanceTimersByTime(GEO_AUTO_REFRESH_MS * 2);
+      });
+      expect(refetchSpy).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("checkbox"));
+      act(() => {
+        vi.advanceTimersByTime(GEO_AUTO_REFRESH_MS);
+      });
+      expect(refetchSpy).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByRole("checkbox"));
+      act(() => {
+        vi.advanceTimersByTime(GEO_AUTO_REFRESH_MS * 3);
+      });
+      expect(refetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shades every tagged country from the payload counts, not only the top of the ranking", () => {
+    setMock({
+      state: "ok",
+      data: {
+        data: { ...payloadOk, hotspots: [], country_counts: { TR: 3, FR: 9 } },
+        warnings: [],
+        sources: ["gdelt_doc"],
+        fetched_at: "2026-11-20T10:05:00+00:00",
+      },
+    });
+    render(<GEOPane code="GEO" />);
+    const map = screen.getByTestId("geo-map-stub");
+    expect(map.getAttribute("data-shaded")).toBe("TR,FR");
+  });
+
+  it("never puts a non-http link from the feed into an href", () => {
+    const base = payloadOk.events[0];
+    setMock({
+      state: "ok",
+      data: {
+        data: { ...payloadOk, events: [{ ...base, url: "javascript:alert(1)" }] },
+        warnings: [],
+        sources: ["gdelt_doc"],
+        fetched_at: "2026-11-20T10:05:00+00:00",
+      },
+    });
+    render(<GEOPane code="GEO" />);
+    const links = screen.queryAllByRole("link");
+    expect(links.some((a) => (a.getAttribute("href") ?? "").startsWith("javascript:"))).toBe(false);
   });
 });

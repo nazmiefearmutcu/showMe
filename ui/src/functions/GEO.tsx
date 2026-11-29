@@ -17,7 +17,7 @@
  * Honesty: every panel names its source and as-of; a missing key or a failed
  * upstream is named in the Sources tab and in the notice line; nothing is sampled.
  */
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   DataGrid,
   type DataGridColumn,
@@ -57,6 +57,7 @@ import {
   parseMarkerId,
   precisionLabel,
   rankHotspots,
+  safeHttpUrl,
   sourceLabel,
   sourceNotice,
   type GeoCategory,
@@ -102,11 +103,23 @@ export function GEOPane({ code }: FunctionPaneProps) {
   });
   const autoOn = autoValue === "on";
 
+  // The shared live policy has no timer for GEO, so the opt-in refresh is driven here. The
+  // map stays mounted across refreshes, so the camera position is kept.
   const { state, data, error, refetch } = useFunction<GeoPayload>({
     code,
     params: { ...filters },
-    autoRefreshMs: autoOn ? GEO_AUTO_REFRESH_MS : false,
+    autoRefreshMs: false,
   });
+  // The timer reads refetch through a ref so a new callback identity never restarts it.
+  const refetchRef = useRef(refetch);
+  useEffect(() => {
+    refetchRef.current = refetch;
+  }, [refetch]);
+  useEffect(() => {
+    if (!autoOn) return undefined;
+    const timer = window.setInterval(() => refetchRef.current(), GEO_AUTO_REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [autoOn]);
 
   const payload = data?.data;
   const status = payload?.status ?? null;
@@ -120,7 +133,10 @@ export function GEOPane({ code }: FunctionPaneProps) {
   const kpis = payload?.kpis ?? null;
 
   const centroids = useMemo(() => buildCentroids(hotspots.map((h) => h.iso2)), [hotspots]);
-  const values = useMemo(() => countryValues(hotspots), [hotspots]);
+  const values = useMemo(
+    () => countryValues(hotspots, payload?.country_counts),
+    [hotspots, payload],
+  );
   const markers = useMemo(
     () => buildMapMarkers(events, locations, hotspots, centroids),
     [events, locations, hotspots, centroids],
@@ -245,14 +261,16 @@ export function GEOPane({ code }: FunctionPaneProps) {
       header: "Source",
       sortable: true,
       sortValue: (r) => r.source ?? "",
-      render: (r) =>
-        r.url ? (
-          <a href={r.url} target="_blank" rel="noreferrer noopener">
+      render: (r) => {
+        const href = safeHttpUrl(r.url);
+        return href ? (
+          <a href={href} target="_blank" rel="noreferrer noopener">
             {r.publisher || r.source || "link"}
           </a>
         ) : (
           r.publisher || r.source || "—"
-        ),
+        );
+      },
     },
   ];
 
@@ -310,8 +328,8 @@ export function GEOPane({ code }: FunctionPaneProps) {
         {formatWhen(selectedEvent.when_utc)} · {precisionLabel(selectedEvent.precision)}
       </span>
       {selectedEvent.summary ? <p>{selectedEvent.summary}</p> : null}
-      {selectedEvent.url ? (
-        <a href={selectedEvent.url} target="_blank" rel="noreferrer noopener">
+      {safeHttpUrl(selectedEvent.url) ? (
+        <a href={safeHttpUrl(selectedEvent.url) ?? undefined} target="_blank" rel="noreferrer noopener">
           Open source
         </a>
       ) : null}
@@ -325,8 +343,8 @@ export function GEOPane({ code }: FunctionPaneProps) {
           : `${selectedLocation.count} documents`}{" "}
         · GDELT GEO feed coordinates
       </span>
-      {selectedLocation.url ? (
-        <a href={selectedLocation.url} target="_blank" rel="noreferrer noopener">
+      {safeHttpUrl(selectedLocation.url) ? (
+        <a href={safeHttpUrl(selectedLocation.url) ?? undefined} target="_blank" rel="noreferrer noopener">
           Open source
         </a>
       ) : null}
