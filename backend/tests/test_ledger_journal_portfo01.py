@@ -520,7 +520,8 @@ def test_route_delete_dividend_refuses_provider_rows(client) -> None:
     assert client.delete(f"/api/ledger/dividends/{manual_id}").status_code == 200
     con = _con()
     L.cache_provider_dividends(con, "PTEST", [{"date": "2025-02-10", "amount": 0.2}], 1)
-    provider_id = client.get("/api/ledger/dividends").json()["rows"][0]["id"]
+    # The default list is the manual rows the pane edits; provider rows need an explicit source.
+    provider_id = client.get("/api/ledger/dividends?source=yfinance").json()["rows"][0]["id"]
     assert client.delete(f"/api/ledger/dividends/{provider_id}").status_code == 409
 
 

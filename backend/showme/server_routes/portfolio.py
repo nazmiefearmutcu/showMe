@@ -72,6 +72,22 @@ def _ledger_step(fn: Any) -> Any:
         raise HTTPException(status_code=exc.status, detail=exc.message) from exc
 
 
+def _paper_sale(con: Any, position: Any, exit_price: float, reason: str, *, dry_run: bool) -> dict[str, Any]:
+    """Sell exactly the paper quantity of ``position`` in the journal (FIFO over its account).
+
+    Journal units beyond the paper quantity (bought in TXNS or LOTS) stay open: a paper
+    close must not liquidate lots the paper book never held.
+    """
+    from showme.engine.services import ledger as L
+    from showme.engine.services import paper_ledger
+
+    return L.record_sell(
+        con, symbol=position.instrument.symbol.upper(), quantity=float(position.quantity),
+        price=exit_price, ts=int(time.time()), method="FIFO", account=position.account or "main",
+        kind="close", notes=reason, source=paper_ledger.PAPER_SOURCE, dry_run=dry_run,
+    )
+
+
 def _record_buy(con: Any, symbol: str, quantity: float, avg_cost: float, ts: int,
                 account: str, notes: str, *, dry_run: bool) -> dict[str, Any]:
     from showme.engine.services import ledger as L
@@ -182,7 +198,10 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                     lambda: _record_buy(con, symbol, quantity, avg_cost, booked_ts, account, notes, dry_run=False)
                 )
             except HTTPException:
-                portfolio.remove_position(symbol)
+                # Remove exactly the object this request added; a same-symbol position that
+                # was already in the book stays.
+                portfolio.positions = [p for p in portfolio.positions if p is not position]
+                portfolio.save()
                 raise
         finally:
             con.close()
@@ -257,21 +276,14 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                     }
                 else:
                     try:
-                        impact = L.record_close(
-                            con, symbol=position.instrument.symbol.upper(), price=preview["exit_price"],
-                            ts=int(time.time()), account=position.account or "main",
-                            notes=reason, source=paper_ledger.PAPER_SOURCE, dry_run=True,
-                        )
+                        impact = _paper_sale(con, position, preview["exit_price"], reason, dry_run=True)
                         ledger_info = {"status": "ready", "impact": impact.get("impact")}
                     except L.LedgerError as exc:
                         ledger_info = {"status": "blocked", "reason": exc.message}
             else:
                 imported = _ledger_step(lambda: paper_ledger.import_gap(con, position))
-                booked = _ledger_step(lambda: L.record_close(
-                    con, symbol=position.instrument.symbol.upper(), price=preview["exit_price"],
-                    ts=int(time.time()), account=position.account or "main",
-                    notes=reason, source=paper_ledger.PAPER_SOURCE, dry_run=False,
-                ))
+                booked = _ledger_step(lambda: _paper_sale(
+                    con, position, preview["exit_price"], reason, dry_run=False))
                 ledger_info = {
                     "status": "booked",
                     "imported_quantity": imported["quantity"] if imported else 0.0,

@@ -7,6 +7,7 @@ import {
   emptyTicket,
   ledgerCsvRows,
   LEDGER_CSV_HEADER,
+  methodsFor,
   ticketBody,
   ticketFromEntry,
   validateTicket,
@@ -120,7 +121,8 @@ describe("TXNS ledger ticket validation", () => {
     const form = { ...ticketFromEntry(entry), price: "105" };
     expect(editBody(form)).toEqual({ date: "2024-01-15", notes: "old", account: "main", quantity: 10, price: 105 });
     const splitEntry = { ...entry, id: 8, kind: "split" as const, ratio: 2, quantity: null, price: null };
-    expect(editBody(ticketFromEntry(splitEntry))).toEqual({ date: "2024-01-15", notes: "old", account: "main", ratio: 2 });
+    // A split has no account in the journal, so the PUT must not send one (the backend refuses it).
+    expect(editBody(ticketFromEntry(splitEntry))).toEqual({ date: "2024-01-15", notes: "old", ratio: 2 });
   });
 
   it("describes a previewed impact in plain lines", () => {
@@ -202,5 +204,23 @@ describe("TXNS ledger ticket validation", () => {
     const body = editBody({ ...ticketFromEntry(sale), price: "125" });
     expect(body).toEqual({ date: "2025-03-03", notes: "old", quantity: 4, price: 125 });
     expect("account" in body).toBe(false);
+  });
+});
+
+describe("TXNS ledger close and split tickets (review fixes)", () => {
+  const TODAY_ = "2025-06-01";
+
+  it("a close offers no SPECIFIC method and a close with SPECIFIC is refused, not silently FIFO", () => {
+    expect(methodsFor("close")).not.toContain("SPECIFIC");
+    expect(methodsFor("sell")).toContain("SPECIFIC");
+    const form = { ...emptyTicket("close", TODAY_), symbol: "AAPL", price: "130", date: "2025-03-03", method: "SPECIFIC" };
+    expect(validateTicket(form, TODAY_).method).toMatch(/cannot use SPECIFIC/);
+    expect(validateTicket({ ...form, method: "HIFO" }, TODAY_)).toEqual({});
+    expect(ticketBody({ ...form, method: "HIFO" })).toMatchObject({ kind: "close", method: "HIFO" });
+  });
+
+  it("a split edit sends only the ratio, date and notes the journal lets a split change", () => {
+    const form = { ...emptyTicket("split", TODAY_), symbol: "NVDA", ratio: "10", date: "2024-06-10", account: "other", notes: "n" };
+    expect(editBody(form)).toEqual({ date: "2024-06-10", notes: "n", ratio: 10 });
   });
 });

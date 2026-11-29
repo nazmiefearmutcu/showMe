@@ -54,13 +54,13 @@ import { formatMissing } from "@/lib/format";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import {
   LEDGER_CSV_HEADER,
-  LEDGER_METHODS,
   TICKET_KINDS,
   collapseSaleGroups,
   describeImpact,
   editBody,
   emptyTicket,
   ledgerCsvRows,
+  methodsFor,
   ticketBody,
   ticketFromEntry,
   todayUtc,
@@ -142,7 +142,8 @@ export function TXNSLedger() {
 
   const changeKind = (kind: LedgerKind) => {
     if (editingId != null) return;
-    update({ kind });
+    // A SPECIFIC lot choice does not exist for a close; fall back to FIFO when switching.
+    update(kind === "close" && form.method === "SPECIFIC" ? { kind, method: "FIFO" } : { kind });
   };
 
   const resetForm = () => {
@@ -506,7 +507,7 @@ export function TXNSLedger() {
                 value={form.method}
                 onChange={(e) => update({ method: e.target.value })}
               >
-                {LEDGER_METHODS.map((m) => (
+                {methodsFor(form.kind).map((m) => (
                   <option key={m} value={m}>
                     {m}
                   </option>
@@ -522,7 +523,7 @@ export function TXNSLedger() {
               aria-invalid={errors.lot_ids ? true : undefined}
             />
           ) : null}
-          {!(isEditing && (form.kind === "sell" || form.kind === "close")) ? (
+          {!(isEditing && form.kind !== "buy") ? (
             <Field
               label="Account"
               value={form.account}

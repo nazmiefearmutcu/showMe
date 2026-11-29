@@ -112,7 +112,9 @@ def build_income(
                 if day is None or amount is None or day in manual_days:
                     continue
                 ts = L.parse_trade_date(day, name="ex_date", allow_future=True)
-                shares = L.held_at(state, sym, ts)
+                # Provider amounts are split-adjusted to the share basis of today, so the units
+                # held before the ex-date are restated by every later split of the symbol.
+                shares = L.held_at(state, sym, ts) * _later_split_factor(state, sym, ts)
                 source = "cached" if status == "cached" else "yfinance"
                 sym_events.append(_event(sym, day, amount, shares, source))
         sym_events = [e for e in sym_events if e["shares"] > _EPS]
@@ -168,7 +170,7 @@ def build_income(
         "ttm_from": ttm_start.isoformat(),
         "ttm_to": today.isoformat(),
         "basis": (
-            "Dividends per share x units held before each ex-date (replayed from the local ledger). "
+            "Dividends per share x units held before each ex-date (replayed from the local ledger, restated for later splits when the amount comes from the provider). "
             "Manual rows win over provider history on the same ex-date."
         ),
         "currency_note": "Amounts are summed as recorded in each instrument's trading currency; no FX conversion.",
@@ -190,6 +192,15 @@ def build_income(
         "reason": reason,
         "sources": ["local_tax_lot_ledger", "manual", "yfinance"],
     }
+
+
+def _later_split_factor(state: L.Replay, sym: str, ts: int) -> float:
+    """Product of the ratios of every split of ``sym`` strictly after ``ts`` (1.0 when none)."""
+    factor = 1.0
+    for split_sym, when, ratio in state.splits:
+        if split_sym == sym and when > ts:
+            factor *= ratio
+    return factor
 
 
 def _event(sym: str, day: str, amount: float, shares: float, source: str) -> dict[str, Any]:

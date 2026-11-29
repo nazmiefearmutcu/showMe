@@ -51,7 +51,7 @@ def gap_report(con: Any, positions: Iterable[Any]) -> list[dict[str, Any]]:
         missing = missing_quantity(con, position)
         if missing <= EPS:
             continue
-        have = float(position.quantity) - missing
+        have = ledger_open_quantity(con, _symbol(position), position.account or "main")
         out.append({
             "symbol": _symbol(position),
             "account": position.account or "main",

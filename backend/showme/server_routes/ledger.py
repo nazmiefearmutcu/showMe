@@ -396,16 +396,22 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                 "source": "paper_book_vs_local_tax_lot_ledger"}
 
     @router.get("/api/ledger/dividends")
-    def ledger_dividends() -> dict[str, Any]:
+    def ledger_dividends(source: str = "manual") -> dict[str, Any]:
+        """Dividend rows in the local table. ``manual`` (default) lists the user's rows only;
+        ``yfinance`` lists the cached provider history; ``all`` lists both."""
         from showme.engine.services import ledger as L
         from showme.engine.services import tax_lots
 
+        wanted = str(source or "manual").strip().lower()
+        if wanted not in ("manual", "yfinance", "all"):
+            raise HTTPException(status_code=400, detail="source must be manual, yfinance or all")
         con = tax_lots._db()
         try:
-            rows = L.list_dividends(con)
+            rows = L.list_dividends(con, source=None if wanted == "all" else wanted)
         finally:
             con.close()
-        return {"ok": True, "rows": rows, "total": len(rows), "source": "local_dividends_table"}
+        return {"ok": True, "rows": rows, "total": len(rows), "source": "local_dividends_table",
+                "filter": wanted}
 
     @router.post("/api/ledger/dividends")
     def ledger_record_dividend(payload: dict[str, Any] | None = None) -> dict[str, Any]:

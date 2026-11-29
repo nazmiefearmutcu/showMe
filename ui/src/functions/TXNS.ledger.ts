@@ -16,6 +16,11 @@ export const TICKET_KINDS: { id: LedgerKind; label: string }[] = [
 
 export const LEDGER_METHODS = ["FIFO", "LIFO", "HIFO", "LOFO", "SPECIFIC"] as const;
 
+/** Lot methods a ticket of this kind can use. A close sells every open lot, so it has no SPECIFIC choice. */
+export function methodsFor(kind: LedgerKind): readonly string[] {
+  return kind === "close" ? LEDGER_METHODS.filter((m) => m !== "SPECIFIC") : LEDGER_METHODS;
+}
+
 const SYMBOL_RE = /^[A-Z0-9.^=-]{1,24}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -86,6 +91,10 @@ export function validateTicket(
     const ids = lotIdList(form.lot_ids);
     if (ids.length === 0) errors.lot_ids = "SPECIFIC needs at least one lot id.";
   }
+  if (form.kind === "close" && form.method === "SPECIFIC") {
+    errors.method =
+      "A close sells every open lot of the symbol, so it cannot use SPECIFIC. Use a sell ticket to pick lots.";
+  }
   if (form.notes.trim().length > 280)
     errors.notes = "Notes must be 280 characters or fewer.";
   if (form.account.trim().length > 32)
@@ -118,15 +127,14 @@ export function ticketBody(form: LedgerTicketForm): Record<string, unknown> {
     body.method = form.method;
     body.lot_ids = form.method === "SPECIFIC" ? lotIdList(form.lot_ids) : undefined;
   }
-  if (form.kind === "close")
-    body.method = form.method === "SPECIFIC" ? "FIFO" : form.method;
+  if (form.kind === "close") body.method = form.method;
   return body;
 }
 
 /**
  * Body for PUT /api/ledger/transactions/{id}: only the editable fields of the row kind.
- * A sale's account is fixed when it is recorded (its lots belong to that account), so
- * sale edits do not send one.
+ * A sale's account is fixed when it is recorded (its lots belong to that account), and a
+ * split has none, so only buy edits send one. The backend refuses fields a kind does not own.
  */
 export function editBody(form: LedgerTicketForm): Record<string, unknown> {
   const full = ticketBody(form);
@@ -134,7 +142,7 @@ export function editBody(form: LedgerTicketForm): Record<string, unknown> {
     date: full.date,
     notes: full.notes,
   };
-  if (form.kind === "buy" || form.kind === "split") picked.account = full.account;
+  if (form.kind === "buy") picked.account = full.account;
   if (form.kind === "split") picked.ratio = full.ratio;
   else {
     if (full.quantity !== undefined) picked.quantity = full.quantity;

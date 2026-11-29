@@ -91,6 +91,8 @@ class Replay:
     realized: list[dict[str, Any]] = field(default_factory=list)
     by_key: dict[Any, dict[str, Any]] = field(default_factory=dict)
     events: dict[str, list[tuple[int, float]]] = field(default_factory=dict)
+    # (symbol, ts, ratio) for every split applied, in replay order.
+    splits: list[tuple[str, int, float]] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------- schema
@@ -263,6 +265,7 @@ def replay(rows: Iterable[dict[str, Any]]) -> Replay:
             state.by_key[key] = entry
         elif mech == "SPLIT":
             ratio = float(row["ratio"])
+            state.splits.append((sym, ts, ratio))
             for lot in lots.values():
                 if lot["symbol"] == sym and lot["opened_at"] <= ts:
                     lot["quantity"] *= ratio
