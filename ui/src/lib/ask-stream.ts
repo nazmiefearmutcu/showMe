@@ -33,6 +33,39 @@ export interface AskTraceCall {
   params?: Record<string, unknown>;
   /** Data mode the function reported for this call; null or absent means not reported. */
   data_mode?: string | null;
+  /** "running" while a call has started and not completed; absent or any other status once it has. */
+  started_at?: string | null;
+}
+
+/** A call still running after this long is called out as slow in the activity trace. */
+export const SLOW_CALL_THRESHOLD_MS = 5000;
+
+/** True for a call that has started and not completed. */
+export function isRunningCall(call: AskTraceCall): boolean {
+  return call.status === "running";
+}
+
+/**
+ * Client-clock elapsed time for a running call, from its `started_at` stamp.
+ * Returns null when the stamp is missing or unparseable: an unknown elapsed time is never zero.
+ */
+export function runningElapsedMs(call: AskTraceCall, nowMs: number): number | null {
+  if (!isRunningCall(call) || typeof call.started_at !== "string") return null;
+  const started = Date.parse(call.started_at);
+  if (!Number.isFinite(started)) return null;
+  return Math.max(0, nowMs - started);
+}
+
+/** Running calls that have been going for at least `thresholdMs` by the client clock. */
+export function slowRunningCalls(
+  calls: AskTraceCall[],
+  nowMs: number,
+  thresholdMs: number = SLOW_CALL_THRESHOLD_MS,
+): AskTraceCall[] {
+  return calls.filter((c) => {
+    const elapsed = runningElapsedMs(c, nowMs);
+    return elapsed !== null && elapsed >= thresholdMs;
+  });
 }
 
 export interface AskStreamTrace {
@@ -119,6 +152,19 @@ export function parseSseBuffer(buffer: string): { frames: AskStreamFrame[]; rest
   return { frames, rest };
 }
 
+/** Drops calls still marked running. Used once the work they belong to has ended. */
+export function withoutRunningCalls(calls: AskTraceCall[]): AskTraceCall[] {
+  return calls.some(isRunningCall) ? calls.filter((c) => !isRunningCall(c)) : calls;
+}
+
+/** Re-stamps a running call's start with the client clock at arrival. Other frames pass through unchanged. */
+export function stampRunningStart(frame: AskStreamFrame, arrivedAtIso: string): AskStreamFrame {
+  if (frame.event !== "function" || !isRecord(frame.data) || frame.data.status !== "running") {
+    return frame;
+  }
+  return { ...frame, data: { ...frame.data, started_at: arrivedAtIso } };
+}
+
 /** Pure reducer: folds one frame into the stream state. */
 export function reduceAskStream(
   state: AskStreamState,
@@ -128,11 +174,29 @@ export function reduceAskStream(
   switch (frame.event) {
     case "phase": {
       if (!isRecord(data) || typeof data.name !== "string") return state;
-      return { ...state, phase: data.name };
+      // A phase reported done means the work behind it has ended, so start rows it left
+      // running are settled: a leg with no completion frame must not show "running" forever.
+      const finished = data.status === "done";
+      return {
+        ...state,
+        phase: data.name,
+        calls: finished ? withoutRunningCalls(state.calls) : state.calls,
+      };
     }
     case "function": {
       if (!isRecord(data)) return state;
-      return { ...state, calls: [...state.calls, data as unknown as AskTraceCall] };
+      const call = data as unknown as AskTraceCall;
+      // A start event (status "running") and its completion share the call's n:
+      // the completion replaces the running row in place instead of adding a second one.
+      if (typeof call.n === "number") {
+        const at = state.calls.findIndex((c) => c.n === call.n);
+        if (at >= 0) {
+          const calls = state.calls.slice();
+          calls[at] = call;
+          return { ...state, calls };
+        }
+      }
+      return { ...state, calls: [...state.calls, call] };
     }
     case "delta": {
       if (!isRecord(data) || typeof data.text !== "string") return state;
@@ -143,11 +207,16 @@ export function reduceAskStream(
     case "error": {
       const message =
         isRecord(data) && typeof data.message === "string" ? data.message : "Ask failed";
-      return { ...state, error: message };
+      return { ...state, error: message, calls: withoutRunningCalls(state.calls) };
     }
     case "done": {
       if (!isRecord(data) || typeof data.answer !== "string") return state;
-      return { ...state, done: data as unknown as AskStreamEnvelope, text: data.answer };
+      return {
+        ...state,
+        done: data as unknown as AskStreamEnvelope,
+        text: data.answer,
+        calls: withoutRunningCalls(state.calls),
+      };
     }
     default:
       return state;
@@ -203,7 +272,9 @@ export async function streamAsk(options: StreamAskOptions): Promise<AskStreamEnv
   let state: AskStreamState = EMPTY_ASK_STREAM_STATE;
 
   const consume = (frames: AskStreamFrame[]) => {
-    for (const frame of frames) {
+    for (const raw of frames) {
+      // The start clock is the client's arrival time, so the slow-call timer never depends on the server clock.
+      const frame = stampRunningStart(raw, new Date().toISOString());
       state = reduceAskStream(state, frame);
       options.onFrame?.(frame, state);
     }

@@ -17,7 +17,10 @@ import importlib
 import inspect
 import logging
 import time
+from collections.abc import Callable
+from contextvars import ContextVar, Token
 from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
 from typing import Any
 
 from .planner import Plan, plan_for
@@ -27,6 +30,37 @@ from .viz import pick_viz
 from ..llm import CostEntry, build_default_providers, plan_for_smart
 
 LOG = logging.getLogger("showme.agents.orchestrator")
+
+# Live activity sink for one ask. The streaming service sets it inside the task
+# that runs ``ask`` so fan-out legs can report a ``start`` event before they run
+# without changing ``ask``'s signature (tests and non-streaming callers pass none).
+_EVENT_SINK: ContextVar[Callable[[dict[str, Any]], None] | None] = ContextVar(
+    "showme_ask_event_sink", default=None
+)
+# Fan-out legs in their fixed order. A leg's start ``seq`` is its 1-based index here;
+# it is a label for the live start row only. A leg can yield several evidence rows, so
+# ``seq`` does NOT equal the evidence position: the stream settles start rows at phase end.
+FANOUT_LEGS = ("portfolio", "scan", "news")
+
+
+def set_event_sink(sink: Callable[[dict[str, Any]], None] | None) -> Token[Any]:
+    """Install ``sink`` for the current context; returns the token for reset."""
+    return _EVENT_SINK.set(sink)
+
+
+def emit_event(event: dict[str, Any]) -> None:
+    """Forward one live activity event to the installed sink, if any. Never raises."""
+    sink = _EVENT_SINK.get()
+    if sink is None:
+        return
+    try:
+        sink(event)
+    except Exception:  # noqa: BLE001 - observers are best effort
+        LOG.debug("ask event sink rejected an event", exc_info=True)
+
+
+def _utc_iso() -> str:
+    return datetime.now(tz=timezone.utc).isoformat()
 
 # History plumbing (G4 OPP wave): the pane may send the session's previous
 # Q/A turns for multi-turn context. The wire is capped and sanitized here so
@@ -192,6 +226,8 @@ async def ask(req: AskRequest, deps: Any, *, use_llm_planner: bool = True) -> As
         ))
     elif "search" in plan.agents:
         s_started = time.perf_counter()
+        emit_event({"kind": "start", "origin": "planner", "seq": 1, "code": None,
+                    "params": {}, "started_at": _utc_iso()})
         search_result = await run_search(plan, deps)
         phases.append(AskPhase(
             name="search",
@@ -291,6 +327,8 @@ async def _fanout(plan: Plan, deps: Any) -> dict[str, Any]:
     branch_warnings: list[str] = []
 
     async def _run_branch(name: str, p: Plan) -> None:
+        emit_event({"kind": "start", "origin": "planner", "seq": FANOUT_LEGS.index(name) + 1,
+                    "code": name.upper(), "params": {}, "started_at": _utc_iso()})
         try:
             res = await asyncio.wait_for(run_search(p, deps), timeout=8.0)
             branches[name] = res
@@ -309,8 +347,12 @@ async def _fanout(plan: Plan, deps: Any) -> dict[str, Any]:
         _run_branch("news", news_plan),
     )
     evidence: list[dict[str, Any]] = []
-    for branch_name, branch in branches.items():
-        for item in _branch_evidence(branch_name, branch):
+    # Legs are read in their fixed order (not completion order) so each leg's
+    # evidence position lines up with the ``seq`` of its live start event.
+    for branch_name in FANOUT_LEGS:
+        if branch_name not in branches:
+            continue
+        for item in _branch_evidence(branch_name, branches[branch_name]):
             evidence.append(item)
     return {
         "kind": "fanout",

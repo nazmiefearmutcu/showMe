@@ -39,6 +39,7 @@ import {
   parseCandidateText,
   runBestSymbolAgent,
   type AgentCandidateResult,
+  type AgentEvidenceModes,
   type AgentFunctionEvidence,
   type BestSymbolAgentResult,
 } from "@/lib/agent";
@@ -46,6 +47,7 @@ import { navigate } from "@/lib/router";
 import { AgentStudio } from "./agent-studio/AgentStudio";
 import { useWorkspace } from "@/lib/workspace";
 import { formatNumber } from "@/lib/format";
+import { LlmStatusPill } from "./ask-extras/LlmStatusPill";
 import type { FunctionPaneProps } from "./registry-types";
 
 const DEFAULT_CANDIDATES = [
@@ -169,6 +171,7 @@ export function AGENTPane(_props: FunctionPaneProps) {
               >
                 {state}
               </Pill>
+              <LlmStatusPill />
               <Pill tone="accent" variant="soft" withDot={false}>
                 {candidates.length} cand
               </Pill>
@@ -335,6 +338,9 @@ export function AGENTPane(_props: FunctionPaneProps) {
                   {` · ${resultIsLive ? "live execution" : "fast probe"}`}
                 </div>
               )}
+              {result && result.ranked.length > 0 ? (
+                <EvidenceModeSummary ranked={result.ranked} />
+              ) : null}
 
               {/* DI2: loading skeleton in the results area. */}
               {state === "loading" && (
@@ -442,7 +448,84 @@ function buildCandidateColumns(
     { key: "fail", header: "fail", width: "52px", numeric: true },
     { key: "fallback", header: "tpl", width: "52px", numeric: true },
     { key: "signal_functions", header: "signals", width: "72px", numeric: true },
+    // Evidence by data mode. "—" means the backend did not report that split (never zero).
+    {
+      key: "modes_live",
+      header: <span title={EVIDENCE_MODE_TITLE}>live</span>,
+      width: "52px",
+      numeric: true,
+      sortValue: (row) => row.modes?.live ?? null,
+      render: (row) => modeCountText(row.modes?.live),
+    },
+    {
+      key: "modes_cached",
+      header: <span title={EVIDENCE_MODE_TITLE}>cached</span>,
+      width: "62px",
+      numeric: true,
+      sortValue: (row) => row.modes?.cached ?? null,
+      render: (row) => modeCountText(row.modes?.cached),
+    },
+    {
+      key: "modes_failed",
+      header: <span title={EVIDENCE_MODE_TITLE}>failed</span>,
+      width: "56px",
+      numeric: true,
+      sortValue: (row) => row.modes?.failed ?? null,
+      render: (row) => modeCountText(row.modes?.failed),
+    },
   ];
+}
+
+const EVIDENCE_MODE_TITLE =
+  "Function rows by data mode. live and cached show — when the backend did not report the split; failed rows are calls that errored.";
+
+/** A count for the evidence columns: an em dash when the backend sent no value. */
+function modeCountText(value: number | null | undefined): string {
+  return typeof value === "number" && Number.isFinite(value) ? value.toLocaleString() : "—";
+}
+
+/** Run-wide evidence totals. A split is summed only when every candidate reported it. */
+function summarizeEvidenceModes(ranked: AgentCandidateResult[]): {
+  live: number | null;
+  cached: number | null;
+  failed: number;
+  synthetic: number;
+  cachedAsOf: string | null;
+} {
+  const withModes = ranked.flatMap((row) => (row.modes ? [row.modes] : []));
+  const sum = (pick: (m: AgentEvidenceModes) => number | null): number | null => {
+    if (withModes.length === 0 || withModes.length !== ranked.length) return null;
+    let total = 0;
+    for (const m of withModes) {
+      const v = pick(m);
+      if (v === null) return null;
+      total += v;
+    }
+    return total;
+  };
+  const stamps = withModes
+    .map((m) => m.cached_as_of)
+    .filter((s): s is string => typeof s === "string" && s.length > 0)
+    .sort();
+  return {
+    live: sum((m) => m.live),
+    cached: sum((m) => m.cached),
+    failed: withModes.reduce((total, m) => total + m.failed, 0),
+    synthetic: withModes.reduce((total, m) => total + m.synthetic, 0),
+    cachedAsOf: stamps[0] ?? null,
+  };
+}
+
+/** One line of run-wide evidence totals by data mode, under the ranking summary. */
+function EvidenceModeSummary({ ranked }: { ranked: AgentCandidateResult[] }) {
+  const totals = summarizeEvidenceModes(ranked);
+  return (
+    <div className="agent-summary" data-testid="agent-evidence-summary">
+      Evidence rows · live {modeCountText(totals.live)} · cached {modeCountText(totals.cached)}
+      {totals.cachedAsOf ? ` (as of ${totals.cachedAsOf})` : ""} · failed{" "}
+      {modeCountText(totals.failed)} · synthetic probe {modeCountText(totals.synthetic)}
+    </div>
+  );
 }
 
 const evidenceColumns: DataGridColumn<AgentFunctionEvidence>[] = [

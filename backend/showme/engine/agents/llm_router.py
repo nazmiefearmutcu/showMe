@@ -9,10 +9,11 @@ Keys come from the environment or the OS vault (``showme.secret_store``), the
 same lookup ``showme.llm`` uses. Prices come from ``showme.llm.PRICING`` via
 ``cost_for``, so both paths price a call the same way.
 
-Budget cap: env ``LLM_DAILY_BUDGET_USD`` when set, otherwise the daily cap saved
-in Preferences (``showme.llm.daily_cap_usd``). Logs every call to
-``runtime/llm_calls.jsonl``. This router keeps its own JSONL spend ledger; the
-planner's ledger (``llm_costs.json``) is separate.
+Budget cap and spend: both come from the one LLM cost ledger and cap in
+``showme.llm`` (``CostLedger`` / ``llm_costs.json`` and ``daily_cap_usd``), the
+same figures the Preferences pane shows. Each successful call is appended to that
+ledger. The legacy ``runtime/llm_calls.jsonl`` is read only, to count spend
+recorded before the merge, and is never written to again.
 """
 
 from __future__ import annotations
@@ -20,8 +21,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import math
-import os
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -41,19 +40,11 @@ ANTHROPIC_MODEL_IDS: dict[str, str] = {
 
 
 def _router_budget() -> float:
-    """Daily USD cap: env ``LLM_DAILY_BUDGET_USD`` wins, else the Preferences cap."""
-    raw = os.environ.get("LLM_DAILY_BUDGET_USD")
-    if raw is not None and raw.strip() != "":
-        try:
-            value = float(raw)
-        except ValueError:
-            value = float("nan")
-        # NaN or infinity would make every spend comparison false and disable the cap.
-        if math.isfinite(value) and value >= 0:
-            return value
+    """Daily USD cap: the same figure the planner and Preferences use (``showme.llm.daily_cap_usd``)."""
     from showme.llm import daily_cap_usd
 
     return daily_cap_usd()
+
 
 # HNT-16: module-singleton SDK clients. Every complete() call used to
 # construct a fresh AsyncAnthropic/AsyncOpenAI (a new httpx AsyncClient
@@ -114,7 +105,37 @@ async def aclose_clients() -> None:
 
 
 def _log_path():
+    """Legacy router log. Read during migration only; new spend goes to the shared ledger."""
     return runtime_path("llm_calls.jsonl")
+
+
+def _shared_ledger_today_spend() -> float | None:
+    """Today's USD in the shared ``llm_costs.json`` ledger (the planner's and the router's).
+
+    Returns None when the file exists but cannot be parsed: the caller fails closed.
+    ``CostLedger.load`` alone would treat such a file as empty and the next save would overwrite it.
+    """
+    from showme import llm
+
+    path = llm.default_ledger_path()
+    source = llm.ledger_read_source(path)  # legacy planner ledger until the first save moves it
+    if not source.exists():
+        return 0.0
+    try:
+        json.loads(source.read_text())
+    except Exception:  # noqa: BLE001 - corrupt or unreadable: fail closed
+        LOG.exception("shared LLM ledger %s unreadable", source)
+        return None
+    return llm.CostLedger.load(path).today_spend()
+
+
+def _with_shared_ledger(legacy_total: float, router: LLMRouter) -> float:
+    """Today's total: migration rows from the legacy log plus the shared ledger. Fails closed on a corrupt ledger."""
+    shared = _shared_ledger_today_spend()
+    if shared is None:
+        router._load_error = "shared_ledger_unreadable: llm_costs.json could not be parsed"
+        return router.daily_budget
+    return legacy_total + shared
 
 
 @dataclass
@@ -213,7 +234,7 @@ class LLMRouter:
         """
         self._load_error: str | None = None
         if not _log_path().exists():
-            return 0.0
+            return _with_shared_ledger(0.0, self)
         today = datetime.now(timezone.utc).date().isoformat()
         total = 0.0
         try:
@@ -247,7 +268,8 @@ class LLMRouter:
                     )
         if bad_lines:
             self._load_error = f"{bad_lines} unparseable ledger line(s)"
-        return total
+        # Today's spend recorded in the shared ledger counts too: one total for the cap.
+        return _with_shared_ledger(total, self)
 
     def pick_model(self, req: LLMRequest) -> str:
         """Cheapest-first heuristic."""
@@ -424,14 +446,24 @@ class LLMRouter:
         return text, r.usage.prompt_tokens, r.usage.completion_tokens
 
     def _log(self, req: LLMRequest, res: LLMResult) -> None:
-        _log_path().parent.mkdir(parents=True, exist_ok=True)
-        entry = {
-            "ts": datetime.now(timezone.utc).isoformat(),
-            "date": datetime.now(timezone.utc).date().isoformat(),
-            "role": req.role, "model": res.model,
-            "tokens_in": res.tokens_in, "tokens_out": res.tokens_out,
-            "cost_usd": res.cost_usd, "elapsed_ms": res.elapsed_ms,
-            "error": res.error,
-        }
-        with _log_path().open("a") as f:
-            f.write(json.dumps(entry) + "\n")
+        """Record a successful call in the shared cost ledger (the one the Preferences pane reads)."""
+        from showme import llm
+
+        if res.cost_usd <= 0 and res.tokens_in == 0 and res.tokens_out == 0:
+            return
+        provider = "anthropic" if res.model.startswith("claude") else "openai"
+        model_id = ANTHROPIC_MODEL_IDS.get(res.model, res.model) if provider == "anthropic" else res.model
+        try:
+            ledger = llm.CostLedger.load(llm.default_ledger_path())
+            ledger.append(llm.CostEntry(
+                ts=datetime.now(timezone.utc).isoformat(),
+                provider=provider,
+                model=model_id,
+                input_tokens=res.tokens_in,
+                output_tokens=res.tokens_out,
+                usd=res.cost_usd,
+                purpose=f"router:{req.role}",
+            ))
+            ledger.save()
+        except OSError as exc:  # the answer still stands; the spend is counted in memory this process
+            LOG.warning("shared LLM ledger not saved: %s", exc)

@@ -84,6 +84,7 @@ import { ASKActivityTrace } from "./ASK-trace";
 import { AttachmentBar, type AttachedFile } from "./ask-extras/AttachmentBar";
 import { DictateButton } from "./ask-extras/DictateButton";
 import { PromptOptimizer } from "./ask-extras/PromptOptimizer";
+import { LlmStatusPill } from "./ask-extras/LlmStatusPill";
 import { RunHistory } from "./ask-extras/RunHistory";
 import { AskTasks } from "./ask-extras/AskTasks";
 import { ToolCatalog } from "./ask-extras/ToolCatalog";
@@ -370,6 +371,8 @@ export function ASKPane({ code }: FunctionPaneProps) {
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [renameRequest, setRenameRequest] = useState<{ id: string; nonce: number } | null>(null);
   const [streamingText, setStreamingText] = useState("");
+  // Calls of the answer in progress (running and completed), shown live in the Activity card.
+  const [liveCalls, setLiveCalls] = useState<AskTraceCall[]>([]);
   const [streamMode, setStreamMode] = useState<"lite" | "deep">("lite");
   const [planByTurn, setPlanByTurn] = useState<Record<string, PlanStep[]>>({});
   const [planRunsByTurn, setPlanRunsByTurn] = useState<Record<string, PlanRun[]>>({});
@@ -599,6 +602,7 @@ export function ASKPane({ code }: FunctionPaneProps) {
       return { response: await ask(q, signal, history) };
     }
     setStreamingText("");
+    setLiveCalls([]);
     const env = await streamAsk({
       query: q,
       mode: streamMode,
@@ -606,7 +610,9 @@ export function ASKPane({ code }: FunctionPaneProps) {
       history,
       signal,
       onFrame: (_frame, state) => {
-        if (mountedRef.current) setStreamingText(state.text);
+        if (!mountedRef.current) return;
+        setStreamingText(state.text);
+        setLiveCalls(state.calls);
       },
     });
     return {
@@ -698,6 +704,7 @@ export function ASKPane({ code }: FunctionPaneProps) {
       if (askFetch.isMounted()) {
         setRunning(false);
         setStreamingText("");
+        setLiveCalls([]);
       }
     }
   };
@@ -959,6 +966,7 @@ export function ASKPane({ code }: FunctionPaneProps) {
           }
           trailing={
             <div style={headerTrailing}>
+              <LlmStatusPill />
               <Pill
                 tone={lastResult?.was_llm_called ? "accent" : "muted"}
                 variant="soft"
@@ -1122,6 +1130,14 @@ export function ASKPane({ code }: FunctionPaneProps) {
               </div>
             ) : null}
             {running && !streamingText ? <ThinkingBubble /> : null}
+            {running && liveCalls.length > 0 ? (
+              <Card variant="elev-2" density="compact">
+                <CardHeader trailing={`${liveCalls.length} calls`}>Activity (live)</CardHeader>
+                <CardBody>
+                  <ASKActivityTrace calls={liveCalls} live />
+                </CardBody>
+              </Card>
+            ) : null}
           </div>
 
           {/* Answer-vs-plan honesty disclosure (F3) */}

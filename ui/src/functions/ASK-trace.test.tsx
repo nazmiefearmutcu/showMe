@@ -4,7 +4,7 @@
  */
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { ASKActivityTrace, paramsPreview } from "./ASK-trace";
+import { ASKActivityTrace, liveElapsedLabel, paramsPreview } from "./ASK-trace";
 
 afterEach(() => cleanup());
 
@@ -89,5 +89,64 @@ describe("ASKActivityTrace data mode", () => {
     expect(rows[1].textContent).toContain("cached · yahoo");
     expect(rows[2].textContent).toContain("mode not reported · gdelt");
     expect(rows[3].textContent).toContain("synthetic (not market data)");
+  });
+});
+
+describe("ASKActivityTrace live status", () => {
+  const NOW = Date.parse("2026-11-29T10:00:10.000Z");
+
+  it("shows a running call with its elapsed time on the client clock and no outcome", () => {
+    render(
+      <ASKActivityTrace
+        live
+        nowMs={NOW}
+        calls={[
+          { n: 1, code: "QUOT", status: "running", params: { symbol: "AAPL" }, started_at: "2026-11-29T10:00:08.000Z" },
+        ]}
+      />,
+    );
+    const row = screen.getByRole("row", { name: /QUOT/ });
+    expect(row).toHaveAttribute("data-running", "true");
+    const cells = within(row).getAllByRole("cell");
+    expect(cells[2]).toHaveTextContent("running");
+    expect(cells[4]).toHaveTextContent("2.0 s");
+    expect(cells[5]).toHaveTextContent("waiting for result");
+    expect(screen.queryByTestId("ask-slow-call")).toBeNull();
+  });
+
+  it("calls out a call that has run past the threshold and names it", () => {
+    render(
+      <ASKActivityTrace
+        live
+        nowMs={NOW}
+        calls={[
+          { n: 1, code: "SCAN", status: "running", started_at: "2026-11-29T10:00:01.000Z" },
+          { n: 2, code: "NEWS", status: "ok", rows: 3, elapsed_ms: 40, sources: ["gdelt"], as_of: "x" },
+        ]}
+      />,
+    );
+    const note = screen.getByTestId("ask-slow-call");
+    expect(note).toHaveTextContent("Still running after 5 s: SCAN");
+    expect(note).toHaveTextContent("Background tasks are not available yet");
+    expect(screen.getByRole("row", { name: /SCAN/ })).toHaveTextContent("running · slow");
+  });
+
+  it("keeps a completed call's own status and elapsed time once it has finished", () => {
+    render(
+      <ASKActivityTrace
+        live
+        nowMs={NOW}
+        calls={[{ n: 1, code: "DES", status: "ok", rows: 1, elapsed_ms: 9.4, sources: ["s"], as_of: "t", data_mode: "live" }]}
+      />,
+    );
+    const cells = within(screen.getByRole("row", { name: /DES/ })).getAllByRole("cell");
+    expect(cells[2]).toHaveTextContent("ok");
+    expect(cells[4]).toHaveTextContent("9 ms");
+  });
+
+  it("formats live elapsed time and shows a dash when the start is unknown", () => {
+    expect(liveElapsedLabel(null)).toBe("—");
+    expect(liveElapsedLabel(420)).toBe("420 ms");
+    expect(liveElapsedLabel(6100)).toBe("6.1 s");
   });
 });

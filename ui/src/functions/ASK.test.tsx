@@ -436,12 +436,17 @@ describe("ASK pane - session thread + multi-turn history (G4 OPP wave)", () => {
 describe("ASK pane - real LLM ledger (audit A8 M)", () => {
   it("reads the real /api/llm/cost ledger for the cost pill", async () => {
     vi.spyOn(askLib, "ask").mockResolvedValue(makeResponse());
-    sidecarMock.mockResolvedValueOnce({
-      today_usd: 0.42,
-      cap_usd: 5,
-      remaining_usd: 4.58,
-      exhausted: false,
-    });
+    // Route by path: the header also reads /api/llm/config (LlmStatusPill).
+    sidecarMock.mockImplementation((path: string) =>
+      path === "/api/llm/cost"
+        ? Promise.resolve({
+            today_usd: 0.42,
+            cap_usd: 5,
+            remaining_usd: 4.58,
+            exhausted: false,
+          })
+        : new Promise(() => {}),
+    );
     render(<ASKPane code="ASK" />);
     const pill = await screen.findByLabelText(/LLM spend today/i);
     expect(pill.textContent).toMatch(/\$0\.4200 \/ \$5\.00/);
@@ -452,7 +457,11 @@ describe("ASK pane - real LLM ledger (audit A8 M)", () => {
 
   it("falls back to a labelled session cost when the ledger is unavailable", async () => {
     vi.spyOn(askLib, "ask").mockResolvedValue(makeResponse());
-    sidecarMock.mockRejectedValueOnce(new Error("ledger down"));
+    sidecarMock.mockImplementation((path: string) =>
+      path === "/api/llm/cost"
+        ? Promise.reject(new Error("ledger down"))
+        : new Promise(() => {}),
+    );
     render(<ASKPane code="ASK" />);
     const pill = await screen.findByLabelText(/ledger unavailable/i);
     expect(pill.textContent).toMatch(/session \$0\.0000/);

@@ -24,11 +24,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
+from ..agents.orchestrator import set_event_sink
 from ..llm import CostEntry, CostLedger, Provider, build_default_providers, cost_for, daily_cap_usd
 from .conversations import ConversationStore
 from .guardrails import COMPLIANCE_MESSAGE, compliance_decision, scan_untrusted
@@ -147,6 +148,68 @@ def _trace_event(item: Evidence) -> dict[str, Any]:
         "sources": list(item.sources),
         # None means the function reported no mode; the UI says so rather than assuming one.
         "data_mode": item.data_mode,
+    }
+
+
+async def _drive(
+    factory: Callable[[Callable[[dict[str, Any]], None]], Awaitable[Any]],
+) -> AsyncIterator[tuple[str, Any]]:
+    """Run one awaitable in a task and stream its live activity while it runs.
+
+    ``factory`` receives a sink for live events. Yields ``("activity", event)``
+    as the work reports them, then ``("result", value)`` once it finishes. If the
+    work raised, the exception propagates to the caller after the activity seen
+    so far has been yielded.
+    """
+    queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+
+    def sink(event: dict[str, Any]) -> None:
+        queue.put_nowait(event)
+
+    async def runner() -> Any:
+        # Runs in its own task context: the context var reaches fan-out legs deeper in the planner.
+        set_event_sink(sink)
+        return await factory(sink)
+
+    task = asyncio.ensure_future(runner())
+    getter: asyncio.Future[dict[str, Any]] | None = None
+    try:
+        while True:
+            while not queue.empty():
+                yield ("activity", queue.get_nowait())
+            if task.done():
+                break
+            getter = asyncio.ensure_future(queue.get())
+            done, _ = await asyncio.wait({getter, task}, return_when=asyncio.FIRST_COMPLETED)
+            if getter in done:
+                yield ("activity", getter.result())
+            else:
+                getter.cancel()
+            getter = None
+        while not queue.empty():
+            yield ("activity", queue.get_nowait())
+        yield ("result", task.result())
+    finally:
+        if getter is not None and not getter.done():
+            getter.cancel()
+        if not task.done():
+            task.cancel()
+
+
+def _start_frame(n: int, event: dict[str, Any], origin: str) -> dict[str, Any]:
+    """A call that has started and not yet completed. Its elapsed time is measured by the client clock."""
+    return {
+        "n": n,
+        "code": event.get("code"),
+        "origin": origin,
+        "status": "running",
+        "rows": None,
+        "elapsed_ms": None,
+        "as_of": None,
+        "sources": [],
+        "data_mode": None,
+        "params": event.get("params") or {},
+        "started_at": event.get("started_at"),
     }
 
 
@@ -320,14 +383,20 @@ async def stream_answer(
     memory_sent: list[dict[str, Any]] = []
 
     yield ("phase", {"name": "plan", "status": "start"})
-    try:
-        from ..agents.orchestrator import AskRequest
+    from ..agents.orchestrator import AskRequest
 
-        res = await sdeps.ask_fn(
+    res: Any = None
+    try:
+        async for kind, value in _drive(lambda _sink: sdeps.ask_fn(
             AskRequest(query=query, history=history or []),
             engine_deps,
             use_llm_planner=llm_allowed,
-        )
+        )):
+            if kind == "activity":
+                if value.get("kind") == "start":
+                    yield ("function", _start_frame(int(value.get("seq") or 1), value, "planner"))
+            else:
+                res = value
     except Exception as exc:  # noqa: BLE001 - surface as a terminal event, not a 500 mid-stream
         LOG.exception("ask failed")
         yield ("error", {"code": "ask_failed", "message": str(exc) or type(exc).__name__})
@@ -377,7 +446,9 @@ async def stream_answer(
                     messages=messages, tools=tls,
                 )
 
-            loop_result = await run_tool_loop(
+            # Tool call n values continue the planner's numbering; ``seq`` counts tool calls.
+            tool_base = len(evidence)
+            async for kind, value in _drive(lambda sink: run_tool_loop(
                 query,
                 step=_step,
                 dispatch=sdeps.dispatch or _default_dispatch,
@@ -385,29 +456,37 @@ async def stream_answer(
                 name_to_code=name_to_code,
                 categories=categories,
                 time_budget_s=max(5.0, min(60.0, remaining)),
-            )
+                on_event=sink,
+            )):
+                if kind != "activity":
+                    loop_result = value
+                    continue
+                if value.get("kind") == "start":
+                    yield ("function", _start_frame(tool_base + int(value["seq"]), value, "tool"))
+                elif value.get("kind") == "complete":
+                    call = value["record"]
+                    item = evidence_from_call(
+                        tool_base + int(value["seq"]),
+                        code=call.code,
+                        origin="tool",
+                        status=call.status,
+                        payload=call.payload,
+                        rows=call.rows,
+                        elapsed_ms=call.elapsed_ms,
+                        as_of=call.as_of,
+                        sources=call.sources,
+                        warnings=call.warnings,
+                    )
+                    evidence.append(item)
+                    tool_calls.append({**_trace_event(item), "params": call.params, "guard": call.guard})
+                    yield ("function", {**_trace_event(item), "params": call.params})
+                    if call.guard and (call.guard.get("flags") or call.guard.get("truncated")):
+                        guard_log.append({"stage": "tool_output", "code": call.code, **call.guard})
+            assert loop_result is not None
             if loop_result.input_tokens or loop_result.output_tokens:
                 total_cost += _record_cost(ledger, anth.name, anth.model,
                                            loop_result.input_tokens, loop_result.output_tokens,
                                            "ask_tools")
-            for call in loop_result.calls:
-                item = evidence_from_call(
-                    len(evidence) + 1,
-                    code=call.code,
-                    origin="tool",
-                    status=call.status,
-                    payload=call.payload,
-                    rows=call.rows,
-                    elapsed_ms=call.elapsed_ms,
-                    as_of=call.as_of,
-                    sources=call.sources,
-                    warnings=call.warnings,
-                )
-                evidence.append(item)
-                tool_calls.append({**_trace_event(item), "params": call.params, "guard": call.guard})
-                yield ("function", {**_trace_event(item), "params": call.params})
-                if call.guard and (call.guard.get("flags") or call.guard.get("truncated")):
-                    guard_log.append({"stage": "tool_output", "code": call.code, **call.guard})
             if loop_result.error:
                 warnings.append(f"tool loop stopped: {loop_result.error}")
             yield ("phase", {"name": "tools", "status": "done",

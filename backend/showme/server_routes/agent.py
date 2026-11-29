@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, FastAPI, HTTPException
 
 from . import AppDeps
+from .agent_evidence import attach_mode_counts
 
 # HNT-06: route-level budget for the agent run. Live mode walks
 # candidates x catalog functions serially; without a cap the worst case
@@ -53,11 +54,17 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         # (the runtime's own int()/float() calls would 500 on bad types).
         _as_int(body.get("max_candidates"), 8, low=1, high=12)
         _as_float(body.get("per_function_timeout"), 12.0, low=2.0, high=30.0)
+        # The per-candidate evidence counts (live / cached / failed / synthetic) are
+        # computed from the function rows, so the runtime always returns them here;
+        # the rows themselves go back to the caller only when it asked for them.
+        wants_functions = bool(body.get("include_functions"))
+        run_body = {**body, "include_functions": True}
         try:
-            return await asyncio.wait_for(
-                asyncio.to_thread(_run_best_symbol_agent_blocking, body),
+            report = await asyncio.wait_for(
+                asyncio.to_thread(_run_best_symbol_agent_blocking, run_body),
                 timeout=_AGENT_ROUTE_BUDGET_S,
             )
+            return attach_mode_counts(report, include_functions=wants_functions)
         except TimeoutError as exc:
             raise HTTPException(
                 status_code=504,

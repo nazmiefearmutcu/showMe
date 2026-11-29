@@ -7,7 +7,7 @@ unit tests can drive the contract without an API key.
 Cost protection:
     * Per-call charges are computed from the published per-million-token
       prices and recorded in a JSON ledger under
-      ``~/Library/Application Support/showMe/data/llm_costs.json``.
+      ``<app_home>/data/llm_costs.json`` (see ``default_ledger_path``).
     * Before each call we read the ledger; if today's tally has already
       met or exceeded the cap (default $1.00, override via
       ``SHOWME_LLM_DAILY_USD``) the call short-circuits.
@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 from dataclasses import dataclass, field
 from functools import partial
@@ -87,10 +88,11 @@ class CostLedger:
     @classmethod
     def load(cls, path: Path | None = None) -> "CostLedger":
         target = path or default_ledger_path()
-        if not target.exists():
+        source = ledger_read_source(target)
+        if not source.exists():
             return cls(path=target)
         try:
-            blob = json.loads(target.read_text())
+            blob = json.loads(source.read_text())
             entries = [
                 CostEntry(
                     ts=e.get("ts", ""),
@@ -105,7 +107,7 @@ class CostLedger:
             ]
             return cls(path=target, entries=entries)
         except Exception as exc:  # noqa: BLE001 — corrupt ledger should not crash planner
-            LOG.warning("ledger %s unreadable, starting fresh: %s", target, exc)
+            LOG.warning("ledger %s unreadable, starting fresh: %s", source, exc)
             return cls(path=target)
 
     def save(self) -> None:
@@ -141,17 +143,57 @@ def _entry_local_day(ts: str) -> str | None:
 
 
 def default_ledger_path() -> Path:
+    """The one LLM cost ledger: ``<app_home>/data/llm_costs.json`` (macOS: the historical location).
+
+    Every LLM caller, planner and engine router alike, writes here, so there is one spend total.
+    """
+    from .app_paths import app_home
+
+    return app_home() / "data" / "llm_costs.json"
+
+
+def _legacy_ledger_path() -> Path:
+    """Where the planner wrote its ledger before the single-ledger move (Library path on every OS)."""
     return Path.home() / "Library/Application Support/showMe/data/llm_costs.json"
 
 
+def ledger_read_source(target: Path) -> Path:
+    """The file to read spend from for ``target``.
+
+    When the default ledger does not exist yet but the legacy planner ledger does, the legacy
+    file is read so today's spend still counts toward the cap after the move. The first save
+    writes everything to ``target``; the legacy file is never written again.
+    """
+    if target == default_ledger_path() and not target.exists():
+        legacy = _legacy_ledger_path()
+        if legacy != target and legacy.exists():
+            return legacy
+    return target
+
+
+# Env names that set the daily cap. The first is the planner's; the second is the
+# engine router's legacy name. Both feed the same ``daily_cap_usd`` so the pane and
+# every LLM caller read one figure.
+DAILY_CAP_ENV_NAMES = ("SHOWME_LLM_DAILY_USD", "LLM_DAILY_BUDGET_USD")
+
+
+def _finite_cap(raw: str | None) -> float | None:
+    """A usable cap from an env string: finite and non-negative, else None (NaN/inf would disable the cap)."""
+    if raw is None or not raw.strip():
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        return None
+    return value if math.isfinite(value) and value >= 0 else None
+
+
 def daily_cap_usd() -> float:
-    """Env ``SHOWME_LLM_DAILY_USD`` wins; otherwise the cap saved in Preferences."""
-    raw = os.environ.get("SHOWME_LLM_DAILY_USD")
-    if raw:
-        try:
-            return max(0.0, float(raw))
-        except ValueError:
-            return DEFAULT_DAILY_CAP_USD
+    """Env cap (``SHOWME_LLM_DAILY_USD``, then legacy ``LLM_DAILY_BUDGET_USD``) wins; otherwise the cap saved in Preferences."""
+    for name in DAILY_CAP_ENV_NAMES:
+        value = _finite_cap(os.environ.get(name))
+        if value is not None:
+            return value
     from . import llm_settings
 
     return llm_settings.load().daily_cap_usd
