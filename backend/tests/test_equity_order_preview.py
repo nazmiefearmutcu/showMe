@@ -15,12 +15,14 @@ from showme.brokers.equity_order import (
     preview_equity_order,
     reg_t_initial_margin,
     supported_product_types,
+    valid_equity_symbol,
 )
 from showme.server import build_app
 
 
-CASH_ACCOUNT = {"buying_power": "5000", "raw": {"multiplier": "1"}}
-MARGIN_ACCOUNT = {"buying_power": "8000", "raw": {"multiplier": "4"}}
+# Shaped like AlpacaPaperBroker.account(): coerced top-level fields plus the broker's raw payload.
+CASH_ACCOUNT = {"buying_power": 5000.0, "raw": {"buying_power": "5000", "multiplier": "1"}}
+MARGIN_ACCOUNT = {"buying_power": 8000.0, "raw": {"buying_power": "8000", "multiplier": "4"}}
 
 
 def test_normalise_product_type_accepts_known_and_rejects_unknown() -> None:
@@ -58,7 +60,32 @@ def test_intraday_requirement_uses_broker_multiplier() -> None:
     out = preview_equity_order(quantity=10, price=100.0, product_type="intraday", account=MARGIN_ACCOUNT)
     assert out["required_rate"] == 0.25
     assert out["required_cash"] == 250.0
-    assert out["balance_after"] == 7750.0
+    # Buying power is consumed by the notional, not by the margin requirement.
+    assert out["balance_after"] == 7000.0
+
+
+def test_overnight_margin_is_capped_at_two_times_even_on_a_pdt_account() -> None:
+    out = preview_equity_order(quantity=10, price=100.0, product_type="margin", account=MARGIN_ACCOUNT)
+    assert out["required_rate"] == 0.5
+    assert out["required_cash"] == 500.0
+    assert out["balance_after"] == 7000.0
+    assert "capped at 2x" in out["required_source"]
+
+
+def test_buying_power_missing_from_raw_broker_payload_is_a_gap_not_zero() -> None:
+    account = {"buying_power": 0.0, "raw": {"multiplier": "1"}}  # account() coerced the missing field to 0
+    out = preview_equity_order(quantity=10, price=100.0, product_type="delivery", account=account)
+    assert out["buying_power"] is None
+    assert out["balance_after"] is None
+    assert any("buying power unavailable" in n for n in out["notes"])
+
+
+def test_valid_equity_symbol_rejects_paths_and_query_text() -> None:
+    assert valid_equity_symbol("AAPL")
+    assert valid_equity_symbol("brk.b")
+    assert not valid_equity_symbol("../account")
+    assert not valid_equity_symbol("AAPL?x=1")
+    assert not valid_equity_symbol("")
 
 
 def test_missing_price_and_unknown_multiplier_yield_nulls_with_notes() -> None:
@@ -134,7 +161,7 @@ def test_order_preview_route_uses_broker_account_and_asset(client: TestClient) -
     assert body["price_source"] == "limit price"
     assert body["lot"]["lot_size"] == 1.0
     assert body["preview"]["required_cash"] == 250.0
-    assert body["preview"]["balance_after"] == 1750.0
+    assert body["preview"]["balance_after"] == 1500.0  # 2000 buying power less the 500 notional
     assert body["preview"]["model_initial_margin"] == pytest.approx(250.0)
     assert body["product_types"]["supported"] == ["delivery", "intraday", "margin"]
 
@@ -149,6 +176,18 @@ def test_order_preview_route_flags_unoffered_product_and_bad_lot(client: TestCli
     body = r.json()
     assert body["preview"]["lot_error"] is not None
     assert any("not offered" in n for n in body["preview"]["notes"])
+
+
+def test_order_preview_route_rejects_path_like_symbol_and_bad_side(client: TestClient) -> None:
+    _register("alpaca-preview-test", _alpaca_http())
+    bad_symbol = client.post("/api/broker/order-preview", json={
+        "broker": "alpaca-preview-test", "symbol": "../account", "quantity": 1, "limit_price": 10,
+    })
+    assert bad_symbol.status_code == 400
+    bad_side = client.post("/api/broker/order-preview", json={
+        "broker": "alpaca-preview-test", "symbol": "AAPL", "side": "hold", "quantity": 1, "limit_price": 10,
+    })
+    assert bad_side.status_code == 400
 
 
 def test_order_preview_route_rejects_unknown_product_type(client: TestClient) -> None:

@@ -119,13 +119,31 @@ export function EquityOrderPreview({
 
   const offered = new Set<string>(data.product_types.supported);
   const p = data.preview;
-  const rows: Array<[string, string]> = [
-    ["Price", p.price === null ? "—" : formatPreviewNumber(p.price, 4)],
-    ["Notional", formatPreviewNumber(p.notional)],
-    ["Required cash / margin", formatPreviewNumber(p.required_cash)],
-    ["Buying power", formatPreviewNumber(p.buying_power)],
-    ["Balance after order", formatPreviewNumber(p.balance_after)],
-    ["Reg-T model estimate", formatPreviewNumber(p.model_initial_margin)],
+  // Required and buying-power-after are computed for the selected product type,
+  // which the order itself does not carry, so the labels name that product.
+  const rows: Array<{ key: string; label: string; value: string }> = [
+    {
+      key: "price",
+      label: "Price",
+      value: p.price === null ? "—" : formatPreviewNumber(p.price, 4),
+    },
+    { key: "notional", label: "Notional", value: formatPreviewNumber(p.notional) },
+    {
+      key: "required",
+      label: `Required cash / margin (${productType})`,
+      value: formatPreviewNumber(p.required_cash),
+    },
+    { key: "buying", label: "Buying power", value: formatPreviewNumber(p.buying_power) },
+    {
+      key: "balance",
+      label: `Buying power after order (${productType})`,
+      value: formatPreviewNumber(p.balance_after),
+    },
+    {
+      key: "model",
+      label: "Reg-T model estimate (not broker)",
+      value: formatPreviewNumber(p.model_initial_margin),
+    },
   ];
 
   return (
@@ -168,16 +186,13 @@ export function EquityOrderPreview({
         style={{ width: "100%", fontVariantNumeric: "tabular-nums" }}
       >
         <tbody>
-          {rows.map(([label, value]) => (
-            <tr key={label}>
+          {rows.map((row) => (
+            <tr key={row.key}>
               <th scope="row" style={{ textAlign: "left", fontWeight: 400 }}>
-                {label}
+                {row.label}
               </th>
-              <td
-                style={{ textAlign: "right" }}
-                data-testid={`equity-preview-${label.split(" ")[0].toLowerCase()}`}
-              >
-                {value}
+              <td style={{ textAlign: "right" }} data-testid={`equity-preview-${row.key}`}>
+                {row.value}
               </td>
             </tr>
           ))}
@@ -189,8 +204,8 @@ export function EquityOrderPreview({
           {p.lot_error}
         </div>
       )}
-      {p.notes.map((note) => (
-        <div key={note} className="order-ticket__hint">
+      {p.notes.map((note, i) => (
+        <div key={`${i}-${note}`} className="order-ticket__hint">
           {note}
         </div>
       ))}

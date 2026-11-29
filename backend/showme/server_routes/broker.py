@@ -364,6 +364,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             preview_equity_order,
             reg_t_initial_margin,
             supported_product_types,
+            valid_equity_symbol,
         )
 
         try:
@@ -375,6 +376,11 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         symbol = payload.symbol.strip().upper()
+        if not valid_equity_symbol(symbol):
+            raise HTTPException(status_code=400, detail=f"invalid equity symbol '{payload.symbol}'")
+        side = str(payload.side).strip().lower()
+        if side not in ("buy", "sell"):
+            raise HTTPException(status_code=400, detail="side must be 'buy' or 'sell'")
         if not isinstance(broker, AlpacaPaperBroker):
             return {
                 "broker": broker.name,
@@ -402,7 +408,6 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             price = await _paper_market_hint(symbol)
             if price is not None:
                 price_source = "live quote (showme quote feed)"
-        side = str(payload.side).lower()
         model_margin = reg_t_initial_margin(payload.quantity, price, side)
         preview = preview_equity_order(
             quantity=payload.quantity,

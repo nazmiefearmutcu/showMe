@@ -81,6 +81,16 @@ describe("EquityOrderPreview", () => {
     });
   });
 
+  it("names the selected product in the required and buying-power-after labels", async () => {
+    sidecarFetch.mockResolvedValue(READY);
+    render(<EquityOrderPreview {...PROPS} />);
+    await waitFor(() => expect(screen.getByTestId("equity-preview")).toBeInTheDocument());
+    const table = screen.getByTestId("equity-preview").querySelector("table");
+    expect(table?.textContent).toContain("Required cash / margin (delivery)");
+    expect(table?.textContent).toContain("Buying power after order (delivery)");
+    expect(table?.textContent).toContain("Reg-T model estimate (not broker)");
+  });
+
   it("shows an em dash for null values instead of zero", async () => {
     sidecarFetch.mockResolvedValue({
       ...READY,

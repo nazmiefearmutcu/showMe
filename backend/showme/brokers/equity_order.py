@@ -19,11 +19,21 @@ offered.
 from __future__ import annotations
 
 import math
+import re
 from typing import Any
 
 PRODUCT_TYPES: tuple[str, ...] = ("delivery", "intraday", "margin")
 MARGIN_PRODUCT_TYPES: frozenset[str] = frozenset({"intraday", "margin"})
+# Overnight (Reg-T) margin is capped at 2x even when the account's day-trade
+# multiplier is 4x (PDT); intraday uses the broker multiplier as reported.
+OVERNIGHT_MAX_MULTIPLIER = 2.0
 _LOT_TOLERANCE = 1e-6
+_SYMBOL_RE = re.compile(r"^[A-Z0-9][A-Z0-9.\-]{0,15}$")
+
+
+def valid_equity_symbol(symbol: str | None) -> bool:
+    """Plain exchange symbol (letters, digits, dot, dash). Keeps paths and query text out of broker URLs."""
+    return bool(symbol) and _SYMBOL_RE.match(symbol.strip().upper()) is not None
 
 
 def normalise_product_type(value: str | None) -> str:
@@ -49,6 +59,21 @@ def account_multiplier(account: dict[str, Any] | None) -> float | None:
     if number is None or number < 1:
         return None
     return number
+
+
+def buying_power_from_account(account: dict[str, Any] | None) -> float | None:
+    """Buying power exactly as the broker reported it, or ``None``.
+
+    ``AlpacaPaperBroker.account()`` coerces a missing field to 0, so when the raw
+    broker payload is present it is read directly: a missing buying power must
+    stay a gap, never a zero that would show a negative balance after the order.
+    """
+    if not account:
+        return None
+    raw = account.get("raw")
+    if isinstance(raw, dict):
+        return _finite_float(raw.get("buying_power"))
+    return _finite_float(account.get("buying_power"))
 
 
 def supported_product_types(account: dict[str, Any] | None) -> dict[str, Any]:
@@ -113,14 +138,23 @@ def preview_equity_order(
         required_source = "broker account multiplier unknown: margin requirement not shown"
         notes.append(required_source)
     else:
-        rate = 1.0 / multiplier
+        effective = multiplier if product_type == "intraday" else min(multiplier, OVERNIGHT_MAX_MULTIPLIER)
+        rate = 1.0 / effective
         required = notional * rate if notional is not None else None
-        required_source = f"broker multiplier {multiplier:g}: requirement = notional / {multiplier:g}"
+        if product_type == "intraday":
+            required_source = f"intraday: requirement = notional / broker multiplier {effective:g}"
+        else:
+            required_source = (
+                f"overnight margin: requirement = notional / {effective:g} "
+                f"(broker multiplier {multiplier:g}, overnight capped at {OVERNIGHT_MAX_MULTIPLIER:g}x)"
+            )
 
-    buying_power = _finite_float((account or {}).get("buying_power"))
-    balance_after = (buying_power - required) if (buying_power is not None and required is not None) else None
+    # Buying power is consumed by the order's notional at 1:1 (cash and margin
+    # alike); the margin requirement is the equity needed, not buying power.
+    buying_power = buying_power_from_account(account)
+    balance_after = (buying_power - notional) if (buying_power is not None and notional is not None) else None
     if buying_power is None:
-        notes.append("broker buying power unavailable: balance-after not shown")
+        notes.append("broker buying power unavailable: buying power after the order not shown")
 
     return {
         "quantity": quantity,

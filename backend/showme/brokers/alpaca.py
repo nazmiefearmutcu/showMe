@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 from typing import Any
 from collections.abc import Awaitable, Callable, Sequence
+from urllib.parse import quote
 
 from .base import (
     BaseBroker,
@@ -208,7 +209,7 @@ class AlpacaPaperBroker(BaseBroker):
         Returns ``lot_size`` (``min_trade_increment``) and ``min_order_size``
         exactly as the broker reports them; a field the broker omits is ``None``.
         """
-        data = await self._call("GET", f"/v2/assets/{symbol.strip().upper()}")
+        data = await self._call("GET", f"/v2/assets/{quote(symbol.strip().upper(), safe='')}")
         if not isinstance(data, dict):
             raise BrokerError("alpaca asset lookup returned no record")
 
