@@ -100,20 +100,11 @@ def cdsw() -> FunctionManifest:
                 min=1,
                 step=100000,
             ),
-            InputSpec(
-                name="provider_mode",
-                label="Data mode",
-                control=ControlKind.PROVIDER_MODE,
-                required=False,
-                description="Preferred provider mode; the chain reports any downgrade.",
-                options=[DataMode.LIVE_OFFICIAL.value, DataMode.PROVIDER_UNAVAILABLE.value],
-            ),
         ],
         defaults={
             "coupon_bps": 100,
             "maturity_years": 5,
             "notional": 10000000,
-            "provider_mode": DataMode.LIVE_OFFICIAL.value,
         },
         provider_chain=ProviderChain(
             primary="fred_csv",

@@ -195,6 +195,10 @@ def _unavailable(instrument: Instrument | None, status: str, reason: str, next_a
 class CDSWFunction(BaseFunction):
     code = "CDSW"
     name = "CDS Pricer"
+    description = (
+        "Single-name CDS from a user-supplied flat spread and recovery: upfront, risky PV01, "
+        "par spread, hazard rate and survival curve."
+    )
     asset_classes = (AssetClass.BOND,)
     category = "derivative"
 

@@ -755,13 +755,6 @@ export function PNAVPane({ code }: FunctionPaneProps) {
                   ))}
                 </select>
               </label>
-              <button
-                type="button"
-                className="btn btn--ghost u-btn-24 u-pad-x-8"
-                onClick={refetch}
-              >
-                Refresh
-              </button>
             </FunctionControlGroup>
           }
         />

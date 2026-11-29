@@ -98,10 +98,13 @@ export const usePortfolioStore = create<PortfolioStoreShape>((set, get) => ({
       const body = await sidecarFetch<PortfolioPayload>(path, { signal: ctl.signal });
       // If we were aborted while awaiting, do not overwrite newer state.
       if (ctl.signal.aborted) return;
+      /* A malformed payload is an error that keeps the last good snapshot —
+         never an empty book that would wipe positions off every chart. */
+      if (!body || !Array.isArray(body.groups)) throw new Error("malformed portfolio payload");
       set({
-        groups: Array.isArray(body?.groups) ? body.groups : [],
-        totals: body?.totals ?? {},
-        lastFetchedAt: body?.as_of ?? null,
+        groups: body.groups,
+        totals: body.totals ?? {},
+        lastFetchedAt: body.as_of,
         loading: false,
       });
     } catch (e) {

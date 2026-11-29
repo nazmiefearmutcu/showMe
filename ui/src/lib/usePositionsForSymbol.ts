@@ -13,6 +13,7 @@ import {
   type PortfolioPosition,
 } from "./portfolio-store";
 import { useTradingStore } from "./trading-store";
+import { useAppStore } from "./store";
 import { buildPositionLines, symbolKey } from "@/chart/position-lines";
 import type { PositionLine } from "@/chart/types";
 
@@ -42,22 +43,28 @@ export function usePositionsForSymbol(
   const storeGroups = usePortfolioStore((s) => s.groups);
   /* A malformed aggregate payload must never take a chart pane down. */
   const groups = Array.isArray(storeGroups) ? storeGroups : EMPTY_GROUPS;
-  const fetchedAt = usePortfolioStore((s) => s.lastFetchedAt);
-  const loading = usePortfolioStore((s) => s.loading);
-  const loadPortfolio = usePortfolioStore((s) => s.loadPortfolio);
   const lastResult = useTradingStore((s) => s.lastResult);
 
+  /* One portfolio read when the first chart mounts. The load flags are read,
+     not subscribed: a background read toggling `loading` must not re-render
+     the host pane (only real position changes should). */
+  /* …and only once the sidecar port is known: a request issued before boot
+     would make sidecarFetch discover the port mid-mount and re-run every
+     data hook on the pane. */
+  const sidecarPort = useAppStore((s) => s.sidecarPort);
   useEffect(() => {
-    if (requestedOnce || fetchedAt || loading) return;
+    if (sidecarPort == null) return;
+    const st = usePortfolioStore.getState();
+    if (requestedOnce || st.lastFetchedAt || st.loading) return;
     requestedOnce = true;
-    void loadPortfolio();
-  }, [fetchedAt, loading, loadPortfolio]);
+    void st.loadPortfolio();
+  }, [sidecarPort]);
 
   /* An order placed or a position closed from any surface refreshes the book. */
   useEffect(() => {
     if (lastResult?.ok && (lastResult.kind === "submit" || lastResult.kind === "close"))
-      void loadPortfolio();
-  }, [lastResult, loadPortfolio]);
+      void usePortfolioStore.getState().loadPortfolio();
+  }, [lastResult]);
 
   return useMemo(() => {
     if (!symbol) return { positions: [], lines: [], groups };

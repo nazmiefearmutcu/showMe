@@ -948,6 +948,28 @@ def _function_usage(
                 "Rows flatten CALL/PUT contracts into a chain table and IV heatmap.",
             ],
         }
+    if upper == "SWPM":
+        return {
+            "purpose": "Price a fixed-vs-floating interest-rate swap on a curve bootstrapped from FRED Treasury par yields.",
+            "scope": "global",
+            "inputs": ["notional", "tenor_years", "fixed_rate_pct", "direction", "fixed_frequency", "float_frequency", "use_sofr"],
+            "steps": [
+                "Set notional, tenor and side; leave the fixed rate empty to read the par swap rate only.",
+                "Run: the curve is bootstrapped from DGS1MO..DGS30 (a Treasury proxy, not a dealer OIS curve).",
+                "Read swap value, par rate, leg PVs, DV01 and the cash-flow schedules.",
+            ],
+        }
+    if upper == "CDSW":
+        return {
+            "purpose": "Value a single-name CDS from a quoted flat spread and recovery rate using a flat hazard model.",
+            "scope": "global",
+            "inputs": ["spread_bps", "recovery_pct", "coupon_bps", "maturity_years", "notional"],
+            "steps": [
+                "Enter the market spread and recovery (both required; nothing is filled in for you).",
+                "Run: the hazard rate is calibrated on the same Treasury discount curve SWPM uses.",
+                "Read upfront, risky PV01, par spread, hazard rate and the survival curve.",
+            ],
+        }
     if upper == "PNAV":
         return {
             "purpose": "Daily portfolio NAV and cash-flow-adjusted TWR from the local tax-lot ledger, against a benchmark.",

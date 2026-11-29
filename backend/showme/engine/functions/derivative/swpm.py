@@ -249,6 +249,10 @@ _METHODOLOGY = (
 class SWPMFunction(BaseFunction):
     code = "SWPM"
     name = "Swap Manager"
+    description = (
+        "Plain-vanilla interest-rate swap on the FRED Treasury par curve: value, par rate, "
+        "leg PVs, DV01 and cash-flow schedules."
+    )
     asset_classes = (AssetClass.BOND,)
     category = "derivative"
 

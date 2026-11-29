@@ -110,14 +110,6 @@ def swpm() -> FunctionManifest:
                 required=False,
                 description="Default true: FRED SOFR fixes only the first floating coupon when available.",
             ),
-            InputSpec(
-                name="provider_mode",
-                label="Data mode",
-                control=ControlKind.PROVIDER_MODE,
-                required=False,
-                description="Preferred provider mode; the chain reports any downgrade.",
-                options=[DataMode.LIVE_OFFICIAL.value, DataMode.PROVIDER_UNAVAILABLE.value],
-            ),
         ],
         defaults={
             "notional": 10000000,
@@ -126,7 +118,6 @@ def swpm() -> FunctionManifest:
             "fixed_frequency": 2,
             "float_frequency": 4,
             "use_sofr": True,
-            "provider_mode": DataMode.LIVE_OFFICIAL.value,
         },
         provider_chain=ProviderChain(
             primary="fred_csv",
