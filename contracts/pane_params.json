@@ -1362,6 +1362,7 @@
       "conditional": [],
       "dynamic": true,
       "files": [
+        "ui/src/functions/OMON-ticket.tsx",
         "ui/src/functions/PAPR.tsx"
       ]
     },
