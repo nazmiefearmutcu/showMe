@@ -42,6 +42,25 @@ def _read_only_probe(code: str) -> type[BaseFunction]:
 for _code in ("TSTOK", "TSTBOOM", "TSTSLOW", "TSTFA"):
     _read_only_probe(_code)
 
+_PROBE_CODES = ("TSTTRADE", "TSTOK", "TSTBOOM", "TSTSLOW", "TSTFA")
+_PROBE_CLASSES = {code: FunctionRegistry._instances[code] for code in _PROBE_CODES}
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _probe_functions_only_for_this_module():
+    """Keep the test-only probes out of the global registry for later test
+    modules (the truth and offline audits walk every registered function)."""
+    FunctionRegistry._instances.update(_PROBE_CLASSES)
+    yield
+    for code in _PROBE_CODES:
+        FunctionRegistry._instances.pop(code, None)
+
+
+# Collected modules must not see the probes either: drop them at import time
+# and let the module fixture add them back only while this module runs.
+for _code in _PROBE_CODES:
+    FunctionRegistry._instances.pop(_code, None)
+
 
 @pytest.fixture()
 def store(tmp_path, monkeypatch):
