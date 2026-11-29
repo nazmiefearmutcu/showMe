@@ -287,6 +287,7 @@ const GTAIPane = lazy(() => import("./GTAI").then((m) => ({ default: m.GTAIPane 
 // Fincept parity
 const TPCLPane = lazy(() => import("./TPCL").then((m) => ({ default: m.TPCLPane })));
 
+const NODEPane = lazy(() => import("./NODE").then((m) => ({ default: m.NODEPane })));
 const PANES: Record<string, PaneComponent> = {
   AGENT: AGENTPane,
   ANR: ANRPane,
@@ -484,6 +485,7 @@ const PANES: Record<string, PaneComponent> = {
   VSL: VSLPane,
   GTAI: GTAIPane,
   TPCL: TPCLPane,
+  NODE: NODEPane,
 };
 
 const NATIVE_FUNCTION_ENTRIES: FunctionEntry[] = [
@@ -601,6 +603,12 @@ const NATIVE_FUNCTION_ENTRIES: FunctionEntry[] = [
     name: "Trade Blotter",
     category: "portfolio",
     description: "Bloomberg-grade transaction ledger showing realized P&L and metrics.",
+  },
+  {
+    code: "NODE",
+    name: "Workflow Editor",
+    category: "misc",
+    description: "Node-graph workflow editor: wire function, transform and output nodes, run them and inspect each step.",
   },
 ];
 

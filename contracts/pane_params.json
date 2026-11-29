@@ -136,9 +136,11 @@
       ]
     },
     "BQUANT": {
-      "keys": [],
+      "keys": [
+        "action"
+      ],
       "conditional": [],
-      "dynamic": false,
+      "dynamic": true,
       "files": [
         "ui/src/functions/BQUANT.tsx"
       ]
@@ -1844,6 +1846,10 @@
     {
       "where": "ui/src/functions/MNA.tsx:476",
       "why": "params expression not resolvable (Identifier)"
+    },
+    {
+      "where": "ui/src/functions/NODE.tsx:384",
+      "why": "params expression not resolvable (AsExpression)"
     },
     {
       "where": "ui/src/functions/POLY-detail.tsx:247",
