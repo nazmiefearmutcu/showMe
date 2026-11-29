@@ -187,12 +187,15 @@ class NotebookKernel:
     async def _run(self, run_id: str, code: str, timeout_s: float, cell_id: str | None) -> None:
         started = time.perf_counter()
         result: dict[str, Any]
+        run_env: dict[str, Any] = {}
         try:
             restarting = self.state == "dead"
             if not self.alive:
                 await self.start()
                 if restarting:
                     self.reset_note = "The kernel restarted before this cell; earlier variables are gone."
+            # Pin the interpreter this cell runs under, before it runs, so a later kernel start cannot rewrite it.
+            run_env = {"python": self.info.get("python"), "packages": self.info.get("packages")}
             self.state = "busy"
             self.execution_count += 1
             request = json.dumps({"op": "exec", "id": run_id, "code": code}, ensure_ascii=True) + "\n"
@@ -240,8 +243,9 @@ class NotebookKernel:
                 "run_id": run_id,
                 "cell_id": cell_id,
                 "kernel_state": self.state,
-                "python": self.info.get("python"),
-                "packages": dict(self.info.get("packages") or {}),
+                "python": run_env.get("python"),
+                # None means the handshake did not report versions; an empty dict would read as "no packages".
+                "packages": dict(run_env["packages"]) if isinstance(run_env.get("packages"), dict) else None,
                 "wall_ms": wall_ms,
                 "reset_note": self.reset_note,
                 "timeout_s": timeout_s,
