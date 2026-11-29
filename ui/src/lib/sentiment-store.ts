@@ -106,6 +106,8 @@ interface SentimentStoreShape {
   gauge: MarketGauge | null;
   /** Backend reason for the current `ok: false` answer (verbatim). */
   unavailableReason: string | null;
+  /** The regime key of a refused answer (ok:false gauge), or null when none came. */
+  unavailableRegime: GaugeRegime | null;
   loading: boolean;
   /** Transport-level failure text; cleared by the next answered request. */
   error: string | null;
@@ -137,7 +139,8 @@ export function parseGaugeRegime(raw: GaugeRegimeResponse | null | undefined): G
   }
   const score = raw.score;
   if (typeof score !== "number" || !Number.isFinite(score) || score < 0 || score > 100) {
-    return { ok: false, reason: "Regime payload had no valid score" };
+    // No invented cause: the backend's own reason when it sent one, otherwise null.
+    return { ok: false, reason: stringOrNull(raw.reason) };
   }
   const crypto: Partial<Record<"BTC" | "ETH", GaugeRegimeCrypto>> = {};
   for (const key of ["BTC", "ETH"] as const) {
@@ -161,24 +164,29 @@ export function parseGaugeRegime(raw: GaugeRegimeResponse | null | undefined): G
   };
 }
 
-/** Validates a route answer. Pure, exported for tests. */
+/**
+ * Validates a route answer. Pure, exported for tests. A refused answer keeps
+ * the route's `regime` key when it carries one, so the regime's own reason can
+ * still be shown next to the missing gauge.
+ */
 export function parseMarketGauge(
   raw: MarketGaugeResponse | null | undefined,
-): { gauge: MarketGauge } | { reason: string } {
+): { gauge: MarketGauge } | { reason: string; regime: GaugeRegime | null } {
+  const regime = raw && typeof raw === "object" ? parseGaugeRegime(raw.regime) : null;
   if (!raw || typeof raw !== "object") {
-    return { reason: "Market gauge unavailable" };
+    return { reason: "Market gauge unavailable", regime };
   }
   if (raw.ok !== true) {
     const reason = typeof raw.reason === "string" && raw.reason.trim() ? raw.reason : null;
-    return { reason: reason ?? "Market gauge unavailable" };
+    return { reason: reason ?? "Market gauge unavailable", regime };
   }
   const score = raw.score;
   const asOf = raw.as_of;
   if (typeof score !== "number" || !Number.isFinite(score) || score < 0 || score > 100) {
-    return { reason: "Market gauge payload had no valid score" };
+    return { reason: "Market gauge payload had no valid score", regime };
   }
   if (typeof asOf !== "string" || Number.isNaN(Date.parse(asOf))) {
-    return { reason: "Market gauge payload had no valid timestamp" };
+    return { reason: "Market gauge payload had no valid timestamp", regime };
   }
   const prev = raw.previous_close;
   const ps = raw.provider_status;
@@ -222,6 +230,7 @@ export function isGaugeStale(asOf: string, nowMs: number = Date.now()): boolean 
 export const useSentimentStore = create<SentimentStoreShape>((set, get) => ({
   gauge: null,
   unavailableReason: null,
+  unavailableRegime: null,
   loading: false,
   error: null,
   lastUpdated: null,
@@ -245,6 +254,7 @@ export const useSentimentStore = create<SentimentStoreShape>((set, get) => ({
         set({
           gauge: parsed.gauge,
           unavailableReason: null,
+          unavailableRegime: null,
           error: null,
           loading: false,
           lastUpdated: new Date(),
@@ -254,6 +264,7 @@ export const useSentimentStore = create<SentimentStoreShape>((set, get) => ({
         set({
           gauge: null,
           unavailableReason: parsed.reason,
+          unavailableRegime: parsed.regime,
           error: null,
           loading: false,
           _inflight: null,

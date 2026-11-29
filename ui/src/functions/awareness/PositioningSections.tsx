@@ -57,7 +57,7 @@ function cell(v: unknown): string {
   if (v === null || v === undefined) return "—";
   if (typeof v === "number") {
     if (!Number.isFinite(v)) return "—";
-    return v.toLocaleString("en-US", { maximumFractionDigits: 4 });
+    return v.toLocaleString("en-US", { maximumFractionDigits: 6 });
   }
   if (typeof v === "boolean") return v ? "yes" : "no";
   if (typeof v === "string") return v === "" ? "—" : v;

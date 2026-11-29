@@ -705,6 +705,7 @@ export function Welcome() {
   // backend's own reason is shown and no number is rendered.
   const moodGauge = useSentimentStore((s) => s.gauge);
   const moodReason = useSentimentStore((s) => s.unavailableReason);
+  const moodRegime = useSentimentStore((s) => s.unavailableRegime);
   const moodLoading = useSentimentStore((s) => s.loading);
   const moodError = useSentimentStore((s) => s.error);
   const moodUpdated = useSentimentStore((s) => s.lastUpdated);
@@ -945,6 +946,7 @@ export function Welcome() {
               <p className="aw-mood__reason" data-testid="sentiment-reason">
                 {moodReason}
               </p>
+              {moodRegime ? <MarketRegimeLine regime={moodRegime} /> : null}
             </div>
           ) : moodGauge ? (
             <MarketMoodReading gauge={moodGauge} refreshError={moodError} />

@@ -8,6 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import { SOSCPane } from "./SOSC";
+import { formatUtcStamp } from "./awareness/FearGreedGauge";
 
 const mockFn: {
   state: "idle" | "loading" | "ok" | "error" | "refreshing";
@@ -215,13 +216,108 @@ describe("SOSC symbol card", () => {
       "Mention change (derived, mentions vs 24 h ago)",
     );
     expect(social.textContent).toContain("-79.94");
-    // The wsb block keeps its own as-of date, not the section's.
-    expect(social.textContent).toContain("wsb");
+    // The wsb block keeps its own as-of date (2026-11-27), not the section's.
+    const wsb = Array.from(social.querySelectorAll(".aw-symcard__group")).find(
+      (g) => g.querySelector("h5")?.textContent === "wsb",
+    ) as HTMLElement | undefined;
+    expect(wsb).toBeDefined();
+    expect(wsb!.textContent).toContain(formatUtcStamp("2026-11-27T00:00:00+00:00"));
+    expect(wsb!.textContent).not.toContain(formatUtcStamp("2026-11-29T01:30:00+00:00"));
   });
 
   it("passes data.dataset_freshness to the provider strip", () => {
     render(<SOSCPane code="SOSC" symbol="NVDA" />);
     const last = strip.calls[strip.calls.length - 1];
     expect(last.datasets).toEqual(DATASET_FRESHNESS);
+  });
+
+  it("omits the signals line when composite.used is absent, and shows none only for an empty list", () => {
+    const base = okPayload();
+    const card = base.symbol_card;
+    mockFn.data = {
+      data: {
+        ...base,
+        symbol_card: {
+          ...card,
+          composite: { score: 0.1, label: "neutral", method: card.composite.method, reason: null },
+        },
+      },
+    };
+    const absent = render(<SOSCPane code="SOSC" symbol="NVDA" />);
+    expect(absent.getByTestId("sosc-composite").textContent).not.toContain("using");
+    expect(absent.getByTestId("sosc-composite").textContent).not.toContain(
+      "no directional signal used",
+    );
+    absent.unmount();
+
+    mockFn.data = {
+      data: {
+        ...base,
+        symbol_card: { ...card, composite: { ...card.composite, used: [] } },
+      },
+    };
+    render(<SOSCPane code="SOSC" symbol="NVDA" />);
+    expect(screen.getByTestId("sosc-composite").textContent).toContain(
+      "no directional signal used",
+    );
+  });
+
+  it("formats fractions below 1 at the payload's precision (up to 6 digits) with separators", () => {
+    const base = okPayload();
+    const card = base.symbol_card;
+    mockFn.data = {
+      data: {
+        ...base,
+        symbol_card: {
+          ...card,
+          sections: {
+            ...card.sections,
+            news: {
+              ...card.sections.news,
+              data: { small_ratio: 0.123456789, big_value: 1234567.5 },
+            },
+          },
+        },
+      },
+    };
+    const { container } = render(<SOSCPane code="SOSC" symbol="NVDA" />);
+    const news = container.querySelector('[data-section="news"]') as HTMLElement;
+    expect(news.textContent).toContain("0.123457");
+    expect(news.textContent).toContain("1,234,567.5");
+    expect(news.textContent).not.toContain("0.1235");
+  });
+
+  it("renders only http(s) headline links as anchors", () => {
+    const base = okPayload();
+    mockFn.data = {
+      data: {
+        ...base,
+        headlines: [
+          {
+            title: "Unsafe headline",
+            url: "javascript:alert(1)",
+            publisher_name: "Pub",
+            published_at: "2026-11-27T10:00:00+00:00",
+            sentiment: "positive",
+            sentiment_score: 0.5,
+          },
+          {
+            title: "Safe headline",
+            url: "https://example.com/story",
+            publisher_name: "Pub",
+            published_at: "2026-11-27T11:00:00+00:00",
+            sentiment: "negative",
+            sentiment_score: -0.5,
+          },
+        ],
+      },
+    };
+    render(<SOSCPane code="SOSC" symbol="NVDA" />);
+    expect(screen.queryByRole("link", { name: "Unsafe headline" })).toBeNull();
+    expect(screen.getByText("Unsafe headline")).toBeTruthy();
+    const safe = screen.getByRole("link", { name: "Safe headline" });
+    expect(safe.getAttribute("href")).toBe("https://example.com/story");
+    expect(safe.getAttribute("target")).toBe("_blank");
+    expect(safe.getAttribute("rel")).toBe("noopener noreferrer");
   });
 });

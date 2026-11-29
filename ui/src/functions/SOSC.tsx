@@ -318,8 +318,13 @@ export function SOSCPane({ code, symbol }: FunctionPaneProps) {
                     {formatUtcStamp(h.published_at) || "—"}
                   </span>
                   <span>
-                    {h.url ? (
-                      <a href={h.url} target="_blank" rel="noreferrer" className="aw-link">
+                    {safeHeadlineHref(h.url) ? (
+                      <a
+                        href={safeHeadlineHref(h.url)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="aw-link"
+                      >
                         {h.title ?? "Untitled"}
                       </a>
                     ) : (
@@ -432,6 +437,17 @@ export function SOSCPane({ code, symbol }: FunctionPaneProps) {
       </Pane>
     </div>
   );
+}
+
+/** Only http(s) headline links become anchors; anything else renders as plain text. */
+function safeHeadlineHref(raw: string | null | undefined): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const url = new URL(raw);
+    return url.protocol === "http:" || url.protocol === "https:" ? url.href : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function series(news: SOSCNews | undefined): SeriesBucket[] {

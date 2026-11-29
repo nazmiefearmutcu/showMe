@@ -70,7 +70,7 @@ export function fmtComposite(v: number | null | undefined): string {
 
 function fmtNumber(v: number): string {
   if (!Number.isFinite(v)) return "—";
-  return v.toLocaleString("en-US", { maximumFractionDigits: 4 });
+  return v.toLocaleString("en-US", { maximumFractionDigits: 6 });
 }
 
 function labelFor(key: string): string {
@@ -212,8 +212,14 @@ function SectionCard({
 export function SymbolCard({ card }: { card: SymbolCardPayload | null | undefined }) {
   if (!card) return null;
   const composite = card.composite ?? null;
-  const used = composite?.used ?? [];
-  const usingText = used.length > 0 ? `using ${used.join(" · ")}` : "no directional signal used";
+  // `used` absent or null: the payload says nothing, so the line is omitted.
+  // Only an explicit empty list means no directional signal was used.
+  const used = composite?.used;
+  const usingText = Array.isArray(used)
+    ? used.length > 0
+      ? `using ${used.join(" · ")}`
+      : "no directional signal used"
+    : null;
   const available =
     typeof card.available_sections === "number"
       ? card.available_sections
@@ -240,7 +246,7 @@ export function SymbolCard({ card }: { card: SymbolCardPayload | null | undefine
             {fmtComposite(composite.score)}
           </span>
           <strong className="aw-symcard__label">{composite.label ?? "—"}</strong>
-          <span className="aw-symcard__meta">{usingText}</span>
+          {usingText ? <span className="aw-symcard__meta">{usingText}</span> : null}
           {composite.score == null && composite.reason ? (
             <span className="aw-symcard__meta">{composite.reason}</span>
           ) : null}
