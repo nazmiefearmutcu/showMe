@@ -46,6 +46,15 @@ def _expected_confirmation_token(broker_name: str | None) -> str:
     if ":" not in broker_name:
         # ``paper``, ``alpaca``, etc. — single-token identity.
         return broker_name
+    if broker_name.startswith("paper:"):
+        # Persistent PAPER portfolio: its label is the portfolio name.
+        from showme.brokers.paper_book import load_book
+
+        try:
+            return load_book(broker_name.partition(":")[2]).name
+        except Exception as exc:  # noqa: BLE001
+            LOG.debug("paper portfolio label lookup failed for %s: %s", broker_name, exc)
+            return ""
     # Dynamic credential broker. Format: ``{exchange_id}:{credential_id}``.
     try:
         _, credential_id = broker_name.split(":", 1)
@@ -230,7 +239,11 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         # change in the paper broker does not break the default UI flow.
         notes = payload.notes or ""
         is_market = str(payload.order_type).strip().lower() == "market"
-        is_paper = isinstance(broker, PaperBroker) or broker.name == "paper"
+        is_paper = (
+            isinstance(broker, PaperBroker)
+            or broker.name == "paper"
+            or broker.name.startswith("paper:")
+        )
         if (
             is_paper
             and is_market

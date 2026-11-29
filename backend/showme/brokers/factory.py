@@ -116,6 +116,15 @@ def get_broker(name: str | None = None) -> BaseBroker:
     and ``close_all_brokers`` are the only paths that evict entries.
     """
     target = (name or os.environ.get("SHOWME_BROKER") or "paper").strip()
+    if target.startswith("paper:"):
+        # Persistent PAPER portfolios resolve from the store on every call;
+        # the store is the source of truth, so nothing is cached here.
+        from .paper_book import paper_broker_for
+
+        try:
+            return paper_broker_for(target)
+        except KeyError as exc:
+            raise KeyError(f"unknown broker: {target}") from exc
     factory = _REGISTRY.get(target)
     if not factory:
         raise KeyError(f"unknown broker: {target}. registered: {list_brokers()}")
