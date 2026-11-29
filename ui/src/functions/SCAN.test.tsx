@@ -29,6 +29,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SCANPane } from "./SCAN";
 import * as scanner from "@/lib/scanner";
 import * as router from "@/lib/router";
+import * as watchlist from "@/lib/watchlist";
 import type { ScanResult, ScanRow } from "@/lib/scanner";
 
 function makeRow(overrides: Partial<ScanRow> = {}): ScanRow {
@@ -327,25 +328,30 @@ describe("SCAN pane — data honesty", () => {
     expect(headerCells.length).toBe(8);
   });
 
-  it("labels the procedural KPI sparklines as SYNTH (no unlabeled fake series)", async () => {
+  it("draws no procedural KPI sparklines (no fabricated history series)", async () => {
     vi.spyOn(scanner, "runScan").mockResolvedValue(makeResult([makeRow()]));
     const { container } = render(<SCANPane code="SCAN" />);
     fireEvent.click(
       screen.getByRole("button", { name: /run scan with current filters/i }),
     );
     await screen.findByText("BTCUSDT");
-    // Four KPI cards → four procedural sparklines, each explicitly labeled.
-    expect(screen.getAllByText("SYNTH")).toHaveLength(4);
-    const synthetic = container.querySelectorAll('[data-synthetic="true"]');
-    expect(synthetic.length).toBe(4);
-    synthetic.forEach((el) => {
-      expect(el.getAttribute("title")).toBe(
-        "Illustrative trend — no real history available",
-      );
-      expect(el.querySelector("svg")).not.toBeNull();
-    });
+    expect(screen.queryAllByText("SYNTH")).toHaveLength(0);
+    expect(container.querySelectorAll('[data-synthetic="true"]').length).toBe(0);
     expect(screen.getByTestId("scan-kpi-synth-note")).toHaveTextContent(
-      /illustrative/i,
+      /no history series is drawn/i,
     );
+  });
+
+  it("adds a row to the watchlist from the per-row + Watch control", async () => {
+    const addSpy = vi.spyOn(watchlist, "addSymbol").mockResolvedValue([]);
+    vi.spyOn(scanner, "runScan").mockResolvedValue(makeResult([makeRow()]));
+    render(<SCANPane code="SCAN" />);
+    fireEvent.click(
+      screen.getByRole("button", { name: /run scan with current filters/i }),
+    );
+    await screen.findByText("BTCUSDT");
+    fireEvent.click(screen.getByRole("button", { name: "Add BTCUSDT to watchlist" }));
+    expect(addSpy).toHaveBeenCalledWith("BTCUSDT");
+    addSpy.mockRestore();
   });
 });

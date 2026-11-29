@@ -47,31 +47,16 @@ afterEach(() => {
 });
 
 describe("EQS pane — KPI sparkline honesty", () => {
-  it("labels every procedural KPI sparkline as synthetic (no unlabeled fake series)", async () => {
+  it("draws no procedural sparkline at all (no fabricated history series)", async () => {
     runFunctionMock.mockResolvedValue(okResult());
     const { container } = render(<EQSPane code="EQS" />);
     fireEvent.click(screen.getByRole("button", { name: /^run$/i }));
 
-    // KPI strip renders four cards, each with a procedural sparkline.
-    expect(await screen.findAllByText("SYNTH")).toHaveLength(4);
-    const synthetic = container.querySelectorAll('[data-synthetic="true"]');
-    expect(synthetic.length).toBe(4);
-    synthetic.forEach((el) => {
-      expect(el.getAttribute("title")).toBe(
-        "Illustrative trend — no real history available",
-      );
-      expect(el.querySelector("svg")).not.toBeNull();
-    });
-    // No sparkline in the KPI strip is left unmarked.
-    const kpiSvgs = container.querySelectorAll(".stat-card svg");
-    expect(kpiSvgs.length).toBe(4);
-    kpiSvgs.forEach((svg) => {
-      expect(svg.closest("[data-synthetic]")).not.toBeNull();
-    });
-    // A visible note spells the same thing out in prose.
-    expect(screen.getByTestId("eqs-kpi-synth-note")).toHaveTextContent(
-      /illustrative/i,
-    );
+    // Wait for the result, then confirm the KPI strip carries no SYNTH tag and no sparkline.
+    expect(await screen.findByTestId("eqs-provenance-line")).toBeInTheDocument();
+    expect(screen.queryAllByText("SYNTH")).toHaveLength(0);
+    expect(container.querySelectorAll('[data-synthetic="true"]').length).toBe(0);
+    expect(container.querySelectorAll(".stat-card svg").length).toBe(0);
   });
 });
 
