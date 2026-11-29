@@ -217,6 +217,43 @@ describe("QLABPane signals", () => {
     expect(screen.getByText(/not enough history|No symbol in the universe/i)).toBeTruthy();
   });
 
+  it("names the model backend and the score method behind each score", () => {
+    mockPayload = {
+      mode: "signals",
+      status: "ok",
+      source: "yfinance",
+      scored: 1,
+      universe_size: 1,
+      backends: ["lstsq_linear_probability"],
+      score_note: "Scores are signed and bounded to [-1, 1].",
+      rows: [
+        {
+          symbol: "AAA",
+          status: "ok",
+          score: 0.2,
+          rank: 1,
+          backend: "lstsq_linear_probability",
+          score_method: "tanh(2 * (linear probability - 0.5)) from the NumPy linear baseline",
+          oos_hit_rate: 0.5,
+          oos_hit_rate_ci95: [0.4, 0.6],
+          oos_scored: 40,
+          last_bar: "2026-11-27T00:00:00+00:00",
+          age_seconds: 86400,
+          stale: false,
+          links: [],
+        },
+      ],
+    };
+    render(<QLABPane code="QLAB" symbol="AAA" />);
+    fireEvent.click(screen.getByRole("radio", { name: "Signals" }));
+    expect(screen.getByText(/Model backend: lstsq_linear_probability/)).toBeTruthy();
+    expect(screen.getByText(/Scores are signed and bounded/)).toBeTruthy();
+    const table = screen.getByRole("table", { name: "Ranked signals" });
+    const dataRow = within(table).getAllByRole("row")[1] as HTMLTableRowElement;
+    const scoreCell = dataRow.cells[2];
+    expect(scoreCell.getAttribute("title")).toMatch(/tanh/);
+  });
+
   it("sends the signals mode with the universe and the label horizon", () => {
     mockPayload = undefined;
     render(<QLABPane code="QLAB" symbol="AAA" />);

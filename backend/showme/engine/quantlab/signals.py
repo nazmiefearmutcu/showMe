@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import math
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import pandas as pd
@@ -27,6 +27,12 @@ from showme.engine.services.ml_signals import fit_predict, make_features
 MIN_BARS = 200
 _INTERVAL_RE = re.compile(r"^\s*(\d+)\s*(m|min|h|d|w)\s*$", re.IGNORECASE)
 _UNIT_SECONDS = {"m": 60, "min": 60, "h": 3600, "d": 86400, "w": 604800}
+_SCORE_METHOD = {
+    "lightgbm": "P(up) - P(down) from the LightGBM classifier",
+    "xgboost": "2 * P(up) - 1 from the XGBoost classifier",
+    "sklearn_gb": "2 * P(up) - 1 from the scikit-learn gradient boosting classifier",
+    "lstsq_linear_probability": "tanh(2 * (linear probability - 0.5)) from the NumPy linear baseline",
+}
 _LINKS_TEMPLATE = (
     {"code": "MLSIG", "label": "Model detail", "symbol": None},
     {"code": "QLAB", "label": "Factor IC", "symbol": None, "mode": "factor"},
@@ -40,6 +46,32 @@ def interval_seconds(interval: str) -> int | None:
         return None
     unit = match.group(2).lower()
     return int(match.group(1)) * _UNIT_SECONDS[unit if unit in _UNIT_SECONDS else unit[0]]
+
+
+def _latest_weekday(day: date) -> date:
+    while day.weekday() >= 5:
+        day -= timedelta(days=1)
+    return day
+
+
+def is_stale(last_bar: datetime | None, current: datetime, seconds: int | None) -> bool | None:
+    """True when the newest bar is older than one bar interval. None when either input is unknown.
+
+    Daily bars are measured in trading days. On a weekday the session may still be forming, so
+    the previous weekday's bar is the oldest that counts as fresh. On a weekend the last session
+    (Friday) is complete, so its bar is required. A Saturday, Sunday or Monday pre-open row with
+    a Friday bar is therefore fresh. Other intervals use elapsed time.
+    """
+    if last_bar is None or seconds is None:
+        return None
+    if seconds == 86400:
+        today = current.date()
+        if today.weekday() >= 5:
+            oldest_fresh = _latest_weekday(today)
+        else:
+            oldest_fresh = _latest_weekday(today - timedelta(days=1))
+        return bool(last_bar.date() < oldest_fresh)
+    return bool((current - last_bar).total_seconds() > seconds)
 
 
 def _as_utc(value: Any) -> datetime | None:
@@ -74,6 +106,7 @@ def _empty_row(symbol: str, status: str, reason: str) -> dict[str, Any]:
         "age_seconds": None,
         "stale": None,
         "backend": None,
+        "score_method": None,
         "links": _links(symbol),
     }
 
@@ -103,9 +136,7 @@ def build_row(
     current = now or datetime.now(tz=timezone.utc)
     seconds = interval_seconds(interval)
     age = (current - last_bar).total_seconds() if last_bar is not None else None
-    stale = None
-    if age is not None and seconds is not None:
-        stale = bool(age > seconds)
+    stale = is_stale(last_bar, current, seconds)
     ci = report.get("test_accuracy_ci95")
     row = _empty_row(symbol, "ok" if score is not None else "model_unavailable",
                      "" if score is not None else "The model produced no score for the latest bar.")
@@ -121,6 +152,7 @@ def build_row(
             "age_seconds": int(age) if age is not None else None,
             "stale": stale,
             "backend": report.get("backend"),
+            "score_method": _SCORE_METHOD.get(str(report.get("backend"))),
         }
     )
     return row
@@ -153,4 +185,4 @@ def rank_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return scored + unscored
 
 
-__all__ = ["MIN_BARS", "build_row", "interval_seconds", "rank_rows"]
+__all__ = ["MIN_BARS", "build_row", "interval_seconds", "is_stale", "rank_rows"]

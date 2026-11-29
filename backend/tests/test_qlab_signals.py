@@ -158,3 +158,34 @@ def test_signals_rows_link_to_mlsig_and_factor_ic():
     assert ("MLSIG", None) in codes
     assert ("QLAB", "factor") in codes
     assert all(link["symbol"] == data["rows"][0]["symbol"] for link in links)
+
+
+# ---------- trading-day staleness and score provenance ----------
+
+@pytest.mark.parametrize(
+    ("now", "last_bar", "expected"),
+    [
+        (datetime(2025, 7, 5, 12, tzinfo=timezone.utc), datetime(2025, 7, 4, tzinfo=timezone.utc), False),  # Saturday, Friday bar
+        (datetime(2025, 7, 7, 6, tzinfo=timezone.utc), datetime(2025, 7, 4, tzinfo=timezone.utc), False),  # Monday pre-open, Friday bar
+        (datetime(2025, 7, 8, 9, tzinfo=timezone.utc), datetime(2025, 7, 7, tzinfo=timezone.utc), False),  # Tuesday, Monday bar still valid
+        (datetime(2025, 7, 9, 9, tzinfo=timezone.utc), datetime(2025, 7, 7, tzinfo=timezone.utc), True),   # Wednesday, Tuesday bar missing
+        (datetime(2025, 7, 6, 9, tzinfo=timezone.utc), datetime(2025, 7, 3, tzinfo=timezone.utc), True),   # Sunday, Thursday bar missing
+    ],
+)
+def test_daily_staleness_counts_trading_days(now, last_bar, expected):
+    assert signals.is_stale(last_bar, now, 86400) is expected
+
+
+def test_staleness_is_unknown_without_a_bar_or_interval():
+    now = datetime(2025, 7, 9, tzinfo=timezone.utc)
+    assert signals.is_stale(None, now, 86400) is None
+    assert signals.is_stale(now, now, None) is None
+
+
+def test_scored_row_names_its_score_method():
+    row = signals.build_row("AAA", _ohlcv(seed=7), horizon=1, interval="1d")
+    assert row["backend"] in {"lightgbm", "xgboost", "sklearn_gb", "lstsq_linear_probability", "logistic"}
+    if row["backend"] == "lstsq_linear_probability":
+        assert "tanh" in row["score_method"]
+    if row["score"] is None:
+        assert row["score_method"] is None

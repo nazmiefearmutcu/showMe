@@ -322,6 +322,11 @@ class QLABFunction(BaseFunction):
             universe_size=len(symbols),
             scored=scored,
             missing_symbols=[r["symbol"] for r in ranked if r.get("status") in ("provider_unavailable", "no_data")],
+            backends=sorted({str(r["backend"]) for r in ranked if r.get("backend")}),
+            score_note=(
+                "Scores are signed and bounded to [-1, 1]. Each row names its model backend; scores from the "
+                "NumPy linear baseline are not strictly comparable with the tree-model backends."
+            ),
             reason=None if scored else "No symbol in the universe had enough history to score.",
             rows=ranked,
         ), sources

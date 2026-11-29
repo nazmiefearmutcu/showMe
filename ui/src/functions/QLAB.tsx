@@ -63,6 +63,7 @@ interface SignalRow {
   age_seconds: number | null;
   stale: boolean | null;
   backend?: string | null;
+  score_method?: string | null;
   links?: { code: string; label: string; symbol: string; mode?: string }[];
 }
 
@@ -74,6 +75,8 @@ interface QlabPayload {
   universe_size?: number;
   interval?: string;
   signal_horizon?: number;
+  backends?: string[];
+  score_note?: string;
   status?: string;
   as_of?: string;
   source?: string;
@@ -657,7 +660,9 @@ function SignalsView({ payload }: { payload: QlabPayload }) {
                   <div style={{ fontSize: 11, color: "var(--text-mute)" }}>{row.reason}</div>
                 ) : null}
               </td>
-              <td style={CELL_RIGHT}>{fmtScore(row.score)}</td>
+              <td style={CELL_RIGHT} title={row.score_method ?? undefined}>
+                {fmtScore(row.score)}
+              </td>
               <td style={CELL_RIGHT}>
                 <div>{fmtPct(row.oos_hit_rate, 1)}</div>
                 <div style={{ fontSize: 11, color: "var(--text-mute)" }}>
@@ -703,6 +708,12 @@ function SignalsView({ payload }: { payload: QlabPayload }) {
         rate is measured on the model's test split with a 95% Wilson interval. Ranking is by score,
         highest first.
       </p>
+      {payload.backends && payload.backends.length > 0 ? (
+        <p style={{ fontSize: 12, color: "var(--text-mute)", margin: 0 }}>
+          Model backend: {payload.backends.join(", ")}.
+          {payload.score_note ? ` ${payload.score_note}` : ""}
+        </p>
+      ) : null}
     </>
   );
 }
