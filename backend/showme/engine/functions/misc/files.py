@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import errno
 import json
 import os
 import re
@@ -66,15 +67,75 @@ def _trash_index_file() -> Path:
     return state_path("files_trash.json")
 
 
+WRITE_CATEGORY_TEXT: dict[str, str] = {
+    "permission_denied": "the app data folder is not writable (permission denied); fix its permissions or retry later",
+    "file_locked": "the file is locked or open in another program; close it there and retry",
+    "folder_missing": "the app data folder does not exist and could not be found",
+    "disk_full": "the disk is full; free some space and retry",
+    "incomplete_write": "the write did not finish; the existing file was left unchanged",
+    "index_unreadable": "the file index is unreadable, so the write was refused to protect it",
+    "write_failed": "the file could not be written",
+}
+"""Save-failure categories. Each cause gets its own reason so the UI can say what to fix."""
+
+_WRITE_NEXT_ACTION: dict[str, str] = {
+    "permission_denied": "Check the app data folder permissions, then retry.",
+    "file_locked": "Close the file in the other program, then retry.",
+    "folder_missing": "Restart the app so it recreates its data folder, then retry.",
+    "disk_full": "Free disk space, then retry.",
+    "incomplete_write": "Retry the save; the previous file is intact.",
+    "index_unreadable": "Repair or move the unreadable files index, then retry.",
+    "write_failed": "Check that the app data folder is writable and not locked, then retry.",
+}
+
+
+class FileWriteError(OSError):
+    """An OSError that already knows which save-failure category it belongs to."""
+
+    def __init__(self, category: str, detail: str = "") -> None:
+        self.category = category if category in WRITE_CATEGORY_TEXT else "write_failed"
+        message = WRITE_CATEGORY_TEXT[self.category]
+        super().__init__(f"{message} ({detail})" if detail else message)
+
+
+def classify_write_error(exc: OSError, stage: str = "") -> str:
+    """Map an OSError from a write step to one save-failure category."""
+    if isinstance(exc, FileWriteError):
+        return exc.category
+    if isinstance(exc, FileNotFoundError):
+        return "folder_missing"
+    if getattr(exc, "winerror", None) in (32, 33):  # sharing / lock violation on Windows
+        return "file_locked"
+    if exc.errno == errno.ENOSPC:
+        return "disk_full"
+    if stage == "replace" and isinstance(exc, PermissionError):
+        return "file_locked"  # the target is held open by another program
+    if isinstance(exc, PermissionError) or exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+        return "permission_denied"
+    if stage in ("write", "sync"):
+        return "incomplete_write"
+    return "write_failed"
+
+
 def _atomic_write_bytes(target: Path, data: bytes) -> None:
     """Write ``data`` to a temporary sibling, then rename it over ``target``."""
     tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.part")
+    stage = "open"
     try:
         with open(tmp, "wb") as handle:
+            stage = "write"
             handle.write(data)
             handle.flush()
+            stage = "sync"
             os.fsync(handle.fileno())
+        stage = "replace"
         os.replace(tmp, target)
+    except OSError as exc:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise FileWriteError(classify_write_error(exc, stage), f"{stage}: {exc.strerror or exc}") from exc
     except BaseException:
         try:
             tmp.unlink()
@@ -141,7 +202,7 @@ def write_managed_file(name: str, data: bytes, *, source: str, overwrite: bool =
         root = managed_root()
         index, warning = _read_json(_index_file(), {})
         if warning or not isinstance(index, dict):
-            raise OSError(f"file index unreadable; write refused to protect it ({warning or 'bad shape'})")
+            raise FileWriteError("index_unreadable", str(warning or "bad shape"))
         final = clean if overwrite else _unique_target(root, clean)
         _atomic_write_bytes(root / final, data)
         index[final] = {"source": source, "added": _now_iso()}
@@ -266,15 +327,20 @@ class FILESFunction(BaseFunction):
         except ValueError as exc:
             return _input_error(self.code, str(exc), "Correct the input and retry.")
         except OSError as exc:
-            reason = f"file operation failed: {exc.strerror or exc}"
+            category = classify_write_error(exc)
+            if isinstance(exc, FileWriteError):
+                reason = str(exc)
+            else:
+                reason = f"file operation failed: {exc.strerror or exc}"
             return FunctionResult(
                 code=self.code,
                 instrument=None,
                 data={
                     "status": "write_error",
+                    "category": category,
                     "reason": reason,
                     "rows": [],
-                    "next_actions": ["Check that the app data folder is writable and not locked, then retry."],
+                    "next_actions": [_WRITE_NEXT_ACTION.get(category, _WRITE_NEXT_ACTION["write_failed"])],
                 },
                 warnings=[reason],
             )

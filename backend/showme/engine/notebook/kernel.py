@@ -241,6 +241,7 @@ class NotebookKernel:
                 "cell_id": cell_id,
                 "kernel_state": self.state,
                 "python": self.info.get("python"),
+                "packages": dict(self.info.get("packages") or {}),
                 "wall_ms": wall_ms,
                 "reset_note": self.reset_note,
                 "timeout_s": timeout_s,

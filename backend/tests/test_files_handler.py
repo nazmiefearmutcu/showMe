@@ -281,3 +281,65 @@ async def test_rename_is_rolled_back_when_the_index_cannot_be_written(home: Path
     assert out.data["status"] == "write_error"
     assert (managed_root() / "a.txt").is_file()
     assert not (managed_root() / "b.txt").exists()
+
+
+def test_classify_write_error_maps_each_cause_to_its_own_category() -> None:
+    import errno as _errno
+
+    from showme.engine.functions.misc.files import classify_write_error
+
+    assert classify_write_error(PermissionError(_errno.EACCES, "denied")) == "permission_denied"
+    assert classify_write_error(FileNotFoundError(_errno.ENOENT, "gone")) == "folder_missing"
+    assert classify_write_error(OSError(_errno.ENOSPC, "full")) == "disk_full"
+    assert classify_write_error(PermissionError(_errno.EACCES, "locked"), "replace") == "file_locked"
+    assert classify_write_error(OSError(_errno.EIO, "io"), "write") == "incomplete_write"
+    assert classify_write_error(OSError(_errno.EIO, "io"), "open") == "write_failed"
+
+
+async def test_index_unreadable_reports_its_own_category(home: Path) -> None:
+    index = home / "state" / "files_index.json"
+    index.parent.mkdir(parents=True, exist_ok=True)
+    index.write_text("{broken", encoding="utf-8")
+    out = await _run(action="upload", name="x.txt", content="x")
+    assert out.data["status"] == "write_error"
+    assert out.data["category"] == "index_unreadable"
+    assert "unreadable" in out.data["reason"]
+
+
+async def test_failed_write_leaves_existing_file_and_reports_incomplete_write(
+    home: Path, monkeypatch
+) -> None:
+    import showme.engine.functions.misc.files as files_mod
+
+    await _run(action="upload", name="keep.txt", content="original")
+    real_open = open
+
+    def broken_open(path, mode="r", *args, **kwargs):  # noqa: ANN001
+        if "wb" in mode and str(path).endswith(".part"):
+            class _Boom:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    return False
+
+                def write(self, data):  # noqa: ANN001
+                    raise OSError(5, "Input/output error")
+
+            return _Boom()
+        return real_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(files_mod, "open", broken_open, raising=False)
+    out = await _run(action="save_as", name="keep.txt", content="new", overwrite=True)
+    assert out.data["status"] == "write_error"
+    assert out.data["category"] == "incomplete_write"
+    assert (managed_root() / "keep.txt").read_text(encoding="utf-8") == "original"
+
+
+def test_file_write_error_carries_category_text() -> None:
+    from showme.engine.functions.misc.files import FileWriteError
+
+    err = FileWriteError("disk_full", "write: No space left")
+    assert err.category == "disk_full"
+    assert "disk is full" in str(err)
+    assert FileWriteError("not-a-category").category == "write_failed"
