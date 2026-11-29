@@ -76,7 +76,7 @@ def test_unavailable_reason_says_not_installed_instead_of_a_generic_error(layout
     async def refuse(*_a, **_k):
         raise httpx.ConnectError("refused")
 
-    async def no_health():
+    async def no_health(*_a, **_k):
         return None
 
     monkeypatch.setattr(client, "_request", refuse)
@@ -97,7 +97,7 @@ def test_a_slow_first_start_is_reported_as_starting(layout, monkeypatch) -> None
     async def refuse(*_a, **_k):
         raise httpx.ConnectError("refused")
 
-    async def no_health():
+    async def no_health(*_a, **_k):
         return None
 
     monkeypatch.setattr(client, "_request", refuse)

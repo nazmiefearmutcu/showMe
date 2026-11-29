@@ -37,6 +37,15 @@ DEFAULT_AWARENESS_URL = "http://127.0.0.1:8086"
 REQUEST_TIMEOUT = 6.0
 AUTOSTART_WAIT_S = 8.0  # then report "starting" instead of stalling the caller
 AUTOSTART_COOLDOWN_S = 120.0
+# A get() that has to autostart Awareness answers within this budget, waits and retry included. It stays below
+# the server's per-function timeout (SHOWME_FUNCTION_TIMEOUT_SECONDS, 14 s), so a pane says "starting" instead of
+# "function timed out".
+CALL_BUDGET_S = 12.0
+
+
+def _monotonic() -> float:
+    """The autostart clock (a seam for tests; time.monotonic itself also drives the event loop)."""
+    return time.monotonic()
 PROVIDER_NAME = "awareness"
 
 
@@ -198,18 +207,29 @@ class AwarenessClient:
         # stamp blocked the first autostart of an app started within the cooldown of boot, e.g. at login.)
         self._last_autostart: float | None = None
         # The process-wide client is used from more than one event loop (the function worker loop and the server
-        # loop), and an asyncio.Lock is bound to one loop. Each loop gets its own lock, kept for the client's
-        # lifetime (a contended lock references its loop; the app has two long-lived loops). The launch decision
-        # (cooldown check and stamp) and the launch state are guarded by a thread lock, never held across an await,
-        # so two loops never launch two services.
-        self._autostart_locks: dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
+        # loop), so no asyncio.Lock guards autostart (one is bound to a single loop). The launch decision (cooldown
+        # check and stamp) and the launch state are guarded by a thread lock that is never held across an await:
+        # exactly one caller launches, and every other caller, on any loop, waits for that launch concurrently
+        # instead of queueing behind the launcher's start-up wait (which pushed panes past the function timeout).
         self._autostart_guard = threading.Lock()
         self._launching = False  # a caller is between the cooldown stamp and the end of Popen
         self._launch_started_at: float | None = None  # when the last successful Popen happened
+        # The launched process, so a child that exits at once is reported as "failed to start", not "starting".
+        self._launch_proc: subprocess.Popen[bytes] | None = None
+        self._launch_label: str | None = None
+        self._launch_log: Path | None = None
         # Why the last autostart did not produce a running service (starting / not installed / failed).
         self._autostart_note: str | None = None
 
-    async def _request(self, method: str, path: str, *, params: dict[str, Any] | None = None, json: Any = None) -> AwarenessResponse:
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        json: Any = None,
+        timeout: float | None = None,
+    ) -> AwarenessResponse:
         url = f"{self.base_url}{path}"
         clean = {k: v for k, v in (params or {}).items() if v not in (None, "", [], ())}
         for key, value in list(clean.items()):
@@ -218,7 +238,7 @@ class AwarenessClient:
             elif isinstance(value, bool):
                 clean[key] = "true" if value else "false"
         started = time.perf_counter()
-        async with httpx.AsyncClient(timeout=self.timeout, transport=self._transport) as client:
+        async with httpx.AsyncClient(timeout=self.timeout if timeout is None else timeout, transport=self._transport) as client:
             response = await client.request(method, url, params=clean, json=json)
         elapsed = (time.perf_counter() - started) * 1000
         if response.status_code >= 400:
@@ -242,19 +262,27 @@ class AwarenessClient:
     async def get(self, path: str, params: dict[str, Any] | None = None) -> AwarenessResponse:
         """GET ``/v1/markets{path}``; autostarts the service once if it is not running."""
         full = f"/v1/markets{path}" if not path.startswith("/v1/") else path
+        started = _monotonic()
         try:
             return await self._request("GET", full, params=params)
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
-            if await self._try_autostart():
+            deadline = started + CALL_BUDGET_S
+            if await self._try_autostart(deadline):
+                remaining = deadline - _monotonic()
+                if remaining < 1.0:
+                    raise AwarenessUnavailable(
+                        "Awareness has just started and is still loading; retry shortly."
+                    ) from exc
                 try:
-                    return await self._request("GET", full, params=params)
+                    # The retry gets only what is left of the call's budget, so the pane never hits its timeout.
+                    return await self._request("GET", full, params=params, timeout=min(self.timeout, remaining))
                 except httpx.HTTPError as retry_exc:
                     # A timeout can carry an empty message: name the exception type instead.
                     raise AwarenessUnavailable(
                         f"awareness service did not answer after autostart: {str(retry_exc) or type(retry_exc).__name__}"
                     ) from retry_exc
             raise AwarenessUnavailable(
-                self._autostart_note
+                self._current_note()
                 or f"awareness service is not running at {self.base_url} (autostart is off or cooling down)"
             ) from exc
         except httpx.TimeoutException as exc:
@@ -269,117 +297,168 @@ class AwarenessClient:
         except httpx.HTTPError as exc:
             raise AwarenessUnavailable(f"awareness request failed: {_describe(exc)}") from exc
 
-    async def healthz(self) -> dict[str, Any] | None:
-        try:
-            async with httpx.AsyncClient(timeout=2.0, transport=self._transport) as client:
+    async def healthz(self, timeout: float = 2.0) -> dict[str, Any] | None:
+        """``/healthz`` or None; never takes longer than ``timeout`` (httpx's timeout is per phase, so it is bounded)."""
+        async def probe() -> dict[str, Any] | None:
+            async with httpx.AsyncClient(timeout=timeout, transport=self._transport) as client:
                 response = await client.get(f"{self.base_url}/healthz")
             return response.json() if response.status_code == 200 else None
-        except Exception:  # noqa: BLE001 - probe only
+
+        try:
+            return await asyncio.wait_for(probe(), timeout)
+        except Exception:  # noqa: BLE001 - probe only (refused, timed out, bad JSON)
             return None
 
-    def _loop_lock(self) -> asyncio.Lock:
-        """This event loop's autostart lock (an asyncio.Lock must not be shared across loops)."""
-        loop = asyncio.get_running_loop()
-        with self._autostart_guard:
-            lock = self._autostart_locks.get(loop)
-            if lock is None:
-                lock = asyncio.Lock()
-                self._autostart_locks[loop] = lock
-        return lock
+    def _child_failure(self) -> str | None:
+        """Why the launched process is gone, if it exited (it never served, or it crashed)."""
+        proc = self._launch_proc
+        if proc is None:
+            return None
+        code = proc.poll()
+        if code is None:
+            return None
+        where = f"; see {self._launch_log}" if self._launch_log else ""
+        return f"Awareness failed to start ({self._launch_label}): it exited with code {code}{where}"
+
+    def _current_note(self) -> str | None:
+        """The reason to show when the service is not answering: a dead child beats a stale "starting" note."""
+        return self._child_failure() or self._autostart_note
+
+    def _up(self) -> bool:
+        self._autostart_note = None
+        return True
+
+    async def _probe_until(self, deadline: float) -> bool:
+        """One pause and one probe that both fit before ``deadline``; False when no time is left or it is down."""
+        remaining = deadline - _monotonic()
+        if remaining <= 0.1:
+            return False
+        await asyncio.sleep(min(0.5, remaining))
+        remaining = deadline - _monotonic()
+        return remaining > 0.05 and bool(await self.healthz(timeout=min(2.0, remaining)))
 
     async def _wait_until_up(self, deadline: float) -> bool:
-        while time.monotonic() < deadline:
-            await asyncio.sleep(0.5)
-            if await self.healthz():
-                return True
+        """Probe until ``deadline`` without overshooting it; stops early when the launched process exits."""
+        while deadline - _monotonic() > 0.1:
+            if self._child_failure():
+                return False
+            if await self._probe_until(deadline):
+                return self._up()
         return False
 
-    async def _wait_for_other_launch(self) -> bool:
-        """Wait for a launch another caller (possibly on another loop) has under way, as that caller does.
+    async def _wait_for_other_launch(self, call_deadline: float) -> bool:
+        """Wait, as the launcher does, for a launch another caller (on any loop) has under way.
 
-        Waits only while that launch is still being started or its own start-up wait has not run out; a launch
-        that never happened (not installed, Popen failed) or an old one returns at once.
+        Waits until that launch's start-up deadline (its stamp plus ``AUTOSTART_WAIT_S``) or this call's own
+        deadline, whichever comes first. A launch that never happened (not installed, Popen failed), an older one,
+        or a launched process that exited returns at once.
         """
         while True:
             with self._autostart_guard:
                 launching = self._launching
                 started = self._launch_started_at
-            if not launching and (started is None or time.monotonic() >= started + AUTOSTART_WAIT_S):
+                stamp = self._last_autostart
+            if stamp is None:
                 return False
-            await asyncio.sleep(0.5)
-            if await self.healthz():
-                return True
+            if not launching and (started is None or started < stamp):
+                return False  # the current attempt ended without a process
+            if not launching and self._child_failure():
+                return False
+            deadline = min(stamp + AUTOSTART_WAIT_S, call_deadline)
+            if deadline - _monotonic() <= 0.1:
+                return False
+            if await self._probe_until(deadline):
+                return self._up()
 
-    def _end_launch(self, started: bool) -> None:
+    def _end_launch(self, started: bool, previous_stamp: float | None) -> None:
         with self._autostart_guard:
             self._launching = False
             if started:
-                self._launch_started_at = time.monotonic()
+                self._launch_started_at = _monotonic()
+            else:
+                # Nothing was launched (not installed, Popen failed): no cooldown, so installing Awareness or fixing
+                # the path takes effect on the next call instead of two minutes later.
+                self._last_autostart = previous_stamp
 
-    async def _try_autostart(self) -> bool:
+    async def _try_autostart(self, call_deadline: float | None = None) -> bool:
         if not self._autostart or self._transport is not None:
             return False
-        async with self._loop_lock():
-            if await self.healthz():
-                return True
-            now = time.monotonic()
-            with self._autostart_guard:
-                launched_at = self._last_autostart
-                cooling = launched_at is not None and now - launched_at < AUTOSTART_COOLDOWN_S
-                if not cooling:
-                    self._last_autostart = now
-                    self._launching = True
-            if cooling:
-                # Another caller launched it moments ago: wait for it instead of failing at once with "not running".
-                return await self._wait_for_other_launch()
-            launched = False
-            try:  # the finally ends the launch state on every path, so a waiter is never left waiting on it
-                port = self.base_url.rsplit(":", 1)[-1].split("/")[0]
-                plan = _launch_plan(port)
-                if isinstance(plan, str):
+        deadline_cap = call_deadline if call_deadline is not None else _monotonic() + CALL_BUDGET_S
+        if await self.healthz(timeout=max(0.1, min(2.0, deadline_cap - _monotonic()))):
+            return self._up()
+        now = _monotonic()
+        with self._autostart_guard:  # never held across an await
+            previous = self._last_autostart
+            cooling = previous is not None and now - previous < AUTOSTART_COOLDOWN_S
+            if not cooling:
+                self._last_autostart = now
+                self._launching = True
+        if cooling:
+            # Another caller launched it moments ago: wait for it instead of failing at once with "not running".
+            return await self._wait_for_other_launch(deadline_cap)
+        launched = False
+        try:  # the finally ends the launch state on every path, so a waiter is never left waiting on it
+            port = self.base_url.rsplit(":", 1)[-1].split("/")[0]
+            plan = _launch_plan(port)
+            if isinstance(plan, str):
+                if plan != self._autostart_note:  # once per reason, not on every pane call
                     LOG.warning("awareness autostart skipped: %s", plan)
-                    self._autostart_note = plan
-                    return False
-                try:
-                    plan.log_dir.mkdir(parents=True, exist_ok=True)
-                    log_file = open(plan.log_dir / "service.log", "ab")  # noqa: SIM115 - handed to the child
-                    kwargs: dict[str, Any] = {
-                        "cwd": str(plan.cwd),
-                        "stdout": log_file,
-                        "stderr": subprocess.STDOUT,
-                        "stdin": subprocess.DEVNULL,
-                        "env": {**os.environ, **plan.env},
-                    }
-                    if sys.platform == "win32":
-                        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS  # type: ignore[attr-defined]
-                    else:
-                        kwargs["start_new_session"] = True
-                    subprocess.Popen(plan.argv, **kwargs)  # noqa: S603 - fixed argv, local binaries
-                    LOG.info("awareness-markets autostarted (%s) on port %s", plan.label, port)
-                except OSError as exc:
-                    LOG.warning("awareness autostart failed: %s", exc)
-                    self._autostart_note = f"Awareness failed to start ({plan.label}): {exc}"
-                    return False
-                # Set before waiting, so a caller that arrives meanwhile reports "starting", not "not running".
-                self._autostart_note = (
-                    f"Awareness is starting ({plan.label}); its first run loads the language models, so data "
-                    "appears within a minute or two. Retry shortly."
-                )
-                launched = True
-            finally:
-                self._end_launch(started=launched)
-            if await self._wait_until_up(time.monotonic() + AUTOSTART_WAIT_S):
-                self._autostart_note = None
-                return True
-            return False
+                self._autostart_note = plan
+                return False
+            try:
+                plan.log_dir.mkdir(parents=True, exist_ok=True)
+                log_path = plan.log_dir / "service.log"
+                log_file = open(log_path, "ab")  # noqa: SIM115 - handed to the child
+                kwargs: dict[str, Any] = {
+                    "cwd": str(plan.cwd),
+                    "stdout": log_file,
+                    "stderr": subprocess.STDOUT,
+                    "stdin": subprocess.DEVNULL,
+                    "env": {**os.environ, **plan.env},
+                }
+                if sys.platform == "win32":
+                    kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS  # type: ignore[attr-defined]
+                else:
+                    kwargs["start_new_session"] = True
+                proc = subprocess.Popen(plan.argv, **kwargs)  # noqa: S603 - fixed argv, local binaries
+                LOG.info("awareness-markets autostarted (%s) on port %s", plan.label, port)
+            except OSError as exc:
+                LOG.warning("awareness autostart failed: %s", exc)
+                self._autostart_note = f"Awareness failed to start ({plan.label}): {exc}"
+                return False
+            self._launch_proc = proc if hasattr(proc, "poll") else None
+            self._launch_label = plan.label
+            self._launch_log = log_path
+            # Set before waiting, so a caller that arrives meanwhile reports "starting", not "not running".
+            self._autostart_note = (
+                f"Awareness is starting ({plan.label}); its first run loads the language models, so data "
+                "appears within a minute or two. Retry shortly."
+            )
+            launched = True
+        finally:
+            self._end_launch(started=launched, previous_stamp=previous)
+        if await self._wait_until_up(min(now + AUTOSTART_WAIT_S, deadline_cap)):
+            return True
+        return False
 
 
 _CLIENT: AwarenessClient | None = None
 
 
+_CLIENT_LOCK = threading.Lock()
+
+
 def get_awareness_client() -> AwarenessClient:
-    """Process-wide client (base URL read once per process)."""
+    """Process-wide client (base URL read once per process).
+
+    Created under a lock: two event loops asking at once must share one client, or each would launch its own
+    Awareness (the launch guard and cooldown live on the client).
+    """
     global _CLIENT  # noqa: PLW0603 - module-level singleton by design
-    if _CLIENT is None or _CLIENT.base_url != awareness_base_url():
-        _CLIENT = AwarenessClient()
-    return _CLIENT
+    client = _CLIENT
+    if client is not None and client.base_url == awareness_base_url():
+        return client
+    with _CLIENT_LOCK:
+        if _CLIENT is None or _CLIENT.base_url != awareness_base_url():
+            _CLIENT = AwarenessClient()
+        return _CLIENT
