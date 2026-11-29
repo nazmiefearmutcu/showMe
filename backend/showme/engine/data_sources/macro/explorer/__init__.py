@@ -124,6 +124,9 @@ async def search(
         return rows, dbnomics.SOURCE, []
     if provider == "worldbank":
         return await worldbank.search_indicators(query, limit=limit), worldbank.SOURCE, []
+    if provider == "worldbank-countries":
+        # The country catalogue; an empty query lists every country (aggregates last).
+        return await worldbank.search_countries(query, limit=limit), worldbank.SOURCE, []
     if provider == "fred":
         try:
             return await fred.search(query, limit=limit), fred.SOURCE + " (search API)", []

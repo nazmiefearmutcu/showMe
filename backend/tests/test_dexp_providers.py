@@ -5,6 +5,7 @@ unexpected URL fails the test. No network is ever touched."""
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import json
 from pathlib import Path
 from typing import Any, Callable
@@ -435,3 +436,131 @@ def test_provider_status_reports_key_presence_not_the_key(monkeypatch):
     assert status["eia"]["key_present"] is True
     assert "super-secret-value" not in json.dumps(status)
     assert status["fred"]["key_present"] is False
+
+
+# ---------------------------------------------------------------- World Bank country search, rank, 50-year window
+
+W4 = Path(__file__).parent / "fixtures" / "macro_w4"
+
+
+def _wb_fixture(name: str) -> dict:
+    return json.loads((W4 / "wb_countries_rank.json").read_text(encoding="utf-8"))[name]
+
+
+def _wb_responder(request: httpx.Request) -> httpx.Response:
+    path = request.url.path
+    if path.endswith("/v2/country"):
+        return _json_response(_wb_fixture("countries"))
+    if path.endswith("/country/all/indicator/NY.GDP.MKTP.CD"):
+        return _json_response(_wb_fixture("rank"))
+    return httpx.Response(404)
+
+
+def test_worldbank_country_search_matches_name_and_iso3_and_puts_aggregates_last(monkeypatch):
+    seen = _serve(monkeypatch, _wb_responder)
+    everything = _run(worldbank.search_countries(""))
+    assert [row["iso3"] for row in everything][:3] == ["DEU", "GBR", "USA"]
+    assert [row["aggregate"] for row in everything][-2:] == [True, True]
+    german = _run(worldbank.search_countries("germ"))
+    assert [row["iso3"] for row in german] == ["DEU"]
+    assert _run(worldbank.search_countries("usa"))[0]["region"] == "North America"
+    assert seen[0].url.params.get("per_page") == "400"
+
+
+def test_worldbank_country_catalogue_is_cached(monkeypatch):
+    seen = _serve(monkeypatch, _wb_responder)
+    _run(worldbank.search_countries("united"))
+    _run(worldbank.search_countries("kingdom"))
+    assert len([req for req in seen if req.url.path.endswith("/v2/country")]) == 1
+
+
+def test_explorer_dispatch_serves_the_country_search():
+    async def _go():
+        return await dispatch.search("worldbank-countries", "kingdom", limit=5)
+
+    rows, source, notes = _run(_go())
+    assert [row["iso3"] for row in rows] == ["GBR"]
+    assert source == worldbank.SOURCE
+    assert notes == []
+
+
+def test_fifty_year_window_starts_fifty_years_back():
+    from showme.engine.functions.macro.dexp import DATE_RANGE_YEARS, window_start
+
+    assert window_start("50Y", dt.date(2026, 11, 29)) == "1976-11-29"
+    assert window_start("50y", dt.date(2028, 2, 29)) == "1978-02-28"
+    assert DATE_RANGE_YEARS["50Y"] == 50
+
+
+def test_fifty_year_worldbank_fetch_asks_for_that_year_span(monkeypatch):
+    seen = _serve(monkeypatch, lambda request: _json_response([
+        {"page": 1}, [{"indicator": {"value": "GDP"}, "country": {"value": "United States"},
+                       "countryiso3code": "USA", "date": "2024", "value": 1.0, "unit": ""}],
+    ]))
+
+    async def _go():
+        from showme.engine.functions.macro.dexp import DEXPFunction
+
+        return await DEXPFunction().execute(
+            None, mode="fetch", provider="worldbank", series_id="NY.GDP.MKTP.CD",
+            country="USA", date_range="50Y",
+        )
+
+    result = _run(_go())
+    assert result.data["data_state"] == "ok"
+    assert result.data["window_start"] == (dt.date.today().replace(year=dt.date.today().year - 50)).isoformat()
+    assert seen[0].url.params.get("date").split(":")[0] == str(dt.date.today().year - 50)
+
+
+def test_worldbank_rank_is_latest_year_among_real_countries_only(monkeypatch):
+    _serve(monkeypatch, _wb_responder)
+    ranked = _run(worldbank.rank_latest("NY.GDP.MKTP.CD", "usa", start_year=1976, end_year=2026))
+    assert ranked["year"] == "2023"
+    assert ranked["value"] == 80000
+    assert ranked["rank"] == 1
+    assert ranked["of"] == 3
+    assert ranked["unit"] is None
+
+
+def test_worldbank_rank_ranks_a_country_below_the_top(monkeypatch):
+    _serve(monkeypatch, _wb_responder)
+    ranked = _run(worldbank.rank_latest("NY.GDP.MKTP.CD", "DEU", start_year=1976, end_year=2026))
+    assert (ranked["year"], ranked["rank"], ranked["of"]) == ("2023", 2, 3)
+
+
+def test_worldbank_rank_without_the_country_in_the_window_is_empty(monkeypatch):
+    _serve(monkeypatch, _wb_responder)
+    with pytest.raises(ProviderError) as info:
+        _run(worldbank.rank_latest("NY.GDP.MKTP.CD", "WLD", start_year=1976, end_year=2026))
+    assert info.value.state == "empty"
+
+
+def test_dexp_rank_mode_reports_value_rank_and_as_of(monkeypatch):
+    _serve(monkeypatch, _wb_responder)
+
+    async def _go():
+        from showme.engine.functions.macro.dexp import DEXPFunction
+
+        return await DEXPFunction().execute(
+            None, mode="rank", series_id="NY.GDP.MKTP.CD", country="GBR", date_range="50Y",
+        )
+
+    result = _run(_go())
+    assert result.data["data_state"] == "ok"
+    assert (result.data["rank"], result.data["of"]) == (3, 3)
+    assert result.data["latest"]["year"] == "2023"
+    assert result.data["as_of"] == "2023-01-01"
+    assert result.data["order"] == "highest value is rank 1"
+
+
+def test_dexp_countries_mode_needs_no_query(monkeypatch):
+    _serve(monkeypatch, _wb_responder)
+
+    async def _go():
+        from showme.engine.functions.macro.dexp import DEXPFunction
+
+        return await DEXPFunction().execute(None, mode="countries")
+
+    result = _run(_go())
+    assert result.data["status"] == "ok"
+    assert result.data["results"][0]["iso3"] == "DEU"

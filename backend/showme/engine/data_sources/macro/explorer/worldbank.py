@@ -98,11 +98,122 @@ async def search_indicators(query: str, *, limit: int = 30) -> list[dict[str, An
             "dataset": str(source_name or "World Bank"),
             "series_id": code,
             "frequency": "annual",
-            "unit": None,
+            "unit": str(row.get("unit") or "").strip() or None,
         })
         if len(hits) >= limit:
             break
     return hits
 
 
-__all__ = ["BASE", "SOURCE", "fetch_indicator", "search_indicators"]
+_AGGREGATE_REGION = "Aggregates"
+
+
+def _country_row(row: dict[str, Any]) -> dict[str, Any] | None:
+    iso3 = str(row.get("id") or "").strip().upper()
+    if not re.fullmatch(_COUNTRY, iso3):
+        return None
+    region = row.get("region") if isinstance(row.get("region"), dict) else {}
+    income = row.get("incomeLevel") if isinstance(row.get("incomeLevel"), dict) else {}
+    region_name = str(region.get("value") or "").strip() or None
+    return {
+        "iso3": iso3,
+        "iso2": str(row.get("iso2Code") or "") or None,
+        "name": str(row.get("name") or iso3),
+        "region": region_name,
+        "income_level": str(income.get("value") or "") or None,
+        "aggregate": region_name == _AGGREGATE_REGION,
+    }
+
+
+async def list_countries() -> list[dict[str, Any]]:
+    """Country and aggregate catalogue (ISO3, name, region, income level), cached for a week."""
+    payload, _ = await common.cached(
+        "wb-countries", {}, common.TTL_LONG_CATALOG_S,
+        lambda: common.request_json(
+            "GET", f"{BASE}/country", params={"format": "json", "per_page": 400}, min_gap_s=MIN_GAP_S,
+        ),
+        usable=lambda value: isinstance(value, list) and len(value) > 1,
+    )
+    rows = [_country_row(row) for row in _rows(payload)]
+    return [row for row in rows if row is not None]
+
+
+async def search_countries(query: str, *, limit: int = 300) -> list[dict[str, Any]]:
+    """Countries whose name or ISO3 code contains every query token; aggregates sort last.
+
+    An empty query returns the catalogue in name order (countries first).
+    """
+    tokens = [token for token in re.split(r"\s+", (query or "").lower().strip()) if token]
+    catalogue = await list_countries()
+    hits = [row for row in catalogue
+            if not tokens or all(token in f"{row['iso3']} {row['name']}".lower() for token in tokens)]
+    hits.sort(key=lambda row: (row["aggregate"], row["name"].lower()))
+    return hits[:limit]
+
+
+async def rank_latest(
+    indicator: str, country: str, *, start_year: int | None, end_year: int | None,
+) -> dict[str, Any]:
+    """Rank of ``country`` on ``indicator`` in its latest reported year, among real countries.
+
+    Aggregates (world, regions, income groups) are excluded. Only countries
+    with a value in that same year are compared. Rank 1 is the highest value.
+    """
+    iso = common.valid_code(country.strip().upper(), _COUNTRY, "World Bank country code")
+    code = common.valid_code(indicator.strip(), _INDICATOR, "World Bank indicator")
+    params: dict[str, Any] = {"format": "json", "per_page": 20000}
+    if end_year is not None:
+        params["date"] = f"{start_year or 1960}:{end_year}"
+    url = f"{BASE}/country/all/indicator/{code}"
+    payload, from_cache = await common.cached(
+        "wb-rank", {"indicator": code, "date": params.get("date", "")}, common.TTL_OBSERVATIONS_S,
+        lambda: common.request_json("GET", url, params=params, min_gap_s=MIN_GAP_S),
+        usable=lambda value: isinstance(value, list) and len(value) > 0 and "message" not in (value[0] or {}),
+    )
+    _raise_if_message(payload)
+    real = {row["iso3"] for row in await list_countries() if not row["aggregate"]}
+    by_year: dict[str, dict[str, float]] = {}
+    unit = None
+    for row in _rows(payload):
+        peer = str(row.get("countryiso3code") or "").upper()
+        if peer not in real:
+            continue
+        value = common.to_number(row.get("value"))
+        if value is None:
+            continue
+        unit = unit or (str(row["unit"]) if row.get("unit") else None)
+        by_year.setdefault(str(row.get("date")), {})[peer] = value
+    own_years = sorted(year for year, peers in by_year.items() if iso in peers)
+    if not own_years:
+        raise ProviderError(
+            "empty",
+            f"World Bank has no {code} value for {iso} in this window",
+            "Widen the date range or pick another indicator.",
+        )
+    year = own_years[-1]
+    peers = by_year[year]
+    value = peers[iso]
+    rank = 1 + sum(1 for other in peers.values() if other > value)
+    return {
+        "country": iso,
+        "indicator": code,
+        "year": year,
+        "value": value,
+        "unit": unit,
+        "rank": rank,
+        "of": len(peers),
+        "source": SOURCE,
+        "endpoint": url,
+        "from_cache": from_cache,
+    }
+
+
+__all__ = [
+    "BASE",
+    "SOURCE",
+    "fetch_indicator",
+    "list_countries",
+    "rank_latest",
+    "search_countries",
+    "search_indicators",
+]

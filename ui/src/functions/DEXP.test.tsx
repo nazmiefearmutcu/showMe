@@ -168,8 +168,42 @@ const PROVIDERS = {
       key_present: false,
       searchable: false,
     },
+    {
+      code: "worldbank",
+      label: "World Bank indicators",
+      key_required: false,
+      key_present: false,
+      searchable: true,
+    },
   ],
 };
+
+const WB_COUNTRIES = [
+  {
+    iso3: "USA",
+    iso2: "US",
+    name: "United States",
+    region: "North America",
+    income_level: "High income",
+    aggregate: false,
+  },
+  {
+    iso3: "DEU",
+    iso2: "DE",
+    name: "Germany",
+    region: "Europe & Central Asia",
+    income_level: "High income",
+    aggregate: false,
+  },
+  {
+    iso3: "WLD",
+    iso2: "1W",
+    name: "World",
+    region: "Aggregates",
+    income_level: "Aggregates",
+    aggregate: true,
+  },
+];
 
 const PRESETS = {
   presets: [
@@ -204,6 +238,39 @@ function respond(params: Record<string, unknown>) {
         return { state: "ok", data: { data: PRESETS } };
       case "fetch":
         return { state: "ok", data: { data: fetchPayload(params) } };
+      case "countries": {
+        const q = String(params.query ?? "").toLowerCase();
+        const results = WB_COUNTRIES.filter(
+          (c) => !q || `${c.iso3} ${c.name}`.toLowerCase().includes(q),
+        );
+        return {
+          state: "ok",
+          data: {
+            data: {
+              data_state: results.length ? "ok" : "empty",
+              results,
+              source: "World Bank indicators",
+              reason: results.length ? null : "no country matched",
+            },
+          },
+        };
+      }
+      case "rank":
+        return {
+          state: "ok",
+          data: {
+            data: {
+              data_state: "ok",
+              country: String(params.country),
+              latest: { year: "2023", value: 80000, unit: null, date: "2023-01-01" },
+              rank: 1,
+              of: 3,
+              order: "highest value is rank 1",
+              source: "World Bank indicators",
+              as_of: "2023-01-01",
+            },
+          },
+        };
       case "search":
         return {
           state: "ok",
@@ -566,5 +633,90 @@ describe("DEXP pane", () => {
       await screen.findByRole("button", { name: "Add GDP, United States" }),
     ).toHaveTextContent("Added");
     expect(screen.getByRole("button", { name: "Add GDP, Germany" })).toBeEnabled();
+  });
+});
+
+describe("DEXP fifty-year window, World Bank countries and rank", () => {
+  it("offers a 50Y window and asks the provider for that span", async () => {
+    render(<DEXP code="DEXP" />);
+    const range = screen.getByRole("radiogroup", { name: "Date range" });
+    fireEvent.click(within(range).getByRole("radio", { name: "50Y" }));
+    openTab("Presets");
+    fireEvent.click(await screen.findByRole("button", { name: "Add 10-year Treasury yield" }));
+    await waitFor(() =>
+      expect(fetchCalls().some((p) => p.date_range === "50Y")).toBe(true),
+    );
+  });
+
+  it("lists World Bank countries, narrows them by name and picks one", async () => {
+    render(<DEXP code="DEXP" />);
+    fireEvent.change(screen.getByLabelText("Data source"), { target: { value: "worldbank" } });
+    const list = await screen.findByRole("list", { name: "World Bank countries" });
+    expect(within(list).getByRole("button", { name: "Use Germany (DEU)" })).toBeInTheDocument();
+    expect(within(list).getByRole("button", { name: "Use United States (USA)" })).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Search World Bank countries"), {
+      target: { value: "germ" },
+    });
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("list", { name: "World Bank countries" })).queryByRole("button", {
+          name: "Use United States (USA)",
+        }),
+      ).toBeNull(),
+    );
+    const germany = within(screen.getByRole("list", { name: "World Bank countries" })).getByRole(
+      "button",
+      { name: "Use Germany (DEU)" },
+    );
+    fireEvent.click(germany);
+    expect(germany).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.getByText("DEU", { selector: ".dexp-hint .dexp-row__meta" }),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the latest World Bank value and rank for the first World Bank series", async () => {
+    render(<DEXP code="DEXP" />);
+    openTab("Presets");
+    fireEvent.click(await screen.findByRole("button", { name: "Add GDP, United States" }));
+    const card = await screen.findByLabelText("World Bank latest value and rank");
+    await waitFor(() => expect(within(card).getByText("1 of 3")).toBeInTheDocument());
+    expect(within(card).getByText(/USA · 2023 · unit not stated/)).toBeInTheDocument();
+    expect(
+      h.calls.some((p) => p.mode === "rank" && p.series_id === "NY.GDP.MKTP.CD" && p.country === "USA"),
+    ).toBe(true);
+  });
+
+  it("shows the indicator id on each World Bank search row and says when the unit is not stated", async () => {
+    const base = h.respond;
+    h.respond = (params) =>
+      params.mode === "search" && params.provider === "worldbank"
+        ? {
+            state: "ok",
+            data: {
+              data: {
+                data_state: "ok",
+                source: "World Bank indicators",
+                results: [
+                  {
+                    id: "NY.GDP.MKTP.CD",
+                    title: "GDP (current US$)",
+                    provider: "worldbank",
+                    dataset: "World Development Indicators",
+                    series_id: "NY.GDP.MKTP.CD",
+                    unit: null,
+                  },
+                ],
+              },
+            },
+          }
+        : base(params);
+    render(<DEXP code="DEXP" />);
+    fireEvent.change(screen.getByLabelText("Data source"), { target: { value: "worldbank" } });
+    fireEvent.change(screen.getByLabelText("Search series"), { target: { value: "gdp" } });
+    expect(
+      await screen.findByText("World Development Indicators · NY.GDP.MKTP.CD · unit not stated"),
+    ).toBeInTheDocument();
   });
 });
