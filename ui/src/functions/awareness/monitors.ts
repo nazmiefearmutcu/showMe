@@ -126,15 +126,20 @@ export async function deleteMonitorRequest(id: string): Promise<boolean> {
   return Boolean(res?.deleted);
 }
 
-export async function listNewsAlerts(
-  limit = 50,
-): Promise<{ items: NewsAlert[]; settings: AlertSettings }> {
-  const res = await call<{ items?: NewsAlert[]; settings?: AlertSettings }>(
-    `/api/news/alerts?limit=${limit}`,
-  );
+export async function listNewsAlerts(limit = 50): Promise<{
+  items: NewsAlert[];
+  settings: AlertSettings;
+  lastScanUtc: string | null;
+}> {
+  const res = await call<{
+    items?: NewsAlert[];
+    settings?: AlertSettings;
+    last_scan_utc?: string | null;
+  }>(`/api/news/alerts?limit=${limit}`);
   return {
     items: Array.isArray(res?.items) ? res.items : [],
     settings: res?.settings as AlertSettings,
+    lastScanUtc: res?.last_scan_utc ?? null,
   };
 }
 

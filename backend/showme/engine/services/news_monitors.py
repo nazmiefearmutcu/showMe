@@ -42,6 +42,9 @@ SPIKE_WINDOW_HOURS = 1
 SPIKE_BASELINE_HOURS = 23
 SPIKE_MIN_COUNT = 5
 SPIKE_FACTOR = 3.0
+# The scan asks awareness for at most this many stories (newest first). A full page means older
+# stories may be missing, so the spike baseline is limited to the span the page really reaches.
+SCAN_LIMIT = 200
 HIT_RETENTION_DAYS = 14
 DEFAULT_SETTINGS: dict[str, Any] = {
     "monitor_hits": True,
@@ -456,6 +459,30 @@ def is_fresh(published_utc: Any, *, now: datetime, max_age_hours: int) -> bool:
     return timedelta(0) <= age <= timedelta(hours=max_age_hours)
 
 
+def baseline_hours_covered(
+    rows: list[dict[str, Any]],
+    *,
+    now: datetime,
+    truncated: bool,
+    window_hours: int = SPIKE_WINDOW_HOURS,
+    baseline_hours: int = SPIKE_BASELINE_HOURS,
+) -> float:
+    """How many hours before the spike window the rows really cover.
+
+    A complete feed covers the full baseline. A truncated page (``SCAN_LIMIT`` stories, newest
+    first) reaches back only to its oldest story, so a baseline counted over the full span would
+    read a busy topic as quiet and falsely spike. Zero means no baseline is known.
+    """
+    if not truncated:
+        return float(baseline_hours)
+    published = [p for p in (parse_utc(r.get("published_at")) for r in rows) if p is not None]
+    if not published:
+        return 0.0
+    current_from = _now(now) - timedelta(hours=window_hours)
+    covered = (current_from - min(published)).total_seconds() / 3600.0
+    return max(0.0, min(float(baseline_hours), covered))
+
+
 def volume_spikes(
     rows: list[dict[str, Any]],
     *,
@@ -524,7 +551,7 @@ async def scan_once(
     try:
         _resp, rows = await fetch_news(
             client_for(client),
-            {"hours": SCAN_WINDOW_HOURS, "limit": 200, "min_quality": "standard"},
+            {"hours": SCAN_WINDOW_HOURS, "limit": SCAN_LIMIT, "min_quality": "standard"},
         )
     except AwarenessUnavailable as exc:
         return {
@@ -582,9 +609,10 @@ async def scan_once(
                 severity="critical",
             )
 
-    if settings["volume_spikes"]:
+    covered = baseline_hours_covered(rows, now=stamp_now, truncated=len(rows) >= SCAN_LIMIT)
+    if settings["volume_spikes"] and covered >= 1:
         hour_bucket = stamp_now.replace(minute=0, second=0, microsecond=0).isoformat()
-        for spike in volume_spikes(rows, now=stamp_now):
+        for spike in volume_spikes(rows, now=stamp_now, baseline_hours=int(covered)):
             deliver(
                 f"volume:{spike['topic']}:{hour_bucket}",
                 kind="volume",

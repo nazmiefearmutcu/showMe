@@ -24,6 +24,11 @@ const KIND_LABEL: Record<NewsAlert["kind"], string> = {
   volume: "Volume",
 };
 
+/** The standard cutoffs, plus the saved value when it is not one of them, so the select always shows it. */
+function ageOptions(current: number): number[] {
+  return AGE_OPTIONS.includes(current) ? [...AGE_OPTIONS] : [...AGE_OPTIONS, current].sort((a, b) => a - b);
+}
+
 function messageOf(e: unknown, fallback: string): string {
   return e instanceof Error && e.message ? e.message : fallback;
 }
@@ -31,6 +36,7 @@ function messageOf(e: unknown, fallback: string): string {
 export function NewsAlertsPanel() {
   const [alerts, setAlerts] = useState<NewsAlert[] | null>(null);
   const [settings, setSettings] = useState<AlertSettings | null>(null);
+  const [lastScan, setLastScan] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const tick = useVisibilityTick(ALERT_REFRESH_MS);
@@ -42,6 +48,7 @@ export function NewsAlertsPanel() {
         if (!mounted.current) return;
         setAlerts(res.items);
         setSettings(res.settings ?? null);
+        setLastScan(res.lastScanUtc);
         setError(null);
       })
       .catch((e: unknown) => {
@@ -113,7 +120,7 @@ export function NewsAlertsPanel() {
                 value={settings.max_age_hours}
                 onChange={(e) => void change({ max_age_hours: Number(e.target.value) })}
               >
-                {AGE_OPTIONS.map((h) => (
+                {ageOptions(settings.max_age_hours).map((h) => (
                   <option key={h} value={h}>
                     {h}h
                   </option>
@@ -133,6 +140,12 @@ export function NewsAlertsPanel() {
         </p>
       ) : null}
 
+      <p className="aw-muted aw-alerts__source">
+        Source: local alert log written by the background news scanner (once a minute).{" "}
+        {lastScan
+          ? `Last scan ${hhmmUtc(lastScan)} UTC.`
+          : "The scanner has not reported a run yet."}
+      </p>
       {error ? (
         <p className="aw-drawer__empty" role="alert">
           Alert history unavailable: {error}

@@ -148,8 +148,8 @@ export function MonitorsPanel() {
     <section className="aw-watch-panel" aria-label="Keyword watches">
       <h4 className="aw-drawer__h">Watches</h4>
       <p className="aw-muted">
-        A story matches when a keyword appears as a whole word or phrase in its headline or
-        summary. Matches are checked on every news scan, over the last 24h.
+        A story matches when a keyword appears as a whole word or phrase in its headline,
+        summary or excerpt. Matches are checked on every news scan, over the last 24h.
         {monitors.lastScanUtc ? ` Last scan ${hhmmUtc(monitors.lastScanUtc)} UTC.` : ""}
       </p>
       {monitors.monitors.length === 0 ? (

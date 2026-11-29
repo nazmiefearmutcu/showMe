@@ -363,3 +363,38 @@ def test_volume_spike_stays_quiet_for_a_topic_that_is_always_busy() -> None:
     rows += [{"topics": ["ecb"], "published_at": (now - timedelta(hours=0.1 + i * 0.1)).isoformat()}
              for i in range(5)]
     assert nm.volume_spikes(rows, now=now) == []
+
+
+# ----------------------------------------------------------------- truncated feed baseline
+
+
+def test_baseline_covers_full_window_when_feed_is_complete():
+    assert nm.baseline_hours_covered([], now=NOW, truncated=False) == 23.0
+
+
+def test_baseline_of_a_truncated_page_stops_at_its_oldest_story():
+    # Oldest returned story is 5h old: the 1h window leaves 4h of baseline actually covered.
+    rows = [{"published_at": (NOW - timedelta(hours=5)).isoformat()}]
+    assert nm.baseline_hours_covered(rows, now=NOW, truncated=True) == pytest.approx(4.0)
+
+
+def test_baseline_of_a_truncated_page_inside_the_window_is_unknown():
+    rows = [{"published_at": (NOW - timedelta(minutes=20)).isoformat()}]
+    assert nm.baseline_hours_covered(rows, now=NOW, truncated=True) == 0.0
+    assert nm.baseline_hours_covered([{"published_at": None}], now=NOW, truncated=True) == 0.0
+
+
+def test_full_page_flood_does_not_raise_false_volume_spikes(store):
+    # 200 energy stories all inside the last hour: a full page with no older history.
+    # Without a known baseline this is not a spike; the old code read it as one.
+    rows = [_story(f"x{i}", f"Oil item {i}", minutes_ago=1 + i % 50, topics=["energy"]) for i in range(200)]
+    client = FakeAwareness(rows)
+    result = asyncio.run(nm.scan_once(client, now=NOW))
+    assert result["status"] == "ok"
+    assert [a for a in result["new_alerts"] if a["kind"] == "volume"] == []
+
+
+def test_alerts_route_reports_last_scan_time(client):
+    body = client.get("/api/news/alerts").json()
+    assert "last_scan_utc" in body
+    assert body["last_scan_utc"] is None

@@ -111,10 +111,12 @@ def register(app: FastAPI, deps: AppDeps) -> None:  # noqa: ARG001 - deps unused
     async def news_alerts(limit: int = Query(50, ge=1, le=200)) -> dict[str, Any]:
         items = await asyncio.to_thread(nm.list_alerts, limit)
         settings = await asyncio.to_thread(nm.get_settings)
+        last_scan = await asyncio.to_thread(nm.last_scan_utc)
         return {
             "items": items,
             "count": len(items),
             "settings": settings,
+            "last_scan_utc": last_scan,
             "source": "local news alert log (written by the background news scanner)",
         }
 

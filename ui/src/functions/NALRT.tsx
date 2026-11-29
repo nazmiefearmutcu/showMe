@@ -96,7 +96,11 @@ export function NALRTPane({ code }: FunctionPaneProps) {
         <PaneHeader
           code={code}
           title="News alerts"
-          subtitle={`Importance ${THRESHOLD_LABEL[minImportance]}, last ${hours}h`}
+          subtitle={
+            view === "alerts"
+              ? "Delivered alerts and alert types"
+              : `Importance ${THRESHOLD_LABEL[minImportance]}, last ${hours}h`
+          }
         />
         <PaneBody>
           {view === "alerts" ? (

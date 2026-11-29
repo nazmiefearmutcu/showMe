@@ -242,4 +242,34 @@ describe("NewsAlertsPanel", () => {
     await waitFor(() => expect(screen.getByText(/No alerts delivered yet/)).toBeTruthy());
     expect(screen.getByText(/last 1h/)).toBeTruthy();
   });
+
+  it("names the source and the time of the last scan", async () => {
+    sidecarFetch.mockImplementation(async () => ({
+      items: [],
+      settings: SETTINGS,
+      last_scan_utc: "2026-11-29T10:15:00+00:00",
+    }));
+    render(<NewsAlertsPanel />);
+    await waitFor(() => expect(screen.getByText(/Last scan 10:15 UTC/)).toBeTruthy());
+    expect(screen.getByText(/local alert log/)).toBeTruthy();
+  });
+
+  it("says the scanner has not reported a run when none is recorded", async () => {
+    sidecarFetch.mockImplementation(async () => ({ items: [], settings: SETTINGS, last_scan_utc: null }));
+    render(<NewsAlertsPanel />);
+    await waitFor(() => expect(screen.getByText(/has not reported a run yet/)).toBeTruthy());
+  });
+
+  it("keeps a saved age cutoff that is not one of the standard options", async () => {
+    sidecarFetch.mockImplementation(async () => ({
+      items: [],
+      settings: { ...SETTINGS, max_age_hours: 12 },
+    }));
+    render(<NewsAlertsPanel />);
+    await waitFor(() =>
+      expect(
+        (screen.getByLabelText("Ignore stories older than") as HTMLSelectElement).value,
+      ).toBe("12"),
+    );
+  });
 });
