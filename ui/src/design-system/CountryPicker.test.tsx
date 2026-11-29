@@ -4,7 +4,7 @@ import { CountryPicker } from "./CountryPicker";
 import { countryName, COUNTRY_OPTIONS } from "./country-options";
 
 describe("CountryPicker", () => {
-  it("lists curated economies with their ISO3 codes and reports the chosen code", () => {
+  it("lists countries with their ISO3 codes and reports the chosen code", () => {
     const onChange = vi.fn();
     render(<CountryPicker label="Reporter" value="" onChange={onChange} />);
     const select = screen.getByLabelText("Reporter") as HTMLSelectElement;
@@ -22,7 +22,15 @@ describe("CountryPicker", () => {
     expect((screen.getByLabelText("Reporter") as HTMLSelectElement).value).toBe("");
   });
 
-  it("looks up a country name from the curated list", () => {
+  it("offers every UN member state plus the four ISO territories, each code once", () => {
+    const codes = COUNTRY_OPTIONS.map((c) => c.iso3);
+    expect(COUNTRY_OPTIONS.length).toBe(197);
+    expect(new Set(codes).size).toBe(codes.length);
+    expect(codes.every((c) => /^[A-Z]{3}$/.test(c))).toBe(true);
+    expect(codes).toEqual(expect.arrayContaining(["KEN", "HKG", "MAC", "PSE", "TWN"]));
+  });
+
+  it("looks up a country name from the list", () => {
     expect(countryName("chn")).toBe("China");
     expect(countryName("ZZZ")).toBeNull();
     expect(countryName(null)).toBeNull();

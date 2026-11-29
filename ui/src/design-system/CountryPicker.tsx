@@ -12,7 +12,7 @@ export interface CountryPickerProps {
   /** Selected ISO3 code, or "" for none. */
   value: string;
   onChange: (iso3: string) => void;
-  /** Override the curated list (tests, or a pane with its own universe). */
+  /** Override the default list (tests, or a pane with its own universe). */
   options?: readonly CountryOption[];
   /** Placeholder shown as the first, empty option. */
   placeholder?: string;

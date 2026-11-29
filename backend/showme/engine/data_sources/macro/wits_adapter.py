@@ -10,7 +10,12 @@ Endpoint used (WITS tradestats-tariff datasource, JSON output):
 VERIFICATION STATUS: the WITS documentation pages could not be read at implementation time
 (the API base answered HTTP 405 and the help pages HTTP 403 to automated fetches). The URL
 template, the indicator codes and the JSON shape below are therefore a best reading of the
-public API and MUST be re-checked against the live WITS documentation before release. Parsing
+public API and MUST be re-checked against the live WITS documentation before release.
+Live probe on 2026-11-29 (keyless GET and POST, with and without the browser-style headers): the
+legacy path 307-redirects to ``WITSApiService.svc/datasource/tradestats-tariff/...`` and every
+method on that path answers HTTP 405 "Method not allowed", so no recorded answer could be captured
+and the fixtures in the tests are hand-written. Until a 200 JSON answer is recorded, the module
+reports provider_unavailable honestly. Parsing
 is defensive: rows that lack a numeric value are dropped (a gap, never a zero), and any HTTP,
 network or shape failure is reported as ``provider_unavailable`` with the reason.
 """
