@@ -719,3 +719,17 @@ __all__ = [
     "monte_carlo",
     "read_ledger",
 ]
+
+
+def nav_history(trades: list[Trade], closes: pd.DataFrame) -> pd.DataFrame:
+    """Daily NAV frame (``nav``, ``twr``, ``ret``, ``gap``) for planning use.
+
+    Same trade snapping and gap rules as ``build_report``, without the risk statistics, so GOAL
+    can seed assumptions from the portfolio NAV without re-implementing it.
+    """
+    if not trades:
+        return pd.DataFrame(columns=["nav", "twr", "ret", "gap"], dtype=float)
+    sessions = pd.DatetimeIndex(closes.index.dropna().unique()).sort_values() if len(closes.index) else None
+    snapped = _snap_to_sessions(trades, sessions)
+    frame, *_ = _nav_frame(snapped, closes, None)
+    return frame
