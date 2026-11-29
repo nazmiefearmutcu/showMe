@@ -1,0 +1,224 @@
+"""Agent studio routes: agents (CRUD, import, export, test run), memory and
+scheduled queries with run history. Storage lives in ``showme.agents.studio``.
+
+Routes are local-only and need no login. Validation errors map to HTTP 400
+with a message the UI shows verbatim; unknown ids map to 404.
+"""
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+from fastapi import APIRouter, FastAPI, HTTPException
+
+from . import AppDeps
+
+# Route-level budget for a studio test run (agents run at most 12 functions
+# at 12 s each, so this bounds the worst case without cutting a normal run).
+_STUDIO_RUN_BUDGET_S = 100.0
+
+
+async def _studio_executor(code: str, params: dict[str, Any]) -> Any:
+    """Run one function for a test run and return the sanitized dict envelope.
+
+    The runtime returns a FunctionResult; it goes through the same to_dict,
+    JSON and synthetic-data sanitizer as the symbol ranker, so the trace reads
+    the server's data_state and failure flags instead of guessing.
+    """
+    from showme.server_routes import _agent_runtime
+
+    raw = await _agent_runtime._execute_showme_function(code, params)
+    payload = raw.to_dict() if hasattr(raw, "to_dict") else raw
+    return _agent_runtime.sanitize_function_payload(
+        code, params, _agent_runtime.json_safe(payload)
+    )
+
+
+def _studio_error(exc: Exception) -> HTTPException:
+    return HTTPException(status_code=400, detail=str(exc))
+
+
+def _not_found(exc: Exception) -> HTTPException:
+    return HTTPException(status_code=404, detail=f"not found: {exc.args[0] if exc.args else ''}")
+
+
+def register(app: FastAPI, deps: AppDeps) -> None:
+    from showme.agents import studio, studio_run
+
+    router = APIRouter(prefix="/api/agents/studio")
+
+    def store() -> studio.StudioStore:
+        return studio.get_store()
+
+    # -- agents --------------------------------------------------------------
+    @router.get("/agents")
+    async def list_agents() -> dict[str, Any]:
+        return {"agents": store().list_agents()}
+
+    @router.post("/agents")
+    async def create_agent(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        try:
+            return {"agent": store().save_agent(payload or {})}
+        except studio.StudioError as exc:
+            raise _studio_error(exc) from exc
+
+    @router.put("/agents/{agent_id}")
+    async def update_agent(agent_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        try:
+            return {"agent": store().save_agent(payload or {}, agent_id=agent_id)}
+        except studio.NotFound as exc:
+            raise _not_found(exc) from exc
+        except studio.StudioError as exc:
+            raise _studio_error(exc) from exc
+
+    @router.delete("/agents/{agent_id}")
+    async def delete_agent(agent_id: str) -> dict[str, Any]:
+        try:
+            store().delete_agent(agent_id)
+        except studio.NotFound as exc:
+            raise _not_found(exc) from exc
+        except studio.StudioError as exc:
+            raise _studio_error(exc) from exc
+        return {"deleted": agent_id}
+
+    @router.get("/agents/{agent_id}/export")
+    async def export_agent(agent_id: str) -> dict[str, Any]:
+        try:
+            return store().export_agent(agent_id)
+        except studio.NotFound as exc:
+            raise _not_found(exc) from exc
+        except studio.StudioError as exc:
+            raise _studio_error(exc) from exc
+
+    @router.post("/agents/import")
+    async def import_agents(payload: Any = None) -> dict[str, Any]:
+        try:
+            return {"agents": store().import_agents(payload)}
+        except studio.StudioError as exc:
+            raise _studio_error(exc) from exc
+
+    @router.post("/agents/{agent_id}/test")
+    async def test_agent(agent_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Run the agent's allowed functions and return the trace."""
+        body = payload or {}
+        symbol = str(body.get("symbol") or "").strip().upper() or None
+        if symbol and len(symbol) > 24:
+            raise HTTPException(status_code=400, detail="symbol is too long")
+        try:
+            agent = store().get_agent(agent_id)
+        except studio.NotFound as exc:
+            raise _not_found(exc) from exc
+        except studio.StudioError as exc:
+            raise _studio_error(exc) from exc
+        memory = store().list_memory()
+        try:
+            result = await asyncio.wait_for(
+                studio_run.run_agent(
+                    {**agent, "id": agent_id},
+                    query=str(body.get("query") or "").strip()[:500],
+                    symbol=symbol,
+                    memory=memory,
+                    executor=_studio_executor,
+                ),
+                timeout=_STUDIO_RUN_BUDGET_S,
+            )
+        except TimeoutError as exc:
+            raise HTTPException(
+                status_code=504,
+                detail=f"agent run exceeded its {_STUDIO_RUN_BUDGET_S:.0f}s budget",
+            ) from exc
+        return result
+
+    # -- memory --------------------------------------------------------------
+    @router.get("/memory")
+    async def list_memory() -> dict[str, Any]:
+        return {"entries": store().list_memory()}
+
+    @router.post("/memory")
+    async def add_memory(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        try:
+            return {"entry": store().add_memory(payload or {})}
+        except studio.StudioError as exc:
+            raise _studio_error(exc) from exc
+
+    @router.patch("/memory/{entry_id}")
+    async def toggle_memory(entry_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        try:
+            return {"entry": store().set_memory_enabled(entry_id, bool((payload or {}).get("enabled", True)))}
+        except studio.NotFound as exc:
+            raise _not_found(exc) from exc
+        except studio.StudioError as exc:
+            raise _studio_error(exc) from exc
+
+    @router.delete("/memory/{entry_id}")
+    async def delete_memory(entry_id: str) -> dict[str, Any]:
+        try:
+            store().delete_memory(entry_id)
+        except studio.NotFound as exc:
+            raise _not_found(exc) from exc
+        except studio.StudioError as exc:
+            raise _studio_error(exc) from exc
+        return {"deleted": entry_id}
+
+    @router.post("/memory/clear")
+    async def clear_memory() -> dict[str, Any]:
+        return {"cleared": store().clear_memory()}
+
+    # -- schedules -----------------------------------------------------------
+    @router.get("/schedules")
+    async def list_schedules() -> dict[str, Any]:
+        return {"schedules": store().list_schedules()}
+
+    @router.post("/schedules")
+    async def create_schedule(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        try:
+            return {"schedule": store().save_schedule(payload or {})}
+        except studio.NotFound as exc:
+            raise _not_found(exc) from exc
+        except studio.StudioError as exc:
+            raise _studio_error(exc) from exc
+
+    @router.patch("/schedules/{schedule_id}")
+    async def toggle_schedule(schedule_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        try:
+            return {"schedule": store().set_schedule_enabled(schedule_id, bool((payload or {}).get("enabled", True)))}
+        except studio.NotFound as exc:
+            raise _not_found(exc) from exc
+        except studio.StudioError as exc:
+            raise _studio_error(exc) from exc
+
+    @router.delete("/schedules/{schedule_id}")
+    async def delete_schedule(schedule_id: str) -> dict[str, Any]:
+        try:
+            store().delete_schedule(schedule_id)
+        except studio.NotFound as exc:
+            raise _not_found(exc) from exc
+        except studio.StudioError as exc:
+            raise _studio_error(exc) from exc
+        return {"deleted": schedule_id}
+
+    @router.post("/schedules/{schedule_id}/runs")
+    async def record_schedule_run(schedule_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Store the outcome of one scheduled run (the UI runs the test path)."""
+        body = payload or {}
+        schedule = next((s for s in store().list_schedules() if s["id"] == schedule_id), None)
+        if schedule is None:
+            raise HTTPException(status_code=404, detail=f"not found: {schedule_id}")
+        run = {
+            "schedule_id": schedule_id,
+            "agent_id": schedule["agent_id"],
+            "agent_name": schedule["agent_name"],
+            "status": "ok" if body.get("status") == "ok" else "error",
+            "answered": int(body.get("answered") or 0),
+            "failed": int(body.get("failed") or 0),
+            "summary": str(body.get("summary") or "")[:300],
+            "started_at": str(body.get("started_at") or "") or None,
+            "elapsed_ms": float(body.get("elapsed_ms") or 0.0),
+        }
+        return {"run": store().record_run(run)}
+
+    @router.get("/schedules/{schedule_id}/runs")
+    async def list_schedule_runs(schedule_id: str, limit: int = 50) -> dict[str, Any]:
+        return {"runs": store().list_runs(schedule_id=schedule_id, limit=limit)}
+
+    app.include_router(router)

@@ -33,6 +33,7 @@ import {
   Pill,
   Skeleton,
   Sparkline,
+  Tabs,
 } from "@/design-system";
 import {
   parseCandidateText,
@@ -42,6 +43,7 @@ import {
   type BestSymbolAgentResult,
 } from "@/lib/agent";
 import { navigate } from "@/lib/router";
+import { AgentStudio } from "./agent-studio/AgentStudio";
 import { useWorkspace } from "@/lib/workspace";
 import { formatNumber } from "@/lib/format";
 import type { FunctionPaneProps } from "./registry-types";
@@ -68,10 +70,11 @@ const SIGNAL_DENSITY_TITLE =
 
 // HONESTY (H1): static pre-run disclosure of HOW the ranker works.
 const STATIC_METHODOLOGY =
-  "This is a DETERMINISTIC heuristic ranker (not AI/LLM). The default " +
-  "\u201cFast probe\u201d mode scores candidates with TRANSPARENT SYNTHETIC " +
-  "probe data \u2014 it does not run real per-symbol function execution. " +
-  "Enable \u201cLive run\u201d mode for real execution (slower).";
+  "This is a DETERMINISTIC heuristic ranker (not AI/LLM). By default " +
+  "“Live run” executes the real read-only functions for each symbol. " +
+  "Turn it off for a dry run that scores TRANSPARENT SYNTHETIC probe data.";
+
+type AgentView = "ranker" | "studio";
 
 function isLiveMethod(method: string | undefined): boolean {
   return Boolean(method && /live/i.test(method));
@@ -80,7 +83,10 @@ function isLiveMethod(method: string | undefined): boolean {
 export function AGENTPane(_props: FunctionPaneProps) {
   const [candidateText, setCandidateText] = useState(DEFAULT_CANDIDATES);
   const [timeout, setTimeoutValue] = useState("12");
-  const [liveMode, setLiveMode] = useState(false);
+  // Live execution is the default: the ranking uses real function outputs.
+  // The synthetic probe remains available as an explicit dry run.
+  const [liveMode, setLiveMode] = useState(true);
+  const [view, setView] = useState<AgentView>("ranker");
   const [state, setState] = useState<LoadState>("idle");
   const [result, setResult] = useState<BestSymbolAgentResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -196,6 +202,20 @@ export function AGENTPane(_props: FunctionPaneProps) {
           }
         />
         <PaneBody className="u-p-0">
+          <div style={{ padding: "8px 12px 0" }}>
+            <Tabs
+              items={[
+                { id: "ranker", label: "Ranker" },
+                { id: "studio", label: "Agents" },
+              ]}
+              active={view}
+              onChange={(id) => setView(id as AgentView)}
+              variant="segmented"
+              ariaLabel="Symbol agent views"
+            />
+          </div>
+          <AgentStudio hidden={view !== "studio"} />
+          {view === "ranker" && (
           <section className="agent-layout">
             <aside className="agent-aside">
               <label className="agent-candidates-label" htmlFor="agent-candidates">
@@ -216,8 +236,8 @@ export function AGENTPane(_props: FunctionPaneProps) {
                 trailing={<span className="u-text-mute u-text-10">sec</span>}
               />
 
-              {/* H3: live/probe mode toggle, DEFAULT OFF = transparent synthetic
-                  fast probe. Does NOT auto-run; the user clicks Run. */}
+              {/* H3: live/probe mode toggle, DEFAULT ON = real function execution.
+                  Off = transparent synthetic dry run. Does NOT auto-run. */}
               <label className="agent-mode-toggle">
                 <input
                   type="checkbox"
@@ -347,7 +367,7 @@ export function AGENTPane(_props: FunctionPaneProps) {
               ) : state !== "loading" ? (
                 <Empty
                   title="Ready to scan"
-                  body={`Symbol Agent ranks ${candidates.length} candidates across all local functions; returns a per-symbol score plus per-function evidence. The default mode uses a transparent synthetic probe.`}
+                  body={`Symbol Agent ranks ${candidates.length} candidates across all local functions; returns a per-symbol score plus per-function evidence. Live execution is the default; turn it off for a synthetic dry run.`}
                   action={
                     <button
                       type="button"
@@ -362,6 +382,7 @@ export function AGENTPane(_props: FunctionPaneProps) {
               ) : null}
             </main>
           </section>
+          )}
         </PaneBody>
         <PaneFooter>
           <span>method {result?.method ?? "—"}</span>

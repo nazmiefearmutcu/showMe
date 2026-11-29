@@ -55,6 +55,7 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
     """Mount every route family onto ``app`` using the shared ``deps``."""
     from . import (
         agent,
+        agent_studio,
         ask,
         assistant,
         bars,
@@ -99,6 +100,7 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
     integrations.register(app, deps)
     xai.register(app, deps)
     agent.register(app, deps)
+    agent_studio.register(app, deps)
     ask.register(app, deps)
     assistant.register(app, deps)
     bars.register(app, deps)
