@@ -32,6 +32,13 @@ import * as router from "@/lib/router";
 import * as watchlist from "@/lib/watchlist";
 import type { ScanResult, ScanRow } from "@/lib/scanner";
 
+// Daily closes come from the GP candle path; the tests drive the series
+// directly so no network call is made.
+const trendState = vi.hoisted(() => ({ series: {} as Record<string, number[]> }));
+vi.mock("@/lib/useDailyTrend", () => ({
+  useDailyTrends: () => trendState.series,
+}));
+
 function makeRow(overrides: Partial<ScanRow> = {}): ScanRow {
   return {
     symbol: "BTCUSDT",
@@ -321,11 +328,11 @@ describe("SCAN pane — data honesty", () => {
         // the real per-row score, never the old procedural Trend series.
         expect(svg.getAttribute("data-synthetic")).not.toBe("true");
       });
-    // Guard against a regression that re-introduces the column: the header
-    // row now carries 8 columns (#, Symbol, Class, Dir, Conf %, Score,
-    // Δ today, TFs) — the 9th "Trend" column is gone.
+    // Guard against a regression that re-introduces the synthetic column. The
+    // header row carries 9 columns: #, Symbol, Class, Dir, Conf %, Score,
+    // 30d (real daily-close trend), Δ today, TFs.
     const headerCells = container.querySelectorAll("thead th");
-    expect(headerCells.length).toBe(8);
+    expect(headerCells.length).toBe(9);
   });
 
   it("draws no procedural KPI sparklines (no fabricated history series)", async () => {
@@ -387,3 +394,40 @@ describe("SCAN pane — score magnitude is not a trend", () => {
     expect(container.querySelectorAll(".scan-score-bar").length).toBe(1);
   });
 });
+describe("SCAN pane — real 30-day trend column", () => {
+  afterEach(() => {
+    trendState.series = {};
+  });
+
+  it("draws a sparkline from real daily closes and a dash when history is missing", async () => {
+    trendState.series = { SOLUSDT: [10, 11, 12, 13, 14, 15] };
+    vi.spyOn(scanner, "runScan").mockResolvedValue(
+      makeResult([makeRow({ symbol: "SOLUSDT" }), makeRow({ symbol: "XRPUSDT" })]),
+    );
+    render(<SCANPane code="SCAN" />);
+    fireEvent.click(screen.getByRole("button", { name: /run scan with current filters/i }));
+    expect(
+      await screen.findByRole("img", { name: "SOLUSDT 30-day close trend" }),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("XRPUSDT: no 30-day trend")).toHaveTextContent("—");
+  });
+});
+
+describe("SCAN pane — result quick filter", () => {
+  afterEach(() => {
+    trendState.series = {};
+  });
+
+  it("narrows the ranked rows with the quick filter box", async () => {
+    vi.spyOn(scanner, "runScan").mockResolvedValue(
+      makeResult([makeRow({ symbol: "BTCUSDT" }), makeRow({ symbol: "SOLUSDT" })]),
+    );
+    render(<SCANPane code="SCAN" />);
+    fireEvent.click(screen.getByRole("button", { name: /run scan with current filters/i }));
+    await screen.findByText("BTCUSDT");
+    fireEvent.change(screen.getByLabelText("Filter rows"), { target: { value: "sol" } });
+    expect(screen.queryByText("BTCUSDT")).toBeNull();
+    expect(screen.getByText("SOLUSDT")).toBeInTheDocument();
+  });
+});
+

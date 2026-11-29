@@ -337,6 +337,9 @@ export function COTPane({ code }: FunctionPaneProps) {
                   density="compact"
                   ariaLabel={`COT weekly report for ${marketName ?? market}`}
                   keyboardNavigable
+                  pageSize={25}
+                  columnsMenu
+                  persistKey="cot-report"
                 />
               </section>
             )}

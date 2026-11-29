@@ -73,3 +73,20 @@ describe("DataGrid — pagination on large grids", () => {
     expect(screen.getByText("26–50 of 150")).toBeTruthy();
   });
 });
+
+describe("DataGrid — keyboard focus on a paged grid", () => {
+  it("keeps one focusable cell on the visible page after Next", () => {
+    const { container } = render(
+      <DataGrid columns={columns} rows={rows} pageSize={25} keyboardNavigable />,
+    );
+    const focusableText = () =>
+      Array.from(container.querySelectorAll<HTMLElement>('td[tabindex="0"]')).map(
+        (td) => td.textContent ?? "",
+      );
+    expect(focusableText().some((t) => t.includes("S1"))).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Next page" }));
+    const onPageTwo = focusableText();
+    expect(onPageTwo).toHaveLength(1);
+    expect(onPageTwo[0]).toContain("S26");
+  });
+});

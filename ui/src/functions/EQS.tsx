@@ -36,6 +36,7 @@ import {
 } from "@/lib/functions";
 import { formatPercent } from "@/lib/format";
 import { navigate } from "@/lib/router";
+import { useDailyTrends } from "@/lib/useDailyTrend";
 import { addSymbol, isWatched } from "@/lib/watchlist";
 import {
   compileCriteria,
@@ -73,6 +74,7 @@ import {
   usePersistentOption,
 } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
+import { ScreenerTrendCell } from "./ScreenerTrendCell";
 import sp500Data from "@/data/sp500.json";
 
 const SAMPLES = [
@@ -506,6 +508,16 @@ export function EQSPane({ code }: FunctionPaneProps) {
     }));
   }, [rows]);
 
+  // 30-day daily-close trend for the rows on the current page only (bounded).
+  const pageSymbols = useMemo(
+    () =>
+      pageInfo.pageRows
+        .map((r) => String(r.symbol ?? r.ticker ?? ""))
+        .filter((sym) => sym !== ""),
+    [pageInfo.pageRows],
+  );
+  const trends = useDailyTrends(pageSymbols, { enabled: pageSymbols.length > 0 });
+
   const gridCols = useMemo<DataGridColumn<Record<string, unknown>>[]>(() => {
     if (!cols.length) return [];
     const selectCol: DataGridColumn<Record<string, unknown>> = {
@@ -527,8 +539,24 @@ export function EQSPane({ code }: FunctionPaneProps) {
         );
       },
     };
-    return [selectCol, ...cols];
-  }, [cols, selected]);
+    const trendCol: DataGridColumn<Record<string, unknown>> = {
+      key: "__trend30d",
+      header: "30d",
+      sortable: false,
+      width: 88,
+      render: (r) => {
+        const sym = String(r.symbol ?? r.ticker ?? "");
+        return (
+          <ScreenerTrendCell
+            symbol={sym}
+            closes={trends[sym.toUpperCase()]}
+            loaded={pageSymbols.length > 0}
+          />
+        );
+      },
+    };
+    return [selectCol, ...cols, trendCol];
+  }, [cols, selected, trends, pageSymbols.length]);
 
   const activeFilters: Array<{ id: string; label: string; onRemove?: () => void }> = [];
   activeFilters.push({ id: "universe", label: `UNIV · ${universe}` });
@@ -1035,7 +1063,13 @@ export function EQSPane({ code }: FunctionPaneProps) {
                             icon="?"
                           />
                         ) : (
-                          <DataGrid columns={gridCols} rows={pageInfo.pageRows} density="compact" />
+                          <DataGrid
+                            columns={gridCols}
+                            rows={pageInfo.pageRows}
+                            density="compact"
+                            columnsMenu
+                            persistKey="eqs-screener"
+                          />
                         )}
 
                         <div style={pagerStyle} data-testid="eqs-pager">
