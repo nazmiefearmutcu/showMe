@@ -110,3 +110,6 @@ cache/
 docs/superpowers/
 .superpowers/
 docs/refactor_verification_prompts.md
+
+# vite dev-server config bundles
+*.timestamp-*.mjs
