@@ -802,6 +802,9 @@ class OSAFunction(BaseFunction):
                               data={
                                   "status": "ok",
                                   "analytics": analytics,
+                                  # Seed card keys (aggregate_delta etc.): per-share sums, same
+                                  # source as analytics.greeks, None where a leg cannot be priced.
+                                  "aggregate_greeks": analytics["greeks"],
                                   "underlying": underlying,
                                   "spot": S,
                                   "spot_source": spot_source,

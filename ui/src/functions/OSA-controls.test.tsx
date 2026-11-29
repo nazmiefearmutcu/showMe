@@ -162,4 +162,32 @@ describe("OSA strategy library", () => {
     const legs = JSON.parse(localStorage.getItem("showme.osa.legs") ?? "[]");
     expect(legs).toEqual([{ qty: 1, strike: 50, type: "PUT", expiry: 0.5, vol: 0.4 }]);
   });
+
+  it("says a delete is session-only when browser storage refuses the write", () => {
+    localStorage.setItem(
+      LIBRARY_KEY,
+      JSON.stringify([
+        {
+          name: "Keep",
+          savedAt: "",
+          preset: "custom",
+          legs: [{ qty: 1, strike: 100, type: "CALL", expiry: null, vol: null }],
+        },
+      ]),
+    );
+    // Only the library key fails; the page's own persisted controls still write.
+    const realSetItem = window.localStorage.setItem.bind(window.localStorage);
+    const setItem = vi.spyOn(window.localStorage, "setItem").mockImplementation((k, v) => {
+      if (k === LIBRARY_KEY) throw new Error("quota");
+      realSetItem(k, v);
+    });
+    try {
+      render(<OSAPane code="OSA" symbol="SPY" />);
+      fireEvent.click(screen.getByRole("button", { name: "Delete Keep" }));
+      expect(screen.getByRole("status").textContent).toMatch(/session only/);
+      expect(screen.queryByRole("button", { name: "Load Keep" })).toBeNull();
+    } finally {
+      setItem.mockRestore();
+    }
+  });
 });

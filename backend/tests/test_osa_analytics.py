@@ -43,6 +43,20 @@ def test_zero_crossings_interpolates_sign_changes() -> None:
     assert crossings == pytest.approx([1.5])
 
 
+def test_zero_crossings_exact_zero_grid_point_is_one_breakeven() -> None:
+    # The curve passes exactly through zero at spot 1: one breakeven, not two.
+    assert osa_helpers.zero_crossings([0.0, 1.0, 2.0], [-1.0, 0.0, 1.0]) == [1.0]
+
+
+def test_zero_crossings_flat_zero_run_is_one_breakeven_at_its_start() -> None:
+    # Zero from spot 1 to spot 2 between a loss and a gain: one breakeven at 1.0.
+    assert osa_helpers.zero_crossings([0.0, 1.0, 2.0, 3.0], [-1.0, 0.0, 0.0, 1.0]) == [1.0]
+
+
+def test_zero_crossings_touch_without_sign_change_has_none() -> None:
+    assert osa_helpers.zero_crossings([0.0, 1.0, 2.0], [1.0, 0.0, 1.0]) == []
+
+
 def test_zero_crossings_skip_non_finite_points() -> None:
     assert osa_helpers.zero_crossings([0.0, 1.0], [math.nan, 1.0]) == []
 
@@ -203,6 +217,8 @@ def test_handler_returns_analytics_block_with_method_and_as_of() -> None:
     assert analytics["margin"]["value"] is not None
     assert "defined-risk" in analytics["margin"]["method"]
     assert analytics["greeks"]["delta"] is not None
+    # Seed card keys resolve to the same per-share sums as analytics.greeks.
+    assert res.data["aggregate_greeks"] == analytics["greeks"]
 
 
 def test_handler_target_day_absent_gives_no_curve_and_a_reason() -> None:

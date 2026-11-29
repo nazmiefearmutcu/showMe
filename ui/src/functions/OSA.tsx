@@ -400,7 +400,12 @@ export function OSAPane({ code }: FunctionPaneProps) {
   const removeLibrary = (name: string) => {
     const result = deleteStrategy(library, name);
     setLibrary(result.items);
-    setLibraryMsg(`Deleted "${name}".`);
+    // A failed write means the entry returns on reload: say so rather than claim a delete.
+    setLibraryMsg(
+      result.persisted
+        ? `Deleted "${name}".`
+        : `Deleted "${name}" for this session only; browser storage is unavailable, so it may return on reload.`,
+    );
   };
 
   const setTarget = (days: number | null) => {

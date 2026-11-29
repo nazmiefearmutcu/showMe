@@ -27,17 +27,34 @@ def _norm_cdf(x: float) -> float:
 
 
 def zero_crossings(spots: Sequence[float], pnls: Sequence[float]) -> list[float]:
-    """Linearly interpolated sign changes of a P&L curve (breakevens)."""
+    """Breakevens: one point per sign change of a P&L curve.
+
+    A strict sign change between two adjacent non-zero points is linearly
+    interpolated. A run of exact zeros between two opposite-signed non-zero
+    points is one breakeven at the first zero of the run (never one per zero
+    point). A curve that only touches zero, or stays on one side, has none.
+    """
     out: list[float] = []
-    for i in range(1, min(len(spots), len(pnls))):
-        x1, x2 = spots[i - 1], spots[i]
-        y1, y2 = pnls[i - 1], pnls[i]
-        if not all(math.isfinite(v) for v in (x1, x2, y1, y2)):
+    n = min(len(spots), len(pnls))
+    last: tuple[float, float] | None = None  # last finite non-zero (x, y)
+    zero_start: float | None = None  # x of the first zero after ``last``
+    for i in range(n):
+        x, y = spots[i], pnls[i]
+        if not (math.isfinite(x) and math.isfinite(y)):
+            last, zero_start = None, None
             continue
-        if (y1 <= 0 <= y2) or (y1 >= 0 >= y2):
-            denom = abs(y1) + abs(y2)
-            t = 0.0 if denom == 0 else abs(y1) / denom
-            out.append(x1 + (x2 - x1) * t)
+        if y == 0:
+            if last is not None and zero_start is None:
+                zero_start = x
+            continue
+        if last is not None and (last[1] < 0) != (y < 0):
+            if zero_start is not None:
+                out.append(zero_start)
+            else:
+                x1, y1 = last
+                t = abs(y1) / (abs(y1) + abs(y))
+                out.append(x1 + (x - x1) * t)
+        last, zero_start = (x, y), None
     return out
 
 
