@@ -34,6 +34,7 @@ import { loadLayout, resetLayout, saveLayout } from "./layout-store";
 import { GRID_TEMPLATES, layoutFromTemplate, type GridTemplate } from "./templates";
 import { WIDGET_KINDS, nextInstanceId, widgetDef } from "./widget-registry";
 import { useHomeRefreshEpoch } from "./home-refresh";
+import { PaneErrorBoundary } from "@/shell/PaneErrorBoundary";
 import "./WidgetGrid.css";
 
 const ROW_HEIGHT = 44;
@@ -448,13 +449,23 @@ function clampW(w: number, item: GridItem): number {
   return Math.min(GRID_COLS - item.x, Math.max(item.minW, w));
 }
 
+/**
+ * Each tile body is its own error boundary: a crash in one tile shows that
+ * tile's fallback and leaves the rest of the grid rendering.
+ */
 function renderBody(
   kind: string,
   renderWidget: WidgetGridProps["renderWidget"],
   refreshEpoch: number,
 ): ReactNode {
   const body = renderWidget?.(kind, { refreshEpoch });
-  if (body !== undefined && body !== null) return body;
+  if (body !== undefined && body !== null) {
+    return (
+      <PaneErrorBoundary code={`WIDGET ${kind}`}>
+        {body}
+      </PaneErrorBoundary>
+    );
+  }
   return (
     <p className="wx-grid__muted" data-testid={`grid-placeholder-${kind}`}>
       {widgetDef(kind)?.title ?? kind}: not connected yet.

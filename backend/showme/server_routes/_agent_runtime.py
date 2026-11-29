@@ -1053,6 +1053,13 @@ def _function_usage(
             "inputs": ["none (reads the local book)"],
             "steps": ["Reads the local book's positions and prices their weights from the last close.", "Builds the covered sleeve's monthly return from five years of daily closes at current weights.", "Fetches CPIAUCSL, UNRATE, DGS10 and BAMLH0A0HYM2 from FRED's keyless CSV.", "Runs a univariate OLS per factor; samples under 24 months are flagged as indicative. Missing data is a reason, not zero."],
         }
+    if upper == "VSLS":
+        return {
+            "purpose": "Vessel position summary from the local AIS store: count, moving or anchored split, average speed and the as_of of the newest fix. Without a configured AIS key it reports key_missing and no counts.",
+            "scope": "global",
+            "inputs": ["none: the function takes no parameters"],
+            "steps": ["Read the local AIS store only when AISSTREAM_API_KEY is configured.", "Without the key return status key_missing with null counts.", "With the key return the count, moving/anchored, speed summary and as_of of the newest fix in the last 2 hours."],
+        }
     if upper == "GEO":
         return {
             "purpose": "Geopolitical events on a world map: GDELT headlines by country, GDELT places with coordinates and optional ACLED conflict events, with country hotspots.",

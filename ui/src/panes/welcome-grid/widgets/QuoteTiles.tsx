@@ -3,7 +3,7 @@
  * performance. Every number comes from live quotes or daily bars; a symbol
  * without a value is shown as a gap and is never ranked or averaged as zero.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ChangeText, Empty, Tabs } from "@/design-system";
 import { useChartSeries, useLiveQuotes, type QuoteView } from "@/lib/market-data";
 import { formatPrice } from "@/lib/format";
@@ -16,6 +16,7 @@ import {
   focusTickerEditorInput,
 } from "@/lib/ticker-focus";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
+import { useHomeRefreshEpoch } from "../home-refresh";
 import { ShareBar, StatCell, SymbolEditor, TileFooter, asOfLabel } from "./TileParts";
 import { useSymbolList } from "./widget-storage";
 import {
@@ -39,7 +40,18 @@ export const INDEX_PROXIES = [
 const QUOTE_SOURCE = "live quotes";
 
 function useQuotesFor(symbols: readonly string[]): Record<string, QuoteView> {
-  return useLiveQuotes([...symbols]);
+  const quotes = useLiveQuotes([...symbols]);
+  // Live quotes stream over the socket; a global refresh also forces a snapshot re-fetch per symbol.
+  const epoch = useHomeRefreshEpoch();
+  const latest = useRef(quotes);
+  latest.current = quotes;
+  const seen = useRef(epoch);
+  useEffect(() => {
+    if (seen.current === epoch) return;
+    seen.current = epoch;
+    for (const view of Object.values(latest.current)) view.refetch();
+  }, [epoch]);
+  return quotes;
 }
 
 function latestAsOf(quotes: readonly QuoteView[]): string {
@@ -466,6 +478,16 @@ function BasketRow({
     range: "1Y",
     autoSubscribe: false,
   });
+  // A global refresh re-fetches the YTD bars for this row too.
+  const epoch = useHomeRefreshEpoch();
+  const refetchBars = useRef(bars.refetch);
+  refetchBars.current = bars.refetch;
+  const seenEpoch = useRef(epoch);
+  useEffect(() => {
+    if (seenEpoch.current === epoch) return;
+    seenEpoch.current = epoch;
+    refetchBars.current();
+  }, [epoch]);
   const value = useMemo(
     () =>
       bars.state === "ready" || bars.state === "refreshing"

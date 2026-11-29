@@ -5,7 +5,8 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ChangeText } from "@/design-system";
 import { MicroTapePanel } from "@/functions/MICRO-tape";
-import { ask, type AskResponse } from "@/lib/ask";
+import { askStream } from "@/lib/ask";
+import type { AskStreamEnvelope } from "@/lib/ask-stream";
 import { formatPrice } from "@/lib/format";
 import {
   CRYPTO_TICKER_PAIRS,
@@ -138,12 +139,14 @@ export function CryptoTickerStripTile() {
 type AskState =
   | { kind: "idle" }
   | { kind: "loading" }
-  | { kind: "ok"; response: AskResponse; at: number }
+  | { kind: "ok"; envelope: AskStreamEnvelope; at: number }
   | { kind: "error"; message: string };
 
 export function AiQuickAskTile() {
   const [draft, setDraft] = useState("");
   const [state, setState] = useState<AskState>({ kind: "idle" });
+  // Provisional text streamed so far for the question in flight; the final answer replaces it.
+  const [streamed, setStreamed] = useState("");
   const controller = useRef<AbortController | null>(null);
 
   useEffect(() => () => controller.current?.abort(), []);
@@ -155,11 +158,23 @@ export function AiQuickAskTile() {
     controller.current?.abort();
     const c = new AbortController();
     controller.current = c;
+    setStreamed("");
     setState({ kind: "loading" });
-    ask(q, c.signal)
-      .then((response) => {
+    askStream(q, c.signal, (chunk) => {
+      if (c.signal.aborted) return;
+      if (chunk.type === "reset") setStreamed("");
+      else setStreamed((prev) => prev + chunk.text);
+    })
+      .then((envelope) => {
         if (c.signal.aborted) return;
-        setState({ kind: "ok", response, at: Date.now() });
+        setStreamed("");
+        // As-of is when the answer was generated (backend stamp), not when this tab received it.
+        const generated = envelope.generated_at ? Date.parse(envelope.generated_at) : Number.NaN;
+        setState({
+          kind: "ok",
+          envelope,
+          at: Number.isFinite(generated) ? generated : Date.now(),
+        });
       })
       .catch((err: unknown) => {
         if (c.signal.aborted) return;
@@ -193,11 +208,17 @@ export function AiQuickAskTile() {
       </form>
       {state.kind === "idle" ? (
         <p className="wgt__muted">
-          One question at a time. The answer arrives whole, not streamed.
+          One question at a time. The answer streams in as it is written.
         </p>
       ) : null}
-      {state.kind === "loading" ? (
+      {state.kind === "loading" && streamed === "" ? (
         <p className="wgt__muted">Waiting for the assistant</p>
+      ) : null}
+      {state.kind === "loading" && streamed !== "" ? (
+        <div className="wgt__answer" data-testid="quick-ask-answer" aria-busy="true">
+          <p>{streamed}</p>
+          <p className="wgt__muted">Streaming</p>
+        </div>
       ) : null}
       {state.kind === "error" ? (
         <p className="wgt__error" role="alert">
@@ -206,15 +227,24 @@ export function AiQuickAskTile() {
       ) : null}
       {state.kind === "ok" ? (
         <div className="wgt__answer" data-testid="quick-ask-answer">
-          <p>{state.response.narrative || "No narrative was returned."}</p>
-          {state.response.warnings?.length ? (
-            <p className="wgt__muted">{state.response.warnings.join(" ")}</p>
+          <p>{state.envelope.answer || "No answer was returned."}</p>
+          {state.envelope.warnings?.length ? (
+            <p className="wgt__muted">{state.envelope.warnings.join(" ")}</p>
           ) : null}
         </div>
       ) : null}
       <TileFooter
         source="ASK assistant"
         asOf={state.kind === "ok" ? asOfLabel(state.at) : "no answer yet"}
+        note={
+          state.kind === "ok" ? (
+            <span data-testid="quick-ask-model">
+              {state.envelope.model_used
+                ? `Model: ${state.envelope.model_used}`
+                : `No model: ${state.envelope.method_label ?? "deterministic answer"}`}
+            </span>
+          ) : undefined
+        }
       />
     </div>
   );

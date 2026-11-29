@@ -15,6 +15,7 @@ import { VideoStreamTile } from "./VideoStreamTile";
 import { ScraperTile } from "./ScraperTile";
 import { NotesRecentTile, RecentFilesTile } from "./RecentTiles";
 import { ApprovalQueueTile, KillSwitchTile, WorkingOrdersTile } from "./TradeDeskTiles";
+import { VesselSummaryTile } from "./VesselSummaryTile";
 
 export function renderHomeWidget(kind: string): ReactNode | undefined {
   switch (kind) {
@@ -58,6 +59,8 @@ export function renderHomeWidget(kind: string): ReactNode | undefined {
       return <NotesRecentTile />;
     case "recent-files":
       return <RecentFilesTile />;
+    case "vessel-summary":
+      return <VesselSummaryTile />;
     default:
       return undefined;
   }

@@ -184,6 +184,15 @@ export const WIDGET_KINDS: readonly WidgetKindDef[] = [
     minH: 2,
   },
   {
+    kind: "vessel-summary",
+    title: "Vessel summary",
+    description: "Vessels seen in the AIS store, moving count and speed, with the newest fix time. Needs a free AISStream key.",
+    w: 4,
+    h: 5,
+    minW: 3,
+    minH: 4,
+  },
+  {
     kind: "approval-queue",
     title: "Approval queue",
     description: "Orders waiting for your approval, with the account label or a reason.",

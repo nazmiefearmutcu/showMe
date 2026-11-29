@@ -26,6 +26,31 @@ describe("WidgetGrid", () => {
     );
   });
 
+  it("shows a per-tile fallback when one tile body throws and keeps the other tiles", () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const Boom = (): never => {
+      throw new Error("movers exploded");
+    };
+    render(
+      <WidgetGrid
+        scope="alice"
+        renderWidget={(kind) => {
+          if (kind === "movers") return <Boom />;
+          if (kind === "ticker-strip") return <span>ticker body ok</span>;
+          return undefined;
+        }}
+      />,
+    );
+    const broken = widgetEl("movers");
+    expect(within(broken).getByTestId("pane-error-boundary")).toHaveTextContent(
+      "movers exploded",
+    );
+    expect(screen.getByText("ticker body ok")).toBeInTheDocument();
+    expect(widgetEl("brief")).toBeInTheDocument();
+    expect(within(widgetEl("ticker-strip")).queryByTestId("pane-error-boundary")).toBeNull();
+    consoleError.mockRestore();
+  });
+
   it("uses renderWidget bodies when the host supplies them", () => {
     render(
       <WidgetGrid
