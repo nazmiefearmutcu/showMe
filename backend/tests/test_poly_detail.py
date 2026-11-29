@@ -10,7 +10,14 @@ import httpx
 import pytest
 
 from showme.engine.data_sources.alt import polymarket_detail as pd
+from showme.engine.data_sources.alt import polymarket_market_ws as mws
 from showme.engine.functions.misc.poly_detail import POLYDFunction
+
+
+@pytest.fixture(autouse=True)
+def _no_market_socket(monkeypatch):
+    """Keep the live market socket closed in these HTTP-mocked tests."""
+    monkeypatch.setattr(mws, "ENABLED", False)
 
 MARKET = {
     "slug": "fed-cut-dec",

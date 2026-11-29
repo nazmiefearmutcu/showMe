@@ -30,6 +30,7 @@ import {
   downloadCsv,
   type TsPoint,
 } from "@/viz";
+import { DepthLadder } from "@/design-system/DepthLadder";
 import "./poly-detail.css";
 
 /** Row type the TradeTape component accepts (kept in sync by inference). */
@@ -73,6 +74,8 @@ export interface PolydTrade {
   outcome?: string | null;
   trader?: string | null;
   id?: string | null;
+  /** Provenance of the print: "Data API" (REST) or "CLOB WS" (live socket). */
+  source?: string | null;
 }
 
 export interface PolydHolder {
@@ -116,6 +119,11 @@ export interface PolydPayload {
   cards?: PolydCard[];
   description?: string | null;
   book?: PolydBook;
+  /** How the book was read: "ws" (live market channel) or "rest" (CLOB /book poll). */
+  transport?: "ws" | "rest";
+  throttle_ms?: number;
+  /** Live prints merged into the trades list. */
+  live_count?: number;
   interval?: string;
   history?: PolydHistoryPoint[];
   trades?: PolydTrade[];
@@ -241,7 +249,14 @@ export function toTapeTrades(trades: readonly PolydTrade[]): TapeTrade[] {
       !Number.isFinite(t.size)
     )
       continue;
-    out.push({ t: t.t, price: t.price, size: t.size, side: t.side, id: t.id ?? undefined });
+    out.push({
+      t: t.t,
+      price: t.price,
+      size: t.size,
+      side: t.side,
+      id: t.id ?? undefined,
+      source: t.source ?? undefined,
+    });
   }
   return out;
 }
@@ -314,9 +329,11 @@ export interface POLYMarketDetailProps {
   slug: string;
   question?: string;
   onClose?: () => void;
+  /** Receives a price picked from the order-book ladder (for the trade ticket). */
+  onPickPrice?: (price: number, side: "bid" | "ask") => void;
 }
 
-export function POLYMarketDetail({ slug, question, onClose }: POLYMarketDetailProps) {
+export function POLYMarketDetail({ slug, question, onClose, onPickPrice }: POLYMarketDetailProps) {
   const [tab, setTab] = useState<TabId>("overview");
   const [interval, setInterval] = usePersistentOption<IntervalId>(
     "showme.poly-detail-interval",
@@ -425,6 +442,7 @@ export function POLYMarketDetail({ slug, question, onClose }: POLYMarketDetailPr
             outcomes={outcomes}
             outcome={outcome}
             onOutcome={setOutcome}
+            onPickPrice={onPickPrice}
           />
         ) : null}
         {tab === "history" ? (
@@ -574,20 +592,29 @@ function OverviewBody({ state }: { state: SectionState }) {
   );
 }
 
+type BookView = "ladder" | "depth";
+const BOOK_VIEWS: { id: BookView; label: string }[] = [
+  { id: "ladder", label: "Ladder" },
+  { id: "depth", label: "Depth chart" },
+];
+
 function BookBody({
   state,
   slug,
   outcomes,
   outcome,
   onOutcome,
+  onPickPrice,
 }: {
   state: SectionState;
   slug: string;
   outcomes: string[];
   outcome: number;
   onOutcome: (n: number) => void;
+  onPickPrice?: (price: number, side: "bid" | "ask") => void;
 }) {
   const payload = sectionPayload(state);
+  const [view, setView] = useState<BookView>("ladder");
   const picker =
     outcomes.length > 1 ? (
       <Segmented
@@ -649,7 +676,33 @@ function BookBody({
           value={book.tick_size == null ? "—" : fmtNum(book.tick_size, 4)}
         />
       </div>
-      {book.bids.length || book.asks.length ? (
+      <div style={controlsStyle}>
+        <Segmented
+          ariaLabel="Book view"
+          options={BOOK_VIEWS.map((v) => ({ id: v.id, label: v.label }))}
+          value={view}
+          onChange={(v) => setView(v === "depth" ? "depth" : "ladder")}
+        />
+      </div>
+      {view === "ladder" ? (
+        <DepthLadder
+          bids={book.bids}
+          asks={book.asks}
+          tickSize={book.tick_size}
+          mid={book.mid}
+          spread={book.spread}
+          source={
+            payload?.transport === "ws"
+              ? "Polymarket CLOB market channel, live"
+              : "Polymarket CLOB book snapshot"
+          }
+          asOf={book.as_of}
+          onPickPrice={onPickPrice}
+          ariaLabel={`Order-book ladder, ${outcomes[outcome] ?? "outcome"}`}
+          emptyText="The order book is empty for this outcome. No levels are shown."
+          testId="poly-ladder"
+        />
+      ) : book.bids.length || book.asks.length ? (
         <DepthChart
           bids={book.bids.map((l) => [l.price, l.size] as const)}
           asks={book.asks.map((l) => [l.price, l.size] as const)}
@@ -759,6 +812,7 @@ function HistoryBody({
 }
 
 function TradesBody({ state, slug }: { state: SectionState; slug: string }) {
+  const [minSize, setMinSize] = useState(0);
   const payload = sectionPayload(state);
   if (state.state === "loading" || state.state === "idle" || state.state === "error") {
     return <SectionStatus state={state} emptyHint="Recent trades are not available." />;
@@ -772,19 +826,23 @@ function TradesBody({ state, slug }: { state: SectionState; slug: string }) {
     return <SectionStatus state={state} emptyHint="Recent trades are not available." />;
   }
   const trades = payload.trades ?? [];
-  const { buySize, sellSize, pressure } = tradePressure(trades);
+  // The pressure readout uses the same minimum-size filter the tape shows, so
+  // the numbers and the rows always describe the same prints.
+  const shown = minSize > 0 ? trades.filter((t) => Number.isFinite(t.size) && t.size >= minSize) : trades;
+  const { buySize, sellSize, pressure } = tradePressure(shown);
+  const liveCount = payload.live_count ?? 0;
   return (
     <div>
       <div style={statGridStyle}>
         <StatCard
           label="Buy size"
           value={formatCompact(buySize, 2)}
-          caption="shares, recent prints"
+          caption={`shares, ${shown.length} prints shown`}
         />
         <StatCard
           label="Sell size"
           value={formatCompact(sellSize, 2)}
-          caption="shares, recent prints"
+          caption={minSize > 0 ? `shares, min ${formatCompact(minSize, 2)}` : "shares, all prints"}
         />
         <StatCard
           label="Pressure (derived)"
@@ -794,17 +852,27 @@ function TradesBody({ state, slug }: { state: SectionState; slug: string }) {
               : `${pressure > 0 ? "+" : ""}${(pressure * 100).toFixed(0)}%`
           }
           tone={pressure == null ? "neutral" : pressure >= 0 ? "positive" : "negative"}
-          caption="size-weighted"
+          caption="size-weighted buy minus sell"
         />
       </div>
       <TradeTape
         trades={toTapeTrades(trades)}
+        minSize={minSize}
+        onMinSizeChange={setMinSize}
+        showMinSizeControl
         title="Recent trades"
         subtitle={slug}
         emptyText="No recent trades were returned for this market."
         testId="poly-tape"
       />
-      <SourceLine asOf={payload.as_of} note="Data API trades" />
+      <SourceLine
+        asOf={payload.as_of}
+        note={
+          liveCount > 0
+            ? `Data API trades plus ${liveCount} live CLOB prints`
+            : "Data API trades"
+        }
+      />
     </div>
   );
 }

@@ -185,6 +185,7 @@ def parse_trades(payload: Any) -> list[dict[str, Any]]:
             "outcome": item.get("outcome"),
             "trader": _trader(item),
             "id": item.get("transactionHash"),
+            "source": "Data API",
         })
     out.sort(key=lambda r: r["t"] or 0, reverse=True)
     return out
@@ -279,7 +280,10 @@ async def fetch_history(client: httpx.AsyncClient, token_id: str, interval: str)
     return parse_history(payload)
 
 
-async def fetch_trades(client: httpx.AsyncClient, condition_id: str, limit: int = 100) -> list[dict[str, Any]]:
+TRADES_LIMIT = 500
+
+
+async def fetch_trades(client: httpx.AsyncClient, condition_id: str, limit: int = TRADES_LIMIT) -> list[dict[str, Any]]:
     return parse_trades(await fetch_json(client, f"{DATA_BASE}/trades", {
         "market": condition_id, "limit": limit,
     }))
@@ -401,7 +405,7 @@ async def fetch_comments(client: httpx.AsyncClient, event_id: str, limit: int = 
 
 
 __all__ = [
-    "CLOB_BASE", "DATA_BASE", "GAMMA_BASE", "HISTORY_INTERVALS", "LEADERBOARD_PERIODS",
+    "CLOB_BASE", "DATA_BASE", "GAMMA_BASE", "HISTORY_INTERVALS", "LEADERBOARD_PERIODS", "TRADES_LIMIT",
     "LEADERBOARD_SORTS", "concentration", "clear_comment_cache", "fetch_book", "fetch_comments", "fetch_event",
     "fetch_holders", "fetch_history", "fetch_leaderboard", "fetch_market", "fetch_trades",
     "iso_from_epoch", "outcome_labels", "parse_book", "parse_comments", "parse_history",

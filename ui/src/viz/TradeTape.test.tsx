@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { TradeTape } from "./TradeTape";
 import type { TapeTrade } from "./depth";
 
@@ -105,5 +105,95 @@ describe("TradeTape", () => {
     cleanup();
     render(<TradeTape trades={[]} emptyText="Waiting for prints" />);
     expect(screen.getByRole("status").textContent).toBe("Waiting for prints");
+  });
+});
+
+function bulk(count: number, size = 1): TapeTrade[] {
+  return Array.from({ length: count }, (_, i) => ({
+    t: T0 + i * 1000,
+    price: 0.5,
+    size,
+    side: "buy" as const,
+    id: `bulk-${i}`,
+  }));
+}
+
+describe("TradeTape: minimum size, pause, cap, windowing and source", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("filters prints below the selected minimum size", () => {
+    render(<TradeTape trades={TRADES} showMinSizeControl testId="tape" />);
+    expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(5);
+    fireEvent.change(screen.getByLabelText("Minimum trade size"), { target: { value: "10" } });
+    // only the 30-lot print survives a minimum of 10
+    expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(2);
+    expect(screen.getByTestId("tape-count").textContent).toBe("1");
+  });
+
+  it("reports the minimum-size choice to the caller when controlled", () => {
+    const onChange = vi.fn();
+    render(
+      <TradeTape trades={TRADES} minSize={0} onMinSizeChange={onChange} showMinSizeControl />,
+    );
+    fireEvent.change(screen.getByLabelText("Minimum trade size"), { target: { value: "100" } });
+    expect(onChange).toHaveBeenCalledWith(100);
+  });
+
+  it("says why nothing is shown when the filter removes every print", () => {
+    render(<TradeTape trades={TRADES} minSize={1000} />);
+    expect(screen.getByRole("status").textContent).toMatch(/^No print is at least .+ in size\.$/);
+  });
+
+  it("freezes the rows while hovered and applies the buffered prints on leave", () => {
+    const { rerender } = render(<TradeTape trades={TRADES} testId="tape" />);
+    const section = screen.getByTestId("tape");
+    fireEvent.mouseEnter(section);
+    rerender(
+      <TradeTape
+        trades={[...TRADES, { t: T0 + 9_000, price: 102, size: 4, side: "buy", id: "late" }]}
+        testId="tape"
+      />,
+    );
+    expect(screen.getByTestId("tape-count").textContent).toBe("4");
+    expect(screen.getByTestId("tape-paused").textContent).toContain("1 new");
+    expect(screen.getByTestId("tape-paused")).toBeTruthy();
+
+    fireEvent.mouseLeave(section);
+    expect(screen.getByTestId("tape-count").textContent).toBe("5");
+    expect(screen.queryByTestId("tape-paused")).toBeNull();
+  });
+
+  it("caps the list at 500 rows whatever maxRows asks for", () => {
+    render(<TradeTape trades={bulk(600)} maxRows={5000} />);
+    expect(screen.getByRole("table").getAttribute("data-total-rows")).toBe("500");
+  });
+
+  it("windows the DOM: only rows near the viewport are rendered", () => {
+    const { container } = render(<TradeTape trades={bulk(500)} maxRows={500} />);
+    const rendered = container.querySelectorAll("tbody tr.tape__row");
+    expect(rendered.length).toBeGreaterThan(0);
+    expect(rendered.length).toBeLessThan(60);
+    // spacer rows carry the full height of the list
+    const bottom = container.querySelectorAll("tbody tr[aria-hidden='true']");
+    expect(bottom.length).toBeGreaterThan(0);
+  });
+
+  it("labels each row with its source and shows the Source column", () => {
+    const sourced: TapeTrade[] = [
+      { t: T0, price: 0.5, size: 2, side: "buy", source: "Data API" },
+      { t: T0 + 1000, price: 0.51, size: 3, side: "sell", source: "CLOB WS" },
+    ];
+    render(<TradeTape trades={sourced} />);
+    const table = screen.getByRole("table");
+    expect(within(table).getByRole("columnheader", { name: "Source" })).toBeTruthy();
+    expect(table.textContent).toContain("CLOB WS");
+    expect(table.textContent).toContain("Data API");
+  });
+
+  it("omits the Source column when no print carries a source", () => {
+    render(<TradeTape trades={TRADES} />);
+    expect(screen.queryByRole("columnheader", { name: "Source" })).toBeNull();
   });
 });

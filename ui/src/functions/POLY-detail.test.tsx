@@ -192,6 +192,9 @@ describe("POLYMarketDetail", () => {
     };
     render(<POLYMarketDetail slug="fed-cut" />);
     fireEvent.click(screen.getByRole("tab", { name: "Order book" }));
+    // the ladder is the default view; the depth chart is one click away
+    expect(screen.queryByTestId("stub-depth")).toBeNull();
+    fireEvent.click(screen.getByRole("radio", { name: "Depth chart" }));
     expect(screen.getByTestId("stub-depth").textContent).toBe("levels:2");
     expect(screen.getByText("Spread (derived)")).toBeTruthy();
   });
@@ -359,5 +362,96 @@ describe("POLYD review fixes", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Holders" }));
     expect(screen.getByText("No holder positions")).toBeTruthy();
     expect(screen.getAllByText("—").length).toBeGreaterThan(1);
+  });
+});
+
+describe("order-book ladder", () => {
+  const BOOK_AT = (bidPrice: number, tick: number | null, transport?: "ws" | "rest") => ({
+    status: "ok",
+    as_of: AS_OF,
+    outcomes: ["Yes", "No"],
+    transport,
+    book: {
+      bids: [{ price: bidPrice, size: 10 }, { price: bidPrice - tick! , size: 5 }],
+      asks: [{ price: bidPrice + (tick ?? 0.01) * 2, size: 4 }],
+      best_bid: bidPrice,
+      best_ask: bidPrice + (tick ?? 0.01) * 2,
+      mid: bidPrice + (tick ?? 0.01),
+      spread: (tick ?? 0.01) * 2,
+      microprice: null,
+      imbalance_top10: null,
+      tick_size: tick,
+      last_trade_price: null,
+      as_of: AS_OF,
+    },
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("renders cumulative ladder rows with tick-size decimals by default", () => {
+    fixtures.current = { overview: OVERVIEW, book: BOOK_AT(0.6, 0.01) };
+    render(<POLYMarketDetail slug="fed-cut" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Order book" }));
+    const ladder = screen.getByTestId("poly-ladder");
+    const bidRows = ladder.querySelectorAll("tbody.depth-ladder__bids tr");
+    expect(bidRows).toHaveLength(2);
+    expect(bidRows[0].textContent).toContain("0.60");
+    expect(bidRows[1].textContent).toContain("15");
+    expect(ladder.querySelectorAll("tbody.depth-ladder__asks tr")).toHaveLength(1);
+  });
+
+  it("uses three decimals for a 0.001 tick", () => {
+    fixtures.current = { overview: OVERVIEW, book: BOOK_AT(0.5, 0.001) };
+    render(<POLYMarketDetail slug="fed-cut" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Order book" }));
+    const ladder = screen.getByTestId("poly-ladder");
+    expect(ladder.querySelector("tbody.depth-ladder__bids tr")?.textContent).toContain("0.500");
+  });
+
+  it("shows the empty state with no fabricated rows", () => {
+    fixtures.current = {
+      overview: OVERVIEW,
+      book: { status: "empty", reason: "empty", book: { ...BOOK_AT(0.6, 0.01).book, bids: [], asks: [] } },
+    };
+    render(<POLYMarketDetail slug="fed-cut" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Order book" }));
+    expect(screen.getByTestId("poly-ladder").textContent).toContain("No levels are shown");
+    expect(screen.queryByRole("button", { name: /Use bid price/ })).toBeNull();
+  });
+
+  it("reflects a throttled book refresh when the payload changes", () => {
+    fixtures.current = { overview: OVERVIEW, book: BOOK_AT(0.6, 0.01) };
+    const { rerender } = render(<POLYMarketDetail slug="fed-cut" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Order book" }));
+    expect(screen.getByTestId("poly-ladder").textContent).toContain("0.60");
+
+    fixtures.current = { overview: OVERVIEW, book: BOOK_AT(0.63, 0.01) };
+    rerender(<POLYMarketDetail slug="fed-cut" />);
+    expect(screen.getByTestId("poly-ladder").textContent).toContain("0.63");
+    expect(screen.getByTestId("poly-ladder").textContent).not.toContain("0.60");
+  });
+
+  it("labels a live socket snapshot differently from a REST snapshot", () => {
+    fixtures.current = { overview: OVERVIEW, book: BOOK_AT(0.6, 0.01, "ws") };
+    const { unmount } = render(<POLYMarketDetail slug="fed-cut" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Order book" }));
+    expect(screen.getByTestId("poly-ladder").textContent).toContain("market channel, live");
+    unmount();
+
+    fixtures.current = { overview: OVERVIEW, book: BOOK_AT(0.6, 0.01, "rest") };
+    render(<POLYMarketDetail slug="fed-cut" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Order book" }));
+    expect(screen.getByTestId("poly-ladder").textContent).toContain("book snapshot");
+  });
+
+  it("hands a picked price to onPickPrice", () => {
+    const onPick = vi.fn();
+    fixtures.current = { overview: OVERVIEW, book: BOOK_AT(0.6, 0.01) };
+    render(<POLYMarketDetail slug="fed-cut" onPickPrice={onPick} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Order book" }));
+    fireEvent.click(screen.getByRole("button", { name: "Use bid price 0.60" }));
+    expect(onPick).toHaveBeenCalledWith(0.6, "bid");
   });
 });
