@@ -149,7 +149,7 @@ export function EEPane({ code, symbol }: FunctionPaneProps) {
                   {dateStatus.label}
                 </span>
               ) : null}
-              {r.time_of_day ? <span className="aw-cal__note">{timeLabel(r.time_of_day)}</span> : null}
+              {timeLabel(r.time_of_day) ? <span className="aw-cal__note">{timeLabel(r.time_of_day)}</span> : null}
             </span>
           );
         },

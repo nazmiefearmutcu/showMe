@@ -442,7 +442,9 @@ function ErnRowView({ row }: { row: ErnRow }) {
     <div className="aw-ern__row" role="row" data-date-kind={row.date_kind ?? "report_date"}>
       <span role="cell">
         <TimeBadge time={row.time_of_day} />
-        <span className="aw-ern__timelabel aw-ern__mute">{timeLabel(row.time_of_day)}</span>
+        {timeLabel(row.time_of_day) ? (
+          <span className="aw-ern__timelabel aw-ern__mute">{timeLabel(row.time_of_day)}</span>
+        ) : null}
         {isDeadline ? (
           <span className="aw-ern__deadline aw-ern__mute" title="Disclosure deadline, not a confirmed report date">
             deadline {row.date}

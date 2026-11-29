@@ -79,14 +79,25 @@ describe("IPO date passed, no update", () => {
     expect(container.textContent).toContain("Upcoming Co");
   });
 
-  it("shows the section under the all and upcoming filters only", () => {
+  it("shows the section under a status filter too, below the sections", () => {
     setOk({
       sections: { upcoming: [], priced: [ipoRow({ symbol: "PRC", status: "priced", price: 11 })], filed: [], withdrawn: [] },
-      date_passed: [ipoRow({ symbol: "PAST" })],
+      date_passed: [ipoRow({ symbol: "PAST", company: "Passed Co" })],
     });
     localStorage.setItem("showme.ipo.filter", "priced");
+    const { container } = render(<IPOPane code="IPO" />);
+    const section = screen.getByRole("region", { name: "Date passed, no update" });
+    expect(section.textContent).toContain("Passed Co");
+    expect(container.textContent).toContain("PRC");
+  });
+
+  it("still shows the section when every status section is empty", () => {
+    setOk({
+      sections: { upcoming: [], priced: [], filed: [], withdrawn: [] },
+      date_passed: [ipoRow({ symbol: "PAST", company: "Passed Co" })],
+    });
     render(<IPOPane code="IPO" />);
-    expect(screen.queryByRole("region", { name: "Date passed, no update" })).toBeNull();
+    expect(screen.getByRole("region", { name: "Date passed, no update" }).textContent).toContain("Passed Co");
   });
 
   it("renders nothing extra when date_passed is absent", () => {

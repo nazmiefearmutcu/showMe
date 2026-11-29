@@ -46,7 +46,10 @@ export function MarketImpliedCards({ items }: { items: MarketImpliedItem[] }) {
 function MarketImpliedCard({ item }: { item: MarketImpliedItem }) {
   const { implied } = item;
   const unit = implied.unit ?? "";
-  const providerName = implied.provider ? capitalise(implied.provider.trim()) : "Provider";
+  // No provider in the payload means no attribution at all; the literal word is never shown.
+  const providerText = typeof implied.provider === "string" ? implied.provider.trim() : "";
+  const providerName = providerText ? capitalise(providerText) : null;
+  const linked = isHttpUrl(implied.url);
   const asOf = formatUtcStamp(implied.as_of);
   return (
     <li className="aw-implied__card" data-testid="market-implied-card">
@@ -64,14 +67,14 @@ function MarketImpliedCard({ item }: { item: MarketImpliedItem }) {
       </div>
       <div className="aw-implied__when">Release {item.whenText}</div>
       <div className="aw-implied__src">
-        {isHttpUrl(implied.url) ? (
+        {linked ? (
           <a href={implied.url!.trim()} target="_blank" rel="noopener noreferrer">
-            {providerName}
+            {providerName ?? "Source page"}
           </a>
-        ) : (
+        ) : providerName ? (
           <span>{providerName}</span>
-        )}
-        {asOf ? <span className="aw-implied__asof"> · as of {asOf}</span> : null}
+        ) : null}
+        {asOf ? <span className="aw-implied__asof">{linked || providerName ? " · " : ""}as of {asOf}</span> : null}
       </div>
     </li>
   );

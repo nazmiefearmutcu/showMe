@@ -42,6 +42,8 @@ export function econState(input: EconStateInput): EconState | null {
   }
   const status = typeof input.status === "string" ? input.status.trim() : "";
   if (!status) return null;
+  // A cancelled row is marked once, by CancelledPill; the release state has nothing to add.
+  if (status === "cancelled") return null;
   if (status === "released" || status === "revised") return { kind: "released", label: "released" };
   if (status === "scheduled") return { kind: "awaiting", label: "awaiting" };
   return { kind: "other", label: status.replace(/_/g, " ") };

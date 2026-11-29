@@ -191,9 +191,7 @@ export function IPOPane({ code }: FunctionPaneProps) {
         {visibleKeys.map((key) => (
           <IpoSection key={key} sectionKey={key} rows={sections[key]} />
         ))}
-        {datePassed.length > 0 && (filter === "all" || filter === "upcoming") ? (
-          <DatePassedSection rows={datePassed} />
-        ) : null}
+        {datePassed.length > 0 ? <DatePassedSection rows={datePassed} /> : null}
         <p className="aw-cal__legend">
           Awareness carries no quotes, so no first-day performance is shown. Price shows the
           offer price when priced, otherwise the marketed range; n/a when neither is

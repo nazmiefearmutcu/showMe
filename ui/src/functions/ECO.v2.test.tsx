@@ -233,6 +233,40 @@ describe("ECOPane market-implied cards", () => {
     expect(screen.queryByTestId("market-implied-card")).toBeNull();
     expect(screen.queryByText("Market-implied")).toBeNull();
   });
+
+  it("shows no provider attribution when provider is missing, never the word Provider", () => {
+    setOk({
+      rows: [
+        v2Row({
+          id: "m4",
+          date: future(60),
+          event: "Payrolls",
+          status: "scheduled",
+          actual_state: "awaiting",
+          market_implied: { ...implied, provider: null, url: null },
+        }),
+      ],
+    });
+    render(<ECOPane code="ECO" />);
+    const card = screen.getByTestId("market-implied-card");
+    expect(card.textContent).not.toContain("Provider");
+    expect(card.textContent).not.toContain("Kalshi");
+    expect(card.querySelector("a")).toBeNull();
+  });
+});
+
+describe("ECOPane cancelled row", () => {
+  it("shows cancelled once when a cancelled row carries no actual_state", () => {
+    setOk({
+      rows: [v2Row({ id: "c1", date: future(60), event: "Cancelled Print", status: "cancelled" })],
+    });
+    const { container } = render(<ECOPane code="ECO" />);
+    const pills = Array.from(container.querySelectorAll(".aw-state")).filter(
+      (el) => el.textContent === "cancelled",
+    );
+    expect(pills).toHaveLength(1);
+    expect(container.querySelectorAll("[data-state='cancelled']")).toHaveLength(1);
+  });
 });
 
 describe("ECOPane dataset freshness strip", () => {

@@ -122,6 +122,15 @@ describe("MEET calendar economic rows (Awareness v2 release state)", () => {
     expect(pills).toContain("awaiting");
   });
 
+  it("marks a cancelled economic row without actual_state as cancelled once", () => {
+    setCalendar([econRow("cancel2", "Cancelled Print", { status: "cancelled" })]);
+    const { container } = render(<MEETPane code="MEET" />);
+    const pills = Array.from(container.querySelectorAll<HTMLElement>(".aw-state")).filter(
+      (el) => el.textContent === "cancelled",
+    );
+    expect(pills).toHaveLength(1);
+  });
+
   it("renders no release pill for an economic row without the v2 keys", () => {
     setCalendar([econRow("legacy", "Legacy Print", { actual: "2.0%" })]);
     const { container } = render(<MEETPane code="MEET" />);

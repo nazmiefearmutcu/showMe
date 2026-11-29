@@ -48,17 +48,27 @@ export function formatUtcStamp(iso: string | null | undefined): string | null {
   return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`;
 }
 
-/** Words for the payload's time_of_day. Unknown or not-supplied values read "time not set". */
-export function timeLabel(time: string | null | undefined): string {
-  switch (time) {
+/**
+ * Words for the payload's time_of_day. Absent, null or blank values return null (callers render
+ * nothing). The payload's explicit not-supplied markers ("unknown", "time-not-supplied") read
+ * "time not set". Any other non-empty value renders as the raw value, never as a guess.
+ */
+export function timeLabel(time: string | null | undefined): string | null {
+  if (typeof time !== "string") return null;
+  const value = time.trim();
+  if (!value) return null;
+  switch (value) {
     case "bmo":
       return "before open";
     case "amc":
       return "after close";
     case "dmh":
       return "market hours";
-    default:
+    case "unknown":
+    case "time-not-supplied":
       return "time not set";
+    default:
+      return value;
   }
 }
 

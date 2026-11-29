@@ -39,10 +39,18 @@ describe("cal-format helpers", () => {
     expect(formatUtcStamp(null)).toBeNull();
   });
 
+  it("returns null for an absent time_of_day and renders an unknown value raw", () => {
+    expect(timeLabel(null)).toBeNull();
+    expect(timeLabel(undefined)).toBeNull();
+    expect(timeLabel("   ")).toBeNull();
+    expect(timeLabel("pre-open-ish")).toBe("pre-open-ish");
+  });
+
   it("maps time_of_day and date_status to labels, never inventing one", () => {
     expect(timeLabel("bmo")).toBe("before open");
     expect(timeLabel("amc")).toBe("after close");
     expect(timeLabel("time-not-supplied")).toBe("time not set");
+    expect(timeLabel("unknown")).toBe("time not set");
     expect(dateStatusOf("conflict", { zacks: "2026-11-30" })?.title).toBe("zacks: 2026-11-30");
     expect(dateStatusOf("unstated", null)?.label).toBe("date not confirmed");
     expect(dateStatusOf(null, null)).toBeNull();
@@ -59,7 +67,7 @@ describe("economic release state", () => {
   it("falls back to status only when actual_state is absent", () => {
     expect(econState({ status: "revised" })?.label).toBe("released");
     expect(econState({ status: "scheduled" })?.label).toBe("awaiting");
-    expect(econState({ status: "cancelled" })?.label).toBe("cancelled");
+    expect(econState({ status: "cancelled" })).toBeNull();
     expect(econState({})).toBeNull();
   });
 });

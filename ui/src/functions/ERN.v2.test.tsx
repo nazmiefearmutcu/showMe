@@ -126,6 +126,13 @@ describe("ERN time_of_day labels", () => {
     const labels = Array.from(container.querySelectorAll(".aw-ern__timelabel")).map((el) => el.textContent);
     expect(labels).toEqual(["before open", "after close", "time not set"]);
   });
+
+  it("renders no time label when time_of_day is absent", () => {
+    setOk([ernRow({ symbol: "N1", time_of_day: null })]);
+    const { container } = render(<ERNPane code="ERN" />);
+    expect(container.querySelectorAll(".aw-ern__timelabel")).toHaveLength(0);
+    expect(container.textContent).not.toContain("time not set");
+  });
 });
 
 describe("ERN deadline rows", () => {
