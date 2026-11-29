@@ -187,3 +187,35 @@ def test_oversized_result_keeps_labels_and_marks_truncation():
     assert parsed["data_mode"] == "synthetic"
     assert parsed["source"] == ["x"]
     assert len(text) < 250_000
+
+
+def test_excluded_codes_round_trip_and_keep_categories(home):
+    from showme.mcp.export import load_excluded_codes, save_excluded_codes
+
+    path = home / "state" / "mcp_export.json"
+    save_enabled_categories(["charts_tech"], path)
+    assert save_excluded_codes(["quote"], path) == ["QUOTE"]
+    assert load_excluded_codes(path) == ["QUOTE"]
+    # Saving categories must not drop the exclusions, and the reverse.
+    save_enabled_categories(["charts_tech", "fx"], path)
+    assert load_excluded_codes(path) == ["QUOTE"]
+    assert load_enabled_categories(path) == ["charts_tech", "fx"]
+
+
+def test_excluding_unknown_or_trade_code_is_rejected(home):
+    from showme.mcp.export import save_excluded_codes
+
+    path = home / "state" / "mcp_export.json"
+    with pytest.raises(ValueError):
+        save_excluded_codes(["NOT_A_FUNCTION"], path)
+    assert not path.exists() or "disabled_functions" not in path.read_text(encoding="utf-8")
+
+
+def test_enabled_entries_respect_exclusions():
+    from showme.mcp.export import enabled_entries, exportable_manifests
+
+    manifests = exportable_manifests()
+    cats = sorted({m.category.value for m in manifests})
+    full = {e.manifest.code for e in enabled_entries(cats)}
+    less = {e.manifest.code for e in enabled_entries(cats, ["QUOTE"])}
+    assert "QUOTE" in full and "QUOTE" not in less

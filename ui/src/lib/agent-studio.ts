@@ -46,10 +46,16 @@ export interface StudioSchedule {
   agent_id: string;
   agent_name: string;
   query: string;
-  interval_minutes: number;
+  /** Set for interval schedules; null for cron schedules. */
+  interval_minutes: number | null;
+  /** Five-field cron expression (local time); null for interval schedules. */
+  cron?: string | null;
+  kind?: "interval" | "cron";
   enabled: boolean;
   created_at: string;
   last_run_at: string | null;
+  /** Next due time from the backend scheduler (ISO, local offset), or null when paused. */
+  next_run_at?: string | null;
   run_count: number;
 }
 
@@ -198,7 +204,8 @@ export async function listStudioSchedules(): Promise<StudioSchedule[]> {
 export async function createStudioSchedule(input: {
   agent_id: string;
   query: string;
-  interval_minutes: number;
+  interval_minutes?: number;
+  cron?: string;
 }): Promise<StudioSchedule> {
   const res = await sidecarFetch<{ schedule: StudioSchedule }>(
     `${BASE}/schedules`,
@@ -322,21 +329,36 @@ export const SCHEDULE_PRESETS: Array<{ label: string; minutes: number }> = [
   { label: "Daily", minutes: 1440 },
 ];
 
-/** True when an enabled schedule has never run, or its interval has elapsed. */
+/**
+ * True when the backend says a schedule is due now. The backend scheduler runs
+ * due schedules, so the pane only reads this to show state.
+ */
 export function isScheduleDue(schedule: StudioSchedule, nowMs: number): boolean {
   if (!schedule.enabled) return false;
+  if (schedule.next_run_at) {
+    const next = Date.parse(schedule.next_run_at);
+    return Number.isNaN(next) ? false : next <= nowMs;
+  }
   if (!schedule.last_run_at) return true;
   const last = Date.parse(schedule.last_run_at);
-  if (Number.isNaN(last)) return true;
+  if (Number.isNaN(last) || schedule.interval_minutes === null) return true;
   return nowMs - last >= schedule.interval_minutes * 60_000;
 }
 
+/** When the schedule runs next: the backend's answer, "now" before the first run, or null when paused. */
 export function nextRunAt(schedule: StudioSchedule): string | null {
   if (!schedule.enabled) return null;
+  if (schedule.next_run_at) return schedule.next_run_at;
   if (!schedule.last_run_at) return "now";
   const last = Date.parse(schedule.last_run_at);
-  if (Number.isNaN(last)) return "now";
+  if (Number.isNaN(last) || schedule.interval_minutes === null) return "now";
   return new Date(last + schedule.interval_minutes * 60_000).toISOString();
+}
+
+/** Human label for a schedule's timing: its cron expression or its interval. */
+export function describeSchedule(schedule: StudioSchedule): string {
+  if (schedule.cron) return `Cron ${schedule.cron}`;
+  return formatInterval(schedule.interval_minutes ?? 0);
 }
 
 export function formatInterval(minutes: number): string {

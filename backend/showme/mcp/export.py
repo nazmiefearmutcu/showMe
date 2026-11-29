@@ -177,17 +177,19 @@ def tool_definition(manifest: FunctionManifest) -> dict[str, Any]:
     }
 
 
-def enabled_entries(enabled: Iterable[str]) -> list[ExportEntry]:
+def enabled_entries(enabled: Iterable[str], excluded: Iterable[str] = ()) -> list[ExportEntry]:
+    """Exportable functions in enabled categories, minus per-function exclusions."""
     allowed = set(enabled)
+    off = {code.upper() for code in excluded}
     return [
         ExportEntry(manifest=m, tool_name=tool_name_for(m.code))
         for m in exportable_manifests()
-        if m.category.value in allowed
+        if m.category.value in allowed and m.code.upper() not in off
     ]
 
 
-def find_entry(tool: str, enabled: Iterable[str]) -> ExportEntry | None:
-    for entry in enabled_entries(enabled):
+def find_entry(tool: str, enabled: Iterable[str], excluded: Iterable[str] = ()) -> ExportEntry | None:
+    for entry in enabled_entries(enabled, excluded):
         if entry.tool_name == tool:
             return entry
     return None
@@ -203,21 +205,27 @@ def export_state_path(home: Path | None = None) -> Path:
     return Path(home) / "state" / EXPORT_STATE_FILE
 
 
-def load_enabled_categories(path: Path | None = None) -> list[str]:
-    """Enabled category ids. Missing or unreadable state means none enabled."""
-    target = path or export_state_path()
+def _read_state(target: Path) -> dict[str, Any]:
     try:
         raw = json.loads(Path(target).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return []
-    values = raw.get("enabled_categories") if isinstance(raw, dict) else None
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def load_enabled_categories(path: Path | None = None) -> list[str]:
+    """Enabled category ids. Missing or unreadable state means none enabled."""
+    values = _read_state(path or export_state_path()).get("enabled_categories")
     if not isinstance(values, list):
         return []
     return sorted({v for v in values if isinstance(v, str) and v in EXPORT_CATEGORIES})
 
 
 def save_enabled_categories(categories: Iterable[str], path: Path | None = None) -> list[str]:
-    """Persist the enabled categories. Unknown ids raise ``ValueError``."""
+    """Persist the enabled categories. Unknown ids raise ``ValueError``.
+
+    Per-function exclusions in the same state file are kept as they are.
+    """
     from showme.persistence_helpers import atomic_write_json
 
     values = sorted(set(categories))
@@ -225,8 +233,37 @@ def save_enabled_categories(categories: Iterable[str], path: Path | None = None)
     if unknown:
         raise ValueError(f"unknown export category: {', '.join(unknown)}")
     target = path or export_state_path()
-    atomic_write_json(target, {"version": 1, "enabled_categories": values}, secure=True)
+    state = _read_state(target)
+    state["version"] = 1
+    state["enabled_categories"] = values
+    atomic_write_json(target, state, secure=True)
     return values
+
+
+def load_excluded_codes(path: Path | None = None) -> list[str]:
+    """Function codes the user switched off inside an enabled category."""
+    values = _read_state(path or export_state_path()).get("disabled_functions")
+    if not isinstance(values, list):
+        return []
+    return sorted({v.upper() for v in values if isinstance(v, str) and v.strip()})
+
+
+def save_excluded_codes(codes: Iterable[str], path: Path | None = None) -> list[str]:
+    """Persist per-function exclusions. Codes that are not exportable raise ``ValueError``."""
+    from showme.persistence_helpers import atomic_write_json
+
+    ensure_manifests()
+    requested = sorted({c.strip().upper() for c in codes if c and c.strip()})
+    exportable = {m.code.upper() for m in exportable_manifests()}
+    unknown = [c for c in requested if c not in exportable]
+    if unknown:
+        raise ValueError(f"not an exportable function: {', '.join(unknown)}")
+    target = path or export_state_path()
+    state = _read_state(target)
+    state["version"] = 1
+    state["disabled_functions"] = requested
+    atomic_write_json(target, state, secure=True)
+    return requested
 
 
 # -- honest result envelope ---------------------------------------------
@@ -300,7 +337,9 @@ __all__ = [
     "input_schema",
     "is_exportable",
     "load_enabled_categories",
+    "load_excluded_codes",
     "save_enabled_categories",
+    "save_excluded_codes",
     "tool_definition",
     "tool_name_for",
 ]

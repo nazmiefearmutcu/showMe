@@ -1652,6 +1652,24 @@ def build_app(engine_root: Path | None) -> FastAPI:
                 alert_engine.start(interval_seconds=30)
             except Exception as exc:  # noqa: BLE001 — non-fatal
                 LOG.warning("alert evaluator startup skipped: %s", exc)
+        # Agent schedules run in the backend, not in the Agents pane, so they
+        # fire whether or not that pane is open. Same opt-out as the alerts.
+        studio_scheduler = None
+        if (
+            os.environ.get("SHOWME_DISABLE_BOTS", "").strip().lower() in disabled
+            or os.environ.get("SHOWME_DISABLE_ALERTS", "").strip().lower() in disabled
+        ):
+            LOG.info("agent scheduler disabled by environment")
+        else:
+            try:
+                from showme.agents.scheduler import get_scheduler
+                from showme.server_routes.agent_studio import _studio_executor
+
+                studio_scheduler = get_scheduler()
+                studio_scheduler.bind_executor(_studio_executor)
+                studio_scheduler.start()
+            except Exception as exc:  # noqa: BLE001 — non-fatal
+                LOG.warning("agent scheduler startup skipped: %s", exc)
         try:
             yield
         finally:
@@ -1669,6 +1687,11 @@ def build_app(engine_root: Path | None) -> FastAPI:
                     await alert_engine.stop()
                 except Exception:  # noqa: BLE001
                     LOG.exception("alert evaluator shutdown failed")
+            if studio_scheduler is not None:
+                try:
+                    await studio_scheduler.stop()
+                except Exception:  # noqa: BLE001
+                    LOG.exception("agent scheduler shutdown failed")
             await _shutdown_cleanup(get_stream_hub, app)
 
     app = FastAPI(

@@ -121,11 +121,25 @@ export interface McpExportCategory {
   enabled: boolean;
 }
 
+export interface McpExportFunction {
+  code: string;
+  tool: string;
+  name: string;
+  category: string;
+  /** true when the user switched this function off inside an enabled category. */
+  disabled: boolean;
+}
+
 export interface McpExportStatus {
   enabled_categories: string[];
   categories: McpExportCategory[];
   tool_count: number;
   tools: string[];
+  /** Functions of enabled categories, with the user's per-function switch. */
+  functions: McpExportFunction[];
+  /** Codes the user switched off (saved through PUT disabled_functions). */
+  disabled_functions: string[];
+  /** Fixed deny list: functions never exported, whatever the user enables. */
   excluded_codes: string[];
   never_exported_categories: string[];
   state_path: string;
@@ -424,6 +438,11 @@ export const mcpApi = {
     sidecarFetch<McpExportStatus>(
       "/api/mcp/export",
       jsonInit("PUT", { enabled_categories: enabled }),
+    ),
+  setExportDisabledFunctions: (codes: string[]) =>
+    sidecarFetch<McpExportStatus>(
+      "/api/mcp/export",
+      jsonInit("PUT", { disabled_functions: codes }),
     ),
   exportConfig: (client: McpExportClient) =>
     sidecarFetch<McpExportConfig>(`/api/mcp/export/config?client=${client}`),

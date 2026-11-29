@@ -154,3 +154,41 @@ def test_http_endpoint_requires_the_sidecar_token_when_set(home, monkeypatch):
     anonymous = TestClient(build_app(engine_root=None))
     res = anonymous.post("/api/mcp/export/http", json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
     assert res.status_code == 401
+
+
+def test_excluding_one_function_hides_it_from_the_tool_list(client):
+    client.put("/api/mcp/export", json={"enabled_categories": ["charts_tech"]})
+    before = client.get("/api/mcp/export").json()
+    assert "showme_quote" in before["tools"]
+
+    body = client.put("/api/mcp/export", json={"disabled_functions": ["quote"]}).json()
+    assert body["disabled_functions"] == ["QUOTE"]
+    assert body["enabled_categories"] == ["charts_tech"]
+    assert "showme_quote" not in body["tools"]
+    assert body["tool_count"] == before["tool_count"] - 1
+
+
+def test_excluding_a_non_exportable_code_is_rejected(client):
+    assert client.put("/api/mcp/export", json={"disabled_functions": ["NOPE_XYZ"]}).status_code == 422
+    assert client.put("/api/mcp/export", json={"disabled_functions": ["READ"]}).status_code == 422
+
+
+def test_put_needs_categories_or_exclusions(client):
+    assert client.put("/api/mcp/export", json={}).status_code == 422
+
+
+def test_category_update_keeps_existing_exclusions(client):
+    client.put("/api/mcp/export", json={"enabled_categories": ["charts_tech"], "disabled_functions": ["QUOTE"]})
+    body = client.put("/api/mcp/export", json={"enabled_categories": ["charts_tech", "fx"]}).json()
+    assert body["disabled_functions"] == ["QUOTE"]
+    assert "showme_quote" not in body["tools"]
+
+
+def test_status_lists_functions_of_enabled_categories_with_disabled_flag(client):
+    client.put("/api/mcp/export", json={"enabled_categories": ["charts_tech"], "disabled_functions": ["QUOTE"]})
+    body = client.get("/api/mcp/export").json()
+    rows = {row["code"]: row for row in body["functions"]}
+    assert rows["QUOTE"]["disabled"] is True
+    assert rows["QUOTE"]["tool"] == "showme_quote"
+    assert rows and all(row["category"] == "charts_tech" for row in rows.values())
+    assert all(row["disabled"] is False for code, row in rows.items() if code != "QUOTE")

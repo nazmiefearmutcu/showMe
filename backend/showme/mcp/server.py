@@ -31,6 +31,7 @@ from showme.mcp.export import (
     envelope_text,
     find_entry,
     load_enabled_categories,
+    load_excluded_codes,
     tool_definition,
 )
 from showme.mcp.jsonrpc import METHOD_NOT_FOUND, error_reply
@@ -133,6 +134,9 @@ class ShowMeMcpServer:
     def _enabled(self) -> list[str]:
         return load_enabled_categories(self._state_path)
 
+    def _excluded(self) -> list[str]:
+        return load_excluded_codes(self._state_path)
+
     def _initialize(self, params: dict[str, Any]) -> dict[str, Any]:
         requested = params.get("protocolVersion")
         version = requested if requested in SUPPORTED_PROTOCOL_VERSIONS else PROTOCOL_VERSION
@@ -145,7 +149,7 @@ class ShowMeMcpServer:
 
     def _tools_list(self) -> dict[str, Any]:
         ensure_manifests()
-        entries = enabled_entries(self._enabled())
+        entries = enabled_entries(self._enabled(), self._excluded())
         return {"tools": [tool_definition(entry.manifest) for entry in entries]}
 
     async def _tools_call(self, req_id: Any, params: dict[str, Any]) -> dict[str, Any]:
@@ -154,7 +158,7 @@ class ShowMeMcpServer:
         if not isinstance(name, str) or not isinstance(arguments, dict):
             return error_reply(req_id, INVALID_PARAMS, "tools/call needs a tool name and object arguments")
         ensure_manifests()
-        entry = find_entry(name, self._enabled())
+        entry = find_entry(name, self._enabled(), self._excluded())
         if entry is None:
             return error_reply(req_id, INVALID_PARAMS, f"unknown or disabled tool: {name}")
 

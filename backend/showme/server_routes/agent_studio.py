@@ -110,7 +110,8 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             raise _not_found(exc) from exc
         except studio.StudioError as exc:
             raise _studio_error(exc) from exc
-        memory = store().list_memory()
+        # Only enabled entries, most relevant to this query first, capped per run.
+        memory = store().injected_memory(str(body.get("query") or "").strip()[:500])
         try:
             result = await asyncio.wait_for(
                 studio_run.run_agent(
@@ -131,8 +132,11 @@ def register(app: FastAPI, deps: AppDeps) -> None:
 
     # -- memory --------------------------------------------------------------
     @router.get("/memory")
-    async def list_memory() -> dict[str, Any]:
-        return {"entries": store().list_memory()}
+    async def list_memory(q: str | None = None) -> dict[str, Any]:
+        """All entries; with ``q`` they come back most relevant to the text first (with a score)."""
+        if q and q.strip():
+            return {"entries": store().search_memory(q[:500]), "query": q[:500]}
+        return {"entries": store().list_memory(), "query": None}
 
     @router.post("/memory")
     async def add_memory(payload: dict[str, Any] | None = None) -> dict[str, Any]:
