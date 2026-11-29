@@ -20,6 +20,7 @@ from typing import Any
 
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import Instrument
+from showme.engine.data_sources.alt.polymarket_account import account_state
 
 _GAMMA_MARKETS_URL = "https://gamma-api.polymarket.com/markets"
 
@@ -201,6 +202,9 @@ class POLYFunction(BaseFunction):
                 # the market liquidity per outcome, so rows must not be summed).
                 "market_count": len(compact),
                 "total_liquidity_usd": total_liquidity,
+                # Signed-account state for the open-orders blotter. Presence of the
+                # CLOB credentials only; never a value, and open_orders stays null.
+                "account": account_state(),
                 "methodology": (
                     "POLY reads the keyless Polymarket Gamma API: browse uses /markets, while a topic query "
                     "uses the public-search endpoint, which ranks by relevance (/markets ignores its search "
