@@ -110,6 +110,7 @@ class MLSIGFunction(BaseFunction):
             samples=labelled_rows,
         )
         report["ignored_options"] = _ignored_options(params, report, interval)
+        report["bar_size"] = str(interval)
         return FunctionResult(
             code=self.code, instrument=instrument,
             data=report, sources=sources,

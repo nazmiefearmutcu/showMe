@@ -155,7 +155,8 @@ def test_members_in_another_currency_are_left_out_of_the_ranking(_fake_sources):
     assert out["index_excluded_other_currency"] == len([i for i in range(len(unique)) if i % 5 == 0])
     assert all(row["currency"] == "USD" for row in out["index_ranking"])
     assert len(out["index_ranking"]) == 5
-    assert "left out of the ranking" in out["universe_note"]
+    assert "Left out:" in out["universe_note"]
+    assert out["index_excluded_without_market_cap"] == 0
 
 
 def test_no_market_caps_is_not_configured_and_fetches_nothing(_fake_sources):
@@ -226,3 +227,82 @@ def test_user_universe_still_runs_when_no_index_is_selected(_fake_sources):
     assert out["universe_source"] == "user"
     assert set(_fake_sources["priced"]) == {"AAPL", "MSFT", "NVDA"}
     assert _fake_sources["cap_requests"] == []
+
+
+def test_members_without_a_market_cap_are_counted_as_left_out(_fake_sources):
+    def _partial(symbols):
+        # Every third member has no usable cap; the rest are USD.
+        return {
+            sym: {"market_cap": float(10**9 * (i + 1)), "currency": "USD"}
+            for i, sym in enumerate(symbols)
+            if i % 3 != 0
+        }
+
+    _fake_sources["state"]["caps"] = _partial
+    out = _run(mode="topk", index="SPX", universe_size=5, k=2, n_drop=0, rebalance_every=10)
+
+    unique = _unique_members("SPX")
+    expected_missing = len([i for i in range(len(unique)) if i % 3 == 0])
+    assert out["status"] == "ok"
+    assert out["index_excluded_without_market_cap"] == expected_missing
+    assert f"{expected_missing} without a usable market cap" in out["universe_note"]
+
+
+def test_index_rotation_states_its_survivorship_bias(_fake_sources):
+    out = _run(mode="topk", index="SPX", universe_size=5, k=2, n_drop=0, rebalance_every=10)
+
+    note = out["index_selection_bias_note"]
+    assert "survivorship" in note and "look-ahead" in note
+    assert "Universe" in note
+
+
+def test_user_universe_carries_no_index_bias_note(_fake_sources):
+    out = _run(mode="topk", universe="AAPL,MSFT,NVDA", k=2, n_drop=0, rebalance_every=10)
+
+    assert out["universe_source"] == "user"
+    assert "index_selection_bias_note" not in out
+
+
+def test_default_marketcap_reads_the_yahoo_batch_shape(monkeypatch):
+    """The keyless path (no RUNTIME hook): raw Yahoo quote rows, positive caps only."""
+    monkeypatch.setattr(qlab.RUNTIME, "marketcap", None)
+    seen: dict = {}
+
+    class _Yf:
+        async def fetch_refdata_batch(self, symbols, *, timeout=None, **_kw):
+            seen["symbols"] = list(symbols)
+            return {
+                "AAPL": {"symbol": "AAPL", "marketCap": 3.0e12, "currency": "usd"},
+                "ZERO": {"symbol": "ZERO", "marketCap": 0, "currency": "USD"},
+                "NONE": {"symbol": "NONE", "marketCap": None, "currency": "USD"},
+                "BAD": "not-a-dict",
+                "NANCAP": {"symbol": "NANCAP", "marketCap": float("nan"), "currency": "USD"},
+            }
+
+    class _Deps:
+        yfinance = _Yf()
+
+    out = asyncio.run(qlab._default_marketcap(_Deps(), ["AAPL", "ZERO", "NONE", "BAD", "NANCAP"]))
+
+    assert seen["symbols"] == ["AAPL", "ZERO", "NONE", "BAD", "NANCAP"]
+    assert out == {"AAPL": {"market_cap": 3.0e12, "currency": "USD"}}
+
+
+def test_default_marketcap_without_a_provider_returns_nothing(monkeypatch):
+    monkeypatch.setattr(qlab.RUNTIME, "marketcap", None)
+    assert asyncio.run(qlab._default_marketcap(None, ["AAPL"])) == {}
+
+
+def test_default_marketcap_provider_exception_is_a_named_not_configured_state(monkeypatch):
+    monkeypatch.setattr(qlab.RUNTIME, "marketcap", None)
+
+    class _Yf:
+        async def fetch_refdata_batch(self, symbols, *, timeout=None, **_kw):
+            raise ConnectionError("yahoo unreachable")
+
+    class _Deps:
+        yfinance = _Yf()
+
+    chosen, meta = asyncio.run(qlab._index_universe("SPX", 5, _Deps()))
+    assert chosen is None
+    assert "unavailable" in meta["reason"]

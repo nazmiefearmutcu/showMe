@@ -534,6 +534,9 @@ def _noise_warning(ranked: list[_Candidate], rule: str) -> dict[str, Any] | None
         "level": "noise",
         "best": best.family,
         "within_one_standard_error": within,
+        # Rows are consecutive bars, so their errors are autocorrelated and this standard
+        # error is a lower bound on the true one. The warning is a floor, not a clearance.
+        "standard_error_basis": "paired per-row difference; not adjusted for autocorrelation",
         "message": (
             f"{best.family} is within one standard error of {', '.join(within)} on OOS {metric}. "
             "The ranking is not reliable at this sample size; prefer the ensemble or a longer history."
@@ -566,6 +569,9 @@ def _run_candidate(family: str, X, y, y01, fwd, names, blocks, horizon, X_latest
     except _Unavailable as exc:
         cand.reason = str(exc)
         return cand
+    except Exception as exc:  # a fitter failure is that model's not-run state, never a crash of the run
+        cand.reason = f"{family} failed on this data: {type(exc).__name__}"
+        return cand
     cand.status = "ok"
     cand.backend = full.backend
     cand.oos_prob = oos
@@ -581,8 +587,28 @@ def _ensemble_candidate(members: list[_Candidate]) -> _Candidate:
     latest = float(np.mean([m.latest_prob for m in members]))
     cand = _Candidate(family=ENSEMBLE_NAME, status="ok", backend="ensemble", oos_prob=prob,
                       latest_prob=latest, members=[m.family for m in members])
-    cand.importance = next((m.importance for m in members if m.importance), {})
+    cand.importance = _mean_importance_share([m.importance for m in members])
     return cand
+
+
+def _mean_importance_share(importances: list[dict[str, float]]) -> dict[str, float]:
+    """Average of each member's importances after scaling it to shares that sum to one.
+
+    Members report different units (tree gain, |standardised coefficient|), so the
+    shares are the only comparable basis. Members with no importances (kNN) are skipped.
+    """
+    rows = [imp for imp in importances if imp]
+    if not rows:
+        return {}
+    names = list(rows[0])
+    out: dict[str, float] = {}
+    for name in names:
+        shares = []
+        for imp in rows:
+            total = sum(float(v) for v in imp.values())
+            shares.append(float(imp.get(name, 0.0)) / total if total > 0 else 0.0)
+        out[name] = float(np.mean(shares))
+    return out
 
 
 def _candidate_row(c: _Candidate, *, rank: int | None, selected: bool, in_ensemble: bool) -> dict[str, Any]:
@@ -724,7 +750,10 @@ def fit_predict(
         }
         for j, i in enumerate(oos_idx)
     ]
-    importance = selected.importance or next((c.importance for c in single_ranked if c.importance), {})
+    # Importances belong to the selected model only. A selected model that reports none (kNN)
+    # gets an empty table, never another model's importances presented as its own.
+    importance = selected.importance
+    importance_model = selected.family if importance else None
     selected_backend = selected.backend
     return {
         "backend": selected_backend,
@@ -739,6 +768,13 @@ def fit_predict(
                 else "Highest out-of-sample Sharpe of model positions across walk-forward folds."
             ),
             "ensemble_k": top_k if ensemble is not None else None,
+            # The winner is chosen on the same OOS blocks its numbers come from, so its OOS
+            # figures are optimistic. The noise warning and the ensemble are the checks.
+            "bias_note": (
+                "The model is selected on the same out-of-sample blocks that report its OOS numbers, "
+                "so the selected model's OOS figures are optimistic. Read the train and OOS columns "
+                "together and treat a noise warning as a reason not to act on the winner."
+            ),
         },
         "walk_forward": {
             "folds": len(blocks),
@@ -749,7 +785,8 @@ def fit_predict(
             "blocks": [{"test_start": s, "test_end": e} for s, e in blocks],
         },
         "tuning": {"enabled": bool(tune), "search_mode": str(search_mode),
-                   "n_samples": int(n_samples) if str(search_mode) == "random" else None},
+                   "n_samples": int(n_samples) if str(search_mode) == "random" else None,
+                   "tuned_models": [c.family for c in ok if c.tuned]},
         "candidates": rows,
         "noise_warning": noise,
         "test_accuracy": _finite(m["oos_accuracy"]),
@@ -758,6 +795,7 @@ def fit_predict(
         "test_baseline_always_long_accuracy": _finite(m["baseline_up"]),
         "test_accuracy_ci95": _wilson_interval(correct, scored) if scored else None,
         "feature_importance": dict(sorted(importance.items(), key=lambda kv: -kv[1])[:15]),
+        "importance_model": importance_model,
         "strategy_sharpe": _finite(m["oos_sharpe"]),
         "latest_prediction": direction,
         "latest_prediction_value": latest_value,

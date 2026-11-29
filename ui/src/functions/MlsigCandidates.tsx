@@ -35,9 +35,14 @@ export interface MlsigCandidatesPayload {
   tuning?: unknown;
   requested_model?: unknown;
   latest_bar?: unknown;
+  bar_size?: unknown;
 }
 
-const SOURCE = "yfinance daily OHLCV; walk-forward out-of-sample blocks";
+/** Source line; the bar size comes from the run, never a hard-coded frequency. */
+function sourceLine(barSize: string | null): string {
+  const bars = barSize ? `${barSize} bars` : "bars at the requested size";
+  return `yfinance OHLCV, ${bars}; walk-forward out-of-sample blocks`;
+}
 
 /** A finite number, or null: a missing value is a gap, never zero. */
 function finiteOrNull(value: unknown): number | null {
@@ -230,6 +235,11 @@ export function MlsigCandidatesPanel({
   const requested = asRecord(payload.requested_model);
   const requestedNotRun =
     requested && requested.ran === false ? text(requested.reason) : null;
+  const tunedRaw = tuning?.tuned_models;
+  const tunedModels = Array.isArray(tunedRaw)
+    ? tunedRaw.filter((m): m is string => typeof m === "string")
+    : [];
+  const biasNote = selection ? text(selection.bias_note) : null;
 
   return (
     <section className="portfolio-mlsig-candidates" aria-label="Model library candidates">
@@ -244,9 +254,11 @@ export function MlsigCandidatesPanel({
           </span>
         </div>
         <span className="portfolio-analytics-muted">
-          Source: {SOURCE}
+          Source: {sourceLine(text(payload.bar_size))}
           {latest ? ` · as of ${latest}` : ""}
-          {tuning && tuning.enabled === true ? " · tuned on the first training block" : ""}
+          {tunedModels.length > 0
+            ? ` · ${tunedModels.join(", ")} tuned on the first training block`
+            : ""}
         </span>
       </header>
       {noiseMessage ? (
@@ -275,6 +287,11 @@ export function MlsigCandidatesPanel({
         defaultSortKey="rank"
         density="compact"
       />
+      {biasNote ? (
+        <p className="portfolio-analytics-muted" data-testid="mlsig-selection-bias">
+          {biasNote}
+        </p>
+      ) : null}
     </section>
   );
 }

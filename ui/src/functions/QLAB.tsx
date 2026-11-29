@@ -74,6 +74,7 @@ interface QlabPayload {
   index_members_used?: number;
   index_source?: string;
   universe_note?: string;
+  index_selection_bias_note?: string;
   alternative?: string;
   summary?: {
     total_return: number | null;
@@ -524,10 +525,17 @@ function TopkHoldings({ payload }: { payload: QlabPayload }) {
   return (
     <>
       {isIndex ? (
-        <p data-testid="qlab-topk-universe" style={{ margin: 0, fontSize: 12, color: "var(--text-mute)" }}>
-          Universe: {payload.index} index, {payload.index_members_used ?? "?"} of{" "}
-          {payload.index_members_total ?? "?"} members. {payload.universe_note ?? ""}
-        </p>
+        <div data-testid="qlab-topk-universe" style={{ fontSize: 12, color: "var(--text-mute)" }}>
+          <p style={{ margin: 0 }}>
+            Universe: {payload.index} index, {payload.index_members_used ?? "?"} of{" "}
+            {payload.index_members_total ?? "?"} members. {payload.universe_note ?? ""}
+          </p>
+          {payload.index_selection_bias_note ? (
+            <p data-testid="qlab-topk-bias" style={{ margin: "4px 0 0" }}>
+              {payload.index_selection_bias_note}
+            </p>
+          ) : null}
+        </div>
       ) : null}
       {matrix.symbols.length > 0 ? (
         <Heatmap

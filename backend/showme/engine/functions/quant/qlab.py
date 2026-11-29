@@ -171,7 +171,9 @@ async def _index_universe(
         sym for sym in symbols
         if sym in priced and (dominant is None or priced[sym].get("currency") in (None, dominant))
     ]
-    excluded = len([sym for sym in symbols if sym in priced]) - len(eligible)
+    priced_members = len([sym for sym in symbols if sym in priced])
+    excluded_currency = priced_members - len(eligible)
+    without_cap = len(symbols) - priced_members
     ranked = sorted(eligible, key=lambda sym: (-priced[sym]["market_cap"], symbols.index(sym)))
     chosen = ranked[:universe_size]
     if not chosen:
@@ -184,15 +186,21 @@ async def _index_universe(
         "source": "ICX bundled constituent list + keyless Yahoo market caps",
         "as_of": as_of,
         "currency": dominant,
-        "excluded_other_currency": excluded,
+        "excluded_other_currency": excluded_currency,
+        "excluded_without_market_cap": without_cap,
         "ranking": [
             {"symbol": sym, "market_cap": priced[sym]["market_cap"], "currency": priced[sym].get("currency")}
             for sym in chosen
         ],
+        "bias_note": (
+            "Members are ranked by today's market cap but the rotation runs over the whole history. "
+            "That is survivorship and look-ahead bias: the names chosen are the ones that grew, so the "
+            "equity curve and turnover are optimistic. Use the Universe input for a point-in-time list."
+        ),
         "note": (
             f"Largest {len(chosen)} of {total} {code} members by market cap ({currency_label}, keyless "
-            f"Yahoo quotes as of {as_of}). {excluded} member(s) quoted in another currency or "
-            "without a market cap were left out of the ranking."
+            f"Yahoo quotes as of {as_of}). Left out: {excluded_currency} quoted in another currency and "
+            f"{without_cap} without a usable market cap."
         ),
     }
 
@@ -463,6 +471,8 @@ class QLABFunction(BaseFunction):
                 "index_ranking_currency": index_meta["currency"],
                 "index_ranking": index_meta["ranking"],
                 "index_excluded_other_currency": index_meta["excluded_other_currency"],
+                "index_excluded_without_market_cap": index_meta["excluded_without_market_cap"],
+                "index_selection_bias_note": index_meta["bias_note"],
                 "universe_note": index_meta["note"],
             }
         return _envelope(

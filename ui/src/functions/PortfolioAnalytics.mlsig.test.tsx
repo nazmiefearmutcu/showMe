@@ -254,6 +254,36 @@ describe("MLSIG model library panel", () => {
     expect(screen.getByText(/as of 2026-11-27/)).toBeTruthy();
   });
 
+  it("names the bar size the run used as the source, never a fixed daily label", () => {
+    mockCandidatesPayload({ bar_size: "1h" });
+    render(<PortfolioAnalyticsPane code="MLSIG" symbol="AAPL" />);
+
+    expect(screen.getByText(/yfinance OHLCV, 1h bars/)).toBeTruthy();
+    expect(screen.queryByText(/daily/)).toBeNull();
+  });
+
+  it("lists the models that were tuned and states the selection bias", () => {
+    mockCandidatesPayload({
+      tuning: { enabled: true, tuned_models: ["ridge", "knn"] },
+      selection: {
+        rule: "oos_logloss",
+        description: "Lowest mean out-of-sample log-loss.",
+        bias_note: "The model is selected on the same out-of-sample blocks that report its OOS numbers.",
+      },
+    });
+    render(<PortfolioAnalyticsPane code="MLSIG" symbol="AAPL" />);
+
+    expect(screen.getByText(/ridge, knn tuned on the first training block/)).toBeTruthy();
+    expect(screen.getByTestId("mlsig-selection-bias").textContent).toContain("same out-of-sample blocks");
+  });
+
+  it("says nothing about tuning when no model was actually tuned", () => {
+    mockCandidatesPayload({ tuning: { enabled: true, tuned_models: [] } });
+    render(<PortfolioAnalyticsPane code="MLSIG" symbol="AAPL" />);
+
+    expect(screen.queryByText(/tuned on the first training block/)).toBeNull();
+  });
+
   it("shows the noise banner when the best model is within one standard error", () => {
     mockCandidatesPayload({
       noise_warning: {

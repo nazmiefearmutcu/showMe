@@ -188,6 +188,50 @@ describe("QLAB rotation holdings view", () => {
     expect(note.textContent).toContain("by market cap");
   });
 
+  it("states that index ranking by today's market cap is survivorship biased", () => {
+    mockPayload = {
+      mode: "topk",
+      status: "ok",
+      source: "yfinance",
+      as_of: "2024-01-08",
+      dates: ["2024-01-01", "2024-01-08"],
+      equity: [1, 1.01],
+      turnover: [0, 0.5],
+      holdings,
+      universe_source: "index:SPX",
+      index: "SPX",
+      index_members_total: 503,
+      index_members_used: 15,
+      universe_note: "Largest 15 of 503 SPX members by market cap (USD, keyless Yahoo quotes as of 2024-01-08).",
+      index_selection_bias_note: "Members are ranked by today's market cap. That is survivorship and look-ahead bias.",
+      summary,
+    };
+    render(<QLABPane code="QLAB" symbol="" />);
+    fireEvent.click(screen.getByRole("radio", { name: "Rotation" }));
+
+    expect(screen.getByTestId("qlab-topk-bias").textContent).toContain("survivorship and look-ahead bias");
+  });
+
+  it("shows no bias note for a rotation over the user's own universe", () => {
+    mockPayload = {
+      mode: "topk",
+      status: "ok",
+      source: "yfinance",
+      as_of: "2024-01-08",
+      dates: ["2024-01-01", "2024-01-08"],
+      equity: [1, 1.01],
+      turnover: [0, 0.5],
+      holdings,
+      universe_source: "user",
+      summary,
+    };
+    render(<QLABPane code="QLAB" symbol="" />);
+    fireEvent.click(screen.getByRole("radio", { name: "Rotation" }));
+
+    expect(screen.queryByTestId("qlab-topk-universe")).toBeNull();
+    expect(screen.queryByTestId("qlab-topk-bias")).toBeNull();
+  });
+
   it("shows an index with no bundled list as not configured, with the user-universe alternative", () => {
     mockPayload = {
       mode: "topk",

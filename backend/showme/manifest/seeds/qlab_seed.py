@@ -72,6 +72,7 @@ def qlab() -> FunctionManifest:
                     "TopK-Dropout only: rotate over the largest members of an index instead of Universe. "
                     "Members come from the bundled constituent list and are ranked by keyless Yahoo market caps "
                     "(dominant quote currency only); if no caps are available the run is not_configured. "
+                    "Ranking by today's caps and rotating over past history is survivorship biased; the run says so. "
                     "none uses Universe."
                 ),
                 options=["none", "SPX", "NDX", "DJIA"],

@@ -13,9 +13,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from showme.engine.services import ml_signals
 from showme.engine.services.ml_signals import (
     ZOO,
     _Candidate,
+    _mean_importance_share,
     _noise_warning,
     fit_predict,
     make_features,
@@ -215,6 +217,7 @@ def test_noise_warning_when_best_is_within_one_standard_error() -> None:
     assert warning is not None
     assert warning["within_one_standard_error"] == ["knn"]
     assert warning["best"] == "ridge"
+    assert "autocorrelation" in warning["standard_error_basis"]
 
 
 def test_noise_warning_names_only_the_models_inside_one_se() -> None:
@@ -294,3 +297,96 @@ def test_random_forest_is_tuned_on_leaf_size_through_its_fitter(monkeypatch: pyt
     assert row["params"]["min_samples_leaf"] in {5, 20, 50}
     # The last fit is the final walk-forward model; it must carry the tuned leaf size.
     assert leaves[-1] == int(row["params"]["min_samples_leaf"])
+
+
+# ---------------------------------------------------------------------------
+# Importances belong to the selected model; ensemble importances are averaged shares
+# ---------------------------------------------------------------------------
+
+def test_mean_importance_share_averages_normalised_shares() -> None:
+    # Two members in different units: gain (sums to 1) and abs coefficients (sums to 4).
+    gain = {"ret_1": 0.6, "rsi_14": 0.4}
+    coef = {"ret_1": 3.0, "rsi_14": 1.0}
+    out = _mean_importance_share([gain, coef])
+    assert out["ret_1"] == pytest.approx((0.6 + 0.75) / 2)
+    assert out["rsi_14"] == pytest.approx((0.4 + 0.25) / 2)
+    assert sum(out.values()) == pytest.approx(1.0)
+
+
+def test_mean_importance_share_skips_members_without_importances() -> None:
+    assert _mean_importance_share([{}, {}]) == {}
+    only = _mean_importance_share([{}, {"a": 2.0, "b": 2.0}])
+    assert only == {"a": 0.5, "b": 0.5}
+
+
+def test_selected_model_without_importances_reports_none_not_another_models(no_tree_packages) -> None:
+    """kNN reports no importances; the payload must not borrow ridge's table for it."""
+    report = fit_predict(_features(), model_family="knn")
+    assert report["selected_model"] == "knn"
+    assert report["feature_importance"] == {}
+    assert report["importance_model"] is None
+
+
+def test_selected_linear_model_names_the_model_its_importances_come_from(no_tree_packages) -> None:
+    report = fit_predict(_features(), model_family="ridge")
+    assert report["selected_model"] == "ridge"
+    assert report["feature_importance"]
+    assert report["importance_model"] == "ridge"
+
+
+def test_ensemble_importance_is_the_average_of_its_members(no_tree_packages) -> None:
+    feats = _features()
+    report = fit_predict(feats, model_family="ensemble", ensemble_k=3)
+    assert report["selected_model"] == ml_signals.ENSEMBLE_NAME
+    assert report["importance_model"] == ml_signals.ENSEMBLE_NAME
+    assert report["feature_importance"]
+    # Shares over all features sum to one across the members that report importances.
+    assert sum(report["feature_importance"].values()) <= 1.0 + 1e-9
+
+
+# ---------------------------------------------------------------------------
+# A failing fitter is that model's not-run state, not a crash of the run
+# ---------------------------------------------------------------------------
+
+def test_a_fitter_exception_is_recorded_as_not_run_and_the_zoo_still_runs(
+    no_tree_packages, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _boom(*args, **kwargs):
+        raise ValueError("singular design in test")
+
+    monkeypatch.setitem(ml_signals._FITTERS, "ridge", _boom)
+    report = fit_predict(_features(), model_family="auto")
+    by_model = {row["model"]: row for row in report["candidates"]}
+
+    assert "error" not in report
+    assert by_model["ridge"]["status"] == "not_run"
+    assert "ValueError" in by_model["ridge"]["reason"]
+    assert by_model["ridge"]["oos_logloss"] is None
+    for member in ("logistic", "lasso", "knn"):
+        assert by_model[member]["status"] == "ok", by_model[member]
+    assert report["selected_model"] != "ridge"
+
+
+# ---------------------------------------------------------------------------
+# Honesty fields: selection bias and which models were tuned
+# ---------------------------------------------------------------------------
+
+def test_selection_states_that_the_selected_oos_numbers_are_optimistic(no_tree_packages) -> None:
+    report = fit_predict(_features(), model_family="auto")
+    note = report["selection"]["bias_note"]
+    assert "same out-of-sample blocks" in note
+    assert "optimistic" in note
+
+
+def test_tuned_models_lists_only_models_that_were_actually_tuned(no_tree_packages) -> None:
+    untuned = fit_predict(_features(), model_family="auto", tune=False)
+    assert untuned["tuning"]["tuned_models"] == []
+
+    tuned = fit_predict(_features(), model_family="auto", tune=True)
+    tuned_names = set(tuned["tuning"]["tuned_models"])
+    ok_with_grid = {
+        row["model"] for row in tuned["candidates"]
+        if row["status"] == "ok" and row["tuned"] is True
+    }
+    assert tuned_names == ok_with_grid
+    assert tuned_names, "linear and kNN models have grids and must be tuned on this sample"
