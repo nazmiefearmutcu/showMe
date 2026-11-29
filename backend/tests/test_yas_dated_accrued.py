@@ -197,3 +197,34 @@ def test_undated_bond_has_no_accrued_interest_and_says_no_dates() -> None:
     assert s["accrued_interest"] == pytest.approx(0.0, abs=1e-12)
     assert s["next_coupon_date"] is None
     assert s["day_count"] is None
+
+
+# ── review fixes: no ZeroDivisionError, valid frequencies, uncapped simple accrual ──
+
+
+def test_act_365_accrual_is_not_capped_at_one_coupon_when_the_period_is_short() -> None:
+    # 183 days accrued on a 182.5-day basis: face x coupon x days / 365, not one coupon.
+    sched = bs.dated_schedule(dt.date(2025, 12, 31), dt.date(2030, 7, 1), 2, "act/365", 100.0, 0.04)
+    assert sched.accrued_days == 183
+    assert sched.accrued_amount == pytest.approx(100.0 * 0.04 * 183 / 365, abs=1e-12)
+    assert sched.accrued_amount > 2.0
+
+
+def test_act_360_discount_time_to_next_coupon_is_not_capped_at_one_period() -> None:
+    sched = bs.dated_schedule(dt.date(2025, 12, 31), dt.date(2030, 7, 1), 2, "act/360", 100.0, 0.04)
+    assert sched.times[0] == pytest.approx(1 * 2 / 360, abs=1e-12)
+
+
+def test_frequency_outside_one_two_four_twelve_is_refused() -> None:
+    for freq in (3, 0):
+        res = _run(**{**BASE, "frequency": freq})
+        assert res.data["status"] == "input_error", freq
+        assert "freq" in res.data["reason"]
+
+
+def test_zero_price_is_refused_not_a_division_error() -> None:
+    res = _run(price=0, coupon=0.0, maturity_years=0.25, frequency=2)
+    assert res.data["status"] == "input_error"
+    assert "price" in res.data["reason"]
+    res_regular = _run(price=-1, coupon=0.05, maturity_years=5, frequency=2)
+    assert res_regular.data["status"] == "input_error"

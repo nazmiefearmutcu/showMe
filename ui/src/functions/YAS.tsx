@@ -415,6 +415,18 @@ export function YASPane({ code, symbol }: FunctionPaneProps) {
             tone="neutral"
           />
         </section>
+        {(data?.warnings ?? []).length > 0 ? (
+          <div
+            className="u-text-mute"
+            data-testid="yas-assumptions"
+            aria-label="Assumptions and warnings"
+            style={ladderTitleStyle}
+          >
+            {(data?.warnings ?? []).map((w) => (
+              <div key={w}>{w}</div>
+            ))}
+          </div>
+        ) : null}
         <div>
           <div style={ladderTitleStyle}>±100bp shock ladder (duration + convexity)</div>
           <DataGrid

@@ -11,13 +11,19 @@ import math
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 ENGINE = ROOT / "engine"
 if str(ENGINE) not in sys.path:
     sys.path.insert(0, str(ENGINE))
 
 from showme.engine.functions.derivative import option_models as om  # noqa: E402
-from showme.engine.functions.derivative.ovme import OVMEFunction, _bs_price  # noqa: E402
+from showme.engine.functions.derivative.ovme import (  # noqa: E402
+    OVMEFunction,
+    _bs_price,
+    _MODEL_LABELS,
+)
 
 
 def _run(**params):
@@ -301,3 +307,80 @@ def test_vol_curve_has_twenty_points_and_prices_rise_with_vol() -> None:
     assert len(curve) == 20
     prices = [row["price"] for row in curve]
     assert all(a < b for a, b in zip(prices, prices[1:]))
+
+
+# ── review fixes: honest refusals, no NaN on the wire, FX blanks, FRED holidays ──
+
+
+def test_payload_is_strict_json_with_no_nan_when_the_leg_cannot_be_priced() -> None:
+    import json
+
+    res = _run(model="bsm", spot=-5, strike=100, years_to_expiry=1, vol=0.2)
+    assert res.data["status"] == "error"
+    assert res.data["price"] is None
+    # Strict JSON: NaN or Infinity anywhere in the payload would fail here.
+    json.dumps(res.data, allow_nan=False)
+
+
+def test_unknown_option_type_is_refused_not_priced_as_a_put() -> None:
+    res = _run(model="bsm", type="STRADDLE", spot=100, strike=100, years_to_expiry=1, vol=0.2)
+    assert res.data["status"] == "input_error"
+    assert "STRADDLE" in res.data["reason"]
+    assert res.data["rows"] == []
+
+
+def test_negative_volatility_is_refused_not_treated_as_expiry() -> None:
+    res = _run(model="bsm", spot=100, strike=100, years_to_expiry=1, vol=-0.2)
+    assert res.data["status"] == "input_error"
+    assert res.data["rows"] == []
+
+
+def test_negative_time_to_expiry_is_refused() -> None:
+    res = _run(model="black76", forward=100, strike=100, years_to_expiry=-0.5, vol=0.2)
+    assert res.data["status"] == "input_error"
+    assert "years_to_expiry" in res.data["reason"]
+
+
+def test_fx_blank_domestic_and_foreign_rates_mean_not_given() -> None:
+    res = _run(model="bsm", kind="fx", spot=1.1, strike=1.1, years_to_expiry=1, vol=0.1,
+               r_domestic="", r_foreign="", notional="")
+    assert res.data["status"] == "ok"
+    assert res.data["rate_source"] == "default_0.045"
+
+
+def test_heston_label_says_the_headline_rows_are_black_scholes() -> None:
+    label = _MODEL_LABELS["heston"]
+    assert "headline rows are Black-Scholes" in label
+    assert "heston_price" in label
+
+
+def test_american_and_black76_do_not_claim_the_black_scholes_source() -> None:
+    american = _run(model="american", spot=100, strike=100, years_to_expiry=0.5, vol=0.2, steps=50)
+    assert "black_scholes_formula" not in american.sources
+    assert "binomial_crr_tree" in american.sources
+    b76 = _run(model="black76", forward=100, strike=100, years_to_expiry=0.5, vol=0.2)
+    assert "black_scholes_formula" not in b76.sources
+
+
+def test_live_rate_uses_the_last_real_fred_observation_not_a_holiday_dot() -> None:
+    import asyncio as _asyncio
+
+    import pandas as pd
+
+    from showme.engine.core.base_function import FunctionDeps
+
+    class _FakeFred:
+        async def series(self, series_id, frequency="d"):
+            return pd.DataFrame(
+                {"value": [4.0, float("nan")]},
+                index=pd.to_datetime(["2026-11-25", "2026-11-26"]),
+            )
+
+    deps = FunctionDeps()
+    deps.fred = _FakeFred()
+    fn = OVMEFunction(deps)
+    res = _asyncio.run(fn.execute(instrument=None, model="bsm", spot=100, strike=100,
+                                  years_to_expiry=1, vol=0.2, live_rate="true"))
+    assert res.data["rate"] == pytest.approx(0.04)
+    assert res.data["rate_source"] == "fred_DGS1"
+    assert res.data["rate_as_of"] == "2026-11-25"

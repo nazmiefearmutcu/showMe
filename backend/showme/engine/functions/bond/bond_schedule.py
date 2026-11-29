@@ -144,8 +144,14 @@ def dated_schedule(settlement: dt.date, maturity: dt.date, freq: int, day_count:
         accrued_days = (settlement - last).days
         alpha = accrued_days * freq / basis
         w = (nxt - settlement).days * freq / basis
-    alpha = min(max(alpha, 0.0), 1.0)
-    w = min(max(w, 0.0), 1.0) if w > 0 else w
+    if day_count in ("act/360", "act/365"):
+        # Simple-interest conventions accrue face x coupon x days / basis with no
+        # cap at one coupon: a 183-day accrual on a 182.5-day basis is 1.003 coupons.
+        # The discount time to the next coupon is not capped either.
+        alpha = max(alpha, 0.0)
+    else:
+        alpha = min(max(alpha, 0.0), 1.0)
+        w = min(max(w, 0.0), 1.0) if w > 0 else w
     coupon = face * coupon_rate / freq
     times = tuple(w + j for j in range(len(future)))
     cashflows = tuple(coupon + (face if j == len(future) - 1 else 0.0) for j in range(len(future)))

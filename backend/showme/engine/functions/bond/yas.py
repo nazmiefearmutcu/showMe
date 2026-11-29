@@ -274,8 +274,32 @@ class YASFunction(BaseFunction):
         timeout = float(params.get("fred_timeout", 8))
         assume_dec = bool(params.get("assume_decimal", False))
         face = float(params.get("face", 100.0))
-        freq = int(_first_param(params, "freq", "frequency") or 2)
+        freq_raw = _first_param(params, "freq", "frequency")
+        try:
+            # An explicit 0 is refused below, so it must not fall through a truthiness default.
+            freq = 2 if freq_raw is None else int(freq_raw)
+        except (TypeError, ValueError):
+            freq = 0
+        if freq not in (1, 2, 4, 12):
+            return FunctionResult(
+                code=self.code, instrument=instrument,
+                data={"status": "input_error",
+                      "reason": f"freq must be 1, 2, 4 or 12 coupon payments a year (got {freq}).",
+                      "next_actions": ["Enter the coupon frequency as 1, 2, 4 or 12."], "rows": []},
+            )
         price = _first_param(params, "price")
+        if price is not None:
+            try:
+                price_number = float(price)
+            except (TypeError, ValueError):
+                price_number = float("nan")
+            if not math.isfinite(price_number) or price_number <= 0:
+                return FunctionResult(
+                    code=self.code, instrument=instrument,
+                    data={"status": "input_error",
+                          "reason": f"price must be a positive number per 100 of face (got {price!r}).",
+                          "next_actions": ["Enter the clean price per 100 of face, above zero."], "rows": []},
+                )
         # A price the caller typed. A generic tenor's default par price is not one.
         price_given = price is not None
         ytm_raw = _first_param(params, "ytm", "yield")

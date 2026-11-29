@@ -104,6 +104,8 @@ interface OvmeData {
   vol?: number | null;
   vol_source?: string;
   rate?: number;
+  rate_source?: string;
+  rate_as_of?: string | null;
   div_yield?: number;
   type?: string;
   model?: string;
@@ -244,17 +246,19 @@ export function OVMEPane({ code }: FunctionPaneProps) {
   const underlyingLabel = payload?.underlying_label ?? (isBlack76 ? "forward" : "spot");
   // Moneyness and markers use only the spot and strike the user has entered;
   // an unset field is an em-dash, never a prefilled number.
+  // Black-76 is struck against the forward the user typed, never the spot field.
+  const levelPrice = isBlack76 ? forward : sentSpot;
   const moneyness =
-    sentSpot != null && sentStrike != null && sentSpot > 0 && sentStrike > 0
+    levelPrice != null && sentStrike != null && levelPrice > 0 && sentStrike > 0
       ? isCall
-        ? sentStrike < sentSpot
+        ? sentStrike < levelPrice
           ? "ITM"
-          : sentStrike > sentSpot
+          : sentStrike > levelPrice
             ? "OTM"
             : "ATM"
-        : sentStrike > sentSpot
+        : sentStrike > levelPrice
           ? "ITM"
-          : sentStrike < sentSpot
+          : sentStrike < levelPrice
             ? "OTM"
             : "ATM"
       : "—";
@@ -544,6 +548,7 @@ export function OVMEPane({ code }: FunctionPaneProps) {
         <div className="u-text-mute" style={noteTextStyle}>
           vega {fmtNum(payload?.vega, 4)} / vol pt · rho {fmtNum(payload?.rho, 4)} / rate pt
         </div>
+        <ProvenanceNote payload={payload} warnings={data?.warnings ?? []} />
         <section style={chartPairStyle} aria-label="Option charts">
           <div>
             {valueChart.categories.length > 1 ? (
@@ -737,6 +742,34 @@ function ImpliedPanel({
       ) : null}
     </section>
   );
+}
+
+/** Where the rate came from, and every input the handler assumed. Nothing assumed is silent. */
+function ProvenanceNote({ payload, warnings }: { payload: OvmeData | undefined; warnings: string[] }) {
+  const rate = num(payload?.rate);
+  const rateText =
+    rate == null ? null : `rate ${formatNumberFixed(rate * 100, 2)}% · ${describeRateSource(payload?.rate_source, payload?.rate_as_of)}`;
+  if (rateText == null && warnings.length === 0) return null;
+  return (
+    <div className="u-text-mute" style={noteTextStyle} data-testid="ovme-provenance">
+      {rateText ? <div>{rateText}</div> : null}
+      {warnings.map((w) => (
+        <div key={w}>{w}</div>
+      ))}
+    </div>
+  );
+}
+
+function describeRateSource(source: string | undefined, asOf: string | null | undefined): string {
+  if (source == null) return "source not reported";
+  if (source.startsWith("default")) return "default, assumed (not entered)";
+  if (source === "input_r_domestic") return "domestic rate as entered";
+  if (source === "input") return "as entered";
+  if (source.startsWith("fred_")) {
+    const series = source.slice("fred_".length);
+    return asOf ? `FRED ${series}, as of ${asOf}` : `FRED ${series}`;
+  }
+  return source;
 }
 
 function Fact({ label, value }: { label: string; value: string }) {

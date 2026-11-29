@@ -70,7 +70,10 @@ _MODEL_LABELS: dict[str, str] = {
     "black76": "Black-76 (option on a forward or future)",
     "bachelier": "Bachelier (normal volatility, absolute units)",
     "american": "American binomial, Cox-Ross-Rubinstein tree",
-    "heston": "Heston Monte Carlo (parameters not calibrated)",
+    # The headline rows of a Heston request are Black-Scholes at the input vol;
+    # the Heston Monte Carlo price is reported separately as heston_price.
+    "heston": ("Heston Monte Carlo (headline rows are Black-Scholes at the input vol; "
+               "the Heston price is in heston_price; parameters not calibrated)"),
 }
 _MODE_ALIASES: dict[str, str] = {
     "price": "price",
@@ -274,6 +277,21 @@ def _status_result(
     )
 
 
+def _json_safe(value: Any) -> Any:
+    """Copy of a payload with every non-finite float replaced by None.
+
+    NaN and infinity are not JSON; an unpriced leg must read as an absent value,
+    never as NaN in the wire payload or as a fabricated zero.
+    """
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {key: _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    return value
+
+
 def _observation_date(df: Any) -> str | None:
     """Date (YYYY-MM-DD) of the last FRED observation, or None when not dated."""
     try:
@@ -356,10 +374,24 @@ class OVMEFunction(BaseFunction):
         if missing:
             reason = [f"{key} is not supplied" for key in missing]
             return _input_result(instrument, status="needs_input", reason=reason, missing=missing, warnings=[])
+        # An unknown option type is refused: it must never be priced as a put by default.
+        type_text = str(params.get("type") or "CALL").strip().upper()
+        if type_text not in {"CALL", "PUT"}:
+            return _status_result(instrument, status="input_error",
+                                  reason=f"type {type_text!r} is not supported; use CALL or PUT.",
+                                  next_action="Choose CALL or PUT.")
         K = numbers["strike"]
         T = numbers["years_to_expiry"]
         S = numbers.get("spot", 0.0)
         sigma_in = numbers.get("vol")
+        if T < 0:
+            return _status_result(instrument, status="input_error",
+                                  reason=f"years_to_expiry must be zero or positive (got {T:g}).",
+                                  next_action="Enter the time to expiry in years, zero or more.")
+        if not is_implied and sigma_in is not None and sigma_in <= 0:
+            return _status_result(instrument, status="input_error",
+                                  reason=f"vol must be positive (got {sigma_in:g}).",
+                                  next_action="Enter a volatility above zero.")
         # D03-2026-05-24 (H11): r used to be hardcoded 0.045; optional FRED
         # hook lets callers pass `live_rate=true` to pull the Treasury yield
         # matching the option's maturity (OVME#2). A rate that was not supplied
@@ -380,12 +412,17 @@ class OVMEFunction(BaseFunction):
         rate_source = "input" if params.get("rate") not in (None, "") else "default_0.045"
         rate_as_of: str | None = None
         q = float(params["div_yield"]) if params.get("div_yield") not in (None, "") else 0.0
-        sources_list = ["black_scholes_formula"]
+        sources_list = ["black_scholes_formula"] if model in {"bsm", "heston"} else []
         if _truthy(params.get("live_rate")) and getattr(self.deps, "fred", None) is not None:
             series_id, _tenor = _cmt_series_for(T)
             try:
                 df = await self.deps.fred.series(series_id, frequency="d")
-                live_r = float(df["value"].iloc[-1]) / 100 if not df.empty else None
+                # FRED publishes "." on holidays: the rate is the last real observation.
+                if df is not None and not getattr(df, "empty", True) and "value" in df.columns:
+                    df = df[df["value"].notna()]
+                else:
+                    df = None
+                live_r = float(df["value"].iloc[-1]) / 100 if df is not None and not df.empty else None
                 if live_r is not None and math.isfinite(live_r):
                     r = live_r
                     rate_source = f"fred_{series_id}"
@@ -402,13 +439,12 @@ class OVMEFunction(BaseFunction):
         is_fx = option_kind in {"fx", "currency"} or kind_raw in {"fx", "currency"}
         foreign_rate_given = is_fx and params.get("r_foreign") not in (None, "")
         if is_fx:
-            r_dom = params.get("r_domestic")
-            r_for = params.get("r_foreign")
-            if r_dom is not None:
-                r = float(r_dom)
+            # An empty string is "not given", the same as an absent key.
+            if params.get("r_domestic") not in (None, ""):
+                r = float(params["r_domestic"])
                 rate_source = "input_r_domestic"
-            if r_for is not None:
-                q = float(r_for)
+            if params.get("r_foreign") not in (None, ""):
+                q = float(params["r_foreign"])
         # OVME#1: a contract type the caller did not choose (route default or
         # nothing at all) is an assumption, and is reported as one.
         route_filled = set(params.get("__route_defaults") or ())
@@ -733,7 +769,7 @@ class OVMEFunction(BaseFunction):
             sources_extra.append("heston_formula")
         return FunctionResult(
             code=self.code, instrument=instrument,
-            data=payload,
+            data=_json_safe(payload),
             sources=sources_list + [s for s in sources_extra if s not in sources_list],
             warnings=warnings_list,
         )
