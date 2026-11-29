@@ -43,6 +43,7 @@ import {
   ProvenanceLine,
   isCachedPayload,
   useLastGood,
+  withCellSource,
 } from "./macro-panel-kit";
 import type { GridCsvColumn } from "@/design-system/grid-csv";
 
@@ -228,8 +229,9 @@ export function WIRPPane({ code }: FunctionPaneProps) {
 
   const utcStamp = useUtcStamp(tick);
 
+  const anchorAsOf = payload.anchor?.as_of ?? null;
   const cols = useMemo<DataGridColumn<WIRPRow>[]>(
-    () => [
+    () => withCellSource<WIRPRow>([
       {
         key: "date",
         header: "Meeting",
@@ -283,8 +285,8 @@ export function WIRPPane({ code }: FunctionPaneProps) {
           );
         },
       },
-    ],
-    [],
+    ], (r) => ({ source: r.source_mode ?? sourceMode, asOf: anchorAsOf }), ["date"]),
+    [sourceMode, anchorAsOf],
   );
 
   const cards = Array.isArray(payload.cards) ? payload.cards : [];

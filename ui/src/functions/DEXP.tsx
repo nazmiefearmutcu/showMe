@@ -281,7 +281,7 @@ const DEXP_TABLE_HINT: Record<string, string> = {
   statcan: "Vector id, for example v41690914",
   bcb: "SGS series number, for example 11",
   eia: "EIA series id, for example NG.RNGC1.D.US-1.A",
-  ilostat: "DATAFLOW/KEY, for example DF_UNE_DEAP_SEX_AGE_RT/A.{area}.SEX_T.AGE_YTHADULT_YGE15 (set Country below)",
+  ilostat: "DATAFLOW/KEY, for example DF_UNE_DEAP_SEX_AGE_RT/{area}.A.UNE_DEAP_RT.SEX_T.AGE_YTHADULT_YGE15 (set Country below)",
   unesco: "UIS indicator, for example CR.1 (set Country below)",
   owid: "Grapher slug, for example life-expectancy (Country is the entity code, OWID_WRL for the world)",
   wto: "INDICATOR/REPORTER, for example HS_M_0010/840 (needs WTO_API_KEY)",

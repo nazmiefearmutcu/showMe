@@ -40,6 +40,7 @@ import {
   ProvenanceLine,
   isCachedPayload,
   useLastGood,
+  withCellSource,
 } from "./macro-panel-kit";
 import type { GridCsvColumn } from "@/design-system/grid-csv";
 
@@ -145,8 +146,9 @@ export function TAUCPane({ code }: FunctionPaneProps) {
   const nextRow = rows[0];
   const nextDate = nextRow ? String(nextRow.auction_date ?? "").slice(0, 10) : "—";
 
+  const cellAsOf = data?.asOf ?? null;
   const COLS: DataGridColumn<TAUCRow>[] = useMemo(
-    () => [
+    () => withCellSource<TAUCRow>([
       {
         key: "auction_date",
         header: "Auction date",
@@ -206,8 +208,8 @@ export function TAUCPane({ code }: FunctionPaneProps) {
           );
         },
       },
-    ],
-    [],
+    ], () => ({ source: sourceMode || null, asOf: cellAsOf })),
+    [sourceMode, cellAsOf],
   );
 
   const body =

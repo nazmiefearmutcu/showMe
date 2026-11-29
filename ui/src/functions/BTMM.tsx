@@ -39,6 +39,7 @@ import {
   ProvenanceLine,
   isCachedPayload,
   useLastGood,
+  withCellSource,
 } from "./macro-panel-kit";
 import type { GridCsvColumn } from "@/design-system/grid-csv";
 
@@ -107,7 +108,7 @@ const REGIONS = [
 type RegionId = (typeof REGIONS)[number]["value"];
 const REGION_IDS = REGIONS.map((r) => r.value) as RegionId[];
 
-const COLS: DataGridColumn<BTMMRow>[] = [
+const COLS: DataGridColumn<BTMMRow>[] = withCellSource<BTMMRow>([
   {
     key: "country",
     header: "Country",
@@ -275,7 +276,7 @@ const COLS: DataGridColumn<BTMMRow>[] = [
       </Pill>
     ),
   },
-];
+], (r) => ({ source: r.source ?? null, asOf: r.as_of ?? null }), ["source"]);
 
 export function BTMMPane({ code }: FunctionPaneProps) {
   const [country, setCountry] = usePersistentOption<CountryId>(

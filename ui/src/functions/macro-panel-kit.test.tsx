@@ -17,7 +17,9 @@ import {
   latestChangeCards,
   provenanceText,
   useLastGood,
+  withCellSource,
 } from "./macro-panel-kit";
+import type { DataGridColumn } from "@/design-system/DataGrid";
 
 vi.mock("@/design-system/grid-csv", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/design-system/grid-csv")>();
@@ -238,5 +240,49 @@ describe("exports cover every row, not only the visible page", () => {
     expect(
       (screen.getByRole("button", { name: "Copy table" }) as HTMLButtonElement).disabled,
     ).toBe(true);
+  });
+});
+
+describe("withCellSource per-cell tooltip", () => {
+  interface SourcedRow {
+    rate: number | null;
+    label: string;
+    source: string;
+    as_of: string;
+  }
+  const columns: DataGridColumn<SourcedRow>[] = [
+    { key: "label", header: "Label", render: (r) => <span>{r.label}</span> },
+    { key: "rate", header: "Rate", render: (r) => (r.rate == null ? "—" : r.rate.toFixed(2)) },
+  ];
+  const wrapped = withCellSource<SourcedRow>(columns, (r) => ({ source: r.source, asOf: r.as_of }), ["label"]);
+
+  it("titles each value cell with its source and as-of while keeping the caller's text", () => {
+    const row: SourcedRow = { rate: 4.25, label: "Jan", source: "CME FedWatch", as_of: "2026-11-28" };
+    const { container } = render(
+      <table>
+        <tbody>
+          <tr>
+            <td>{wrapped[1].render?.(row, 0)}</td>
+          </tr>
+        </tbody>
+      </table>,
+    );
+    expect(container.querySelectorAll('span[title="CME FedWatch · 2026-11-28"]').length).toBe(1);
+    expect(screen.getByText("4.25")).toBeTruthy();
+  });
+
+  it("leaves excluded columns untouched and shows a dash for a missing value", () => {
+    const row: SourcedRow = { rate: null, label: "Feb", source: "", as_of: "" };
+    expect(wrapped[0]).toBe(columns[0]);
+    const { container } = render(
+      <table>
+        <tbody>
+          <tr>
+            <td>{wrapped[1].render?.(row, 0)}</td>
+          </tr>
+        </tbody>
+      </table>,
+    );
+    expect(container.textContent).toContain("—");
   });
 });

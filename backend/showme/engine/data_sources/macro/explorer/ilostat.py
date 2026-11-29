@@ -34,7 +34,7 @@ def _split(series_id: str) -> tuple[str, str]:
     if not sep or not key_raw.strip():
         raise ProviderError(
             "input_error",
-            "ILOSTAT series id is DATAFLOW/KEY, e.g. DF_UNE_DEAP_SEX_AGE_RT/A.{area}.SEX_T.AGE_YTHADULT_YGE15",
+            "ILOSTAT series id is DATAFLOW/KEY, e.g. DF_UNE_DEAP_SEX_AGE_RT/{area}.A.UNE_DEAP_RT.SEX_T.AGE_YTHADULT_YGE15",
         )
     flow = common.valid_code(flow_raw.strip(), _FLOW, "ILOSTAT dataflow")
     key = common.valid_code(key_raw.strip(), _KEY, "ILOSTAT key")
@@ -46,6 +46,14 @@ def _dimension_groups(structure: dict[str, Any], group: str) -> list[list[dict[s
     return [list(dim.get("values") or []) for dim in dims if isinstance(dim, dict)]
 
 
+def _is_sdmx_message(value: Any) -> bool:
+    """A cacheable answer is an SDMX-JSON data message (1.0 or 2.0 envelope)."""
+    if not isinstance(value, dict):
+        return False
+    body = value.get("data") if isinstance(value.get("data"), dict) else value
+    return "dataSets" in body
+
+
 def parse_sdmx_json(payload: Any) -> tuple[list[tuple[str, Any]], str | None, int]:
     """Return ``(rows, title, series_count)`` from an SDMX-JSON data message.
 
@@ -54,7 +62,16 @@ def parse_sdmx_json(payload: Any) -> tuple[list[tuple[str, Any]], str | None, in
     """
     if not isinstance(payload, dict):
         raise ProviderError("provider_unavailable", "ILOSTAT answer is not an SDMX-JSON object")
-    datasets = payload.get("dataSets") or []
+    # SDMX-JSON 2.0 (format=jsondata today) nests dataSets and structures under "data";
+    # 1.0 keeps them at the top level. Both carry the same series and observation maps.
+    if isinstance(payload.get("data"), dict) and "dataSets" in payload["data"]:
+        body = payload["data"]
+        structures = body.get("structures") or []
+        structure = structures[0] if structures and isinstance(structures[0], dict) else {}
+    else:
+        body = payload
+        structure = payload.get("structure") or {}
+    datasets = body.get("dataSets") or []
     if not isinstance(datasets, list) or not datasets or not isinstance(datasets[0], dict):
         return [], None, 0
     series_map = datasets[0].get("series") or {}
@@ -62,7 +79,6 @@ def parse_sdmx_json(payload: Any) -> tuple[list[tuple[str, Any]], str | None, in
         return [], None, 0
     if len(series_map) != 1:
         return [], None, len(series_map)
-    structure = payload.get("structure") or {}
     observation_groups = _dimension_groups(structure, "observation")
     times = [str(item.get("id")) for item in observation_groups[0]] if observation_groups else []
     series_dims = _dimension_groups(structure, "series")
@@ -104,7 +120,7 @@ async def fetch_series(
         {"flow": flow, "key": key, "start": params.get("startPeriod", ""), "end": params.get("endPeriod", "")},
         common.TTL_OBSERVATIONS_S,
         lambda: common.request_json("GET", url, params=params, min_gap_s=MIN_GAP_S),
-        usable=lambda value: isinstance(value, dict) and "dataSets" in value,
+        usable=_is_sdmx_message,
     )
     rows, title, count = parse_sdmx_json(payload)
     if count > 1:

@@ -4,7 +4,7 @@
 
 A series id is the UIS indicator code (for example ``CR.1``). The country is
 the ISO3 code, given in the explorer's Country field. Rows are read by
-``indicatorId``, ``countryId``, ``year`` and ``value``. A missing value is a
+``indicatorId``, ``geoUnit`` (the live field; ``countryId`` is accepted too), ``year`` and ``value``. A missing value is a
 gap, and a year that is not a year is dropped and counted.
 """
 
@@ -57,7 +57,8 @@ async def fetch_series(
     )
     rows = [
         row for row in _records(payload)
-        if str(row.get("indicatorId") or code) == code and str(row.get("countryId") or geo).upper() == geo
+        if str(row.get("indicatorId") or code) == code
+        and str(row.get("geoUnit") or row.get("countryId") or geo).upper() == geo
     ]
     if not rows:
         raise ProviderError(

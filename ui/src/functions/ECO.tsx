@@ -9,7 +9,7 @@
  * prints, colour follows surprise direction (not good/bad), and an unreachable
  * awareness service renders AwarenessUnavailable with no rows.
  */
-import { useMemo, type CSSProperties, type ReactNode } from "react";
+import { useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { StatCard } from "@/design-system/StatCard";
 import type { GridCsvColumn } from "@/design-system/grid-csv";
 import {
@@ -29,7 +29,14 @@ import { formatMissing } from "@/lib/format";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption, usePersistentString } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
-import { ExportButtons, OfflineBanner, ProvenanceLine, isCachedPayload, useLastGood } from "./macro-panel-kit";
+import {
+  ExportButtons,
+  OfflineBanner,
+  ProvenanceLine,
+  cellSourceTitle,
+  isCachedPayload,
+  useLastGood,
+} from "./macro-panel-kit";
 import { AwarenessUnavailable } from "./awareness/AwarenessUnavailable";
 import { ProviderHealthStrip } from "./awareness/ProviderHealthStrip";
 import type { AwarenessMeta, AwarenessProvider } from "./awareness/types";
@@ -133,6 +140,9 @@ const TZ_IDS = TZ_OPTIONS.map((o) => o.value);
 
 const DAY_MS = 86_400_000;
 
+/** Trading days per page of the day-grouped calendar; the whole list still exports. */
+const DAYS_PER_PAGE = 7;
+
 export function ECOPane({ code }: FunctionPaneProps) {
   const [range, setRange] = usePersistentOption<RangeId>(
     "showme.eco-range",
@@ -201,6 +211,11 @@ export function ECOPane({ code }: FunctionPaneProps) {
 
   const todayKey = dayKeyOf(now, tz);
   const groups = useMemo(() => buildGroups(timed, holidays, tz), [timed, holidays, tz]);
+  const [dayPage, setDayPage] = useState(0);
+  const dayPageCount = Math.max(1, Math.ceil(groups.length / DAYS_PER_PAGE));
+  const activeDayPage = Math.min(dayPage, dayPageCount - 1);
+  const firstDayIndex = activeDayPage * DAYS_PER_PAGE;
+  const pagedGroups = groups.slice(firstDayIndex, firstDayIndex + DAYS_PER_PAGE);
   const kpis = useMemo(
     () => deriveKpis(timed, now, todayKey, tz),
     [timed, now, todayKey, tz],
@@ -380,7 +395,7 @@ export function ECOPane({ code }: FunctionPaneProps) {
             <span role="columnheader">Surprise</span>
             <span role="columnheader">Src</span>
           </div>
-          {groups.map((group) => (
+          {pagedGroups.map((group) => (
             <section
               key={group.key}
               className="aw-cal__day"
@@ -420,6 +435,28 @@ export function ECOPane({ code }: FunctionPaneProps) {
             </section>
           ))}
         </div>
+        {groups.length > DAYS_PER_PAGE ? (
+          <nav aria-label="Calendar day pages" style={pagerStyle}>
+            <button
+              type="button"
+              onClick={() => setDayPage(Math.max(0, activeDayPage - 1))}
+              disabled={activeDayPage === 0}
+            >
+              Earlier days
+            </button>
+            <span role="status">
+              Days {firstDayIndex + 1}–{Math.min(groups.length, firstDayIndex + DAYS_PER_PAGE)} of{" "}
+              {groups.length} · page {activeDayPage + 1} of {dayPageCount}
+            </span>
+            <button
+              type="button"
+              onClick={() => setDayPage(Math.min(dayPageCount - 1, activeDayPage + 1))}
+              disabled={activeDayPage >= dayPageCount - 1}
+            >
+              Later days
+            </button>
+          </nav>
+        ) : null}
         <p className="aw-cal__legend">
           Surprise = actual minus forecast in the same unit. ▲ above, ▼ below, = inline with
           consensus. Colour shows direction only, not good or bad. Local = {localZoneName()}
@@ -568,6 +605,9 @@ function EventRow({ row, tz, now, isNextHigh }: EventRowProps): ReactNode {
   const eventTone =
     row.importance === 3 || row.is_central_bank ? "aw-cal__title--strong" : "";
   const timeText = row.all_day ? "All day" : t != null ? formatClock(t, tz) : formatMissing;
+  const sourceText = row.sources?.map((s) => s.provider).filter(Boolean).join(", ") || null;
+  const sourceAsOf = row.sources?.[0]?.fetched_at ?? row.date ?? null;
+  const cellTitle = cellSourceTitle(sourceText, sourceAsOf);
   return (
     <div className={classes.join(" ")} role="row" data-testid="eco-row">
       <span className="aw-cal__time" role="cell">
@@ -595,13 +635,13 @@ function EventRow({ row, tz, now, isNextHigh }: EventRowProps): ReactNode {
           </span>
         </span>
       </span>
-      <span className={`aw-num aw-eco__actual ${actualTone}`} role="cell">
+      <span className={`aw-num aw-eco__actual ${actualTone}`} role="cell" title={cellTitle}>
         {displayValue(row.actual, row.actual_value, row.unit)}
       </span>
-      <span className="aw-num aw-eco__forecast" role="cell">
+      <span className="aw-num aw-eco__forecast" role="cell" title={cellTitle}>
         {displayValue(row.forecast, row.forecast_value, row.unit)}
       </span>
-      <span className="aw-num aw-eco__previous" role="cell">
+      <span className="aw-num aw-eco__previous" role="cell" title={cellTitle}>
         {row.revised
           ? `${displayValue(row.previous, row.previous_value, row.unit)} → ${row.revised}`
           : displayValue(row.previous, row.previous_value, row.unit)}
@@ -672,6 +712,17 @@ const toolbarRowStyle: CSSProperties = {
   flexWrap: "wrap",
 };
 const toolbarHintStyle: CSSProperties = { fontSize: 12 };
+
+const pagerStyle: CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: 12,
+  padding: "8px 0",
+  fontSize: 12,
+  color: "var(--text-mute)",
+  fontVariantNumeric: "tabular-nums",
+};
 
 const ECO_CSV_COLUMNS: GridCsvColumn<EconRow>[] = [
   { key: "date", header: "Date", value: (r) => r.date ?? "" },

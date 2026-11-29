@@ -1,8 +1,8 @@
 {
   "records": [
-    {"indicatorId": "CR.1", "countryId": "USA", "year": 2019, "value": 91.2},
-    {"indicatorId": "CR.1", "countryId": "USA", "year": 2020, "value": null},
-    {"indicatorId": "CR.1", "countryId": "USA", "year": "n/a", "value": 88.0},
-    {"indicatorId": "CR.1", "countryId": "FRA", "year": 2019, "value": 99.0}
+    {"indicatorId": "CR.1", "geoUnit": "USA", "year": 2019, "value": 91.2},
+    {"indicatorId": "CR.1", "geoUnit": "USA", "year": 2020, "value": null},
+    {"indicatorId": "CR.1", "geoUnit": "USA", "year": "n/a", "value": 88.0},
+    {"indicatorId": "CR.1", "geoUnit": "FRA", "year": 2019, "value": 99.0}
   ]
 }

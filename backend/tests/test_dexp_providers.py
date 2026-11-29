@@ -465,6 +465,29 @@ def test_ilostat_sdmx_maps_time_values_and_gap(monkeypatch):
     assert seen[0].url.params.get("startPeriod") == "2019"
 
 
+def test_ilostat_live_sdmx_json_2_0_envelope_is_read(monkeypatch):
+    payload = json.loads(_fx("ilostat_sdmx_v2.json"))
+    seen = _serve(monkeypatch, lambda request: _json_response(payload))
+    result = _run(ilostat.fetch_series(
+        "DF_UNE_DEAP_SEX_AGE_RT/{area}.A.UNE_DEAP_RT.SEX_T.AGE_YTHADULT_YGE15",
+        country="USA", start_year=2019, end_year=2021,
+    ))
+    assert [(item["date"], item["value"]) for item in result.series["observations"]] == [
+        ("2019-01-01", 5.1), ("2020-01-01", None), ("2021-01-01", 4.8),
+    ]
+    assert "United States" in result.series["title"]
+    assert seen[0].url.path == "/rest/data/ILO,DF_UNE_DEAP_SEX_AGE_RT/USA.A.UNE_DEAP_RT.SEX_T.AGE_YTHADULT_YGE15"
+    assert seen[0].url.params.get("format") == "jsondata"
+
+
+def test_ilo_presets_use_the_live_dimension_order_and_measure_codes():
+    from showme.engine.data_sources.macro.explorer import presets
+
+    ilo = {p["key"]: p for p in presets.PRESETS if p["provider"] == "ilostat"}
+    assert ilo["ilo-unemployment"]["series_id"] == "DF_UNE_DEAP_SEX_AGE_RT/{area}.A.UNE_DEAP_RT.SEX_T.AGE_YTHADULT_YGE15"
+    assert ilo["ilo-lfpr"]["series_id"] == "DF_EAP_DWAP_SEX_AGE_RT/{area}.A.EAP_DWAP_RT.SEX_T.AGE_YTHADULT_YGE15"
+
+
 def test_ilostat_area_token_without_country_is_an_input_error(monkeypatch):
     seen = _serve(monkeypatch, _ilostat_responder)
     with pytest.raises(ProviderError) as info:
@@ -500,6 +523,13 @@ def test_unesco_records_filter_by_indicator_and_country_and_drop_bad_years(monke
     assert result.series["frequency"] == "annual"
     assert seen[0].url.params.get("geoUnit") == "USA"
     assert seen[0].url.params.get("indicator") == "CR.1"
+
+
+def test_unesco_reads_the_live_geounit_field(monkeypatch):
+    seen = _serve(monkeypatch, lambda request: _json_response(json.loads(_fx("unesco_records.json"))))
+    result = _run(unesco.fetch_series("CR.1", country="USA", start_year=None, end_year=None))
+    assert len(result.series["observations"]) == 2
+    assert seen[0].url.params.get("geoUnit") == "USA"
 
 
 def test_unesco_needs_a_country_before_any_call(monkeypatch):
@@ -545,6 +575,13 @@ def test_owid_start_year_filters_observations(monkeypatch):
     assert [(item["date"], item["value"]) for item in result.series["observations"]] == [
         ("2020-01-01", None), ("2021-01-01", 76.4),
     ]
+
+
+def test_owid_end_year_filters_observations(monkeypatch):
+    text = _fx("owid_life_expectancy.csv").decode("utf-8")
+    _serve(monkeypatch, lambda request: _bytes_response(text.encode("utf-8")))
+    result = _run(owid.fetch_series("life-expectancy", country="USA", start_year=None, end_year=2020))
+    assert [item["date"] for item in result.series["observations"]] == ["2019-01-01", "2020-01-01"]
 
 
 def test_owid_unknown_entity_is_empty(monkeypatch):

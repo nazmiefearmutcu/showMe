@@ -9,6 +9,7 @@
  */
 import { useEffect, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
 import { StatCard } from "@/design-system/StatCard";
+import type { DataGridColumn } from "@/design-system/DataGrid";
 import {
   buildGridCsv,
   downloadGridCsv,
@@ -325,4 +326,31 @@ export function cellSourceTitle(
   asOf: string | null | undefined,
 ): string {
   return `${source || DASH}${asOf ? ` · ${asOf}` : ""}`;
+}
+
+/**
+ * Wraps every column's cell in a span whose title is the cell's source and
+ * as-of (`cellSourceTitle`), so hovering any value names where it came from.
+ * Columns listed in `exclude` (labels, dates that carry their own date) keep
+ * their renderer. The built-in sorter and quick filter still read the raw row.
+ */
+export function withCellSource<T>(
+  columns: DataGridColumn<T>[],
+  pick: (row: T) => { source?: string | null; asOf?: string | null },
+  exclude: readonly string[] = [],
+): DataGridColumn<T>[] {
+  return columns.map((column) => {
+    if (exclude.includes(column.key)) return column;
+    const base = column.render;
+    return {
+      ...column,
+      render: (row: T, index: number): ReactNode => {
+        const content: ReactNode = base
+          ? base(row, index)
+          : ((row as unknown as Record<string, ReactNode>)[column.key] ?? DASH);
+        const { source, asOf } = pick(row);
+        return <span title={cellSourceTitle(source, asOf)}>{content}</span>;
+      },
+    };
+  });
 }

@@ -99,11 +99,11 @@ PRESETS: tuple[dict[str, Any], ...] = (
      "series_id": "NW2_EPG0_SWO_R48_BCF", "label": "Working gas in storage, Lower 48", "unit": "Bcf"},
     # ILO ILOSTAT (SDMX, keyless). The {area} token takes the preset's country.
     {"key": "ilo-unemployment", "group": "ILO labour", "provider": "ilostat",
-     "series_id": "DF_UNE_DEAP_SEX_AGE_RT/A.{area}.SEX_T.AGE_YTHADULT_YGE15",
+     "series_id": "DF_UNE_DEAP_SEX_AGE_RT/{area}.A.UNE_DEAP_RT.SEX_T.AGE_YTHADULT_YGE15",
      "options": {"country": "USA"},
      "label": "Unemployment rate, 15+ (ILO), United States", "unit": "%"},
     {"key": "ilo-lfpr", "group": "ILO labour", "provider": "ilostat",
-     "series_id": "DF_EAP_DWAP_SEX_AGE_RT/A.{area}.SEX_T.AGE_YTHADULT_YGE15",
+     "series_id": "DF_EAP_DWAP_SEX_AGE_RT/{area}.A.EAP_DWAP_RT.SEX_T.AGE_YTHADULT_YGE15",
      "options": {"country": "USA"},
      "label": "Labour force participation rate, 15+ (ILO), United States", "unit": "%"},
     # UNESCO UIS (keyless). Indicator code in series_id; country in options.
@@ -111,8 +111,8 @@ PRESETS: tuple[dict[str, Any], ...] = (
      "series_id": "CR.1", "options": {"country": "USA"},
      "label": "Primary completion rate, both sexes (UIS CR.1), United States", "unit": "%"},
     {"key": "unesco-adult-literacy", "group": "UNESCO education", "provider": "unesco",
-     "series_id": "LR.AG15T99", "options": {"country": "USA"},
-     "label": "Adult literacy rate, 15+ (UIS LR.AG15T99), United States", "unit": "%"},
+     "series_id": "LR.AG15T99", "options": {"country": "BRA"},
+     "label": "Adult literacy rate, 15+ (UIS LR.AG15T99), Brazil (the US does not report it)", "unit": "%"},
     {"key": "unesco-edu-spend", "group": "UNESCO education", "provider": "unesco",
      "series_id": "XGDP.FSGOV", "options": {"country": "USA"},
      "label": "Government expenditure on education, % of GDP (UIS XGDP.FSGOV), United States", "unit": "% of GDP"},
@@ -121,7 +121,7 @@ PRESETS: tuple[dict[str, Any], ...] = (
      "series_id": "life-expectancy", "options": {"country": "USA"},
      "label": "Life expectancy at birth (OWID), United States", "unit": "years"},
     {"key": "owid-co2-per-capita", "group": "OWID", "provider": "owid",
-     "series_id": "co2-per-capita", "options": {"country": "USA"},
+     "series_id": "co-emissions-per-capita", "options": {"country": "USA"},
      "label": "CO2 emissions per capita (OWID), United States", "unit": "tonnes per person"},
     # World Bank health (SH.* indicators, keyless; same adapter as the World Bank group).
     {"key": "wb-health-spend", "group": "WB health", "provider": "worldbank",

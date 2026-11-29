@@ -69,6 +69,8 @@ async def fetch_series(
         )
     if start_year is not None:
         rows = [(period, value) for period, value in rows if period[:4].isdigit() and int(period[:4]) >= start_year]
+    if end_year is not None:
+        rows = [(period, value) for period, value in rows if period[:4].isdigit() and int(period[:4]) <= end_year]
     series, dropped = common.build_series(
         series_id=f"{slug}/{entity}",
         title=f"{value_column} ({entity})",
