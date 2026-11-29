@@ -51,13 +51,40 @@ def _http_error_text(resp: httpx.Response, secrets: list[str]) -> str:
             detail = detail or str(body.get("message") or "")
     except ValueError:
         detail = resp.text[:200]
-    label = {401: "unauthorized (key rejected)", 403: "forbidden", 404: "not found", 429: "rate limited"}.get(resp.status_code, "request failed")
+    label = {
+        401: "unauthorized (key rejected)",
+        402: "payment required (plan or quota does not cover this request)",
+        403: "forbidden",
+        404: "not found",
+        429: "rate limited",
+    }.get(resp.status_code, "request failed")
     message = f"HTTP {resp.status_code} {label}" + (f": {detail}" if detail else "")
     return _scrub(message, secrets)
 
 
 def _client(transport: httpx.AsyncBaseTransport | None) -> httpx.AsyncClient:
     return httpx.AsyncClient(timeout=_TIMEOUT_S, transport=transport)
+
+
+# A connection probe is one cheap request: it must answer quickly or say so.
+_PROBE_TIMEOUT_S = 5.0
+
+
+def _probe_client(transport: httpx.AsyncBaseTransport | None) -> httpx.AsyncClient:
+    return httpx.AsyncClient(timeout=_PROBE_TIMEOUT_S, transport=transport)
+
+
+def _redacted_probe_url(url: str, params: dict[str, str], key_param: str | None) -> str:
+    """The probe URL as shown to the user: the key never appears, only a mask."""
+    from urllib.parse import quote
+
+    if not params:
+        return url
+    parts = []
+    for k, v in params.items():
+        value = "***" if k == key_param else quote(str(v), safe="")
+        parts.append(f"{quote(str(k), safe='')}={value}")
+    return f"{url}?{'&'.join(parts)}"
 
 
 def _anthropic_headers(key: str) -> dict[str, str]:
@@ -192,17 +219,23 @@ def _data_body_error(body: dict[str, Any]) -> str | None:
 
 
 async def probe_data_key(provider_id: str, *, transport: httpx.AsyncBaseTransport | None = None) -> ProviderResult:
-    """Minimal authenticated request for a data provider key."""
+    """One authenticated request for a data provider key, user-triggered only.
+
+    The result always says what was asked (``redacted_url``, the key masked),
+    how long the provider took (``latency_ms``) and the HTTP ``status`` when an
+    answer came back (None for no answer). A key never appears in any message.
+    """
     spec = secret_store.spec_for(provider_id)
     if spec is None or spec.kind != "data":
-        return {"ok": False, "latency_ms": None, "error": "unknown_provider",
-                "message": f"unknown data provider: {provider_id}"}
+        return {"ok": False, "latency_ms": None, "http_status": None, "redacted_url": None,
+                "error": "unknown_provider", "message": f"unknown data provider: {provider_id}"}
     key, _source = secret_store.resolve_key(provider_id)
     if not key:
-        return {"ok": False, "latency_ms": None, "error": "no_key",
-                "message": f"No {spec.label} key is saved or set in the environment."}
+        return {"ok": False, "latency_ms": None, "http_status": None, "redacted_url": None,
+                "error": "no_key", "message": f"No {spec.label} key is saved or set in the environment."}
     if not spec.probe_url:
-        return {"ok": False, "latency_ms": None, "error": "no_probe",
+        return {"ok": False, "latency_ms": None, "http_status": None, "redacted_url": None,
+                "error": "no_probe",
                 "message": f"{spec.label} has no connection probe yet; the key is stored but not verified."}
     params = dict(spec.probe_params)
     headers: dict[str, str] = {}
@@ -211,16 +244,23 @@ async def probe_data_key(provider_id: str, *, transport: httpx.AsyncBaseTranspor
     if spec.probe_key_header:
         headers[spec.probe_key_header] = key
     secrets = [key]
+    shown_url = _redacted_probe_url(spec.probe_url, params, spec.probe_key_param)
     started = time.monotonic()
     try:
-        async with _client(transport) as client:
+        async with _probe_client(transport) as client:
             resp = await client.get(spec.probe_url, params=params, headers=headers)
+    except httpx.TimeoutException:
+        return {"ok": False, "latency_ms": None, "http_status": None, "redacted_url": shown_url,
+                "error": "timeout",
+                "message": f"no answer from {spec.label} within {_PROBE_TIMEOUT_S:g} s"}
     except httpx.HTTPError as exc:
-        return {"ok": False, "latency_ms": None, "error": "unreachable",
+        return {"ok": False, "latency_ms": None, "http_status": None, "redacted_url": shown_url,
+                "error": "unreachable",
                 "message": _scrub(f"could not reach {spec.label}: {type(exc).__name__}", secrets)}
     latency = round((time.monotonic() - started) * 1000)
     if resp.status_code >= 400:
-        return {"ok": False, "latency_ms": latency, "error": "http_error",
+        return {"ok": False, "latency_ms": latency, "http_status": resp.status_code,
+                "redacted_url": shown_url, "error": "http_error",
                 "message": _http_error_text(resp, secrets)}
     # Some providers (Alpha Vantage) answer 200 with an error body for bad keys.
     try:
@@ -233,9 +273,11 @@ async def probe_data_key(provider_id: str, *, transport: httpx.AsyncBaseTranspor
     if isinstance(body, dict):
         failure = _data_body_error(body)
         if failure is not None:
-            return {"ok": False, "latency_ms": latency, "error": "provider_error",
+            return {"ok": False, "latency_ms": latency, "http_status": resp.status_code,
+                    "redacted_url": shown_url, "error": "provider_error",
                     "message": _scrub(failure, secrets)}
-    return {"ok": True, "latency_ms": latency, "error": None, "message": None}
+    return {"ok": True, "latency_ms": latency, "http_status": resp.status_code,
+            "redacted_url": shown_url, "error": None, "message": None}
 
 
 __all__ = ["list_models", "probe_data_key", "test_connection"]

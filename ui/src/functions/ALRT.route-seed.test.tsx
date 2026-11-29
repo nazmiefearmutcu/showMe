@@ -24,9 +24,10 @@ vi.mock("@/lib/tauri", () => ({
   invoke: vi.fn(async () => undefined),
   isInTauri: vi.fn(() => false),
 }));
-vi.mock("@/lib/toast", () => ({
-  toast: { info: vi.fn(), success: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
+vi.mock("@/lib/toast", () => {
+  const toast = { info: vi.fn(), success: vi.fn(), warn: vi.fn(), error: vi.fn() };
+  return { toast, toastFor: () => toast, onToastPushed: () => () => {} };
+});
 vi.mock("@/lib/confirm", () => ({ confirmAction: vi.fn(async () => true) }));
 // Keep the real module (normalizeSymbol etc.) — only the live hook is driven.
 vi.mock("@/lib/market-data", async (importOriginal) => {

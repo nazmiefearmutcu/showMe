@@ -25,7 +25,7 @@ vi.mock("@/lib/workspace", async (importOriginal) => {
   return {
     ...actual,
     serializeWorkspace: () => ({
-      tree: { type: "leaf", id: "p1", code: "GP" },
+      tree: { kind: "leaf", id: "p1", code: "GP" },
       focusedId: "p1",
       savedAt: "2026-11-01T00:00:00Z",
     }),
@@ -81,7 +81,7 @@ describe("PresetMenu layout files", () => {
           version: 1,
           name: "Shared desk",
           layout: {
-            tree: { type: "leaf", id: "p9" },
+            tree: { kind: "leaf", id: "p9", code: "GP" },
             focusedId: "p9",
             savedAt: "2026-11-02T00:00:00Z",
           },

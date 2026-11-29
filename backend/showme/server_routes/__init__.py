@@ -57,6 +57,7 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
         agent,
         agent_studio,
         ai_extras,
+        alerts_feed,
         ask,
         assistant,
         bars,
@@ -69,6 +70,7 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
         indicators,
         instant,
         llm_config,
+        logging_settings,
         integrations,
         manifest,
         mcp,
@@ -82,6 +84,7 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
         scanner,
         sheet,
         state,
+        storage,
         strategies,
         veryfinder,
         news_ai,
@@ -92,6 +95,9 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
     )
 
     health.register(app, deps)
+    alerts_feed.register(app, deps)
+    logging_settings.register(app, deps)
+    storage.register(app, deps)
     indicators.register(app, deps)
     llm_config.register(app, deps)
     function_index.register(app, deps)

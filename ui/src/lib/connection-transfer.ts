@@ -45,6 +45,54 @@ const PERMISSIONS = ["read", "trade"] as const;
 /** Field names that signal key material. Any of them rejects the entry. */
 const SECRET_KEY = /(secret|passw|token|api[_-]?key|apikey|private|signature|passphrase)/i;
 
+/** Known key shapes, by prefix. A match means the value is key material whatever its field is called. */
+const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
+  /^(sk|pk|rk)[-_][A-Za-z0-9_-]{16,}$/i,
+  /^AKIA[0-9A-Z]{16}$/,
+  /^(ghp|gho|ghs|xox[abprs])[-_][A-Za-z0-9_-]{10,}$/i,
+  /^AIza[0-9A-Za-z_-]{30,}$/,
+  /^(bearer|basic)\s+\S{8,}$/i,
+];
+
+/**
+ * True when a string looks like key material: a known key prefix, or one long
+ * opaque run of letters and digits with no separators (the shape of most API
+ * keys and secrets). Hyphenated names such as "binance-main-2024" do not match.
+ */
+export function looksLikeSecretValue(value: string): boolean {
+  const v = value.trim();
+  if (!v) return false;
+  if (SECRET_VALUE_PATTERNS.some((re) => re.test(v))) return true;
+  return (
+    v.length >= 24 &&
+    /^[A-Za-z0-9+/_=]+$/.test(v) &&
+    /[A-Za-z]/.test(v) &&
+    /[0-9]/.test(v)
+  );
+}
+
+/** First key-looking string inside an entry, at any depth. Its value is never returned. */
+function findSecretValue(node: unknown, path: string, depth = 0): string | null {
+  if (depth > 4) return path;
+  if (typeof node === "string") return looksLikeSecretValue(node) ? path : null;
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i += 1) {
+      const hit = findSecretValue(node[i], `${path}[${i}]`, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  if (node && typeof node === "object") {
+    for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+      const hit = findSecretValue(value, path ? `${path}.${key}` : key, depth + 1);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+const HIDDEN_LABEL = "Connection (label hidden)";
+
 export function buildConnectionFile(
   records: readonly CredentialRecord[],
   now: Date = new Date(),
@@ -57,7 +105,8 @@ export function buildConnectionFile(
     note: "Secrets are not exported. Re-enter the API keys on the importing machine and run Test.",
     connections: records.map((r) => ({
       exchange_id: r.exchange_id,
-      account_label: r.account_label,
+      /* A label that looks like a key is never written to a file. */
+      account_label: looksLikeSecretValue(r.account_label) ? HIDDEN_LABEL : r.account_label,
       permissions: r.permissions.filter((p): p is "read" | "trade" =>
         (PERMISSIONS as readonly string[]).includes(p),
       ),
@@ -137,6 +186,14 @@ export function parseConnectionFile(text: string): ConnectionImportResult {
     if (secretField) {
       return reject(
         `Contains a secret field ("${secretField}"). Secrets are never imported.`,
+      );
+    }
+    /* Key material can sit under an innocent field name, so the values are checked too.
+       The reason names the field, never the value. */
+    const secretValue = findSecretValue(entry, "");
+    if (secretValue) {
+      return reject(
+        `"${secretValue}" holds a value that looks like a key. Secrets are never imported.`,
       );
     }
     const exchange = typeof entry.exchange_id === "string" ? entry.exchange_id.trim() : "";

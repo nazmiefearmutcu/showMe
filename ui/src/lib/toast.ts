@@ -116,7 +116,30 @@ export const useToastStore = create<State>((set, get) => ({
   },
 }));
 
-export const toast = {
+export interface ToastApi {
+  info: (title: string, body?: string) => string;
+  success: (title: string, body?: string) => string;
+  warn: (title: string, body?: string) => string;
+  error: (title: string, body?: string) => string;
+}
+
+/**
+ * Toast helpers that tag every toast with a notification-centre category
+ * ("alerts", "fills", "news", "system"). Use it in a module whose toasts all
+ * belong to one category, e.g. `const toast = toastFor("alerts")`.
+ */
+export function toastFor(category: string): ToastApi {
+  const push = (tone: ToastTone) => (title: string, body?: string) =>
+    useToastStore.getState().push({ tone, title, body, category });
+  return {
+    info: push("info"),
+    success: push("success"),
+    warn: push("warn"),
+    error: push("error"),
+  };
+}
+
+export const toast: ToastApi = {
   info: (title: string, body?: string) =>
     useToastStore.getState().push({ tone: "info", title, body }),
   success: (title: string, body?: string) =>

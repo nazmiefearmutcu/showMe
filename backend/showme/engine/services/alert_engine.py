@@ -83,6 +83,66 @@ def _compare(value: float, op: str, threshold: float) -> bool:
     return False
 
 
+def _utc_today_prefix() -> str:
+    return datetime.now(timezone.utc).date().isoformat()
+
+
+def alert_summary() -> dict[str, int]:
+    """Counts for the health probe: rules armed now and fires logged today (UTC).
+
+    Reads the same files the ALRT pane writes. A missing or unreadable store
+    counts as zero rules, never as an error.
+    """
+    active = 0
+    try:
+        rows = json.loads(_alerts_path().read_text(encoding="utf-8")) if _alerts_path().exists() else []
+        if isinstance(rows, list):
+            active = sum(1 for r in rows if isinstance(r, dict) and r.get("active"))
+    except (OSError, ValueError):
+        active = 0
+    today = _utc_today_prefix()
+    fired_today = sum(
+        1
+        for row in read_fire_history(limit=5000)
+        if str(row.get("ts", "")).startswith(today)
+    )
+    return {"active": active, "fired_today": fired_today}
+
+
+def fires_since(since: str | None, limit: int = 50) -> list[dict[str, Any]]:
+    """Fire events strictly newer than the ISO timestamp ``since``, oldest first.
+
+    ``since`` of None returns the newest ``limit`` events. An unparsable value
+    is treated as None so a stale client cursor cannot break the feed.
+    """
+    rows = read_fire_history(limit=5000)
+    cutoff: datetime | None = None
+    if since:
+        try:
+            cutoff = datetime.fromisoformat(str(since).replace("Z", "+00:00"))
+            if cutoff.tzinfo is None:
+                cutoff = cutoff.replace(tzinfo=timezone.utc)
+        except ValueError:
+            cutoff = None
+    picked: list[dict[str, Any]] = []
+    for row in rows:
+        ts_raw = str(row.get("ts", ""))
+        if cutoff is not None:
+            try:
+                ts = datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
+                if ts.tzinfo is None:
+                    ts = ts.replace(tzinfo=timezone.utc)
+            except ValueError:
+                continue
+            if ts <= cutoff:
+                continue
+        picked.append(row)
+        if len(picked) >= max(1, int(limit)):
+            break
+    picked.reverse()
+    return picked
+
+
 class AlertEngine:
     """Periodic evaluator for ALRT-defined conditions."""
 

@@ -27,9 +27,10 @@ vi.mock("@/lib/tauri", () => ({
   invoke: vi.fn(async () => undefined),
   isInTauri: vi.fn(() => false),
 }));
-vi.mock("@/lib/toast", () => ({
-  toast: { info: vi.fn(), success: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
+vi.mock("@/lib/toast", () => {
+  const toast = { info: vi.fn(), success: vi.fn(), warn: vi.fn(), error: vi.fn() };
+  return { toast, toastFor: () => toast, onToastPushed: () => () => {} };
+});
 vi.mock("@/lib/confirm", () => ({ confirmAction: vi.fn(async () => true) }));
 vi.mock("@/lib/market-data", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/market-data")>();

@@ -1,8 +1,9 @@
 """Asset-class scoped type-ahead: /api/symbol/search?asset_class=...
 
 The free directory lists companies (EQUITY) and the static coin table
-(CRYPTO). FX, ETF and index searches must answer honestly with an empty
-"not_listed" scope rather than returning guessed matches.
+(CRYPTO). FX, ETF and INDEX searches answer from the reviewed catalog
+(``scope: "catalog"``); a text with no catalog row answers ``not_listed``
+rather than guessed matches.
 """
 
 from __future__ import annotations
@@ -44,12 +45,39 @@ def test_crypto_filter_is_case_insensitive(client):
     assert _search(client, q="bitcoin", asset_class="crypto")["results"][0]["symbol"] == "BTCUSDT"
 
 
+@pytest.mark.parametrize(
+    ("asset_class", "query", "symbol"),
+    [
+        ("FX", "eur", "EURUSD=X"),
+        ("FX", "usdtry", "USDTRY=X"),
+        ("ETF", "spy", "SPY"),
+        ("ETF", "qqq", "QQQ"),
+        ("INDEX", "^gspc", "^GSPC"),
+        ("INDEX", "nikkei", "^N225"),
+    ],
+)
+def test_catalog_asset_classes_offer_matches(client, asset_class, query, symbol):
+    body = _search(client, q=query, asset_class=asset_class)
+    assert body["scope"] == "catalog"
+    assert body["asset_class"] == asset_class
+    assert body["source"].startswith("curated catalog")
+    assert symbol in [r["symbol"] for r in body["results"]]
+    assert all(r["asset_class"] == asset_class for r in body["results"])
+    assert all(r["exchange"] is None for r in body["results"])
+
+
 @pytest.mark.parametrize("asset_class", ["FX", "ETF", "INDEX"])
-def test_unlisted_asset_classes_answer_not_listed(client, asset_class):
-    body = _search(client, q="eur", asset_class=asset_class)
+def test_catalog_without_a_match_answers_not_listed(client, asset_class):
+    body = _search(client, q="zzzqqq", asset_class=asset_class)
     assert body["results"] == []
     assert body["scope"] == "not_listed"
     assert body["asset_class"] == asset_class
+
+
+def test_unknown_asset_class_is_not_listed(client):
+    body = _search(client, q="gold", asset_class="COMMODITY")
+    assert body["results"] == []
+    assert body["scope"] == "not_listed"
 
 
 def test_unfiltered_search_keeps_mixed_scope(client):
