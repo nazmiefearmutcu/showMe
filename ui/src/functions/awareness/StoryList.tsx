@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { SegmentedControl } from "../function-controls";
 import { usePersistentOption } from "../function-control-state";
 import { StoryDrawer } from "./StoryDrawer";
@@ -13,6 +13,13 @@ const DIRECTION_LABEL: Record<ReadingDirection, string> = {
   rtl: "RTL",
 };
 
+/** A request from outside the list (e.g. the banner) to open one story's drawer. */
+export interface OpenRequest {
+  id: string;
+  /** Changes on every request, so the same story can be requested twice. */
+  nonce: number;
+}
+
 export interface StoryListProps {
   rows: NewsRow[];
   /** Pane code (TOP, NI, CN, NSE, NALRT) used for story-detail calls. */
@@ -23,6 +30,8 @@ export interface StoryListProps {
   /** Per-row extra node, e.g. NALRT severity. */
   renderLeading?: (row: NewsRow) => ReactNode;
   ariaLabel: string;
+  /** Open the drawer for this story when it is in the rows (handled once per nonce). */
+  openRequest?: OpenRequest | null;
 }
 
 /**
@@ -41,6 +50,7 @@ export function StoryList({
   onFilter,
   renderLeading,
   ariaLabel,
+  openRequest,
 }: StoryListProps) {
   const listRef = useRef<HTMLDivElement | null>(null);
   const [drawerId, setDrawerId] = useState<string | null>(null);
@@ -57,6 +67,13 @@ export function StoryList({
     : rows;
   const drawerIndex =
     drawerId === null ? -1 : visibleRows.findIndex((r) => r.id === drawerId);
+  const handledNonce = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!openRequest || handledNonce.current === openRequest.nonce) return;
+    handledNonce.current = openRequest.nonce;
+    if (rows.some((r) => r.id === openRequest.id)) setDrawerId(openRequest.id);
+  }, [openRequest, rows]);
   const drawerOpen = drawerIndex >= 0;
 
   const focusRow = (index: number) => {

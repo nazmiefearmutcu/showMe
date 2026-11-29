@@ -12,13 +12,15 @@
  * The feed chrome (sort, auto-refresh, new-story counter, held filter, critical banner,
  * headline ticker, feed summary, incremental loading) works on the loaded rows only.
  */
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Pane, PaneBody, PaneHeader } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
 import { NewsFrame } from "./awareness/NewsFrame";
 import { floorOption, hourOption } from "./awareness/format";
 import type { NewsPayload, NewsRow } from "./awareness/news-types";
 import { useFeedChrome } from "./awareness/FeedChrome";
+import { SignalList } from "./awareness/SignalList";
+import type { OpenRequest } from "./awareness/StoryList";
 import { TickerStrip, useCriticalTicker } from "./awareness/TickerStrip";
 import { useFeedRefresh, useFeedState } from "./awareness/useFeedState";
 import { LoadStatePill, SegmentedControl, FunctionControlGroup } from "./function-controls";
@@ -26,6 +28,8 @@ import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 
 const HOUR_OPTIONS: readonly number[] = [6, 24, 72, 168];
+// Stories: one row per story (default). Wire: the raw wire, one row per article.
+const TOP_VIEWS: readonly ("stories" | "wire")[] = ["stories", "wire"];
 // Premium or standard only. Low-quality news is never shown on TOP (the backend clamps a low request).
 const FLOOR_OPTIONS: readonly string[] = ["premium", "standard"];
 // Asset-class tags exactly as the awareness taxonomy and the TOP seed spell them.
@@ -64,22 +68,30 @@ export function TOPPane({ code }: FunctionPaneProps) {
     ASSET_OPTIONS,
     "all",
   );
+  const [view, setView] = usePersistentOption("aw.top.view", TOP_VIEWS, "stories");
+  const [openReq, setOpenReq] = useState<OpenRequest | null>(null);
+  const openStory = useCallback(
+    (row: NewsRow) => setOpenReq({ id: row.id, nonce: Date.now() + Math.random() }),
+    [],
+  );
   const [topic, setTopic] = useState("");
   const [country, setCountry] = useState("");
   const [qDraft, setQDraft] = useState("");
   const [q, setQ] = useState("");
 
-  const resetKey = `${hours}|${floor}|${assetClass}|${topic}|${country}|${q}`;
+  const resetKey = `${hours}|${floor}|${assetClass}|${topic}|${country}|${q}|${view}`;
   const feed = useFeedState("aw.top", resetKey);
 
   const params = useMemo(() => {
     const p: Record<string, unknown> = { hours, limit: feed.limit, min_quality: floor };
+    // The default stories view is sent implicitly; only the wire view names itself.
+    if (view === "wire") p.view = view;
     if (topic) p.topics = topic;
     if (assetClass !== "all") p.asset_classes = assetClass;
     if (country) p.countries = country;
     if (q) p.q = q;
     return p;
-  }, [hours, floor, assetClass, topic, country, q, feed.limit]);
+  }, [hours, floor, assetClass, topic, country, q, feed.limit, view]);
 
   // Ticker first: its request must not displace the pane request in the render order.
   const ticker = useCriticalTicker();
@@ -106,7 +118,10 @@ export function TOPPane({ code }: FunctionPaneProps) {
     windowLabel: `${hours}h`,
     available,
     limit: feed.limit,
+    onOpenStory: openStory,
   });
+  const signals = data?.data?.signals ?? [];
+  const signalsMeta = data?.data?.signals_meta;
 
   const clearFilters = () => {
     setTopic("");
@@ -189,12 +204,25 @@ export function TOPPane({ code }: FunctionPaneProps) {
             options={HOUR_OPTIONS.map(hourOption)}
             onChange={setHours}
           />
+          <SegmentedControl
+            label="View"
+            value={view}
+            options={TOP_VIEWS.map((v) => ({ value: v, label: v === "wire" ? "Wire" : "Stories" }))}
+            onChange={setView}
+          />
         </div>
       </div>
       {chrome.controls}
       {available ? (
         <>
           {chrome.banner}
+          <SignalList
+            signals={signals}
+            meta={signalsMeta}
+            rows={rows}
+            onOpen={openStory}
+            loadedCount={rows.length}
+          />
           {chrome.summary}
         </>
       ) : null}
@@ -250,6 +278,7 @@ export function TOPPane({ code }: FunctionPaneProps) {
             }}
             summary={`${chrome.summaryText}, quality ${FLOOR_LABEL[floor] ?? floor}`}
             footerExtra={chrome.footer}
+            openRequest={openReq}
           />
         </PaneBody>
       </Pane>

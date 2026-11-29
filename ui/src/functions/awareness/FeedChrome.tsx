@@ -28,6 +28,8 @@ export interface FeedChromeInput {
   available: boolean;
   /** Number of rows the last request asked for (for the load-more line). */
   limit: number;
+  /** Opens the drawer for the banner's lead story. */
+  onOpenStory?: (row: NewsRow) => void;
 }
 
 export interface FeedChrome {
@@ -58,7 +60,7 @@ function heldNote(
 }
 
 export function useFeedChrome(input: FeedChromeInput): FeedChrome {
-  const { rawRows, data, feed, resetKey, windowLabel, available, limit } = input;
+  const { rawRows, data, feed, resetKey, windowLabel, available, limit, onOpenStory } = input;
   const view = useMemo(
     () =>
       buildFeedView(rawRows, {
@@ -101,7 +103,12 @@ export function useFeedChrome(input: FeedChromeInput): FeedChrome {
   );
 
   const banner = (
-    <FeedBanner rows={rawRows} windowLabel={windowLabel} available={available} />
+    <FeedBanner
+      rows={rawRows}
+      windowLabel={windowLabel}
+      available={available}
+      onOpen={onOpenStory}
+    />
   );
 
   const summary = (

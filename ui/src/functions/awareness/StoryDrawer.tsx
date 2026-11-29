@@ -11,6 +11,7 @@ import { QualityTag, qualityText } from "./QualityPill";
 import { openArticle, safeArticleUrl } from "./StoryRow";
 import { articleMarkdown, markdownFilename, saveTextFile } from "./article-actions";
 import { useBookmarks } from "./bookmarks";
+import { AnalysisPanel, TranslatePanel } from "./StoryAiPanels";
 import type { NewsPayload, NewsRow } from "./news-types";
 
 export interface StoryDrawerProps {
@@ -268,6 +269,32 @@ export function StoryDrawer({
         </section>
 
         <NearbyInfra row={row} />
+        <AnalysisPanel row={row} />
+        <TranslatePanel row={row} />
+
+        <section className="aw-drawer__section" aria-label="Saved">
+          <h4 className="aw-drawer__h">
+            Saved on your reading list <span className="aw-mono">{bookmarks.count}</span>
+          </h4>
+          {bookmarks.error ? (
+            <p className="aw-drawer__empty" role="note">
+              Saved stories are unavailable: {bookmarks.error}
+            </p>
+          ) : !bookmarks.loaded ? (
+            <div className="aw-corro__loading">Loading saved stories</div>
+          ) : bookmarks.items.length === 0 ? (
+            <p className="aw-drawer__empty">No saved stories yet. Use Bookmark to save this one.</p>
+          ) : (
+            <ul className="aw-ai__list">
+              {bookmarks.items.slice(0, 5).map((item) => (
+                <li key={item.article_id}>
+                  {item.title}
+                  {item.saved_utc ? ` · saved ${hhmmUtc(item.saved_utc)} UTC` : ""}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
 
         <section
           className="aw-drawer__section aw-drawer__section--grow"

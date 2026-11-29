@@ -79,6 +79,14 @@ def ni() -> FunctionManifest:
                 max=200.0,
                 step=1.0,
             ),
+            InputSpec(
+                name="view",
+                label="View",
+                control=ControlKind.SELECT,
+                required=False,
+                description="stories: one row per story (default). wire: raw wire items, one row per article.",
+                options=["stories", "wire"],
+            ),
         ],
         defaults={"topic": "MACRO", "hours": 48, "limit": 50},
         provider_chain=ProviderChain(

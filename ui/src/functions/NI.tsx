@@ -9,13 +9,15 @@
  * a new-story counter, the held-symbols filter, the critical banner, the headline ticker,
  * the feed summary and incremental loading. CN keeps the plain list.
  */
-import { useMemo, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { Pane, PaneBody, PaneEmpty, PaneHeader } from "@/design-system";
 import { useFunction, type UseFunctionResult } from "@/lib/useFunction";
 import { NewsFrame } from "./awareness/NewsFrame";
 import { hourOption } from "./awareness/format";
 import type { NewsPayload, NewsRow } from "./awareness/news-types";
 import { useFeedChrome } from "./awareness/FeedChrome";
+import { SignalList } from "./awareness/SignalList";
+import type { OpenRequest } from "./awareness/StoryList";
 import { TickerStrip, useCriticalTicker } from "./awareness/TickerStrip";
 import { useFeedRefresh, useFeedState } from "./awareness/useFeedState";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
@@ -36,6 +38,8 @@ export const TOPIC_PRESETS: readonly string[] = [
   "IPO",
 ];
 const NI_HOURS: readonly number[] = [24, 48, 168];
+/** Stories: one row per story (default). Wire: the raw wire, one row per article. */
+const NI_VIEWS: readonly ("stories" | "wire")[] = ["stories", "wire"];
 const CN_HOURS: readonly number[] = [24, 168, 720];
 const CN_REFRESH_MS = 60_000;
 
@@ -63,11 +67,17 @@ export function NIPane({ code, symbol }: FunctionPaneProps) {
 function NIBody({ code }: { code: string }) {
   const [topic, setTopic] = usePersistentOption("aw.ni.topic", TOPIC_PRESETS, "MACRO");
   const [hours, setHours] = usePersistentOption("aw.ni.hours", NI_HOURS, 48);
-  const resetKey = `${topic}|${hours}`;
+  const [view, setView] = usePersistentOption("aw.ni.view", NI_VIEWS, "stories");
+  const [openReq, setOpenReq] = useState<OpenRequest | null>(null);
+  const openStory = useCallback(
+    (row: NewsRow) => setOpenReq({ id: row.id, nonce: Date.now() + Math.random() }),
+    [],
+  );
+  const resetKey = `${topic}|${hours}|${view}`;
   const feed = useFeedState("aw.ni", resetKey);
   const params = useMemo(
-    () => ({ topic, hours, limit: feed.limit }),
-    [topic, hours, feed.limit],
+    () => (view === "wire" ? { topic, hours, limit: feed.limit, view } : { topic, hours, limit: feed.limit }),
+    [topic, hours, feed.limit, view],
   );
   // Ticker first: its request must not displace the pane request in the render order.
   const ticker = useCriticalTicker();
@@ -85,7 +95,10 @@ function NIBody({ code }: { code: string }) {
     windowLabel,
     available,
     limit: feed.limit,
+    onOpenStory: openStory,
   });
+  const signals = data?.data?.signals ?? [];
+  const signalsMeta = data?.data?.signals_meta;
 
   return (
     <NewsPaneFrame
@@ -113,6 +126,12 @@ function NIBody({ code }: { code: string }) {
             options={NI_HOURS.map(hourOption)}
             onChange={setHours}
           />
+          <SegmentedControl
+            label="View"
+            value={view}
+            options={NI_VIEWS.map((v) => ({ value: v, label: v === "wire" ? "Wire" : "Stories" }))}
+            onChange={setView}
+          />
         </>
       }
       feedControls={chrome.controls}
@@ -120,6 +139,13 @@ function NIBody({ code }: { code: string }) {
         !available ? null : (
           <>
             {chrome.banner}
+            <SignalList
+              signals={signals}
+              meta={signalsMeta}
+              rows={rows}
+              onOpen={openStory}
+              loadedCount={rows.length}
+            />
             {chrome.summary}
           </>
         )
@@ -127,6 +153,7 @@ function NIBody({ code }: { code: string }) {
       ticker={<TickerStrip {...ticker} />}
       footerExtra={chrome.footer}
       ariaLabel="News index stories"
+      openRequest={openReq}
     />
   );
 }
@@ -189,6 +216,7 @@ interface NewsPaneFrameProps {
   ticker?: ReactNode;
   footerExtra?: ReactNode;
   ariaLabel: string;
+  openRequest?: OpenRequest | null;
 }
 
 function NewsPaneFrame(p: NewsPaneFrameProps) {
@@ -232,6 +260,7 @@ function NewsPaneFrame(p: NewsPaneFrameProps) {
             ariaLabel={p.ariaLabel}
             summary={p.summary}
             footerExtra={p.footerExtra}
+            openRequest={p.openRequest}
           />
         </PaneBody>
       </Pane>

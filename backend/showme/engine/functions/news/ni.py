@@ -15,6 +15,7 @@ from showme.engine.core.instrument import Instrument
 from showme.engine.data_sources.awareness import AwarenessClient, AwarenessUnavailable
 from showme.engine.functions.news.awareness_news import (
     bounded_int,
+    choice,
     client_for,
     fetch_news,
     filters_echo,
@@ -22,6 +23,8 @@ from showme.engine.functions.news.awareness_news import (
     story_detail,
     text_param,
     unavailable_result,
+    apply_velocity,
+    wire_snapshot,
 )
 
 DEFAULT_TOPIC = "MACRO"
@@ -80,6 +83,8 @@ class NIFunction(BaseFunction):
             preset = TOPIC_PRESETS[topic]
             hours = bounded_int(params.get("hours"), 48, 1, 168)
             limit = bounded_int(params.get("limit"), 50, 1, 200)
+            view = choice(params.get("view"), ("stories", "wire"), "stories")
+            wire = await wire_snapshot(client)
             response, rows = await fetch_news(
                 client,
                 {
@@ -89,6 +94,7 @@ class NIFunction(BaseFunction):
                     "topics": preset.get("topics", []),
                     "asset_classes": preset.get("asset_classes", []),
                 },
+                story=view == "stories",
             )
         except AwarenessUnavailable as exc:
             return unavailable_result(self.code, instrument, exc.reason)
@@ -104,4 +110,8 @@ class NIFunction(BaseFunction):
         }
         if not rows:
             data["next_actions"] = ["Widen the hours window or pick another topic."]
-        return ok_result(self.code, instrument, data, [response])
+        extra_responses, signals_block = apply_velocity(rows, wire)
+        data["view"] = view
+        data["signals"] = signals_block.pop("signals")
+        data["signals_meta"] = signals_block
+        return ok_result(self.code, instrument, data, [response, *extra_responses])

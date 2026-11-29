@@ -4,10 +4,12 @@
  * the article link, the only stable key a story row carries; a story without an http(s)
  * link cannot be bookmarked and the control says so.
  *
- * The sidecar client is loaded on first use, so importing this module does not pull the
- * sidecar stack into a pane that never bookmarks.
+ * One shared store backs every `useBookmarks()` caller, so a toggle on a story row, in the
+ * drawer or in the header count is seen everywhere at once. The list is fetched once, on the
+ * first subscriber. The sidecar client is loaded on first use, so importing this module does
+ * not pull the sidecar stack into a pane that never bookmarks.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { safeArticleUrl } from "./StoryRow";
 import type { NewsRow } from "./news-types";
 
@@ -52,35 +54,72 @@ export async function removeBookmark(articleId: string): Promise<boolean> {
   return Boolean(res?.deleted);
 }
 
+interface StoreState {
+  /** null until the first list request settles. */
+  items: BookmarkItem[] | null;
+  error: string | null;
+}
+
+let store: StoreState = { items: null, error: null };
+let loading = false;
+const listeners = new Set<() => void>();
+
+function publish(next: StoreState) {
+  store = next;
+  listeners.forEach((listener) => listener());
+}
+
+function ensureLoaded() {
+  if (loading || store.items !== null) return;
+  loading = true;
+  listBookmarks()
+    .then((items) => {
+      loading = false;
+      publish({ items, error: null });
+    })
+    .catch((e: unknown) => {
+      loading = false;
+      publish({
+        items: store.items ?? [],
+        error: e instanceof Error ? e.message : "Bookmarks unavailable",
+      });
+    });
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  ensureLoaded();
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+function snapshot(): StoreState {
+  return store;
+}
+
+/** Test seam: drop the shared state so each test starts from an unloaded store. */
+export function resetBookmarkStoreForTests(): void {
+  store = { items: null, error: null };
+  loading = false;
+  listeners.clear();
+}
+
 export interface Bookmarks {
   /** The list has been read at least once (false while loading or after an error). */
   loaded: boolean;
   error: string | null;
   count: number;
+  /** Saved items, newest first, as the server returns them. */
+  items: BookmarkItem[];
   isSaved: (row: NewsRow) => boolean;
   /** Save or remove the bookmark for a row; returns false when the row has no http(s) link. */
   toggle: (row: NewsRow) => Promise<boolean>;
 }
 
 export function useBookmarks(): Bookmarks {
-  const [items, setItems] = useState<BookmarkItem[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let alive = true;
-    listBookmarks()
-      .then((list) => {
-        if (alive) setItems(list);
-      })
-      .catch((e: unknown) => {
-        if (!alive) return;
-        setError(e instanceof Error ? e.message : "Bookmarks unavailable");
-        setItems([]);
-      });
-    return () => {
-      alive = false;
-    };
-  }, []);
+  const state = useSyncExternalStore(subscribe, snapshot, snapshot);
+  const items = state.items;
 
   const byUrl = useMemo(() => new Map((items ?? []).map((i) => [i.url, i])), [items]);
 
@@ -96,34 +135,39 @@ export function useBookmarks(): Bookmarks {
     async (row: NewsRow) => {
       const url = safeArticleUrl(row.url) ?? safeArticleUrl(row.link);
       if (!url) return false;
+      const current = store.items ?? [];
+      const existing = current.find((i) => i.url === url);
       try {
-        const existing = byUrl.get(url);
         if (existing) {
           await removeBookmark(existing.article_id);
-          setItems((cur) =>
-            (cur ?? []).filter((i) => i.article_id !== existing.article_id),
-          );
+          publish({
+            items: current.filter((i) => i.article_id !== existing.article_id),
+            error: null,
+          });
         } else {
           const saved = await addBookmark(row, url);
-          setItems((cur) => [
-            saved,
-            ...(cur ?? []).filter((i) => i.article_id !== saved.article_id),
-          ]);
+          publish({
+            items: [saved, ...current.filter((i) => i.article_id !== saved.article_id)],
+            error: null,
+          });
         }
-        setError(null);
         return true;
       } catch (e: unknown) {
-        setError(e instanceof Error ? e.message : "Bookmark not saved");
+        publish({
+          items: store.items,
+          error: e instanceof Error ? e.message : "Bookmark not saved",
+        });
         return false;
       }
     },
-    [byUrl],
+    [],
   );
 
   return {
     loaded: items !== null,
-    error,
+    error: state.error,
     count: items?.length ?? 0,
+    items: items ?? [],
     isSaved,
     toggle,
   };

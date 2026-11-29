@@ -10,6 +10,8 @@ import { SentimentChip } from "./SentimentChip";
 import { TickerActionMenu } from "./TickerActionMenu";
 import { TierBadge } from "./TierBadge";
 import { cleanTickers } from "./ticker-actions-model";
+import { VelocityChip } from "./VelocityChip";
+import { useBookmarks } from "./bookmarks";
 import { hhmmUtc } from "./format";
 import type { NewsPayload, NewsRow, StoryItem } from "./news-types";
 
@@ -88,6 +90,8 @@ export function StoryRow({
   const showBadge = row.content_type && CONTENT_BADGES.has(row.content_type);
   const showLang = row.language && row.language !== "en";
   const sentimentModel = row.sentiment_model ?? null;
+  const bookmarks = useBookmarks();
+  const saved = bookmarks.isSaved(row);
 
   // The detail call is keyed by the row id (the lead item): awareness answers /news/{id}
   // directly, while a story hash only resolves through the 720 h /stories window.
@@ -165,6 +169,17 @@ export function StoryRow({
         />
         <button
           type="button"
+          className="aw-row__bookmark"
+          aria-pressed={saved}
+          aria-label={saved ? "Remove bookmark" : "Bookmark story"}
+          title={url ? (saved ? "Remove from reading list" : "Save to reading list") : "This story has no web link to bookmark"}
+          disabled={!url || !bookmarks.loaded}
+          onClick={() => void bookmarks.toggle(row)}
+        >
+          {saved ? "\u2605" : "\u2606"}
+        </button>
+        <button
+          type="button"
           className="aw-row__open"
           aria-label={`Open article at ${row.publisher}`}
           title="Open article"
@@ -226,6 +241,7 @@ export function StoryRow({
           />
         ))}
         <span className="aw-row__spacer" />
+        <VelocityChip velocity={row.velocity} />
         {extraSources > 0 ? (
           <button
             type="button"

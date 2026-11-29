@@ -15,6 +15,7 @@ from showme.engine.data_sources.awareness import AwarenessClient, AwarenessUnava
 from showme.engine.functions.news.awareness_news import (
     bounded_float,
     bounded_int,
+    choice,
     client_for,
     csv_list,
     fetch_news,
@@ -24,6 +25,8 @@ from showme.engine.functions.news.awareness_news import (
     story_detail,
     text_param,
     unavailable_result,
+    apply_velocity,
+    wire_snapshot,
 )
 
 
@@ -69,6 +72,8 @@ class TOPFunction(BaseFunction):
                 return search_input_error(self.code, instrument)
             # ``_epoch`` is the Welcome feed's cache-buster: it changes the request key, never the data.
             _ = params.get("_epoch")
+            view = choice(params.get("view"), ("stories", "wire"), "stories")
+            wire = await wire_snapshot(client)
             response, rows = await fetch_news(
                 client,
                 {
@@ -80,6 +85,7 @@ class TOPFunction(BaseFunction):
                     "countries": countries,
                     "q": query,
                 },
+                story=view == "stories",
             )
         except AwarenessUnavailable as exc:
             return unavailable_result(self.code, instrument, exc.reason)
@@ -102,7 +108,11 @@ class TOPFunction(BaseFunction):
         }
         if not rows:
             data["next_actions"] = ["Widen the hours window or remove the topic, asset class or country filters."]
-        return ok_result(self.code, instrument, data, [response], extra_warnings=floor_warnings)
+        extra_responses, signals_block = apply_velocity(rows, wire)
+        data["view"] = view
+        data["signals"] = signals_block.pop("signals")
+        data["signals_meta"] = signals_block
+        return ok_result(self.code, instrument, data, [response, *extra_responses], extra_warnings=floor_warnings)
 
 
 # TOP never shows low-quality news: the floor is premium or standard only.
