@@ -28,7 +28,7 @@ export interface MarketMapRow {
   quote_basis?: string;
   snapshot_as_of?: string | null;
   basket_constituents?: { id: string; market_cap: number }[];
-  /** Board tiles only: stocks in the board that rose or fell (the feed has no flat count). */
+  /** Board tiles only: the provider's member count of the board; null when not returned. */
   constituents?: number | null;
 }
 export interface MapMarket { code: string; name: string; etf?: string; index?: string; has_equities?: boolean }
@@ -95,11 +95,11 @@ export function rowWeight(row: MarketMapRow, metric: MapWeight): number {
 }
 
 /**
- * China board ranking (ASIA view boards) as map tiles. A tile is one board: its
- * name is the sector, its size is the count of member stocks that rose or fell
- * (the provider gives no flat count, so the size is never a full constituent
- * count), and its colour is the board's percentage change. A missing change or
- * count stays a gap and the tile is not sized.
+ * China board ranking (ASIA view boards, with member totals) as map tiles. A tile
+ * is one board: its name is the sector, its size is the board's member count
+ * (`constituents`, the provider's total for the board), and its colour is the
+ * board's percentage change. A board whose member count or change is missing
+ * stays a gap: the count is never estimated and the tile is not sized.
  */
 export function boardRowsToMap(
   rows: readonly Record<string, unknown>[] | null | undefined,
@@ -112,16 +112,14 @@ export function boardRowsToMap(
     const r = item as Record<string, unknown>;
     const name = str(r.name, str(r.board_code, `Board ${index + 1}`));
     const code = str(r.board_code, `${name}:${index}`);
-    const up = finite(r.up_count);
-    const down = finite(r.down_count);
-    const moving = up != null && down != null ? up + down : null;
+    const members = finite(r.constituents);
     return [{
       id: code, symbol: "", name, country: "CN", sector: name,
       last: null, change_pct: finite(r.change_pct), change_pct_period: "1D",
       quote_type: "board", market_cap: null, market_cap_currency: null,
       currency: null, volume: null, dollar_volume: null,
       as_of: str(asOf) || null, source: str(source, "board snapshot"),
-      constituents: moving != null && moving > 0 ? moving : null,
+      constituents: members != null && members > 0 ? members : null,
     }];
   });
 }

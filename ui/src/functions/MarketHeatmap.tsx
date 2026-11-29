@@ -30,7 +30,8 @@ const DEFAULT_MARKETS: MapMarket[] = [
   { code: "FR", name: "France", index: "CAC", has_equities: true },
   { code: "GB", name: "United Kingdom", index: "FTSE", has_equities: true },
 ];
-const WEIGHT_NAMES: Record<MapWeight, string> = { market_cap: "Market cap", volume: "Traded value", equal: "Equal tiles", constituents: "Moving stocks" };
+const WEIGHT_NAMES: Record<MapWeight, string> = { market_cap: "Market cap", volume: "Traded value", equal: "Equal tiles", constituents: "Stocks in board" };
+type DrillRow = { symbol?: string | null; name?: string | null; last?: number | null; change_pct?: number | null; turnover?: number | null };
 const PERIODS = ["1D", "MTD", "QTD", "YTD"];
 
 export function MarketHeatmapPane({ code }: FunctionPaneProps) {
@@ -44,6 +45,8 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
   const [query, setQuery] = useState("");
   const [presentation, setPresentation] = useState("map");
   const [boardKind, setBoardKind] = useState<"industry" | "concept">("industry");
+  // A clicked China board opens its member list below the map; null keeps the map alone.
+  const [boardDrill, setBoardDrill] = useState<{ code: string; name: string } | null>(null);
   const [scale, setScale] = useState(3);
   const [expanded, setExpanded] = useState(false);
   const [hovered, setHovered] = useState<MarketMapRow | null>(null);
@@ -60,7 +63,13 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
   const boardFetch = useFunction<AsiaPayload>({
     code: "ASIA",
     enabled: isBoards,
-    params: { view: "boards", board_kind: boardKind, limit: 100 },
+    params: { view: "boards", board_kind: boardKind, limit: 100, with_totals: true },
+  });
+  // Members of the clicked board. Only asked while a board is open.
+  const drillFetch = useFunction<AsiaPayload>({
+    code: "ASIA",
+    enabled: isBoards && boardDrill !== null,
+    params: { view: "boards", board: boardDrill?.code ?? "", limit: 100 },
   });
   const mapFetch = useFunction<MapPayload>({
     code: "MAP",
@@ -90,7 +99,8 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
   const sectors = useMemo(() => [...new Set(rows.map(r => r.sector))].filter(s => s !== "Other").sort(), [rows]);
   const filtered = useMemo(() => rows.filter(r => (!sector || r.sector === sector) &&
     `${r.symbol} ${r.name} ${r.country} ${r.sector}`.toLowerCase().includes(query.trim().toLowerCase())), [rows, sector, query]);
-  const weights: MapWeight[] = isBoards ? ["constituents", "equal"]
+  const boardSized = isBoards && baseRows.some(r => r.constituents != null);
+  const weights: MapWeight[] = isBoards ? (boardSized ? ["constituents", "equal"] : ["equal"])
     : view === "world" || view === "indices" || view === "sectors" ? ["equal"] : availableWeights(filtered);
   const effectiveWeight = weights.includes(weight) ? weight : weights[0];
   const effectiveGrouping = view === "equities" ? grouping : "none";
@@ -111,7 +121,15 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
   const selected = hovered && filtered.find(r => r.id === hovered.id) || null;
   const latest = rows.map(r => r.as_of).filter((s): s is string => !!s).sort().at(-1);
 
-  const selectView = (next: MapView) => { setView(next); setSector(""); setQuery(""); setHovered(null); };
+  const selectView = (next: MapView) => { setView(next); setSector(""); setQuery(""); setHovered(null); setBoardDrill(null); };
+  const drillRows = useMemo(() => (drillFetch.data?.data?.rows ?? []) as DrillRow[], [drillFetch.data]);
+  const drillColumns = useMemo<DataGridColumn<DrillRow>[]>(() => [
+    { key: "symbol", header: "Symbol", width: 110, render: r => r.symbol || "—" },
+    { key: "name", header: "Name", width: 220, render: r => r.name || "—" },
+    { key: "last", header: "Last", numeric: true, width: 110, render: r => r.last == null ? "—" : formatPrice(r.last) },
+    { key: "change_pct", header: "Change", numeric: true, width: 100, render: r => <b className={deltaClass(r.change_pct)}>{pct(r.change_pct ?? null)}</b> },
+    { key: "turnover", header: "Turnover", numeric: true, width: 130, render: r => r.turnover == null ? "—" : compact(r.turnover, "CNY") },
+  ], []);
   const openSecurity = useCallback((row: MarketMapRow) => {
     if (!row.symbol) return;
     if (row.country === "CRYPTO" && row.source === "coingecko") {
@@ -122,7 +140,9 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
     navigate(`/symbol/${encodeURIComponent(row.symbol)}/GP`);
   }, [setFocusedTarget]);
   const pick = useCallback((row: MarketMapRow) => {
-    if (view === "world") {
+    if (view === "cn_boards") {
+      if (row.id) setBoardDrill({ code: row.id, name: row.name });
+    } else if (view === "world") {
       const destination = row.drilldown || row.country;
       setSector(""); setQuery(""); setHovered(null);
       if (destination === "CRYPTO") setView("crypto");
@@ -141,7 +161,7 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
     { key: "source", header: "Source", width: 100, render: row => row.quote_source ?? row.source },
   ], [view, deliveredPeriod, pick]);
 
-  const sizeNote = isBoards ? "Tile area = stocks that rose or fell in the board (flat stocks are not in the feed). Color = board change."
+  const sizeNote = isBoards ? (effectiveWeight === "constituents" ? "Tile area = stocks in the board (provider member count). Color = board change. Select a board to list its stocks." : "Equal tile areas. Color = board change. Select a board to list its stocks.")
     : view === "world" ? "Equal market areas. Country returns are ETF proxies; Crypto uses the labeled basket/proxy."
     : effectiveWeight === "market_cap" ? `Tile area = market capitalization (${filtered.find(r => r.market_cap_currency)?.market_cap_currency ?? "—"}). Color = percentage change.`
       : effectiveWeight === "volume" ? `Tile area = traded value (${filtered.find(r => r.currency)?.currency ?? "—"}). Color = percentage change.`
@@ -208,11 +228,18 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
                 <p className="mm-size-note" data-testid="map-sizing-note">{sizeNote}{excluded > 0 && ` ${excluded} missing-weight instruments remain in the table.`}</p>
               </div>
               <aside className="mm-rail" aria-label="Market map details">
-                <QuoteDetail row={selected} view={view} onOpen={row => view === "world" && row.country === "CRYPTO" ? pick(row) : openSecurity(row)} />
-                <MoverList title="Leaders" rows={ranked.filter(r => r.change_pct! > 0).slice(0, 4)} onPick={view === "world" ? pick : openSecurity} />
-                <MoverList title="Laggards" rows={ranked.filter(r => r.change_pct! < 0).slice(-4).reverse()} onPick={view === "world" ? pick : openSecurity} />
+                <QuoteDetail row={selected} view={view} onOpen={row => view === "cn_boards" || (view === "world" && row.country === "CRYPTO") ? pick(row) : openSecurity(row)} />
+                <MoverList title="Leaders" rows={ranked.filter(r => r.change_pct! > 0).slice(0, 4)} onPick={pick} />
+                <MoverList title="Laggards" rows={ranked.filter(r => r.change_pct! < 0).slice(-4).reverse()} onPick={pick} />
               </aside>
             </div>
+            {isBoards && boardDrill && <section className="mm-board-drill" aria-label={`${boardDrill.name} constituents`}>
+              <div className="mm-map-heading"><h3>{boardDrill.name} stocks</h3><span>{drillFetch.data?.data?.source ? `${drillFetch.data.data.source}${drillFetch.data.data.as_of ? ` · ${timeLabel(drillFetch.data.data.as_of)}` : ""}` : "Awaiting board members"}</span><button onClick={() => setBoardDrill(null)}>All boards</button></div>
+              {drillFetch.state === "error" ? <div className="mm-notice" role="status">{drillFetch.error?.message || "Unable to load the board members."}</div> : null}
+              {drillRows.length > 0
+                ? <DataGrid columns={drillColumns} rows={drillRows} rowKey={(r, i) => `${r.symbol ?? "row"}-${i}`} density="compact" ariaLabel="Board constituents" />
+                : drillFetch.state !== "loading" && drillFetch.state !== "idle" ? <Empty title="No members returned" body={drillFetch.data?.data?.warnings?.[0] ?? "The provider returned no members for this board right now."} /> : <Skeleton height={120} />}
+            </section>}
             {presentation === "map" && <details className="mm-data-table"><summary>Explore all {filtered.length} instruments in a table</summary><DataGrid columns={columns} rows={filtered} rowKey={r => r.id} density="compact" ariaLabel={view === "world" ? "Country heatmap rows" : view === "sectors" ? "Sector heatmap rows" : "Market map rows"} /></details>}
           </>}
         </PaneBody>

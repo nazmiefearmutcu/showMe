@@ -14,6 +14,7 @@ The handler methodology text repeats these.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import re
@@ -47,6 +48,8 @@ TTL_HOT_S = 300
 
 # Eastmoney market filters (fs). CN covers Shanghai, Shenzhen main, ChiNext, STAR and Beijing.
 CN_SPOT_FS = "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048"
+# B-share listings (Shenzhen t:7, Shanghai t:3). The A-share filter above does not include them.
+CN_B_SPOT_FS = "m:0+t:7,m:1+t:3"
 HK_SPOT_FS = "m:116+t:3,m:116+t:4"
 INDUSTRY_FS = "m:90+t:2"
 CONCEPT_FS = "m:90+t:3"
@@ -210,11 +213,16 @@ class EastmoneyAsiaAdapter:
     # ------------------------------------------------------------ quotes
 
     async def spot_board(self, market: str, *, sort: str = "turnover", limit: int = 50) -> list[dict[str, Any]]:
-        """Top ``limit`` listings by ``sort`` in the CN A-share or HK market."""
+        """Top ``limit`` listings by ``sort`` in CN A-shares, CN B-shares (``CN B``) or HK."""
         market_key = "HK" if market == "HK" else "CN"
         sort_field = SORT_FIELDS.get(sort, "f6")
-        fs = HK_SPOT_FS if market_key == "HK" else CN_SPOT_FS
-        key = {"market": market_key, "sort": sort_field, "limit": int(limit)}
+        if market_key == "HK":
+            fs = HK_SPOT_FS
+        elif market == "CN B":
+            fs = CN_B_SPOT_FS
+        else:
+            fs = CN_SPOT_FS
+        key = {"market": "CN B" if fs == CN_B_SPOT_FS else market_key, "sort": sort_field, "limit": int(limit)}
 
         async def fetch() -> list[dict[str, Any]]:
             payload = await self._call(
@@ -526,6 +534,49 @@ class EastmoneyAsiaAdapter:
             return rows
 
         return await self._cached("boards", key, TTL_BOARD_S, fetch)
+
+    async def board_size(self, board_code: str) -> int | None:
+        """Number of stocks in one board, from the provider's total for its member list.
+
+        One listing row is requested; the total field counts every member. None when
+        the provider returns no total, so the caller leaves the size as a gap.
+        """
+        code = str(board_code or "").strip().upper()
+        if not _BOARD_CODE_RE.match(code):
+            return None
+        key = {"board": code}
+
+        async def fetch() -> list[dict[str, Any]]:
+            payload = await self._call(
+                "GET",
+                PUSH2_URL,
+                params={
+                    "pn": 1, "pz": 1, "po": 1, "np": 1, "fltt": 2, "invt": 2,
+                    "fid": "f3", "fs": f"b:{code}", "fields": "f12",
+                },
+            )
+            data = payload.get("data") if isinstance(payload, dict) else None
+            total = _num(data.get("total")) if isinstance(data, dict) else None
+            if total is None or total < 0:
+                raise common.ProviderError("provider_unavailable", f"board {code} returned no member total", "Try again later.")
+            return [{"board": code, "count": int(total)}]
+
+        try:
+            rows = await self._cached("board-size", key, TTL_BOARD_S, fetch)
+        except common.ProviderError:
+            return None
+        return int(rows[0]["count"]) if rows else None
+
+    async def board_sizes(self, codes: list[str]) -> dict[str, int | None]:
+        """Member counts for several boards, four requests at a time; a failed board is None."""
+        semaphore = asyncio.Semaphore(4)
+
+        async def one(code: str) -> int | None:
+            async with semaphore:
+                return await self.board_size(code)
+
+        counts = await asyncio.gather(*(one(code) for code in codes))
+        return dict(zip(codes, counts, strict=True))
 
     async def board_members(self, board_code: str, *, limit: int = 50) -> list[dict[str, Any]]:
         """Constituent stocks of one board (BKxxxx), by change."""

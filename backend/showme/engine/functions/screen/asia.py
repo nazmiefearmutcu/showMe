@@ -236,6 +236,14 @@ def _filter_region(rows: list[dict[str, Any]], region: str) -> tuple[list[dict[s
     return kept, None
 
 
+def _flag(params: dict[str, Any], key: str) -> bool:
+    """A true/false input: booleans, or the text 1, true, yes and on."""
+    value = params.get(key)
+    if isinstance(value, bool):
+        return value
+    return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _median(values: list[float]) -> float | None:
     return float(statistics.median(values)) if values else None
 
@@ -464,6 +472,15 @@ class ASIAFunction(BaseFunction):
             rows = await provider.board_ranking(kind, limit=limit)
         except ProviderError as exc:
             return self._provider_failure(instrument, "boards", EASTMONEY_SOURCE, exc, extra={"board_kind": kind})
+        warnings: list[str] = []
+        if rows and _flag(params, "with_totals"):
+            # Member counts cost one request per board, so they are asked for only when a caller sizes by them.
+            sizes = await provider.board_sizes([str(row.get("board_code") or "") for row in rows])
+            for row in rows:
+                row["constituents"] = sizes.get(str(row.get("board_code") or ""))
+            missing = sum(1 for row in rows if row["constituents"] is None)
+            if missing:
+                warnings.append(f"{missing} of {len(rows)} boards returned no member count; they are shown as gaps.")
         return self._envelope(
             instrument,
             "boards",
@@ -471,6 +488,7 @@ class ASIAFunction(BaseFunction):
             rows=rows,
             source=EASTMONEY_SOURCE,
             summary={"board_kind": kind, "count": len(rows), "order": "change_pct desc"},
+            warnings=warnings,
             extra={"board_kind": kind},
             next_actions=["Open a board to see its constituents"],
         )
@@ -580,10 +598,13 @@ class ASIAFunction(BaseFunction):
             )
         provider = self._provider()
         used: dict[str, Any] = {}
+        region = _choice(params, "region", EXPLORER_REGIONS, "ALL")
         try:
             if endpoint in {"cn_spot", "hk_spot"}:
                 used = {"sort": _choice(params, "sort", SORTS, "turnover"), "limit": _int(params, "limit", 50, 5, 100)}
-                rows = await provider.spot_board("HK" if endpoint == "hk_spot" else "CN", sort=used["sort"], limit=used["limit"])
+                # The A-share ranking carries no B-shares; the CN B region reads the B-share listings instead.
+                market = "HK" if endpoint == "hk_spot" else ("CN B" if region == "CN B" else "CN")
+                rows = await provider.spot_board(market, sort=used["sort"], limit=used["limit"])
             elif endpoint == "hsgt_daily":
                 used = {"days": _int(params, "days", 20, 5, 120)}
                 rows = await provider.hsgt_daily(days=used["days"])
@@ -632,7 +653,6 @@ class ASIAFunction(BaseFunction):
         except ProviderError as exc:
             return self._provider_failure(instrument, "explorer", EASTMONEY_SOURCE, exc,
                                           extra={"endpoint": endpoint, "endpoint_params": used})
-        region = _choice(params, "region", EXPLORER_REGIONS, "ALL")
         used["region"] = region
         region_note: str | None = None
         if region != "ALL":
