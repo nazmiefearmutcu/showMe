@@ -101,6 +101,12 @@ class WLTFunction(BaseFunction):
             "priced_count": priced,
             "unpriced_count": len(rows) - priced,
             "flagged_count": sum(1 for r in rows if r.get("flagged")),
+            # Tokens only (the native coin has no contract to verify). Unknown means the provider sent no flag.
+            "verified_count": sum(1 for r in rows if r.get("contract") != "native" and r.get("verified") is True),
+            "unverified_count": sum(1 for r in rows if r.get("contract") != "native" and r.get("verified") is False),
+            "verification_unknown_count": sum(
+                1 for r in rows if r.get("contract") != "native" and r.get("verified") is None
+            ),
             "reason": None if rows else "No token or native balance was found for this address on this chain.",
             "methodology": _HOLDINGS_METHOD,
         }

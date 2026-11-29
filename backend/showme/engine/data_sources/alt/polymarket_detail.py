@@ -3,7 +3,7 @@
 All endpoints are public and keyless:
     Gamma   https://gamma-api.polymarket.com/markets/slug/{slug}
     CLOB    https://clob.polymarket.com/book, /prices-history
-    Data    https://data-api.polymarket.com/trades, /holders, /v1/leaderboard
+    Data    https://data-api.polymarket.com/trades, /v2/holders, /v1/leaderboard
 
 Parsers are pure functions: they accept the decoded JSON and return normalised
 rows. Any field the provider does not send becomes None (a gap), never a zero,
@@ -22,6 +22,9 @@ import httpx
 GAMMA_BASE = "https://gamma-api.polymarket.com"
 CLOB_BASE = "https://clob.polymarket.com"
 DATA_BASE = "https://data-api.polymarket.com"
+# The v1 Data API is retired (it answers "Data API v1 has been retired"). Holders
+# now live under /v2 and take ``condition`` instead of ``market``.
+DATA_V2_BASE = "https://data-api.polymarket.com/v2"
 
 # UI interval -> (CLOB interval, fidelity in minutes). Fidelity keeps roughly
 # 60-400 points per window so the chart stays readable.
@@ -158,7 +161,7 @@ def _trader(item: dict[str, Any]) -> str | None:
     name = item.get("pseudonym") or item.get("name")
     if name:
         return str(name)
-    wallet = item.get("proxyWallet")
+    wallet = item.get("proxyWallet") or item.get("proxy_wallet")
     if wallet:
         w = str(wallet)
         return f"{w[:6]}...{w[-4:]}" if len(w) > 12 else w
@@ -191,13 +194,17 @@ def parse_trades(payload: Any) -> list[dict[str, Any]]:
 
 
 def parse_holders(payload: Any) -> dict[str, list[dict[str, Any]]]:
-    """Data API /holders to {"<outcome_index>": [holder rows, largest first]}.
+    """Data API holders to {"<outcome_index>": [holder rows, largest first]}.
 
-    The endpoint returns one block per token, each with its holders. Rows with
-    no positive amount are dropped. Per-outcome lists stay separate so the UI
-    can show a YES and NO split.
+    v2 wraps one block per token under ``data``; the legacy v1 shape was a bare
+    list. Each block carries its holders. Rows with no positive amount are
+    dropped. Per-outcome lists stay separate so the UI can show a YES and NO
+    split. ``include_pnl=true`` adds PnL fields; a missing one is a gap (None).
     """
-    blocks = payload if isinstance(payload, list) else []
+    if isinstance(payload, dict):
+        blocks = payload.get("data") if isinstance(payload.get("data"), list) else []
+    else:
+        blocks = payload if isinstance(payload, list) else []
     result: dict[str, list[dict[str, Any]]] = {}
     for block in blocks:
         if not isinstance(block, dict):
@@ -208,12 +215,15 @@ def parse_holders(payload: Any) -> dict[str, list[dict[str, Any]]]:
             amount = _f(holder.get("amount"))
             if amount is None or amount <= 0:
                 continue
-            idx = _f(holder.get("outcomeIndex"))
+            idx = _f(holder.get("outcome_index", holder.get("outcomeIndex")))
             outcome_index = int(idx) if idx is not None else 0
             result.setdefault(str(outcome_index), []).append({
                 "trader": _trader(holder) or "anonymous",
                 "amount": amount,
-                "avg_price": _f(holder.get("avgPrice")),
+                "avg_price": _f(holder.get("avg_price", holder.get("avgPrice"))),
+                "pnl": _f(holder.get("total_pnl")),
+                "realized_pnl": _f(holder.get("realized_pnl")),
+                "unrealized_pnl": _f(holder.get("unrealized_pnl")),
                 "outcome_index": outcome_index,
             })
     for rows in result.values():
@@ -286,8 +296,8 @@ async def fetch_trades(client: httpx.AsyncClient, condition_id: str, limit: int 
 
 
 async def fetch_holders(client: httpx.AsyncClient, condition_id: str, limit: int = 20) -> dict[str, list[dict[str, Any]]]:
-    return parse_holders(await fetch_json(client, f"{DATA_BASE}/holders", {
-        "market": condition_id, "limit": limit,
+    return parse_holders(await fetch_json(client, f"{DATA_V2_BASE}/holders", {
+        "condition": condition_id, "limit": limit, "include_pnl": "true",
     }))
 
 

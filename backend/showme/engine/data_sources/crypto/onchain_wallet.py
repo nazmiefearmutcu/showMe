@@ -143,6 +143,7 @@ def parse_evm_holdings(native: dict[str, Any], tokens: list[dict[str, Any]], cha
             price=rate,
             price_source="blockscout" if rate is not None else None,
             flagged=str(token.get("reputation") or "").lower() == "scam",
+            verified=_verified(token),
         ))
     return rows
 
@@ -343,8 +344,22 @@ def _leg(direction: str, symbol: str, amount: float, contract: str) -> dict[str,
     return {"direction": direction, "symbol": symbol, "amount": amount, "contract": contract}
 
 
+def _verified(token: dict[str, Any]) -> bool | None:
+    """Blockscout token verification. True/False when the payload states it, else None (unknown).
+
+    The token-balances payload carries no verification flag today, so most tokens read as unknown.
+    ``reputation`` (ok / scam) is a separate signal and is not treated as verification.
+    """
+    for key in ("is_verified", "verified"):
+        value = token.get(key)
+        if isinstance(value, bool):
+            return value
+    return None
+
+
 def _holding(*, symbol: str | None, name: str | None, contract: str, balance: float,
-             price: float | None, price_source: str | None, flagged: bool = False) -> dict[str, Any]:
+             price: float | None, price_source: str | None, flagged: bool = False,
+             verified: bool | None = None) -> dict[str, Any]:
     usd = round(balance * price, 2) if price is not None else None
     return {
         "symbol": symbol,
@@ -356,6 +371,7 @@ def _holding(*, symbol: str | None, name: str | None, contract: str, balance: fl
         "price_source": price_source,
         "priced": price is not None,
         "flagged": flagged,
+        "verified": verified,
         "share": None,
     }
 
