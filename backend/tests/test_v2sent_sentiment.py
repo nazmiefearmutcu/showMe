@@ -296,7 +296,33 @@ def test_social_symbols_row_exposes_signal_and_provider_blocks() -> None:
     assert social["bullish_score"] == 0.084
     assert social["rank"] == 14
     assert social["mention_change_pct"] == -38.1  # (13 - 21) / 21, derived from Awareness's two counts
-    assert social["as_of"] == "2026-11-28T23:00:00+00:00"
+    assert social["mention_change_source"] == "derived"
+    # WSB polarity is dated 2026-11-27 (sent.tradestie); the chip must not present it with the ApeWisdom date.
+    assert social["providers"]["wsb"]["as_of"] == "2026-11-27T00:00:00+00:00"
+    assert social["providers"]["wsb"]["provider"] == "sent.tradestie"
+    assert social["polarity_as_of"] == "2026-11-27T00:00:00+00:00"
+    assert social["mention_as_of"] == "2026-11-28T23:00:00+00:00"
+    assert social["as_of"] == "2026-11-27T00:00:00+00:00"
+
+
+def test_social_provider_change_is_marked_provider_not_derived() -> None:
+    from showme.engine.services.awareness_social import build_social_chip
+
+    chip = build_social_chip(
+        "XYZ",
+        {
+            "kind": "symbols",
+            "entry": {
+                "as_of": "2026-11-28T23:00:00+00:00",
+                "apewisdom": {"rank": 3, "mentions": 50, "mentions_24h_ago": 40, "change_24h": 12.5},
+            },
+        },
+    )
+
+    assert chip["providers"]["apewisdom"]["change_24h"] == 12.5
+    assert chip["providers"]["apewisdom"]["change_24h_source"] == "provider"
+    assert chip["polarity_as_of"] is None
+    assert chip["as_of"] == "2026-11-28T23:00:00+00:00"
 
 
 def test_social_null_label_with_zero_score_is_not_a_polarity() -> None:

@@ -123,8 +123,12 @@ def _social_for(social: Any, base: str) -> dict[str, Any] | None:
         "rank": chip["rank"],
         "mentions": chip["mentions"],
         "mention_change_pct": apewisdom.get("change_24h"),
+        # "provider" when Awareness sent change_24h, "derived" when computed from mentions vs mentions_24h_ago.
+        "mention_change_source": apewisdom.get("change_24h_source"),
         "rank_change": apewisdom.get("rank_change"),
         "as_of": chip["as_of"],
+        "polarity_as_of": chip["polarity_as_of"],
+        "mention_as_of": chip["mention_as_of"],
         "source_kind": match["kind"],
         "providers": chip["providers"],
         "polarity_from": chip["polarity_from"],
@@ -183,7 +187,14 @@ _FIELD_DICT = {
     "news.weighted_mean": "Confidence x source-quality weighted mean, computed by Awareness.",
     "news.series": "Bucketed counts and means (hourly for 1d/7d, daily for 30d).",
     "headlines": "Newest items behind the sentiment, with their item-level label and score.",
-    "social.mention_change_pct": "Change in ApeWisdom mentions versus 24 hours earlier.",
+    "social.mention_change_pct": (
+        "Change in ApeWisdom mentions versus 24 hours earlier. Awareness's own change_24h when "
+        "social.mention_change_source is 'provider'; computed here as (mentions - mentions_24h_ago) / "
+        "mentions_24h_ago when it is 'derived'."
+    ),
+    "social.as_of": "Age of the sentiment: the oldest polarity source's date when polarity is shown, else the mention date.",
+    "social.polarity_as_of": "Oldest as_of among the providers whose polarity went into bullish_score (WSB is often daily).",
+    "social.mention_as_of": "As_of of the ApeWisdom mention counts.",
     "social.polarity_from": "Providers whose numeric polarity went into social.bullish_score (wsb, stocktwits).",
     "gdelt_tone": "GDELT DOC tone series for the entity (native scale, roughly -10 to +10).",
     "symbol_card": "Awareness symbol composite (score -1..1) and each source section with available / reason / provider / as_of.",

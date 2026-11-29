@@ -133,6 +133,7 @@ def build_social_chip(
     providers: dict[str, dict[str, Any]] = {}
     polarities: list[float] = []
     polarity_from: list[str] = []
+    polarity_as_of: list[str] = []
     sample = 0.0
     distributions: dict[str, Any] = {"sentiment_pct": {}, "emotion_pct": {}, "topic_pct": {}}
 
@@ -152,9 +153,15 @@ def build_social_chip(
             "label": label,
             "score": _finite(wsb.get("score")),
         }
+        if wsb.get("as_of") is not None:
+            providers["wsb"]["as_of"] = wsb.get("as_of")
+        if wsb.get("provider") is not None:
+            providers["wsb"]["provider"] = wsb.get("provider")
         if score is not None and -1.0 <= score <= 1.0 and (comments is None or comments >= MIN_SAMPLE_FOR_VERDICT):
             polarities.append(score)
             polarity_from.append("wsb")
+            if isinstance(wsb.get("as_of"), str) and wsb.get("as_of"):
+                polarity_as_of.append(wsb["as_of"])
             sample += comments or 0.0
 
     stocktwits = entry.get("stocktwits")
@@ -181,13 +188,21 @@ def build_social_chip(
         # v2 rows carry mentions_24h_ago instead of a change; the change is derived from those two counts.
         prior = _finite(apewisdom.get("mentions_24h_ago"))
         change = apewisdom.get("change_24h")
+        change_source = "provider" if change is not None else None
         if change is None and _finite(mentions) is not None and prior:
             change = round((float(mentions) - prior) / prior * 100.0, 1)
+            change_source = "derived"
         providers["apewisdom"] = {
             "rank": rank,
             "mentions": mentions,
             "change_24h": change,
+            # "provider": Awareness sent change_24h. "derived": computed here from mentions vs mentions_24h_ago.
+            "change_24h_source": change_source,
         }
+        if apewisdom.get("as_of") is not None:
+            providers["apewisdom"]["as_of"] = apewisdom.get("as_of")
+        if apewisdom.get("provider") is not None:
+            providers["apewisdom"]["provider"] = apewisdom.get("provider")
         if apewisdom.get("rank_change") is not None:
             providers["apewisdom"]["rank_change"] = apewisdom["rank_change"]
     elif (match or {}).get("kind") == "apewisdom_rank":
@@ -195,8 +210,12 @@ def build_social_chip(
         rank, mentions = inner.get("rank"), inner.get("mentions")
         providers["apewisdom"] = dict(inner)
 
-    as_of = entry.get("as_of") or (apewisdom.get("as_of") if isinstance(apewisdom, dict) else None)
-    score = round(sum(polarities) / len(polarities), 3) if polarities else None
+    # The chip as_of is the age of the sentiment: when polarity came from providers, the oldest
+    # polarity source's date (WSB can be days older than ApeWisdom mention counts). Otherwise the
+    # mention/rank date.
+    mention_as_of = entry.get("as_of") or (apewisdom.get("as_of") if isinstance(apewisdom, dict) else None)
+    as_of = min(polarity_as_of) if polarity_as_of else mention_as_of
+    score =round(sum(polarities) / len(polarities), 3) if polarities else None
     mood = _mood(score) if score is not None else "unavailable"
     confidence = round(min(1.0, sample / CONFIDENCE_FULL_AT), 3) if polarities else 0.0
 
@@ -238,6 +257,8 @@ def build_social_chip(
         "mentions": mentions,
         "rank": rank,
         "as_of": as_of,
+        "polarity_as_of": min(polarity_as_of) if polarity_as_of else None,
+        "mention_as_of": mention_as_of,
         "fetched_at": fetched_at or datetime.now(timezone.utc).isoformat(),
         "warning": warning,
         "methodology": (

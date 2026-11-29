@@ -57,7 +57,7 @@ def test_polarity_is_mean_of_provider_values_with_provenance() -> None:
     assert chip["mood"] == "bullish"
     assert chip["polarity_from"] == ["wsb", "stocktwits"]
     assert chip["source"] == "awareness"
-    assert chip["providers"]["apewisdom"] == {"rank": 3, "mentions": 120, "change_24h": 12.5}
+    assert chip["providers"]["apewisdom"] == {"rank": 3, "mentions": 120, "change_24h": 12.5, "change_24h_source": "provider"}
     assert chip["distributions"]["sentiment_pct"] == {"bullish": 70.0, "bearish": 30.0}
     assert chip["as_of"] == "2026-11-29T10:00:00+00:00"
     assert chip["warning"] is None
