@@ -153,7 +153,9 @@ export function AgentStudio({ hidden }: { hidden: boolean }) {
             status: res.failed === 0 ? "ok" : "error",
             answered: res.answered,
             failed: res.failed,
-            summary: res.narrative,
+            summary: `${res.narrative} Memory used: ${
+              res.injected_memory.map((m) => m.text).join("; ") || "none"
+            }.`,
             started_at: started,
             elapsed_ms: Math.round(performance.now() - t0),
           });
@@ -468,7 +470,7 @@ function AgentsView({
             >
               {AGENT_MODELS.map((m) => (
                 <option key={m} value={m}>
-                  {m === "none" ? "none (function trace only)" : m}
+                  {m === "none" ? "none (function trace only)" : `${m} (saved only, not called by test runs)`}
                 </option>
               ))}
             </select>
@@ -556,9 +558,22 @@ function AgentsView({
                   {testResult.narrative} As of {testResult.completed_at} ·{" "}
                   {testResult.elapsed_ms.toFixed(0)} ms
                   {testResult.injected_memory.length > 0
-                    ? ` · memory injected: ${testResult.injected_memory.length}`
-                    : " · no memory injected"}
+                    ? ` · memory used: ${testResult.injected_memory.length}`
+                    : " · no memory used"}
                 </div>
+                {testResult.injected_memory.length > 0 && (
+                  <ul
+                    aria-label="Memory entries used in this run"
+                    className="u-text-mute u-text-11"
+                    style={{ margin: 0, paddingLeft: 16 }}
+                  >
+                    {testResult.injected_memory.map((m) => (
+                      <li key={m.id}>
+                        [{m.type}] {m.text}
+                      </li>
+                    ))}
+                  </ul>
+                )}
                 <DataGrid
                   rows={testResult.trace}
                   columns={TRACE_COLUMNS}
@@ -589,7 +604,7 @@ function PlaceholderHint({ instructions }: { instructions: string }) {
     <p className="u-text-mute u-text-11" role="note">
       Placeholders in instructions: {names.join(", ")}.{" "}
       {missing.length > 0
-        ? "Fill them before a workflow run; runs are refused while any is empty."
+        ? "Test runs do not fill placeholders; saved workflow runs are not available yet."
         : ""}
     </p>
   );

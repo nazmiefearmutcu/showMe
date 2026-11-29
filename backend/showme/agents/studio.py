@@ -239,8 +239,10 @@ class StudioStore:
             raise StudioError("nothing to import")
         if len(items) > 50:
             raise StudioError("import at most 50 agents at a time")
-        out: list[dict[str, Any]] = []
         taken = {a["name"].lower() for a in self.list_agents()}
+        # Validate every item before saving any, so a bad item never leaves a
+        # partial import behind.
+        cleaned: list[dict[str, Any]] = []
         for item in items:
             if not isinstance(item, dict):
                 raise StudioError("each imported agent must be a JSON object")
@@ -252,8 +254,8 @@ class StudioStore:
                 n += 1
             body["name"] = name
             taken.add(name.lower())
-            out.append(self.save_agent(body))
-        return out
+            cleaned.append(validate_agent(body))
+        return [self.save_agent(body) for body in cleaned]
 
     # -- memory ------------------------------------------------------------
     def list_memory(self) -> list[dict[str, Any]]:

@@ -28,7 +28,9 @@ def _data_mode(payload: Any) -> str:
     if not isinstance(payload, dict):
         return "unlabelled"
     meta = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
+    # ``data_state`` is stamped by the server sanitizer and is the authoritative label.
     for value in (
+        payload.get("data_state"),
         meta.get("data_mode"),
         payload.get("data_mode"),
         meta.get("mode"),
@@ -40,6 +42,7 @@ def _data_mode(payload: Any) -> str:
 
 
 def _row_count(payload: Any) -> int | None:
+    payload = _as_payload(payload)
     if isinstance(payload, dict):
         data = payload.get("data")
         if isinstance(data, list):
@@ -52,18 +55,38 @@ def _row_count(payload: Any) -> int | None:
     return None
 
 
-def summarise_outcome(payload: Any) -> dict[str, Any]:
-    """Classify one function payload as ok, unavailable or error."""
+def _as_payload(value: Any) -> Any:
+    """Turn a FunctionResult-like envelope into its dict view."""
+    if value is not None and not isinstance(value, (dict, list)) and hasattr(value, "to_dict"):
+        return value.to_dict()
+    return value
+
+
+def summarise_outcome(raw: Any) -> dict[str, Any]:
+    """Classify one function payload as ok, unavailable or error.
+
+    A payload is ``ok`` only when its data is live. Synthetic, reference,
+    model or unlabelled rows are still shown (with their data mode) but the
+    reason says they are not live, so they never pass as a live answer.
+    """
+    payload = _as_payload(raw)
     mode = _data_mode(payload)
+    meta = payload.get("metadata") if isinstance(payload, dict) and isinstance(payload.get("metadata"), dict) else {}
     if isinstance(payload, dict) and payload.get("error"):
         return {"status": "error", "data_mode": mode, "rows": None,
                 "reason": str(payload.get("error"))[:200]}
-    if mode.lower() in _UNAVAILABLE_MODES or mode.lower().startswith("provider_unavailable"):
-        return {"status": "unavailable", "data_mode": mode, "rows": _row_count(payload),
-                "reason": "provider did not answer"}
     if payload is None:
         return {"status": "unavailable", "data_mode": mode, "rows": None,
                 "reason": "empty response"}
+    failed = bool(meta.get("fallback") or meta.get("degraded"))
+    if failed or mode.lower() in _UNAVAILABLE_MODES or mode.lower().startswith("provider_unavailable"):
+        errors = meta.get("provider_errors") or []
+        reason = str(errors[0])[:200] if errors else "provider did not answer"
+        return {"status": "unavailable", "data_mode": mode, "rows": _row_count(payload),
+                "reason": reason}
+    if mode.lower() != "live":
+        return {"status": "ok", "data_mode": mode, "rows": _row_count(payload),
+                "reason": f"not live data ({mode})"}
     return {"status": "ok", "data_mode": mode, "rows": _row_count(payload), "reason": ""}
 
 

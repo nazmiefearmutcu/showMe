@@ -108,7 +108,10 @@ describe("AgentStudio — agents", () => {
     fireEvent.click(screen.getByRole("button", { name: "Run test" }));
     expect(await screen.findByText("unavailable")).toBeInTheDocument();
     expect(screen.getByTestId("studio-test-summary")).toHaveTextContent(
-      "memory injected: 1",
+      "memory used: 1",
+    );
+    expect(screen.getByRole("list", { name: "Memory entries used in this run" })).toHaveTextContent(
+      "prefers EU banks",
     );
     expect(screen.getByRole("table", { name: "Agent test trace" })).toBeInTheDocument();
   });

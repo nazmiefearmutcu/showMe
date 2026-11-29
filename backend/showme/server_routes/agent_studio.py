@@ -18,6 +18,22 @@ from . import AppDeps
 _STUDIO_RUN_BUDGET_S = 100.0
 
 
+async def _studio_executor(code: str, params: dict[str, Any]) -> Any:
+    """Run one function for a test run and return the sanitized dict envelope.
+
+    The runtime returns a FunctionResult; it goes through the same to_dict,
+    JSON and synthetic-data sanitizer as the symbol ranker, so the trace reads
+    the server's data_state and failure flags instead of guessing.
+    """
+    from showme.server_routes import _agent_runtime
+
+    raw = await _agent_runtime._execute_showme_function(code, params)
+    payload = raw.to_dict() if hasattr(raw, "to_dict") else raw
+    return _agent_runtime.sanitize_function_payload(
+        code, params, _agent_runtime.json_safe(payload)
+    )
+
+
 def _studio_error(exc: Exception) -> HTTPException:
     return HTTPException(status_code=400, detail=str(exc))
 
@@ -84,8 +100,6 @@ def register(app: FastAPI, deps: AppDeps) -> None:
     @router.post("/agents/{agent_id}/test")
     async def test_agent(agent_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         """Run the agent's allowed functions and return the trace."""
-        from showme.server_routes._agent_runtime import _execute_showme_function
-
         body = payload or {}
         symbol = str(body.get("symbol") or "").strip().upper() or None
         if symbol and len(symbol) > 24:
@@ -104,7 +118,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                     query=str(body.get("query") or "").strip()[:500],
                     symbol=symbol,
                     memory=memory,
-                    executor=_execute_showme_function,
+                    executor=_studio_executor,
                 ),
                 timeout=_STUDIO_RUN_BUDGET_S,
             )

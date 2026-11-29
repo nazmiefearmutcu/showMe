@@ -302,3 +302,63 @@ def test_store_file_is_valid_json_after_writes(store):
     store.add_memory({"type": "note", "text": "persist me"})
     raw = json.loads(store._path.read_text(encoding="utf-8"))
     assert raw["memory"][0]["text"] == "persist me"
+
+
+def test_function_result_envelopes_are_classified_by_their_labels():
+    from showme.engine.core.base_function import FunctionResult
+
+    failed = FunctionResult(
+        code="DES",
+        instrument=None,
+        data=[],
+        metadata={"fallback": True, "provider_errors": ["upstream 503"]},
+        sources=["no_live_source"],
+    )
+    outcome = studio_run.summarise_outcome(failed)
+    assert outcome["status"] == "unavailable"
+    assert outcome["reason"] == "upstream 503"
+
+    synthetic = {"data": [{"px": 1}], "data_state": "synthetic", "metadata": {}}
+    outcome = studio_run.summarise_outcome(synthetic)
+    assert outcome["status"] == "ok"
+    assert outcome["data_mode"] == "synthetic"
+    assert "not live" in outcome["reason"]
+
+    live = {"data": [{"px": 1}], "data_state": "live", "metadata": {}}
+    assert studio_run.summarise_outcome(live) == {
+        "status": "ok", "data_mode": "live", "rows": 1, "reason": "",
+    }
+
+
+def test_import_is_all_or_nothing(store):
+    import showme.engine.functions.equity.des  # noqa: F401
+
+    good = {"name": "Fine", "functions": ["DES"]}
+    bad = {"name": "Broken", "functions": ["NOT_A_REAL_CODE"]}
+    with pytest.raises(studio.StudioError):
+        store.import_agents([good, bad])
+    assert store.list_agents() == []
+
+
+def test_test_route_labels_failed_function_results(client, monkeypatch):
+    import showme.engine.functions.equity.des  # noqa: F401
+    from showme.engine.core.base_function import FunctionResult
+    from showme.server_routes import _agent_runtime
+
+    async def fake_execute(code, params):
+        return FunctionResult(
+            code=code,
+            instrument=None,
+            data=[],
+            metadata={"fallback": True, "provider_errors": ["timeout upstream"]},
+            sources=["no_live_source"],
+        )
+
+    monkeypatch.setattr(_agent_runtime, "_execute_showme_function", fake_execute)
+    agent_id = client.post(
+        "/api/agents/studio/agents", json={"name": "Failer", "functions": ["DES"]}
+    ).json()["agent"]["id"]
+    body = client.post(f"/api/agents/studio/agents/{agent_id}/test", json={}).json()
+    assert body["trace"][0]["status"] == "unavailable"
+    assert body["trace"][0]["reason"] == "timeout upstream"
+    assert body["answered"] == 0
