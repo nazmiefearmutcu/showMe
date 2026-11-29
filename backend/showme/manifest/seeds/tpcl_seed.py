@@ -75,7 +75,7 @@ def tpcl() -> FunctionManifest:
         ),
         methodology=(
             "Small-country partial equilibrium: world prices fixed, no retaliation. Import change = -e*p*t, "
-            "revenue = t*M1, deadweight loss = 0.5*t*(M0-M1). Inputs are tagged user or assumption in the output."
+            "revenue = t*M1, deadweight loss = 0.5*p*t*(M0-M1). Inputs are tagged user or assumption in the output."
         ),
         field_dict={
             "scenario.deadweight_loss_usd": FieldDef(unit="USD", description="Triangle loss from the tariff.", source="derived"),

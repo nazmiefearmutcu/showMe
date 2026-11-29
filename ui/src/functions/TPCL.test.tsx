@@ -55,6 +55,24 @@ describe("buildTpclParams", () => {
 });
 
 describe("TPCLPane", () => {
+  it("states the as-of time of the calculation in the footer, and an em dash when unknown", () => {
+    mock.state = "ok";
+    mock.data = {
+      data: {
+        status: "needs_input",
+        as_of_fetch: "2026-11-29T12:00:00+00:00",
+        reason: "Set elasticity.",
+        missing: ["elasticity"],
+      },
+    };
+    const { unmount } = render(<TPCLPane code="TPCL" />);
+    expect(screen.getByText(/2026-11-29 12:00 UTC/)).toBeTruthy();
+    unmount();
+    mock.data = undefined;
+    render(<TPCLPane code="TPCL" />);
+    expect(screen.getByText("as of").closest("div")?.textContent).toContain("—");
+  });
+
   it("names the missing elasticity and shows no result", () => {
     mock.state = "ok";
     mock.data = {

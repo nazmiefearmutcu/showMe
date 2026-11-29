@@ -104,14 +104,20 @@ function statusNotice(
             ? "No vessel has reported in the last two hours yet. Positions appear while AIS coverage is in range."
             : "Nothing matched in the local store.",
       };
-    default:
-      return payload.snapshot?.status === "partial" ||
-        payload.snapshot?.status === "provider_unavailable"
-        ? {
-            tone: "warn",
-            text: `Live feed: ${payload.snapshot.reason ?? payload.snapshot.status}`,
-          }
-        : null;
+    default: {
+      // Stored positions can still be on screen while the live feed is off: say so, never hide it.
+      const snap = payload.snapshot;
+      if (snap?.status === "key_missing") {
+        return {
+          tone: "warn",
+          text: `Live feed off: ${snap.reason ?? "AISSTREAM_API_KEY is not set"}. Showing stored positions only.`,
+        };
+      }
+      if (snap?.status === "partial" || snap?.status === "provider_unavailable") {
+        return { tone: "warn", text: `Live feed: ${snap.reason ?? snap.status}` };
+      }
+      return null;
+    }
   }
 }
 

@@ -41,6 +41,14 @@ def test_pass_through_scales_the_price_rise_and_the_import_change():
     assert half["imports_after_usd"] == 925_000.0
 
 
+def test_deadweight_loss_uses_the_domestic_wedge_p_times_t():
+    # DWL = 0.5 * p * t * (M0 - M1) = 0.5 * 0.5 * 0.10 * 75,000 = 1,875 (not 3,750 at the full tariff wedge)
+    half = tp.scenario(1_000_000, 10, 1.5, 0.5)
+    assert half["deadweight_loss_usd"] == 1_875.0
+    assert half["tariff_revenue_usd"] == round(0.10 * 925_000, 2)
+    assert any("0.5 * p * t" in f for f in tp.FORMULAS)
+
+
 def test_zero_tariff_means_no_revenue_and_no_loss():
     s = tp.scenario(1_000_000, 0, 1.5, 1.0)
     assert s["tariff_revenue_usd"] == 0.0 and s["deadweight_loss_usd"] == 0.0

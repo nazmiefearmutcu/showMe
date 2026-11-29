@@ -10,7 +10,7 @@ Model (import value M0 at world price, tariff t, pass-through p, import demand e
 * import volume change      dM/M0 = -e * p * t            (clamped so M1 >= 0)
 * post-tariff imports       M1 = M0 * (1 - e * p * t)
 * tariff revenue            R = t * M1                    (tariff times imports at world price)
-* deadweight loss           DWL = 0.5 * t * (M0 - M1)     (triangle over the import quantity lost)
+* deadweight loss           DWL = 0.5 * p * t * (M0 - M1)  (triangle: domestic price wedge p*t over the quantity lost)
 * domestic price rise       dP = p * t                    (share of the tariff passed to buyers)
 """
 
@@ -25,7 +25,7 @@ FORMULAS = [
     "Import volume change: dM/M0 = -e * p * t",
     "Post-tariff imports: M1 = M0 * (1 - e * p * t), floored at 0",
     "Tariff revenue: R = t * M1",
-    "Deadweight loss: DWL = 0.5 * t * (M0 - M1)",
+    "Deadweight loss: DWL = 0.5 * p * t * (M0 - M1)",
     "Domestic price rise: dP = p * t",
 ]
 
@@ -47,7 +47,7 @@ def scenario(import_value: float, tariff_pct: float, elasticity: float, pass_thr
     m1 = max(0.0, import_value * (1.0 - raw_response))
     clamped = raw_response >= 1.0
     revenue = t * m1
-    dwl = 0.5 * t * (import_value - m1)
+    dwl = 0.5 * (pass_through * t) * (import_value - m1)
     return {
         "tariff_pct": tariff_pct,
         "imports_before_usd": round(import_value, 2),
@@ -132,5 +132,6 @@ def calculate(
             "Barrier removal efficiency gain is the deadweight loss avoided; the tariff revenue is a transfer "
             "from government and buyers, not a net gain.",
             "The sensitivity axes are fixed display steps, not data.",
+            "Demand response is the linear first-order form M1 = M0 * (1 - e*p*t); it is an approximation for large tariffs.",
         ],
     }

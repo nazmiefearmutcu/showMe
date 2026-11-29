@@ -21,6 +21,7 @@ import {
 import { useFunction } from "@/lib/useFunction";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
+import { formatAsOf } from "./vsl-model";
 
 export interface TpclInput {
   key: string;
@@ -46,6 +47,7 @@ interface TpclGridRow {
 
 export interface TpclPayload {
   status: "ok" | "needs_input" | "input_error";
+  as_of_fetch?: string | null;
   reason?: string | null;
   missing?: string[];
   inputs?: TpclInput[];
@@ -288,6 +290,10 @@ export function TPCLPane({ code }: FunctionPaneProps) {
         <PaneFooter>
           <StatusSection label="source" value="your inputs (no market data)" />
           <StatusSection label="model" value="small-country partial equilibrium" />
+          <StatusSection
+            label="as of"
+            value={payload?.as_of_fetch ? formatAsOf(payload.as_of_fetch) : "—"}
+          />
         </PaneFooter>
       </Pane>
     </div>

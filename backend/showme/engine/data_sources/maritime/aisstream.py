@@ -107,7 +107,7 @@ def parse_message(raw: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
             "lat": float(lat),
             "lon": float(lon),
             "sog": _num(pos.get("Sog"), lo=0, hi=102.2),
-            "cog": _num(pos.get("Cog"), lo=0, hi=360),
+            "cog": _num(pos.get("Cog"), lo=0, hi=359.9),  # AIS 360 means "not available"
             "heading": heading,
             "name": name,
         }

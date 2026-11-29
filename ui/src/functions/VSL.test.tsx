@@ -88,6 +88,41 @@ describe("VSLPane", () => {
     expect(screen.getByTestId("vsl-map").textContent).toBe("markers:0");
   });
 
+  it("says the live feed is off when stored positions are shown without a key", () => {
+    setPayload({
+      status: "ok",
+      as_of: "2026-11-29T11:58:00Z",
+      vessels: [
+        {
+          mmsi: 211000001,
+          imo: null,
+          name: "EXAMPLE",
+          lat: 51.9,
+          lon: 4.1,
+          sog: 10,
+          cog: null,
+          heading: null,
+          speed_band: "cruise",
+          moving: true,
+          destination: null,
+          ship_type: null,
+          last_ais_utc: "2026-11-29T11:58:00Z",
+          age_min: 2,
+        },
+      ],
+      snapshot: {
+        status: "key_missing",
+        reason: "AISStream is free but needs a key. Set AISSTREAM_API_KEY (free account at aisstream.io).",
+      },
+      sources: [{ id: "aisstream", status: "key_missing" }],
+    });
+    render(<VSLPane code="VSL" />);
+    const notice = screen.getByRole("status");
+    expect(notice.textContent).toContain("Live feed off");
+    expect(notice.textContent).toContain("AISSTREAM_API_KEY");
+    expect(notice.textContent).toContain("stored positions");
+  });
+
   it("shows the fleet KPIs from the payload, with null shown as an em dash", () => {
     setPayload({
       status: "ok",

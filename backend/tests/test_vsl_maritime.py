@@ -150,6 +150,19 @@ def test_parse_position_report_and_drops_not_available_coordinates():
     assert aisstream.parse_message(raw) is None
 
 
+def test_course_360_is_not_available_and_speed_102_3_is_null():
+    raw = {
+        "MessageType": "PositionReport",
+        "MetaData": {"MMSI": 211000002, "time_utc": "2026-11-29 12:00:01 +0000 UTC"},
+        "Message": {"PositionReport": {"Latitude": 51.9, "Longitude": 4.1, "Sog": 102.3, "Cog": 360.0, "TrueHeading": 359}},
+    }
+    kind, row = aisstream.parse_message(raw)
+    assert kind == "position"
+    assert row["cog"] is None  # AIS 360 means "not available", never a bearing of north
+    assert row["sog"] is None  # AIS 102.3 means "not available"
+    assert row["heading"] == 359.0
+
+
 def test_parse_static_data_keeps_imo_and_destination():
     raw = {
         "MessageType": "ShipStaticData",
