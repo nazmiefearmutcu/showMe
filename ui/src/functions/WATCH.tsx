@@ -50,6 +50,7 @@ import {
 } from "@/lib/watchlist";
 import { exportWatchlistCsv, parseWatchlistCsv } from "@/lib/watchlist-csv";
 import { symbolSuggestions } from "@/lib/symbol-suggest";
+import { createListFromBasketPreset, loadBasketPresets, type BasketPreset } from "@/lib/basket-presets";
 import { usePersistentOption } from "./function-control-state";
 import "./WATCH.lists.css";
 import { useLiveQuotes, type TransportState } from "@/lib/market-data";
@@ -213,6 +214,8 @@ export function WATCHPane({ code }: FunctionPaneProps) {
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const [colsOpen, setColsOpen] = useState(false);
   const [importNote, setImportNote] = useState<string | null>(null);
+  const [basketPresets, setBasketPresets] = useState<BasketPreset[]>([]);
+  const [basketPresetState, setBasketPresetState] = useState<"idle" | "loading" | "ready" | "unavailable">("idle");
   const [refreshSeconds, setRefreshSeconds] = usePersistentOption<RefreshChoice>(
     "showme.watch.refreshSeconds",
     REFRESH_CHOICES,
@@ -427,6 +430,32 @@ export function WATCHPane({ code }: FunctionPaneProps) {
     setFilterText("");
     setPendingDeleteId(null);
     setImportNote(null);
+    await refreshAll();
+  };
+
+  /** Basket presets load the first time the menu is opened; the catalogue carries no quotes. */
+  const ensureBasketPresets = () => {
+    if (basketPresetState === "loading" || basketPresetState === "ready") return;
+    setBasketPresetState("loading");
+    loadBasketPresets()
+      .then((presets) => {
+        setBasketPresets(presets);
+        setBasketPresetState(presets.length > 0 ? "ready" : "unavailable");
+      })
+      .catch(() => setBasketPresetState("unavailable"));
+  };
+
+  const onPickBasketPreset = async (basket: string) => {
+    const preset = basketPresets.find((p) => p.basket === basket);
+    if (!preset) return;
+    const outcome = await createListFromBasketPreset(preset);
+    if (!outcome.group) {
+      setImportNote(`Could not create a list: the list limit is reached.`);
+      return;
+    }
+    const added = outcome.import?.added.length ?? 0;
+    const duplicates = outcome.import?.duplicates.length ?? 0;
+    setImportNote(`${preset.label}: ${added} added${duplicates ? `, ${duplicates} already present` : ""}. Quotes stream once the list is open.`);
     await refreshAll();
   };
 
@@ -958,6 +987,25 @@ export function WATCHPane({ code }: FunctionPaneProps) {
               >
                 + New
               </button>
+              <label className="watch-lists__preset">
+                <span className="u-sr-only">Create a list from a regional basket</span>
+                <select
+                  aria-label="Create a list from a regional basket"
+                  className="watch-refresh__select"
+                  value=""
+                  onFocus={ensureBasketPresets}
+                  onPointerDown={ensureBasketPresets}
+                  onChange={(e) => { if (e.target.value) void onPickBasketPreset(e.target.value); }}
+                  disabled={lists.length >= MAX_WATCHLISTS || basketPresetState === "unavailable"}
+                >
+                  <option value="">
+                    {basketPresetState === "unavailable" ? "Baskets unavailable" : basketPresetState === "loading" ? "Loading baskets…" : "Basket preset…"}
+                  </option>
+                  {basketPresets.map((p) => (
+                    <option key={p.basket} value={p.basket}>{`${p.label} (${p.symbols.length})`}</option>
+                  ))}
+                </select>
+              </label>
             </div>
             <ul className="watch-lists__items">
               {lists.map((l, index) => (

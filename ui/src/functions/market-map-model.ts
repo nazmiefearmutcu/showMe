@@ -1,5 +1,5 @@
 /** Pure market-map data, geometry and color rules. Areas never depend on returns. */
-export type MapView = "world" | "equities" | "crypto" | "sectors" | "indices";
+export type MapView = "world" | "equities" | "crypto" | "sectors" | "indices" | "baskets";
 export type MapWeight = "market_cap" | "volume" | "equal";
 export type MapGrouping = "sector" | "country" | "none";
 
@@ -192,4 +192,57 @@ export function compact(value: number | null, currency?: string | null): string 
   if (value == null || !Number.isFinite(value)) return "—";
   const n = Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 2 }).format(value);
   return currency ? `${currency} ${n}` : n;
+}
+
+/**
+ * Adapt an ASIA `baskets` answer (every regional basket quoted) into the map payload.
+ * Each basket is a sector; a name without a quote keeps a null last and change, so the
+ * tile reads as a gap rather than as zero. Equal tiles only: basket rows carry no market cap.
+ */
+export function basketsToMapPayload(input: unknown): MapPayload {
+  const envelope = input && typeof input === "object" ? input as Record<string, unknown> : {};
+  const rawRows = Array.isArray(envelope.rows) ? envelope.rows : [];
+  const rows = rawRows.flatMap((item, index) => {
+    if (item == null || typeof item !== "object") return [];
+    const row = item as Record<string, unknown>;
+    const symbol = str(row.symbol);
+    if (!symbol) return [];
+    const basket = str(row.basket, "basket");
+    const last = positive(row.last);
+    return [{
+      id: `${basket}:${symbol}:${index}`,
+      symbol,
+      name: str(row.name, symbol),
+      country: str(row.country),
+      sector: str(row.basket_label, basket),
+      last,
+      change_pct: last != null ? finite(row.change_pct) : null,
+      change_pct_period: "1D",
+      quote_type: last != null ? "equity" : "unavailable",
+      market_cap: null,
+      market_cap_currency: null,
+      currency: str(row.currency) || null,
+      volume: positive(row.volume),
+      dollar_volume: null,
+      as_of: str(row.fetched_at) || null,
+      source: str(row.source, "unavailable"),
+      quote_source: str(row.source) || undefined,
+    }];
+  });
+  const priced = rows.filter(r => r.last != null).length;
+  const summary = envelope.summary && typeof envelope.summary === "object" ? envelope.summary as Record<string, unknown> : {};
+  const listed = typeof summary.listed === "number" ? summary.listed : rows.length;
+  const warnings = Array.isArray(envelope.warnings) ? envelope.warnings.filter((w): w is string => typeof w === "string") : [];
+  return {
+    status: typeof envelope.status === "string" ? envelope.status : undefined,
+    view: "baskets",
+    period: "1D",
+    change_pct_period: "1D",
+    rows,
+    markets: [],
+    coverage: { listed: priced, expected: listed, quoted: priced, complete: listed > 0 && priced === listed },
+    size_metric: "equal",
+    reason: rows.length === 0 ? "No basket names are listed." : priced === 0 ? "No basket quote is available right now." : undefined,
+    warnings,
+  };
 }

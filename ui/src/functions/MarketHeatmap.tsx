@@ -9,7 +9,7 @@ import type { FunctionPaneProps } from "./registry-types";
 import { MarketMapHistory } from "./MarketMapHistory";
 import { useMarketMapLive } from "./useMarketMapLive";
 import {
-  availableWeights, compact, groupHeaderHeight, heatStyle, layoutMap, marketName, normalizeMapRows, pct, rowWeight,
+  availableWeights, basketsToMapPayload, compact, groupHeaderHeight, heatStyle, layoutMap, marketName, normalizeMapRows, pct, rowWeight,
   type MapGrouping, type MapMarket, type MapPayload, type MapView, type MapWeight, type MarketMapRow, type Positioned,
 } from "./market-map-model";
 import "./market-map.css";
@@ -20,6 +20,7 @@ const VIEWS: { id: MapView; label: string; description: string }[] = [
   { id: "crypto", label: "Crypto", description: "Cryptocurrencies by market capitalization" },
   { id: "sectors", label: "Sectors", description: "US sector ETF performance" },
   { id: "indices", label: "Indices", description: "Major world equity indices" },
+  { id: "baskets", label: "Baskets", description: "Regional equity baskets: India, China ADRs, Japan, Korea, Hong Kong, US megacaps" },
 ];
 const DEFAULT_MARKETS: MapMarket[] = [
   { code: "US", name: "United States", index: "SPX", has_equities: true },
@@ -51,11 +52,32 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
     setSector(""); setQuery(""); setHovered(null); setHistoryRow(null);
   }, [code]);
   const setFocusedTarget = useWorkspace(s => s.setFocusedTarget);
-  const { state, data, error } = useFunction<MapPayload>({
+  // Baskets come from the ASIA baskets view (all baskets quoted at once) and are adapted to the map's row shape.
+  // The MAP request stays the last hook call so its argument record keeps describing the map feed.
+  const basketFn = useFunction<unknown>({
+    code: "ASIA",
+    enabled: view === "baskets",
+    params: { view: "baskets", basket: "all" },
+  });
+  const mapFn = useFunction<MapPayload>({
     code: "MAP",
+    enabled: view !== "baskets",
     params: { view, market: view === "crypto" ? "CRYPTO" : view === "equities" ? market : undefined, index: view === "equities" ? index || undefined : undefined,
       period: view === "sectors" ? period : "1D", live: true, live_screen: true, quote_timeout: 4, screen_timeout: 10 },
   });
+  const basketPayload = useMemo<MapPayload | undefined>(
+    () => (view === "baskets" && basketFn.data ? basketsToMapPayload(basketFn.data.data) : undefined),
+    [view, basketFn.data],
+  );
+  const state = view === "baskets" ? basketFn.state : mapFn.state;
+  const error = view === "baskets" ? basketFn.error : mapFn.error;
+  const mapData = mapFn.data;
+  const data = useMemo(
+    () => (view === "baskets"
+      ? basketFn.data && basketPayload ? { ...basketFn.data, data: basketPayload, warnings: basketFn.data.warnings } as typeof mapData : undefined
+      : mapData),
+    [view, basketFn.data, basketPayload, mapData],
+  );
   useEffect(() => {
     if (!expanded) return;
     const onKey = (event: globalThis.KeyboardEvent) => { if (event.key === "Escape") setExpanded(false); };
@@ -170,7 +192,7 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
               <div><span>Worst</span><strong>{(view === "world" ? ranked.at(-1)?.country : ranked.at(-1)?.symbol) || "—"}</strong><b className={deltaClass(ranked.at(-1)?.change_pct)}>{pct(ranked.at(-1)?.change_pct ?? null)}</b></div>
               <div className="mm-coverage"><span>Coverage</span><strong>{filtered.length} {view === "world" ? "markets" : "instruments"}</strong><small>{payload?.coverage?.expected ? `${payload.coverage.listed ?? rows.length} / ${payload.coverage.expected} roster` : `${rows.filter(r => r.last != null).length} prices available`}{payload?.coverage?.complete === false ? " / partial" : ""}</small></div>
             </div>
-            <div className="mm-map-heading"><h3>{view === "world" ? "World markets" : view === "equities" ? `${marketName(market)} equities` : view === "crypto" ? "Crypto markets" : view === "sectors" ? "US sectors" : "World indices"}</h3><span>{view === "crypto" ? "Rolling 24h returns" : view === "world" ? "Country ETFs: 1D / Crypto: 24h" : `${deliveredPeriod} returns`}</span><label>Color range<select aria-label="Color scale range" value={scale} onChange={e => setScale(Number(e.target.value))}><option value={3}>±3%</option><option value={5}>±5%</option><option value={10}>±10%</option><option value={20}>±20%</option></select></label></div>
+            <div className="mm-map-heading"><h3>{view === "world" ? "World markets" : view === "equities" ? `${marketName(market)} equities` : view === "crypto" ? "Crypto markets" : view === "sectors" ? "US sectors" : view === "baskets" ? "Regional equity baskets" : "World indices"}</h3><span>{view === "crypto" ? "Rolling 24h returns" : view === "world" ? "Country ETFs: 1D / Crypto: 24h" : `${deliveredPeriod} returns`}</span><label>Color range<select aria-label="Color scale range" value={scale} onChange={e => setScale(Number(e.target.value))}><option value={3}>±3%</option><option value={5}>±5%</option><option value={10}>±10%</option><option value={20}>±20%</option></select></label></div>
             <div className={`mm-visual${presentation === "table" ? " mm-visual--table" : ""}`}>
               <div className="mm-main">
                 {presentation === "map" && (filtered.length ? <Treemap rows={filtered} metric={effectiveWeight} grouping={effectiveGrouping} scale={scale} world={view === "world"} isModel={model} onPick={pick} onInspect={setHovered} onGroup={setSector} /> : <Empty title="No matching instruments" body="Clear the search or sector filter to see the map." />)}
