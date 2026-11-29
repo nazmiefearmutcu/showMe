@@ -158,7 +158,7 @@ def tpcl() -> FunctionManifest:
         ),
         caching=CachingPolicy(ttl_seconds=0, scope="per_input", persist=False),
         output_contract=OutputContract(
-            must_have=["status", "scenario", "removal", "grid", "formulas"],
+            must_have=["status", "mode"],
             rows=False,
             series=False,
             cards=True,

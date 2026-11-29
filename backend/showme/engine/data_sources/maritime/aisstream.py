@@ -55,9 +55,14 @@ def api_key() -> str | None:
 
 def build_subscription(key: str, bbox: tuple[float, float, float, float] | None) -> dict[str, Any]:
     lat_min, lon_min, lat_max, lon_max = bbox or GLOBAL_BBOX
+    if lon_min <= lon_max:
+        boxes = [[[lat_min, lon_min], [lat_max, lon_max]]]
+    else:
+        # The box crosses the antimeridian: send it as two boxes that together cover it.
+        boxes = [[[lat_min, lon_min], [lat_max, 180.0]], [[lat_min, -180.0], [lat_max, lon_max]]]
     return {
         "APIKey": key,
-        "BoundingBoxes": [[[lat_min, lon_min], [lat_max, lon_max]]],
+        "BoundingBoxes": boxes,
         "FilterMessageTypes": list(MESSAGE_TYPES),
     }
 

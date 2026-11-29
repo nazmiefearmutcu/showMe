@@ -302,3 +302,40 @@ def test_gta_normalise_drops_non_http_source_links():
 
 def test_gta_normalise_keeps_absent_link_null():
     assert gta.normalise({})["source_url"] is None
+
+
+def test_viner_missing_creation_volume_is_null_not_zero_and_tagged_missing():
+    d = calcs.viner(1000, 1.1, 20, None, 20)
+    assert d["status"] == "ok"
+    assert d["trade_creation_gain_usd"] is None
+    assert d["net_welfare_usd"] is None
+    assert {"key": "creation_volume_usd", "value": None, "source": "missing"} in d["inputs"]
+    assert "creation volume not given" in d["notes"][-1].lower()
+
+
+def test_viner_without_switch_creates_no_trade_so_creation_is_a_true_zero():
+    d = calcs.viner(1000, 1.3, 20, 500, 20)
+    assert d["switch_to_member"] is False
+    assert d["trade_creation_gain_usd"] == 0.0
+    assert d["net_welfare_usd"] == 0.0
+
+
+def test_viner_without_switch_and_no_inputs_for_creation_still_reports_zero_creation():
+    d = calcs.viner(1000, 1.3, 20, None, None)
+    assert d["switch_to_member"] is False
+    assert d["trade_creation_gain_usd"] == 0.0
+
+
+def test_subscription_splits_an_antimeridian_box_into_two_boxes():
+    sub = aisstream.build_subscription("k", (-10.0, 170.0, 10.0, -170.0))
+    assert sub["BoundingBoxes"] == [
+        [[-10.0, 170.0], [10.0, 180.0]],
+        [[-10.0, -180.0], [10.0, -170.0]],
+    ]
+
+
+def test_subscription_plain_box_is_one_box_and_no_box_is_global():
+    assert aisstream.build_subscription("k", (1.0, 2.0, 3.0, 4.0))["BoundingBoxes"] == [
+        [[1.0, 2.0], [3.0, 4.0]]
+    ]
+    assert len(aisstream.build_subscription("k", None)["BoundingBoxes"]) == 1

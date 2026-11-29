@@ -97,22 +97,28 @@ def viner(
         return _bad("cost_ratio must be greater than 0 and at most 20.")
     if t_pct < 0 or t_pct > 500:
         return _bad("tariff_pct must be between 0 and 500.")
-    v_c = _num(creation_volume_usd) or 0.0
+    v_c = _num(creation_volume_usd)
     premium = _num(domestic_premium_pct)
-    if v_c < 0:
+    if v_c is not None and v_c < 0:
         return _bad("creation_volume_usd must be zero or more.")
+    if premium is not None and (premium < 0 or premium > 500):
+        return _bad("domestic_premium_pct must be between 0 and 500.")
     t = t_pct / 100.0
     switch = r <= 1.0 + t
     resource_change = v_b * (r - 1.0) if switch else 0.0
     revenue_change = -t * v_b if switch else 0.0
-    if premium is None:
+    gap_notes: list[str] = []
+    if not switch:
+        # No imports move to the member, so no trade is created: a real zero, not a missing value.
+        creation = 0.0
+    elif v_c is None or premium is None:
         creation = None
-        premium_note = "Domestic cost premium not given: trade creation gain is null, not zero."
+        if v_c is None:
+            gap_notes.append("Trade creation volume not given: trade creation gain is null, not zero.")
+        if premium is None:
+            gap_notes.append("Domestic cost premium not given: trade creation gain is null, not zero.")
     else:
-        if premium < 0 or premium > 500:
-            return _bad("domestic_premium_pct must be between 0 and 500.")
         creation = 0.5 * v_c * (premium / 100.0)
-        premium_note = None
     return {
         "status": "ok",
         "switch_to_member": switch,
@@ -129,7 +135,7 @@ def viner(
             {"key": "nonmember_imports_usd", "value": v_b, "source": "user"},
             {"key": "cost_ratio", "value": r, "source": "user"},
             {"key": "tariff_pct", "value": t_pct, "source": "user"},
-            {"key": "creation_volume_usd", "value": v_c, "source": "user"},
+            {"key": "creation_volume_usd", "value": v_c, "source": "user" if v_c is not None else "missing"},
             {"key": "domestic_premium_pct", "value": premium, "source": "user" if premium is not None else "missing"},
         ],
         "formulas": [
@@ -141,7 +147,7 @@ def viner(
         "notes": [
             "Partial equilibrium on one partner pair. Diversion is the resource loss from buying the "
             "costlier member's goods, measured at world prices.",
-            *([premium_note] if premium_note else []),
+            *gap_notes,
         ],
     }
 

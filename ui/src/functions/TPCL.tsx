@@ -27,7 +27,8 @@ import { formatAsOf } from "./vsl-model";
 
 export interface TpclInput {
   key: string;
-  value: number;
+  /** Null when the optional input was not given. */
+  value: number | null;
   source: "user" | "assumption" | "missing";
 }
 
@@ -265,8 +266,12 @@ export function TPCLPane({ code }: FunctionPaneProps) {
     params: buildTpclParams(applied),
     autoRefreshMs: false,
   });
-  const payload = data?.data;
-  const shownMode: TpclMode = payload?.mode ?? mode;
+  // A result belongs to the calculator that produced it. After the user switches calculator, the
+  // old result is hidden until Calculate runs again, so no numbers of one mode sit under another.
+  const latest = data?.data;
+  // A payload without a mode field is a tariff result (the original contract).
+  const payload = latest && (latest.mode ?? "tariff") === mode ? latest : undefined;
+  const shownMode: TpclMode = mode;
   const ok = payload?.status === "ok";
   const tariffOk = ok && shownMode === "tariff" && payload?.scenario && payload.removal;
 
@@ -409,7 +414,11 @@ export function TPCLPane({ code }: FunctionPaneProps) {
                       {(payload.inputs ?? []).map((i) => (
                         <tr key={i.key}>
                           <td>{i.key}</td>
-                          <td className="u-num">{i.value.toLocaleString("en-US")}</td>
+                          <td className="u-num">
+                            {typeof i.value === "number" && Number.isFinite(i.value)
+                              ? i.value.toLocaleString("en-US")
+                              : "—"}
+                          </td>
                           <td>
                             {i.source === "user"
                               ? "your input"

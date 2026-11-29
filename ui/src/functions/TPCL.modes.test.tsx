@@ -100,6 +100,7 @@ describe("TPCLPane modes", () => {
       },
     };
     render(<TPCLPane code="TPCL" />);
+    fireEvent.click(screen.getByRole("button", { name: "Trade to GDP" }));
     const results = screen.getByLabelText("Calculator results");
     expect(results.textContent).toContain("Trade to GDP");
     expect(results.textContent).toContain("25%");
@@ -121,9 +122,56 @@ describe("TPCLPane modes", () => {
       },
     };
     render(<TPCLPane code="TPCL" />);
+    fireEvent.click(screen.getByRole("button", { name: "Viner" }));
     const results = screen.getByLabelText("Calculator results");
     expect(results.textContent).toContain("Trade creation gain");
     expect(results.textContent).toMatch(/Trade creation gain\s*—/);
     expect(results.textContent).toContain("Yes");
+  });
+
+  it("hides a result from another calculator after the mode changes", () => {
+    mock.state = "ok";
+    mock.data = {
+      data: {
+        status: "ok",
+        mode: "viner",
+        switch_to_member: false,
+        diversion_cost_usd: 0,
+        resource_saving_usd: 0,
+        tariff_revenue_change_usd: 0,
+        trade_creation_gain_usd: 0,
+        net_welfare_usd: 0,
+      },
+    };
+    render(<TPCLPane code="TPCL" />);
+    expect(screen.queryByLabelText("Calculator results")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Viner" }));
+    expect(screen.getByLabelText("Calculator results")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Quota" }));
+    expect(screen.queryByLabelText("Calculator results")).toBeNull();
+    expect(screen.queryByLabelText("Inputs")).toBeNull();
+  });
+
+  it("shows a missing optional input as not set, with no crash", () => {
+    mock.state = "ok";
+    mock.data = {
+      data: {
+        status: "ok",
+        mode: "viner",
+        switch_to_member: true,
+        trade_creation_gain_usd: null,
+        net_welfare_usd: null,
+        inputs: [
+          { key: "domestic_premium_pct", value: null, source: "missing" },
+          { key: "tariff_pct", value: 20, source: "user" },
+        ],
+      },
+    };
+    render(<TPCLPane code="TPCL" />);
+    fireEvent.click(screen.getByRole("button", { name: "Viner" }));
+    const table = screen.getByLabelText("Inputs");
+    expect(table.textContent).toContain("domestic_premium_pct");
+    expect(table.textContent).toContain("not set");
+    expect(table.textContent).toContain("20");
   });
 });
