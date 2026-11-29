@@ -17,7 +17,7 @@
  * branch carrying the backend reason + Retry; backend warnings surface as
  * ONE inline notice (never a second pill/banner duplicate).
  */
-import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import {
   DataGrid,
   type DataGridColumn,
@@ -30,6 +30,7 @@ import {
   StatCard,
   StatusDivider,
   StatusSection,
+  Tabs,
 } from "@/design-system";
 import {
   buildGridCsv,
@@ -44,10 +45,61 @@ import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { defaultSymbolForFunction } from "@/lib/symbols";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
+import {
+  atmIndex,
+  barFraction,
+  EMPTY_FILTERS,
+  filtersFromSearch,
+  filtersToSearch,
+  isItm,
+  type ScreenerFilters,
+} from "./OMON-math";
+import { IntradayOiChart, MaxPainChart, OiProfileChart, fmtStrike, type MaxPainSummary, type OiHistorySummary } from "./OMON-charts";
+import { BuildupPanel, ScreenerPanel, type BuildupPayload } from "./OMON-panels";
 
 const EXPIRY_KEY = "showme.omon.expiry";
 const MAX_STRIKES_PER_SIDE = 10; // ±10 strikes around spot
 const MAX_EXPIRY_SEGMENTS = 4;
+
+/** Views inside the pane. Chain is the default so the calm first screen is unchanged. */
+type OmonTab = "chain" | "oi" | "maxpain" | "screener" | "buildup";
+const OMON_TABS: ReadonlyArray<{ id: OmonTab; label: string }> = [
+  { id: "chain", label: "Chain" },
+  { id: "oi", label: "OI profile" },
+  { id: "maxpain", label: "Max pain" },
+  { id: "screener", label: "Screener" },
+  { id: "buildup", label: "Build-up" },
+];
+const OI_WINDOW_OPTIONS: { value: string; label: string }[] = [
+  { value: "5", label: "±5" },
+  { value: "10", label: "±10" },
+  { value: "20", label: "±20" },
+];
+/** Query keys the screener owns; everything else in the page URL is left alone. */
+const SCREENER_QUERY_KEYS = ["ivMin", "ivMax", "atm", "minOi", "minVol"];
+
+function readScreenerFilters(): ScreenerFilters {
+  try {
+    return filtersFromSearch(window.location.search);
+  } catch {
+    return EMPTY_FILTERS;
+  }
+}
+
+/** Mirror the screener filters into the page URL query (replaceState, no storage). */
+function writeScreenerFilters(f: ScreenerFilters): void {
+  try {
+    const current = new URLSearchParams(window.location.search);
+    SCREENER_QUERY_KEYS.forEach((k) => current.delete(k));
+    new URLSearchParams(filtersToSearch(f).replace(/^\?/, "")).forEach((v, k) => current.set(k, v));
+    const qs = current.toString();
+    const next = `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`;
+    const now = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (next !== now) window.history.replaceState(window.history.state, "", next);
+  } catch {
+    /* history unavailable: filters stay in the pane for this session */
+  }
+}
 
 /** Live adoption: visibility-paused 30s poll (campaign 2026-09-11). */
 const REFRESH_MS = 30_000;
@@ -104,6 +156,23 @@ interface OmonData {
   series?: OmonSeriesPoint[];
   summary?: OmonSummary;
   methodology?: string;
+  pcr?: { pcr_oi?: number | null; pcr_volume?: number | null; caveat?: string | null };
+  max_pain?: MaxPainSummary;
+  atm_strike?: number | null;
+  iv_rank?: IvRankPayload;
+  buildup?: BuildupPayload;
+  oi_history?: OiHistorySummary;
+  history?: { recorded?: boolean; intraday_appended?: boolean };
+}
+
+interface IvRankPayload {
+  status?: string;
+  rank?: number | null;
+  percentile?: number | null;
+  history_days?: number;
+  required_days?: number;
+  collecting_since?: string | null;
+  reason?: string | null;
 }
 
 type Side = "call" | "put";
@@ -145,17 +214,30 @@ export function OMONPane({ code, symbol }: FunctionPaneProps) {
 
   const [side, setSide] = useState<Side>("call");
   const [expiryPref, setExpiryPref] = useExpiryPreference();
+  const [tab, setTab] = useState<OmonTab>("chain");
+  const [pinnedStrike, setPinnedStrike] = useState<number | null>(null);
+  const [filters, setFilters] = useState<ScreenerFilters>(readScreenerFilters);
+  const [oiWindow, setOiWindow] = useState<number>(10);
+  const [intradayStrike, setIntradayStrike] = useState<number | null>(null);
 
   // Single query. The expiry param is sent only when the user has picked one
   // (the backend itself falls back to the nearest listed expiry for unknown
   // values); with no preference the backend default (nearest) is used and the
-  // payload reports which expiry actually served the rows.
+  // payload reports which expiry actually served the rows. The intraday strike
+  // is sent only when the user picks one (the backend defaults to ATM).
   const { state, data, error, refetch } = useFunction<OmonData>({
     code,
     symbol: effectiveSymbol,
-    params: expiryPref ? { expiry: expiryPref } : {},
+    params: {
+      ...(expiryPref ? { expiry: expiryPref } : {}),
+      ...(intradayStrike != null ? { oi_strike: intradayStrike } : {}),
+    },
     enabled: !!effectiveSymbol,
   });
+
+  useEffect(() => {
+    writeScreenerFilters(filters);
+  }, [filters]);
 
   // Live adoption (campaign 2026-09-11): visibility-paused 30s refetch for
   // the spot quote; the tick must stay out of `params` (UA-HIGH-16) or every
@@ -244,6 +326,39 @@ export function OMONPane({ code, symbol }: FunctionPaneProps) {
       (r as unknown as Record<string, unknown>)[`${side}_${key}`],
     );
   };
+  // Largest side-OI in the visible window: scales the in-cell OI bars.
+  const maxOi = useMemo(() => {
+    let m: number | null = null;
+    for (const r of view.rows) {
+      const v = sideValue(r, "oi");
+      if (v != null && (m == null || v > m)) m = v;
+    }
+    return m;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- sideValue closes over `side`
+  }, [view.rows, side]);
+
+  // Chain-side rows for the OI profile (±N around ATM) and the screener (full chain).
+  const atmPos = useMemo(() => atmIndex(allRows, spot), [allRows, spot]);
+  const oiRows = useMemo(() => {
+    if (atmPos < 0) return allRows;
+    const lo = Math.max(0, atmPos - oiWindow);
+    const hi = Math.min(allRows.length, atmPos + oiWindow + 1);
+    return allRows.slice(lo, hi);
+  }, [allRows, atmPos, oiWindow]);
+
+  // In-the-money shading: calls below spot, puts above spot. Null spot = no tint.
+  const tint = (r: OmonRow, node: ReactNode): ReactNode =>
+    isItm(r.strike, spot, side) ? (
+      <span data-itm="true" style={itmCellStyle}>
+        {node}
+      </span>
+    ) : (
+      node
+    );
+
+  const sourceLabel = data?.sources?.join(", ") || "yfinance";
+  const asOfLabel = (data?.metadata?.as_of as string | undefined) ?? null;
+
   const cellText = useCallback(
     (r: OmonRow, key: string): string => {
       switch (key) {
@@ -288,6 +403,7 @@ export function OMONPane({ code, symbol }: FunctionPaneProps) {
               style={monoStyle(isAtm)}
               data-testid={isAtm ? "omon-atm-strike" : undefined}
               data-atm={isAtm ? "true" : undefined}
+              data-pinned={r.strike != null && r.strike === pinnedStrike ? "true" : undefined}
             >
               {fmtNum(r.strike)}
             </span>
@@ -301,7 +417,7 @@ export function OMONPane({ code, symbol }: FunctionPaneProps) {
         sortable: true,
         width: 80,
         sortValue: (r) => sideValue(r, "bid"),
-        render: (r) => fmtNum(sideValue(r, "bid")),
+        render: (r) => tint(r, fmtNum(sideValue(r, "bid"))),
       },
       {
         key: "ask",
@@ -310,7 +426,7 @@ export function OMONPane({ code, symbol }: FunctionPaneProps) {
         sortable: true,
         width: 80,
         sortValue: (r) => sideValue(r, "ask"),
-        render: (r) => fmtNum(sideValue(r, "ask")),
+        render: (r) => tint(r, fmtNum(sideValue(r, "ask"))),
       },
       {
         key: "oi",
@@ -319,7 +435,7 @@ export function OMONPane({ code, symbol }: FunctionPaneProps) {
         sortable: true,
         width: 90,
         sortValue: (r) => sideValue(r, "oi"),
-        render: (r) => fmtInt(sideValue(r, "oi")),
+        render: (r) => tint(r, <OiCell value={sideValue(r, "oi")} max={maxOi} />),
       },
       {
         key: "volume",
@@ -328,7 +444,7 @@ export function OMONPane({ code, symbol }: FunctionPaneProps) {
         sortable: true,
         width: 80,
         sortValue: (r) => sideValue(r, "volume"),
-        render: (r) => fmtInt(sideValue(r, "volume")),
+        render: (r) => tint(r, fmtInt(sideValue(r, "volume"))),
       },
       {
         key: "iv",
@@ -337,7 +453,7 @@ export function OMONPane({ code, symbol }: FunctionPaneProps) {
         sortable: true,
         width: 78,
         sortValue: (r) => sideValue(r, "iv"),
-        render: (r) => fmtIv(sideValue(r, "iv")),
+        render: (r) => tint(r, fmtIv(sideValue(r, "iv"))),
       },
       {
         key: "delta",
@@ -346,11 +462,11 @@ export function OMONPane({ code, symbol }: FunctionPaneProps) {
         sortable: true,
         width: 84,
         sortValue: (r) => sideValue(r, "delta"),
-        render: (r) => fmtNum(sideValue(r, "delta"), 3),
+        render: (r) => tint(r, fmtNum(sideValue(r, "delta"), 3)),
       },
     ],
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- sideValue closes over `side`
-    [side, view.atmStrike],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- sideValue and tint close over side, spot and maxOi
+    [side, view.atmStrike, spot, maxOi, pinnedStrike],
   );
 
   const csvColumns = useMemo<GridCsvColumn<OmonRow>[]>(
@@ -490,7 +606,37 @@ export function OMONPane({ code, symbol }: FunctionPaneProps) {
                 caption={oiCaption(putOi, "put")}
                 tone="negative"
               />
+              <StatCard
+                label="PCR (OI)"
+                value={fmtRatio(payload?.pcr?.pcr_oi)}
+                caption={
+                  payload?.pcr?.pcr_volume != null
+                    ? `volume PCR ${fmtRatio(payload.pcr.pcr_volume)}`
+                    : "put / call, open interest"
+                }
+                tone="neutral"
+              />
+              <StatCard
+                label="Max pain"
+                value={fmtNum(payload?.max_pain?.max_pain_strike)}
+                caption={maxPainCaption(payload?.max_pain?.max_pain_strike, spot)}
+                tone="neutral"
+              />
+              <StatCard
+                label="IV rank"
+                value={ivRankCopy(payload?.iv_rank).value}
+                caption={ivRankCopy(payload?.iv_rank).caption}
+                tone="neutral"
+              />
             </section>
+            <Tabs
+              items={OMON_TABS.map((t) => ({ id: t.id, label: t.label }))}
+              active={tab}
+              onChange={(id) => setTab(id as OmonTab)}
+              ariaLabel="OMON views"
+            />
+            {tab === "chain" && (
+              <>
             <div style={tableWrapStyle}>
               <DataGrid
                 columns={cols}
@@ -534,6 +680,86 @@ export function OMONPane({ code, symbol }: FunctionPaneProps) {
                   </span>
                 </div>
               </section>
+            )}
+              </>
+            )}
+            {tab === "oi" && (
+              <section aria-label="OI profile" style={tabPanelStyle}>
+                <div style={rowBetweenStyle}>
+                  <SegmentedControl
+                    label="WINDOW"
+                    value={String(oiWindow)}
+                    options={OI_WINDOW_OPTIONS}
+                    onChange={(v) => setOiWindow(Number(v))}
+                    title="Strikes either side of ATM"
+                  />
+                  <span style={hintStyle}>Strikes around ATM</span>
+                </div>
+                <OiProfileChart
+                  rows={oiRows}
+                  spot={spot}
+                  atmStrike={view.atmStrike}
+                  maxPainStrike={payload?.max_pain?.max_pain_strike ?? null}
+                  onPickStrike={(k) => {
+                    setPinnedStrike(k);
+                    setTab("chain");
+                  }}
+                  source={sourceLabel}
+                  asOf={asOfLabel}
+                />
+                {payload?.oi_history && (
+                  <div style={tabPanelStyle}>
+                    <div style={rowBetweenStyle}>
+                      <span style={sectionLabelStyle}>Intraday OI</span>
+                      <label style={hintStyle}>
+                        Strike{" "}
+                        <select
+                          aria-label="Intraday OI strike"
+                          value={String(payload.oi_history.strike ?? "")}
+                          onChange={(e) => setIntradayStrike(Number(e.target.value))}
+                          style={selectStyle}
+                        >
+                          {payload.oi_history.strikes.map((k) => (
+                            <option key={k} value={String(k)}>
+                              {fmtStrike(k)}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                    <IntradayOiChart oiHistory={payload.oi_history} source={sourceLabel} />
+                  </div>
+                )}
+              </section>
+            )}
+            {tab === "maxpain" && payload?.max_pain && (
+              <section aria-label="Max pain profile" style={tabPanelStyle}>
+                <MaxPainChart
+                  maxPain={payload.max_pain}
+                  spot={spot}
+                  source={sourceLabel}
+                  asOf={asOfLabel}
+                />
+              </section>
+            )}
+            {tab === "screener" && (
+              <ScreenerPanel
+                rows={allRows}
+                spot={spot}
+                side={side}
+                filters={filters}
+                onChange={setFilters}
+                source={sourceLabel}
+                asOf={asOfLabel}
+              />
+            )}
+            {tab === "buildup" && payload?.buildup && (
+              <BuildupPanel
+                buildup={payload.buildup}
+                side={side}
+                source={sourceLabel}
+                asOf={asOfLabel}
+              />
             )}
           </PaneState>
         </PaneBody>
@@ -770,6 +996,95 @@ function monoStyle(strong: boolean): CSSProperties {
 }
 
 /* ── formatting helpers ────────────────────────────────────────────── */
+
+/** In-cell OI bar: a proportional tint behind the number (null max or value = no bar). */
+function OiCell({ value, max }: { value: number | null; max: number | null }) {
+  const fraction = barFraction(value, max);
+  return (
+    <span style={{ position: "relative", display: "block", textAlign: "right" }}>
+      {fraction != null && (
+        <span
+          aria-hidden
+          data-testid="omon-oi-bar"
+          style={{
+            position: "absolute",
+            top: 1,
+            bottom: 1,
+            right: 0,
+            width: `${(fraction * 100).toFixed(1)}%`,
+            background: "var(--accent-soft, var(--surface-2))",
+            borderRadius: 2,
+          }}
+        />
+      )}
+      <span style={{ position: "relative" }}>{fmtInt(value)}</span>
+    </span>
+  );
+}
+
+function fmtRatio(v: unknown): string {
+  if (v == null || v === "") return "—";
+  const n = typeof v === "number" ? v : Number(v);
+  return Number.isFinite(n) ? n.toFixed(3) : "—";
+}
+
+function maxPainCaption(strike: number | null | undefined, spot: number | null): string {
+  if (strike == null) return "not computed: no open interest";
+  if (spot == null || spot <= 0) return "writer payout minimum";
+  const pct = ((strike - spot) / spot) * 100;
+  return `${pct >= 0 ? "+" : ""}${pct.toFixed(1)}% from spot`;
+}
+
+/** IV rank copy: a value only once enough stored history exists; otherwise the collecting state. */
+function ivRankCopy(iv: IvRankPayload | undefined): { value: string; caption: string } {
+  if (!iv) return { value: "—", caption: "no history payload" };
+  if (iv.status === "ok" && iv.rank != null) {
+    return {
+      value: `${iv.rank.toFixed(0)}`,
+      caption: `percentile ${iv.percentile != null ? iv.percentile.toFixed(0) : "—"} · ${iv.history_days ?? 0}d history`,
+    };
+  }
+  if (iv.status === "building_history") {
+    return {
+      value: "building",
+      caption: `collecting since ${iv.collecting_since ?? "—"} · ${iv.history_days ?? 0}/${iv.required_days ?? 30} days`,
+    };
+  }
+  return { value: "—", caption: iv.reason ?? "no ATM IV today" };
+}
+
+const itmCellStyle: CSSProperties = {
+  display: "block",
+  margin: "-4px -8px",
+  padding: "4px 8px",
+  background: "color-mix(in srgb, var(--accent) 8%, transparent)",
+};
+
+const tabPanelStyle: CSSProperties = { display: "grid", gap: 10, minWidth: 0 };
+
+const rowBetweenStyle: CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  flexWrap: "wrap",
+  gap: 8,
+};
+
+const hintStyle: CSSProperties = {
+  fontSize: "var(--font-size-2xs)",
+  color: "var(--text-mute)",
+};
+
+const selectStyle: CSSProperties = {
+  marginLeft: 6,
+  padding: "3px 6px",
+  borderRadius: "var(--radius-sm)",
+  border: "1px solid var(--border)",
+  background: "var(--surface-1)",
+  color: "var(--text-primary)",
+  fontFamily: "var(--font-mono)",
+  fontVariantNumeric: "tabular-nums",
+};
 
 function fmtNum(v: unknown, digits = 2): string {
   if (v == null || v === "") return "—";
