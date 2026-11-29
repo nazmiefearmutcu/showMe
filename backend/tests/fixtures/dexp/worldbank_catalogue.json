@@ -1,0 +1,1 @@
+[{"page": 1, "pages": 1, "per_page": 30000, "total": 2}, [{"id": "NY.GDP.MKTP.CD", "name": "GDP (current US$)", "unit": "", "source": {"id": "2", "value": "World Development Indicators"}}, {"id": "SL.UEM.TOTL.ZS", "name": "Unemployment, total (% of total labor force)", "unit": "", "source": {"id": "2", "value": "World Development Indicators"}}]]

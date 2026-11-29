@@ -1,0 +1,199 @@
+import { describe, expect, it } from "vitest";
+import {
+  MAX_SERIES,
+  addSeries,
+  assignAxes,
+  changeRows,
+  formatCardValue,
+  formatPercentPoints,
+  makeSeriesRef,
+  mergeByDate,
+  parseSavedSets,
+  parseSelection,
+  removeSeries,
+  seriesKey,
+  serialiseSelection,
+  toTsPoints,
+  type DexpSeriesRef,
+} from "./DEXP-math";
+
+function ref(id: string, unit: string | null = "%"): DexpSeriesRef {
+  return makeSeriesRef({ provider: "fred", seriesId: id, label: id, unit })!;
+}
+
+describe("series keys and selection", () => {
+  it("builds a key that separates country and filter variants of one series", () => {
+    expect(seriesKey("worldbank", "NY.GDP.MKTP.CD", "USA")).not.toBe(
+      seriesKey("worldbank", "NY.GDP.MKTP.CD", "DEU"),
+    );
+    expect(seriesKey("fred", "DGS10")).toBe("fred|DGS10||");
+  });
+
+  it("refuses a blank provider or id", () => {
+    expect(makeSeriesRef({ provider: "fred", seriesId: "   " })).toBeNull();
+    expect(makeSeriesRef({ provider: " ", seriesId: "DGS10" })).toBeNull();
+  });
+
+  it("reports duplicates and enforces the six-series limit", () => {
+    let list: DexpSeriesRef[] = [];
+    const first = addSeries(list, ref("DGS10"));
+    expect(first.outcome).toBe("added");
+    list = first.list;
+    expect(addSeries(list, ref("DGS10")).outcome).toBe("duplicate");
+    for (let i = 0; i < MAX_SERIES - 1; i += 1) {
+      list = addSeries(list, ref(`S${i}`)).list;
+    }
+    expect(list).toHaveLength(MAX_SERIES);
+    const full = addSeries(list, ref("EXTRA"));
+    expect(full.outcome).toBe("full");
+    expect(full.list).toHaveLength(MAX_SERIES);
+  });
+
+  it("removes by key without touching the rest", () => {
+    const list = [ref("A"), ref("B")];
+    expect(removeSeries(list, list[0].key).map((s) => s.seriesId)).toEqual(["B"]);
+  });
+
+  it("re-validates a stored selection and drops junk", () => {
+    const raw = JSON.stringify([
+      { provider: "fred", seriesId: "DGS10", label: "10y", unit: "%" },
+      { provider: "", seriesId: "X" },
+      "not an object",
+      { provider: "fred", seriesId: "DGS10", label: "dup" },
+    ]);
+    const parsed = parseSelection(raw);
+    expect(parsed.map((s) => s.seriesId)).toEqual(["DGS10"]);
+    expect(parseSelection("{not json")).toEqual([]);
+    expect(parseSelection(null)).toEqual([]);
+  });
+
+  it("round-trips a selection through its serialised form", () => {
+    const list = [
+      ref("DGS10"),
+      makeSeriesRef({ provider: "worldbank", seriesId: "FP.CPI.TOTL.ZG", country: "USA" })!,
+    ];
+    const again = parseSelection(serialiseSelection(list));
+    expect(again.map((s) => s.key)).toEqual(list.map((s) => s.key));
+  });
+});
+
+describe("chart points", () => {
+  it("keeps gaps as null, drops unreadable dates and sorts ascending", () => {
+    const points = toTsPoints([
+      { date: "2024-03-01", value: 3 },
+      { date: "not-a-date", value: 9 },
+      { date: "2024-01-01", value: 1 },
+      { date: "2024-02-01", value: null },
+      { date: "2024-04-01", value: Number.NaN },
+    ]);
+    expect(points.map((p) => p.v)).toEqual([1, null, 3, null]);
+    expect(points[0].t).toBeLessThan(points[1].t);
+  });
+
+  it("returns no points for a missing series", () => {
+    expect(toTsPoints(undefined)).toEqual([]);
+    expect(toTsPoints(null)).toEqual([]);
+  });
+});
+
+describe("axis assignment", () => {
+  it("puts a series with a different unit on the right axis when dual is on", () => {
+    const axes = assignAxes(
+      [
+        { key: "a", unit: "%" },
+        { key: "b", unit: "US$" },
+        { key: "c", unit: "%" },
+        { key: "d", unit: null },
+      ],
+      true,
+    );
+    expect(axes).toEqual({ a: "left", b: "right", c: "left", d: "left" });
+  });
+
+  it("keeps every series on the left when dual is off", () => {
+    const axes = assignAxes(
+      [
+        { key: "a", unit: "%" },
+        { key: "b", unit: "US$" },
+      ],
+      false,
+    );
+    expect(Object.values(axes)).toEqual(["left", "left"]);
+  });
+});
+
+describe("change rows", () => {
+  it("computes change on the previous present value and nulls a gap", () => {
+    const rows = changeRows([
+      { date: "2024-01-01", value: 4 },
+      { date: "2024-02-01", value: null },
+      { date: "2024-03-01", value: 4.4 },
+    ]);
+    expect(rows.map((r) => r.date)).toEqual(["2024-03-01", "2024-02-01", "2024-01-01"]);
+    expect(rows[0].date).toBe("2024-03-01");
+    expect(rows[0].value).toBe(4.4);
+    expect(rows[0].change).toBeCloseTo(0.4, 10);
+    expect(rows[1]).toEqual({ date: "2024-02-01", value: null, change: null });
+    expect(rows[2].change).toBeNull();
+  });
+});
+
+describe("merge by date", () => {
+  it("unions dates across series and leaves absent values null", () => {
+    const merged = mergeByDate([
+      {
+        label: "A",
+        observations: [
+          { date: "2024-01-01", value: 1 },
+          { date: "2024-02-01", value: 2 },
+        ],
+      },
+      { label: "B", observations: [{ date: "2024-02-01", value: 5 }] },
+    ]);
+    expect(merged.header).toEqual(["date", "A", "B"]);
+    expect(merged.rows).toEqual([
+      ["2024-01-01", 1, null],
+      ["2024-02-01", 2, 5],
+    ]);
+  });
+});
+
+describe("formatting", () => {
+  it("prints a null value as a dash, never zero", () => {
+    expect(formatCardValue(null)).toBe("—");
+    expect(formatCardValue(undefined, "%")).toBe("—");
+    expect(formatCardValue(4.4, "%")).toBe("4.4 %");
+  });
+
+  it("prints a missing percentage change as a dash", () => {
+    expect(formatPercentPoints(null)).toBe("—");
+    expect(formatPercentPoints(2.5)).toBe("+2.5%");
+    expect(formatPercentPoints(-1.25, 2)).toBe("−1.25%");
+  });
+});
+
+describe("saved sets", () => {
+  it("drops unnamed and duplicate sets and defaults a bad range to 10Y", () => {
+    const raw = JSON.stringify([
+      {
+        name: " Rates ",
+        range: "5Y",
+        series: [{ provider: "fred", seriesId: "DGS10", label: "10y" }],
+      },
+      { name: "Rates", range: "1Y", series: [] },
+      { name: "  ", series: [] },
+      { name: "Odd", range: "7Y", series: [{ provider: "fred", seriesId: "DGS2" }] },
+      "junk",
+    ]);
+    const sets = parseSavedSets(raw);
+    expect(sets.map((s) => s.name)).toEqual(["Rates", "Odd"]);
+    expect(sets[0].range).toBe("5Y");
+    expect(sets[1].range).toBe("10Y");
+    expect(sets[1].series[0].seriesId).toBe("DGS2");
+  });
+
+  it("returns no sets for unreadable storage", () => {
+    expect(parseSavedSets("[")).toEqual([]);
+    expect(parseSavedSets(null)).toEqual([]);
+  });
+});

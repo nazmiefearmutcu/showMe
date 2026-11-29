@@ -1,0 +1,114 @@
+"""Curated starting points for the Data Explorer.
+
+Each preset names one series a provider serves today: provider, series id,
+the label shown to the user, and the unit as the provider documents it.
+``options`` carries provider inputs (a World Bank country, Eurostat
+dimension filters). A preset never carries a value; it only points at a
+series, and the value always comes from the provider at fetch time.
+
+Preset series ids are provider codes the user can also type by hand. A
+code that a provider no longer serves comes back as not_found, not as a
+stale number.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+PRESETS: tuple[dict[str, Any], ...] = (
+    # ECB Data Portal (SDMX, keyless)
+    {"key": "ecb-dfr", "group": "ECB", "provider": "ecb",
+     "series_id": "FM/B.U2.EUR.4F.KR.DFR.LEV", "label": "ECB deposit facility rate", "unit": "%"},
+    {"key": "ecb-mro", "group": "ECB", "provider": "ecb",
+     "series_id": "FM/B.U2.EUR.4F.KR.MRR_FR.LEV", "label": "ECB main refinancing operations rate", "unit": "%"},
+    {"key": "ecb-hicp", "group": "ECB", "provider": "ecb",
+     "series_id": "ICP/M.U2.N.000000.4.ANR", "label": "Euro area HICP, annual rate of change", "unit": "%"},
+    # World Bank (keyless)
+    {"key": "wb-gdp-usd", "group": "World Bank", "provider": "worldbank",
+     "series_id": "NY.GDP.MKTP.CD", "options": {"country": "USA"},
+     "label": "GDP (current US$), United States", "unit": "current US$"},
+    {"key": "wb-cpi-yoy", "group": "World Bank", "provider": "worldbank",
+     "series_id": "FP.CPI.TOTL.ZG", "options": {"country": "USA"},
+     "label": "Inflation, consumer prices, United States", "unit": "% per year"},
+    {"key": "wb-population", "group": "World Bank", "provider": "worldbank",
+     "series_id": "SP.POP.TOTL", "options": {"country": "USA"},
+     "label": "Population, total, United States", "unit": "persons"},
+    # Eurostat (keyless)
+    {"key": "es-gdp-growth", "group": "Eurostat", "provider": "eurostat",
+     "series_id": "nama_10_gdp", "options": {"filters": "geo=EU27_2020,unit=CLV_PCH_PRE,na_item=B1GQ"},
+     "label": "GDP growth, EU27 (chain-linked volumes)", "unit": "% change on previous period"},
+    {"key": "es-unemployment", "group": "Eurostat", "provider": "eurostat",
+     "series_id": "une_rt_m", "options": {"filters": "geo=EA20,s_adj=SA,age=TOTAL,sex=T,unit=PC_ACT"},
+     "label": "Unemployment rate, euro area (seasonally adjusted)", "unit": "%"},
+    {"key": "es-hicp", "group": "Eurostat", "provider": "eurostat",
+     "series_id": "prc_hicp_manr", "options": {"filters": "geo=EA20,coicop=CP00"},
+     "label": "HICP inflation, euro area, annual rate", "unit": "%"},
+    # US BLS (keyless v1; BLS_API_KEY for v2)
+    {"key": "bls-unemployment", "group": "BLS", "provider": "bls",
+     "series_id": "LNS14000000", "label": "Unemployment rate, 16+ (SA)", "unit": "%"},
+    {"key": "bls-payrolls", "group": "BLS", "provider": "bls",
+     "series_id": "CES0000000001", "label": "Total nonfarm payroll employment (SA)", "unit": "thousands"},
+    {"key": "bls-lfpr", "group": "BLS", "provider": "bls",
+     "series_id": "LNS11300000", "label": "Labor force participation rate (SA)", "unit": "%"},
+    {"key": "bls-cpi", "group": "BLS", "provider": "bls",
+     "series_id": "CUUR0000SA0", "label": "CPI-U, all items (not seasonally adjusted)", "unit": "1982-84=100"},
+    {"key": "bls-cpi-sa", "group": "BLS", "provider": "bls",
+     "series_id": "CUSR0000SA0", "label": "CPI-U, all items (SA)", "unit": "1982-84=100"},
+    # FRED (keyless CSV; title and unit need FRED_API_KEY)
+    {"key": "fred-cpi", "group": "FRED", "provider": "fred",
+     "series_id": "CPIAUCSL", "label": "CPI, all urban consumers (SA)", "unit": "index 1982-84=100"},
+    {"key": "fred-unemployment", "group": "FRED", "provider": "fred",
+     "series_id": "UNRATE", "label": "Unemployment rate", "unit": "%"},
+    {"key": "fred-gdp-real", "group": "FRED", "provider": "fred",
+     "series_id": "GDPC1", "label": "Real GDP (chained 2017 US$)", "unit": "billions of chained 2017 US$"},
+    {"key": "fred-dff", "group": "Fed H.15", "provider": "fred",
+     "series_id": "DFF", "label": "Effective federal funds rate", "unit": "%"},
+    {"key": "fred-dtb3", "group": "Fed H.15", "provider": "fred",
+     "series_id": "DTB3", "label": "3-month Treasury bill, secondary market", "unit": "%"},
+    {"key": "fred-dgs2", "group": "Fed H.15", "provider": "fred",
+     "series_id": "DGS2", "label": "2-year Treasury constant maturity", "unit": "%"},
+    {"key": "fred-dgs5", "group": "Fed H.15", "provider": "fred",
+     "series_id": "DGS5", "label": "5-year Treasury constant maturity", "unit": "%"},
+    {"key": "fred-dgs10", "group": "Fed H.15", "provider": "fred",
+     "series_id": "DGS10", "label": "10-year Treasury constant maturity", "unit": "%"},
+    {"key": "fred-dgs30", "group": "Fed H.15", "provider": "fred",
+     "series_id": "DGS30", "label": "30-year Treasury constant maturity", "unit": "%"},
+    # UK ONS (keyless)
+    {"key": "ons-gdp", "group": "ONS", "provider": "ons",
+     "series_id": "ABMI/UKEA", "label": "UK GDP, chained volume measure (index)", "unit": "index"},
+    {"key": "ons-cpi", "group": "ONS", "provider": "ons",
+     "series_id": "D7BT/MM23", "label": "UK CPI, all items (index)", "unit": "index 2015=100"},
+    {"key": "ons-unemployment", "group": "ONS", "provider": "ons",
+     "series_id": "MGSX/LMS", "label": "UK unemployment rate", "unit": "%"},
+    # Statistics Canada (keyless WDS)
+    {"key": "statcan-cpi", "group": "Statistics Canada", "provider": "statcan",
+     "series_id": "v41690973", "label": "Canada CPI, all-items", "unit": "index"},
+    # Banco Central do Brasil SGS (keyless)
+    {"key": "bcb-selic-target", "group": "BCB Brazil", "provider": "bcb",
+     "series_id": "432", "label": "Selic target rate", "unit": "% per year"},
+    {"key": "bcb-ipca", "group": "BCB Brazil", "provider": "bcb",
+     "series_id": "433", "label": "IPCA inflation, monthly variation", "unit": "%"},
+    {"key": "bcb-usd", "group": "BCB Brazil", "provider": "bcb",
+     "series_id": "1", "label": "US dollar, selling rate", "unit": "BRL per USD"},
+    # US EIA (EIA_API_KEY)
+    {"key": "eia-henry-hub", "group": "EIA", "provider": "eia",
+     "series_id": "RNGWHHD", "label": "Henry Hub natural gas spot price", "unit": "$/MMBtu"},
+    {"key": "eia-wti", "group": "EIA", "provider": "eia",
+     "series_id": "RWTC", "label": "WTI Cushing crude oil spot price", "unit": "$/barrel"},
+    {"key": "eia-gas-storage", "group": "EIA", "provider": "eia",
+     "series_id": "NW2_EPG0_SWO_R48_BCF", "label": "Working gas in storage, Lower 48", "unit": "Bcf"},
+)
+
+_BY_KEY = {preset["key"]: preset for preset in PRESETS}
+
+
+def find(key: str) -> dict[str, Any] | None:
+    """Return the preset with this key, or None."""
+    return _BY_KEY.get(key.strip().lower()) if key else None
+
+
+def preset_keys() -> list[str]:
+    return [preset["key"] for preset in PRESETS]
+
+
+__all__ = ["PRESETS", "find", "preset_keys"]

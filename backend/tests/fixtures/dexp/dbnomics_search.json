@@ -1,0 +1,1 @@
+{"results": {"num_found": 3, "docs": [{"code": "Q.DE.S1", "dataset_code": "QNA", "provider_code": "OECD", "series_name": "GDP, Germany, quarterly", "frequency": "quarterly"}, {"code": "Q.FR.S1", "dataset_code": "QNA", "provider_code": "OECD", "series_name": "GDP, France, quarterly"}, {"code": "orphan", "series_name": "no dataset in this row"}]}}
