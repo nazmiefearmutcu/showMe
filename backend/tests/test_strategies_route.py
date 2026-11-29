@@ -71,16 +71,55 @@ def test_delete_round_trip(client):
     assert g.status_code == 404
 
 
-def test_preview_returns_events(client):
+def _fake_bars_loader(monkeypatch, *, ok: bool):
+    """Replace the network loader; the test never reaches a provider."""
+    import numpy as np
+    import pandas as pd
+
+    from showme.strategies import bars_loader
+
+    async def _fake(symbol, interval, limit=500):
+        if not ok:
+            return bars_loader.OhlcvLoad(None, symbol, interval, "yahoo",
+                                         "2026-01-01T00:00:00+00:00",
+                                         "yahoo fetch failed: offline (test)")
+        n = max(60, min(int(limit), 300))
+        close = 100 + 10 * np.sin(np.linspace(0, 12, n))
+        idx = pd.date_range("2026-01-01", periods=n, freq="h", tz="UTC")
+        df = pd.DataFrame({"open": close, "high": close + 0.5, "low": close - 0.5,
+                           "close": close, "volume": 1_000.0}, index=idx)
+        return bars_loader.OhlcvLoad(df, symbol, interval, "yahoo",
+                                     "2026-01-01T00:00:00+00:00", None)
+
+    monkeypatch.setattr(bars_loader, "load_ohlcv", _fake)
+
+
+def test_preview_returns_events(client, monkeypatch):
+    _fake_bars_loader(monkeypatch, ok=True)
     r = client.post("/api/strategies", json=_SPEC)
     sid = r.json()["id"]
     p = client.post(f"/api/strategies/{sid}/preview?limit=200")
     assert p.status_code == 200, p.text
     body = p.json()
     assert body["strategy_id"] == sid
+    assert body["status"] == "ok"
     assert body["bars"] == 200
     assert isinstance(body["events"], list)
-    assert body["source"] == "synthetic_random_walk"
+    # Real bars only: the synthetic random-walk preview was removed.
+    assert body["source"] == "yahoo"
+
+
+def test_preview_without_real_bars_names_the_gap(client, monkeypatch):
+    _fake_bars_loader(monkeypatch, ok=False)
+    r = client.post("/api/strategies", json=_SPEC)
+    sid = r.json()["id"]
+    p = client.post(f"/api/strategies/{sid}/preview?limit=200")
+    assert p.status_code == 200, p.text
+    body = p.json()
+    assert body["status"] == "no_data"
+    assert body["events"] == []
+    assert "offline" in body["reason"]
+    assert "synthetic" not in str(body).lower()
 
 
 def test_preview_unknown_404(client):

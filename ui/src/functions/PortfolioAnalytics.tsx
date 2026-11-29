@@ -16,6 +16,8 @@ import {
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
 import { navigate } from "@/lib/router";
+import { BacktestResults } from "./backtest/BacktestResults";
+import { normalizeReport } from "./backtest/report-model";
 import {
   formatCompactNumber,
   formatCurrency,
@@ -246,7 +248,7 @@ export function PortfolioAnalyticsPane({ code, symbol }: FunctionPaneProps) {
   const [symbolTouched, setSymbolTouched] = useState(false);
   const symbolDisplay = symbolTouched ? symbolInput : (symbol || config.defaultSymbol || "");
   const [liveOverride, setLiveOverride] = useState<{ code: string; value: boolean } | null>(null);
-  const live = liveOverride?.code === upper ? liveOverride.value : ["REBA", "STRS", "PVAR", "PCAS"].includes(upper);
+  const live = liveOverride?.code === upper ? liveOverride.value : ["REBA", "STRS", "PVAR", "PCAS", "BTFW"].includes(upper);
   const setLive = (value: boolean) => setLiveOverride({ code: upper, value });
   const [mode, setMode] = useState(config.modes?.[0] ?? "all");
   // MLSIG label horizon in bars (sent as label_horizon). Default matches the
@@ -879,6 +881,20 @@ function PortfolioAnalyticsView({
     payload?.status === "empty_portfolio" ||
     payload?.status === "not_configured" ||
     payload?.status === "provider_unavailable";
+
+  // BTFW: a real walk-forward run renders the shared results view (equity and
+  // drawdown, metrics, trades, monthly, rolling, benchmark and null baseline).
+  if (code === "BTFW" && payload?.status === "ok") {
+    return (
+      <div className="portfolio-analytics-view">
+        <PortfolioDataBadge quality={dataQuality} />
+        <BacktestResults
+          report={normalizeReport(payload)}
+          stem={`btfw-${String(payload.symbol ?? "symbol")}`}
+        />
+      </div>
+    );
+  }
 
   if (rows.length === 0 || isStatusEmptyOrError) {
     let title = "No data available";

@@ -25,9 +25,28 @@ import pandas as pd
 from showme.engine.core.base_data_source import DataKind, DataRequest
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import AssetClass, Instrument
+from showme.engine.services.backtest_analytics import (
+    benchmark_stats,
+    drawdown_episodes,
+    drawdown_series,
+    exposure_sharpe,
+    full_metrics,
+    monthly_returns,
+    null_baseline,
+    periods_per_year,
+    rebased_benchmark,
+    rolling_metrics,
+    round_trip_returns,
+)
 from showme.engine.services.backtest_framework import (
     STRATEGY_REGISTRY, WalkForwardBacktest,
 )
+
+# Cap on the ledger returned to the UI. The full ledger is exported from the
+# UI's own rows, so the cap is stated in the payload, never silently applied.
+_LEDGER_CAP = 5000
+_CURVE_CAP = 5000
+_BENCHMARK_DEFAULT = "SPY"
 
 # Manifest window_length -> calendar days of history. 3Y matches the handler's
 # historical default (365 * 3 days).
@@ -62,6 +81,11 @@ class _RunConfig:
     live: bool
     interval: str
     notes: tuple[str, ...]
+    scheme: str = "walk_forward"
+    purge_bars: int | None = None
+    embargo_pct: float = 0.01
+    benchmark: str = _BENCHMARK_DEFAULT
+    rolling_window: int = 63
 
 
 def _first_present(params: dict[str, Any], keys: tuple[str, ...]) -> tuple[str | None, Any]:
@@ -127,8 +151,20 @@ def _run_config(params: dict[str, Any]) -> _RunConfig:
     warmup = _int_param(params, ("warmup",), 30)
     allow_short = bool(params.get("allow_short", True))
     cash = _float_param(params, ("initial_cash",), 10_000.0)
-    live = _truthy(params.get("live_backtest") or params.get("live"))
+    # The real walk-forward run is the default. Only an explicit false (for
+    # example live=false in a test or a saved view) returns the placeholder.
+    live_raw = params.get("live_backtest", params.get("live"))
+    live = True if live_raw in (None, "") else _truthy(live_raw)
     interval = str(params.get("interval") or "1d")
+    scheme = str(params.get("scheme") or "walk_forward").strip()
+    if scheme not in ("walk_forward", "purged_kfold"):
+        raise _InputError(f"BTFW: scheme must be 'walk_forward' or 'purged_kfold', got {scheme!r}.")
+    purge_bars = _int_param(params, ("purge_bars",), -1)
+    embargo_pct = _float_param(params, ("embargo_pct",), 0.01)
+    if not 0.0 <= embargo_pct <= 0.2:
+        raise _InputError(f"BTFW: embargo_pct must be between 0 and 0.2, got {embargo_pct}.")
+    rolling_window = _int_param(params, ("rolling_window",), 63)
+    benchmark = str(params.get("benchmark") or _BENCHMARK_DEFAULT).strip().upper()
 
     if key is not None and _first_present(params, ("days",))[0] is not None:
         notes.append(
@@ -138,7 +174,20 @@ def _run_config(params: dict[str, Any]) -> _RunConfig:
         strategy=strategy, days=days, fee_bps=fee_bps, allow_short=allow_short,
         cash=cash, walk_steps=walk_steps, train_pct=train_pct, walk_mode=walk_mode,
         warmup=warmup, live=live, interval=interval, notes=tuple(notes),
+        scheme=scheme, purge_bars=None if purge_bars < 0 else purge_bars,
+        embargo_pct=embargo_pct, benchmark=benchmark, rolling_window=rolling_window,
     )
+
+
+def _load_saved_spec(strategy_id: str) -> Any | None:
+    """A saved StrategySpec with this id, or None (registry names come first)."""
+    from showme.strategies.store import StrategyStore, UnknownStrategy
+    try:
+        return StrategyStore.fresh().get(strategy_id)
+    except (UnknownStrategy, ValueError):
+        return None
+    except Exception:  # noqa: BLE001 - a broken store must not crash the function
+        return None
 
 
 @FunctionRegistry.register
@@ -162,7 +211,7 @@ class BTFWFunction(BaseFunction):
             import asyncio
             result = await asyncio.wait_for(
                 self._execute_inner(instrument, cfg),
-                timeout=9.0,
+                timeout=25.0,
             )
             if cfg.notes:
                 result.warnings = [*cfg.notes, *result.warnings]
@@ -193,10 +242,15 @@ class BTFWFunction(BaseFunction):
         cash = cfg.cash
         sources = ["yfinance"]
         fetch_error = ""
+        spec = None
         if strategy_name not in STRATEGY_REGISTRY:
-            return FunctionResult(code=self.code, instrument=instrument, data={},
-                                  warnings=[f"unknown strategy {strategy_name}",
-                                            f"available: {list(STRATEGY_REGISTRY)}"])
+            # Any saved StrategySpec can be validated out of sample, not only
+            # the three built-in registry strategies.
+            spec = _load_saved_spec(strategy_name)
+            if spec is None:
+                return FunctionResult(code=self.code, instrument=instrument, data={},
+                                      warnings=[f"unknown strategy {strategy_name}",
+                                                f"available: {list(STRATEGY_REGISTRY)}"])
         if not cfg.live:
             return FunctionResult(
                 code=self.code,
@@ -238,10 +292,16 @@ class BTFWFunction(BaseFunction):
         train_pct = cfg.train_pct
         walk_mode = cfg.walk_mode
         try:
+            strategy_fn = None
+            if spec is not None:
+                from showme.strategies.walkforward_spec import spec_strategy_fn
+                strategy_fn = spec_strategy_fn(spec, df)
             wf = WalkForwardBacktest(
                 df, strategy_name, n_splits=walk_steps, train_pct=train_pct,
                 mode=walk_mode, initial_cash=cash, fee_bps=fee_bps,
                 allow_short=allow_short, warmup=cfg.warmup,
+                strategy_fn=strategy_fn, scheme=cfg.scheme,
+                purge_len=cfg.purge_bars, embargo_pct=cfg.embargo_pct,
             )
             res = wf.run()
         except ValueError as exc:
@@ -284,9 +344,10 @@ class BTFWFunction(BaseFunction):
                 "Sample too small for a headline out-of-sample Sharpe/CAGR: " + "; ".join(thin)
                 + ". Use a longer history (for example 1Y+) or more walk steps."
             )
-        return FunctionResult(
-            code=self.code, instrument=instrument,
-            data={
+        analytics = await _analytics_payload(
+            self.deps, instrument, df, res, cfg, sample_ok=not thin,
+        )
+        data: dict[str, Any] = {
                 "status": "ok",
                 "symbol": instrument.symbol,
                 "strategy": strategy_name,
@@ -319,7 +380,7 @@ class BTFWFunction(BaseFunction):
                     for f in res.folds
                 ],
                 "final_equity": float(eq.iloc[-1]),
-                "trades": res.trades[:200],
+                "trades": res.trades[:_LEDGER_CAP],
                 "summary": summary,
                 "methodology": (
                     "Single-symbol walk-forward backtest. The history is cut into "
@@ -351,13 +412,142 @@ class BTFWFunction(BaseFunction):
                     "walk_steps": "Number of walk-forward folds actually run.",
                     "window_days": "Calendar days of history requested for this run.",
                 },
-            },
+        }
+        data.update(analytics)
+        return FunctionResult(
+            code=self.code, instrument=instrument,
+            data=data,
             sources=sources,
             warnings=sample_warnings,
             metadata={"days": days, "fee_bps": fee_bps, "allow_short": allow_short,
                       "walk_steps": res.summary["n_splits"], "walk_mode": walk_mode,
-                      "in_sample": False, "synthetic_history": False},
+                      "scheme": cfg.scheme, "in_sample": False, "synthetic_history": False},
         )
+
+
+def _curve_points(series: Any, ts_key: str, value_key: str) -> list[dict[str, Any]]:
+    """Stride-sample a dated series to at most _CURVE_CAP points (first and last kept)."""
+    n = len(series)
+    if n == 0:
+        return []
+    step = max(1, n // _CURVE_CAP + (1 if n > _CURVE_CAP else 0))
+    idx = list(range(0, n, step))
+    if idx[-1] != n - 1:
+        idx.append(n - 1)
+    out = []
+    for i in idx:
+        v = series.iloc[i]
+        out.append({ts_key: str(series.index[i]),
+                    value_key: None if not np.isfinite(v) else round(float(v), 6)})
+    return out
+
+
+async def _analytics_payload(
+    deps: Any, instrument: Instrument, df: pd.DataFrame, res: Any, cfg: _RunConfig,
+    *, sample_ok: bool,
+) -> dict[str, Any]:
+    """Metrics, drawdown, monthly, rolling, benchmark and null baseline for a run.
+
+    Every value is measured on the stitched OOS curve. A missing benchmark, a
+    short sample or an absent exposure series is returned as null with the
+    reason, never as zero.
+    """
+    eq = res.oos_equity_curve
+    crypto = instrument.asset_class == AssetClass.CRYPTO
+    ppy = periods_per_year(cfg.interval, crypto=crypto)
+    closes = df["close"].astype(float).reindex(eq.index)
+    mkt_returns = closes.pct_change().to_numpy()
+    positions = None
+    if res.oos_positions is not None:
+        positions = res.oos_positions.reindex(eq.index).fillna(0.0).to_numpy(dtype=float)
+    trade_rets = round_trip_returns(closes.to_numpy(), positions) if positions is not None else []
+    notional = sum(float(t.get("notional") or 0.0) for t in res.trades)
+    turnover = notional / cfg.cash if cfg.cash > 0 else None
+    metrics = full_metrics(eq, periods_per_year_=ppy, trade_returns=trade_rets,
+                           positions=positions, turnover=turnover)
+    metrics["trade_basis"] = "price round trips, before fees"
+    if not sample_ok:
+        metrics["sharpe"] = None
+        metrics["cagr"] = None
+        metrics["calmar"] = None
+        metrics["sample_note"] = "Headline ratios withheld: sample below the floor."
+
+    basis_sharpe = (exposure_sharpe(mkt_returns, positions, periods_per_year_=ppy)
+                    if positions is not None else None)
+    if positions is not None:
+        null = null_baseline(mkt_returns, positions, strategy_sharpe=basis_sharpe,
+                             periods_per_year_=ppy)
+    else:
+        null = {"status": "unavailable", "reason": "no out-of-sample exposure series",
+                "percentile": None, "p_value": None, "samples": 0, "runs": 200,
+                "seed": None, "random_sharpes": []}
+
+    bench_meta: dict[str, Any] = {"symbol": cfg.benchmark, "status": "unavailable",
+                                  "reason": "benchmark disabled"}
+    bench_close = None
+    if cfg.benchmark not in ("", "NONE", "OFF") and deps.yfinance:
+        try:
+            bdf = await deps.yfinance.fetch(DataRequest(
+                kind=DataKind.OHLCV, instrument=Instrument.equity(cfg.benchmark),
+                start=datetime.now(timezone.utc) - timedelta(days=cfg.days),
+                interval=cfg.interval,
+            ))
+            if bdf is not None and not bdf.empty and "close" in bdf.columns:
+                bench_close = bdf["close"].astype(float)
+                bench_meta = {"symbol": cfg.benchmark, "status": "ok"}
+            else:
+                bench_meta = {"symbol": cfg.benchmark, "status": "unavailable",
+                              "reason": f"no {cfg.benchmark} bars returned"}
+        except Exception as exc:  # noqa: BLE001 - a missing benchmark is a gap, not a failure
+            bench_meta = {"symbol": cfg.benchmark, "status": "unavailable",
+                          "reason": f"{cfg.benchmark} fetch failed: {type(exc).__name__}"}
+    elif cfg.benchmark not in ("", "NONE", "OFF"):
+        bench_meta["reason"] = "no OHLCV provider configured for the benchmark"
+    bench_stats = benchmark_stats(eq, bench_close, periods_per_year_=ppy)
+    # A failed fetch keeps its named reason; stats only add numbers in that case.
+    bench = ({**bench_stats, **bench_meta} if bench_close is None
+             else {**bench_meta, **bench_stats})
+    rebased = rebased_benchmark(bench_close, eq)
+    bench["rebased_equity"] = _curve_points(
+        pd.Series([p["equity"] for p in rebased], index=[p["t"] for p in rebased],
+                  dtype=float),
+        "ts", "equity") if rebased else []
+
+    dd = drawdown_series(eq)
+    rolling = rolling_metrics(eq, window=cfg.rolling_window, periods_per_year_=ppy)
+    return {
+        "metrics": metrics,
+        "drawdown_curve": _curve_points(dd, "ts", "drawdown"),
+        "drawdown_episodes": drawdown_episodes(eq, top=5),
+        "monthly_returns": monthly_returns(eq),
+        "rolling": {**rolling, "points": rolling["points"][-_CURVE_CAP:]},
+        "benchmark": bench,
+        "null_baseline": null,
+        "trade_ledger": {
+            "rows": res.trades[:_LEDGER_CAP],
+            "total": len(res.trades),
+            "truncated": len(res.trades) > _LEDGER_CAP,
+            "cap": _LEDGER_CAP,
+        },
+        "provenance": {
+            "source": "OHLCV provider via yfinance adapter",
+            "interval": cfg.interval,
+            "bars": int(len(df)),
+            "first_bar": str(df.index[0]) if len(df) else None,
+            "last_bar": str(df.index[-1]) if len(df) else None,
+            "as_of": datetime.now(timezone.utc).isoformat(),
+            "oos_bars": int(sum(int(f.test_bars or 0) for f in res.folds)),
+            "costs": {"fee_bps": cfg.fee_bps, "allow_short": cfg.allow_short},
+            "scheme": cfg.scheme,
+            "fill_model": "exposure of current equity; fees on traded notional",
+        },
+        "methodology_analytics": (
+            "Metrics use the stitched out-of-sample curve. Trade statistics are price round "
+            "trips before fees. The null baseline shifts the strategy's positions cyclically "
+            "against the same market returns (seeded), keeping trade count, holding periods "
+            "and exposure; the percentile is how often a random timing gets a lower Sharpe."
+        ),
+    }
 
 
 def _truthy(value: Any) -> bool:
