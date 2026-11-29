@@ -37,6 +37,10 @@ import {
   deleteAlert,
   isAddingAlert,
   isAlertToggling,
+  alertCooldownMs,
+  ALERT_COOLDOWN_MINUTES_RANGE,
+  DEFAULT_ALERT_COOLDOWN_MINUTES,
+  isValidCooldownMinutes,
   loadAlerts,
   recordFire,
   toggleAlert,
@@ -67,7 +71,8 @@ const DIRECTIONS: { id: AlertDirection; label: string }[] = [
 
 /** Client-side evaluation cadence. Paused while the tab is hidden. */
 const POLL_MS = 45_000;
-/** Don't refire the same alert within this window (uses last_fired_at). */
+/** Default refire window when a row has no cooldown_minutes (uses last_fired_at).
+ *  Rows carry their own cooldown_minutes (1-1440, see lib/alerts.ts). */
 const FIRE_COOLDOWN_MS = 5 * 60_000;
 
 type AlertStatus = "triggered" | "armed" | "none";
@@ -187,13 +192,14 @@ export function isInFireCooldown(
   lastFiredAt: string | null | undefined,
   inFlight: number | undefined,
   now: number,
+  cooldownMs: number = FIRE_COOLDOWN_MS,
 ): boolean {
   const persisted = lastFiredAt ? Date.parse(lastFiredAt) : NaN;
   const latest = Math.max(
     Number.isFinite(persisted) ? persisted : -Infinity,
     inFlight ?? -Infinity,
   );
-  return Number.isFinite(latest) && now - latest < FIRE_COOLDOWN_MS;
+  return Number.isFinite(latest) && now - latest < cooldownMs;
 }
 
 export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
@@ -210,6 +216,10 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
   const [direction, setDirection] = useState<AlertDirection>("above");
   const [field, setField] = useState<AlertRow["field"]>("price");
   const [note, setNote] = useState("");
+  // Minutes between two fires of the new alert; stored per row.
+  const [cooldown, setCooldown] = useState(String(DEFAULT_ALERT_COOLDOWN_MINUTES));
+  const cooldownNumber = Number(cooldown);
+  const cooldownInvalid = cooldown.trim() === "" || !isValidCooldownMinutes(cooldownNumber);
   const [quote, setQuote] = useState<QuoteSnapshot | null>(null);
   const [quoteError, setQuoteError] = useState<string | null>(null);
   const [quoteLoading, setQuoteLoading] = useState(false);
@@ -345,6 +355,7 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
       );
       return;
     }
+    if (cooldownInvalid) return;
     setAdding(true);
     try {
       await addAlert({
@@ -353,10 +364,12 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
         direction,
         threshold: parsed.value,
         note: note.trim() || undefined,
+        cooldown_minutes: cooldownNumber,
       });
       setSymbol(routeSym || "");
       setThreshold("");
       setNote("");
+      setCooldown(String(DEFAULT_ALERT_COOLDOWN_MINUTES));
       // A route-bound form goes back to a fresh seeded state after Add
       // (re-arms the one-shot seed); without a route this is the exact
       // pre-B1b reset (blank form).
@@ -445,7 +458,16 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
       // A reading older than one already observed for this alert (e.g. a REST
       // snapshot fetched before a live tick) never moves the edge state.
       if (stale || !newTrigger) continue;
-      if (isInFireCooldown(row.last_fired_at, firedAtRef.current.get(row.id), now)) continue;
+      if (
+        isInFireCooldown(
+          row.last_fired_at,
+          firedAtRef.current.get(row.id),
+          now,
+          alertCooldownMs(row),
+        )
+      ) {
+        continue;
+      }
       firedAtRef.current.set(row.id, now);
       await fireAlert(row);
       if (isStopped()) break;
@@ -948,11 +970,27 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
             </span>
             <span>
               eval · live quote ticks plus a {Math.round(POLL_MS / 1000)}s REST
-              poll while this pane is open (foreground); an alert already past
-              its level on first observation does not fire until a new crossing
+              poll while this pane is open (foreground); each alert fires at
+              most once per its cooldown; an alert already past its level on
+              first observation does not fire until a new crossing
             </span>
           </div>
           <FieldRow>
+            <Field
+              label="Cooldown (min)"
+              type="number"
+              min={ALERT_COOLDOWN_MINUTES_RANGE.min}
+              max={ALERT_COOLDOWN_MINUTES_RANGE.max}
+              step={1}
+              value={cooldown}
+              onChange={(e) => setCooldown(e.target.value)}
+              aria-invalid={cooldownInvalid || undefined}
+              hint={
+                cooldownInvalid
+                  ? `Whole minutes, ${ALERT_COOLDOWN_MINUTES_RANGE.min}-${ALERT_COOLDOWN_MINUTES_RANGE.max}`
+                  : "minimum gap between fires"
+              }
+            />
             <Field
               label="Note"
               value={note}
@@ -971,7 +1009,8 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
                   adding ||
                   !symbol.trim() ||
                   !threshold ||
-                  thresholdInvalid
+                  thresholdInvalid ||
+                  cooldownInvalid
                 }
               >
                 {adding ? "..." : "Add alert"}

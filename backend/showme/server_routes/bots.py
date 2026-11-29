@@ -36,7 +36,21 @@ _PUT_STRIPPED_FIELDS = (
     "created_at",
     "updated_at",
     "enabled",
+    "risk_halt_date",
 )
+
+
+def _carry_stored_risk_state(payload: dict[str, Any], existing: Any) -> None:
+    """Keep server-owned risk state on a PUT.
+
+    ``risk_halt_date`` is never client-settable. The per-bot caps keep the
+    stored value when the body omits them (so an edit from a pane that predates
+    the caps cannot silently remove one); an explicit ``null`` clears a cap.
+    """
+    payload["risk_halt_date"] = existing.risk_halt_date
+    for cap in ("max_daily_loss", "max_order_value"):
+        if cap not in payload:
+            payload[cap] = getattr(existing, cap)
 
 
 def _broker_registered(exchange_id: str, credential_id: str) -> bool:
@@ -350,7 +364,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         from showme.bots.record import BotRecord
         if not isinstance(payload, dict):
             raise HTTPException(400, detail="payload must be a JSON object")
-        for k in ("id", "created_at", "updated_at", "signal_log", "last_processed_event"):
+        for k in ("id", "created_at", "updated_at", "signal_log", "last_processed_event", "risk_halt_date"):
             payload.pop(k, None)
         # Faz 2 / M-1 — reject unknown ``mode`` instead of silently
         # coercing to "shadow"; users typing "yolo" should learn about it.
@@ -588,6 +602,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             if existing.last_processed_event else None
         )
         payload["enabled"] = existing.enabled
+        _carry_stored_risk_state(payload, existing)
         # KAOS multibot: engine/venues are user-owned, but a partial PUT
         # that omits them must not silently downgrade an existing kaos bot
         # to a spec bot (the model defaults would kick in). Re-attach.
