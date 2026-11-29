@@ -4,6 +4,7 @@ import { StatusSection, StatusDivider } from "@/design-system";
 import { PRESET_LABELS, readState, THEME_CHANGE_EVENT, type ThemeState } from "@/lib/theme";
 import { formatTime, timezoneOffsetLabel, useTimezone } from "@/lib/timezone";
 import { describeNyseMarketState, getNyseMarketState } from "@/lib/market-state";
+import { worldClocks } from "@/lib/world-clocks";
 import { useTapeHealth, TAPE_LABEL, formatTickAge } from "@/lib/tape-health";
 import { formatLatencyMs, useDeskHealth } from "@/lib/pane-contract-store";
 
@@ -168,6 +169,18 @@ export function Statusbar() {
           tone={marketDisplay.tone}
           withDot={marketDisplay.withDot}
         />
+      </span>
+      <span
+        className="u-inline-flex u-items-center u-h-full statusbar__world-clocks"
+        data-testid="world-clocks"
+        title="Exchange-city clocks: New York, London, Tokyo (local time)"
+      >
+        {worldClocks(now).map((c) => (
+          <span key={c.label} className="u-inline-flex u-items-center u-h-full">
+            <StatusSection label={c.label} value={c.time} tone="muted" />
+            <StatusDivider />
+          </span>
+        ))}
       </span>
       <span className="u-inline-flex u-items-center u-h-full">
         {/* aria-hidden on the clock — sighted users see the time, but a
