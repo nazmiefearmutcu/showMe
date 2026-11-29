@@ -374,3 +374,23 @@ def test_ee_history_unavailable_is_partial_not_silent():
     result = _run(fn.execute(AAPL, history=4))
     assert result.data["earnings_history_endpoint"] == "error"
     assert any("earnings history" in w for w in result.warnings)
+
+
+def test_economic_duplicate_with_released_actual_makes_merged_state_released():
+    """Same-snapshot duplicates: a released Actual on the second row must not leave the first row's
+    past_no_actual state (and its note) on the merged row."""
+    from showme.engine.services import world_events as we
+
+    when = f"{_day(-1)}T12:30:00Z"
+    base = {"event": "CPI m/m", "date": when, "country": "US", "importance": "high", "is_past": True}
+    first = {**base, "actual": None, "status": "scheduled", "actual_state": "past_no_actual",
+             "actual_note": "no actual has been published yet"}
+    second = {**base, "actual": "2.1", "status": "released", "actual_state": "released", "actual_note": None}
+    rows, dropped = we.economic_rows([first, second], now=datetime.now(UTC))
+    assert dropped == 0
+    assert len(rows) == 1
+    details = rows[0]["details"]
+    assert details["actual"] == "2.1"
+    assert details["revised"] is True
+    assert details["actual_state"] == "released"
+    assert details["actual_note"] is None

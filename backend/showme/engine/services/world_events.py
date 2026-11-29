@@ -496,6 +496,10 @@ def economic_rows(
             if _has_cell_value(new_actual) and str(new_actual) != str(prev_actual):
                 prev["details"]["actual"] = new_actual
                 prev["details"]["revised"] = True
+                # actual_state/actual_note were computed from the first row; a released Actual supersedes them.
+                if "actual_state" in prev["details"]:
+                    prev["details"]["actual_state"] = "released"
+                    prev["details"]["actual_note"] = None
             continue
         row_source = str(item.get("provider") or source).strip() or source
         row = {
