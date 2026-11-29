@@ -37,6 +37,7 @@ import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import { isMarketSlug, POLYMarketDetail } from "./POLY-detail";
+import { POLYBlotter } from "./POLY-blotter";
 import type { FunctionPaneProps } from "./registry-types";
 
 // ── Real backend payload shape (engine/functions/misc/poly.py + seed) ────
@@ -589,6 +590,9 @@ export function POLYPane({ code }: FunctionPaneProps) {
               ) : null}
             </div>
           )}
+          <div style={{ marginTop: 12 }}>
+            <POLYBlotter />
+          </div>
         </PaneBody>
         <PaneFooter>
           <StatusSection
