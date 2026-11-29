@@ -686,9 +686,15 @@ async def _history_extras(deps: FunctionDeps, positions: list[Any], rows: list[d
                          benchmark=frames.get(ph.BENCHMARK), as_of=as_of)
     risk["history_errors"] = dict(errors)
     income = ph.income_block(holdings=income_holdings, frames=frames, as_of=as_of)
-    if income_holdings and len(income_holdings) < len(holdings):
-        income["reason"] = "a holding has no FX rate, so base-currency income is unknown"
+    if len(income_holdings) < len(holdings):
+        # A partial total would be understated, and yields built on it would be too: all of them are unknown.
+        income["reason"] = (
+            "a holding has no FX rate, so base-currency income is unknown"
+            if income_holdings else "no holding has an FX rate, so base-currency income is unknown"
+        )
         income["income_ttm"] = None
+        income["yield_on_cost_pct"] = None
+        income["yield_on_market_pct"] = None
     unresolved = sorted(sym for sym in holdings if sym in errors)
     if unresolved:
         warnings.append("price history unavailable for " + ", ".join(unresolved)

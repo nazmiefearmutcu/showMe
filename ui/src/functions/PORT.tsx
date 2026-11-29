@@ -1196,7 +1196,7 @@ function PORTView({
         </div>
       </section>
 
-      {brokerReadOnly ? null : <PortRiskRibbon risk={risk} utcNow={utcNow} />}
+      {brokerReadOnly ? null : <PortRiskRibbon risk={risk} />}
 
       <div className="port-workbench">
         <section className="port-positions-panel">

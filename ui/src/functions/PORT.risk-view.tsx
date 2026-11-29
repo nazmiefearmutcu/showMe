@@ -15,13 +15,7 @@ import {
   type SparkBlock,
 } from "./PORT.risk";
 
-export function PortRiskRibbon({
-  risk,
-  utcNow,
-}: {
-  risk: PortRisk | null | undefined;
-  utcNow: string;
-}) {
+export function PortRiskRibbon({ risk }: { risk: PortRisk | null | undefined }) {
   const chips = riskChips(risk);
   const coverage =
     risk?.coverage_pct != null && Number.isFinite(risk.coverage_pct)
@@ -51,7 +45,7 @@ export function PortRiskRibbon({
       </ul>
       <p className="port-risk-ribbon__source">
         {risk?.source ?? "Risk figures are not available"} · {span} · {coverage} · as of{" "}
-        {risk?.as_of ?? utcNow}
+        {risk?.as_of ?? "not returned by PORT"}
         {risk?.missing_symbols && risk.missing_symbols.length > 0
           ? ` · no history: ${risk.missing_symbols.join(", ")}`
           : ""}

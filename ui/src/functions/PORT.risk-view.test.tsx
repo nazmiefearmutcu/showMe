@@ -8,7 +8,6 @@ describe("PortRiskRibbon", () => {
   it("shows every chip and states the source and as-of line", () => {
     render(
       <PortRiskRibbon
-        utcNow="2026-11-27 10:00"
         risk={{
           source:
             "yfinance daily closes; current weights applied to the past year (back-cast)",
@@ -28,7 +27,8 @@ describe("PortRiskRibbon", () => {
   });
 
   it("keeps the ribbon readable with no risk block at all", () => {
-    render(<PortRiskRibbon risk={undefined} utcNow="now" />);
+    render(<PortRiskRibbon risk={undefined} />);
+    expect(screen.getByText(/not returned by PORT/)).toBeTruthy();
     expect(screen.getAllByText("n/a").length).toBe(6);
     expect(screen.getByText(/Risk figures are not available/)).toBeTruthy();
   });

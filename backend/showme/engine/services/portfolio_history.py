@@ -267,6 +267,7 @@ def risk_block(
         "window_days": WINDOW_DAYS,
         "benchmark": BENCHMARK,
         "source": RISK_SOURCE,
+        "fx_basis": "returns are in each holding's trading currency; currency moves are not in the series",
         "coverage_pct": coverage,
         "covered_symbols": sorted(covered),
         "missing_symbols": missing,
@@ -319,7 +320,8 @@ def risk_block(
         out["metrics"]["vol_30d"] = _metric(None, n, f"needs at least 20 trading days (have {n})")
 
     if n >= 2:
-        cum = (1.0 + port).cumprod()
+        # Equity starts at 1.0 before the first return, so a fall on day one counts.
+        cum = pd.Series(np.concatenate([[1.0], (1.0 + port.to_numpy()).cumprod()]))
         drawdown = cum / cum.cummax() - 1.0
         out["metrics"]["max_drawdown"] = _metric(float(drawdown.min()), n)
     else:

@@ -102,6 +102,12 @@ def sleeve_monthly_returns(frames: dict[str, pd.DataFrame], gross_mv: dict[str, 
     raw = np.array([gross_mv[s] for s in covered], dtype=float) / covered_gross
     daily = pd.Series(returns.to_numpy() @ raw, index=returns.index)
     monthly = (1.0 + daily).resample("ME").prod() - 1.0
+    # A partial month is not a monthly return: drop the month still in progress and a
+    # first month that starts after the 5th (its factor change is a full month).
+    if len(monthly) and monthly.index[-1].to_period("M") >= pd.Timestamp(datetime.now(timezone.utc).date()).to_period("M"):
+        monthly = monthly.iloc[:-1]
+    if len(monthly) and returns.index[0].day > 5:
+        monthly = monthly.iloc[1:]
     return monthly.dropna(), coverage
 
 
@@ -200,8 +206,10 @@ class PMACFunction(BaseFunction):
             "factors": out_rows,
             "disclaimer": DISCLAIMER,
             "methodology": (
-                "Monthly sleeve return (current weights, compounded daily returns) regressed on each "
-                "factor's monthly change separately: y = a + b x. t-statistic from OLS standard errors. "
+                "Monthly sleeve return (current weights, compounded daily returns, complete months only) "
+                "regressed on each factor's monthly change separately: y = a + b x. t-statistic from OLS "
+                "standard errors. Factor months are reference months; publication lags (e.g. CPI) are not "
+                "modelled, so the alignment can look forward. "
                 f"Samples under {MIN_MONTHS} months are flagged as indicative."
             ),
         }
