@@ -7,7 +7,8 @@
  *  - Run: one documented endpoint with typed parameters, a rows preview and CSV export.
  *  - Mapping: a five-step wizard from a pasted JSON or CSV sample to a saved dataset.
  *  - Environment: interpreter and package versions, read only.
- *  - Data hub: live stream-hub channels, refreshed every second while visible.
+ *  - Data hub: live stream-hub channels on the function's live cadence (the live policy
+ *    sets it; a pane-level interval would be clamped to 10 s by useFunction).
  *
  * Honesty: a connector is "Ready" only after a call succeeded in this session. A
  * missing key or a down provider is named as such. Gaps are dashes, never zero.
@@ -95,7 +96,12 @@ export function CONXPane({ code }: FunctionPaneProps) {
   const [tab, setTab] = useState<TabId>("catalogue");
 
   /* ---- catalogue -------------------------------------------------------- */
-  const catalogQ = useFunction<CatalogPayload>({ code, params: { action: "catalogue" } });
+  // The catalogue re-imports the adapter modules, so it refreshes on a slow cadence.
+  const catalogQ = useFunction<CatalogPayload>({
+    code,
+    params: { action: "catalogue" },
+    autoRefreshMs: 30_000,
+  });
   const catalog = useMemo(
     () => payloadOf<CatalogPayload>(catalogQ.data?.data),
     [catalogQ.data],
@@ -181,9 +187,14 @@ export function CONXPane({ code }: FunctionPaneProps) {
   const exportRun = () => {
     if (!runResult?.rows || !runResult.columns?.length) return;
     const { header, body } = csvTable(runResult.columns, runResult.rows);
+    // The run keeps only the first rows for the preview; the file says so when it is partial.
+    const partial = runResult.rows_truncated
+      ? `preview only: the first ${runResult.rows.length} of ${runResult.count ?? "more"} rows`
+      : null;
     downloadCsv(`conx-${runReq?.connector_id.replace("/", "-") ?? "run"}`, header, body, {
       source: runResult.source ?? null,
       asOf: runResult.as_of ?? null,
+      note: partial,
     });
   };
 
@@ -259,11 +270,6 @@ export function CONXPane({ code }: FunctionPaneProps) {
         : null,
     [saveReq, saveQ.data],
   );
-  useEffect(() => {
-    if (saveResult?.status === "saved" && saveResult.dataset)
-      setSavedMeta(saveResult.dataset);
-  }, [saveResult]);
-
   const datasetsQ = useFunction<{ datasets?: DatasetMeta[] }>({
     code,
     params: { action: "list_datasets" },
@@ -272,6 +278,14 @@ export function CONXPane({ code }: FunctionPaneProps) {
   });
   const datasets =
     payloadOf<{ datasets?: DatasetMeta[] }>(datasetsQ.data?.data).datasets ?? [];
+  const reloadDatasets = datasetsQ.refetch;
+  useEffect(() => {
+    if (saveResult?.status === "saved" && saveResult.dataset) {
+      setSavedMeta(saveResult.dataset);
+      // The list was read before this save; read it again so the new dataset is listed.
+      reloadDatasets();
+    }
+  }, [saveResult, reloadDatasets]);
 
   const applySample = () => {
     if (!sample.trim()) return;
@@ -304,14 +318,15 @@ export function CONXPane({ code }: FunctionPaneProps) {
     code,
     params: { action: "python_env" },
     enabled: tab === "environment",
+    autoRefreshMs: false,
   });
   const envPayload = payloadOf<EnvPayload>(envQ.data?.data).env;
 
+  // No pane-level interval: useFunction clamps one to 10 s. The hub follows the live policy.
   const hubQ = useFunction<HubPayload>({
     code,
     params: { action: "stream_topics" },
     enabled: tab === "hub",
-    autoRefreshMs: 1000,
   });
   const hub = payloadOf<HubPayload>(hubQ.data?.data);
   const [hubFilter, setHubFilter] = useState("");
@@ -428,7 +443,7 @@ export function CONXPane({ code }: FunctionPaneProps) {
     },
     {
       key: "age",
-      header: "Last publish",
+      header: "Last tick age",
       numeric: true,
       align: "right",
       render: (r) => formatAgeMs(r.last_tick_age_ms),
@@ -954,7 +969,10 @@ export function CONXPane({ code }: FunctionPaneProps) {
             {savedMeta ? (
               <p role="status" style={noteStyle}>
                 Saved “{savedMeta.name}” with {savedMeta.row_count} row(s). Id{" "}
-                {savedMeta.id}. Open it from the dataset list below.
+                {savedMeta.id}. It is listed below.
+                {savedMeta.truncated && savedMeta.source_row_count != null
+                  ? ` Only the first ${savedMeta.row_count} of ${savedMeta.source_row_count} rows were kept.`
+                  : ""}
               </p>
             ) : null}
             <h3 style={{ fontSize: "var(--font-size-sm)", margin: "12px 0 4px" }}>

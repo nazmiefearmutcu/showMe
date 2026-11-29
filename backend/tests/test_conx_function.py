@@ -362,3 +362,85 @@ def test_stream_topics_maps_hub_channels():
     assert row["subscribers"] == 2
     assert row["last_error"] == "timeout"
     assert result.data["count"] == 1
+
+
+# --------------------------------------------------------------- review fixes
+
+
+def test_decimal_comma_nan_and_inf_are_gaps_not_guessed_numbers():
+    csv_text = 'v\n"12,5"\nnan\ninf\n"1.234,5"\n-3.25\n'
+    mapping = [{"column": "V", "path": "v", "type": "number"}]
+    data = _execute(action="map_preview", payload_text=csv_text, rows_path="", mapping=mapping).data
+    values = [row["V"] for row in data["rows"]]
+    assert values == [None, None, None, None, -3.25]  # "12,5" must not become 125
+    assert data["stats"]["V"] == {"filled": 1, "missing": 0, "coerce_failed": 4}
+
+
+def test_unquoted_comma_inside_a_csv_cell_is_refused_not_truncated():
+    out = _execute(action="map_preview", payload_text="v\n12,5\n", rows_path="",
+                   mapping=[{"column": "V", "path": "v", "type": "number"}])
+    assert out.data["status"] == "input_error"
+    assert "double quotes" in out.data["reason"]
+
+
+def test_json_nan_literal_is_a_coercion_failure_not_a_number():
+    data = _execute(action="map_preview", payload_text='[{"v": NaN}, {"v": 2}]', rows_path="",
+                    mapping=[{"column": "V", "path": "v", "type": "number"}]).data
+    assert [row["V"] for row in data["rows"]] == [None, 2.0]
+    assert data["stats"]["V"]["coerce_failed"] == 1
+
+
+def test_impossible_calendar_dates_are_gaps():
+    csv_text = "when\n2026-13-45\n2026-02-30\n2026-02-28\n"
+    data = _execute(action="map_preview", payload_text=csv_text, rows_path="",
+                    mapping=[{"column": "When", "path": "when", "type": "date"}]).data
+    assert [row["When"] for row in data["rows"]] == [None, None, "2026-02-28"]
+    assert data["stats"]["When"]["coerce_failed"] == 2
+
+
+def test_object_cell_under_a_text_mapping_is_json_not_python_repr():
+    data = _execute(action="map_preview", payload_text='[{"a": {"b": 1}}]', rows_path="",
+                    mapping=[{"column": "A", "path": "a", "type": "text"}]).data
+    assert data["rows"][0]["A"] == '{"b": 1}'
+
+
+def test_boolean_parameters_are_sent_as_true_false_and_nested_values_refused():
+    endpoint = {"params": {"current_weather": "true", "latitude": "52.52"}}
+    merged, problem = cc._clean_params(endpoint, {"current_weather": False, "latitude": 52.5})
+    assert problem is None
+    assert merged == {"current_weather": "false", "latitude": "52.5"}
+    merged, problem = cc._clean_params(endpoint, {"latitude": {"x": 1}})
+    assert merged is None and "must be a text, number or true/false" in problem
+
+
+def test_sample_longer_than_the_cap_is_refused_before_parsing():
+    huge = "x" * (cc.MAX_SAMPLE_CHARS + 1)
+    with pytest.raises(ValueError):
+        cc.parse_sample(huge)
+    assert _execute(action="inspect", payload_text=huge).data["status"] == "input_error"
+
+
+def test_duplicate_mapping_columns_are_rejected_by_the_handler():
+    out = _execute(action="map_preview", payload_text="a\n1\n", rows_path="",
+                   mapping=[{"column": "c", "path": "a", "type": "text"},
+                            {"column": "c", "path": "a", "type": "text"}])
+    assert out.data["status"] == "input_error"
+    assert "used twice" in out.data["reason"]
+
+
+def test_csv_rows_with_extra_cells_are_refused_and_short_rows_are_gaps():
+    with pytest.raises(ValueError, match="Line 2 has 3 cells"):
+        cc.parse_sample("a,b\n1,2,3\n")
+    assert cc.parse_sample("a,b\n1\n\n2,\n") == [{"a": "1", "b": None}, {"a": "2", "b": ""}]
+
+
+def test_saved_dataset_row_count_is_the_stored_count_and_source_count_is_kept():
+    rows = [{"a": i} for i in range(ds.MAX_DATASET_ROWS + 1)]
+    meta = ds.save_dataset("Big", source={"kind": "pasted_sample"}, rows_path="",
+                           mapping=[{"column": "A", "path": "a", "type": "number"}],
+                           rows=rows, stats={})
+    assert meta["row_count"] == ds.MAX_DATASET_ROWS
+    assert meta["source_row_count"] == ds.MAX_DATASET_ROWS + 1
+    assert meta["truncated"] is True
+    stored = ds.get_dataset(meta["id"])
+    assert len(stored["rows"]) == ds.MAX_DATASET_ROWS

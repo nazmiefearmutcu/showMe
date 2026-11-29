@@ -102,6 +102,7 @@ export interface DatasetMeta {
   name: string;
   saved_at: string;
   row_count: number;
+  source_row_count?: number;
   truncated: boolean;
   columns: string[];
 }
@@ -281,9 +282,15 @@ export function csvTable(
   header: string[];
   body: unknown[][];
 } {
+  // An object cell would otherwise be written as "[object Object]"; keep it as JSON text.
+  const cell = (value: unknown): unknown => {
+    if (value === undefined) return null;
+    if (value !== null && typeof value === "object") return JSON.stringify(value);
+    return value;
+  };
   return {
     header: [...columns],
-    body: rows.map((row) => columns.map((c) => (row[c] === undefined ? null : row[c]))),
+    body: rows.map((row) => columns.map((c) => cell(row[c]))),
   };
 }
 
@@ -351,5 +358,5 @@ export function filterChannels(
 ): HubChannel[] {
   const q = query.trim().toLowerCase();
   if (!q) return [...channels];
-  return channels.filter((c) => c.topic.toLowerCase().includes(q));
+  return channels.filter((c) => String(c.topic ?? "").toLowerCase().includes(q));
 }

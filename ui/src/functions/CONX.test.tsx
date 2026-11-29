@@ -4,15 +4,28 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { downloadCsv } from "@/viz";
 import { CONXPane } from "./CONX";
 
-const { byAction, calls } = vi.hoisted(() => ({
-  byAction: {} as Record<string, { state: string; data?: unknown; error?: Error | null }>,
+type Slot = { state: string; data?: unknown; error?: Error | null };
+
+const { byAction, calls, refetchCounts } = vi.hoisted(() => ({
+  // A slot is a fixed answer, or a function of the call's params (for the wizard steps).
+  byAction: {} as Record<
+    string,
+    { state: string; data?: unknown; error?: Error | null } | ((p: Record<string, unknown>) => unknown)
+  >,
   calls: [] as {
     params: Record<string, unknown>;
     enabled: boolean | undefined;
     autoRefreshMs: unknown;
   }[],
+  refetchCounts: {} as Record<string, number>,
+}));
+
+vi.mock("@/viz", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/viz")>()),
+  downloadCsv: vi.fn(() => true),
 }));
 
 vi.mock("@/lib/useFunction", () => ({
@@ -27,14 +40,20 @@ vi.mock("@/lib/useFunction", () => ({
       enabled: args.enabled,
       autoRefreshMs: args.autoRefreshMs,
     });
-    const slot = byAction[action] ?? { state: "idle", data: undefined, error: null };
+    const entry = byAction[action];
+    const slot: Slot =
+      typeof entry === "function"
+        ? (entry(args.params ?? {}) as Slot)
+        : (entry ?? { state: "idle", data: undefined, error: null });
     return {
       state: args.enabled === false ? "idle" : slot.state,
       // useFunction hands back a FunctionCallResult: the payload sits under `.data`.
       data:
         args.enabled === false || slot.data === undefined ? undefined : { data: slot.data },
       error: slot.error ?? undefined,
-      refetch: vi.fn(),
+      refetch: () => {
+        refetchCounts[action] = (refetchCounts[action] ?? 0) + 1;
+      },
     };
   },
 }));
@@ -111,6 +130,7 @@ const catalogRows = [
 
 beforeEach(() => {
   calls.length = 0;
+  for (const key of Object.keys(refetchCounts)) delete refetchCounts[key];
   for (const key of Object.keys(byAction)) delete byAction[key];
   byAction.catalogue = {
     state: "ok",
@@ -231,7 +251,93 @@ describe("CONX data hub", () => {
     render(<CONXPane code="CONX" />);
     fireEvent.click(screen.getByRole("tab", { name: "Data hub" }));
     expect(screen.getByText("Hub not running")).toBeTruthy();
+    // The hub follows the live policy: a pane interval would be clamped to 10 s by useFunction.
     const hubCall = calls.filter((c) => c.params.action === "stream_topics").at(-1);
-    expect(hubCall?.autoRefreshMs).toBe(1000);
+    expect(hubCall?.autoRefreshMs).toBeUndefined();
+  });
+
+  it("refreshes the catalogue on a slow cadence and never polls the environment", () => {
+    render(<CONXPane code="CONX" />);
+    const catalogueCall = calls.filter((c) => c.params.action === "catalogue").at(-1);
+    expect(catalogueCall?.autoRefreshMs).toBe(30_000);
+    fireEvent.click(screen.getByRole("tab", { name: "Environment" }));
+    const envCall = calls.filter((c) => c.params.action === "python_env").at(-1);
+    expect(envCall?.autoRefreshMs).toBe(false);
+  });
+
+  it("exports a partial run with a note and keeps object cells as JSON text", () => {
+    byAction.run = {
+      state: "ok",
+      data: {
+        status: "ok",
+        rows: [{ bitcoin: { usd: 1 } }],
+        columns: ["bitcoin"],
+        count: 500,
+        rows_truncated: true,
+        source: "https://api.example.test",
+        as_of: "2026-11-29T10:00:00+00:00",
+      },
+    };
+    render(<CONXPane code="CONX" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Run" }));
+    fireEvent.change(screen.getByLabelText("Connector"), { target: { value: "crypto/coingecko" } });
+    fireEvent.click(screen.getByRole("button", { name: "Run endpoint" }));
+    fireEvent.click(screen.getByRole("button", { name: "Export CSV" }));
+    expect(downloadCsv).toHaveBeenCalledWith(
+      "conx-crypto-coingecko",
+      ["bitcoin"],
+      [['{"usd":1}']],
+      expect.objectContaining({ note: "preview only: the first 1 of 500 rows" }),
+    );
+  });
+
+  it("reads the dataset list again after a save so the new dataset is listed", () => {
+    // Fixed payload objects: a fresh object per render would look like new data to the pane.
+    const needsMapping = {
+      status: "needs_mapping",
+      fields: [{ path: "price", type: "number" }],
+      rows: [],
+      columns: [],
+      row_count: 1,
+    };
+    const mapped = {
+      status: "ok",
+      columns: ["Price"],
+      rows: [{ Price: 1 }],
+      row_count: 1,
+      stats: { Price: { filled: 1, missing: 0, coerce_failed: 0 } },
+    };
+    byAction.map_preview = (params) =>
+      params.mapping ? { state: "ok", data: mapped } : { state: "ok", data: needsMapping };
+    byAction.inspect = {
+      state: "ok",
+      data: { status: "ok", candidates: [{ path: "", count: 1, keys: ["price"] }] },
+    };
+    byAction.save_dataset = {
+      state: "ok",
+      data: {
+        status: "saved",
+        dataset: {
+          id: "prices-1",
+          name: "Prices",
+          saved_at: "2026-11-29T10:00:00+00:00",
+          row_count: 1,
+          truncated: false,
+          columns: ["Price"],
+        },
+      },
+    };
+    byAction.list_datasets = { state: "ok", data: { status: "ok", datasets: [] } };
+    render(<CONXPane code="CONX" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Mapping" }));
+    fireEvent.change(screen.getByLabelText("Sample"), { target: { value: '[{"price":1}]' } });
+    fireEvent.click(screen.getByRole("button", { name: "Read sample" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next: fields" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next: preview" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next: save" }));
+    fireEvent.change(screen.getByLabelText("Dataset name"), { target: { value: "Prices" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save dataset" }));
+    expect(refetchCounts.list_datasets ?? 0).toBeGreaterThan(0);
+    expect(screen.getByText(/It is listed below/)).toBeTruthy();
   });
 });

@@ -50,6 +50,7 @@ def save_dataset(name: str, *, source: dict[str, Any], rows_path: str,
         raise ValueError("Map at least one field before saving.")
     now = datetime.now(timezone.utc)
     dataset_id = f"{_slug(title)}-{now.strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(2)}"
+    stored = rows[:MAX_DATASET_ROWS]
     doc = {
         "id": dataset_id,
         "name": title,
@@ -58,9 +59,10 @@ def save_dataset(name: str, *, source: dict[str, Any], rows_path: str,
         "rows_path": rows_path,
         "mapping": mapping,
         "stats": stats,
-        "row_count": len(rows),
+        "row_count": len(stored),
+        "source_row_count": len(rows),
         "truncated": len(rows) > MAX_DATASET_ROWS,
-        "rows": rows[:MAX_DATASET_ROWS],
+        "rows": stored,
     }
     target = _path_for(dataset_id)
     if target is None:
@@ -78,6 +80,7 @@ def _meta(doc: dict[str, Any]) -> dict[str, Any]:
         "name": doc.get("name"),
         "saved_at": doc.get("saved_at"),
         "row_count": doc.get("row_count"),
+        "source_row_count": doc.get("source_row_count", doc.get("row_count")),
         "truncated": bool(doc.get("truncated")),
         "columns": [m.get("column") for m in doc.get("mapping", [])],
         "source": doc.get("source"),

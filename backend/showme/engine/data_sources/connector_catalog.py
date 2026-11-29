@@ -22,10 +22,11 @@ import importlib
 import inspect
 import io
 import json
+import math
 import pkgutil
 import re
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 
 import httpx
@@ -50,6 +51,7 @@ __all__ = [
 MAX_PREVIEW_ROWS = 200
 MAX_RAW_CHARS = 200_000
 MAX_COLUMNS = 40
+MAX_SAMPLE_CHARS = 2_000_000
 _TIMEOUT_S = 10.0
 _PROVIDER_SKIP = {"base", "registry", "_http", "seed_register", "seed_register_batch2"}
 _KEY_STATES_BAD = ("missing_key", "invalid_key")
@@ -459,6 +461,17 @@ def _columns(rows: list[dict[str, Any]]) -> list[str]:
     return cols
 
 
+def _param_text(key: str, value: Any) -> tuple[str | None, str | None]:
+    """Query-string text for one parameter. Booleans are sent as true/false, never True/False."""
+    if isinstance(value, bool):
+        return ("true" if value else "false"), None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None, f"Parameter {key} must be a finite number."
+    if isinstance(value, (int, float, str)):
+        return str(value), None
+    return None, f"Parameter {key} must be a text, number or true/false value."
+
+
 def _clean_params(endpoint: dict[str, Any], params: Any) -> tuple[dict[str, str] | None, str | None]:
     if params is None or params == "":
         supplied: dict[str, Any] = {}
@@ -475,7 +488,12 @@ def _clean_params(endpoint: dict[str, Any], params: Any) -> tuple[dict[str, str]
     unknown = [k for k in supplied if k not in allowed]
     if unknown:
         return None, f"Unknown parameter(s): {', '.join(sorted(unknown))}. Allowed: {', '.join(sorted(allowed)) or 'none'}."
-    merged = {**endpoint["params"], **{k: str(v) for k, v in supplied.items()}}
+    merged: dict[str, str] = dict(endpoint["params"])
+    for key, value in supplied.items():
+        text, problem = _param_text(key, value)
+        if problem is not None or text is None:
+            return None, problem or "Invalid parameter."
+        merged[key] = text
     for key, value in merged.items():
         if len(value) > 200:
             return None, f"Parameter {key} is longer than 200 characters."
@@ -550,30 +568,67 @@ def parse_sample(text: str) -> Any:
     stripped = (text or "").strip()
     if not stripped:
         raise ValueError("Paste a JSON response or a CSV with a header row.")
+    if len(stripped) > MAX_SAMPLE_CHARS:
+        raise ValueError(f"The sample is longer than {MAX_SAMPLE_CHARS:,} characters; paste a smaller part.")
     if stripped[0] in "[{":
         return json.loads(stripped)
-    reader = csv.DictReader(io.StringIO(stripped))
-    if not reader.fieldnames:
+    lines = list(csv.reader(io.StringIO(stripped)))
+    header = lines[0] if lines else []
+    if not header or not any(name.strip() for name in header):
         raise ValueError("The CSV has no header row.")
-    return [dict(r) for r in reader]
+    rows: list[dict[str, Any]] = []
+    for number, cells in enumerate(lines[1:], start=2):
+        if not cells:
+            continue  # blank line
+        if len(cells) > len(header):
+            # Extra cells would be dropped silently ("12,5" under a one-column header
+            # reads as "12"), so the sample is refused and the user quotes the field.
+            raise ValueError(
+                f"Line {number} has {len(cells)} cells but the header has {len(header)}. "
+                "Put fields that contain commas in double quotes."
+            )
+        rows.append({name: (cells[i] if i < len(cells) else None) for i, name in enumerate(header)})
+    return rows
 
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}")
+_PLAIN_NUMBER_RE = re.compile(r"^[+-]?\d+(\.\d+)?$")
+_GROUPED_NUMBER_RE = re.compile(r"^[+-]?\d{1,3}(,\d{3})+(\.\d+)?$")
+
+
+def _parse_number(text: str) -> float | None:
+    """A finite number written with a dot decimal and optional thousands commas, else None.
+
+    A decimal comma ("12,5") is not guessed at (it would read as 125), and "nan" or "inf"
+    are not numbers here: both would change the value silently.
+    """
+    cleaned = text.strip()
+    if _PLAIN_NUMBER_RE.match(cleaned):
+        number = float(cleaned)
+    elif _GROUPED_NUMBER_RE.match(cleaned):
+        number = float(cleaned.replace(",", ""))
+    else:
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _is_date(text: str) -> bool:
+    try:
+        date.fromisoformat(text[:10])
+    except ValueError:
+        return False
+    return True
 
 
 def _infer(value: Any) -> str:
     if isinstance(value, bool):
         return "bool"
     if isinstance(value, (int, float)):
-        return "number"
+        return "number" if math.isfinite(value) else "text"
     if isinstance(value, str):
-        if _DATE_RE.match(value):
+        if _DATE_RE.match(value) and _is_date(value):
             return "date"
-        try:
-            float(value.replace(",", ""))
-            return "number"
-        except ValueError:
-            return "text"
+        return "number" if _parse_number(value) is not None else "text"
     return "text"
 
 
@@ -635,11 +690,11 @@ def _coerce(value: Any, kind: str) -> tuple[Any, bool]:
         if isinstance(value, bool):
             return None, False
         if isinstance(value, (int, float)):
-            return float(value), True
-        try:
-            return float(str(value).replace(",", "").strip()), True
-        except ValueError:
-            return None, False
+            return (float(value), True) if math.isfinite(value) else (None, False)
+        if isinstance(value, str):
+            number = _parse_number(value)
+            return (number, True) if number is not None else (None, False)
+        return None, False
     if kind == "bool":
         if isinstance(value, bool):
             return value, True
@@ -651,9 +706,11 @@ def _coerce(value: Any, kind: str) -> tuple[Any, bool]:
         return None, False
     if kind == "date":
         text = str(value).strip()
-        if _DATE_RE.match(text):
+        if _DATE_RE.match(text) and _is_date(text):
             return text[:10], True
         return None, False
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False, default=str), True
     return str(value), True
 
 

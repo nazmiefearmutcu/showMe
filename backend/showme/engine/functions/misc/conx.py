@@ -47,7 +47,6 @@ ACTIONS = (
 )
 KEY_PACKAGES = ("fastapi", "starlette", "httpx", "pydantic", "pandas", "numpy", "uvicorn", "anyio")
 MAX_PREVIEW_ROWS = 50
-MAX_PAYLOAD_CHARS = 2_000_000
 
 
 def _now() -> str:
@@ -62,13 +61,18 @@ def _as_mapping(value: Any) -> list[dict[str, str]]:
     if not isinstance(value, list):
         raise ValueError("Mapping must be a list of {column, path, type} objects.")
     out: list[dict[str, str]] = []
+    seen: set[str] = set()
     for item in value:
         if not isinstance(item, dict) or not item.get("column") or not item.get("path"):
             raise ValueError("Each mapping entry needs a column and a path.")
         kind = str(item.get("type") or "text")
         if kind not in ("text", "number", "date", "bool"):
             raise ValueError(f"Unknown field type '{kind}'.")
-        out.append({"column": str(item["column"])[:60], "path": str(item["path"]), "type": kind})
+        column = str(item["column"])[:60]
+        if column in seen:
+            raise ValueError(f"Column '{column}' is used twice.")
+        seen.add(column)
+        out.append({"column": column, "path": str(item["path"]), "type": kind})
     return out
 
 

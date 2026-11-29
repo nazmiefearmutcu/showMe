@@ -169,6 +169,16 @@ describe("csvTable", () => {
       [2, null],
     ]);
   });
+
+  it("writes an object or list cell as JSON text, never as [object Object]", () => {
+    const { body } = csvTable(["a", "b"], [{ a: { usd: 1 }, b: [1, 2] }]);
+    expect(body).toEqual([['{"usd":1}', "[1,2]"]]);
+  });
+
+  it("never throws on a channel without a topic when filtering", () => {
+    const channels = [{ topic: null, status: "live" }, { topic: "BTCUSDT" }] as unknown as HubChannel[];
+    expect(filterChannels(channels, "btc").map((c) => c.topic)).toEqual(["BTCUSDT"]);
+  });
 });
 
 describe("mapping drafts", () => {
