@@ -64,6 +64,28 @@ def qlab() -> FunctionManifest:
                 description="Comma-separated symbols (max 15) for factor and TopK-Dropout.",
             ),
             InputSpec(
+                name="index",
+                label="Index constituents",
+                control=ControlKind.SELECT,
+                required=False,
+                description=(
+                    "TopK-Dropout only: rotate over an index's bundled constituent list instead of Universe. "
+                    "none uses Universe. Lists are bundled and keyless; they are not ranked by market cap."
+                ),
+                options=["none", "SPX", "NDX", "DJIA"],
+            ),
+            InputSpec(
+                name="universe_size",
+                label="Index universe size",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Members taken from the index list for TopK-Dropout (each one is a price fetch).",
+                min=5,
+                max=30,
+                step=1,
+                unit="names",
+            ),
+            InputSpec(
                 name="expression",
                 label="Factor expression",
                 control=ControlKind.TEXT,

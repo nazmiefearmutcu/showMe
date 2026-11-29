@@ -24,7 +24,7 @@ import {
   StatusDivider,
   StatusSection,
 } from "@/design-system";
-import { Segmented, TimeSeriesChart, type TsSeries } from "@/viz";
+import { Heatmap, Segmented, TimeSeriesChart, type TsSeries } from "@/viz";
 import { useFunction } from "@/lib/useFunction";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
@@ -36,9 +36,11 @@ import {
   fmtNum,
   fmtPValue,
   fmtPct,
+  holdingsMatrix,
   isComputed,
   labelName,
   statusText,
+  type HoldingsSnapshot,
   type QlabForm,
   type QlabTool,
 } from "./QLAB-model";
@@ -65,6 +67,14 @@ interface QlabPayload {
   // topk
   equity?: (number | null)[];
   turnover?: number[];
+  holdings?: HoldingsSnapshot[];
+  universe_source?: string;
+  index?: string;
+  index_members_total?: number;
+  index_members_used?: number;
+  index_source?: string;
+  universe_note?: string;
+  alternative?: string;
   summary?: {
     total_return: number | null;
     max_drawdown: number | null;
@@ -258,6 +268,17 @@ function ToolForm({
             (v) => patch({ universe: v }),
             "AAPL, MSFT, NVDA, GOOG",
           )}
+          {selectField(
+            "Index constituents",
+            form.index,
+            ["none", "SPX", "NDX", "DJIA"] as const,
+            (v) => patch({ index: v }),
+          )}
+          {numberField("Index universe size", form.universeSize, (v) => patch({ universeSize: v }), {
+            min: 5,
+            max: 30,
+            step: 1,
+          })}
           {textField("Score expression", form.expression, (v) => patch({ expression: v }))}
           {numberField("Top K", form.k, (v) => patch({ k: v }), {
             min: 1,
@@ -347,7 +368,8 @@ function Unavailable({ payload }: { payload: QlabPayload | undefined }) {
     <Empty
       title={statusText(payload?.status)}
       body={
-        payload?.reason ?? "Nothing was computed for these inputs. No values are shown."
+        [payload?.reason, payload?.alternative].filter(Boolean).join(" ") ||
+        "Nothing was computed for these inputs. No values are shown."
       }
     />
   );
@@ -487,6 +509,44 @@ function TopkView({ payload }: { payload: QlabPayload }) {
         hidePresets
         hideValueModes
       />
+      <TopkHoldings payload={payload} />
+    </>
+  );
+}
+
+/**
+ * Holdings over time from the backend's own rebalance log: one row per name held at
+ * any rebalance, one column per rebalance, cell = equal weight held (0 = not held).
+ */
+function TopkHoldings({ payload }: { payload: QlabPayload }) {
+  const matrix = useMemo(() => holdingsMatrix(payload.holdings), [payload.holdings]);
+  const isIndex = typeof payload.universe_source === "string" && payload.universe_source.startsWith("index");
+  return (
+    <>
+      {isIndex ? (
+        <p data-testid="qlab-topk-universe" style={{ margin: 0, fontSize: 12, color: "var(--text-mute)" }}>
+          Universe: {payload.index} index, {payload.index_members_used ?? "?"} of{" "}
+          {payload.index_members_total ?? "?"} members. {payload.universe_note ?? ""}
+        </p>
+      ) : null}
+      {matrix.symbols.length > 0 ? (
+        <Heatmap
+          rows={matrix.symbols}
+          cols={matrix.dates}
+          values={matrix.values}
+          scale="sequential"
+          domain={{ min: 0, max: 1 }}
+          cellLabels="never"
+          colorLegend
+          title="Holdings over time"
+          subtitle="Equal weight held at each rebalance; 0 means not held"
+          height={Math.min(360, 40 + matrix.symbols.length * 22)}
+          source={payload.index_source ?? payload.source ?? "yfinance"}
+          asOf={payload.as_of ?? undefined}
+          exportName="qlab-topk-holdings"
+          testId="qlab-topk-holdings"
+        />
+      ) : null}
     </>
   );
 }

@@ -1,0 +1,256 @@
+"""MLSIG model library: walk-forward blocks, purge, candidates table, selection,
+ensemble, tuning, noise warning and honest not-run states.
+
+No network and no optional packages: lightgbm, xgboost and sklearn are blocked so
+the NumPy zoo runs deterministically.
+"""
+
+from __future__ import annotations
+
+import sys
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from showme.engine.services.ml_signals import (
+    ZOO,
+    _Candidate,
+    _noise_warning,
+    fit_predict,
+    make_features,
+    walk_forward_blocks,
+)
+from showme.engine.quantlab.labels import purged_train_mask
+
+
+@pytest.fixture()
+def no_tree_packages(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("lightgbm", "xgboost", "sklearn", "sklearn.ensemble"):
+        monkeypatch.setitem(sys.modules, name, None)
+
+
+def _walk(n: int = 900, seed: int = 7, drift: float = 0.0) -> pd.DataFrame:
+    rng = np.random.default_rng(seed)
+    close = 100.0 * np.exp(np.cumsum(rng.normal(drift, 0.01, n)))
+    idx = pd.bdate_range("2021-01-01", periods=n)
+    return pd.DataFrame(
+        {"open": close, "high": close * 1.004, "low": close * 0.996, "close": close,
+         "volume": rng.integers(1_000, 5_000, n).astype(float)},
+        index=idx,
+    )
+
+
+def _features(horizon: int = 1, **kw):
+    return make_features(_walk(**kw), horizon=horizon)
+
+
+# ---------------------------------------------------------------------------
+# Walk-forward blocks and purge
+# ---------------------------------------------------------------------------
+
+def test_walk_forward_blocks_tile_the_rest_of_the_sample() -> None:
+    blocks = walk_forward_blocks(1000, train_pct=0.7, folds=4)
+    assert blocks[0][0] == 700
+    assert blocks[-1][1] == 1000
+    for (_, end), (start, _) in zip(blocks, blocks[1:]):
+        assert end == start
+
+
+def test_training_rows_are_purged_by_the_label_horizon() -> None:
+    """Rows whose label looks into the test block are dropped from training."""
+    n, horizon = 500, 5
+    for train_end, _ in walk_forward_blocks(n, 0.7, 4):
+        mask = purged_train_mask(n, train_end, horizon)
+        last_train = int(np.flatnonzero(mask).max())
+        assert last_train <= train_end - horizon - 1
+
+
+@pytest.mark.parametrize("kwargs", [{"train_pct": 0.95}, {"folds": 1}, {"folds": 9}])
+def test_invalid_split_inputs_are_rejected(kwargs) -> None:
+    with pytest.raises(ValueError):
+        walk_forward_blocks(800, **{"train_pct": 0.7, "folds": 4, **kwargs})
+
+
+# ---------------------------------------------------------------------------
+# Candidates table and honest not-run states
+# ---------------------------------------------------------------------------
+
+def test_auto_lists_every_zoo_member_and_marks_missing_packages(no_tree_packages) -> None:
+    report = fit_predict(_features(), model_family="auto")
+    by_model = {row["model"]: row for row in report["candidates"]}
+
+    for member in ("logistic", "ridge", "lasso", "knn"):
+        assert by_model[member]["status"] == "ok", by_model[member]
+        assert by_model[member]["oos_logloss"] is not None
+        assert by_model[member]["train_logloss"] is not None
+    for member in ("random_forest", "gbm"):
+        assert by_model[member]["status"] == "not_run"
+        assert by_model[member]["reason"]
+        assert by_model[member]["oos_logloss"] is None, "a model that did not run must not show numbers"
+    assert set(ZOO) == set(by_model) - {"ensemble_top_k"}
+
+
+def test_selected_model_is_best_by_oos_logloss(no_tree_packages) -> None:
+    report = fit_predict(_features(), model_family="auto", selection_rule="oos_logloss")
+    ok = [r for r in report["candidates"] if r["status"] == "ok" and r["model"] != "ensemble_top_k"]
+    best = min(ok, key=lambda r: r["oos_logloss"])
+    assert report["selected_model"] == best["model"]
+    assert best["rank"] == 1 and best["selected"] is True
+
+
+def test_selection_by_oos_sharpe_picks_highest_sharpe(no_tree_packages) -> None:
+    report = fit_predict(_features(drift=0.0005, seed=3), model_family="auto", selection_rule="oos_sharpe")
+    ok = [r for r in report["candidates"] if r["status"] == "ok" and r["model"] != "ensemble_top_k"]
+    best = max(ok, key=lambda r: r["oos_sharpe"] if r["oos_sharpe"] is not None else -np.inf)
+    assert report["selected_model"] == best["model"]
+    assert report["selection"]["rule"] == "oos_sharpe"
+
+
+def test_unknown_selection_rule_and_family_are_input_errors(no_tree_packages) -> None:
+    assert "error" in fit_predict(_features(), selection_rule="accuracy")
+    assert "error" in fit_predict(_features(), model_family="transformer")
+
+
+def test_requested_family_that_cannot_run_falls_back_to_zoo(no_tree_packages) -> None:
+    report = fit_predict(_features(), model_family="lightgbm")
+    assert report["requested_model"]["ran"] is False
+    assert report["requested_model"]["reason"]
+    assert report["selected_model"] in {"logistic", "ridge", "lasso", "knn"}
+    assert len([r for r in report["candidates"] if r["status"] == "ok"]) >= 4
+
+
+def test_single_requested_family_runs_only_that_model(no_tree_packages) -> None:
+    report = fit_predict(_features(), model_family="ridge")
+    assert report["requested_model"]["ran"] is True
+    models = [r["model"] for r in report["candidates"]]
+    assert models == ["ridge"]
+    assert report["backend"] == "ridge_numpy"
+
+
+# ---------------------------------------------------------------------------
+# Ensemble
+# ---------------------------------------------------------------------------
+
+def test_ensemble_averages_the_top_k_members(no_tree_packages) -> None:
+    report = fit_predict(_features(), model_family="ensemble", ensemble_k=3)
+    ens = next(r for r in report["candidates"] if r["model"] == "ensemble_top_k")
+    assert report["selected_model"] == "ensemble_top_k"
+    assert ens["selected"] is True and ens["backend"] == "ensemble"
+    assert len(ens["members"]) == 3
+    ranked = sorted(
+        (r for r in report["candidates"] if r["status"] == "ok" and r["model"] != "ensemble_top_k"),
+        key=lambda r: r["rank"],
+    )
+    assert ens["members"] == [r["model"] for r in ranked[:3]]
+    assert all(r["in_ensemble"] for r in ranked[:3])
+    assert ens["train_logloss"] is None, "an ensemble has no per-fold train fit"
+
+
+def test_ensemble_predictions_cover_the_oos_rows_only(no_tree_packages) -> None:
+    report = fit_predict(_features(), model_family="ensemble", ensemble_k=2)
+    probs = np.array([p["prob_up"] for p in report["predictions"]])
+    assert probs.min() >= 0.0 and probs.max() <= 1.0
+    assert report["walk_forward"]["oos_rows"] == len(probs)
+    assert report["walk_forward"]["initial_train_rows"] + len(probs) == report["labelled_samples"]
+
+
+# ---------------------------------------------------------------------------
+# Tuning
+# ---------------------------------------------------------------------------
+
+def test_grid_tuning_reports_trials_and_uses_a_grid_value(no_tree_packages) -> None:
+    report = fit_predict(_features(), model_family="knn", tune=True, search_mode="grid")
+    row = report["candidates"][0]
+    assert row["model"] == "knn"
+    assert row["tuned"] is True
+    assert row["tuning_trials"] == 4
+    assert row["params"]["k"] in {5, 15, 30, 60}
+
+
+def test_random_tuning_samples_n_configurations(no_tree_packages) -> None:
+    report = fit_predict(_features(), model_family="ridge", tune=True, search_mode="random", n_samples=2)
+    row = report["candidates"][0]
+    assert row["tuning_trials"] == 2
+    assert row["params"]["alpha"] in {0.1, 1.0, 10.0, 100.0}
+    assert report["tuning"]["search_mode"] == "random"
+
+
+def test_trees_without_a_grid_are_reported_as_not_tuned(no_tree_packages) -> None:
+    report = fit_predict(_features(), model_family="auto", tune=True)
+    tuned = {r["model"]: r["tuned"] for r in report["candidates"] if r["status"] == "ok"}
+    assert tuned["logistic"] is True and tuned["knn"] is True
+    assert "random_forest" not in tuned
+
+
+def test_tuning_leaves_oos_rows_untouched(no_tree_packages) -> None:
+    """Tuning only sees the training block before the first OOS block: the OOS rows
+    reported by a tuned run are the same rows an untuned run reports."""
+    feats = _features()
+    tuned = fit_predict(feats, model_family="knn", tune=True)
+    plain = fit_predict(feats, model_family="knn", tune=False)
+    assert [p["time"] for p in tuned["predictions"]] == [p["time"] for p in plain["predictions"]]
+
+
+# ---------------------------------------------------------------------------
+# Noise warning
+# ---------------------------------------------------------------------------
+
+def _cand(family: str, rows: np.ndarray, rule: str) -> _Candidate:
+    c = _Candidate(family=family, status="ok")
+    if rule == "oos_logloss":
+        c.metrics = {"ll_rows": -rows}
+    else:
+        c.metrics = {"strat_rows": rows}
+    return c
+
+
+def test_noise_warning_when_best_is_within_one_standard_error() -> None:
+    """Identical per-row scores give a zero paired difference: within one SE, so flagged."""
+    rng = np.random.default_rng(1)
+    base = rng.normal(0.0, 1.0, 400)
+    best = _cand("ridge", base, "oos_sharpe")
+    other = _cand("knn", base.copy(), "oos_sharpe")
+    warning = _noise_warning([best, other], "oos_sharpe")
+    assert warning is not None
+    assert warning["within_one_standard_error"] == ["knn"]
+    assert warning["best"] == "ridge"
+
+
+def test_noise_warning_names_only_the_models_inside_one_se() -> None:
+    rng = np.random.default_rng(4)
+    base = rng.normal(0.0, 1.0, 400)
+    best = _cand("ridge", base, "oos_sharpe")
+    near = _cand("knn", base.copy(), "oos_sharpe")
+    far = _cand("lasso", base - 5.0, "oos_sharpe")
+    warning = _noise_warning([best, near, far], "oos_sharpe")
+    assert warning["within_one_standard_error"] == ["knn"]
+
+
+def test_no_noise_warning_when_best_is_clearly_better() -> None:
+    rng = np.random.default_rng(2)
+    best = _cand("ridge", rng.normal(1.0, 0.1, 400), "oos_sharpe")
+    other = _cand("knn", rng.normal(-1.0, 0.1, 400), "oos_sharpe")
+    assert _noise_warning([best, other], "oos_sharpe") is None
+
+
+def test_single_model_gets_no_noise_warning(no_tree_packages) -> None:
+    report = fit_predict(_features(), model_family="ridge")
+    assert report["noise_warning"] is None
+
+
+# ---------------------------------------------------------------------------
+# Latest prediction and signal
+# ---------------------------------------------------------------------------
+
+def test_latest_prediction_is_consistent_with_latest_probability(no_tree_packages) -> None:
+    report = fit_predict(_features(), model_family="auto")
+    p = report["latest_prob_up"]
+    assert 0.0 <= p <= 1.0
+    expected = "up" if p > 0.5 else ("down" if p < 0.5 else "flat")
+    assert report["latest_prediction"] == expected
+    assert report["signal"] == {"up": "long_bias", "down": "short_bias", "flat": "neutral"}[expected]
+
+
+def test_too_few_rows_is_an_error() -> None:
+    assert "error" in fit_predict(make_features(_walk(n=120), horizon=1))

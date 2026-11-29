@@ -5,7 +5,8 @@ Modes (param ``mode``):
   labels  fixed_horizon | triple_barrier | trend_scanning labels on a symbol's closes
   factor  evaluate a factor expression over a universe, latest cross-sectional scores
           (plus processors and, when a forward horizon is given, mean rank IC)
-  topk    TopK-Dropout rotation over a universe on an expression score
+  topk    TopK-Dropout rotation over a universe on an expression score; index=SPX/NDX/DJIA
+          rotates over the bundled keyless constituent list instead of the user universe
   cfa     trend (linear, quadratic), bootstrap interval, one-sample t-test, sample size
   book    walk a live Binance L2 ladder for a size (crypto only)
   avs     Avellaneda-Stoikov quotes from user inputs (pure model, no fetch)
@@ -28,6 +29,7 @@ import pandas as pd
 from showme.engine.core.base_data_source import DataKind, DataRequest
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import AssetClass, Instrument
+from showme.engine.functions.screen import icx as _icx
 from showme.engine.quantlab import cfa, factor_expr, labels, microstructure, topk
 
 MODES = ("labels", "factor", "topk", "cfa", "book", "avs")
@@ -92,6 +94,35 @@ def _symbols(params: dict[str, Any]) -> list[str]:
     if len(out) > MAX_UNIVERSE:
         raise ValueError(f"universe may hold at most {MAX_UNIVERSE} symbols")
     return out
+
+
+def _index_universe(raw: str, universe_size: int) -> tuple[list[str] | None, dict[str, Any]]:
+    """Members of an index for TopK, from ICX's bundled keyless constituent table.
+
+    The first ``universe_size`` members in the bundled list order are used. That order
+    is not market-cap ranked, and the payload's note says so. An index with no bundled
+    list returns None (a not_configured state), never an invented universe.
+    """
+    code = _icx._canonical_index(raw)
+    if code is None:
+        return None, {"reason": f"No bundled constituent list for index '{raw}'."}
+    try:
+        members = _icx._index_members(code)
+    except KeyError:
+        return None, {"reason": f"No bundled constituent list for index '{code}'."}
+    if not members:
+        return None, {"reason": f"The bundled constituent list for {code} is empty."}
+    symbols = list(dict.fromkeys(sym.strip().upper() for sym, _name in members))[:universe_size]
+    total = len(members)
+    return symbols, {
+        "index": code,
+        "members_total": total,
+        "source": "ICX bundled constituent table (keyless)",
+        "note": (
+            f"First {len(symbols)} of {total} {code} members in the bundled list order; "
+            "not ranked by market cap."
+        ),
+    }
 
 
 def _envelope(mode: str, status: str, **extra: Any) -> dict[str, Any]:
@@ -295,7 +326,29 @@ class QLABFunction(BaseFunction):
         return frames, missing, ["yfinance"] if frames else []
 
     async def _run_topk(self, params: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
-        symbols = _symbols(params)
+        index_code = str(params.get("index") or "").strip()
+        if index_code.lower() in ("", "none", "user"):
+            index_code = ""
+        index_meta: dict[str, Any] = {}
+        if index_code:
+            try:
+                universe_size = _int_param(params, "universe_size", 15, 5, 30)
+            except ValueError as exc:
+                return _envelope("topk", "invalid_input", reason=str(exc), equity=None), []
+            members, index_meta = _index_universe(index_code, universe_size)
+            if members is None:
+                return _envelope(
+                    "topk",
+                    "not_configured",
+                    index=index_code.upper(),
+                    universe_source="index",
+                    reason=index_meta["reason"],
+                    alternative="Enter symbols in Universe (up to 15) to run the rotation on your own list.",
+                    equity=None,
+                ), []
+            symbols = members
+        else:
+            symbols = _symbols(params)
         expr = str(params.get("expression") or "ts_mean(close, 20) / close")
         if len(symbols) < 2:
             return _envelope("topk", "needs_input", reason="Enter at least two symbols.", equity=None), []
@@ -326,6 +379,16 @@ class QLABFunction(BaseFunction):
             return _envelope("topk", "invalid_input", reason=str(exc), equity=None), sources
         result = topk.topk_dropout(scores, panel["close"], k=k, n_drop=n_drop, rebalance_every=every, cost_bps=cost)
         summary = topk.summarise_rotation(result)
+        universe_fields: dict[str, Any] = {"universe_source": "user"}
+        if index_meta:
+            universe_fields = {
+                "universe_source": f"index:{index_meta['index']}",
+                "index": index_meta["index"],
+                "index_members_total": index_meta["members_total"],
+                "index_members_used": len(symbols),
+                "index_source": index_meta["source"],
+                "universe_note": index_meta["note"],
+            }
         return _envelope(
             "topk",
             "ok" if result.dates else "empty",
@@ -338,6 +401,7 @@ class QLABFunction(BaseFunction):
             universe_size=len(frames),
             missing_symbols=missing,
             summary=summary,
+            **universe_fields,
             **result.as_dict(),
         ), sources
 

@@ -78,11 +78,13 @@ def test_requested_options_that_do_not_run_are_reported(numpy_backend) -> None:
         label_type="regression_return",
     )
 
-    assert out.data["backend"] == "lstsq_linear_probability"
+    # lightgbm is not installed here: the zoo selection ran instead and says so.
+    assert out.data["requested_model"]["ran"] is False
+    assert out.data["backend"] in {"logistic_numpy", "ridge_numpy", "lasso_numpy", "knn_numpy"}
     ignored = {row["option"]: row for row in out.data["ignored_options"]}
     assert set(ignored) == {"model_family", "feature_set", "label_type"}
     assert ignored["model_family"]["requested"] == "lightgbm"
-    assert ignored["model_family"]["used"] == "lstsq_linear_probability"
+    assert ignored["model_family"]["used"] == out.data["backend"]
     assert ignored["feature_set"]["used"] == "fixed built-in feature set"
 
 
@@ -92,4 +94,7 @@ def test_options_that_match_what_runs_are_not_listed_as_ignored(numpy_backend) -
     options = {row["option"] for row in out.data["ignored_options"]}
     assert "label_type" not in options
     assert "train_pct" not in options
-    assert "model_family" in options, "ridge is not run, so it must be reported"
+    # ridge is a zoo member that runs without any package, so nothing is reported as ignored.
+    assert "model_family" not in options
+    assert out.data["selected_model"] == "ridge"
+    assert out.data["backend"] == "ridge_numpy"
