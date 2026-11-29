@@ -30,6 +30,24 @@ _AWARENESS_CACHE: dict[tuple[int, str], tuple[float, Any, Any]] = {}
 _MOMENTUM_CACHE: dict[tuple[int, str], tuple[float, float]] = {}
 
 
+SENTIMENT_CACHE_MAX_ENTRIES = 256
+
+
+def _remember(store: dict[Any, Any], key: Any, value: Any) -> None:
+    """Store ``value`` (whose first element is its monotonic stamp), bounding the store.
+
+    Expired entries go first, then the oldest, so a long-running process that sees many
+    symbols keeps the cache at most ``SENTIMENT_CACHE_MAX_ENTRIES`` long.
+    """
+    if key not in store and len(store) >= SENTIMENT_CACHE_MAX_ENTRIES:
+        now = time.monotonic()
+        for stale in [k for k, v in store.items() if now - v[0] > SENTIMENT_CACHE_TTL_S]:
+            store.pop(stale, None)
+        while len(store) >= SENTIMENT_CACHE_MAX_ENTRIES:
+            store.pop(next(iter(store)), None)
+    store[key] = value
+
+
 def _fresh(store: dict[Any, Any], key: Any) -> Any:
     """The cached value under ``key`` when it is younger than the TTL, else None."""
     hit = store.get(key)
@@ -246,7 +264,7 @@ class RVFunction(BaseFunction):
                 ), timeout=SENTIMENT_TIMEOUT_S)
                 # Only a fully successful read is cached; a failure is retried on the next run.
                 if not isinstance(entity, Exception) and not isinstance(social, Exception):
-                    _AWARENESS_CACHE[cache_key] = (time.monotonic(), entity, social)
+                    _remember(_AWARENESS_CACHE, cache_key, (time.monotonic(), entity, social))
             if isinstance(entity, Exception):
                 notes.append(f"Awareness headlines unavailable: {entity}")
             else:
@@ -291,7 +309,7 @@ class RVFunction(BaseFunction):
                 closes = [c for c in closes if c is not None]
                 if len(closes) > MOMENTUM_LOOKBACK_BARS and closes[-1 - MOMENTUM_LOOKBACK_BARS] > 0:
                     return_21d_pct = (closes[-1] / closes[-1 - MOMENTUM_LOOKBACK_BARS] - 1.0) * 100.0
-                    _MOMENTUM_CACHE[momentum_key] = (time.monotonic(), return_21d_pct)
+                    _remember(_MOMENTUM_CACHE, momentum_key, (time.monotonic(), return_21d_pct))
                 else:
                     notes.append("Fewer than 22 daily closes returned; momentum left out")
             except Exception as exc:
@@ -429,6 +447,21 @@ def _quote_price(raw: dict[str, Any]) -> float | None:
     return None
 
 
+def _quote_currency(raw: Any) -> str | None:
+    """The provider's quote currency code, normalised without changing its meaning.
+
+    An all-caps or all-lower code is upper-cased ("try" -> "TRY"). A mixed-case code is
+    kept as the provider wrote it: yfinance reports London prices in pence as "GBp", and
+    upper-casing that to "GBP" would present a price 100 times too large as pounds.
+    """
+    if not isinstance(raw, str):
+        return None
+    code = raw.strip()
+    if not code:
+        return None
+    return code.upper() if (code.isupper() or code.islower()) else code
+
+
 def _implied_price_block(
     target: dict[str, Any],
     peer_median: dict[str, float],
@@ -447,7 +480,7 @@ def _implied_price_block(
     chose not to see it, which is not a failure to compute it.
     """
     price = finite(target.get("price"))
-    currency = target.get("currency") if isinstance(target.get("currency"), str) else None
+    currency = _quote_currency(target.get("currency"))
     items: list[dict[str, Any]] = []
     skipped: list[dict[str, str]] = []
     for key, label in _IMPLIED_MULTIPLES:
@@ -495,7 +528,7 @@ def _implied_price_block(
     return {
         "price": price,
         # The quote currency of the target price; the pane must not assume USD.
-        "currency": currency.upper() if currency else None,
+        "currency": currency,
         "items": items,
         "skipped": skipped,
         "average": average,

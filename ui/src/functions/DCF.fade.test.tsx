@@ -89,7 +89,8 @@ describe("DCF reverse DCF tiles", () => {
     };
     render(<DCFPane code="DCF" symbol="AAPL" />);
     expect(screen.getByText("12.34%")).toBeTruthy();
-    expect(screen.getByText("STAGE-1 GROWTH AT $100.00")).toBeTruthy();
+    // No currency sign: the quote currency is the provider's, not always USD.
+    expect(screen.getByText("STAGE-1 GROWTH AT MARK 100.00")).toBeTruthy();
     expect(screen.getByText("40.00%")).toBeTruthy();
   });
 

@@ -61,3 +61,17 @@ def test_block_currency_is_null_when_the_provider_gave_none() -> None:
     target = {k: v for k, v in TARGET.items() if k != "currency"}
     block = _implied_price_block(target, PEER, ["MSFT"])
     assert block["currency"] is None
+
+
+def test_pence_quote_code_keeps_its_case_so_prices_are_not_read_as_pounds() -> None:
+    # yfinance reports London prices in pence as "GBp"; upper-casing it to "GBP" would
+    # label a price 100 times too large as pounds (review fix).
+    from showme.engine.functions.equity.rv import _quote_currency
+
+    assert _quote_currency("GBp") == "GBp"
+    assert _quote_currency("try") == "TRY"
+    assert _quote_currency("USD") == "USD"
+    assert _quote_currency("  ") is None
+    assert _quote_currency(None) is None
+    block = _implied_price_block({**TARGET, "currency": "GBp"}, PEER, ["MSFT"])
+    assert block["currency"] == "GBp"

@@ -175,7 +175,7 @@ export function DCFPane({ code, symbol }: FunctionPaneProps) {
   const reverseCaption = (() => {
     if (reverse?.status === "ok") {
       return reverse.market_price != null
-        ? `STAGE-1 GROWTH AT $${reverse.market_price.toFixed(2)}`
+        ? `STAGE-1 GROWTH AT MARK ${reverse.market_price.toFixed(2)}`
         : "STAGE-1 GROWTH";
     }
     if (reverse?.status === "outside_bounds") return "PRICE OUTSIDE -20% TO 60% GROWTH";

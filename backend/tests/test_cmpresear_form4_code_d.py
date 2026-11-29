@@ -7,6 +7,7 @@ open-market sales (code S) form the denominator. Fixtures only, no network.
 from __future__ import annotations
 
 from showme.engine.core.base_function import FunctionRegistry
+from showme.engine.functions.equity import form4 as _form4_module  # noqa: F401  (registers FORM4)
 from showme.engine.functions.equity.form4_xml import parse_form4_xml, plan_sales_summary
 
 

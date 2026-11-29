@@ -122,3 +122,21 @@ def test_a_new_provider_instance_never_sees_another_instances_cache(monkeypatch)
     other = _Awareness()
     _run(_Yf(), other, monkeypatch)
     assert other.calls > 0
+
+
+def test_cache_store_is_bounded_and_drops_expired_entries_first() -> None:
+    # Review fix: the cache must not grow without limit in a long-running process.
+    import time as _time
+
+    store: dict = {}
+    now = _time.monotonic()
+    stale = now - rv_mod.SENTIMENT_CACHE_TTL_S - 10.0
+    for i in range(rv_mod.SENTIMENT_CACHE_MAX_ENTRIES):
+        store[("stale", i)] = (stale, None)
+    rv_mod._remember(store, ("fresh", 0), (now, 1.0))
+    assert len(store) == 1
+    assert store[("fresh", 0)][1] == 1.0
+
+    for i in range(rv_mod.SENTIMENT_CACHE_MAX_ENTRIES + 50):
+        rv_mod._remember(store, ("fresh", i + 1), (now, float(i)))
+    assert len(store) <= rv_mod.SENTIMENT_CACHE_MAX_ENTRIES
