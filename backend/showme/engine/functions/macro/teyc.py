@@ -148,6 +148,13 @@ class TEYCFunction(BaseFunction):
     )
 
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
+        adapter = _adapter()
+        try:
+            return await self._run(adapter, params)
+        finally:
+            await adapter.aclose()
+
+    async def _run(self, adapter: TradingEconomicsAdapter, params: dict[str, Any]) -> FunctionResult:
         dataset = str(params.get("dataset") or "country").strip().lower()
         if dataset not in DATASETS:
             return self._result(
@@ -161,7 +168,6 @@ class TEYCFunction(BaseFunction):
                 next_action="Choose a country for the yield curve.",
                 dataset=dataset, country=None, indicators=[], rows=[], curve=[],
             )
-        adapter = _adapter()
         if not adapter.has_key():
             return self._result(
                 status="not_configured",

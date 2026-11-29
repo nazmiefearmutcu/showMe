@@ -295,7 +295,7 @@ export function BTMMPane({ code }: FunctionPaneProps) {
     params: { country, region, limit: 80 },
   });
   // Offline: the last good payload stays on screen, labelled, until a live answer arrives.
-  const good = useLastGood<BTMMPayload>(state, data?.data, data?.fetched_at);
+  const good = useLastGood<BTMMPayload>(state, data?.data, data?.fetched_at, JSON.stringify({ country, region }));
   const payload = useMemo(() => normalizePayload(good.shown), [good.shown]);
   const rawRows = payload.rows;
   const [search, setSearch] = useState("");

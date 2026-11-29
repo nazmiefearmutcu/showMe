@@ -179,7 +179,7 @@ export function ECOPane({ code }: FunctionPaneProps) {
 
   const { state, data, error, refetch } = useFunction<EcoPayload>({ code, params });
   // Offline: the last good calendar stays on screen, labelled, until a live answer arrives.
-  const good = useLastGood<EcoPayload>(state, data?.data, data?.fetched_at);
+  const good = useLastGood<EcoPayload>(state, data?.data, data?.fetched_at, JSON.stringify(params));
   const payload: EcoPayload = good.shown ?? {};
   const status = payload.status ?? "—";
   const unavailable = status === "provider_unavailable";

@@ -205,3 +205,20 @@ def test_tenor_parser_reads_years_and_months_and_refuses_unknown_names():
 def test_indicator_parser_defaults_and_trims():
     assert teyc._parse_indicators(None) == list(teyc.DEFAULT_INDICATORS)
     assert teyc._parse_indicators(" GDP Growth , , inflation  rate ") == ["gdp growth", "inflation rate"]
+
+
+def test_adapter_http_client_is_closed_after_each_call(monkeypatch):
+    """Each execute opens one adapter; its HTTP client must be closed, not leaked."""
+    closed: list[bool] = []
+    adapter = _keyed_adapter(lambda request: _json(BONDS))
+    real_aclose = adapter.aclose
+
+    async def _spy_aclose():
+        closed.append(True)
+        await real_aclose()
+
+    adapter.aclose = _spy_aclose  # type: ignore[method-assign]
+    result = _run({"dataset": "yield_curve", "country": "united states"}, monkeypatch, adapter)
+    assert result.data["status"] == "ok"
+    assert closed == [True]
+    assert adapter._client is None

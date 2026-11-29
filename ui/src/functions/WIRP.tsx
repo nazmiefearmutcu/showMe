@@ -202,7 +202,7 @@ export function WIRPPane({ code }: FunctionPaneProps) {
   }, [tick]);
 
   // Offline: the last good payload stays on screen, labelled, until a live answer arrives.
-  const good = useLastGood<unknown>(state, data?.data, data?.fetched_at);
+  const good = useLastGood<unknown>(state, data?.data, data?.fetched_at, JSON.stringify({ bank }));
   const payload = useMemo<WIRPPayload>(
     () =>
       good.shown && typeof good.shown === "object" && !Array.isArray(good.shown)

@@ -179,22 +179,28 @@ const provenanceStyle: CSSProperties = { fontSize: 12, fontVariantNumeric: "tabu
 /**
  * Keep the last successful payload so an outage shows the last good copy, labelled,
  * instead of an empty pane. Returns what to draw and whether it is the stored copy.
+ *
+ * `scope` names the request the payload answered (for example the JSON of the
+ * pane's selectors). A stored copy is only offered back for the same scope, so a
+ * failed request for another country, bank, date or dataset never shows the
+ * previous selection's numbers under the new controls.
  */
 export function useLastGood<T>(
   state: "idle" | "loading" | "ok" | "error" | "refreshing",
   payload: T | undefined,
   fetchedAt: string | null | undefined,
+  scope = "",
 ): { shown: T | undefined; usingStoredCopy: boolean; storedAt: string | null } {
-  const stored = useRef<{ payload: T; fetchedAt: string | null } | null>(null);
+  const stored = useRef<{ payload: T; fetchedAt: string | null; scope: string } | null>(null);
   useEffect(() => {
     if ((state === "ok" || state === "refreshing") && payload !== undefined) {
-      stored.current = { payload, fetchedAt: fetchedAt ?? null };
+      stored.current = { payload, fetchedAt: fetchedAt ?? null, scope };
     }
-  }, [state, payload, fetchedAt]);
+  }, [state, payload, fetchedAt, scope]);
   if ((state === "ok" || state === "refreshing") && payload !== undefined) {
     return { shown: payload, usingStoredCopy: false, storedAt: fetchedAt ?? null };
   }
-  if (state === "error" && stored.current) {
+  if (state === "error" && stored.current && stored.current.scope === scope) {
     return {
       shown: stored.current.payload,
       usingStoredCopy: true,

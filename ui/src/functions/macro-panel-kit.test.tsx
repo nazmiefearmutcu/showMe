@@ -148,6 +148,37 @@ describe("offline last-good copy", () => {
     expect(result.current.storedAt).toBe("2026-11-29T09:00:00Z");
   });
 
+  it("never shows another selection's stored copy when the new selection fails", () => {
+    type Props = {
+      state: "ok" | "error" | "loading";
+      payload?: { country: string };
+      fetchedAt: string | null;
+      scope: string;
+    };
+    const { result, rerender } = renderHook(
+      ({ state, payload, fetchedAt, scope }: Props) =>
+        useLastGood(state, payload, fetchedAt, scope),
+      {
+        initialProps: {
+          state: "ok",
+          payload: { country: "United States" },
+          fetchedAt: "2026-11-29T09:00:00Z",
+          scope: JSON.stringify({ country: "US" }),
+        } as Props,
+      },
+    );
+    // Selector changes to Japan: the hook clears data and reports loading, then the call fails.
+    rerender({ state: "loading", payload: undefined, fetchedAt: null, scope: JSON.stringify({ country: "JP" }) });
+    rerender({ state: "error", payload: undefined, fetchedAt: null, scope: JSON.stringify({ country: "JP" }) });
+    expect(result.current.usingStoredCopy).toBe(false);
+    expect(result.current.shown).toBeUndefined();
+    // The same selection failing again still gets its own stored copy back.
+    rerender({ state: "ok", payload: { country: "Japan" }, fetchedAt: "2026-11-29T10:00:00Z", scope: JSON.stringify({ country: "JP" }) });
+    rerender({ state: "error", payload: undefined, fetchedAt: null, scope: JSON.stringify({ country: "JP" }) });
+    expect(result.current.usingStoredCopy).toBe(true);
+    expect(result.current.shown).toEqual({ country: "Japan" });
+  });
+
   it("never shows a stored copy when nothing was ever loaded", () => {
     const { result } = renderHook(() =>
       useLastGood<{ n: number }>("error", undefined, null),

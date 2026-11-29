@@ -111,7 +111,12 @@ export function TAUCPane({ code }: FunctionPaneProps) {
     params: { action, horizon_days: horizon },
   });
   // Offline: keep the last good payload on screen, labelled, until a live answer arrives.
-  const good = useLastGood<TAUCData>(state, data?.data, data?.fetched_at);
+  const good = useLastGood<TAUCData>(
+    state,
+    data?.data,
+    data?.fetched_at,
+    JSON.stringify({ action, horizon_days: horizon }),
+  );
   const payload = good.shown;
   const status = payload?.status ?? "—";
   const sourceMode = payload?.summary?.source_mode ?? "";

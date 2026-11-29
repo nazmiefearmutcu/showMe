@@ -31,6 +31,12 @@ class TradingEconomicsAdapter(LiveVaultKey, BaseDataSource):
             self._client = httpx.AsyncClient(base_url=self.base_url, timeout=self.timeout_seconds)
         return self._client
 
+    async def aclose(self) -> None:
+        """Close the HTTP client opened by this adapter instance (safe to call twice)."""
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
+
     async def calendar(self, country: str | None = None,
                        importance: int | None = None,
                        start: str | None = None, end: str | None = None) -> list[dict[str, Any]]:
