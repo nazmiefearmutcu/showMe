@@ -104,6 +104,23 @@ def test_all_credentials_present_still_lists_no_orders_honestly():
     assert "does not sign" in state["reason"]
 
 
+def test_reason_never_promises_a_connection_from_credentials_alone():
+    # Setting the three credentials does not connect showMe: order listing is
+    # not implemented, so the copy must not tell users that it will connect.
+    not_connected = account_state({}).get("reason", "")
+    assert "to connect" not in not_connected.lower()
+    all_set = account_state(
+        {
+            "POLYMARKET_API_KEY": SECRET_KEY,
+            "POLYMARKET_API_SECRET": SECRET_SECRET,
+            "POLYMARKET_API_PASSPHRASE": SECRET_PASS,
+        }
+    )
+    assert all_set["connected"] is False
+    assert "does not sign" in all_set["reason"]
+    assert "to connect" not in all_set["reason"].lower()
+
+
 def test_open_orders_is_a_gap_never_an_empty_list():
     state = account_state({})
     assert state["open_orders"] is None

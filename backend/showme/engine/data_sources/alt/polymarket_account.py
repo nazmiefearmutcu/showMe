@@ -32,8 +32,8 @@ CREDENTIAL_ENV_VARS: tuple[str, ...] = (
 SOURCE = "polymarket_clob_user_orders"
 NOT_CONNECTED_REASON = (
     "Open orders need a signed Polymarket account (CLOB user endpoint with L2 API "
-    "credentials). Set POLYMARKET_API_KEY, POLYMARKET_API_SECRET and "
-    "POLYMARKET_API_PASSPHRASE to connect. No orders are listed or changed until then."
+    "credentials). Missing credentials are listed below. Even with all three set, "
+    "showMe cannot list or change orders yet, so no orders are shown."
 )
 SIGNED_UNAVAILABLE_REASON = (
     "Polymarket API credentials are set, but showMe does not sign CLOB user-order "
