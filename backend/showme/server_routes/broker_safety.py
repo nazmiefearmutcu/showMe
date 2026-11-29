@@ -10,7 +10,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, FastAPI, HTTPException
+from fastapi import APIRouter, FastAPI, HTTPException, Query
 from pydantic import ValidationError
 
 from showme.brokers.base import BrokerError
@@ -18,7 +18,7 @@ from showme.brokers.paper import PaperBroker
 from showme.trading_safety import events, queue as approval_queue
 from showme.trading_safety.gate import RiskRejected
 from showme.trading_safety.guard import fetch_reference_price, guarded_submit
-from showme.trading_safety.killswitch import run_kill_switch
+from showme.trading_safety.killswitch import preview_kill_switch, run_kill_switch
 from showme.trading_safety.latency import TRACKER
 from showme.trading_safety.limits import RiskLimits, load_limits, save_limits
 from showme.trading_safety.store import SafetyStoreCorrupt
@@ -165,6 +165,25 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         events.record_event("rejected", queue_id=item_id, reason=reason)
         return {"item": item}
+
+    @router.get("/api/trading/kill-switch/preview")
+    async def kill_switch_preview(accounts: list[str] = Query(default=[])) -> dict[str, Any]:
+        """What the kill switch would do now: positions to close, bots to stop, queued orders.
+
+        Read-only. The pane shows these counts before the typed KILL word is accepted.
+        """
+        from showme.brokers import get_broker
+        names = [str(a).strip() for a in accounts if str(a).strip()]
+        if not names:
+            raise HTTPException(status_code=400, detail="select at least one account")
+        if len(names) > 50:
+            raise HTTPException(status_code=400, detail="too many accounts in one preview request")
+        for name in names:
+            try:
+                get_broker(name)
+            except KeyError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return await preview_kill_switch(accounts=names, get_broker=get_broker)
 
     @router.post("/api/trading/kill-switch")
     async def kill_switch(body: dict[str, Any]) -> dict[str, Any]:

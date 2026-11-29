@@ -491,14 +491,19 @@ class BotRunner:
         async with self._get_lock(bot_id):
             rec = store.get(bot_id)
             if not rec.enabled:
-                rec = rec.model_copy(update={"enabled": True})
+                rec = rec.model_copy(update={"enabled": True, "halt_reason": None})
                 rec = store.save(rec)
         if not self.is_running(bot_id):
             self._spawn(bot_id, store)
         return rec
 
-    async def disable(self, bot_id: str, store: BotStore) -> BotRecord:
+    async def disable(
+        self, bot_id: str, store: BotStore, halt_reason: str | None = None
+    ) -> BotRecord:
         """Disable a bot and cancel its loop.
+
+        ``halt_reason`` (kill switch or operator) is stored on the bot even when it
+        is already disabled, so the record always says why it is stopped.
 
         H-RT-2 fix: cancel the asyncio task BEFORE acquiring the per-bot
         lock so a tick that's mid-flight (and holding the lock) doesn't
@@ -518,9 +523,13 @@ class BotRunner:
             except UnknownBot:
                 # Bot was deleted concurrently — nothing to disable.
                 raise
+            updates: dict[str, Any] = {}
             if rec.enabled:
-                rec = rec.model_copy(update={"enabled": False})
-                rec = store.save(rec)
+                updates["enabled"] = False
+            if halt_reason is not None:
+                updates["halt_reason"] = halt_reason.strip()[:200] or None
+            if updates:
+                rec = store.save(rec.model_copy(update=updates))
         return rec
 
     async def aclose(self) -> None:

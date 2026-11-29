@@ -86,6 +86,31 @@ def walk_book(levels_asks: Sequence[Level], levels_bids: Sequence[Level], side: 
     }
 
 
+def size_curve(levels_asks: Sequence[Level], levels_bids: Sequence[Level], side: str) -> list[dict]:
+    """Size-to-depth curve: for each ladder level k, the walk for the cumulative size
+    of levels 1..k. Uses walk_book itself, so the numbers match a walk of that size.
+
+    Returns one row per displayed level: level, price (level price), cum_size,
+    avg_fill and slippage_bps against the touch. Empty when the side has no depth.
+    """
+    if side not in ("buy", "sell"):
+        raise BookError("side must be 'buy' or 'sell'")
+    ladder = _clean_levels(levels_asks if side == "buy" else levels_bids, side)
+    out: list[dict] = []
+    cum = 0.0
+    for k, (price, avail) in enumerate(ladder, start=1):
+        cum += avail
+        walk = walk_book(ladder[:k], [], side, cum) if side == "buy" else walk_book([], ladder[:k], side, cum)
+        out.append({
+            "level": k,
+            "price": price,
+            "cum_size": cum,
+            "avg_fill": walk["avg_fill"],
+            "slippage_bps": walk["slippage_bps"],
+        })
+    return out
+
+
 def avellaneda_stoikov(
     mid: float,
     inventory: float,

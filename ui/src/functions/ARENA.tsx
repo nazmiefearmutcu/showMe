@@ -23,7 +23,8 @@ import {
   Pill,
   Tabs,
 } from "@/design-system";
-import type { DataGridColumn } from "@/design-system";
+import { Sparkline, type DataGridColumn } from "@/design-system";
+import { formatMissing } from "@/lib/format";
 import { Segmented, TimeSeriesChart, downloadCsv } from "@/viz";
 import { runFunction } from "@/lib/functions";
 import { useFunction } from "@/lib/useFunction";
@@ -53,6 +54,7 @@ import {
   type ArenaAgentConfig,
   type ArenaConfig,
   type ArenaDecision,
+  type ArenaEquitySeries,
   type ArenaLeaderRow,
   type ArenaPayload,
   type ArenaProvider,
@@ -90,7 +92,43 @@ function signedTone(value: number | null | undefined): CSSProperties {
   return { color: value > 0 ? "var(--positive)" : "var(--negative)" };
 }
 
-function leaderColumns(): DataGridColumn<ArenaLeaderRow>[] {
+/** Finite equity values of one agent, in round order. Gaps are skipped, never zero. */
+function trendValues(series: ArenaEquitySeries | undefined): number[] {
+  if (!series) return [];
+  const values: number[] = [];
+  for (const p of series.points) {
+    if (typeof p.v === "number" && Number.isFinite(p.v)) values.push(p.v);
+  }
+  return values;
+}
+
+function TrendCell({ agent, values }: { agent: string; values: number[] }) {
+  if (values.length < 2) {
+    return (
+      <span
+        style={{ color: "var(--text-mute)", fontVariantNumeric: "tabular-nums" }}
+        title="Fewer than two rounds of equity: no trend yet"
+        aria-label={`${agent} trend: not enough rounds`}
+      >
+        {formatMissing}
+      </span>
+    );
+  }
+  const first = values[0];
+  const last = values[values.length - 1];
+  const tone = last > first ? "positive" : last < first ? "negative" : "neutral";
+  return (
+    <Sparkline
+      values={values}
+      width={96}
+      height={24}
+      tone={tone}
+      ariaLabel={`${agent} equity over ${values.length} rounds`}
+    />
+  );
+}
+
+function leaderColumns(seriesByAgent: ReadonlyMap<string, ArenaEquitySeries>): DataGridColumn<ArenaLeaderRow>[] {
   return [
     {
       key: "agent",
@@ -109,6 +147,17 @@ function leaderColumns(): DataGridColumn<ArenaLeaderRow>[] {
             </Pill>
           </span>
         </span>
+      ),
+    },
+    {
+      key: "trend",
+      header: (
+        <Metric label="Trend" title={ARENA_DEFINITIONS.trend}>
+          Trend
+        </Metric>
+      ),
+      render: (r) => (
+        <TrendCell agent={r.agent} values={trendValues(seriesByAgent.get(r.agent))} />
       ),
     },
     {
@@ -652,7 +701,12 @@ export function ARENAPane({ code }: FunctionPaneProps) {
     }
   };
 
-  const leaderColumnsMemo = useMemo(leaderColumns, []);
+  const equityByAgent = useMemo(() => {
+    const map = new Map<string, ArenaEquitySeries>();
+    for (const s of payload?.equity ?? []) map.set(s.agent, s);
+    return map;
+  }, [payload?.equity]);
+  const leaderColumnsMemo = useMemo(() => leaderColumns(equityByAgent), [equityByAgent]);
   const decisionCols = useMemo(decisionColumns, []);
   const tradeCols = useMemo(tradeColumns, []);
   const series = useMemo(() => equitySeriesToTs(payload?.equity ?? []), [payload?.equity]);

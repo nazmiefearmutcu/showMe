@@ -45,6 +45,7 @@ import type { FunctionPaneProps } from "./registry-types";
 import { MicroImbalancePanel } from "./MICRO-imbalance";
 import { MicroDepthFooter, MicroL1Card } from "./MICRO-l1";
 import { MicroTapePanel } from "./MICRO-tape";
+import { MicroSlippageWalk, type MicroWalk, type WalkSide } from "./MICRO-walk";
 import {
   IMB_DEFAULT_THRESHOLD,
   IMB_THRESHOLDS,
@@ -100,6 +101,8 @@ interface MicroPayload {
   kyle_lambda_r2?: number | null;
   kyle_lambda_points?: number | null;
   methodology?: string;
+  /** Pre-trade slippage walk; present only when walk_size was requested (crypto). */
+  walk?: MicroWalk | null;
   /** Quote provider behind an L1 (top-of-book only) payload. */
   quote_source?: string | null;
   /** When showMe retrieved the L1 quote (not the provider's quote time). */
@@ -114,6 +117,7 @@ interface LadderLevel {
 
 // Mirrors backend `_normalize_depth_limit` allowed set (Binance depth limits).
 const NO_SAMPLES: ImbalanceSample[] = [];
+const WALK_SIDES = ["buy", "sell"] as const;
 
 const DEPTHS = [
   { id: "10", label: "10" },
@@ -129,7 +133,7 @@ const REFRESH_MS = 5_000;
 
 // Views share one book poll: ladder (default), depth curves, time & sales
 // tape (its own 2 s trades poll), and the imbalance history + signal log.
-const VIEW_IDS = ["ladder", "depth", "tape", "imbalance"] as const;
+const VIEW_IDS = ["ladder", "depth", "walk", "tape", "imbalance"] as const;
 type MicroView = (typeof VIEW_IDS)[number];
 const VIEW_OPTIONS: { id: MicroView; label: string; title: string }[] = [
   { id: "ladder", label: "Ladder", title: "Cumulative bid and ask ladder with imbalance gauge" },
@@ -137,6 +141,11 @@ const VIEW_OPTIONS: { id: MicroView; label: string; title: string }[] = [
     id: "depth",
     label: "Depth",
     title: "Cumulative bid and ask curves on a price axis, with mid and spread",
+  },
+  {
+    id: "walk",
+    label: "Slippage",
+    title: "Pre-trade slippage: walk the crypto book for an order size (Binance L2 snapshot)",
   },
   { id: "tape", label: "Tape", title: "Time and sales: recent Binance spot prints" },
   {
@@ -168,6 +177,24 @@ export function MICROPane({ code, symbol }: FunctionPaneProps) {
     { symbol: "", samples: [] },
   );
   const tick = useVisibilityTick(REFRESH_MS);
+  // Slippage walk: the size is debounced so typing does not re-key the book request on every
+  // keystroke. The walk rides on the book request only while the Slippage view is open.
+  const WALK_DEBOUNCE_MS = 400;
+  const [walkSide, setWalkSide] = usePersistentOption<WalkSide>(
+    "showme.micro-walk-side",
+    WALK_SIDES,
+    "buy",
+  );
+  const [walkSizeText, setWalkSizeText] = useState("");
+  const [walkApplied, setWalkApplied] = useState("");
+  useEffect(() => {
+    const t = window.setTimeout(() => setWalkApplied(walkSizeText), WALK_DEBOUNCE_MS);
+    return () => window.clearTimeout(t);
+  }, [walkSizeText]);
+  const walkRequest =
+    view === "walk" && walkApplied.trim() !== ""
+      ? { walk_size: walkApplied.trim(), walk_side: walkSide }
+      : {};
 
   // UA-HIGH-16 pattern: `tick` must NOT sit inside `params` — useFunction keys
   // its cache on the serialized params, so a tick in params clears the payload
@@ -176,7 +203,7 @@ export function MICROPane({ code, symbol }: FunctionPaneProps) {
   const { state, data, error, refetch } = useFunction<unknown>({
     code,
     symbol,
-    params: { depth_levels: Number(depthOpt) },
+    params: { depth_levels: Number(depthOpt), ...walkRequest },
   });
   useEffect(() => {
     if (tick === 0) return; // initial mount handled by useFunction's own load
@@ -378,6 +405,12 @@ export function MICROPane({ code, symbol }: FunctionPaneProps) {
                 <MethodologyBox text={payload.methodology} />
               ) : null}
             </div>
+          ) : view === "walk" && !isLive ? (
+            <Empty
+              title="Slippage walk is crypto only"
+              body="The walk fills a Binance L2 snapshot. Equities have no free L2 feed in showMe, so no fill is estimated."
+              icon="∅"
+            />
           ) : isL1 ? (
             <MicroL1Card
               symbol={sym}
@@ -522,6 +555,18 @@ export function MICROPane({ code, symbol }: FunctionPaneProps) {
                   bestAsk={bestAsk}
                   bidQty={totalBid > 0 ? totalBid : null}
                   askQty={totalAsk > 0 ? totalAsk : null}
+                />
+              ) : null}
+
+              {view === "walk" ? (
+                <MicroSlippageWalk
+                  walk={payload.walk ?? null}
+                  sizeText={walkSizeText}
+                  onSizeChange={setWalkSizeText}
+                  side={walkSide}
+                  onSideChange={setWalkSide}
+                  symbol={sym}
+                  asOf={sampleAsOf}
                 />
               ) : null}
 

@@ -91,6 +91,21 @@ def analyze_order(order: dict[str, Any]) -> dict[str, Any]:
         "arrival_price": arrival, "avg_fill": avg_fill,
         "vwap": vwap, "close": close, "benchmark": benchmark,
     }
+    # Touch-basis slippage: the same formula as microstructure.walk_book, fill against the
+    # book touch on the consumed side (best ask for a buy, best bid for a sell), positive =
+    # worse. The touch is read from the order metadata; when it was not recorded the field
+    # is null, never inferred from the arrival price.
+    out["touch_price"] = None
+    out["touch_slippage_bps"] = None
+    touch_raw = _safe(md, "touch_price")
+    if avg_fill is not None and touch_raw is not None:
+        try:
+            touch = float(touch_raw)
+        except (TypeError, ValueError):
+            touch = 0.0
+        if math.isfinite(touch) and touch > 0:
+            out["touch_price"] = touch
+            out["touch_slippage_bps"] = sign * (avg_fill - touch) / touch * 1e4
     if avg_fill is None or arrival is None:
         out["warning"] = "missing prices"
         return out
@@ -126,6 +141,7 @@ def analyze_orders(
     equations = {
         "implementation_shortfall_per_share": "side_sign * (avg_fill - arrival_price)",
         "implementation_shortfall_bps": "implementation_shortfall_per_share / arrival_price * 10000",
+        "touch_slippage_bps": "side_sign * (avg_fill - touch_price) / touch_price * 10000 (same as MICRO walk; null when touch_price was not recorded)",
         "opportunity_cost_notional": "side_sign * (close - arrival_price) * unfilled_qty",
     }
     if not rows:
@@ -179,6 +195,8 @@ def analyze_orders(
     # uses the sample formula (1 / (n - 1)), matching the n > 1 guard.
     import statistics as _stats
     mean_bps = sum(is_bps) / n
+    # Touch-basis slippage only over fills that recorded their touch; the count says how many.
+    touch_bps = [a["touch_slippage_bps"] for a in filled if a.get("touch_slippage_bps") is not None]
     return {
         "status": "ok",
         "orders": analyses, "n": n,
@@ -191,6 +209,8 @@ def analyze_orders(
             "stdev_is_bps": _stats.stdev(is_bps) if n > 1 else 0,
             "total_is_notional": sum(is_notional),
             "mean_is_per_share": sum(is_per_share) / n,
+            "touch_n": len(touch_bps),
+            "mean_touch_slippage_bps": (sum(touch_bps) / len(touch_bps)) if touch_bps else None,
             "by_symbol": list(by_symbol.values()),
         },
     }

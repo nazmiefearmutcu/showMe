@@ -156,6 +156,8 @@ export const ARENA_DEFINITIONS: Record<string, string> = {
   unrealised: "Mark-to-market profit on open positions against their average entry price.",
   fees: "Sum of fees charged on paper fills.",
   tokens: "Input plus output tokens reported by the model provider.",
+  trend:
+    "Paper equity per completed round for this agent, drawn from its own curve. A dash means fewer than two rounds; missing rounds are skipped, not drawn as zero.",
 };
 
 export const ARENA_SHARPE_MIN_RETURNS = 10;

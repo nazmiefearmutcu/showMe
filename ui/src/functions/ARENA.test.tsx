@@ -354,3 +354,66 @@ describe("ARENA pane", () => {
     expect(screen.queryByText(/Not traded/)).toBeNull();
   });
 });
+
+describe("ARENA leaderboard trend column", () => {
+  it("draws a per-agent equity sparkline from that agent's own rounds", () => {
+    setFn(
+      "ok",
+      payload({
+        equity: [
+          {
+            agent: "Alpha",
+            points: [
+              { t: 1, v: 10000 },
+              { t: 2, v: 10100 },
+              { t: 3, v: 10050 },
+            ],
+          },
+        ],
+      }),
+    );
+    render(<ARENAPane code="ARENA" />);
+    const grid = screen.getByRole("table", { name: "Alpha Arena leaderboard" });
+    expect(screen.getByText("Trend").getAttribute("title")).toContain("fewer than two rounds");
+    const alphaRow = within(grid).getByText("Alpha").closest("tr") as HTMLElement;
+    expect(within(alphaRow).getByRole("img", { name: "Alpha equity over 3 rounds" })).toBeTruthy();
+  });
+
+  it("renders a dash, not a flat line or zero, when an agent has no equity series", () => {
+    setFn("ok", payload({ equity: [] }));
+    render(<ARENAPane code="ARENA" />);
+    const grid = screen.getByRole("table", { name: "Alpha Arena leaderboard" });
+    const alphaRow = within(grid).getByText("Alpha").closest("tr") as HTMLElement;
+    expect(within(alphaRow).queryByRole("img", { name: /equity over/ })).toBeNull();
+    expect(within(alphaRow).getByLabelText("Alpha trend: not enough rounds").textContent).toBe("—");
+  });
+
+  it("treats a single round as too few for a trend", () => {
+    setFn(
+      "ok",
+      payload({ equity: [{ agent: "Alpha", points: [{ t: 1, v: 10000 }] }] }),
+    );
+    render(<ARENAPane code="ARENA" />);
+    expect(screen.queryByRole("img", { name: /Alpha equity over/ })).toBeNull();
+  });
+
+  it("skips non-finite rounds rather than drawing them as zero", () => {
+    setFn(
+      "ok",
+      payload({
+        equity: [
+          {
+            agent: "Alpha",
+            points: [
+              { t: 1, v: 10000 },
+              { t: 2, v: Number.NaN },
+              { t: 3, v: 10200 },
+            ],
+          },
+        ],
+      }),
+    );
+    render(<ARENAPane code="ARENA" />);
+    expect(screen.getByRole("img", { name: "Alpha equity over 2 rounds" })).toBeTruthy();
+  });
+});

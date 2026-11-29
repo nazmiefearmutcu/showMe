@@ -213,6 +213,9 @@ class BotRecord(BaseModel):
     # itself at the next local date rollover. Clients cannot set it (update_bot
     # carries the stored value over).
     risk_halt_date: str | None = None
+    # Server-owned: why the last kill switch (or other halt) stopped this bot. Set by
+    # BotRunner.disable(halt_reason=...), cleared when the bot is enabled again.
+    halt_reason: str | None = Field(default=None, max_length=200)
     # Q4 audit C4 fix: running funding-rate accrual (perp / futures only).
     # Updated each tick by ``runner._accrue_funding``; deducted from PnL
     # at close-time.
