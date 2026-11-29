@@ -174,7 +174,7 @@ def _read(net: Any, reader: Any, percentile: float | None) -> dict[str, str]:
     """Positioning label. A latest week with a missing leg is 'not published', not 'short history'."""
     if net is None:
         return {"bias": "not published", "reading": "not computed"}
-    return reader(percentile)
+    return reader(percentile, net)
 
 
 def _sentiment(history: list[dict[str, Any]]) -> dict[str, Any]:

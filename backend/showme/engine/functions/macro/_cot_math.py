@@ -192,30 +192,48 @@ def sample_size(history: list[dict[str, Any]], field: str) -> int:
     return sum(1 for row in window if row.get(field) is not None)
 
 
-def commercial_read(percentile: float | None) -> dict[str, str]:
-    """Contrarian reading of the commercial (hedger) net position."""
+def _side(net: float | None) -> str:
+    if net is None:
+        return "not published"
+    if net > 0:
+        return "net long"
+    if net < 0:
+        return "net short"
+    return "flat"
+
+
+def commercial_read(percentile: float | None, net: float | None = None) -> dict[str, str]:
+    """Contrarian reading of the commercial (hedger) net position.
+
+    The side comes from the sign of ``net``; the percentile places it in its own
+    three-year range (a net short at its 3-year high is "net short, top of range").
+    """
+    side = _side(net)
     if percentile is None:
-        return {"bias": "insufficient history", "reading": "contrarian: not computed"}
+        return {"bias": "insufficient history" if net is None else f"{side}, insufficient history",
+                "reading": "contrarian: not computed"}
     if percentile >= 80:
-        return {"bias": "net long, extreme", "reading": "contrarian bearish"}
+        return {"bias": f"{side}, top of 3-year range", "reading": "contrarian bearish"}
     if percentile <= 20:
-        return {"bias": "net short, extreme", "reading": "contrarian bullish"}
-    return {"bias": "mid-range", "reading": "contrarian neutral"}
+        return {"bias": f"{side}, bottom of 3-year range", "reading": "contrarian bullish"}
+    return {"bias": f"{side}, mid-range", "reading": "contrarian neutral"}
 
 
-def speculative_read(percentile: float | None) -> dict[str, str]:
-    """Trend reading of the speculative net position."""
+def speculative_read(percentile: float | None, net: float | None = None) -> dict[str, str]:
+    """Trend reading of the speculative net position (side from the sign, crowding from the percentile)."""
+    side = _side(net)
     if percentile is None:
-        return {"bias": "insufficient history", "reading": "trend: not computed"}
+        return {"bias": "insufficient history" if net is None else f"{side}, insufficient history",
+                "reading": "trend: not computed"}
     if percentile >= 80:
-        return {"bias": "crowded long", "reading": "trend bullish"}
+        return {"bias": f"{side}, crowded long end", "reading": "trend bullish"}
     if percentile >= 60:
-        return {"bias": "net long", "reading": "trend bullish"}
+        return {"bias": f"{side}, leaning long", "reading": "trend bullish"}
     if percentile > 40:
-        return {"bias": "mixed", "reading": "trend neutral"}
+        return {"bias": f"{side}, mid-range", "reading": "trend neutral"}
     if percentile > 20:
-        return {"bias": "net short", "reading": "trend bearish"}
-    return {"bias": "crowded short", "reading": "trend bearish"}
+        return {"bias": f"{side}, leaning short", "reading": "trend bearish"}
+    return {"bias": f"{side}, crowded short end", "reading": "trend bearish"}
 
 
 __all__ = [

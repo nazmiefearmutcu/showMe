@@ -100,7 +100,7 @@ function okPayload(overrides: Record<string, unknown> = {}) {
         percentile: 90,
         sample_weeks: 156,
         window_weeks: 156,
-        bias: "crowded long",
+        bias: "net long, crowded long end",
         reading: "trend bullish",
       },
       open_interest: {
@@ -312,7 +312,7 @@ describe("COT pane — views", () => {
     expect(screen.getByText("Commercial net")).toBeTruthy();
     expect(screen.getByText("Speculative net")).toBeTruthy();
     expect(
-      screen.getByText(/crowded long · trend bullish · pctl 90\.0 \(156 wks\)/),
+      screen.getByText(/net long, crowded long end · trend bullish · pctl 90\.0 \(156 wks\)/),
     ).toBeTruthy();
     expect(screen.getByText(/contrarian neutral · pctl 62\.5/)).toBeTruthy();
   });

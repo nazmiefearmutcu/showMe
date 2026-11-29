@@ -156,7 +156,7 @@ def test_percentile_is_withheld_below_fifty_two_weeks() -> None:
     sentiment = data["sentiment"]
     assert sentiment["commercial"]["percentile"] is None
     assert sentiment["speculative"]["percentile"] is None
-    assert sentiment["commercial"]["bias"] == "insufficient history"
+    assert sentiment["commercial"]["bias"].endswith("insufficient history")
     assert sentiment["note"] and "30 weeks" in sentiment["note"]
 
 
@@ -169,8 +169,18 @@ def test_percentile_ranks_the_latest_net_over_three_years() -> None:
     assert spec["percentile"] == 100.0
     assert spec["sample_weeks"] == math_mod.PERCENTILE_WINDOW_WEEKS
     assert spec["window_weeks"] == math_mod.PERCENTILE_WINDOW_WEEKS
-    assert spec["bias"] == "crowded long"
+    assert spec["bias"] == "net long, crowded long end"
     assert spec["reading"] == "trend bullish"
+
+
+def test_side_comes_from_the_sign_not_the_percentile() -> None:
+    # A net short at the top of its range is still net short (QA: -4,591 read "net long").
+    assert math_mod.commercial_read(100.0, -4591)["bias"] == "net short, top of 3-year range"
+    assert math_mod.commercial_read(100.0, -4591)["reading"] == "contrarian bearish"
+    # A net long in the lower part of its range is still net long (QA: 102,942 read "net short").
+    assert math_mod.speculative_read(20.5, 102942)["bias"] == "net long, leaning short"
+    assert math_mod.speculative_read(10.0, 5000)["bias"] == "net long, crowded short end"
+    assert math_mod.speculative_read(None, 5000)["bias"] == "net long, insufficient history"
 
 
 def test_commercial_reading_is_contrarian_at_the_extremes() -> None:
