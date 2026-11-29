@@ -109,6 +109,12 @@ describe("contract symbol, mid and premium helpers", () => {
     expect(est.maxLoss).toMatchObject({ bounded: true, value: 250 });
   });
 
+  it("gives no max-loss value before a premium exists, never a guessed zero", () => {
+    const est = estimateOption("buy", 1, null);
+    expect(est.maxLoss).toMatchObject({ bounded: true, value: null });
+    expect(est.premiumTotal).toBeNull();
+  });
+
   it("states a naked short with an unbounded loss and no margin estimate", () => {
     const est = estimateOption("sell", 2, 2.5);
     expect(est.quantity).toBe(200);
@@ -131,12 +137,12 @@ describe("OmonOrderTicket gates", () => {
     expect(screen.queryByTestId("omon-ticket-review")).toBeNull();
   });
 
-  it("shows no submit when the portfolio read fails", () => {
+  it("says the portfolio read failed, not that no broker is linked, and offers no submit", () => {
     setPortfolios(null);
     renderTicket();
-    expect(screen.getByTestId("omon-ticket-gate").textContent).toMatch(
-      /No broker linked, paper only/,
-    );
+    const gate = screen.getByTestId("omon-ticket-gate").textContent ?? "";
+    expect(gate).toMatch(/Could not read PAPER portfolios/);
+    expect(gate).not.toMatch(/No broker linked/);
     expect(screen.queryByTestId("omon-ticket-review")).toBeNull();
   });
 
@@ -176,6 +182,13 @@ describe("OmonOrderTicket premium and max loss", () => {
     renderTicket({ bid: null, ask: null });
     expect(screen.getByTestId("omon-ticket-review")).toHaveProperty("disabled", true);
     expect(screen.getByText(/No bid and ask for this strike/)).toBeTruthy();
+  });
+
+  it("shows no 0.00 max loss while the strike has no price", () => {
+    renderTicket({ bid: null, ask: null });
+    const text = screen.getByTestId("omon-ticket-maxloss").textContent ?? "";
+    expect(text).toMatch(/no price yet for this strike/);
+    expect(text).not.toMatch(/0\.00/);
   });
 
   it("allows a limit order without a chain quote once a limit premium is typed", () => {
@@ -249,5 +262,52 @@ describe("OmonOrderTicket confirm step", () => {
     fireEvent.click(screen.getByTestId("omon-ticket-review"));
     fireEvent.click(screen.getByTestId("confirm-modal-cancel-btn"));
     expect(useTradingStore.getState().pendingConfirm).toBeNull();
+  });
+});
+
+describe("OmonOrderTicket confirm ownership", () => {
+  it("does not show this contract's summary for a close staged from another pane", () => {
+    useTradingStore.setState({
+      pendingConfirm: {
+        kind: "close",
+        brokerName: `paper:${PORTFOLIO.portfolio_id}`,
+        accountLabel: PORTFOLIO.name,
+        payload: { symbol: "MSFT", quantity: 10 },
+      },
+    });
+    renderTicket();
+    expect(screen.queryByTestId("confirm-modal-backdrop")).toBeNull();
+    expect(screen.queryByTestId("omon-ticket-confirm-details")).toBeNull();
+  });
+
+  it("does not show the modal for a submit staged on another portfolio", () => {
+    useTradingStore.setState({
+      pendingConfirm: {
+        kind: "submit",
+        brokerName: "paper:pf_other",
+        accountLabel: "Other",
+        payload: { symbol: "AAPL261218C00200000", lot_size: 100, quantity: 100 },
+      },
+    });
+    renderTicket();
+    expect(screen.queryByTestId("confirm-modal-backdrop")).toBeNull();
+  });
+
+  it("summarises the staged order from its payload, so later edits do not change it", () => {
+    renderTicket();
+    fireEvent.click(screen.getByTestId("omon-ticket-review"));
+    fireEvent.change(screen.getByLabelText("Lots"), { target: { value: "5" } });
+    const details = screen.getByTestId("omon-ticket-confirm-details").textContent ?? "";
+    expect(details).toMatch(/1 lot = 100 units/);
+    expect(details).toMatch(/Premium: 2\.50 per unit/);
+  });
+
+  it("names the uncovered loss in the confirmation for a sell", () => {
+    renderTicket();
+    fireEvent.click(screen.getByRole("button", { name: "Sell" }));
+    fireEvent.click(screen.getByTestId("omon-ticket-review"));
+    const details = screen.getByTestId("omon-ticket-confirm-details").textContent ?? "";
+    expect(details).toMatch(/Max loss: not bounded/);
+    expect(details).not.toMatch(/Max loss: 0/);
   });
 });

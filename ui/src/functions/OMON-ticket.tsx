@@ -9,9 +9,9 @@
  * symbol, the lot size and the premium, and the typed portfolio name must match.
  *
  * Premium and max loss are computed here from the chain quote the user sees:
- * a bought option's max loss is the premium paid; a sold option with no covering
- * long option of the same type is naked, so its loss is not bounded and broker
- * margin is not estimated (the same wording the OSA estimator uses).
+ * a bought option's max loss is the premium paid. Every sold option is priced as a
+ * naked short (its loss is not bounded, broker margin is not estimated): the ticket
+ * does not read holdings, so it cannot tell a covered sell from a naked one.
  */
 import { useMemo, useState, type CSSProperties } from "react";
 import { useFunction } from "@/lib/useFunction";
@@ -76,8 +76,9 @@ export function midPremium(bid: number | null, ask: number | null): number | nul
   return (bid + ask) / 2;
 }
 
+/** `value` is null when there is no premium to price the loss; it is never a guessed zero. */
 export type MaxLoss =
-  { bounded: true; value: number; text: string } | { bounded: false; text: string };
+  { bounded: true; value: number | null; text: string } | { bounded: false; text: string };
 
 export interface OptionEstimate {
   quantity: number;
@@ -86,8 +87,13 @@ export interface OptionEstimate {
   maxLoss: MaxLoss;
 }
 
+/**
+ * Every sell is priced as a naked short: this ticket does not read the portfolio's
+ * holdings, so a sell that closes a long position of the same contract is not
+ * recognised as covered. The wording says so instead of claiming coverage.
+ */
 const NAKED_SHORT_TEXT =
-  "Naked short: the loss is not bounded, because the option can rise without limit. Broker margin rules apply and broker margin is not estimated here.";
+  "Short option, treated as naked: the loss is not bounded, because the option can rise without limit. This ticket does not check holdings, so a sell that closes a long position is not recognised, and broker margin is not estimated here.";
 
 /** Quantity, premium and max loss for a lots-sized order at a premium per unit. */
 export function estimateOption(
@@ -99,14 +105,13 @@ export function estimateOption(
   const quantity = lots * lotSize;
   const premiumTotal = premium == null ? null : premium * quantity;
   if (side === "buy") {
-    const value = premiumTotal ?? 0;
     return {
       quantity,
       premiumPerUnit: premium,
       premiumTotal,
       maxLoss: {
         bounded: true,
-        value,
+        value: premiumTotal,
         text:
           premiumTotal == null
             ? "Max loss is the premium paid; no price yet for this strike."
@@ -174,11 +179,27 @@ export function OmonOrderTicket({ contract, onClose }: OmonOrderTicketProps) {
     symbol != null && selected != null && lotsValid && limitValid && marketPriced;
 
   const gate =
-    portfolios.state === "loading" && choices.length === 0
+    (portfolios.state === "idle" || portfolios.state === "loading") && choices.length === 0
       ? "Reading PAPER portfolios…"
-      : choices.length === 0
-        ? "No broker linked, paper only. Create a PAPER portfolio in PAPR to place this order; live submission is not offered from the chain."
-        : null;
+      : portfolios.state === "error" && choices.length === 0
+        ? "Could not read PAPER portfolios, so no paper order can be staged. Live submission is not offered from the chain."
+        : choices.length === 0
+          ? "No broker linked, paper only. Create a PAPER portfolio in PAPR to place this order; live submission is not offered from the chain."
+          : null;
+
+  // The shared pendingConfirm belongs to whichever ticket staged it. This ticket shows its
+  // modal only for its own paper submit (same portfolio, same contract, lot-sized), so a
+  // close or cancel from another pane never appears with this contract's summary.
+  const pending = useTradingStore((s) => s.pendingConfirm);
+  const ownPending =
+    pending &&
+    pending.kind === "submit" &&
+    selected != null &&
+    pending.brokerName === `paper:${selected.portfolio_id}` &&
+    pending.payload.symbol === symbol &&
+    pending.payload.lot_size === OPTION_LOT_SIZE
+      ? pending
+      : null;
 
   const review = () => {
     if (!canReview || !selected || !symbol) return;
@@ -337,7 +358,9 @@ export function OmonOrderTicket({ contract, onClose }: OmonOrderTicketProps) {
             <div>
               <dt>Max loss</dt>
               <dd data-testid="omon-ticket-maxloss">
-                {estimate.maxLoss.bounded ? `${money(estimate.maxLoss.value)}. ` : ""}
+                {estimate.maxLoss.bounded && estimate.maxLoss.value != null
+                  ? `${money(estimate.maxLoss.value)}. `
+                  : ""}
                 {estimate.maxLoss.text}
               </dd>
             </div>
@@ -378,32 +401,51 @@ export function OmonOrderTicket({ contract, onClose }: OmonOrderTicketProps) {
         </p>
       )}
 
-      {selected && symbol && (
+      {selected && ownPending && (
         <ConfirmModal
           accountLabel={selected.name}
           paper
-          details={
-            <ul style={detailsListStyle} data-testid="omon-ticket-confirm-details">
-              <li>Contract: {symbol}</li>
-              <li>
-                Lot size: {OPTION_LOT_SIZE} units per lot · {lots} lot
-                {lots === 1 ? "" : "s"} = {estimate.quantity} units
-              </li>
-              <li>
-                Premium: {premiumText(estimate.premiumPerUnit)} per unit · estimate{" "}
-                {money(estimate.premiumTotal)}
-              </li>
-              <li>
-                Max loss:{" "}
-                {estimate.maxLoss.bounded
-                  ? money(estimate.maxLoss.value)
-                  : "not bounded (naked short)"}
-              </li>
-            </ul>
-          }
+          details={<OrderSummary payload={ownPending.payload} />}
         />
       )}
     </section>
+  );
+}
+
+/**
+ * Human summary of the staged order, read from the exact payload the modal confirms
+ * (not from the ticket's current fields), so what is shown is what will be sent.
+ */
+function OrderSummary({ payload }: { payload: Record<string, unknown> }) {
+  const contract = typeof payload.symbol === "string" ? payload.symbol : "—";
+  const side: OrderSide = payload.side === "sell" ? "sell" : "buy";
+  const quantity = Number(payload.quantity);
+  const lotSize = Number(payload.lot_size ?? OPTION_LOT_SIZE);
+  const lots = lotSize > 0 ? quantity / lotSize : Number.NaN;
+  const premium =
+    typeof payload.limit_price === "number" && Number.isFinite(payload.limit_price)
+      ? payload.limit_price
+      : null;
+  const estimate = estimateOption(side, lots, premium, lotSize);
+  const lotText = Number.isFinite(lots) ? `${lots} lot${lots === 1 ? "" : "s"}` : "— lots";
+  return (
+    <ul style={detailsListStyle} data-testid="omon-ticket-confirm-details">
+      <li>Contract: {contract}</li>
+      <li>
+        Lot size: {lotSize} units per lot · {lotText} = {Number.isFinite(quantity) ? quantity : "—"}{" "}
+        units
+      </li>
+      <li>
+        Premium: {premiumText(estimate.premiumPerUnit)} per unit · estimate{" "}
+        {money(estimate.premiumTotal)}
+      </li>
+      <li>
+        Max loss:{" "}
+        {estimate.maxLoss.bounded
+          ? money(estimate.maxLoss.value)
+          : "not bounded (short option, naked unless it closes a long)"}
+      </li>
+    </ul>
   );
 }
 

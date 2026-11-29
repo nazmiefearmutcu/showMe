@@ -129,7 +129,8 @@ export function FIIFPane({ code }: FunctionPaneProps) {
   const chart = useMemo(() => flowChartModel(rows), [rows]);
   const indexPoints = useMemo(() => indexReturnPoints(rows), [rows]);
   const overlayOn = hasIndexOverlay(rows);
-  const indexReason = payload.index && payload.index.status !== "ok" ? (payload.index.reason ?? null) : null;
+  // The overlay's reason is shown whenever the overlay draws nothing, including an ok fetch with no paired returns.
+  const indexReason = payload.index?.reason ?? null;
   const latest = payload.latest ?? null;
   const rolling = payload.rolling;
   const sessions = rolling?.sessions_collected ?? 0;

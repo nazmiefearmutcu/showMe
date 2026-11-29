@@ -296,6 +296,29 @@ describe("FIIF pane index overlay", () => {
     expect(screen.getAllByText(/NIFTY 50 daily return/).length).toBeGreaterThan(0);
   });
 
+  it("says why the overlay is empty when the index fetched but no session has a return yet", () => {
+    setCall(
+      "ok",
+      okPayload({
+        history: [
+          { ...ROW_1, index_return_pct: null },
+          { ...ROW_2, index_return_pct: null },
+        ],
+        index: {
+          symbol: "^NSEI",
+          status: "ok",
+          reason: "No stored session has both its own and the prior NIFTY 50 close yet.",
+          as_of: "2026-11-27",
+        },
+      }),
+    );
+    renderPane();
+    expect(screen.queryByTestId("fiif-index-chart")).toBeNull();
+    expect(
+      screen.getByText(/NIFTY 50 overlay: No stored session has both its own and the prior NIFTY 50 close yet/),
+    ).toBeTruthy();
+  });
+
   it("names why the overlay is empty instead of drawing zeros", () => {
     setCall(
       "ok",
