@@ -32,6 +32,7 @@ import * as agent from "@/lib/agent";
 import * as router from "@/lib/router";
 import type {
   AgentCandidateResult,
+  AgentEvidenceModes,
   AgentFunctionEvidence,
   BestSymbolAgentResult,
 } from "@/lib/agent";
@@ -378,5 +379,78 @@ describe("AGENT pane — data honesty", () => {
     expect(within(grid).getAllByRole("button", { name: /in des/i })).toHaveLength(
       1,
     );
+  });
+});
+
+describe("AGENT pane — evidence counts by data mode", () => {
+  const modes = (overrides: Partial<AgentEvidenceModes> = {}): AgentEvidenceModes => ({
+    live: 4,
+    cached: 2,
+    failed: 1,
+    synthetic: 0,
+    unreported: 0,
+    data_mode_reported: true,
+    cached_as_of: "2026-06-07T09:00:00Z",
+    ...overrides,
+  });
+
+  it("shows live, cached and failed columns per candidate with the counts", async () => {
+    const first = makeCandidate({ symbol: "AAPL", modes: modes() });
+    const second = makeCandidate({ symbol: "MSFT", modes: modes({ live: 1, cached: 0, failed: 3 }) });
+    vi.spyOn(agent, "runBestSymbolAgent").mockResolvedValue(
+      makeResult({ best: first, ranked: [first, second] }),
+    );
+    render(<AGENTPane code="AGENT" />);
+    fireEvent.click(screen.getByRole("button", { name: /run ranking/i }));
+    const grid = await screen.findByRole("table", { name: /ranked candidates/i });
+    const headers = within(grid).getAllByRole("columnheader").map((h) => h.textContent?.trim());
+    expect(headers).toEqual(expect.arrayContaining(["live", "cached", "failed"]));
+    const msftRow = within(grid).getByRole("row", { name: /MSFT/ });
+    const cells = within(msftRow).getAllByRole("cell").map((c) => c.textContent?.trim());
+    expect(cells).toEqual(expect.arrayContaining(["1", "0", "3"]));
+  });
+
+  it("writes an em dash, not zero, when the backend did not report a split", async () => {
+    const candidate = makeCandidate({
+      symbol: "NVDA",
+      modes: modes({ live: null, cached: null, unreported: 4, data_mode_reported: false, cached_as_of: null }),
+    });
+    vi.spyOn(agent, "runBestSymbolAgent").mockResolvedValue(
+      makeResult({ best: candidate, ranked: [candidate] }),
+    );
+    render(<AGENTPane code="AGENT" />);
+    fireEvent.click(screen.getByRole("button", { name: /run ranking/i }));
+    const grid = await screen.findByRole("table", { name: /ranked candidates/i });
+    const row = within(grid).getByRole("row", { name: /NVDA/ });
+    const cells = within(row).getAllByRole("cell").map((c) => c.textContent?.trim());
+    // The last three cells are live, cached and failed: unreported split is a dash, failed is the real count.
+    expect(cells.slice(-3)).toEqual(["—", "—", "1"]);
+  });
+
+  it("summarises the run's evidence by mode and names the oldest cached timestamp", async () => {
+    const first = makeCandidate({ symbol: "AAPL", modes: modes({ live: 2, cached: 1, failed: 0, synthetic: 1, cached_as_of: "2026-06-06T08:00:00Z" }) });
+    const second = makeCandidate({ symbol: "MSFT", modes: modes({ live: 3, cached: 0, failed: 2, synthetic: 0, cached_as_of: null }) });
+    vi.spyOn(agent, "runBestSymbolAgent").mockResolvedValue(
+      makeResult({ best: first, ranked: [first, second] }),
+    );
+    render(<AGENTPane code="AGENT" />);
+    fireEvent.click(screen.getByRole("button", { name: /run ranking/i }));
+    const summary = await screen.findByTestId("agent-evidence-summary");
+    expect(summary).toHaveTextContent("live 5");
+    expect(summary).toHaveTextContent("cached 1 (as of 2026-06-06T08:00:00Z)");
+    expect(summary).toHaveTextContent("failed 2");
+    expect(summary).toHaveTextContent("synthetic probe 1");
+  });
+
+  it("leaves a split as a dash in the summary when any candidate lacks it", async () => {
+    const first = makeCandidate({ symbol: "AAPL", modes: modes() });
+    const second = makeCandidate({ symbol: "MSFT", modes: modes({ live: null, cached: null, unreported: 2, data_mode_reported: false }) });
+    vi.spyOn(agent, "runBestSymbolAgent").mockResolvedValue(
+      makeResult({ best: first, ranked: [first, second] }),
+    );
+    render(<AGENTPane code="AGENT" />);
+    fireEvent.click(screen.getByRole("button", { name: /run ranking/i }));
+    const summary = await screen.findByTestId("agent-evidence-summary");
+    expect(summary).toHaveTextContent("live — · cached —");
   });
 });

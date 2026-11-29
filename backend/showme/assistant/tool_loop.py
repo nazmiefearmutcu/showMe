@@ -34,6 +34,18 @@ _ERROR_STATUSES = {"error", "unavailable", "provider_unavailable", "failed"}
 
 StepFn = Callable[[list[dict[str, Any]], list[dict[str, Any]]], Awaitable[dict[str, Any]]]
 DispatchFn = Callable[[str, dict[str, Any]], Awaitable[Any]]
+EventFn = Callable[[dict[str, Any]], None]
+PARAM_VALUE_CHARS = 200
+
+
+def _params_for_trace(params: dict[str, Any]) -> dict[str, Any]:
+    """Params as shown in the activity trace: values clipped so one call cannot bloat the stream."""
+    out: dict[str, Any] = {}
+    for key, value in list(params.items())[:12]:
+        if isinstance(value, str) and len(value) > PARAM_VALUE_CHARS:
+            value = value[:PARAM_VALUE_CHARS - 1] + "…"
+        out[str(key)] = value
+    return out
 
 
 @dataclass
@@ -171,14 +183,34 @@ async def run_tool_loop(
     time_budget_s: float = TIME_BUDGET_DEFAULT_S,
     per_call_timeout_s: float = PER_CALL_TIMEOUT_S,
     clock: Callable[[], float] = time.monotonic,
+    on_event: EventFn | None = None,
 ) -> ToolLoopResult:
-    """Run the model/tool loop until a final answer, a limit, or an error."""
+    """Run the model/tool loop until a final answer, a limit, or an error.
+
+    ``on_event`` (optional) receives live activity while the loop runs:
+    ``{"kind": "start", "seq", "code", "params", "started_at"}`` before each
+    dispatched call and ``{"kind": "complete", "seq", "record"}`` after every
+    call that is appended to ``calls`` (blocked calls included). ``seq`` is the
+    1-based position in ``calls``. A faulty observer never breaks the loop.
+    """
     started = clock()
     messages: list[dict[str, Any]] = [{"role": "user", "content": query}]
     calls: list[ToolCallRecord] = []
     in_tok = 0
     out_tok = 0
     categories = categories or {}
+
+    def _emit(event: dict[str, Any]) -> None:
+        if on_event is None:
+            return
+        try:
+            on_event(event)
+        except Exception:  # noqa: BLE001 - observers are best effort
+            pass
+
+    def _record(record: ToolCallRecord) -> None:
+        calls.append(record)
+        _emit({"kind": "complete", "seq": len(calls), "record": record})
 
     for step_no in range(1, max_steps + 1):
         remaining = time_budget_s - (clock() - started)
@@ -212,13 +244,15 @@ async def run_tool_loop(
             if not gate.allowed:
                 results.append({"type": "tool_result", "tool_use_id": tool_id,
                                 **_blocked(name, gate.reason)})
-                calls.append(ToolCallRecord(code, params, "blocked", None, None, utc_now_iso(),
-                                            warnings=[gate.reason]))
+                _record(ToolCallRecord(code, params, "blocked", None, None, utc_now_iso(),
+                                       warnings=[gate.reason]))
                 continue
             if index >= MAX_CALLS_PER_STEP:
                 results.append({"type": "tool_result", "tool_use_id": tool_id,
                                 **_blocked(name, "too many calls in one step")})
                 continue
+            _emit({"kind": "start", "seq": len(calls) + 1, "code": code,
+                   "params": _params_for_trace(params), "started_at": utc_now_iso()})
             call_started = clock()
             budget_left = max(0.1, time_budget_s - (clock() - started))
             try:
@@ -239,7 +273,7 @@ async def run_tool_loop(
                     round((clock() - call_started) * 1000, 1), _as_of_of(payload),
                     sources=_sources_of(payload), warnings=_warnings_of(payload), payload=payload,
                 )
-            calls.append(record)
+            _record(record)
             results.append({"type": "tool_result", "tool_use_id": tool_id,
                             "content": _tool_result_text(record)})
         messages.append({"role": "user", "content": results})

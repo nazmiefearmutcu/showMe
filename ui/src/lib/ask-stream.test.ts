@@ -16,6 +16,9 @@ import {
   formatElapsedMs,
   parseSseBuffer,
   reduceAskStream,
+  runningElapsedMs,
+  SLOW_CALL_THRESHOLD_MS,
+  slowRunningCalls,
   storedTurnToResponse,
   streamAsk,
   type AskStreamEnvelope,
@@ -270,5 +273,56 @@ describe("formatElapsedMs", () => {
     expect(formatElapsedMs(undefined)).toBe("—");
     expect(formatElapsedMs(Number.NaN)).toBe("—");
     expect(formatElapsedMs(-3)).toBe("—");
+  });
+});
+
+describe("live call activity", () => {
+  it("adds a running start row and replaces it in place when its completion arrives", () => {
+    let s = reduceAskStream(
+      EMPTY_ASK_STREAM_STATE,
+      frame("function", {
+        n: 2,
+        code: "DES",
+        status: "running",
+        params: { symbol: "AAPL" },
+        started_at: "2026-11-29T10:00:00+00:00",
+        rows: null,
+        elapsed_ms: null,
+      }),
+    );
+    expect(s.calls).toHaveLength(1);
+    expect(s.calls[0].status).toBe("running");
+    s = reduceAskStream(
+      s,
+      frame("function", { n: 2, code: "DES", status: "ok", rows: 4, elapsed_ms: 812.4, sources: ["fixture"] }),
+    );
+    expect(s.calls).toHaveLength(1);
+    expect(s.calls[0]).toMatchObject({ n: 2, status: "ok", rows: 4, elapsed_ms: 812.4 });
+  });
+
+  it("keeps calls with different n values as separate rows", () => {
+    let s = reduceAskStream(EMPTY_ASK_STREAM_STATE, frame("function", { n: 1, code: "A", status: "ok" }));
+    s = reduceAskStream(s, frame("function", { n: 2, code: "B", status: "running" }));
+    expect(s.calls.map((c) => c.code)).toEqual(["A", "B"]);
+  });
+
+  it("measures a running call on the client clock and returns null without a valid stamp", () => {
+    const started = "2026-11-29T10:00:00.000Z";
+    const t0 = Date.parse(started);
+    expect(runningElapsedMs({ code: "X", status: "running", started_at: started }, t0 + 7500)).toBe(7500);
+    expect(runningElapsedMs({ code: "X", status: "running", started_at: "nope" }, t0)).toBeNull();
+    expect(runningElapsedMs({ code: "X", status: "running" }, t0)).toBeNull();
+    expect(runningElapsedMs({ code: "X", status: "ok", started_at: started }, t0)).toBeNull();
+  });
+
+  it("flags only running calls at or past the slow threshold", () => {
+    const t0 = Date.parse("2026-11-29T10:00:00.000Z");
+    const calls = [
+      { code: "FAST", status: "running", started_at: new Date(t0 - 1000).toISOString() },
+      { code: "SLOW", status: "running", started_at: new Date(t0 - SLOW_CALL_THRESHOLD_MS).toISOString() },
+      { code: "DONE", status: "ok", started_at: new Date(t0 - 60000).toISOString() },
+    ];
+    expect(slowRunningCalls(calls, t0).map((c) => c.code)).toEqual(["SLOW"]);
+    expect(SLOW_CALL_THRESHOLD_MS).toBe(5000);
   });
 });

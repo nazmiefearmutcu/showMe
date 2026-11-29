@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 from dataclasses import dataclass, field
 from functools import partial
@@ -141,17 +142,38 @@ def _entry_local_day(ts: str) -> str | None:
 
 
 def default_ledger_path() -> Path:
-    return Path.home() / "Library/Application Support/showMe/data/llm_costs.json"
+    """The one LLM cost ledger: ``<app_home>/data/llm_costs.json`` (macOS: the historical location).
+
+    Every LLM caller, planner and engine router alike, writes here, so there is one spend total.
+    """
+    from .app_paths import app_home
+
+    return app_home() / "data" / "llm_costs.json"
+
+
+# Env names that set the daily cap. The first is the planner's; the second is the
+# engine router's legacy name. Both feed the same ``daily_cap_usd`` so the pane and
+# every LLM caller read one figure.
+DAILY_CAP_ENV_NAMES = ("SHOWME_LLM_DAILY_USD", "LLM_DAILY_BUDGET_USD")
+
+
+def _finite_cap(raw: str | None) -> float | None:
+    """A usable cap from an env string: finite and non-negative, else None (NaN/inf would disable the cap)."""
+    if raw is None or not raw.strip():
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        return None
+    return value if math.isfinite(value) and value >= 0 else None
 
 
 def daily_cap_usd() -> float:
-    """Env ``SHOWME_LLM_DAILY_USD`` wins; otherwise the cap saved in Preferences."""
-    raw = os.environ.get("SHOWME_LLM_DAILY_USD")
-    if raw:
-        try:
-            return max(0.0, float(raw))
-        except ValueError:
-            return DEFAULT_DAILY_CAP_USD
+    """Env cap (``SHOWME_LLM_DAILY_USD``, then legacy ``LLM_DAILY_BUDGET_USD``) wins; otherwise the cap saved in Preferences."""
+    for name in DAILY_CAP_ENV_NAMES:
+        value = _finite_cap(os.environ.get(name))
+        if value is not None:
+            return value
     from . import llm_settings
 
     return llm_settings.load().daily_cap_usd

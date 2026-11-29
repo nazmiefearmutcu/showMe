@@ -32,6 +32,39 @@ export interface AskTraceCall {
   params?: Record<string, unknown>;
   /** Data mode the function reported for this call; null or absent means not reported. */
   data_mode?: string | null;
+  /** "running" while a call has started and not completed; absent or any other status once it has. */
+  started_at?: string | null;
+}
+
+/** A call still running after this long is called out as slow in the activity trace. */
+export const SLOW_CALL_THRESHOLD_MS = 5000;
+
+/** True for a call that has started and not completed. */
+export function isRunningCall(call: AskTraceCall): boolean {
+  return call.status === "running";
+}
+
+/**
+ * Client-clock elapsed time for a running call, from its `started_at` stamp.
+ * Returns null when the stamp is missing or unparseable: an unknown elapsed time is never zero.
+ */
+export function runningElapsedMs(call: AskTraceCall, nowMs: number): number | null {
+  if (!isRunningCall(call) || typeof call.started_at !== "string") return null;
+  const started = Date.parse(call.started_at);
+  if (!Number.isFinite(started)) return null;
+  return Math.max(0, nowMs - started);
+}
+
+/** Running calls that have been going for at least `thresholdMs` by the client clock. */
+export function slowRunningCalls(
+  calls: AskTraceCall[],
+  nowMs: number,
+  thresholdMs: number = SLOW_CALL_THRESHOLD_MS,
+): AskTraceCall[] {
+  return calls.filter((c) => {
+    const elapsed = runningElapsedMs(c, nowMs);
+    return elapsed !== null && elapsed >= thresholdMs;
+  });
 }
 
 export interface AskStreamTrace {
@@ -127,7 +160,18 @@ export function reduceAskStream(
     }
     case "function": {
       if (!isRecord(data)) return state;
-      return { ...state, calls: [...state.calls, data as unknown as AskTraceCall] };
+      const call = data as unknown as AskTraceCall;
+      // A start event (status "running") and its completion share the call's n:
+      // the completion replaces the running row in place instead of adding a second one.
+      if (typeof call.n === "number") {
+        const at = state.calls.findIndex((c) => c.n === call.n);
+        if (at >= 0) {
+          const calls = state.calls.slice();
+          calls[at] = call;
+          return { ...state, calls };
+        }
+      }
+      return { ...state, calls: [...state.calls, call] };
     }
     case "delta": {
       if (!isRecord(data) || typeof data.text !== "string") return state;

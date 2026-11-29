@@ -77,3 +77,93 @@ def test_non_finite_or_negative_env_budget_falls_back_to_preferences(
     llm_settings.save(llm_settings.validate({"daily_cap_usd": 2.5}))
     monkeypatch.setenv("LLM_DAILY_BUDGET_USD", raw)
     assert LLMRouter().daily_budget == 2.5
+
+
+def _spend_entry(usd: float, provider: str = "openai", model: str = "gpt-4o-mini") -> llm.CostEntry:
+    from datetime import datetime, timezone
+
+    return llm.CostEntry(ts=datetime.now(timezone.utc).isoformat(), provider=provider, model=model,
+                         input_tokens=1, output_tokens=1, usd=usd, purpose="planner")
+
+
+def _fake_anthropic(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake(self, model, req):  # noqa: ANN001 - test double
+        return "ok", 1_000_000, 100_000
+
+    monkeypatch.setattr(LLMRouter, "_call_anthropic", fake)
+
+
+def test_router_spend_lands_in_the_one_shared_ledger_only(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_anthropic(monkeypatch)
+    router = LLMRouter()
+    router.anthropic_key = "test-key"
+    asyncio.run(router.complete(LLMRequest(role="test", user="hi")))
+
+    ledger = llm.CostLedger.load(llm.default_ledger_path())
+    assert len(ledger.entries) == 1
+    entry = ledger.entries[0]
+    assert (entry.provider, entry.model, entry.purpose) == ("anthropic", "claude-haiku-4-5-20251001", "router:test")
+    assert entry.usd == pytest.approx(1.5)
+    # The router no longer writes its own JSONL ledger: only llm_costs.json exists.
+    assert not (home / "runtime" / "llm_calls.jsonl").exists()
+    assert [p for p in home.rglob("*.json*") if p.is_file()] == [llm.default_ledger_path()]
+
+
+def test_planner_and_router_share_one_cap_and_one_spend_total(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_DAILY_BUDGET_USD", "1")
+    assert llm.daily_cap_usd() == 1.0
+    assert LLMRouter().daily_budget == llm.daily_cap_usd()
+
+    ledger = llm.CostLedger(path=llm.default_ledger_path(), entries=[_spend_entry(0.9)])
+    ledger.save()
+    assert LLMRouter().spent_today == pytest.approx(0.9)
+    assert llm.CostLedger.load().today_spend() == pytest.approx(0.9)
+
+
+def test_spend_from_one_router_stops_the_next_one_at_the_shared_cap(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_anthropic(monkeypatch)
+    monkeypatch.setenv("SHOWME_LLM_DAILY_USD", "1.0")
+    first = LLMRouter()
+    first.anthropic_key = "test-key"
+    assert asyncio.run(first.complete(LLMRequest(role="test", user="hi"))).model == "claude-haiku"
+
+    second = LLMRouter()
+    second.anthropic_key = "test-key"
+    assert second.spent_today == pytest.approx(1.5)
+    assert asyncio.run(second.complete(LLMRequest(role="test", user="hi"))).model == "budget-exceeded"
+
+
+def test_legacy_jsonl_spend_is_still_counted_during_migration(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import datetime, timezone
+
+    monkeypatch.setenv("LLM_DAILY_BUDGET_USD", "1")
+    legacy = home / "runtime" / "llm_calls.jsonl"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    today = datetime.now(timezone.utc).date().isoformat()
+    legacy.write_text('{"date": "%s", "cost_usd": 0.7}\n' % today)
+    llm.CostLedger(path=llm.default_ledger_path(), entries=[_spend_entry(0.4)]).save()
+    router = LLMRouter()
+    assert router.spent_today == pytest.approx(1.1)
+    assert router.spent_today >= router.daily_budget
+
+
+def test_corrupt_shared_ledger_fails_closed(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_DAILY_BUDGET_USD", "3")
+    path = llm.default_ledger_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{not json")
+    router = LLMRouter()
+    assert router.spent_today == router.daily_budget == 3.0
+    assert "shared_ledger_unreadable" in router._load_error
+    router.anthropic_key = "test-key"
+    assert asyncio.run(router.complete(LLMRequest(role="test", user="hi"))).model == "budget-exceeded"
+    assert path.read_text() == "{not json"  # never overwritten by a save
+
+
+@pytest.mark.parametrize("raw", ["nan", "inf", "-3"])
+def test_planner_env_cap_ignores_non_finite_values_too(home: Path, monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+    from showme import llm_settings
+
+    llm_settings.save(llm_settings.validate({"daily_cap_usd": 2.5}))
+    monkeypatch.setenv("SHOWME_LLM_DAILY_USD", raw)
+    assert llm.daily_cap_usd() == 2.5

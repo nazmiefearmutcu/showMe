@@ -362,6 +362,8 @@ export function ASKPane({ code }: FunctionPaneProps) {
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [renameRequest, setRenameRequest] = useState<{ id: string; nonce: number } | null>(null);
   const [streamingText, setStreamingText] = useState("");
+  // Calls of the answer in progress (running and completed), shown live in the Activity card.
+  const [liveCalls, setLiveCalls] = useState<AskTraceCall[]>([]);
   const [streamMode, setStreamMode] = useState<"lite" | "deep">("lite");
   const [planByTurn, setPlanByTurn] = useState<Record<string, PlanStep[]>>({});
   const [planRunningTurn, setPlanRunningTurn] = useState<string | null>(null);
@@ -525,6 +527,7 @@ export function ASKPane({ code }: FunctionPaneProps) {
       return { response: await ask(q, signal, history) };
     }
     setStreamingText("");
+    setLiveCalls([]);
     const env = await streamAsk({
       query: q,
       mode: streamMode,
@@ -532,7 +535,9 @@ export function ASKPane({ code }: FunctionPaneProps) {
       history,
       signal,
       onFrame: (_frame, state) => {
-        if (mountedRef.current) setStreamingText(state.text);
+        if (!mountedRef.current) return;
+        setStreamingText(state.text);
+        setLiveCalls(state.calls);
       },
     });
     return { response: envelopeToResponse(env, q), calls: env.trace?.calls ?? [] };
@@ -618,6 +623,7 @@ export function ASKPane({ code }: FunctionPaneProps) {
       if (askFetch.isMounted()) {
         setRunning(false);
         setStreamingText("");
+        setLiveCalls([]);
       }
     }
   };
@@ -1022,6 +1028,14 @@ export function ASKPane({ code }: FunctionPaneProps) {
               </div>
             ) : null}
             {running && !streamingText ? <ThinkingBubble /> : null}
+            {running && liveCalls.length > 0 ? (
+              <Card variant="elev-2" density="compact">
+                <CardHeader trailing={`${liveCalls.length} calls`}>Activity (live)</CardHeader>
+                <CardBody>
+                  <ASKActivityTrace calls={liveCalls} live />
+                </CardBody>
+              </Card>
+            ) : null}
           </div>
 
           {/* Answer-vs-plan honesty disclosure (F3) */}

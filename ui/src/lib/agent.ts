@@ -24,6 +24,22 @@ export interface AgentFunctionEvidence {
   signals: AgentSignal[];
 }
 
+/**
+ * Per-candidate evidence counts by data mode. `live` and `cached` are null
+ * (not reported) unless every counted function reported its mode, so a null
+ * never reads as zero. `synthetic` is the transparent fast-probe rows.
+ */
+export interface AgentEvidenceModes {
+  live: number | null;
+  cached: number | null;
+  failed: number;
+  synthetic: number;
+  unreported: number;
+  data_mode_reported: boolean;
+  /** Oldest "as of" stamp among the cached rows, or null. */
+  cached_as_of: string | null;
+}
+
 export interface AgentCandidateResult {
   symbol: string;
   asset_class: string;
@@ -34,6 +50,8 @@ export interface AgentCandidateResult {
   signal_functions: number;
   function_count: number;
   top_evidence: AgentFunctionEvidence[];
+  /** Absent only on responses from an older backend. */
+  modes?: AgentEvidenceModes;
 }
 
 export interface AgentExcludedFunction {
