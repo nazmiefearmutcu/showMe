@@ -18,6 +18,16 @@
         "ui/src/functions/AIM.tsx"
       ]
     },
+    "AKSH": {
+      "keys": [
+        "endpoint"
+      ],
+      "conditional": [],
+      "dynamic": true,
+      "files": [
+        "ui/src/functions/AKSH.tsx"
+      ]
+    },
     "ALLQ": {
       "keys": [
         "spread"
@@ -863,6 +873,7 @@
     "GOV": {
       "keys": [
         "base_url",
+        "country",
         "dataset",
         "limit",
         "portal",
@@ -870,6 +881,7 @@
         "resource_url",
         "rows",
         "source",
+        "theme",
         "variable",
         "view",
         "year"

@@ -14,6 +14,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": ""
   },
   {
+    "code": "AKSH",
+    "name": "China Endpoint Browser",
+    "category": "macro",
+    "description": "Curated keyless Eastmoney and Sina endpoints for China and Hong Kong markets: K-lines, quotes, rankings, Stock Connect flow, China macro reports and Sina quote lines, with typed parameters and honest provider states."
+  },
+  {
     "code": "ALLQ",
     "name": "Dealer Quotes (indicative, modeled)",
     "category": "bond",

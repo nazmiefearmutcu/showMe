@@ -1025,6 +1025,13 @@ def _function_usage(
             "inputs": ["url", "format", "table_index", "timeout"],
             "steps": ["Pass url as an http or https address. Local, private and reserved addresses are refused before any request.", "Leave format on auto to detect it, or pass html, json, csv or rss.", "For HTML pages with several tables, pass table_index (zero-based, 0 to 19).", "Read status: ok returns columns and rows; rejected, fetch_failed, unsupported or empty return a reason and no rows.", "The response is read once with a timeout (default 8 s, max 10 s) and a 2 MB cap; truncated=true says the page was cut."],
         }
+    if upper == "AKSH":
+        return {
+            "purpose": "Run one of 20 curated public China and Hong Kong market endpoints (Eastmoney or Sina) with validated parameters and get the answer as a table, or the request sent and a provider state when it fails.",
+            "scope": "China A-shares, Hong Kong stocks and indices, Shanghai index list, US stock and HK index quote lines, overseas futures and FX quote lines, China GDP, CPI, PMI, money supply and 70-city house prices, Stock Connect daily flow.",
+            "inputs": ["endpoint", "secid", "symbol", "start", "end", "count"],
+            "steps": ["Call with an empty endpoint to get the 20-endpoint catalogue (no network).", "Pick an endpoint id; pass secid for Eastmoney K-line and quote endpoints (for example 1.000001 or 116.00700), symbol for Sina endpoints (for example sh000001, gb_aapl, hf_CL), start and end as YYYY-MM-DD for K-lines, count (1 to 100) for rankings, reports and Sina K-lines.", "Read status: ok returns columns and rows; input_error gives the rejected parameter; provider_unavailable or no_data give the reason, never zero rows.", "Read request (url and params actually sent) and as_of for the latest data date."],
+        }
     if upper == "GEO":
         return {
             "purpose": "Geopolitical events on a world map: GDELT headlines by country, GDELT places with coordinates and optional ACLED conflict events, with country hotspots.",
