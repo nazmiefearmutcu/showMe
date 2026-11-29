@@ -136,10 +136,10 @@ describe("SentimentChip", () => {
         label="Positive"
       />,
     );
-    expect(screen.getByLabelText(/ProsusAI\/finbert/)).toHaveAttribute(
-      "title",
-      "Positive +0.71, ProsusAI/finbert, confidence 0.93",
-    );
+    const title = screen.getByLabelText(/ProsusAI\/finbert/).getAttribute("title") ?? "";
+    expect(title.split("\n")[0]).toBe("Positive +0.71, ProsusAI/finbert, confidence 0.93");
+    expect(title).toMatch(/Scale -1 .* to \+1/);
+    expect(title).toMatch(/Neutral band: within 0\.15/);
   });
 
   it("renders nothing when the score is missing (no default value)", () => {

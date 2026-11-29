@@ -822,3 +822,60 @@
   justify-self: center;
   min-width: 220px;
 }
+
+/* Onboarding tour card (OnboardingTour): non-blocking, bottom-right, dismissible. */
+.onboarding-tour {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 40;
+  width: min(320px, calc(100vw - 32px));
+  padding: 14px 16px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--surface-1);
+  color: var(--text-primary);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+}
+.onboarding-tour__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: var(--font-size-xs);
+  color: var(--text-mute);
+}
+.onboarding-tour__skip {
+  font: inherit;
+  background: transparent;
+  border: 0;
+  color: var(--text-mute);
+  cursor: pointer;
+  padding: 2px 4px;
+  text-decoration: underline;
+}
+.onboarding-tour__title {
+  margin: 8px 0 4px;
+  font-size: var(--font-size-md, 15px);
+  font-weight: 600;
+}
+.onboarding-tour__body {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  line-height: 1.45;
+}
+.onboarding-tour__keys {
+  margin: 8px 0 0;
+}
+.onboarding-tour__nav {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 12px;
+}
+@media (max-width: 480px) {
+  .onboarding-tour {
+    left: 16px;
+    right: 16px;
+    width: auto;
+  }
+}

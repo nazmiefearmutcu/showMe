@@ -9,6 +9,9 @@ import { TickerStripTile, MoversTile, MarketPulseTile, BasketTile } from "./Quot
 import { OptionsSnapshotTile, MaxPainOiTile } from "./OptionTiles";
 import { CryptoTapeTile, MacroSeriesTile, AiQuickAskTile } from "./FeedTiles";
 import { CryptoTopTile } from "./CryptoTopTile";
+import { PredictionStripTile } from "./PredictionTiles";
+import { VideoStreamTile } from "./VideoStreamTile";
+import { ScraperTile } from "./ScraperTile";
 
 export function renderHomeWidget(kind: string): ReactNode | undefined {
   switch (kind) {
@@ -34,6 +37,12 @@ export function renderHomeWidget(kind: string): ReactNode | undefined {
       return <AiQuickAskTile />;
     case "status-clock":
       return <StatusClockTile />;
+    case "prediction-strip":
+      return <PredictionStripTile />;
+    case "video-stream":
+      return <VideoStreamTile />;
+    case "web-scraper":
+      return <ScraperTile />;
     default:
       return undefined;
   }

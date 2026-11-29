@@ -355,3 +355,22 @@ describe("SCAN pane — data honesty", () => {
     addSpy.mockRestore();
   });
 });
+
+describe("SCAN pane — score magnitude is not a trend", () => {
+  it("draws the score as a single magnitude bar, not a multi-point line", async () => {
+    vi.spyOn(scanner, "runScan").mockResolvedValue(
+      makeResult([
+        makeRow({ symbol: "BIG", score: 2 }),
+        makeRow({ symbol: "SMALL", score: -1 }),
+      ]),
+    );
+    const { container } = render(<SCANPane code="SCAN" />);
+    fireEvent.click(screen.getByRole("button", { name: /run scan with current filters/i }));
+    await screen.findByText("BIG");
+    const bars = container.querySelectorAll(".scan-score-bar");
+    expect(bars.length).toBe(2);
+    expect(container.querySelectorAll("tbody svg").length).toBe(0);
+    expect(bars[0]).toHaveAttribute("role", "img");
+    expect(bars[0].getAttribute("aria-label")).toMatch(/Score magnitude 100% of the largest score/);
+  });
+});

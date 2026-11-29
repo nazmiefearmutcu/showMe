@@ -7,7 +7,9 @@ import { ImportanceMeter } from "./ImportanceMeter";
 import { PriorityChip } from "./PriorityChip";
 import { QualityPill } from "./QualityPill";
 import { SentimentChip } from "./SentimentChip";
+import { TickerActionMenu } from "./TickerActionMenu";
 import { TierBadge } from "./TierBadge";
+import { cleanTickers } from "./ticker-actions-model";
 import { hhmmUtc } from "./format";
 import type { NewsPayload, NewsRow, StoryItem } from "./news-types";
 
@@ -35,7 +37,13 @@ export interface StoryRowProps {
   leading?: ReactNode;
   /** Pane-level row index used for keyboard focus. */
   index?: number;
+  /** Reading direction for headline and summary; "auto" lets the browser decide per string. */
+  direction?: ReadingDirection;
+  /** Filter the host list to one ticker. Omit when the host cannot filter. */
+  onFilterSymbol?: (symbol: string) => void;
 }
+
+export type ReadingDirection = "auto" | "ltr" | "rtl";
 
 /**
  * A feed-supplied article URL that is safe to open: only http and https. Anything else
@@ -67,6 +75,8 @@ export function StoryRow({
   onFilter,
   leading,
   index,
+  direction = "auto",
+  onFilterSymbol,
 }: StoryRowProps) {
   const [expanded, setExpanded] = useState(false);
   const setFocusedTarget = useWorkspace((s) => s.setFocusedTarget);
@@ -147,6 +157,12 @@ export function StoryRow({
           score={row.quality_score}
           reasons={row.quality_reasons}
         />
+        <TickerActionMenu
+          symbols={cleanTickers([...row.symbols])}
+          articleUrl={url}
+          onFilterSymbol={onFilterSymbol}
+          storyLabel={row.title}
+        />
         <button
           type="button"
           className="aw-row__open"
@@ -161,13 +177,18 @@ export function StoryRow({
       <button
         type="button"
         className="aw-row__headline"
+        dir={direction}
         title={row.title}
         onClick={() => openArticle(url)}
         disabled={!url}
       >
         {row.title}
       </button>
-      {body ? <p className="aw-row__summary">{body}</p> : null}
+      {body ? (
+        <p className="aw-row__summary" dir={direction}>
+          {body}
+        </p>
+      ) : null}
       <div className="aw-row__chips">
         {chipSymbols.map((s) => (
           <EntityChip

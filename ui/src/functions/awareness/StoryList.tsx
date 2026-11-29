@@ -1,7 +1,17 @@
 import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { SegmentedControl } from "../function-controls";
+import { usePersistentOption } from "../function-control-state";
 import { StoryDrawer } from "./StoryDrawer";
-import { StoryRow, openArticle, safeArticleUrl } from "./StoryRow";
+import { StoryRow, openArticle, safeArticleUrl, type ReadingDirection } from "./StoryRow";
+import { cleanTickers } from "./ticker-actions-model";
 import type { NewsRow } from "./news-types";
+
+const DIRECTION_OPTIONS = ["auto", "ltr", "rtl"] as const;
+const DIRECTION_LABEL: Record<ReadingDirection, string> = {
+  auto: "Auto",
+  ltr: "LTR",
+  rtl: "RTL",
+};
 
 export interface StoryListProps {
   rows: NewsRow[];
@@ -34,7 +44,19 @@ export function StoryList({
 }: StoryListProps) {
   const listRef = useRef<HTMLDivElement | null>(null);
   const [drawerId, setDrawerId] = useState<string | null>(null);
-  const drawerIndex = drawerId === null ? -1 : rows.findIndex((r) => r.id === drawerId);
+  const [direction, setDirection] = usePersistentOption<ReadingDirection>(
+    "news.feed.direction",
+    DIRECTION_OPTIONS,
+    "auto",
+  );
+  const [tickerFilter, setTickerFilter] = useState<string | null>(null);
+  // The ticker filter applies to the displayed rows; keyboard and drawer navigation
+  // work on what is shown.
+  const visibleRows = tickerFilter
+    ? rows.filter((r) => cleanTickers(r.symbols).includes(tickerFilter))
+    : rows;
+  const drawerIndex =
+    drawerId === null ? -1 : visibleRows.findIndex((r) => r.id === drawerId);
   const drawerOpen = drawerIndex >= 0;
 
   const focusRow = (index: number) => {
@@ -51,54 +73,84 @@ export function StoryList({
     if (Number.isNaN(current)) return;
     if (e.key === "j") {
       e.preventDefault();
-      focusRow(Math.min(rows.length - 1, current + 1));
+      focusRow(Math.min(visibleRows.length - 1, current + 1));
     } else if (e.key === "k") {
       e.preventDefault();
       focusRow(Math.max(0, current - 1));
     } else if (e.key === "o") {
-      const row = rows[current];
+      const row = visibleRows[current];
       openArticle(safeArticleUrl(row?.url) ?? safeArticleUrl(row?.link));
     }
   };
 
   return (
-    <div
-      ref={listRef}
-      role="feed"
-      aria-label={ariaLabel}
-      className="aw-list"
-      onKeyDown={onKeyDown}
-    >
-      {rows.map((row, index) => (
-        <StoryRow
-          key={row.id}
-          row={row}
-          code={code}
-          symbol={symbol}
-          nowMs={nowMs}
-          index={index}
-          onFilter={onFilter}
-          leading={renderLeading?.(row)}
-          onOpenDrawer={() => setDrawerId(row.id)}
+    <div className="aw-list-wrap">
+      <div className="aw-feed-row aw-list__toolbar" role="group" aria-label="Reading controls">
+        <SegmentedControl
+          label="Direction"
+          value={direction}
+          options={DIRECTION_OPTIONS.map((v) => ({ value: v, label: DIRECTION_LABEL[v] }))}
+          onChange={setDirection}
+          title="Headline reading direction. Auto follows each headline's script."
         />
-      ))}
-      {drawerOpen ? (
-        <StoryDrawer
-          row={rows[drawerIndex]}
-          code={code}
-          symbol={symbol}
-          nowMs={nowMs}
-          hasPrev={drawerIndex > 0}
-          hasNext={drawerIndex < rows.length - 1}
-          onPrev={() => setDrawerId(rows[Math.max(0, drawerIndex - 1)].id)}
-          onNext={() => setDrawerId(rows[Math.min(rows.length - 1, drawerIndex + 1)].id)}
-          onClose={() => {
-            const idx = drawerIndex;
-            setDrawerId(null);
-            window.setTimeout(() => focusRow(idx), 0);
-          }}
-        />
-      ) : null}
+        {tickerFilter ? (
+          <>
+            <button
+              type="button"
+              className="aw-chip aw-chip--filter"
+              aria-label={`Remove ticker filter ${tickerFilter}`}
+              onClick={() => setTickerFilter(null)}
+            >
+              {tickerFilter} {"×"}
+            </button>
+            <span className="aw-feed-status" aria-live="polite">
+              {visibleRows.length} of {rows.length} stories
+            </span>
+          </>
+        ) : null}
+      </div>
+      <div
+        ref={listRef}
+        role="feed"
+        aria-label={ariaLabel}
+        className="aw-list"
+        onKeyDown={onKeyDown}
+      >
+        {visibleRows.map((row, index) => (
+          <StoryRow
+            key={row.id}
+            row={row}
+            code={code}
+            symbol={symbol}
+            nowMs={nowMs}
+            index={index}
+            onFilter={onFilter}
+            direction={direction}
+            onFilterSymbol={setTickerFilter}
+            leading={renderLeading?.(row)}
+            onOpenDrawer={() => setDrawerId(row.id)}
+          />
+        ))}
+        {drawerOpen ? (
+          <StoryDrawer
+            row={visibleRows[drawerIndex]}
+            code={code}
+            symbol={symbol}
+            nowMs={nowMs}
+            hasPrev={drawerIndex > 0}
+            hasNext={drawerIndex < visibleRows.length - 1}
+            onPrev={() => setDrawerId(visibleRows[Math.max(0, drawerIndex - 1)].id)}
+            onNext={() =>
+              setDrawerId(visibleRows[Math.min(visibleRows.length - 1, drawerIndex + 1)].id)
+            }
+            onClose={() => {
+              const idx = drawerIndex;
+              setDrawerId(null);
+              window.setTimeout(() => focusRow(idx), 0);
+            }}
+          />
+        ) : null}
+      </div>
     </div>
   );
 }
