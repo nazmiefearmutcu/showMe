@@ -446,4 +446,125 @@ describe("DEXP pane", () => {
     expect(footer).toHaveTextContent("FRED (fredgraph CSV)");
     expect(footer).toHaveTextContent("2024-03-01");
   });
+
+  it("adds a FRED search answered by the DBnomics mirror as that DBnomics path, and says so", async () => {
+    localStorage.setItem("showme.dexp-provider", "fred");
+    const base = h.respond;
+    h.respond = (params) => {
+      if (params.mode === "search" && params.provider === "fred") {
+        return {
+          state: "ok",
+          data: {
+            data: {
+              data_state: "ok",
+              note: "FRED_API_KEY is not set: showing the DBnomics FRED mirror (provider FED) instead",
+              truncated: false,
+              results: [
+                {
+                  id: "FED/H15/RIFLGFCY10_N.B",
+                  title: "10-year Treasury (mirror)",
+                  provider: "dbnomics",
+                  dataset: "H15",
+                  series_id: "FED/H15/RIFLGFCY10_N.B",
+                  unit: "%",
+                },
+              ],
+            },
+          },
+        };
+      }
+      return base(params);
+    };
+    render(<DEXP code="DEXP" />);
+    fireEvent.change(screen.getByLabelText("Search series"), {
+      target: { value: "treasury" },
+    });
+    expect(await screen.findByText(/FRED_API_KEY is not set/)).toBeInTheDocument();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Add 10-year Treasury (mirror)" }),
+    );
+
+    await waitFor(() =>
+      expect(
+        fetchCalls().some(
+          (p) => p.provider === "dbnomics" && p.series_id === "FED/H15/RIFLGFCY10_N.B",
+        ),
+      ).toBe(true),
+    );
+    expect(
+      fetchCalls().some(
+        (p) => p.provider === "fred" && p.series_id === "FED/H15/RIFLGFCY10_N.B",
+      ),
+    ).toBe(false);
+  });
+
+  it("says when a search is cut short", async () => {
+    const base = h.respond;
+    h.respond = (params) => {
+      if (params.mode === "search") {
+        return {
+          state: "ok",
+          data: {
+            data: {
+              data_state: "ok",
+              truncated: true,
+              results: [
+                { id: "IMF/IFS/A", title: "Series A", provider: "IMF", series_id: "A" },
+                { id: "IMF/IFS/B", title: "Series B", provider: "IMF", series_id: "B" },
+              ],
+            },
+          },
+        };
+      }
+      return base(params);
+    };
+    render(<DEXP code="DEXP" />);
+    fireEvent.change(screen.getByLabelText("Search series"), {
+      target: { value: "series" },
+    });
+    expect(await screen.findByText(/Showing the first 2 matches/)).toBeInTheDocument();
+  });
+
+  it("does not mark a preset for another country as added when only one country is selected", async () => {
+    const base = h.respond;
+    h.respond = (params) => {
+      if (params.mode === "presets") {
+        return {
+          state: "ok",
+          data: {
+            data: {
+              presets: [
+                {
+                  key: "wb-gdp-usa",
+                  group: "World Bank",
+                  label: "GDP, United States",
+                  provider: "worldbank",
+                  series_id: "NY.GDP.MKTP.CD",
+                  unit: "current US$",
+                  options: { country: "USA" },
+                },
+                {
+                  key: "wb-gdp-deu",
+                  group: "World Bank",
+                  label: "GDP, Germany",
+                  provider: "worldbank",
+                  series_id: "NY.GDP.MKTP.CD",
+                  unit: "current US$",
+                  options: { country: "DEU" },
+                },
+              ],
+            },
+          },
+        };
+      }
+      return base(params);
+    };
+    render(<DEXP code="DEXP" />);
+    openTab("Presets");
+    fireEvent.click(await screen.findByRole("button", { name: "Add GDP, United States" }));
+    expect(
+      await screen.findByRole("button", { name: "Add GDP, United States" }),
+    ).toHaveTextContent("Added");
+    expect(screen.getByRole("button", { name: "Add GDP, Germany" })).toBeEnabled();
+  });
 });

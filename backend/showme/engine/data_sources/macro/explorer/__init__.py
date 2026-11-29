@@ -101,7 +101,7 @@ async def fetch(
         filters = eurostat.parse_filters(str(opts.get("filters") or ""))
         return await eurostat.fetch_dataset(sid, filters)
     if provider == "bls":
-        return await bls.fetch_series(sid, start_year=start_year or end_year - 10, end_year=end_year)
+        return await bls.fetch_series(sid, start_year=start_year, end_year=end_year)
     if provider == "fred":
         return await fred.fetch_series(sid, start=start)
     if provider == "ons":
@@ -131,6 +131,8 @@ async def search(
             if exc.state != "key_missing":
                 raise
             rows = await dbnomics.search(query, provider="FED", limit=limit)
+            # Mirror rows are DBnomics rows: address them as PROVIDER/DATASET/SERIES.
+            rows = [dict(row, provider="dbnomics", series_id=row["id"]) for row in rows]
             notes = [f"{fred.KEY_ENV} is not set: showing the DBnomics FRED mirror (provider FED) instead"]
             return rows, _DBN_SOURCE, notes
     raise ProviderError(

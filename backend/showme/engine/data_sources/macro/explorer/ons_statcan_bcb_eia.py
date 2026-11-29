@@ -97,8 +97,12 @@ async def fetch_statcan(vector: str, *, latest_n: int = 240) -> FetchResult:
         source=STATCAN_SOURCE,
         rows=[(point.get("refPer"), point.get("value")) for point in points if isinstance(point, dict)],
     )
+    notes = (
+        [f"Statistics Canada answers the latest {latest_n} periods only; older history is not in this series"]
+        if len(points) >= latest_n else []
+    )
     return FetchResult(series=series, dropped_rows=dropped, source=STATCAN_SOURCE, endpoint=STATCAN_URL,
-                       from_cache=from_cache)
+                       from_cache=from_cache, notes=notes)
 
 
 # ---------------------------------------------------------------- BCB SGS (Brazil)
@@ -186,7 +190,8 @@ async def fetch_eia(series_id: str, *, start: str | None) -> FetchResult:
         "data[0]": "value",
         "facets[series][]": sid,
         "sort[0][column]": "period",
-        "sort[0][direction]": "asc",
+        # Newest first, so a long history is cut at the old end, never at the latest values.
+        "sort[0][direction]": "desc",
         "length": 5000,
     }
     if start:
@@ -197,9 +202,14 @@ async def fetch_eia(series_id: str, *, start: str | None) -> FetchResult:
         lambda: common.request_json("GET", url, params=params, min_gap_s=MIN_GAP_S),
         usable=lambda value: isinstance(value, dict) and "response" in value,
     )
-    rows_raw = ((payload.get("response") or {}) if isinstance(payload, dict) else {}).get("data") or []
+    response = (payload.get("response") or {}) if isinstance(payload, dict) else {}
+    rows_raw = list(reversed(response.get("data") or []))
     if not rows_raw:
         raise ProviderError("empty", f"EIA returned no rows for {sid}")
+    total = response.get("total")
+    notes: list[str] = []
+    if str(total or "").isdigit() and int(total) > len(rows_raw):
+        notes.append(f"EIA returned the newest {len(rows_raw)} of {total} rows for {sid}")
     series, dropped = common.build_series(
         series_id=sid,
         title=str(rows_raw[0].get("series-description") or meta["title"]),
@@ -209,7 +219,7 @@ async def fetch_eia(series_id: str, *, start: str | None) -> FetchResult:
         rows=[(row.get("period"), row.get("value")) for row in rows_raw if isinstance(row, dict)],
     )
     return FetchResult(series=series, dropped_rows=dropped, source=EIA_SOURCE, endpoint=url,
-                       from_cache=from_cache)
+                       from_cache=from_cache, notes=notes)
 
 
 __all__ = [

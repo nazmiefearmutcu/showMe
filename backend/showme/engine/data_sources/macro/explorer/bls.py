@@ -23,6 +23,9 @@ V2 = "https://api.bls.gov/publicAPI/v2/timeseries/data/"
 SOURCE = "US Bureau of Labor Statistics (Public Data API)"
 MIN_GAP_S = 2.0
 KEY_ENV = "BLS_API_KEY"
+# Longest span one request may ask for: 10 years keyless (v1), 20 with a key (v2).
+SPAN_V1_YEARS = 10
+SPAN_V2_YEARS = 20
 SURVEYS: dict[str, str] = {
     "CE": "Current Employment Statistics (payrolls)",
     "LN": "Labor Force Statistics (household survey)",
@@ -57,14 +60,18 @@ def validate_series_id(series_id: str) -> tuple[str, str, str | None]:
 def _period_iso(year: str, period: str) -> str | None:
     """ISO date for a BLS period. M13 (annual average inside a monthly series) is dropped:
     mapping it onto January would collide with the real January value."""
-    if period == "M13":
+    if period == "M13" or not year.isdigit():
         return None
+    number = period[1:]
+    if not number.isdigit():
+        return None
+    index = int(number)
     if period.startswith("M"):
-        return common.parse_period(f"{year}-{period[1:]}")
-    if period.startswith("Q"):
-        return common.parse_period(f"{year}Q{period[1:]}")
-    if period.startswith("S"):
-        return common.parse_period(f"{year}-S{period[1:]}")
+        return common.parse_period(f"{year}-{index:02d}")
+    if period.startswith("Q") and 1 <= index <= 4:
+        return common.parse_period(f"{year}Q{index}")
+    if period.startswith("S") and index in (1, 2):
+        return common.parse_period(f"{year}-S{index}")
     if period == "A01":
         return common.parse_period(year)
     return None
@@ -73,9 +80,18 @@ def _period_iso(year: str, period: str) -> str | None:
 _PERIOD_FREQUENCY = {"M": "monthly", "Q": "quarterly", "S": "semiannual", "A": "annual"}
 
 
-async def fetch_series(series_id: str, *, start_year: int, end_year: int) -> FetchResult:
+async def fetch_series(series_id: str, *, start_year: int | None, end_year: int) -> FetchResult:
     sid, prefix, seasonal = validate_series_id(series_id)
     key = api_key()
+    span = SPAN_V2_YEARS if key else SPAN_V1_YEARS
+    notes: list[str] = []
+    earliest = end_year - span + 1
+    if start_year is None or start_year < earliest:
+        asked = "all history" if start_year is None else f"from {start_year}"
+        start_year = earliest
+        notes.append(
+            f"BLS answers at most {span} years per request: showing {start_year}-{end_year} ({asked} was requested)"
+        )
     body: dict[str, Any] = {"seriesid": [sid], "startyear": str(start_year), "endyear": str(end_year)}
     url = V2 if key else V1
     if key:
@@ -126,7 +142,7 @@ async def fetch_series(series_id: str, *, start_year: int, end_year: int) -> Fet
         source=SOURCE + (" with key" if key else " (keyless)"),
         endpoint=url,
         from_cache=from_cache,
-        notes=[f"seasonal adjustment: {seasonal}"] if seasonal else [],
+        notes=notes + ([f"seasonal adjustment: {seasonal}"] if seasonal else []),
     )
 
 

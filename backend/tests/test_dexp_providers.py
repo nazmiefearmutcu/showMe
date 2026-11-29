@@ -232,7 +232,8 @@ def test_eurostat_filter_parser_accepts_comma_and_rejects_bare_words():
 
 def test_bls_keyless_v1_sorts_skips_annual_average_and_marks_gaps(monkeypatch):
     seen = _serve(monkeypatch, lambda request: _json_response(json.loads(_fx("bls_success.json"))))
-    result = _run(bls.fetch_series("LNS14000000", start_year=2014, end_year=2024))
+    # 2015-2024 is ten years, the keyless v1 limit (2014 would ask for eleven and is now shortened).
+    result = _run(bls.fetch_series("LNS14000000", start_year=2015, end_year=2024))
     assert [item["date"] for item in result.series["observations"]] == ["2023-12-01", "2024-01-01", "2024-02-01"]
     assert [item["value"] for item in result.series["observations"]] == [None, 3.7, 3.9]
     assert result.series["frequency"] == "monthly"

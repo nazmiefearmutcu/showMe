@@ -31,6 +31,7 @@ DATE_RANGE_YEARS = {"1Y": 1, "3Y": 3, "5Y": 5, "10Y": 10, "20Y": 20}
 _FULL_NAME_YEARS = re.compile(r"^(\d{1,2})Y$")
 _SEARCH_MIN_CHARS = 2
 _DEFAULT_LIMIT = 30
+_SERIES_BROWSE_LIMIT = 100
 _MAX_LIMIT = 100
 
 
@@ -86,7 +87,8 @@ def _cards(observations: list[dict[str, Any]], unit: str | None) -> list[dict[st
     yoy_abs = None if year_earlier is None else latest["value"] - year_earlier["value"]
     yoy_pct = None
     if year_earlier is not None and year_earlier["value"]:
-        yoy_pct = (latest["value"] / year_earlier["value"] - 1.0) * 100.0
+        # Divide by the magnitude of the base so a rise from -2 to -1 reads as +50%.
+        yoy_pct = (latest["value"] - year_earlier["value"]) / abs(year_earlier["value"]) * 100.0
     return [
         {"key": "latest", "label": "Latest", "value": latest["value"], "unit": unit, "as_of": latest["date"]},
         {"key": "change", "label": "Change vs previous",
@@ -167,9 +169,10 @@ class DEXPFunction(BaseFunction):
                 next_action="Type a topic, for example 'unemployment' or 'Selic'.",
                 provider=provider,
             )
+        limit = _limit(params.get("limit"))
         try:
             rows, source, notes = await explorer.search(
-                provider, query, limit=_limit(params.get("limit")),
+                provider, query, limit=limit,
                 dbn_provider=str(params.get("dbn_provider") or "").strip() or None,
             )
         except ProviderError as exc:
@@ -178,6 +181,7 @@ class DEXPFunction(BaseFunction):
             "mode": "search", "status": "ok" if rows else "empty",
             "data_state": "ok" if rows else "empty",
             "provider": provider, "query": query, "results": rows, "count": len(rows),
+            "truncated": len(rows) >= limit, "note": " ".join(notes) or None,
             "source": source, "next_actions": [] if rows else ["Try a broader word or a preset."],
             "reason": None if rows else f"no series matched {query!r}",
         }
@@ -186,6 +190,7 @@ class DEXPFunction(BaseFunction):
     async def _datasets(self, instrument: Instrument | None, params: dict[str, Any]) -> FunctionResult:
         provider_code = str(params.get("dbn_provider") or "").strip()
         dataset_code = str(params.get("dbn_dataset") or "").strip()
+        limit = _limit(params.get("limit", _SERIES_BROWSE_LIMIT))
         try:
             if not provider_code:
                 rows = await dbnomics.list_providers()
@@ -194,7 +199,7 @@ class DEXPFunction(BaseFunction):
                 rows = await dbnomics.list_datasets(provider_code)
                 level = "datasets"
             else:
-                rows = await dbnomics.list_series(provider_code, dataset_code, limit=_limit(params.get("limit")))
+                rows = await dbnomics.list_series(provider_code, dataset_code, limit=limit)
                 level = "series"
         except ProviderError as exc:
             return self._error("datasets", instrument, exc, provider="dbnomics")
@@ -203,6 +208,7 @@ class DEXPFunction(BaseFunction):
             "data_state": "ok" if rows else "empty", "level": level,
             "provider": "dbnomics", "dbn_provider": provider_code or None,
             "dbn_dataset": dataset_code or None, "rows": rows, "count": len(rows),
+            "truncated": level == "series" and len(rows) >= limit,
             "source": dbnomics.SOURCE, "next_actions": [],
             "reason": None if rows else f"DBnomics returned no {level}",
         }
@@ -274,9 +280,12 @@ class DEXPFunction(BaseFunction):
             series["title"] = label
         if unit_hint and not series.get("unit"):
             series["unit"] = unit_hint
+        full_observations = list(series["observations"])
         if start:
             series["observations"] = [item for item in series["observations"] if item["date"] >= start]
         observations = series["observations"]
+        # Cards use the whole fetched history, so a short window still shows a year-earlier value.
+        cards = _cards(full_observations, series.get("unit") or None)
         warnings = list(result.notes)
         if result.dropped_rows:
             warnings.append(f"{result.dropped_rows} row(s) had an unreadable date and were dropped")
@@ -287,7 +296,6 @@ class DEXPFunction(BaseFunction):
                 next_action="Widen the date range, or check the series in its provider.",
             )
         latest_present = next((item for item in reversed(observations) if item["value"] is not None), None)
-        unit = series.get("unit")
         data = {
             "mode": "fetch",
             "status": "ok",
@@ -297,7 +305,7 @@ class DEXPFunction(BaseFunction):
             "series_id": series_id,
             "series": series,
             "rows": list(reversed(observations)),
-            "cards": _cards(observations, unit),
+            "cards": cards,
             "as_of": latest_present["date"] if latest_present else None,
             "source": result.source,
             "endpoint": result.endpoint,

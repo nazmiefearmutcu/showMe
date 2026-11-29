@@ -109,9 +109,11 @@ interface SearchPayload {
   source?: string | null;
   next_actions?: string[];
   note?: string | null;
+  truncated?: boolean;
 }
 
 interface DatasetsPayload {
+  truncated?: boolean;
   level?: "providers" | "datasets" | "series";
   rows?: Record<string, unknown>[];
   data_state?: string;
@@ -435,15 +437,18 @@ export function DEXP({ code }: FunctionPaneProps) {
   };
 
   const addFromSearch = (row: SearchRow) => {
+    // A row names its own source: FRED's fallback rows are DBnomics mirror paths.
+    const rowProvider =
+      row.provider && SEARCHABLE_PROVIDERS.includes(row.provider) ? row.provider : provider;
     const seriesId =
-      provider === "dbnomics" ? (row.id ?? "") : (row.series_id ?? row.id ?? "");
+      rowProvider === "dbnomics" ? (row.id ?? "") : (row.series_id ?? row.id ?? "");
     addRef(
       makeSeriesRef({
-        provider,
+        provider: rowProvider,
         seriesId,
         label: row.title ?? seriesId,
         unit: row.unit ?? null,
-        country: provider === "worldbank" ? countryText : null,
+        country: rowProvider === "worldbank" ? countryText : null,
       }),
     );
   };
@@ -603,6 +608,12 @@ export function DEXP({ code }: FunctionPaneProps) {
                 {searchEnabled && searchQ.data?.data?.note ? (
                   <p className="dexp-hint">{searchQ.data.data.note}</p>
                 ) : null}
+                {searchEnabled && searchQ.data?.data?.truncated ? (
+                  <p className="dexp-hint">
+                    Showing the first {searchRows.length} matches. Use more specific words
+                    for the rest.
+                  </p>
+                ) : null}
                 <ul className="dexp-list" aria-label="Search results">
                   {searchRows.map((row) => {
                     const id = row.id ?? row.series_id ?? row.title ?? "";
@@ -717,6 +728,11 @@ export function DEXP({ code }: FunctionPaneProps) {
                     {datasetsPayload.reason ?? "Nothing here."}
                   </p>
                 ) : null}
+                {datasetsPayload?.truncated ? (
+                  <p className="dexp-hint">
+                    Showing the first {datasetRows.length} series of this dataset.
+                  </p>
+                ) : null}
                 <ul className="dexp-list" aria-label={`DBnomics ${datasetLevel}`}>
                   {datasetLevel === "providers"
                     ? datasetRows.map((row) => {
@@ -810,10 +826,14 @@ export function DEXP({ code }: FunctionPaneProps) {
                 <h3 className="dexp-group__title">{group}</h3>
                 <ul className="dexp-list">
                   {items.map((preset) => {
-                    const selected = slots.some(
-                      (s) =>
-                        s.provider === preset.provider && s.seriesId === preset.series_id,
-                    );
+                    // Same identity rule as the selection: a World Bank preset for another country is not this one.
+                    const presetKey = makeSeriesRef({
+                      provider: preset.provider,
+                      seriesId: preset.series_id,
+                      country: preset.options?.country ?? null,
+                      filters: preset.options?.filters ?? null,
+                    })?.key;
+                    const selected = slots.some((s) => s.key === presetKey);
                     return (
                       <li key={preset.key} className="dexp-row">
                         <span className="dexp-row__main">

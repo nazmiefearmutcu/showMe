@@ -42,7 +42,7 @@ TTL_LONG_CATALOG_S = 7 * 24 * 3600
 
 # Test seam. Production leaves this None so httpx uses the real network stack.
 _TRANSPORT: httpx.AsyncBaseTransport | None = None
-_last_call: dict[str, float] = {}
+_next_slot: dict[str, float] = {}
 
 FREQUENCIES = ("daily", "weekly", "monthly", "quarterly", "semiannual", "annual")
 _FREQUENCY_WORDS = {
@@ -155,14 +155,19 @@ async def cached(
 
 
 async def _pace(host: str, min_gap_s: float) -> None:
-    """Keep at least ``min_gap_s`` seconds between calls to one host."""
+    """Keep at least ``min_gap_s`` seconds between calls to one host.
+
+    The next free slot is reserved before sleeping, so concurrent callers
+    queue behind each other instead of waking together.
+    """
     if min_gap_s <= 0:
         return
-    last = _last_call.get(host, 0.0)
-    wait = min_gap_s - (time.monotonic() - last)
+    now = time.monotonic()
+    slot = max(_next_slot.get(host, 0.0), now)
+    _next_slot[host] = slot + min_gap_s
+    wait = slot - now
     if wait > 0:
         await asyncio.sleep(wait)
-    _last_call[host] = time.monotonic()
 
 
 def _state_for_status(host: str, status: int) -> ProviderError | None:
@@ -264,7 +269,9 @@ _YEAR_SEMI = re.compile(r"^(\d{4})-?S([12])$", re.IGNORECASE)
 _YEAR = re.compile(r"^(\d{4})$")
 _DAY_MONTH_YEAR = re.compile(r"^(\d{2})/(\d{2})/(\d{4})$")
 _YEAR_MON_NAME = re.compile(r"^(\d{4})\s+([A-Za-z]{3})$")
-_COMMA_DECIMAL = re.compile(r"^-?\d+,\d+$")
+# Only a one- or two-digit fraction after a comma is a decimal; "1,234" is
+# refused (it could be a thousands separator) rather than read as 1.234.
+_COMMA_DECIMAL = re.compile(r"^-?\d+,\d{1,2}$")
 _MISSING_TOKENS = {"", ".", "..", "-", "--", ":", "x", "NA", "N/A", "n/a", "NaN", "nan", "null", "None"}
 
 
@@ -367,7 +374,10 @@ def clean_rows(rows: Iterable[tuple[Any, Any]]) -> tuple[list[dict[str, Any]], i
         if iso is None:
             dropped += 1
             continue
-        by_date[iso] = to_number(raw_value)
+        value = to_number(raw_value)
+        # A repeated period keeps a real value over a later gap.
+        if iso not in by_date or by_date[iso] is None:
+            by_date[iso] = value
     observations = [{"date": day, "value": by_date[day]} for day in sorted(by_date)]
     return observations, dropped
 
