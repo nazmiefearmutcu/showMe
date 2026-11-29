@@ -1269,7 +1269,7 @@ export function ASKPane({ code }: FunctionPaneProps) {
             }}
           />
         ) : view === "tasks" ? (
-          <AskTasks />
+          <AskTasks sessionId={activeSessionId} />
         ) : (
           <RunHistory
             onOpenSession={(id) => {

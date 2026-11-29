@@ -122,7 +122,12 @@ const sectionStyle = {
 
 const mutedText = { fontSize: 11, color: "var(--text-mute)" };
 
-export function AskTasks() {
+export interface AskTasksProps {
+  /** The conversation the pane is showing; new tasks are attached to it. */
+  sessionId?: string | null;
+}
+
+export function AskTasks({ sessionId = null }: AskTasksProps) {
   const [tasks, setTasks] = useState<AskTask[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -200,7 +205,7 @@ export function AskTasks() {
     setBusy("new");
     setStatus(null);
     try {
-      const created = await createAskTask(query, mode);
+      const created = await createAskTask(query, mode, sessionId);
       setDraft("");
       setSelectedId(created.id);
       setStatus("Task started. It runs in the background.");

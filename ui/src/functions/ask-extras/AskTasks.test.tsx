@@ -199,7 +199,18 @@ describe("AskTasks pane", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: /Deep \(LLM, capped\)/ }));
     fireEvent.click(screen.getByRole("button", { name: "Start in background" }));
-    await waitFor(() => expect(createMock).toHaveBeenCalledWith("price of MSFT", "deep"));
+    await waitFor(() => expect(createMock).toHaveBeenCalledWith("price of MSFT", "deep", null));
+  });
+
+  it("attaches a new task to the conversation the pane is showing", async () => {
+    createMock.mockResolvedValue({ ...DONE, id: "t4", query: "price of NVDA", state: "queued" });
+    render(<AskTasks sessionId="s-42" />);
+    await screen.findByRole("button", { name: /price of AAPL/ });
+    fireEvent.change(screen.getByLabelText("Question to run in the background"), {
+      target: { value: "price of NVDA" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start in background" }));
+    await waitFor(() => expect(createMock).toHaveBeenCalledWith("price of NVDA", "lite", "s-42"));
   });
 
   it("cancels an active task through its control", async () => {
