@@ -336,7 +336,9 @@ export function ECSTPane({ code }: FunctionPaneProps) {
   );
   const lastRecessionLabel = useMemo(
     () =>
-      recessionsOn && recession?.status === "ok" ? lastRecession(recession.periods) : null,
+      recessionsOn && recession?.status === "ok"
+        ? lastRecession(recession.periods, recession.as_of)
+        : null,
     [recessionsOn, recession],
   );
 
@@ -606,7 +608,9 @@ export function ECSTPane({ code }: FunctionPaneProps) {
                 subtitle={
                   `${sortedRows.length} observations · unit ${unit || "not stated"} · ${frequency}` +
                   (lastRecessionLabel
-                    ? ` · Last peak: ${lastRecessionLabel.peak} · Last trough: ${lastRecessionLabel.trough}`
+                    ? lastRecessionLabel.trough
+                      ? ` · Last peak: ${lastRecessionLabel.peak} · Last trough: ${lastRecessionLabel.trough}`
+                      : ` · Recession since ${lastRecessionLabel.peak}, ongoing (no trough yet)`
                     : "")
                 }
                 height={260}

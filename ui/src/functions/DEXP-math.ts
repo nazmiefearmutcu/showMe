@@ -428,12 +428,16 @@ export function resolvePresetTarget(preset: PresetInput, selection: PresetSelect
     return { seriesId: preset.series_id, label: preset.label + suffix, country: null, filters };
   }
   const vectors = preset.options?.province_vectors;
-  if (preset.provider === "statcan" && vectors) {
+  if (preset.provider === "statcan") {
     const region = selection.statcanRegion?.trim() || "Canada";
-    const vector = vectors[region];
-    if (!vector) return null;
-    const suffix = region !== "Canada" ? ` · ${region}` : "";
-    return { seriesId: vector, label: preset.label + suffix, country: null, filters: null };
+    if (vectors) {
+      const vector = vectors[region];
+      if (!vector) return null;
+      const suffix = region !== "Canada" ? ` · ${region}` : "";
+      return { seriesId: vector, label: preset.label + suffix, country: null, filters: null };
+    }
+    // A national-only StatCan preset answers for Canada only; it must not be added under another region.
+    if (region !== "Canada") return null;
   }
   const country = preset.options?.country?.trim() || null;
   const filters = preset.options?.filters?.trim() || null;

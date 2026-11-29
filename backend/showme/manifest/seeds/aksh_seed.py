@@ -129,7 +129,7 @@ def aksh() -> FunctionManifest:
         semantic_tests=[
             SemanticTest(
                 name="aksh_catalogue_without_endpoint_makes_no_request",
-                description="An empty endpoint returns the 20-endpoint catalogue and no rows.",
+                description="An empty endpoint returns the 21-endpoint catalogue and no rows.",
                 inputs={"endpoint": ""},
                 assertions=["catalogue_has_21_endpoints", "no_rows"],
             ),

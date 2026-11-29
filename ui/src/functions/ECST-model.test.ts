@@ -170,6 +170,21 @@ describe("lastRecession", () => {
     ).toEqual({ peak: "2020-02", trough: "2020-04" });
   });
 
+  it("gives no trough while the latest recession still runs into the as-of month", () => {
+    expect(
+      lastRecession(
+        [
+          { start: "2001-04-01", end: "2001-11-30" },
+          { start: "2020-02-01", end: "2020-04-30" },
+        ],
+        "2026-04-01",
+      ),
+    ).toEqual({ peak: "2020-02", trough: "2020-04" });
+    expect(
+      lastRecession([{ start: "2026-02-01", end: "2026-04-01" }], "2026-04-01"),
+    ).toEqual({ peak: "2026-02", trough: null });
+  });
+
   it("returns null when there is no readable period", () => {
     expect(lastRecession(undefined)).toBeNull();
     expect(lastRecession([])).toBeNull();

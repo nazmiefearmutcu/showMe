@@ -196,6 +196,22 @@ describe("ECST recession shading", () => {
     expect(screen.queryByText(/Last trough:/)).toBeNull();
   });
 
+  it("says a recession is ongoing, not that it has a trough, when it runs to the as-of month", () => {
+    setMockFn({
+      state: "ok",
+      ...payload({
+        recessions: {
+          status: "ok",
+          as_of: "2026-04-01",
+          periods: [{ start: "2026-02-01", end: "2026-04-01" }],
+        },
+      }),
+    });
+    render(<ECSTPane code="ECST" />);
+    expect(screen.getByText(/Recession since 2026-02, ongoing \(no trough yet\)/)).toBeInTheDocument();
+    expect(screen.queryByText(/Last trough:/)).toBeNull();
+  });
+
   it("says plainly when recession dates are unavailable instead of hiding the gap", () => {
     setMockFn({
       state: "ok",

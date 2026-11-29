@@ -267,6 +267,13 @@ describe("resolvePresetTarget", () => {
     expect(resolvePresetTarget(preset, { statcanRegion: "Nunavut" })).toBeNull();
   });
 
+  it("does not add a national-only StatCan preset under another region", () => {
+    const national = { provider: "statcan", series_id: "v41690973", label: "Canada CPI, all-items" };
+    expect(resolvePresetTarget(national, { statcanRegion: "Ontario" })).toBeNull();
+    expect(resolvePresetTarget(national, { statcanRegion: "Canada" })?.seriesId).toBe("v41690973");
+    expect(resolvePresetTarget(national, {})?.label).toBe("Canada CPI, all-items");
+  });
+
   it("keeps World Bank country options on the target", () => {
     const target = resolvePresetTarget({
       provider: "worldbank",
