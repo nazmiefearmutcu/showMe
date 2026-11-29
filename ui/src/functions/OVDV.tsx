@@ -1,33 +1,23 @@
 /**
  * OVDV — FX Option Volatility Surface.
  *
- * One screen, one job: the surf. The tenor×delta implied-vol matrix is the
- * primary visual and is drawn with the design-system `HeatCell` (no local
- * heat implementation). The ATM term structure reads the backend's REAL
+ * One screen, one job: the surf. The tenor×delta vol matrix is the primary
+ * visual and is drawn by the shared SurfaceView (3D, Heat, Lines, Table), which
+ * remembers the last view. The ATM term structure reads the backend's REAL
  * `series[].atm_vol_pct`; the 25Δ RR / BF cards read the real card fields.
  *
  *  Header : pair segmented control + CSV + load-state pill + refresh.
  *  KPI    : ATM (1M anchor), 25Δ RR, 25Δ BF, term slope — 4 cards, no
  *           duplicate trend sparks (the term panel is the one term view).
- *  Primary: roving-focus tenor×delta IV grid (arrow keys + Home/End move the
- *           active cell, compact readout line below, accent outline marks
- *           the selection; colour comes from the heat scale only).
+ *  Primary: SurfaceView over tenor × delta. A quote that is not in the
+ *           payload is a gap, never zero. The source is stated on the card.
  *  Term   : one compact Sparkline panel fed by `series[].atm_vol_pct`.
  *  Notice : ONE panel max — the reference-model context and provider
  *           warnings share it (no stacked amber boxes).
  *  Footer : provenance once (provider · mode · vol src · cells · elapsed).
  */
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-  type KeyboardEvent as ReactKeyboardEvent,
-} from "react";
-import {
-  HeatCell,
   Pane,
   PaneBody,
   PaneFooter,
@@ -49,6 +39,8 @@ import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
+import { PersistentSurfaceView } from "./surface/PersistentSurfaceView";
+import { ovdvSurfaceData } from "./surface/ovdv-surface";
 
 interface SurfaceRow {
   tenor?: string;
@@ -279,108 +271,23 @@ export function OVDVPane({ code }: FunctionPaneProps) {
     : undefined;
   const atmQuote = cardVal("atm_vol_pct", payload.atm_vol_pct) ?? frontAtm;
 
-  /* ── roving-focus surface grid ─────────────────────────────────────── */
+  /* ── surface model (shared SurfaceView) ───────────────────────────── */
 
-  const atmCol = Math.max(0, deltas.indexOf("ATM"));
-  const fallbackCell = useMemo(
-    () => ({ r: 0, c: atmCol }),
-    [atmCol],
+  const surfaceData = useMemo(
+    () =>
+      ovdvSurfaceData({
+        rows: surface,
+        tenors,
+        deltas,
+        basis: payload.vol_source === "live_realized_vol" ? "realized, % vol" : "user-quoted, % vol",
+      }),
+    [surface, tenors, deltas, payload.vol_source],
   );
-  const [activePref, setActivePref] = useState<{ r: number; c: number } | null>(null);
-  const activeCell = activePref ?? fallbackCell;
-  // Keep the active cell inside the current bounds after a payload swap.
-  useEffect(() => {
-    setActivePref((a) => {
-      if (!a) return a;
-      const r = Math.min(a.r, Math.max(0, tenors.length - 1));
-      const c = Math.min(a.c, Math.max(0, deltas.length - 1));
-      return r === a.r && c === a.c ? a : { r, c };
-    });
-  }, [tenors.length, deltas.length]);
 
-  const tableRef = useRef<HTMLTableElement>(null);
-  // R3-N2: a ragged surface could leave the roving tab stop on an empty cell
-  // (empty cells render no HeatCell → zero tab stops). Snap the effective
-  // active cell to the first present cell when the preferred one has no value.
-  const effectiveActiveCell = useMemo(() => {
-    const has = (r: number, c: number) => {
-      const t = tenors[r];
-      const d = deltas[c];
-      return t != null && d != null && Number.isFinite(cellMap.get(t)?.get(d) as number);
-    };
-    if (has(activeCell.r, activeCell.c)) return activeCell;
-    for (let r = 0; r < tenors.length; r += 1) {
-      for (let c = 0; c < deltas.length; c += 1) {
-        if (has(r, c)) return { r, c };
-      }
-    }
-    return activeCell;
-  }, [activeCell, tenors, deltas, cellMap]);
   // FIX R2-#2: the term sparkline must fill its panel. The kit Sparkline
   // takes a pixel width, so we measure the panel (ResizeObserver) instead of
   // hard-coding 280px (~18% of the card on a desktop viewport).
   const [termRef, termWidth] = useMeasuredWidth<HTMLDivElement>(280);
-  const moveActiveCell = useCallback(
-    (r: number, c: number) => {
-      const next = {
-        r: Math.max(0, Math.min(tenors.length - 1, r)),
-        c: Math.max(0, Math.min(deltas.length - 1, c)),
-      };
-      setActivePref(next);
-      // The kit `HeatCell` button owns the roving tab stop (FIX R1-F2); the
-      // wrapper <td> is not focusable anymore.
-      const el = tableRef.current?.querySelector<HTMLElement>(
-        `[data-cell="${next.r}-${next.c}"] .showme-heat-cell`,
-      );
-      el?.focus();
-    },
-    [tenors.length, deltas.length],
-  );
-
-  const onCellKeyDown = useCallback(
-    (e: ReactKeyboardEvent<HTMLTableCellElement>, r: number, c: number) => {
-      switch (e.key) {
-        case "ArrowDown":
-          e.preventDefault();
-          moveActiveCell(r + 1, c);
-          break;
-        case "ArrowUp":
-          e.preventDefault();
-          moveActiveCell(r - 1, c);
-          break;
-        case "ArrowRight":
-          e.preventDefault();
-          moveActiveCell(r, c + 1);
-          break;
-        case "ArrowLeft":
-          e.preventDefault();
-          moveActiveCell(r, c - 1);
-          break;
-        case "Home":
-          e.preventDefault();
-          moveActiveCell(r, 0);
-          break;
-        case "End":
-          e.preventDefault();
-          moveActiveCell(r, deltas.length - 1);
-          break;
-        default:
-          break;
-      }
-    },
-    [deltas.length, moveActiveCell],
-  );
-
-  const activeVol = cellMap.get(tenors[activeCell.r] ?? "")?.get(
-    deltas[activeCell.c] ?? "",
-  );
-  const readout =
-    tenors.length && deltas.length
-      ? `${tenors[activeCell.r]} × ${deltas[activeCell.c]} · ${fmtPct(activeVol)}`
-      : "—";
-
-  const heatSpan = volStats.max - volStats.min;
-
   const csvColumns = useMemo<GridCsvColumn<SurfaceRow>[]>(
     () => [
       { key: "tenor", header: "Tenor", value: (r) => r.tenor ?? "" },
@@ -551,83 +458,23 @@ export function OVDVPane({ code }: FunctionPaneProps) {
                   {fmtPct(volStats.min)} – {fmtPct(volStats.max)}
                 </span>
               </div>
-              <table
-                ref={tableRef}
-                role="grid"
-                aria-label="OVDV vol surface grid"
-                aria-rowcount={tenors.length + 1}
-                aria-colcount={deltas.length + 1}
-                style={tableStyle}
-              >
-                <thead>
-                  <tr>
-                    <th scope="col" style={cornerHeadStyle} aria-label="Tenor" />
-                    {deltas.map((delta, c) => (
-                      <th
-                        key={delta}
-                        scope="col"
-                        aria-colindex={c + 2}
-                        style={colHeadStyle}
-                      >
-                        {delta}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {tenors.map((tenor, r) => (
-                    <tr key={tenor}>
-                      <th scope="row" style={rowHeadStyle}>
-                        {tenor}
-                      </th>
-                      {deltas.map((delta, c) => {
-                        const vol = cellMap.get(tenor)?.get(delta);
-                        const isActive =
-                          effectiveActiveCell.r === r && effectiveActiveCell.c === c;
-                        return (
-                          <td
-                            key={delta}
-                            data-cell={`${r}-${c}`}
-                            aria-colindex={c + 2}
-                            onFocus={() => setActivePref({ r, c })}
-                            onKeyDown={(e) => onCellKeyDown(e, r, c)}
-                            style={{
-                              ...cellStyle,
-                              outline: isActive
-                                ? "1px solid var(--accent)"
-                                : "none",
-                              outlineOffset: -1,
-                            }}
-                          >
-                            {vol == null || !Number.isFinite(vol) ? (
-                              <span style={emptyCellStyle}>—</span>
-                            ) : (
-                              <HeatCell
-                                value={heatValue(vol, volStats.min, heatSpan)}
-                                range={1}
-                                size={32}
-                                label={vol.toFixed(2)}
-                                tabIndex={isActive ? 0 : -1}
-                                ariaLabel={`${tenor} × ${delta} vol ${vol.toFixed(2)} percent`}
-                                onClick={() => setActivePref({ r, c })}
-                              />
-                            )}
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              <div style={readoutRow}>
-                <span
-                  data-testid="ovdv-readout"
-                  aria-live="polite"
-                  style={readoutStyle}
-                >
-                  {readout}
-                </span>
-              </div>
+              {surfaceData ? (
+                <PersistentSurfaceView
+                  storageKey="showme.ovdv.surface-view"
+                  data={surfaceData}
+                  views={tenors.length > 1 && deltas.length > 1 ? undefined : ["heat", "table"]}
+                  title="Tenor × delta vol"
+                  subtitle={`${tenors.length} tenors · ${deltas.length} deltas · ${payload.pair ?? pair}`}
+                  height={260}
+                  source={sources}
+                  asOf={payload.as_of ?? null}
+                  note="A quote missing from the payload is a gap (—), never zero."
+                  exportName={`ovdv-${payload.pair ?? pair}`}
+                  testId="ovdv-surface"
+                />
+              ) : (
+                <span style={emptyCellStyle}>—</span>
+              )}
             </section>
 
             <section aria-label="ATM term structure" style={termSection}>
@@ -694,17 +541,6 @@ function toNum(v: unknown): number | undefined {
     if (Number.isFinite(n)) return n;
   }
   return undefined;
-}
-
-/**
- * FIX R2-#4: map the real IV into the kit's [0,1] intensity scale with a
- * visible floor. The old `vol - min` mapped the cheapest cell to exactly 0,
- * which `intensityToken` paints `transparent` — one present cell lost its
- * heat encoding. Floor at 0.2 keeps every present cell in `--heat-pos-1..5`.
- */
-function heatValue(vol: number, min: number, span: number): number {
-  if (!(span > 1e-9)) return 0.8;
-  return 0.2 + 0.8 * ((vol - min) / span);
 }
 
 /**
@@ -785,41 +621,10 @@ const sectionLabel: CSSProperties = {
   textTransform: "uppercase",
 };
 
-const tableStyle: CSSProperties = {
-  borderCollapse: "collapse",
-  width: "max-content",
-  fontFamily: "var(--font-mono)",
-};
 
-const colHeadStyle: CSSProperties = {
-  padding: "4px 8px",
-  fontSize: "var(--font-size-xs)",
-  letterSpacing: "var(--tracking-label)",
-  color: "var(--text-mute)",
-  fontWeight: 400,
-  textAlign: "center",
-  borderBottom: "1px solid var(--border-strong)",
-};
 
-const cornerHeadStyle: CSSProperties = {
-  ...colHeadStyle,
-  textAlign: "left",
-  paddingLeft: 0,
-};
 
-const rowHeadStyle: CSSProperties = {
-  padding: "2px 10px 2px 0",
-  fontSize: "var(--font-size-sm)",
-  color: "var(--text-display)",
-  fontWeight: 600,
-  textAlign: "left",
-  whiteSpace: "nowrap",
-};
 
-const cellStyle: CSSProperties = {
-  padding: 1,
-  lineHeight: 0,
-};
 
 const emptyCellStyle: CSSProperties = {
   color: "var(--text-mute)",
@@ -827,19 +632,7 @@ const emptyCellStyle: CSSProperties = {
   fontSize: "var(--font-size-xs)",
 };
 
-const readoutRow: CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  minHeight: 16,
-};
 
-const readoutStyle: CSSProperties = {
-  color: "var(--text-secondary)",
-  fontFamily: "var(--font-mono)",
-  fontVariantNumeric: "tabular-nums",
-  fontSize: "var(--font-size-2xs)",
-  letterSpacing: "0.04em",
-};
 
 const noticeStyle: CSSProperties = {
   border: "1px solid color-mix(in srgb, var(--warn) 40%, transparent)",

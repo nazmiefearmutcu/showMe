@@ -1,0 +1,505 @@
+/**
+ * Surface model builder for the IVOL pane (and any pane that reads an option chain).
+ *
+ * The backend (services/vol_surface.py) computes every grid from one chain
+ * snapshot: IV, Black-Scholes greeks, liquidity, skew buckets and the parity
+ * implied dividend. This module only validates that payload, filters it by
+ * expiry range and strike window, and shapes it into the SurfaceData grid the
+ * viz kit draws. It never fills a gap: a null cell stays null.
+ *
+ * When an older payload has no analytics block, the IV grid can still be built
+ * from the raw chain cells (OTM side per strike), so the IV view keeps working.
+ */
+import type { SurfaceData, SurfaceZFormat } from "@/viz";
+
+export type SurfaceKind =
+  "iv" | "delta" | "gamma" | "vega" | "theta" | "skew" | "liquidity" | "dividend";
+
+export const SURFACE_KINDS: readonly SurfaceKind[] = [
+  "iv",
+  "delta",
+  "gamma",
+  "vega",
+  "theta",
+  "skew",
+  "liquidity",
+  "dividend",
+];
+
+export const SURFACE_KIND_LABELS: Record<SurfaceKind, string> = {
+  iv: "IV",
+  delta: "Delta",
+  gamma: "Gamma",
+  vega: "Vega",
+  theta: "Theta",
+  skew: "Skew",
+  liquidity: "Liquidity",
+  dividend: "Div yield",
+};
+
+export type LiquidityMetric = "volume" | "open_interest" | "spread_pct";
+export const LIQUIDITY_METRICS: readonly LiquidityMetric[] = [
+  "volume",
+  "open_interest",
+  "spread_pct",
+];
+export const LIQUIDITY_LABELS: Record<LiquidityMetric, string> = {
+  volume: "Volume",
+  open_interest: "Open interest",
+  spread_pct: "Spread % of mid",
+};
+
+export type XAxis = "strike" | "moneyness";
+export const X_AXIS_LABELS: Record<XAxis, string> = {
+  strike: "Strike",
+  moneyness: "K / S",
+};
+
+export type DteRange = "all" | "short" | "mid" | "long";
+export const DTE_RANGES: Record<DteRange, { label: string; min: number; max: number }> = {
+  all: {
+    label: "All expiries",
+    min: Number.NEGATIVE_INFINITY,
+    max: Number.POSITIVE_INFINITY,
+  },
+  short: { label: "1-30 days", min: 1, max: 30 },
+  mid: { label: "31-90 days", min: 31, max: 90 },
+  long: { label: "91-365 days", min: 91, max: 365 },
+};
+export const DTE_RANGE_IDS: readonly DteRange[] = ["all", "short", "mid", "long"];
+
+/** Strike window as a percent of spot either side; 0 means every strike. */
+export const WINDOW_OPTIONS = [0, 5, 10, 20, 30] as const;
+export type WindowPct = (typeof WINDOW_OPTIONS)[number];
+
+export const SKEW_BUCKETS = ["10P", "25P", "ATM", "25C", "10C"] as const;
+export type SkewBucket = (typeof SKEW_BUCKETS)[number];
+
+export const GRID_KEYS = [
+  "iv",
+  "delta",
+  "gamma",
+  "vega",
+  "theta",
+  "liquidity_volume",
+  "liquidity_open_interest",
+  "liquidity_spread_pct",
+] as const;
+export type GridKey = (typeof GRID_KEYS)[number];
+
+export interface AnalyticsExpiry {
+  expiry: string;
+  dte: number;
+  t: number;
+}
+
+export interface SkewRow {
+  expiry: string;
+  dte: number;
+  buckets: Record<SkewBucket, number | null>;
+  risk_reversal_25d: number | null;
+  butterfly_25d: number | null;
+  put_points: number;
+  call_points: number;
+}
+
+export interface DividendRow {
+  expiry: string;
+  dte: number;
+  q: number | null;
+  q_stdev: number | null;
+  strikes_used: number;
+}
+
+export interface SurfaceAnalytics {
+  status: string;
+  spot: number;
+  risk_free: number | null;
+  dividend_yield_input: number | null;
+  strikes: number[];
+  expiries: AnalyticsExpiry[];
+  grids: Partial<Record<GridKey, (number | null)[][]>>;
+  skew: SkewRow[];
+  implied_dividend: DividendRow[];
+  methods: Record<string, string>;
+}
+
+/** One chain cell as the pane already normalises it (strike, side and decimal vol). */
+export interface ChainCell {
+  expiry: string;
+  strike?: number;
+  side?: "CALL" | "PUT";
+  vol: number;
+}
+
+export interface GridModel {
+  strikes: number[];
+  expiries: { expiry: string; dte: number | null }[];
+  z: (number | null)[][];
+}
+
+const finiteOrNull = (v: unknown): number | null =>
+  typeof v === "number" && Number.isFinite(v) ? v : null;
+
+/** Days from `nowMs` to a YYYY-MM-DD expiry, or null when the label is not a date. */
+export function dteFromExpiry(expiry: string, nowMs: number): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(expiry);
+  if (!m) return null;
+  const expMs = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  if (!Number.isFinite(expMs)) return null;
+  const today = new Date(nowMs);
+  const todayMs = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
+  return Math.round((expMs - todayMs) / 86_400_000);
+}
+
+/**
+ * Validate the analytics block defensively. Grids whose shape does not match the
+ * expiry and strike axes are dropped (a grid that cannot be placed is a gap).
+ */
+export function parseSurfaceAnalytics(raw: unknown): SurfaceAnalytics | null {
+  if (!raw || typeof raw !== "object") return null;
+  const a = raw as Record<string, unknown>;
+  const axes = a.axes as Record<string, unknown> | undefined;
+  const strikes = Array.isArray(axes?.strikes)
+    ? (axes!.strikes as unknown[]).map(finiteOrNull).filter((v): v is number => v !== null)
+    : [];
+  const expiries: AnalyticsExpiry[] = Array.isArray(axes?.expiries)
+    ? (axes!.expiries as unknown[]).flatMap((e) => {
+        const r = e as Record<string, unknown>;
+        const dte = finiteOrNull(r?.dte);
+        if (typeof r?.expiry !== "string" || dte === null) return [];
+        return [{ expiry: r.expiry, dte, t: finiteOrNull(r.t) ?? dte / 365 }];
+      })
+    : [];
+  const grids: Partial<Record<GridKey, (number | null)[][]>> = {};
+  const rawGrids = (a.grids ?? {}) as Record<string, unknown>;
+  for (const key of GRID_KEYS) {
+    const g = rawGrids[key];
+    if (!Array.isArray(g) || g.length !== expiries.length) continue;
+    const ok = g.every((line) => Array.isArray(line) && line.length === strikes.length);
+    if (!ok) continue;
+    grids[key] = (g as unknown[][]).map((line) => line.map(finiteOrNull));
+  }
+  const skew = Array.isArray(a.skew)
+    ? (a.skew as Record<string, unknown>[]).flatMap((r) => {
+        const dte = finiteOrNull(r?.dte);
+        if (typeof r?.expiry !== "string" || dte === null) return [];
+        const b = (r.buckets ?? {}) as Record<string, unknown>;
+        const buckets = Object.fromEntries(
+          SKEW_BUCKETS.map((k) => [k, finiteOrNull(b[k])]),
+        ) as Record<SkewBucket, number | null>;
+        return [
+          {
+            expiry: r.expiry,
+            dte,
+            buckets,
+            risk_reversal_25d: finiteOrNull(r.risk_reversal_25d),
+            butterfly_25d: finiteOrNull(r.butterfly_25d),
+            put_points: finiteOrNull(r.put_points) ?? 0,
+            call_points: finiteOrNull(r.call_points) ?? 0,
+          },
+        ];
+      })
+    : [];
+  const implied_dividend = Array.isArray(a.implied_dividend)
+    ? (a.implied_dividend as Record<string, unknown>[]).flatMap((r) => {
+        const dte = finiteOrNull(r?.dte);
+        if (typeof r?.expiry !== "string" || dte === null) return [];
+        return [
+          {
+            expiry: r.expiry,
+            dte,
+            q: finiteOrNull(r.q),
+            q_stdev: finiteOrNull(r.q_stdev),
+            strikes_used: finiteOrNull(r.strikes_used) ?? 0,
+          },
+        ];
+      })
+    : [];
+  return {
+    status: typeof a.status === "string" ? a.status : "unknown",
+    spot: finiteOrNull(a.spot) ?? 0,
+    risk_free: finiteOrNull(a.risk_free),
+    dividend_yield_input: finiteOrNull(a.dividend_yield_input),
+    strikes,
+    expiries,
+    grids,
+    skew,
+    implied_dividend,
+    methods: (a.methods ?? {}) as Record<string, string>,
+  };
+}
+
+/** The IV grid built from raw chain cells: the OTM side per (expiry, strike). */
+export function ivGridFromCells(
+  cells: ChainCell[],
+  spot: number | null,
+  nowMs: number,
+): GridModel | null {
+  const otm = new Map<string, { expiry: string; strike: number; vol: number }>();
+  for (const c of cells) {
+    if (typeof c.strike !== "number" || !Number.isFinite(c.strike) || c.strike <= 0)
+      continue;
+    if (!Number.isFinite(c.vol) || c.vol <= 0) continue;
+    if (spot != null && spot > 0) {
+      const wanted = c.strike >= spot ? "CALL" : "PUT";
+      if (c.side !== wanted) continue;
+    } else if (!c.side) {
+      continue;
+    }
+    otm.set(`${c.expiry}|${c.strike}`, { expiry: c.expiry, strike: c.strike, vol: c.vol });
+  }
+  if (otm.size === 0) return null;
+  const strikeSet = new Set<number>();
+  const expiryOrder: string[] = [];
+  for (const v of otm.values()) {
+    strikeSet.add(v.strike);
+    if (!expiryOrder.includes(v.expiry)) expiryOrder.push(v.expiry);
+  }
+  const strikes = [...strikeSet].sort((a, b) => a - b);
+  const expiries = expiryOrder
+    .map((expiry) => ({ expiry, dte: dteFromExpiry(expiry, nowMs) }))
+    .sort((a, b) => (a.dte ?? Infinity) - (b.dte ?? Infinity));
+  const z = expiries.map((e) =>
+    strikes.map((k) => otm.get(`${e.expiry}|${k}`)?.vol ?? null),
+  );
+  return { strikes, expiries, z };
+}
+
+export function gridFromAnalytics(a: SurfaceAnalytics, key: GridKey): GridModel | null {
+  const z = a.grids[key];
+  if (!z) return null;
+  return {
+    strikes: a.strikes,
+    expiries: a.expiries.map((e) => ({ expiry: e.expiry, dte: e.dte })),
+    z,
+  };
+}
+
+/** Keep expiries in the DTE range and strikes inside the window. Empty axes are returned as-is. */
+export function filterGrid(
+  model: GridModel,
+  opts: { dte: DteRange; windowPct: number; spot: number | null },
+): GridModel {
+  const range = DTE_RANGES[opts.dte];
+  const keepExpiry = model.expiries.map((e) =>
+    e.dte == null ? opts.dte === "all" : e.dte >= range.min && e.dte <= range.max,
+  );
+  const keepStrike = model.strikes.map((k) => {
+    if (!(opts.windowPct > 0) || opts.spot == null || !(opts.spot > 0)) return true;
+    return Math.abs(k / opts.spot - 1) <= opts.windowPct / 100 + 1e-9;
+  });
+  const strikes = model.strikes.filter((_, i) => keepStrike[i]);
+  const expiries = model.expiries.filter((_, i) => keepExpiry[i]);
+  const z = model.z
+    .filter((_, i) => keepExpiry[i])
+    .map((line) => line.filter((_, j) => keepStrike[j]));
+  return { strikes, expiries, z };
+}
+
+const Z_FORMAT: Record<
+  GridKey | "skew" | "dividend",
+  { label: string; fmt: SurfaceZFormat }
+> = {
+  iv: { label: "IV", fmt: { multiplier: 100, suffix: "%", decimals: 1 } },
+  delta: { label: "Delta", fmt: { decimals: 3 } },
+  gamma: { label: "Gamma", fmt: { decimals: 4 } },
+  vega: { label: "Vega (per vol point)", fmt: { decimals: 3 } },
+  theta: { label: "Theta (per day)", fmt: { decimals: 3 } },
+  liquidity_volume: { label: "Volume", fmt: { decimals: 0 } },
+  liquidity_open_interest: { label: "Open interest", fmt: { decimals: 0 } },
+  liquidity_spread_pct: { label: "Spread % of mid", fmt: { suffix: "%", decimals: 1 } },
+  skew: { label: "IV", fmt: { multiplier: 100, suffix: "%", decimals: 1 } },
+  dividend: {
+    label: "Implied dividend yield",
+    fmt: { multiplier: 100, suffix: "%", decimals: 2 },
+  },
+};
+
+export function gridKeyFor(kind: SurfaceKind, liquidity: LiquidityMetric): GridKey | null {
+  switch (kind) {
+    case "iv":
+    case "delta":
+    case "gamma":
+    case "vega":
+    case "theta":
+      return kind;
+    case "liquidity":
+      return liquidity === "volume"
+        ? "liquidity_volume"
+        : liquidity === "open_interest"
+          ? "liquidity_open_interest"
+          : "liquidity_spread_pct";
+    default:
+      return null;
+  }
+}
+
+export interface SurfaceBuildInput {
+  kind: SurfaceKind;
+  analytics: SurfaceAnalytics | null;
+  cells: ChainCell[];
+  spot: number | null;
+  liquidity: LiquidityMetric;
+  xAxis: XAxis;
+  dte: DteRange;
+  windowPct: number;
+  nowMs: number;
+}
+
+export interface SurfaceBuild {
+  data: SurfaceData | null;
+  /** Why no grid is drawn, stated in words (null when a grid is drawn). */
+  reason: string | null;
+  strikes: number;
+  expiries: number;
+  /** Backend method note for the chosen surface, when one exists. */
+  method: string | null;
+}
+
+const NONE: Pick<SurfaceBuild, "strikes" | "expiries" | "method"> = {
+  strikes: 0,
+  expiries: 0,
+  method: null,
+};
+
+function labelOf(e: { expiry: string; dte: number | null }): string {
+  return e.dte == null ? e.expiry : `${e.expiry} (${e.dte}d)`;
+}
+
+/** Build the SurfaceData grid for the chosen surface, or the reason it cannot be drawn. */
+export function buildSurface(input: SurfaceBuildInput): SurfaceBuild {
+  const { kind, analytics, spot, nowMs } = input;
+  if (kind === "skew") {
+    const rows = (analytics?.skew ?? []).filter((r) => inDteRange(r.dte, input.dte));
+    if (!analytics)
+      return {
+        data: null,
+        reason: "Skew needs the provider analytics block; none came back.",
+        ...NONE,
+      };
+    if (rows.length === 0) {
+      return {
+        data: null,
+        reason: "No expiry in the selected range has a skew point.",
+        ...NONE,
+      };
+    }
+    const data: SurfaceData = {
+      x: SKEW_BUCKETS.map((_, i) => i),
+      y: rows.map((_, i) => i),
+      z: rows.map((r) => SKEW_BUCKETS.map((b) => r.buckets[b])),
+      xLabel: "Delta bucket",
+      yLabel: "Expiry",
+      zLabel: Z_FORMAT.skew.label,
+      xTickLabels: [...SKEW_BUCKETS],
+      yTickLabels: rows.map((r) => `${r.expiry} (${r.dte}d)`),
+      zFormat: Z_FORMAT.skew.fmt,
+    };
+    const front = rows[0];
+    const rr = front.risk_reversal_25d;
+    const bf = front.butterfly_25d;
+    return {
+      data,
+      reason: null,
+      strikes: SKEW_BUCKETS.length,
+      expiries: rows.length,
+      method:
+        `${analytics.methods.skew ?? ""}` +
+        (rr != null || bf != null
+          ? ` Front ${front.expiry}: RR ${fmtPct(rr)}, BF ${fmtPct(bf)}.`
+          : ""),
+    };
+  }
+
+  if (kind === "dividend") {
+    const rows = (analytics?.implied_dividend ?? []).filter((r) =>
+      inDteRange(r.dte, input.dte),
+    );
+    if (!analytics)
+      return {
+        data: null,
+        reason: "Implied dividend needs the provider analytics block; none came back.",
+        ...NONE,
+      };
+    const priced = rows.filter((r) => r.q != null);
+    if (priced.length === 0) {
+      return {
+        data: null,
+        reason:
+          "No expiry has a call and put priced at the same strike within 10% of spot.",
+        ...NONE,
+      };
+    }
+    const data: SurfaceData = {
+      x: [0],
+      y: rows.map((_, i) => i),
+      z: rows.map((r) => [r.q]),
+      xLabel: "Parity",
+      yLabel: "Expiry",
+      zLabel: Z_FORMAT.dividend.label,
+      xTickLabels: ["implied q"],
+      yTickLabels: rows.map((r) => `${r.expiry} (${r.dte}d, ${r.strikes_used} strikes)`),
+      zFormat: Z_FORMAT.dividend.fmt,
+    };
+    return {
+      data,
+      reason: null,
+      strikes: 1,
+      expiries: rows.length,
+      method: analytics.methods.implied_dividend ?? null,
+    };
+  }
+
+  const key = gridKeyFor(kind, input.liquidity);
+  if (!key) return { data: null, reason: "Unknown surface.", ...NONE };
+  let model: GridModel | null = null;
+  if (analytics) model = gridFromAnalytics(analytics, key);
+  if (!model && key === "iv") model = ivGridFromCells(input.cells, spot, nowMs);
+  if (!model) {
+    return {
+      data: null,
+      reason: analytics
+        ? `The provider did not return a ${Z_FORMAT[key].label.toLowerCase()} grid for this chain.`
+        : "No option chain came back, so there is nothing to grid.",
+      ...NONE,
+    };
+  }
+  const filtered = filterGrid(model, { dte: input.dte, windowPct: input.windowPct, spot });
+  if (filtered.strikes.length === 0 || filtered.expiries.length === 0) {
+    return {
+      data: null,
+      reason: "No cells are left after the expiry and strike filters. Widen the range.",
+      ...NONE,
+    };
+  }
+  const moneyness = input.xAxis === "moneyness" && spot != null && spot > 0;
+  const data: SurfaceData = {
+    x: moneyness ? filtered.strikes.map((k) => k / spot!) : filtered.strikes,
+    y: filtered.expiries.map((_, i) => i),
+    z: filtered.z,
+    xLabel: moneyness ? X_AXIS_LABELS.moneyness : X_AXIS_LABELS.strike,
+    yLabel: "Expiry",
+    zLabel: Z_FORMAT[key].label,
+    yTickLabels: filtered.expiries.map(labelOf),
+    zFormat: Z_FORMAT[key].fmt,
+  };
+  return {
+    data,
+    reason: null,
+    strikes: filtered.strikes.length,
+    expiries: filtered.expiries.length,
+    method:
+      analytics?.methods[key] ??
+      (key === "iv" ? "IV of the OTM side per strike (fallback from chain cells)." : null),
+  };
+}
+
+function inDteRange(dte: number, range: DteRange): boolean {
+  const r = DTE_RANGES[range];
+  return dte >= r.min && dte <= r.max;
+}
+
+function fmtPct(v: number | null): string {
+  return v == null ? "n/a" : `${(v * 100).toFixed(2)}%`;
+}

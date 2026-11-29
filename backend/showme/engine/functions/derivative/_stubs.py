@@ -13,6 +13,7 @@ from showme.engine.core.base_data_source import DataKind, DataRequest
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.functions.derivative.ovme import _bs_price
+from showme.engine.services.vol_surface import build_surface_analytics
 
 
 _HVT_FIELDS = {
@@ -909,6 +910,31 @@ def _ivol_unavailable(
     )
 
 
+_IVOL_DEFAULT_RATE = 0.045
+_IVOL_DEFAULT_DIVIDEND = 0.015
+
+
+def _ivol_rates(params: dict[str, Any]) -> tuple[float, float, list[str]]:
+    """Risk-free rate and dividend yield for the greek grids and the parity dividend.
+
+    Out-of-range or non-numeric inputs fall back to the seed defaults and say so.
+    """
+    warnings: list[str] = []
+    rate = _finite(params.get("risk_free"))
+    if params.get("risk_free") is None:
+        rate = _IVOL_DEFAULT_RATE
+    elif rate is None or not (-0.02 <= rate <= 0.25):
+        warnings.append(f"risk_free outside -2%..25% or not numeric; the default {_IVOL_DEFAULT_RATE:.1%} was used for greeks.")
+        rate = _IVOL_DEFAULT_RATE
+    div = _finite(params.get("dividend_yield"))
+    if params.get("dividend_yield") is None:
+        div = _IVOL_DEFAULT_DIVIDEND
+    elif div is None or not (0.0 <= div <= 0.25):
+        warnings.append(f"dividend_yield outside 0%..25% or not numeric; the default {_IVOL_DEFAULT_DIVIDEND:.1%} was used for greeks.")
+        div = _IVOL_DEFAULT_DIVIDEND
+    return rate, div, warnings
+
+
 @FunctionRegistry.register
 class IVOLFunction(BaseFunction):
     """IVOL — Implied Vol Surface."""
@@ -1110,12 +1136,22 @@ class IVOLFunction(BaseFunction):
                 f"two-sided strike (call and put) within {round(_ATM_MAX_DISTANCE * 100)}% of spot, so it is not used for them."
             )
         as_of = _ivol_as_of(raw_calls, raw_puts)
+        risk_free, dividend_yield, rate_warnings = _ivol_rates(params)
+        warnings.extend(rate_warnings)
+        analytics = build_surface_analytics(
+            surface_rows,
+            spot=spot,
+            risk_free=risk_free,
+            dividend_yield=dividend_yield,
+            now=now,
+        )
         return FunctionResult(code=self.code, instrument=instrument,
                               data={"status": "ok",
                                     "symbol": instrument.symbol,
                                     "spot": spot,
                                     "source_mode": "live_yfinance",
                                     "as_of": as_of,
+                                    "analytics": analytics,
                                     "as_of_basis": (
                                         "Newest option lastTradeDate across the fetched chains; a proxy for the "
                                         "snapshot time, which the provider does not publish."

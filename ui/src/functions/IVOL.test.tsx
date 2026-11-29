@@ -47,6 +47,46 @@ import { IVOLPane } from "./IVOL";
 const EXPIRY = "2026-06-19";
 const NEXT_EXPIRY = "2026-09-18";
 
+/* The surface is drawn by the shared SurfaceView. jsdom has no 2D canvas, so the
+ * heat and 3D views are stubbed out and the Table view carries the values. */
+const originalGetContext = HTMLCanvasElement.prototype.getContext;
+beforeEach(() => {
+  (globalThis as { ResizeObserver?: unknown }).ResizeObserver = class {
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {}
+  };
+  HTMLCanvasElement.prototype.getContext = (() => null) as typeof HTMLCanvasElement.prototype.getContext;
+});
+afterEach(() => {
+  HTMLCanvasElement.prototype.getContext = originalGetContext;
+});
+
+/** Switch the shared surface to its Table view (the only view whose values are text). */
+function showTable(): void {
+  fireEvent.click(screen.getByRole("radio", { name: "Table" }));
+}
+
+/** Live fixture plus a backend analytics block carrying a delta grid. */
+function livePayloadWithDelta() {
+  const base = livePayload();
+  (base.data as Record<string, unknown>).analytics = {
+    status: "ok",
+    spot: 190,
+    risk_free: 0.045,
+    dividend_yield_input: 0.015,
+    axes: {
+      strikes: [180, 190, 200],
+      expiries: [{ expiry: EXPIRY, dte: 30, t: 30 / 365 }],
+    },
+    grids: { delta: [[-0.4, 0.5, 0.6]] },
+    skew: [],
+    implied_dividend: [],
+    methods: { delta: "Delta note from the provider" },
+  };
+  return base;
+}
+
 /** Wire-shaped live fixture — surface cells carry `vol`, never `iv`. */
 function livePayload() {
   return {
@@ -299,35 +339,29 @@ describe("IVOL pane — live vs reference honesty", () => {
 });
 
 describe("IVOL pane — P0 wire fix: heatmap reads the REAL `vol` field", () => {
-  it("renders heat cells from `vol` values (old pane keyed on `iv` → empty grid)", () => {
+  it("draws the surface from `vol` values in the shared SurfaceView (old pane keyed on `iv`)", () => {
     mockFn.state = "ok";
     mockFn.data = livePayload();
     render(<IVOLPane code="IVOL" symbol="AAPL" />);
-    const grid = screen.getByRole("grid", {
-      name: /IV surface heatmap/,
-    });
-    // 3 moneyness buckets, every one a real cell — no dead column.
-    expect(within(grid).getAllByRole("gridcell")).toHaveLength(3);
-    // K/S 1.00 merges call 31% + put 33% → real avg 32.00%.
-    expect(
-      within(grid).getByRole("button", { name: /K\/S 100% · IV 32\.00%/ }),
-    ).toBeInTheDocument();
-    expect(
-      within(grid).getByRole("button", { name: /K\/S 95% · IV 35\.00%/ }),
-    ).toBeInTheDocument();
+    expect(screen.getByTestId("ivol-surface")).toBeInTheDocument();
+    showTable();
+    // Each strike uses its out-of-the-money side: 190 call 31%, 200 call 36%.
+    // The 180 strike only has an in-the-money call in this fixture, so it is a gap.
+    const table = document.querySelector(".surface-table") as HTMLElement;
+    expect(within(table).getByText("31.0%")).toBeInTheDocument();
+    expect(within(table).getByText("36.0%")).toBeInTheDocument();
+    // The 180 strike has no out-of-the-money quote, so it is not a column at all.
+    expect(table.querySelectorAll("tbody th")).toHaveLength(1);
   });
 
   it("renders the full live-probe payload (30 cells · 3 expiries · 5 buckets)", () => {
     mockFn.state = "ok";
     mockFn.data = probePayload();
     render(<IVOLPane code="IVOL" symbol="AAPL" />);
-    const grid = screen.getByRole("grid", { name: /IV surface heatmap/ });
-    // 3 expiries × 5 moneyness buckets — every cell real, none dead.
-    expect(within(grid).getAllByRole("gridcell")).toHaveLength(15);
-    // 30d ATM merged cell: call 32% + put 35% → 33.50%.
-    expect(
-      within(grid).getByRole("button", { name: /30d · K\/S 100% · IV 33\.50%/ }),
-    ).toBeInTheDocument();
+    showTable();
+    // Three expiries, one table row each, across the live strikes.
+    const table = document.querySelector(".surface-table") as HTMLElement;
+    expect(table.querySelectorAll("tbody tr")).toHaveLength(3);
     // The smile lists all 5 real strikes of the active expiry.
     const smile = screen.getByLabelText("IV smile — call vs put by strike");
     expect(within(smile).getByText("265.82")).toBeInTheDocument();
@@ -359,28 +393,25 @@ describe("IVOL pane — P0 wire fix: heatmap reads the REAL `vol` field", () => 
       sources: ["black_scholes_reference_formula"],
     };
     render(<IVOLPane code="IVOL" symbol="AAPL" />);
-    expect(
-      screen.getByRole("button", { name: /K\/S 100% · IV 32\.00%/ }),
-    ).toBeInTheDocument();
+    showTable();
+    // Spot 100: the only out-of-the-money side with a vol is the 100 call (31%).
+    const table = document.querySelector(".surface-table") as HTMLElement;
+    expect(within(table).getByText("31.0%")).toBeInTheDocument();
     const smile = screen.getByLabelText("IV smile — call vs put by strike");
     expect(within(smile).getByText("31.00%")).toBeInTheDocument();
     expect(within(smile).getByText("33.00%")).toBeInTheDocument();
   });
 
-  it("labels the heat metric as the call+put average with % units (R2-#10/F13)", () => {
+  it("names the surface and its unit in the section caption and the table values (R2-#10/F13)", () => {
     mockFn.state = "ok";
     mockFn.data = probePayload();
     render(<IVOLPane code="IVOL" symbol="AAPL" />);
-    // The section header names the merge so 33.5 cannot be read as the
-    // single-side front ATM (32.00).
-    expect(
-      screen.getByText(/IV surface · K\/S buckets · cell = call\+put avg \(%\)/),
-    ).toBeInTheDocument();
-    // The visible cell label carries the unit.
-    const cell = screen.getByRole("button", {
-      name: /30d · K\/S 100% · IV 33\.50%/,
-    });
-    expect(cell.textContent).toBe("33.5%");
+    // The caption names the surface type, so an IV value cannot be mistaken for a delta or a skew.
+    expect(screen.getByText("Surface · IV")).toBeInTheDocument();
+    showTable();
+    // Values carry their unit in the table: percent with one decimal.
+    const table = document.querySelector(".surface-table") as HTMLElement;
+    expect(table.textContent).toMatch(/\d+\.\d%/);
   });
 
   it("treats an `iv`-only surface as empty (regression pin for the dead field)", () => {
@@ -470,23 +501,54 @@ describe("IVOL pane — expiry dedupe", () => {
   });
 });
 
-describe("IVOL pane — keyboard navigation on the primary grid", () => {
-  it("moves focus with arrow/End keys across heat cells (roving tabindex)", () => {
+describe("IVOL pane — surface type switch and view memory", () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  it("serves the Delta grid from the analytics block and states the method note", () => {
+    mockFn.state = "ok";
+    mockFn.data = livePayloadWithDelta();
+    render(<IVOLPane code="IVOL" symbol="AAPL" />);
+    fireEvent.click(screen.getByRole("radio", { name: "Delta" }));
+    expect(screen.getByText("Surface · Delta")).toBeInTheDocument();
+    showTable();
+    const table = document.querySelector(".surface-table") as HTMLElement;
+    expect(within(table).getByText("-0.400")).toBeInTheDocument();
+    expect(screen.getByText(/Delta note from the provider/)).toBeInTheDocument();
+    expect(localStorage.getItem("showme.ivol.surface-kind")).toBe("delta");
+  });
+
+  it("says why a surface is not drawn when the provider sent no skew analytics", () => {
     mockFn.state = "ok";
     mockFn.data = livePayload();
     render(<IVOLPane code="IVOL" symbol="AAPL" />);
-    const first = screen.getByRole("button", { name: /K\/S 95% · IV 35\.00%/ });
-    first.focus();
-    expect(first.tabIndex).toBe(0);
-    fireEvent.keyDown(first, { key: "ArrowRight" });
-    const second = screen.getByRole("button", { name: /K\/S 100% · IV 32\.00%/ });
-    expect(document.activeElement).toBe(second);
-    expect(second.tabIndex).toBe(0);
-    expect(first.tabIndex).toBe(-1);
-    fireEvent.keyDown(second, { key: "End" });
-    expect(document.activeElement).toBe(
-      screen.getByRole("button", { name: /K\/S 105% · IV 35\.00%/ }),
+    fireEvent.click(screen.getByRole("radio", { name: "Skew" }));
+    expect(screen.getByTestId("ivol-surface-gap").textContent).toMatch(
+      /provider analytics block/,
     );
+    expect(screen.queryByTestId("ivol-surface")).toBeNull();
+  });
+
+  it("restores the last surface type and view on the next mount", () => {
+    mockFn.state = "ok";
+    mockFn.data = livePayload();
+    localStorage.setItem("showme.ivol.surface-kind", "iv");
+    localStorage.setItem("showme.ivol.surface-view", "table");
+    render(<IVOLPane code="IVOL" symbol="AAPL" />);
+    expect(screen.getByRole("radio", { name: "Table" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("radio", { name: "IV" })).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("offers the strike window, x axis and liquidity metric controls where they apply", () => {
+    mockFn.state = "ok";
+    mockFn.data = livePayload();
+    render(<IVOLPane code="IVOL" symbol="AAPL" />);
+    expect(screen.getByRole("combobox", { name: "Strike window" })).toBeInTheDocument();
+    expect(screen.getByRole("radiogroup", { name: "X axis" })).toBeInTheDocument();
+    expect(screen.queryByRole("radiogroup", { name: "Liquidity metric" })).toBeNull();
+    fireEvent.click(screen.getByRole("radio", { name: "Liquidity" }));
+    expect(screen.getByRole("radiogroup", { name: "Liquidity metric" })).toBeInTheDocument();
   });
 });
 
