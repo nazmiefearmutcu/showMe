@@ -61,19 +61,23 @@ function requestPath(params: {
 
 function errorPayload(err: unknown): StraddlePayload {
   const detail = (err as SidecarError | undefined)?.detail;
-  const errors =
+  if (
     detail &&
     typeof detail === "object" &&
     "errors" in detail &&
     Array.isArray((detail as { errors: unknown }).errors)
-      ? (detail as { errors: Array<{ param: string; message: string }> }).errors
-      : [
-          {
-            param: "request",
-            message: err instanceof Error ? err.message : "The request failed.",
-          },
-        ];
-  return { status: "input_error", model: "", errors, missing: [] };
+  ) {
+    const errors = (detail as { errors: Array<{ param: string; message: string }> }).errors;
+    return { status: "input_error", model: "", errors, missing: [] };
+  }
+  // Anything other than a refused input (network, 5xx, sidecar down) is a provider state: no numbers.
+  const reason = err instanceof Error ? err.message : "The simulation request failed.";
+  return {
+    status: "provider_unavailable",
+    model: "",
+    reason: `The straddle simulation could not be loaded: ${reason}`,
+    missing: [],
+  };
 }
 
 function NumberField({

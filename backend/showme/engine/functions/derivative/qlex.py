@@ -9,6 +9,7 @@ is fetched, and an unusable input is an ``input_error`` that names the parameter
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -81,7 +82,7 @@ class QLEXFunction(BaseFunction):
             }
             return FunctionResult(code=self.code, instrument=instrument, data=data,
                                   metadata={"view": "endpoint", "live": False}, warnings=[problem])
-        result = pe.run_endpoint(endpoint, raw)
+        result = await asyncio.to_thread(pe.run_endpoint, endpoint, raw)
         data = {**result, "view": "endpoint"}
         return FunctionResult(
             code=self.code,

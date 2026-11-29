@@ -18,6 +18,7 @@ from typing import Any
 
 import math
 import re
+import asyncio
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, FastAPI, Query, Request
@@ -56,7 +57,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             return JSONResponse({"status": "input_error", "errors": [{"param": "body", "message": "Body must be a JSON object."}]},
                                 status_code=400)
         endpoint_id = str(body.get("endpoint") or "").strip()
-        result = pe.run_endpoint(endpoint_id, body.get("params"))
+        result = await asyncio.to_thread(pe.run_endpoint, endpoint_id, body.get("params"))
         if result["status"] == pe.ERROR_STATUS and result.get("errors") and result["errors"][0].get("param") == "endpoint":
             return JSONResponse(result, status_code=404)
         if result["status"] == pe.ERROR_STATUS:

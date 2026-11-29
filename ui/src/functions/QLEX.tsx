@@ -561,9 +561,7 @@ export function QLEXPane({ code }: FunctionPaneProps) {
                       gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))",
                     }}
                   >
-                    {selected.params.some(
-                      (p) => p.name === "spot" || p.name === "forward",
-                    ) ? (
+                    {selected.params.some((p) => p.name === "spot") ? (
                       <div
                         style={{
                           display: "flex",
@@ -592,13 +590,7 @@ export function QLEXPane({ code }: FunctionPaneProps) {
                         </label>
                         <button
                           type="button"
-                          onClick={() =>
-                            void fillLiveSpot(
-                              selected.params.some((p) => p.name === "spot")
-                                ? "spot"
-                                : "forward",
-                            )
-                          }
+                          onClick={() => void fillLiveSpot("spot")}
                         >
                           Fill spot from live chain
                         </button>
@@ -608,6 +600,12 @@ export function QLEXPane({ code }: FunctionPaneProps) {
                           </span>
                         ) : null}
                       </div>
+                    ) : null}
+                    {selected.params.some((p) => p.name === "forward") ? (
+                      <p style={{ margin: 0, fontSize: 11, color: "var(--text-mute)", gridColumn: "1 / -1" }}>
+                        A forward is not the spot: enter it from your curve or forward quote. The live
+                        chain fill is offered for spot inputs only.
+                      </p>
                     ) : null}
                     {selected.params.some((p) => (RATE_PARAMS as readonly string[]).includes(p.name)) ? (
                       <div

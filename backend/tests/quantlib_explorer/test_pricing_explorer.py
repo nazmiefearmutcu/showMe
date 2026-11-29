@@ -248,3 +248,24 @@ def test_stress_apply_matches_exposures_and_pnl_sign() -> None:
 def test_stress_apply_needs_positive_exposure() -> None:
     res = pe.run_endpoint("stress_apply", {"scenario": "GFC_2008"})
     assert res["status"] == "input_error"
+
+
+def test_boundary_row_without_maturity_is_a_gap_not_a_zero(monkeypatch) -> None:
+    fake = {"boundary": [{"time_to_expiry": None, "spot": 100.0}, {"time_to_expiry": 0.5, "spot": 95.0}]}
+    monkeypatch.setattr(pe.om, "crr_binomial", lambda *a, **k: fake)
+    out = pe.run_endpoint("crr_exercise_boundary", {"spot": 100, "strike": 100, "expiry": 1, "vol": 0.2})
+    assert out["status"] == "ok"
+    assert out["series"][0]["points"] == [[0.5, 95.0]]
+    assert out["rows"] == [{"time_to_expiry": 0.5, "exercise_spot": 95.0}]
+
+
+def test_monte_carlo_work_cap_refuses_an_oversized_heston_sweep_by_name() -> None:
+    out = pe.run_endpoint("heston_strike_curve", {
+        "spot": 100, "strike": 100, "expiry": 1, "rate": 0.04, "dividend": 0,
+        "kappa": 2, "theta": 0.04, "xi": 0.4, "rho": -0.6, "v0": 0.04,
+        "paths": 200000, "steps": 500, "seed": 1,
+    })
+    assert out["status"] == "input_error"
+    assert out["errors"][0]["param"] == "paths"
+    assert "limit" in out["errors"][0]["message"]
+    assert out["series"] == []

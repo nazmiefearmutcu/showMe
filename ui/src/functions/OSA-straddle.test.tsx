@@ -233,6 +233,24 @@ describe("StraddleSimulator", () => {
     expect(status.textContent).toContain("threshold must be between 0.001 and 0.2.");
   });
 
+  it("treats a failed request as a provider state, never as an input error", async () => {
+    sidecar.fetch.mockRejectedValue(new Error("Failed to fetch"));
+    renderOpen();
+    const status = await screen.findByRole("status");
+    expect(status.textContent).toContain("Provider unavailable");
+    expect(status.textContent).toContain("Failed to fetch");
+    expect(status.textContent).not.toContain("Check the inputs");
+    expect(screen.queryByLabelText("Straddle summary")).toBeNull();
+  });
+
+  it("labels the chain strike as the IV source, separate from the simulated strikes", async () => {
+    sidecar.fetch.mockResolvedValue(OK_PAYLOAD);
+    renderOpen();
+    const summary = await screen.findByLabelText("Straddle summary");
+    expect(summary.textContent).toContain("Chain ATM strike (IV source)");
+    expect(summary.textContent).not.toContain("Strike (ATM)");
+  });
+
   it("sends the typed inputs to the route as decimals", async () => {
     sidecar.fetch.mockResolvedValue(OK_PAYLOAD);
     renderOpen({ underlying: "msft" });

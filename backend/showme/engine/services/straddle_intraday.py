@@ -20,8 +20,9 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Awaitable, Callable
 
 from showme.engine.core.base_data_source import DataKind, DataRequest
+from zoneinfo import ZoneInfo
+
 from showme.engine.services.straddle_sim import MODEL_LABEL, simulate_short_straddle
-from showme.engine.services.vol_surface import years_to_expiry
 
 SOURCE_BARS = "yfinance intraday 5m bars (keyless Yahoo chart endpoint)"
 SOURCE_CHAIN = "yfinance option chain snapshot (keyless; implied vols as listed)"
@@ -34,6 +35,12 @@ SLIPPAGE_DEFAULT = 0.0
 SLIPPAGE_RANGE = (0.0, 0.05)
 RATE_DEFAULT = 0.04
 DIVIDEND_DEFAULT = 0.0
+
+# Listed US equity options stop trading at 16:00 US Eastern on the expiry date. Same-day (0DTE)
+# expiries are valid for an intraday run, so the clock is the expiry close instant, not a day count.
+EXPIRY_TZ = "America/New_York"
+EXPIRY_CLOSE_HOUR = 16
+YEAR_SECONDS = 365.0 * 86400.0
 
 BarsLoader = Callable[[str, int, datetime], Awaitable[list[dict[str, Any]]]]
 ChainLoader = Callable[[str, str | None], Awaitable[dict[str, Any]]]
@@ -84,6 +91,28 @@ def bars_from_frame(frame: Any) -> list[dict[str, Any]]:
                 ts = ts.replace(tzinfo=UTC)
             out.append({"ts": ts.astimezone(UTC).isoformat(), "close": value})
     return out
+
+
+def expiry_close(expiry: str | None) -> datetime | None:
+    """The UTC instant of the listed expiry close (16:00 US Eastern); None for a missing or bad date."""
+    if not expiry or not EXPIRY_RE.match(expiry):
+        return None
+    try:
+        day = datetime.strptime(expiry, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+    local = datetime(day.year, day.month, day.day, EXPIRY_CLOSE_HOUR, 0, tzinfo=ZoneInfo(EXPIRY_TZ))
+    return local.astimezone(UTC)
+
+
+def _parse_bar_ts(raw: Any) -> datetime | None:
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        stamp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return stamp if stamp.tzinfo is not None else stamp.replace(tzinfo=UTC)
 
 
 async def load_bars_yahoo(symbol: str, window_days: int, as_of: datetime) -> list[dict[str, Any]]:
@@ -233,16 +262,27 @@ async def run_straddle(
         return {**out, "status": "needs_input",
                 "reason": "The chain has no listed strike with a usable implied vol for this expiry.",
                 "missing": [f"ATM implied vol for {symbol} expiry {resolved_expiry or 'unknown'}"]}
-    t_info = years_to_expiry(resolved_expiry, end)
-    if t_info is None:
+    close = expiry_close(resolved_expiry)
+    if close is None or close <= end:
         return {**out, "status": "needs_input",
-                "reason": "The expiry is not in the future as of the window end.",
+                "reason": "The expiry has no listed close after the window end (16:00 US Eastern).",
                 "missing": [f"a future expiry date for {symbol} (YYYY-MM-DD)"]}
-    t_years, dte = t_info
+    first_ts = _parse_bar_ts(bars[0].get("ts"))
+    if first_ts is None or close <= first_ts:
+        return {**out, "status": "needs_input",
+                "reason": "The expiry closes before the first bar of the window.",
+                "missing": [f"an expiry on or after the first bar for {symbol}"]}
+    # The simulator counts time from its first bar, so it is given the time left at that bar;
+    # the reported time to expiry is measured at the window end.
+    t_end = (close - end).total_seconds() / YEAR_SECONDS
+    t_first = (close - first_ts).total_seconds() / YEAR_SECONDS
+    dte = (close.astimezone(UTC).date() - end.astimezone(UTC).date()).days
+    if resolved_expiry and expiry and resolved_expiry != expiry:
+        out["warnings"] = [f"Expiry {expiry} is not listed; the nearest listed expiry {resolved_expiry} is used."]
     result = simulate_short_straddle(
         bars,
         iv=atm["iv"],
-        time_to_expiry_years=t_years,
+        time_to_expiry_years=t_first,
         risk_free=rate,
         dividend_yield=dividend,
         threshold=threshold,
@@ -257,7 +297,7 @@ async def run_straddle(
         "atm_strike": atm["strike"],
         "iv_sides": atm["sides"],
         "spot": spot,
-        "time_to_expiry_years": t_years,
+        "time_to_expiry_years": t_end,
         "days_to_expiry": dte,
         "rate": rate,
         "dividend_yield": dividend,

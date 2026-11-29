@@ -138,7 +138,7 @@ export function summaryItems(payload: StraddlePayload): SummaryItem[] {
     { label: "Trades", value: s.trades == null ? DASH : String(s.trades) },
     { label: "Re-centres", value: s.recentres == null ? DASH : String(s.recentres) },
     { label: "ATM implied vol", value: fmtPct(payload.iv) },
-    { label: "Strike (ATM)", value: fmtMoney(payload.atm_strike) },
+    { label: "Chain ATM strike (IV source)", value: fmtMoney(payload.atm_strike) },
     {
       label: "Days to expiry",
       value: payload.days_to_expiry == null ? DASH : String(payload.days_to_expiry),

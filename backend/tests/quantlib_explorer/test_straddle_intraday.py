@@ -194,3 +194,67 @@ def test_osa_straddle_view_names_missing_symbol() -> None:
     result = asyncio.run(OSAFunction().execute(None, view="straddle_sim"))
     assert result.data["status"] == "input_error"
     assert result.data["errors"][0]["param"] == "underlying"
+
+
+# ---- expiry clock: 16:00 US Eastern close, same-day (0DTE) expiries, time base from the first bar.
+
+
+def test_expiry_close_is_16_00_eastern_with_daylight_saving() -> None:
+    winter = si.expiry_close("2026-11-27")
+    summer = si.expiry_close("2026-07-15")
+    assert winter == datetime(2026, 11, 27, 21, 0, tzinfo=UTC)  # EST, UTC-5
+    assert summer == datetime(2026, 7, 15, 20, 0, tzinfo=UTC)  # EDT, UTC-4
+    assert si.expiry_close("2026-02-30") is None
+    assert si.expiry_close("not-a-date") is None
+
+
+def test_same_day_expiry_is_valid_for_an_intraday_run() -> None:
+    same_day = si.expiry_close("2026-11-27").date().isoformat()
+
+    async def chain_same_day(symbol, expiry):
+        chain = _chain()
+        chain["expiry"] = same_day
+        return chain
+
+    out = _run(expiry=same_day, chain_loader=chain_same_day)
+    assert out["status"] == "ok", out
+    assert out["days_to_expiry"] == 0
+    assert out["time_to_expiry_years"] == pytest.approx((datetime(2026, 11, 27, 21, 0, tzinfo=UTC) - AS_OF).total_seconds() / (365 * 86400))
+
+
+def test_simulator_is_given_time_left_at_the_first_bar(monkeypatch) -> None:
+    captured: dict = {}
+    real = si.simulate_short_straddle
+
+    def spy(bars, **kwargs):
+        captured.update(kwargs)
+        return real(bars, **kwargs)
+
+    monkeypatch.setattr(si, "simulate_short_straddle", spy)
+    out = _run()
+    close = si.expiry_close(EXPIRY)
+    first_ts = datetime.fromisoformat(_bars([100.0])[0]["ts"])
+    # The first bar is two hours before the window end; the time left there is the expiry time less that gap.
+    assert captured["time_to_expiry_years"] == pytest.approx((close - (AS_OF - timedelta(hours=2))).total_seconds() / (365 * 86400))
+    assert captured["time_to_expiry_years"] > out["time_to_expiry_years"]
+    assert first_ts.tzinfo is not None
+
+
+def test_expiry_already_closed_is_needs_input_not_a_model_run() -> None:
+    past = (AS_OF - timedelta(days=1)).date().isoformat()
+
+    async def chain_past(symbol, expiry):
+        chain = _chain()
+        chain["expiry"] = past
+        return chain
+
+    out = _run(expiry=past, chain_loader=chain_past)
+    assert out["status"] == "needs_input"
+    assert out["trades"] == [] and out["pnl"] == []
+    assert "future" in out["reason"] or "close" in out["reason"]
+
+
+def test_unlisted_requested_expiry_is_reported_as_a_warning() -> None:
+    out = _run(expiry="2030-01-18")
+    assert out["expiry"] == EXPIRY
+    assert any("not listed" in w and EXPIRY in w for w in out["warnings"])

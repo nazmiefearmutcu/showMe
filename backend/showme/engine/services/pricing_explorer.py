@@ -468,7 +468,10 @@ def _boundary_run(inp: dict[str, Any]) -> dict[str, Any]:
     pts: list[tuple[float, float | None]] = []
     for row in out.get("boundary") or []:
         if isinstance(row, dict):
-            pts.append((_f(row.get("time_to_expiry")) or 0.0, _f(row.get("spot"))))
+            tau = _f(row.get("time_to_expiry"))
+            if tau is None:
+                continue  # a missing maturity is a gap, never a zero-maturity point
+            pts.append((tau, _f(row.get("spot"))))
     rows = [{"time_to_expiry": round(x, 6), "exercise_spot": y} for x, y in pts]
     warn = [] if pts else ["No early-exercise boundary: the option is not exercised early at these inputs."]
     return _result(series=[_series("Exercise boundary (spot)", pts, "price", "years to expiry")], rows=rows, warnings=warn)
@@ -801,7 +804,7 @@ def _mk(id_: str, module: str, title: str, desc: str, params: tuple[Param, ...],
 _HESTON_TERMS = (*_NO_VOL, *_HESTON_VOL, *_MC)
 
 ENDPOINTS: tuple[Endpoint, ...] = (
-    # pricing (13)
+    # pricing (16)
     _mk("bs_price", "pricing", "Black-Scholes price and Greeks", "European option value with delta, gamma, theta, vega and rho.",
         _PRICE_COMMON, _BS_ASSUMP, _bs_price_run),
     _mk("bs_payoff_curve", "pricing", "Black-Scholes payoff curve", "Value today and expiry payoff across spot (x = spot).",
@@ -924,6 +927,15 @@ ENDPOINTS: tuple[Endpoint, ...] = (
 
 ENDPOINTS_BY_ID: dict[str, Endpoint] = {e.id: e for e in ENDPOINTS}
 
+# Monte Carlo work cap per call: paths x steps x the number of simulations the endpoint runs.
+MC_BUDGET = 50_000_000
+MC_RUNS: dict[str, int] = {
+    "heston_mc_price": 1,
+    "heston_mc_greeks": 5,
+    "heston_strike_curve": 9,
+    "heston_vol_of_vol_sweep": 6,
+}
+
 
 def catalogue() -> dict[str, Any]:
     modules = [{"id": mid, "title": title, "count": sum(1 for e in ENDPOINTS if e.module == mid)}
@@ -941,6 +953,12 @@ def run_endpoint(endpoint_id: str, raw: Any) -> dict[str, Any]:
                 "outputs": {}, "rows": [], "series": [], "warnings": [], "assumptions": [],
                 "source": SOURCE_LOCAL, "as_of": as_of}
     clean, errors = validate_params(endpoint, raw)
+    if not errors and endpoint.id in MC_RUNS and "paths" in clean and "steps" in clean:
+        work = clean["paths"] * clean["steps"] * MC_RUNS[endpoint.id]
+        if work > MC_BUDGET:
+            errors.append({"param": "paths", "message": (
+                f"Paths x steps x runs is {work:,} for this endpoint; the limit is {MC_BUDGET:,}. "
+                "Lower the paths or the steps.")})
     base: dict[str, Any] = {"endpoint": endpoint.id, "module": endpoint.module, "title": endpoint.title,
                             "inputs": clean, "assumptions": list(endpoint.assumptions),
                             "source": endpoint.source, "as_of": as_of}
