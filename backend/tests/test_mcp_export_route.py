@@ -192,3 +192,15 @@ def test_status_lists_functions_of_enabled_categories_with_disabled_flag(client)
     assert rows["QUOTE"]["tool"] == "showme_quote"
     assert rows and all(row["category"] == "charts_tech" for row in rows.values())
     assert all(row["disabled"] is False for code, row in rows.items() if code != "QUOTE")
+
+
+def test_combined_put_with_a_bad_code_saves_nothing(client):
+    client.put("/api/mcp/export", json={"enabled_categories": ["charts_tech"]})
+    response = client.put(
+        "/api/mcp/export",
+        json={"enabled_categories": ["charts_tech", "fx"], "disabled_functions": ["NOPE_XYZ"]},
+    )
+    assert response.status_code == 422
+    body = client.get("/api/mcp/export").json()
+    assert body["enabled_categories"] == ["charts_tech"]
+    assert body["disabled_functions"] == []

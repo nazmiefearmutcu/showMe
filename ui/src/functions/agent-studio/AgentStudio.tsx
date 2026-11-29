@@ -964,7 +964,13 @@ function SchedulesView({
         >
           {schedules.map((s) => {
             const next = nextRunAt(s);
-            const nextLabel = !s.enabled ? "paused" : next === "now" ? "now" : formatStamp(next);
+            const nextLabel = !s.enabled
+              ? "paused"
+              : next === null
+                ? "no upcoming run"
+                : next === "now"
+                  ? "now"
+                  : formatStamp(next);
             return (
               <li
                 key={s.id}

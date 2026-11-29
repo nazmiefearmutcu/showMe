@@ -178,12 +178,14 @@ def next_due_at(row: dict[str, Any], now: datetime) -> datetime | None:
         return None
     last = _parse_stamp(row.get("last_run_at"))
     if row.get("cron"):
+        # A stored cron that is invalid or never matches must not break listing
+        # or the scheduler tick for every other schedule: it simply has no next run.
         try:
             spec = parse_cron(str(row["cron"]))
+            base = last or _parse_stamp(row.get("created_at")) or now
+            return next_run_after(spec, base)
         except CronError:
             return None
-        base = last or _parse_stamp(row.get("created_at")) or now
-        return next_run_after(spec, base)
     minutes = row.get("interval_minutes")
     if not isinstance(minutes, int) or minutes < 1:
         return None
@@ -418,9 +420,11 @@ class StudioStore:
         cron_expr: str | None = None
         if raw_cron not in (None, ""):
             try:
-                cron_expr = parse_cron(str(raw_cron)).expression
+                spec = parse_cron(str(raw_cron))
+                next_run_after(spec, datetime.now(timezone.utc))  # refuse expressions that never fire
             except CronError as exc:
                 raise StudioError(f"cron: {exc}") from exc
+            cron_expr = spec.expression
         minutes: int | None = None
         if cron_expr is None:
             try:

@@ -66,3 +66,14 @@ def test_router_refuses_a_call_once_the_shared_cap_is_spent(
     router.spent_today = 1.0
     result = asyncio.run(router.complete(LLMRequest(role="test", user="hi")))
     assert result.model == "budget-exceeded"
+
+
+@pytest.mark.parametrize("raw", ["nan", "inf", "-3"])
+def test_non_finite_or_negative_env_budget_falls_back_to_preferences(
+    home: Path, monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    from showme import llm_settings
+
+    llm_settings.save(llm_settings.validate({"daily_cap_usd": 2.5}))
+    monkeypatch.setenv("LLM_DAILY_BUDGET_USD", raw)
+    assert LLMRouter().daily_budget == 2.5

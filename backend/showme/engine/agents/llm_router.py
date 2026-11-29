@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import time
 from dataclasses import dataclass
@@ -44,9 +45,12 @@ def _router_budget() -> float:
     raw = os.environ.get("LLM_DAILY_BUDGET_USD")
     if raw is not None and raw.strip() != "":
         try:
-            return float(raw)
+            value = float(raw)
         except ValueError:
-            pass
+            value = float("nan")
+        # NaN or infinity would make every spend comparison false and disable the cap.
+        if math.isfinite(value) and value >= 0:
+            return value
     from showme.llm import daily_cap_usd
 
     return daily_cap_usd()

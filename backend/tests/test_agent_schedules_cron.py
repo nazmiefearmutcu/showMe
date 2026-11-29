@@ -190,3 +190,59 @@ def test_memory_search_orders_relevant_entries_first(store):
     assert ranked[0]["text"] == "copper price outlook"
     assert ranked[0]["score"] == 2
     assert ranked[1]["score"] == 0
+
+
+# -- review fixes (cmpai2 adversarial pass) -----------------------------------
+
+def test_non_ascii_digits_are_a_cron_error_not_a_crash():
+    # str.isdigit() accepts superscripts that int() rejects; they must be refused cleanly.
+    for expression in ("² * * * *", "0 0 * * ¹", "*/² * * * *"):
+        with pytest.raises(CronError):
+            parse_cron(expression)
+
+
+def test_cron_that_never_fires_is_refused_at_save(store):
+    agent = _agent(store)
+    with pytest.raises(studio.StudioError, match="never matches"):
+        store.save_schedule({"agent_id": agent["id"], "cron": "0 0 31 2 *"})
+
+
+def test_stored_cron_that_never_fires_does_not_break_other_schedules(store):
+    agent = _agent(store)
+    store.save_schedule({"agent_id": agent["id"], "interval_minutes": 60, "query": "AAPL"})
+    # Written straight to the file, as an older or edited store could hold it.
+    data = store._load()
+    data["schedules"].append({
+        "id": "brokencron1", "agent_id": agent["id"], "agent_name": agent["name"], "query": "",
+        "kind": "cron", "cron": "0 0 31 2 *", "interval_minutes": None, "enabled": True,
+        "created_at": "2026-01-01T00:00:00+00:00", "last_run_at": None, "run_count": 0,
+    })
+    store._save(data)
+    rows = {row["id"]: row for row in store.list_schedules()}
+    assert rows["brokencron1"]["next_run_at"] is None
+    due_ids = [row["id"] for row in store.due_schedules()]
+    assert "brokencron1" not in due_ids
+
+    async def executor(code, params):
+        return await _ok(code, params)
+
+    runs = asyncio.run(StudioScheduler(store=store, executor=executor).run_due())
+    assert len(runs) == 1 and runs[0]["status"] == "ok"
+
+
+def test_agent_without_functions_is_an_error_run_not_a_silent_success(store):
+    empty = store.save_agent({"name": "Nothing to run", "functions": []})
+    store.save_schedule({"agent_id": empty["id"], "interval_minutes": 60, "query": "daily"})
+
+    async def executor(code, params):  # never called: the agent has no functions
+        raise AssertionError("no function should run")
+
+    runs = asyncio.run(StudioScheduler(store=store, executor=executor).run_due())
+    assert runs[0]["status"] == "error"
+    assert runs[0]["answered"] == 0
+    assert "No allowed function answered" in runs[0]["summary"]
+
+
+def test_macro_and_fund_acronyms_are_not_read_as_tickers():
+    assert symbol_from_query("ETF flows and CPI today") is None
+    assert symbol_from_query("Check AAPL ETF exposure") == "AAPL"

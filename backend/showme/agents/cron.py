@@ -14,11 +14,13 @@ falls into a daylight-saving gap is simply skipped for that day.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
 MAX_EXPRESSION_CHARS = 100
 _LOOKAHEAD_DAYS = 366 * 5
+_DIGITS_RE = re.compile(r"[0-9]+")  # ASCII only: str.isdigit() accepts superscripts that int() rejects
 
 ALIASES: dict[str, str] = {
     "@hourly": "0 * * * *",
@@ -58,7 +60,7 @@ def _parse_field(text: str, name: str, low: int, high: int) -> frozenset[int]:
     for part in text.split(","):
         base, has_step, step_text = part.partition("/")
         if has_step:
-            if not step_text.isdigit() or int(step_text) < 1:
+            if not _DIGITS_RE.fullmatch(step_text) or int(step_text) < 1:
                 raise CronError(f"{name}: step must be a whole number of at least 1")
             step = int(step_text)
         else:
@@ -67,10 +69,10 @@ def _parse_field(text: str, name: str, low: int, high: int) -> frozenset[int]:
             start, end = low, high
         elif "-" in base:
             left, _, right = base.partition("-")
-            if not (left.isdigit() and right.isdigit()):
+            if not (_DIGITS_RE.fullmatch(left) and _DIGITS_RE.fullmatch(right)):
                 raise CronError(f"{name}: '{part}' is not a range")
             start, end = int(left), int(right)
-        elif base.isdigit():
+        elif _DIGITS_RE.fullmatch(base):
             start = int(base)
             end = high if has_step else start
         else:

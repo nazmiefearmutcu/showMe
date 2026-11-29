@@ -339,16 +339,23 @@ export function isScheduleDue(schedule: StudioSchedule, nowMs: number): boolean 
     const next = Date.parse(schedule.next_run_at);
     return Number.isNaN(next) ? false : next <= nowMs;
   }
+  // A cron schedule without a next run is one the backend cannot place
+  // (invalid or never matching): it is not due, and the UI says so.
+  if (schedule.cron) return false;
   if (!schedule.last_run_at) return true;
   const last = Date.parse(schedule.last_run_at);
   if (Number.isNaN(last) || schedule.interval_minutes === null) return true;
   return nowMs - last >= schedule.interval_minutes * 60_000;
 }
 
-/** When the schedule runs next: the backend's answer, "now" before the first run, or null when paused. */
+/**
+ * When the schedule runs next: the backend's answer, "now" before the first run
+ * of an interval schedule, or null when paused or when no next run can be found.
+ */
 export function nextRunAt(schedule: StudioSchedule): string | null {
   if (!schedule.enabled) return null;
   if (schedule.next_run_at) return schedule.next_run_at;
+  if (schedule.cron) return null;
   if (!schedule.last_run_at) return "now";
   const last = Date.parse(schedule.last_run_at);
   if (Number.isNaN(last) || schedule.interval_minutes === null) return "now";

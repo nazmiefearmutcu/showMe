@@ -37,6 +37,7 @@ from showme.mcp.export import (
     save_enabled_categories,
     save_excluded_codes,
     tool_name_for,
+    validate_excluded_codes,
 )
 from showme.mcp.jsonrpc import error_reply
 from showme.mcp.server import PARSE_ERROR, ShowMeMcpServer, backend_root
@@ -150,7 +151,11 @@ def register(app: FastAPI, deps: AppDeps) -> None:
     async def set_export_categories(body: ExportPatch, request: Request) -> dict[str, Any]:
         if body.enabled_categories is None and body.disabled_functions is None:
             raise HTTPException(status_code=422, detail="send enabled_categories, disabled_functions or both")
+        # Validate both halves before writing either, so a bad function code
+        # cannot leave the category change half-saved.
         try:
+            if body.disabled_functions is not None:
+                validate_excluded_codes(body.disabled_functions)
             if body.enabled_categories is not None:
                 await asyncio.to_thread(save_enabled_categories, body.enabled_categories)
             if body.disabled_functions is not None:

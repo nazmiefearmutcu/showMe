@@ -248,16 +248,22 @@ def load_excluded_codes(path: Path | None = None) -> list[str]:
     return sorted({v.upper() for v in values if isinstance(v, str) and v.strip()})
 
 
-def save_excluded_codes(codes: Iterable[str], path: Path | None = None) -> list[str]:
-    """Persist per-function exclusions. Codes that are not exportable raise ``ValueError``."""
-    from showme.persistence_helpers import atomic_write_json
-
+def validate_excluded_codes(codes: Iterable[str]) -> list[str]:
+    """Normalised exclusion codes. Codes that are not exportable raise ``ValueError``."""
     ensure_manifests()
     requested = sorted({c.strip().upper() for c in codes if c and c.strip()})
     exportable = {m.code.upper() for m in exportable_manifests()}
     unknown = [c for c in requested if c not in exportable]
     if unknown:
         raise ValueError(f"not an exportable function: {', '.join(unknown)}")
+    return requested
+
+
+def save_excluded_codes(codes: Iterable[str], path: Path | None = None) -> list[str]:
+    """Persist per-function exclusions. Codes that are not exportable raise ``ValueError``."""
+    from showme.persistence_helpers import atomic_write_json
+
+    requested = validate_excluded_codes(codes)
     target = path or export_state_path()
     state = _read_state(target)
     state["version"] = 1
@@ -341,5 +347,6 @@ __all__ = [
     "save_enabled_categories",
     "save_excluded_codes",
     "tool_definition",
+    "validate_excluded_codes",
     "tool_name_for",
 ]

@@ -134,6 +134,12 @@ describe("schedule timing helpers", () => {
     expect(nextRunAt(row)).toBe("2026-11-30T09:00:00+00:00");
   });
 
+  it("reports a cron schedule the backend cannot place as having no next run, never due", () => {
+    const row = { ...base, kind: "cron" as const, cron: "0 0 31 2 *", interval_minutes: null, enabled: true, last_run_at: null, next_run_at: null };
+    expect(nextRunAt(row)).toBeNull();
+    expect(isScheduleDue(row, Date.parse("2026-11-30T09:00:00+00:00"))).toBe(false);
+  });
+
   it("reports a paused schedule as having no next run", () => {
     const row = { ...base, enabled: false, interval_minutes: 60, last_run_at: null, next_run_at: null };
     expect(nextRunAt(row)).toBeNull();

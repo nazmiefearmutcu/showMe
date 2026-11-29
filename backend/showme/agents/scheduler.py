@@ -32,6 +32,9 @@ _NOT_TICKERS = frozenset({
     "A", "I", "AND", "THE", "FOR", "ALL", "NEWS", "DAILY", "WEEKLY", "NOW", "RUN",
     "CHECK", "SHOW", "GIVE", "WHAT", "HOW", "WHY", "ON", "IN", "OF", "TO", "IS",
     "IT", "AT", "BY", "OR", "ME", "MY", "US", "UP", "DOWN", "PRICE",
+    # Common words and macro or fund acronyms that are not a stock ticker in a query.
+    "ETF", "IPO", "CPI", "GDP", "FED", "EPS", "CEO", "USD", "EUR", "FX", "API",
+    "SEC", "YTD", "OPEC", "FOMC", "ETFS", "MTD",
 })
 
 
@@ -119,10 +122,18 @@ class StudioScheduler:
                 + "."
                 + (f" Failures: {'; '.join(reasons)}." if reasons else "")
             )
+            answered = int(trace["answered"])
+            # "ok" needs at least one live answer and no failures. A run that
+            # answered nothing (no allowed functions, or the budget was spent)
+            # is an error, never a silent success.
+            if answered == 0 and failed == 0:
+                summary = "No allowed function answered: the schedule ran nothing." + (
+                    " " + summary if summary else ""
+                )
             run = {
                 **base,
-                "status": "ok" if failed == 0 else "error",
-                "answered": int(trace["answered"]),
+                "status": "ok" if failed == 0 and answered > 0 else "error",
+                "answered": answered,
                 "failed": failed,
                 "summary": summary[:300],
                 "symbol": symbol,
