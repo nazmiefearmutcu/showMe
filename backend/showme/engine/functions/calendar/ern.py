@@ -13,6 +13,8 @@ from showme.engine.functions.calendar._common import (
     calendar_metadata,
     calendar_status,
     data_meta,
+    earnings_date_status,
+    earnings_extras,
     iso_day,
     parse_csv,
     parse_day,
@@ -43,7 +45,9 @@ def _norm_symbol(value: Any) -> str:
 def _earning_row(item: dict[str, Any], watch: set[str]) -> dict[str, Any]:
     fields = item.get("fields") or {}
     symbol = str(item.get("symbol") or "").strip().upper()
-    return {
+    # KAP (Borsa Istanbul) gives the legal filing deadline, not the day the company will report.
+    kap = fields.get("source_kind") == "kap_expected_report"
+    row = {
         "date": item.get("date"),
         "time_of_day": _time_of_day(item.get("time_of_day")),
         "symbol": symbol,
@@ -55,13 +59,17 @@ def _earning_row(item: dict[str, Any], watch: set[str]) -> dict[str, Any]:
         "last_year_eps": fields.get("last_year_eps"),
         "last_year_report_date": fields.get("last_year_report_date"),
         "status": item.get("status"),
-        # KAP (Borsa Istanbul) gives the legal filing deadline, not the day the company will report.
-        "date_kind": "deadline" if fields.get("source_kind") == "kap_expected_report" else "report_date",
+        "date_kind": "deadline" if kap else "report_date",
+        # How far the date can be trusted: conflict, unconfirmed, confirmed, reported, deadline or unstated.
+        "date_status": earnings_date_status(item, kap=kap),
         "report_period": fields.get("period"),
         "deadline_window_start": fields.get("window_start"),
         "in_watchlist": _norm_symbol(symbol) in watch,
         "sources": item.get("sources") or [],
     }
+    # v2 earnings fields, passed through as Awareness states them (None when Awareness did not state them).
+    row.update(earnings_extras(item))
+    return row
 
 
 @FunctionRegistry.register
@@ -101,6 +109,14 @@ class ERNFunction(BaseFunction):
             warnings.append(f"watchlist unavailable: in_watchlist is false for every row ({watch_error})")
 
         rows = [_earning_row(item, watch) for item in calendar.data if isinstance(item, dict)]
+        # Rows are never dropped for their date state; they are labelled and the count is reported.
+        for label, count in (
+            ("conflicting provider dates (date_status=conflict)", sum(r["date_status"] == "conflict" for r in rows)),
+            ("unconfirmed dates (date_status=unconfirmed)", sum(r["date_status"] == "unconfirmed" for r in rows)),
+            ("stale provider data (stale=true)", sum(r.get("stale") is True for r in rows)),
+        ):
+            if count:
+                warnings.append(f"{count} row(s) with {label}: not shown as confirmed")
         dropped_unknown_cap = 0
         if min_market_cap is not None:
             # A row with no market cap cannot pass a cap floor, so it is dropped; the count is reported, not hidden.
@@ -155,10 +171,32 @@ class ERNFunction(BaseFunction):
                     "with no market cap are dropped by that filter and counted in a warning. Nothing is estimated. "
                     "Borsa Istanbul rows come from KAP's expected financial reports: date_kind=deadline means the "
                     "row is dated on the legal filing deadline (status estimated), not a confirmed report day, "
-                    "and it carries no EPS consensus."
+                    "and it carries no EPS consensus. date_status says how far the date can be trusted: "
+                    "reported (the report is out), confirmed (Awareness states the date is confirmed), "
+                    "unconfirmed (Awareness has not confirmed it), conflict (providers disagree on the date; "
+                    "date_sources lists each provider's date), deadline (KAP legal filing deadline) or unstated. "
+                    "A row is never shown as confirmed unless Awareness says so. eps_actual, eps_surprise and "
+                    "eps_surprise_pct come from Awareness only; revenue_* and eps_estimate_low/high are shown "
+                    "as Awareness states them, null when absent. sec_url and reported_at come from the SEC filing "
+                    "when one exists. The include_listed flag belongs to IPO, not ERN."
                 ),
                 "field_dictionary": {
                     "eps_estimate": "Consensus EPS estimate for the reported quarter.",
+                    "eps_estimate_low": "Low end of the analyst EPS estimate range, when Awareness states it.",
+                    "eps_estimate_high": "High end of the analyst EPS estimate range, when Awareness states it.",
+                    "eps_actual": "Reported EPS, once the report is out (Awareness).",
+                    "eps_surprise": "Reported EPS minus consensus, as Awareness states it.",
+                    "eps_surprise_pct": "EPS surprise percent as Awareness states it.",
+                    "revenue_estimate": "Consensus revenue estimate, when Awareness states it.",
+                    "revenue_actual": "Reported revenue, when Awareness states it.",
+                    "date_status": "Trust level of the date: reported, confirmed, unconfirmed, conflict, deadline or unstated.",
+                    "date_confirmed": "True or false when Awareness states it; null when it did not.",
+                    "date_sources": "Each provider's date for this report, keyed by provider.",
+                    "date_conflict": "Set when providers disagree on the report date.",
+                    "stale": "True when a provider behind this row is stale.",
+                    "field_sources": "Source of each earnings field, keyed by field name.",
+                    "sec_url": "SEC filing link behind the report, when one exists.",
+                    "reported_at": "Timestamp the report was published, when Awareness states it.",
                     "num_estimates": "Number of analyst estimates behind the consensus.",
                     "market_cap": "Market capitalisation reported by the provider (USD).",
                     "last_year_eps": "EPS reported for the same quarter last year.",

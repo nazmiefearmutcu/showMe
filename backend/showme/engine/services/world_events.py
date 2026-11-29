@@ -437,6 +437,12 @@ def _row_id(kind: str, when: datetime, isos: list[str], title: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+# Awareness v2 economic-row fields that ride into ``details`` when a calendar row states them.
+_ECON_V2_DETAIL_KEYS = (
+    "status", "actual_state", "actual_note", "is_past", "surprise_z", "consensus_source", "market_implied",
+)
+
+
 def economic_rows(
     calendar_rows: Iterable[Any],
     *,
@@ -490,6 +496,10 @@ def economic_rows(
             if _has_cell_value(new_actual) and str(new_actual) != str(prev_actual):
                 prev["details"]["actual"] = new_actual
                 prev["details"]["revised"] = True
+                # actual_state/actual_note were computed from the first row; a released Actual supersedes them.
+                if "actual_state" in prev["details"]:
+                    prev["details"]["actual_state"] = "released"
+                    prev["details"]["actual_note"] = None
             continue
         row_source = str(item.get("provider") or source).strip() or source
         row = {
@@ -517,6 +527,8 @@ def economic_rows(
                 "provider_event_url": item.get("provider_event_url"),
                 "country_basis": item.get("country_basis"),
                 "provider_country_raw": item.get("provider_country_raw"),
+                # Awareness v2 economic fields: carried only when the calendar row states them.
+                **{key: item[key] for key in _ECON_V2_DETAIL_KEYS if key in item},
             },
             "seconds_to_event": round(seconds, 1),
             "age_minutes": round(-seconds / 60, 1) if seconds < 0 else None,

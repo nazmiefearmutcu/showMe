@@ -484,3 +484,85 @@ def _scalar_value(value: Any) -> Any:
     except (TypeError, ValueError):
         pass
     return value
+
+
+# ── Awareness payload v2 fields (earnings, economic and market-implied rows) ──
+
+# Earnings fields Awareness v2 adds to corporate-calendar rows. They sit in ``fields``; a top-level
+# copy is accepted too. Values pass through as Awareness states them: nothing is derived here.
+_EARNINGS_PASSTHROUGH = (
+    "eps_estimate_low", "eps_estimate_high", "eps_actual", "eps_surprise", "eps_surprise_pct",
+    "revenue_estimate", "revenue_actual", "date_confirmed", "date_sources", "date_conflict",
+    "stale", "field_sources", "sec_url", "reported_at",
+)
+
+
+def _field(item: dict[str, Any], key: str) -> Any:
+    fields = item.get("fields") if isinstance(item.get("fields"), dict) else {}
+    return fields[key] if key in fields else item.get(key)
+
+
+def earnings_extras(item: dict[str, Any]) -> dict[str, Any]:
+    """The v2 earnings fields of one corporate-calendar row, keyed by their Awareness names."""
+    return {key: _field(item, key) for key in _EARNINGS_PASSTHROUGH}
+
+
+def earnings_date_status(item: dict[str, Any], *, kap: bool = False) -> str:
+    """Label how far the row's date can be trusted. Never reports an unconfirmed date as confirmed.
+
+    ``deadline`` for KAP legal filing deadlines; ``conflict`` when providers disagree on the date;
+    ``reported`` once the report is out; ``unconfirmed`` when Awareness says so; ``confirmed`` only when
+    Awareness states ``date_confirmed``; otherwise ``unstated``.
+    """
+    if kap:
+        return "deadline"
+    if _field(item, "date_conflict"):
+        return "conflict"
+    status = str(item.get("status") or "").strip().lower()
+    if status == "reported":
+        return "reported"
+    confirmed = _field(item, "date_confirmed")
+    if status == "unconfirmed" or confirmed is False:
+        return "unconfirmed"
+    if confirmed is True:
+        return "confirmed"
+    return "unstated"
+
+
+_ACTUAL_NOTES = {
+    "unavailable": (
+        "Actual unavailable: the provider published no value for this release. It is not blank by "
+        "design and it is not scheduled."
+    ),
+    "past_no_actual": "Release time has passed; no actual has been published yet.",
+}
+
+
+def _has_value(value: Any) -> bool:
+    return value is not None and str(value).strip() != ""
+
+
+def economic_actual_state(item: dict[str, Any]) -> tuple[str, str | None]:
+    """``(actual_state, actual_note)`` for one economic-calendar row.
+
+    ``released`` when an actual exists; ``unavailable`` when Awareness marks the row actual_unavailable
+    (the actual is missing, not scheduled); ``past_no_actual`` when the release time has passed without
+    an actual; otherwise ``awaiting``.
+    """
+    if _has_value(item.get("actual")) or item.get("actual_value") is not None:
+        return "released", None
+    if str(item.get("status") or "").strip().lower() == "actual_unavailable":
+        return "unavailable", _ACTUAL_NOTES["unavailable"]
+    if item.get("is_past") is True:
+        return "past_no_actual", _ACTUAL_NOTES["past_no_actual"]
+    return "awaiting", None
+
+
+_MARKET_IMPLIED_KEYS = ("provider", "series", "event_ticker", "median", "expected", "unit", "close_time", "url", "as_of")
+
+
+def market_implied_view(raw: Any) -> dict[str, Any] | None:
+    """Awareness ``market_implied`` (a prediction-market read, e.g. Kalshi) with its provider and as_of kept."""
+    if not isinstance(raw, dict) or not raw:
+        return None
+    return {key: raw.get(key) for key in _MARKET_IMPLIED_KEYS}

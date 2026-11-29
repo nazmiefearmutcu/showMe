@@ -15,6 +15,7 @@ from showme.engine.functions.calendar._common import (
     calendar_status,
     data_meta,
     iso_day,
+    parse_bool,
     parse_int,
     unavailable_result,
     utc_today,
@@ -85,10 +86,13 @@ class IPOFunction(BaseFunction):
         if wanted and wanted not in SECTIONS:
             wanted = ""
 
+        # Awareness hides filed S-1/F-1 of already-listed issuers unless include_listed is true (default false).
+        include_listed = parse_bool(params.get("include_listed"), default=False)
         window = {"from": iso_day(start), "to": iso_day(end)}
+        listed_flag = {"include_listed": "true" if include_listed else "false"}
         ipo_call, filing_call = await asyncio.gather(
-            aw_get(self, "/calendar/corporate", {**window, "types": "ipo"}),
-            aw_get(self, "/calendar/corporate", {**window, "types": "filing"}),
+            aw_get(self, "/calendar/corporate", {**window, **listed_flag, "types": "ipo"}),
+            aw_get(self, "/calendar/corporate", {**window, **listed_flag, "types": "filing"}),
         )
         ipo_resp, ipo_error = ipo_call
         filing_resp, filing_error = filing_call
@@ -137,12 +141,16 @@ class IPOFunction(BaseFunction):
                 "counts": {name: len(rows) for name, rows in sections.items()},
                 "count": total,
                 "filters": {"days_back": days_back, "days_ahead": days_ahead,
-                            "from": window["from"], "to": window["to"], "status": wanted or None},
+                            "from": window["from"], "to": window["to"], "status": wanted or None,
+                            "include_listed": include_listed},
                 "meta": data_meta(responses),
                 "methodology": (
                     "IPO groups Awareness IPO calendar rows by their status (priced, upcoming, withdrawn) and "
                     "SEC registration filings (S-1 and F-1 variants) as filed; RW filings count as withdrawn. "
-                    "Rows are never estimated. Price and deal fields are shown only when the provider states them."
+                    "include_listed defaults to false (methodology: Awareness hides filed S-1/F-1 registrations of "
+                    "issuers that are already listed); pass include_listed=true to include them, and filters "
+                    "echoes the value used. Rows are never estimated. Price and deal fields are shown only when "
+                    "the provider states them."
                 ),
                 "field_dictionary": {
                     "price": "Offer price per share when priced.",
