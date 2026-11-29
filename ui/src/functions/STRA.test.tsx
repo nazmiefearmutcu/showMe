@@ -94,6 +94,19 @@ describe("STRA signal modes and entry filter (quant01)", () => {
     expect(draft?.exit_rules?.[0]).toMatchObject({ kind: "crosses_below" });
   });
 
+  it("the label template reads one label indicator and maps +1 to entry, -1 to exit", () => {
+    render(<STRAPane />);
+    fireEvent.click(screen.getByRole("button", { name: /^\+ new strategy$/i }));
+    fireEvent.change(screen.getByLabelText("Signal mode"), { target: { value: "label_mean_reversion" } });
+    fireEvent.click(screen.getByTestId("stra-signal-apply"));
+    const draft = useStrategyStore.getState().draft;
+    expect(draft?.indicators).toEqual([
+      { alias: "lbl", id: "label_mean_reversion", params: { window: 20, k_sigma: 2 } },
+    ]);
+    expect(draft?.entry_rules?.[0]).toMatchObject({ kind: "greater_than", left: "lbl", right: "literal:0.5" });
+    expect(draft?.exit_rules?.[0]).toMatchObject({ kind: "less_than", left: "lbl", right: "literal:-0.5" });
+  });
+
   it("the mean-reversion template uses the Bollinger bands", () => {
     render(<STRAPane />);
     fireEvent.click(screen.getByRole("button", { name: /^\+ new strategy$/i }));

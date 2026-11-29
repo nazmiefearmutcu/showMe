@@ -2,8 +2,16 @@
  * Signal-mode templates: each one is a self-consistent rule set (aliases resolve,
  * operands are known) and "custom" has no template to apply.
  */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { SIGNAL_MODES, signalTemplate, type SignalMode } from "./strategy-presets";
+
+/** Canonical default-parameter templates shared with backend/showme/strategies/presets.py. */
+// Vitest runs from the ui/ directory, so the fixture path is resolved from there.
+const FIXTURE = JSON.parse(
+  readFileSync(resolve(process.cwd(), "src/lib/strategy-presets.fixture.json"), "utf-8"),
+) as Record<string, unknown>;
 
 const PRICE_FIELDS = new Set(["close", "open", "high", "low", "volume"]);
 
@@ -48,4 +56,11 @@ describe("signalTemplate", () => {
     expect(ids).not.toContain("donchian");
     expect(ids).toContain("bollinger_upper");
   });
+
+  it.each(SIGNAL_MODES.filter((m): m is Exclude<SignalMode, "custom"> => m !== "custom"))(
+    "%s matches the shared fixture used by the Python presets",
+    (mode) => {
+      expect(signalTemplate(mode)).toEqual(FIXTURE[mode]);
+    },
+  );
 });

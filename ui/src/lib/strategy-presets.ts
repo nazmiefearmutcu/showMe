@@ -14,6 +14,8 @@ export const SIGNAL_MODES = [
   "threshold",
   "breakout",
   "mean_reversion",
+  "label_mean_reversion",
+  "label_bollinger",
 ] as const;
 export type SignalMode = (typeof SIGNAL_MODES)[number];
 
@@ -23,6 +25,8 @@ export const SIGNAL_MODE_LABELS: Record<SignalMode, string> = {
   threshold: "threshold",
   breakout: "breakout",
   mean_reversion: "mean reversion",
+  label_mean_reversion: "label: mean reversion",
+  label_bollinger: "label: bollinger",
 };
 
 export interface SignalTemplate {
@@ -71,9 +75,24 @@ export function signalTemplate(mode: SignalMode): SignalTemplate | null {
         entry_logic: "all",
         exit_logic: "any",
       };
+    case "label_mean_reversion":
+      return labelTemplate("label_mean_reversion");
+    case "label_bollinger":
+      return labelTemplate("label_bollinger");
     case "custom":
       return null;
   }
+}
+
+/** One label indicator; +1 events enter and -1 events exit (see label_indicators.py). */
+function labelTemplate(id: "label_mean_reversion" | "label_bollinger"): SignalTemplate {
+  return {
+    indicators: [{ alias: "lbl", id, params: { window: 20, k_sigma: 2 } }],
+    entry_rules: [{ kind: "greater_than", left: "lbl", right: "literal:0.5" }],
+    exit_rules: [{ kind: "less_than", left: "lbl", right: "literal:-0.5" }],
+    entry_logic: "all",
+    exit_logic: "any",
+  };
 }
 
 function bollingerRefs(): IndicatorRef[] {

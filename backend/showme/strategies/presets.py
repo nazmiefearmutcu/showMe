@@ -11,6 +11,10 @@ Four families, each a plain rule set the rule builder can edit afterwards:
                       never cross above its upper line.
 * ``mean_reversion``  close drops below the lower Bollinger band (entry) and
                       recovers above the middle band (exit).
+* ``label_mean_reversion``  the mean-reversion label (quant labels) as a signal:
+                      +1 entry (stretched low that reverts), -1 exit.
+* ``label_bollinger``  the Bollinger band-position label as a signal: +1 entry
+                      (close above the upper band), -1 exit (below the lower band).
 
 Templates reference catalogue ids only (sma, rsi, bollinger_upper,
 bollinger_lower, bollinger_bands), so a preset validates against the same
@@ -21,7 +25,12 @@ from __future__ import annotations
 
 from showme.strategies.spec import IndicatorRef, Rule, StrategySpec
 
-PRESET_KINDS: tuple[str, ...] = ("crossover", "threshold", "breakout", "mean_reversion")
+PRESET_KINDS: tuple[str, ...] = (
+    "crossover", "threshold", "breakout", "mean_reversion",
+    "label_mean_reversion", "label_bollinger",
+)
+# Label presets read one label indicator; the entry and exit rules test its +1 / -1 event values.
+LABEL_KINDS: frozenset[str] = frozenset({"label_mean_reversion", "label_bollinger"})
 
 
 def _check_int(name: str, value: int, lo: int, hi: int) -> int:
@@ -86,6 +95,16 @@ def preset_spec(
         )
     bb_period = _check_int("bb_period", bb_period, 2, 500)
     k_sigma = _check_num("k_sigma", k_sigma, 0.1, 10.0)
+    if kind in LABEL_KINDS:
+        label_id = "label_mean_reversion" if kind == "label_mean_reversion" else "label_bollinger"
+        return StrategySpec(
+            name=label, timeframe=timeframe,
+            description=f"{label_id.replace('_', ' ')} preset (window {bb_period})",
+            indicators=[IndicatorRef(alias="lbl", id=label_id,
+                                     params={"window": bb_period, "k_sigma": k_sigma})],
+            entry_rules=[Rule(kind="greater_than", left="lbl", right="literal:0.5")],
+            exit_rules=[Rule(kind="less_than", left="lbl", right="literal:-0.5")],
+        )
     bands = [
         IndicatorRef(alias="bb_upper", id="bollinger_upper",
                      params={"period": bb_period, "num_std": k_sigma}),
@@ -108,4 +127,4 @@ def preset_spec(
     )
 
 
-__all__ = ["PRESET_KINDS", "preset_spec"]
+__all__ = ["LABEL_KINDS", "PRESET_KINDS", "preset_spec"]

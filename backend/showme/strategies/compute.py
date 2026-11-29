@@ -36,6 +36,7 @@ import numpy as np
 import pandas as pd
 
 from showme.engine.indicators import breadth
+from showme.strategies.label_indicators import LABEL_FUNCTIONS
 from showme.strategies.spec import IndicatorRef
 
 LOG = logging.getLogger("showme.strategies.compute")
@@ -501,6 +502,8 @@ _FUNCTIONS: dict[str, Callable[[pd.DataFrame, dict[str, Any]], pd.Series]] = {
     "ichimoku": _compute_ichimoku,
     "parabolic_sar": _compute_parabolic_sar,
     "kdj": _compute_kdj,
+    # Label-driven series (quant-ml-label-generators); causal, see label_indicators.
+    **LABEL_FUNCTIONS,
 }
 
 
