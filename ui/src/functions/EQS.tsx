@@ -36,6 +36,7 @@ import {
 } from "@/lib/functions";
 import { formatPercent } from "@/lib/format";
 import { navigate } from "@/lib/router";
+import { openBacktestWith } from "@/lib/backtest-handoff";
 import { useDailyTrends } from "@/lib/useDailyTrend";
 import {
   addSymbol,
@@ -1099,12 +1100,9 @@ export function EQSPane({ code }: FunctionPaneProps) {
                             <button
                               type="button"
                               className="btn btn--ghost u-btn-mini"
-                              onClick={() => {
-                                const first = [...selected][0];
-                                if (first) navigate(`/symbol/${first}/BTFW`);
-                              }}
+                              onClick={() => openBacktestWith([...selected], "screener")}
                             >
-                              Open first in backtest (BTFW takes one symbol)
+                              Open {selected.size} in BTFW
                             </button>
                             <button
                               type="button"

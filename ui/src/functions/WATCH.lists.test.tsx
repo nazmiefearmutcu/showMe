@@ -231,3 +231,103 @@ describe("WATCH — review fixes", () => {
     expect(other?.rows).toEqual([]);
   });
 });
+
+/** Loads the persisted watchlist store (the same store the pane reads). */
+async function loadStore() {
+  const { loadWatchlistStore } = await import("@/lib/watchlist");
+  return loadWatchlistStore();
+}
+
+/** Column header labels in display order (sort glyphs stripped). */
+function headerLabels(): string[] {
+  return screen
+    .getAllByRole("columnheader")
+    .map((th) => th.textContent?.replace(/[▲▼⇅]/g, "").trim() ?? "");
+}
+
+/** Width (px) of the column at `label`, from the grid's colgroup, or "" when it has none. */
+function colWidthFor(label: string): string {
+  const idx = headerLabels().indexOf(label);
+  const cols = document.querySelectorAll("table colgroup col");
+  return idx >= 0 ? (cols[idx] as HTMLElement | undefined)?.style.width ?? "" : "";
+}
+
+describe("WATCH — column widths, order and row actions", () => {
+  it("persists a dragged column width per list and restores it after a remount", async () => {
+    await addSymbol("AAPL");
+    const first = render(<WATCHPane code="WATCH" symbol={undefined} />);
+    await screen.findByRole("button", { name: "AAPL" });
+    const handle = first.container.querySelector<HTMLElement>('[data-resize-key="last"]');
+    expect(handle).not.toBeNull();
+    fireEvent.mouseDown(handle!, { clientX: 100 });
+    fireEvent(window, new MouseEvent("mousemove", { clientX: 160 }));
+    fireEvent.mouseUp(window);
+    expect(colWidthFor("Last")).toBe("170px");
+    const listId = (await loadStore()).activeId;
+    // The write is debounced; wait for it before the pane unmounts.
+    await waitFor(() => {
+      const map = JSON.parse(localStorage.getItem("showme.grid.layout") ?? "{}");
+      expect(map[listId]?.widths?.last).toBe(170);
+    });
+    first.unmount();
+
+    render(<WATCHPane code="WATCH" symbol={undefined} />);
+    await screen.findByRole("button", { name: "AAPL" });
+    expect(colWidthFor("Last")).toBe("170px");
+  });
+
+  it("moves a column earlier, keeps the order after a remount, and resets it", async () => {
+    await addSymbol("AAPL");
+    const first = render(<WATCHPane code="WATCH" symbol={undefined} />);
+    await screen.findByRole("button", { name: "AAPL" });
+    const before = headerLabels();
+    expect(before.indexOf("Volume")).toBeGreaterThan(before.indexOf("Tag"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Columns" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move Volume earlier" }));
+    await waitFor(() => expect(headerLabels().indexOf("Volume")).toBeLessThan(headerLabels().indexOf("Tag")));
+    const listId = (await loadStore()).activeId;
+    await waitFor(() => {
+      const map = JSON.parse(localStorage.getItem("showme.grid.layout") ?? "{}");
+      const order: string[] = map[listId]?.order ?? [];
+      expect(order.indexOf("volume")).toBeLessThan(order.indexOf("label"));
+    });
+    first.unmount();
+
+    render(<WATCHPane code="WATCH" symbol={undefined} />);
+    await screen.findByRole("button", { name: "AAPL" });
+    expect(headerLabels().indexOf("Volume")).toBeLessThan(headerLabels().indexOf("Tag"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Reset layout" }));
+    await waitFor(() => expect(headerLabels()).toEqual(before));
+    // Back to the declared width (110px for Last), not the dragged one.
+    expect(colWidthFor("Last")).toBe("110px");
+  });
+
+  it("opens the row menu on right-click and from the keyboard with Shift+F10", async () => {
+    await addSymbol("AAPL");
+    render(<WATCHPane code="WATCH" symbol={undefined} />);
+    const symbolButton = await screen.findByRole("button", { name: "AAPL" });
+    const row = symbolButton.closest("tr")!;
+    fireEvent.contextMenu(row, { clientX: 300, clientY: 200 });
+    expect(screen.getByRole("menu", { name: "Actions for AAPL" })).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    fireEvent.keyDown(symbolButton.closest("td")!, { key: "F10", shiftKey: true });
+    expect(screen.getByRole("menu", { name: "Actions for AAPL" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Open in News" })).toBeInTheDocument();
+  });
+
+  it("hands every symbol in the list to the backtest pane", async () => {
+    await addSymbol("AAPL");
+    await addSymbol("MSFT");
+    render(<WATCHPane code="WATCH" symbol={undefined} />);
+    await screen.findByRole("button", { name: "AAPL" });
+    const { useBacktestHandoffStore } = await import("@/lib/backtest-handoff");
+    useBacktestHandoffStore.setState({ pending: null });
+    fireEvent.click(screen.getByRole("button", { name: "Open list in BTFW" }));
+    expect(useBacktestHandoffStore.getState().pending?.symbols).toEqual(["AAPL", "MSFT"]);
+    expect(window.location.hash).toBe("#/symbol/AAPL/BTFW");
+  });
+});

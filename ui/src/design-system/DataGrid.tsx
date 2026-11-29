@@ -144,6 +144,27 @@ export interface DataGridProps<T> {
   rowActions?: readonly DataGridRowAction<T>[];
   /** Header label of the row-actions column (default "Actions"). */
   rowActionsHeader?: ReactNode;
+  /**
+   * Column key order. Keys listed here come first in this order; declared
+   * columns not listed keep their declared relative order after them.
+   * Unknown keys are ignored. Omit it to render columns as declared.
+   */
+  columnOrder?: readonly string[];
+  /**
+   * Controlled width map (px) by column key. When provided the grid reads
+   * widths from it and reports drags through `onColumnWidthChange`; without
+   * it the grid keeps widths in memory (uncontrolled, as before). A width
+   * here applies even when `resizable` is off.
+   */
+  columnWidths?: Readonly<Record<string, number>>;
+  /** Called on every resize drag step; `width` is null when reset (double-click). */
+  onColumnWidthChange?: (key: string, width: number | null) => void;
+  /**
+   * Row context menu. Fires on right-click with the pointer position, and on
+   * the keyboard `ContextMenu` key or Shift+F10 with the focused cell's
+   * position, so the same menu opens from either input.
+   */
+  onRowContextMenu?: (row: T, idx: number, anchor: { x: number; y: number }) => void;
 }
 
 const DEFAULT_PAGE_SIZES: readonly number[] = [25, 50, 100];
@@ -265,6 +286,10 @@ function DataGridImpl<T>({
   persistKey,
   rowActions,
   rowActionsHeader,
+  columnOrder,
+  columnWidths,
+  onColumnWidthChange,
+  onRowContextMenu,
 }: DataGridProps<T>) {
   const rowHeight = ROW_HEIGHT[density];
   const persistEnabled = Boolean(columnsMenu && persistKey);
@@ -278,13 +303,24 @@ function DataGridImpl<T>({
     if (persistEnabled && persistKey) writeHiddenColumns(persistKey, hiddenKeys);
   }, [persistEnabled, persistKey, hiddenKeys]);
 
+  // Declared columns in the requested order (stable; unlisted keys keep their place after the listed ones).
+  const orderedColumns = useMemo<DataGridColumn<T>[]>(() => {
+    if (!columnOrder || columnOrder.length === 0) return allColumns;
+    const rank = new Map<string, number>();
+    columnOrder.forEach((key, i) => {
+      if (!rank.has(key)) rank.set(key, i);
+    });
+    const last = Number.MAX_SAFE_INTEGER;
+    return [...allColumns].sort((a, b) => (rank.get(a.key) ?? last) - (rank.get(b.key) ?? last));
+  }, [allColumns, columnOrder]);
+
   // Visible data columns: every declared column unless the menu hid some.
   const dataColumns = useMemo<DataGridColumn<T>[]>(() => {
-    if (!columnsMenu || hiddenKeys.length === 0) return allColumns;
+    if (!columnsMenu || hiddenKeys.length === 0) return orderedColumns;
     const hidden = new Set(hiddenKeys);
-    const visible = allColumns.filter((c) => !hidden.has(c.key));
-    return visible.length > 0 ? visible : allColumns;
-  }, [allColumns, columnsMenu, hiddenKeys]);
+    const visible = orderedColumns.filter((c) => !hidden.has(c.key));
+    return visible.length > 0 ? visible : orderedColumns;
+  }, [orderedColumns, columnsMenu, hiddenKeys]);
 
   // Rendered columns: the visible data columns plus the optional actions column.
   const columns = useMemo<DataGridColumn<T>[]>(() => {
@@ -378,7 +414,25 @@ function DataGridImpl<T>({
   const [internalSort, setInternalSort] = useState<{ key?: string; dir: DataGridSortDir }>(
     () => ({ key: defaultSortKey, dir: defaultSortDir }),
   );
-  const [widths, setWidths] = useState<Record<string, number>>({});
+  const [internalWidths, setInternalWidths] = useState<Record<string, number>>({});
+  // Controlled when the consumer passes a width map; otherwise in memory.
+  const widths: Readonly<Record<string, number>> = columnWidths ?? internalWidths;
+  const commitWidth = useCallback(
+    (key: string, next: number | null) => {
+      onColumnWidthChange?.(key, next);
+      if (columnWidths !== undefined) return;
+      setInternalWidths((w) => {
+        if (next == null) {
+          if (!(key in w)) return w;
+          const copy = { ...w };
+          delete copy[key];
+          return copy;
+        }
+        return { ...w, [key]: next };
+      });
+    },
+    [columnWidths, onColumnWidthChange],
+  );
   const [resizeDrag, setResizeDrag] = useState<{
     key: string;
     startX: number;
@@ -537,7 +591,7 @@ function DataGridImpl<T>({
         minColumnWidth,
         Math.round(resizeDrag.startWidth + (e.clientX - resizeDrag.startX)),
       );
-      setWidths((w) => ({ ...w, [resizeDrag.key]: next }));
+      commitWidth(resizeDrag.key, next);
     };
     const onUp = () => setResizeDrag(null);
     window.addEventListener("mousemove", onMove);
@@ -546,7 +600,7 @@ function DataGridImpl<T>({
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
     };
-  }, [resizeDrag, minColumnWidth]);
+  }, [resizeDrag, minColumnWidth, commitWidth]);
 
   const beginResize = useCallback(
     (e: ReactMouseEvent, key: string) => {
@@ -561,16 +615,14 @@ function DataGridImpl<T>({
     [columns, widths],
   );
 
-  const resetColumnWidth = useCallback((e: ReactMouseEvent, key: string) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setWidths((w) => {
-      if (!(key in w)) return w;
-      const copy = { ...w };
-      delete copy[key];
-      return copy;
-    });
-  }, []);
+  const resetColumnWidth = useCallback(
+    (e: ReactMouseEvent, key: string) => {
+      e.preventDefault();
+      e.stopPropagation();
+      commitWidth(key, null);
+    },
+    [commitWidth],
+  );
 
   const handleCellKeyDown = useCallback(
     (e: ReactKeyboardEvent<HTMLTableCellElement>, row: T, idx: number, colIdx: number) => {
@@ -675,16 +727,13 @@ function DataGridImpl<T>({
           <col
             key={c.key}
             style={{
-              width:
-                resizable && widths[c.key] != null
-                  ? `${widths[c.key]}px`
-                  : colWidth(c.width),
+              width: widths[c.key] != null ? `${widths[c.key]}px` : colWidth(c.width),
             }}
           />
         ))}
       </colgroup>
     ),
-    [columns, resizable, widths],
+    [columns, widths],
   );
 
   const headerCells = columns.map((c) => {
@@ -946,6 +995,7 @@ function DataGridImpl<T>({
         rowClassName={rowClassName?.(row, idx)}
         onRowClick={onRowClick}
         onRowDoubleClick={onRowDoubleClick}
+        onRowContextMenu={onRowContextMenu}
         keyboardNavigable={keyboardNavigable}
         isActiveRow={rowIsActive}
         activeCol={rowIsActive && activeCell ? activeCell.col : null}
@@ -1065,6 +1115,7 @@ interface DataGridRowProps<T> {
   rowClassName?: string;
   onRowClick?: (row: T, idx: number) => void;
   onRowDoubleClick?: (row: T, idx: number) => void;
+  onRowContextMenu?: (row: T, idx: number, anchor: { x: number; y: number }) => void;
   keyboardNavigable?: boolean;
   /** HNT-11: primitives instead of an activeCell object (memo stability). */
   isActiveRow?: boolean;
@@ -1087,6 +1138,7 @@ function DataGridRowImpl<T>({
   rowClassName,
   onRowClick,
   onRowDoubleClick,
+  onRowContextMenu,
   keyboardNavigable = false,
   isActiveRow = false,
   activeCol = null,
@@ -1112,10 +1164,29 @@ function DataGridRowImpl<T>({
       aria-rowindex={idx + 2}
       onClick={interactive ? () => onRowClick?.(row, idx) : undefined}
       onDoubleClick={onRowDoubleClick ? () => onRowDoubleClick(row, idx) : undefined}
-      onKeyDown={
-        rovingRows
+      onContextMenu={
+        onRowContextMenu
           ? (e) => {
-              if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              onRowContextMenu(row, idx, { x: e.clientX, y: e.clientY });
+            }
+          : undefined
+      }
+      onKeyDown={
+        rovingRows || onRowContextMenu
+          ? (e) => {
+              // Keyboard route to the row menu: the ContextMenu key or Shift+F10,
+              // anchored under the focused cell. Bubbles up from cells, so it
+              // covers both roving-cell and row-level focus.
+              if (onRowContextMenu && (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey))) {
+                e.preventDefault();
+                const target = e.target as HTMLElement;
+                const cell = target.closest("td,th") ?? target;
+                const rect = cell.getBoundingClientRect();
+                onRowContextMenu(row, idx, { x: rect.left + 8, y: rect.bottom });
+                return;
+              }
+              if (rovingRows && (e.key === "Enter" || e.key === " ")) {
                 e.preventDefault();
                 onRowClick?.(row, idx);
               }

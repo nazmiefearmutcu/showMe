@@ -10,7 +10,7 @@
  * crypto, fx) and surface the top movers by volume / |%Δ| / dollar
  * volume. Sortable DataGrid; symbol click jumps into DES.
  */
-import { useEffect, useMemo, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import {
   Card,
   CardBody,
@@ -35,6 +35,18 @@ import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { useWorkspace } from "@/lib/workspace";
 import { maxOf } from "@/lib/maxOf";
 import { navigate } from "@/lib/router";
+import {
+  createGridLayoutSaver,
+  EMPTY_GRID_LAYOUT,
+  fullColumnOrder,
+  moveKey,
+  readGridLayout,
+  resolveMovableOrder,
+  writeGridLayout,
+  type GridLayout,
+} from "@/lib/grid-layout";
+import { ColumnOrderMenu, type ColumnMenuItem } from "./column-order-menu";
+import { SymbolRowMenu } from "./symbol-row-menu";
 import { formatTime } from "@/lib/timezone";
 import { formatCompactNumber, formatMissing, formatPrice } from "@/lib/format";
 import { FunctionControlGroup, LoadStatePill, RowLimitControl } from "./function-controls";
@@ -131,6 +143,32 @@ function median(values: number[]): number | null {
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
+/** Scope key for the saved MOST column widths and order (one table, so no list id). */
+const MOST_LAYOUT_SCOPE = "most";
+/** Rank and symbol lead the table; every other column can be moved. */
+const MOST_PINNED_FIRST = ["rank", "symbol"];
+const MOST_MOVABLE_COLUMNS = [
+  "name",
+  "asset_class",
+  "exchange",
+  "last",
+  "change_pct",
+  "volume",
+  "dollar_volume",
+  "quote_state",
+];
+/** Labels match the grid headers, so the Columns menu names what the user sees. */
+const MOST_COLUMN_LABELS: Record<string, string> = {
+  name: "Name",
+  asset_class: "Class",
+  exchange: "Venue",
+  last: "Last",
+  change_pct: "Δ %",
+  volume: "Vol",
+  dollar_volume: "$ Vol",
+  quote_state: "State",
+};
+
 export function MOSTPane({ code }: FunctionPaneProps) {
   const [tab, setTab] = usePersistentOption<AssetTabId>(
     "showme.most-asset-tab",
@@ -211,6 +249,61 @@ export function MOSTPane({ code }: FunctionPaneProps) {
     () => Math.max(0, maxOf(rows.map((r) => Number(r.dollar_volume ?? estimateDollar(r) ?? 0)))),
     [rows],
   );
+
+  // Column widths and order persist per table (one scope). Writes are debounced
+  // and flushed on unmount, the same as WATCH.
+  const [layoutState, setLayoutState] = useState<GridLayout>(() => readGridLayout(MOST_LAYOUT_SCOPE));
+  const layoutSaver = useState(createGridLayoutSaver)[0];
+  useEffect(() => {
+    layoutSaver.queue(MOST_LAYOUT_SCOPE, layoutState);
+  }, [layoutState, layoutSaver]);
+  useEffect(() => () => layoutSaver.flush(), [layoutSaver]);
+  const movableOrder = useMemo(
+    () => resolveMovableOrder(MOST_MOVABLE_COLUMNS, layoutState.order),
+    [layoutState.order],
+  );
+  const fullOrder = useMemo(
+    () => fullColumnOrder(MOST_PINNED_FIRST, movableOrder, []),
+    [movableOrder],
+  );
+  const columnMenuItems = useMemo<ColumnMenuItem[]>(
+    () =>
+      movableOrder.map((key) => ({
+        key,
+        label: MOST_COLUMN_LABELS[key] ?? key,
+        hideable: false,
+        hidden: false,
+      })),
+    [movableOrder],
+  );
+  const onColumnWidthChange = useCallback((key: string, width: number | null) => {
+    setLayoutState((prev) => {
+      const widths = { ...prev.widths };
+      if (width == null) delete widths[key];
+      else widths[key] = width;
+      return { widths, order: prev.order };
+    });
+  }, []);
+  const onMoveColumn = (key: string, delta: -1 | 1) => {
+    const nextOrder = moveKey(movableOrder, key, delta);
+    setLayoutState((prev) => ({ widths: prev.widths, order: nextOrder }));
+  };
+  const onResetLayout = () => {
+    layoutSaver.cancel();
+    writeGridLayout(MOST_LAYOUT_SCOPE, EMPTY_GRID_LAYOUT);
+    setLayoutState(EMPTY_GRID_LAYOUT);
+  };
+  const [rowMenu, setRowMenu] = useState<{ symbol: string; anchor: { x: number; y: number } } | null>(
+    null,
+  );
+  const onRowContextMenu = useCallback(
+    (row: MostRow, _index: number, anchor: { x: number; y: number }) => {
+      const sym = row.symbol ?? row.ticker;
+      if (sym) setRowMenu({ symbol: sym, anchor });
+    },
+    [],
+  );
+  const closeRowMenu = useCallback(() => setRowMenu(null), []);
 
   const cols = useMemo<DataGridColumn<MostRow>[]>(
     () => [
@@ -617,6 +710,16 @@ export function MOSTPane({ code }: FunctionPaneProps) {
                   </CardHeader>
                   <CardBody>
                     <ActivityBars rows={rows} sort={sort} />
+                    <div className="u-inline-flex u-gap-6" style={{ justifyContent: "flex-end", marginBottom: 6 }}>
+                      <ColumnOrderMenu
+                        items={columnMenuItems}
+                        onToggle={() => undefined}
+                        onMove={onMoveColumn}
+                      />
+                      <button type="button" className="btn btn--ghost" onClick={onResetLayout}>
+                        Reset layout
+                      </button>
+                    </div>
                     <DataGrid
                       columns={cols}
                       rows={rows}
@@ -628,6 +731,11 @@ export function MOSTPane({ code }: FunctionPaneProps) {
                         setFocusedTarget("DES", sym);
                         navigate(`/symbol/${sym}/DES`);
                       }}
+                      resizable
+                      columnOrder={fullOrder}
+                      columnWidths={layoutState.widths}
+                      onColumnWidthChange={onColumnWidthChange}
+                      onRowContextMenu={onRowContextMenu}
                     />
                   </CardBody>
                 </Card>
@@ -635,6 +743,9 @@ export function MOSTPane({ code }: FunctionPaneProps) {
             )}
           </div>
         </PaneBody>
+        {rowMenu ? (
+          <SymbolRowMenu symbol={rowMenu.symbol} anchor={rowMenu.anchor} onClose={closeRowMenu} />
+        ) : null}
         <PaneFooter>
           <span>provider · {sourceLabel}</span>
           <span>elapsed · {data?.elapsed_ms?.toFixed(0) ?? "—"} ms</span>

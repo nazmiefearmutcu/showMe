@@ -7,6 +7,8 @@
  */
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { navigate } from "@/lib/router";
+import { useBacktestHandoffStore } from "@/lib/backtest-handoff";
 
 const runFunctionMock = vi.fn();
 vi.mock("@/lib/functions", async (importOriginal) => {
@@ -168,16 +170,17 @@ describe("EQS pane — watchlist target list", () => {
     ).toBeInTheDocument();
   });
 
-  it("labels the backtest action as taking one symbol", async () => {
+  it("stages the whole selection for BTFW and opens it on the first symbol", async () => {
     runFunctionMock.mockResolvedValue(result("eqs-abc"));
+    useBacktestHandoffStore.setState({ pending: null });
+    vi.mocked(navigate).mockClear();
     render(<EQSPane code="EQS" />);
     runQuery();
     fireEvent.click(await screen.findByRole("checkbox", { name: "Select AAPL" }));
-    expect(
-      screen.getByRole("button", {
-        name: "Open first in backtest (BTFW takes one symbol)",
-      }),
-    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Open 1 in BTFW" }));
+    expect(useBacktestHandoffStore.getState().pending?.symbols).toEqual(["AAPL"]);
+    expect(useBacktestHandoffStore.getState().pending?.source).toBe("screener");
+    expect(navigate).toHaveBeenCalledWith("/symbol/AAPL/BTFW");
   });
 });
 

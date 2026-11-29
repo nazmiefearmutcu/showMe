@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   DataGrid,
   type DataGridColumn,
@@ -15,6 +15,7 @@ import {
   type GridCsvColumn,
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
+import { MAX_BACKTEST_HANDOFF_SYMBOLS, useBacktestHandoffStore } from "@/lib/backtest-handoff";
 import { navigate } from "@/lib/router";
 import { BacktestResults } from "./backtest/BacktestResults";
 import { normalizeReport } from "./backtest/report-model";
@@ -243,6 +244,24 @@ export function PortfolioAnalyticsPane({ code, symbol }: FunctionPaneProps) {
     subtitle: "Portfolio analytics",
   };
   const [symbols, setSymbols] = useState(config.defaultSymbols ?? "SPY,QQQ,TLT,GLD");
+  // BTFW runs one symbol per request. A list staged from WATCH, the screener or a
+  // row menu becomes a picker: the first symbol loads into the Symbol control and
+  // each other symbol is one click away. The staged list is consumed once on mount.
+  const [batch, setBatch] = useState<{ symbols: string[]; source: string; dropped: number }>(() => {
+    const staged = upper === "BTFW" ? useBacktestHandoffStore.getState().pending : null;
+    return staged
+      ? { symbols: staged.symbols, source: staged.source, dropped: staged.dropped }
+      : { symbols: [], source: "", dropped: 0 };
+  });
+  const stagedHandoff = useBacktestHandoffStore((s) => s.pending);
+  useEffect(() => {
+    if (upper !== "BTFW" || !stagedHandoff) return;
+    const taken = useBacktestHandoffStore.getState().consume();
+    if (!taken) return;
+    setBatch({ symbols: taken.symbols, source: taken.source, dropped: taken.dropped });
+    setSymbolInput(taken.symbols[0]);
+    setSymbolTouched(true);
+  }, [upper, stagedHandoff]);
   const [targetText, setTargetText] = useState("SPY:40, QQQ:25, TLT:20, GLD:15");
   // XPORT-R1: the typed Symbol control wins once the user has typed in it.
   // Until then the linked dock symbol (or the tool's own default) is shown
@@ -437,6 +456,9 @@ export function PortfolioAnalyticsPane({ code, symbol }: FunctionPaneProps) {
           <PortfolioControls
             config={config}
             code={upper}
+            batch={batch.symbols}
+            batchSource={batch.source}
+            batchDropped={batch.dropped}
             symbols={symbols}
             setSymbols={setSymbols}
             targetText={targetText}
@@ -507,6 +529,9 @@ function PortfolioToolStrip({ active }: { active: string }) {
 function PortfolioControls({
   config,
   code,
+  batch,
+  batchSource,
+  batchDropped,
   symbols,
   setSymbols,
   targetText,
@@ -542,6 +567,11 @@ function PortfolioControls({
 }: {
   config: ToolConfig;
   code: string;
+  /** BTFW only: the staged symbol list picked from (empty when nothing is staged). */
+  batch: readonly string[];
+  batchSource: string;
+  /** BTFW only: symbols past the handoff cap that were not staged. */
+  batchDropped: number;
   symbols: string;
   setSymbols: (value: string) => void;
   targetText: string;
@@ -585,6 +615,25 @@ function PortfolioControls({
   const fid = (name: string) => `portx-${code.toLowerCase()}-${name}`;
   return (
     <div className="portfolio-controls">
+      {code === "BTFW" && batch.length > 0 ? (
+        <div className="portfolio-batch" role="group" aria-label="Staged symbols">
+          <span className="u-text-mute u-text-11">
+            {batch.length} from {batchSource || "a list"}, one run per symbol
+            {batchDropped > 0 ? `. ${batchDropped} more not staged (limit ${MAX_BACKTEST_HANDOFF_SYMBOLS}).` : ""}
+          </span>
+          {batch.map((sym) => (
+            <button
+              key={sym}
+              type="button"
+              className="btn btn--ghost u-btn-mini"
+              aria-pressed={sym === symbolInput.trim().toUpperCase()}
+              onClick={() => setSymbolInput(sym)}
+            >
+              {sym}
+            </button>
+          ))}
+        </div>
+      ) : null}
       {config.usesUniverse ? (
         <label className="portfolio-control-field portfolio-control-field--wide" htmlFor={fid("universe")}>
           <span>Universe</span>

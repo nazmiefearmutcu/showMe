@@ -43,6 +43,7 @@ import {
   moveWatchlist,
   normalizeWatchSymbol,
   removeSymbol,
+  removeSymbolFromList,
   renameWatchlist,
   setActiveWatchlist,
   type WatchlistRow,
@@ -60,6 +61,19 @@ import { useAppStore } from "@/lib/store";
 import { isInTauri } from "@/lib/tauri";
 import { useWorkspace } from "@/lib/workspace";
 import { navigate } from "@/lib/router";
+import { openBacktestWith } from "@/lib/backtest-handoff";
+import {
+  createGridLayoutSaver,
+  EMPTY_GRID_LAYOUT,
+  fullColumnOrder,
+  moveKey,
+  readGridLayout,
+  resolveMovableOrder,
+  writeGridLayout,
+  type GridLayout,
+} from "@/lib/grid-layout";
+import { ColumnOrderMenu, type ColumnMenuItem } from "./column-order-menu";
+import { SymbolRowMenu } from "./symbol-row-menu";
 import {
   formatCompactNumber,
   formatCurrency,
@@ -131,6 +145,32 @@ interface QuoteDetail {
  */
 const DEFAULT_HIDDEN_COLUMNS: readonly string[] = ["name", "open", "high", "low", "bid", "ask"];
 const COLUMN_STORE_KEY = "showme.watch.hiddenColumns";
+/** Symbol always leads and the actions and remove controls always trail; the middle is user-ordered per list. */
+const PINNED_FIRST = ["symbol"];
+const PINNED_LAST = ["actions", "remove"];
+/** Columns the user can move, in declared order. Only OPTIONAL_COLUMNS can also be hidden. */
+const MOVABLE_COLUMNS = [
+  "last",
+  "change_pct",
+  "label",
+  "volume",
+  "notional",
+  "sparkline",
+  "fetched_at",
+  "stream",
+  "source",
+];
+const COLUMN_LABELS: Record<string, string> = {
+  label: "Tag",
+  last: "Last",
+  change_pct: "Δ %",
+  volume: "Volume",
+  notional: "Notional",
+  sparkline: "Trend",
+  fetched_at: "Updated",
+  stream: "Stream",
+  source: "Source",
+};
 /**
  * Cap the age display with an honest STALE badge while the live transport
  * continues reconnecting and requesting quotes automatically.
@@ -212,7 +252,6 @@ export function WATCHPane({ code }: FunctionPaneProps) {
   const renameCancelled = useRef(false);
   const [renameDraft, setRenameDraft] = useState("");
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
-  const [colsOpen, setColsOpen] = useState(false);
   const [importNote, setImportNote] = useState<string | null>(null);
   const [basketPresets, setBasketPresets] = useState<BasketPreset[]>([]);
   const [basketPresetState, setBasketPresetState] = useState<"idle" | "loading" | "ready" | "unavailable">("idle");
@@ -232,6 +271,18 @@ export function WATCHPane({ code }: FunctionPaneProps) {
   const [lastRemoved, setLastRemoved] = useState<{ row: WatchlistRow; listId: string } | null>(
     null,
   );
+  // Column widths and order for the active list. The stored layout is read once
+  // per list; edits live in `layoutState` (tagged with its list) until the
+  // debounced saver writes them, so a list switch never shows another list's widths.
+  const [layoutState, setLayoutState] = useState<GridLayout & { listId: string }>({
+    ...EMPTY_GRID_LAYOUT,
+    listId: "",
+  });
+  const layoutSaver = useState(createGridLayoutSaver)[0];
+  const [rowMenu, setRowMenu] = useState<{
+    symbol: string;
+    anchor: { x: number; y: number };
+  } | null>(null);
   const setFocusedTarget = useWorkspace((s) => s.setFocusedTarget);
   const sidecarStatus = useAppStore((s) => s.sidecarStatus);
   const sidecarReady = !isInTauri() || sidecarStatus === "healthy";
@@ -341,6 +392,23 @@ export function WATCHPane({ code }: FunctionPaneProps) {
       setHiddenCols(readHiddenColumns(activeListId));
     }
   }, [activeListId]);
+
+  // Saved widths and order for the active list (read once per list change).
+  const storedLayout = useMemo(() => readGridLayout(activeListId), [activeListId]);
+  const layout: GridLayout =
+    activeListId && layoutState.listId === activeListId ? layoutState : storedLayout;
+  const movableOrder = useMemo(
+    () => resolveMovableOrder(MOVABLE_COLUMNS, layout.order),
+    [layout.order],
+  );
+  // Debounced write of the layout for the list being edited. The guard keeps a
+  // list switch from writing the previous list's widths under the new id.
+  useEffect(() => {
+    if (!activeListId || layoutState.listId !== activeListId) return;
+    layoutSaver.queue(activeListId, { widths: layoutState.widths, order: layoutState.order });
+  }, [activeListId, layoutState, layoutSaver]);
+  // A pending drag is written when the pane unmounts, so a quick remount keeps it.
+  useEffect(() => () => layoutSaver.flush(), [layoutSaver]);
 
   // Sparkline fetch — small historical preview, intentionally separate from
   // the live quote layer. S03 will fold this into the chart-series contract.
@@ -497,12 +565,37 @@ export function WATCHPane({ code }: FunctionPaneProps) {
     setLists(listWatchlists());
   };
 
-  /** Restore the default columns and sort for the active list. */
+  /** Restore the default columns, order, widths and sort for the active list. */
   const onResetLayout = () => {
     setHiddenCols([...DEFAULT_HIDDEN_COLUMNS]);
     writeHiddenColumns(activeListId, [...DEFAULT_HIDDEN_COLUMNS]);
     writeWatchSort(activeListId, null);
+    layoutSaver.cancel();
+    writeGridLayout(activeListId, EMPTY_GRID_LAYOUT);
+    setLayoutState({ ...EMPTY_GRID_LAYOUT, listId: activeListId });
     setGridEpoch((n) => n + 1);
+  };
+
+  /** Column resize: a drag step or a reset (width null). Writes go through the debounced saver. */
+  const onColumnWidthChange = useCallback(
+    (key: string, width: number | null) => {
+      setLayoutState((prev) => {
+        const base = prev.listId === activeListId ? prev : { ...storedLayout, listId: activeListId };
+        const widths = { ...base.widths };
+        if (width == null) delete widths[key];
+        else widths[key] = width;
+        return { listId: activeListId, widths, order: base.order };
+      });
+    },
+    [activeListId, storedLayout],
+  );
+
+  const onMoveColumn = (key: string, delta: -1 | 1) => {
+    const nextOrder = moveKey(movableOrder, key, delta);
+    setLayoutState((prev) => {
+      const base = prev.listId === activeListId ? prev : { ...storedLayout, listId: activeListId };
+      return { listId: activeListId, widths: base.widths, order: nextOrder };
+    });
   };
 
   const onToggleColumn = (key: string) => {
@@ -846,7 +939,7 @@ export function WATCHPane({ code }: FunctionPaneProps) {
             <button
               type="button"
               className="btn btn--ghost u-btn-mini"
-              onClick={() => navigate(`/symbol/${r.symbol}/BTFW`)}
+              onClick={() => openBacktestWith([r.symbol], "watchlist")}
               aria-label={`Backtest ${r.symbol} (BTFW)`}
             >
               BT
@@ -899,6 +992,28 @@ export function WATCHPane({ code }: FunctionPaneProps) {
         }),
     [cols, hiddenCols, quotes],
   );
+
+  // Full column order: symbol first, the movable middle, the actions and remove controls last.
+  const fullOrder = useMemo(
+    () => fullColumnOrder(PINNED_FIRST, movableOrder, PINNED_LAST),
+    [movableOrder],
+  );
+  const columnMenuItems = useMemo<ColumnMenuItem[]>(
+    () =>
+      movableOrder.map((key) => ({
+        key,
+        label: COLUMN_LABELS[key] ?? key,
+        hideable: OPTIONAL_COLUMNS.some((c) => c.key === key),
+        hidden: hiddenCols.includes(key),
+      })),
+    [movableOrder, hiddenCols],
+  );
+  const onRowContextMenu = useCallback(
+    (row: WatchlistRow, _index: number, anchor: { x: number; y: number }) =>
+      setRowMenu({ symbol: row.symbol, anchor }),
+    [],
+  );
+  const closeRowMenu = useCallback(() => setRowMenu(null), []);
 
   const utcNow = formatTzTime(new Date()) + " " + tzOffset(readTzId(), new Date());
   const medianTone: "positive" | "negative" | "neutral" =
@@ -1213,33 +1328,22 @@ export function WATCHPane({ code }: FunctionPaneProps) {
               placeholder="filter symbol or tag"
               aria-label="Filter watchlist rows"
             />
-            <div className="watch-cols">
-              <button
-                type="button"
-                className="btn btn--ghost"
-                aria-expanded={colsOpen}
-                aria-controls="watch-cols-menu"
-                onClick={() => setColsOpen((o) => !o)}
-              >
-                Columns
-              </button>
-              {colsOpen ? (
-                <div id="watch-cols-menu" className="watch-cols__menu" role="group" aria-label="Visible columns">
-                  {OPTIONAL_COLUMNS.map((c) => (
-                    <label key={c.key} className="watch-cols__item">
-                      <input
-                        type="checkbox"
-                        checked={!hiddenCols.includes(c.key)}
-                        onChange={() => onToggleColumn(c.key)}
-                      />
-                      <span>{c.label}</span>
-                    </label>
-                  ))}
-                </div>
-              ) : null}
-            </div>
+            <ColumnOrderMenu
+              items={columnMenuItems}
+              onToggle={onToggleColumn}
+              onMove={onMoveColumn}
+            />
             <button type="button" className="btn btn--ghost" onClick={onResetLayout}>
               Reset layout
+            </button>
+            <button
+              type="button"
+              className="btn btn--ghost"
+              disabled={rows.length === 0}
+              title="Open BTFW with every symbol in this list staged. BTFW runs one symbol at a time."
+              onClick={() => openBacktestWith(rows.map((r) => r.symbol), "watchlist")}
+            >
+              Open list in BTFW
             </button>
             <label className="btn btn--ghost watch-toolbar__import">
               Import CSV
@@ -1321,10 +1425,28 @@ export function WATCHPane({ code }: FunctionPaneProps) {
                 const next: WatchSort = dir === "none" ? { key: "", dir: "none" } : { key, dir };
                 writeWatchSort(activeListId, next);
               }}
+              resizable
+              columnOrder={fullOrder}
+              columnWidths={layout.widths}
+              onColumnWidthChange={onColumnWidthChange}
+              onRowContextMenu={onRowContextMenu}
             />
           )}
           </div>
           </div>
+          {rowMenu ? (
+            <SymbolRowMenu
+              symbol={rowMenu.symbol}
+              anchor={rowMenu.anchor}
+              onClose={closeRowMenu}
+              onListsChanged={() => void refreshAll()}
+              onRemoveFromList={async (listId, sym) => {
+                if (listId === activeListId) await onRemove(sym);
+                else await removeSymbolFromList(listId, sym);
+                await refreshAll();
+              }}
+            />
+          ) : null}
         </PaneBody>
         <PaneFooter>
           <span>{paused ? "polling paused" : `polling quote · ${pollMs / 1000}s`}</span>
