@@ -153,7 +153,9 @@ def _dataset_row(pkg: dict[str, Any], portal: dict[str, str]) -> dict[str, Any]:
 # ── HDX humanitarian preset ─────────────────────────────────────────────
 
 HDX_LABEL = "Humanitarian Data Exchange (HDX) · humanitarian"
-# Crisis themes are counted as HDX text matches (the portal's tag filter does not match these words).
+# Crisis themes are counted as HDX text matches. Checked against live HDX (package_search fq=tags:<name>
+# returns 0 for crisis tags such as floods, cholera and food security, while q=<word> matches), so the tag
+# filter is not used until a tag filter is verified against the live API.
 HDX_THEMES: tuple[tuple[str, str], ...] = (
     ("conflict", "Conflict and violence"),
     ("flood", "Floods"),
