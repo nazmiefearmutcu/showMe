@@ -227,7 +227,7 @@ def test_solana_activity_uses_owner_deltas_and_marks_unparsed_as_unclassified() 
     assert swap["type"] == "SWAP"
     unparsed = ow.parse_sol_activity(SOL_ADDR, {"signature": "sig2"}, None)
     assert unparsed["classified"] is False
-    assert unparsed["type"] == "OTHER"
+    assert unparsed["type"] == "UNCLASSIFIED"
 
 
 def test_wlt_invalid_address_returns_invalid_input_without_network(fake_client: _Client) -> None:

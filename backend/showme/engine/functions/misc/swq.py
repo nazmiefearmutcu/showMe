@@ -80,7 +80,10 @@ class SWQFunction(BaseFunction):
         if r.status_code in (400, 404):
             raise _NoRoute(_route_message(r))
         r.raise_for_status()
-        return parse_quote(r.json(), dec_in=dec_in, dec_out=dec_out, amount=amount)
+        quote = parse_quote(r.json(), dec_in=dec_in, dec_out=dec_out, amount=amount)
+        prices, _sol = await ow.solana_prices(client, [from_mint, to_mint])
+        quote.update(mid_price_impact(quote, amount, prices.get(from_mint), prices.get(to_mint)))
+        return quote
 
 
 class _NoRoute(RuntimeError):
@@ -115,6 +118,24 @@ def parse_quote(payload: Any, *, dec_in: int, dec_out: int, amount: float) -> di
         "context_slot": payload.get("contextSlot"),
         "time_taken": _num(payload.get("timeTaken")),
     }
+
+
+def mid_price_impact(quote: dict[str, Any], amount: float,
+                      price_in: float | None, price_out: float | None) -> dict[str, Any]:
+    """Price impact against the mid rate, from independent USD prices (keyless CoinGecko).
+
+    Mid rate = USD price of the input over the USD price of the output (output per input).
+    Impact = 1 - executed rate / mid rate. Without a USD price for both tokens no mid is
+    claimed: the fields are None and the aggregator's reported figure stays the only one.
+    """
+    out = quote.get("out_amount")
+    if not out or amount <= 0 or not price_in or not price_out or price_in <= 0 or price_out <= 0:
+        return {"mid_rate": None, "price_impact_mid_pct": None,
+                "mid_basis": "unavailable: needs a USD price for both tokens"}
+    mid = price_in / price_out
+    executed = out / amount
+    return {"mid_rate": mid, "price_impact_mid_pct": round((1 - executed / mid) * 100, 4),
+            "mid_basis": "computed: quote output versus mid from keyless CoinGecko USD prices"}
 
 
 async def _decimals(client: httpx.AsyncClient, mint: str) -> int | None:
@@ -202,6 +223,8 @@ def _result(*, status: str, as_of: str, reason: str | None = None, from_mint: st
             "min_received": "Output after the slippage tolerance (the aggregator's threshold).",
             "implied_rate": "Output per one input token at this size.",
             "price_impact_pct": "Price impact as reported by the aggregator.",
+            "price_impact_mid_pct": "Price impact computed against the mid rate from USD prices (null when a price is missing).",
+            "mid_rate": "Mid rate, output per input, from USD prices (null when a price is missing).",
             "route": "Venue legs with their share of the input (percent).",
         },
     }

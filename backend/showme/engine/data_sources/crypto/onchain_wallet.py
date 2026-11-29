@@ -259,7 +259,7 @@ def parse_sol_activity(address: str, signature: dict[str, Any], tx: dict[str, An
     """One Solana transaction classified from owner-scoped SOL and token deltas.
 
     Without the parsed transaction (beyond the sampled count) the row is
-    reported as OTHER with classified=False, never guessed.
+    reported as UNCLASSIFIED with classified=False, never guessed as OTHER.
     """
     sig = str(signature.get("signature") or "")
     legs: list[dict[str, Any]] = []
@@ -298,7 +298,7 @@ def parse_sol_activity(address: str, signature: dict[str, Any], tx: dict[str, An
         "status": "failed" if signature.get("err") else "ok",
         "classified": classified,
         "legs": legs,
-        "type": _classify(legs) if classified else "OTHER",
+        "type": _classify(legs) if classified else "UNCLASSIFIED",
         "chain": "solana",
         "explorer_url": f"{SOLANA['explorer']}{sig}",
     }
