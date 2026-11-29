@@ -244,3 +244,31 @@ def test_rate_params_fall_back_to_seed_defaults_with_a_warning_when_invalid():
     assert rate == pytest.approx(0.03) and div == 0.015
     assert len(warnings) == 1 and "dividend_yield" in warnings[0]
     assert not any(math.isnan(x) for x in (rate, div))
+
+
+# ---- review fixes ------------------------------------------------------------
+
+def test_implied_dividend_ignores_rows_without_both_bid_and_ask():
+    # A row whose mid fell back to the last trade (no bid/ask) must not feed parity.
+    rows = _chain(EXP_30, T30, _flat, STRIKES, q=Q)
+    for r in rows:
+        r["bid"] = None
+    (row,) = implied_dividend_by_expiry(rows, SPOT, R, NOW)
+    assert row["q"] is None
+    assert row["strikes_used"] == 0
+
+
+def test_surface_rows_keep_a_reported_zero_open_interest():
+    from showme.engine.functions.derivative._stubs import _surface_rows
+
+    calls = [{
+        "strike": 100.0,
+        "expiry": EXP_30,
+        "impliedVolatility": 0.25,
+        "bid": 2.0,
+        "ask": 2.2,
+        "volume": 0,
+        "openInterest": 0,
+    }]
+    (row,) = _surface_rows(calls, [], spot=SPOT)
+    assert row["open_interest"] == 0.0

@@ -62,6 +62,30 @@ describe("PersistentSurfaceView", () => {
     expect(activeView()).toBe("Table");
   });
 
+  it("remembers a view moved to with the arrow keys, which fire no click", () => {
+    const first = render(<PersistentSurfaceView storageKey={KEY} data={GRID} />);
+    const group = within(first.container).getByRole("radiogroup", { name: "Surface view" });
+    const table = within(group).getByRole("radio", { name: "Table" });
+    const heat = within(group).getByRole("radio", { name: "Heat" });
+    // The kit moves aria-checked on the arrow key before key-up; mirror that state here.
+    heat.setAttribute("aria-checked", "false");
+    table.setAttribute("aria-checked", "true");
+    fireEvent.keyUp(table, { key: "ArrowRight" });
+    expect(localStorage.getItem(KEY)).toBe("table");
+    first.unmount();
+  });
+
+  it("ignores key presses that do not move the selection", () => {
+    localStorage.setItem(KEY, "lines");
+    const first = render(<PersistentSurfaceView storageKey={KEY} data={GRID} />);
+    const group = within(first.container).getByRole("radiogroup", { name: "Surface view" });
+    const table = within(group).getByRole("radio", { name: "Table" });
+    table.setAttribute("aria-checked", "true");
+    fireEvent.keyUp(table, { key: "a" });
+    expect(localStorage.getItem(KEY)).toBe("lines");
+    first.unmount();
+  });
+
   it("never restores a view the surface does not offer and uses the first offered view", () => {
     localStorage.setItem(KEY, "3d");
     render(

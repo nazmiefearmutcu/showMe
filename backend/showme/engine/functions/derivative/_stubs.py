@@ -183,7 +183,11 @@ def _surface_rows(
                                         "reason": "mid_below_intrinsic"})
                     continue
             volume = _finite(row.get("volume"))
-            open_interest = _finite(row.get("openInterest") or row.get("open_interest"))
+            # A reported open interest of 0 is a real value, so only a missing key falls through.
+            raw_oi = row.get("openInterest")
+            if raw_oi is None:
+                raw_oi = row.get("open_interest")
+            open_interest = _finite(raw_oi)
             rows.append({
                 "label": f"{expiry} {option_type[0]} {strike:g}",
                 "expiry": expiry,

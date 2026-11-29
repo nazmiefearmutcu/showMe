@@ -268,10 +268,15 @@ def implied_dividend_by_expiry(
     puts: dict[tuple[str, float], float] = {}
     for row in rows:
         strike = _finite(row.get("strike"))
-        mid = _finite(row.get("mid"))
         side = _side(row)
-        if strike is None or strike <= 0 or mid is None or mid <= 0 or side is None or not row.get("expiry"):
+        if strike is None or strike <= 0 or side is None or not row.get("expiry"):
             continue
+        # Parity needs a quoted two-sided mid. The row "mid" falls back to the last trade when
+        # bid or ask is missing, and a stale last price must not be read as a market mid.
+        bid, ask = _finite(row.get("bid")), _finite(row.get("ask"))
+        if bid is None or ask is None or bid <= 0 or ask < bid:
+            continue
+        mid = (bid + ask) / 2.0
         if abs(strike / spot - 1.0) > DIVIDEND_BAND:
             continue
         target = calls if side == "CALL" else puts
