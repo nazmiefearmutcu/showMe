@@ -464,6 +464,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": ""
   },
   {
+    "code": "GOV",
+    "name": "Open Government Data",
+    "category": "macro",
+    "description": "Open government data: CKAN dataset and publisher search with CSV/JSON resource preview (data.gov, data.gov.uk, open.canada.ca, HDX or a custom CKAN portal), US Treasury Fiscal Data series, Census ACS state estimates and Congress.gov bills (key required)."
+  },
+  {
     "code": "GP",
     "name": "Price Graph",
     "category": "chart",
@@ -812,6 +818,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": ""
   },
   {
+    "code": "SOVR",
+    "name": "Sovereign Monitor",
+    "category": "macro",
+    "description": "Sovereign 10Y yields by country from keyless OECD series, spreads in bp against Germany, the US, Japan and China, agency ratings from the sovereign ratings table, ECB euro-area AAA benchmark. CDS is reported as unavailable (no free licensable source)."
+  },
+  {
     "code": "SPLC",
     "name": "Supply Chain (approximate)",
     "category": "equity",
@@ -834,6 +846,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "name": "Portfolio Stress Test",
     "category": "portfolio",
     "description": "Apply historical and custom shock scenarios to portfolio."
+  },
+  {
+    "code": "SURF",
+    "name": "Surface Catalogue",
+    "category": "misc",
+    "description": "Grouped catalogue of every surface showMe draws, with data tier and views, plus computed keyless surfaces (OAS, forward curve, crack/crush, realised vol, policy path, FX forward points, basket VaR, rolling beta and drawdown, PCA, stress P&L, user CSV)."
   },
   {
     "code": "SWPM",

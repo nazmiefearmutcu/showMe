@@ -864,6 +864,27 @@ def _function_usage(
             "inputs": ["action", "config"],
             "steps": ["Call action=configure with config as a JSON string: agents (2 to 6 entries, each name, provider anthropic or openai, model, prompt), symbols (up to 8), starting_capital, fee_bps, slippage_bps, round_seconds (60 to 3600). This starts a new competition and resets the books.", "Call action=view on the live cadence to read the leaderboard, equity, decisions and trades. A due round runs on the way in.", "Call action=report to add the evaluation bundle (report.markdown and report.json).", "Use action=pause, resume, force_round or reset to control the running competition. Each agent needs its provider key in the environment (ANTHROPIC_API_KEY or OPENAI_API_KEY); agents without one are reported as blocked."],
         }
+    if upper == "GOV":
+        return {
+            "purpose": "Find and preview public government open data: CKAN datasets and publishers on curated portals, US Treasury Fiscal Data series, Census ACS state estimates and Congress.gov bills.",
+            "scope": "global",
+            "inputs": ["source", "portal", "base_url", "view", "query", "rows", "resource_url", "dataset", "limit", "year", "variable"],
+            "steps": ["Set source to ckan, treasury, census or congress.", "For ckan: choose portal (data_gov, data_gov_uk, open_canada, hdx or custom with base_url), view (datasets or organizations) and an optional query; rows caps the list at 100.", "For ckan resource preview: pass resource_url of a CSV or JSON resource to get columns and up to 200 rows.", "For treasury: choose dataset (avg_interest_rates or debt_to_the_penny) and limit (1 to 500).", "For census: choose variable (B01003_001E, B19013_001E, B25001_001E) and year (ACS 5-year vintage 2009 to 2024, default 2023); set CENSUS_API_KEY optionally.", "For congress: set limit (1 to 250); needs CONGRESS_API_KEY in the environment, otherwise status needs_key is returned.", "Read status first: ok, no_data, provider_unavailable, input_error or needs_key. Gaps are null values, never zero."],
+        }
+    if upper == "SOVR":
+        return {
+            "purpose": "Compare sovereign 10-year government yields and spreads across a curated country set, with agency ratings where a free source lists them.",
+            "scope": "global",
+            "inputs": ["countries", "history_months", "live"],
+            "steps": ["Leave countries empty for the curated set (USA, DEU, GBR, FRA, ITA, ESP, JPN, CAN, AUS, KOR, CHN, TUR) or pass ISO3 codes comma-separated.", "history_months sets the monthly yield history returned for charts (12 to 240).", "live=true reads FRED OECD series, the ECB curve and the ratings page; live=false returns no data (status not_requested).", "Read countries[].yield_10y_pct (null means gap with yield_gap_reason), countries[].spreads_bp (bp vs DEU, USA, JPN, CHN), countries[].rating (null when not listed) and the cds block (always unavailable)."],
+        }
+    if upper == "SURF":
+        return {
+            "purpose": "List every surface showMe can draw by category with its data tier and supported views, or compute one surface from keyless data (FRED, Yahoo) or a user CSV.",
+            "scope": "global",
+            "inputs": ["surface", "root", "spread", "symbols", "benchmark", "positions", "method", "days", "custom_shock", "csv_text"],
+            "steps": ["Leave surface as catalogue to list every surface grouped by category with its tier and views.", "Set surface to one computed id: oas, forward_curve, crack_crush, realised_vol, policy_path, fx_forward_points, basket_var, rolling_beta, rolling_drawdown, pca, stress_pnl or custom_csv.", "For forward_curve or realised_vol set root (CL, NG, GC, ZC, ZS, RB, HO); for crack_crush set spread (crack321 or crush).", "For basket_var, rolling_beta, rolling_drawdown and pca set symbols (comma list); rolling_beta also takes benchmark; basket_var takes method (historical or parametric).", "For stress_pnl set positions as SYMBOL:VALUE pairs and optional custom_shock as a fraction.", "For custom_csv set csv_text to the CSV body (columns x, y, z; header aliases accepted).", "Read status: ok draws the grid; provider_unavailable or input_error carries reason and no values; null cells are gaps."],
+        }
     if upper == "GEO":
         return {
             "purpose": "Geopolitical events on a world map: GDELT headlines by country, GDELT places with coordinates and optional ACLED conflict events, with country hotspots.",

@@ -289,7 +289,7 @@ class SURFFunction(BaseFunction):
             },
             sources=[],
             warnings=[],
-            metadata={"live": False, "data_mode": "catalogue"},
+            metadata={"live": False, "data_mode": "reference"},
         )
 
     def _unavailable(self, surface: str, reason: str, missing: list[str], fetch_log: list[dict[str, Any]] | None = None) -> FunctionResult:
@@ -363,7 +363,7 @@ class SURFFunction(BaseFunction):
             data=payload,
             sources=sources,
             warnings=[*warnings],
-            metadata={"live": bool(finite), "data_mode": "computed" if finite else "unavailable", "surface": surface},
+            metadata={"live": bool(finite), "data_mode": "live" if finite else "unavailable", "surface": surface},
         )
 
     # ------------------------------------------------------------- fetchers

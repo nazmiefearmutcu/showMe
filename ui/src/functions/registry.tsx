@@ -260,6 +260,15 @@ const COTPane = lazy(() => import("./COT").then((m) => ({ default: m.COTPane }))
 // Fincept parity
 const ARENAPane = lazy(() => import("./ARENA").then((m) => ({ default: m.ARENAPane })));
 
+// Fincept parity
+const GOVPane = lazy(() => import("./GOV").then((m) => ({ default: m.GOVPane })));
+
+// Fincept parity
+const SOVRPane = lazy(() => import("./SOVR").then((m) => ({ default: m.SOVRPane })));
+
+// Fincept parity
+const SURFPane = lazy(() => import("./SURF").then((m) => ({ default: m.SURFPane })));
+
 const PANES: Record<string, PaneComponent> = {
   AGENT: AGENTPane,
   ANR: ANRPane,
@@ -448,6 +457,9 @@ const PANES: Record<string, PaneComponent> = {
   FACT: FactorLabPane,
   COT: COTPane,
   ARENA: ARENAPane,
+  GOV: GOVPane,
+  SOVR: SOVRPane,
+  SURF: SURFPane,
 };
 
 const NATIVE_FUNCTION_ENTRIES: FunctionEntry[] = [
