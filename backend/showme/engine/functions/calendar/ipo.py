@@ -14,6 +14,7 @@ from showme.engine.functions.calendar._common import (
     calendar_metadata,
     calendar_status,
     aw_freshness,
+    with_dataset_freshness,
     data_meta,
     iso_day,
     parse_int,
@@ -127,7 +128,7 @@ class IPOFunction(BaseFunction):
         warnings.extend(fresh.warnings)
         status, reason = calendar_status(bool(total), fresh)
 
-        return FunctionResult(
+        result = FunctionResult(
             code=self.code,
             instrument=None,
             data={
@@ -159,3 +160,4 @@ class IPOFunction(BaseFunction):
             warnings=warnings,
             metadata=calendar_metadata(responses, fresh, has_rows=bool(total), provider_errors=warnings),
         )
+        return with_dataset_freshness(result)

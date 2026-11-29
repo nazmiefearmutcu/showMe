@@ -23,7 +23,7 @@ from showme.engine.data_sources.awareness import (
     AwarenessUnavailable,
     get_awareness_client,
 )
-from showme.engine.data_sources.awareness.freshness import dataset_freshness
+from showme.engine.data_sources.awareness.freshness import dataset_freshness, with_dataset_freshness
 
 PROVIDER = "awareness"
 NO_LIVE_SOURCE = "no_live_source"

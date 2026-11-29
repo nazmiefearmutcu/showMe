@@ -23,6 +23,7 @@ from showme.engine.data_sources.awareness import AwarenessResponse, AwarenessUna
 from showme.engine.functions.calendar._common import (
     client_for,
     aw_freshness,
+    with_dataset_freshness,
     data_meta,
     iso_day,
     parse_day,
@@ -206,7 +207,7 @@ class EEFunction(BaseFunction):
             "methodology": _METHODOLOGY,
             "field_dictionary": _FIELD_DICTIONARY,
         }
-        return FunctionResult(
+        result = FunctionResult(
             code=self.code,
             instrument=instrument,
             data=data,
@@ -219,6 +220,7 @@ class EEFunction(BaseFunction):
                        "earnings_history_endpoint": endpoint_state, **extra_meta},
             ),
         )
+        return with_dataset_freshness(result)
 
 
 async def _aw_call(fn: Any, path: str, params: dict[str, Any] | None = None) -> tuple[AwarenessResponse | None, str | None, int | None]:

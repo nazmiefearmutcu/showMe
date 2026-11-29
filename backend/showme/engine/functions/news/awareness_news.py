@@ -21,7 +21,7 @@ from showme.engine.data_sources.awareness import (
     AwarenessUnavailable,
     get_awareness_client,
 )
-from showme.engine.data_sources.awareness.freshness import NEWS, dataset_freshness
+from showme.engine.data_sources.awareness.freshness import NEWS, apply_freshness, dataset_freshness
 from showme.engine.data_sources.awareness.mapping import news_row
 
 NEWS_SOURCE = "awareness:news"
@@ -138,9 +138,7 @@ def ok_result(
     data["meta"] = meta_block(responses)
     if freshness is not None:
         data["dataset_freshness"] = freshness
-    # A dataset Awareness calls stale or down makes the answer a cached snapshot even when every provider says ok.
-    stale_datasets = [row["dataset"] for row in freshness or [] if row.get("status") in {"stale", "down"}]
-    live = not summary["stale"] and not stale_datasets
+    live = not summary["stale"]
     metadata = {
         "data_mode": "live_official" if live else "cached_snapshot",
         "live": live,
@@ -150,15 +148,17 @@ def ok_result(
         "generated_at": summary["generated_at"],
         "notes": summary["notes"],
         "provider_errors": summary["errors"],
-        "stale_datasets": stale_datasets,
     }
+    # A dataset that is stale, down, empty or unreadable makes the answer a cached snapshot even when every provider
+    # says ok. Freshness that cannot be shown is not presented as current.
+    dataset_warnings = apply_freshness(metadata, freshness or [])
     return FunctionResult(
         code=code,
         instrument=instrument,
         data=data,
         sources=[NEWS_SOURCE],
         metadata=metadata,
-        warnings=[*extra_warnings, *summary["notes"]],
+        warnings=[*extra_warnings, *summary["notes"], *dataset_warnings],
     )
 
 

@@ -41,6 +41,7 @@ from typing import Any
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import Instrument
 from showme.engine.data_sources.awareness import AwarenessClient
+from showme.engine.data_sources.awareness.freshness import freshness_verdict
 from showme.engine.functions.news.awareness_news import PROVIDER, UNAVAILABLE_ACTIONS
 from showme.engine.functions.news.cn import CNFunction, normalise_symbol
 from showme.engine.functions.news.top import TOPFunction
@@ -316,10 +317,14 @@ def _assemble(
     else:
         status = "empty"
 
+    # The news dataset verdict applies even when every leg says ok: a stale, empty or unreadable dataset is not live.
+    freshness_rows = _legs_freshness(legs)
+    freshness_check = freshness_verdict(freshness_rows)
+
     if status == "provider_unavailable":
         data_mode = "provider_unavailable"
         live = False
-    elif stale_legs:
+    elif stale_legs or not freshness_check["live"]:
         data_mode = "cached_snapshot"
         live = False
     else:
@@ -387,7 +392,7 @@ def _assemble(
             "notes": notes,
             "feed_health": feed_health,
         },
-        "dataset_freshness": _legs_freshness(legs),
+        "dataset_freshness": freshness_rows,
     }
     if reason is not None:
         data["reason"] = reason
@@ -396,6 +401,7 @@ def _assemble(
     sources = list(dict.fromkeys(sources)) or ["no_live_source" if status == "provider_unavailable" else "awareness:news"]
     warnings = [*(base_warnings or []), *notes]
     warnings.extend(provider_errors)
+    warnings.extend(freshness_check["warnings"])
     return FunctionResult(
         code=code,
         instrument=None,

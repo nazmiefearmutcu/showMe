@@ -38,6 +38,7 @@ DAPI_CURATED_ROUTES: list[dict[str, str]] = [
     {"method": "GET", "path": "/api/health", "purpose": "Sidecar and engine health check.", "request_body": "-", "response_shape": "{ ok, engine }", "mutates_state": "no", "example": "/api/health"},
     {"method": "GET", "path": "/api/sidecar/info", "purpose": "Sidecar version, build metadata, runtime info.", "request_body": "-", "response_shape": "{ version, build, runtime }", "mutates_state": "no", "example": "/api/sidecar/info"},
     {"method": "GET", "path": "/api/sidecar/ticker", "purpose": "Cheap heartbeat for native UI keep-alive.", "request_body": "-", "response_shape": "{ tick, monotonic }", "mutates_state": "no", "example": "/api/sidecar/ticker"},
+    {"method": "GET", "path": "/api/awareness/status", "purpose": "Awareness per-dataset freshness (/status) and cooling hosts.", "request_body": "-", "response_shape": "{ ok, reason, datasets[], cooling_hosts, generated_at, notes }", "mutates_state": "no", "example": "/api/awareness/status"},
     # ── function dispatch ──
     {"method": "GET", "path": "/api/function-index", "purpose": "Registered function catalog used by the native sidebar.", "request_body": "-", "response_shape": "FunctionIndexEntry[]", "mutates_state": "no", "example": "/api/function-index"},
     {"method": "GET/POST", "path": "/api/fn/{code}", "purpose": "Run any ShowMe function with JSON params.", "request_body": "{ symbol?, asset_class?, params... }", "response_shape": "FunctionCallResult", "mutates_state": "depends on function", "example": "/api/fn/BQL"},

@@ -29,6 +29,8 @@ from showme.engine.functions.calendar._common import aw_freshness
 from showme.engine.functions.news.top import TOPFunction
 from showme.server_routes import awareness_status
 
+pytestmark = pytest.mark.real_awareness_status  # these tests exercise the real /status path, not the offline stub
+
 FIXTURES = Path(__file__).parent / "fixtures" / "awareness_v2"
 STATUS_PAYLOAD: dict[str, Any] = json.loads((FIXTURES / "status.json").read_text(encoding="utf-8"))
 NEWS_PAYLOAD: dict[str, Any] = json.loads((FIXTURES / "news.json").read_text(encoding="utf-8"))
@@ -233,15 +235,124 @@ def test_top_news_is_marked_stale_with_its_dataset_row_and_a_cached_snapshot(clo
     assert result.metadata["data_mode"] == "cached_snapshot"
 
 
-def test_top_news_is_live_when_the_news_dataset_is_inside_its_window(clock: dict[str, Any]) -> None:
-    clock["utc"] = datetime(2026, 11, 28, 22, 30, tzinfo=timezone.utc)  # newest item is 47 minutes old
-    server = StatusServer()
+def _news_status(news_row: dict[str, Any]) -> dict[str, Any]:
+    payload = copy.deepcopy(STATUS_PAYLOAD)
+    payload["data"] = [news_row if row["dataset"] == "news" else row for row in payload["data"]]
+    return payload
+
+
+def _top_with_status(clock: dict[str, Any], payload: Any = None, *, status: int = 200, at: datetime | None = None) -> Any:
+    if at is not None:
+        clock["utc"] = at
+    server = StatusServer(payload, status=status)
     server.news_payload = copy.deepcopy(NEWS_PAYLOAD)
     fn = TOPFunction(deps=FunctionDeps())
     fn._awareness = _client(server)
-    result = _run(fn.execute(hours=24, limit=5))
+    return _run(fn.execute(hours=24, limit=5))
+
+
+def test_top_news_reported_stale_stays_stale_even_inside_its_window(clock: dict[str, Any]) -> None:
+    # Awareness says stale; the newest item is 47 minutes old, inside the 120 minute window. The reported verdict wins.
+    result = _top_with_status(clock, at=datetime(2026, 11, 28, 22, 30, tzinfo=timezone.utc))
+
+    assert result.data["dataset_freshness"][0]["status"] == "stale"
+    assert result.data["dataset_freshness"][0]["status_reported"] == "stale"
+    assert result.metadata["live"] is False
+    assert result.metadata["data_mode"] == "cached_snapshot"
+
+
+def test_top_news_reported_fresh_that_ages_past_its_window_is_stale(clock: dict[str, Any]) -> None:
+    payload = _news_status(
+        {**next(r for r in STATUS_PAYLOAD["data"] if r["dataset"] == "news"), "status": "fresh"}
+    )
+    # Awareness reported fresh at 23:50 (age 127 min, window 120): judged against the clock now it is stale.
+    result = _top_with_status(clock, payload)
+
+    assert result.data["dataset_freshness"][0]["status"] == "stale"
+    assert result.data["dataset_freshness"][0]["reason"].startswith("newest row is")
+    assert result.metadata["live"] is False
+
+
+def test_top_news_reported_fresh_inside_its_window_is_live(clock: dict[str, Any]) -> None:
+    payload = _news_status(
+        {**next(r for r in STATUS_PAYLOAD["data"] if r["dataset"] == "news"), "status": "fresh"}
+    )
+    result = _top_with_status(clock, payload, at=datetime(2026, 11, 28, 22, 30, tzinfo=timezone.utc))
 
     assert result.data["dataset_freshness"][0]["status"] == "fresh"
     assert result.metadata["stale_datasets"] == []
+    assert result.metadata["unverified_datasets"] == []
     assert result.metadata["live"] is True
     assert result.metadata["data_mode"] == "live_official"
+
+
+def test_top_news_empty_dataset_is_not_presented_as_live(clock: dict[str, Any]) -> None:
+    payload = _news_status(
+        {**next(r for r in STATUS_PAYLOAD["data"] if r["dataset"] == "news"), "status": "empty"}
+    )
+    result = _top_with_status(clock, payload)
+
+    assert result.data["dataset_freshness"][0]["status"] == "empty"
+    assert result.metadata["unverified_datasets"] == ["news"]
+    assert result.metadata["stale_datasets"] == []
+    assert result.metadata["live"] is False
+    assert result.metadata["data_mode"] == "cached_snapshot"
+    assert any("dataset news is empty" in warning for warning in result.warnings)
+
+
+def test_top_news_unrecognised_dataset_status_is_unverified_not_live(clock: dict[str, Any]) -> None:
+    payload = _news_status(
+        {**next(r for r in STATUS_PAYLOAD["data"] if r["dataset"] == "news"), "status": "partially_ok"}
+    )
+    result = _top_with_status(clock, payload)
+
+    assert result.data["dataset_freshness"][0]["status"] == "unknown"
+    assert result.metadata["unverified_datasets"] == ["news"]
+    assert result.metadata["live"] is False
+
+
+def test_top_news_is_not_live_when_status_cannot_be_read(clock: dict[str, Any]) -> None:
+    result = _top_with_status(clock, status=503)
+
+    assert result.data["dataset_freshness"][0]["status"] == "unknown"
+    assert "HTTP 503" in result.data["dataset_freshness"][0]["reason"]
+    assert result.metadata["unverified_datasets"] == ["news"]
+    assert result.metadata["live"] is False
+    assert result.metadata["data_mode"] == "cached_snapshot"
+
+
+def test_with_dataset_freshness_folds_a_stale_calendar_dataset_into_the_result(clock: dict[str, Any]) -> None:
+    from showme.engine.core.base_function import FunctionResult
+    from showme.engine.data_sources.awareness.freshness import with_dataset_freshness
+
+    payload = copy.deepcopy(STATUS_PAYLOAD)
+    payload["data"] = [{**r, "status": "stale"} if r["dataset"] == "econ" else r for r in payload["data"]]
+    rows = _run(dataset_freshness(_client(StatusServer(payload)), ("econ",)))
+    result = FunctionResult(
+        code="ECO",
+        instrument=None,
+        data={"status": "ok", "dataset_freshness": rows},
+        metadata={"live": True, "data_mode": "live_official"},
+        warnings=["already here"],
+    )
+    out = with_dataset_freshness(result)
+
+    assert out.metadata["live"] is False
+    assert out.metadata["data_mode"] == "cached_snapshot"
+    assert out.metadata["stale_datasets"] == ["econ"]
+    assert out.warnings == ["already here", "dataset econ is stale: awareness reports the dataset as stale"]
+
+
+def test_with_dataset_freshness_keeps_a_provider_unavailable_mode(clock: dict[str, Any]) -> None:
+    from showme.engine.core.base_function import FunctionResult
+    from showme.engine.data_sources.awareness.freshness import with_dataset_freshness
+
+    rows = _run(dataset_freshness(_client(StatusServer(status=503)), ("corp",)))
+    result = FunctionResult(
+        code="ERN", instrument=None, data={"dataset_freshness": rows},
+        metadata={"live": False, "data_mode": "provider_unavailable"},
+    )
+    out = with_dataset_freshness(result)
+
+    assert out.metadata["data_mode"] == "provider_unavailable"
+    assert out.metadata["unverified_datasets"] == ["corp"]

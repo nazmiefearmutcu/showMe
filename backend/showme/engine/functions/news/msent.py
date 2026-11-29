@@ -19,7 +19,7 @@ from showme.engine.data_sources.awareness import (
     awareness_base_url,
     get_awareness_client,
 )
-from showme.engine.data_sources.awareness.freshness import SENTIMENT_MARKET, dataset_freshness
+from showme.engine.data_sources.awareness.freshness import SENTIMENT_MARKET, apply_freshness, dataset_freshness
 
 DEFAULT_HISTORY_DAYS = 90
 MAX_HISTORY_DAYS = 365
@@ -126,11 +126,19 @@ class MSENTFunction(BaseFunction):
         status = "ok" if sections_present or has_social else "empty"
 
         freshness = await dataset_freshness(self._client(), (SENTIMENT_MARKET,))
-        stale_datasets = [row["dataset"] for row in freshness if row.get("status") in {"stale", "down"}]
         stale = response.stale_providers
-        live = not stale and not stale_datasets
+        live = not stale
         errors = [f"stale or failing provider: {p}" for p in stale]
-        errors += [f"dataset {name} is stale" for name in stale_datasets]
+        metadata: dict[str, Any] = {
+            **response.provenance(),
+            "history_days": history_days,
+            "sections": sections_present,
+            "data_mode": "live_official" if live else "cached_snapshot",
+            "live": live,
+            "provider_errors": errors,
+            "service_url": awareness_base_url(),
+        }
+        dataset_warnings = apply_freshness(metadata, freshness)
         return FunctionResult(
             code=self.code,
             instrument=instrument,
@@ -151,16 +159,8 @@ class MSENTFunction(BaseFunction):
                 },
             },
             sources=["awareness:sentiment"],
-            warnings=list(dict.fromkeys(response.notes + errors)),
-            metadata={
-                **response.provenance(),
-                "history_days": history_days,
-                "sections": sections_present,
-                "data_mode": "live_official" if live else "cached_snapshot",
-                "live": live,
-                "provider_errors": errors,
-                "service_url": awareness_base_url(),
-            },
+            warnings=list(dict.fromkeys(response.notes + errors + dataset_warnings)),
+            metadata=metadata,
         )
 
     def _unavailable(self, instrument: Any, reason: str) -> FunctionResult:

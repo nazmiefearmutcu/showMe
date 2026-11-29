@@ -17,6 +17,7 @@ from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.functions.calendar._common import (
     aw_get,
     aw_freshness,
+    with_dataset_freshness,
     data_meta,
     calendar_freshness,
     relied_calendar_providers,
@@ -153,7 +154,7 @@ class DVDFunction(BaseFunction):
         fresh = calendar_freshness([corporate], providers=relied_calendar_providers(symbol))
         warnings.extend(fresh.warnings)
         status, outage_reason = calendar_status(has_rows, fresh)
-        return FunctionResult(
+        result = FunctionResult(
             code=self.code,
             instrument=instrument,
             data={
@@ -181,3 +182,4 @@ class DVDFunction(BaseFunction):
                 "history_requested": want_history,
             }),
         )
+        return with_dataset_freshness(result)

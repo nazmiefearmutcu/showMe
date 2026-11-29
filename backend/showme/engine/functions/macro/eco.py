@@ -23,6 +23,7 @@ from showme.engine.functions.calendar._common import (
     calendar_status,
     country_codes,
     aw_freshness,
+    with_dataset_freshness,
     data_meta,
     holiday_row,
     importance_level,
@@ -182,7 +183,7 @@ class ECOFunction(BaseFunction):
         fresh = calendar_freshness(responses)
         warnings.extend(fresh.warnings)
         status, outage_reason = calendar_status(bool(rows), fresh)
-        return FunctionResult(
+        result = FunctionResult(
             code=self.code,
             instrument=None,
             data={
@@ -226,3 +227,4 @@ class ECOFunction(BaseFunction):
                 "degraded_parts": degraded,
             }),
         )
+        return with_dataset_freshness(result)

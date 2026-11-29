@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Iterable
 
+from showme.engine.core.base_function import FunctionResult
 from showme.engine.data_sources.awareness.client import AwarenessClient, AwarenessUnavailable
 
 STATUS_PATH = "/status"
@@ -34,6 +35,16 @@ SOURCE = "awareness:/status"
 STATUS_TTL_S = 60.0
 FAILURE_TTL_S = 15.0
 KNOWN_STATUSES = frozenset({"fresh", "stale", "down", "empty"})
+# Statuses that make an answer non-live. stale/down: the data is old or missing. empty/unknown: freshness cannot be
+# shown, which must not be presented as current either.
+STALE_DATASET_STATUSES = frozenset({"stale", "down"})
+UNVERIFIED_DATASET_STATUSES = frozenset({"empty", "unknown"})
+_REASONS = {
+    "stale": "awareness reports the dataset as stale",
+    "down": "awareness reports the dataset as down",
+    "empty": "awareness reports the dataset as empty",
+    "unknown": "awareness reported an unknown freshness status",
+}
 
 # Dataset keys as Awareness names them in ``/status``.
 NEWS = "news"
@@ -165,15 +176,18 @@ def _row_for(dataset: str, row: dict[str, Any], as_of: str | None, now: datetime
     age: float | None = None
     if newest is not None:
         age = round(max(0.0, (now - newest).total_seconds() / 60.0), 1)
-        # fresh/stale is a pure age test against the dataset's own window. Judge it against the clock now,
-        # not the clock of the cached /status call, in both directions. down and empty are Awareness's own states.
-        if status in {"fresh", "stale"} and window_min is not None:
-            status = "fresh" if age <= window_min else "stale"
+    reason: str | None = _REASONS.get(status)
+    # Awareness's own stale/down/empty verdict is authoritative and is never overridden to fresh. The only
+    # recomputation is fresh -> stale: a dataset Awareness called fresh whose newest row has since aged past its own
+    # window, judged against the clock now rather than the clock of the cached /status call.
+    if status == "fresh" and age is not None and window_min is not None and age > window_min:
+        status = "stale"
+        reason = f"newest row is {age:g} min old, outside the {window_min:g} min window"
     return {
         "dataset": dataset,
         "status": status,
         "status_reported": reported or None,
-        "reason": None if status != "unknown" else "awareness reported an unknown freshness status",
+        "reason": reason,
         "description": row.get("description"),
         "newest_at": row.get("newest_at"),
         "age_minutes": age,
@@ -206,6 +220,48 @@ def freshness_rows(
     return out
 
 
+def freshness_verdict(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """The one liveness rule every Awareness-backed function applies to its dataset rows.
+
+    An answer is live only when every requested dataset is ``fresh``. ``stale``/``down`` are listed as stale datasets;
+    ``empty``/``unknown`` are listed as unverified datasets. Neither may be presented as current.
+    """
+    items = list(rows)
+    stale = [r["dataset"] for r in items if r.get("status") in STALE_DATASET_STATUSES]
+    unverified = [r["dataset"] for r in items if r.get("status") in UNVERIFIED_DATASET_STATUSES]
+    warnings: list[str] = []
+    for r in items:
+        if r.get("status") == "fresh":
+            continue
+        text = f"dataset {r.get('dataset')} is {r.get('status')}"
+        if r.get("reason"):
+            text += f": {r['reason']}"
+        warnings.append(text)
+    return {
+        "live": not stale and not unverified,
+        "stale_datasets": stale,
+        "unverified_datasets": unverified,
+        "warnings": warnings,
+    }
+
+
+def apply_freshness(metadata: dict[str, Any], rows: Iterable[dict[str, Any]]) -> list[str]:
+    """Fold a freshness verdict into a result's ``metadata`` in place and return the warnings to add.
+
+    A non-live verdict forces ``live: False`` and turns a live ``data_mode`` into ``cached_snapshot``. Other modes
+    (for example ``provider_unavailable``) are left as they are.
+    """
+    verdict = freshness_verdict(rows)
+    metadata["stale_datasets"] = verdict["stale_datasets"]
+    metadata["unverified_datasets"] = verdict["unverified_datasets"]
+    if not verdict["live"]:
+        metadata["live"] = False
+        mode = str(metadata.get("data_mode") or "")
+        if not mode or mode.startswith("live"):
+            metadata["data_mode"] = "cached_snapshot"
+    return verdict["warnings"]
+
+
 async def dataset_freshness(client: AwarenessClient, datasets: Iterable[str]) -> list[dict[str, Any]]:
     """``data.dataset_freshness`` for the named datasets, from the shared cached ``/status``."""
     names = list(dict.fromkeys(datasets))
@@ -234,3 +290,16 @@ async def status_overview(client: AwarenessClient) -> dict[str, Any]:
         "generated_at": snapshot.generated_at,
         "notes": snapshot.notes,
     }
+
+
+def with_dataset_freshness(result: FunctionResult) -> FunctionResult:
+    """Fold ``data.dataset_freshness`` into a built result: its metadata verdict and its warnings.
+
+    Used by the calendar functions, so a stale, empty or unreadable dataset is visible in ``metadata`` and
+    ``warnings`` and not only in ``data``. A result without freshness rows is returned unchanged.
+    """
+    rows = result.data.get("dataset_freshness") if isinstance(result.data, dict) else None
+    if not isinstance(rows, list):
+        return result
+    result.warnings = [*result.warnings, *apply_freshness(result.metadata, rows)]
+    return result
