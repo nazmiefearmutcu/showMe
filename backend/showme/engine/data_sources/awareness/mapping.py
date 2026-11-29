@@ -12,6 +12,37 @@ from __future__ import annotations
 from typing import Any
 
 
+RELEVANCE_KEYS = ("class", "market", "promo", "offtopic", "probs", "model")
+
+
+def _text_or_none(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    return text or None
+
+
+def _relevance(raw: Any) -> dict[str, Any] | None:
+    """Awareness relevance verdict for the row, or None when Awareness gave none (the v2 default)."""
+    if not isinstance(raw, dict) or not raw:
+        return None
+    return {key: raw[key] for key in RELEVANCE_KEYS if key in raw}
+
+
+def _display_summary(item: dict[str, Any], substance: str | None) -> tuple[str | None, str | None, str | None]:
+    """``(display_summary, publisher, url)``: a summary is only ever returned with its publisher and url.
+
+    A headline-only row never carries a display summary, and a summary without an attributable
+    publisher and url is dropped rather than shown unattributed.
+    """
+    summary = _text_or_none(item.get("display_summary"))
+    publisher = _text_or_none(item.get("display_summary_publisher"))
+    url = _text_or_none(item.get("display_summary_url"))
+    if substance == "headline" or not (summary and publisher and url):
+        return None, None, None
+    return summary, publisher, url
+
+
 def news_row(item: dict[str, Any]) -> dict[str, Any]:
     sentiment = item.get("sentiment") or {}
     publisher = item.get("publisher_name") or item.get("publisher_id") or ""
@@ -20,6 +51,10 @@ def news_row(item: dict[str, Any]) -> dict[str, Any]:
         for e in (item.get("entities") or [])
         if isinstance(e, dict)
     ]
+    substance = _text_or_none(item.get("substance"))
+    # A headline-only row is a headline: any body text on it is not shown as a summary or excerpt.
+    headline_only = substance == "headline"
+    display_summary, display_publisher, display_url = _display_summary(item, substance)
     return {
         "id": item.get("id"),
         "title": item.get("title"),
@@ -33,8 +68,16 @@ def news_row(item: dict[str, Any]) -> dict[str, Any]:
         "author": item.get("author"),
         "published_at": item.get("published_at"),
         "first_seen_at": item.get("first_seen_at"),
-        "summary": item.get("summary"),
-        "excerpt": item.get("excerpt"),
+        "summary": None if headline_only else item.get("summary"),
+        "excerpt": None if headline_only else item.get("excerpt"),
+        "substance": substance,
+        "summary_source": _text_or_none(item.get("summary_source")),
+        "display_summary": display_summary,
+        "display_summary_publisher": display_publisher,
+        "display_summary_url": display_url,
+        "relevance": _relevance(item.get("relevance")),
+        "origin_publisher": item.get("origin_publisher"),
+        "resolved_from": item.get("resolved_from"),
         "language": item.get("language"),
         "content_type": item.get("content_type"),
         "symbols": list(item.get("symbols") or []),

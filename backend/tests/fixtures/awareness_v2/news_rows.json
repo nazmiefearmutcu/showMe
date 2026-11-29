@@ -1,0 +1,338 @@
+{
+ "source": "Awareness v2 GET /v1/markets/news?story=true, captured sample (3 rows, substance/relevance not populated in this capture)",
+ "news_rows": [
+  {
+   "id": "b6d44041fec7b79c759bc6c878485faf",
+   "url": "https://fortune.com/2026/11/28/iran-economy-us-blockade-economic-warfare-rationing-food-fuel-subsidies-inflation-oil-revenue/",
+   "title": "‘We have no money.’ Iran’s president admits U.S. economic warfare is far more difficult than destruction caused by missiles",
+   "summary": "“We are engaged in a silent war that is far more difficult than one in which missiles are launched and destruction is caused.”",
+   "excerpt": "The U.S. naval blockade against Iran has been in place for 137 consecutive days, and Tehran said it’s been worse than major combat operations. During the blockade, Iran hasn’t been able to export oil, depriving the regime of its top source of revenue and foreign currency. Imports have also been kept out, and the U.S. has recently started cracking down on trade via land routes. With no cash coming…",
+   "publisher_id": "fortune",
+   "publisher_name": "Fortune",
+   "publisher_domain": "fortune.com",
+   "publisher_tier": 3,
+   "author": "Jason Ma",
+   "language": "en",
+   "region": "US",
+   "published_at": "2026-11-28T21:43:10Z",
+   "first_seen_at": "2026-11-28T22:55:06.360306Z",
+   "feed_id": "fortune.business",
+   "categories": [
+    "business",
+    "economy",
+    "finance"
+   ],
+   "content_type": "news",
+   "entities": [
+    {
+     "type": "country",
+     "id": "IR",
+     "name": "IR",
+     "confidence": 0.95,
+     "mentions": 22,
+     "salience": 1.0
+    },
+    {
+     "type": "country",
+     "id": "US",
+     "name": "US",
+     "confidence": 0.95,
+     "mentions": 5,
+     "salience": 1.0
+    },
+    {
+     "type": "commodity",
+     "id": "WTI",
+     "name": "WTI Crude",
+     "confidence": 0.85,
+     "mentions": 3,
+     "salience": 0.75
+    },
+    {
+     "type": "fx",
+     "id": "USD",
+     "name": "USD",
+     "confidence": 0.85,
+     "mentions": 1,
+     "salience": 0.45
+    }
+   ],
+   "symbols": [
+    "WTI"
+   ],
+   "countries": [
+    "IR",
+    "US"
+   ],
+   "asset_classes": [
+    "fx",
+    "commodities",
+    "crypto",
+    "macro"
+   ],
+   "topics": [
+    "energy"
+   ],
+   "finance_relevance": 0.65,
+   "sentiment": {
+    "label": "neutral",
+    "score": -0.2741456776857376,
+    "confidence": 0.5858386754989624,
+    "model": "finbert:ProsusAI/finbert"
+   },
+   "entity_sentiment": {},
+   "quality_score": 81.0,
+   "quality_label": "premium",
+   "quality_reasons": [
+    "tier3:+28",
+    "relevance:+13",
+    "depth_body300:+20",
+    "author:+5",
+    "time_precise:+3",
+    "entity_high_conf:+7",
+    "topic:+5"
+   ],
+   "importance": 36.0,
+   "story_id": "519616d932a34f63e17b3dab2c03d2f6",
+   "is_paywalled": false,
+   "word_count": 805,
+   "sources": [
+    {
+     "provider": "fortune.business",
+     "url": "https://fortune.com/2026/11/28/iran-economy-us-blockade-economic-warfare-rationing-food-fuel-subsidies-inflation-oil-revenue/",
+     "fetched_at": "2026-11-28T22:55:06.134499Z",
+     "basis": "native"
+    }
+   ],
+   "substance": null,
+   "summary_source": null,
+   "origin_publisher": null,
+   "relevance": {},
+   "resolved_from": null,
+   "story_size": 1,
+   "display_summary": null,
+   "display_summary_publisher": null
+  },
+  {
+   "id": "836fce114ea8642c42b648158cc3a7d0",
+   "url": "https://www.dunya.com/video-galeri/gundem/californiada-5-buyuklugunde-deprem-chevron-rafinerisinden-alevler-yukseldi-video-849208",
+   "title": "California’da 5 büyüklüğünde deprem! Chevron rafinerisinden alevler yükseldi",
+   "summary": "Los Angeles açıklarında meydana gelen 5 büyüklüğündeki depremi 13 binden fazla kişi hissettiğini bildirdi. Sarsıntının ardından Chevron’a ait El Segundo petrol rafinerisinden alevler ve siyah duman yükseldi. Alevlerin depremle bağlantısı henüz netleşmedi.",
+   "excerpt": "California’da 5 büyüklüğünde deprem! Chevron rafinerisinden alevler yükseldi\nLos Angeles açıklarında meydana gelen 5 büyüklüğündeki depremi 13 binden fazla kişi hissettiğini bildirdi. Sarsıntının ardından Chevron’a ait El Segundo petrol rafinerisinden alevler ve siyah duman yükseldi. Alevlerin depremle bağlantısı henüz netleşmedi.\nABD’nin California eyaletinde, Los Angeles yakınlarındaki…",
+   "publisher_id": "dunya",
+   "publisher_name": "Dünya",
+   "publisher_domain": "dunya.com",
+   "publisher_tier": 3,
+   "author": "Dünya Gazetesi",
+   "language": "tr",
+   "region": "TR",
+   "published_at": "2026-11-28T21:40:00Z",
+   "first_seen_at": "2026-11-28T22:33:39.447138Z",
+   "feed_id": "dunya.all",
+   "categories": [
+    "economy",
+    "markets"
+   ],
+   "content_type": "news",
+   "entities": [
+    {
+     "type": "equity",
+     "id": "CVX",
+     "name": "Chevron Corp",
+     "confidence": 0.9,
+     "mentions": 7,
+     "salience": 1.0
+    },
+    {
+     "type": "country",
+     "id": "US",
+     "name": "US",
+     "confidence": 0.85,
+     "mentions": 1,
+     "salience": 0.45
+    }
+   ],
+   "symbols": [
+    "CVX"
+   ],
+   "countries": [],
+   "asset_classes": [
+    "equities"
+   ],
+   "topics": [
+    "natural_disaster"
+   ],
+   "finance_relevance": 0.65,
+   "sentiment": {
+    "label": "positive",
+    "score": 0.8193052900783008,
+    "confidence": 0.55,
+    "model": "lexicon:aw-fin-1"
+   },
+   "entity_sentiment": {},
+   "quality_score": 73.0,
+   "quality_label": "premium",
+   "quality_reasons": [
+    "tier3:+28",
+    "relevance:+13",
+    "depth_body120:+12",
+    "author:+5",
+    "time_precise:+3",
+    "entity_high_conf:+7",
+    "topic:+5"
+   ],
+   "importance": 20.0,
+   "story_id": "79fc0a4342e50ac72aa9f395471c1620",
+   "is_paywalled": false,
+   "word_count": 258,
+   "sources": [
+    {
+     "provider": "dunya.all",
+     "url": "https://www.dunya.com/video-galeri/gundem/californiada-5-buyuklugunde-deprem-chevron-rafinerisinden-alevler-yukseldi-video-849208",
+     "fetched_at": "2026-11-28T22:26:00.950403Z",
+     "basis": "native"
+    }
+   ],
+   "substance": null,
+   "summary_source": null,
+   "origin_publisher": null,
+   "relevance": {},
+   "resolved_from": null,
+   "story_size": 1,
+   "display_summary": null,
+   "display_summary_publisher": null
+  },
+  {
+   "id": "8642055c18e064e6e64e6e18083a3e78",
+   "url": "https://www.cnbc.com/2026/11/28/trump-world-liberty-wlfi-token-binance.html",
+   "title": "Trump-backed World Liberty Financial blames Binance after crypto token falls more than 50%",
+   "summary": "A cryptocurrency tied to the Trump family-backed World Liberty Financial has lost more than half of its value over the past day.",
+   "excerpt": "World Liberty Financial, the cryptocurrency company backed by President Donald Trump and his family, blamed digital currency exchange Binance on Saturday after its token lost more than half its value.\nWorld Liberty's so-called governance token, WLFI, last traded at about $0.016, down more than 50% from $0.037 a day earlier, according to data from CoinMarketCap.\nThe token traded above $0.30 in…",
+   "publisher_id": "cnbc",
+   "publisher_name": "CNBC",
+   "publisher_domain": "cnbc.com",
+   "publisher_tier": 2,
+   "author": "Liz Napolitano",
+   "language": "en",
+   "region": "US",
+   "published_at": "2026-11-28T21:25:53Z",
+   "first_seen_at": "2026-11-28T22:17:05.349194Z",
+   "feed_id": "cnbc.top",
+   "categories": [
+    "markets",
+    "business"
+   ],
+   "content_type": "news",
+   "entities": [
+    {
+     "type": "person",
+     "id": "TRUMP",
+     "name": "Donald Trump",
+     "confidence": 0.85,
+     "mentions": 8,
+     "salience": 0.9
+    },
+    {
+     "type": "country",
+     "id": "CN",
+     "name": "CN",
+     "confidence": 0.85,
+     "mentions": 1,
+     "salience": 0.45
+    },
+    {
+     "type": "country",
+     "id": "US",
+     "name": "US",
+     "confidence": 0.85,
+     "mentions": 1,
+     "salience": 0.45
+    }
+   ],
+   "symbols": [],
+   "countries": [],
+   "asset_classes": [
+    "equities",
+    "fx",
+    "crypto"
+   ],
+   "topics": [
+    "crypto_market",
+    "fraud_governance",
+    "litigation"
+   ],
+   "finance_relevance": 0.55,
+   "sentiment": {
+    "label": "negative",
+    "score": -0.9638278288766742,
+    "confidence": 0.9717767238616943,
+    "model": "finbert:ProsusAI/finbert"
+   },
+   "entity_sentiment": {},
+   "quality_score": 82.0,
+   "quality_label": "standard",
+   "quality_reasons": [
+    "tier2:+38",
+    "relevance:+11",
+    "depth_body300:+20",
+    "author:+5",
+    "time_precise:+3",
+    "topic:+5",
+    "premium_cap"
+   ],
+   "importance": 44.0,
+   "story_id": "e5ebc1de953e8e1a3fa3c1f04e1c41c1",
+   "is_paywalled": false,
+   "word_count": 422,
+   "sources": [
+    {
+     "provider": "cnbc.top",
+     "url": "https://www.cnbc.com/2026/11/28/trump-world-liberty-wlfi-token-binance.html",
+     "fetched_at": "2026-11-28T22:15:42.660152Z",
+     "basis": "native"
+    }
+   ],
+   "substance": null,
+   "summary_source": null,
+   "origin_publisher": null,
+   "relevance": {},
+   "resolved_from": null,
+   "story_size": 1,
+   "display_summary": null,
+   "display_summary_publisher": null
+  }
+ ],
+ "news_meta": {
+  "generated_at": "2026-11-28T23:50:28.512607+00:00",
+  "count": 3,
+  "providers": [
+   {
+    "provider": "news.feeds",
+    "status": "ok",
+    "last_ok_at": "2026-11-28T23:47:28.776027+00:00",
+    "last_error": null,
+    "items_last_ok": 0
+   },
+   {
+    "provider": "news.gnews",
+    "status": "ok",
+    "last_ok_at": "2026-11-28T23:39:29.161765+00:00",
+    "last_error": null,
+    "items_last_ok": 1
+   }
+  ],
+  "filters": {
+   "min_quality": "standard",
+   "since": "2026-11-27T23:50:28.498987+00:00",
+   "story": true
+  },
+  "notes": [],
+  "next_cursor": "MjAyNi0xMS0yOFQyMToyNTo1M1p8ODY0MjA1NWMxOGUwNjRlNmU2NGU2ZTE4MDgzYTNlNzg=",
+  "feed_health": {
+   "ok": 87,
+   "degraded": 0,
+   "down": 0,
+   "never": 0
+  }
+ }
+}

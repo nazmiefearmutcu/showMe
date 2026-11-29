@@ -41,7 +41,7 @@ from typing import Any
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import Instrument
 from showme.engine.data_sources.awareness import AwarenessClient
-from showme.engine.functions.news.awareness_news import PROVIDER, UNAVAILABLE_ACTIONS
+from showme.engine.functions.news.awareness_news import PROVIDER, UNAVAILABLE_ACTIONS, prefer_substantive
 from showme.engine.functions.news.cn import CNFunction, normalise_symbol
 from showme.engine.functions.news.top import TOPFunction
 from showme.engine.portfolio.state import PortfolioState
@@ -299,8 +299,9 @@ def _assemble(
                 seen.add(key)
     # BRIEF#3: ``limit`` caps each section separately, so a long watchlist cannot push every
     # top story out of the brief. Watchlist stories are listed first, then macro top stories.
-    watch_rows = [a for a in articles if a.get("section") == "watchlist"][:limit]
-    macro_rows = [a for a in articles if a.get("section") == "top_stories"][:limit]
+    # Within each section, rows with full text or a summary are preferred over headline-only rows.
+    watch_rows = prefer_substantive([a for a in articles if a.get("section") == "watchlist"])[:limit]
+    macro_rows = prefer_substantive([a for a in articles if a.get("section") == "top_stories"])[:limit]
     articles = [*watch_rows, *macro_rows]
 
     answered = [leg for leg in legs if leg.reason is None]
@@ -461,6 +462,14 @@ _FIELD_DICTIONARY: dict[str, str] = {
     "articles[].sentiment": "Awareness sentiment label (positive, negative, neutral); absent when Awareness gave none.",
     "articles[].sentiment_model": "Model that produced the sentiment label (e.g. finbert:ProsusAI/finbert).",
     "articles[].story_id": "Awareness story id; rows sharing it cover the same story.",
+    "articles[].substance": "full / summary / headline (how much text Awareness holds for the row); null when not reported. Headline rows sort last within a section.",
+    "articles[].summary_source": "Where the summary came from: feed, meta, lead or corroborating; null when none.",
+    "articles[].display_summary": "Attributed summary text; present only together with display_summary_publisher and display_summary_url.",
+    "articles[].display_summary_publisher": "Publisher of display_summary.",
+    "articles[].display_summary_url": "Link to the article display_summary was taken from.",
+    "articles[].relevance": "Awareness relevance verdict {class, market, promo, offtopic, probs, model}; null when not reported.",
+    "articles[].origin_publisher": "Original publisher when the row was reached through an aggregator; null otherwise.",
+    "articles[].resolved_from": "How the row's link or publisher was resolved, as Awareness reports it; null otherwise.",
     "articles[].matched_symbol": "Awareness entity the row was fetched for (MACRO for cross-asset TOP stories).",
     "articles[].section": "top_stories (macro leg) or watchlist (symbol leg).",
     "watchlist": "Effective watchlist used (input, or positions plus saved watchlists, plus instrument).",
@@ -606,7 +615,7 @@ def _clean_article(article: dict[str, Any]) -> dict[str, Any]:
     publisher = str(cleaned.get("publisher") or "").strip()
     if publisher and str(cleaned.get("source") or "").strip().lower() in ("", "rss"):
         cleaned["source"] = publisher
-    for key in ("summary", "excerpt", "description", "snippet"):
+    for key in ("summary", "excerpt", "description", "snippet", "display_summary"):
         if isinstance(cleaned.get(key), str):
             cleaned[key] = _strip_html(cleaned[key])
     return cleaned
