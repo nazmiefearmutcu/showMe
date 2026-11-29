@@ -25,6 +25,33 @@ export interface EntitySentiment {
   model?: string | null;
 }
 
+/** Per-story wire velocity (story_velocity): items in the last hour and in the hour before. */
+export interface NewsVelocity {
+  trend: "rising" | "stable" | "falling";
+  recent: number;
+  prior: number;
+  window_min: number;
+}
+
+export interface NewsSignal {
+  kind: "velocity_spike" | "triangulation" | "keyword_spike";
+  severity: number;
+  label: string;
+  title: string | null;
+  /** Row ids (lead items) that support the signal. */
+  evidence: string[];
+  story_id: string | null;
+  published_at: string | null;
+}
+
+export interface SignalsMeta {
+  velocity_available: boolean;
+  velocity_reason: string | null;
+  as_of: string;
+  methodology: string;
+  wire_items: number;
+}
+
 export interface NewsRow {
   id: string;
   title: string;
@@ -60,6 +87,8 @@ export interface NewsRow {
   story_id?: string | null;
   story_size: number;
   is_paywalled: boolean;
+  /** Wire velocity for the row's story; null when the wire history is unknown. */
+  velocity?: NewsVelocity | null;
   /** NALRT only: `critical` when importance >= 85, otherwise `high`. */
   severity?: "critical" | "high";
 }
@@ -95,6 +124,10 @@ export interface NewsPayload {
   relax?: { min_quality?: string } | null;
   story?: StoryDetail | null;
   meta?: AwarenessMeta;
+  /** NI and TOP: the requested view (stories or wire). */
+  view?: "stories" | "wire";
+  signals?: NewsSignal[];
+  signals_meta?: SignalsMeta;
 }
 
 /** Narrow the untyped `data.meta` (or envelope metadata) to the awareness meta shape. */

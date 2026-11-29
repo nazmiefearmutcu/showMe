@@ -114,6 +114,14 @@ def top() -> FunctionManifest:
                 required=False,
                 description="Optional full-text search over titles and summaries.",
             ),
+            InputSpec(
+                name="view",
+                label="View",
+                control=ControlKind.SELECT,
+                required=False,
+                description="stories: one row per story (default). wire: raw wire items, one row per article.",
+                options=["stories", "wire"],
+            ),
         ],
         defaults={
             "hours": 24,

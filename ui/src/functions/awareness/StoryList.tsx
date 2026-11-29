@@ -1,7 +1,14 @@
-import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { StoryDrawer } from "./StoryDrawer";
 import { StoryRow, openArticle, safeArticleUrl } from "./StoryRow";
 import type { NewsRow } from "./news-types";
+
+/** A request from outside the list (e.g. the banner) to open one story's drawer. */
+export interface OpenRequest {
+  id: string;
+  /** Changes on every request, so the same story can be requested twice. */
+  nonce: number;
+}
 
 export interface StoryListProps {
   rows: NewsRow[];
@@ -13,6 +20,8 @@ export interface StoryListProps {
   /** Per-row extra node, e.g. NALRT severity. */
   renderLeading?: (row: NewsRow) => ReactNode;
   ariaLabel: string;
+  /** Open the drawer for this story when it is in the rows (handled once per nonce). */
+  openRequest?: OpenRequest | null;
 }
 
 /**
@@ -31,9 +40,17 @@ export function StoryList({
   onFilter,
   renderLeading,
   ariaLabel,
+  openRequest,
 }: StoryListProps) {
   const listRef = useRef<HTMLDivElement | null>(null);
   const [drawerId, setDrawerId] = useState<string | null>(null);
+  const handledNonce = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!openRequest || handledNonce.current === openRequest.nonce) return;
+    handledNonce.current = openRequest.nonce;
+    if (rows.some((r) => r.id === openRequest.id)) setDrawerId(openRequest.id);
+  }, [openRequest, rows]);
   const drawerIndex = drawerId === null ? -1 : rows.findIndex((r) => r.id === drawerId);
   const drawerOpen = drawerIndex >= 0;
 

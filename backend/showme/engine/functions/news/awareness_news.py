@@ -10,6 +10,7 @@ Stale providers keep their data but mark the response ``cached_snapshot`` with
 from __future__ import annotations
 
 import math
+from datetime import datetime, timezone
 from typing import Any, Iterable
 from urllib.parse import quote
 
@@ -22,6 +23,11 @@ from showme.engine.data_sources.awareness import (
     get_awareness_client,
 )
 from showme.engine.data_sources.awareness.mapping import news_row
+from showme.engine.services.news_signals import (
+    METHODOLOGY,
+    detect_signals,
+    story_velocity,
+)
 
 NEWS_SOURCE = "awareness:news"
 NO_LIVE_SOURCE = "no_live_source"
@@ -201,9 +207,11 @@ def search_input_error(code: str, instrument: Instrument | None) -> FunctionResu
     )
 
 
-async def fetch_news(client: AwarenessClient, query: dict[str, Any]) -> tuple[AwarenessResponse, list[dict[str, Any]]]:
-    """``GET /news`` collapsed to story leads, mapped through ``news_row``."""
-    resp = await client.get("/news", {**query, "story": True})
+async def fetch_news(
+    client: AwarenessClient, query: dict[str, Any], *, story: bool = True
+) -> tuple[AwarenessResponse, list[dict[str, Any]]]:
+    """``GET /news`` collapsed to story leads (``story=False``: the raw wire), mapped through ``news_row``."""
+    resp = await client.get("/news", {**query, "story": story})
     rows = [news_row(item) for item in (resp.data or []) if isinstance(item, dict)]
     return resp, rows
 
@@ -257,3 +265,76 @@ async def story_detail(
     responses.append(detail)
     story = detail.data.get("story") if isinstance(detail.data, dict) else None
     return normalise_story(story), responses
+
+
+WIRE_WINDOW_HOURS = 2
+WIRE_LIMIT = 200
+
+
+async def fetch_wire(
+    client: AwarenessClient, hours: int = WIRE_WINDOW_HOURS
+) -> tuple[AwarenessResponse, list[dict[str, Any]]]:
+    """``GET /news`` with ``story=false``: the raw wire items, each carrying its ``story_id``.
+
+    Used for per-story velocity only; the rows shown to the user still come from the story view.
+    """
+    resp = await client.get(
+        "/news",
+        {"hours": hours, "limit": WIRE_LIMIT, "story": False, "min_quality": "standard"},
+    )
+    items = [item for item in (resp.data or []) if isinstance(item, dict)]
+    return resp, items
+
+
+def attach_velocity(rows: list[dict[str, Any]], velocity: dict[str, dict[str, Any]]) -> None:
+    """Set ``row["velocity"]`` from the per-story map; a row without wire items gets None."""
+    for row in rows:
+        sid = row.get("story_id")
+        row["velocity"] = velocity.get(str(sid)) if sid else None
+
+
+async def wire_snapshot(client: AwarenessClient) -> dict[str, Any]:
+    """The raw wire for velocity, fetched before the pane request so the pane request stays last.
+
+    A failed wire call is recorded, never raised: the pane still answers and velocity says why it is missing.
+    """
+    try:
+        resp, items = await fetch_wire(client)
+    except AwarenessUnavailable as exc:
+        return {"responses": [], "items": None, "reason": exc.reason}
+    return {"responses": [resp], "items": items, "reason": None}
+
+
+def apply_velocity(
+    rows: list[dict[str, Any]],
+    snapshot: dict[str, Any],
+    now: datetime | None = None,
+) -> tuple[list[AwarenessResponse], dict[str, Any]]:
+    """Attach per-story velocity to ``rows`` and return the ``signals`` block for the pane.
+
+    With no wire snapshot every row keeps ``velocity: None`` and the block says why: velocity
+    is never shown as zero for a story whose wire history is unknown. Cross-story signals
+    (triangulation, keyword spikes) still use the rows that were loaded.
+    """
+    clock = now or datetime.now(timezone.utc)
+    items = snapshot.get("items")
+    if items is None:
+        attach_velocity(rows, {})
+        return list(snapshot.get("responses") or []), {
+            "velocity_available": False,
+            "velocity_reason": snapshot.get("reason"),
+            "as_of": clock.isoformat(),
+            "methodology": METHODOLOGY,
+            "wire_items": 0,
+            "signals": detect_signals(rows, {}, clock),
+        }
+    velocity = story_velocity(items, clock)
+    attach_velocity(rows, velocity)
+    return list(snapshot.get("responses") or []), {
+        "velocity_available": True,
+        "velocity_reason": None,
+        "as_of": clock.isoformat(),
+        "methodology": METHODOLOGY,
+        "wire_items": len(items),
+        "signals": detect_signals(rows, velocity, clock),
+    }

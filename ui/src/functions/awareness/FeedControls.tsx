@@ -149,8 +149,26 @@ export interface FeedLoadMoreProps {
  * as complete for the window, not as a guess.
  */
 export function FeedLoadMore({ loaded, limit, onMore }: FeedLoadMoreProps) {
-  if (loaded === 0) return null;
+  const sentinelRef = useRef<HTMLSpanElement | null>(null);
   const full = loaded >= limit;
+  const canLoad = loaded > 0 && full && limit < FEED_LIMIT_MAX;
+
+  // Near-bottom trigger: when the sentinel after the last row nears the viewport, raise the
+  // limit one step. The button stays as the keyboard and no-observer path.
+  useEffect(() => {
+    const el = sentinelRef.current;
+    if (!canLoad || !el || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) onMore();
+      },
+      { rootMargin: "240px 0px" },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [canLoad, limit, onMore]);
+
+  if (loaded === 0) return null;
   if (!full) {
     return (
       <span className="aw-feed-more">All {loaded} stories for this window loaded.</span>
@@ -171,6 +189,7 @@ export function FeedLoadMore({ loaded, limit, onMore }: FeedLoadMoreProps) {
       <button type="button" className="aw-link aw-linkbtn" onClick={onMore}>
         Load {next} more
       </button>
+      <span ref={sentinelRef} aria-hidden="true" className="aw-feed-more__sentinel" />
     </span>
   );
 }

@@ -20,9 +20,11 @@ export interface FeedBannerProps {
   /** False when the provider is down: the banner then says nothing about criticality. */
   available: boolean;
   nowMs?: number;
+  /** Open the story drawer for the lead story. Without it the banner opens the article. */
+  onOpen?: (row: NewsRow) => void;
 }
 
-export function FeedBanner({ rows, windowLabel, available, nowMs }: FeedBannerProps) {
+export function FeedBanner({ rows, windowLabel, available, nowMs, onOpen }: FeedBannerProps) {
   const [dismissedId, setDismissedId] = useState<string | null>(null);
   if (!available) return null;
 
@@ -57,13 +59,18 @@ export function FeedBanner({ rows, windowLabel, available, nowMs }: FeedBannerPr
         {lead.publisher}, {hhmmUtc(lead.published_at)} UTC{rel ? ` · ${rel} ago` : ""}
       </span>
       <span className="aw-row__spacer" />
+      {onOpen ? (
+        <button type="button" className="aw-btn aw-btn--accent" onClick={() => onOpen(lead)}>
+          Open story
+        </button>
+      ) : null}
       <button
         type="button"
-        className="aw-btn aw-btn--accent"
+        className={onOpen ? "aw-btn" : "aw-btn aw-btn--accent"}
         disabled={!url}
         onClick={() => openArticle(url)}
       >
-        Open
+        {onOpen ? "Article" : "Open"}
       </button>
       <button
         type="button"

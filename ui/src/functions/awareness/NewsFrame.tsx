@@ -3,7 +3,7 @@ import type { FunctionCallResult } from "@/lib/functions";
 import { PaneState } from "@/design-system";
 import { AwarenessUnavailable } from "./AwarenessUnavailable";
 import { ProviderHealthStrip } from "./ProviderHealthStrip";
-import { StoryList } from "./StoryList";
+import { StoryList, type OpenRequest } from "./StoryList";
 import { newsMeta, type NewsPayload, type NewsRow } from "./news-types";
 import { uniqueCount } from "./format";
 import type { PaneStateKind } from "@/design-system/PaneState";
@@ -33,6 +33,8 @@ export interface NewsFrameProps {
   onShowLow?: () => void;
   /** Extra footer content, e.g. the load-more control of a paged feed. */
   footerExtra?: ReactNode;
+  /** Open the drawer for one story (the banner's Open story). */
+  openRequest?: OpenRequest | null;
 }
 
 /**
@@ -58,6 +60,7 @@ export function NewsFrame({
   summary,
   onShowLow,
   footerExtra,
+  openRequest,
 }: NewsFrameProps) {
   const payload = data?.data;
   const status = payload?.status ?? data?.status;
@@ -129,6 +132,7 @@ export function NewsFrame({
           onFilter={onFilter}
           renderLeading={renderLeading}
           ariaLabel={ariaLabel}
+          openRequest={openRequest}
         />
       </PaneState>
       {hasRows ? (
