@@ -7,7 +7,7 @@ warning, so the Country Guide still showed invented figures as rows and cards.
 The data policy forbids placeholder values for an unknown instrument. An
 unknown country now returns no reference rows or cards and an explicit
 ``needs_input`` state with a reason. Curated countries keep their labelled
-reference rows. The seed methodology must name the verified TR GDP id. All
+reference rows. The seed methodology must name the source router. All
 providers are patched; no network is used.
 """
 
@@ -49,6 +49,13 @@ def _patch_offline(monkeypatch) -> None:
         "fred_with_keyless_fallback",
         lambda deps_fred, client=None: _NoFred(),
     )
+    from showme.engine.data_sources.macro.explorer.common import ProviderError
+
+    async def _offline(*args, **kwargs):
+        raise ProviderError("provider_unavailable", "national source offline (test)")
+
+    for name in ("_fetch_worldbank", "_fetch_ons", "_fetch_statcan", "_fetch_bcb", "_fetch_akshare_cn"):
+        monkeypatch.setattr(coun_mod, name, _offline)
 
 
 def test_unknown_country_serves_no_reference_numbers_offline(monkeypatch):
@@ -94,5 +101,7 @@ def test_curated_country_offline_serves_gap_rows_not_reference_values(monkeypatc
 def test_seed_methodology_names_verified_tr_gdp_series_only():
     methodology = coun.methodology
     assert "TURGDPRQDSMEI" not in methodology, "that id is HTTP 404 on FRED"
-    assert "NGDPRSAXDCTRQ" in methodology
+    assert "NGDPRSAXDCTRQ" not in methodology, "TR rows no longer come from a FRED id"
+    assert "World Bank" in methodology, "non-US rows are routed to the World Bank"
+    assert "no source wired" in methodology
     assert "generic fallback" not in methodology, "unknown countries serve no reference values"

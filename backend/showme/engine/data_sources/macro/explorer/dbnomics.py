@@ -54,10 +54,11 @@ def _series_row(provider: str, dataset: str, doc: dict[str, Any]) -> dict[str, A
     }
 
 
-async def list_providers() -> list[dict[str, str]]:
+async def list_providers(*, bypass_cache: bool = False) -> list[dict[str, str]]:
     payload, _ = await common.cached(
         "dbnomics-providers", {}, common.TTL_LONG_CATALOG_S,
         lambda: common.request_json("GET", f"{BASE}/providers", params={"limit": 1000}, min_gap_s=MIN_GAP_S),
+        bypass=bypass_cache,
     )
     rows = []
     for doc in _docs(payload, "providers"):
@@ -67,11 +68,12 @@ async def list_providers() -> list[dict[str, str]]:
     return rows
 
 
-async def list_datasets(provider: str) -> list[dict[str, str]]:
+async def list_datasets(provider: str, *, bypass_cache: bool = False) -> list[dict[str, str]]:
     code = common.valid_code(provider, _CODE, "DBnomics provider")
     payload, _ = await common.cached(
         "dbnomics-datasets", {"provider": code}, common.TTL_CATALOG_S,
         lambda: common.request_json("GET", f"{BASE}/datasets/{code}", params={"limit": 1000}, min_gap_s=MIN_GAP_S),
+        bypass=bypass_cache,
     )
     rows = []
     for doc in _docs(payload, "datasets"):
@@ -86,7 +88,9 @@ async def list_datasets(provider: str) -> list[dict[str, str]]:
     return rows
 
 
-async def list_series(provider: str, dataset: str, limit: int = 100) -> list[dict[str, Any]]:
+async def list_series(
+    provider: str, dataset: str, limit: int = 100, *, bypass_cache: bool = False
+) -> list[dict[str, Any]]:
     prov = common.valid_code(provider, _CODE, "DBnomics provider")
     data = common.valid_code(dataset, _CODE, "DBnomics dataset")
     payload, _ = await common.cached(
@@ -95,12 +99,15 @@ async def list_series(provider: str, dataset: str, limit: int = 100) -> list[dic
             "GET", f"{BASE}/series/{prov}/{data}",
             params={"limit": limit, "offset": 0, "observations": 0}, min_gap_s=MIN_GAP_S,
         ),
+        bypass=bypass_cache,
     )
     rows = [_series_row(prov, data, doc) for doc in _docs(payload, "series")]
     return [row for row in rows if row is not None]
 
 
-async def search(query: str, *, provider: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
+async def search(
+    query: str, *, provider: str | None = None, limit: int = 30, bypass_cache: bool = False
+) -> list[dict[str, Any]]:
     params: dict[str, Any] = {"q": query, "limit": limit, "offset": 0}
     if provider:
         params["provider[]"] = common.valid_code(provider, _CODE, "DBnomics provider")
@@ -108,6 +115,7 @@ async def search(query: str, *, provider: str | None = None, limit: int = 30) ->
         "dbnomics-search", {"q": query, "provider": provider or "", "limit": limit},
         common.TTL_SEARCH_S,
         lambda: common.request_json("GET", f"{BASE}/search", params=params, min_gap_s=MIN_GAP_S),
+        bypass=bypass_cache,
     )
     rows = []
     for doc in _docs(payload, "results"):
@@ -121,7 +129,9 @@ async def search(query: str, *, provider: str | None = None, limit: int = 30) ->
     return rows
 
 
-async def fetch_series(provider: str, dataset: str, code: str) -> FetchResult:
+async def fetch_series(
+    provider: str, dataset: str, code: str, *, bypass_cache: bool = False
+) -> FetchResult:
     prov = common.valid_code(provider, _CODE, "DBnomics provider")
     data = common.valid_code(dataset, _CODE, "DBnomics dataset")
     ser = common.valid_code(code, _CODE, "DBnomics series")
@@ -130,6 +140,7 @@ async def fetch_series(provider: str, dataset: str, code: str) -> FetchResult:
         "dbnomics-obs", {"provider": prov, "dataset": data, "series": ser}, common.TTL_OBSERVATIONS_S,
         lambda: common.request_json("GET", url, params={"observations": 1, "format": "json"}, min_gap_s=MIN_GAP_S),
         usable=lambda value: bool(_docs(value, "series")),
+        bypass=bypass_cache,
     )
     docs = _docs(payload, "series")
     if not docs:

@@ -7,8 +7,8 @@ FRED value under source_mode live_macro. Now:
 * a series with no live observation becomes an explicit unavailable row
   (value None, source_mode provider_unavailable) with a reason and a warning;
 * "fred" is listed as a source only when a FRED row is actually live;
-* the TR GDP series uses NGDPRSAXDCTRQ (Real GDP, Republic of Turkiye, FRED,
-  verified 2026-11-08: quarterly, millions of domestic currency, SA).
+* outside the US, the TR real GDP growth row is served by the World Bank
+  router (NY.GDP.MKTP.KD.ZG), never by a FRED id.
 
 All providers are patched; no network is used.
 """
@@ -20,8 +20,10 @@ from datetime import date
 
 import pandas as pd
 
+import showme.engine.functions.macro.coun as coun_mod
 import showme.engine.functions.macro.ecst as ecst_mod
 from showme.engine.core.base_function import FunctionDeps
+from showme.engine.data_sources.macro.explorer.common import ProviderError
 from showme.engine.functions.macro.coun import COUNFunction
 
 
@@ -59,15 +61,30 @@ class _Fred:
         raise RuntimeError("info unavailable (test)")
 
 
-def _patch(monkeypatch, fred: _Fred) -> None:
-    import showme.engine.functions.macro.coun as coun_mod
+def _patch(monkeypatch, fred: _Fred, worldbank: dict[str, list[tuple[str, float]]] | None = None) -> list[str]:
+    """Patch BTMM, FRED and every national or World Bank adapter. Returns the World Bank calls."""
+    wb_calls: list[str] = []
+    wb_live = worldbank or {}
+
+    async def _wb(iso, indicator):
+        wb_calls.append(f"{iso}/{indicator}")
+        if indicator not in wb_live:
+            raise ProviderError("provider_unavailable", "World Bank offline (test)")
+        return [{"date": f"{year}-01-01", "value": value} for year, value in wb_live[indicator]]
+
+    async def _offline(*args, **kwargs):
+        raise ProviderError("provider_unavailable", "national source offline (test)")
 
     monkeypatch.setattr(coun_mod, "BTMMFunction", _BtmmDown)
     monkeypatch.setattr(
         ecst_mod, "fred_with_keyless_fallback", lambda deps_fred, client=None: fred
     )
+    monkeypatch.setattr(coun_mod, "_fetch_worldbank", _wb)
+    for name in ("_fetch_ons", "_fetch_statcan", "_fetch_bcb", "_fetch_akshare_cn"):
+        monkeypatch.setattr(coun_mod, name, _offline)
     # Pin "today" so the 270-day series limit does not expire the 2026-04-01 fixture.
     monkeypatch.setattr(coun_mod, "_today", lambda: date(2026, 11, 8))
+    return wb_calls
 
 
 def _metric(result, name):
@@ -76,37 +93,42 @@ def _metric(result, name):
     return matches[0]
 
 
-def test_tr_real_gdp_outage_is_unavailable_not_a_constant(monkeypatch):
-    fred = _Fred()  # every id fails, incl. the old TURGDPRQDSMEI
+def test_tr_gdp_growth_outage_is_unavailable_not_a_constant(monkeypatch):
+    fred = _Fred()
     _patch(monkeypatch, fred)
 
     result = _run(COUNFunction(FunctionDeps()).execute(country="TR", live=True))
-    gdp = _metric(result, "Real GDP")
+    growth = _metric(result, "Real GDP growth")
 
-    assert gdp["value"] is None, f"constant placeholder served as a value: {gdp}"
-    assert gdp["source_mode"] == "provider_unavailable"
+    assert growth["value"] is None, f"constant placeholder served as a value: {growth}"
+    assert growth["source_mode"] == "provider_unavailable"
+    assert growth["source"] == "World Bank Indicators API"
     assert "fred" not in result.sources
     assert result.data["source_mode"] != "live_macro"
-    assert not any(card.get("label") == "Real GDP" for card in result.data["cards"])
+    assert not any(card.get("label") == "Real GDP growth" for card in result.data["cards"])
     assert result.warnings, "the unavailable series must be disclosed"
 
 
-def test_tr_gdp_uses_fred_series_that_exists_and_labels_fred_live(monkeypatch):
-    fred = _Fred(
-        live={"NGDPRSAXDCTRQ": [("2025-10-01", 654220.37), ("2026-04-01", 663580.06)]}
+def test_tr_gdp_growth_is_served_by_world_bank_not_fred(monkeypatch):
+    fred = _Fred()
+    wb_calls = _patch(
+        monkeypatch,
+        fred,
+        worldbank={"NY.GDP.MKTP.KD.ZG": [("2024", 3.2), ("2025", 3.5)]},
     )
-    _patch(monkeypatch, fred)
 
     result = _run(COUNFunction(FunctionDeps()).execute(country="TR", live=True))
-    gdp = _metric(result, "Real GDP")
+    growth = _metric(result, "Real GDP growth")
 
-    assert "TURGDPRQDSMEI" not in fred.calls, "the id that 404s on FRED must not be requested"
-    assert gdp["value"] == 663580.06
-    assert gdp["as_of"] == "2026-04-01"
-    assert gdp["source_mode"] == "fred"
-    assert "fred" in result.sources
+    assert fred.calls == [], "TR rows are routed to the World Bank, not FRED"
+    assert "TR/NY.GDP.MKTP.KD.ZG" in wb_calls
+    assert growth["value"] == 3.5
+    assert growth["as_of"] == "2025-01-01"
+    assert growth["source_mode"] == "worldbank"
+    assert growth["source"] == "World Bank Indicators API"
+    assert "worldbank" in result.sources
     assert result.data["source_mode"] == "live_macro"
-    assert any(card.get("label") == "Real GDP" for card in result.data["cards"])
+    assert any(card.get("label") == "Real GDP growth" for card in result.data["cards"])
 
 
 def test_us_all_indicator_outage_never_reports_fred_or_live(monkeypatch):

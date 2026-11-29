@@ -338,20 +338,36 @@ describe("DEXP pane", () => {
     expect(screen.queryByTestId("dexp-chart")).not.toBeInTheDocument();
   });
 
-  it("stops at six series and says why", async () => {
+  it("stops at eight series and says why", async () => {
     render(<DEXP code="DEXP" />);
     const input = screen.getByLabelText("Series id");
     const add = screen.getByRole("button", { name: "Add by id" });
-    for (let i = 1; i <= 6; i += 1) {
+    for (let i = 1; i <= 8; i += 1) {
       fireEvent.change(input, { target: { value: `SER${i}` } });
       fireEvent.click(add);
     }
-    expect(await screen.findByText("6 of 6 series")).toBeInTheDocument();
-    fireEvent.change(input, { target: { value: "SER7" } });
+    expect(await screen.findByText("8 of 8 series")).toBeInTheDocument();
+    fireEvent.change(input, { target: { value: "SER9" } });
     expect(add).toBeDisabled();
     expect(
       screen.getByRole("list", { name: "Selected series" }).querySelectorAll("li"),
-    ).toHaveLength(6);
+    ).toHaveLength(8);
+  });
+
+  it("moves focus to the series search when the slash key is pressed", () => {
+    render(<DEXP code="DEXP" />);
+    openTab("Search");
+    const search = screen.getByLabelText("Search series");
+    fireEvent.keyDown(document.body, { key: "/" });
+    expect(document.activeElement).toBe(search);
+  });
+
+  it("ignores the slash key while another input has focus", () => {
+    render(<DEXP code="DEXP" />);
+    const seriesId = screen.getByLabelText("Series id");
+    seriesId.focus();
+    fireEvent.keyDown(seriesId, { key: "/" });
+    expect(document.activeElement).toBe(seriesId);
   });
 
   it("walks DBnomics from provider to dataset to series and adds one", async () => {

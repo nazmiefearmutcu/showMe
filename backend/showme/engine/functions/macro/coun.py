@@ -14,6 +14,10 @@ from typing import Any, Callable
 
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import Instrument
+from showme.engine.data_sources.macro import cn_endpoint_adapter as _cn_endpoints
+from showme.engine.data_sources.macro.explorer import ons_statcan_bcb_eia as national
+from showme.engine.data_sources.macro.explorer import worldbank
+from showme.engine.data_sources.macro.explorer.common import ProviderError
 from showme.engine.functions.macro.btmm import BTMMFunction
 from showme.engine.functions.macro.ecst import ECSTFunction
 
@@ -41,28 +45,15 @@ class COUNFunction(BaseFunction):
         indicator_rows: list[dict[str, Any]] = []
         history: list[dict[str, Any]] = []
         indicator_warnings: list[str] = []
-        series_ids = _series_ids(country)
+        series_ids = _routed_codes(country)
         if live:
             policy_row, btmm_error = await _fetch_policy(self.deps, country, timeout)
             if btmm_error:
                 provider_errors.append(btmm_error)
-            for sid in series_ids:
-                specs = [spec for spec in _LIVE_SERIES.get(country, ()) if spec.series_id == sid]
-                try:
-                    r = await ECSTFunction(self.deps).execute(series_id=sid, timeout=timeout)
-                except Exception as exc:
-                    provider_errors.append(f"ecst.{sid}: {str(exc) or type(exc).__name__}")
-                    indicator_rows.extend(_unavailable_series_row(spec, str(exc)) for spec in specs)
-                    continue
-                for spec in specs:
-                    row, points = _series_row(spec, r.data, _today())
-                    indicator_rows.append(row)
-                    if spec.transform == "level":
-                        history.extend(points)
-                    if row["value"] is None:
-                        indicator_warnings.append(f"{sid}: {row['reason']}")
-                    elif row.get("stale"):
-                        indicator_warnings.append(f"{sid}: {row['reason']}")
+            if country_is_known:
+                indicator_rows, history = await _route_rows(
+                    self.deps, country, timeout, provider_errors, indicator_warnings
+                )
 
         live_indicator_rows = [row for row in indicator_rows if row["value"] is not None]
         fresh_indicator_rows = [row for row in live_indicator_rows if not row.get("stale")]
@@ -135,10 +126,11 @@ class COUNFunction(BaseFunction):
         )
 
 
-_KNOWN_PROFILE_COUNTRIES = frozenset({"US", "EU", "GB", "TR"})
+# Curated countries: they get a metric workbook and a source route per metric.
+_KNOWN_PROFILE_COUNTRIES = frozenset({"US", "EU", "GB", "TR", "CA", "BR", "CN"})
 
 # Currency codes are facts, not statistics; they are the only reference value.
-_CURRENCY = {"US": "USD", "EU": "EUR", "GB": "GBP", "TR": "TRY"}
+_CURRENCY = {"US": "USD", "EU": "EUR", "GB": "GBP", "TR": "TRY", "CA": "CAD", "BR": "BRL", "CN": "CNY"}
 
 # ECST row modes that are real provider observations. Anything else (a
 # constructed or unknown mode, or no rows at all) is not live data.
@@ -180,19 +172,23 @@ _STANDARD_METRICS: tuple[_Metric, ...] = (
 
 
 @dataclass(frozen=True)
-class _Series:
-    """A keyless FRED series and the workbook row it feeds.
+class _Route:
+    """One wired source for a country metric row.
 
-    ``transform`` is "level" (the observation itself) or "yoy_pct" (the change
-    against the observation one year earlier). ``max_age_days`` is how old the
-    latest observation may be before the row is flagged stale.
+    ``provider`` selects the adapter (fred, worldbank, ons, statcan, bcb,
+    akshare_cn) and ``code`` is that provider's own id. ``transform`` is
+    "level" (the observation itself) or "yoy_pct" (the change against the
+    observation one year earlier). ``max_age_days`` is how old the latest
+    observation may be before the row is flagged stale.
     """
 
-    series_id: str
     key: str
     section: str
     label: str
     unit: str
+    provider: str
+    code: str
+    source: str
     transform: str = "level"
     max_age_days: int = 120
     note: str | None = None
@@ -201,49 +197,89 @@ class _Series:
     worldbank_unit: str | None = None
 
 
-# FRED ids. TURGDPRQDSMEI is not on FRED (HTTP 404); NGDPRSAXDCTRQ is the FRED
-# id for Real GDP, Republic of Turkiye (verified 2026-11-08).
-_LIVE_SERIES: dict[str, tuple[_Series, ...]] = {
-    "US": (
-        _Series(
-            "GDPC1",
-            "gdp_level",
-            "growth",
-            "Real GDP",
-            "bn chained USD",
+_FRED_SOURCE = "FRED (St. Louis Fed, keyless CSV)"
+_WORLDBANK_SOURCE = "World Bank Indicators API"
+_ONS_SOURCE = "UK Office for National Statistics"
+_STATCAN_SOURCE = "Statistics Canada (WDS)"
+_BCB_SOURCE = "Banco Central do Brasil (SGS)"
+_CN_SOURCE = "China NBS reports via Eastmoney datacenter (AkShare China)"
+
+# Country source router. US rows come from FRED. GB, CA, BR and CN use their
+# national statistics office, central bank or China reports where a series is
+# wired. Every other metric of a curated country falls back to the World Bank
+# (_WORLDBANK_DEFAULTS). A country-metric pair with no route is reported as
+# "no source wired"; it is never estimated.
+COUNTRY_SOURCE_ROUTER: dict[str, dict[str, _Route]] = {
+    "US": {
+        "gdp_level": _Route(
+            "gdp_level", "growth", "Real GDP", "bn chained USD", "fred", "GDPC1", _FRED_SOURCE,
+            max_age_days=270, worldbank_unit="bn constant 2015 USD",
+        ),
+        "gdp_growth": _Route(
+            "gdp_growth", "growth", "Real GDP growth", "% y/y", "fred", "GDPC1", _FRED_SOURCE,
+            transform="yoy_pct", max_age_days=270,
+        ),
+        "inflation": _Route(
+            "inflation", "prices", "Inflation", "% y/y", "fred", "CPIAUCSL", _FRED_SOURCE,
+            transform="yoy_pct",
+        ),
+        "unemployment": _Route(
+            "unemployment", "labor", "Unemployment rate", "%", "fred", "UNRATE", _FRED_SOURCE,
+        ),
+        "ten_year_yield": _Route(
+            "ten_year_yield", "rates", "10Y government yield", "%", "fred", "DGS10", _FRED_SOURCE,
+            max_age_days=14,
+        ),
+    },
+    "GB": {
+        # ONS CPI annual rate (CDID D7BT, dataset MM23); ONS unemployment rate (CDID MGSX, dataset LMS).
+        "inflation": _Route("inflation", "prices", "Inflation", "% y/y", "ons", "D7BT/MM23", _ONS_SOURCE),
+        "unemployment": _Route("unemployment", "labor", "Unemployment rate", "%", "ons", "MGSX/LMS", _ONS_SOURCE),
+    },
+    "CA": {
+        # StatCan CPI all-items index (v41690973, monthly; y/y computed); LFS unemployment rate (v2062815).
+        "inflation": _Route(
+            "inflation", "prices", "Inflation", "% y/y", "statcan", "v41690973", _STATCAN_SOURCE,
+            transform="yoy_pct",
+        ),
+        "unemployment": _Route("unemployment", "labor", "Unemployment rate", "%", "statcan", "v2062815", _STATCAN_SOURCE),
+    },
+    "BR": {
+        # BCB SGS 13522: IPCA, accumulated over 12 months (%).
+        "inflation": _Route("inflation", "prices", "Inflation", "% y/y", "bcb", "13522", _BCB_SOURCE),
+    },
+    "CN": {
+        "inflation": _Route(
+            "inflation", "prices", "Inflation", "% y/y", "akshare_cn", "em_rpt_cn_cpi:NATIONAL_SAME", _CN_SOURCE,
+        ),
+        "gdp_growth": _Route(
+            "gdp_growth", "growth", "Real GDP growth", "% y/y", "akshare_cn", "em_rpt_cn_gdp:SUM_SAME", _CN_SOURCE,
             max_age_days=270,
-            worldbank_unit="bn constant 2015 USD",
         ),
-        _Series("GDPC1", "gdp_growth", "growth", "Real GDP growth", "% y/y", transform="yoy_pct", max_age_days=270),
-        _Series("CPIAUCSL", "inflation", "prices", "Inflation", "% y/y", transform="yoy_pct"),
-        _Series("UNRATE", "unemployment", "labor", "Unemployment rate", "%"),
-        _Series("DGS10", "ten_year_yield", "rates", "10Y government yield", "%", max_age_days=14),
-    ),
-    "EU": (
-        _Series(
-            "LRHUTTTTEZQ156S",
-            "unemployment",
-            "labor",
-            "Unemployment rate",
-            "%",
-            note="euro-area aggregate, not a single member state",
-        ),
-    ),
-    "GB": (
-        _Series("GBRCPIALLMINMEI", "inflation", "prices", "Inflation", "% y/y", transform="yoy_pct"),
-    ),
-    "TR": (
-        _Series("NGDPRSAXDCTRQ", "gdp_level", "growth", "Real GDP", "mn TRY (SA)", max_age_days=270),
-        _Series("NGDPRSAXDCTRQ", "gdp_growth", "growth", "Real GDP growth", "% y/y", transform="yoy_pct", max_age_days=270),
-    ),
+    },
 }
 
+# World Bank indicator used for every curated country where no explicit route exists.
+_WORLDBANK_DEFAULTS: dict[str, tuple[str, str]] = {
+    "inflation": ("FP.CPI.TOTL.ZG", "% y/y"),
+    "unemployment": ("SL.UEM.TOTL.ZS", "%"),
+    "gdp_growth": ("NY.GDP.MKTP.KD.ZG", "% y/y"),
+    "debt_to_gdp": ("GC.DOD.TOTL.GD.ZS", "% GDP"),
+    "fiscal_balance": ("GC.BAL.CASH.GD.ZS", "% GDP"),
+}
+_WORLDBANK_MAX_AGE_DAYS = 900  # annual series: a year-old observation is still the latest
+# World Bank aggregate used for the euro area.
+_WORLDBANK_COUNTRY_ALIAS = {"EU": "EMU"}
+
 _METHODOLOGY = (
-    "COUN combines the latest policy-rate row from BTMM with keyless FRED series normalized "
-    "via ECST. Every metric is a live observation or an explicit unavailable row with its "
-    "reason; no hard-coded or reference macro value is served. Inflation and real GDP growth "
-    "are year-over-year changes computed from the level series. An observation older than its "
-    "series limit is flagged stale, keeps its as-of date and does not count as live."
+    "COUN combines the latest policy-rate row from BTMM with a per-country source router: "
+    "FRED for US; ONS for GB; Statistics Canada for CA; BCB SGS for BR; China NBS reports "
+    "(AkShare China, via the Eastmoney datacenter) for CN; World Bank indicators for every other "
+    "metric of a curated country. Every row names its source and as-of date. A country-metric "
+    "pair with no wired source reads 'no source wired' and is never estimated. Inflation and "
+    "real GDP growth are year-over-year changes computed from level series where the provider "
+    "publishes an index. An observation older than its series limit is flagged stale, keeps its "
+    "as-of date and does not count as live."
 )
 
 _FIELD_DICTIONARY = {
@@ -282,13 +318,53 @@ async def _fetch_policy(deps: Any, country: str, timeout: Any) -> tuple[dict[str
     return None, None
 
 
-def _series_ids(country: str) -> list[str]:
-    ids: list[str] = []
-    for spec in _LIVE_SERIES.get(country, ()):
-        if spec.series_id not in ids:
-            ids.append(spec.series_id)
-    return ids
+def _route_for(country: str, key: str) -> _Route | None:
+    """The source for one metric of one country, or None when nothing is wired."""
+    explicit = COUNTRY_SOURCE_ROUTER.get(country, {}).get(key)
+    if explicit is not None:
+        return explicit
+    if country not in _KNOWN_PROFILE_COUNTRIES or key not in _WORLDBANK_DEFAULTS:
+        return None
+    indicator, unit = _WORLDBANK_DEFAULTS[key]
+    metric = next(m for m in _STANDARD_METRICS if m.key == key)
+    return _Route(
+        key,
+        metric.section,
+        metric.label,
+        unit,
+        "worldbank",
+        indicator,
+        _WORLDBANK_SOURCE,
+        max_age_days=_WORLDBANK_MAX_AGE_DAYS,
+        note="annual series",
+    )
 
+
+def _slots(country: str) -> list[tuple[str, str, str, str, _Route | None]]:
+    """Every metric row a curated country gets: (key, section, label, unit, route).
+
+    The policy rate is not routed here; it comes from the BTMM policy row.
+    """
+    slots: list[tuple[str, str, str, str, _Route | None]] = []
+    for metric in _STANDARD_METRICS:
+        if metric.key == "policy_rate":
+            continue
+        slots.append((metric.key, metric.section, metric.label, metric.unit, _route_for(country, metric.key)))
+    level = COUNTRY_SOURCE_ROUTER.get(country, {}).get("gdp_level")
+    if level is not None:
+        slots.append(("gdp_level", level.section, level.label, level.unit, level))
+    return slots
+
+
+def _routed_codes(country: str) -> list[str]:
+    """``provider:code`` for every wired source of a curated country (metadata)."""
+    if country not in _KNOWN_PROFILE_COUNTRIES:
+        return []
+    codes: list[str] = []
+    for *_, route in _slots(country):
+        if route is not None and f"{route.provider}:{route.code}" not in codes:
+            codes.append(f"{route.provider}:{route.code}")
+    return codes
 
 def _today() -> date:
     return datetime.now(timezone.utc).date()
@@ -376,6 +452,7 @@ def _unavailable_row(
     unit: str,
     reason: str,
     series_id: str | None = None,
+    source: str | None = None,
 ) -> dict[str, Any]:
     """Explicit no-data row: no value, no as-of, never a placeholder number."""
     return {
@@ -386,15 +463,10 @@ def _unavailable_row(
         "unit": unit,
         "as_of": None,
         "series_id": series_id,
+        "source": source,
         "source_mode": "provider_unavailable",
         "reason": reason,
     }
-
-
-def _unavailable_series_row(spec: _Series, reason: str) -> dict[str, Any]:
-    return _unavailable_row(
-        spec.key, spec.section, spec.label, spec.unit, reason, series_id=spec.series_id
-    )
 
 
 def _gap_reason_for(country: str, live: bool, provider_errors: list[str]) -> Callable[[str], str]:
@@ -406,7 +478,7 @@ def _gap_reason_for(country: str, live: bool, provider_errors: list[str]) -> Cal
         if key == "policy_rate":
             return btmm_error or f"BTMM returned no policy-rate row for {country}"
         label = next((m.label for m in _STANDARD_METRICS if m.key == key), key)
-        return f"no keyless live provider is wired for {label} in {country}"
+        return f"no source wired for {label} in {country}"
 
     return reason_for
 
@@ -426,15 +498,95 @@ def _gap_rows(
     ]
 
 
-def _series_row(
-    spec: _Series,
-    payload: Any,
-    today: date,
-) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+async def _route_rows(
+    deps: Any,
+    country: str,
+    timeout: Any,
+    provider_errors: list[str],
+    indicator_warnings: list[str],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Serve every metric slot of a curated country through the source router.
+
+    Each slot gets exactly one row: a live observation (with its source and
+    as-of date), a stale observation (flagged), an explicit provider outage or
+    "no source wired". One fetch serves every slot that shares a provider id.
+    """
+    today = _today()
+    rows: list[dict[str, Any]] = []
+    history: list[dict[str, Any]] = []
+    fetched: dict[tuple[str, str], tuple[list[dict[str, Any]], str | None, str | None]] = {}
+    for key, section, label, unit, route in _slots(country):
+        if route is None:
+            rows.append(_unavailable_row(key, section, label, unit, f"no source wired for {label} in {country}"))
+            continue
+        cache_key = (route.provider, route.code)
+        if cache_key not in fetched:
+            observations, source_mode, error = await _fetch_route(deps, country, route, timeout)
+            if error is not None:
+                provider_errors.append(f"{route.provider}.{route.code}: {error}")
+            fetched[cache_key] = (observations, source_mode, error)
+        observations, source_mode, error = fetched[cache_key]
+        if error is not None:
+            rows.append(
+                _unavailable_row(key, section, label, unit, error, series_id=route.code, source=route.source)
+            )
+            indicator_warnings.append(f"{route.code}: {error}")
+            continue
+        row, points = _route_row(route, observations, source_mode or route.provider, today)
+        rows.append(row)
+        if route.transform == "level":
+            history.extend(points)
+        if row["value"] is None or row.get("stale"):
+            indicator_warnings.append(f"{route.code}: {row['reason']}")
+    return rows, history
+
+
+async def _fetch_route(
+    deps: Any, country: str, route: _Route, timeout: Any
+) -> tuple[list[dict[str, Any]], str | None, str | None]:
+    """Return ``(observations, source_mode, error)``; exactly one of the last two is set."""
+    try:
+        if route.provider == "fred":
+            observations, mode = await _fetch_fred(deps, route.code, timeout)
+        elif route.provider == "worldbank":
+            iso = _WORLDBANK_COUNTRY_ALIAS.get(country, country)
+            observations, mode = await _fetch_worldbank(iso, route.code), "worldbank"
+        elif route.provider == "ons":
+            observations, mode = await _fetch_ons(route.code), "ons"
+        elif route.provider == "statcan":
+            observations, mode = await _fetch_statcan(route.code), "statcan"
+        elif route.provider == "bcb":
+            observations, mode = await _fetch_bcb(route.code), "bcb"
+        elif route.provider == "akshare_cn":
+            observations, mode = await _fetch_akshare_cn(route.code), "akshare_cn"
+        else:
+            return [], None, f"no adapter for provider {route.provider!r}"
+    except ProviderError as exc:
+        return [], None, f"{exc.state}: {exc.message}"
+    except Exception as exc:  # a provider failure is a named state, never a value
+        return [], None, str(exc) or type(exc).__name__
+    # A missing value is a gap: it is dropped here, never read as zero.
+    observations = sorted(
+        (
+            obs
+            for obs in observations
+            if isinstance(obs, dict) and obs.get("date") and obs.get("value") is not None
+        ),
+        key=lambda obs: str(obs["date"]),
+    )
+    if not observations:
+        return [], None, "no live observations returned"
+    return observations, mode, None
+
+
+async def _fetch_fred(deps: Any, series_id: str, timeout: Any) -> tuple[list[dict[str, Any]], str]:
+    """US FRED series through ECST (its World Bank fallback keeps its own mode)."""
+    result = await ECSTFunction(deps).execute(series_id=series_id, timeout=timeout)
+    payload = result.data
     rows = payload.get("rows") if isinstance(payload, dict) else payload
     if not isinstance(rows, list):
         rows = []
-    live_rows = sorted(
+    live = sorted(
         (
             row
             for row in rows
@@ -445,73 +597,132 @@ def _series_row(
         ),
         key=lambda row: str(row["date"]),
     )
-    if not live_rows:
-        reason = payload.get("reason") if isinstance(payload, dict) else None
-        if not isinstance(reason, str) or not reason.strip():
-            reason = "no live observations returned"
-        return _unavailable_series_row(spec, reason), []
+    observations = [{"date": str(row["date"])[:10], "value": float(row["value"])} for row in live]
+    mode = str(live[-1].get("source_mode")) if live else "fred"
+    return observations, mode
 
-    latest = live_rows[-1]
+
+async def _fetch_worldbank(iso: str, indicator: str) -> list[dict[str, Any]]:
+    result = await worldbank.fetch_indicator(iso, indicator, start_year=None, end_year=None)
+    return list(result.series["observations"])
+
+
+async def _fetch_ons(series_id: str) -> list[dict[str, Any]]:
+    result = await national.fetch_ons(series_id)
+    return list(result.series["observations"])
+
+
+async def _fetch_statcan(vector: str) -> list[dict[str, Any]]:
+    result = await national.fetch_statcan(vector, latest_n=240)
+    return list(result.series["observations"])
+
+
+async def _fetch_bcb(code: str) -> list[dict[str, Any]]:
+    result = await national.fetch_bcb(code, start=None)
+    return list(result.series["observations"])
+
+
+async def _fetch_akshare_cn(route_code: str) -> list[dict[str, Any]]:
+    """AkShare-style China report rows: ``<endpoint id>:<report field>``."""
+    endpoint_id, _, field_name = route_code.partition(":")
+    endpoint = _cn_endpoints.ENDPOINTS_BY_ID.get(endpoint_id)
+    if endpoint is None or not field_name:
+        raise ProviderError("input_error", f"China report {route_code!r} is not in the endpoint catalogue")
+    result = await _cn_endpoints.run_endpoint(endpoint, {"count": 60})
+    if result.get("status") != "ok":
+        raise ProviderError("provider_unavailable", str(result.get("reason") or result.get("status")))
+    observations: list[dict[str, Any]] = []
+    for raw in result.get("rows") or []:
+        if not isinstance(raw, dict) or not raw.get("REPORT_DATE"):
+            continue
+        value = raw.get(field_name)
+        try:
+            number = float(value) if value is not None else None
+        except (TypeError, ValueError):
+            number = None
+        if number is not None:
+            observations.append({"date": str(raw["REPORT_DATE"])[:10], "value": number})
+    observations.sort(key=lambda row: row["date"])
+    return observations
+
+
+def _route_row(
+    route: _Route,
+    observations: list[dict[str, Any]],
+    source_mode: str,
+    today: date,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Turn sorted observations into one metric row (and history points for level series)."""
+    latest = observations[-1]
     as_of = str(latest["date"])[:10]
     try:
         as_of_date = date.fromisoformat(as_of)
     except ValueError:
-        return _unavailable_series_row(spec, f"unreadable observation date {as_of!r}"), []
+        return (
+            _unavailable_row(
+                route.key, route.section, route.label, route.unit,
+                f"unreadable observation date {as_of!r}", series_id=route.code, source=route.source,
+            ),
+            [],
+        )
 
-    if spec.transform == "yoy_pct":
-        prior = _observation_on(live_rows, _shift_years(as_of_date, -1))
+    if route.transform == "yoy_pct":
+        prior = _observation_on(observations, _shift_years(as_of_date, -1))
         if prior is None or float(prior["value"]) == 0:
             return (
-                _unavailable_series_row(
-                    spec,
+                _unavailable_row(
+                    route.key, route.section, route.label, route.unit,
                     f"no live observation one year before {as_of} to compute a y/y change",
+                    series_id=route.code, source=route.source,
                 ),
                 [],
             )
         value: Any = round((float(latest["value"]) / float(prior["value"]) - 1.0) * 100.0, 3)
         points: list[dict[str, Any]] = []
     else:
-        value = latest.get("value")
+        value = float(latest["value"])
         points = [
             {
-                "date": row.get("date"),
-                "key": spec.key,
-                "metric": spec.label,
-                "value": row.get("value"),
-                "unit": _unit_for(spec, row.get("source_mode")),
-                "series_id": spec.series_id,
-                "source_mode": row.get("source_mode"),
+                "date": obs["date"],
+                "key": route.key,
+                "metric": route.label,
+                "value": obs["value"],
+                "unit": _unit_for(route, source_mode),
+                "series_id": route.code,
+                "source": route.source,
+                "source_mode": source_mode,
             }
-            for row in live_rows
+            for obs in observations
         ]
 
     age_days = (today - as_of_date).days
     row: dict[str, Any] = {
-        "key": spec.key,
-        "section": spec.section,
-        "metric": spec.label,
+        "key": route.key,
+        "section": route.section,
+        "metric": route.label,
         "value": value,
-        "unit": _unit_for(spec, latest.get("source_mode")),
+        "unit": _unit_for(route, source_mode),
         "as_of": as_of,
-        "series_id": spec.series_id,
-        "source_mode": latest.get("source_mode"),
+        "series_id": route.code,
+        "source": route.source,
+        "source_mode": source_mode,
     }
-    if spec.note:
-        row["note"] = spec.note
-    if age_days > spec.max_age_days:
+    if route.note:
+        row["note"] = route.note
+    if age_days > route.max_age_days:
         row["stale"] = True
         row["reason"] = (
             f"latest observation {as_of} is {age_days} days old; the limit for this series is "
-            f"{spec.max_age_days} days. Shown with its as-of date; not treated as live."
+            f"{route.max_age_days} days. Shown with its as-of date; not treated as live."
         )
     return row, points
 
 
-def _unit_for(spec: _Series, source_mode: Any) -> str:
+def _unit_for(route: _Route, source_mode: Any) -> str:
     """The unit of the provider that actually served the row."""
-    if source_mode == "worldbank" and spec.worldbank_unit:
-        return spec.worldbank_unit
-    return spec.unit
+    if source_mode == "worldbank" and route.worldbank_unit:
+        return route.worldbank_unit
+    return route.unit
 
 
 def _observation_on(rows: list[dict[str, Any]], target: date) -> dict[str, Any] | None:
@@ -556,6 +767,7 @@ def _country_rows(
             "unit": "%",
             "as_of": policy_row.get("as_of"),
             "country": country,
+            "source": policy_row.get("source") or "BTMM (BIS central-bank policy rates)",
             "source_mode": policy_row.get("source") or "BTMM",
         })
     candidates.extend(profile.get("rows") or [])

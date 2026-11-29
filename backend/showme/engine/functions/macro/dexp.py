@@ -54,6 +54,14 @@ def window_start(date_range: Any, today: _dt.date) -> str | None:
         return today.replace(year=today.year - years, day=28).isoformat()
 
 
+def _bypass(params: dict[str, Any]) -> bool:
+    """``bypass_cache`` asks for a fresh provider call instead of the disk cache."""
+    raw = params.get("bypass_cache")
+    if isinstance(raw, bool):
+        return raw
+    return str(raw or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _limit(value: Any) -> int:
     try:
         number = int(value)
@@ -174,6 +182,7 @@ class DEXPFunction(BaseFunction):
             rows, source, notes = await explorer.search(
                 provider, query, limit=limit,
                 dbn_provider=str(params.get("dbn_provider") or "").strip() or None,
+                bypass_cache=_bypass(params),
             )
         except ProviderError as exc:
             return self._error("search", instrument, exc, provider=provider)
@@ -193,13 +202,15 @@ class DEXPFunction(BaseFunction):
         limit = _limit(params.get("limit", _SERIES_BROWSE_LIMIT))
         try:
             if not provider_code:
-                rows = await dbnomics.list_providers()
+                rows = await dbnomics.list_providers(bypass_cache=_bypass(params))
                 level = "providers"
             elif not dataset_code:
-                rows = await dbnomics.list_datasets(provider_code)
+                rows = await dbnomics.list_datasets(provider_code, bypass_cache=_bypass(params))
                 level = "datasets"
             else:
-                rows = await dbnomics.list_series(provider_code, dataset_code, limit=limit)
+                rows = await dbnomics.list_series(
+                    provider_code, dataset_code, limit=limit, bypass_cache=_bypass(params),
+                )
                 level = "series"
         except ProviderError as exc:
             return self._error("datasets", instrument, exc, provider="dbnomics")
@@ -256,7 +267,10 @@ class DEXPFunction(BaseFunction):
                                series_id=series_id,
                                next_action="Use a date range such as 1Y, 5Y, 10Y, 20Y or MAX.")
         try:
-            result: FetchResult = await explorer.fetch(provider, series_id, start=start, options=options, today=today)
+            result: FetchResult = await explorer.fetch(
+                provider, series_id, start=start, options=options, today=today,
+                bypass_cache=_bypass(params),
+            )
         except ProviderError as exc:
             return self._error("fetch", instrument, exc, provider=provider, series_id=series_id)
         return self._fetch_result(

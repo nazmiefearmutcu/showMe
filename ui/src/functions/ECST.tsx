@@ -38,6 +38,12 @@ import {
   type EcstStats,
   type ObsPoint,
 } from "./ECST-model";
+import {
+  activeOverlayIds,
+  isOverlayFull,
+  overlayCandidates,
+  toggleOverlayId,
+} from "./series-overlays";
 
 const SERIES = [
   { value: "CPIAUCSL", label: "CPI" },
@@ -212,19 +218,16 @@ export function ECSTPane({ code }: FunctionPaneProps) {
   );
 
   // Overlays exclude the main series and the compare series: each id is plotted once.
-  const overlayCandidates = SERIES.filter(
-    (s) => s.value !== seriesId && s.value !== compareSel,
+  const overlayOptions = overlayCandidates(SERIES, [seriesId, compareSel]);
+  const activeOverlays = activeOverlayIds(
+    overlays,
+    overlayOptions.map((c) => c.value),
+    MAX_OVERLAYS,
   );
-  const activeOverlays = overlays
-    .filter((id) => overlayCandidates.some((c) => c.value === id))
-    .slice(0, MAX_OVERLAYS);
   const overlayKey = activeOverlays.join(",");
 
   const toggleOverlay = (id: string) =>
-    setOverlays((prev) => {
-      if (prev.includes(id)) return prev.filter((x) => x !== id);
-      return prev.length >= MAX_OVERLAYS ? prev : [...prev, id];
-    });
+    setOverlays((prev) => toggleOverlayId(prev, id, MAX_OVERLAYS));
 
   const params = useMemo(
     () => ({
@@ -502,7 +505,7 @@ export function ECSTPane({ code }: FunctionPaneProps) {
                 title="Compare with another series"
               />
               <OverlayPicker
-                candidates={overlayCandidates}
+                candidates={overlayOptions}
                 active={activeOverlays}
                 onToggle={toggleOverlay}
               />
@@ -661,7 +664,7 @@ function OverlayPicker({
   active: readonly string[];
   onToggle: (id: string) => void;
 }) {
-  const full = active.length >= MAX_OVERLAYS;
+  const full = isOverlayFull(active, MAX_OVERLAYS);
   return (
     <div role="group" aria-label="Overlay series" className="fn-segmented" title="Overlay up to four more series">
       <span style={overlayLabelStyle}>OVERLAY</span>

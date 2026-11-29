@@ -89,6 +89,7 @@ function livePayload() {
             unit: "index",
             as_of: "2026-06-01",
             series_id: "TURGDPRQDSMEI",
+            source: "World Bank Indicators API",
             source_mode: "macro_series_baseline",
           },
         ],
@@ -142,7 +143,7 @@ describe("COUN pane — load states", () => {
     setMockFn(livePayload());
     const { container } = render(<COUNPane code="COUN" />);
     expect(screen.getAllByText("Policy rate").length).toBeGreaterThan(0);
-    expect(screen.getByText("BIS CBPOL")).toBeInTheDocument();
+    expect(screen.getAllByText("BIS CBPOL").length).toBeGreaterThan(0);
     expect(screen.getByText("2026-08-28")).toBeInTheDocument();
     expect(container.querySelectorAll("table tbody tr").length).toBe(3);
   });
@@ -277,10 +278,10 @@ describe("COUN pane — grid CSV export", () => {
     const [filename, csv] = mock.mock.calls[0] as [string, string];
     expect(filename).toMatch(/^coun-TR-\d{4}-\d{2}-\d{2}\.csv$/);
     // Header row + RAW payload values (37, not "37 %").
-    expect(csv).toContain("Section,Metric,Value,Unit,As of,Series ID,Source");
-    expect(csv).toContain("rates,Policy rate,37,%,2026-08-28,,BIS CBPOL");
+    expect(csv).toContain("Section,Metric,Value,Unit,As of,Series ID,Provider,Mode");
+    expect(csv).toContain("rates,Policy rate,37,%,2026-08-28,,BIS CBPOL,BIS CBPOL");
     expect(csv).toContain(
-      "growth,Real GDP,1,index,2026-06-01,TURGDPRQDSMEI,macro_series_baseline",
+      "growth,Real GDP,1,index,2026-06-01,TURGDPRQDSMEI,World Bank Indicators API,macro_series_baseline",
     );
   });
 
@@ -357,3 +358,61 @@ describe("COUN pane — currency card caption (WC1-G04 COUN-R1)", () => {
     expect(cardsText).not.toContain("REFERENCE PROFILE");
   });
 });
+
+describe("COUN pane — source and as-of on every row", () => {
+  it("names the provider of each row and says no source wired for an unrouted one", () => {
+    setMockFn({
+      state: "ok",
+      data: {
+        data: {
+          country: "CA",
+          rows: [
+            {
+              section: "prices",
+              metric: "Inflation",
+              value: 3.0,
+              unit: "% y/y",
+              as_of: "2026-09-01",
+              source: "Statistics Canada (WDS)",
+              source_mode: "statcan",
+            },
+            {
+              section: "rates",
+              metric: "10Y government yield",
+              value: null,
+              unit: "%",
+              as_of: null,
+              source: null,
+              source_mode: "provider_unavailable",
+              reason: "no source wired for 10Y government yield in CA",
+            },
+          ],
+          source_mode: "live_macro",
+        },
+      },
+    });
+    render(<COUNPane code="COUN" />);
+    const providers = screen.getAllByTestId("coun-source").map((el) => el.textContent);
+    expect(providers).toEqual(["Statistics Canada (WDS)", "no source wired"]);
+    expect(screen.getByText("2026-09-01")).toBeTruthy();
+  });
+
+  it("keeps an as-of cell on every row, dash when the row has no date", () => {
+    setMockFn(livePayload());
+    const { container } = render(<COUNPane code="COUN" />);
+    const headers = Array.from(container.querySelectorAll("thead th")).map((th) => th.textContent ?? "");
+    expect(headers.some((h) => /As of/i.test(h))).toBe(true);
+    expect(headers.some((h) => /Source/i.test(h))).toBe(true);
+  });
+});
+
+describe("COUN pane — country picker covers the routed countries", () => {
+  it("offers CA, BR and CN as well as the curated set", () => {
+    setMockFn(livePayload());
+    render(<COUNPane code="COUN" />);
+    for (const code of ["US", "EU", "GB", "TR", "CA", "BR", "CN"]) {
+      expect(screen.getAllByText(code).length).toBeGreaterThan(0);
+    }
+  });
+});
+

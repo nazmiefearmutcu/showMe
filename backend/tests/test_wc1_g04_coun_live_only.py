@@ -52,11 +52,26 @@ class _Fred:
         raise RuntimeError("info unavailable (test)")
 
 
-def _patch(monkeypatch, fred: _Fred) -> None:
+def _patch(monkeypatch, fred: _Fred, worldbank: dict | None = None) -> None:
+    from showme.engine.data_sources.macro.explorer.common import ProviderError
+
+    wb_live = worldbank or {}
+
+    async def _wb(iso, indicator):
+        if indicator not in wb_live:
+            raise ProviderError("provider_unavailable", "World Bank offline (test)")
+        return [{"date": f"{year}-01-01", "value": value} for year, value in wb_live[indicator]]
+
+    async def _offline(*args, **kwargs):
+        raise ProviderError("provider_unavailable", "national source offline (test)")
+
     monkeypatch.setattr(coun_mod, "BTMMFunction", _BtmmDown)
     monkeypatch.setattr(
         ecst_mod, "fred_with_keyless_fallback", lambda deps_fred, client=None: fred
     )
+    monkeypatch.setattr(coun_mod, "_fetch_worldbank", _wb)
+    for name in ("_fetch_ons", "_fetch_statcan", "_fetch_bcb", "_fetch_akshare_cn"):
+        monkeypatch.setattr(coun_mod, name, _offline)
     # Pin "today" so the staleness limits are deterministic.
     monkeypatch.setattr(coun_mod, "_today", lambda: date(2026, 11, 8))
 
@@ -119,18 +134,21 @@ def test_us_inflation_is_year_over_year_from_cpi_not_an_index_level(monkeypatch)
     assert all(row["value"] != 336.298 for row in result.data["rows"]), "CPI index must not be a row value"
 
 
-def test_stale_fred_observation_is_flagged_not_presented_as_live(monkeypatch):
-    """COUN#4: EU unemployment last observed 2022-10-01 is flagged stale and does not make the workbook live."""
+def test_stale_world_bank_observation_is_flagged_not_presented_as_live(monkeypatch):
+    """COUN#4: EU unemployment (World Bank, EMU) last observed 2022 is flagged stale and does not make the workbook live."""
     _patch(
         monkeypatch,
-        _Fred(live={"LRHUTTTTEZQ156S": [("2022-09-01", 6.6), ("2022-10-01", 6.666667)]}),
+        _Fred(),
+        worldbank={"SL.UEM.TOTL.ZS": [("2021", 7.1), ("2022", 6.6)]},
     )
 
     result = _run(COUNFunction(FunctionDeps()).execute(country="EU", live=True))
 
     unemployment = _rows_named(result, "Unemployment rate")
     assert len(unemployment) == 1, unemployment
-    assert unemployment[0]["as_of"] == "2022-10-01"
+    assert unemployment[0]["as_of"] == "2022-01-01"
+    assert unemployment[0]["source_mode"] == "worldbank"
+    assert unemployment[0]["source"] == "World Bank Indicators API"
     assert unemployment[0].get("stale") is True, f"stale observation not flagged: {unemployment[0]}"
     assert result.data["source_mode"] != "live_macro"
 

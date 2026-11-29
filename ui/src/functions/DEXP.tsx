@@ -14,7 +14,7 @@
  * action from the backend. Saved sets and the last selection live in this
  * browser only.
  */
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   Empty,
   Pane,
@@ -40,7 +40,7 @@ import {
   RANGE_OPTIONS,
   SEARCHABLE_PROVIDERS,
   addSeries,
-  assignAxes,
+  planAxes,
   changeRows,
   formatCardValue,
   formatPercentPoints,
@@ -59,6 +59,7 @@ import {
   type DexpSeriesRef,
   type SavedSet,
 } from "./DEXP-math";
+import { chooseNormalize } from "./series-overlays";
 import "./DEXP.css";
 
 const SELECTION_KEY = "showme.dexp-selection";
@@ -310,6 +311,9 @@ export function DEXP({ code }: FunctionPaneProps) {
   const [notice, setNotice] = useState<string | null>(null);
 
   const [query, setQuery] = useState("");
+  // "/" focuses the series search: the request counter re-runs the focus effect after the tab switches.
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const [searchFocusRequest, setSearchFocusRequest] = useState(0);
   const [seriesIdText, setSeriesIdText] = useState("");
   const [dbnProvider, setDbnProvider] = useState("");
   const [dbnDataset, setDbnDataset] = useState("");
@@ -326,6 +330,28 @@ export function DEXP({ code }: FunctionPaneProps) {
   const onResult = useCallback((key: string, load: SlotLoad) => {
     setLoads((prev) => (sameLoad(prev[key], load) ? prev : { ...prev, [key]: load }));
   }, []);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))
+      ) {
+        return;
+      }
+      event.preventDefault();
+      setTab("search");
+      setSearchFocusRequest((n) => n + 1);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [setTab]);
+  useEffect(() => {
+    if (searchFocusRequest === 0 || tab !== "search") return;
+    searchInputRef.current?.focus();
+  }, [searchFocusRequest, tab]);
 
   const debouncedQuery = useDebounced(query.trim(), 350);
   const providersQ = useFunction<ProvidersPayload>({ code, params: { mode: "providers" } });
@@ -361,19 +387,26 @@ export function DEXP({ code }: FunctionPaneProps) {
   const loadOf = (key: string): SlotLoad => loads[key] ?? LOADING;
 
   const okRefs = slots.filter((s) => loadOf(s.key).status === "ok");
-  const axisOf = assignAxes(
+  const axisPlan = planAxes(
     okRefs.map((s) => ({
       key: s.key,
       unit: loadOf(s.key).payload?.series?.unit ?? s.unit,
     })),
     dual === "on",
   );
-  const chartSeries: TsSeries[] = okRefs.map((s) => ({
-    id: s.key,
-    label: s.label,
-    points: toTsPoints(loadOf(s.key).payload?.series?.observations),
-    axis: axisOf[s.key] ?? "left",
-  }));
+  const axisOf = axisPlan.axes;
+  const chartSeries: TsSeries[] = okRefs.map((s) => {
+    // The unit rides in the legend label so a scaled value is never read unitless.
+    const unit = loadOf(s.key).payload?.series?.unit ?? s.unit;
+    return {
+      id: s.key,
+      label: unit ? `${s.label} (${unit})` : s.label,
+      points: toTsPoints(loadOf(s.key).payload?.series?.observations),
+      axis: axisOf[s.key] ?? "left",
+    };
+  });
+  // Same index-100 rule as ECST: two or more series on the right axis rebase to 100.
+  const normalize = chooseNormalize(chartSeries);
 
   const focusLoad = focusKey ? loadOf(focusKey) : LOADING;
   const focusRef = slots.find((s) => s.key === focusKey) ?? null;
@@ -582,10 +615,11 @@ export function DEXP({ code }: FunctionPaneProps) {
                 <label className="dexp-field">
                   <span className="dexp-field__label">Search</span>
                   <input
+                    ref={searchInputRef}
                     type="search"
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
-                    placeholder="unemployment, Selic, inflation"
+                    placeholder="unemployment, Selic, inflation (press /)"
                     aria-label="Search series"
                   />
                 </label>
@@ -1058,6 +1092,7 @@ export function DEXP({ code }: FunctionPaneProps) {
                 height={320}
                 allowTypeSwitch
                 hidePresets
+                normalize={normalize}
                 source={sourceNames.join(" · ") || null}
                 asOf={asOf}
                 exportName={fileSlug("dexp", focusRef?.seriesId ?? "series", range)}
@@ -1066,6 +1101,14 @@ export function DEXP({ code }: FunctionPaneProps) {
                 note="Gaps are shown as breaks, never as zero. Source and as-of are in the footer."
               />
             </div>
+
+            {axisPlan.sharedUnits.length > 0 ? (
+              <p className="dexp-hint" role="note">
+                {`${axisPlan.sharedUnits.join(", ")} ${
+                  axisPlan.sharedUnits.length > 1 ? "series share" : "series shares"
+                } the right axis with ${axisPlan.rightUnit ?? "another unit"}; compare them on the index-100 base.`}
+              </p>
+            ) : null}
 
             <div className="dexp-table-wrap">
               <h3 className="dexp-table-title">

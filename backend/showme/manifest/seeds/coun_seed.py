@@ -55,7 +55,7 @@ def coun() -> FunctionManifest:
                 control=ControlKind.SELECT,
                 required=True,
                 description="ISO 3166-1 alpha-2 country code. Unknown codes get no reference values and an explicit needs_input state.",
-                options=["US", "EU", "GB", "TR", "JP", "CN", "BR", "IN"],
+                options=["US", "EU", "GB", "TR", "CA", "BR", "CN", "JP", "IN"],
             ),
             InputSpec(
                 name="metrics",
@@ -130,14 +130,17 @@ def coun() -> FunctionManifest:
         ),
         methodology=(
             "COUN composes the workbook from live providers only. (1) BTMM's policy row is fetched "
-            "for the country's central bank. (2) FRED series mapped per country (US: GDPC1, CPIAUCSL, "
-            "UNRATE, DGS10; EU: LRHUTTTTEZQ156S, the euro-area aggregate; GB: GBRCPIALLMINMEI; "
-            "TR: NGDPRSAXDCTRQ) are normalized via ECST. Inflation and real GDP growth are computed "
-            "as year-over-year changes from the level series. (3) A metric with no live series, or a "
-            "provider that failed, is an explicit row with value null, source_mode provider_unavailable "
-            "and a reason. An observation older than its series limit is flagged stale, keeps its "
-            "as-of date and is not counted as live. Unknown countries get no reference values, only an "
-            "explicit needs_input state with a reason."
+            "for the country's central bank. (2) A per-country source router serves every other row: "
+            "FRED for US (GDPC1, CPIAUCSL, UNRATE, DGS10); ONS for GB (CPI D7BT, unemployment MGSX); "
+            "Statistics Canada for CA (CPI v41690973, unemployment v2062815); BCB SGS for BR (IPCA 12m "
+            "13522); China NBS reports via AkShare for CN (CPI and GDP); World Bank indicators for every "
+            "other metric of a curated country. Inflation and real GDP growth are computed as year-over-year "
+            "changes where the provider publishes an index. (3) A metric with no wired source reads "
+            "'no source wired'; a provider that failed is an explicit row with value null, "
+            "source_mode provider_unavailable and a reason. Every row names its source and as-of date. An "
+            "observation older than its series limit is flagged stale, keeps its as-of date and is not "
+            "counted as live. Unknown countries get no reference values, only an explicit needs_input state "
+            "with a reason."
         ),
         field_dict={
             "country": FieldDef(description="Country code echoed back.", source="input"),

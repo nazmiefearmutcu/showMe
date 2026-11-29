@@ -136,12 +136,15 @@ async def cached(
     fetch: Callable[[], Awaitable[Any]],
     *,
     usable: Callable[[Any], bool] | None = None,
+    bypass: bool = False,
 ) -> tuple[Any, bool]:
     """Return ``(payload, from_cache)``. Only payloads accepted by ``usable`` are stored.
 
-    ``key`` must never contain credentials: it is hashed into the file name.
+    ``bypass=True`` skips the cache read (a forced re-fetch) but still stores a
+    usable answer, so the next normal call is fresh. ``key`` must never contain
+    credentials: it is hashed into the file name.
     """
-    hit = cache_load(namespace, key, ttl_s)
+    hit = None if bypass else cache_load(namespace, key, ttl_s)
     if hit is not None:
         return hit, True
     payload = await fetch()
