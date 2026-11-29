@@ -75,7 +75,40 @@ def _normalise_countries(raw: Any) -> tuple[list[str], list[str]]:
     return selected, warnings
 
 
+# The whole call must answer inside the server's 14 s function limit. FRED's
+# keyless CSV endpoint is slow on a cold cache, so the answer uses what arrived
+# within this budget; late fetches keep running and fill the 15-minute FRED
+# cache for the next refresh instead of being thrown away.
+SOURCE_BUDGET_S = 11.0
+
+
+class _Late(Exception):
+    """A source that had not answered when the budget ran out."""
+
+
+def _swallow(task: "asyncio.Future[Any]") -> None:
+    if not task.cancelled():
+        task.exception()  # retrieve, so a late failure is not logged as unhandled
+
+
+async def _gather_within(coros: list[Any], budget: float) -> list[Any]:
+    tasks = [asyncio.ensure_future(c) for c in coros]
+    done, pending = await asyncio.wait(tasks, timeout=budget)
+    for task in pending:
+        task.add_done_callback(_swallow)
+    out: list[Any] = []
+    for task in tasks:
+        if task in done:
+            exc = task.exception()
+            out.append(exc if exc is not None else task.result())
+        else:
+            out.append(_Late(f"no answer within {budget:.0f} s (still loading; shown on the next refresh)"))
+    return out
+
+
 def _unpack(result: Any) -> tuple[Any, str | None]:
+    if isinstance(result, _Late):
+        return None, str(result)
     if isinstance(result, BaseException):
         return None, f"{type(result).__name__}"
     return result
@@ -140,7 +173,7 @@ class SOVRFunction(BaseFunction):
         tasks: list[Any] = [sov.fetch_fred_series(sov.country_by_iso3(c)[3], lookback_days) for c in wanted]
         tasks.append(sov.fetch_ecb_aaa_10y(history_months))
         tasks.append(sov.fetch_ratings_page())
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+        results = await _gather_within(tasks, SOURCE_BUDGET_S)
 
         series: dict[str, tuple[list[tuple[str, float]] | None, str | None]] = {}
         for index, iso3 in enumerate(wanted):

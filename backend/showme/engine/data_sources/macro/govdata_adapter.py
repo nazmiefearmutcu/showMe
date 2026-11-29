@@ -50,6 +50,9 @@ CKAN_PORTALS: dict[str, dict[str, str]] = {
         "api": "https://catalog.data.gov/api/3/action",
         "dataset_url": "https://catalog.data.gov/dataset/{name}",
         "host": "catalog.data.gov",
+        # data.gov retired its CKAN action API (every action answers 404); the
+        # new catalog serves search and publishers as plain JSON instead.
+        "flavor": "datagov_catalog",
     },
     "data_gov_uk": {
         "label": "data.gov.uk (United Kingdom)",
@@ -228,6 +231,93 @@ async def ckan_action(
 async def ckan_search(api: str, query: str, rows: int) -> tuple[dict[str, Any] | None, str | None, bool]:
     params: dict[str, Any] = {"q": query or "*:*", "rows": rows, "sort": "metadata_modified desc"}
     return await ckan_action(api, "package_search", params)
+
+
+# ── data.gov catalog (replaced CKAN in 2026) ────────────────────────────
+
+DATAGOV_SEARCH_URL = "https://catalog.data.gov/search"
+DATAGOV_ORGS_URL = "https://catalog.data.gov/api/organizations"
+
+
+def _datagov_package(rec: dict[str, Any]) -> dict[str, Any]:
+    """One catalog record shaped like a CKAN package (fields the GOV pane reads)."""
+    dcat = rec.get("dcat") if isinstance(rec.get("dcat"), dict) else {}
+    org = rec.get("organization") if isinstance(rec.get("organization"), dict) else {}
+    resources = []
+    for dist in dcat.get("distribution") or []:
+        if not isinstance(dist, dict):
+            continue
+        media = str(dist.get("mediaType") or "")
+        fmt = dist.get("format") or (media.rsplit("/", 1)[-1] if media else None)
+        resources.append({
+            "id": None,
+            "name": dist.get("title") or dist.get("description"),
+            "format": fmt,
+            "size": None,
+            "url": dist.get("downloadURL") or dist.get("accessURL"),
+            "last_modified": None,
+        })
+    return {
+        "id": rec.get("identifier"),
+        "name": rec.get("slug") or rec.get("identifier"),
+        "title": rec.get("title") or dcat.get("title"),
+        "organization": {"title": org.get("name") or rec.get("publisher"), "name": org.get("slug")},
+        "metadata_modified": dcat.get("modified") or rec.get("last_harvested_date"),
+        "tags": [{"name": k} for k in (rec.get("keyword") or dcat.get("keyword") or []) if isinstance(k, str)],
+        "notes": rec.get("description") or dcat.get("description"),
+        "resources": resources,
+    }
+
+
+async def datagov_search(query: str, rows: int) -> tuple[dict[str, Any] | None, str | None, bool]:
+    """Search the data.gov catalog; returns a CKAN-like {count, results} (count unknown: None)."""
+    params: dict[str, Any] = {"q": query or "", "per_page": rows}
+    if not query:
+        params["sort"] = "last_harvested_date"
+    key = {"api": DATAGOV_SEARCH_URL, "params": sorted((k, str(v)) for k, v in params.items())}
+    cached = cache_get(key, CKAN_TTL_S)
+    if cached is not None:
+        return cached, None, True
+    payload, error = await _get_json(DATAGOV_SEARCH_URL, params)
+    if error is not None:
+        return None, error, False
+    if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
+        return None, "catalog did not return a search answer", False
+    result = {
+        "count": None,
+        "results": [_datagov_package(r) for r in payload["results"] if isinstance(r, dict)],
+    }
+    cache_put(key, result)
+    return result, None, False
+
+
+async def datagov_organizations(limit: int) -> tuple[list[dict[str, Any]] | None, str | None, bool]:
+    """Publishers of the data.gov catalog, largest first, shaped like CKAN organization_list rows."""
+    key = {"api": DATAGOV_ORGS_URL}
+    cached = cache_get(key, STATIC_TTL_S)
+    if cached is None:
+        payload, error = await _get_json(DATAGOV_ORGS_URL)
+        if error is not None:
+            return None, error, False
+        orgs = payload.get("organizations") if isinstance(payload, dict) else None
+        if not isinstance(orgs, list):
+            return None, "catalog did not return a publisher list", False
+        cached_rows = [
+            {
+                "name": o.get("slug"),
+                "title": o.get("name"),
+                "package_count": o.get("dataset_count"),
+                "description": o.get("organization_type"),
+            }
+            for o in orgs
+            if isinstance(o, dict)
+        ]
+        cache_put(key, cached_rows)
+        from_cache = False
+    else:
+        cached_rows, from_cache = cached, True
+    rows = sorted(cached_rows, key=lambda r: -(r.get("package_count") or 0))
+    return rows[:limit], None, from_cache
 
 
 async def ckan_organizations(api: str, limit: int) -> tuple[list[dict[str, Any]] | None, str | None, bool]:

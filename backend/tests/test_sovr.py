@@ -223,3 +223,38 @@ def test_benchmarks_are_always_fetched_for_spreads(monkeypatch: pytest.MonkeyPat
     for series_id in ("IRLTLT01FRM156N", "IRLTLT01DEM156N", "IRLTLT01USM156N", "IRLTLT01JPM156N", "IRLTLT01CNM156N"):
         assert series_id in calls
     assert set(BENCHMARKS) == {"DEU", "USA", "JPN", "CHN"}
+
+
+def test_sovr_answers_within_budget_and_names_late_sources(monkeypatch):
+    # Cold FRED cache: a slow country must not time out the whole pane.
+    import asyncio as _asyncio
+
+    import showme.engine.functions.macro.sovr as sovr_mod
+
+    monkeypatch.setattr(sovr_mod, "SOURCE_BUDGET_S", 0.3)
+
+    async def slow_series(series_id, lookback_days):
+        if series_id.startswith("IRLTLT01DE"):
+            return [("2026-10-01", 2.5), ("2026-11-01", 2.6)], None
+        await _asyncio.sleep(3)
+        return [("2026-11-01", 4.0)], None
+
+    async def no_ecb(months):
+        return None, "ECB skipped in test"
+
+    async def no_ratings():
+        return None, "ratings skipped in test"
+
+    monkeypatch.setattr(sovr_mod.sov, "fetch_fred_series", slow_series)
+    monkeypatch.setattr(sovr_mod.sov, "fetch_ecb_aaa_10y", no_ecb)
+    monkeypatch.setattr(sovr_mod.sov, "fetch_ratings_page", no_ratings)
+
+    async def run():
+        fn = sovr_mod.SOVRFunction()
+        return await fn.execute(countries="DEU,ITA")
+
+    res = _asyncio.run(run())
+    rows = {r["iso3"]: r for r in res.data["countries"]}
+    assert rows["DEU"]["yield_10y_pct"] == 2.6
+    assert rows["ITA"]["yield_10y_pct"] is None
+    assert "no answer within" in (rows["ITA"]["yield_gap_reason"] or "")

@@ -760,14 +760,17 @@ function SurfaceCard({
   return (
     <article style={cardStyle} data-testid={`surf-card-${entry.id}`}>
       <header style={cardHeadStyle}>
-        <strong style={{ fontSize: 13 }}>{entry.title}</strong>
-        <Pill
-          tone={entry.tier === "unavailable" ? "warn" : "muted"}
-          variant="soft"
-          withDot={false}
-        >
-          {tierLabel}
-        </Pill>
+        <strong style={{ fontSize: 13, minWidth: 0 }}>{entry.title}</strong>
+        {/* The tier badge keeps its full width; the title wraps instead. */}
+        <span style={{ flexShrink: 0 }}>
+          <Pill
+            tone={entry.tier === "unavailable" ? "warn" : "muted"}
+            variant="soft"
+            withDot={false}
+          >
+            {tierLabel}
+          </Pill>
+        </span>
       </header>
       <p style={{ margin: "4px 0", color: "var(--text-mute)", fontSize: 12 }}>
         {entry.description}

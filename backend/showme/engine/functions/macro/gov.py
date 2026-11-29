@@ -168,7 +168,10 @@ async def _ckan(params: dict[str, Any]) -> tuple[dict[str, Any], list[str], bool
                          view="preview", preview=preview), [], False
 
     if view == "organizations":
-        orgs, oerr, cached = await gd.ckan_organizations(portal["api"], limit)
+        if portal.get("flavor") == "datagov_catalog":
+            orgs, oerr, cached = await gd.datagov_organizations(limit)
+        else:
+            orgs, oerr, cached = await gd.ckan_organizations(portal["api"], limit)
         if oerr is not None or orgs is None:
             reason = f"{portal['label']} did not answer ({oerr})."
             return _envelope(status="provider_unavailable", reason=reason, source=label, as_of=None,
@@ -185,12 +188,16 @@ async def _ckan(params: dict[str, Any]) -> tuple[dict[str, Any], list[str], bool
                          view=view, organizations=rows), [], cached
 
     query = str(params.get("query") or "").strip()[:200]
-    result, serr, cached = await gd.ckan_search(portal["api"], query, limit)
+    if portal.get("flavor") == "datagov_catalog":
+        result, serr, cached = await gd.datagov_search(query, limit)
+    else:
+        result, serr, cached = await gd.ckan_search(portal["api"], query, limit)
     if serr is not None or not isinstance(result, dict):
         reason = f"{portal['label']} did not answer ({serr})."
         return _envelope(status="provider_unavailable", reason=reason, source=label, as_of=None,
                          source_key="ckan", view=view, query=query), [reason], False
     datasets = [_dataset_row(pkg, portal) for pkg in (result.get("results") or []) if isinstance(pkg, dict)]
+    # The data.gov catalog pages with a cursor and reports no total.
     count = result.get("count") if isinstance(result.get("count"), int) else len(datasets)
     if not datasets:
         reason = f"No datasets match '{query}' on {portal['label']}." if query else f"{portal['label']} returned no datasets."

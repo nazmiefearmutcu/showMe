@@ -82,10 +82,10 @@ def test_ckan_search_normalises_datasets_resources_and_links(monkeypatch: pytest
         return CKAN_SEARCH, None
 
     monkeypatch.setattr(gd, "_get_json", fake_get)
-    data = _run(source="ckan", portal="data_gov", query="air quality", rows=5)
+    data = _run(source="ckan", portal="data_gov_uk", query="air quality", rows=5)
 
     assert data["status"] == "ok"
-    assert seen["url"] == "https://catalog.data.gov/api/3/action/package_search"
+    assert seen["url"] == "https://ckan.publishing.service.gov.uk/api/3/action/package_search"
     assert seen["params"]["q"] == "air quality"
     assert seen["params"]["rows"] == 5
     first, second = data["datasets"]
@@ -95,7 +95,7 @@ def test_ckan_search_normalises_datasets_resources_and_links(monkeypatch: pytest
     assert first["resource_count"] == 2
     assert first["resources"][0]["size_bytes"] == 2048
     assert first["resources"][1]["size_bytes"] is None  # a missing size is a gap, not zero
-    assert first["url"] == "https://catalog.data.gov/dataset/air-quality-2025"
+    assert first["url"] == "https://www.data.gov.uk/dataset/air-quality-2025"
     assert second["organization"] is None
     assert second["formats"] == []
     assert data["count"] == 2
@@ -393,13 +393,13 @@ def test_second_identical_call_is_served_from_cache(monkeypatch: pytest.MonkeyPa
         return CKAN_SEARCH, None
 
     monkeypatch.setattr(gd, "_get_json", fake_get)
-    first = _run_full(source="ckan", query="cached")
+    first = _run_full(source="ckan", portal="data_gov_uk", query="cached")
     assert first.metadata["cache_hit"] is False
     async def must_not_call(url: str, params: dict[str, Any] | None = None) -> tuple[Any, None]:
         raise AssertionError("cache miss: network was called")
 
     monkeypatch.setattr(gd, "_get_json", must_not_call)
-    second = _run_full(source="ckan", query="cached")
+    second = _run_full(source="ckan", portal="data_gov_uk", query="cached")
     assert second.metadata["cache_hit"] is True
     assert second.data["datasets"][0]["title"] == "Air quality 2025"
     assert calls["n"] == 1
@@ -410,13 +410,13 @@ def test_failed_answers_are_never_cached(monkeypatch: pytest.MonkeyPatch) -> Non
         return None, "unreachable (ReadTimeout)"
 
     monkeypatch.setattr(gd, "_get_json", down)
-    assert _run(source="ckan", query="retry-me")["status"] == "provider_unavailable"
+    assert _run(source="ckan", portal="data_gov_uk", query="retry-me")["status"] == "provider_unavailable"
 
     async def up(url: str, params: dict[str, Any] | None = None) -> tuple[Any, None]:
         return CKAN_SEARCH, None
 
     monkeypatch.setattr(gd, "_get_json", up)
-    assert _run(source="ckan", query="retry-me")["status"] == "ok"
+    assert _run(source="ckan", portal="data_gov_uk", query="retry-me")["status"] == "ok"
 
 
 def test_ckan_resource_links_must_be_http_or_https(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -435,7 +435,7 @@ def test_ckan_resource_links_must_be_http_or_https(monkeypatch: pytest.MonkeyPat
         return {"success": True, "result": {"count": 1, "results": [pkg]}}, None
 
     monkeypatch.setattr(gd, "_get_json", fake_get)
-    data = _run(source="ckan", query="ds")
+    data = _run(source="ckan", portal="data_gov_uk", query="ds")
     resources = data["datasets"][0]["resources"]
     assert resources[0]["url"] is None
     assert resources[1]["url"] == "https://data.example.org/a.csv"
@@ -461,7 +461,55 @@ def test_duplicate_csv_headers_keep_every_column(monkeypatch: pytest.MonkeyPatch
         return "a,a,b\n1,2,3\n", False, None
 
     monkeypatch.setattr(gd, "_stream_text", fake_stream)
-    data = _run(source="ckan", resource_url="https://data.example.org/dup.csv")
+    data = _run(source="ckan", portal="data_gov_uk", resource_url="https://data.example.org/dup.csv")
     preview = data["preview"]
     assert preview["columns"] == ["a", "a_2", "b"]
     assert preview["rows"][0] == {"a": "1", "a_2": "2", "b": "3"}
+
+
+def test_data_gov_uses_the_new_catalog_search_not_the_retired_ckan_api(monkeypatch, tmp_path):
+    # data.gov's CKAN action API answers 404 since the 2026 catalog rewrite.
+    import asyncio as _asyncio
+
+    from showme.engine.data_sources.macro import govdata_adapter as gd
+    from showme.engine.functions.macro.gov import GOVFunction
+
+    monkeypatch.setattr(gd, "CACHE_DIR", tmp_path)
+    calls = []
+
+    async def fake_get_json(url, params=None):
+        calls.append(url)
+        if url == gd.DATAGOV_SEARCH_URL:
+            return {"after": "x", "results": [{
+                "identifier": "abc", "slug": "quarterly-gdp", "title": "Quarterly GDP",
+                "organization": {"name": "Bureau of Economic Analysis", "slug": "bea"},
+                "keyword": ["gdp", "economy"], "description": "GDP by quarter.",
+                "dcat": {"modified": "2026-10-01", "distribution": [
+                    {"title": "CSV", "format": "CSV", "downloadURL": "https://example.gov/gdp.csv"},
+                    {"title": "Docs", "mediaType": "text/html", "accessURL": "https://example.gov/docs"},
+                ]},
+            }]}, None
+        if url == gd.DATAGOV_ORGS_URL:
+            return {"organizations": [
+                {"slug": "small", "name": "Small Office", "dataset_count": 3, "organization_type": "Federal Government"},
+                {"slug": "census", "name": "Census Bureau", "dataset_count": 900, "organization_type": "Federal Government"},
+            ], "total": 2}, None
+        return None, "HTTP 404"
+
+    monkeypatch.setattr(gd, "_get_json", fake_get_json)
+
+    async def run():
+        fn = GOVFunction()
+        search = await fn.execute(source="ckan", portal="data_gov", query="gdp", rows=5)
+        orgs = await fn.execute(source="ckan", portal="data_gov", view="organizations", rows=5)
+        return search, orgs
+
+    search, orgs = _asyncio.run(run())
+    assert all("/api/3/action" not in c for c in calls)
+    ds = search.data["datasets"][0]
+    assert search.data["status"] == "ok"
+    assert ds["title"] == "Quarterly GDP" and ds["organization"] == "Bureau of Economic Analysis"
+    assert ds["url"] == "https://catalog.data.gov/dataset/quarterly-gdp"
+    assert ds["formats"] == ["CSV", "HTML"]
+    assert ds["resources"][0]["url"] == "https://example.gov/gdp.csv"
+    assert [o["title"] for o in orgs.data["organizations"]] == ["Census Bureau", "Small Office"]
