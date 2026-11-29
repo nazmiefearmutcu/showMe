@@ -339,6 +339,21 @@ const QLEXPane = lazy(() => import("./QLEX").then((m) => ({ default: m.QLEXPane 
 // Fincept parity
 const BISDPane = lazy(() => import("./BISD").then((m) => ({ default: m.BISDPane })));
 
+// Fincept parity
+const CHMAPane = lazy(() => import("./CHMA").then((m) => ({ default: m.CHMAPane })));
+
+// Fincept parity
+const IMFX = lazy(() => import("./IMFX").then((m) => ({ default: m.IMFX })));
+
+// Fincept parity
+const MKTPane = lazy(() => import("./MKT").then((m) => ({ default: m.MKTPane })));
+
+// Fincept parity
+const OECD = lazy(() => import("./OECD").then((m) => ({ default: m.OECD })));
+
+// Fincept parity
+const TEYCPane = lazy(() => import("./TEYC").then((m) => ({ default: m.TEYCPane })));
+
 const PANES: Record<string, PaneComponent> = {
   AGENT: AGENTPane,
   ANR: ANRPane,
@@ -554,6 +569,11 @@ const PANES: Record<string, PaneComponent> = {
   PMAC: PMACPane,
   QLEX: QLEXPane,
   BISD: BISDPane,
+  CHMA: CHMAPane,
+  IMFX: IMFX,
+  MKT: MKTPane,
+  OECD: OECD,
+  TEYC: TEYCPane,
 };
 
 const NATIVE_FUNCTION_ENTRIES: FunctionEntry[] = [

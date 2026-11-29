@@ -58,3 +58,22 @@ def test_india_and_china_baskets_use_the_asia_member_lists() -> None:
     panels = {p["id"]: p for p in default_panels()}
     assert panels["basket-india"]["symbols"] == [s for s, _ in asia_mod.BASKETS["india"][1]]
     assert panels["basket-china_adr"]["symbols"] == [s for s, _ in asia_mod.BASKETS["china_adr"][1]]
+
+
+def test_mkt_reads_the_view_and_refuses_an_unknown_one() -> None:
+    import asyncio
+
+    from showme.engine.functions.screen.mkt import MKTFunction
+
+    ok = asyncio.run(MKTFunction().execute(None, view="defaults"))
+    assert ok.data["status"] == "ok" and ok.data["panels"]
+    bad = asyncio.run(MKTFunction().execute(None, view="prices"))
+    assert bad.data["status"] == "input_error"
+    assert bad.data["panels"] == []
+    assert "defaults" in bad.data["reason"]
+
+
+def test_mkt_declares_reference_data_mode() -> None:
+    from showme.engine.functions.screen.mkt import MKTFunction
+
+    assert MKTFunction.DATA_MODE == "reference"

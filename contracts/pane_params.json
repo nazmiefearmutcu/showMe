@@ -61,12 +61,15 @@
     },
     "ASIA": {
       "keys": [
+        "basket",
         "view"
       ],
       "conditional": [],
       "dynamic": false,
       "files": [
-        "ui/src/functions/ASIA.tsx"
+        "ui/src/functions/ASIA.tsx",
+        "ui/src/functions/MarketHeatmap.tsx",
+        "ui/src/lib/basket-presets.ts"
       ]
     },
     "AV": {
@@ -258,6 +261,16 @@
       "dynamic": false,
       "files": [
         "ui/src/functions/CHGS.tsx"
+      ]
+    },
+    "CHMA": {
+      "keys": [
+        "series"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/CHMA.tsx"
       ]
     },
     "CIDX": {
@@ -1034,6 +1047,21 @@
         "ui/src/functions/ICX.tsx"
       ]
     },
+    "IMFX": {
+      "keys": [
+        "countries",
+        "end_year",
+        "indicator",
+        "mode",
+        "query",
+        "start_year"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/IMFX.tsx"
+      ]
+    },
     "IPO": {
       "keys": [
         "days_ahead",
@@ -1170,6 +1198,16 @@
         "ui/src/functions/MICRO.tsx"
       ]
     },
+    "MKT": {
+      "keys": [
+        "view"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/MKT.tsx"
+      ]
+    },
     "MLSIG": {
       "keys": [
         "label_horizon",
@@ -1284,6 +1322,24 @@
       "dynamic": false,
       "files": [
         "ui/src/functions/NSIG.tsx"
+      ]
+    },
+    "OECD": {
+      "keys": [
+        "countries",
+        "dataflow",
+        "end_year",
+        "frequency",
+        "key",
+        "mode",
+        "query",
+        "rest",
+        "start_year"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/OECD.tsx"
       ]
     },
     "OMON": {
@@ -1757,6 +1813,18 @@
       "dynamic": false,
       "files": [
         "ui/src/functions/TECH.tsx"
+      ]
+    },
+    "TEYC": {
+      "keys": [
+        "country",
+        "dataset",
+        "indicator"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/TEYC.tsx"
       ]
     },
     "TLDR": {

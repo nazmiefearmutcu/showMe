@@ -182,6 +182,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": ""
   },
   {
+    "code": "CHMA",
+    "name": "China Macro (NBS)",
+    "category": "macro",
+    "description": "China NBS macro series (CPI, PPI, GDP, PMI) from the Eastmoney datacenter with release dates and YoY/MoM labels."
+  },
+  {
     "code": "CIDX",
     "name": "Custom Index",
     "category": "portfolio",
@@ -584,6 +590,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": "Major equity index constituents (Wikipedia-backed cache)."
   },
   {
+    "code": "IMFX",
+    "name": "IMF Indicator Explorer",
+    "category": "macro",
+    "description": "IMF DataMapper indicators for chosen ISO3 countries and years, with gaps shown as gaps, unit and scale from DataMapper metadata, and a searchable indicator list."
+  },
+  {
     "code": "IPO",
     "name": "IPO Calendar",
     "category": "equity",
@@ -656,6 +668,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": "Order-book depth, imbalance, spread and Kyle's lambda proxy."
   },
   {
+    "code": "MKT",
+    "name": "Market Board",
+    "category": "screen",
+    "description": "User-built multi-panel market board: three persisted columns of symbol panels with live quotes, per-panel transport state and last-good snapshot age."
+  },
+  {
     "code": "MLSIG",
     "name": "ML Signal Classifier",
     "category": "portfolio",
@@ -720,6 +738,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "name": "News Signals",
     "category": "news",
     "description": "Trending tickers from news mentions, category volume spikes against a 24-hour-minimum baseline, cross-story ticker signals, a country geography count and prediction markets matched to the top tickers, all derived from Awareness story leads."
+  },
+  {
+    "code": "OECD",
+    "name": "OECD Dataset Explorer",
+    "category": "macro",
+    "description": "OECD SDMX dataflows with a searchable catalogue, frequency and country controls, the SDMX key shown, and candidate keys when a key is ambiguous."
   },
   {
     "code": "OMON",
@@ -996,6 +1020,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "name": "Technical Indicators",
     "category": "chart",
     "description": "30+ technical indicators (RSI/MACD/ATR/Bollinger/Stochastic/ADX/OBV/Ichimoku/...)"
+  },
+  {
+    "code": "TEYC",
+    "name": "Trading Economics Country Data",
+    "category": "macro",
+    "description": "Trading Economics country indicators and government bond yield curve by country; key-required state when TRADINGECONOMICS_API_KEY is unset."
   },
   {
     "code": "TLDR",

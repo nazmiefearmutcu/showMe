@@ -1081,6 +1081,41 @@ def _function_usage(
             "inputs": ["dataset: credit | property_prices | debt_securities (default credit)", "country: BIS area code, for example US (default US)", "from_year: first calendar year, 1940 to 2100 (default 2000)"],
             "steps": ["Validate dataset and from_year; an unknown dataset is an input error and no feed is read.", "Fetch the BIS bulk flow for the dataset (live_official, else cached_snapshot) reusing the btmm.py fetch and cache.", "Filter rows to the country and from_year; periods with no published value are null rows.", "Return rows with period, value, unit and series_key, plus source and as-of metadata."],
         }
+    if upper == "CHMA":
+        return {
+            "purpose": "China macro series from NBS via the Eastmoney datacenter: CPI, PPI, GDP and PMI, with release date and YoY or MoM basis per row.",
+            "scope": "global",
+            "inputs": ["series"],
+            "steps": ["Pick a series (cpi, ppi, gdp, pmi, or a named series) in the series picker.", "Run to read the monthly or quarterly rows with NBS source, release date and basis label.", "Missing months show as gaps, not zeros; the PMI 50 line separates expansion from contraction."],
+        }
+    if upper == "IMFX":
+        return {
+            "purpose": "IMF DataMapper indicator explorer: country-by-year values for one indicator, gaps as null, unit from DataMapper metadata.",
+            "scope": "global",
+            "inputs": ["mode", "query", "indicator", "countries", "start_year", "end_year"],
+            "steps": ["Pick mode: list indicators (query filters them) or fetch values.", "Choose an indicator id from the list.", "Enter ISO3 country codes (multi-select) and an optional start and end year.", "Read the chart and table; a country without a value shows a gap, not a zero, and the unit and source are stated."],
+        }
+    if upper == "MKT":
+        return {
+            "purpose": "Returns the default market panels (regional equity baskets from ASIA BASKETS and WEI world-index regions) as a starting layout. Panels are user-owned and persisted client-side; the backend never returns prices for MKT.",
+            "scope": "Catalog-invocable; returns the default panel catalogue with source and as-of metadata.",
+            "inputs": ["view (fixed to \"defaults\")"],
+            "steps": ["Call MKT with view=defaults.", "Read the default panel list (id, title, symbols, column) from the response.", "Quotes for panel symbols come from the live quote hook in the pane, not from this function."],
+        }
+    if upper == "OECD":
+        return {
+            "purpose": "OECD SDMX dataset explorer: observations for one dataflow with frequency and country controls, gaps as null, and the SDMX key shown.",
+            "scope": "global",
+            "inputs": ["mode", "query", "dataflow", "frequency", "countries", "rest", "key", "start_year", "end_year"],
+            "steps": ["Search the OECD dataflow catalogue (query) and pick a dataflow.", "Choose frequency and countries, or give an explicit SDMX key.", "Set the start and end year.", "Read the chart; missing observations are gaps, and the key and unit are stated."],
+        }
+    if upper == "TEYC":
+        return {
+            "purpose": "Show Trading Economics country indicators (dataset country) or the government bond yield curve for one country (dataset yield_curve), with an honest key-required state when no TE key is configured.",
+            "scope": "Macro, global by country name",
+            "inputs": ["dataset: 'country' or 'yield_curve'", "country: TE country name, required for yield_curve", "indicator: optional TE indicator name for dataset country"],
+            "steps": ["Pick dataset with the DATASET control; choose COUNTRY (required for the yield curve).", "If TRADINGECONOMICS_API_KEY is unset the pane shows the key-required banner and no rows.", "Otherwise rows show the TE country and indicator name with value and date; the yield curve shows tenor points with a two-date overlay against the previous close."],
+        }
     if upper == "GEO":
         return {
             "purpose": "Geopolitical events on a world map: GDELT headlines by country, GDELT places with coordinates and optional ACLED conflict events, with country hotspots.",

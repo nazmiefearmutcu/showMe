@@ -88,11 +88,24 @@ class MKTFunction(BaseFunction):
     category = "screen"
     asset_classes = ("equity", "index")
     description = "Default panel catalogue (regional baskets and world-index regions) for the user-built market board."
+    # Bundled static lists: reference data, never a quote.
+    DATA_MODE = "reference"
 
     def __init__(self, deps: Any = None) -> None:
         super().__init__(deps)
 
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
+        view = str(params.get("view") or "defaults").strip().lower()
+        if view not in VIEWS:
+            reason = f"view must be one of {', '.join(VIEWS)}, got {view!r}."
+            return FunctionResult(
+                code=self.code,
+                instrument=instrument,
+                data={"status": "input_error", "view": view, "reason": reason, "rows": [], "panels": []},
+                metadata={"view": view, "live": False},
+                sources=[],
+                warnings=[reason],
+            )
         panels = default_panels()
         as_of = datetime.now(UTC).isoformat()
         symbol_count = sum(len(p["symbols"]) for p in panels)
