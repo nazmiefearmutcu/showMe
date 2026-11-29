@@ -11,48 +11,60 @@ All notable changes to showMe are documented here. This project follows
 - **The Windows installer ships Awareness.** It bundles the `awareness-markets`
   sidecar, and the installed app starts it on demand on 127.0.0.1:8086 with its
   store and model cache in `%LOCALAPPDATA%\showme\awareness`. The first run
-  downloads the language models; until then Awareness uses its rule-based
-  fallbacks and says so.
-- **CACS:** a market-wide dividend and split calendar (Zacks for US listings,
-  KAP for Borsa Istanbul), with a market-cap floor that says how many rows it
-  dropped.
+  downloads the language models; until they are cached, sentiment comes from
+  Awareness's rule-based lexicon, and each headline's sentiment chip names the
+  model that scored it.
+- **CACS:** a market-wide dividend and split calendar: US listings mainly from
+  Zacks (Nasdaq also contributes), Borsa Istanbul dividends and bonus issues
+  from KAP. An optional market-cap floor says how many rows it hid for having
+  no market cap.
 - **TOP quality gate panel:** how many news items of the last N hours passed,
-  were held back or were rejected, and why.
-- **News rows and the story drawer:** a substance badge, attributed summaries,
-  publisher tier and author, the number of independent sources and why a row
-  is shown. The drawer reads the story itself from Awareness.
+  were held back or were rejected, and the reasons.
+- **News rows:** publisher tier and author, a substance badge, an attributed
+  summary, the number of independent sources and why the row is shown. The
+  story drawer loads the whole story (members and sources) from Awareness and
+  shows tier, substance, the attributed summary, the source count and the
+  quality reasons.
 - **Sentiment:** MSENT shows the Awareness market regime with its components
   and CFTC positioning; SOSC shows a symbol card.
-- **Calendars:** ECO shows each release's actual-vs-consensus state,
-  market-implied odds and rows whose source stopped updating; ERN shows date
-  status; IPO lists priced, filed and withdrawn deals and names deals whose
-  date passed. Borsa Istanbul (KAP) disclosures and report deadlines appear in
-  EVTS, CACT and ERN.
-- **Health strip:** each pane shows the freshness of its own datasets and warns
-  only about providers that back its rows; a down provider that backs none is
-  a coverage note.
+- **Calendars:** ECO shows each release's state and surprise against the
+  forecast, prediction-market implied median and mean where a contract exists,
+  and flags rows whose source stopped updating. ERN shows date status. IPO lists
+  priced, filed and withdrawn deals and names deals whose date passed with no
+  update. Borsa Istanbul (KAP) disclosures appear in EVTS, CACT and ERN; KAP
+  report deadlines appear in EVTS and ERN.
+- **Health strip:** each pane shows the freshness of its own datasets. On the
+  calendar panes (CACS, CACT, DVD, ECO, ERN, EVTS, IPO) it warns only about
+  providers that back rows of the answer; a down provider that backs none is a
+  coverage note.
 
 ### Changed
-- INSTANT, SOSC and the SEC and podcast feed functions read Awareness only.
-  X scraping is off by default and the impersonation paths are gone.
-- Brief and the Home newsflow drop any line without a source.
+- INSTANT and SOSC read Awareness only, and the SEC filing archive reads
+  Awareness filings. X scraping is off by default, and the X and StockTwits
+  impersonation paths are gone.
+- The Home brief and the Home newsflow drop any line without a publisher or a
+  working link; the BRIEF pane marks a link-less item "no link provided".
 
 ### Fixed
-- IPO read the filing feed, which KAP rows cut off at 2,000 rows; it now reads
-  the IPO calendar only.
+- IPO also queried SEC filings without a row limit, so the calendar's default
+  2,000-row cap cut them off; it now reads the IPO calendar only.
 - CACT dropped every Zacks split; split ratios are read correctly now.
 - ERN's default $10B market-cap floor left the week empty because the Zacks
   market cap (in millions) was not read.
 - MSENT froze the page: its watchlist listener reloaded the watchlist in an
   endless loop.
-- Times no longer say "ago" twice, gate reasons are readable labels, counts
-  say "1 report", and a long provider error is one short line.
+- Times no longer say "ago" twice, gate reasons are readable labels, counts say
+  "1 report", and a long provider error is one short line.
 
 ### Known limits
 - The Borsa Istanbul dividend calendar stays sparse until KAP disclosures carry
   payment dates.
-- Yahoo corporate data is down (HTTP 429) and is not worked around; no row
-  depends on it.
+- Yahoo corporate data is down (HTTP 429) and is not worked around; panes say
+  when coverage from it is missing.
+- The podcast archive still reads its RSS feeds directly. TRAN reads earnings
+  press-release text straight from SEC EDGAR, because Awareness serves filing
+  metadata but not document bodies, and labels that path.
+- No X (Twitter) sentiment model and no macOS build in this release.
 
 ## [0.3.1] - 2026-11-11
 
