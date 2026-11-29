@@ -1,0 +1,862 @@
+{
+ "_note": "Verbatim rows copied from the live Awareness v2 samples (v2_samples.json, captured 2026-11-28). Trimmed to the rows the tests use.",
+ "econ_rows": [
+  {
+   "id": "f23a296f9fcdfb037e671808dde2b535",
+   "country": "US",
+   "currency": "USD",
+   "title": "FOMC Member Waller Speaks",
+   "category": "speech",
+   "scheduled_at": "2026-11-20T13:25:00Z",
+   "all_day": false,
+   "importance": 2,
+   "actual": null,
+   "forecast": null,
+   "previous": null,
+   "revised": null,
+   "actual_value": null,
+   "forecast_value": null,
+   "previous_value": null,
+   "unit": null,
+   "surprise": null,
+   "surprise_direction": null,
+   "status": "scheduled",
+   "description": null,
+   "sources": [
+    {
+     "provider": "forexfactory",
+     "url": "https://nfs.faireconomy.media/ff_calendar_thisweek.json",
+     "fetched_at": "2026-11-16T13:22:06.974950Z",
+     "basis": "native"
+    }
+   ],
+   "updated_at": "2026-11-16T13:22:06.612629Z",
+   "market_implied": null,
+   "surprise_z": null,
+   "consensus_source": null,
+   "is_past": true
+  },
+  {
+   "id": "96c16e883d1582e4a7edcc613d099610",
+   "country": "US",
+   "currency": "USD",
+   "title": "Michigan 1-Year Inflation Expectations",
+   "category": "sentiment",
+   "scheduled_at": "2026-11-20T15:00:00Z",
+   "all_day": false,
+   "importance": 2,
+   "actual": null,
+   "forecast": null,
+   "previous": "4.3%",
+   "revised": null,
+   "actual_value": null,
+   "forecast_value": null,
+   "previous_value": 4.3,
+   "unit": "%",
+   "surprise": null,
+   "surprise_direction": null,
+   "status": "actual_unavailable",
+   "description": "University of Michigan (UoM) Inflation Expectations measures the percentage that consumers expect the price of goods and services to change during the next 12 months. There are two versions of this data released two weeks apart,Preliminary and Revised. The preliminary release is the earliest so tends to have more impact. A higher than expected reading should be taken as positive/bullish for the USD, while a lower than expected reading should be taken as negative/bearish for the USD.",
+   "sources": [
+    {
+     "provider": "nasdaq",
+     "url": "https://api.nasdaq.com/api/calendar/economicevents?date=2026-11-21",
+     "fetched_at": "2026-11-09T12:53:40.102983Z",
+     "basis": "native"
+    }
+   ],
+   "updated_at": "2026-11-28T23:49:43.254360Z",
+   "market_implied": null,
+   "surprise_z": null,
+   "consensus_source": null,
+   "is_past": true
+  },
+  {
+   "id": "9a73a6cb135e1b029b10b153698b2e56",
+   "country": "US",
+   "currency": "USD",
+   "title": "Chicago Fed National Activity",
+   "category": "other",
+   "scheduled_at": "2026-11-23T13:30:00Z",
+   "all_day": false,
+   "importance": 1,
+   "actual": "-0.06",
+   "forecast": "0.10",
+   "previous": "0.05",
+   "revised": null,
+   "actual_value": -0.06,
+   "forecast_value": 0.1,
+   "previous_value": 0.05,
+   "unit": null,
+   "surprise": -0.16,
+   "surprise_direction": "below",
+   "status": "released",
+   "description": "A monthly report by the Chicago Federal Reserve Bank that tracks economic activity in the 7th district, which is comprised of Indiana, Iowa, Illinois, Michigan and Wisconsin. The index is useful in tracking economic growth and identifying potential inflation. A higher than expected reading should be taken as positive/bullish for the USD, while a lower than expected reading should be taken as negative/bearish for the USD.",
+   "sources": [
+    {
+     "provider": "nasdaq",
+     "url": "https://api.nasdaq.com/api/calendar/economicevents?date=2026-11-24",
+     "fetched_at": "2026-11-09T12:53:45.599314Z",
+     "basis": "native"
+    },
+    {
+     "provider": "mql5",
+     "url": "https://www.mql5.com/en/economic-calendar",
+     "fetched_at": "2026-11-28T23:49:40.491168Z",
+     "basis": "native"
+    }
+   ],
+   "updated_at": "2026-11-28T23:49:43.254360Z",
+   "market_implied": null,
+   "surprise_z": null,
+   "consensus_source": "mql5",
+   "is_past": true
+  },
+  {
+   "id": "81070ab55cfc1d28eaea699d641b19ce",
+   "country": "US",
+   "currency": "USD",
+   "title": "MNI Chicago Business Barometer",
+   "category": "other",
+   "scheduled_at": "2026-11-30T14:45:00Z",
+   "all_day": false,
+   "importance": 1,
+   "actual": null,
+   "forecast": "60.9",
+   "previous": "55.3",
+   "revised": null,
+   "actual_value": null,
+   "forecast_value": 60.9,
+   "previous_value": 55.3,
+   "unit": null,
+   "surprise": null,
+   "surprise_direction": null,
+   "status": "scheduled",
+   "description": null,
+   "sources": [
+    {
+     "provider": "mql5",
+     "url": "https://www.mql5.com/en/economic-calendar",
+     "fetched_at": "2026-11-28T23:49:40.491168Z",
+     "basis": "native"
+    }
+   ],
+   "updated_at": "2026-11-28T23:49:43.254360Z",
+   "market_implied": null,
+   "surprise_z": null,
+   "consensus_source": "mql5",
+   "is_past": false
+  },
+  {
+   "id": "253ba785f2ddb7d817b93a915d0ffcb9",
+   "country": "US",
+   "currency": "USD",
+   "title": "Michigan 5-Year Inflation Expectations",
+   "category": "sentiment",
+   "scheduled_at": "2026-11-20T15:00:00Z",
+   "all_day": false,
+   "importance": 2,
+   "actual": null,
+   "forecast": null,
+   "previous": "3.4%",
+   "revised": null,
+   "actual_value": null,
+   "forecast_value": null,
+   "previous_value": 3.4,
+   "unit": "%",
+   "surprise": null,
+   "surprise_direction": null,
+   "status": "actual_unavailable",
+   "description": "The University of Michigan Inflation Expectations survey of consumers presents the median expected price changes for the next 5 years. A reading that is stronger than forecast is generally supportive (bullish) for the USD, while a weaker than forecast reading is generally negative (bearish) for the USD.",
+   "sources": [
+    {
+     "provider": "nasdaq",
+     "url": "https://api.nasdaq.com/api/calendar/economicevents?date=2026-11-21",
+     "fetched_at": "2026-11-09T12:53:40.102983Z",
+     "basis": "native"
+    }
+   ],
+   "updated_at": "2026-11-28T23:49:43.254360Z",
+   "market_implied": null,
+   "surprise_z": null,
+   "consensus_source": null,
+   "is_past": true
+  },
+  {
+   "id": "75d34fc3d52e3b59c005339647c4757d",
+   "country": "US",
+   "currency": "USD",
+   "title": "Michigan Consumer Expectations",
+   "category": "sentiment",
+   "scheduled_at": "2026-11-20T15:00:00Z",
+   "all_day": false,
+   "importance": 2,
+   "actual": null,
+   "forecast": null,
+   "previous": "50.9",
+   "revised": null,
+   "actual_value": null,
+   "forecast_value": null,
+   "previous_value": 50.9,
+   "unit": null,
+   "surprise": null,
+   "surprise_direction": null,
+   "status": "actual_unavailable",
+   "description": "The Michigan sentiment index includes two major components, a \"current conditions\" component and an \"expectations\" component. The current conditions component index is based on the answers to two standard questions and the expectations component index is based on three standard questions. This number is the expectations part of the overall index. A higher than expected number should be taken as positive to the USD, while a lower than expected number as negative. This is the final number.",
+   "sources": [
+    {
+     "provider": "nasdaq",
+     "url": "https://api.nasdaq.com/api/calendar/economicevents?date=2026-11-21",
+     "fetched_at": "2026-11-09T12:53:40.102983Z",
+     "basis": "native"
+    }
+   ],
+   "updated_at": "2026-11-28T23:49:43.254360Z",
+   "market_implied": null,
+   "surprise_z": null,
+   "consensus_source": null,
+   "is_past": true
+  },
+  {
+   "id": "9df95386788d8dd761057260e94017ea",
+   "country": "US",
+   "currency": "USD",
+   "title": "Michigan Consumer Sentiment",
+   "category": "sentiment",
+   "scheduled_at": "2026-11-20T15:00:00Z",
+   "all_day": false,
+   "importance": 2,
+   "actual": null,
+   "forecast": null,
+   "previous": "51.0",
+   "revised": null,
+   "actual_value": null,
+   "forecast_value": null,
+   "previous_value": 51.0,
+   "unit": null,
+   "surprise": null,
+   "surprise_direction": null,
+   "status": "actual_unavailable",
+   "description": "The University of Michigan Consumer Sentiment Index rates the relative level of current and future economic conditions. There are two versions of this data released two weeks apart, preliminary and revised. The preliminary data tends to have a greater impact. The reading is compiled from a survey of around 500 consumers. A higher than expected reading should be taken as positive/bullish for the USD, while a lower than expected reading should be taken as negative/bearish for the USD.",
+   "sources": [
+    {
+     "provider": "nasdaq",
+     "url": "https://api.nasdaq.com/api/calendar/economicevents?date=2026-11-21",
+     "fetched_at": "2026-11-09T12:53:40.102983Z",
+     "basis": "native"
+    }
+   ],
+   "updated_at": "2026-11-28T23:49:43.254360Z",
+   "market_implied": null,
+   "surprise_z": null,
+   "consensus_source": null,
+   "is_past": true
+  },
+  {
+   "id": "ef9da6ae91021e2aaeb236fb568130ca",
+   "country": "US",
+   "currency": "USD",
+   "title": "Michigan Current Conditions",
+   "category": "sentiment",
+   "scheduled_at": "2026-11-20T15:00:00Z",
+   "all_day": false,
+   "importance": 2,
+   "actual": null,
+   "forecast": null,
+   "previous": "51.0",
+   "revised": null,
+   "actual_value": null,
+   "forecast_value": null,
+   "previous_value": 51.0,
+   "unit": null,
+   "surprise": null,
+   "surprise_direction": null,
+   "status": "actual_unavailable",
+   "description": "The Michigan sentiment index includes two major components, a \"current conditions\" component and an \"expectations\" component. The current conditions component index is based on the answers to two standard questions and the expectations component index is based on three standard questions. All five questions have equal weight in determining the overall index. A higher than expected number should be taken as positive to the USD, while a lower than expected number as negative. This is the final number. This is the preliminary number.",
+   "sources": [
+    {
+     "provider": "nasdaq",
+     "url": "https://api.nasdaq.com/api/calendar/economicevents?date=2026-11-21",
+     "fetched_at": "2026-11-09T12:53:40.102983Z",
+     "basis": "native"
+    }
+   ],
+   "updated_at": "2026-11-28T23:49:43.254360Z",
+   "market_implied": null,
+   "surprise_z": null,
+   "consensus_source": null,
+   "is_past": true
+  },
+  {
+   "id": "003e95c5726eec77ebb546e04512e7c3",
+   "country": "US",
+   "currency": "USD",
+   "title": "Revised UoM Consumer Sentiment",
+   "category": "sentiment",
+   "scheduled_at": "2026-11-20T15:00:00Z",
+   "all_day": false,
+   "importance": 2,
+   "actual": null,
+   "forecast": "52.1",
+   "previous": "51.0",
+   "revised": null,
+   "actual_value": null,
+   "forecast_value": 52.1,
+   "previous_value": 51.0,
+   "unit": null,
+   "surprise": null,
+   "surprise_direction": null,
+   "status": "actual_unavailable",
+   "description": null,
+   "sources": [
+    {
+     "provider": "forexfactory",
+     "url": "https://nfs.faireconomy.media/ff_calendar_thisweek.json",
+     "fetched_at": "2026-11-16T13:22:06.974950Z",
+     "basis": "native"
+    }
+   ],
+   "updated_at": "2026-11-28T23:49:43.254360Z",
+   "market_implied": null,
+   "surprise_z": null,
+   "consensus_source": "forexfactory",
+   "is_past": true
+  },
+  {
+   "id": "63aea520b571e0b232db07c9f18d04a6",
+   "country": "US",
+   "currency": "USD",
+   "title": "Revised UoM Inflation Expectations",
+   "category": "other",
+   "scheduled_at": "2026-11-20T15:00:00Z",
+   "all_day": false,
+   "importance": 2,
+   "actual": null,
+   "forecast": null,
+   "previous": "4.3%",
+   "revised": null,
+   "actual_value": null,
+   "forecast_value": null,
+   "previous_value": 4.3,
+   "unit": "%",
+   "surprise": null,
+   "surprise_direction": null,
+   "status": "actual_unavailable",
+   "description": null,
+   "sources": [
+    {
+     "provider": "forexfactory",
+     "url": "https://nfs.faireconomy.media/ff_calendar_thisweek.json",
+     "fetched_at": "2026-11-16T13:22:06.974950Z",
+     "basis": "native"
+    }
+   ],
+   "updated_at": "2026-11-28T23:49:43.254360Z",
+   "market_implied": null,
+   "surprise_z": null,
+   "consensus_source": null,
+   "is_past": true
+  },
+  {
+   "id": "c468b35251e23fdedf06f2a587e3a085",
+   "country": "US",
+   "currency": "USD",
+   "title": "Dallas Fed Manufacturing Index",
+   "category": "other",
+   "scheduled_at": "2026-11-30T15:30:00Z",
+   "all_day": false,
+   "importance": 1,
+   "actual": null,
+   "forecast": "7.3",
+   "previous": "13.4",
+   "revised": null,
+   "actual_value": null,
+   "forecast_value": 7.3,
+   "previous_value": 13.4,
+   "unit": null,
+   "surprise": null,
+   "surprise_direction": null,
+   "status": "scheduled",
+   "description": null,
+   "sources": [
+    {
+     "provider": "mql5",
+     "url": "https://www.mql5.com/en/economic-calendar",
+     "fetched_at": "2026-11-28T23:49:40.491168Z",
+     "basis": "native"
+    }
+   ],
+   "updated_at": "2026-11-28T23:49:43.254360Z",
+   "market_implied": null,
+   "surprise_z": null,
+   "consensus_source": "mql5",
+   "is_past": false
+  }
+ ],
+ "econ_meta_providers": [
+  {
+   "provider": "econ.mql5",
+   "status": "ok",
+   "last_ok_at": "2026-11-28T23:49:41.194670+00:00",
+   "last_error": null,
+   "items_last_ok": 332
+  },
+  {
+   "provider": "econ.forexfactory",
+   "status": "ok",
+   "last_ok_at": "2026-11-28T22:51:16.654973+00:00",
+   "last_error": null,
+   "items_last_ok": 75
+  },
+  {
+   "provider": "econ.us_actuals",
+   "status": "ok",
+   "last_ok_at": "2026-11-28T23:49:44.849351+00:00",
+   "last_error": null,
+   "items_last_ok": 0
+  },
+  {
+   "provider": "econ.census",
+   "status": "ok",
+   "last_ok_at": "2026-11-28T23:49:35.756158+00:00",
+   "last_error": null,
+   "items_last_ok": 41
+  },
+  {
+   "provider": "econ.bea",
+   "status": "ok",
+   "last_ok_at": "2026-11-28T20:50:44.123341+00:00",
+   "last_error": null,
+   "items_last_ok": 19
+  },
+  {
+   "provider": "econ.central_banks",
+   "status": "ok",
+   "last_ok_at": "2026-11-28T20:50:47.477766+00:00",
+   "last_error": null,
+   "items_last_ok": 176
+  },
+  {
+   "provider": "econ.kalshi",
+   "status": "ok",
+   "last_ok_at": "2026-11-28T23:49:41.976566+00:00",
+   "last_error": null,
+   "items_last_ok": 22
+  },
+  {
+   "provider": "econ.reconcile",
+   "status": "ok",
+   "last_ok_at": "2026-11-28T23:49:43.792963+00:00",
+   "last_error": null,
+   "items_last_ok": 890
+  }
+ ],
+ "corp_rows": [
+  {
+   "id": "0c48da243ad9d17c2334af0422d94c1d",
+   "type": "earnings",
+   "symbol": "AAPL",
+   "company": "Apple Inc.",
+   "exchange": null,
+   "date": "2026-11-02",
+   "time_of_day": "amc",
+   "datetime_utc": "2026-11-02T21:30:23Z",
+   "status": "reported",
+   "fields": {
+    "eps_estimate": 1.98,
+    "num_estimates": 7,
+    "fiscal_quarter": "Sep/2026",
+    "market_cap": 5001541300000.0,
+    "last_year_eps": null,
+    "last_year_report_date": null,
+    "sec_accession": "0000320193-26-000024",
+    "sec_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019326000024/aapl-20261102.htm",
+    "reported_at": "2026-11-02T21:30:23+00:00",
+    "form": "8-K",
+    "eps_actual": 2.11,
+    "fiscal_period": "2026Q4",
+    "period_end": "2026-09-26",
+    "eps_actual_derived": true,
+    "field_sources": {
+     "sec_accession": "sec",
+     "sec_url": "sec",
+     "reported_at": "sec",
+     "form": "sec",
+     "eps_actual": "sec",
+     "fiscal_period": "sec",
+     "period_end": "sec",
+     "eps_actual_derived": "sec"
+    },
+    "date_sources": {
+     "sec": "2026-11-02"
+    }
+   },
+   "sources": [
+    {
+     "provider": "sec",
+     "url": "https://data.sec.gov/submissions/CIK0000320193.json",
+     "fetched_at": "2026-11-28T23:49:32.873191Z",
+     "basis": "native"
+    },
+    {
+     "provider": "nasdaq",
+     "url": "https://api.nasdaq.com/api/calendar/earnings?date=2026-11-02",
+     "fetched_at": "2026-11-09T12:54:29.037218Z",
+     "basis": "native"
+    }
+   ],
+   "updated_at": "2026-11-28T23:49:25.654293Z"
+  },
+  {
+   "id": "e2831e0947ccb7c1dcab18aba660117d",
+   "type": "earnings",
+   "symbol": "ADEA",
+   "company": "Adeia Inc.",
+   "exchange": null,
+   "date": "2026-11-02",
+   "time_of_day": "unknown",
+   "datetime_utc": null,
+   "status": "unconfirmed",
+   "fields": {
+    "eps_estimate": 0.26,
+    "num_estimates": 2,
+    "fiscal_quarter": "Sep/2026",
+    "market_cap": 1635647230.0,
+    "last_year_eps": null,
+    "last_year_report_date": null
+   },
+   "sources": [
+    {
+     "provider": "nasdaq",
+     "url": "https://api.nasdaq.com/api/calendar/earnings?date=2026-11-02",
+     "fetched_at": "2026-11-09T12:54:29.037218Z",
+     "basis": "native"
+    }
+   ],
+   "updated_at": "2026-11-28T23:49:25.654293Z"
+  },
+  {
+   "id": "1b7ed15ecf195bb04fe4af9c226f9968",
+   "type": "earnings",
+   "symbol": "ADTN",
+   "company": "ADTRAN Holdings, Inc.",
+   "exchange": null,
+   "date": "2026-11-02",
+   "time_of_day": "unknown",
+   "datetime_utc": null,
+   "status": "unconfirmed",
+   "fields": {
+    "eps_estimate": 0.0,
+    "num_estimates": 3,
+    "fiscal_quarter": "Sep/2026",
+    "market_cap": 336518208.0,
+    "last_year_eps": null,
+    "last_year_report_date": null
+   },
+   "sources": [
+    {
+     "provider": "nasdaq",
+     "url": "https://api.nasdaq.com/api/calendar/earnings?date=2026-11-02",
+     "fetched_at": "2026-11-09T12:54:29.037218Z",
+     "basis": "native"
+    }
+   ],
+   "updated_at": "2026-11-28T23:49:25.654293Z"
+  },
+  {
+   "id": "70375f6dde92735ded8ec04d916dfb49",
+   "type": "earnings",
+   "symbol": "AEHR",
+   "company": "Aehr Test Systems",
+   "exchange": null,
+   "date": "2026-11-02",
+   "time_of_day": "amc",
+   "datetime_utc": null,
+   "status": "unconfirmed",
+   "fields": {
+    "eps_estimate": 0.05,
+    "num_estimates": 2,
+    "fiscal_quarter": "Aug/2026",
+    "market_cap": 1605543300.0,
+    "last_year_eps": null,
+    "last_year_report_date": null
+   },
+   "sources": [
+    {
+     "provider": "nasdaq",
+     "url": "https://api.nasdaq.com/api/calendar/earnings?date=2026-11-02",
+     "fetched_at": "2026-11-09T11:52:37.681350Z",
+     "basis": "native"
+    }
+   ],
+   "updated_at": "2026-11-28T23:49:25.654293Z"
+  },
+  {
+   "id": "dc7e847c3fa087ac3ae5104f633011c2",
+   "type": "earnings",
+   "symbol": "AEIS",
+   "company": "Advanced Energy Industries, Inc.",
+   "exchange": null,
+   "date": "2026-11-02",
+   "time_of_day": "unknown",
+   "datetime_utc": null,
+   "status": "unconfirmed",
+   "fields": {
+    "eps_estimate": 2.68,
+    "num_estimates": 5,
+    "fiscal_quarter": "Sep/2026",
+    "market_cap": 7515886600.0,
+    "last_year_eps": null,
+    "last_year_report_date": null
+   },
+   "sources": [
+    {
+     "provider": "nasdaq",
+     "url": "https://api.nasdaq.com/api/calendar/earnings?date=2026-11-02",
+     "fetched_at": "2026-11-09T12:54:29.037218Z",
+     "basis": "native"
+    }
+   ],
+   "updated_at": "2026-11-28T23:49:25.654293Z"
+  }
+ ],
+ "corp_meta_providers": [
+  {
+   "provider": "corp.zacks",
+   "status": "never",
+   "last_ok_at": null,
+   "last_error": null,
+   "items_last_ok": 0
+  },
+  {
+   "provider": "corp.yahoo",
+   "status": "never",
+   "last_ok_at": null,
+   "last_error": null,
+   "items_last_ok": 0
+  },
+  {
+   "provider": "corp.sec_earnings",
+   "status": "ok",
+   "last_ok_at": "2026-11-28T23:50:17.105809+00:00",
+   "last_error": null,
+   "items_last_ok": 146
+  },
+  {
+   "provider": "corp.sec_ipo",
+   "status": "never",
+   "last_ok_at": null,
+   "last_error": null,
+   "items_last_ok": 0
+  },
+  {
+   "provider": "corp.kap_expected",
+   "status": "ok",
+   "last_ok_at": "2026-11-28T20:50:53.660843+00:00",
+   "last_error": null,
+   "items_last_ok": 12
+  },
+  {
+   "provider": "corp.reconcile",
+   "status": "ok",
+   "last_ok_at": "2026-11-28T23:49:31.632305+00:00",
+   "last_error": null,
+   "items_last_ok": 4507
+  }
+ ],
+ "hist_rows": [
+  {
+   "date": "2026-11-02",
+   "time_of_day": "amc",
+   "status": "reported",
+   "reported_at": "2026-11-02T21:30:23+00:00",
+   "fiscal_period": "2026Q4",
+   "eps_actual": 2.11,
+   "eps_estimate": 1.98,
+   "eps_surprise_pct": 6.57,
+   "eps_actual_derived": true,
+   "revenue_actual": null,
+   "revenue_estimate": null,
+   "sec_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019326000024/aapl-20261102.htm",
+   "url": "https://www.sec.gov/Archives/edgar/data/320193/000032019326000024/aapl-20261102.htm",
+   "sources": [
+    {
+     "provider": "sec",
+     "url": "https://data.sec.gov/submissions/CIK0000320193.json",
+     "fetched_at": "2026-11-28T23:49:32.873191+00:00"
+    },
+    {
+     "provider": "nasdaq",
+     "url": "https://api.nasdaq.com/api/calendar/earnings?date=2026-11-02",
+     "fetched_at": "2026-11-09T12:54:29.037218+00:00"
+    }
+   ]
+  },
+  {
+   "date": "2026-07-30",
+   "time_of_day": "amc",
+   "status": "reported",
+   "reported_at": "2026-07-30T20:30:28+00:00",
+   "fiscal_period": "2026Q3",
+   "eps_actual": 2.02,
+   "eps_estimate": null,
+   "eps_surprise_pct": null,
+   "eps_actual_derived": false,
+   "revenue_actual": null,
+   "revenue_estimate": null,
+   "sec_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019326000018/aapl-20260730.htm",
+   "url": "https://www.sec.gov/Archives/edgar/data/320193/000032019326000018/aapl-20260730.htm",
+   "sources": [
+    {
+     "provider": "sec",
+     "url": "https://data.sec.gov/submissions/CIK0000320193.json",
+     "fetched_at": "2026-11-28T23:49:32.873191+00:00"
+    }
+   ]
+  },
+  {
+   "date": "2026-04-30",
+   "time_of_day": "amc",
+   "status": "reported",
+   "reported_at": "2026-04-30T20:30:41+00:00",
+   "fiscal_period": "2026Q2",
+   "eps_actual": 2.01,
+   "eps_estimate": null,
+   "eps_surprise_pct": null,
+   "eps_actual_derived": false,
+   "revenue_actual": null,
+   "revenue_estimate": null,
+   "sec_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019326000011/aapl-20260430.htm",
+   "url": "https://www.sec.gov/Archives/edgar/data/320193/000032019326000011/aapl-20260430.htm",
+   "sources": [
+    {
+     "provider": "sec",
+     "url": "https://data.sec.gov/submissions/CIK0000320193.json",
+     "fetched_at": "2026-11-28T23:49:32.873191+00:00"
+    }
+   ]
+  }
+ ],
+ "hist_meta_providers": [
+  {
+   "provider": "corp.sec_earnings",
+   "status": "ok",
+   "last_ok_at": "2026-11-28T23:50:17.105809+00:00",
+   "last_error": null,
+   "items_last_ok": 146
+  },
+  {
+   "provider": "corp.zacks",
+   "status": "never",
+   "last_ok_at": null,
+   "last_error": null,
+   "items_last_ok": 0
+  },
+  {
+   "provider": "corp.yahoo",
+   "status": "never",
+   "last_ok_at": null,
+   "last_error": null,
+   "items_last_ok": 0
+  },
+  {
+   "provider": "corp.kap",
+   "status": "ok",
+   "last_ok_at": "2026-11-28T23:46:51.998369+00:00",
+   "last_error": null,
+   "items_last_ok": 4
+  }
+ ],
+ "status_data": [
+  {
+   "dataset": "news",
+   "description": "standard+ news (newest publication time)",
+   "newest_at": "2026-11-28T21:43:10+00:00",
+   "age_minutes": 127.3,
+   "fresh_within_minutes": 120,
+   "status": "stale",
+   "providers": [
+    {
+     "provider": "news.feeds",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T23:47:28.776027+00:00",
+     "last_error": null,
+     "items_last_ok": 0
+    },
+    {
+     "provider": "news.gnews",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T23:39:29.161765+00:00",
+     "last_error": null,
+     "items_last_ok": 1
+    }
+   ]
+  },
+  {
+   "dataset": "econ",
+   "description": "economic calendar (last change by any provider)",
+   "newest_at": "2026-11-28T23:49:43+00:00",
+   "age_minutes": 0.7,
+   "fresh_within_minutes": 120,
+   "status": "fresh",
+   "providers": [
+    {
+     "provider": "econ.mql5",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T23:49:41.194670+00:00",
+     "last_error": null,
+     "items_last_ok": 332
+    },
+    {
+     "provider": "econ.forexfactory",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T22:51:16.654973+00:00",
+     "last_error": null,
+     "items_last_ok": 75
+    },
+    {
+     "provider": "econ.us_actuals",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T23:49:44.849351+00:00",
+     "last_error": null,
+     "items_last_ok": 0
+    },
+    {
+     "provider": "econ.census",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T23:49:35.756158+00:00",
+     "last_error": null,
+     "items_last_ok": 41
+    },
+    {
+     "provider": "econ.bea",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T20:50:44.123341+00:00",
+     "last_error": null,
+     "items_last_ok": 19
+    },
+    {
+     "provider": "econ.central_banks",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T20:50:47.477766+00:00",
+     "last_error": null,
+     "items_last_ok": 176
+    },
+    {
+     "provider": "econ.kalshi",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T23:49:41.976566+00:00",
+     "last_error": null,
+     "items_last_ok": 22
+    },
+    {
+     "provider": "econ.reconcile",
+     "status": "ok",
+     "last_ok_at": "2026-11-28T23:49:43.792963+00:00",
+     "last_error": null,
+     "items_last_ok": 890
+    }
+   ]
+  }
+ ]
+}

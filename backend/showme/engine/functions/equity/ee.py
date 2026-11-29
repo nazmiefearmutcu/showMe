@@ -23,6 +23,8 @@ from showme.engine.data_sources.awareness import AwarenessResponse, AwarenessUna
 from showme.engine.functions.calendar._common import (
     client_for,
     data_meta,
+    earnings_date_status,
+    earnings_extras,
     iso_day,
     parse_day,
     parse_int,
@@ -60,6 +62,10 @@ _FIELD_DICTIONARY = {
     "eps_surprise_pct": "Provider surprise percent, or (actual - estimate) / abs(estimate) * 100 when computed.",
     "value_sources": "Source of each filled value, keyed by field name.",
     "date_kind": "report_date (confirmed by provider) or deadline (KAP legal filing deadline).",
+    "date_status": "reported, confirmed, unconfirmed, conflict, deadline or unstated; a conflicting or unconfirmed date is never shown as confirmed.",
+    "status": "Awareness row status (reported, scheduled, unconfirmed, ...); estimated for KAP deadlines.",
+    "eps_actual_derived": "True when Awareness derived the EPS actual from the filing rather than a provider report.",
+    "date_sources": "Each provider's date for the next report, keyed by provider (next_report only).",
 }
 
 
@@ -266,6 +272,9 @@ def _history_row(item: dict[str, Any], symbol: str) -> dict[str, Any]:
         surprise = (actual - estimate) / abs(estimate) * 100
         value_sources["eps_surprise_pct"] = "computed"
     fiscal = item.get("fiscal_period")
+    if item.get("eps_actual_derived") is True:
+        # Awareness derived this actual from the filing; it is labelled, not presented as a provider value.
+        value_sources["eps_actual"] = "awareness_derived_from_filing"
     return {
         "symbol": symbol,
         "period": fiscal or day,
@@ -273,12 +282,15 @@ def _history_row(item: dict[str, Any], symbol: str) -> dict[str, Any]:
         "reported_at": item.get("reported_at"),
         "time_of_day": _TIME_OF_DAY.get(str(item.get("time_of_day") or "").strip().lower(), "unknown"),
         "fiscal_period": fiscal,
+        "status": item.get("status"),
+        "date_status": earnings_date_status(item),
         "actual": actual,
         "estimate": estimate,
         "surprisePercent": surprise,
         "revenue_actual": finite(item.get("revenue_actual")),
         "revenue_estimate": finite(item.get("revenue_estimate")),
-        "sec_url": item.get("sec_url"),
+        "eps_actual_derived": item.get("eps_actual_derived") is True,
+        "sec_url": item.get("sec_url") or item.get("url"),
         "sources": _provider_names(item.get("sources")) or [_SRC_HISTORY],
         "value_sources": value_sources,
         "source_mode": "awareness_earnings_history",
@@ -356,7 +368,7 @@ def _next_report(items: Any, symbol: str, today: Any) -> dict[str, Any] | None:
     when, item = min(upcoming, key=lambda pair: pair[0])
     fields = item.get("fields") or {}
     kap = fields.get("source_kind") == "kap_expected_report"
-    return {
+    next_row = {
         "symbol": symbol,
         "date": when.isoformat(),
         "time_of_day": _TIME_OF_DAY.get(str(item.get("time_of_day") or "").strip().lower(), "unknown"),
@@ -364,10 +376,14 @@ def _next_report(items: Any, symbol: str, today: Any) -> dict[str, Any] | None:
         "actual": None,
         "fiscal_quarter": fields.get("fiscal_quarter") or fields.get("period"),
         "date_kind": "deadline" if kap else "report_date",
+        # Labelled per Awareness: an unconfirmed or conflicting date is never shown as confirmed.
+        "date_status": earnings_date_status(item, kap=kap),
         "status": "estimated" if kap else str(item.get("status") or "scheduled"),
         "source_mode": "awareness_kap_deadline" if kap else "awareness_corporate_calendar",
         "source": _SRC_CALENDAR,
     }
+    next_row.update(earnings_extras(item))
+    return next_row
 
 
 async def _supplement_estimates(

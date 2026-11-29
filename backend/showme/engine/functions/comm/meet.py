@@ -47,7 +47,15 @@ def _utc_now() -> datetime:
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import Instrument
 from showme.engine.data_sources.awareness import AwarenessResponse
-from showme.engine.functions.calendar._common import aw_get, data_meta, parse_float, parse_int, provenance_metadata
+from showme.engine.functions.calendar._common import (
+    aw_get,
+    data_meta,
+    economic_actual_state,
+    market_implied_view,
+    parse_float,
+    parse_int,
+    provenance_metadata,
+)
 from showme.engine.services import country_gates as cg
 from showme.engine.services import world_events as we
 
@@ -616,6 +624,7 @@ def _calendar_row_from_awareness(item: dict[str, Any]) -> dict[str, Any] | None:
     if not when or not title:
         return None
     level = parse_int(item.get("importance"), default=1, floor=1, ceiling=3)
+    actual_state, actual_note = economic_actual_state(item)
     return {
         "country": str(item.get("country") or "").strip().upper(),
         "event": title,
@@ -629,6 +638,14 @@ def _calendar_row_from_awareness(item: dict[str, Any]) -> dict[str, Any] | None:
         "provider_event_url": None,
         "country_basis": "provider",
         "provider_country_raw": item.get("country"),
+        # Awareness v2: an unavailable actual is labelled, never left as a blank that reads as scheduled.
+        "status": item.get("status"),
+        "actual_state": actual_state,
+        "actual_note": actual_note,
+        "is_past": item.get("is_past"),
+        "surprise_z": item.get("surprise_z"),
+        "consensus_source": item.get("consensus_source"),
+        "market_implied": market_implied_view(item.get("market_implied")),
     }
 
 
@@ -910,6 +927,9 @@ def _shell(
             "rows[].details.asset_tags": "Asset tags (BTC, ETH, ETF...) matched in title/summary/provider tags.",
             "rows[].details.event_type": "Classified event type (etf_flow, rate_decision, inflation_print, hack, ...).",
             "rows[].details.actual": "Released value when available (Actual).",
+            "rows[].details.actual_state": "released | unavailable (Awareness: actual_unavailable, not blank, not scheduled) | past_no_actual | awaiting.",
+            "rows[].details.actual_note": "Plain statement of why an economic row has no actual, when it has none.",
+            "rows[].details.market_implied": "Prediction-market read (Kalshi via Awareness) with provider, median, url and as_of; shown as stated, never as consensus.",
             "rows[].details.forecast": "Consensus estimate when available (Forecast).",
             "rows[].details.previous": "Prior print when available (Previous).",
             "rows[].details.actual_num": "Parsed Actual as float (None when non-numeric).",

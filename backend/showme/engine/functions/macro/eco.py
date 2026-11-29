@@ -23,9 +23,11 @@ from showme.engine.functions.calendar._common import (
     calendar_status,
     country_codes,
     data_meta,
+    economic_actual_state,
     holiday_row,
     importance_level,
     iso_day,
+    market_implied_view,
     parse_bool,
     parse_day,
     parse_int,
@@ -40,8 +42,15 @@ _METHODOLOGY = (
     "ECO lists Awareness economic-calendar events for the requested countries, importance floor and "
     "date window. importance 3 is high, 2 medium, 1 low. Values pass through from Awareness in the unit "
     "the provider reports (K/M/B suffixes are already scaled upstream, never multiplied here). surprise is "
-    "actual minus forecast when both exist; surprise_direction is above, below or inline. Holidays are the "
-    "public and market closures in the window for the same countries. Nothing is estimated or filled in."
+    "actual minus forecast when both exist; surprise_direction is above, below or inline; surprise_z is the "
+    "Awareness z-score of that surprise when it states one. actual_state says whether the actual is released, "
+    "unavailable (Awareness marks the release actual_unavailable: the value is missing, not blank by design and "
+    "not scheduled), past_no_actual (release time passed, no actual yet) or awaiting. is_past is Awareness's own "
+    "flag. consensus_source names the provider of the forecast. market_implied is a prediction-market read "
+    "(Kalshi) with its provider, series, median, url and as_of; it is shown as Awareness states it and never "
+    "replaces the published consensus. Awareness excludes holidays from the economic calendar by default, so "
+    "ECO reads the public and market closures for the same countries separately from the holiday calendar. "
+    "Nothing is estimated or filled in."
 )
 
 _FIELD_DICTIONARY = {
@@ -49,8 +58,14 @@ _FIELD_DICTIONARY = {
     "importance": "1 low, 2 medium, 3 high (provider impact bucket).",
     "forecast": "Consensus estimate as published.",
     "actual": "Released value as published; blank until released.",
+    "actual_state": "released, unavailable, past_no_actual or awaiting. See actual_note.",
+    "actual_note": "Plain statement of why there is no actual, when there is none.",
     "previous": "Prior-period value as published.",
     "surprise": "Actual minus forecast in the same unit; inline when zero.",
+    "surprise_z": "Awareness z-score of the surprise, when stated.",
+    "consensus_source": "Provider of the forecast consensus, when stated.",
+    "is_past": "Awareness flag: the release time is in the past.",
+    "market_implied": "Prediction-market read (provider, series, median, url, as_of) when Awareness has one.",
     "is_central_bank": "True for central-bank decisions and policy speeches.",
 }
 
@@ -59,6 +74,7 @@ def _econ_row(item: dict[str, Any]) -> dict[str, Any]:
     importance = parse_int(item.get("importance"), default=1, floor=1, ceiling=3)
     title = str(item.get("title") or "").strip() or "Economic event"
     category = str(item.get("category") or "")
+    actual_state, actual_note = economic_actual_state(item)
     return {
         "id": item.get("id"),
         "date": item.get("scheduled_at"),
@@ -80,6 +96,12 @@ def _econ_row(item: dict[str, Any]) -> dict[str, Any]:
         "surprise": item.get("surprise"),
         "surprise_direction": item.get("surprise_direction"),
         "status": item.get("status"),
+        "actual_state": actual_state,
+        "actual_note": actual_note,
+        "is_past": item.get("is_past"),
+        "surprise_z": item.get("surprise_z"),
+        "consensus_source": item.get("consensus_source"),
+        "market_implied": market_implied_view(item.get("market_implied")),
         "description": item.get("description"),
         "sources": item.get("sources") or [],
         "is_central_bank": category.lower() == "central_bank" or bool(_CENTRAL_BANK_RE.search(title)),
@@ -177,6 +199,13 @@ class ECOFunction(BaseFunction):
         for row in rows:
             key = row["importance_label"]
             surface[key] = surface.get(key, 0) + 1
+        unavailable_actuals = sum(1 for row in rows if row["actual_state"] == "unavailable")
+        if unavailable_actuals:
+            warnings.append(f"{unavailable_actuals} row(s) have an unavailable actual (actual_state=unavailable)")
+        market_implied_providers = sorted({
+            str(row["market_implied"].get("provider")) for row in rows
+            if row["market_implied"] and row["market_implied"].get("provider")
+        })
 
         fresh = calendar_freshness(responses)
         warnings.extend(fresh.warnings)
@@ -190,6 +219,7 @@ class ECOFunction(BaseFunction):
                 "events": rows,
                 "freshness": fresh.freshness,
                 "next_high_impact": next_high,
+                "market_implied_providers": market_implied_providers,
                 "holidays": holiday_rows,
                 "holidays_status": holidays_status,
                 "degraded": bool(degraded),
