@@ -166,9 +166,14 @@ export async function runGraph(
   });
 
   if (!validation.ok) {
-    const errors = validation.issues.filter((issue) => issue.level === "error").length;
+    const problems = validation.issues.filter((issue) => issue.level === "error");
+    const errors = problems.length;
+    const details = problems
+      .slice(0, 3)
+      .map((issue) => issue.message)
+      .join(" ");
     return refused(
-      `The graph has ${errors} error${errors === 1 ? "" : "s"}; fix them before running.`,
+      `The graph has ${errors} error${errors === 1 ? "" : "s"}; fix them before running.${details ? ` ${details}` : ""}`,
     );
   }
   if (

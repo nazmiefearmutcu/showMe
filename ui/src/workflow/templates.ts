@@ -83,7 +83,7 @@ export const WORKFLOW_TEMPLATES: readonly WorkflowTemplate[] = [
           kind: "transform.map",
           x: 320,
           y: 80,
-          params: { field: "mean_target", as: "target" },
+          params: { field: "targetMean", as: "target" },
         },
       ],
       [["n1", "result", "n2", "table"]],
@@ -130,7 +130,7 @@ export const WORKFLOW_TEMPLATES: readonly WorkflowTemplate[] = [
     category: "risk",
     title: "Daily VaR limit alert",
     summary: "Raise an alert when the portfolio value-at-risk is above the limit.",
-    math: "Historical VaR at the chosen confidence from the PVAR function. The condition compares it with the limit (5 percent here); the alert fires on the true branch.",
+    math: "VaR as a fraction of portfolio value (var_pct) from the PVAR function. The condition compares it with the limit (0.05 = 5 percent); the alert fires on the true branch. PVAR reports status modeled when it has no live returns; such a run is not market data, so check the status before acting.",
     applicability: "Daily risk monitoring. Change the threshold to your own limit.",
     graph: build(
       "tpl-risk-var-limit",
@@ -143,14 +143,14 @@ export const WORKFLOW_TEMPLATES: readonly WorkflowTemplate[] = [
           kind: "logic.condition",
           x: 300,
           y: 80,
-          params: { field: "var", op: "gt", threshold: 0.05 },
+          params: { field: "var_pct", op: "gt", threshold: 0.05 },
         },
         {
           id: "n3",
           kind: "alert.notify",
           x: 560,
           y: 80,
-          params: { field: "var", message: "VaR above limit: {value}", op: "truthy" },
+          params: { field: "var_pct", message: "VaR above limit: {value}", op: "truthy" },
         },
       ],
       [
@@ -162,9 +162,10 @@ export const WORKFLOW_TEMPLATES: readonly WorkflowTemplate[] = [
   {
     id: "reporting-correlation-pairs",
     category: "reporting",
-    title: "Strong correlation pairs",
-    summary: "Keep only the correlation pairs at or above 0.5 for a report table.",
-    math: "Filter: keep row when correlation >= 0.5. Rows with no correlation value are dropped, not counted as zero.",
+    title: "Strongly correlated symbols",
+    summary:
+      "Keep the symbols whose average pairwise correlation is at or above 0.5 for a report table.",
+    math: "Filter: keep row when avg_pearson_correlation >= 0.5, the mean of each symbol's correlations with the others from the CORR function. Rows with no value are dropped, not counted as zero.",
     applicability:
       "Periodic reporting from the correlation matrix. Adjust the cut-off to the report's rule.",
     graph: build(
@@ -178,7 +179,7 @@ export const WORKFLOW_TEMPLATES: readonly WorkflowTemplate[] = [
           kind: "transform.filter",
           x: 300,
           y: 80,
-          params: { field: "correlation", op: "gte", value: 0.5 },
+          params: { field: "avg_pearson_correlation", op: "gte", value: 0.5 },
         },
       ],
       [["n1", "result", "n2", "table"]],

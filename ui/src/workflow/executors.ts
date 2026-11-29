@@ -379,3 +379,29 @@ export function moneyNodeIds(
     .filter((node) => !node.disabled && defs.get(node.kind)?.moneyMoving === true)
     .map((node) => node.id);
 }
+
+/** Envelope statuses that mean the function did not produce data (not a gap). */
+const FAILED_ENVELOPE_STATUSES: ReadonlySet<string> = new Set([
+  "input_error",
+  "provider_unavailable",
+  "calc_error",
+]);
+
+/**
+ * Unwrap a function response for a workflow node. A failed envelope (missing
+ * key, provider down, bad input, calculation error) throws with its reason so
+ * the node shows an error; it never turns into a null value marked ok.
+ * An "empty" or "ok" envelope returns its data (null when there is none).
+ */
+export function payloadFromEnvelope(envelope: unknown): unknown {
+  if (!isRecord(envelope)) return envelope ?? null;
+  const status = typeof envelope.status === "string" ? envelope.status : "";
+  if (FAILED_ENVELOPE_STATUSES.has(status)) {
+    const reason =
+      typeof envelope.reason === "string" && envelope.reason.trim() !== ""
+        ? envelope.reason.trim()
+        : status.split("_").join(" ");
+    throw new Error(`${status}: ${reason}`);
+  }
+  return envelope.data ?? null;
+}

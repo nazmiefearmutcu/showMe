@@ -197,4 +197,52 @@ describe("NODE Workflow Editor", () => {
       "Parameters must be a JSON object.",
     );
   });
+
+  it("shows a numeric parameter's value and keeps it when the field is only focused", () => {
+    render(<NODEPane />);
+    fireEvent.click(screen.getByRole("button", { name: "Add Filter rows" }));
+    const value = screen.getByLabelText("Value") as HTMLInputElement;
+    expect(value.value).toBe("0");
+    fireEvent.focus(value);
+    fireEvent.blur(value);
+    expect((screen.getByLabelText("Value") as HTMLInputElement).value).toBe("0");
+  });
+
+  it("a paste steps away from the previous paste instead of stacking on it", () => {
+    const { container } = render(<NODEPane />);
+    fireEvent.click(screen.getByRole("button", { name: "Add Alert" }));
+    fireEvent.keyDown(canvas(), { key: "c", ctrlKey: true });
+    fireEvent.keyDown(canvas(), { key: "v", ctrlKey: true });
+    fireEvent.keyDown(canvas(), { key: "v", ctrlKey: true });
+    const transforms = [...container.querySelectorAll("[data-node]")].map((el) =>
+      el.getAttribute("transform"),
+    );
+    expect(transforms).toHaveLength(3);
+    expect(new Set(transforms).size).toBe(3);
+  });
+
+  it("a provider failure reported in the envelope shows an error state, not an ok null", async () => {
+    runFunctionMock.mockResolvedValueOnce({
+      code: "ANR",
+      status: "provider_unavailable",
+      reason: "no analyst feed configured",
+      data: null,
+    } as never);
+    useAppStore.setState({
+      functionIndex: [
+        { code: "ANR", name: "Analyst", category: "equity", description: "" },
+      ],
+    });
+    render(<NODEPane />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Add Analyst" }));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Run PAPER" }));
+    });
+    expect(await screen.findByText(/PAPER run: error/)).toBeInTheDocument();
+    expect(
+      screen.getByText("provider_unavailable: no analyst feed configured"),
+    ).toBeInTheDocument();
+  });
 });

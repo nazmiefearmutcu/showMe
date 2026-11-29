@@ -79,7 +79,7 @@ import {
   type NodeState,
   type RunResult,
 } from "@/workflow/execute";
-import type { RunMode } from "@/workflow/executors";
+import { payloadFromEnvelope, type RunMode } from "@/workflow/executors";
 import {
   WORKFLOW_TEMPLATES,
   type TemplateCategory,
@@ -333,6 +333,9 @@ export function NODEPane() {
     if (!clip || clip.nodes.length === 0) return;
     const pasted = pasteSubgraph(graph, clip);
     commit(pasted.graph);
+    // Re-base the clipboard on what was just pasted, so the next paste steps
+    // further away instead of stacking on the same spot.
+    setClip(copySubgraph(pasted.graph, Object.values(pasted.idMap)));
     setSelected(Object.values(pasted.idMap));
     setSelectedEdge(null);
   };
@@ -382,7 +385,7 @@ export function NODEPane() {
             params: params as Record<string, unknown>,
             signal: controller.signal,
           });
-          return response.data;
+          return payloadFromEnvelope(response);
         },
         onEvent: (event) => setLiveStates((s) => ({ ...s, [event.nodeId]: event.state })),
       });
@@ -1238,7 +1241,7 @@ export function NODEPane() {
                           : undefined,
                   }}
                 >
-                  {entry.at.slice(11, 19)} {entry.level.toUpperCase().padEnd(5)}{" "}
+                  {new Date(entry.at).toLocaleTimeString()} {entry.level.toUpperCase().padEnd(5)}{" "}
                   {entry.nodeId ?? "-"} {entry.message}
                 </div>
               ))}
@@ -1448,7 +1451,7 @@ function NodeInspector({
       </label>
       {def?.freeParams ? (
         <FreeParams
-          key={`free-${node.id}`}
+          key={`free-${node.id}-${JSON.stringify(node.params)}`}
           node={node}
           onChange={(params) => onChange({ params })}
         />
@@ -1590,6 +1593,7 @@ function ParamInput({
         {spec.label}
         {spec.required ? " *" : ""}
         <input
+          key={String(value)}
           type="number"
           defaultValue={typeof value === "number" ? value : ""}
           onBlur={(e) => {
@@ -1608,11 +1612,16 @@ function ParamInput({
       {spec.label}
       {spec.required ? " *" : ""}
       <input
-        defaultValue={typeof value === "string" ? value : ""}
+        key={String(value)}
+        defaultValue={
+          typeof value === "string" || typeof value === "number" ? String(value) : ""
+        }
         placeholder={spec.type === "field" ? "column name" : undefined}
         onBlur={(e) => {
           const next = e.currentTarget.value;
-          if (next !== value) onCommit(next);
+          const shown =
+            typeof value === "string" || typeof value === "number" ? String(value) : "";
+          if (next !== shown) onCommit(next);
         }}
         style={input}
       />
