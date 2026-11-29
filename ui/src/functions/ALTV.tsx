@@ -20,7 +20,6 @@ import {
   PaneFooter,
   PaneHeader,
   PaneState,
-  StatCard,
   Tabs,
 } from "@/design-system";
 import { BarChart, TimeSeriesChart, downloadCsv, formatPct } from "@/viz";
@@ -43,20 +42,87 @@ import {
 } from "./deal-form";
 import {
   ALTV_SPECS,
+  ANNUITY_RETURN_FIELDS,
   BERKUS_FACTORS,
   RISK_FACTORS,
   SCORECARD_FACTORS,
   type AltvAnalysis,
 } from "./ALTV-model";
+import {
+  AnnuityView,
+  BasisView,
+  ConvertibleView,
+  CoveredCallView,
+  DigitalView,
+  PreferredView,
+  TipsView,
+  Notice,
+  Stat,
+  StatRow,
+  arr,
+  mult,
+  num,
+  obj,
+  usd,
+} from "./ALTV-views";
 
 type AltvTab = AltvAnalysis;
 
-const TABS: { id: AltvTab; label: string }[] = [
-  { id: "startup", label: "Startup" },
-  { id: "private_funds", label: "Private funds" },
-  { id: "hedge_fund", label: "Hedge fund fees" },
-  { id: "real_estate", label: "Real estate" },
+interface TabItem {
+  id: AltvTab;
+  label: string;
+}
+
+interface TabGroup {
+  id: string;
+  label: string;
+  tabs: TabItem[];
+}
+
+/** Three groups keep the pane calm: one segmented control picks a group, the tabs pick an analysis. */
+const GROUPS: TabGroup[] = [
+  {
+    id: "private",
+    label: "Private markets",
+    tabs: [
+      { id: "startup", label: "Startup" },
+      { id: "private_funds", label: "Private funds" },
+      { id: "hedge_fund", label: "Hedge fund fees" },
+      { id: "real_estate", label: "Real estate" },
+    ],
+  },
+  {
+    id: "income",
+    label: "Income and contracts",
+    tabs: [
+      { id: "annuity", label: "Annuity" },
+      { id: "tips_ibond", label: "TIPS and I-bond" },
+      { id: "covered_call", label: "Covered call" },
+      { id: "convertible", label: "Convertible" },
+      { id: "preferred", label: "Preferred" },
+    ],
+  },
+  {
+    id: "markets",
+    label: "Commodities and digital",
+    tabs: [
+      { id: "commodity_basis", label: "Futures basis" },
+      { id: "digital_asset", label: "Digital asset" },
+    ],
+  },
 ];
+
+function groupOf(tab: AltvTab): TabGroup {
+  return GROUPS.find((g) => g.tabs.some((t) => t.id === tab)) ?? GROUPS[0];
+}
+
+/** Source line shown on the panels of the live analysers. */
+const LIVE_SOURCE: Partial<Record<AltvAnalysis, string>> = {
+  tips_ibond: "FRED fredgraph.csv (keyless, live)",
+  commodity_basis: "Yahoo Finance (keyless, live)",
+  digital_asset: "CoinGecko (keyless, live)",
+  covered_call: "listed option chain (live) or your inputs",
+};
 
 const METHOD_LABEL: Record<string, string> = {
   vc_method: "VC method",
@@ -132,6 +198,63 @@ const SECTIONS: Record<AltvAnalysis, Section[]> = {
     },
     { title: "Income and expenses", tables: ["rent_lines", "expense_lines"] },
   ],
+  annuity: [],
+  tips_ibond: [
+    {
+      title: "Treasury tenor",
+      hint: "Live: real and nominal yields from FRED for the tenor you pick.",
+      fields: ["tenor"],
+    },
+    {
+      title: "I-bond composite",
+      hint: "Uses the fixed rate and the semi-annual inflation you enter. No live series is used.",
+      fields: ["ibond_fixed_rate", "ibond_semiannual_inflation"],
+    },
+  ],
+  covered_call: [
+    { title: "Position", fields: ["stock_price", "strike", "days_to_expiry"] },
+    {
+      title: "Listed call (optional)",
+      hint: "With an underlier and expiry, the mid of the listed call at your exact strike is read. A blank premium uses it.",
+      fields: ["underlier", "expiry", "premium"],
+    },
+  ],
+  convertible: [
+    {
+      title: "Bond",
+      fields: ["face_value", "coupon_rate", "years_to_maturity", "bond_price_pct"],
+    },
+    { title: "Conversion", fields: ["conversion_ratio", "stock_price"] },
+    {
+      title: "Bond floor",
+      hint: "The floor discounts the coupons and face at the risk-free rate plus the credit spread.",
+      fields: ["risk_free_rate", "credit_spread"],
+    },
+  ],
+  preferred: [
+    { title: "Security", fields: ["price", "annual_dividend", "par_value"] },
+    { title: "Call", fields: ["call_price", "years_to_call"] },
+    {
+      title: "Dividend safety",
+      hint: "Coverage is earnings for preferred holders over the preferred dividends.",
+      fields: ["earnings_available_m", "preferred_dividends_m"],
+    },
+  ],
+  commodity_basis: [
+    {
+      title: "Contracts",
+      hint: "Live front and listed contract months from Yahoo Finance. A month with no quote is a gap.",
+      fields: ["root", "contracts"],
+    },
+  ],
+  digital_asset: [
+    {
+      title: "Asset",
+      hint: "Live from CoinGecko, keyless. Supply history is implied from market cap over price.",
+      fields: ["coin_id"],
+    },
+    { title: "Supply", fields: ["annual_issuance", "supply_change"] },
+  ],
 };
 
 function initialForm(): FormValues {
@@ -152,25 +275,9 @@ function useDebounced(value: string, ms: number): string {
   return v;
 }
 
-function num(v: unknown): number | null {
-  return typeof v === "number" && Number.isFinite(v) ? v : null;
-}
-
-function obj(v: unknown): Record<string, unknown> {
-  return v && typeof v === "object" && !Array.isArray(v)
-    ? (v as Record<string, unknown>)
-    : {};
-}
-
-function arr(v: unknown): Record<string, unknown>[] {
-  return Array.isArray(v) ? (v as Record<string, unknown>[]) : [];
-}
-
-const usd = (v: number | null) => (v == null ? "—" : `$${formatNumber(v, 0)}`);
 const usdM = (v: number | null) => (v == null ? "—" : `$${formatNumber(v, 2)}m`);
 const pct = (v: number | null, signed = false) =>
   v == null ? "—" : formatPct(v, 1, signed);
-const mult = (v: number | null) => (v == null ? "—" : `${v.toFixed(2)}x`);
 
 const SOURCE = "your inputs (modelled)";
 
@@ -179,46 +286,35 @@ interface Envelope {
   analysis?: string;
   reason?: string;
   as_of?: string;
+  live_missing?: string[];
   result?: Record<string, unknown>;
 }
 
-function Stat({
-  label,
-  value,
-  caption,
-  tone,
-}: {
-  label: string;
-  value: string;
-  caption?: string;
-  tone?: "neutral" | "positive" | "negative";
-}) {
-  return (
-    <StatCard label={label} value={value} caption={caption} tone={tone ?? "neutral"} />
-  );
-}
-
-function StatRow({ children }: { children: ReactNode }) {
-  return (
-    <div
-      style={{
-        display: "grid",
-        gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
-        gap: 8,
-        minWidth: 0,
-      }}
-    >
-      {children}
-    </div>
-  );
-}
-
-function Notice({ children }: { children: ReactNode }) {
-  return (
-    <div role="status" style={{ fontSize: 12, color: "var(--warn)" }}>
-      {children}
-    </div>
-  );
+/**
+ * Input sections for one analysis. The annuity form shows only the return inputs its
+ * contract type reads, so an indexed contract does not ask for a crediting rate.
+ */
+function sectionsFor(tab: AltvTab, annuityType: string): Section[] {
+  if (tab !== "annuity") return SECTIONS[tab];
+  const returns = [...(ANNUITY_RETURN_FIELDS[annuityType] ?? [])];
+  if (annuityType !== "inflation_indexed") returns.push("inflation_rate");
+  return [
+    {
+      title: "Contract",
+      fields: ["annuity_type", "premium", "current_age", "payout_start_age", "life_expectancy_age", "payout_rate"],
+    },
+    {
+      title: "Return",
+      hint: "Only the inputs this contract type reads are shown. Blank is a gap, never a default.",
+      fields: returns,
+    },
+    {
+      title: "Charges",
+      hint: "A charge left blank is not counted as zero: it is named as not supplied.",
+      fields: ["mortality_expense_pct", "rider_charge_pct", "subaccount_expense_pct", "admin_fee_annual"],
+    },
+    { title: "Surrender", fields: ["surrender_years", "surrender_charge_start_pct"] },
+  ];
 }
 
 /* ----------------------------------------------------------- Startup */
@@ -658,11 +754,82 @@ function RealEstateView({
 
 /* --------------------------------------------------------------- CSV */
 
+/** CSV tables for the income, contract and market analysers. Null stays empty, never zero. */
+function newAnalysisCsv(
+  analysis: AltvAnalysis,
+  result: Record<string, unknown>,
+): { filename: string; header: string[]; rows: (string | number | null)[][] } | null {
+  if (analysis === "annuity") {
+    return {
+      filename: "altv-annuity-costs",
+      header: ["Cost item", "A year", "Drag at annuitisation", "Status"],
+      rows: arr(result.fee_items).map((r) => [
+        String(r.name ?? ""),
+        num(r.annual_pct),
+        num(r.drag_value),
+        String(r.status ?? ""),
+      ]),
+    };
+  }
+  if (analysis === "tips_ibond") {
+    return {
+      filename: "altv-tips-yields",
+      header: ["Tenor years", "Real yield", "Nominal yield", "Break-even inflation"],
+      rows: arr(result.rows).map((r) => [
+        num(r.tenor_years),
+        num(r.real_yield_pct),
+        num(r.nominal_yield_pct),
+        num(r.breakeven_inflation_pct),
+      ]),
+    };
+  }
+  if (analysis === "covered_call") {
+    return {
+      filename: "altv-covered-call",
+      header: ["Stock move", "Stock at expiry", "Covered call P&L", "Stock alone P&L"],
+      rows: arr(result.scenarios).map((r) => [
+        num(r.stock_move_pct),
+        num(r.stock_at_expiry),
+        num(r.covered_call_pl),
+        num(r.unhedged_pl),
+      ]),
+    };
+  }
+  if (analysis === "convertible") {
+    return {
+      filename: "altv-convertible-scenarios",
+      header: ["Stock move", "Conversion value", "Modeled value", "Value change"],
+      rows: arr(result.scenarios).map((r) => [
+        num(r.stock_move_pct),
+        num(r.conversion_value),
+        num(r.modeled_value),
+        num(r.value_change_pct),
+      ]),
+    };
+  }
+  if (analysis === "commodity_basis") {
+    return {
+      filename: "altv-futures-basis",
+      header: ["From", "To", "Structure", "Basis", "Annualised"],
+      rows: arr(result.spreads).map((r) => [
+        String(r.from ?? ""),
+        String(r.to ?? ""),
+        typeof r.structure === "string" ? r.structure : null,
+        num(r.basis_pct),
+        num(r.annualised_pct),
+      ]),
+    };
+  }
+  return null;
+}
+
 function csvFor(
   analysis: AltvAnalysis,
   result: Record<string, unknown>,
   gross: number[],
 ): { filename: string; header: string[]; rows: (string | number | null)[][] } | null {
+  const table = newAnalysisCsv(analysis, result);
+  if (table) return table;
   if (analysis === "startup") {
     return {
       filename: "altv-startup",
@@ -739,7 +906,8 @@ export function ALTVPane({ code }: FunctionPaneProps) {
     code,
     params: debouncedParams,
     enabled,
-    autoRefreshMs: false,
+    // Live analysers follow the central live policy (requested cadence: 300 s); the rest stay static.
+    autoRefreshMs: LIVE_SOURCE[tab] ? undefined : false,
   });
 
   const env = data?.data;
@@ -751,7 +919,8 @@ export function ALTVPane({ code }: FunctionPaneProps) {
     : [];
   const csv = env && env.status === "ok" ? csvFor(tab, result, gross) : null;
 
-  const sections = SECTIONS[tab];
+  const sections = sectionsFor(tab, fieldValue(tab, values, "annuity_type"));
+  const group = groupOf(tab);
   const fieldById = new Map(spec.fields.map((f) => [f.id, f] as const));
   const tableById = new Map(spec.tables.map((t) => [t.id, t] as const));
 
@@ -764,6 +933,16 @@ export function ALTVPane({ code }: FunctionPaneProps) {
     if (!enabled || !env || stale) return null;
     if (env.status === "input_error")
       return <Notice>{env.reason ?? "An input is missing or invalid."}</Notice>;
+    if (env.status === "provider_unavailable") {
+      const missing = (env.live_missing ?? []).join(", ");
+      return (
+        <Notice>
+          {env.reason ?? "The live source is unavailable."}
+          {missing ? ` Missing: ${missing}.` : ""} No value is substituted.
+        </Notice>
+      );
+    }
+    const liveSource = LIVE_SOURCE[tab] ?? SOURCE;
     switch (tab) {
       case "startup":
         return <StartupView result={result} asOf={asOf} />;
@@ -771,8 +950,22 @@ export function ALTVPane({ code }: FunctionPaneProps) {
         return <FundsView result={result} asOf={asOf} />;
       case "hedge_fund":
         return <HedgeView result={result} gross={gross} asOf={asOf} />;
-      default:
+      case "real_estate":
         return <RealEstateView result={result} asOf={asOf} />;
+      case "annuity":
+        return <AnnuityView result={result} source={SOURCE} asOf={asOf} />;
+      case "tips_ibond":
+        return <TipsView result={result} source={liveSource} asOf={asOf} />;
+      case "covered_call":
+        return <CoveredCallView result={result} source={liveSource} asOf={asOf} />;
+      case "convertible":
+        return <ConvertibleView result={result} source={SOURCE} asOf={asOf} />;
+      case "preferred":
+        return <PreferredView result={result} />;
+      case "commodity_basis":
+        return <BasisView result={result} source={liveSource} asOf={asOf} />;
+      case "digital_asset":
+        return <DigitalView result={result} source={liveSource} asOf={asOf} />;
     }
   };
 
@@ -787,7 +980,7 @@ export function ALTVPane({ code }: FunctionPaneProps) {
         <PaneHeader
           code={code}
           title="Alternatives Analyser"
-          subtitle="Startup, private fund, hedge fund and real estate analysis on your inputs. Defaults are placeholders, not market data."
+          subtitle="Private markets, annuities, TIPS and I-bond, covered calls, convertibles, preferreds, futures basis and digital assets. Your inputs are modelled; live sources are named on each panel."
           trailing={
             <button
               type="button"
@@ -803,12 +996,24 @@ export function ALTVPane({ code }: FunctionPaneProps) {
         />
         <PaneBody>
           <div style={{ display: "grid", gap: 12, minWidth: 0 }}>
-            <Tabs
-              items={TABS}
-              active={tab}
-              onChange={(id) => setTab(id as AltvTab)}
-              ariaLabel="Alternatives analyses"
-            />
+            <div style={{ display: "grid", gap: 8, minWidth: 0 }}>
+              <Tabs
+                variant="segmented"
+                items={GROUPS.map((g) => ({ id: g.id, label: g.label }))}
+                active={group.id}
+                onChange={(id) => {
+                  const next = GROUPS.find((g) => g.id === id);
+                  if (next && next.id !== group.id) setTab(next.tabs[0].id);
+                }}
+                ariaLabel="Alternatives groups"
+              />
+              <Tabs
+                items={group.tabs}
+                active={tab}
+                onChange={(id) => setTab(id as AltvTab)}
+                ariaLabel={`${group.label} analyses`}
+              />
+            </div>
             <div
               style={{
                 display: "grid",
@@ -882,7 +1087,7 @@ export function ALTVPane({ code }: FunctionPaneProps) {
             </div>
           </div>
         </PaneBody>
-        <PaneFooter>{`Source: ${SOURCE} · as of ${asOf ?? "—"} · no market data is fetched`}</PaneFooter>
+        <PaneFooter>{`Source: ${LIVE_SOURCE[tab] ?? SOURCE} · as of ${asOf ?? "—"}`}</PaneFooter>
       </Pane>
     </div>
   );

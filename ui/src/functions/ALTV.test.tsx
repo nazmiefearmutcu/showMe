@@ -158,3 +158,62 @@ describe("ALTVPane", () => {
     expect(screen.getByText("missing risk ratings: management")).toBeTruthy();
   });
 });
+
+describe("ALTVPane income, contract and market analysers", () => {
+  it("shows only the return inputs the chosen annuity type reads", async () => {
+    render(<ALTVPane code="ALTV" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Income and contracts" }));
+    await waitFor(() => expect(lastCall().params?.analysis).toBe("annuity"));
+    expect(screen.getByLabelText(/^Crediting rate/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(/^Contract type/), { target: { value: "indexed" } });
+    expect(screen.queryByLabelText(/^Crediting rate/)).toBeNull();
+    expect(screen.getByLabelText(/^Participation rate/)).toBeTruthy();
+    expect(screen.getByLabelText(/^Cap/)).toBeTruthy();
+  });
+
+  it("leaves a blank annuity return input out of the payload instead of sending zero", async () => {
+    render(<ALTVPane code="ALTV" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Income and contracts" }));
+    await waitFor(() => expect(lastPayload().annuity_type).toBe("fixed"));
+    const payload = lastPayload();
+    expect(payload.crediting_rate).toBeUndefined();
+    expect(payload.payout_rate).toBeCloseTo(0.03);
+    expect(payload.mortality_expense_pct).toBeUndefined();
+  });
+
+  it("sends a covered call strike and omits the blank premium so the backend can read the chain", async () => {
+    render(<ALTVPane code="ALTV" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Income and contracts" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Covered call" }));
+    fireEvent.change(screen.getByLabelText(/^Strike/), { target: { value: "105" } });
+    await waitFor(() => expect(lastCall().params?.analysis).toBe("covered_call"));
+    await waitFor(() => expect(lastPayload().strike).toBe(105));
+    expect(lastPayload().premium).toBeUndefined();
+  });
+
+  it("names the missing live series when a market source is unavailable", () => {
+    mockFn.data = {
+      data: {
+        status: "provider_unavailable",
+        analysis: "tips_ibond",
+        reason: "Live data unavailable from FRED fredgraph.csv (keyless); missing: DFII10.",
+        live_missing: ["DFII10"],
+      },
+    };
+    render(<ALTVPane code="ALTV" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Income and contracts" }));
+    fireEvent.click(screen.getByRole("tab", { name: "TIPS and I-bond" }));
+    const notice = screen.getByRole("status").textContent ?? "";
+    expect(notice).toContain("DFII10");
+    expect(notice).toContain("No value is substituted");
+  });
+
+  it("sends the commodity root and contract count for the futures basis", async () => {
+    render(<ALTVPane code="ALTV" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Commodities and digital" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Futures basis" }));
+    await waitFor(() => expect(lastCall().params?.analysis).toBe("commodity_basis"));
+    expect(lastPayload().root).toBe("CL");
+    expect(lastPayload().contracts).toBe(4);
+  });
+});

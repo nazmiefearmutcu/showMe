@@ -36,7 +36,9 @@ def altv() -> FunctionManifest:
         intent=(
             "Value and measure alternative investments from user-entered inputs: startup valuation with a "
             "consensus range, private-fund IRR and multiples from LP cash flows, hedge-fund returns gross and "
-            "net of fees, and real-estate NOI, cap rate, DCF and cash-on-cash."
+            "net of fees, real-estate NOI, cap rate, DCF and cash-on-cash, annuity payout and fee drag, TIPS and "
+            "I-bond real yield, covered-call yields, convertible and preferred valuation, futures basis by "
+            "contract month and digital-asset supply inflation."
         ),
         asset_classes=[AssetClass.FUND],
         inputs=[
@@ -46,14 +48,21 @@ def altv() -> FunctionManifest:
                 control=ControlKind.SELECT,
                 required=True,
                 description="Which alternatives analysis to run.",
-                options=["startup", "private_funds", "hedge_fund", "real_estate"],
+                options=["startup", "private_funds", "hedge_fund", "real_estate", "annuity",
+                         "tips_ibond", "covered_call", "convertible", "preferred",
+                         "commodity_basis", "digital_asset"],
             ),
             InputSpec(
                 name="payload",
                 label="Inputs (JSON)",
                 control=ControlKind.TEXT,
                 required=False,
-                description="JSON object with the inputs for the chosen analysis. Missing fields are named in input_error responses.",
+                description=(
+                    "JSON object with the inputs for the chosen analysis. Missing fields are named in "
+                    "input_error responses. Market analysers (tips_ibond, commodity_basis, digital_asset, "
+                    "and covered_call with an underlier) fetch keyless live data and report a missing "
+                    "source as provider_unavailable."
+                ),
             ),
         ],
         defaults={

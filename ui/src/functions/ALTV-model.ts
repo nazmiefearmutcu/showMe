@@ -7,7 +7,35 @@
  */
 import type { FormSpec, FieldSpec, TableSpec } from "./deal-form";
 
-export type AltvAnalysis = "startup" | "private_funds" | "hedge_fund" | "real_estate";
+export type AltvAnalysis =
+  | "startup"
+  | "private_funds"
+  | "hedge_fund"
+  | "real_estate"
+  | "annuity"
+  | "tips_ibond"
+  | "covered_call"
+  | "convertible"
+  | "preferred"
+  | "commodity_basis"
+  | "digital_asset";
+
+export const ANNUITY_TYPE_OPTIONS = [
+  { value: "fixed", label: "Fixed" },
+  { value: "indexed", label: "Indexed (cap, participation, floor)" },
+  { value: "variable", label: "Variable" },
+  { value: "inflation_indexed", label: "Inflation-indexed" },
+  { value: "stable_value", label: "Stable value" },
+] as const;
+
+/** Return inputs each annuity type reads; the form shows only these for the chosen type. */
+export const ANNUITY_RETURN_FIELDS: Record<string, readonly string[]> = {
+  fixed: ["crediting_rate"],
+  stable_value: ["crediting_rate"],
+  indexed: ["index_return", "participation", "cap", "floor"],
+  variable: ["gross_return"],
+  inflation_indexed: ["real_return", "inflation_rate"],
+};
 
 export const BERKUS_FACTORS = [
   { id: "sound_idea", label: "Sound idea" },
@@ -433,9 +461,292 @@ export const REAL_ESTATE_SPEC: FormSpec = {
   ],
 };
 
+const TENOR_OPTIONS = [
+  { value: "5", label: "5-year" },
+  { value: "7", label: "7-year" },
+  { value: "10", label: "10-year" },
+  { value: "20", label: "20-year" },
+  { value: "30", label: "30-year" },
+] as const;
+
+const ROOT_OPTIONS = [
+  { value: "CL", label: "WTI crude (CL)" },
+  { value: "NG", label: "Henry Hub gas (NG)" },
+  { value: "RB", label: "RBOB gasoline (RB)" },
+  { value: "HO", label: "Heating oil (HO)" },
+  { value: "GC", label: "Gold (GC)" },
+  { value: "SI", label: "Silver (SI)" },
+  { value: "HG", label: "Copper (HG)" },
+  { value: "ZC", label: "Corn (ZC)" },
+  { value: "ZW", label: "Wheat (ZW)" },
+  { value: "ZS", label: "Soybeans (ZS)" },
+  { value: "KC", label: "Coffee (KC)" },
+  { value: "SB", label: "Sugar (SB)" },
+  { value: "CT", label: "Cotton (CT)" },
+] as const;
+
+export const ANNUITY_SPEC: FormSpec = {
+  fields: [
+    {
+      id: "annuity_type",
+      path: "annuity_type",
+      label: "Contract type",
+      kind: "select",
+      value: "fixed",
+      options: ANNUITY_TYPE_OPTIONS,
+    },
+    { id: "premium", path: "premium", label: "Premium", kind: "number", unit: "$", value: "100000" },
+    { id: "current_age", path: "current_age", label: "Current age", kind: "number", value: "60" },
+    { id: "payout_start_age", path: "payout_start_age", label: "Payout starts at age", kind: "number", value: "65" },
+    {
+      id: "life_expectancy_age",
+      path: "life_expectancy_age",
+      label: "Payout ends at age",
+      kind: "number",
+      value: "85",
+      hint: "From the mortality table you choose",
+    },
+    {
+      id: "payout_rate",
+      path: "payout_rate",
+      label: "Annuitisation discount rate",
+      kind: "pct",
+      unit: "% a year",
+      value: "3",
+      hint: "Discounts the payouts when the account is annuitised",
+    },
+    {
+      id: "crediting_rate",
+      path: "crediting_rate",
+      label: "Crediting rate",
+      kind: "pct",
+      unit: "% a year",
+      value: "",
+      hint: "Fixed and stable value. Required, no default",
+    },
+    {
+      id: "index_return",
+      path: "index_return",
+      label: "Index return",
+      kind: "pct",
+      unit: "% a year",
+      value: "",
+      hint: "Indexed: the index return you assume",
+    },
+    { id: "participation", path: "participation", label: "Participation rate", kind: "pct", unit: "%", value: "", hint: "Indexed" },
+    { id: "cap", path: "cap", label: "Cap", kind: "pct", unit: "% a year", value: "", hint: "Indexed" },
+    { id: "floor", path: "floor", label: "Floor", kind: "pct", unit: "% a year", value: "", hint: "Indexed" },
+    {
+      id: "gross_return",
+      path: "gross_return",
+      label: "Gross return",
+      kind: "pct",
+      unit: "% a year",
+      value: "",
+      hint: "Variable: before fees",
+    },
+    { id: "real_return", path: "real_return", label: "Real return", kind: "pct", unit: "% a year", value: "", hint: "Inflation-indexed" },
+    {
+      id: "inflation_rate",
+      path: "inflation_rate",
+      label: "Inflation",
+      kind: "pct",
+      unit: "% a year",
+      value: "",
+      hint: "Inflation-indexed; optional for the others",
+    },
+    {
+      id: "mortality_expense_pct",
+      path: "mortality_expense_pct",
+      label: "Mortality and expense charge",
+      kind: "pct",
+      unit: "% a year",
+      value: "",
+      hint: "Blank when not in the contract",
+    },
+    { id: "rider_charge_pct", path: "rider_charge_pct", label: "Rider charges", kind: "pct", unit: "% a year", value: "" },
+    { id: "subaccount_expense_pct", path: "subaccount_expense_pct", label: "Subaccount expense", kind: "pct", unit: "% a year", value: "" },
+    { id: "admin_fee_annual", path: "admin_fee_annual", label: "Administration fee", kind: "number", unit: "$ a year", value: "" },
+    { id: "surrender_years", path: "surrender_years", label: "Surrender period", kind: "number", unit: "years", value: "" },
+    {
+      id: "surrender_charge_start_pct",
+      path: "surrender_charge_start_pct",
+      label: "Surrender charge in year 1",
+      kind: "pct",
+      unit: "%",
+      value: "",
+      hint: "Declines in equal steps to zero",
+    },
+  ],
+  tables: [],
+};
+
+export const TIPS_SPEC: FormSpec = {
+  fields: [
+    {
+      id: "tenor",
+      path: "tenor",
+      label: "Tenor",
+      kind: "select",
+      value: "10",
+      options: TENOR_OPTIONS,
+      hint: "Live: FRED DFII and DGS at this tenor",
+    },
+    {
+      id: "ibond_fixed_rate",
+      path: "ibond_fixed_rate",
+      label: "I-bond fixed rate",
+      kind: "pct",
+      unit: "% a year",
+      value: "",
+      hint: "From the rate you were issued",
+    },
+    {
+      id: "ibond_semiannual_inflation",
+      path: "ibond_semiannual_inflation",
+      label: "Semi-annual inflation",
+      kind: "pct",
+      unit: "%",
+      value: "",
+      hint: "CPI change over the six months you enter",
+    },
+  ],
+  tables: [],
+};
+
+export const COVERED_CALL_SPEC: FormSpec = {
+  fields: [
+    {
+      id: "underlier",
+      path: "underlier",
+      label: "Underlier (optional)",
+      kind: "text",
+      value: "",
+      hint: "Ticker, to read a listed call from the option chain",
+    },
+    { id: "expiry", path: "expiry", label: "Expiry (optional)", kind: "text", value: "", hint: "YYYY-MM-DD" },
+    { id: "stock_price", path: "stock_price", label: "Stock price", kind: "number", unit: "$", value: "" },
+    { id: "strike", path: "strike", label: "Strike", kind: "number", unit: "$", value: "" },
+    {
+      id: "premium",
+      path: "premium",
+      label: "Premium",
+      kind: "number",
+      unit: "$ a share",
+      value: "",
+      hint: "Blank reads the listed call's mid",
+    },
+    {
+      id: "days_to_expiry",
+      path: "days_to_expiry",
+      label: "Days to expiry",
+      kind: "number",
+      value: "",
+      hint: "Blank reads the expiry",
+    },
+  ],
+  tables: [],
+};
+
+export const CONVERTIBLE_SPEC: FormSpec = {
+  fields: [
+    { id: "face_value", path: "face_value", label: "Face value", kind: "number", unit: "$", value: "1000" },
+    { id: "coupon_rate", path: "coupon_rate", label: "Coupon", kind: "pct", unit: "% a year", value: "5" },
+    { id: "years_to_maturity", path: "years_to_maturity", label: "Years to maturity", kind: "number", value: "5" },
+    { id: "bond_price_pct", path: "bond_price_pct", label: "Bond price", kind: "number", unit: "% of face", value: "98" },
+    { id: "conversion_ratio", path: "conversion_ratio", label: "Conversion ratio", kind: "number", unit: "shares", value: "20" },
+    { id: "stock_price", path: "stock_price", label: "Stock price", kind: "number", unit: "$", value: "40" },
+    { id: "risk_free_rate", path: "risk_free_rate", label: "Risk-free rate", kind: "pct", unit: "% a year", value: "4" },
+    { id: "credit_spread", path: "credit_spread", label: "Credit spread", kind: "pct", unit: "% a year", value: "3" },
+  ],
+  tables: [],
+};
+
+export const PREFERRED_SPEC: FormSpec = {
+  fields: [
+    { id: "price", path: "price", label: "Market price", kind: "number", unit: "$", value: "24" },
+    { id: "annual_dividend", path: "annual_dividend", label: "Annual dividend", kind: "number", unit: "$", value: "1.5" },
+    { id: "par_value", path: "par_value", label: "Par value", kind: "number", unit: "$", value: "25" },
+    { id: "call_price", path: "call_price", label: "Call price", kind: "number", unit: "$", value: "25" },
+    { id: "years_to_call", path: "years_to_call", label: "Years to call", kind: "number", value: "5" },
+    {
+      id: "earnings_available_m",
+      path: "earnings_available_m",
+      label: "Earnings for preferred holders",
+      kind: "number",
+      unit: "$m",
+      value: "",
+      hint: "Dividend coverage",
+    },
+    {
+      id: "preferred_dividends_m",
+      path: "preferred_dividends_m",
+      label: "Preferred dividends",
+      kind: "number",
+      unit: "$m",
+      value: "",
+    },
+  ],
+  tables: [],
+};
+
+export const BASIS_SPEC: FormSpec = {
+  fields: [
+    {
+      id: "root",
+      path: "root",
+      label: "Commodity",
+      kind: "select",
+      value: "CL",
+      options: ROOT_OPTIONS,
+      hint: "Live: Yahoo Finance front and listed contract months",
+    },
+    { id: "contracts", path: "contracts", label: "Contract months", kind: "number", value: "4" },
+  ],
+  tables: [],
+};
+
+export const DIGITAL_SPEC: FormSpec = {
+  fields: [
+    {
+      id: "coin_id",
+      path: "coin_id",
+      label: "CoinGecko id",
+      kind: "text",
+      value: "bitcoin",
+      hint: "Exact lowercase id, not a ticker",
+    },
+    {
+      id: "annual_issuance",
+      path: "annual_issuance",
+      label: "Annual issuance (optional)",
+      kind: "number",
+      unit: "coins a year",
+      value: "",
+    },
+    {
+      id: "supply_change",
+      path: "supply_change",
+      label: "Supply change scenario (optional)",
+      kind: "pct",
+      unit: "%",
+      value: "",
+      hint: "Implied price with market cap held",
+    },
+  ],
+  tables: [],
+};
+
 export const ALTV_SPECS: Record<AltvAnalysis, FormSpec> = {
   startup: STARTUP_SPEC,
   private_funds: PRIVATE_FUNDS_SPEC,
   hedge_fund: HEDGE_SPEC,
   real_estate: REAL_ESTATE_SPEC,
+  annuity: ANNUITY_SPEC,
+  tips_ibond: TIPS_SPEC,
+  covered_call: COVERED_CALL_SPEC,
+  convertible: CONVERTIBLE_SPEC,
+  preferred: PREFERRED_SPEC,
+  commodity_basis: BASIS_SPEC,
+  digital_asset: DIGITAL_SPEC,
 };
