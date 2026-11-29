@@ -66,7 +66,7 @@ import {
 import { storeXlsxInFiles } from "@/sheet/io-files";
 import { planSheetRefresh, sentTableCode } from "@/sheet/refresh";
 import { subscribeModelOutputs } from "@/sheet/model-outputs";
-import { SHEET_IMPORT_EVENT, takeQueuedSheetImports } from "@/sheet/bridge";
+import { SHEET_IMPORT_EVENT, subscribeSheetSources, takeQueuedSheetImports } from "@/sheet/bridge";
 import { draftOf, toEngineRows, uniqueSheetName } from "@/sheet/rows";
 import { SheetGrid } from "@/sheet/ui/SheetGrid";
 import { type SheetMenuItem, SheetContextMenu } from "@/sheet/ui/SheetContextMenu";
@@ -492,16 +492,29 @@ export function SHEETPane({ code }: FunctionPaneProps) {
     }
   };
 
-  // Refresh a table sent from a pane: written over the same cells, as one undoable change.
-  const onRefreshTable = () => {
-    if (!wb) return;
-    const plan = planSheetRefresh(wb, activeName);
-    if (plan.kind === "refresh") {
+  // A table sent from a pane follows that pane: when the pane shows a newer table, the sheet is
+  // written over the same cells as one undoable change. No refresh control; it updates by itself.
+  const followSentTable = useCallback(
+    (sourceCode: string | null) => {
+      if (!wb) return;
+      const code = sentTableCode(wb, activeName);
+      if (code === null || (sourceCode !== null && sourceCode !== code)) return;
+      const plan = planSheetRefresh(wb, activeName);
+      if (plan.kind !== "refresh") return;
       const sheet = activeName;
-      runMutation(`Refresh ${plan.sourceCode} table`, (w) => w.importRows(sheet, 0, 0, plan.rows));
-    }
-    setNotices([plan.message]);
-  };
+      if (runMutation(`Update ${plan.sourceCode} table`, (w) => w.importRows(sheet, 0, 0, plan.rows))) {
+        setNotices([plan.message]);
+      }
+    },
+    [wb, activeName, runMutation],
+  );
+  const followRef = useRef(followSentTable);
+  followRef.current = followSentTable;
+  useEffect(() => subscribeSheetSources((code) => followRef.current(code)), []);
+  // Opening a sent sheet catches up with a newer table the pane showed meanwhile.
+  useEffect(() => {
+    followRef.current(null);
+  }, [activeName, wb]);
 
   // Tables sent from other panes ("Send to SHEET"): queued until the workbook is ready.
   useEffect(() => {
@@ -997,14 +1010,12 @@ export function SHEETPane({ code }: FunctionPaneProps) {
             />
           </label>
           {sentCode !== null ? (
-            <button
-              type="button"
-              className="sheet-btn"
-              onClick={onRefreshTable}
-              title={`Refresh this table from the latest ${sentCode} table sent in this session`}
+            <span
+              className="sheet-muted"
+              title={`This table updates by itself when the ${sentCode} pane shows a newer table in this session`}
             >
-              Refresh table
-            </button>
+              Follows {sentCode}
+            </span>
           ) : null}
           <button type="button" className="sheet-btn" onClick={onExportCsv}>
             Export CSV

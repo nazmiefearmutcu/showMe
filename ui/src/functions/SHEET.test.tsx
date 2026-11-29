@@ -253,7 +253,7 @@ describe("SHEET pane menus, refresh, FILES export and model links", () => {
     // The full pane mounts a large grid; allow for a loaded machine.
   }, 20_000);
 
-  it("refreshes a sent table in place from its newer source table", async () => {
+  it("updates a sent table in place by itself when its pane shows a newer table", async () => {
     render(<SHEETPane code="SHEET" />);
     await screen.findByRole("grid", { name: /Spreadsheet Sheet1/ });
     const older = {
@@ -271,7 +271,9 @@ describe("SHEET pane menus, refresh, FILES export and model links", () => {
       asOf: "2026-11-29T10:00:00.000Z",
       rows: [["2026-11-28", 112]],
     });
-    fireEvent.click(screen.getByRole("button", { name: "Refresh table" }));
+    // No refresh control: the sheet follows the pane's newer table on its own.
+    expect(screen.queryByRole("button", { name: /refresh/i })).toBeNull();
+    expect(screen.getByText("Follows HP")).toBeTruthy();
     await waitFor(() => expect(cell("B6").textContent).toBe("112"));
     expect(cell("B2").textContent).toBe("2026-11-29T10:00:00.000Z");
   });

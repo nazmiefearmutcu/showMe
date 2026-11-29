@@ -101,9 +101,22 @@ export function takeQueuedSheetImports(): SheetImportRequest[] {
 export function __resetSheetBridgeForTests(): void {
   pending.splice(0, pending.length);
   latestBySource.clear();
+  sourceListeners.clear();
 }
 
 const latestBySource = new Map<string, SheetTableInput>();
+const sourceListeners = new Set<(sourceCode: string) => void>();
+
+/**
+ * Called with the source code each time a pane shows a newer sendable table, so a sheet that
+ * holds that table can follow it. Returns the unsubscribe function.
+ */
+export function subscribeSheetSources(listener: (sourceCode: string) => void): () => void {
+  sourceListeners.add(listener);
+  return () => {
+    sourceListeners.delete(listener);
+  };
+}
 
 /**
  * Remembers the most recent table a pane has shown with a send action, so a sent table on the
@@ -113,6 +126,13 @@ export function rememberSheetSource(input: SheetTableInput): void {
   const code = input.sourceCode.trim().toUpperCase();
   if (code === "") return;
   latestBySource.set(code, input);
+  for (const listener of [...sourceListeners]) {
+    try {
+      listener(code);
+    } catch {
+      // One listener failing must not stop the others.
+    }
+  }
 }
 
 /** The latest table a pane sent for this source code in this session, if any. */

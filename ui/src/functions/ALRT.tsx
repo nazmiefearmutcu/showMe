@@ -260,7 +260,7 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
   // setting `_addingAlert=true`. The store-level isAddingAlert() is the
   // canonical seal but a re-render is needed to pick it up.
   const [adding, setAdding] = useState(false);
-  const [kind, setKind] = useState<AlertKind>("level");
+  const [kind, setAlertKind] = useState<AlertKind>("level");
   const [condition, setCondition] = useState("");
   const [checkEvery, setCheckEvery] = useState<number>(DEFAULT_MONITOR_INTERVAL_SECONDS);
   const [monitorStatus, setMonitorStatus] = useState("Background monitors: not synced yet");
@@ -1011,7 +1011,7 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
                 id="alrt-kind-select"
                 aria-label="Alert kind"
                 value={kind}
-                onChange={(e) => setKind(e.target.value as AlertKind)}
+                onChange={(e) => setAlertKind(e.target.value as AlertKind)}
                 style={selectStyle}
               >
                 <option value="level">price level</option>
