@@ -11,11 +11,24 @@ their own and easier to test.
 """
 from __future__ import annotations
 
+import os
+
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 from fastapi import FastAPI
+
+
+def _dev_ws_origins() -> list[str]:
+    """Extra loopback dev origins (a second Vite port), the same opt-in the
+    CORS middleware honours via ``SHOWME_DEV_CORS_ORIGINS``."""
+    raw = os.environ.get("SHOWME_DEV_CORS_ORIGINS", "")
+    return [
+        o.strip().rstrip("/")
+        for o in raw.split(",")
+        if o.strip().startswith(("http://127.0.0.1:", "http://localhost:"))
+    ]
 
 
 @dataclass
@@ -30,6 +43,7 @@ class AppDeps:
         "http://tauri.localhost",
         "http://localhost:5173",
         "http://127.0.0.1:5173",
+        *_dev_ws_origins(),
     })
     auth_exempt_paths: set[str] = field(default_factory=lambda: {
         "/api/health",
