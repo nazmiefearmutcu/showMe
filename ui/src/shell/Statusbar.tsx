@@ -7,6 +7,7 @@ import { describeNyseMarketState, getNyseMarketState } from "@/lib/market-state"
 import { worldClocks } from "@/lib/world-clocks";
 import { useTapeHealth, TAPE_LABEL, formatTickAge } from "@/lib/tape-health";
 import { formatLatencyMs, useDeskHealth } from "@/lib/pane-contract-store";
+import { useChoice } from "@/panes/welcome-grid/widgets/widget-storage";
 
 /**
  * TapeHealthSection — the one honest "is my tape alive" pill (campaign
@@ -118,8 +119,13 @@ export function Statusbar() {
     return () => window.removeEventListener(THEME_CHANGE_EVENT, update);
   }, []);
 
-  const tzShort = timezoneOffsetLabel(tz, now);
-  const clock = `${formatTime(now, { tz, seconds: true })} ${tzShort}`;
+  // Shared with the status clock tile (same persisted key). "local" keeps the
+  // display timezone preference this bar has always shown.
+  const [zone, setZone] = useChoice<"utc" | "local">("clock-zone", ["utc", "local"], "local");
+  const clock =
+    zone === "utc"
+      ? `${formatTime(now, { tz: "UTC", seconds: true })} UTC`
+      : `${formatTime(now, { tz, seconds: true })} ${timezoneOffsetLabel(tz, now)}`;
 
   const tone =
     status === "healthy" ? "positive" : status === "crashed" ? "negative" : "warn";
@@ -183,13 +189,22 @@ export function Statusbar() {
         ))}
       </span>
       <span className="u-inline-flex u-items-center u-h-full">
-        {/* aria-hidden on the clock — sighted users see the time, but a
-            screen reader doesn't need it announced once per second. */}
-        <span aria-hidden>
+        {/* Click toggles UTC / local (the choice the status clock tile shows
+            too). A button, not a live region, so the once-per-second time is
+            not announced to screen readers. */}
+        <button
+          type="button"
+          className="statusbar__clock"
+          data-testid="statusbar-clock"
+          data-zone={zone}
+          aria-label={zone === "utc" ? "Clock in UTC. Switch to local time" : "Clock in local time. Switch to UTC"}
+          title="Click to switch between UTC and local time"
+          onClick={() => setZone(zone === "utc" ? "local" : "utc")}
+        >
           {/* Law 4 (accent discipline): the clock is data, not chrome —
               full-contrast display ink instead of accent. */}
           <StatusSection value={clock} />
-        </span>
+        </button>
       </span>
     </footer>
   );

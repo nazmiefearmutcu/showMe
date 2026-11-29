@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  MAX_BREADTH_SYMBOLS,
+  sessionRows,
   breadth,
   distanceFromSpotPct,
   latestAndChange,
@@ -256,5 +258,68 @@ describe("distanceFromSpotPct", () => {
     expect(distanceFromSpotPct(505, 500)).toBeCloseTo(1);
     expect(distanceFromSpotPct(null, 500)).toBeNull();
     expect(distanceFromSpotPct(495, 0)).toBeNull();
+  });
+});
+
+describe("market pulse session rows", () => {
+  const REQ = [
+    { mic: "XLON", label: "LSE" },
+    { mic: "XNSE", label: "NSE" },
+  ];
+
+  it("marks an open venue and names its next close", () => {
+    const rows = sessionRows(
+      REQ,
+      [{ mic: "XLON", is_open_now: true, next_close_utc: "2026-11-30T16:30:00Z" }],
+      "ok",
+    );
+    expect(rows[0]).toEqual({
+      mic: "XLON",
+      label: "LSE",
+      state: "open",
+      nextChangeUtc: "2026-11-30T16:30:00Z",
+      nextChangeKind: "closes",
+    });
+  });
+
+  it("marks a closed venue and names its next open", () => {
+    const rows = sessionRows(
+      REQ,
+      [{ mic: "XLON", is_open_now: false, next_open_utc: "2026-12-01T08:00:00Z" }],
+      "ok",
+    );
+    expect(rows[0]).toMatchObject({ state: "closed", nextChangeKind: "opens" });
+  });
+
+  it("never guesses a venue the calendar did not return", () => {
+    const rows = sessionRows(REQ, [], "ok");
+    expect(rows[1]).toMatchObject({ state: "not-calendared", nextChangeUtc: null });
+  });
+
+  it("reports loading and unavailable rather than open or closed", () => {
+    expect(sessionRows(REQ, null, "loading").map((r) => r.state)).toEqual([
+      "loading",
+      "loading",
+    ]);
+    expect(sessionRows(REQ, null, "unavailable").map((r) => r.state)).toEqual([
+      "unavailable",
+      "unavailable",
+    ]);
+    expect(sessionRows(REQ, [{ mic: "XLON", is_open_now: true }], "unavailable")[0].state).toBe(
+      "unavailable",
+    );
+  });
+
+  it("leaves the boundary null when the calendar gives no instant", () => {
+    const rows = sessionRows(REQ, [{ mic: "XLON", is_open_now: true }], "ok");
+    expect(rows[0]).toMatchObject({ state: "open", nextChangeUtc: null, nextChangeKind: null });
+  });
+});
+
+describe("breadth basket cap", () => {
+  it("allows the 50-name breadth basket plus room to edit", () => {
+    expect(MAX_BREADTH_SYMBOLS).toBeGreaterThanOrEqual(50);
+    const names = Array.from({ length: 55 }, (_, i) => `N${i}`);
+    expect(normalizeSymbolList(names, MAX_BREADTH_SYMBOLS)).toHaveLength(55);
   });
 });

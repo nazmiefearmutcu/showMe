@@ -383,6 +383,10 @@ export function isSidecarError(err: unknown): err is SidecarError {
 export interface SidecarHealth {
   ok: boolean;
   engine?: { engine_root: string | null; engine_attached: boolean };
+  /** Sidecar process memory in MB, or null with a reason when no real figure exists. */
+  memory_mb?: number | null;
+  memory_kind?: "working_set" | "rss" | "peak_rss" | null;
+  memory_reason?: string | null;
 }
 
 export async function fetchHealth(): Promise<SidecarHealth> {

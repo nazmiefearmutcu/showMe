@@ -13,6 +13,7 @@ import { useFunction } from "@/lib/useFunction";
 import { ask } from "@/lib/ask";
 import { fetchHealth } from "@/lib/sidecar";
 import { renderHomeWidget } from "./WidgetBodies";
+import { PULSE_BREADTH_BASKET } from "./QuoteTiles";
 import { widgetStorageKey } from "./widget-storage";
 
 vi.mock("@/lib/market-data", async (importOriginal) => ({
@@ -157,6 +158,74 @@ describe("widget tiles", () => {
     expect(screen.getByTestId("pulse-decliners")).toHaveTextContent("1");
   });
 
+  it("market pulse breadth defaults to a fixed 50-name large-cap basket with coverage", () => {
+    expect(PULSE_BREADTH_BASKET).toHaveLength(50);
+    expect(new Set(PULSE_BREADTH_BASKET).size).toBe(50);
+    mockQuotes({ AAPL: quote("AAPL", 2), MSFT: quote("MSFT", -1) });
+    render(<>{renderHomeWidget("market-pulse")}</>);
+    expect(screen.getByTestId("pulse-coverage")).toHaveTextContent("2 of 50 quoted");
+    expect(screen.getByTestId("pulse-share")).toBeInTheDocument();
+    expect(screen.getByTestId("pulse-editor")).toBeInTheDocument();
+  });
+
+  it("market pulse breadth keeps a stored basket longer than the 20-symbol cap", () => {
+    const stored = Array.from({ length: 25 }, (_, i) => `SYM${String(i).padStart(2, "0")}`);
+    window.localStorage.setItem(widgetStorageKey("pulse-basket"), JSON.stringify(stored));
+    mockQuotes({});
+    render(<>{renderHomeWidget("market-pulse")}</>);
+    expect(screen.getByTestId("pulse-coverage")).toHaveTextContent("0 of 25 quoted");
+    expect(screen.getByText("No breadth yet")).toBeInTheDocument();
+  });
+
+  it("market pulse hours board shows LSE, TSE, SSE and NSE from the exchange calendar", () => {
+    mockFunction({
+      state: "ok",
+      data: {
+        data: {
+          status: "ok",
+          exchanges: [
+            { mic: "XLON", is_open_now: true, next_close_utc: "2026-11-30T16:30:00Z" },
+            { mic: "XTKS", is_open_now: false, next_open_utc: "2026-11-30T00:00:00Z" },
+            { mic: "XSHG", is_open_now: false, next_open_utc: "2026-11-30T01:30:00Z" },
+          ],
+        },
+      },
+    });
+    render(<>{renderHomeWidget("market-pulse")}</>);
+    fireEvent.click(screen.getByRole("tab", { name: "Hours" }));
+    expect(screen.getByTestId("pulse-session-XLON")).toHaveAttribute("data-state", "open");
+    expect(screen.getByTestId("pulse-session-XLON")).toHaveTextContent("Open");
+    expect(screen.getByTestId("pulse-session-XLON")).toHaveTextContent("closes");
+    expect(screen.getByTestId("pulse-session-XTKS")).toHaveAttribute("data-state", "closed");
+    expect(screen.getByTestId("pulse-session-XSHG")).toHaveAttribute("data-state", "closed");
+    // NSE was not returned by the calendar: an honest gap, not a guess.
+    expect(screen.getByTestId("pulse-session-XNSE")).toHaveAttribute(
+      "data-state",
+      "not-calendared",
+    );
+    expect(screen.getByTestId("pulse-session-XNSE")).toHaveTextContent(
+      "Not in exchange calendar",
+    );
+  });
+
+  it("market pulse hours board says the calendar is unavailable when TRDH fails", () => {
+    mockFunction({ state: "error", error: new Error("awareness down") });
+    render(<>{renderHomeWidget("market-pulse")}</>);
+    fireEvent.click(screen.getByRole("tab", { name: "Hours" }));
+    expect(screen.getByTestId("pulse-session-XLON")).toHaveAttribute(
+      "data-state",
+      "unavailable",
+    );
+    expect(screen.getByTestId("pulse-session-XLON")).not.toHaveTextContent("Open");
+  });
+
+  it("market pulse hours board shows loading before the calendar answers", () => {
+    mockFunction({ state: "loading" });
+    render(<>{renderHomeWidget("market-pulse")}</>);
+    fireEvent.click(screen.getByRole("tab", { name: "Hours" }));
+    expect(screen.getByTestId("pulse-session-XTKS")).toHaveAttribute("data-state", "loading");
+  });
+
   it("basket performance shows equal-weight day and YTD, with a gap where history is missing", () => {
     const year = new Date().getUTCFullYear();
     mockQuotes({
@@ -264,6 +333,57 @@ describe("widget tiles", () => {
       expect(screen.getByText("Sidecar not reachable")).toBeInTheDocument(),
     );
     expect(screen.getByTestId("clock-latency")).toHaveTextContent("—");
+  });
+
+  it("status clock shows the sidecar process memory when the sidecar reports it", async () => {
+    vi.mocked(fetchHealth).mockResolvedValue({
+      ok: true,
+      memory_mb: 412.4,
+      memory_kind: "working_set",
+      memory_reason: null,
+    });
+    render(<>{renderHomeWidget("status-clock")}</>);
+    const memory = await screen.findByTestId("clock-memory");
+    await waitFor(() => expect(memory).toHaveTextContent("412 MB"));
+    expect(memory).toHaveTextContent("Sidecar memory");
+    expect(memory).not.toHaveTextContent("peak");
+  });
+
+  it("status clock labels a peak figure as peak and formats gigabytes", async () => {
+    vi.mocked(fetchHealth).mockResolvedValue({
+      ok: true,
+      memory_mb: 1536,
+      memory_kind: "peak_rss",
+      memory_reason: null,
+    });
+    render(<>{renderHomeWidget("status-clock")}</>);
+    const memory = await screen.findByTestId("clock-memory");
+    await waitFor(() => expect(memory).toHaveTextContent("1.50 GB"));
+    expect(memory).toHaveTextContent("Sidecar memory (peak)");
+  });
+
+  it("status clock shows a dash and the reason when no memory figure exists", async () => {
+    vi.mocked(fetchHealth).mockResolvedValue({
+      ok: true,
+      memory_mb: null,
+      memory_kind: null,
+      memory_reason: "unavailable: OSError",
+    });
+    render(<>{renderHomeWidget("status-clock")}</>);
+    const memory = await screen.findByTestId("clock-memory");
+    await waitFor(() =>
+      expect(memory).toHaveAttribute("title", "unavailable: OSError"),
+    );
+    expect(memory).toHaveTextContent("—");
+    expect(memory).not.toHaveTextContent("0 MB");
+  });
+
+  it("status clock shows a dash for memory when the sidecar is down", async () => {
+    vi.mocked(fetchHealth).mockRejectedValue(new Error("down"));
+    render(<>{renderHomeWidget("status-clock")}</>);
+    const memory = await screen.findByTestId("clock-memory");
+    await waitFor(() => expect(memory).toHaveAttribute("title", "sidecar not reachable"));
+    expect(memory).toHaveTextContent("—");
   });
 
   it("quick ask sends one question and shows the whole answer", async () => {

@@ -19,6 +19,9 @@ interface HealthState {
   status: "checking" | "ok" | "down";
   latencyMs: number | null;
   checkedAt: number | null;
+  memoryMb: number | null;
+  memoryKind: string | null;
+  memoryReason: string | null;
 }
 
 export function StatusClockTile() {
@@ -28,6 +31,9 @@ export function StatusClockTile() {
     status: "checking",
     latencyMs: null,
     checkedAt: null,
+    memoryMb: null,
+    memoryKind: null,
+    memoryReason: null,
   });
   const quotes = useLiveQuotes([LAMP_SYMBOL]);
   const lamp = quotes[LAMP_SYMBOL]?.transportState ?? "idle";
@@ -42,11 +48,21 @@ export function StatusClockTile() {
           status: h.ok ? "ok" : "down",
           latencyMs: Math.round(performance.now() - started),
           checkedAt: Date.now(),
+          memoryMb: typeof h.memory_mb === "number" && Number.isFinite(h.memory_mb) ? h.memory_mb : null,
+          memoryKind: h.memory_kind ?? null,
+          memoryReason: h.memory_reason ?? null,
         });
       })
       .catch(() => {
         if (cancelled) return;
-        setHealth({ status: "down", latencyMs: null, checkedAt: Date.now() });
+        setHealth({
+          status: "down",
+          latencyMs: null,
+          checkedAt: Date.now(),
+          memoryMb: null,
+          memoryKind: null,
+          memoryReason: "sidecar not reachable",
+        });
       });
     return () => {
       cancelled = true;
@@ -115,12 +131,29 @@ export function StatusClockTile() {
         value={health.latencyMs == null ? "—" : `${health.latencyMs} ms`}
         testId="clock-latency"
       />
+      <StatCell
+        label={memoryLabel(health.memoryKind)}
+        value={health.memoryMb == null ? "—" : formatMemory(health.memoryMb)}
+        title={health.memoryMb == null ? health.memoryReason ?? undefined : undefined}
+        testId="clock-memory"
+      />
       <TileFooter
         source="local clock; sidecar /api/health; quote transport"
         asOf={asOfLabel(health.checkedAt)}
       />
     </div>
   );
+}
+
+/** Names what the sidecar figure measures, so a peak is never shown as current use. */
+function memoryLabel(kind: string | null): string {
+  if (kind === "working_set" || kind === "rss") return "Sidecar memory";
+  if (kind === "peak_rss") return "Sidecar memory (peak)";
+  return "Sidecar memory";
+}
+
+function formatMemory(mb: number): string {
+  return mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${Math.round(mb)} MB`;
 }
 
 function Lamp({ tone, label }: { tone: "ok" | "bad" | "wait"; label: string }) {
