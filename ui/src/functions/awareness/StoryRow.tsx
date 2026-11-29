@@ -13,7 +13,7 @@ import {
   hhmmUtc,
   relevanceTag,
   resolveNewsBody,
-  sourcesLabel,
+  reportsLabel,
   whyShownParts,
   type NewsBody,
 } from "./format";
@@ -138,7 +138,7 @@ export function StoryRow({
   const showLang = row.language && row.language !== "en";
   const sentimentModel = row.sentiment_model ?? null;
   const body = resolveNewsBody(row);
-  const corro = sourcesLabel(row.story_size);
+  const corro = reportsLabel(row.story_size);
   const relTag = relevanceTag(row.relevance);
 
   // The detail call is keyed by the row id (the lead item): awareness answers /news/{id}
@@ -278,7 +278,7 @@ export function StoryRow({
             aria-expanded={expanded}
             onClick={() => setExpanded((v) => !v)}
           >
-            +{extraSources} sources {expanded ? "\u25B4" : "\u25BE"}
+            +{extraSources} reports {expanded ? "\u25B4" : "\u25BE"}
           </button>
         ) : null}
       </div>

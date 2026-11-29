@@ -255,7 +255,7 @@ describe("StoryRow", () => {
 
   it("shows +N sources and fetches the story only when expanded", () => {
     render(<StoryRow row={makeRow()} code="TOP" symbol="NVDA" />);
-    const more = screen.getByRole("button", { name: /\+2 sources/ });
+    const more = screen.getByRole("button", { name: /\+2 reports/ });
     expect(more).toHaveAttribute("aria-expanded", "false");
     const lastCallBefore = useFunctionMock.mock.calls.at(-1)?.[0];
     // The detail call is keyed by the row id (the lead item), not the story hash "s1".
@@ -292,7 +292,7 @@ describe("StoryRow", () => {
 
   it("omits the expander when the story has one source", () => {
     render(<StoryRow row={makeRow({ story_size: 1 })} code="TOP" />);
-    expect(screen.queryByRole("button", { name: /sources/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /reports/ })).toBeNull();
   });
 
   it("sends DES navigation for an equity chip", () => {
@@ -342,7 +342,7 @@ describe("StoryList and StoryDrawer", () => {
     expect(screen.getByText("Lead")).toBeInTheDocument();
     expect(screen.getByText("Tier 2 publisher")).toBeInTheDocument();
     expect(screen.getAllByLabelText(/ProsusAI\/finbert/)).toHaveLength(2);
-    expect(screen.getByText("3 sources, first seen 09:14 UTC")).toBeInTheDocument();
+    expect(screen.getByText("3 reports, first seen 09:14 UTC")).toBeInTheDocument();
   });
 
   it("j and k move focus between rows", () => {
@@ -446,7 +446,7 @@ describe("quality-reason labels follow the live awareness tokens", () => {
 describe("story detail keys and honesty", () => {
   it("says there is no story group instead of loading forever", () => {
     render(<StoryRow row={makeRow({ story_id: null, story_size: 2 })} code="TOP" />);
-    fireEvent.click(screen.getByRole("button", { name: /\+1 sources/ }));
+    fireEvent.click(screen.getByRole("button", { name: /\+1 reports/ }));
     expect(screen.getByText("No story group for this item.")).toBeInTheDocument();
     expect(screen.queryByText("Loading sources")).toBeNull();
   });
@@ -812,9 +812,10 @@ describe("why-shown line, relevance and corroboration", () => {
     expect(screen.getByText("promo")).toBeInTheDocument();
   });
 
-  it("shows the corroboration as N sources from story_size", () => {
+  it("labels story_size as collapsed reports, never as sources", () => {
     render(<StoryRow row={makeRow({ story_size: 3 })} code="TOP" />);
-    expect(screen.getByText("3 sources")).toBeInTheDocument();
+    expect(screen.getByText("3 reports")).toBeInTheDocument();
+    expect(screen.queryByText(/sources/, { selector: ".aw-row__corro" })).toBeNull();
   });
 });
 

@@ -239,9 +239,13 @@ export function resolveNewsBody(row: NewsBodySource): NewsBody | null {
   };
 }
 
-/** Corroboration count label: "1 source", "3 sources". Null when the count is absent. */
-export function sourcesLabel(count: number | null | undefined): string | null {
+/**
+ * Collapsed-report count label: "1 report", "3 reports". `story_size` counts reports folded
+ * into the story, not independent sources, so it must never be labelled as sources.
+ * Null when the count is absent.
+ */
+export function reportsLabel(count: number | null | undefined): string | null {
   if (typeof count !== "number" || !Number.isFinite(count) || count < 1) return null;
   const n = Math.round(count);
-  return `${n} ${n === 1 ? "source" : "sources"}`;
+  return `${n} ${n === 1 ? "report" : "reports"}`;
 }

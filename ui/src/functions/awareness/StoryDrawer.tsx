@@ -111,7 +111,7 @@ export function StoryDrawer({
         <header className="aw-drawer__head">
           <span className="aw-drawer__title">Story</span>
           <span className="aw-mono aw-drawer__meta">
-            {row.story_size} sources, first seen {hhmmUtc(firstSeen)} UTC
+            {row.story_size} reports, first seen {hhmmUtc(firstSeen)} UTC
           </span>
           {storyTime ? (
             <span className="aw-mono aw-drawer__meta">latest {hhmmUtc(storyTime)} UTC</span>
