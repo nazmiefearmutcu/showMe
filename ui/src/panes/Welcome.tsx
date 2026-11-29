@@ -18,6 +18,7 @@ import { useFunction } from "@/lib/useFunction";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { useLiveQuotes, type QuoteView } from "@/lib/market-data";
 import { useWorkspace } from "@/lib/workspace";
+import { HomeGrid } from "./welcome-grid/HomeGrid";
 import { BUILTIN_PRESETS, loadBuiltinPreset } from "@/lib/builtinPresets";
 import {
   isFirstRunDone,
@@ -1300,6 +1301,7 @@ export function Welcome() {
           </div>
         </aside>
       </section>
+      <HomeGrid />
     </main>
   );
 }
