@@ -2,6 +2,12 @@ import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { StoryDrawer } from "./StoryDrawer";
 import { StoryRow, openArticle, safeArticleUrl } from "./StoryRow";
 import type { NewsRow } from "./news-types";
+import { SegmentedControl } from "../function-controls";
+import {
+  TEXT_DIRECTION_MODES,
+  directionModeLabel,
+  useTextDirection,
+} from "./direction";
 
 export interface StoryListProps {
   rows: NewsRow[];
@@ -34,6 +40,7 @@ export function StoryList({
 }: StoryListProps) {
   const listRef = useRef<HTMLDivElement | null>(null);
   const [drawerId, setDrawerId] = useState<string | null>(null);
+  const [direction, setDirection] = useTextDirection(code);
   const drawerIndex = drawerId === null ? -1 : rows.findIndex((r) => r.id === drawerId);
   const drawerOpen = drawerIndex >= 0;
 
@@ -62,6 +69,16 @@ export function StoryList({
   };
 
   return (
+    <>
+    <div className="aw-dir-toggle">
+      <SegmentedControl
+        label="Reading direction"
+        value={direction}
+        options={TEXT_DIRECTION_MODES.map((m) => ({ value: m, label: directionModeLabel(m) }))}
+        onChange={setDirection}
+        title="Reading direction for headlines and summaries. Auto sets right-to-left per headline."
+      />
+    </div>
     <div
       ref={listRef}
       role="feed"
@@ -79,6 +96,7 @@ export function StoryList({
           index={index}
           onFilter={onFilter}
           leading={renderLeading?.(row)}
+          direction={direction}
           onOpenDrawer={() => setDrawerId(row.id)}
         />
       ))}
@@ -100,5 +118,6 @@ export function StoryList({
         />
       ) : null}
     </div>
+    </>
   );
 }

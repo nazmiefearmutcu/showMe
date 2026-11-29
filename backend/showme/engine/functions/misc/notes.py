@@ -11,6 +11,7 @@ can link each one to a function pane.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import threading
@@ -41,6 +42,10 @@ _STORE_LOCK = threading.RLock()
 _TICKER_RE = re.compile(r"^[A-Z0-9][A-Z0-9.\-^=]{0,14}$")
 _BODY_MENTION_RE = re.compile(r"(?<![A-Za-z0-9_])\$([A-Za-z][A-Za-z0-9.\-^=]{0,14})")
 _PRIORITY_RANK = {"high": 0, "normal": 1, "low": 2}
+_SENTIMENT_CACHE: dict[tuple[str, str, int], dict[str, Any] | None] = {}
+DIGEST_MAX_NOTES = 20
+DIGEST_NOTE_CHARS = 3000
+DIGEST_TIMEOUT_S = 45.0
 
 
 def _now_iso() -> str:
@@ -139,11 +144,46 @@ def _symbols(note: dict[str, Any]) -> list[str]:
     return merged
 
 
+def auto_sentiment_tag(note: dict[str, Any]) -> dict[str, Any] | None:
+    """Machine sentiment for the note text, from the shared news sentiment scorer.
+
+    It is kept apart from the user's own ``sentiment`` field and names the model that
+    scored it. A note with no text, or a scorer that fails, has no tag (never a zero).
+    Results are cached per note version so list calls do not rescore unchanged notes.
+    """
+    text = f"{note.get('title') or ''}. {note.get('body') or ''}".strip(" .")
+    if not text:
+        return None
+    key = (str(note.get("id")), str(note.get("updated_at")), len(text))
+    if key in _SENTIMENT_CACHE:
+        return _SENTIMENT_CACHE[key]
+    tag: dict[str, Any] | None
+    try:
+        from showme.engine.services import sentiment as sentiment_service
+
+        scored = sentiment_service.score_text(text[:1500])
+        score = scored.get("score")
+        tag = {
+            "label": str(scored.get("label") or "neutral"),
+            "score": round(float(score), 3) if score is not None else None,
+            "model": str(scored.get("model") or "unknown"),
+        }
+        if tag["score"] is None:
+            tag = None
+    except Exception:
+        tag = None
+    if len(_SENTIMENT_CACHE) > 2000:
+        _SENTIMENT_CACHE.clear()
+    _SENTIMENT_CACHE[key] = tag
+    return tag
+
+
 def _public(note: dict[str, Any]) -> dict[str, Any]:
     body = note.get("body") or ""
     return {
         **note,
         "symbols": _symbols(note),
+        "sentiment_tag": auto_sentiment_tag(note),
         "body_mentions": body_mentions(body),
         "body_chars": len(body),
         "preview": " ".join(body.split())[:180],
@@ -234,11 +274,121 @@ class NOTEFunction(BaseFunction):
     category = "misc"
     description = "Local Markdown notes with categories, tags, tickers, favourites, archive and .md export."
 
-    _ACTIONS = ("list", "get", "save", "delete", "flag", "export")
+    _ACTIONS = ("list", "get", "save", "delete", "flag", "export", "digest")
 
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
         # A local store on this machine, never a market feed.
+        if str(params.get("action") or "").strip().lower() == "digest":
+            # The LLM call runs outside the store lock so saves are not blocked by it.
+            return mark_local(await self._digest(params))
         return mark_local(await self._run(instrument, **params))
+
+    async def _digest(self, params: dict[str, Any]) -> FunctionResult:
+        notes, load_warning = _load_notes()
+        if load_warning:
+            return _input_error(
+                self.code,
+                "notes.json is unreadable, so no digest was built.",
+                f"Inspect or restore {_store()}, then retry.",
+            )
+        raw_ids = params.get("ids")
+        if isinstance(raw_ids, str):
+            ids = [p.strip() for p in raw_ids.split(",") if p.strip()]
+        elif isinstance(raw_ids, (list, tuple)):
+            ids = [str(p).strip() for p in raw_ids if str(p).strip()]
+        else:
+            ids = []
+        if not ids:
+            return _input_error(
+                self.code,
+                "digest needs at least one note id in ids.",
+                "Select one or more notes, then ask for a digest.",
+            )
+        if len(ids) > DIGEST_MAX_NOTES:
+            return _input_error(
+                self.code,
+                f"digest takes at most {DIGEST_MAX_NOTES} notes.",
+                "Select fewer notes.",
+            )
+        by_id = {n.get("id"): n for n in notes}
+        chosen = [by_id[i] for i in ids if i in by_id]
+        missing = [i for i in ids if i not in by_id]
+        if not chosen:
+            return _input_error(
+                self.code,
+                "none of the selected notes exist any more.",
+                "Refresh the list and select again.",
+            )
+        from showme.engine.agents.llm_router import LLMRequest, LLMRouter
+
+        parts = []
+        for idx, n in enumerate(chosen):
+            title = n.get("title")
+            note_id = n.get("id")
+            body = (n.get("body") or "")[:DIGEST_NOTE_CHARS]
+            parts.append("### [" + str(idx + 1) + "] " + str(title) + " (id " + str(note_id) + ")\n" + body)
+        context = "\n\n".join(parts)
+        request = LLMRequest(
+            role="summarize",
+            system=(
+                "You summarise the user's own research notes. Write a short Markdown digest with the "
+                "main themes, open questions and any tickers mentioned. Cite the note number in brackets, "
+                "for example [2], after every claim. Do not add facts that are not in the notes."
+            ),
+            user=context,
+            max_tokens=700,
+            temperature=0.2,
+        )
+        cited = [{"id": n.get("id"), "title": n.get("title")} for n in chosen]
+        try:
+            result = await asyncio.wait_for(LLMRouter().complete(request), timeout=DIGEST_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            return FunctionResult(
+                code=self.code,
+                instrument=None,
+                sources=["local_notes_store"],
+                data={"status": "llm_error", "reason": "The digest did not finish in time.",
+                      "notes": cited, "as_of": _now_iso()},
+                warnings=["digest timed out"],
+            )
+        if result.model == "none" or (result.error and "no LLM provider configured" in result.error):
+            return FunctionResult(
+                code=self.code,
+                instrument=None,
+                sources=["local_notes_store"],
+                data={
+                    "status": "not_configured",
+                    "reason": "No LLM key is configured, so no AI digest was built. Add a key in Preferences to enable it.",
+                    "notes": cited,
+                    "as_of": _now_iso(),
+                    "next_actions": ["Add an LLM key in Preferences, then ask for the digest again."],
+                },
+                warnings=["no LLM provider configured"],
+            )
+        if result.error or not result.text:
+            return FunctionResult(
+                code=self.code,
+                instrument=None,
+                sources=["local_notes_store"],
+                data={"status": "llm_error", "reason": result.error or "The model returned no text.",
+                      "notes": cited, "as_of": _now_iso()},
+                warnings=[result.error or "empty model response"],
+            )
+        return FunctionResult(
+            code=self.code,
+            instrument=None,
+            sources=["local_notes_store", f"llm:{result.model}"],
+            data={
+                "status": "ok",
+                "digest": result.text,
+                "model": result.model,
+                "notes": cited,
+                "missing_ids": missing,
+                "label": "Model-generated digest of the notes listed. Check each claim against its note.",
+                "as_of": _now_iso(),
+            },
+            warnings=[],
+        )
 
     async def _run(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
         action = str(params.get("action") or "list").strip().lower()

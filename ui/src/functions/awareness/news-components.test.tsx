@@ -138,7 +138,7 @@ describe("SentimentChip", () => {
     );
     expect(screen.getByLabelText(/ProsusAI\/finbert/)).toHaveAttribute(
       "title",
-      "Positive +0.71, ProsusAI/finbert, confidence 0.93",
+      "Positive +0.71 on a −1 to +1 scale (neutral band ±0.15), scored by ProsusAI/finbert, confidence 0.93",
     );
   });
 

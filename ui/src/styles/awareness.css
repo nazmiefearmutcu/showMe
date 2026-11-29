@@ -680,3 +680,124 @@
     opacity: 1;
   }
 }
+
+/* Sentiment scale track (-1..+1). The neutral band is shaded; the marker shows the score. */
+.aw-sent__scale {
+  position: relative;
+  display: inline-block;
+  width: 36px;
+  height: 6px;
+  margin-left: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-1);
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+}
+.aw-sent__band {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--border-strong);
+  border-radius: var(--radius-pill);
+}
+.aw-sent__mark {
+  position: absolute;
+  top: -2px;
+  width: 3px;
+  height: 10px;
+  margin-left: -1.5px;
+  border-radius: 1px;
+  background: currentColor;
+}
+
+/* Reading direction override, above the story list. */
+.aw-dir-toggle {
+  display: flex;
+  justify-content: flex-end;
+  padding: 2px 0 6px;
+}
+
+/* Ticker chip with its actions button. */
+.aw-chip-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.aw-chip-group__actions {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  font: inherit;
+  font-size: var(--font-size-2xs);
+  color: var(--text-mute);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+}
+.aw-chip-group__actions:hover,
+.aw-chip-group__actions:focus-visible {
+  border-color: var(--border-card);
+  color: var(--text-primary);
+}
+
+/* Story quick-actions menu (portalled to the body). */
+.aw-menu {
+  z-index: 1000;
+  width: 248px;
+  max-height: 340px;
+  overflow: auto;
+  display: grid;
+  gap: 2px;
+  padding: 6px;
+  background: var(--surface-2);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+  font-size: var(--font-size-xs);
+}
+.aw-menu__group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px 2px 6px;
+  border-bottom: 1px solid var(--border-subtle);
+  margin-bottom: 4px;
+}
+.aw-menu__item {
+  display: block;
+  width: 100%;
+  padding: 5px 8px;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+}
+.aw-menu__item--radio {
+  width: auto;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.aw-menu__item:hover:not(:disabled),
+.aw-menu__item:focus-visible {
+  background: var(--surface-3);
+  outline: none;
+  border-color: var(--border-subtle);
+}
+.aw-menu__item[aria-checked="true"] {
+  color: var(--accent);
+  border-color: var(--border-strong);
+}
+.aw-menu__item:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.aw-menu__note {
+  padding: 4px 8px;
+  color: var(--text-mute);
+}

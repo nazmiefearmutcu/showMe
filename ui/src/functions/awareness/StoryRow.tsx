@@ -3,6 +3,8 @@ import { relativeTimeLabel } from "@/lib/time";
 import { useFunction } from "@/lib/useFunction";
 import { useWorkspace } from "@/lib/workspace";
 import { EntityChip } from "./EntityChip";
+import { StoryActionsMenu } from "./StoryActionsMenu";
+import { directionFor, type TextDirectionMode } from "./direction";
 import { ImportanceMeter } from "./ImportanceMeter";
 import { PriorityChip } from "./PriorityChip";
 import { QualityPill } from "./QualityPill";
@@ -35,6 +37,20 @@ export interface StoryRowProps {
   leading?: ReactNode;
   /** Pane-level row index used for keyboard focus. */
   index?: number;
+  /** Reading direction for the headline and summary (auto detects per row). */
+  direction?: TextDirectionMode;
+}
+
+interface MenuState {
+  point: { x: number; y: number } | null;
+  symbol: string | null;
+  returnFocus: HTMLElement | null;
+}
+
+/** Menu anchored below a button, at its left edge. */
+function menuAt(button: HTMLElement, symbol: string | null): MenuState {
+  const rect = button.getBoundingClientRect();
+  return { point: { x: rect.left, y: rect.bottom + 4 }, symbol, returnFocus: button };
 }
 
 /**
@@ -67,8 +83,10 @@ export function StoryRow({
   onFilter,
   leading,
   index,
+  direction = "auto",
 }: StoryRowProps) {
   const [expanded, setExpanded] = useState(false);
+  const [menu, setMenu] = useState<MenuState | null>(null);
   const setFocusedTarget = useWorkspace((s) => s.setFocusedTarget);
   const url = safeArticleUrl(row.url) ?? safeArticleUrl(row.link);
   const rel = relativeTimeLabel(row.published_at, nowMs) ?? "";
@@ -110,6 +128,11 @@ export function StoryRow({
       aria-label={label}
       data-row-index={index}
       tabIndex={-1}
+      onContextMenu={(e) => {
+        if ((e.target as HTMLElement).closest("input, select, textarea")) return;
+        e.preventDefault();
+        setMenu({ point: { x: e.clientX, y: e.clientY }, symbol: null, returnFocus: null });
+      }}
       onClick={(e) => {
         const target = e.target as HTMLElement;
         if (target.closest("button, a, input, select")) return;
@@ -157,25 +180,52 @@ export function StoryRow({
         >
           {"\u2197"}
         </button>
+        <button
+          type="button"
+          className="aw-row__open"
+          aria-label={`Story actions for ${row.publisher}`}
+          aria-haspopup="menu"
+          aria-expanded={menu !== null}
+          title="Story actions"
+          onClick={(e) => setMenu(menu ? null : menuAt(e.currentTarget, null))}
+        >
+          {"\u22EF"}
+        </button>
       </div>
       <button
         type="button"
         className="aw-row__headline"
         title={row.title}
+        dir={directionFor(direction, row.title)}
         onClick={() => openArticle(url)}
         disabled={!url}
       >
         {row.title}
       </button>
-      {body ? <p className="aw-row__summary">{body}</p> : null}
+      {body ? (
+        <p className="aw-row__summary" dir={directionFor(direction, body)}>
+          {body}
+        </p>
+      ) : null}
       <div className="aw-row__chips">
         {chipSymbols.map((s) => (
-          <EntityChip
-            key={`sym-${s}`}
-            kind="symbol"
-            label={s}
-            onClick={() => setFocusedTarget("DES", s)}
-          />
+          <span key={`sym-${s}`} className="aw-chip-group">
+            <EntityChip
+              kind="symbol"
+              label={s}
+              onClick={() => setFocusedTarget("DES", s)}
+            />
+            <button
+              type="button"
+              className="aw-chip-group__actions"
+              aria-label={`Actions for ${s}`}
+              aria-haspopup="menu"
+              title={`Actions for ${s}`}
+              onClick={(e) => setMenu(menuAt(e.currentTarget, s))}
+            >
+              {"\u22EF"}
+            </button>
+          </span>
         ))}
         {chipEntities.map((e) => (
           <EntityChip
@@ -216,6 +266,15 @@ export function StoryRow({
           </button>
         ) : null}
       </div>
+      {menu ? (
+        <StoryActionsMenu
+          row={row}
+          symbol={menu.symbol}
+          point={menu.point}
+          returnFocus={menu.returnFocus}
+          onClose={() => setMenu(null)}
+        />
+      ) : null}
       {expanded ? (
         <div
           className="aw-corro"
