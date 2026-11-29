@@ -45,6 +45,7 @@ import {
 } from "@/lib/scanner";
 import { useAbortableFetch } from "@/lib/useAbortableFetch";
 import { navigate } from "@/lib/router";
+import { addSymbol, useIsWatched } from "@/lib/watchlist";
 import { useWorkspace } from "@/lib/workspace";
 import {
   FunctionControlGroup,
@@ -98,53 +99,33 @@ function sortableHeader(
   );
 }
 
-function deterministicTrend(seed: string, n = 22): number[] {
-  let h = 0;
-  for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) >>> 0;
-  const out: number[] = [];
-  let v = 50;
-  for (let i = 0; i < n; i++) {
-    h = (h * 1664525 + 1013904223) >>> 0;
-    const x = ((h & 0xff) / 255 - 0.5) * 14;
-    v = Math.max(15, Math.min(85, v + x));
-    out.push(v);
-  }
-  return out;
-}
-
-const SYNTH_SPARK_TITLE = "Illustrative trend — no real history available";
-
 /**
- * P2 honesty: the scanner payload carries ranked rows only — no history
- * series — so KPI "trend" lines are procedural. They render de-emphasized,
- * tagged SYNTH and marked data-synthetic with an explanatory title so they
- * can never masquerade as real history (WEI pattern).
+ * KPI sparklines were removed: the scanner payload carries ranked rows only,
+ * with no history series, so any drawn trend would be invented.
  */
-function SyntheticTrendSpark({
-  seed,
-  tone,
-}: {
-  seed: string;
-  tone: "neutral" | "positive" | "negative";
-}) {
-  return (
-    <span
-      className="scan-synth-spark"
-      data-synthetic="true"
-      title={SYNTH_SPARK_TITLE}
-      style={synthSparkStyle}
-    >
-      <span aria-hidden style={synthTagStyle}>
-        SYNTH
+
+/** Per-row "add to watchlist" control; duplicate-safe and reflects watch state. */
+function WatchAddButton({ symbol }: { symbol: string }) {
+  const watched = useIsWatched(symbol);
+  if (watched) {
+    return (
+      <span className="u-text-10 u-text-mute" aria-label={`${symbol} is on the watchlist`}>
+        Watched
       </span>
-      <Sparkline
-        values={deterministicTrend(seed)}
-        width={44}
-        height={16}
-        tone={tone}
-        ariaLabel="Illustrative trend — no real history available"
-      />
-    </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      className="btn btn--ghost u-btn-mini"
+      aria-label={`Add ${symbol} to watchlist`}
+      onClick={(e) => {
+        e.stopPropagation();
+        void addSymbol(symbol).catch(() => undefined);
+      }}
+    >
+      + Watch
+    </button>
   );
 }
 
@@ -172,6 +153,7 @@ function buildColumns(
       render: (r) => {
         const isActive = activeSymbol === r.symbol;
         return (
+          <span className="u-inline-flex u-gap-6 u-items-center">
           <button
             type="button"
             onDoubleClick={(e) => {
@@ -196,6 +178,8 @@ function buildColumns(
           >
             {r.symbol}
           </button>
+          {r.symbol && <WatchAddButton symbol={r.symbol} />}
+          </span>
         );
       },
     },
@@ -738,26 +722,18 @@ export function SCANPane({ code }: FunctionPaneProps) {
                     label="Matched / Universe"
                     value={`${matchedTotal} / ${universeTotal}`}
                     caption={`UNIVERSE ${result.universe_key}`}
-                    rightSlot={<SyntheticTrendSpark seed={`m-${result.universe_key}-${matchedTotal}`} tone="neutral" />}
                     tone="neutral"
                   />
                   <StatCard
                     label="Median confidence"
                     value={medianConfidence != null ? `${medianConfidence.toFixed(1)}%` : "—"}
                     caption={`SORT ${sortKey.toUpperCase()}`}
-                    rightSlot={<SyntheticTrendSpark seed={`c-${sortKey}-${matchedTotal}`} tone="neutral" />}
                     tone="neutral"
                   />
                   <StatCard
                     label="Median Δ today"
                     value={medianChange != null ? `${medianChange >= 0 ? "+" : ""}${medianChange.toFixed(2)}%` : "—"}
                     caption={`PHASES ${phasesLabel}`}
-                    rightSlot={
-                      <SyntheticTrendSpark
-                        seed={`d-${matchedTotal}-${phasesLabel}`}
-                        tone={medianChange == null ? "neutral" : medianChange >= 0 ? "positive" : "negative"}
-                      />
-                    }
                     tone={medianChange == null ? "neutral" : medianChange >= 0 ? "positive" : "negative"}
                   />
                   <StatCard
@@ -770,12 +746,11 @@ export function SCANPane({ code }: FunctionPaneProps) {
                       </span>
                     }
                     caption={`ELAPSED ${Math.round(result.elapsed_ms)}MS`}
-                    rightSlot={<SyntheticTrendSpark seed={`ls-${longs}-${shorts}`} tone="neutral" />}
                     tone="neutral"
                   />
                 </div>
                 <p className="u-text-mute u-text-10" data-testid="scan-kpi-synth-note">
-                  SYNTH sparklines are illustrative — this scanner payload carries no history series.
+                  KPI tiles show returned values only; no history series is drawn.
                 </p>
 
                 <Card>
@@ -1238,19 +1213,3 @@ const kpiStripStyle: CSSProperties = {
   gap: 10,
 };
 
-// P2 honesty — procedural KPI sparklines are de-emphasized and carry a
-// visible SYNTH tag so they read as illustrative, never as real history.
-const synthSparkStyle: CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  gap: 4,
-  opacity: 0.45,
-  filter: "saturate(0.6)",
-};
-
-const synthTagStyle: CSSProperties = {
-  fontFamily: "JetBrains Mono, monospace",
-  fontSize: "var(--font-size-2xs)",
-  letterSpacing: "0.08em",
-  color: "var(--text-mute)",
-};
