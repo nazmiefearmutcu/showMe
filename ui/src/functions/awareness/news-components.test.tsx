@@ -13,9 +13,12 @@ import { SubstanceBadge } from "./SubstanceBadge";
 import {
   hhmmUtc,
   hourLabel,
+  independentLabel,
   parseQualityReason,
   relevanceTag,
+  reportsLabel,
   resolveNewsBody,
+  rowCorroborationLabel,
   signedValue,
   whyShownParts,
 } from "./format";
@@ -805,18 +808,144 @@ describe("why-shown line, relevance and corroboration", () => {
     expect(screen.queryByText(/why shown/)).toBeNull();
   });
 
-  it("shows the relevance class except the market class", () => {
-    expect(relevanceTag({ class: "market" })).toBeNull();
-    expect(relevanceTag({ class: "offtopic" })).toBe("offtopic");
-    render(<StoryRow row={makeRow({ relevance: { class: "promo" } })} code="TOP" />);
-    expect(screen.getByText("promo")).toBeInTheDocument();
+  it("tags only off-topic, opinion/promo and auto-generated relevance classes", () => {
+    expect(relevanceTag({ class: "market_moving" })).toBeNull();
+    expect(relevanceTag({ class: "company" })).toBeNull();
+    expect(relevanceTag({ class: "markets_analysis" })).toBeNull();
+    expect(relevanceTag({ class: "offtopic" })).toBe("off-topic");
+    expect(relevanceTag({ class: "opinion_promo" })).toBe("opinion/promo");
+    expect(relevanceTag({ class: "auto_generated" })).toBe("auto-generated");
+    expect(relevanceTag(null)).toBeNull();
   });
 
-  // OPEN: brief rule 4 ("N sources" from an independent-source count on the row) is not
-  // implemented. The row payload has no such field; the row shows story_size as "N reports"
-  // (see StoryRow.tsx). Pending: un-skip and assert the real independent count once the
-  // backend adds it, or once the brief owner accepts "reports" and rule 4 is rewritten.
-  it.todo("row corroboration shows N independent sources (brief rule 4, OPEN)");
+  it("renders the relevance tag on a row for an off-topic class and nothing for a market class", () => {
+    const { unmount } = render(
+      <StoryRow row={makeRow({ relevance: { class: "offtopic" } })} code="TOP" />,
+    );
+    expect(screen.getByText("off-topic")).toBeInTheDocument();
+    unmount();
+    render(<StoryRow row={makeRow({ relevance: { class: "market_moving" } })} code="TOP" />);
+    expect(screen.queryByText("market_moving")).toBeNull();
+    expect(screen.queryByText("off-topic")).toBeNull();
+  });
+});
+
+describe("corroboration label (independent sources or reports)", () => {
+  it("reads N independent sources from story_corroboration", () => {
+    render(<StoryRow row={makeRow({ story_corroboration: 3, story_size: 5 })} code="TOP" />);
+    expect(screen.getByText("3 independent sources")).toBeInTheDocument();
+    expect(screen.queryByText("5 reports")).toBeNull();
+  });
+
+  it("reads N reports from story_size when story_corroboration is absent", () => {
+    render(<StoryRow row={makeRow({ story_size: 3 })} code="TOP" />);
+    expect(screen.getByText("3 reports")).toBeInTheDocument();
+    expect(screen.queryByText(/independent/)).toBeNull();
+  });
+
+  it("uses singular wording for one independent source and one report", () => {
+    expect(independentLabel(1)).toBe("1 independent source");
+    expect(independentLabel(2)).toBe("2 independent sources");
+    expect(reportsLabel(1)).toBe("1 report");
+    expect(reportsLabel(2)).toBe("2 reports");
+    render(<StoryRow row={makeRow({ story_corroboration: 1, story_size: 1 })} code="TOP" />);
+    expect(screen.getByText("1 independent source")).toBeInTheDocument();
+  });
+
+  it("shows nothing for a single report when there is no corroboration", () => {
+    expect(rowCorroborationLabel({ story_size: 1, story_corroboration: null })).toBeNull();
+    expect(rowCorroborationLabel({ story_size: 1 })).toBeNull();
+    expect(rowCorroborationLabel({ story_size: undefined, story_corroboration: null })).toBeNull();
+    render(<StoryRow row={makeRow({ story_size: 1, story_corroboration: null })} code="TOP" />);
+    expect(screen.queryByText(/reports|independent/)).toBeNull();
+  });
+
+  it("keeps the +N reports expander even when the row reads independent sources", () => {
+    render(<StoryRow row={makeRow({ story_corroboration: 2, story_size: 4 })} code="TOP" />);
+    expect(screen.getByRole("button", { name: /\+3 reports/ })).toBeInTheDocument();
+  });
+});
+
+describe("news body and why-shown edge cases", () => {
+  it("an empty-string excerpt does not shadow a non-empty summary", () => {
+    expect(resolveNewsBody({ excerpt: "", summary: "Real summary." })).toEqual({
+      kind: "own",
+      text: "Real summary.",
+    });
+    expect(resolveNewsBody({ excerpt: "   ", summary: null })).toBeNull();
+  });
+
+  it("skips zero-point components in the why-shown list", () => {
+    expect(
+      whyShownParts(["tier3:+0", "relevance:+19", "author:-0", "topic:+4"]),
+    ).toEqual([
+      { label: "relevance", points: 19, text: "relevance +19" },
+      { label: "topic", points: 4, text: "topic +4" },
+    ]);
+  });
+});
+
+describe("StoryDrawer header and independent-source fallback", () => {
+  const idle = { state: "idle", refetch: () => undefined, data: undefined };
+  const drawerProps = {
+    code: "TOP",
+    hasPrev: false,
+    hasNext: false,
+    onPrev: () => undefined,
+    onNext: () => undefined,
+    onClose: () => undefined,
+  };
+
+  it("uses the singular report wording in the header", () => {
+    useFunctionMock.mockReturnValue(idle);
+    render(<StoryDrawer row={makeRow({ story_size: 1 })} {...drawerProps} />);
+    expect(screen.getByText("1 report, first seen 09:14 UTC")).toBeInTheDocument();
+  });
+
+  it("drops the count from the header when story_size is absent", () => {
+    useFunctionMock.mockReturnValue(idle);
+    render(
+      <StoryDrawer
+        row={makeRow({ story_size: undefined as unknown as number })}
+        {...drawerProps}
+      />,
+    );
+    expect(screen.getByText("first seen 09:14 UTC")).toBeInTheDocument();
+    expect(screen.queryByText(/reports/)).toBeNull();
+  });
+
+  it("falls back to the sources count when corroboration is 0 or null", () => {
+    const twoSources = [
+      { item_id: "i1", publisher_name: "Reuters", tier: 1, url: null, substance: null },
+      { item_id: "i2", publisher_name: "Wire", tier: 2, url: null, substance: null },
+    ];
+    useFunctionMock.mockReturnValue({
+      state: "ok",
+      refetch: () => undefined,
+      data: { data: { status: "ok", story: { id: "s1", items: [], corroboration: 0, sources: twoSources } } },
+    });
+    const { unmount } = render(<StoryDrawer row={makeRow()} {...drawerProps} />);
+    expect(screen.getByText("2 independent sources")).toBeInTheDocument();
+    unmount();
+    useFunctionMock.mockReturnValue({
+      state: "ok",
+      refetch: () => undefined,
+      data: { data: { status: "ok", story: { id: "s1", items: [], corroboration: null, sources: twoSources } } },
+    });
+    render(<StoryDrawer row={makeRow()} {...drawerProps} />);
+    expect(screen.getByText("2 independent sources")).toBeInTheDocument();
+  });
+
+  it("shows no independent count when corroboration and sources are both 0", () => {
+    useFunctionMock.mockReturnValue({
+      state: "ok",
+      refetch: () => undefined,
+      data: { data: { status: "ok", story: { id: "s1", items: [], corroboration: 0, sources: [] } } },
+    });
+    render(<StoryDrawer row={makeRow()} {...drawerProps} />);
+    expect(screen.getByText("Sources, oldest first")).toBeInTheDocument();
+    expect(screen.queryByText(/independent/)).toBeNull();
+  });
 });
 
 describe("StoryDrawer sources and story time", () => {

@@ -288,6 +288,7 @@ interface NewsRow {
   id?: string | null;
   title?: string | null;
   url?: string | null;
+  link?: string | null;
   publisher?: string | null;
   source?: string | null;
   publisher_tier?: number | null;
@@ -323,6 +324,12 @@ function safeNewsHref(raw: string | null | undefined): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** A Newsflow line needs a named publisher and a valid http(s) link (url, else link). */
+function isSourcedNewsRow(row: NewsRow): boolean {
+  const named = (row.publisher ?? row.source ?? "").trim();
+  return named.length > 0 && safeNewsHref(row.url ?? row.link) !== undefined;
 }
 
 function newsRowSource(row: NewsRow): string {
@@ -2032,7 +2039,10 @@ function NewsflowPanel({ ready, tz }: { ready: boolean; tz: string }) {
   });
   // TOP answers a {status, rows} dict from the Awareness news service.
   const payload = top.data?.data;
-  const rows: NewsRow[] = payload && Array.isArray(payload.rows) ? payload.rows : [];
+  // A line without a publisher or a valid http(s) link is unsourced: dropped, as the brief ribbons are.
+  const rows: NewsRow[] = (payload && Array.isArray(payload.rows) ? payload.rows : []).filter(
+    isSourcedNewsRow,
+  );
   const outage = payload?.status === "provider_unavailable";
   const cached =
     rows.length > 0 &&
@@ -2093,7 +2103,7 @@ function NewsflowPanel({ ready, tz }: { ready: boolean; tz: string }) {
         {!outage &&
           rows.map((row, idx) => {
             const title = row.title?.trim() || "(untitled)";
-            const href = safeNewsHref(row.url);
+            const href = safeNewsHref(row.url ?? row.link);
             const tone = newsRowTone(row);
             const source = newsRowSource(row);
             const stamp = row.published_at ? formatNewsTimestamp(row.published_at, tz) : "";

@@ -324,6 +324,60 @@ describe("BRIEF pane — publisher tier and author on article rows", () => {
   });
 });
 
+describe("BRIEF pane — corroboration and relevance on article rows", () => {
+  it("reads independent sources from story_corroboration, reports from story_size, and tags off-topic rows", () => {
+    setMockFn({
+      state: "ok",
+      data: {
+        data: {
+          status: "ok",
+          articles: [
+            {
+              title: "Corroborated row",
+              link: "https://ex.example/c",
+              source: "Reuters",
+              substance: "full",
+              section: "top_stories",
+              story_size: 5,
+              story_corroboration: 2,
+              relevance: { class: "company" },
+              quality_reasons: [],
+            },
+            {
+              title: "Reports row",
+              link: "https://ex.example/r",
+              source: "Fortune",
+              substance: "full",
+              section: "top_stories",
+              story_size: 3,
+              story_corroboration: null,
+              relevance: { class: "offtopic" },
+              quality_reasons: [],
+            },
+            {
+              title: "Single row",
+              link: "https://ex.example/s",
+              source: "Blog",
+              substance: "full",
+              section: "top_stories",
+              story_size: 1,
+              relevance: { class: "opinion_promo" },
+              quality_reasons: [],
+            },
+          ],
+        },
+      },
+    });
+    render(<BRIEFPane code="BRIEF" />);
+    expect(screen.getByText("2 independent sources")).toBeInTheDocument();
+    expect(screen.getByText("3 reports")).toBeInTheDocument();
+    expect(screen.getByText("off-topic")).toBeInTheDocument();
+    expect(screen.getByText("opinion/promo")).toBeInTheDocument();
+    expect(screen.queryByText("company")).toBeNull();
+    expect(screen.getAllByText(/reports|independent/)).toHaveLength(2);
+  });
+});
+
 describe("BRIEF pane — Awareness news fields on article rows", () => {
   it("a headline row shows 'Headline only' and no body; an attributed summary names its publisher", () => {
     setMockFn({

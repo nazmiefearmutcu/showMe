@@ -10,9 +10,11 @@ import {
   SUBSTANCE_LABELS,
   SUBSTANCE_LETTERS,
   hhmmUtc,
+  independentLabel,
   isSubstance,
   parseQualityReason,
   prettyToken,
+  reportsLabel,
   resolveNewsBody,
 } from "./format";
 import { QualityTag, qualityText } from "./QualityPill";
@@ -70,7 +72,15 @@ export function StoryDrawer({
   const firstSeen = detail?.first_seen_at ?? row.first_seen_at ?? row.published_at;
   // The story time is the newest publication in the group, falling back to the last update.
   const storyTime = detail?.latest_published_at ?? detail?.last_updated_at ?? null;
-  const independent = detail?.corroboration ?? (sources.length > 0 ? sources.length : null);
+  // A corroboration of 0 or null is no count: fall back to the number of sources, or nothing.
+  const corroboration =
+    typeof detail?.corroboration === "number" && detail.corroboration > 0
+      ? detail.corroboration
+      : null;
+  const independent = independentLabel(
+    corroboration ?? (sources.length > 0 ? sources.length : null),
+  );
+  const reports = reportsLabel(row.story_size);
   const url = safeArticleUrl(row.url) ?? safeArticleUrl(row.link);
 
   useEffect(() => {
@@ -111,7 +121,7 @@ export function StoryDrawer({
         <header className="aw-drawer__head">
           <span className="aw-drawer__title">Story</span>
           <span className="aw-mono aw-drawer__meta">
-            {row.story_size} reports, first seen {hhmmUtc(firstSeen)} UTC
+            {[reports, `first seen ${hhmmUtc(firstSeen)} UTC`].filter(Boolean).join(", ")}
           </span>
           {storyTime ? (
             <span className="aw-mono aw-drawer__meta">latest {hhmmUtc(storyTime)} UTC</span>
@@ -251,9 +261,7 @@ export function StoryDrawer({
           aria-label="All sources"
         >
           <h4 className="aw-drawer__h">
-            {independent !== null
-              ? `${independent} independent sources`
-              : "Sources, oldest first"}
+            {independent ?? "Sources, oldest first"}
           </h4>
           {sources.length > 0 ? (
             <>

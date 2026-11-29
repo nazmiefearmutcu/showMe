@@ -73,6 +73,8 @@ export interface NewsRow {
   quality_reasons: string[];
   story_id?: string | null;
   story_size: number;
+  /** Independent-source count (Awareness is adding it). Absent or null on older payloads. */
+  story_corroboration?: number | null;
   is_paywalled: boolean;
   /** NALRT only: `critical` when importance >= 85, otherwise `high`. */
   severity?: "critical" | "high";

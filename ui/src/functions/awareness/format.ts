@@ -168,7 +168,8 @@ export function whyShownParts(reasons: readonly string[] | null | undefined, max
     if (out.length >= max) break;
     if (!/:[+-]\d/.test(raw)) continue;
     const parsed = parseQualityReason(raw);
-    if (parsed.points === null) continue;
+    // A zero component adds nothing to explain, so it is skipped rather than shown as "+0".
+    if (parsed.points === null || parsed.points === 0) continue;
     const label = whyShownName(parsed.name);
     const sign = parsed.points > 0 ? "+" : parsed.points < 0 ? MINUS : "";
     out.push({
@@ -180,13 +181,21 @@ export function whyShownParts(reasons: readonly string[] | null | undefined, max
   return out;
 }
 
-/** The relevance class to show as a muted tag. The market class shows nothing. */
+/**
+ * Muted relevance tag for a row. Only the off-topic, opinion/promo and auto-generated classes
+ * are tagged; market_moving, company and markets_analysis (and anything unknown) show nothing.
+ */
+const RELEVANCE_TAGS: Record<string, string> = {
+  offtopic: "off-topic",
+  opinion_promo: "opinion/promo",
+  auto_generated: "auto-generated",
+};
+
 export function relevanceTag(
   relevance: { class?: string | null } | null | undefined,
 ): string | null {
   const cls = (relevance?.class ?? "").trim();
-  if (!cls || cls === "market") return null;
-  return cls;
+  return Object.prototype.hasOwnProperty.call(RELEVANCE_TAGS, cls) ? RELEVANCE_TAGS[cls] : null;
 }
 
 export interface NewsBodySource {
@@ -218,7 +227,8 @@ export type NewsBody =
  */
 export function resolveNewsBody(row: NewsBodySource): NewsBody | null {
   if (row.substance === "headline") return null;
-  const own = (row.excerpt ?? row.summary ?? "").trim();
+  // A blank excerpt is absent: it must not shadow a non-empty summary.
+  const own = (row.excerpt ?? "").trim() || (row.summary ?? "").trim();
   if (own) return { kind: "own", text: own };
   const text = (row.display_summary ?? "").trim();
   const publisher = (row.display_summary_publisher ?? "").trim();
@@ -249,3 +259,26 @@ export function reportsLabel(count: number | null | undefined): string | null {
   const n = Math.round(count);
   return `${n} ${n === 1 ? "report" : "reports"}`;
 }
+
+/** "1 independent source", "3 independent sources". Null for a count below 1. */
+export function independentLabel(count: number | null | undefined): string | null {
+  if (typeof count !== "number" || !Number.isFinite(count) || count < 1) return null;
+  const n = Math.round(count);
+  return `${n} independent ${n === 1 ? "source" : "sources"}`;
+}
+
+/**
+ * Corroboration label for a news row. `story_corroboration` (an integer from Awareness) reads
+ * "N independent sources". Without it the row reads "N reports" from `story_size`, and only
+ * when the story has more than one report (a single report shows nothing).
+ */
+export function rowCorroborationLabel(row: {
+  story_size?: number | null;
+  story_corroboration?: number | null;
+}): string | null {
+  const independent = independentLabel(row.story_corroboration);
+  if (independent) return independent;
+  if (typeof row.story_size === "number" && row.story_size > 1) return reportsLabel(row.story_size);
+  return null;
+}
+

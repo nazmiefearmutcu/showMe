@@ -13,7 +13,7 @@ import {
   hhmmUtc,
   relevanceTag,
   resolveNewsBody,
-  reportsLabel,
+  rowCorroborationLabel,
   whyShownParts,
   type NewsBody,
 } from "./format";
@@ -85,7 +85,7 @@ export function NewsBodyBlock({
   }
   const pubUrl = safeArticleUrl(body.publisherUrl);
   return (
-    <div className="aw-row__attributed">
+    <div>
       <p className="aw-row__summary">{text}</p>
       <span className="aw-row__attr">
         Summary from{" "}
@@ -138,11 +138,9 @@ export function StoryRow({
   const showLang = row.language && row.language !== "en";
   const sentimentModel = row.sentiment_model ?? null;
   const body = resolveNewsBody(row);
-  // OPEN DEVIATION from brief rule 4 ("N sources" counting independent sources): the row
-  // payload carries only story_size (collapsed reports), not an independent-source count.
-  // The independent count exists only on the story detail (after expansion). Until the
-  // backend adds a row-level field or the brief owner accepts "reports", the row says reports.
-  const corro = reportsLabel(row.story_size);
+  // "N independent sources" when Awareness gives story_corroboration; otherwise "N reports"
+  // from story_size (collapsed reports, which include syndicated copies).
+  const corro = rowCorroborationLabel(row);
   const relTag = relevanceTag(row.relevance);
 
   // The detail call is keyed by the row id (the lead item): awareness answers /news/{id}

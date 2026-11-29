@@ -30,7 +30,7 @@ import { useFunction } from "@/lib/useFunction";
 import { NewsBodyBlock, WhyShown } from "./awareness/StoryRow";
 import { SubstanceBadge } from "./awareness/SubstanceBadge";
 import { TierBadge } from "./awareness/TierBadge";
-import { resolveNewsBody } from "./awareness/format";
+import { relevanceTag, resolveNewsBody, rowCorroborationLabel } from "./awareness/format";
 import {
   FunctionControlGroup,
   LoadStatePill,
@@ -50,6 +50,9 @@ interface BRIEFArticle {
   substance?: string | null;
   publisher_tier?: number | null;
   author?: string | null;
+  story_size?: number | null;
+  story_corroboration?: number | null;
+  relevance?: { class?: string | null } | null;
   summary_source?: string | null;
   display_summary?: string | null;
   display_summary_publisher?: string | null;
@@ -374,6 +377,12 @@ function ArticleItem({ article }: { article: BRIEFArticle }) {
           <span className="u-text-mute">{article.author.trim()}</span>
         ) : null}
         <SubstanceBadge substance={article.substance} />
+        {rowCorroborationLabel(article) ? (
+          <span className="u-text-mute">{rowCorroborationLabel(article)}</span>
+        ) : null}
+        {relevanceTag(article.relevance) ? (
+          <span className="u-text-mute">{relevanceTag(article.relevance)}</span>
+        ) : null}
         {severity === "medium" && (
           <Pill tone="warn" variant="soft" withDot={false}>
             medium
