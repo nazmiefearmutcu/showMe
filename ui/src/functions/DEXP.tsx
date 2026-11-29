@@ -112,6 +112,36 @@ interface SearchPayload {
   truncated?: boolean;
 }
 
+interface CountryRow {
+  iso3: string;
+  iso2?: string | null;
+  name: string;
+  region?: string | null;
+  income_level?: string | null;
+  aggregate?: boolean;
+}
+
+interface CountriesPayload {
+  data_state?: string;
+  reason?: string | null;
+  results?: CountryRow[];
+  truncated?: boolean;
+  source?: string | null;
+}
+
+interface RankPayload {
+  data_state?: string;
+  reason?: string | null;
+  country?: string;
+  latest?: { date?: string; year?: string; value?: number | null; unit?: string | null } | null;
+  rank?: number | null;
+  of?: number | null;
+  order?: string;
+  as_of?: string | null;
+  source?: string | null;
+  next_actions?: string[];
+}
+
 interface DatasetsPayload {
   truncated?: boolean;
   level?: "providers" | "datasets" | "series";
@@ -266,13 +296,17 @@ const BROWSER_TABS: { id: BrowserTab; label: string }[] = [
 ];
 const BROWSER_TAB_IDS = BROWSER_TABS.map((t) => t.id);
 const RANGE_IDS = [...RANGE_OPTIONS];
+/** Countries listed under the country search; the rest are reached by typing more. */
+const COUNTRY_SHOW = 12;
+/** Debounce for the country search box, in milliseconds. */
+const COUNTRY_DEBOUNCE_MS = 300;
 const DUAL_IDS = ["on", "off"] as const;
 type DualMode = (typeof DUAL_IDS)[number];
 
 const DEXP_TABLE_HINT: Record<string, string> = {
   dbnomics: "PROVIDER/DATASET/SERIES, for example IMF/IFS/M.US.PCPI_IX",
   ecb: "FLOW/KEY, for example FM/B.U2.EUR.4F.KR.DFR.LEV",
-  worldbank: "Indicator code, for example NY.GDP.MKTP.CD (set Country below)",
+  worldbank: "Indicator code, for example NY.GDP.MKTP.CD (choose a country above)",
   eurostat: "Dataset code, for example une_rt_m (set Filters below)",
   bls: "Series id, for example LNS14000000",
   fred: "FRED series id, for example DGS10",
@@ -300,6 +334,7 @@ export function DEXP({ code }: FunctionPaneProps) {
     "search",
   );
   const [countryText, setCountryText] = usePersistentString("showme.dexp-country", "USA");
+  const [countryQuery, setCountryQuery] = useState("");
   const [filtersText, setFiltersText] = usePersistentString("showme.dexp-filters", "");
 
   const [slots, setSlots] = useState<DexpSeriesRef[]>(() =>
@@ -520,6 +555,31 @@ export function DEXP({ code }: FunctionPaneProps) {
   const searchRows = searchQ.data?.data?.results ?? [];
   const searchReason = searchQ.data?.data?.reason ?? null;
 
+  const debouncedCountryQuery = useDebounced(countryQuery.trim(), COUNTRY_DEBOUNCE_MS);
+  const countriesQ = useFunction<CountriesPayload>({
+    code,
+    enabled: provider === "worldbank",
+    params: { mode: "countries", query: debouncedCountryQuery },
+  });
+  const countryRows = countriesQ.data?.data?.results ?? [];
+  const selectedCountry = countryRows.find((row) => row.iso3 === countryText) ?? null;
+
+  // The first World Bank series in the selection carries the latest-value and rank card.
+  const firstWbRef = slots.find((s) => s.provider === "worldbank") ?? null;
+  const rankQ = useFunction<RankPayload>({
+    code,
+    enabled: firstWbRef !== null,
+    params: firstWbRef
+      ? {
+          mode: "rank",
+          series_id: firstWbRef.seriesId,
+          country: firstWbRef.country ?? "",
+          date_range: range,
+        }
+      : { mode: "rank" },
+  });
+  const rankData = rankQ.data?.data;
+
   const body = (
     <div className="dexp-body">
       <section className="dexp-browser" aria-label="Series browser">
@@ -545,15 +605,58 @@ export function DEXP({ code }: FunctionPaneProps) {
         </label>
 
         {provider === "worldbank" ? (
-          <label className="dexp-field">
-            <span className="dexp-field__label">Country (ISO3)</span>
-            <input
-              value={countryText}
-              onChange={(e) => setCountryText(e.target.value.toUpperCase().slice(0, 3))}
-              maxLength={3}
-              aria-label="World Bank country code"
-            />
-          </label>
+          <div className="dexp-countries">
+            <label className="dexp-field">
+              <span className="dexp-field__label">Country</span>
+              <input
+                type="search"
+                value={countryQuery}
+                onChange={(e) => setCountryQuery(e.target.value)}
+                placeholder="Name or ISO3, for example Germany or DEU"
+                aria-label="Search World Bank countries"
+              />
+            </label>
+            <p className="dexp-hint" aria-live="polite">
+              Selected: <strong>{selectedCountry?.name ?? countryText}</strong>{" "}
+              <span className="dexp-row__meta">{countryText}</span>
+            </p>
+            {countriesQ.state === "loading" ? <Skeleton height={18} /> : null}
+            {countriesQ.state === "error" ? (
+              <p className="dexp-state" role="status">
+                Country list failed: {countriesQ.error?.message ?? "unknown error"}. The selected
+                code {countryText} still applies.
+              </p>
+            ) : null}
+            {countriesQ.data && countryRows.length === 0 ? (
+              <p className="dexp-state" role="status">
+                {countriesQ.data.data?.reason ?? "No country matched."}
+              </p>
+            ) : null}
+            <ul className="dexp-list" aria-label="World Bank countries">
+              {countryRows.slice(0, COUNTRY_SHOW).map((row) => (
+                <li key={row.iso3} className="dexp-row">
+                  <button
+                    type="button"
+                    className="dexp-row__button"
+                    aria-pressed={row.iso3 === countryText}
+                    aria-label={`Use ${row.name} (${row.iso3})`}
+                    onClick={() => setCountryText(row.iso3)}
+                  >
+                    <span className="dexp-row__title">{row.name}</span>
+                    <span className="dexp-row__meta">
+                      {[row.iso3, row.region, row.income_level].filter(Boolean).join(" · ")}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            {countryRows.length > COUNTRY_SHOW ? (
+              <p className="dexp-hint">
+                Showing {COUNTRY_SHOW} of {countryRows.length} countries. Type more of the name to
+                narrow the list.
+              </p>
+            ) : null}
+          </div>
         ) : null}
         {provider === "eurostat" ? (
           <label className="dexp-field">
@@ -622,7 +725,12 @@ export function DEXP({ code }: FunctionPaneProps) {
                         <span className="dexp-row__main">
                           <span className="dexp-row__title">{row.title ?? id}</span>
                           <span className="dexp-row__meta">
-                            {[row.dataset, row.series_id ?? row.id, row.frequency, row.unit]
+                            {[
+                              row.dataset,
+                              row.series_id ?? row.id,
+                              row.frequency,
+                              row.unit || (row.provider === "worldbank" ? "unit not stated" : null),
+                            ]
                               .filter(Boolean)
                               .join(" · ")}
                           </span>
@@ -1007,6 +1115,47 @@ export function DEXP({ code }: FunctionPaneProps) {
                 </ul>
               </>
             )}
+          </div>
+        ) : null}
+
+        {firstWbRef ? (
+          <div className="dexp-wb" aria-label="World Bank latest value and rank">
+            <h3 className="dexp-table-title">World Bank · {firstWbRef.label}</h3>
+            <div className="dexp-cards__grid">
+              <StatCard
+                label="Latest value"
+                value={
+                  rankData?.data_state === "ok"
+                    ? formatCardValue(rankData.latest?.value, rankData.latest?.unit ?? null)
+                    : formatMissing
+                }
+                caption={
+                  rankData?.data_state === "ok"
+                    ? `${rankData.country ?? firstWbRef.country} · ${rankData.latest?.year ?? "—"} · ${rankData.latest?.unit ?? "unit not stated"}`
+                    : rankQ.state === "error"
+                      ? (rankQ.error?.message ?? "rank unavailable")
+                      : rankQ.state === "ok"
+                        ? (rankData?.reason ?? "no value for this country")
+                        : "loading"
+                }
+              />
+              <StatCard
+                label="Rank"
+                value={
+                  rankData?.data_state === "ok" && rankData.rank != null
+                    ? `${rankData.rank} of ${rankData.of ?? "?"}`
+                    : formatMissing
+                }
+                caption={
+                  rankData?.data_state === "ok"
+                    ? `among countries with a value in ${rankData.latest?.year ?? "the latest year"} · highest value is 1`
+                    : "no rank yet"
+                }
+              />
+            </div>
+            {rankData?.source ? (
+              <p className="dexp-hint">Source: {rankData.source}. Aggregates are not ranked.</p>
+            ) : null}
           </div>
         ) : null}
 

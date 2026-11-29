@@ -1,0 +1,34 @@
+{
+  "indicators": {
+    "NGDP_RPCH": {
+      "label": "Real GDP growth",
+      "description": "Real GDP, annual percent change",
+      "dataset": "WEO",
+      "unit": "Percent change"
+    },
+    "PCPIPCH": {
+      "label": "Inflation rate, average consumer prices",
+      "description": "Average consumer prices, annual percent change",
+      "dataset": "WEO"
+    },
+    "LUR": {
+      "label": "Unemployment rate",
+      "description": "Share of labour force without work",
+      "dataset": "WEO",
+      "unit": "Percent of labour force",
+      "scale": "Units"
+    }
+  },
+  "countries": {
+    "USA": {"label": "United States"},
+    "GBR": {"label": "United Kingdom"},
+    "DEU": {"label": "Germany"}
+  },
+  "values": {
+    "NGDP_RPCH": {
+      "USA": {"2021": 5.9, "2022": 1.9, "2024": 2.8},
+      "GBR": {"2021": 8.7, "2022": 4.3, "2023": 0.4},
+      "DEU": {}
+    }
+  }
+}

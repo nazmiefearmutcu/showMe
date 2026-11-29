@@ -58,7 +58,7 @@ def dexp() -> FunctionManifest:
         category=Category.MACRO,
         intent=(
             "Browse and chart official macro series from ten sources (DBnomics, ECB, World Bank, "
-            "Eurostat, BLS, FRED, ONS, Statistics Canada, BCB, EIA) as one normalised series."
+            "Eurostat, BLS, FRED, ONS, Statistics Canada, BCB, EIA) as one normalised series, with a World Bank country list and rank."
         ),
         asset_classes=[],
         inputs=[
@@ -67,8 +67,8 @@ def dexp() -> FunctionManifest:
                 label="View",
                 control=ControlKind.SELECT,
                 required=False,
-                description="fetch one series, list presets, check provider keys, search, or browse DBnomics.",
-                options=["fetch", "presets", "providers", "search", "datasets"],
+                description="fetch one series, list presets, check provider keys, search, browse DBnomics, list World Bank countries, or rank a country on a World Bank indicator.",
+                options=["fetch", "presets", "providers", "search", "datasets", "countries", "rank"],
             ),
             InputSpec(
                 name="preset",
@@ -101,8 +101,8 @@ def dexp() -> FunctionManifest:
                 label="Date Range",
                 control=ControlKind.DATE_RANGE,
                 required=False,
-                description="Window ending today: 1Y to 20Y, or MAX.",
-                options=["1Y", "3Y", "5Y", "10Y", "20Y", "MAX"],
+                description="Window ending today: 1Y to 50Y, or MAX.",
+                options=["1Y", "3Y", "5Y", "10Y", "20Y", "50Y", "MAX"],
             ),
             InputSpec(
                 name="query",

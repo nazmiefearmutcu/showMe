@@ -62,11 +62,15 @@ class ProviderError(Exception):
     ``rate_limited``, ``key_missing``, ``provider_unavailable``.
     """
 
-    def __init__(self, state: str, message: str, next_action: str = "") -> None:
+    def __init__(
+        self, state: str, message: str, next_action: str = "", details: dict[str, Any] | None = None
+    ) -> None:
         super().__init__(message)
         self.state = state
         self.message = message
         self.next_action = next_action
+        # Extra facts the handler may show (for example candidate SDMX keys); never values.
+        self.details: dict[str, Any] = dict(details or {})
 
 
 @dataclass

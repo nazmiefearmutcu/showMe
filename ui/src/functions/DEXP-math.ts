@@ -11,7 +11,7 @@ import { formatCompact } from "@/viz/format";
 
 export const MAX_SERIES = 6;
 
-export const RANGE_OPTIONS = ["1Y", "3Y", "5Y", "10Y", "20Y", "MAX"] as const;
+export const RANGE_OPTIONS = ["1Y", "3Y", "5Y", "10Y", "20Y", "50Y", "MAX"] as const;
 export type DexpRange = (typeof RANGE_OPTIONS)[number];
 
 export const PROVIDER_CODES = [

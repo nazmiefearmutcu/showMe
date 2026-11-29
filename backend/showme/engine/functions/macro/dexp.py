@@ -6,6 +6,8 @@ Modes (``mode``):
   providers  provider list with the state of each optional key
   search     free-text series search (DBnomics, World Bank, FRED)
   datasets   DBnomics browser: providers, then datasets, then series
+  countries  World Bank country list (ISO3, name, region, income level), searchable
+  rank       rank of one World Bank country on one indicator in its latest year
 
 Honesty rules this handler keeps: a provider failure is a named state
 (key_missing, rate_limited, not_found, provider_unavailable, empty,
@@ -23,20 +25,21 @@ from typing import Any
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.data_sources.macro import explorer
-from showme.engine.data_sources.macro.explorer import dbnomics
+from showme.engine.data_sources.macro.explorer import dbnomics, worldbank
 from showme.engine.data_sources.macro.explorer.common import FetchResult, ProviderError
 
-MODES = ("fetch", "presets", "providers", "search", "datasets")
-DATE_RANGE_YEARS = {"1Y": 1, "3Y": 3, "5Y": 5, "10Y": 10, "20Y": 20}
+MODES = ("fetch", "presets", "providers", "search", "datasets", "countries", "rank")
+DATE_RANGE_YEARS = {"1Y": 1, "3Y": 3, "5Y": 5, "10Y": 10, "20Y": 20, "50Y": 50}
 _FULL_NAME_YEARS = re.compile(r"^(\d{1,2})Y$")
 _SEARCH_MIN_CHARS = 2
 _DEFAULT_LIMIT = 30
 _SERIES_BROWSE_LIMIT = 100
-_MAX_LIMIT = 100
+_COUNTRY_LIMIT = 300
+_MAX_LIMIT = 300
 
 
 def window_start(date_range: Any, today: _dt.date) -> str | None:
-    """ISO start date for ``1Y``..``20Y`` ending today; None for ``MAX``.
+    """ISO start date for ``1Y``..``50Y`` (any whole number of years up to 100) ending today; None for ``MAX``.
 
     Anything else raises ``ValueError`` so the caller reports an input error
     instead of silently choosing a window.
@@ -46,7 +49,7 @@ def window_start(date_range: Any, today: _dt.date) -> str | None:
         return None
     match = _FULL_NAME_YEARS.match(text)
     if not match or not 1 <= int(match[1]) <= 100:
-        raise ValueError(f"unsupported date_range {date_range!r}: use 1Y, 3Y, 5Y, 10Y, 20Y or MAX")
+        raise ValueError(f"unsupported date_range {date_range!r}: use 1Y, 3Y, 5Y, 10Y, 20Y, 50Y or MAX")
     years = int(match[1])
     try:
         return today.replace(year=today.year - years).isoformat()
@@ -126,6 +129,10 @@ class DEXPFunction(BaseFunction):
             return await self._search(instrument, params)
         if mode == "datasets":
             return await self._datasets(instrument, params)
+        if mode == "countries":
+            return await self._countries(instrument, params)
+        if mode == "rank":
+            return await self._rank(instrument, params)
         return await self._fetch(instrument, params)
 
     # ------------------------------------------------------------ modes
@@ -186,6 +193,55 @@ class DEXPFunction(BaseFunction):
             "reason": None if rows else f"no series matched {query!r}",
         }
         return self._result("search", instrument, data, sources=[source], warnings=notes)
+
+    async def _countries(self, instrument: Instrument | None, params: dict[str, Any]) -> FunctionResult:
+        query = explorer.normalise_query(str(params.get("query") or ""))
+        limit = _limit(params.get("limit", _COUNTRY_LIMIT))
+        try:
+            rows, source, _ = await explorer.search("worldbank-countries", query, limit=limit)
+        except ProviderError as exc:
+            return self._error("countries", instrument, exc, provider="worldbank")
+        data = {
+            "mode": "countries", "status": "ok" if rows else "empty",
+            "data_state": "ok" if rows else "empty",
+            "provider": "worldbank", "query": query, "results": rows, "count": len(rows),
+            "truncated": len(rows) >= limit, "source": source, "next_actions": [],
+            "reason": None if rows else f"no country matched {query!r}",
+        }
+        return self._result("countries", instrument, data, sources=[source], warnings=[])
+
+    async def _rank(self, instrument: Instrument | None, params: dict[str, Any]) -> FunctionResult:
+        indicator = str(params.get("series_id") or "").strip()
+        country = str(params.get("country") or "").strip().upper()
+        if not indicator or not country:
+            return self._state(
+                "rank", instrument, "input_error", "rank needs a World Bank indicator and a country",
+                provider="worldbank", series_id=indicator or None,
+                next_action="Pick a World Bank series and a country ISO3 code.",
+            )
+        try:
+            window = window_start(params.get("date_range"), _dt.date.today())
+        except ValueError as exc:
+            return self._state("rank", instrument, "input_error", str(exc), provider="worldbank",
+                               series_id=indicator, next_action="Use a date range such as 5Y or 20Y.")
+        start_year = int(window[:4]) if window else None
+        try:
+            ranked = await worldbank.rank_latest(
+                indicator, country, start_year=start_year, end_year=_dt.date.today().year,
+            )
+        except ProviderError as exc:
+            return self._error("rank", instrument, exc, provider="worldbank", series_id=indicator)
+        as_of = f"{ranked['year']}-01-01"
+        data = {
+            "mode": "rank", "status": "ok", "data_state": "ok", "reason": None,
+            "provider": "worldbank", "series_id": indicator, "country": ranked["country"],
+            "latest": {"date": as_of, "year": ranked["year"], "value": ranked["value"], "unit": ranked["unit"]},
+            "rank": ranked["rank"], "of": ranked["of"], "order": "highest value is rank 1",
+            "as_of": as_of, "source": ranked["source"], "endpoint": ranked["endpoint"],
+            "source_mode": "cache" if ranked["from_cache"] else "live",
+            "window_start": window, "next_actions": [],
+        }
+        return self._result("rank", instrument, data, sources=[ranked["source"]], warnings=[])
 
     async def _datasets(self, instrument: Instrument | None, params: dict[str, Any]) -> FunctionResult:
         provider_code = str(params.get("dbn_provider") or "").strip()
