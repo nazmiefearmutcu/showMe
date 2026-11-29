@@ -223,7 +223,11 @@ def sabr_grid(
     strikes: Sequence[float],
     fits: Sequence[dict[str, Any]],
 ) -> list[list[float | None]]:
-    """SABR implied vol on the strike grid per expiry; None where no fit exists."""
+    """SABR implied vol on the strike grid per expiry.
+
+    None where no fit exists and outside the moneyness band the fit used: the model
+    is not evaluated in the wings it was never calibrated on (no extrapolation).
+    """
     out: list[list[float | None]] = []
     for f, t, fit in zip(forwards, expiry_t, fits):
         if fit.get("status") != "ok":
@@ -231,6 +235,9 @@ def sabr_grid(
             continue
         line: list[float | None] = []
         for k in strikes:
+            if not (f > 0 and k > 0) or abs(math.log(k / f)) > MONEYNESS_BAND:
+                line.append(None)
+                continue
             v = sabr_vol(f, k, t, fit["alpha"], fit["beta"], fit["rho"], fit["nu"])
             line.append(round(v, 8) if v is not None and math.isfinite(v) else None)
         out.append(line)
@@ -238,12 +245,17 @@ def sabr_grid(
 
 
 def _interp_at(xs: Sequence[float], ys: Sequence[float | None], x: float) -> float | None:
-    """Linear interpolation on a sorted grid that skips None cells; None outside the range."""
-    pts = [(a, b) for a, b in zip(xs, ys) if b is not None]
-    if len(pts) < 2 or x < pts[0][0] or x > pts[-1][0]:
-        return None
-    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+    """Linear interpolation between two adjacent grid cells that are both present.
+
+    A missing cell next to the bracket returns None: a neighbouring expiry with a
+    hole is a gap, not something to bridge. Outside the grid range is None too.
+    """
+    for j in range(len(xs) - 1):
+        x0, x1 = xs[j], xs[j + 1]
         if x0 <= x <= x1:
+            y0, y1 = ys[j], ys[j + 1]
+            if y0 is None or y1 is None:
+                return None
             if x1 == x0:
                 return y0
             return y0 + (y1 - y0) * (x - x0) / (x1 - x0)

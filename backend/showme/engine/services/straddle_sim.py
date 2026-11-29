@@ -22,7 +22,7 @@ counted in ``skipped_bars``. Results with fewer than two valid bars are
 from __future__ import annotations
 
 import math
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Sequence
 
 from showme.engine.services.greeks import bs_call_price, bs_put_price
@@ -38,9 +38,11 @@ def _parse_ts(raw: Any) -> datetime | None:
     if not isinstance(raw, str) or not raw:
         return None
     try:
-        return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        stamp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
     except ValueError:
         return None
+    # A naive timestamp is read as UTC so aware and naive bars never meet in a comparison.
+    return stamp if stamp.tzinfo is not None else stamp.replace(tzinfo=timezone.utc)
 
 
 def _straddle_value(spot: float, strike: float, t: float, vol: float, r: float, q: float) -> tuple[float, float]:
@@ -138,7 +140,7 @@ def simulate_short_straddle(
                 "close_value": round(value, 6),
                 "costs": round(open_cost + exit_cost, 6),
                 "pnl": round(trade_pnl, 6),
-                "reason": "expiry_or_end" if is_last else "recentre",
+                "reason": ("recentre" if not is_last else ("expiry" if t_left <= 0 else "end_of_bars")),
             })
             pnl.append({"ts": ts, "spot": spot, "cum_pnl": round(realized, 6), "open_pnl": 0.0,
                         "strike": round(strike, 6)})

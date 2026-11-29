@@ -43,7 +43,8 @@ def test_recentre_closes_and_reopens_when_spot_moves_past_threshold() -> None:
     res = simulate_short_straddle(bars, iv=IV, time_to_expiry_years=T, risk_free=R, dividend_yield=Q, threshold=0.01)
     reasons = [t["reason"] for t in res["trades"]]
     assert reasons[0] == "recentre"
-    assert reasons[-1] == "expiry_or_end"
+    # The bars end hours before the 30-day expiry, so the last close is an end-of-bars mark, not expiry.
+    assert reasons[-1] == "end_of_bars"
     assert res["summary"]["recentres"] == 1
     assert res["trades"][0]["strike"] == 100.0
     assert res["trades"][1]["strike"] == pytest.approx(102.0)
@@ -93,3 +94,20 @@ def test_every_result_states_it_is_a_model_simulation() -> None:
     assert "Not historical option prices" in res["model"]
     assert math.isfinite(res["summary"]["max_drawdown"])
     assert res["summary"]["max_drawdown"] >= 0
+
+
+def test_mixed_naive_and_aware_bar_timestamps_do_not_crash() -> None:
+    # Review fix: a naive timestamp compared with an aware one raised TypeError.
+    bars = [
+        {"ts": "2026-11-27T14:30:00", "close": 100.0},
+        {"ts": "2026-11-27T15:30:00+00:00", "close": 100.5},
+        {"ts": "2026-11-27T16:30:00", "close": 100.7},
+    ]
+    res = simulate_short_straddle(bars, iv=IV, time_to_expiry_years=T, risk_free=R, dividend_yield=Q)
+    assert res["status"] == "ok"
+    assert res["skipped_bars"] == 0
+
+
+def test_run_ending_before_expiry_is_labelled_end_of_bars() -> None:
+    res = simulate_short_straddle(_bars([100.0, 100.0]), iv=IV, time_to_expiry_years=T, risk_free=R, dividend_yield=Q)
+    assert res["trades"][-1]["reason"] == "end_of_bars"

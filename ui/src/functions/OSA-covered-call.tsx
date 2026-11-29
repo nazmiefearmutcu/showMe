@@ -4,7 +4,7 @@
  * stock price defaults to the chain spot when the provider gave one, and the
  * premium is never filled from a model.
  */
-import { useId, useMemo, useState, type CSSProperties } from "react";
+import { useId, useState, type CSSProperties } from "react";
 import { coveredCall, type CoveredCallInput } from "./OSA-covered-call-math";
 
 export interface CoveredCallPanelProps {
@@ -29,22 +29,26 @@ const money = (v: number): string => v.toFixed(2);
 export function CoveredCallPanel({ spot, sourceNote }: CoveredCallPanelProps) {
   const baseId = useId();
   const [draft, setDraft] = useState<Record<Field, string>>({
-    stock: spot != null ? spot.toFixed(2) : "",
+    stock: "",
     strike: "",
     premium: "",
     days: "30",
   });
+  // The stock field follows the chain spot until the user types into it, so a spot
+  // that arrives after mount (the chain loads asynchronously) still fills the field.
+  const [stockTouched, setStockTouched] = useState(false);
+  const shown: Record<Field, string> = {
+    ...draft,
+    stock: !stockTouched && spot != null ? spot.toFixed(2) : draft.stock,
+  };
 
-  const input = useMemo<CoveredCallInput>(
-    () => ({
-      stock: parseField(draft.stock),
-      strike: parseField(draft.strike),
-      premium: parseField(draft.premium),
-      days: parseField(draft.days),
-    }),
-    [draft],
-  );
-  const outcome = useMemo(() => coveredCall(input), [input]);
+  const input: CoveredCallInput = {
+    stock: parseField(shown.stock),
+    strike: parseField(shown.strike),
+    premium: parseField(shown.premium),
+    days: parseField(shown.days),
+  };
+  const outcome = coveredCall(input);
 
   const labels: Record<Field, string> = {
     stock: "Stock price paid",
@@ -73,8 +77,12 @@ export function CoveredCallPanel({ spot, sourceNote }: CoveredCallPanelProps) {
               inputMode="decimal"
               step="any"
               min={0}
-              value={draft[f]}
-              onChange={(e) => setDraft({ ...draft, [f]: e.target.value })}
+              value={shown[f]}
+              onChange={(e) => {
+                if (f === "stock") setStockTouched(true);
+                const next = e.target.value;
+                setDraft((d) => ({ ...d, [f]: next }));
+              }}
               style={inputStyle}
             />
           </label>

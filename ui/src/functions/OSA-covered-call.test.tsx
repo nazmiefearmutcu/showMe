@@ -73,3 +73,19 @@ describe("CoveredCallPanel", () => {
     expect(screen.getByText("-20%")).toBeTruthy();
   });
 });
+
+describe("CoveredCallPanel spot timing", () => {
+  it("fills the stock price when the chain spot arrives after mount", () => {
+    const { rerender } = render(<CoveredCallPanel spot={null} sourceNote="src" />);
+    expect((screen.getByLabelText("Stock price paid") as HTMLInputElement).value).toBe("");
+    rerender(<CoveredCallPanel spot={512.5} sourceNote="src" />);
+    expect((screen.getByLabelText("Stock price paid") as HTMLInputElement).value).toBe("512.50");
+  });
+
+  it("keeps a stock price the user typed when the spot later changes", () => {
+    const { rerender } = render(<CoveredCallPanel spot={100} sourceNote="src" />);
+    fireEvent.change(screen.getByLabelText("Stock price paid"), { target: { value: "90" } });
+    rerender(<CoveredCallPanel spot={120} sourceNote="src" />);
+    expect((screen.getByLabelText("Stock price paid") as HTMLInputElement).value).toBe("90");
+  });
+});

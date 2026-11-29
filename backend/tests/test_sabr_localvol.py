@@ -152,3 +152,21 @@ def test_surface_analytics_carries_sabr_and_local_vol_grids() -> None:
     assert all(fit["status"] == "ok" for fit in out["sabr"])
     assert "sabr_iv" in out["methods"] and "local_vol" in out["methods"]
     assert out["grids"]["sabr_iv"][0][4] is not None
+
+
+def test_sabr_grid_is_not_evaluated_outside_the_fitted_band() -> None:
+    # Review fix: the model must not be extrapolated into wings the fit never saw.
+    fits = [{"status": "ok", "alpha": 0.2, "beta": 0.5, "rho": -0.1, "nu": 0.4}]
+    grid = sabr_grid([100.0], [0.5], [10.0, 90.0, 100.0, 1000.0], fits)
+    assert grid[0][0] is None and grid[0][3] is None
+    assert grid[0][1] is not None and grid[0][2] is not None
+
+
+def test_dupire_neighbour_hole_is_a_gap_not_bridged() -> None:
+    # Review fix: a missing strike in a neighbouring expiry must not be interpolated across.
+    times, strikes, iv = _flat_iv_grid(0.2, 4, 7)
+    iv[0][3] = None
+    lv = dupire_local_vol(100.0, 0.03, 0.0, times, strikes, iv)
+    assert lv[1][3] is None
+    assert lv[1][4] is None
+    assert lv[1][1] is not None
