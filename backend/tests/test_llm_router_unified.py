@@ -167,3 +167,31 @@ def test_planner_env_cap_ignores_non_finite_values_too(home: Path, monkeypatch: 
     llm_settings.save(llm_settings.validate({"daily_cap_usd": 2.5}))
     monkeypatch.setenv("SHOWME_LLM_DAILY_USD", raw)
     assert llm.daily_cap_usd() == 2.5
+
+
+def test_planner_ledger_from_before_the_move_still_counts_until_first_save(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Upgrading must not reset today's spend: the pre-move planner ledger is read until the first save."""
+    legacy = home / "legacy-planner" / "llm_costs.json"
+    monkeypatch.setattr(llm, "_legacy_ledger_path", lambda: legacy)
+    monkeypatch.setenv("LLM_DAILY_BUDGET_USD", "1")
+    llm.CostLedger(path=legacy, entries=[_spend_entry(0.9)]).save()
+    assert not llm.default_ledger_path().exists()
+
+    assert llm.ledger_read_source(llm.default_ledger_path()) == legacy
+    assert LLMRouter().spent_today == pytest.approx(0.9)
+    assert llm.CostLedger.load().today_spend() == pytest.approx(0.9)
+
+    # The first save writes the carried-over entries to the one ledger; the legacy file is no longer read.
+    llm.CostLedger.load().save()
+    assert llm.default_ledger_path().exists()
+    assert llm.ledger_read_source(llm.default_ledger_path()) == llm.default_ledger_path()
+    assert LLMRouter().spent_today == pytest.approx(0.9)
+
+
+def test_default_ledger_is_read_from_app_home_not_a_legacy_file_when_both_exist(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    legacy = home / "legacy-planner" / "llm_costs.json"
+    monkeypatch.setattr(llm, "_legacy_ledger_path", lambda: legacy)
+    llm.CostLedger(path=legacy, entries=[_spend_entry(5.0)]).save()
+    llm.CostLedger(path=llm.default_ledger_path(), entries=[_spend_entry(0.2)]).save()
+    assert llm.ledger_read_source(llm.default_ledger_path()) == llm.default_ledger_path()
+    assert llm.CostLedger.load().today_spend() == pytest.approx(0.2)

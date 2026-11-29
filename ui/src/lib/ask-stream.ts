@@ -147,6 +147,19 @@ export function parseSseBuffer(buffer: string): { frames: AskStreamFrame[]; rest
   return { frames, rest };
 }
 
+/** Drops calls still marked running. Used once the work they belong to has ended. */
+export function withoutRunningCalls(calls: AskTraceCall[]): AskTraceCall[] {
+  return calls.some(isRunningCall) ? calls.filter((c) => !isRunningCall(c)) : calls;
+}
+
+/** Re-stamps a running call's start with the client clock at arrival. Other frames pass through unchanged. */
+export function stampRunningStart(frame: AskStreamFrame, arrivedAtIso: string): AskStreamFrame {
+  if (frame.event !== "function" || !isRecord(frame.data) || frame.data.status !== "running") {
+    return frame;
+  }
+  return { ...frame, data: { ...frame.data, started_at: arrivedAtIso } };
+}
+
 /** Pure reducer: folds one frame into the stream state. */
 export function reduceAskStream(
   state: AskStreamState,
@@ -156,7 +169,14 @@ export function reduceAskStream(
   switch (frame.event) {
     case "phase": {
       if (!isRecord(data) || typeof data.name !== "string") return state;
-      return { ...state, phase: data.name };
+      // A phase reported done means the work behind it has ended, so start rows it left
+      // running are settled: a leg with no completion frame must not show "running" forever.
+      const finished = data.status === "done";
+      return {
+        ...state,
+        phase: data.name,
+        calls: finished ? withoutRunningCalls(state.calls) : state.calls,
+      };
     }
     case "function": {
       if (!isRecord(data)) return state;
@@ -182,11 +202,16 @@ export function reduceAskStream(
     case "error": {
       const message =
         isRecord(data) && typeof data.message === "string" ? data.message : "Ask failed";
-      return { ...state, error: message };
+      return { ...state, error: message, calls: withoutRunningCalls(state.calls) };
     }
     case "done": {
       if (!isRecord(data) || typeof data.answer !== "string") return state;
-      return { ...state, done: data as unknown as AskStreamEnvelope, text: data.answer };
+      return {
+        ...state,
+        done: data as unknown as AskStreamEnvelope,
+        text: data.answer,
+        calls: withoutRunningCalls(state.calls),
+      };
     }
     default:
       return state;
@@ -242,7 +267,9 @@ export async function streamAsk(options: StreamAskOptions): Promise<AskStreamEnv
   let state: AskStreamState = EMPTY_ASK_STREAM_STATE;
 
   const consume = (frames: AskStreamFrame[]) => {
-    for (const frame of frames) {
+    for (const raw of frames) {
+      // The start clock is the client's arrival time, so the slow-call timer never depends on the server clock.
+      const frame = stampRunningStart(raw, new Date().toISOString());
       state = reduceAskStream(state, frame);
       options.onFrame?.(frame, state);
     }

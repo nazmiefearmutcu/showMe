@@ -37,8 +37,9 @@ LOG = logging.getLogger("showme.agents.orchestrator")
 _EVENT_SINK: ContextVar[Callable[[dict[str, Any]], None] | None] = ContextVar(
     "showme_ask_event_sink", default=None
 )
-# Fan-out legs in the order the trace lists them, so their 1-based ``seq`` matches
-# their position in the evidence list.
+# Fan-out legs in their fixed order. A leg's start ``seq`` is its 1-based index here;
+# it is a label for the live start row only. A leg can yield several evidence rows, so
+# ``seq`` does NOT equal the evidence position: the stream settles start rows at phase end.
 FANOUT_LEGS = ("portfolio", "scan", "news")
 
 

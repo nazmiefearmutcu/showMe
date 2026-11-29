@@ -118,12 +118,13 @@ def _shared_ledger_today_spend() -> float | None:
     from showme import llm
 
     path = llm.default_ledger_path()
-    if not path.exists():
+    source = llm.ledger_read_source(path)  # legacy planner ledger until the first save moves it
+    if not source.exists():
         return 0.0
     try:
-        json.loads(path.read_text())
+        json.loads(source.read_text())
     except Exception:  # noqa: BLE001 - corrupt or unreadable: fail closed
-        LOG.exception("shared LLM ledger %s unreadable", path)
+        LOG.exception("shared LLM ledger %s unreadable", source)
         return None
     return llm.CostLedger.load(path).today_spend()
 

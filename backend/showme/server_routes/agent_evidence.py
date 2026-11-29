@@ -107,7 +107,8 @@ def attach_mode_counts(report: dict[str, Any], *, include_functions: bool) -> di
         function_rows = [f for f in (row.get("functions") or []) if isinstance(f, dict)]
         row["modes"] = candidate_mode_counts(function_rows)
         if not include_functions:
-            row.pop("functions", None)
+            # Same shape as before: the runtime sends an empty list when the caller did not ask for rows.
+            row["functions"] = []
     return report
 
 

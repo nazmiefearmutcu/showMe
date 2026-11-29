@@ -19,6 +19,7 @@ import {
   runningElapsedMs,
   SLOW_CALL_THRESHOLD_MS,
   slowRunningCalls,
+  stampRunningStart,
   storedTurnToResponse,
   streamAsk,
   type AskStreamEnvelope,
@@ -324,5 +325,37 @@ describe("live call activity", () => {
     ];
     expect(slowRunningCalls(calls, t0).map((c) => c.code)).toEqual(["SLOW"]);
     expect(SLOW_CALL_THRESHOLD_MS).toBe(5000);
+  });
+
+  it("settles start rows that never got a completion when their phase finishes", () => {
+    // A fan-out leg that timed out emits a start and no completion: it must not stay "running".
+    let s = reduceAskStream(EMPTY_ASK_STREAM_STATE, frame("function", { n: 1, code: "PORTFOLIO", status: "running" }));
+    s = reduceAskStream(s, frame("function", { n: 2, code: "NEWS", status: "running" }));
+    s = reduceAskStream(s, frame("function", { n: 1, code: "PORTFOLIO", status: "ok", rows: 3 }));
+    s = reduceAskStream(s, frame("phase", { name: "fanout", status: "done" }));
+    expect(s.calls.map((c) => [c.code, c.status])).toEqual([["PORTFOLIO", "ok"]]);
+  });
+
+  it("keeps running rows while a phase is still starting", () => {
+    let s = reduceAskStream(EMPTY_ASK_STREAM_STATE, frame("function", { n: 1, code: "DES", status: "running" }));
+    s = reduceAskStream(s, frame("phase", { name: "tools", status: "start" }));
+    expect(s.calls.map((c) => c.status)).toEqual(["running"]);
+  });
+
+  it("clears leftover running rows when the answer or an error arrives", () => {
+    const running = frame("function", { n: 1, code: "DES", status: "running" });
+    const done = reduceAskStream(EMPTY_ASK_STREAM_STATE, running);
+    expect(reduceAskStream(done, frame("done", { query: "q", answer: "a" })).calls).toEqual([]);
+    expect(reduceAskStream(done, frame("error", { message: "boom" })).calls).toEqual([]);
+  });
+
+  it("re-stamps a running start with the client arrival time and leaves other frames alone", () => {
+    const arrived = "2026-11-29T10:00:09.000Z";
+    const start = frame("function", { n: 1, code: "DES", status: "running", started_at: "2001-01-01T00:00:00Z" });
+    const stamped = stampRunningStart(start, arrived);
+    expect(stamped.data).toMatchObject({ started_at: arrived, code: "DES" });
+    const complete = frame("function", { n: 1, code: "DES", status: "ok" });
+    expect(stampRunningStart(complete, arrived)).toBe(complete);
+    expect(stampRunningStart(frame("delta", { text: "x" }), arrived).event).toBe("delta");
   });
 });

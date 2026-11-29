@@ -354,7 +354,8 @@ def test_route_adds_mode_counts_to_each_ranked_row_and_drops_functions_by_defaul
     assert row["modes"]["cached"] == 0  # every counted row reported its mode; none was cached
     assert row["modes"]["failed"] == 1
     assert row["modes"]["synthetic"] == 1
-    assert "functions" not in row
+    # Same shape as before the counts existed: rows stay out unless asked for, the key is an empty list.
+    assert row["functions"] == []
     assert body["best"]["modes"] == row["modes"]
 
 

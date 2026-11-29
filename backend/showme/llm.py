@@ -7,7 +7,7 @@ unit tests can drive the contract without an API key.
 Cost protection:
     * Per-call charges are computed from the published per-million-token
       prices and recorded in a JSON ledger under
-      ``~/Library/Application Support/showMe/data/llm_costs.json``.
+      ``<app_home>/data/llm_costs.json`` (see ``default_ledger_path``).
     * Before each call we read the ledger; if today's tally has already
       met or exceeded the cap (default $1.00, override via
       ``SHOWME_LLM_DAILY_USD``) the call short-circuits.
@@ -88,10 +88,11 @@ class CostLedger:
     @classmethod
     def load(cls, path: Path | None = None) -> "CostLedger":
         target = path or default_ledger_path()
-        if not target.exists():
+        source = ledger_read_source(target)
+        if not source.exists():
             return cls(path=target)
         try:
-            blob = json.loads(target.read_text())
+            blob = json.loads(source.read_text())
             entries = [
                 CostEntry(
                     ts=e.get("ts", ""),
@@ -106,7 +107,7 @@ class CostLedger:
             ]
             return cls(path=target, entries=entries)
         except Exception as exc:  # noqa: BLE001 — corrupt ledger should not crash planner
-            LOG.warning("ledger %s unreadable, starting fresh: %s", target, exc)
+            LOG.warning("ledger %s unreadable, starting fresh: %s", source, exc)
             return cls(path=target)
 
     def save(self) -> None:
@@ -149,6 +150,25 @@ def default_ledger_path() -> Path:
     from .app_paths import app_home
 
     return app_home() / "data" / "llm_costs.json"
+
+
+def _legacy_ledger_path() -> Path:
+    """Where the planner wrote its ledger before the single-ledger move (Library path on every OS)."""
+    return Path.home() / "Library/Application Support/showMe/data/llm_costs.json"
+
+
+def ledger_read_source(target: Path) -> Path:
+    """The file to read spend from for ``target``.
+
+    When the default ledger does not exist yet but the legacy planner ledger does, the legacy
+    file is read so today's spend still counts toward the cap after the move. The first save
+    writes everything to ``target``; the legacy file is never written again.
+    """
+    if target == default_ledger_path() and not target.exists():
+        legacy = _legacy_ledger_path()
+        if legacy != target and legacy.exists():
+            return legacy
+    return target
 
 
 # Env names that set the daily cap. The first is the planner's; the second is the
