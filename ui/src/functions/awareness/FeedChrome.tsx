@@ -142,6 +142,7 @@ export function useFeedChrome(input: FeedChromeInput): FeedChrome {
   const footer = (
     <FeedLoadMore
       loaded={rawRows.length}
+      total={data?.data?.total ?? null}
       limit={limit}
       onMore={feed.loadMore}
       loading={loadingMore}

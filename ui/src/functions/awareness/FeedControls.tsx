@@ -169,9 +169,22 @@ export interface FeedLoadMoreProps {
   loaded: number;
   /** The row limit that request asked for. */
   limit: number;
+  /** Total matching stories, only when the provider reports one; otherwise the count is loaded only. */
+  total?: number | null;
   onMore: () => void;
   /** A larger page is in flight; the rows on screen stay visible meanwhile. */
   loading?: boolean;
+}
+
+/**
+ * Loaded count for the footer: "12 of 340" when the provider reports a total that is larger
+ * than the loaded rows, otherwise just the loaded count. Never a guessed total.
+ */
+export function loadedCountLabel(loaded: number, total?: number | null): string {
+  if (typeof total === "number" && Number.isFinite(total) && total > loaded) {
+    return `${loaded} of ${total}`;
+  }
+  return String(loaded);
 }
 
 /**
@@ -179,8 +192,15 @@ export interface FeedLoadMoreProps {
  * may exist. "Load more" raises the limit by one step (capped). A short page is reported
  * as complete for the window, not as a guess.
  */
-export function FeedLoadMore({ loaded, limit, onMore, loading = false }: FeedLoadMoreProps) {
+export function FeedLoadMore({
+  loaded,
+  limit,
+  total = null,
+  onMore,
+  loading = false,
+}: FeedLoadMoreProps) {
   const sentinelRef = useRef<HTMLSpanElement | null>(null);
+  const count = loadedCountLabel(loaded, total);
   const full = loaded >= limit;
   // While the larger page loads, the shown count is still the old page, so no end or
   // maximum copy is decided from it and no second trigger fires.
@@ -205,7 +225,7 @@ export function FeedLoadMore({ loaded, limit, onMore, loading = false }: FeedLoa
   if (loading) {
     return (
       <span className="aw-feed-more" role="status" aria-live="polite">
-        Showing {loaded}. Loading more…
+        Showing {count}. Loading more…
       </span>
     );
   }
@@ -217,7 +237,7 @@ export function FeedLoadMore({ loaded, limit, onMore, loading = false }: FeedLoa
   if (limit >= FEED_LIMIT_MAX) {
     return (
       <span className="aw-feed-more">
-        Showing {loaded}, the {FEED_LIMIT_MAX} row maximum. Narrow the window for older
+        Showing {count}, the {FEED_LIMIT_MAX} row maximum. Narrow the window for older
         stories.
       </span>
     );
@@ -225,7 +245,7 @@ export function FeedLoadMore({ loaded, limit, onMore, loading = false }: FeedLoa
   const next = nextLimit(limit) - limit;
   return (
     <span className="aw-feed-more">
-      Showing {loaded}.{" "}
+      Showing {count}.{" "}
       <button type="button" className="aw-link aw-linkbtn" onClick={onMore}>
         Load {next} more
       </button>
