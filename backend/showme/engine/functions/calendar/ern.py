@@ -26,6 +26,13 @@ from showme.engine.functions.calendar._common import (
     utc_today,
 )
 
+# Providers an earnings answer relies on: the US earnings pipelines, plus KAP's expected reports for .IS rows.
+# Same sets as the earnings entries of _US_PROVIDERS_BY_TYPE and _KAP_PROVIDERS_BY_TYPE in _common.py.
+_EARNINGS_PROVIDERS = frozenset({
+    "corp.zacks", "corp.yahoo", "corp.sec_earnings", "corp.reconcile", "corp.nasdaq",
+    "corp.alphavantage", "corp.finnhub", "corp.kap_expected",
+})
+
 _TIME_OF_DAY = {
     "bmo": "bmo",
     "pre-market": "bmo",
@@ -139,7 +146,8 @@ class ERNFunction(BaseFunction):
 
         responses = [calendar] + ([watch_resp] if watch_resp is not None else [])
         # Freshness is judged on the calendar answer only; the watchlist is not an earnings source.
-        fresh = calendar_freshness([calendar])
+        # Scoped to the earnings providers, so an unrelated provider's outage does not flip data_mode.
+        fresh = calendar_freshness([calendar], providers=_EARNINGS_PROVIDERS)
         warnings.extend(fresh.warnings)
         meta = data_meta(responses)
         dataset_fresh = await aw_freshness(self, "corp")
@@ -210,7 +218,7 @@ class ERNFunction(BaseFunction):
             sources=["awareness:corporate"] + (["awareness:watchlist"] if watch_resp is not None else []),
             warnings=warnings,
             metadata=calendar_metadata(responses, fresh, has_rows=bool(rows), provider_errors=warnings,
-                                       extra={"requested_days": days}),
+                                       extra={"requested_days": days}, providers=_EARNINGS_PROVIDERS),
         )
         return with_dataset_freshness(result)
 

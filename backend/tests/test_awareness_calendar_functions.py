@@ -470,43 +470,152 @@ def test_ern_unavailable_and_metadata_contract():
 
 # ── IPO ─────────────────────────────────────────────────────────────────
 
-def test_ipo_sections_split_by_status_and_registration_form():
-    fn = ipo_mod.IPOFunction(FunctionDeps())
-    # The function asks for types=ipo and types=filing; answer both through one typed fake.
-    class _ByType(Routes):
-        async def get(self, path, params=None):
-            kind = (params or {}).get("types")
-            if kind == "ipo":
-                payload = [{"id": "p1", "type": "ipo", "symbol": "NEWC", "company": "New Co", "exchange": "NASDAQ",
-                            "date": _day(-3), "time_of_day": None, "status": "priced",
-                            "fields": {"price": 18.0, "price_range": "16-18", "shares_offered": 5_000_000,
-                                       "deal_size_usd": 90_000_000}, "sources": []},
-                           {"id": "u1", "type": "ipo", "symbol": "SOON", "company": "Soon Inc", "exchange": "NYSE",
-                            "date": _day(20), "time_of_day": None, "status": "scheduled", "fields": {},
-                            "sources": []}]
-            else:
-                payload = [{"id": "f1", "type": "filing", "symbol": None, "company": "Filer", "exchange": None,
-                            "date": _day(-5), "time_of_day": None, "status": "filed",
-                            "fields": {"form": "S-1/A"}, "sources": []},
-                           {"id": "f2", "type": "filing", "symbol": None, "company": "Quitter", "exchange": None,
-                            "date": _day(-6), "time_of_day": None, "status": "filed",
-                            "fields": {"form": "RW"}, "sources": []},
-                           {"id": "f3", "type": "filing", "symbol": None, "company": "Other", "exchange": None,
-                            "date": _day(-7), "time_of_day": None, "status": "filed",
-                            "fields": {"form": "8-K"}, "sources": []}]
-            meta = {"generated_at": "2026-11-08T00:00:00+00:00", "providers": OK_PROVIDERS, "notes": [],
-                    "filters": dict(params or {})}
-            return AwarenessResponse(data=payload, meta=meta, url=path)
+def _ipo_row(symbol: str, status: str, offset: int, **extra: Any) -> dict[str, Any]:
+    row = {"id": f"id-{symbol}", "type": "ipo", "symbol": symbol, "company": f"{symbol} Inc", "exchange": "NASDAQ",
+           "date": _day(offset), "time_of_day": None, "status": status, "fields": {}, "sources": []}
+    row.update(extra)
+    return row
 
-    fn._awareness = _ByType()
+
+def test_ipo_sections_come_from_the_ipo_rows_in_one_call():
+    fn = ipo_mod.IPOFunction(FunctionDeps())
+    fn._awareness = Routes({"/calendar/corporate": [
+        _ipo_row("NEWC", "priced", -3, fields={"price": 18.0, "price_range": "16-18", "shares_offered": 5_000_000,
+                                               "deal_size_usd": 90_000_000}),
+        _ipo_row("SOON", "upcoming", 20),
+        _ipo_row("FILR", "filed", -5, fields={"form": "S-1/A"}),
+        _ipo_row("QUIT", "withdrawn", -6, fields={"form": "RW"}),
+    ]})
     result = _run(fn.execute(days_back=30, days_ahead=60))
     sections = result.data["sections"]
     assert [r["symbol"] for r in sections["priced"]] == ["NEWC"]
     assert sections["priced"][0]["price"] == 18.0
     assert [r["symbol"] for r in sections["upcoming"]] == ["SOON"]
-    assert [r["company"] for r in sections["filed"]] == ["Filer"]
-    assert [r["company"] for r in sections["withdrawn"]] == ["Quitter"]
+    assert [r["symbol"] for r in sections["filed"]] == ["FILR"]
+    assert [r["symbol"] for r in sections["withdrawn"]] == ["QUIT"]
     assert result.data["status"] == "ok"
+    assert result.data["date_passed"] == []
+    assert result.data["closed_deals"] == 0
+
+
+def test_ipo_issues_exactly_one_ipo_call_with_limit_5000_and_no_filing_call():
+    fn = ipo_mod.IPOFunction(FunctionDeps())
+    routes = Routes({"/calendar/corporate": [_ipo_row("NEWC", "priced", -3)]})
+    fn._awareness = routes
+    _run(fn.execute(days_back=30, days_ahead=60))
+    assert len(routes.calls) == 1
+    path, params = routes.calls[0]
+    assert path == "/calendar/corporate"
+    assert params["types"] == "ipo"
+    assert params["limit"] == 5000
+    assert all(call[1].get("types") != "filing" for call in routes.calls)
+
+
+def test_ipo_past_dated_scheduled_row_goes_to_date_passed_and_future_one_is_upcoming():
+    fn = ipo_mod.IPOFunction(FunctionDeps())
+    fn._awareness = Routes({"/calendar/corporate": [
+        _ipo_row("RZRA", "scheduled", -17),
+        _ipo_row("SOON", "scheduled", 2),
+        _ipo_row("TODY", "expected", 0),
+    ]})
+    result = _run(fn.execute(days_back=30, days_ahead=60))
+    assert [r["symbol"] for r in result.data["sections"]["upcoming"]] == ["TODY", "SOON"]
+    passed = result.data["date_passed"]
+    assert [r["symbol"] for r in passed] == ["RZRA"]
+    assert passed[0]["status"] == "date_passed"
+    assert all(r["symbol"] != "RZRA" for rows in result.data["sections"].values() for r in rows)
+    assert result.data["counts"] == {"priced": 0, "upcoming": 2, "filed": 0, "withdrawn": 0}
+    assert result.warnings == [
+        f"1 IPO scheduled before today (RZRA {_day(-17)}) has no priced or withdrawn update from its source; "
+        "left out of upcoming"
+    ]
+
+
+def test_ipo_undated_scheduled_row_is_not_called_passed_nor_upcoming():
+    fn = ipo_mod.IPOFunction(FunctionDeps())
+    undated = _ipo_row("XYZ", "scheduled", 0)
+    undated["date"] = None
+    fn._awareness = Routes({"/calendar/corporate": [undated]})
+    result = _run(fn.execute(days_back=30, days_ahead=60))
+    assert result.data["sections"]["upcoming"] == []
+    assert result.data["date_passed"] == []
+    assert result.data["count"] == 0
+    assert result.warnings == [
+        "1 IPO scheduled without a date (XYZ) left out of upcoming: the source gives no date to place them by"
+    ]
+    assert not any("before today" in w for w in result.warnings)
+
+
+def test_ipo_date_passed_warning_names_at_most_five_then_counts_the_rest():
+    fn = ipo_mod.IPOFunction(FunctionDeps())
+    fn._awareness = Routes({"/calendar/corporate": [_ipo_row(f"S{i}", "scheduled", -(10 + i)) for i in range(7)]})
+    result = _run(fn.execute(days_back=30, days_ahead=60))
+    assert len(result.data["date_passed"]) == 7
+    warning = [w for w in result.warnings if "scheduled before today" in w]
+    assert len(warning) == 1
+    assert warning[0].startswith("7 IPOs scheduled before today (")
+    assert warning[0].endswith("and 2 more) has no priced or withdrawn update from its source; left out of upcoming")
+
+
+def test_ipo_unconfirmed_rows_are_counted_as_closed_deals_not_unrecognised():
+    fn = ipo_mod.IPOFunction(FunctionDeps())
+    fn._awareness = Routes({"/calendar/corporate": [
+        _ipo_row("OLDC", "unconfirmed", -40, fields={"closed_reason": "stale"}),
+        _ipo_row("SUPC", "unconfirmed", -10, fields={"closed_reason": "superseded"}),
+        _ipo_row("PSTP", "postponed", 20),
+    ]})
+    result = _run(fn.execute(days_back=30, days_ahead=60))
+    assert result.data["closed_deals"] == 2
+    assert result.data["count"] == 0
+    assert not any("unconfirmed" in w for w in result.warnings), result.warnings
+    assert any("not recognised" in w and "postponed" in w for w in result.warnings)
+    assert "unconfirmed" in result.data["methodology"]
+    assert "closed_deals" in result.data["methodology"]
+
+
+def test_ipo_row_exposes_spac_listing_amendment_closure_cik_and_first_url():
+    fn = ipo_mod.IPOFunction(FunctionDeps())
+    row = _ipo_row("SPAC", "filed", -2, fields={"form": "S-1", "spac": True, "listed_issuer": False,
+                                              "amended_at": "2026-11-20", "closed_reason": None,
+                                              "cik": "0001234567"},
+                   sources=[{"provider": "corp.sec_ipo", "url": "https://www.sec.gov/x"}, {"url": "https://b"}])
+    fn._awareness = Routes({"/calendar/corporate": [row]})
+    shown = _run(fn.execute(days_back=30, days_ahead=60)).data["sections"]["filed"][0]
+    assert shown["spac"] is True
+    assert shown["listed_issuer"] is False
+    assert shown["amended_at"] == "2026-11-20"
+    assert shown["closed_reason"] is None
+    assert shown["cik"] == "0001234567"
+    assert shown["url"] == "https://www.sec.gov/x"
+    # The original keys are still there.
+    for key in ("date", "symbol", "company", "exchange", "price", "price_range", "shares_offered",
+                "deal_size_usd", "status", "form", "sources"):
+        assert key in shown
+
+
+def test_ipo_yahoo_outage_has_no_warning_and_is_not_a_cached_snapshot():
+    yahoo_down = [
+        {"provider": "corp.sec_ipo", "status": "ok", "last_ok_at": None, "last_error": None},
+        {"provider": "corp.yahoo", "status": "down", "last_ok_at": None, "last_error": "HTTP 429"},
+    ]
+    fn = ipo_mod.IPOFunction(FunctionDeps())
+    fn._awareness = Routes({"/calendar/corporate": [_ipo_row("NEWC", "priced", -3)]}, providers=yahoo_down)
+    result = _run(fn.execute(days_back=30, days_ahead=60))
+    assert not any("corp.yahoo" in w for w in result.warnings), result.warnings
+    assert result.metadata["data_mode"] != "cached_snapshot"
+    assert result.metadata["live"] is True
+    assert result.data["status"] == "ok"
+    assert [f["provider"] for f in result.data["freshness"]] == ["corp.sec_ipo"]
+
+
+def test_ipo_sec_ipo_outage_is_still_stale_and_named():
+    sec_down = [{"provider": "corp.sec_ipo", "status": "down", "last_ok_at": None, "last_error": "timeout"}]
+    fn = ipo_mod.IPOFunction(FunctionDeps())
+    fn._awareness = Routes({"/calendar/corporate": [_ipo_row("NEWC", "priced", -3)]}, providers=sec_down)
+    result = _run(fn.execute(days_back=30, days_ahead=60))
+    assert any("corp.sec_ipo" in w for w in result.warnings)
+    assert result.metadata["data_mode"] == "cached_snapshot"
+    assert result.metadata["live"] is False
 
 
 def test_ipo_empty_and_unavailable():
@@ -789,8 +898,8 @@ def test_i4_meet_methodology_describes_awareness_only():
 
 
 # Stale (cached_snapshot, live False) per function: rows are kept, never presented as live.
-def _stale_case(fn_cls, params, table):
-    stale = [{"provider": "test.stale", "status": "down", "last_ok_at": None, "last_error": "timeout"}]
+def _stale_case(fn_cls, params, table, provider="test.stale"):
+    stale = [{"provider": provider, "status": "down", "last_ok_at": None, "last_error": "timeout"}]
     fn = fn_cls(FunctionDeps())
     fn._awareness = Routes(table, providers=stale)
     return _run(fn.execute(**params))
@@ -815,11 +924,20 @@ def test_stale_providers_serve_cached_snapshot_for_every_calendar_function():
                                                             "sources": []}]}),
     ]
     for fn_cls, params, table in cases:
-        result = _stale_case(fn_cls, params, table)
+        # IPO relies only on its own providers, so its stale provider must be one of them.
+        # Data_mode is scoped to the providers a function relies on, so the stale provider must be one of them:
+        # IPO relies on corp.sec_ipo; EVTS, DVD and CACT rely on the US dividend provider corp.nasdaq.
+        if fn_cls is ipo_mod.IPOFunction:
+            provider = "corp.sec_ipo"
+        elif fn_cls in (EVTSFunction, DVDFunction, CACTFunction, ern_mod.ERNFunction):
+            provider = "corp.nasdaq"  # an earnings and dividend provider these functions rely on
+        else:
+            provider = "test.stale"
+        result = _stale_case(fn_cls, params, table, provider)
         assert result.metadata.get("data_mode") == "cached_snapshot", fn_cls.__name__
         assert result.metadata.get("live") is False, fn_cls.__name__
         assert result.data.get("status") in {"ok", "empty"}, (fn_cls.__name__, result.data.get("status"))
-        assert result.metadata.get("providers") == [{"provider": "test.stale", "status": "down", "last_ok_at": None,
+        assert result.metadata.get("providers") == [{"provider": provider, "status": "down", "last_ok_at": None,
                                                      "last_error": "timeout"}], fn_cls.__name__
 
 

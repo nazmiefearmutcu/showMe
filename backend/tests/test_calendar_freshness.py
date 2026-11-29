@@ -205,6 +205,21 @@ def test_ern_fresh_providers_keep_live_flags_and_no_freshness_warning():
     assert result.warnings == []
 
 
+def test_ern_unrelated_provider_outage_keeps_data_mode_live():
+    # ERN relies on the earnings providers only; an SEC filings or KAP outage is not one of them.
+    fn = ERNFunction(FunctionDeps())
+    fn._awareness = Routes({"/calendar/corporate": [_earning("AAPL", "corp.zacks")]},
+                           providers=[_provider("corp.zacks", "ok", _ago(1)),
+                                      _provider("corp.sec_filings", "down", NASDAQ_DOWN_LAST_OK, "SEC 503"),
+                                      _provider("corp.kap", "down", NASDAQ_DOWN_LAST_OK, "KAP 503")])
+    result = _run(fn.execute(days=7))
+    assert result.data["status"] == "ok"
+    assert result.metadata["data_mode"] == "live_official"
+    assert result.metadata["live"] is True
+    assert result.metadata["stale"] is False
+    assert not any("corp.sec_filings" in w or "corp.kap" in w for w in result.warnings)
+
+
 # ── IPO ────────────────────────────────────────────────────────────────
 
 def test_ipo_empty_with_nasdaq_down_is_provider_unavailable():
@@ -347,3 +362,101 @@ def test_relied_providers_follow_the_market_of_the_symbol():
     assert common.relied_calendar_providers("THYAO.IS") == frozenset({"corp.kap", "corp.kap_expected"})
     assert "corp.nasdaq" in common.relied_calendar_providers("AAPL")
     assert common.relied_calendar_providers("") is None
+
+
+def test_relied_providers_per_type_for_us_symbols():
+    assert common.relied_calendar_providers("AAPL", ["earnings"]) == frozenset({
+        "corp.zacks", "corp.yahoo", "corp.sec_earnings", "corp.reconcile", "corp.nasdaq",
+        "corp.alphavantage", "corp.finnhub",
+    })
+    assert common.relied_calendar_providers("AAPL", ("dividend",)) == frozenset({"corp.nasdaq", "corp.yahoo"})
+    assert common.relied_calendar_providers("AAPL", ("split",)) == frozenset({"corp.nasdaq"})
+    assert common.relied_calendar_providers("AAPL", ("ipo",)) == frozenset({"corp.sec_ipo", "corp.nasdaq"})
+    assert common.relied_calendar_providers("AAPL", ("filing",)) == frozenset({"corp.sec_filings", "corp.sec_submissions"})
+    # A dividend answer does not depend on the SEC filing pipelines or on KAP.
+    dividend = common.relied_calendar_providers("AAPL", ("dividend",))
+    assert "corp.sec_filings" not in dividend and "corp.kap" not in dividend
+
+
+def test_relied_providers_per_type_for_is_symbols():
+    assert common.relied_calendar_providers("THYAO.IS", ["earnings"]) == frozenset({"corp.kap_expected"})
+    assert common.relied_calendar_providers("THYAO.IS", ["dividend"]) == frozenset({"corp.kap"})
+    assert common.relied_calendar_providers("THYAO.IS", ["split"]) == frozenset({"corp.kap"})
+    assert common.relied_calendar_providers("THYAO.IS", ["filing"]) == frozenset({"corp.kap"})
+    # A Nasdaq or SEC outage is never reported against a KAP symbol.
+    assert "corp.nasdaq" not in common.relied_calendar_providers("THYAO.IS", ["dividend", "split"])
+    assert "corp.sec_ipo" not in common.relied_calendar_providers("THYAO.IS", ["ipo"])
+
+
+def test_relied_providers_none_types_is_the_union_of_the_market():
+    us = common.relied_calendar_providers("AAPL")
+    us_union = common.relied_calendar_providers("AAPL", ["earnings", "dividend", "split", "ipo", "filing"])
+    assert us == us_union
+    assert {"corp.zacks", "corp.yahoo", "corp.sec_ipo", "corp.sec_filings", "corp.kap"} & us == {
+        "corp.zacks", "corp.yahoo", "corp.sec_ipo", "corp.sec_filings"}
+    assert "corp.kap" not in us
+    kap = common.relied_calendar_providers("THYAO.IS")
+    assert kap == frozenset({"corp.kap", "corp.kap_expected"})
+    assert common.relied_calendar_providers("", ["dividend"]) is None
+
+
+def test_relied_providers_ignore_types_the_market_does_not_carry():
+    assert common.relied_calendar_providers("THYAO.IS", ["ipo"]) == frozenset()
+    assert common.relied_calendar_providers("AAPL", ["unknown"]) == frozenset()
+
+
+def test_awareness_client_source_compiles_without_syntax_warning():
+    # Compiling (not reloading) keeps the awareness exception classes the rest of the suite holds.
+    import warnings
+
+    import showme.engine.data_sources.awareness.client as client_mod
+
+    source = Path(client_mod.__file__).read_text(encoding="utf-8")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        compile(source, client_mod.__file__, "exec")
+    syntax = [w for w in caught if issubclass(w.category, SyntaxWarning)]
+    assert syntax == [], [str(w.message) for w in syntax]
+
+
+# ── data_mode is scoped to the providers the call relies on ──────────────
+
+def test_dvd_unrelated_provider_outage_keeps_data_mode_live():
+    # DVD asks for dividend only; a SEC earnings outage is not one of its providers.
+    fn = DVDFunction(FunctionDeps())
+    row = {"date": "2026-11-30", "symbol": "AAPL", "status": "confirmed", "fields": {"amount": 0.25},
+           "sources": [{"provider": "corp.nasdaq"}]}
+    sec_down = _provider("corp.sec_earnings", "down", NASDAQ_DOWN_LAST_OK, "SEC 503")
+    fn._awareness = Routes({"/calendar/corporate": [row]}, providers=[sec_down, _provider("corp.nasdaq", "ok", _ago(1))])
+    result = _run(fn.execute(symbol="AAPL", history="false"))
+    assert result.data["status"] == "ok"
+    assert result.metadata["data_mode"] == "live_official"
+    assert result.metadata["live"] is True
+    assert result.metadata["stale"] is False
+    assert not any("corp.sec_earnings" in w for w in result.warnings)
+
+
+def test_evts_unrelated_provider_outage_keeps_data_mode_live():
+    # EVTS asked for dividend only; Zacks (earnings) being down is not relied on here.
+    fn = EVTSFunction(FunctionDeps())
+    upcoming_day = (datetime.now(UTC) + timedelta(days=5)).date().isoformat()
+    row = {"date": upcoming_day, "type": "dividend", "symbol": "AAPL", "status": "confirmed",
+           "fields": {}, "sources": [{"provider": "corp.nasdaq"}]}
+    zacks_down = _provider("corp.zacks", "down", NASDAQ_DOWN_LAST_OK, "Zacks 500")
+    fn._awareness = Routes({"/calendar/corporate": [row]}, providers=[zacks_down, _provider("corp.nasdaq", "ok", _ago(1))])
+    result = _run(fn.execute(symbol="AAPL", types="dividend"))
+    assert result.data["status"] == "ok"
+    assert result.metadata["data_mode"] == "live_official"
+    assert result.metadata["stale"] is False
+
+
+def test_cact_unrelated_provider_outage_keeps_data_mode_live():
+    # CACT asks for dividend, split and filing; a Zacks earnings outage is not one of its providers.
+    fn = CACTFunction(FunctionDeps())
+    zacks_down = _provider("corp.zacks", "down", NASDAQ_DOWN_LAST_OK, "Zacks 500")
+    fn._awareness = Routes({"/calendar/corporate": [], "/filings": []}, providers=[zacks_down])
+    result = _run(fn.execute(symbol="KO"))
+    assert result.metadata["stale"] is False
+    assert result.metadata["data_mode"] == "live_official"
+    assert result.metadata["live"] is True
+    assert not any("corp.zacks" in w for w in result.warnings)

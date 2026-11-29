@@ -164,7 +164,8 @@ class EVTSFunction(BaseFunction):
         upcoming = sorted((r for r in dated if r["date"] >= today_text), key=lambda r: (r["date"], r["type"]))
         recent = sorted((r for r in dated if r["date"] < today_text), key=lambda r: (r["date"], r["type"]), reverse=True)
         ordered = upcoming + recent + undated
-        fresh = calendar_freshness(responses, providers=relied_calendar_providers(symbol))
+        relied = relied_calendar_providers(symbol, requested)
+        fresh = calendar_freshness(responses, providers=relied)
         warnings.extend(fresh.warnings)
         status, outage_reason = calendar_status(bool(ordered), fresh)
         sources = [f"awareness:{area}" for area in (["corporate"] if corporate_types else []) + (["filings"] if filings_requested and days_back > 0 else [])]
@@ -197,6 +198,6 @@ class EVTSFunction(BaseFunction):
             sources=sources,
             warnings=warnings,
             metadata=calendar_metadata(responses, fresh, has_rows=bool(ordered), provider_errors=warnings,
-                                       extra={"symbol": symbol}),
+                                       extra={"symbol": symbol}, providers=relied),
         )
         return with_dataset_freshness(result)

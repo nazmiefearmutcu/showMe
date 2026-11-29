@@ -167,7 +167,7 @@ def test_ern_methodology_explains_date_status():
 # ── IPO ─────────────────────────────────────────────────────────────────
 
 def _ipo_routes(**kwargs: Any) -> Routes:
-    listed = {"id": "s1", "type": "filing", "symbol": "LIST", "company": "Listed Co", "exchange": None,
+    listed = {"id": "s1", "type": "ipo", "symbol": "LIST", "company": "Listed Co", "exchange": None,
               "date": _day(-4), "time_of_day": None, "status": "filed", "fields": {"form": "S-1"}, "sources": []}
     return Routes({"/calendar/corporate": [listed]}, **kwargs)
 
