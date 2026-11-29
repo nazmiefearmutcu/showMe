@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from showme.secret_store import LiveVaultKey
 from datetime import datetime, timezone
 from typing import Any
 
@@ -15,7 +16,7 @@ from showme.engine.core.base_data_source import (
 from showme.engine.utils.throttle import TokenBucket
 
 
-class PolygonAdapter(BaseDataSource):
+class PolygonAdapter(LiveVaultKey, BaseDataSource):
     name = "polygon"
     supported_kinds = (
         DataKind.QUOTE, DataKind.OHLCV, DataKind.TRADES,
@@ -27,7 +28,6 @@ class PolygonAdapter(BaseDataSource):
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:
         super().__init__(config)
-        self.api_key = os.environ.get(self.api_key_env, "")
         self.base_url = (config or {}).get("base_url", "https://api.polygon.io")
         self._client: httpx.AsyncClient | None = None
         # A key alone does not imply a paid plan — a free key throttled at

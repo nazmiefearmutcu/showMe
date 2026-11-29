@@ -9,6 +9,7 @@ DATA PIPELINE:
 from __future__ import annotations
 
 import os
+from showme.secret_store import LiveVaultKey
 from typing import Any
 
 import httpx
@@ -18,7 +19,7 @@ from showme.engine.core.base_data_source import (
 )
 
 
-class NotionAdapter(BaseDataSource):
+class NotionAdapter(LiveVaultKey, BaseDataSource):
     name = "notion"
     supported_kinds = (DataKind.OTHER, DataKind.NEWS)
     rate_limit_rps = 3.0
@@ -29,7 +30,6 @@ class NotionAdapter(BaseDataSource):
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:
         super().__init__(config)
-        self.token = os.environ.get(self.api_key_env, "")
         self.base_url = (config or {}).get("base_url", "https://api.notion.com/v1")
         self._client: httpx.AsyncClient | None = None
 
@@ -38,7 +38,7 @@ class NotionAdapter(BaseDataSource):
             self._client = httpx.AsyncClient(
                 base_url=self.base_url, timeout=15,
                 headers={
-                    "Authorization": f"Bearer {self.token}",
+                    "Authorization": f"Bearer {self.api_key}",
                     "Notion-Version": self.NOTION_VERSION,
                     "Content-Type": "application/json",
                 },
@@ -46,7 +46,7 @@ class NotionAdapter(BaseDataSource):
         return self._client
 
     async def search(self, query: str, *, page_size: int = 25) -> list[dict[str, Any]]:
-        if not self.token:
+        if not self.api_key:
             raise DataSourceError("NOTION_API_TOKEN not set")
         client = await self._client_()
         r = await client.post("/search", json={"query": query, "page_size": page_size})

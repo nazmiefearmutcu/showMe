@@ -67,6 +67,7 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
         health,
         indicators,
         instant,
+        llm_config,
         integrations,
         manifest,
         market_gauge,
@@ -86,6 +87,7 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
 
     health.register(app, deps)
     indicators.register(app, deps)
+    llm_config.register(app, deps)
     function_index.register(app, deps)
     manifest.register(app, deps)
     market_gauge.register(app, deps)

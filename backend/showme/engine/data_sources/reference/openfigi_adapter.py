@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from showme.secret_store import LiveVaultKey
 import time
 from typing import Any
 
@@ -39,7 +40,7 @@ def _retry_after(response: httpx.Response) -> float | None:
         return None
 
 
-class OpenFIGIAdapter(BaseDataSource):
+class OpenFIGIAdapter(LiveVaultKey, BaseDataSource):
     name = "openfigi"
     supported_kinds = (DataKind.REFDATA,)
     rate_limit_rps = 0.41
@@ -51,7 +52,6 @@ class OpenFIGIAdapter(BaseDataSource):
         self.base_url = (config or {}).get(
             "base_url", "https://api.openfigi.com/v3"
         )
-        self.api_key = os.environ.get(self.api_key_env)
         # Authenticated bumps the per-min budget to 250 → ~4 rps.
         if self.api_key:
             self.rate_limit_rps = 4.0

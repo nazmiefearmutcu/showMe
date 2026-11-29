@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import os
+from showme.secret_store import resolve_env
 from datetime import datetime
 from typing import Any
 
@@ -38,12 +39,23 @@ class FREDAdapter(BaseDataSource):
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:
         super().__init__(config)
-        self.api_key = os.environ.get(self.api_key_env, "")
+        self._api_key_override: str | None = None
         self.base_url = (config or {}).get(
             "base_url", "https://api.stlouisfed.org/fred"
         )
         self._client: httpx.AsyncClient | None = None
         self._series_cache: dict[str, tuple[datetime, pd.DataFrame]] = {}
+
+    @property
+    def api_key(self) -> str:
+        """Resolved on every read so a key saved in Preferences applies without a restart."""
+        if self._api_key_override is not None:
+            return self._api_key_override
+        return resolve_env(self.api_key_env)
+
+    @api_key.setter
+    def api_key(self, value: str) -> None:
+        self._api_key_override = value
 
     async def _client_(self) -> httpx.AsyncClient:
         if self._client is None:
