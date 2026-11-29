@@ -498,3 +498,41 @@ def test_cidx_get_single_definition_and_404(client):
     assert got.status_code == 200
     assert got.json()["definition"]["name"] == "Single"
     assert client.get("/api/portfolio/cidx-definitions/missing").status_code == 404
+
+
+# ------------------------------------------------------------ review fixes
+
+
+def test_create_rejects_a_base_currency_that_is_not_iso(client):
+    r = client.post("/api/portfolio/named", json={"name": "Bad ccy", "base_ccy": "EURO"})
+    assert r.status_code == 400
+    assert "base_ccy" in r.json()["detail"]
+    ok = client.post("/api/portfolio/named", json={"name": "Good ccy", "base_ccy": "eur"})
+    assert ok.status_code == 200
+    assert ok.json()["portfolio"]["base_ccy"] == "EUR"
+
+
+def test_named_options_and_futures_are_not_quoted_as_equities():
+    from showme.engine.core.instrument import AssetClass
+    from showme.engine.functions.portfolio.port import _named_quote_class
+
+    assert _named_quote_class("option") is AssetClass.DERIVATIVE
+    assert _named_quote_class("future") is AssetClass.DERIVATIVE
+    assert _named_quote_class("crypto") is AssetClass.CRYPTO
+    assert _named_quote_class("") is AssetClass.EQUITY
+    assert _named_quote_class("unknown-label") is AssetClass.EQUITY
+
+
+def test_index_metrics_excess_uses_only_the_overlapping_dates():
+    import pandas as pd
+
+    from showme.analytical import custom_index as ci
+
+    idx = pd.bdate_range("2026-01-05", periods=5)
+    level = pd.Series([100.0, 110.0, 120.0, 130.0, 140.0], index=idx)
+    # The benchmark has no close on the first index day, so the overlap starts one day later.
+    bench = pd.Series([float("nan"), 100.0, 100.0, 100.0, 150.0], index=idx)
+    m = ci.index_metrics(level, bench)
+    assert m["total_return"] == pytest.approx(0.40)
+    assert m["benchmark_total_return"] == pytest.approx(0.50)
+    assert m["excess_total_return"] == pytest.approx((140.0 / 110.0 - 1.0) - 0.50)

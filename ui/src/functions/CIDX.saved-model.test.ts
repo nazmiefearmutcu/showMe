@@ -110,6 +110,20 @@ describe("saved CIDX definitions", () => {
     expect(row.asOf).toBe("2026-11-02");
   });
 
+  it("prefers the excess on overlapping dates when the backend supplies it", () => {
+    const row = trackingFromReport(
+      report({
+        metrics: {
+          ...report().metrics,
+          total_return: 0.4,
+          benchmark_total_return: 0.5,
+          excess_total_return: -0.2273,
+        },
+      }),
+    );
+    expect(row.excessReturn).toBeCloseTo(-0.2273);
+  });
+
   it("keeps a missing benchmark return null instead of zero", () => {
     const row = trackingFromReport(
       report({ metrics: { ...report().metrics, benchmark_total_return: null } }),

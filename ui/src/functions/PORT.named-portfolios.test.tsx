@@ -278,6 +278,24 @@ describe("NamedPortfolioPanel", () => {
     ).toBe(true);
   });
 
+  it("clears a stale preview when the mode, format or section changes", async () => {
+    render(<NamedPortfolioPanel activeId="p1" onSelect={vi.fn()} />);
+    await openReadyTools();
+    fireEvent.change(screen.getByRole("textbox", { name: "Import text" }), {
+      target: { value: '{"positions":[]}' },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Preview import" }));
+    await screen.findByLabelText("Import preview");
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Import mode" }), {
+      target: { value: "replace" },
+    });
+    expect(screen.queryByLabelText("Import preview")).toBeNull();
+    expect(
+      (screen.getByRole("button", { name: "Import" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+  });
+
   it("uses the stored selection key without throwing when storage is blocked", () => {
     writeActivePortfolio("p1");
     expect(readActivePortfolio()).toBe("p1");

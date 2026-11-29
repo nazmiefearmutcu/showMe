@@ -188,10 +188,20 @@ _NAMED_QUOTE_DEFAULT = AssetClass.EQUITY
 _NAMED_QUOTE_TIMEOUT_S = 8.0
 
 
+_NAMED_QUOTE_ALIASES = {"FUTURE": AssetClass.DERIVATIVE, "OPTION": AssetClass.DERIVATIVE}
+
+
 def _named_quote_class(raw: Any) -> AssetClass:
-    """Map a named-holding asset class label to an AssetClass; unknown labels quote as equity."""
+    """Map a named-holding asset class label to an AssetClass.
+
+    Options and futures map to DERIVATIVE so they are not quoted as equities.
+    Blank or unrecognised labels fall back to equity (the default book's rule).
+    """
+    label = str(raw or "").strip().upper()
+    if label in _NAMED_QUOTE_ALIASES:
+        return _NAMED_QUOTE_ALIASES[label]
     try:
-        return AssetClass(str(raw or "").strip().upper())
+        return AssetClass(label)
     except ValueError:
         return _NAMED_QUOTE_DEFAULT
 

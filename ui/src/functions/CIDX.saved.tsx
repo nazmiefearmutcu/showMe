@@ -152,9 +152,16 @@ export function SavedIndexPanel({ form, onLoad }: SavedIndexPanelProps) {
     }
   };
 
-  const rows: SavedRow[] = (saved ?? []).map((def) => ({
+  // Only the first MAX_TRACKED definitions are re-computed; the rest say so instead of waiting forever.
+  const rows: SavedRow[] = (saved ?? []).map((def, i) => ({
     def,
-    track: tracking[def.id] ?? pendingTracking(),
+    track:
+      i >= MAX_TRACKED
+        ? trackingFromReport(
+            undefined,
+            `Not tracked: only the first ${MAX_TRACKED} saved indexes are recomputed. Delete one to track this.`,
+          )
+        : (tracking[def.id] ?? pendingTracking()),
   }));
   const asOf = latestAsOf(rows.map((r) => r.track));
 
@@ -168,7 +175,7 @@ export function SavedIndexPanel({ form, onLoad }: SavedIndexPanelProps) {
     },
     {
       key: "names",
-      header: "Names",
+      header: "Symbols",
       align: "right",
       numeric: true,
       render: (r) => String(r.def.symbols.length),

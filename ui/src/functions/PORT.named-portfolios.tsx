@@ -398,7 +398,11 @@ export function NamedPortfolioPanel({ activeId, onSelect }: NamedPortfolioPanelP
                 <select
                   aria-label="Import format"
                   value={format}
-                  onChange={(e) => setFormat(e.target.value as ImportFormat)}
+                  onChange={(e) => {
+                    setFormat(e.target.value as ImportFormat);
+                    setPreview(null);
+                    setCommitted(null);
+                  }}
                 >
                   <option value="json">JSON</option>
                   <option value="csv">CSV</option>
@@ -409,7 +413,11 @@ export function NamedPortfolioPanel({ activeId, onSelect }: NamedPortfolioPanelP
                 <select
                   aria-label="Import section"
                   value={kind}
-                  onChange={(e) => setKind(e.target.value as ImportKind)}
+                  onChange={(e) => {
+                    setKind(e.target.value as ImportKind);
+                    setPreview(null);
+                    setCommitted(null);
+                  }}
                   disabled={format !== "csv"}
                 >
                   <option value="positions">Positions</option>
@@ -421,7 +429,11 @@ export function NamedPortfolioPanel({ activeId, onSelect }: NamedPortfolioPanelP
                 <select
                   aria-label="Import mode"
                   value={mode}
-                  onChange={(e) => setMode(e.target.value as ImportMode)}
+                  onChange={(e) => {
+                    setMode(e.target.value as ImportMode);
+                    setPreview(null);
+                    setCommitted(null);
+                  }}
                 >
                   <option value="merge">Merge into this portfolio</option>
                   <option value="replace">Replace its contents</option>

@@ -321,4 +321,24 @@ describe("CIDXPane saved indexes", () => {
     await waitFor(() => expect(screen.getByText("As of 2026-11-01")).toBeTruthy());
     expect(screen.getByText("+5.00%")).toBeTruthy();
   });
+
+  it("says why a saved index beyond the tracked limit is not computed", async () => {
+    savedMock.defs = Array.from({ length: 21 }, (_, i) => ({
+      id: `def-${i}`,
+      name: `Index ${i}`,
+      symbols: ["AAPL", "MSFT"],
+      method: "equal",
+      rebalance: "quarterly",
+      benchmark: "SPY",
+      cap: 0.1,
+      fundamentals: null,
+      created: 1,
+      updated: 1,
+    }));
+    render(<CIDXPane code="CIDX" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Saved" }));
+    await waitFor(() => expect(screen.getByText("Index 20")).toBeTruthy());
+    await waitFor(() => expect(screen.queryByText("Calculating…")).toBeNull());
+    expect(screen.getByText(/Not tracked: only the first 20 saved indexes/)).toBeTruthy();
+  });
 });

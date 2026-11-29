@@ -26,6 +26,7 @@ from showme.persistence_helpers import open_sqlite
 MAX_NAME_LEN = 64
 MAX_PORTFOLIOS = 200
 SYMBOL_RE = re.compile(r"^[A-Z0-9.\-=^:]{1,16}$")
+_CCY_RE = re.compile(r"^[A-Z]{3}$")
 CIDX_METHODS = (
     "equal", "price", "market_cap", "float_adjusted", "capped_market_cap",
     "inverse_vol", "min_variance", "risk_parity", "fundamental", "momentum",
@@ -165,6 +166,9 @@ def get_portfolio(portfolio_id: str) -> dict[str, Any] | None:
 
 def create_portfolio(name: Any, base_ccy: str = "USD") -> dict[str, Any]:
     name = validate_name(name)
+    base_ccy = str(base_ccy or "USD").strip().upper()
+    if not _CCY_RE.match(base_ccy):
+        raise ValueError("base_ccy must be a three-letter ISO code, such as USD")
     con = _db()
     try:
         count = con.execute("SELECT COUNT(*) FROM np_portfolios").fetchone()[0]

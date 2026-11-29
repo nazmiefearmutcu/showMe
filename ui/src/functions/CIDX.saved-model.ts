@@ -155,10 +155,12 @@ export function trackingFromReport(
     lastLevel: last ? finiteOrNull(last.value) : null,
     indexReturn,
     benchmarkReturn,
+    // Prefer the backend's excess on the overlapping dates; fall back to the difference of totals.
     excessReturn:
-      indexReturn !== null && benchmarkReturn !== null
+      finiteOrNull(report.metrics?.excess_total_return) ??
+      (indexReturn !== null && benchmarkReturn !== null
         ? indexReturn - benchmarkReturn
-        : null,
+        : null),
     asOf: report.as_of ?? null,
   };
 }
