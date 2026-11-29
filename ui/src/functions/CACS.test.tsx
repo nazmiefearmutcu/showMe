@@ -214,6 +214,23 @@ describe("CACSPane", () => {
     expect(screen.getByText("3 rows without a market cap are hidden by the floor")).toBeTruthy();
   });
 
+  it("reports the floor drop once (no duplicate backend warning) and in the singular for one row", () => {
+    setMockFn({
+      state: "ok",
+      data: {
+        data: { status: "ok", rows: ROWS, by_day: BY_DAY, filters: { min_market_cap_musd: 100, dropped_no_market_cap: 1 } },
+        warnings: [
+          "min_market_cap_musd: 1 row(s) with no market cap were dropped",
+          "79 row(s) beyond limit=500 were not returned",
+        ],
+      },
+    });
+    render(<CACSPane code="CACS" />);
+    expect(screen.getByText("1 row without a market cap is hidden by the floor")).toBeTruthy();
+    expect(screen.queryByText(/with no market cap were dropped/)).toBeNull();
+    expect(screen.getByText("79 row(s) beyond limit=500 were not returned")).toBeTruthy();
+  });
+
   it("shows no floor note when nothing was dropped for want of a market cap", () => {
     setMockFn({
       state: "ok",

@@ -110,7 +110,13 @@ export function CACSPane({ code }: FunctionPaneProps) {
   const droppedNoCap =
     typeof payload.filters?.dropped_no_market_cap === "number" ? payload.filters.dropped_no_market_cap : 0;
   const warnings: string[] = Array.isArray(data?.warnings)
-    ? data.warnings.filter((w): w is string => typeof w === "string" && w.trim() !== "")
+    ? data.warnings.filter(
+        (w): w is string =>
+          typeof w === "string" &&
+          w.trim() !== "" &&
+          // The floor note below already reports the rows dropped for lacking a market cap.
+          !(droppedNoCap > 0 && w.startsWith("min_market_cap_musd:")),
+      )
     : [];
 
   const body = (() => {
@@ -265,7 +271,9 @@ export function CACSPane({ code }: FunctionPaneProps) {
             <div className="aw-cacs__notes">
               {droppedNoCap > 0 ? (
                 <p className="aw-cacs__note">
-                  {droppedNoCap} rows without a market cap are hidden by the floor
+                  {droppedNoCap === 1
+                    ? "1 row without a market cap is hidden by the floor"
+                    : `${droppedNoCap} rows without a market cap are hidden by the floor`}
                 </p>
               ) : null}
               {warnings.map((w, i) => (
