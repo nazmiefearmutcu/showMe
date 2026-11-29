@@ -745,13 +745,6 @@ function fmtSize(v: number): string {
   return v.toLocaleString("en-US", { maximumFractionDigits: 4 });
 }
 
-function fmtCompact(v: number): string {
-  const a = Math.abs(v);
-  if (a >= 1e9) return `${(v / 1e9).toFixed(2)}B`;
-  if (a >= 1e6) return `${(v / 1e6).toFixed(2)}M`;
-  if (a >= 1e3) return `${(v / 1e3).toFixed(2)}K`;
-  return v.toLocaleString("en-US", { maximumFractionDigits: 2 });
-}
 
 /* ── styles ──────────────────────────────────────────────────────── */
 
