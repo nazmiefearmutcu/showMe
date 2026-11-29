@@ -33,6 +33,11 @@ describe("refreshStatusText", () => {
     expect(refreshStatusText("0")).toBe("Paused · auto-refresh off");
   });
 
+  it("still names a failing provider when auto-refresh is paused", () => {
+    const providers: AwarenessProvider[] = [{ provider: "news.b", status: "down" }];
+    expect(refreshStatusText("0", providers)).toBe("Paused · auto-refresh off · news.b failing");
+  });
+
   it("says polling with the interval when every provider is healthy", () => {
     const providers: AwarenessProvider[] = [{ provider: "news.a", status: "ok" }];
     expect(refreshStatusText("60", providers)).toBe("Polling every 1 min");

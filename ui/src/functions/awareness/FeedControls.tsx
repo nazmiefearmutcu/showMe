@@ -51,14 +51,15 @@ export interface FeedToolbarRowProps {
  * turned auto-refresh off.
  */
 export function refreshStatusText(refresh: string, providers: AwarenessProvider[] = []): string {
-  if (refresh === "0") return "Paused · auto-refresh off";
-  const every = `Polling every ${REFRESH_LABEL[refresh] ?? refresh}`;
   const failing = failingProviders(providers);
-  if (failing.length === 0) return every;
-  const first = failing[0];
-  const state =
-    first.status === "never" ? "not collected yet" : first.status === "down" ? "failing" : "degraded";
-  return `${every} · ${first.provider} ${state}`;
+  const health =
+    failing.length === 0
+      ? ""
+      : ` · ${failing[0].provider} ${
+          failing[0].status === "never" ? "not collected yet" : failing[0].status === "down" ? "failing" : "degraded"
+        }`;
+  if (refresh === "0") return `Paused · auto-refresh off${health}`;
+  return `Polling every ${REFRESH_LABEL[refresh] ?? refresh}${health}`;
 }
 
 export function FeedToolbarRow(p: FeedToolbarRowProps) {
