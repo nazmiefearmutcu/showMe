@@ -147,3 +147,15 @@ def test_tool_route_rejects_bulk_all_before_listing(client):
     created = _create(client)
     r = client.post(f"/api/mcp/tools/{created['id']}/bulk", json={"enabled": True})
     assert r.status_code == 409
+
+
+def test_route_payloads_report_keychain_storage_and_never_values(client):
+    created = _create(client, env={"API_TOKEN": "route-secret-value"})
+    assert created["secret_storage"] == "keychain"
+    assert created["env_keys"] == ["API_TOKEN"]
+    fetched = client.get(f"/api/mcp/servers/{created['id']}").json()
+    assert fetched["env"] == {"API_TOKEN": "********"}
+    assert "route-secret-value" not in client.get("/api/mcp/servers").text
+    # Renaming without resending the value keeps the keychain entry usable.
+    renamed = client.put(f"/api/mcp/servers/{created['id']}", json={"name": "renamed"}).json()
+    assert renamed["name"] == "renamed" and renamed["env_keys"] == ["API_TOKEN"]

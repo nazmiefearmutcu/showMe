@@ -23,7 +23,8 @@ from typing import Any, Callable
 
 from showme.mcp.client import McpClient
 from showme.mcp.jsonrpc import McpError
-from showme.mcp.registry import ServerRecord, ServerRegistry
+from showme.mcp.registry import ServerRecord, ServerRegistry, resolve_secret_values
+from showme.secret_store import SecretStoreError
 from showme.mcp.results import ResultStore
 from showme.mcp.schema import validate_arguments
 from showme.mcp.transport import HttpTransport, StdioTransport
@@ -80,9 +81,11 @@ TransportFactory = Callable[[ServerRecord, Callable[[str, str], None]], Any]
 
 
 def default_transport_factory(rec: ServerRecord, on_log: Callable[[str, str], None]) -> Any:
+    """Build the real transport. Env and header values come from the OS keychain at this moment."""
+    env, headers, _missing = resolve_secret_values(rec)
     if rec.transport == "http":
-        return HttpTransport(rec.url, rec.headers, on_log=on_log)
-    return StdioTransport(rec.command, rec.args, env=rec.env, on_log=on_log)
+        return HttpTransport(rec.url, headers, on_log=on_log)
+    return StdioTransport(rec.command, rec.args, env=env, on_log=on_log)
 
 
 class McpManager:
@@ -145,6 +148,18 @@ class McpManager:
             rt.status = "starting"
             rt.last_error = None
 
+        # Secrets are checked before any process starts, so a missing or locked value is a clear error state.
+        try:
+            _env, _headers, missing = resolve_secret_values(rec)
+        except SecretStoreError as exc:
+            return self._fail_start(rt, server_id, f"OS keychain unavailable: {exc}")
+        if missing:
+            names = ", ".join(sorted(missing))
+            return self._fail_start(
+                rt, server_id,
+                f"missing stored value for {names}; open the server and enter the value again",
+            )
+
         transport = self.transport_factory(rec, lambda stream, line: self._log(rt, stream, line))
         client = McpClient(transport, timeout=self.start_timeout)
         try:
@@ -176,6 +191,15 @@ class McpManager:
             rt.started_at = _now()
             rt.tools = None
         self._log(rt, "system", f"initialized: {info.get('serverInfo', {}).get('name', 'server')}")
+        return self.status(server_id)
+
+    def _fail_start(self, rt: _Runtime, server_id: str, message: str) -> dict[str, Any]:
+        with self._lock:
+            rt.status = "error"
+            rt.last_error = message
+            rt.transport = None
+            rt.client = None
+        self._log(rt, "system", f"start failed: {message}")
         return self.status(server_id)
 
     def stop(self, server_id: str) -> dict[str, Any]:

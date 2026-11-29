@@ -11,6 +11,7 @@ import { loadSidecarAuthToken, waitForSidecarReady } from "./sidecar";
 import type {
   AskEvidence,
   AskHistoryTurn,
+  AskInjectedMemory,
   AskIntent,
   AskPhase,
   AskPlan,
@@ -39,6 +40,7 @@ export interface AskStreamTrace {
   plan?: Partial<AskPlan> | null;
   phases?: { name: string; elapsed_ms: number }[];
   tool_calls?: unknown[];
+  injected_memory?: AskInjectedMemory[];
 }
 
 /** Final `done` event payload. */
@@ -55,6 +57,7 @@ export interface AskStreamEnvelope {
   dropped_sentences?: number;
   evidence?: AskTraceCall[];
   trace?: AskStreamTrace;
+  injected_memory?: AskInjectedMemory[];
   warnings?: string[];
   elapsed_ms?: number;
   generated_at?: string;
@@ -282,7 +285,21 @@ export function envelopeToResponse(env: AskStreamEnvelope, query: string): AskRe
     provider: env.provider ?? null,
     cost_usd: env.cost_usd ?? 0,
     was_llm_called: llmWritten && Boolean(env.model_used),
+    injected_memory: memoryFromEnvelope(env),
   };
+}
+
+/** Memory entries the backend says a model received; a missing list is an empty one, never a guess. */
+function memoryFromEnvelope(env: AskStreamEnvelope): AskInjectedMemory[] {
+  const rows = env.injected_memory ?? env.trace?.injected_memory ?? [];
+  return rows
+    .filter((row) => typeof row?.text === "string" && row.text.length > 0)
+    .map((row) => ({
+      id: String(row.id ?? ""),
+      type: String(row.type ?? "note"),
+      text: row.text,
+      ...(typeof row.score === "number" ? { score: row.score } : {}),
+    }));
 }
 
 /**

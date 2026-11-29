@@ -198,8 +198,14 @@ function ServerDetail({
       </p>
       {server.env_keys.length > 0 ? (
         <p className="mcp-note">
-          Environment names: {server.env_keys.join(", ")}. Values are stored locally and
-          never shown.
+          Environment names: {server.env_keys.join(", ")}. Values are stored in the OS keychain
+          and never shown.
+        </p>
+      ) : null}
+      {server.secret_storage === "file_pending_keychain" ? (
+        <p className="mcp-note" role="status">
+          The OS keychain has not accepted this server&apos;s values yet, so they are still in
+          the registry file. Save the server again to move them.
         </p>
       ) : null}
       <p className="mcp-note">
@@ -320,8 +326,9 @@ function AddServerForm({
       <h3>Add server</h3>
       <p className="mcp-note">
         Start a local program (stdio) or connect to a remote MCP endpoint (HTTP). Nothing
-        runs until you press Start. Environment and header values are saved in the showMe
-        data folder; only their names are displayed.
+        runs until you press Start. Environment and header values are saved in the OS keychain
+        (Windows Credential Manager, macOS Keychain or Secret Service); only their names are
+        displayed.
       </p>
       <Field id={`${baseId}-catalog`} label="Start from a known server (optional)">
         <select

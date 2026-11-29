@@ -138,8 +138,13 @@ _WORD_RE = re.compile(r"[a-z0-9]{3,}")
 MAX_MEMORY_INJECTED = 8
 
 
+def _stem(word: str) -> str:
+    # Light plural folding ("dividends" matches "dividend"); no full stemmer, no model.
+    return word[:-1] if len(word) > 4 and word.endswith("s") and not word.endswith("ss") else word
+
+
 def _tokens(text: str) -> set[str]:
-    return set(_WORD_RE.findall(text.lower()))
+    return {_stem(word) for word in _WORD_RE.findall(text.lower())}
 
 
 def rank_memory(entries: list[dict[str, Any]], query: str | None) -> list[dict[str, Any]]:

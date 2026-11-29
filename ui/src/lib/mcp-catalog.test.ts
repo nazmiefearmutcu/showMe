@@ -32,6 +32,29 @@ describe("MCP catalog", () => {
     );
   });
 
+  it("ships the curated starting points with honest install notes", () => {
+    const ids = MCP_CATALOG.map((e) => e.id);
+    expect(ids).toEqual(
+      expect.arrayContaining(["filesystem", "memory", "fetch", "git", "sequential-thinking", "time", "brave-search"]),
+    );
+    expect(MCP_CATALOG.length).toBeGreaterThanOrEqual(7);
+    for (const entry of MCP_CATALOG) {
+      expect(entry.installNote).toMatch(/\S/);
+      // No catalog entry may ship a real secret value: only variable names are declared.
+      for (const key of entry.envKeys) expect(key).toMatch(/^[A-Z][A-Z0-9_]*$/);
+    }
+  });
+
+  it("names the environment variable a keyed server needs and never prefills its value", () => {
+    const entry = catalogEntryById("brave-search");
+    expect(entry).not.toBeNull();
+    expect(entry!.envKeys).toEqual(["BRAVE_API_KEY"]);
+    expect(entry!.installNote).toContain("OS keychain");
+    const draft = catalogToDraft(entry!);
+    expect(draft.envText).toBe("");
+    expect(validateServerDraft(draft)).toEqual([]);
+  });
+
   it("pre-fills a draft that validates without environment values", () => {
     const entry = catalogEntryById("memory");
     expect(entry).not.toBeNull();

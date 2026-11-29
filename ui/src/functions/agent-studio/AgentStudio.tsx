@@ -637,6 +637,38 @@ function MemoryView({
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [query, setQuery] = useState("");
+  // Null means "no search": the list is the full memory from the parent.
+  const [matches, setMatches] = useState<StudioMemoryEntry[] | null>(null);
+  const [searchError, setSearchError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const q = query.trim();
+    if (!q) {
+      setMatches(null);
+      setSearchError(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      listStudioMemory(q)
+        .then((rows) => {
+          if (!cancelled) {
+            setMatches(rows);
+            setSearchError(null);
+          }
+        })
+        .catch((err: unknown) => {
+          if (!cancelled) setSearchError(errorText(err));
+        });
+    }, 200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [query, memory]);
+
+  const shown = matches ?? memory;
 
   const add = async () => {
     setError(null);
@@ -723,11 +755,33 @@ function MemoryView({
         />
       ) : (
         <>
+          <label style={{ ...fieldStyle, maxWidth: 360 }}>
+            <span>Search memory</span>
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              maxLength={500}
+              placeholder="Words from your question"
+              aria-label="Search memory"
+            />
+          </label>
+          {searchError && (
+            <div role="status" aria-live="polite" className="u-text-negative">
+              {searchError}
+            </div>
+          )}
+          {query.trim() && matches && (
+            <p className="u-text-mute u-text-11" style={{ margin: 0 }}>
+              Ranked by shared words with your search (keyword match, no embeddings). Score 0 means
+              no shared words.
+            </p>
+          )}
           <ul
             aria-label="Memory entries"
             style={{ listStyle: "none", padding: 0, margin: 0, display: "grid", gap: 4 }}
           >
-            {memory.map((entry) => (
+            {shown.map((entry) => (
               <li
                 key={entry.id}
                 className="u-flex u-items-center u-gap-8"
@@ -736,6 +790,15 @@ function MemoryView({
                 <Pill tone="muted" variant="ghost" withDot={false}>
                   {entry.type}
                 </Pill>
+                {matches && typeof entry.score === "number" && (
+                  <span
+                    className="u-text-11 u-text-mute"
+                    style={{ fontVariantNumeric: "tabular-nums", minWidth: 56 }}
+                    aria-label={`Score ${entry.score}`}
+                  >
+                    score {entry.score}
+                  </span>
+                )}
                 <label className="u-flex u-items-center u-gap-4">
                   <input
                     type="checkbox"

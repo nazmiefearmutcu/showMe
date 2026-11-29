@@ -459,3 +459,28 @@ describe("ASK pane - real LLM ledger (audit A8 M)", () => {
     expect(screen.queryByText(/\$1\.00/)).toBeNull();
   });
 });
+
+describe("ASK pane — agent memory used in an answer", () => {
+  it("lists the memory entries the model received under the answer", async () => {
+    vi.spyOn(askLib, "ask").mockResolvedValue(
+      makeResponse({
+        injected_memory: [
+          { id: "m1", type: "preference", text: "prefers EU banks", score: 1 },
+        ],
+      }),
+    );
+    render(<ASKPane code="ASK" />);
+    await submitQuery();
+    const list = await screen.findByRole("list", { name: "Memory entries sent with this answer" });
+    expect(list).toHaveTextContent("prefers EU banks");
+    expect(screen.getByText("Memory used")).toBeInTheDocument();
+  });
+
+  it("shows no memory card when no model received memory", async () => {
+    vi.spyOn(askLib, "ask").mockResolvedValue(makeResponse({ injected_memory: [] }));
+    render(<ASKPane code="ASK" />);
+    await submitQuery();
+    await screen.findByTestId("ask-plan-method");
+    expect(screen.queryByRole("list", { name: "Memory entries sent with this answer" })).toBeNull();
+  });
+});

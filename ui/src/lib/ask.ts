@@ -98,6 +98,19 @@ export interface AskResponse {
   /** Real ledger delta in USD for this ask ($0.00 on the deterministic path). */
   cost_usd?: number;
   was_llm_called?: boolean;
+  /**
+   * Agent-studio memory entries the model received for this answer (empty when
+   * no model ran). Shown under the answer so the user sees what was used.
+   */
+  injected_memory?: AskInjectedMemory[];
+}
+
+/** One saved memory entry that was sent to a model for an answer. */
+export interface AskInjectedMemory {
+  id: string;
+  type: string;
+  text: string;
+  score?: number;
 }
 
 /**

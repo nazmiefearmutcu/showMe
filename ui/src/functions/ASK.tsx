@@ -1457,6 +1457,33 @@ function ChatBubble({
           </div>
         ) : null}
 
+        {/* Agent memory the model received for this answer (listed, never hidden). */}
+        {r.injected_memory && r.injected_memory.length > 0 ? (
+          <Card variant="elev-2" density="compact">
+            <CardHeader trailing={`${r.injected_memory.length} entries`}>
+              Memory used
+            </CardHeader>
+            <CardBody>
+              <ul
+                aria-label="Memory entries sent with this answer"
+                className="u-text-11"
+                style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gap: 4 }}
+              >
+                {r.injected_memory.map((entry, index) => (
+                  <li key={entry.id || `${index}`} className="u-flex u-items-center u-gap-8">
+                    <Pill tone="muted" variant="ghost" withDot={false}>
+                      {entry.type}
+                    </Pill>
+                    <span>{entry.text}</span>
+                  </li>
+                ))}
+              </ul>
+              <p className="u-text-mute u-text-11" style={{ margin: "6px 0 0" }}>
+                Sent to the model as background context, not as evidence.
+              </p>
+            </CardBody>
+          </Card>
+        ) : null}
         {/* Reasoning trace expandable */}
         <button type="button" onClick={onToggle} style={traceToggle} aria-expanded={expanded}>
           <span className="u-text-accent">{expanded ? "▾" : "▸"}</span>

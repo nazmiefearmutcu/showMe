@@ -381,3 +381,41 @@ def test_test_route_labels_failed_function_results(client, monkeypatch):
     assert body["trace"][0]["status"] == "unavailable"
     assert body["trace"][0]["reason"] == "timeout upstream"
     assert body["answered"] == 0
+
+
+def test_memory_search_ranks_by_word_overlap_and_reports_scores(store):
+    store.add_memory({"type": "preference", "text": "prefers EU banks for dividends"})
+    store.add_memory({"type": "fact", "text": "holds NVDA in the growth sleeve"})
+    store.add_memory({"type": "note", "text": "check dividend calendar monthly"})
+
+    ranked = store.search_memory("dividend banks")
+    assert [row["text"] for row in ranked][0] == "prefers EU banks for dividends"
+    assert ranked[0]["score"] == 2
+    assert ranked[1]["score"] == 1
+    assert ranked[-1]["score"] == 0
+    # No query keeps stored order and scores every row zero.
+    plain = store.search_memory("")
+    assert [row["text"] for row in plain][0] == "prefers EU banks for dividends"
+    assert all(row["score"] == 0 for row in plain)
+
+
+def test_injected_memory_is_enabled_only_and_capped_by_relevance(store):
+    for index in range(studio.MAX_MEMORY_INJECTED + 3):
+        store.add_memory({"type": "note", "text": f"gold price watch {index}"})
+    disabled = store.add_memory({"type": "fact", "text": "gold reserve target"})
+    store.set_memory_enabled(disabled["id"], False)
+
+    injected = store.injected_memory("gold price")
+    assert len(injected) == studio.MAX_MEMORY_INJECTED
+    assert all(row["id"] != disabled["id"] for row in injected)
+    assert all("score" in row for row in injected)
+
+
+def test_memory_search_route_filters_by_query_with_scores(client):
+    client.post("/api/agents/studio/memory", json={"type": "preference", "text": "likes utilities"})
+    client.post("/api/agents/studio/memory", json={"type": "note", "text": "rebalance in March"})
+    body = client.get("/api/agents/studio/memory", params={"q": "utilities"}).json()
+    assert body["query"] == "utilities"
+    assert body["entries"][0]["text"] == "likes utilities"
+    assert body["entries"][0]["score"] == 1
+    assert client.get("/api/agents/studio/memory").json()["query"] is None

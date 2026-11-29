@@ -275,3 +275,99 @@ async def test_unknown_session_is_reported_as_warning_not_saved(tmp_path):
 
 def test_unknown_mode_is_treated_as_lite_by_default_contract():
     assert svc.MODES == ("lite", "deep")
+
+
+def _memory_rows():
+    return [
+        {"id": "m1", "type": "preference", "text": "prefers EU banks", "enabled": True, "score": 1},
+        {"id": "m2", "type": "fact", "text": "holds 40 shares of ACME", "enabled": True, "score": 0},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_enabled_memory_is_sent_to_narration_and_reported(tmp_path):
+    async def ask_fn(req, deps, *, use_llm_planner=True):
+        return _ask_response(search=_des_search())
+
+    seen = {}
+
+    async def fake_openai(**kwargs):
+        seen["user"] = kwargs["user"]
+        yield ("delta", "AAPL closed at 190 [1]. ")
+        yield ("usage", {"input_tokens": 100, "output_tokens": 10})
+
+    prov = Provider(name="openai", model="gpt-4o-mini", call=None)
+    sdeps = _sdeps(ask_fn, tmp_path, providers=lambda: [prov], stream_openai=fake_openai,
+                   memory_fn=lambda query: _memory_rows())
+    events = await _collect(stream_answer("AAPL banks", engine_deps=None, sdeps=sdeps, mode="deep"))
+    done = _done(events)
+    assert done["method"] == "llm"
+    assert "User memory" in seen["user"] and "prefers EU banks" in seen["user"]
+    assert [m["id"] for m in done["injected_memory"]] == ["m1", "m2"]
+    assert done["trace"]["injected_memory"] == done["injected_memory"]
+
+
+@pytest.mark.asyncio
+async def test_lite_answer_reports_no_memory_because_no_model_saw_it(tmp_path):
+    async def ask_fn(req, deps, *, use_llm_planner=True):
+        return _ask_response(search=_des_search())
+
+    sdeps = _sdeps(ask_fn, tmp_path, memory_fn=lambda query: _memory_rows())
+    events = await _collect(stream_answer("AAPL", engine_deps=None, sdeps=sdeps, mode="lite"))
+    done = _done(events)
+    assert done["method"] == "deterministic"
+    assert done["injected_memory"] == []
+
+
+@pytest.mark.asyncio
+async def test_memory_store_failure_never_fails_the_ask(tmp_path):
+    async def ask_fn(req, deps, *, use_llm_planner=True):
+        return _ask_response(search=_des_search())
+
+    def broken(query):
+        raise RuntimeError("disk gone")
+
+    sdeps = _sdeps(ask_fn, tmp_path, memory_fn=broken)
+    events = await _collect(stream_answer("AAPL", engine_deps=None, sdeps=sdeps, mode="lite"))
+    done = _done(events)
+    assert done["injected_memory"] == []
+    assert done["method"] == "deterministic"
+
+
+@pytest.mark.asyncio
+async def test_figure_that_only_exists_in_memory_is_not_grounded(tmp_path):
+    """Memory is never evidence: a model that repeats a saved figure must be dropped."""
+    async def ask_fn(req, deps, *, use_llm_planner=True):
+        return _ask_response(search=_des_search())
+
+    async def fake_openai(**kwargs):
+        yield ("delta", "You hold 7319 shares of ACME [1]. ")
+        yield ("usage", {"input_tokens": 100, "output_tokens": 10})
+
+    memory = [{"id": "m9", "type": "fact", "text": "holds 7319 shares of ACME", "enabled": True}]
+    prov = Provider(name="openai", model="gpt-4o-mini", call=None)
+    sdeps = _sdeps(ask_fn, tmp_path, providers=lambda: [prov], stream_openai=fake_openai,
+                   memory_fn=lambda query: memory)
+    events = await _collect(stream_answer("ACME shares", engine_deps=None, sdeps=sdeps, mode="deep"))
+    done = _done(events)
+    assert done["method"] == "deterministic"
+    assert "7319" not in done["answer"]
+    assert done["injected_memory"] == []
+    assert done["trace"]["injected_memory"] == []
+
+
+@pytest.mark.asyncio
+async def test_memory_is_reported_only_when_the_model_wrote_the_answer(tmp_path):
+    async def ask_fn(req, deps, *, use_llm_planner=True):
+        return _ask_response(search=_des_search())
+
+    async def fake_openai(**kwargs):
+        yield ("delta", "AAPL closed at 190 [1]. ")
+        yield ("usage", {"input_tokens": 100, "output_tokens": 10})
+
+    prov = Provider(name="openai", model="gpt-4o-mini", call=None)
+    sdeps = _sdeps(ask_fn, tmp_path, providers=lambda: [prov], stream_openai=fake_openai,
+                   memory_fn=lambda query: _memory_rows())
+    done = _done(await _collect(stream_answer("AAPL banks", engine_deps=None, sdeps=sdeps, mode="deep")))
+    assert done["method"] == "llm"
+    assert [m["id"] for m in done["injected_memory"]] == ["m1", "m2"]
