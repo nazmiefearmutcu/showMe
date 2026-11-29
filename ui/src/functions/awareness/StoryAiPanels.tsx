@@ -26,16 +26,32 @@ function messageOf(e: unknown, fallback: string): string {
   return e instanceof Error && e.message ? e.message : fallback;
 }
 
+/**
+ * Panel state scoped to one story. The drawer moves between stories without remounting these
+ * panels, so a result is only shown for the story it was produced for; a request that resolves
+ * after the drawer moved on is stored under its own story and never shown for the new one.
+ */
+function useStoryState<T>(storyId: string) {
+  const [entry, setEntry] = useState<{ storyId: string; state: Busy<T> }>({
+    storyId,
+    state: { kind: "idle" },
+  });
+  const state: Busy<T> = entry.storyId === storyId ? entry.state : { kind: "idle" };
+  const update = (id: string, next: Busy<T>) => setEntry({ storyId: id, state: next });
+  return { state, update };
+}
+
 export function AnalysisPanel({ row }: { row: NewsRow }) {
-  const [state, setState] = useState<Busy<AnalyzeResponse>>({ kind: "idle" });
+  const { state, update } = useStoryState<AnalyzeResponse>(row.id);
 
   const run = async (refresh: boolean) => {
-    setState({ kind: "loading" });
+    const id = row.id;
+    update(id, { kind: "loading" });
     try {
       const result = await analyzeStory(row, refresh);
-      setState({ kind: "done", result });
+      update(id, { kind: "done", result });
     } catch (e: unknown) {
-      setState({ kind: "failed", message: messageOf(e, "Analysis could not be run.") });
+      update(id, { kind: "failed", message: messageOf(e, "Analysis could not be run.") });
     }
   };
 
@@ -135,16 +151,17 @@ export function AnalysisPanel({ row }: { row: NewsRow }) {
 }
 
 export function TranslatePanel({ row }: { row: NewsRow }) {
-  const [state, setState] = useState<Busy<TranslateResponse>>({ kind: "idle" });
+  const { state, update } = useStoryState<TranslateResponse>(row.id);
   const english = (row.language ?? "").toLowerCase() === "en";
 
   const run = async () => {
-    setState({ kind: "loading" });
+    const id = row.id;
+    update(id, { kind: "loading" });
     try {
       const result = await translateStory(row);
-      setState({ kind: "done", result });
+      update(id, { kind: "done", result });
     } catch (e: unknown) {
-      setState({ kind: "failed", message: messageOf(e, "Translation could not be run.") });
+      update(id, { kind: "failed", message: messageOf(e, "Translation could not be run.") });
     }
   };
 

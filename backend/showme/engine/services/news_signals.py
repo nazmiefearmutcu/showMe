@@ -83,6 +83,24 @@ def _trend(recent: int, prior: int) -> str:
     return "stable"
 
 
+def wire_covers_prior_hour(items: list[dict[str, Any]], now: datetime, limit: int) -> bool:
+    """True when the wire list is complete back to the start of the prior window.
+
+    A list shorter than ``limit`` was not cut, so it is complete. A list at the limit was
+    cut by the provider; it is complete only when its oldest timestamp is at or before the
+    start of the prior window (the cut keeps the newest items, so every item newer than that
+    timestamp is present). Otherwise the prior-hour counts would be understated and every
+    story would look as if it were rising.
+    """
+    if len(items) < limit:
+        return True
+    times = [t for t in (parse_utc(i.get("published_at")) for i in items if isinstance(i, dict)) if t is not None]
+    if not times:
+        return False
+    oldest_age_min = (now - min(times)).total_seconds() / 60.0
+    return oldest_age_min >= 2 * VELOCITY_WINDOW_MIN
+
+
 def story_velocity(items: Iterable[dict[str, Any]], now: datetime) -> dict[str, dict[str, Any]]:
     """Per story id: ``{"trend", "recent", "prior", "window_min"}``. Stories without items are absent."""
     counts: dict[str, dict[str, int]] = {}

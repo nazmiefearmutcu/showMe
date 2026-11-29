@@ -328,3 +328,32 @@ def test_deepl_translate_http_error_raises_with_status() -> None:
 
     with pytest.raises(RuntimeError, match="HTTP 403"):
         asyncio.run(news_ai.deepl_translate(["x"], "k", "EN", transport=httpx.MockTransport(handler)))
+
+
+# ------------------------------------------------- wire cap and prior-hour coverage
+
+
+def test_capped_wire_that_stops_short_of_prior_hour_marks_velocity_unavailable() -> None:
+    # 200 items all newer than 30 minutes: the cap cut the prior hour away, so counts are partial.
+    items = [_wire("s1", 1 + i * 0.1) for i in range(200)]
+    rows = [_row("r1", "Fed holds rates", 5, story_id="s1")]
+    _, block = apply_velocity(rows, {"responses": [], "items": items, "reason": None}, now=NOW)
+    assert block["velocity_available"] is False
+    assert "limit" in block["velocity_reason"]
+    assert rows[0]["velocity"] is None
+
+
+def test_capped_wire_reaching_the_prior_hour_keeps_velocity() -> None:
+    # 200 items spanning past 120 minutes: every item of the prior hour is present.
+    items = [_wire("s1", 1 + i * 0.7) for i in range(200)]
+    rows = [_row("r1", "Fed holds rates", 5, story_id="s1")]
+    _, block = apply_velocity(rows, {"responses": [], "items": items, "reason": None}, now=NOW)
+    assert block["velocity_available"] is True
+    assert rows[0]["velocity"] is not None
+
+
+def test_short_wire_list_is_complete_without_a_coverage_check() -> None:
+    assert news_signals.wire_covers_prior_hour([_wire("s1", 1)] * 3, NOW, 200) is True
+    assert news_signals.wire_covers_prior_hour([_wire("s1", 1)] * 200, NOW, 200) is False
+    capped_exact = [_wire("s1", 120.0)] + [_wire("s1", 1)] * 199
+    assert news_signals.wire_covers_prior_hour(capped_exact, NOW, 200) is True

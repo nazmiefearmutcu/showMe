@@ -27,6 +27,7 @@ from showme.engine.services.news_signals import (
     METHODOLOGY,
     detect_signals,
     story_velocity,
+    wire_covers_prior_hour,
 )
 
 NEWS_SOURCE = "awareness:news"
@@ -326,6 +327,19 @@ def apply_velocity(
             "as_of": clock.isoformat(),
             "methodology": METHODOLOGY,
             "wire_items": 0,
+            "signals": detect_signals(rows, {}, clock),
+        }
+    if not wire_covers_prior_hour(items, clock, WIRE_LIMIT):
+        attach_velocity(rows, {})
+        return list(snapshot.get("responses") or []), {
+            "velocity_available": False,
+            "velocity_reason": (
+                f"the wire returned its {WIRE_LIMIT}-item limit before reaching the prior hour, "
+                "so the counts would be partial"
+            ),
+            "as_of": clock.isoformat(),
+            "methodology": METHODOLOGY,
+            "wire_items": len(items),
             "signals": detect_signals(rows, {}, clock),
         }
     velocity = story_velocity(items, clock)
