@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  CRITERION_FIELDS,
+  SECTORS,
   compileCriteria,
   compileCriterion,
   opsFor,
@@ -49,10 +51,17 @@ describe("compileCriterion", () => {
     expect(out.clause).toBe("dividendYield > 0.04");
   });
 
-  it("maps the daily change field to the DSL column name", () => {
-    expect(
-      compileCriterion(crit({ field: "changePct", op: "<", value: "-2" })).clause,
-    ).toBe("change_pct < -2");
+  it("offers only fields the live screener rows carry (no silent zero-match rows)", () => {
+    const keys = CRITERION_FIELDS.map((f) => f.key);
+    expect(keys).not.toContain("changePct");
+    expect(keys).not.toContain("volume");
+  });
+
+  it("uses the sector names the live rows emit, not GICS labels", () => {
+    expect(SECTORS).toContain("Technology");
+    expect(SECTORS).toContain("Healthcare");
+    expect(SECTORS).not.toContain("Information Technology");
+    expect(SECTORS).not.toContain("Health Care");
   });
 
   it("compiles a between row to two bounded clauses", () => {

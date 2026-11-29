@@ -215,9 +215,14 @@ export function EQSPane({ code }: FunctionPaneProps) {
       setFetchedAt(now);
       setRunId(`eqs-${Date.now().toString(36)}`);
       setResultDsl(q);
-      if (screen) {
-        const matchedNow = Number(res.metadata?.matched ?? 0);
-        persistScreens(recordScreenRun(savedScreens, screen, matchedNow, now));
+      const matchedNow = completedMatchCount(res);
+      if (screen && matchedNow != null) {
+        // Functional update: the run may finish after other saves or deletes.
+        setSavedScreens((prev) => {
+          const next = recordScreenRun(prev, screen, matchedNow, now);
+          writeSavedScreens(next);
+          return next;
+        });
       }
     } catch (err) {
       if (controller.signal.aborted) return;
@@ -578,11 +583,11 @@ export function EQSPane({ code }: FunctionPaneProps) {
               <CardHeader
                 trailing={
                   <Pill tone="muted" variant="soft" withDot={false}>
-                    {PRESET_SCREENS.length} SAVED
+                    {savedScreens.length} SAVED
                   </Pill>
                 }
               >
-                Saved screens
+                Screens
               </CardHeader>
               <CardBody>
                 <div style={presetGridStyle}>
@@ -838,7 +843,7 @@ export function EQSPane({ code }: FunctionPaneProps) {
                 </div>
                 <p className="u-text-mute u-text-10" data-testid="eqs-provenance-line">
                   Source {(sources.join(", ") || "none").toUpperCase()}
-                  {fetchedAt ? ` · as of ${fetchedAt.slice(11, 19)} UTC` : ""}
+                  {fetchedAt ? ` · received ${fetchedAt.slice(11, 19)} UTC` : ""}
                   {" · KPI tiles show returned values only, no history is drawn."}
                 </p>
                 {isModeled && (
@@ -1101,6 +1106,18 @@ export function EQSPane({ code }: FunctionPaneProps) {
       </Pane>
     </div>
   );
+}
+
+/**
+ * Match count for a saved-screen run, or null when the run did not complete
+ * (DSL error, provider down, or no count returned). A failed run must never be
+ * recorded as "0 matched", because that reads as a real change in the screen.
+ */
+function completedMatchCount(res: FunctionCallResult<unknown>): number | null {
+  const status = isRecord(res.data) && typeof res.data.status === "string" ? res.data.status : null;
+  if (status === "dsl_parse_error" || status === "provider_unavailable") return null;
+  const matched = res.metadata?.matched;
+  return typeof matched === "number" && Number.isFinite(matched) ? matched : null;
 }
 
 function NumericBar({ value, ratio }: { value: string; ratio: number }) {

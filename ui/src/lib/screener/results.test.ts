@@ -145,9 +145,9 @@ describe("buildScreenerCsv", () => {
     expect(lines[0]).toBe("# showMe EQS export");
     expect(lines).toContain("# Screen: pe < 35 AND beta < 1.3");
     expect(lines).toContain("# Data source: yfinance");
-    expect(lines).toContain("# As of (UTC): 2026-11-01T10:00:00.000Z");
+    expect(lines).toContain("# Received (UTC): 2026-11-01T10:00:00.000Z");
     expect(lines).toContain("# Matched: 2  Scanned: 500  Exported rows: 1");
-    expect(lines).toContain("# Run id: eqs-abc");
+    expect(lines).toContain("# Client run id: eqs-abc");
     expect(lines[lines.length - 2]).toBe("symbol,pe");
     expect(lines[lines.length - 1]).toBe("AAPL,31.2");
   });

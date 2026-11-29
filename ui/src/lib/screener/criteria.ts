@@ -47,15 +47,6 @@ export const CRITERION_FIELDS: readonly CriterionField[] = [
     unit: "%",
     percent: true,
   },
-  { key: "changePct", label: "Daily change", dsl: "change_pct", kind: "number", unit: "%" },
-  {
-    key: "volume",
-    label: "Volume",
-    dsl: "volume",
-    kind: "number",
-    unit: "shares, e.g. 5M",
-    suffixes: true,
-  },
   {
     key: "sector",
     label: "Sector",
@@ -76,18 +67,22 @@ export const NUMBER_OPS: readonly CriterionOp[] = [
 ];
 export const TEXT_OPS: readonly CriterionOp[] = ["=", "!="];
 
-/** GICS-style sector names used by the sector criterion. */
+/**
+ * Sector names as the live screener emits them (yfinance naming, after the
+ * backend's _MASTER_SECTOR_ALIASES fold). GICS names such as "Health Care"
+ * never occur in the rows, so a criterion built from them matched nothing.
+ */
 export const SECTORS: readonly string[] = [
+  "Basic Materials",
   "Communication Services",
-  "Consumer Discretionary",
-  "Consumer Staples",
+  "Consumer Cyclical",
+  "Consumer Defensive",
   "Energy",
-  "Financials",
-  "Health Care",
+  "Financial Services",
+  "Healthcare",
   "Industrials",
-  "Information Technology",
-  "Materials",
   "Real Estate",
+  "Technology",
   "Utilities",
 ];
 

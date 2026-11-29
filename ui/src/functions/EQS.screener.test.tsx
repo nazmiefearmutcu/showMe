@@ -133,6 +133,25 @@ describe("EQS pane — saved screens", () => {
   });
 });
 
+describe("EQS pane — failed saved-screen runs", () => {
+  it("does not record a DSL error as a zero-match run", async () => {
+    render(<EQSPane code="EQS" />);
+    fireEvent.change(screen.getByLabelText("Screen name"), { target: { value: "Broken" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save screen" }));
+    await screen.findByText('Saved "Broken".');
+
+    runFunctionMock.mockResolvedValueOnce({
+      ...okResult(),
+      data: { status: "dsl_parse_error", rows: [], error: "unexpected token" },
+      metadata: { matched: 0, scanned: 0 },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Run Broken" }));
+    await screen.findByText("DSL parse error");
+    expect(screen.getByText("not run yet")).toBeInTheDocument();
+    expect(screen.queryByText(/last 0 matched/)).toBeNull();
+  });
+});
+
 describe("EQS pane — criteria builder", () => {
   it("compiles a sector row to DSL and copies it into the query on request", () => {
     render(<EQSPane code="EQS" />);
@@ -188,12 +207,13 @@ describe("EQS pane — results toolbar", () => {
     expect(screen.getByRole("checkbox", { name: "Select AAPL" })).toBeInTheDocument();
   });
 
-  it("shows the freshness line with the source and the as-of time", async () => {
+  it("shows the source and the time the result was received (no provider as-of is returned)", async () => {
     render(<EQSPane code="EQS" />);
     runQuery();
     const line = await screen.findByTestId("eqs-provenance-line");
     expect(line).toHaveTextContent("Source YFINANCE");
-    expect(line).toHaveTextContent(/as of \d{2}:\d{2}:\d{2} UTC/);
+    expect(line).toHaveTextContent(/received \d{2}:\d{2}:\d{2} UTC/);
+    expect(line).not.toHaveTextContent(/as of/);
   });
 
   it("pages the result set with a total and bounds", async () => {
@@ -214,18 +234,22 @@ describe("EQS pane — results toolbar", () => {
 
 describe("EQS pane — selection and export", () => {
   it("adds selected symbols to the watchlist, skipping ones already watched", async () => {
-    render(<EQSPane code="EQS" />);
-    runQuery();
-    fireEvent.click(await screen.findByRole("checkbox", { name: "Select AAPL" }));
-    fireEvent.click(screen.getByRole("checkbox", { name: "Select XOM" }));
-    fireEvent.click(screen.getByRole("button", { name: "Add to watchlist" }));
+    vi.mocked(watchlist.isWatched).mockImplementation((s: string) => s === "XOM");
+    try {
+      render(<EQSPane code="EQS" />);
+      runQuery();
+      fireEvent.click(await screen.findByRole("checkbox", { name: "Select AAPL" }));
+      fireEvent.click(screen.getByRole("checkbox", { name: "Select XOM" }));
+      fireEvent.click(screen.getByRole("button", { name: "Add to watchlist" }));
 
-    await waitFor(() => expect(watchlist.addSymbol).toHaveBeenCalledTimes(2));
-    expect(vi.mocked(watchlist.addSymbol).mock.calls.map((c) => c[0])).toEqual([
-      "AAPL",
-      "XOM",
-    ]);
-    expect(await screen.findByText("Added 2 to watchlist.")).toBeInTheDocument();
+      await waitFor(() => expect(watchlist.addSymbol).toHaveBeenCalledTimes(1));
+      expect(vi.mocked(watchlist.addSymbol).mock.calls.map((c) => c[0])).toEqual(["AAPL"]);
+      expect(
+        await screen.findByText("Added 1 to watchlist, 1 already watched."),
+      ).toBeInTheDocument();
+    } finally {
+      vi.mocked(watchlist.isWatched).mockImplementation(() => false);
+    }
   });
 
   it("exports the visible rows as CSV with a provenance header", async () => {

@@ -88,7 +88,10 @@ export interface ScreenerProvenance {
   universe: string;
   sources: string[];
   dataMode: string | null;
-  /** ISO timestamp of when the client received the result. */
+  /**
+   * ISO timestamp of when the client received the result. The backend returns
+   * no provider as-of time, so this is the receive time, not market data time.
+   */
   asOf: string;
   matched: number | null;
   scanned: number | null;
@@ -118,9 +121,9 @@ export function buildScreenerCsv(
     `# Universe: ${oneLine(provenance.universe)}`,
     `# Data source: ${sources}`,
     `# Data mode: ${provenance.dataMode ?? "unknown"}`,
-    `# As of (UTC): ${provenance.asOf}`,
+    `# Received (UTC): ${provenance.asOf}`,
     `# Matched: ${provenance.matched ?? "unknown"}  Scanned: ${provenance.scanned ?? "unknown"}  Exported rows: ${rows.length}`,
-    `# Run id: ${oneLine(provenance.runId)}`,
+    `# Client run id: ${oneLine(provenance.runId)}`,
   ].join("\n");
   return `${header}\n${buildGridCsv(columns, [...rows])}`;
 }
