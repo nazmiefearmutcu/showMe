@@ -29,6 +29,43 @@ def _fires_log():
     return runtime_path("alert_fires.jsonl")
 
 
+def _state_path():
+    """Per-alert edge state (last evaluated truth). Kept out of alerts.json so
+    the ALRT store schema (a strict dataclass) stays unchanged."""
+    return runtime_path("alert_state.json")
+
+
+def edge_should_fire(prev_ok: bool, now_ok: bool) -> bool:
+    """Edge trigger: fire only on the false -> true transition of a condition.
+
+    A condition that stays true does not re-fire on every pass; it must turn
+    false first and then true again.
+    """
+    return bool(now_ok) and not bool(prev_ok)
+
+
+def read_fire_history(limit: int = 100) -> list[dict[str, Any]]:
+    """Newest-first slice of the fire log. Unreadable lines are skipped."""
+    path = _fires_log()
+    if not path.exists():
+        return []
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    out: list[dict[str, Any]] = []
+    for line in reversed(lines):
+        if len(out) >= max(0, int(limit)):
+            break
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            out.append(row)
+    return out
+
+
 def _compare(value: float, op: str, threshold: float) -> bool:
     """Shared numeric comparison used by quote + news alerts."""
     if op == ">":
@@ -114,9 +151,18 @@ class AlertEngine:
         return sym, field, op, float(val_s)
 
     async def _resolve_instrument(self, sym: str) -> tuple[Any | None, dict[str, Any] | None]:
-        if not self.deps or not self.deps.symbol_registry:
-            return None, {"error": "no deps/symbol_registry"}
-        inst = await self.deps.symbol_registry.resolve(sym)
+        if not self.deps:
+            return None, {"error": "no deps"}
+        registry = getattr(self.deps, "symbol_registry", None)
+        if registry is None:
+            # No registry wired: build the instrument directly. Pairs quoted in
+            # a stablecoin are crypto; everything else is treated as equity.
+            from showme.engine.core.instrument import AssetClass, Instrument
+
+            clean = sym.strip().upper()
+            asset = AssetClass.CRYPTO if clean.endswith(("USDT", "USDC")) else AssetClass.EQUITY
+            return Instrument(symbol=clean, asset_class=asset), None
+        inst = await registry.resolve(sym)
         if inst is None:
             return None, {"error": f"unknown symbol {sym}"}
         return inst, None
@@ -213,21 +259,92 @@ class AlertEngine:
         helpers so this stays a thin loop.
         """
         alerts = self.load_alerts()
+        state = self.load_state()
         fires = 0
         now = datetime.now(timezone.utc)
+        dirty = False
         for a in alerts:
             if not a.get("enabled", True):
                 continue
-            if self._in_cooldown(a, now):
-                continue
+            aid = str(a.get("id"))
+            # Evaluate every pass (even inside cooldown) so the edge memory
+            # reflects the real truth of the condition.
             ok, ctx = await self.evaluate(a.get("condition", ""))
-            if ok:
+            if ctx.get("error"):
+                # Missing data is not "condition false": keep the previous edge
+                # memory so a provider blip neither re-arms nor fires the alert.
+                continue
+            entry = state.get(aid) or {}
+            prev_ok = bool(entry.get("last_ok", False))
+            pending = bool(entry.get("pending", False))
+            # A crossing (or a still-pending crossing) that lands inside the
+            # cooldown is kept pending and fires once the cooldown has passed
+            # while the condition still holds. It is not silently dropped.
+            wants_fire = bool(ok) and (edge_should_fire(prev_ok, ok) or pending)
+            if wants_fire and not self._in_cooldown(a, now):
                 await self._fire(a, ctx, now)
                 fires += 1
+                pending = False
+            else:
+                pending = wants_fire
+            new_entry = {"last_ok": bool(ok), "pending": pending}
+            if entry != new_entry:
+                state[aid] = new_entry
+                dirty = True
         if fires:
             self.save_alerts(alerts)
+        if dirty:
+            self.save_state(state)
         self._tick += 1
         return fires
+
+    def load_state(self) -> dict[str, Any]:
+        try:
+            raw = json.loads(_state_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return raw if isinstance(raw, dict) else {}
+
+    def save_state(self, state: dict[str, Any]) -> None:
+        import os
+
+        try:
+            _state_path().parent.mkdir(parents=True, exist_ok=True)
+            tmp = _state_path().with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(state), encoding="utf-8")
+            os.replace(tmp, _state_path())
+        except OSError:
+            pass  # edge memory is best-effort: worst case is one extra fire after restart
+
+    async def test_fire(self, alert: dict[str, Any]) -> dict[str, Any]:
+        """Dispatch one alert's notifiers now, without evaluating its condition.
+
+        Writes a history row flagged ``test: true``. It does not touch
+        ``last_fired`` or edge state, so it never suppresses a real fire.
+        """
+        now = datetime.now(timezone.utc)
+        event = {
+            "ts": now.isoformat(),
+            "alert_id": alert.get("id"),
+            "condition": alert.get("condition"),
+            "actions": alert.get("actions"),
+            "context": {"test": True},
+            "test": True,
+        }
+        _fires_log().parent.mkdir(parents=True, exist_ok=True)
+        with _fires_log().open("a", encoding="utf-8") as f:
+            f.write(json.dumps(event) + "\n")
+        delivered = 0
+        for n in self.notifiers:
+            try:
+                res = await asyncio.to_thread(n, event)
+                if asyncio.iscoroutine(res):
+                    res = await res
+                if res is not False:
+                    delivered += 1
+            except Exception:
+                continue
+        return {"event": event, "delivered": delivered, "notifiers": len(self.notifiers)}
 
     @staticmethod
     def _in_cooldown(alert: dict[str, Any], now: datetime) -> bool:
