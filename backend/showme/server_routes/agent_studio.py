@@ -9,13 +9,16 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from fastapi import APIRouter, FastAPI, HTTPException
+from fastapi import APIRouter, Body, FastAPI, HTTPException
 
 from . import AppDeps
 
 # Route-level budget for a studio test run (agents run at most 12 functions
 # at 12 s each, so this bounds the worst case without cutting a normal run).
 _STUDIO_RUN_BUDGET_S = 100.0
+# Team run: parallel members share one 90 s budget; leader mode adds up to two
+# model calls (plan, synthesis), so this route budget leaves room for both.
+_TEAM_RUN_BUDGET_S = 150.0
 
 
 async def _studio_executor(code: str, params: dict[str, Any]) -> Any:
@@ -91,7 +94,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             raise _studio_error(exc) from exc
 
     @router.post("/agents/import")
-    async def import_agents(payload: Any = None) -> dict[str, Any]:
+    async def import_agents(payload: Any = Body(None)) -> dict[str, Any]:
         try:
             return {"agents": store().import_agents(payload)}
         except studio.StudioError as exc:
@@ -224,5 +227,98 @@ def register(app: FastAPI, deps: AppDeps) -> None:
     @router.get("/schedules/{schedule_id}/runs")
     async def list_schedule_runs(schedule_id: str, limit: int = 50) -> dict[str, Any]:
         return {"runs": store().list_runs(schedule_id=schedule_id, limit=limit)}
+
+    # -- teams ---------------------------------------------------------------
+    @router.get("/teams")
+    async def list_teams() -> dict[str, Any]:
+        """Saved teams plus whether a model provider is configured (no model is called here)."""
+        from showme.agents import teams
+
+        return {"teams": store().list_teams(), "llm": await asyncio.to_thread(teams.llm_status)}
+
+    @router.post("/teams")
+    async def create_team(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        try:
+            return {"team": store().save_team(payload or {})}
+        except studio.NotFound as exc:
+            raise _not_found(exc) from exc
+        except studio.StudioError as exc:
+            raise _studio_error(exc) from exc
+
+    @router.put("/teams/{team_id}")
+    async def update_team(team_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        try:
+            return {"team": store().save_team(payload or {}, team_id=team_id)}
+        except studio.NotFound as exc:
+            raise _not_found(exc) from exc
+        except studio.StudioError as exc:
+            raise _studio_error(exc) from exc
+
+    @router.delete("/teams/{team_id}")
+    async def delete_team(team_id: str) -> dict[str, Any]:
+        try:
+            store().delete_team(team_id)
+        except studio.NotFound as exc:
+            raise _not_found(exc) from exc
+        except studio.StudioError as exc:
+            raise _studio_error(exc) from exc
+        return {"deleted": team_id}
+
+    @router.get("/teams/{team_id}/export")
+    async def export_team(team_id: str) -> dict[str, Any]:
+        try:
+            return store().export_team(team_id)
+        except studio.NotFound as exc:
+            raise _not_found(exc) from exc
+        except studio.StudioError as exc:
+            raise _studio_error(exc) from exc
+
+    @router.post("/teams/import")
+    async def import_teams(payload: Any = Body(None)) -> dict[str, Any]:
+        try:
+            return {"teams": store().import_teams(payload)}
+        except studio.NotFound as exc:
+            raise _not_found(exc) from exc
+        except studio.StudioError as exc:
+            raise _studio_error(exc) from exc
+
+    @router.post("/teams/{team_id}/run")
+    async def run_team(team_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Run a team in its mode. Members run read-only functions only; leader mode
+        calls a model only when a provider key is configured."""
+        from showme.agents import teams
+
+        body = payload or {}
+        symbol = str(body.get("symbol") or "").strip().upper() or None
+        if symbol and len(symbol) > 24:
+            raise HTTPException(status_code=400, detail="symbol is too long")
+        query = str(body.get("query") or "").strip()[:500]
+        try:
+            team = store().get_team(team_id)
+        except studio.NotFound as exc:
+            raise _not_found(exc) from exc
+        except studio.StudioError as exc:
+            raise _studio_error(exc) from exc
+        agents = {a["id"]: a for a in store().list_agents()}
+        memory = store().injected_memory(query)
+        llm = await asyncio.to_thread(teams.llm_router_or_none)
+        try:
+            return await asyncio.wait_for(
+                teams.run_team(
+                    team,
+                    agents,
+                    query=query,
+                    symbol=symbol,
+                    memory=memory,
+                    executor=_studio_executor,
+                    llm=llm,
+                ),
+                timeout=_TEAM_RUN_BUDGET_S,
+            )
+        except TimeoutError as exc:
+            raise HTTPException(
+                status_code=504,
+                detail=f"team run exceeded its {_TEAM_RUN_BUDGET_S:.0f}s budget",
+            ) from exc
 
     app.include_router(router)

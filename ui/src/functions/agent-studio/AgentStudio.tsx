@@ -54,6 +54,7 @@ import {
   type StudioRun,
   type StudioSchedule,
 } from "@/lib/agent-studio";
+import { TeamsView } from "./TeamsView";
 
 const SCHEDULE_REFRESH_MS = 30_000;
 const DEFAULT_CRON = "0 9 * * 1-5";
@@ -65,10 +66,11 @@ function formatStamp(value: string | null): string {
   return Number.isNaN(parsed) ? value : new Date(parsed).toLocaleString();
 }
 
-type StudioView = "agents" | "memory" | "schedules";
+type StudioView = "agents" | "teams" | "memory" | "schedules";
 
 const VIEWS: Array<{ id: StudioView; label: string }> = [
   { id: "agents", label: "Agents" },
+  { id: "teams", label: "Teams" },
   { id: "memory", label: "Memory" },
   { id: "schedules", label: "Schedules" },
 ];
@@ -192,6 +194,7 @@ export function AgentStudio({ hidden }: { hidden: boolean }) {
       {view === "agents" && (
         <AgentsView agents={agents} onChanged={refreshAgents} onNotice={setNotice} />
       )}
+      {view === "teams" && <TeamsView agents={agents} onNotice={setNotice} />}
       {view === "memory" && (
         <MemoryView memory={memory} onChanged={refreshMemory} onNotice={setNotice} />
       )}

@@ -160,6 +160,112 @@ export async function testStudioAgent(
   });
 }
 
+// -- teams ----------------------------------------------------------------
+
+export const TEAM_MODES = ["parallel", "leader"] as const;
+export type TeamMode = (typeof TEAM_MODES)[number];
+
+export interface StudioTeam {
+  id: string;
+  name: string;
+  description: string;
+  mode: TeamMode;
+  members: string[];
+  leader_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StudioTeamInput {
+  name: string;
+  description?: string;
+  mode: TeamMode;
+  members: string[];
+  leader_id?: string | null;
+}
+
+export interface TeamModelStatus {
+  available: boolean;
+  provider: "anthropic" | "openai" | null;
+  reason: string | null;
+}
+
+export interface StudioTeamsEnvelope {
+  teams: StudioTeam[];
+  llm: TeamModelStatus;
+}
+
+export type TeamMemberStatus = "ok" | "error" | "skipped" | "not_delegated";
+
+export interface TeamMemberRun {
+  agent_id: string;
+  agent_name: string;
+  status: TeamMemberStatus;
+  delegated?: boolean;
+  assignment?: string | null;
+  answered?: number;
+  failed?: number;
+  excluded_functions: string[];
+  reason?: string;
+  /** The member's own function trace, kept separate from every other member. */
+  run: AgentTestResult | null;
+}
+
+export interface TeamRunResult {
+  team_id: string;
+  team_name: string;
+  mode: TeamMode;
+  leader_id: string | null;
+  leader_name: string | null;
+  query: string;
+  symbol: string | null;
+  members: TeamMemberRun[];
+  llm: {
+    available: boolean;
+    called: boolean;
+    model: string | null;
+    cost_usd: number;
+    error: string | null;
+  };
+  delegation: {
+    source: "model" | "fallback";
+    reason: string | null;
+    plan: Array<{ member_id: string; assignment: string }> | null;
+  } | null;
+  synthesis: string | null;
+  answered: number;
+  failed: number;
+  narrative: string;
+  elapsed_ms: number;
+  completed_at: string;
+}
+
+export async function listStudioTeams(): Promise<StudioTeamsEnvelope> {
+  return sidecarFetch<StudioTeamsEnvelope>(`${BASE}/teams`);
+}
+
+export async function saveStudioTeam(input: StudioTeamInput, id?: string): Promise<StudioTeam> {
+  const res = id
+    ? await sidecarFetch<{ team: StudioTeam }>(`${BASE}/teams/${encodeURIComponent(id)}`, send("PUT", input))
+    : await sidecarFetch<{ team: StudioTeam }>(`${BASE}/teams`, json(input));
+  return res.team;
+}
+
+export async function deleteStudioTeam(id: string): Promise<void> {
+  await sidecarFetch(`${BASE}/teams/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export async function runStudioTeam(
+  id: string,
+  body: { query?: string; symbol?: string },
+  signal?: AbortSignal,
+): Promise<TeamRunResult> {
+  return sidecarFetch<TeamRunResult>(`${BASE}/teams/${encodeURIComponent(id)}/run`, {
+    ...json(body),
+    signal,
+  });
+}
+
 export async function listStudioMemory(): Promise<StudioMemoryEntry[]> {
   const res = await sidecarFetch<{ entries: StudioMemoryEntry[] }>(`${BASE}/memory`);
   return res.entries;

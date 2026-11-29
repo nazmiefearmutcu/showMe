@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from showme.mcp.client import McpClient
+from showme.mcp.jobs import JobRegistry
 from showme.mcp.jsonrpc import McpError
 from showme.mcp.registry import ServerRecord, ServerRegistry
 from showme.mcp.results import ResultStore
@@ -94,9 +95,11 @@ class McpManager:
         transport_factory: TransportFactory | None = None,
         start_timeout: float = START_TIMEOUT,
         call_timeout: float = CALL_TIMEOUT,
+        jobs: JobRegistry | None = None,
     ) -> None:
         self.registry = registry
         self.results = results
+        self.jobs = jobs if jobs is not None else JobRegistry()
         self.transport_factory: TransportFactory = transport_factory or default_transport_factory
         self.start_timeout = float(start_timeout)
         self.call_timeout = float(call_timeout)
@@ -358,7 +361,15 @@ class McpManager:
         return self.set_tool_enabled(server_id, names, enabled)
 
     # -- calls ---------------------------------------------------------
-    def call(self, server_id: str, tool: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _prepare_call(
+        self, server_id: str, tool: str, arguments: dict[str, Any] | None
+    ) -> tuple[ServerRecord, _Runtime, McpClient, dict[str, Any]]:
+        """Gate one tool call: server running, tool enabled, arguments valid.
+
+        Returns what the call needs to be sent. Raises ``ManagerError`` for
+        every refusal, so a job is never queued for a call that would fail
+        the gate.
+        """
         rec = self._record(server_id)
         rt = self._runtime(server_id)
         if not tool or not isinstance(tool, str):
@@ -383,13 +394,57 @@ class McpManager:
         errors = validate_arguments(match["input_schema"], args)
         if errors:
             raise ManagerError("arguments do not match the tool schema", 422, detail=errors[:20])
+        return rec, rt, client, args
 
+    def call(self, server_id: str, tool: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+        rec, rt, client, args = self._prepare_call(server_id, tool, arguments)
         try:
             raw = client.call_tool(tool, args, timeout=self.call_timeout)
         except McpError as exc:
             self._log(rt, "error", f"tools/call {tool} failed: {exc}")
             raise ManagerError(f"tool call failed: {exc}", 502) from exc
+        return self._finish_call(server_id, rec, tool, raw)
 
+    # -- jobs ----------------------------------------------------------
+    def submit_job(self, server_id: str, tool: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Queue one gated tool call to run in a worker thread; returns the job row.
+
+        The gate runs before the job exists, so a refused call answers at once
+        with its status instead of becoming a failed job.
+        """
+        self._prepare_call(server_id, tool, arguments)
+        job = self.jobs.create(server_id=server_id, tool=tool)
+        worker = threading.Thread(
+            target=self._run_job,
+            args=(job["job_id"], server_id, tool, dict(arguments or {})),
+            name=f"mcp-job-{job['job_id'][:8]}",
+            daemon=True,
+        )
+        worker.start()
+        return job
+
+    def _run_job(self, job_id: str, server_id: str, tool: str, arguments: dict[str, Any]) -> None:
+        self.jobs.update(job_id, state="running")
+        try:
+            out = self.call(server_id, tool, arguments)
+        except ManagerError as exc:
+            cause = exc.__cause__
+            timed_out = isinstance(cause, McpError) and cause.kind == "timeout"
+            self.jobs.update(job_id, state="timeout" if timed_out else "failed", error=str(exc)[:500])
+            return
+        except Exception as exc:  # noqa: BLE001 - a worker must always settle its job
+            self.jobs.update(job_id, state="failed", error=(str(exc) or type(exc).__name__)[:500])
+            return
+        self.jobs.update(
+            job_id,
+            state="done",
+            result_id=out.get("result_id"),
+            # Only inline results are kept on the job row; a truncated result is
+            # read page by page through the results store with its result_id.
+            output=None if out.get("truncated") else out,
+        )
+
+    def _finish_call(self, server_id: str, rec: ServerRecord, tool: str, raw: dict[str, Any]) -> dict[str, Any]:
         stored = self.results.put(raw)
         is_error = bool(raw.get("isError"))
         out: dict[str, Any] = {
@@ -448,6 +503,7 @@ def get_manager() -> McpManager:
             _SINGLETON = McpManager(
                 ServerRegistry(registry_path),
                 results=ResultStore(results_root),
+                jobs=JobRegistry(registry_path.parent / "mcp_jobs.sqlite"),
             )
             _SINGLETON_KEY = key
         return _SINGLETON
@@ -465,6 +521,7 @@ def _shutdown_at_exit() -> None:
 
 __all__ = [
     "CALL_TIMEOUT",
+    "JobRegistry",
     "ManagerError",
     "McpManager",
     "STATUSES",
