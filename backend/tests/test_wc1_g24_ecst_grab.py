@@ -104,7 +104,10 @@ class _StartSpy:
         self.starts: list[str | None] = []
 
     async def series(self, sid, start=None, **kwargs):
-        self.starts.append(start)
+        # ECST also reads the USREC recession overlay on every request (added with
+        # the recession shading). This spy pins the main-series window only.
+        if sid != "USREC":
+            self.starts.append(start)
         return pd.DataFrame({"date": ["2026-09-01"], "value": [4.0]})
 
     async def info(self, sid):

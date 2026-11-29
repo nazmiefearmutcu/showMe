@@ -17,6 +17,10 @@ from showme.engine.functions._fred_csv import (
     fred_with_keyless_fallback,
     keyless_ignored_request_params,
 )
+from showme.engine.functions.macro.ecst_overlays import (
+    fetch_recessions,
+    parse_compare_series,
+)
 
 
 _SERIES_CATALOG: dict[str, dict[str, str]] = {
@@ -28,6 +32,10 @@ _SERIES_CATALOG: dict[str, dict[str, str]] = {
 }
 
 _WINDOW_RE = re.compile(r"^\s*(\d+)\s*([DMY])\s*$", re.IGNORECASE)
+
+# Most recent observations served per series. A longer series is cut to this many
+# rows and the response says so (observations_total + a warning), never silently.
+ROW_LIMIT = 1500
 
 # The keyed FRED API takes aggregation codes, not labels. "native" means no
 # aggregation, so no frequency parameter is sent at all.
@@ -128,6 +136,20 @@ class ECSTFunction(BaseFunction):
                 sid,
                 str(exc),
                 next_action="Use a frequency of native, daily, weekly, monthly, quarterly or annual.",
+            )
+
+        # Several extra series for the compare overlay (comma separated FRED ids).
+        try:
+            extra_compare = parse_compare_series(
+                params.get("compare_series"), main_sid=sid, single_compare=compare_sid
+            )
+        except ValueError as exc:
+            return _window_input_error(
+                self.code,
+                instrument,
+                sid,
+                str(exc),
+                next_action="Pass up to 4 FRED series ids, comma separated, e.g. GDPC1,UNRATE.",
             )
 
         # ECST#5: level (as published) or y/y % change. A y/y value needs the observation
@@ -314,6 +336,40 @@ class ECSTFunction(BaseFunction):
             df = merged.sort_index()
             df = df[df["value"].notna()]
 
+        # Compare overlay: every extra series is fetched from FRED only (no
+        # fallback mixing). A series that cannot be read is listed as unavailable.
+        # Overlays are fetched concurrently: four slow series must not add up to four timeouts.
+        comparisons: list[dict[str, Any]] = list(
+            await asyncio.gather(
+                *(
+                    _fetch_comparison(
+                        fred if fred else None,
+                        extra_sid,
+                        start_date=start_date,
+                        fetch_start=fetch_start,
+                        transform=transform,
+                        frequency=fred_frequency,
+                        vintage=fred_vintage,
+                        timeout=timeout,
+                    )
+                    for extra_sid in extra_compare
+                )
+            )
+        )
+        compare_warnings: list[str] = []
+        for comp in comparisons:
+            if comp["status"] == "provider_unavailable":
+                compare_warnings.append(
+                    f"ECST: compare series {comp['series_id']} unavailable: "
+                    f"{comp.get('reason') or 'no live source'}"
+                )
+
+        # NBER recession periods (FRED USREC) for the shading band. Read on every
+        # request so the chart can shade without a second round trip.
+        recessions = await fetch_recessions(
+            fred if fred else None, start_date=start_date, timeout=timeout
+        )
+
         # Normalize and construct response metadata
         keyless_fred = isinstance(fred, _KeylessFredCSV)
         applied_by_fred = main_available and source_mode == "fred" and not keyless_fred
@@ -322,6 +378,7 @@ class ECSTFunction(BaseFunction):
         # ECST#3: the World Bank indicators this adapter serves are annual, whatever the
         # catalog frequency of the FRED series says, so the rows must not claim monthly.
         served_native_frequency = _WORLDBANK_NATIVE_FREQUENCY if source_mode == "worldbank" else None
+        main_total = int(df["value"].notna().sum()) if (not df.empty and "value" in df.columns) else 0
         rows = _normalize_rows(
             df,
             sid,
@@ -365,7 +422,26 @@ class ECSTFunction(BaseFunction):
             request_warnings.append(
                 f"ECST: vintage {raw_vintage} not applied: {_not_applied_reason(keyless_fred, source_mode)}"
             )
-        warnings: list[str] = [*provider_errors, *transform_warnings, *request_warnings]
+        truncation_warnings: list[str] = []
+        if main_total > len(rows):
+            truncation_warnings.append(
+                f"ECST: {sid} shows the latest {len(rows)} of {main_total} observations "
+                f"(row limit {ROW_LIMIT})"
+            )
+        for comp in comparisons:
+            comp_total = int(comp.get("observations_total") or 0)
+            if comp_total > len(comp.get("rows") or []):
+                truncation_warnings.append(
+                    f"ECST: compare series {comp['series_id']} shows the latest "
+                    f"{len(comp['rows'])} of {comp_total} observations (row limit {ROW_LIMIT})"
+                )
+        warnings: list[str] = [
+            *provider_errors,
+            *transform_warnings,
+            *request_warnings,
+            *compare_warnings,
+            *truncation_warnings,
+        ]
         reason: str | None = None
         if not main_available:
             reason = (
@@ -450,6 +526,10 @@ class ECSTFunction(BaseFunction):
             ]
         if unhonoured:
             data_res["unhonoured_params"] = unhonoured
+        data_res["recessions"] = recessions
+        data_res["comparisons"] = comparisons
+        data_res["observations_total"] = main_total
+        data_res["row_limit"] = ROW_LIMIT
 
         if compare_sid:
             compare_catalog = _series_meta(compare_sid)
@@ -457,6 +537,7 @@ class ECSTFunction(BaseFunction):
             data_res["cards"].append({"label": f"vs {compare_sid}", "value": latest.get("compare_value")})
             data_res["compare_series_id"] = compare_sid
             data_res["compare_series_name"] = compare_label
+            data_res["compare_unit"] = compare_info.get("units") or compare_catalog["unit"]
             data_res["compare_source_mode"] = compare_source_mode or "provider_unavailable"
 
         return FunctionResult(
@@ -530,6 +611,85 @@ def _yoy_frame(frame: pd.DataFrame) -> pd.DataFrame:
     return out.sort_index()
 
 
+async def _fetch_comparison(
+    fred: Any,
+    sid: str,
+    *,
+    start_date: str | None,
+    fetch_start: str | None,
+    transform: str,
+    frequency: str | None,
+    vintage: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    """One compare-overlay series from FRED, shaped like the main series.
+
+    Status is ``ok`` (rows), ``empty`` (FRED answered with nothing in the window)
+    or ``provider_unavailable`` (no adapter, error or timeout). Nothing is filled in.
+    """
+    meta = _series_meta(sid)
+    out: dict[str, Any] = {
+        "series_id": sid,
+        "series_name": meta["label"],
+        "unit": meta["unit"],
+        "frequency": meta["frequency"],
+        "source_mode": "provider_unavailable",
+        "status": "provider_unavailable",
+        "reason": None,
+        "rows": [],
+    }
+    if fred is None:
+        out["reason"] = "no FRED source is configured"
+        return out
+    try:
+        df = await asyncio.wait_for(
+            fred.series(sid, start=fetch_start, frequency=frequency, vintage=vintage),
+            timeout=timeout,
+        )
+    except Exception as exc:  # noqa: BLE001 - reported per series
+        out["reason"] = f"fred: {str(exc) or type(exc).__name__}"
+        return out
+    if df is None or df.empty:
+        out["source_mode"] = "fred"
+        out["status"] = "empty"
+        out["reason"] = f"FRED returned no observations for {sid!r}"
+        return out
+    frame = df.copy()
+    if "date" not in frame.columns:
+        frame = frame.reset_index()
+    frame["date"] = pd.to_datetime(frame["date"]).dt.strftime("%Y-%m-%d")
+    frame = frame.set_index("date")
+    if transform == "yoy":
+        frame = _yoy_frame(frame)
+    if start_date:
+        frame = frame[frame.index >= start_date]
+    observed = [
+        {"date": str(d)[:10], "value": round(float(v), 6)}
+        for d, v in frame["value"].items()
+        if pd.notna(v)
+    ] if not frame.empty else []
+    total = len(observed)
+    rows = observed[-ROW_LIMIT:]
+    try:
+        info = await fred.info(sid)
+    except Exception:  # noqa: BLE001 - metadata is optional
+        info = {}
+    out.update(
+        series_name=info.get("title") or meta["label"],
+        unit=info.get("units") or meta["unit"],
+        frequency=info.get("frequency") or meta["frequency"],
+        source_mode="fred",
+        status="ok" if rows else "empty",
+        reason=None if rows else f"no observations for {sid!r} inside the requested window",
+        rows=rows,
+        observations_total=total,
+    )
+    if transform == "yoy":
+        out["unit"] = YOY_UNIT
+        out["series_name"] = f"{out['series_name']} (y/y % change)"
+    return out
+
+
 def _series_meta(series_id: str) -> dict[str, str]:
     return _SERIES_CATALOG.get(series_id, {"label": series_id, "unit": "value", "frequency": "unknown"})
 
@@ -567,7 +727,7 @@ def _normalize_rows(
     series_id: str, 
     source_mode: str, 
     compare_sid: str | None = None,
-    limit: int = 1500,
+    limit: int = ROW_LIMIT,
     frequency: str | None = None,
 ) -> list[dict[str, Any]]:
     """Build the row list. ``frequency`` is the applied aggregation (keyed FRED

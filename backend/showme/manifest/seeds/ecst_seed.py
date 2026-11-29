@@ -84,6 +84,16 @@ def ecst() -> FunctionManifest:
                 description="Second FRED series id to overlay on the same axes.",
             ),
             InputSpec(
+                name="compare_series",
+                label="Compare series",
+                control=ControlKind.TEXT,
+                required=False,
+                description=(
+                    "Up to 4 extra FRED series ids, comma separated, overlaid on the same chart. "
+                    "Each is read from FRED only; an unreadable one is listed as unavailable."
+                ),
+            ),
+            InputSpec(
                 name="frequency",
                 label="Frequency",
                 control=ControlKind.SELECT,
@@ -185,7 +195,7 @@ def ecst() -> FunctionManifest:
             "and rendered on the same chart for visual comparison. Frequency normalization uses "
             "FRED's native resampling; 'native' leaves the series at its publication frequency. "
             "When `vintage` is non-default, ALFRED is consulted for the series as it appeared on "
-            "that release date — surfacing revisions. `date_range` sets the window. With "
+            "that release date — surfacing revisions. `date_range` sets the window. `compare_series` adds up to four more FRED series as overlays (FRED only). The response always carries `recessions`: FRED USREC recession periods for shading, or an explicit unavailable state. With "
             "`transform=yoy` each observation is shown as the percent change from the "
             "observation one calendar year earlier (unit '% y/y'); an observation with no "
             "prior-year observation is dropped, never estimated. A labelled baseline is only used when no "
