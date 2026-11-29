@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   buildSheetRows,
   queueSheetImport,
+  rememberSheetSource,
   SheetBridgeError,
   type SheetTableInput,
 } from "./bridge";
@@ -13,6 +14,18 @@ import "./ui/SheetPane.css";
  */
 export function SendToSheetButton(props: SheetTableInput) {
   const [status, setStatus] = useState<string | null>(null);
+
+  // The pane's latest sendable table is remembered, so a table sent earlier can refresh from it.
+  useEffect(() => {
+    try {
+      buildSheetRows(props);
+      rememberSheetSource(props);
+    } catch {
+      // Not sendable (no as-of, no source): there is nothing to remember.
+    }
+    // The table is identified by these fields; a new rows array with the same content is not a change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.sourceCode, props.title, props.asOf, props.headers, props.rows]);
 
   const send = () => {
     try {

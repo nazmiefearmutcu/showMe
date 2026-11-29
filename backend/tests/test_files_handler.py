@@ -281,3 +281,25 @@ async def test_rename_is_rolled_back_when_the_index_cannot_be_written(home: Path
     assert out.data["status"] == "write_error"
     assert (managed_root() / "a.txt").is_file()
     assert not (managed_root() / "b.txt").exists()
+
+
+@pytest.mark.asyncio
+async def test_sheet_export_is_stored_with_source_sheet(home: Path) -> None:
+    # SHEET's XLSX export writes into the managed store, recorded as SHEET (not SAVE_AS).
+    content = base64.b64encode(b"PK\x03\x04workbook").decode("ascii")
+    out = await _run(action="sheet_export", name="workbook.xlsx", content=content, encoding="base64")
+    assert out.data["status"] == "saved"
+    assert out.data["row"]["source"] == "SHEET"
+    assert out.data["source"] == "SHEET"
+    listed = (await _run(action="list", source="SHEET")).data["rows"]
+    assert [r["name"] for r in listed] == ["workbook.xlsx"]
+    assert (managed_root() / "workbook.xlsx").read_bytes() == b"PK\x03\x04workbook"
+
+
+@pytest.mark.asyncio
+async def test_sheet_export_duplicate_name_is_suffixed(home: Path) -> None:
+    content = base64.b64encode(b"first").decode("ascii")
+    await _run(action="sheet_export", name="book.xlsx", content=content, encoding="base64")
+    again = await _run(action="sheet_export", name="book.xlsx", content=content, encoding="base64")
+    assert again.data["saved_as"] == "book (2).xlsx"
+    assert again.data["source"] == "SHEET"

@@ -568,6 +568,7 @@ export function FILESPane(_props: FunctionPaneProps) {
                     <option value="NOTE">NOTE</option>
                     <option value="SAVE_AS">SAVE_AS</option>
                     <option value="UPLOAD">UPLOAD</option>
+                    <option value="SHEET">SHEET</option>
                     <option value="UNKNOWN">UNKNOWN</option>
                   </select>
                 </>

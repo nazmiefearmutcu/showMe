@@ -39,9 +39,11 @@ function addMonths(
   return { year, month0, day: Math.min(d.getUTCDate(), daysInMonth(year, month0)) };
 }
 
-function serialOf(d: Date): number {
-  return dateToSerial(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+/** Serial of the local calendar day of a JS Date (TODAY, NOW). */
+function localSerialOf(d: Date): number {
+  return dateToSerial(d.getFullYear(), d.getMonth() + 1, d.getDate());
 }
+
 
 function dateParts(a: Args, i: number): { y: number; m: number; d: number } {
   const date = serialToDate(numArg(a, i));
@@ -167,7 +169,8 @@ export const DATE_FUNCTIONS: FunctionSpec[] = [
     name: "TODAY",
     min: 0,
     max: 0,
-    fn: (a) => serialOf(a.clock()),
+    // The user's local calendar day, not the UTC day.
+    fn: (a) => localSerialOf(a.clock()),
   },
   {
     name: "NOW",
@@ -175,9 +178,8 @@ export const DATE_FUNCTIONS: FunctionSpec[] = [
     max: 0,
     fn: (a) => {
       const now = a.clock();
-      const seconds =
-        now.getUTCHours() * 3600 + now.getUTCMinutes() * 60 + now.getUTCSeconds();
-      return finite(serialOf(now) + seconds / 86400);
+      const seconds = now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds();
+      return finite(localSerialOf(now) + seconds / 86400);
     },
   },
 ];

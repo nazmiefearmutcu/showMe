@@ -65,6 +65,8 @@ export interface SheetGridProps {
   readonly onPaste: (e: ClipboardEvent<HTMLDivElement>) => void;
   readonly onCopy: (e: ClipboardEvent<HTMLDivElement>) => void;
   readonly onCut: (e: ClipboardEvent<HTMLDivElement>) => void;
+  /** Right-click on a cell (viewport coordinates of the pointer). */
+  readonly onContextMenu?: (pos: Pos, clientX: number, clientY: number) => void;
 }
 
 interface Viewport {
@@ -309,6 +311,10 @@ export function SheetGrid(props: SheetGridProps) {
                     props.onDragTo({ row: r, col: c });
                 }}
                 onDoubleClick={() => props.onStartEdit({ row: r, col: c })}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  props.onContextMenu?.({ row: r, col: c }, e.clientX, e.clientY);
+                }}
               >
                 {isEditing && editing ? editing.text : cell.text}
               </div>

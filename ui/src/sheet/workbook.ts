@@ -469,6 +469,11 @@ export class Workbook implements Resolver {
   range(sheet: string, r1: number, c1: number, r2: number, c2: number): Matrix {
     if (!this.hasSheet(sheet)) throw err("#REF!");
     const key = sheetKeyOf(sheet);
+    // A whole-column reference (A:A) ends at the last used row: empty rows below it add nothing to
+    // any aggregate, and walking a million empty rows would make every recalculation slow.
+    if (r1 === 0 && r2 === MAX_ROWS - 1) {
+      r2 = Math.max(0, this.lastUsedRow(key));
+    }
     const rows: Scalar[][] = [];
     for (let r = r1; r <= r2; r++) {
       const line: Scalar[] = [];
@@ -482,6 +487,26 @@ export class Workbook implements Resolver {
   }
 
   /* ---------- internals ---------- */
+
+  /**
+   * Re-evaluates the formulas that read a model output (MODEL) and everything that depends on
+   * them. Called when a model pane publishes new results; cheap when no formula uses MODEL.
+   */
+  refreshModelOutputs(): void {
+    const seeds = this.formulaCells()
+      .filter((c) => c.ast !== undefined && usesFunction(c.ast, "MODEL"))
+      .map((c) => ({ key: c.sheetKey, row: c.row, col: c.col }));
+    if (seeds.length > 0) this.recalcFrom(seeds);
+  }
+
+  /** Last row (0-based) holding any cell of a sheet key, or -1 when the sheet is empty. */
+  private lastUsedRow(key: string): number {
+    let last = -1;
+    for (const c of this.cells.values()) {
+      if (c.sheetKey === key && c.row > last) last = c.row;
+    }
+    return last;
+  }
 
   private checkBounds(row: number, col: number): void {
     if (
@@ -705,6 +730,22 @@ export class Workbook implements Resolver {
 function sheetOrder(names: readonly string[], sheet: string): number {
   const key = sheetKeyOf(sheet);
   return names.findIndex((n) => sheetKeyOf(n) === key);
+}
+
+/** True when a formula tree calls the named function anywhere. */
+function usesFunction(node: Node, name: string): boolean {
+  switch (node.t) {
+    case "call":
+      return node.name === name || node.args.some((a) => usesFunction(a, name));
+    case "paren":
+    case "un":
+    case "pct":
+      return usesFunction(node.x, name);
+    case "bin":
+      return usesFunction(node.a, name) || usesFunction(node.b, name);
+    default:
+      return false;
+  }
 }
 
 /** Dependencies of a formula: every referenced rectangle, keyed by lowercase sheet name. */

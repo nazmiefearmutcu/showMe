@@ -100,4 +100,22 @@ export function takeQueuedSheetImports(): SheetImportRequest[] {
 /** Test helper: empties the queue. */
 export function __resetSheetBridgeForTests(): void {
   pending.splice(0, pending.length);
+  latestBySource.clear();
+}
+
+const latestBySource = new Map<string, SheetTableInput>();
+
+/**
+ * Remembers the most recent table a pane has shown with a send action, so a sent table on the
+ * sheet can be refreshed from it. The registry lives for the session only; it is not persisted.
+ */
+export function rememberSheetSource(input: SheetTableInput): void {
+  const code = input.sourceCode.trim().toUpperCase();
+  if (code === "") return;
+  latestBySource.set(code, input);
+}
+
+/** The latest table a pane sent for this source code in this session, if any. */
+export function latestSheetSource(sourceCode: string): SheetTableInput | undefined {
+  return latestBySource.get(sourceCode.trim().toUpperCase());
 }

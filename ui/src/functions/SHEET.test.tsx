@@ -13,11 +13,17 @@ import {
   within,
 } from "@testing-library/react";
 import { SHEETPane } from "./SHEET";
-import { buildSheetRows, queueSheetImport } from "@/sheet/bridge";
+import { buildSheetRows, queueSheetImport, rememberSheetSource } from "@/sheet/bridge";
+import { publishModelOutputs } from "@/sheet/model-outputs";
 
 const sidecarFetch = vi.fn();
 vi.mock("@/lib/sidecar", () => ({
   sidecarFetch: (...args: unknown[]) => sidecarFetch(...args),
+}));
+
+const runFunction = vi.fn();
+vi.mock("@/lib/functions", () => ({
+  runFunction: (...args: unknown[]) => runFunction(...args),
 }));
 
 function cell(address: string): HTMLElement {
@@ -230,5 +236,73 @@ describe("SHEET pane focus and selection", () => {
     fireEvent.blur(formulaBar());
     expect(cell("A1").textContent).toBe("5");
     expect(cell("C3").classList.contains("sheet-cell--focus")).toBe(true);
+  });
+});
+
+describe("SHEET pane menus, refresh, FILES export and model links", () => {
+  it("opens the cell menu on right-click and clears the cell from it", async () => {
+    render(<SHEETPane code="SHEET" />);
+    await screen.findByRole("grid", { name: /Spreadsheet Sheet1/ });
+    enter("hello");
+    fireEvent.contextMenu(cell("A1"));
+    const menu = await screen.findByRole("menu", { name: "Cell actions" });
+    expect(within(menu).getByRole("menuitem", { name: "Insert 1 row above" })).toBeTruthy();
+    fireEvent.click(within(menu).getByRole("menuitem", { name: /Clear contents/ }));
+    await waitFor(() => expect(cell("A1").textContent).toBe(""));
+    expect(screen.queryByRole("menu", { name: "Cell actions" })).toBeNull();
+    // The full pane mounts a large grid; allow for a loaded machine.
+  }, 20_000);
+
+  it("refreshes a sent table in place from its newer source table", async () => {
+    render(<SHEETPane code="SHEET" />);
+    await screen.findByRole("grid", { name: /Spreadsheet Sheet1/ });
+    const older = {
+      sourceCode: "HP",
+      title: "Historical prices",
+      asOf: "2026-11-28T10:00:00.000Z",
+      headers: ["Date", "Close"],
+      rows: [["2026-11-27", 100]],
+    };
+    rememberSheetSource(older);
+    queueSheetImport(buildSheetRows(older));
+    await screen.findByRole("tab", { name: "HP 10h00" });
+    rememberSheetSource({
+      ...older,
+      asOf: "2026-11-29T10:00:00.000Z",
+      rows: [["2026-11-28", 112]],
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Refresh table" }));
+    await waitFor(() => expect(cell("B6").textContent).toBe("112"));
+    expect(cell("B2").textContent).toBe("2026-11-29T10:00:00.000Z");
+  });
+
+  it("writes the XLSX export into FILES with source SHEET", async () => {
+    const previous = sidecarFetch.getMockImplementation();
+    sidecarFetch.mockImplementation((path: string, init?: RequestInit) =>
+      path === "/api/sheet/xlsx/export"
+        ? Promise.resolve({ data_base64: "UEsDBA==" })
+        : previous?.(path, init),
+    );
+    runFunction.mockResolvedValue({
+      data: { status: "saved", row: { name: "workbook.xlsx", source: "SHEET" } },
+    });
+    render(<SHEETPane code="SHEET" />);
+    await screen.findByRole("grid", { name: /Spreadsheet Sheet1/ });
+    fireEvent.click(screen.getByRole("button", { name: "Export XLSX" }));
+    await screen.findByText("Saved workbook.xlsx to FILES (source SHEET).");
+    const [code, opts] = runFunction.mock.calls[0] as [string, { params: Record<string, unknown> }];
+    expect(code).toBe("FILES");
+    expect(opts.params.action).toBe("sheet_export");
+    expect(opts.params.encoding).toBe("base64");
+  });
+
+  it("shows a MODEL() cell the value a model pane published", async () => {
+    render(<SHEETPane code="SHEET" />);
+    await screen.findByRole("grid", { name: /Spreadsheet Sheet1/ });
+    enter('=MODEL("DCF","fair_value_per_share")');
+    expect(cell("A1").textContent).toBe("#N/A");
+    publishModelOutputs("DCF", { fair_value_per_share: 37.25 }, null);
+    await waitFor(() => expect(cell("A1").textContent).toBe("37.25"));
+    publishModelOutputs("DCF", null, null);
   });
 });

@@ -120,6 +120,8 @@ export function rewriteForStructure(
     const target = ref.sheet ?? owner;
     if (!sameSheet(target, sheet)) return ref;
     const b = ref.b ?? ref.a;
+    // A whole-column reference spans every row: row insert and delete leave it as it is.
+    if (axis === "row" && isWholeColumn(ref)) return ref;
     const lo = axis === "row" ? ref.a.row : ref.a.col;
     const hi = axis === "row" ? b.row : b.col;
     const mapped = transform(lo, hi);
@@ -131,6 +133,11 @@ export function rewriteForStructure(
     if (!ref.b) return { ...ref, a: na };
     return { ...ref, a: na, b: setAxis(ref.b, nhi) };
   });
+}
+
+/** True for A:B style references, which span every row. */
+export function isWholeColumn(ref: RefNode): boolean {
+  return ref.a.row === 0 && (ref.b?.row ?? -1) === MAX_ROWS - 1;
 }
 
 /** Box of a resolved reference, for convenience in tests and callers. */

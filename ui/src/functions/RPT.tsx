@@ -19,7 +19,9 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
+  type ChangeEvent,
   type CSSProperties,
   type KeyboardEvent,
 } from "react";
@@ -91,6 +93,11 @@ import {
   saveReport,
   type SavedReportMeta,
 } from "@/report/store";
+import {
+  readReportFileText,
+  REPORT_FILE_EXTENSION,
+  reportFileText,
+} from "@/report/document-file";
 import type { FunctionPaneProps } from "./registry-types";
 
 type SideTab = "properties" | "templates" | "reports";
@@ -280,6 +287,58 @@ export function RPTPane({ code }: FunctionPaneProps) {
     }
   };
 
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const openFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setBusy(true);
+    try {
+      const parsed = readReportFileText(file.name, await file.text(), file.size);
+      if (!parsed.ok || !parsed.doc) {
+        setNotice({ tone: "error", text: parsed.reason ?? `${file.name} could not be opened.` });
+        return;
+      }
+      setHist(reset(parsed.doc));
+      // A file opened from disk is not in the report folder yet, so it starts unsaved.
+      setReportId(null);
+      setSavedFingerprint(null);
+      setSelectedId(null);
+      setSnapshots({});
+      setMode("edit");
+      setTab("properties");
+      setNotice({
+        tone: parsed.dropped > 0 ? "warn" : "ok",
+        text:
+          parsed.dropped > 0
+            ? `Opened ${file.name}. ${parsed.dropped} block(s) were not recognised and were left out.`
+            : `Opened ${file.name}. Save it to add it to the report folder.`,
+      });
+    } catch (err) {
+      setNotice({
+        tone: "error",
+        text: err instanceof Error ? err.message : "The file could not be read.",
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** Writes the report as a .fincept file through the browser, a download the author keeps. */
+  const saveFile = () => {
+    const name = reportFilename(doc.title, REPORT_FILE_EXTENSION);
+    const ok = downloadText(name, reportFileText(doc), "application/json");
+    setNotice(
+      ok
+        ? { tone: "ok", text: `Saved ${name}. Open it again with Open file.` }
+        : {
+            tone: "error",
+            text: "This environment cannot save files. Save to the report folder instead.",
+          },
+    );
+  };
+
   const exportHtml = () => {
     const html = buildReportHtml(doc, {
       generatedAt: new Date().toISOString(),
@@ -419,6 +478,19 @@ export function RPTPane({ code }: FunctionPaneProps) {
               disabled={busy}
             >
               Save
+            </button>
+            <button type="button" className="btn" onClick={() => fileInputRef.current?.click()}>
+              Open file
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".fincept,.json,application/json"
+              hidden
+              onChange={(e) => void openFile(e)}
+            />
+            <button type="button" className="btn" onClick={saveFile}>
+              Save file
             </button>
             <span className="rpt-sep" aria-hidden="true" />
             <button

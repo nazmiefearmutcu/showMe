@@ -20,7 +20,7 @@ import {
   extractRows,
   extractSeries,
   numericValue,
-  pickField,
+  pickFundamental,
   tableColumns,
   type ResultLike,
   type Row,
@@ -637,7 +637,7 @@ function LiveFundamental({
   const data = live.data as
     (ResultLike & { fetched_at?: string; asOf?: string }) | undefined;
   const asOf = data?.fetched_at ?? data?.asOf ?? null;
-  const raw = data && block.field ? pickField(data, block.field) : null;
+  const raw = data && block.field ? pickFundamental(data, block.field) : null;
   const value = numericValue(raw);
   const text =
     value !== null ? formatNumber(value) : typeof raw === "string" && raw ? raw : null;
@@ -668,7 +668,7 @@ function LiveFundamental({
       source,
       asOf,
       status: "empty",
-      reason: `FA did not return "${block.field}" for ${block.symbol}; nothing is filled in.`,
+      reason: `FA did not return "${block.field}" for ${block.symbol}; nothing is filled in. FA ratios are keys such as return_on_equity or gross_margin.`,
     };
   else snap = { source, asOf, status: "ok", value: text };
   useSnapshotReporter(block.id, snap, onSnapshot);

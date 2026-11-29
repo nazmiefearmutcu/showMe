@@ -1,8 +1,18 @@
-import { partToA1 } from "../address";
+import { colToLetters, MAX_ROWS, partToA1, type CellPart } from "../address";
 import type { Node } from "./ast";
 
 const PLAIN_SHEET_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const LOOKS_LIKE_CELL_RE = /^[A-Za-z]{1,3}\d+$/;
+
+/** Whole-column ranges print as A:B; other ranges as A1:B2. */
+function rangeText(a: CellPart, b: CellPart): string {
+  if (a.row === 0 && b.row === MAX_ROWS - 1 && a.absRow && b.absRow) {
+    const sa = a.absCol ? "$" : "";
+    const sb = b.absCol ? "$" : "";
+    return `${sa}${colToLetters(a.col)}:${sb}${colToLetters(b.col)}`;
+  }
+  return `${partToA1(a)}:${partToA1(b)}`;
+}
 
 /** Sheet name as it must appear before "!": bare when simple, otherwise single-quoted. */
 export function formatSheetName(name: string): string {
@@ -31,7 +41,7 @@ export function formatNode(node: Node): string {
       return node.name;
     case "ref": {
       const prefix = node.sheet !== undefined ? `${formatSheetName(node.sheet)}!` : "";
-      const body = node.b ? `${partToA1(node.a)}:${partToA1(node.b)}` : partToA1(node.a);
+      const body = node.b ? rangeText(node.a, node.b) : partToA1(node.a);
       return prefix + body;
     }
     case "un":

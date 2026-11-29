@@ -5,6 +5,7 @@ import {
   extractSeries,
   numericValue,
   pickField,
+  pickFundamental,
   tableColumns,
   timeValue,
 } from "./series";
@@ -125,5 +126,33 @@ describe("review: timeValue rejects instants a Date cannot hold", () => {
     expect(timeValue(9e15)).toBeNull();
     expect(timeValue(-9e15)).toBeNull();
     expect(timeValue(8.64e15)).toBe(8.64e15);
+  });
+});
+
+describe("pickFundamental reads FA ratios and never guesses", () => {
+  const fa = {
+    data: {
+      symbol: "ABC",
+      ratios: { return_on_equity: 0.2145, current_ratio: 1.8 },
+      notes: "text",
+    },
+  };
+
+  it("finds an FA ratio under ratios", () => {
+    expect(pickFundamental(fa, "return_on_equity")).toBe(0.2145);
+    expect(pickFundamental(fa, "current_ratio")).toBe(1.8);
+  });
+
+  it("follows a dotted path and finds top-level keys", () => {
+    expect(pickFundamental(fa, "ratios.current_ratio")).toBe(1.8);
+    expect(pickFundamental(fa, "symbol")).toBe("ABC");
+  });
+
+  it("returns null for keys FA does not return, such as P/B", () => {
+    expect(pickFundamental(fa, "pb")).toBeNull();
+    expect(pickFundamental(fa, "ratios.pb")).toBeNull();
+    expect(pickFundamental(fa, "ratios.return_on_equity.extra")).toBeNull();
+    expect(pickFundamental(null, "return_on_equity")).toBeNull();
+    expect(pickFundamental(fa, "  ")).toBeNull();
   });
 });
