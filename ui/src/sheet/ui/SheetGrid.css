@@ -1,0 +1,125 @@
+/* SHEET grid. Theme tokens only; numbers use tabular figures and right alignment. */
+
+.sheet-grid {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 200px;
+  overflow: auto;
+  background: var(--surface-1);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  font-size: 12px;
+  outline: none;
+}
+
+.sheet-grid:focus-visible {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.sheet-grid__canvas {
+  position: relative;
+}
+
+.sheet-grid__corner,
+.sheet-grid__colhdr,
+.sheet-grid__rowhdr {
+  position: absolute;
+  box-sizing: border-box;
+  background: var(--surface-2);
+  color: var(--text-mute);
+  border-right: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+  user-select: none;
+}
+
+.sheet-grid__corner {
+  z-index: 6;
+}
+
+.sheet-grid__colhdr {
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.sheet-grid__colhdr--active,
+.sheet-grid__rowhdr--active {
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface-2));
+}
+
+.sheet-grid__rowhdr {
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-right: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sheet-grid__resize {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  width: 6px;
+  height: 100%;
+  cursor: col-resize;
+  z-index: 7;
+}
+
+.sheet-grid__frozen {
+  position: absolute;
+  z-index: 3;
+  left: 0;
+  pointer-events: auto;
+}
+
+.sheet-cell {
+  position: absolute;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  padding: 0 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-right: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+  cursor: cell;
+  z-index: 1;
+}
+
+.sheet-cell--frozen {
+  background: var(--surface-2);
+  font-weight: 600;
+  z-index: 2;
+}
+
+.sheet-cell--num {
+  justify-content: flex-end;
+  font-variant-numeric: tabular-nums;
+}
+
+.sheet-cell--error {
+  color: var(--negative);
+}
+
+.sheet-cell--range {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.sheet-cell--focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  z-index: 2;
+}
+
+.sheet-cell--editing {
+  background: var(--surface-1);
+  outline: 2px dashed var(--accent);
+  outline-offset: -2px;
+}

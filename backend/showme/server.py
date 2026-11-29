@@ -1221,11 +1221,20 @@ def _install_middlewares(app: FastAPI) -> None:
                     },
                 )
             cl = request.headers.get("content-length")
-            request_limit = (
-                2_100_000
-                if request.method == "POST" and request.url.path.rstrip("/").upper() == "/API/FN/VCAP"
-                else max_body_size_bytes
-            )
+            # SHEET: an XLSX import (10 MB file, base64 ~13.4 MB) and an autosaved
+            # workspace (6 MB) need more than the generic 256 KB limit. Only these
+            # two paths get a higher cap; everything else keeps the default.
+            sheet_path = request.url.path.rstrip("/").upper()
+            if sheet_path == "/API/SHEET/XLSX/IMPORT":
+                request_limit = 14_000_000
+            elif sheet_path == "/API/SHEET/WORKSPACE":
+                request_limit = 7_000_000
+            else:
+                request_limit = (
+                    2_100_000
+                    if request.method == "POST" and sheet_path == "/API/FN/VCAP"
+                    else max_body_size_bytes
+                )
             if cl and cl.isdigit() and int(cl) > request_limit:
                 return JSONResponse(
                     status_code=413,

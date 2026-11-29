@@ -1,0 +1,182 @@
+/* SHEET pane chrome: toolbar, formula bar, banners, tabs and status bar. Theme tokens only. */
+
+.sheet-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 0;
+}
+
+.sheet-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--border-subtle);
+  margin: 0 4px;
+}
+
+.sheet-btn {
+  appearance: none;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-2);
+  color: var(--text-primary);
+  border-radius: 4px;
+  padding: 3px 8px;
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sheet-btn:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.sheet-btn:focus-visible,
+.sheet-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.sheet-btn:disabled,
+.sheet-btn[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.sheet-btn[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.sheet-btn--danger {
+  border-color: var(--negative);
+  color: var(--negative);
+}
+
+.sheet-btn--file {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.sheet-input {
+  border: 1px solid var(--border-subtle);
+  background: var(--bg);
+  color: var(--text-primary);
+  border-radius: 4px;
+  padding: 3px 8px;
+  font-size: 12px;
+  min-width: 0;
+}
+
+.sheet-find {
+  width: 180px;
+}
+
+.sheet-hit-count {
+  color: var(--text-mute);
+  font-variant-numeric: tabular-nums;
+  min-width: 70px;
+}
+
+.sheet-formula {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0 8px;
+}
+
+.sheet-formula__name {
+  min-width: 64px;
+  text-align: center;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  padding: 3px 6px;
+  font-variant-numeric: tabular-nums;
+  background: var(--surface-2);
+}
+
+.sheet-formula__fx {
+  color: var(--text-mute);
+  font-style: italic;
+}
+
+.sheet-formula__input {
+  flex: 1 1 auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.sheet-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  margin-bottom: 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background: var(--surface-2);
+  font-size: 12px;
+}
+
+.sheet-banner--error {
+  border-color: var(--negative);
+}
+
+.sheet-muted {
+  color: var(--text-mute);
+  font-size: 12px;
+}
+
+.sheet-save {
+  color: var(--text-mute);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sheet-tabs-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+
+.sheet-tabs-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sheet-statusbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  font-size: 12px;
+  color: var(--text-mute);
+  font-variant-numeric: tabular-nums;
+}
+
+.sheet-statusbar > span {
+  white-space: nowrap;
+}
+
+.sheet-statusbar__spacer {
+  flex: 1 1 auto;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
