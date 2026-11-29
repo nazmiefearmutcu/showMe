@@ -27,6 +27,7 @@ import { toast } from "@/lib/toast";
 import { Pill } from "@/design-system";
 import { copyTextToClipboard } from "@/design-system/clipboard";
 import { INDICATORS, indicatorById } from "./indicators";
+import { overlayPriceLevels } from "./overlay-levels";
 import {
   TIMEFRAMES,
   fallbackIntervalFor,
@@ -240,9 +241,16 @@ export function Chart({
   const crosshairRef = useRef<{ x: number; y: number; index: number | null } | null>(null);
   /* Position and order levels the price auto-fit keeps in view. */
   const levelsRef = useRef<number[]>([]);
-  levelsRef.current = (positionLines ?? [])
+  const positionLevelsRef = useRef<number[]>([]);
+  /* Levels of the overlay indicators currently visible on the price pane
+     (pivots, auto S/R). Refreshed on every draw, since the indicator results
+     are computed there. */
+  const overlayLevelsRef = useRef<number[]>([]);
+  const overlayLevelsKeyRef = useRef("");
+  positionLevelsRef.current = (positionLines ?? [])
     .map((line) => line.price)
     .filter((v) => Number.isFinite(v));
+  levelsRef.current = [...positionLevelsRef.current, ...overlayLevelsRef.current];
   const dragRef = useRef<
     | {
         mode: "both" | "time" | "price";
@@ -511,6 +519,28 @@ export function Chart({
       const def = indicatorById(inst.indicator) as IndicatorDef;
       return { instance: inst, def, result: def.compute(barsRef.current, inst.params) };
     });
+    /* Price-denominated overlay levels (pivots, auto S/R) on the price pane
+       feed the price auto-fit (see levelsRef). Oscillator thresholds never do. */
+    const overlayLevels = overlayPriceLevels(computed);
+    overlayLevelsRef.current = overlayLevels;
+    levelsRef.current = [...positionLevelsRef.current, ...overlayLevels];
+    /* An overlay that appears or changes its levels re-fits the price axis
+       once, unless the user has taken the axis over (same rule as the
+       position levels). */
+    const overlayKey = overlayLevels.join(",");
+    if (overlayKey !== overlayLevelsKeyRef.current) {
+      overlayLevelsKeyRef.current = overlayKey;
+      if (!priceTouchedRef.current && barsRef.current.length > 0) {
+        fitPriceToVisible(
+          priceRef.current,
+          barsRef.current,
+          timeRef.current,
+          0.08,
+          replayOn ? replayIdxRef.current : undefined,
+          levelsRef.current,
+        );
+      }
+    }
     /* Compare overlay: normalize each series vs. its first bar at/after the
        main series' first visible bar (timestamp alignment, not index luck),
        then align values onto the main bar grid by exact timestamp. */
