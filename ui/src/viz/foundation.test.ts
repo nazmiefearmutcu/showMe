@@ -125,3 +125,20 @@ describe("export", () => {
     expect(fileSlug("BTC/USDT", "1h", null)).toBe("btc-usdt-1h");
   });
 });
+
+describe("CSS-variable colours on canvas", () => {
+  it("resolves var(--token) and its fallback, and the paint proxy applies it", async () => {
+    const { resolveCssColor } = await import("./theme");
+    const { withCssColors } = await import("./useCanvas");
+    document.documentElement.style.setProperty("--viz-test-pos", "#2fd480");
+    expect(resolveCssColor("var(--viz-test-pos)")).toBe("#2fd480");
+    expect(resolveCssColor("var(--viz-test-missing, #123456)")).toBe("#123456");
+    expect(resolveCssColor("#abcdef")).toBe("#abcdef");
+    const fake = { fillStyle: "", strokeStyle: "", fillRect(this: { fillStyle: string }) { return this.fillStyle; } };
+    const ctx = withCssColors(fake as unknown as CanvasRenderingContext2D);
+    ctx.fillStyle = "var(--viz-test-pos)";
+    expect(fake.fillStyle).toBe("#2fd480");
+    expect((ctx as unknown as { fillRect: () => string }).fillRect()).toBe("#2fd480");
+    expect(withCssColors(fake as unknown as CanvasRenderingContext2D)).toBe(ctx);
+  });
+});

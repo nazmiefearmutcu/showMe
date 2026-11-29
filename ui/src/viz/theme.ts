@@ -25,8 +25,38 @@ export interface VizTheme extends ChartPalette {
 const SERIES_DARK = ["#5aa9ff", "#ffa94d", "#3dd6c6", "#e879f9", "#a3e635", "#f87171", "#c4b5fd", "#facc15", "#94a3b8", "#fb7185"];
 const SERIES_LIGHT = ["#1f6fd1", "#d9730d", "#0f8f84", "#b42fc0", "#4d7c0f", "#c2410c", "#6d28d9", "#a16207", "#475569", "#be123c"];
 
+const cssVarCache = new Map<string, string>();
+let cssVarCacheKey = "";
+
+/**
+ * Resolve `var(--token)` / `var(--token, fallback)` to the computed colour on
+ * <html>. Canvas fillStyle / strokeStyle cannot use CSS variables, but panes
+ * pass theme tokens by convention, so every kit paint resolves them. The
+ * cache is dropped whenever the preset / theme attributes change.
+ */
+export function resolveCssColor(color: string): string {
+  const c = color.trim();
+  if (!c.startsWith("var(") || typeof document === "undefined") return color;
+  const root = document.documentElement;
+  const key = `${root.getAttribute("data-preset") ?? ""}|${root.getAttribute("data-theme") ?? ""}|${root.getAttribute("style") ?? ""}`;
+  if (key !== cssVarCacheKey) {
+    cssVarCache.clear();
+    cssVarCacheKey = key;
+  }
+  const hit = cssVarCache.get(c);
+  if (hit !== undefined) return hit;
+  const m = c.match(/^var\(\s*(--[\w-]+)\s*(?:,\s*(.+))?\)$/);
+  let out = color;
+  if (m) {
+    const v = getComputedStyle(root).getPropertyValue(m[1]).trim();
+    out = v || (m[2] ? resolveCssColor(m[2].trim()) : color);
+  }
+  cssVarCache.set(c, out);
+  return out;
+}
+
 function parseColor(c: string): [number, number, number, number] | null {
-  const s = c.trim();
+  const s = resolveCssColor(c).trim();
   if (s.startsWith("#")) {
     let h = s.slice(1);
     if (h.length === 3 || h.length === 4) h = h.split("").map((x) => x + x).join("");

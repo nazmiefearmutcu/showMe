@@ -8,6 +8,7 @@
  * the paint callback is simply not called.
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { resolveCssColor } from "./theme";
 
 export interface CanvasSize {
   width: number;
@@ -56,7 +57,7 @@ export function useCanvas(paint: PaintFn, deps: readonly unknown[]): UseCanvasRe
     if (canvas.height !== h) canvas.height = h;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
-    paintRef.current(ctx, { width, height });
+    paintRef.current(withCssColors(ctx), { width, height });
   }, []);
 
   const repaint = useCallback(() => {
@@ -97,6 +98,40 @@ export function useCanvas(paint: PaintFn, deps: readonly unknown[]): UseCanvasRe
   );
 
   return { hostRef, canvasRef, size, repaint };
+}
+
+const wrapped = new WeakMap<CanvasRenderingContext2D, CanvasRenderingContext2D>();
+
+/**
+ * The paint context resolves `var(--token)` colours on fillStyle / strokeStyle
+ * / shadowColor writes, so panes can pass theme tokens exactly as they do in
+ * CSS. Methods are bound once per context (no per-call allocation).
+ */
+export function withCssColors(ctx: CanvasRenderingContext2D): CanvasRenderingContext2D {
+  const hit = wrapped.get(ctx);
+  if (hit) return hit;
+  const bound = new Map<PropertyKey, unknown>();
+  const proxy = new Proxy(ctx, {
+    get(target, prop) {
+      const v = Reflect.get(target, prop, target) as unknown;
+      if (typeof v !== "function") return v;
+      let fn = bound.get(prop);
+      if (!fn) {
+        fn = (v as (...a: unknown[]) => unknown).bind(target);
+        bound.set(prop, fn);
+      }
+      return fn;
+    },
+    set(target, prop, value) {
+      const next =
+        (prop === "fillStyle" || prop === "strokeStyle" || prop === "shadowColor") && typeof value === "string"
+          ? resolveCssColor(value)
+          : value;
+      return Reflect.set(target, prop, next, target);
+    },
+  });
+  wrapped.set(ctx, proxy);
+  return proxy;
 }
 
 /** Pointer position relative to an element's box. */
