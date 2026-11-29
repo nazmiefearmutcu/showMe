@@ -619,7 +619,11 @@ export function PERFPane() {
                 // until the user sorts a header (asc → desc → none).
                 defaultSortKey="total_pnl"
                 defaultSortDir="none"
-                onRowClick={(e) => loadBot(e.bot_id)}
+                onRowClick={(e) => {
+                  // Opening a bot always shows its detail, even while compare is up.
+                  setRightView("detail");
+                  void loadBot(e.bot_id);
+                }}
               />
             </div>
           )}

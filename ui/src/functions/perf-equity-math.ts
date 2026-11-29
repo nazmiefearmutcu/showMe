@@ -193,6 +193,23 @@ export function rebaseCompare(inputs: readonly CompareInput[]): CompareResult {
   return { series, excluded, window: { from: commonStart, to: windowTo } };
 }
 
+/**
+ * Legend name per bot: the symbol, with a short bot id appended when two
+ * selected bots share a symbol, so no two legend entries read the same.
+ */
+export function compareDisplayNames(
+  bots: readonly { bot_id: string; symbol: string }[],
+): Map<string, string> {
+  const counts = new Map<string, number>();
+  for (const b of bots) counts.set(b.symbol, (counts.get(b.symbol) ?? 0) + 1);
+  const names = new Map<string, string>();
+  for (const b of bots) {
+    const shared = (counts.get(b.symbol) ?? 0) > 1;
+    names.set(b.bot_id, shared ? `${b.symbol} #${b.bot_id.slice(0, 6)}` : b.symbol);
+  }
+  return names;
+}
+
 /** Human label for a series: "SYMBOL · paper · +4.2% · max DD −3.1%". */
 export function compareSeriesLabel(
   symbol: string,

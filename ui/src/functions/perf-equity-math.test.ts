@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   botModeLabel,
+  compareDisplayNames,
   compareSeriesLabel,
   detailToPoints,
   drawdownPct,
@@ -341,5 +342,18 @@ describe("compareSeriesLabel", () => {
     expect(compareSeriesLabel("ETH", "live", null, null, fmt)).toBe(
       "ETH · live · — · max DD —",
     );
+  });
+});
+
+describe("compareDisplayNames", () => {
+  it("keeps the symbol unless two selected bots share it, then appends the bot id", () => {
+    const names = compareDisplayNames([
+      { bot_id: "abcdef123", symbol: "BTC" },
+      { bot_id: "zz9", symbol: "BTC" },
+      { bot_id: "q1", symbol: "ETH" },
+    ]);
+    expect(names.get("q1")).toBe("ETH");
+    expect(names.get("abcdef123")).toBe("BTC #abcdef");
+    expect(names.get("zz9")).toBe("BTC #zz9");
   });
 });

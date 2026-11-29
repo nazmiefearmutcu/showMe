@@ -331,3 +331,58 @@ describe("PERF compare selection", () => {
     expect(ninth.disabled).toBe(true);
   });
 });
+
+describe("compare refresh and navigation (review fixes)", () => {
+  it("keeps a loaded detail on screen while a freshness refresh is in flight", async () => {
+    vi.mocked(sidecarFetch)
+      .mockResolvedValueOnce(detail("a", "BTC/USDT", []))
+      .mockReturnValueOnce(new Promise(() => undefined));
+    const { result, rerender } = renderHook(
+      ({ stamp }: { stamp: string }) => useBotDetails(["a"], stamp),
+      { initialProps: { stamp: "t1" } },
+    );
+    await waitFor(() => expect(result.current.a?.status).toBe("ok"));
+    rerender({ stamp: "t2" });
+    expect(result.current.a?.status).toBe("ok");
+    expect(sidecarFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("opening a bot from the leaderboard leaves the compare view for its detail", async () => {
+    const original = usePerformanceStore.getState().loadBot;
+    const rows = [
+      entry({ bot_id: "a", symbol: "SYM0", total_pnl: 2 }),
+      entry({ bot_id: "b", symbol: "SYM1", total_pnl: 1 }),
+    ];
+    usePerformanceStore.setState({
+      leaderboard: rows,
+      selected: detail("a", "SYM0", [{ day: 0, equity: 10000 }]),
+      loadBot: async (id: string) => {
+        usePerformanceStore.setState({
+          selected: detail(id, id === "a" ? "SYM0" : "SYM1", [{ day: 0, equity: 10000 }]),
+        });
+      },
+    } as never);
+    vi.mocked(sidecarFetch).mockImplementation(async (path: string) => {
+      const id = path.split("/")[3];
+      return detail(id, id === "a" ? "SYM0" : "SYM1", [
+        { day: 0, equity: 10000 },
+        { day: 1, equity: 10100 },
+      ]);
+    });
+    try {
+      render(<PERFPane />);
+      fireEvent.click(screen.getByLabelText("Compare SYM0 (paper)"));
+      fireEvent.click(screen.getByLabelText("Compare SYM1 (paper)"));
+      await waitFor(() => expect(screen.getByTestId("perf-compare")).toBeInTheDocument());
+
+      const rowSym0 = screen.getByTestId("perf-row-symbol-a").closest("tr");
+      expect(rowSym0).not.toBeNull();
+      fireEvent.keyDown(rowSym0!, { key: "Enter" });
+
+      await waitFor(() => expect(screen.queryByTestId("perf-compare")).toBeNull());
+      expect(screen.getByRole("heading", { level: 4, name: "SYM0" })).toBeInTheDocument();
+    } finally {
+      usePerformanceStore.setState({ loadBot: original } as never);
+    }
+  });
+});

@@ -21,6 +21,7 @@ import {
   drawdownPct,
   finiteCount,
   maxDrawdownPct,
+  compareDisplayNames,
   rebaseCompare,
   type BotSeriesMode,
 } from "./perf-equity-math";
@@ -46,9 +47,13 @@ export function useBotDetails(
   useEffect(() => {
     const idList = key === "" ? [] : key.split("|");
     const ctl = new AbortController();
-    setState(() => {
+    setState((prev) => {
+      // A detail already on screen stays up while it refreshes: the leaderboard
+      // freshness stamp changes on every poll, and a reset would blank the chart.
       const next: Record<string, BotDetailLoad> = {};
-      for (const id of idList) next[id] = { status: "loading" };
+      for (const id of idList) {
+        next[id] = prev[id]?.status === "ok" ? prev[id] : { status: "loading" };
+      }
       return next;
     });
     for (const id of idList) {
@@ -159,22 +164,29 @@ export function BotCompareChart({
   );
   const failed = bots.filter((b) => loads[b.bot_id]?.status === "error");
   const meta = useMemo(() => new Map(bots.map((b) => [b.bot_id, b])), [bots]);
+  const names = useMemo(() => compareDisplayNames(bots), [bots]);
 
   const result = useMemo(() => {
     const inputs = bots.flatMap((b) => {
       const load = loads[b.bot_id];
       if (load?.status !== "ok" || !load.detail) return [];
-      return [{ id: b.bot_id, label: b.symbol, points: detailToPoints(load.detail) }];
+      return [
+        {
+          id: b.bot_id,
+          label: names.get(b.bot_id) ?? b.symbol,
+          points: detailToPoints(load.detail),
+        },
+      ];
     });
     return rebaseCompare(inputs);
-  }, [bots, loads]);
+  }, [bots, loads, names]);
 
   const series: TsSeries[] = result.series.map((s) => {
     const m = meta.get(s.id);
     return {
       id: s.id,
       label: compareSeriesLabel(
-        m?.symbol ?? s.id,
+        names.get(s.id) ?? m?.symbol ?? s.id,
         m?.mode ?? "simulated",
         s.finalReturnPct,
         s.maxDrawdownPct,
@@ -283,7 +295,7 @@ export function BotCompareChart({
                 const m = meta.get(s.id);
                 return (
                   <tr key={s.id}>
-                    <td>{m?.symbol ?? s.id}</td>
+                    <td>{names.get(s.id) ?? m?.symbol ?? s.id}</td>
                     <td>{m?.mode ?? "simulated"}</td>
                     <td style={{ textAlign: "right" }}>{fmtPct(s.finalReturnPct, true)}</td>
                     <td style={{ textAlign: "right" }}>
