@@ -5,6 +5,7 @@ import { PRESET_LABELS, readState, THEME_CHANGE_EVENT, type ThemeState } from "@
 import { formatTime, timezoneOffsetLabel, useTimezone } from "@/lib/timezone";
 import { describeNyseMarketState, getNyseMarketState } from "@/lib/market-state";
 import { worldClocks } from "@/lib/world-clocks";
+import { useShowWorldClocks } from "@/lib/statusbar-prefs";
 import { useTapeHealth, TAPE_LABEL, formatTickAge } from "@/lib/tape-health";
 import { formatLatencyMs, useDeskHealth } from "@/lib/pane-contract-store";
 
@@ -128,6 +129,8 @@ export function Statusbar() {
   // "UTC hours 13-21 ≈ NYSE" rule that lit MARKET / open on Saturday.
   const nyseState = getNyseMarketState(now);
   const marketDisplay = describeNyseMarketState(nyseState);
+  // Optional segment: the NY / LON / TOK clocks, on by default (Preferences > Appearance).
+  const showWorldClocks = useShowWorldClocks();
 
   return (
     // A11Y-05 P1: drop the footer-wide role="status" so the 1Hz clock no
@@ -170,18 +173,20 @@ export function Statusbar() {
           withDot={marketDisplay.withDot}
         />
       </span>
-      <span
-        className="u-inline-flex u-items-center u-h-full statusbar__world-clocks"
-        data-testid="world-clocks"
-        title="Exchange-city clocks: New York, London, Tokyo (local time)"
-      >
-        {worldClocks(now).map((c) => (
-          <span key={c.label} className="u-inline-flex u-items-center u-h-full">
-            <StatusSection label={c.label} value={c.time} tone="muted" />
-            <StatusDivider />
-          </span>
-        ))}
-      </span>
+      {showWorldClocks ? (
+        <span
+          className="u-inline-flex u-items-center u-h-full statusbar__world-clocks"
+          data-testid="world-clocks"
+          title="Exchange-city clocks: New York, London, Tokyo (local time)"
+        >
+          {worldClocks(now).map((c) => (
+            <span key={c.label} className="u-inline-flex u-items-center u-h-full">
+              <StatusSection label={c.label} value={c.time} tone="muted" />
+              <StatusDivider />
+            </span>
+          ))}
+        </span>
+      ) : null}
       <span className="u-inline-flex u-items-center u-h-full">
         {/* aria-hidden on the clock — sighted users see the time, but a
             screen reader doesn't need it announced once per second. */}

@@ -29,7 +29,23 @@ import {
   writeTimezone,
 } from "@/lib/timezone";
 import { toast } from "@/lib/toast";
+import { useShowWorldClocks, writeShowWorldClocks } from "@/lib/statusbar-prefs";
 import { APPEARANCE_PRESETS, LOCALE_LABELS } from "./_types";
+
+/** Shows or hides the NY / LON / TOK clocks in the Statusbar. Applies at once. */
+function WorldClocksToggle() {
+  const show = useShowWorldClocks();
+  return (
+    <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
+      <input
+        type="checkbox"
+        checked={show}
+        onChange={(e) => writeShowWorldClocks(e.target.checked)}
+      />
+      <span>Show exchange clocks (NY, LON, TOK) in the status bar</span>
+    </label>
+  );
+}
 
 export function AppearanceSection({
   state,
@@ -152,6 +168,13 @@ export function AppearanceSection({
         </CardHeader>
         <CardBody>
           <TimezonePicker />
+        </CardBody>
+      </Card>
+
+      <Card>
+        <CardHeader>Status bar</CardHeader>
+        <CardBody>
+          <WorldClocksToggle />
         </CardBody>
       </Card>
 
