@@ -45,6 +45,7 @@ from typing import Any
 from showme.bots.ohlcv import BotRunnerError, bar_close_time, fetch_ohlcv
 from showme.bots.record import BotRecord, ClosedTrade, SignalEntry
 from showme.bots.store import BotStore, UnknownBot
+from showme.trading_safety.guard import OrderQueued, guarded_submit
 from showme.strategies.sizing import (
     Side,
     SizingKind,
@@ -1017,6 +1018,10 @@ class BotRunner:
                     action = "placed"
             else:
                 action = "placed"
+        except OrderQueued as queued:
+            # Held for human approval: nothing was sent, so no position exists yet.
+            action = "skipped"
+            error = f"queued for approval (id={queued.item.get('id')})"
         except Exception as exc:  # noqa: BLE001
             action = "skipped"
             error = f"submit failed: {str(exc) or type(exc).__name__}"
@@ -1543,13 +1548,19 @@ class BotRunner:
                     equity_override=equity_override, symbol=rec.symbol,
                 )
             qty = await _round_qty_to_precision(broker, rec.symbol, qty)
-            return await broker.submit_order(
+            # Position-reducing: the safety funnel exempts it from size and
+            # loss limits and does not queue it for approval.
+            return await guarded_submit(
+                broker,
+                origin="bot",
+                reduce_only=True,
                 symbol=rec.symbol,
                 side=opposite_side,
                 quantity=qty,
                 order_type=OrderType.MARKET,
                 time_in_force=TimeInForce.IOC,
                 notes=f"bot:{bot_id}:close_fallback",
+                reference_price=float(df.iloc[-1]["close"]),
             )
 
         # Entry: open a new position in the strategy's declared direction.
@@ -1572,7 +1583,9 @@ class BotRunner:
             else:
                 limit_px = last_close * (1.0 + offset_pct / 100.0)
             limit_px = await _round_price_to_precision(broker, rec.symbol, limit_px)
-            return await broker.submit_order(
+            return await guarded_submit(
+                broker,
+                origin="bot",
                 symbol=rec.symbol,
                 side=side,
                 quantity=qty,
@@ -1581,13 +1594,16 @@ class BotRunner:
                 limit_price=limit_px,
                 notes=f"bot:{bot_id}",
             )
-        return await broker.submit_order(
+        return await guarded_submit(
+            broker,
+            origin="bot",
             symbol=rec.symbol,
             side=side,
             quantity=qty,
             order_type=OrderType.MARKET,
             time_in_force=TimeInForce.IOC,
             notes=f"bot:{bot_id}",
+            reference_price=last_close,
         )
 
 

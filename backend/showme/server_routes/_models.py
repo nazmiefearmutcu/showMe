@@ -73,6 +73,10 @@ class OrderRequest(BaseModel):
     # bots-route field name keep working (see bots.py:349/426).
     confirmation_token: str | None = Field(default=None, max_length=64)
     confirm_account_label: str | None = Field(default=None, max_length=64)
+    # Who raised the order. Omitted or "manual" = a human ticket (never
+    # queued). "bot" / "agent" / "workflow" are held for approval when the
+    # risk settings queue automated orders. Validated in the route.
+    origin: str | None = Field(default=None, max_length=16)
 
     def resolved_confirmation(self) -> str:
         """Return whichever confirmation field the caller supplied

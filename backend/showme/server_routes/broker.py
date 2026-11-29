@@ -7,11 +7,27 @@ import math
 from typing import Any
 
 from fastapi import APIRouter, FastAPI, HTTPException
+from fastapi.responses import JSONResponse
+
+from showme.trading_safety.gate import RiskRejected
+from showme.trading_safety.guard import OrderQueued, guarded_submit, normalize_origin
+from showme.trading_safety.store import SafetyStoreCorrupt
+from showme.trading_safety.limits import load_limits
 
 from . import AppDeps
+from . import broker_safety
 from ._models import OrderRequest
 
 LOG = logging.getLogger("showme.server.broker")
+
+
+def _limits_need_price() -> bool:
+    """True when a notional limit needs a reference price for market orders.
+    Unreadable settings count as needing one, so the gate fails closed."""
+    try:
+        return load_limits().needs_reference_price()
+    except SafetyStoreCorrupt:
+        return True
 
 
 def _expected_confirmation_token(broker_name: str | None) -> str:
@@ -239,6 +255,10 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         # caller supplied none (no ``last:`` hint, no limit_price), fetch
         # a live quote and append the hint ourselves so the honest-reject
         # change in the paper broker does not break the default UI flow.
+        try:
+            origin = normalize_origin(payload.origin)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         notes = payload.notes or ""
         is_market = str(payload.order_type).strip().lower() == "market"
         is_paper = (
@@ -249,15 +269,17 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         from showme.brokers.paper_book import PaperPortfolioBroker
 
         is_portfolio = isinstance(broker, PaperPortfolioBroker)
-        hint_price: float | None = None
-        # PAPER portfolios take the live reference as an explicit argument, so
-        # a "last:" typed into free-text notes can never become the fill price.
-        if is_paper and is_market and payload.limit_price is None and (
-            is_portfolio or "last:" not in notes
-        ):
-            hint_price = await _paper_market_hint(payload.symbol)
-            if hint_price is not None and not is_portfolio:
-                notes = f"{notes} last:{hint_price}".strip()
+        market_without_limit = is_market and payload.limit_price is None
+        reference: float | None = payload.limit_price
+        if market_without_limit:
+            # A market order needs a price for paper fills and for the notional
+            # limits; fetch a live quote only when something uses it.
+            if is_paper or origin != "manual" or _limits_need_price():
+                reference = await _paper_market_hint(payload.symbol)
+            # PAPER portfolios take the live reference as an explicit argument, so
+            # a "last:" typed into free-text notes can never become the fill price.
+            if is_paper and not is_portfolio and "last:" not in notes and reference is not None:
+                notes = f"{notes} last:{reference}".strip()
         leverage = payload.leverage if payload.leverage is not None else 1.0
         margin_mode = (payload.margin_mode or "cross").strip().lower()
         margin_requested = leverage != 1.0 or margin_mode != "cross" or payload.reduce_only
@@ -266,18 +288,27 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                 status_code=400,
                 detail="leverage, margin_mode and reduce_only are only supported on PAPER portfolios",
             )
-        margin_kwargs: dict[str, Any] = (
+        if margin_requested and origin != "manual":
+            # The approval queue stores plain orders; a queued margin order would
+            # later fill without its leverage terms, so refuse it up front.
+            raise HTTPException(
+                status_code=400,
+                detail="leverage, margin_mode and reduce_only orders can only be placed manually",
+            )
+        broker_kwargs: dict[str, Any] = (
             {
                 "leverage": leverage,
                 "margin_mode": margin_mode,
                 "reduce_only": bool(payload.reduce_only),
-                "reference_price": hint_price,
+                "reference_price": reference if market_without_limit else None,
             }
             if is_portfolio
             else {}
         )
         try:
-            order = await broker.submit_order(
+            order = await guarded_submit(
+                broker,
+                origin=origin,
                 symbol=payload.symbol.upper(),
                 side=payload.side,
                 quantity=payload.quantity,
@@ -286,8 +317,17 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                 limit_price=payload.limit_price,
                 stop_price=payload.stop_price,
                 notes=notes,
-                **margin_kwargs,
+                reference_price=reference,
+                reduce_only=bool(payload.reduce_only) and is_portfolio,
+                broker_kwargs=broker_kwargs,
             )
+        except OrderQueued as queued:
+            return JSONResponse(
+                status_code=202,
+                content={"broker": broker.name, "queued": queued.item},
+            )
+        except RiskRejected as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         except BrokerError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:  # noqa: BLE001
@@ -308,3 +348,4 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         return {"broker": broker.name, "ok": bool(ok)}
 
     app.include_router(router)
+    broker_safety.register(app, deps)

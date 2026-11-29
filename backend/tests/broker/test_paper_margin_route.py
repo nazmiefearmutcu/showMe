@@ -150,3 +150,34 @@ def test_portfolio_market_order_never_uses_offline_template_quote(client, monkey
     _use_broker(monkeypatch, fake)
     client.post("/api/broker/orders", json=_body(PORTFOLIO_NAME))
     assert fake.calls[-1]["reference_price"] is None
+
+
+def test_margin_order_from_an_automated_origin_is_refused_not_queued_without_terms(client, monkeypatch):
+    # Wave-2 merge guard: the approval queue stores plain orders, so a bot or
+    # agent margin order would later fill at 1x. It is refused up front.
+    fake = _FakePortfolioBroker()
+    _use_broker(monkeypatch, fake)
+    r = client.post("/api/broker/orders", json=_body(PORTFOLIO_NAME, leverage=3, origin="agent"))
+    assert r.status_code == 400, r.text
+    assert "only be placed manually" in r.json()["detail"]
+    assert fake.calls == []
+
+
+def test_portfolio_order_passes_through_the_trading_safety_guard(client, monkeypatch):
+    # The merged route sends PAPER portfolio margin terms through guarded_submit.
+    import showme.server_routes.broker as routes
+
+    seen: dict = {}
+    real = routes.guarded_submit
+
+    async def spy(broker, **kwargs):
+        seen.update(kwargs)
+        return await real(broker, **kwargs)
+
+    monkeypatch.setattr(routes, "guarded_submit", spy)
+    fake = _FakePortfolioBroker()
+    _use_broker(monkeypatch, fake)
+    r = client.post("/api/broker/orders", json=_body(PORTFOLIO_NAME, leverage=2))
+    assert r.status_code == 200, r.text
+    assert seen["broker_kwargs"]["leverage"] == 2.0
+    assert fake.calls[-1]["leverage"] == 2.0
