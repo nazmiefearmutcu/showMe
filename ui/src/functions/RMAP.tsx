@@ -246,14 +246,16 @@ export function RMAPPane({ code, symbol }: FunctionPaneProps) {
   const typeColors = useMemo<Record<string, string>>(() => {
     const pick = (i: number): string =>
       theme.series[i % theme.series.length] ?? theme.accent;
+    /* well-separated hues per type (blue / teal / magenta / green / violet /
+       orange); the centre company keeps the theme accent */
     return {
       company: theme.accent,
       holder: pick(0),
-      officer: pick(1),
-      peer: pick(2),
-      supplier: pick(3),
-      customer: pick(4),
-      event: pick(5),
+      officer: pick(2),
+      peer: pick(3),
+      supplier: pick(4),
+      customer: pick(6),
+      event: pick(1),
     };
   }, [theme]);
 

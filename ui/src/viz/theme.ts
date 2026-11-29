@@ -22,8 +22,8 @@ export interface VizTheme extends ChartPalette {
 
 /* Categorical palettes tuned for contrast against the background and for
    colour-vision deficiency (blue / orange / teal / magenta lead). */
-const SERIES_DARK = ["#5aa9ff", "#ffa94d", "#3dd6c6", "#e879f9", "#a3e635", "#f87171", "#c4b5fd", "#facc15", "#94a3b8", "#fb7185"];
-const SERIES_LIGHT = ["#1f6fd1", "#d9730d", "#0f8f84", "#b42fc0", "#4d7c0f", "#c2410c", "#6d28d9", "#a16207", "#475569", "#be123c"];
+const SERIES_DARK = ["#5aa9ff", "#ffa94d", "#3dd6c6", "#e879f9", "#a3e635", "#f87171", "#c4b5fd", "#facc15", "#94a3b8", "#67e8f9"];
+const SERIES_LIGHT = ["#1f6fd1", "#d9730d", "#0f8f84", "#b42fc0", "#4d7c0f", "#be123c", "#6d28d9", "#a16207", "#475569", "#0e7490"];
 
 const cssVarCache = new Map<string, string>();
 const UNKNOWN_TOKEN_COLOR = "#8a8f98";
