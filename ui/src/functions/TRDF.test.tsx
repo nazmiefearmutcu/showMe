@@ -13,6 +13,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import {
   TRDFPane,
   buildChordModel,
+  fetchedAtLabel,
   ratioPct,
   usdMillions,
   type TrdfPartner,
@@ -229,6 +230,28 @@ describe("TRDF pane states", () => {
     render(<TRDFPane code="TRDF" />);
     expect(screen.getAllByText(/UN Comtrade public preview/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/data year 2023/).length).toBeGreaterThan(0);
+  });
+
+  it("shows the fetch time from the backend in the footer", () => {
+    setPayload(okPayload({ fetched_at: "2026-11-29T05:12:40+00:00" }));
+    render(<TRDFPane code="TRDF" />);
+    expect(screen.getAllByText("2026-11-29 05:12 UTC").length).toBeGreaterThan(0);
+  });
+
+  it("labels the commodity totals as chapter totals, not world totals", () => {
+    setPayload(okPayload({ commodity: "27", commodity_name: "Mineral fuels" }));
+    render(<TRDFPane code="TRDF" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Partners" }));
+    expect(screen.getByText(/HS 27 exports/)).toBeTruthy();
+    expect(screen.queryByText(/World exports/)).toBeNull();
+  });
+});
+
+describe("fetchedAtLabel", () => {
+  it("formats a valid ISO stamp in UTC and returns null for gaps", () => {
+    expect(fetchedAtLabel("2026-11-29T05:12:40+00:00")).toBe("2026-11-29 05:12 UTC");
+    expect(fetchedAtLabel(null)).toBeNull();
+    expect(fetchedAtLabel("not a date")).toBeNull();
   });
 });
 

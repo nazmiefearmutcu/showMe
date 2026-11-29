@@ -27,6 +27,7 @@ DEFAULT_REPORTER = "USA"
 MIN_YEAR = 1988
 WORLD_CODE = 0
 FLOW_CODES = {"exports": "X", "imports": "M", "both": "X,M"}
+FETCH_FLOW_CODES = "X,M"
 FLOW_RANK_KEY = {"exports": "exports_usd", "imports": "imports_usd", "both": "total_usd"}
 
 _METHODOLOGY = (
@@ -276,7 +277,9 @@ class TRDFFunction(BaseFunction):
         if areas is None:
             warnings.append(f"Partner names unavailable ({areas_error}); partners show codes.")
 
-        flow_code = FLOW_CODES[flow]
+        # Always fetch both flows: the flow choice only ranks partners and picks the
+        # chord side. Requesting a single flow would leave total, balance and YoY empty.
+        flow_code = FETCH_FLOW_CODES
         current, error, current_cached = await comtrade.preview_rows(reporter["code"], year, flow_code, commodity)
         if error is not None:
             return self._result(

@@ -150,6 +150,21 @@ def test_exports_flow_ranks_by_exports_and_shares_against_world_exports(monkeypa
     assert data["flow"] == "exports"
 
 
+def test_single_flow_keeps_total_balance_and_yoy_and_fetches_both_flows(monkeypatch):
+    fake = _fake(monkeypatch, FakeComtrade())
+    data = _run(reporter="USA", year=2023, flow="exports").data
+    china = _partner(data, 156)
+    assert china["total_usd"] == 90.0
+    assert china["balance_usd"] == -30.0
+    assert china["yoy"] == pytest.approx(90.0 / 75.0 - 1)
+    preview_flows = {
+        params["flowCode"]
+        for url, params in fake.calls
+        if url == comtrade.PREVIEW_URL and params["cmdCode"] == "TOTAL"
+    }
+    assert preview_flows == {"X,M"}
+
+
 def test_top_n_limits_rows_but_keeps_the_full_count(monkeypatch):
     _fake(monkeypatch, FakeComtrade())
     data = _run(reporter="USA", year=2023, top_n=1).data

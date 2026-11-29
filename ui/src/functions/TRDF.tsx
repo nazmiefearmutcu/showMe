@@ -122,6 +122,14 @@ export function usdMillions(value: number | null | undefined): string {
   });
 }
 
+/** Backend fetch time as a UTC stamp, or null when missing or unparsable. */
+export function fetchedAtLabel(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const time = Date.parse(iso);
+  if (Number.isNaN(time)) return null;
+  return `${new Date(time).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+
 /** Ratio (0.1 = 10%) as a signed percentage, or an em dash for a gap. */
 export function ratioPct(value: number | null | undefined): string {
   if (value == null || !Number.isFinite(value)) return DASH;
@@ -240,6 +248,9 @@ export function TRDFPane({ code }: FunctionPaneProps) {
       ? "all commodities"
       : `HS ${payload.commodity}${payload.commodity_name ? ` ${payload.commodity_name}` : ""}`;
   const asOfLabel = payload.as_of ? `data year ${payload.as_of}` : "no data year";
+  const fetchedLabel = fetchedAtLabel(payload.fetched_at);
+  const scopeLabel =
+    payload.commodity && payload.commodity !== "TOTAL" ? `HS ${payload.commodity}` : "World";
   const sourceLabel = payload.source ?? "UN Comtrade public preview (keyless)";
   const reporterName = payload.reporter?.name ?? payload.reporter?.iso3 ?? reporter;
   const fileBase = fileSlug(
@@ -378,7 +389,9 @@ export function TRDFPane({ code }: FunctionPaneProps) {
     downloadCsv(fileBase, csvHeader, rows, {
       source: sourceLabel,
       asOf: payload.as_of ?? null,
-      note: "US dollars as reported; empty cells are gaps, not zeros.",
+      note: `US dollars as reported; empty cells are gaps, not zeros.${
+        fetchedLabel ? ` Fetched ${fetchedLabel}.` : ""
+      }`,
     });
   }
 
@@ -464,9 +477,9 @@ export function TRDFPane({ code }: FunctionPaneProps) {
     ),
     partners: (
       <div className="u-grid-gap-14" data-testid="trdf-partners">
-        <div style={summaryStyle} aria-label="Reporter World totals">
-          <span>World exports {usdMillions(totals?.exports_usd)} $M</span>
-          <span>World imports {usdMillions(totals?.imports_usd)} $M</span>
+        <div style={summaryStyle} role="group" aria-label="Reporter totals for the selection">
+          <span>{scopeLabel} exports {usdMillions(totals?.exports_usd)} $M</span>
+          <span>{scopeLabel} imports {usdMillions(totals?.imports_usd)} $M</span>
           <span>Balance {usdMillions(totals?.balance_usd)} $M</span>
           <span>
             Showing top {partners.length} of {payload.partner_count ?? partners.length}{" "}
@@ -679,6 +692,9 @@ export function TRDFPane({ code }: FunctionPaneProps) {
           <StatusSection label="source" value={sourceLabel} tone="accent" />
           <StatusSection label="data" value={asOfLabel} tone="accent" />
           <StatusSection label="flow" value={payload.flow ?? flow} tone="accent" />
+          {fetchedLabel ? (
+            <StatusSection label="fetched" value={fetchedLabel} tone="accent" />
+          ) : null}
         </PaneFooter>
       </Pane>
     </div>
