@@ -137,6 +137,40 @@ def test_display_summary_passes_with_publisher_and_url() -> None:
     assert row["summary_source"] == "lead"
 
 
+@pytest.mark.parametrize("source", ["lead", "corroborating"])
+def test_borrowed_summary_is_never_shown_unattributed(source: str) -> None:
+    raw = _real_rows()[0]
+    raw.update(
+        substance="summary",
+        summary="Another outlet's body text",
+        excerpt="Another outlet's excerpt",
+        summary_source=source,
+    )
+    row = news_row(raw)
+    assert row["summary_source"] == source
+    assert row["summary"] is None and row["excerpt"] is None
+    assert row["display_summary"] is None
+    assert row["display_summary_publisher"] is None and row["display_summary_url"] is None
+
+
+@pytest.mark.parametrize("source", ["feed", "meta"])
+def test_own_feed_or_meta_summary_is_kept(source: str) -> None:
+    raw = _real_rows()[0]
+    raw.update(substance="summary", summary="Own body text", summary_source=source)
+    row = news_row(raw)
+    assert row["summary"] == "Own body text"
+
+
+def test_instant_event_hides_borrowed_summary() -> None:
+    rows = _real_rows()
+    rows[0].update(substance="summary", summary="Borrowed body", summary_source="corroborating")
+    client = FakeAw({"/news": rows})
+    out = _run(instant_events(limit=10, client=client))
+    first = {event["id"]: event for event in out["events"]}[rows[0]["id"]]
+    assert first["summary"] is None
+    assert first["summary_source"] == "corroborating"
+
+
 def test_relevance_keeps_documented_keys_and_provenance_passes_through() -> None:
     raw = _real_rows()[1]
     raw.update(

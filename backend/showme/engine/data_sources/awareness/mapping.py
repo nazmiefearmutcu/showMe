@@ -13,6 +13,8 @@ from typing import Any
 
 
 RELEVANCE_KEYS = ("class", "market", "promo", "offtopic", "probs", "model")
+# summary_source values whose body text belongs to another story item or outlet, not to this row.
+BORROWED_SUMMARY_SOURCES = frozenset({"lead", "corroborating"})
 
 
 def _text_or_none(value: Any) -> str | None:
@@ -52,8 +54,13 @@ def news_row(item: dict[str, Any]) -> dict[str, Any]:
         if isinstance(e, dict)
     ]
     substance = _text_or_none(item.get("substance"))
+    summary_source = _text_or_none(item.get("summary_source"))
     # A headline-only row is a headline: any body text on it is not shown as a summary or excerpt.
+    # A summary borrowed from another story item or outlet (lead, corroborating) is not this row's
+    # text, and without its own attribution it must not be shown as if it were.
     headline_only = substance == "headline"
+    borrowed = summary_source in BORROWED_SUMMARY_SOURCES
+    blank_body = headline_only or borrowed
     display_summary, display_publisher, display_url = _display_summary(item, substance)
     return {
         "id": item.get("id"),
@@ -68,10 +75,10 @@ def news_row(item: dict[str, Any]) -> dict[str, Any]:
         "author": item.get("author"),
         "published_at": item.get("published_at"),
         "first_seen_at": item.get("first_seen_at"),
-        "summary": None if headline_only else item.get("summary"),
-        "excerpt": None if headline_only else item.get("excerpt"),
+        "summary": None if blank_body else item.get("summary"),
+        "excerpt": None if blank_body else item.get("excerpt"),
         "substance": substance,
-        "summary_source": _text_or_none(item.get("summary_source")),
+        "summary_source": summary_source,
         "display_summary": display_summary,
         "display_summary_publisher": display_publisher,
         "display_summary_url": display_url,
