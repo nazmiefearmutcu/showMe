@@ -13,6 +13,7 @@ and malformed levels or points are dropped rather than repaired.
 from __future__ import annotations
 
 import json
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -369,16 +370,39 @@ async def fetch_event(client: httpx.AsyncClient, event_id: str) -> dict[str, Any
     return payload if isinstance(payload, dict) else {}
 
 
+COMMENT_TTL_SECONDS = 60.0
+_COMMENT_CACHE_MAX = 256
+_comment_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+
+
+def clear_comment_cache() -> None:
+    _comment_cache.clear()
+
+
 async def fetch_comments(client: httpx.AsyncClient, event_id: str, limit: int = 20) -> list[dict[str, Any]]:
-    return parse_comments(await fetch_json(client, f"{GAMMA_BASE}/comments", {
+    """Event comments, plain text. One upstream request per event per COMMENT_TTL_SECONDS.
+
+    Repeated panel renders inside the window are served from memory, so the
+    public Gamma endpoint is not hit on every render (rate limit by design).
+    """
+    key = f"{event_id}:{limit}"
+    now = time.monotonic()
+    hit = _comment_cache.get(key)
+    if hit is not None and now - hit[0] < COMMENT_TTL_SECONDS:
+        return [dict(row) for row in hit[1]]
+    rows = parse_comments(await fetch_json(client, f"{GAMMA_BASE}/comments", {
         "parent_entity_type": "Event", "parent_entity_id": event_id,
         "limit": limit, "order": "createdAt", "ascending": "false",
     }))
+    if len(_comment_cache) >= _COMMENT_CACHE_MAX:
+        _comment_cache.pop(next(iter(_comment_cache)))
+    _comment_cache[key] = (now, rows)
+    return [dict(row) for row in rows]
 
 
 __all__ = [
     "CLOB_BASE", "DATA_BASE", "GAMMA_BASE", "HISTORY_INTERVALS", "LEADERBOARD_PERIODS",
-    "LEADERBOARD_SORTS", "concentration", "fetch_book", "fetch_comments", "fetch_event",
+    "LEADERBOARD_SORTS", "concentration", "clear_comment_cache", "fetch_book", "fetch_comments", "fetch_event",
     "fetch_holders", "fetch_history", "fetch_leaderboard", "fetch_market", "fetch_trades",
     "iso_from_epoch", "outcome_labels", "parse_book", "parse_comments", "parse_history",
     "parse_holders", "parse_leaderboard", "parse_related", "parse_trades", "token_ids",

@@ -25,7 +25,7 @@ from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.data_sources.crypto import onchain_wallet as ow
 
 SECTIONS = ("holdings", "activity")
-ACTIVITY_TYPES = ("SWAP", "SEND", "RECEIVE", "OTHER")
+ACTIVITY_TYPES = ("SWAP", "SEND", "RECEIVE", "OTHER", "UNCLASSIFIED")
 
 
 @FunctionRegistry.register
@@ -151,7 +151,7 @@ _ACTIVITY_METHOD = (
     "Each transaction is classified from its own balance legs for the address: outgoing and incoming legs in "
     "different assets are SWAP, outgoing only is SEND, incoming only is RECEIVE, anything else is OTHER. EVM uses "
     "Blockscout transactions and token transfers. Solana classifies only the newest transactions sampled over "
-    "public RPC; the rest are listed as OTHER with classified=false. Swap prices are not inferred."
+    "public RPC; the rest are listed as UNCLASSIFIED with classified=false (not OTHER). Swap prices are not inferred."
 )
 
 

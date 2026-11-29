@@ -119,6 +119,7 @@ interface SwapQuote {
   min_received?: number | null;
   implied_rate?: number | null;
   price_impact_pct?: number | null;
+  price_impact_mid_pct?: number | null;
   route?: RouteLeg[];
   time_taken?: number | null;
 }
@@ -173,6 +174,8 @@ export function SWQPane({ code }: FunctionPaneProps) {
     [data?.data],
   );
   const quote = payload.quote ?? null;
+  // Mid-based impact when both USD prices exist; otherwise the aggregator's reported figure.
+  const impact = quote?.price_impact_mid_pct ?? quote?.price_impact_pct ?? null;
   const route = useMemo<RouteLeg[]>(() => quote?.route ?? [], [quote]);
 
   const submit = (e: FormEvent) => {
@@ -331,16 +334,14 @@ export function SWQPane({ code }: FunctionPaneProps) {
                 <StatCard
                   label="Price impact"
                   value={
-                    quote.price_impact_pct == null
-                      ? "—"
-                      : `${quote.price_impact_pct.toFixed(3)}%`
+                    impact == null ? "—" : `${impact.toFixed(3)}%`
                   }
-                  caption="as reported by the aggregator"
-                  tone={
-                    quote.price_impact_pct != null && quote.price_impact_pct > 1
-                      ? "negative"
-                      : "neutral"
+                  caption={
+                    quote.price_impact_mid_pct != null
+                      ? "vs mid (USD prices)"
+                      : "as reported by the aggregator"
                   }
+                  tone={impact != null && impact > 1 ? "negative" : "neutral"}
                 />
               </section>
               {slices.length > 0 ? (

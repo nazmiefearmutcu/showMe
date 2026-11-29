@@ -5,7 +5,8 @@
  * Holdings show each token with balance, USD price, USD value and share of the
  * priced total, plus a donut of the priced allocation (OTHER bucket for the
  * tail). Activity lists transactions classified as SWAP, SEND, RECEIVE or OTHER
- * from their own legs, filterable by type, each with an explorer link.
+ * from their own legs, plus UNCLASSIFIED rows that could not be parsed. Filters
+ * are by type and each row links to its explorer.
  *
  * Honesty: a holding with no independent price is "unpriced" and is excluded
  * from the share and the donut; it is never shown as zero. A transaction that
@@ -104,6 +105,7 @@ const TYPE_OPTIONS = [
   { id: "SEND", label: "Send" },
   { id: "RECEIVE", label: "Receive" },
   { id: "OTHER", label: "Other" },
+  { id: "UNCLASSIFIED", label: "Unclassified" },
 ] as const;
 type TypeId = (typeof TYPE_OPTIONS)[number]["id"];
 const TYPE_IDS = TYPE_OPTIONS.map((o) => o.id);
@@ -392,7 +394,7 @@ function ActivityView({
 }) {
   const all = useMemo(() => (payload.rows ?? []) as WalletActivity[], [payload.rows]);
   const rows = useMemo(
-    () => (typeFilter === "ALL" ? all : all.filter((r) => r.type === typeFilter)),
+    () => (typeFilter === "ALL" ? all : all.filter((r) => rowMatchesType(r, typeFilter))),
     [all, typeFilter],
   );
   const cols = useMemo<DataGridColumn<WalletActivity>[]>(
@@ -477,13 +479,21 @@ function ActivityView({
       )}
       {(payload.unclassified_count ?? 0) > 0 ? (
         <p style={methodStyle}>
-          {payload.unclassified_count} transactions are listed without classification
-          (outside the sampled window), so they count as OTHER.
+          {payload.unclassified_count} transactions are listed as unclassified (outside the sampled window).
+          They are not counted as OTHER.
         </p>
       ) : null}
       {payload.methodology ? <p style={methodStyle}>{payload.methodology}</p> : null}
     </div>
   );
+}
+
+/** Unclassified rows match only the Unclassified filter, never Other. */
+export function rowMatchesType(row: WalletActivity, filter: TypeId): boolean {
+  if (filter === "ALL") return true;
+  if (filter === "UNCLASSIFIED") return row.classified === false || row.type === "UNCLASSIFIED";
+  if (row.classified === false) return false;
+  return row.type === filter;
 }
 
 function legText(legs: WalletLeg[]): string {

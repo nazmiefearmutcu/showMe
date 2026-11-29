@@ -89,6 +89,7 @@ def swq() -> FunctionManifest:
             "quote.out_amount": FieldDef(description="Estimated output in whole output tokens.", source="jupiter_lite_api"),
             "quote.min_received": FieldDef(description="Output after slippage.", source="jupiter_lite_api"),
             "quote.price_impact_pct": FieldDef(unit="%", description="Aggregator-reported price impact.", source="jupiter_lite_api"),
+            "quote.price_impact_mid_pct": FieldDef(unit="%", description="Price impact versus the mid rate from USD prices (null when a price is missing).", source="coingecko"),
         },
         provenance=ProvenanceSpec(require_source_list=True, require_as_of=True, require_latency_ms=True),
         alerting=None,

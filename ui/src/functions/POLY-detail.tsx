@@ -151,6 +151,41 @@ export interface PolydComment {
 }
 
 /**
+ * NI takes a topic preset, not free text. These keyword rules pick the closest
+ * preset from a market question. The question text itself is never sent.
+ */
+export const NI_TOPIC_RULES: ReadonlyArray<readonly [string, RegExp]> = [
+  ["CRYPTO", /\b(bitcoin|btc|ethereum|eth|solana|crypto|stablecoin|defi|token)\b/],
+  ["WAR", /\b(war|ceasefire|invasion|missile|ukraine|russia|gaza|israel|iran|taiwan|conflict|nato)\b/],
+  ["FED", /\b(fed|fomc|rates?|cuts?|hikes?|inflation|cpi|recession|powell)\b/],
+  ["OIL", /\b(oil|opec|crude|brent|wti)\b/],
+  ["CHIPS", /\b(chips?|nvidia|semiconductors?|tsmc)\b/],
+  ["TECH", /\b(tech|apple|google|microsoft|openai|meta|tesla)\b/],
+  ["EARN", /\b(earnings|revenue|eps)\b/],
+  ["IPO", /\b(ipo|listing)\b/],
+  ["M&A", /\b(merger|acquisition|acquire|buyout|takeover)\b/],
+  ["BANKS", /\b(banks?|banking)\b/],
+];
+
+/** Closest NI preset for a market question; MACRO when no keyword matches. */
+export function newsTopicForMarket(question: string | null | undefined): { topic: string; matched: boolean } {
+  const text = String(question ?? "").toLowerCase();
+  for (const [topic, re] of NI_TOPIC_RULES) {
+    if (re.test(text)) return { topic, matched: true };
+  }
+  return { topic: "MACRO", matched: false };
+}
+
+/** Stores the NI topic the News Index reads on mount (same key as its control). */
+export function rememberNewsTopic(topic: string): void {
+  try {
+    if (typeof localStorage !== "undefined") localStorage.setItem("aw.ni.topic", topic);
+  } catch {
+    // Private window or blocked storage: NI opens on its own default preset.
+  }
+}
+
+/**
  * Subject terms for a news search, from a market question. Stop words, numbers
  * and punctuation are dropped; the first three content words are kept as a
  * lowercase, hyphen-joined token so it is safe in a route segment.
@@ -329,7 +364,7 @@ export function POLYMarketDetail({ slug, question, onClose }: POLYMarketDetailPr
   const head = overview.data?.data;
   const outcomes = head?.outcomes ?? [];
   const title = question ?? head?.market?.question ?? slug;
-  const subject = newsSubject(title);
+  const news = newsTopicForMarket(title);
 
   return (
     <section
@@ -345,14 +380,17 @@ export function POLYMarketDetail({ slug, question, onClose }: POLYMarketDetailPr
         <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
           <button
             type="button"
-            onClick={() => openFunctionTarget("NI")}
-            disabled={!subject}
+            onClick={() => {
+              rememberNewsTopic(news.topic);
+              openFunctionTarget("NI");
+            }}
+            disabled={!title}
             style={closeStyle}
             aria-label="Open the News Index"
             title={
-              subject
-                ? "Open the News Index (topic presets; this market's terms are not sent yet)"
-                : "Open the News Index"
+              news.matched
+                ? `Open the News Index at the ${news.topic} preset, matched from this question (the question text is not sent)`
+                : "Open the News Index at the MACRO preset (no keyword match; the question text is not sent)"
             }
           >
             News
