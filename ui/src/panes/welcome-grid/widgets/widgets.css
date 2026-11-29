@@ -84,6 +84,32 @@
   cursor: progress;
 }
 
+/* Collapsed editor for long lists (the 50-name breadth basket). */
+.wgt__details > summary {
+  cursor: pointer;
+  color: var(--text-mute);
+  margin-bottom: 6px;
+}
+.wgt__details[open] > .wgt__btn {
+  margin-top: 6px;
+}
+
+/* Exchange session states on the market pulse Hours board. */
+.wgt__state {
+  font-variant-numeric: tabular-nums;
+}
+.wgt__state--open {
+  color: var(--positive);
+}
+.wgt__state--closed {
+  color: var(--text-mute);
+}
+.wgt__state--not-calendared,
+.wgt__state--loading,
+.wgt__state--unavailable {
+  color: var(--warn);
+}
+
 .wgt__btn:focus-visible,
 .wgt__input:focus-visible,
 .wgt__chip-x:focus-visible,

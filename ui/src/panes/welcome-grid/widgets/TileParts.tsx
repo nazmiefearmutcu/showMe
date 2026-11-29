@@ -58,11 +58,14 @@ export function SymbolEditor({
   symbols,
   onChange,
   testId,
+  maxSymbols = MAX_SYMBOLS,
 }: {
   label: string;
   symbols: readonly string[];
   onChange: (next: string[]) => void;
   testId: string;
+  /** Cap for this list; defaults to the standard MAX_SYMBOLS. */
+  maxSymbols?: number;
 }) {
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -78,8 +81,8 @@ export function SymbolEditor({
       setError(`${sym} is already in the list.`);
       return;
     }
-    if (symbols.length >= MAX_SYMBOLS) {
-      setError(`The list holds at most ${MAX_SYMBOLS} symbols.`);
+    if (symbols.length >= maxSymbols) {
+      setError(`The list holds at most ${maxSymbols} symbols.`);
       return;
     }
     setError(null);

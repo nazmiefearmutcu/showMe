@@ -9,6 +9,8 @@ import type { TsPoint } from "@/viz";
 import type { ChainRow } from "@/functions/OMON-math";
 
 export const MAX_SYMBOLS = 20;
+/** Cap for the market breadth basket (a 50-name universe plus room to edit). */
+export const MAX_BREADTH_SYMBOLS = 60;
 const SYMBOL_RE = /^[A-Z0-9^][A-Z0-9.\-=^/]{0,15}$/;
 
 /** Upper-cases, trims, drops invalid and duplicate entries, caps the list. */
@@ -83,12 +85,19 @@ export function rankMovers(members: readonly MemberChange[], topN = 5): MoversRe
   return { universe: members.length, priced: priced.length, unpriced, gainers, losers };
 }
 
+/** A move beyond this many percent either way counts as a strong move. */
+export const BREADTH_STRONG_MOVE_PCT = 0.3;
+
 export interface Breadth {
   basket: number;
   priced: number;
   advancers: number;
   decliners: number;
   unchanged: number;
+  /** Advancers whose move is above +BREADTH_STRONG_MOVE_PCT. */
+  strongAdvancers: number;
+  /** Decliners whose move is below -BREADTH_STRONG_MOVE_PCT. */
+  strongDecliners: number;
   /** advancers / priced, or null when nothing is priced. */
   advanceShare: number | null;
   /** Mean daily change over the priced members (percent), or null. */
@@ -100,15 +109,23 @@ export function breadth(members: readonly MemberChange[]): Breadth {
   let advancers = 0;
   let decliners = 0;
   let unchanged = 0;
+  let strongAdvancers = 0;
+  let strongDecliners = 0;
   let sum = 0;
   for (const m of members) {
     const c = finiteOrNull(m.changePct);
     if (c == null) continue;
     priced += 1;
     sum += c;
-    if (c > 0) advancers += 1;
-    else if (c < 0) decliners += 1;
-    else unchanged += 1;
+    if (c > 0) {
+      advancers += 1;
+      if (c > BREADTH_STRONG_MOVE_PCT) strongAdvancers += 1;
+    } else if (c < 0) {
+      decliners += 1;
+      if (c < -BREADTH_STRONG_MOVE_PCT) strongDecliners += 1;
+    } else {
+      unchanged += 1;
+    }
   }
   return {
     basket: members.length,
@@ -116,9 +133,80 @@ export function breadth(members: readonly MemberChange[]): Breadth {
     advancers,
     decliners,
     unchanged,
+    strongAdvancers,
+    strongDecliners,
     advanceShare: priced > 0 ? advancers / priced : null,
     meanChangePct: priced > 0 ? sum / priced : null,
   };
+}
+
+/**
+ * True when a quote's source names an offline placeholder template. Templates
+ * carry invented prices and changes, so breadth never counts them. A missing
+ * source is not treated as a placeholder (the price itself is still checked).
+ */
+export function isPlaceholderQuoteSource(source: string | null | undefined): boolean {
+  if (!source) return false;
+  const s = source.toLowerCase();
+  return s.includes("template") || s.includes("placeholder");
+}
+
+/** Session state of one exchange on the Hours board. */
+export type SessionState =
+  | "open"
+  | "closed"
+  | "not-calendared"
+  | "loading"
+  | "unavailable";
+
+export interface SessionRow {
+  mic: string;
+  label: string;
+  state: SessionState;
+  /** The next boundary in UTC (close while open, open while closed), or null. */
+  nextChangeUtc: string | null;
+  nextChangeKind: "closes" | "opens" | null;
+}
+
+interface CalendarExchange {
+  mic: string;
+  is_open_now?: boolean;
+  next_open_utc?: string | null;
+  next_close_utc?: string | null;
+}
+
+/**
+ * Maps the Awareness-backed TRDH exchange rows onto the requested venues.
+ * A venue TRDH did not return (its calendar is not supported) is
+ * "not-calendared", never guessed open or closed. While the payload is absent
+ * the rows are "loading" or "unavailable".
+ */
+export function sessionRows(
+  requested: readonly { mic: string; label: string }[],
+  exchanges: readonly CalendarExchange[] | null,
+  status: "loading" | "ok" | "unavailable",
+): SessionRow[] {
+  return requested.map(({ mic, label }) => {
+    const blank = { mic, label, nextChangeUtc: null, nextChangeKind: null } as const;
+    if (status === "unavailable") return { ...blank, state: "unavailable" };
+    if (status === "loading" || exchanges == null) return { ...blank, state: "loading" };
+    const row = exchanges.find((e) => e.mic === mic);
+    if (!row) return { ...blank, state: "not-calendared" };
+    if (row.is_open_now) {
+      return {
+        ...blank,
+        state: "open",
+        nextChangeUtc: row.next_close_utc ?? null,
+        nextChangeKind: row.next_close_utc ? "closes" : null,
+      };
+    }
+    return {
+      ...blank,
+      state: "closed",
+      nextChangeUtc: row.next_open_utc ?? null,
+      nextChangeKind: row.next_open_utc ? "opens" : null,
+    };
+  });
 }
 
 interface DailyBar {

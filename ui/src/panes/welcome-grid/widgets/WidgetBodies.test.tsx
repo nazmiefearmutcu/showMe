@@ -15,9 +15,9 @@ import { useFunction } from "@/lib/useFunction";
 import { askStream } from "@/lib/ask";
 import { fetchHealth } from "@/lib/sidecar";
 import { renderHomeWidget } from "./WidgetBodies";
-import { widgetStorageKey } from "./widget-storage";
+import { CLOCK_ZONE_DEFAULT, widgetStorageKey } from "./widget-storage";
 import { openFunctionTarget } from "@/lib/palette-actions";
-import { DEFAULT_TICKERS } from "./QuoteTiles";
+import { DEFAULT_TICKERS, PULSE_BREADTH_BASKET } from "./QuoteTiles";
 
 vi.mock("@/lib/palette-actions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/palette-actions")>()),
@@ -168,6 +168,175 @@ describe("widget tiles", () => {
     expect(screen.getByTestId("pulse-decliners")).toHaveTextContent("1");
   });
 
+  it("market pulse breadth reports strong moves and drops offline placeholder quotes", () => {
+    mockQuotes({
+      AAPL: quote("AAPL", 1.2),
+      MSFT: quote("MSFT", -0.5),
+      NVDA: quote("NVDA", 0.1),
+      AMZN: { ...quote("AMZN", 9), source: "showme_quote_template" } as QuoteView,
+    });
+    render(<>{renderHomeWidget("market-pulse")}</>);
+    expect(screen.getByTestId("pulse-coverage")).toHaveTextContent("3 of 50 quoted");
+    expect(screen.getByTestId("pulse-advancers")).toHaveTextContent("2");
+    expect(screen.getByTestId("pulse-strong")).toHaveTextContent("1 up, 1 down");
+  });
+
+  it("market pulse breadth defaults to a fixed 50-name large-cap basket with coverage", () => {
+    expect(PULSE_BREADTH_BASKET).toHaveLength(50);
+    expect(new Set(PULSE_BREADTH_BASKET).size).toBe(50);
+    mockQuotes({ AAPL: quote("AAPL", 2), MSFT: quote("MSFT", -1) });
+    render(<>{renderHomeWidget("market-pulse")}</>);
+    expect(screen.getByTestId("pulse-coverage")).toHaveTextContent("2 of 50 quoted");
+    expect(screen.getByTestId("pulse-share")).toBeInTheDocument();
+    expect(screen.getByTestId("pulse-editor")).toBeInTheDocument();
+  });
+
+  it("market pulse breadth keeps a stored basket longer than the 20-symbol cap", () => {
+    const stored = Array.from({ length: 25 }, (_, i) => `SYM${String(i).padStart(2, "0")}`);
+    window.localStorage.setItem(widgetStorageKey("pulse-basket"), JSON.stringify(stored));
+    mockQuotes({});
+    render(<>{renderHomeWidget("market-pulse")}</>);
+    expect(screen.getByTestId("pulse-coverage")).toHaveTextContent("0 of 25 quoted");
+    expect(screen.getByText("No breadth yet")).toBeInTheDocument();
+  });
+
+  it("market pulse hours board shows LSE, TSE, SSE and NSE from the exchange calendar", () => {
+    mockFunction({
+      state: "ok",
+      data: {
+        data: {
+          status: "ok",
+          exchanges: [
+            { mic: "XLON", is_open_now: true, next_close_utc: "2026-11-30T16:30:00Z" },
+            { mic: "XTKS", is_open_now: false, next_open_utc: "2026-11-30T00:00:00Z" },
+            { mic: "XSHG", is_open_now: false, next_open_utc: "2026-11-30T01:30:00Z" },
+          ],
+        },
+      },
+    });
+    render(<>{renderHomeWidget("market-pulse")}</>);
+    fireEvent.click(screen.getByRole("tab", { name: "Hours" }));
+    expect(screen.getByTestId("pulse-session-XLON")).toHaveAttribute("data-state", "open");
+    expect(screen.getByTestId("pulse-session-XLON")).toHaveTextContent("Open");
+    expect(screen.getByTestId("pulse-session-XLON")).toHaveTextContent("closes");
+    expect(screen.getByTestId("pulse-session-XTKS")).toHaveAttribute("data-state", "closed");
+    expect(screen.getByTestId("pulse-session-XSHG")).toHaveAttribute("data-state", "closed");
+    // NSE was not returned by the calendar: an honest gap, not a guess.
+    expect(screen.getByTestId("pulse-session-XNSE")).toHaveAttribute(
+      "data-state",
+      "not-calendared",
+    );
+    expect(screen.getByTestId("pulse-session-XNSE")).toHaveTextContent(
+      "Not in exchange calendar",
+    );
+  });
+
+  it("market pulse hours board says the calendar is unavailable when TRDH fails", () => {
+    mockFunction({ state: "error", error: new Error("awareness down") });
+    render(<>{renderHomeWidget("market-pulse")}</>);
+    fireEvent.click(screen.getByRole("tab", { name: "Hours" }));
+    expect(screen.getByTestId("pulse-session-XLON")).toHaveAttribute(
+      "data-state",
+      "unavailable",
+    );
+    expect(screen.getByTestId("pulse-session-XLON")).not.toHaveTextContent("Open");
+  });
+
+  it("market pulse hours board shows loading before the calendar answers", () => {
+    mockFunction({ state: "loading" });
+    render(<>{renderHomeWidget("market-pulse")}</>);
+    fireEvent.click(screen.getByRole("tab", { name: "Hours" }));
+    expect(screen.getByTestId("pulse-session-XTKS")).toHaveAttribute("data-state", "loading");
+  });
+
+  it("market pulse leaders shows ranked rows, coverage and the universe caption", () => {
+    const row = (symbol: string, cap: number, price: number | null, change: number | null) => ({
+      symbol,
+      name: `${symbol} Inc`,
+      exchange: "NYSE",
+      price,
+      change_pct: change,
+      market_cap: cap,
+      currency: "USD",
+      as_of: "2026-11-28T20:00:00+00:00",
+    });
+    mockFunction({
+      state: "ok",
+      data: {
+        data: {
+          status: "ok",
+          universe_size: 503,
+          quoted: 480,
+          capped: 470,
+          as_of: "2026-11-28T20:00:00+00:00",
+          boards: {
+            sp500: {
+              label: "S&P 500 top 20",
+              venue: null,
+              eligible: 470,
+              rows: [row("MSFT", 3e12, 410.5, 0.8), row("AAPL", 2.9e12, null, -0.2)],
+            },
+            nyse: { label: "NYSE-listed S&P 500 top 20", venue: "NYSE", eligible: 0, rows: [] },
+            nasdaq: { label: "Nasdaq-listed S&P 500 top 10", venue: "NASDAQ", eligible: 0, rows: [] },
+          },
+        },
+      },
+    });
+    render(<>{renderHomeWidget("market-pulse")}</>);
+    fireEvent.click(screen.getByRole("tab", { name: "Leaders" }));
+    expect(screen.getByTestId("pulse-leader-MSFT")).toHaveTextContent("410.50");
+    expect(screen.getByTestId("pulse-leader-MSFT")).toHaveTextContent("+0.80%");
+    // A missing price is a gap, never a zero.
+    expect(screen.getByTestId("pulse-leader-AAPL")).toHaveTextContent("—");
+    expect(screen.getByTestId("pulse-leaders-caption")).toHaveTextContent(
+      "S&P 500 top 20: 2 shown of 470 ranked. 480 of 503 S&P 500 names priced.",
+    );
+  });
+
+  it("market pulse leaders names the outage reason instead of showing rows", () => {
+    mockFunction({
+      state: "ok",
+      data: {
+        data: {
+          status: "provider_unavailable",
+          reason: "quote batch returned no rows",
+          boards: {},
+        },
+      },
+    });
+    render(<>{renderHomeWidget("market-pulse")}</>);
+    fireEvent.click(screen.getByRole("tab", { name: "Leaders" }));
+    expect(screen.getByText("Leader boards unavailable")).toBeInTheDocument();
+    expect(screen.getByText("quote batch returned no rows")).toBeInTheDocument();
+    expect(screen.queryByTestId("pulse-leaders-table")).toBeNull();
+  });
+
+  it("market pulse leaders says nothing is ranked when a board has no eligible name", () => {
+    mockFunction({
+      state: "ok",
+      data: {
+        data: {
+          status: "ok",
+          universe_size: 503,
+          quoted: 0,
+          boards: {
+            sp500: { label: "S&P 500 top 20", venue: null, eligible: 0, rows: [] },
+          },
+        },
+      },
+    });
+    render(<>{renderHomeWidget("market-pulse")}</>);
+    fireEvent.click(screen.getByRole("tab", { name: "Leaders" }));
+    expect(screen.getByText("Nothing ranked yet")).toBeInTheDocument();
+  });
+
+  it("market pulse leaders shows loading before the batch answers", () => {
+    mockFunction({ state: "loading" });
+    render(<>{renderHomeWidget("market-pulse")}</>);
+    fireEvent.click(screen.getByRole("tab", { name: "Leaders" }));
+    expect(screen.getByTestId("pulse-leaders-loading")).toBeInTheDocument();
+  });
+
   it("basket performance shows equal-weight day and YTD, with a gap where history is missing", () => {
     const year = new Date().getUTCFullYear();
     mockQuotes({
@@ -297,6 +466,57 @@ describe("widget tiles", () => {
       expect(screen.getByText("Sidecar not reachable")).toBeInTheDocument(),
     );
     expect(screen.getByTestId("clock-latency")).toHaveTextContent("—");
+  });
+
+  it("status clock shows the sidecar process memory when the sidecar reports it", async () => {
+    vi.mocked(fetchHealth).mockResolvedValue({
+      ok: true,
+      memory_mb: 412.4,
+      memory_kind: "working_set",
+      memory_reason: null,
+    });
+    render(<>{renderHomeWidget("status-clock")}</>);
+    const memory = await screen.findByTestId("clock-memory");
+    await waitFor(() => expect(memory).toHaveTextContent("412 MB"));
+    expect(memory).toHaveTextContent("Sidecar memory");
+    expect(memory).not.toHaveTextContent("peak");
+  });
+
+  it("status clock labels a peak figure as peak and formats gigabytes", async () => {
+    vi.mocked(fetchHealth).mockResolvedValue({
+      ok: true,
+      memory_mb: 1536,
+      memory_kind: "peak_rss",
+      memory_reason: null,
+    });
+    render(<>{renderHomeWidget("status-clock")}</>);
+    const memory = await screen.findByTestId("clock-memory");
+    await waitFor(() => expect(memory).toHaveTextContent("1.50 GB"));
+    expect(memory).toHaveTextContent("Sidecar memory (peak)");
+  });
+
+  it("status clock shows a dash and the reason when no memory figure exists", async () => {
+    vi.mocked(fetchHealth).mockResolvedValue({
+      ok: true,
+      memory_mb: null,
+      memory_kind: null,
+      memory_reason: "unavailable: OSError",
+    });
+    render(<>{renderHomeWidget("status-clock")}</>);
+    const memory = await screen.findByTestId("clock-memory");
+    await waitFor(() =>
+      expect(memory).toHaveAttribute("title", "unavailable: OSError"),
+    );
+    expect(memory).toHaveTextContent("—");
+    expect(memory).not.toHaveTextContent("0 MB");
+  });
+
+  it("status clock shows a dash for memory when the sidecar is down", async () => {
+    vi.mocked(fetchHealth).mockRejectedValue(new Error("down"));
+    render(<>{renderHomeWidget("status-clock")}</>);
+    const memory = await screen.findByTestId("clock-memory");
+    await waitFor(() => expect(memory).toHaveAttribute("title", "sidecar not reachable"));
+    expect(memory).toHaveTextContent("—");
   });
 
   it("quick ask streams the answer and shows the model it came from", async () => {
@@ -487,6 +707,12 @@ describe("widget tiles", () => {
     fireEvent.click(screen.getByTestId("clock-zone-toggle"));
     expect(screen.getByRole("button", { name: "Show UTC" })).toBeInTheDocument();
     expect(window.localStorage.getItem(widgetStorageKey("clock-zone"))).toBe('"local"');
+  });
+
+  it("status clock starts on the shared clock-zone default, the same zone the status bar starts on", () => {
+    render(<>{renderHomeWidget("status-clock")}</>);
+    expect(CLOCK_ZONE_DEFAULT).toBe("utc");
+    expect(screen.getByRole("button", { name: "Show local time" })).toBeInTheDocument();
   });
 
   it("macro tile shows the latest observation and its change", () => {

@@ -1398,6 +1398,14 @@
         "ui/src/functions/PIB.tsx"
       ]
     },
+    "PLDR": {
+      "keys": [],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/panes/welcome-grid/widgets/PulseLeaders.tsx"
+      ]
+    },
     "PMAC": {
       "keys": [],
       "conditional": [],
@@ -1825,7 +1833,8 @@
       "conditional": [],
       "dynamic": false,
       "files": [
-        "ui/src/functions/TRDH.tsx"
+        "ui/src/functions/TRDH.tsx",
+        "ui/src/panes/welcome-grid/widgets/QuoteTiles.tsx"
       ]
     },
     "TRQA": {

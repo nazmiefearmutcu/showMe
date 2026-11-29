@@ -1060,6 +1060,13 @@ def _function_usage(
             "inputs": ["none: the function takes no parameters"],
             "steps": ["Read the local AIS store only when AISSTREAM_API_KEY is configured.", "Without the key return status key_missing with null counts.", "With the key return the count, moving/anchored, speed summary and as_of of the newest fix in the last 2 hours."],
         }
+    if upper == "PLDR":
+        return {
+            "purpose": "Market pulse Leaders tab: ranks bundled S&P 500 names by market cap for overall, NYSE and Nasdaq boards, with coverage counts and as-of.",
+            "scope": "S&P 500 constituent snapshot only; boards are ranks within that snapshot, not whole-exchange rankings.",
+            "inputs": ["none: the function takes no parameters"],
+            "steps": ["Call PLDR with no parameters.", "Read boards.overall, boards.nyse and boards.nasdaq, each with rows (symbol, name, venue, price, change_pct, market_cap, currency, as_of).", "Read quoted, capped, universe_size and as_of for coverage; status provider_unavailable means no rows and no zeros."],
+        }
     if upper == "GEO":
         return {
             "purpose": "Geopolitical events on a world map: GDELT headlines by country, GDELT places with coordinates and optional ACLED conflict events, with country hotspots.",

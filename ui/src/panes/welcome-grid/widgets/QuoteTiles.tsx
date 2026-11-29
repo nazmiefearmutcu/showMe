@@ -6,9 +6,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChangeText, Empty, Tabs } from "@/design-system";
 import { useChartSeries, useLiveQuotes, type QuoteView } from "@/lib/market-data";
+import { useFunction } from "@/lib/useFunction";
 import { formatPrice } from "@/lib/format";
 import { useReducedMotion } from "@/lib/a11y";
 import { openFunctionTarget } from "@/lib/palette-actions";
+import { formatTime } from "@/lib/timezone";
 import { describeNyseMarketState, getNyseMarketState } from "@/lib/market-state";
 import {
   TICKER_EDITOR_FOCUS_EVENT,
@@ -18,17 +20,44 @@ import {
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { useHomeRefreshEpoch } from "../home-refresh";
 import { ShareBar, StatCell, SymbolEditor, TileFooter, asOfLabel } from "./TileParts";
+import { LeadersPanel } from "./PulseLeaders";
 import { useSymbolList } from "./widget-storage";
 import {
+  BREADTH_STRONG_MOVE_PCT,
+  MAX_BREADTH_SYMBOLS,
   breadth,
   equalWeightMean,
   formatChangePct,
+  isPlaceholderQuoteSource,
   rankMovers,
+  sessionRows,
   ytdReturnPct,
+  type SessionRow,
+  type SessionState,
 } from "./widget-math";
 
 export const DEFAULT_TICKERS = ["SPY", "QQQ", "BTC-USD", "ETH-USD"] as const;
 export const DEFAULT_BASKET = ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL"] as const;
+/**
+ * Fixed 50-name large-cap breadth universe (US listings). Coverage is shown as
+ * "n of 50 quoted"; a name without a live quote is a gap, never a zero.
+ */
+export const PULSE_BREADTH_BASKET = [
+  "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "AVGO", "TSLA", "BRK-B", "JPM",
+  "LLY", "V", "UNH", "XOM", "MA", "JNJ", "PG", "HD", "COST", "MRK",
+  "ABBV", "CVX", "KO", "PEP", "ADBE", "WMT", "BAC", "CRM", "MCD", "ACN",
+  "CSCO", "TMO", "ABT", "LIN", "DHR", "NFLX", "AMD", "ORCL", "WFC", "DIS",
+  "TXN", "PM", "INTU", "VZ", "CMCSA", "QCOM", "IBM", "GE", "CAT", "AMGN",
+] as const;
+/** Breadth is a slow aggregate: one snapshot per minute keeps the 50 requests modest. */
+const BREADTH_POLL_MS = 60_000;
+/** Exchanges shown on the Hours board beside the NYSE line (MIC codes read by TRDH). */
+const SESSION_EXCHANGES = [
+  { mic: "XLON", label: "LSE" },
+  { mic: "XTKS", label: "TSE" },
+  { mic: "XSHG", label: "SSE" },
+  { mic: "XNSE", label: "NSE" },
+] as const;
 /** Index proxies (ETFs), labelled as proxies wherever they are shown. */
 export const INDEX_PROXIES = [
   { symbol: "SPY", label: "S&P 500 (SPY)" },
@@ -39,8 +68,11 @@ export const INDEX_PROXIES = [
 
 const QUOTE_SOURCE = "live quotes";
 
-function useQuotesFor(symbols: readonly string[]): Record<string, QuoteView> {
-  const quotes = useLiveQuotes([...symbols]);
+function useQuotesFor(
+  symbols: readonly string[],
+  pollMs?: number,
+): Record<string, QuoteView> {
+  const quotes = useLiveQuotes([...symbols], pollMs == null ? {} : { pollMs });
   // Live quotes stream over the socket; a global refresh also forces a snapshot re-fetch per symbol.
   const epoch = useHomeRefreshEpoch();
   const latest = useRef(quotes);
@@ -250,9 +282,10 @@ function MoverList({
 
 /* ---------- market pulse ---------- */
 
-type PulseTab = "breadth" | "indices" | "hours";
+type PulseTab = "breadth" | "leaders" | "indices" | "hours";
 const PULSE_TABS = [
   { id: "breadth", label: "Breadth" },
+  { id: "leaders", label: "Leaders" },
   { id: "indices", label: "Indices" },
   { id: "hours", label: "Hours" },
 ] as const;
@@ -269,6 +302,7 @@ export function MarketPulseTile() {
         ariaLabel="Market pulse view"
       />
       {tab === "breadth" ? <BreadthPanel /> : null}
+      {tab === "leaders" ? <LeadersPanel /> : null}
       {tab === "indices" ? <IndexPanel /> : null}
       {tab === "hours" ? <HoursPanel /> : null}
     </div>
@@ -276,24 +310,47 @@ export function MarketPulseTile() {
 }
 
 function BreadthPanel() {
-  const [basket, setBasket] = useSymbolList("pulse-basket", DEFAULT_BASKET);
-  const quotes = useQuotesFor(basket);
-  const b = breadth(
-    basket.map((s) => ({ symbol: s, changePct: quotes[s]?.changePct ?? null })),
+  const [basket, setBasket] = useSymbolList(
+    "pulse-basket",
+    PULSE_BREADTH_BASKET,
+    MAX_BREADTH_SYMBOLS,
   );
-  const views = basket.map((s) => quotes[s]).filter((v): v is QuoteView => v != null);
+  const quotes = useQuotesFor(basket, BREADTH_POLL_MS);
+  // Offline placeholder quotes are never breadth: they are dropped, not counted as zero.
+  const live = basket
+    .map((s) => quotes[s])
+    .filter((v): v is QuoteView => v != null && !isPlaceholderQuoteSource(v.source));
+  const liveSymbols = new Set(live.map((v) => v.symbol));
+  const b = breadth(
+    basket.map((s) => ({
+      symbol: s,
+      changePct: liveSymbols.has(s) ? (quotes[s]?.changePct ?? null) : null,
+    })),
+  );
+  const views = live;
   const share = b.advanceShare;
   return (
     <div className="wgt__stack">
-      <p className="wgt__caption">
-        Basket: your list ({b.basket} symbols, {b.priced} priced)
+      <p className="wgt__caption" data-testid="pulse-coverage">
+        {b.priced} of {b.basket} quoted
       </p>
-      <SymbolEditor
-        label="Breadth basket"
-        symbols={basket}
-        onChange={setBasket}
-        testId="pulse-editor"
-      />
+      <details className="wgt__details">
+        <summary>Edit basket ({b.basket} symbols)</summary>
+        <SymbolEditor
+          label="Breadth basket"
+          symbols={basket}
+          onChange={setBasket}
+          testId="pulse-editor"
+          maxSymbols={MAX_BREADTH_SYMBOLS}
+        />
+        <button
+          type="button"
+          className="wgt__btn"
+          onClick={() => setBasket([...PULSE_BREADTH_BASKET])}
+        >
+          Reset to the {PULSE_BREADTH_BASKET.length} large caps
+        </button>
+      </details>
       {b.priced === 0 ? (
         <Empty title="No breadth yet" body="Breadth needs at least one priced symbol." />
       ) : (
@@ -313,6 +370,9 @@ function BreadthPanel() {
               testId="pulse-mean"
             />
           </div>
+          <p className="wgt__muted" data-testid="pulse-strong">
+            Beyond ±{BREADTH_STRONG_MOVE_PCT}%: {b.strongAdvancers} up, {b.strongDecliners} down
+          </p>
         </>
       )}
       <TileFooter source={sourcesOf(views)} asOf={latestAsOf(views)} />
@@ -362,11 +422,49 @@ function IndexPanel() {
   );
 }
 
+interface PulseCalendarPayload {
+  status?: string;
+  exchanges?: {
+    mic: string;
+    is_open_now?: boolean;
+    next_open_utc?: string | null;
+    next_close_utc?: string | null;
+  }[];
+}
+
+const SESSION_LABEL: Record<SessionState, string> = {
+  open: "Open",
+  closed: "Closed",
+  "not-calendared": "Not in exchange calendar",
+  loading: "Loading",
+  unavailable: "Calendar unavailable",
+};
+
 function HoursPanel() {
   const tick = useVisibilityTick(30_000);
   const now = new Date();
   const state = getNyseMarketState(now);
   const display = describeNyseMarketState(state);
+  // Awareness-backed TRDH supplies the other venues. Its own cadence keeps
+  // the countdown honest; the NYSE line above is computed locally.
+  const calendar = useFunction<PulseCalendarPayload>({
+    code: "TRDH",
+    params: { exchanges: SESSION_EXCHANGES.map((e) => e.mic).join(",") },
+    autoRefreshMs: 60_000,
+  });
+  const payload = calendar.data?.data;
+  const answered = calendar.state === "ok" || calendar.state === "refreshing";
+  let status: "loading" | "ok" | "unavailable" = "loading";
+  if (calendar.state === "error" || payload?.status === "provider_unavailable") {
+    status = "unavailable";
+  } else if (answered) {
+    status = payload?.exchanges ? "ok" : "unavailable";
+  }
+  const rows = sessionRows(
+    SESSION_EXCHANGES,
+    status === "ok" ? (payload?.exchanges ?? null) : null,
+    status,
+  );
   return (
     <div className="wgt__stack" data-testid="pulse-hours" data-refresh={tick}>
       <StatCell
@@ -374,12 +472,47 @@ function HoursPanel() {
         value={display.label}
         testId="pulse-hours-state"
       />
+      <table className="wgt__table" data-testid="pulse-sessions">
+        <caption className="wgt__sr">Other exchange sessions</caption>
+        <thead>
+          <tr>
+            <th scope="col">Exchange</th>
+            <th scope="col">State</th>
+            <th scope="col" className="wgt__num">
+              Next change
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <SessionTableRow key={r.mic} row={r} />
+          ))}
+        </tbody>
+      </table>
       <p className="wgt__muted">Crypto trades 24/7 and is not gated by these hours.</p>
       <TileFooter
-        source="local clock and exchange calendar"
+        source="NYSE: local clock and exchange calendar; other exchanges: Awareness exchange calendar (TRDH)"
         asOf={asOfLabel(now.getTime())}
       />
     </div>
+  );
+}
+
+function SessionTableRow({ row }: { row: SessionRow }) {
+  const next =
+    row.nextChangeUtc && row.nextChangeKind
+      ? `${row.nextChangeKind} ${formatTime(row.nextChangeUtc)}`
+      : "—";
+  return (
+    <tr data-testid={`pulse-session-${row.mic}`} data-state={row.state}>
+      <td>{row.label}</td>
+      <td>
+        <span className={`wgt__state wgt__state--${row.state}`}>
+          {SESSION_LABEL[row.state]}
+        </span>
+      </td>
+      <td className="wgt__num">{next}</td>
+    </tr>
   );
 }
 

@@ -1907,6 +1907,23 @@ html[data-platform="linux"] .titlebar {
   margin-left: auto;
   margin-right: auto;
 }
+/* Clock button: plain text control that toggles UTC / local on click. */
+.statusbar__clock {
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+}
+.statusbar__clock:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
 .statusbar__data-value {
   max-width: 360px;
   overflow: hidden;
