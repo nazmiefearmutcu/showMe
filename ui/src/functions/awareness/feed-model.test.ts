@@ -191,6 +191,29 @@ describe("entitySummary", () => {
     expect(rowMatchesEntity(r, "boj")).toBe(true);
     expect(rowMatchesEntity(r, "fed")).toBe(false);
   });
+
+  it("matches a geo key: a placed country, or the coordinate cell of a located story", () => {
+    const placed = row({ id: "1", entities: [{ type: "country", id: "x", name: "Germany" }] });
+    expect(rowMatchesEntity(placed, "DE")).toBe(true);
+    const located = row({ id: "2", lat: 41.02, lon: 28.96 });
+    expect(rowMatchesEntity(located, "pt:41.0,29.0")).toBe(true);
+    expect(rowMatchesEntity(located, "pt:10.0,10.0")).toBe(false);
+  });
+
+  it("filters the visible rows to a coordinate cell through buildFeedView", () => {
+    const rows = [
+      row({ id: "a", lat: 41.02, lon: 28.96 }),
+      row({ id: "b", lat: 35.7, lon: 139.7 }),
+      row({ id: "c" }),
+    ];
+    const view = buildFeedView(rows, {
+      sort: "newest",
+      heldSymbols: [],
+      heldOn: false,
+      entityKey: "pt:41.0,29.0",
+    });
+    expect(view.rows.map((r) => r.id)).toEqual(["a"]);
+  });
 });
 
 describe("heldMatches", () => {

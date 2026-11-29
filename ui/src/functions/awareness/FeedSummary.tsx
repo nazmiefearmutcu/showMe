@@ -1,5 +1,6 @@
 /**
- * Feed summary: sentiment share, entity counts and holdings for the loaded stories.
+ * Feed summary: sentiment share, entity counts and holdings for the loaded stories. The
+ * located-stories map is a separate disclosure (FeedGeoPanel) placed under the signals.
  *
  * Collapsed by default so the list stays calm; one button opens it. Every figure states
  * its basis: the stories loaded for the window. The sentiment share is hidden until at

@@ -91,7 +91,8 @@ def test_triangulation_at_three_sources() -> None:
     sigs = news_signals.detect_signals(rows, {}, NOW)
     tri = [s for s in sigs if s["kind"] == "triangulation"]
     assert len(tri) == 1 and tri[0]["evidence"] == ["a"]
-    assert tri[0]["label"] == "Same story at 3 sources"
+    # No wire evidence for this story, so the count is the collapsed report count and the label says so.
+    assert tri[0]["label"] == "Same story in 3 reports (publisher count not known)"
 
 
 def test_keyword_spike_counts_distinct_stories_and_compares_prior_hour() -> None:

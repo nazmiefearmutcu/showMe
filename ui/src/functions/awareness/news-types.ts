@@ -40,6 +40,8 @@ export interface NewsSignal {
   title: string | null;
   /** Row ids (lead items) that support the signal. */
   evidence: string[];
+  /** The http(s) links of the evidence stories that carry one (a subset, not index-aligned). */
+  evidence_links?: string[];
   story_id: string | null;
   published_at: string | null;
 }

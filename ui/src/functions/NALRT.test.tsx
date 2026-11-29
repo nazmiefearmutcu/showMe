@@ -135,3 +135,63 @@ describe("NALRT alerts", () => {
     expect(document.querySelectorAll(".aw-row")).toHaveLength(0);
   });
 });
+
+describe("NALRT cross-story signals", () => {
+  it("ranks the backend signals above the alert list, with their method and as-of", () => {
+    useFunctionMock.mockReturnValue(
+      ok({
+        status: "ok",
+        rows: [CRITICAL, HIGH],
+        signals: [
+          {
+            kind: "triangulation",
+            severity: 15,
+            label: "Same story at 3 sources",
+            title: CRITICAL.title,
+            evidence: [CRITICAL.id],
+            story_id: "s1",
+            published_at: NOW_ISO,
+          },
+        ],
+        signals_meta: {
+          velocity_available: true,
+          velocity_reason: null,
+          as_of: NOW_ISO,
+          methodology: "Triangulation counts a story at 3 or more publishers.",
+          wire_items: 12,
+        },
+      }),
+    );
+    render(<NALRTPane code="NALRT" />);
+    const list = screen.getByRole("region", { name: "Cross-story signals" });
+    expect(list).toHaveTextContent("Triangulation");
+    expect(list).toHaveTextContent("Same story at 3 sources");
+    expect(list).toHaveTextContent("1 evidence");
+    expect(list).toHaveTextContent("1 signal");
+  });
+
+  it("says when velocity is unavailable instead of showing zero trends", () => {
+    useFunctionMock.mockReturnValue(
+      ok({
+        status: "ok",
+        rows: [CRITICAL],
+        signals: [],
+        signals_meta: {
+          velocity_available: false,
+          velocity_reason: "the wire was cut before the prior hour",
+          as_of: NOW_ISO,
+          methodology: "m",
+          wire_items: 0,
+        },
+      }),
+    );
+    render(<NALRTPane code="NALRT" />);
+    expect(screen.getByRole("note")).toHaveTextContent("Velocity unavailable: the wire was cut before the prior hour");
+  });
+
+  it("shows no signal list while there are no alerts", () => {
+    useFunctionMock.mockReturnValue(ok({ status: "empty", rows: [], signals: [] }));
+    render(<NALRTPane code="NALRT" />);
+    expect(screen.queryByRole("region", { name: "Cross-story signals" })).toBeNull();
+  });
+});

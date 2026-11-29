@@ -11,9 +11,13 @@ vi.mock("@/lib/useFunction", () => ({
   useFunction: (...args: unknown[]) => useFunctionMock(...args),
 }));
 vi.mock("@/lib/useVisibilityTick", () => ({ useVisibilityTick: () => 0 }));
-vi.mock("@/viz", async () => {
+vi.mock("@/viz", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/viz")>();
   const React = await import("react");
   return {
+    ...actual,
+    WorldMap: (p: { markers?: unknown[] }) =>
+      React.createElement("div", { "data-testid": "world-map" }, `${p.markers?.length ?? 0} markers`),
     BarChart: (p: {
       mode?: string;
       series: { label: string; values: (number | null)[] }[];

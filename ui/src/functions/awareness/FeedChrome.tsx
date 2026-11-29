@@ -10,6 +10,7 @@ import type { FunctionCallResult } from "@/lib/functions";
 import "./feed.css";
 import { FeedBanner } from "./FeedBanner";
 import { FeedLoadMore, FeedToolbarRow, useNewStoryCounter } from "./FeedControls";
+import { FeedGeoPanel } from "./FeedGeoMap";
 import { FeedSummary } from "./FeedSummary";
 import { useBookmarks } from "./bookmarks";
 import { buildFeedView, withRows } from "./feed-model";
@@ -44,6 +45,8 @@ export interface FeedChrome {
   /** Pinned banner and the collapsible summary, placed above the list. */
   banner: ReactNode;
   summary: ReactNode;
+  /** Collapsible located-stories map, placed under the signals. */
+  geo: ReactNode;
   /** Footer extra: the incremental load-more line. */
   footer: ReactNode;
   /** Footer summary text: the visible count and the window. */
@@ -139,6 +142,15 @@ export function useFeedChrome(input: FeedChromeInput): FeedChrome {
     />
   );
 
+  const geo = (
+    <FeedGeoPanel
+      rows={rawRows}
+      windowLabel={windowLabel}
+      activeEntity={feed.entity?.key ?? null}
+      onFilter={feed.setEntity}
+    />
+  );
+
   const footer = (
     <FeedLoadMore
       loaded={rawRows.length}
@@ -161,6 +173,7 @@ export function useFeedChrome(input: FeedChromeInput): FeedChrome {
     controls,
     banner,
     summary,
+    geo,
     footer,
     summaryText,
     bookmarks,

@@ -10,6 +10,7 @@ import { useFunction } from "@/lib/useFunction";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { NewsFrame } from "./awareness/NewsFrame";
 import { NewsAlertsPanel } from "./awareness/NewsAlertsPanel";
+import { SignalList } from "./awareness/SignalList";
 import { hourOption } from "./awareness/format";
 import type { NewsPayload, NewsRow } from "./awareness/news-types";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
@@ -52,6 +53,8 @@ export function NALRTPane({ code }: FunctionPaneProps) {
 
   const rows: NewsRow[] = data?.data?.rows ?? [];
   const critical = rows.filter((r) => r.severity === "critical").length;
+  const signals = data?.data?.signals ?? [];
+  const signalsMeta = data?.data?.signals_meta;
 
   const viewControl = (
     <SegmentedControl
@@ -84,7 +87,6 @@ export function NALRTPane({ code }: FunctionPaneProps) {
         <span className="aw-toolbar__spacer" />
         <FunctionControlGroup>
           <LoadStatePill state={state} status={data?.data?.status ?? data?.status} />
-
         </FunctionControlGroup>
       </div>
     </div>
@@ -111,38 +113,48 @@ export function NALRTPane({ code }: FunctionPaneProps) {
               <NewsAlertsPanel />
             </>
           ) : (
-          <NewsFrame
-            code={code}
-            subject="news alerts"
-            state={state}
-            error={error}
-            data={data}
-            onRetry={refetch}
-            toolbar={toolbar}
-            emptyTitle="No alerts in this window"
-            emptyBody={`No stories with importance ${THRESHOLD_LABEL[minImportance]} in the last ${hours}h.`}
-            emptyAction={
-              <div className="aw-relaxers">
-                {minImportance > 50 ? (
-                  <button
-                    type="button"
-                    className="aw-btn"
-                    onClick={() => setMinImportance(50)}
-                  >
-                    Lower to importance 50+
-                  </button>
-                ) : null}
-                {hours < 24 ? (
-                  <button type="button" className="aw-btn" onClick={() => setHours(24)}>
-                    Widen to 24h
-                  </button>
-                ) : null}
-              </div>
-            }
-            ariaLabel="News alerts"
-            renderLeading={(row) => <SeverityPill severity={row.severity} />}
-            summary={`${rows.length} alerts, ${critical} critical, last ${hours}h`}
-          />
+            <>
+              {rows.length > 0 ? (
+                <SignalList
+                  signals={signals}
+                  meta={signalsMeta}
+                  rows={rows}
+                  loadedCount={rows.length}
+                />
+              ) : null}
+              <NewsFrame
+                code={code}
+                subject="news alerts"
+                state={state}
+                error={error}
+                data={data}
+                onRetry={refetch}
+                toolbar={toolbar}
+                emptyTitle="No alerts in this window"
+                emptyBody={`No stories with importance ${THRESHOLD_LABEL[minImportance]} in the last ${hours}h.`}
+                emptyAction={
+                  <div className="aw-relaxers">
+                    {minImportance > 50 ? (
+                      <button
+                        type="button"
+                        className="aw-btn"
+                        onClick={() => setMinImportance(50)}
+                      >
+                        Lower to importance 50+
+                      </button>
+                    ) : null}
+                    {hours < 24 ? (
+                      <button type="button" className="aw-btn" onClick={() => setHours(24)}>
+                        Widen to 24h
+                      </button>
+                    ) : null}
+                  </div>
+                }
+                ariaLabel="News alerts"
+                renderLeading={(row) => <SeverityPill severity={row.severity} />}
+                summary={`${rows.length} alerts, ${critical} critical, last ${hours}h`}
+              />
+            </>
           )}
         </PaneBody>
       </Pane>
