@@ -181,6 +181,36 @@ export interface SurfaceModel {
   cx: Float64Array;
   cy: Float64Array;
   cz: Float64Array;
+  /**
+   * Colour domain. Equal to bounds.z unless a few extreme cells (deep-OTM
+   * wings, a stale quote) would squash every other cell into one colour —
+   * then the 2nd–98th percentile, with the clipped side(s) flagged so the
+   * legend can say "≤ / ≥". Heights always use the true bounds.z.
+   */
+  colorZ: Domain;
+  colorClipped: { low: boolean; high: boolean };
+}
+
+/** Outlier-robust colour domain for a set of finite values (exported for tests). */
+export function robustColorDomain(values: readonly number[]): { domain: Domain; low: boolean; high: boolean } | null {
+  const v = values.filter((x) => Number.isFinite(x)).sort((a, b) => a - b);
+  if (v.length === 0) return null;
+  const min = v[0];
+  const max = v[v.length - 1];
+  if (v.length < 20) return { domain: { min, max }, low: false, high: false };
+  const q = (p: number) => {
+    const i = (v.length - 1) * p;
+    const lo = Math.floor(i);
+    const hi = Math.ceil(i);
+    return v[lo] + (v[hi] - v[lo]) * (i - lo);
+  };
+  const p2 = q(0.02);
+  const p98 = q(0.98);
+  const core = p98 - p2;
+  if (!(core > 0)) return { domain: { min, max }, low: false, high: false };
+  const high = max - p98 > 0.5 * core;
+  const low = p2 - min > 0.5 * core;
+  return { domain: { min: low ? p2 : min, max: high ? p98 : max }, low, high };
 }
 
 /** Map a value onto [-1, 1]; a flat domain maps to 0 (centred). */
@@ -219,6 +249,8 @@ export function prepareSurface(data: SurfaceData): SurfaceModel | null {
     cx: new Float64Array(n).fill(Number.NaN),
     cy: new Float64Array(n).fill(Number.NaN),
     cz: new Float64Array(n).fill(Number.NaN),
+    colorZ: zs,
+    colorClipped: { low: false, high: false },
   };
   for (let iy = 0; iy < rows; iy++) {
     for (let ix = 0; ix < cols; ix++) {
@@ -232,7 +264,22 @@ export function prepareSurface(data: SurfaceData): SurfaceModel | null {
       model.cz[v] = cubeCoord(data.y[iy], ys);
     }
   }
+  const robust = robustColorDomain(Array.from(model.zv));
+  if (robust) {
+    model.colorZ = robust.domain;
+    model.colorClipped = { low: robust.low, high: robust.high };
+  }
   return model;
+}
+
+/** Legend label for the colour domain ends ("≥ 120%" when clipped). */
+export function colorBarLabels(model: SurfaceModel, fmt: SurfaceData["zFormat"]): { min: string; max: string } {
+  const min = formatSurfaceValue(model.colorZ.min, fmt);
+  const max = formatSurfaceValue(model.colorZ.max, fmt);
+  return {
+    min: model.colorClipped.low ? `≤ ${min}` : min,
+    max: model.colorClipped.high ? `≥ ${max}` : max,
+  };
 }
 
 /* ------------------------------------------------------------ projection */

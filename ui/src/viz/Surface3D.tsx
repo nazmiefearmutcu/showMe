@@ -18,7 +18,7 @@ import {
 } from "react";
 import { setFont } from "./axes";
 import { downloadCanvasPng, downloadCsv, fileSlug } from "./export";
-import { formatAxisValue, formatSurfaceValue, rampCss, rampGradient, zRampIndex } from "./surface-math";
+import { colorBarLabels, formatAxisValue, formatSurfaceValue, rampCss, rampGradient, zRampIndex } from "./surface-math";
 import {
   BOX_EDGES,
   VIEW_PRESETS,
@@ -161,7 +161,7 @@ function drawScene(ctx: CanvasRenderingContext2D, s: Scene): void {
       else ctx.lineTo(proj.data[v * 6], proj.data[v * 6 + 1]);
     }
     ctx.closePath();
-    const idx = zRampIndex(quads.value[q], bounds.z);
+    const idx = zRampIndex(quads.value[q], model.colorZ);
     if (s.wire) {
       ctx.strokeStyle = rampCss(idx);
       ctx.lineWidth = 1;
@@ -413,8 +413,9 @@ export function Surface3D({
     downloadCanvasPng(canvasRef.current, fileSlug(exportName, "3d"));
   };
 
-  const zMinText = model ? formatSurfaceValue(model.bounds.z.min, data.zFormat) : "";
-  const zMaxText = model ? formatSurfaceValue(model.bounds.z.max, data.zFormat) : "";
+  const zLabels = model ? colorBarLabels(model, data.zFormat) : { min: "", max: "" };
+  const zMinText = zLabels.min;
+  const zMaxText = zLabels.max;
   const ariaLabel = model
     ? `3D surface of ${data.zLabel} by ${data.yLabel} and ${data.xLabel}, ${model.cols} by ${model.rows} grid`
     : `3D surface: ${emptyText ?? emptyReason ?? ""}`;

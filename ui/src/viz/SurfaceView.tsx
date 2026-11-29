@@ -20,6 +20,7 @@ import { downloadCanvasPng, downloadCsv, fileSlug } from "./export";
 import { ColorBar, Surface3D } from "./Surface3D.tsx";
 import {
   axisTicks,
+  colorBarLabels,
   formatAxisValue,
   formatSurfaceValue,
   lineSeries,
@@ -136,7 +137,7 @@ function drawHeat(
   hover: HeatHover | null,
 ): void {
   const rect = heatRect(size);
-  const { rows, cols, bounds } = model;
+  const { rows, cols } = model;
   const xb = bandScale(cols, [rect.x, rect.x + rect.w], 0);
   const yb = bandScale(rows, [rect.y, rect.y + rect.h], 0);
   for (let iy = 0; iy < rows; iy++) {
@@ -144,7 +145,7 @@ function drawHeat(
     for (let ix = 0; ix < cols; ix++) {
       const v = iy * cols + ix;
       ctx.fillStyle =
-        model.valid[v] === 1 ? rampCss(zRampIndex(model.zv[v], bounds.z)) : withAlpha(theme.text, 0.05);
+        model.valid[v] === 1 ? rampCss(zRampIndex(model.zv[v], model.colorZ)) : withAlpha(theme.text, 0.05);
       ctx.fillRect(xb.x(ix), top, xb.step + 0.5, yb.step + 0.5);
     }
   }
@@ -247,10 +248,7 @@ function HeatView(props: ViewProps) {
         <canvas ref={canvasRef} className="viz-canvas" style={showEmpty ? { display: "none" } : undefined} />
         {showEmpty && <VizEmpty>{message}</VizEmpty>}
         {!showEmpty && model && (
-          <ColorBar
-            min={formatSurfaceValue(model.bounds.z.min, props.data.zFormat)}
-            max={formatSurfaceValue(model.bounds.z.max, props.data.zFormat)}
-          />
+          <ColorBar {...colorBarLabels(model, props.data.zFormat)} />
         )}
         {!showEmpty && hover && rows && (
           <VizTooltip x={hover.px} y={hover.py} hostWidth={size.width} hostHeight={size.height} rows={rows} />
@@ -373,7 +371,9 @@ function LinesView(props: ViewProps) {
   const theme = useVizTheme();
   const problem = useMemo(() => viewProblem(props.data), [props.data]);
   const model = useMemo(() => (problem ? null : prepareSurface(props.data)), [props.data, problem]);
-  const [mode, setMode] = useState<LineMode>("row");
+  /* One line per row needs at least two columns; a single-column grid
+     (e.g. ATM-only vol by tenor) reads as one line down the rows. */
+  const [mode, setMode] = useState<LineMode>(() => (props.data.x.length < 2 ? "column" : "row"));
   const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set());
   const series = useMemo(() => (problem ? [] : lineSeries(props.data, mode)), [props.data, mode, problem]);
   const [hover, setHover] = useState<LinesHover | null>(null);
@@ -580,7 +580,7 @@ function TableView(props: ViewProps) {
                           </td>
                         );
                       }
-                      const fill = rampCss(zRampIndex(v, model.bounds.z));
+                      const fill = rampCss(zRampIndex(v, model.colorZ));
                       return (
                         <td key={`c-${ix}`} style={{ background: fill, color: inkOn(fill, theme) }}>
                           {cellText(v, data)}
@@ -614,10 +614,15 @@ export function SurfaceView({
   emptyText,
   testId,
 }: SurfaceViewProps) {
+  /* A grid with a single row or column is a curve, not a surface: 3D and
+     heat would only paint stripes, so they are not offered. */
+  const degenerate = data.x.length < 2 || data.y.length < 2;
   const available = useMemo<SurfaceViewId[]>(() => {
     const unique = views.filter((v, i) => ALL_VIEWS.includes(v) && views.indexOf(v) === i);
-    return unique.length > 0 ? unique : ALL_VIEWS;
-  }, [views]);
+    const base = unique.length > 0 ? unique : ALL_VIEWS;
+    const curveViews = base.filter((v) => v === "lines" || v === "table");
+    return degenerate && curveViews.length > 0 ? curveViews : base;
+  }, [views, degenerate]);
   const [picked, setPicked] = useState<SurfaceViewId | null>(null);
   const fallback = defaultView && available.includes(defaultView) ? defaultView : available[0];
   const active: SurfaceViewId = picked && available.includes(picked) ? picked : fallback;

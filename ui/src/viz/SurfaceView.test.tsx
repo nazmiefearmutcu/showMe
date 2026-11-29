@@ -170,17 +170,18 @@ describe("SurfaceView partly filled grids", () => {
     expect(screen.getByText("21.0%")).toBeInTheDocument();
   });
 
-  it("draws a single row in the heat grid", () => {
+  it("treats a single-row grid as a curve: lines and table only, no 3D or heat stripes", () => {
     render(
       <SurfaceView
         data={{ ...GRID, y: [30], z: [[0.21, 0.2, null]], yTickLabels: ["1M"] }}
         defaultView="heat"
       />,
     );
+    const views = screen.getByRole("radiogroup", { name: "Surface view" });
+    expect(within(views).queryByRole("radio", { name: "Heat" })).toBeNull();
+    expect(within(views).queryByRole("radio", { name: "3D" })).toBeNull();
+    expect(within(views).getByRole("radio", { name: "Lines" })).toHaveAttribute("aria-checked", "true");
     expect(screen.queryByRole("status")).toBeNull();
-    expect(
-      screen.getByRole("img", { name: /Heat grid of Implied vol by Expiry and Strike, 3 by 1/ }),
-    ).toBeInTheDocument();
   });
 });
 

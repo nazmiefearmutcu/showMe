@@ -510,3 +510,17 @@ describe("z range and buffers", () => {
     expect(second.count).toBe(first.count);
   });
 });
+
+describe("robust colour domain", () => {
+  it("clips a few extreme cells so the rest keep their colour range", async () => {
+    const { robustColorDomain } = await import("./surface-math");
+    const core = Array.from({ length: 98 }, (_, i) => 0.2 + i * 0.001);
+    const out = robustColorDomain([...core, 3.4, 3.5]);
+    expect(out?.high).toBe(true);
+    expect(out?.low).toBe(false);
+    expect(out?.domain.max).toBeLessThan(0.4);
+    expect(robustColorDomain([1, 2, 3])?.domain).toEqual({ min: 1, max: 3 });
+    expect(robustColorDomain([])).toBeNull();
+  });
+});
+
