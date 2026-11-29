@@ -23,7 +23,7 @@ function routes(table: Record<string, Handler>): void {
 }
 
 const CREDS = {
-  records: [{ credential_id: "c1", exchange_id: "binance", account_label: "Main" }],
+  records: [{ id: "c1", exchange_id: "binance", account_label: "Main" }],
 };
 
 const PENDING = {
@@ -255,5 +255,82 @@ describe("WorkingOrdersTile", () => {
       expect(screen.getByText(/Unavailable: .*paper \(broker timeout\)/)).toBeTruthy(),
     );
     expect(screen.queryByText("No working orders")).toBeNull();
+  });
+});
+
+describe("WorkingOrdersTile review fixes", () => {
+  it("cancels through the account name, not the adapter display name", async () => {
+    routes(
+      baseRoutes({
+        "GET /api/exchange/credentials": () => CREDS,
+        "GET /api/broker/orders": (path) =>
+          path.includes("name=binance%3Ac1")
+            ? {
+                // The adapter reports its own display name, which is not a registry key.
+                broker: "ccxt:binance",
+                rows: [{ order_id: "o9", symbol: "BTC/USDT", side: "buy", quantity: 1 }],
+              }
+            : { broker: "paper", rows: [] },
+        "DELETE /api/broker/orders/o9": () => ({ ok: true }),
+      }),
+    );
+    render(<WorkingOrdersTile />);
+    await waitFor(() => expect(screen.getByText("BTC/USDT")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Cancel BTC/USDT on ccxt:binance" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm cancel BTC/USDT on ccxt:binance" }));
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/broker/orders/o9?name=binance%3Ac1",
+        expect.objectContaining({ method: "DELETE" }),
+      ),
+    );
+  });
+
+  it("never reports no orders while the saved accounts are unreadable", async () => {
+    routes(
+      baseRoutes({
+        "GET /api/exchange/credentials": () => {
+          throw new Error("credential store locked");
+        },
+      }),
+    );
+    render(<WorkingOrdersTile />);
+    await waitFor(() =>
+      expect(screen.getByText(/Saved accounts unavailable.*credential store locked/)).toBeTruthy(),
+    );
+    expect(screen.queryByText("No working orders")).toBeNull();
+    expect(screen.queryByText(/Every account reports no open orders/)).toBeNull();
+  });
+
+  it("says when a full page of orders may hide more", async () => {
+    const rows = Array.from({ length: 100 }, (_, i) => ({
+      order_id: `p${i}`,
+      symbol: "SPY",
+      side: "buy",
+      quantity: 1,
+    }));
+    routes(baseRoutes({ "GET /api/broker/orders": () => ({ broker: "paper", rows }) }));
+    render(<WorkingOrdersTile />);
+    await waitFor(() => expect(screen.getByText(/Showing the first 100 open orders/)).toBeTruthy());
+  });
+});
+
+describe("KillSwitchTile truncated order count", () => {
+  it("shows open orders unknown when the broker returned a full page", async () => {
+    const rows = Array.from({ length: 100 }, (_, i) => ({ order_id: `k${i}` }));
+    routes(
+      baseRoutes({
+        "GET /api/exchange/credentials": () => ({ records: [] }),
+        "GET /api/broker/orders": () => ({ broker: "paper", rows }),
+        "GET /api/broker/positions": () => ({ broker: "paper", rows: [] }),
+      }),
+    );
+    render(<KillSwitchTile />);
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: /paper/ })).toBeTruthy());
+    fireEvent.click(screen.getByRole("checkbox", { name: /paper/ }));
+    await waitFor(() =>
+      expect(screen.getByTestId("kill-preview").textContent).toContain("open orders unknown"),
+    );
+    expect(screen.getByTestId("kill-preview").textContent).not.toContain("100 open orders");
   });
 });

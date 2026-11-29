@@ -648,8 +648,13 @@ export function ASKPane({ code }: FunctionPaneProps) {
     };
   }, []);
 
+  // Speak only when a run finishes (running true -> false). Opening or switching
+  // to an old thread changes lastResult without a run, so it stays silent.
+  const wasRunningRef = useRef(running);
   useEffect(() => {
-    if (running || lastResult === spokenResultRef.current) return;
+    const finished = wasRunningRef.current && !running;
+    wasRunningRef.current = running;
+    if (!finished || lastResult === spokenResultRef.current) return;
     spokenResultRef.current = lastResult;
     if (!spokenReplies || !lastResult?.narrative) return;
     speakText(plainTextForSpeech(lastResult.narrative));

@@ -37,6 +37,8 @@ export interface DeskAccountOrders {
   status: "ok" | "error";
   error?: string;
   rows: WorkingOrder[];
+  /** True when the read hit ORDERS_LIMIT, so more open orders may exist than are shown. */
+  truncated: boolean;
   as_of: string;
 }
 
@@ -97,16 +99,21 @@ async function readOrders(
           `/api/broker/orders?name=${encodeURIComponent(name)}&status=open&limit=${ORDERS_LIMIT}`,
         );
         const broker = body.broker ?? name;
+        const raw = body.rows ?? [];
         return [
           name,
           {
             status: "ok",
-            rows: (body.rows ?? []).map((r) => toWorkingOrder(name, broker, r)),
+            rows: raw.map((r) => toWorkingOrder(name, broker, r)),
+            truncated: raw.length >= ORDERS_LIMIT,
             as_of: asOf,
           },
         ];
       } catch (err) {
-        return [name, { status: "error", error: message(err), rows: [], as_of: asOf }];
+        return [
+          name,
+          { status: "error", error: message(err), rows: [], truncated: false, as_of: asOf },
+        ];
       }
     }),
   );
@@ -182,7 +189,13 @@ export async function previewKillAccount(name: string): Promise<KillPreviewCount
     sidecarFetch<{ rows?: unknown[] }>(
       `/api/broker/orders?name=${encodeURIComponent(name)}&status=open&limit=${ORDERS_LIMIT}`,
     ).then(
-      (b) => ({ ok: true as const, count: (b.rows ?? []).length }),
+      (b) => {
+        const n = (b.rows ?? []).length;
+        // A full page means the broker may hold more; the count would be a silent cap.
+        return n >= ORDERS_LIMIT
+          ? { ok: false as const, error: `more than ${ORDERS_LIMIT} open orders; exact count unknown` }
+          : { ok: true as const, count: n };
+      },
       (err: unknown) => ({ ok: false as const, error: message(err) }),
     ),
     sidecarFetch<{ rows?: unknown[] }>(

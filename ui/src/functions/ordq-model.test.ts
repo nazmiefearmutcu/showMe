@@ -1,3 +1,4 @@
+import type { CredentialRecord } from "./ordq-model";
 import { describe, expect, it } from "vitest";
 import {
   KILL_CONFIRMATION,
@@ -267,5 +268,16 @@ describe("countdown and formatting", () => {
       reason: null,
     });
     expect(text).toBe("broker: paper · rule: max_order_notional");
+  });
+});
+
+describe("accountsFromCredentials backend record shape", () => {
+  it("names a saved account from the backend `id` field, never exchange:undefined", () => {
+    const accounts = accountsFromCredentials([
+      { id: "c7", exchange_id: "binance", account_label: "Main" } as CredentialRecord,
+      { exchange_id: "kraken", account_label: "No id" } as CredentialRecord,
+    ]);
+    expect(accounts.map((a) => a.name)).toEqual(["paper", "binance:c7"]);
+    expect(labelFor("binance:c7", accounts)).toBe("Main");
   });
 });

@@ -37,6 +37,8 @@ import { previewKillAccount, refreshTradeDesk, useTradeDesk } from "./trade-desk
 
 const SOURCE_QUEUE = "trading safety queue (local)";
 const SOURCE_ORDERS = "broker open orders (per account)";
+/** Page size of the open-orders read; a full page may hide more orders. */
+const ORDERS_PAGE = 100;
 
 /** Ticks once a second while `active`, for countdown display only. Fetches nothing. */
 function useNowTick(active: boolean): number {
@@ -488,6 +490,7 @@ export function WorkingOrdersTile() {
     [desk.accounts, desk.orders],
   );
   const failed = desk.accounts.filter((a) => desk.orders[a.name]?.status === "error");
+  const truncatedAccounts = desk.accounts.filter((a) => desk.orders[a.name]?.truncated);
   const [cancelKey, setCancelKey] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -498,8 +501,11 @@ export function WorkingOrdersTile() {
     setBusy(true);
     setError(null);
     try {
+      // The account name is the broker registry key the orders were read with.
+      // order.broker is the adapter's display name (e.g. "ccxt:binance"), which
+      // get_broker does not resolve for credential accounts.
       const body = await sidecarFetch<{ ok?: boolean }>(
-        `/api/broker/orders/${encodeURIComponent(order.order_id)}?name=${encodeURIComponent(order.broker)}`,
+        `/api/broker/orders/${encodeURIComponent(order.order_id)}?name=${encodeURIComponent(order.account)}`,
         { method: "DELETE" },
       );
       setCancelKey(null);
@@ -524,7 +530,7 @@ export function WorkingOrdersTile() {
     <div className="wgt" data-testid="widget-working-orders">
       {desk.as_of === null ? (
         <p className="wgt__muted">Loading working orders</p>
-      ) : rows.length === 0 && failed.length === 0 ? (
+      ) : rows.length === 0 && failed.length === 0 && !desk.accountsError ? (
         <Empty title="No working orders" body="Every account reports no open orders." />
       ) : rows.length > 0 ? (
         <table className="wgt__table" data-testid="working-order-rows">
@@ -602,12 +608,23 @@ export function WorkingOrdersTile() {
           </tbody>
         </table>
       ) : null}
+      {desk.accountsError ? (
+        <p className="wgt__error" role="status">
+          Saved accounts unavailable, so their orders are not shown: {desk.accountsError}
+        </p>
+      ) : null}
       {failed.length > 0 ? (
         <p className="wgt__error" role="status">
           Unavailable:{" "}
           {failed
             .map((a) => `${a.name} (${desk.orders[a.name]?.error ?? "error"})`)
             .join("; ")}
+        </p>
+      ) : null}
+      {truncatedAccounts.length > 0 ? (
+        <p className="wgt__muted" role="status">
+          Showing the first {ORDERS_PAGE} open orders for{" "}
+          {truncatedAccounts.map((a) => a.name).join(", ")}; more may exist.
         </p>
       ) : null}
       {error ? (
