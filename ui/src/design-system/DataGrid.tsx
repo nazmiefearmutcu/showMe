@@ -236,9 +236,19 @@ function DataGridImpl<T>({
       .map((entry) => entry.row);
   }, [rows, columns, internalEnabled, internalSort.key, internalSort.dir]);
 
+  // Pagination: the page slice is what renders. Row indices stay absolute
+  // (into viewRows) so keyboard focus and aria indices match the data.
+  const pageCount = size > 0 ? Math.max(1, Math.ceil(viewRows.length / size)) : 1;
+  const safePage = Math.min(page, pageCount - 1);
+  const pageStart = size > 0 ? safePage * size : 0;
+  const pagedRows = size > 0 ? viewRows.slice(pageStart, pageStart + size) : viewRows;
+
+  // A paged grid renders one bounded page, so it never virtualizes: the
+  // virtualizer indexes the full row list, not the page slice.
   const shouldVirtualize =
-    virtualize === true ||
-    (virtualize !== false && viewRows.length > VIRTUAL_THRESHOLD);
+    size === 0 &&
+    (virtualize === true ||
+      (virtualize !== false && viewRows.length > VIRTUAL_THRESHOLD));
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const rowVirtualizer = useVirtualizer({
@@ -284,13 +294,17 @@ function DataGridImpl<T>({
 
   const moveActiveCell = useCallback(
     (row: number, col: number) => {
-      const r = Math.max(0, Math.min(viewRows.length - 1, row));
+      // Keyboard moves stay on the visible page; the page is the row range
+      // the user can see and focus.
+      const lo = size > 0 ? pageStart : 0;
+      const hi = Math.max(lo, lo + pagedRows.length - 1);
+      const r = Math.max(lo, Math.min(hi, row));
       const c = Math.max(0, Math.min(columns.length - 1, col));
       focusCellAfterMove.current = true;
       setActiveCell({ row: r, col: c });
       if (shouldVirtualize) rowVirtualizer.scrollToIndex(r, { align: "auto" });
     },
-    [viewRows.length, columns.length, shouldVirtualize, rowVirtualizer],
+    [size, pageStart, pagedRows.length, columns.length, shouldVirtualize, rowVirtualizer],
   );
 
   // HNT-11: focus callback must be referentially stable or every parent
@@ -581,11 +595,6 @@ function DataGridImpl<T>({
     );
   });
 
-  const pageCount = size > 0 ? Math.max(1, Math.ceil(viewRows.length / size)) : 1;
-  const safePage = Math.min(page, pageCount - 1);
-  const pageStart = size > 0 ? safePage * size : 0;
-  const pagedRows = size > 0 ? viewRows.slice(pageStart, pageStart + size) : viewRows;
-
   if (viewRows.length === 0) {
     return (
       <div
@@ -663,7 +672,9 @@ function DataGridImpl<T>({
       </tbody>
     );
   } else {
-    body = <tbody>{pagedRows.map((row, idx) => renderRow(row, idx))}</tbody>;
+    body = (
+      <tbody>{pagedRows.map((row, idx) => renderRow(row, pageStart + idx))}</tbody>
+    );
   }
 
   return (

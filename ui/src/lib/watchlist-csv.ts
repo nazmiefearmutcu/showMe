@@ -53,7 +53,10 @@ function splitLine(line: string, delimiter: string): string[] {
  * (trimmed, possibly empty or invalid) in file order.
  */
 export function parseWatchlistCsv(text: string): string[] {
+  // Excel writes a UTF-8 byte-order mark; without stripping it the header
+  // token no longer matches and "symbol" is reported as an invalid ticker.
   const lines = String(text ?? "")
+    .replace(/^\uFEFF/, "")
     .split(/\r?\n/)
     .slice(0, WATCHLIST_CSV_MAX_LINES)
     .map((l) => l.trim())

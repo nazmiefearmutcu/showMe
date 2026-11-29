@@ -50,6 +50,8 @@ export interface WatchlistImportResult {
   added: string[];
   duplicates: string[];
   invalid: string[];
+  /** Valid tickers that were not added because the list is full. */
+  limited: string[];
   rows: WatchlistRow[];
 }
 
@@ -353,7 +355,7 @@ export async function addSymbolToList(
     const sym = normalizeWatchSymbol(symbol);
     const store = await loadWatchlistStore();
     const list = store.lists.find((l) => l.id === listId);
-    if (!sym || !list) return store;
+    if (!sym || !list || !isValidWatchSymbol(sym)) return store;
     if (list.rows.some((r) => r.symbol === sym)) return store;
     if (list.rows.length >= MAX_SYMBOLS_PER_WATCHLIST) return store;
     const row: WatchlistRow = { symbol: sym, added_at: new Date().toISOString() };
@@ -392,14 +394,15 @@ export async function importSymbolsToList(
     const added: string[] = [];
     const duplicates: string[] = [];
     const invalid: string[] = [];
-    if (!list) return { added, duplicates, invalid, rows: [] };
+    const limited: string[] = [];
+    if (!list) return { added, duplicates, invalid, limited, rows: [] };
     const rows = [...list.rows];
     const present = new Set(rows.map((r) => r.symbol));
     for (const raw of symbols) {
       const sym = normalizeWatchSymbol(raw);
       if (!sym) continue;
       if (!isValidWatchSymbol(sym)) {
-        invalid.push(String(raw));
+        invalid.push(String(raw).trim());
         continue;
       }
       if (present.has(sym)) {
@@ -407,7 +410,7 @@ export async function importSymbolsToList(
         continue;
       }
       if (rows.length >= MAX_SYMBOLS_PER_WATCHLIST) {
-        invalid.push(sym);
+        limited.push(sym);
         continue;
       }
       present.add(sym);
@@ -416,7 +419,7 @@ export async function importSymbolsToList(
     }
     const next = replaceRows(store, listId, rows);
     if (added.length > 0) await persist(next);
-    return { added, duplicates, invalid, rows };
+    return { added, duplicates, invalid, limited, rows };
   });
 }
 

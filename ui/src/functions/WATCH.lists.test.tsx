@@ -188,3 +188,46 @@ describe("WATCH — sorting and refresh controls", () => {
     expect(localStorage.getItem("showme.watch.refreshSeconds")).toBe("15");
   });
 });
+
+describe("WATCH — review fixes", () => {
+  it("refuses an invalid typed ticker and explains why", async () => {
+    render(<WATCHPane code="WATCH" symbol={undefined} />);
+    const input = screen.getByLabelText("Add symbol to watchlist");
+    fireEvent.change(input, { target: { value: "bad ticker!" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    await screen.findByText(/is not a valid ticker/);
+    expect(await loadWatchlist()).toEqual([]);
+  });
+
+  it("undo restores a removed row into its own list after the user switched lists", async () => {
+    const {
+      createWatchlist,
+      setActiveWatchlist,
+      loadWatchlistStore: loadStore,
+    } = await import("@/lib/watchlist");
+    await addSymbol("AAPL");
+    const home = (await loadStore()).activeId;
+    await createWatchlist("Other");
+    await setActiveWatchlist(home);
+    render(<WATCHPane code="WATCH" symbol={undefined} />);
+    await screen.findByRole("button", { name: "AAPL" });
+    fireEvent.click(screen.getByRole("button", { name: "Remove AAPL from watchlist" }));
+    await screen.findByText("Removed AAPL");
+    fireEvent.click(screen.getByRole("button", { name: /^Other/ }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Other/ })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(async () => {
+      const store = await loadStore();
+      const homeList = store.lists.find((l) => l.id === home);
+      expect(homeList?.rows.map((r) => r.symbol)).toEqual(["AAPL"]);
+    });
+    const store = await loadStore();
+    const other = store.lists.find((l) => l.name === "Other");
+    expect(other?.rows).toEqual([]);
+  });
+});

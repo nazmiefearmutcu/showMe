@@ -54,3 +54,22 @@ describe("DataGrid — opt-in pagination", () => {
     expect(screen.getByText("Page 1 / 2")).toBeInTheDocument();
   });
 });
+
+describe("DataGrid — pagination on large grids", () => {
+  const big: Row[] = Array.from({ length: 150 }, (_, i) => ({ symbol: `B${i + 1}` }));
+
+  it("renders exactly one page, not the virtualized full list, above the virtual threshold", () => {
+    const { container } = render(<DataGrid columns={columns} rows={big} pageSize={25} />);
+    const lines = bodyText(container);
+    expect(lines).toHaveLength(25);
+    expect(lines[0]).toContain("B1");
+    expect(lines[24]).toContain("B25");
+  });
+
+  it("pages through a large grid with the absolute row numbering", () => {
+    const { container } = render(<DataGrid columns={columns} rows={big} pageSize={25} />);
+    fireEvent.click(screen.getByRole("button", { name: "Next page" }));
+    expect(bodyText(container)[0]).toContain("B26");
+    expect(screen.getByText("26–50 of 150")).toBeTruthy();
+  });
+});

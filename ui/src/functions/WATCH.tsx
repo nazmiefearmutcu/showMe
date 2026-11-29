@@ -12,7 +12,7 @@
  * offline / error` transport states, and tears sockets/timers down cleanly on
  * symbol change. Sparkline fetch stays local — S03 owns the chart contract.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   DataGrid,
   type DataGridColumn,
@@ -29,17 +29,21 @@ import {
   StatCard,
 } from "@/design-system";
 import {
+  MAX_SYMBOLS_PER_WATCHLIST,
+  MAX_WATCHLISTS,
   addSymbol,
+  addSymbolToList,
   createWatchlist,
   deleteWatchlist,
   importSymbolsToList,
+  isValidWatchSymbol,
   listWatchlists,
   loadWatchlist,
   loadWatchlistStore,
   moveWatchlist,
+  normalizeWatchSymbol,
   removeSymbol,
   renameWatchlist,
-  saveWatchlist,
   setActiveWatchlist,
   type WatchlistRow,
   type WatchlistSummary,
@@ -129,6 +133,7 @@ export function WATCHPane({ code }: FunctionPaneProps) {
   const [hiddenCols, setHiddenCols] = useState<string[]>([]);
   const [filterText, setFilterText] = useState("");
   const [renamingId, setRenamingId] = useState<string | null>(null);
+  const renameCancelled = useRef(false);
   const [renameDraft, setRenameDraft] = useState("");
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const [colsOpen, setColsOpen] = useState(false);
@@ -146,7 +151,9 @@ export function WATCHPane({ code }: FunctionPaneProps) {
   const [sparks, setSparks] = useState<Record<string, SparkPoint[]>>({});
   const [draft, setDraft] = useState("");
   const [suggestIndex, setSuggestIndex] = useState(-1);
-  const [lastRemoved, setLastRemoved] = useState<WatchlistRow | null>(null);
+  const [lastRemoved, setLastRemoved] = useState<{ row: WatchlistRow; listId: string } | null>(
+    null,
+  );
   const setFocusedTarget = useWorkspace((s) => s.setFocusedTarget);
   const sidecarStatus = useAppStore((s) => s.sidecarStatus);
   const sidecarReady = !isInTauri() || sidecarStatus === "healthy";
@@ -292,13 +299,19 @@ export function WATCHPane({ code }: FunctionPaneProps) {
   const [addingSymbol, setAddingSymbol] = useState(false);
   const onAdd = async () => {
     if (addingSymbol) return;
-    const sym = draft.trim().toUpperCase();
+    const sym = normalizeWatchSymbol(draft);
     if (!sym) return;
+    // Same ticker rule as CSV import, so a typo cannot reach storage or export.
+    if (!isValidWatchSymbol(sym)) {
+      setImportNote(`"${draft.trim()}" is not a valid ticker. Use letters, digits and . - = ^ : / (max 20).`);
+      return;
+    }
     setAddingSymbol(true);
     try {
       setRows(await addSymbol(sym));
       setDraft("");
       setLastRemoved(null);
+      setImportNote(null);
     } finally {
       setAddingSymbol(false);
     }
@@ -307,26 +320,22 @@ export function WATCHPane({ code }: FunctionPaneProps) {
   const onRemove = useCallback(async (sym: string) => {
     const row = rows.find((r) => r.symbol === sym) ?? { symbol: sym };
     setRows(await removeSymbol(sym));
-    setLastRemoved(row);
+    // Remember the list the row came from so Undo restores it there, even if
+    // the user switched lists in the meantime.
+    setLastRemoved({ row, listId: activeListId });
     setSparks((p) => {
       const { [sym]: _gone, ...rest } = p;
       void _gone;
       return rest;
     });
-  }, [rows]);
+  }, [rows, activeListId]);
 
   const onUndoRemove = async () => {
     if (!lastRemoved) return;
-    const current = await loadWatchlist();
-    if (current.some((r) => r.symbol === lastRemoved.symbol)) {
-      setRows(current);
-      setLastRemoved(null);
-      return;
-    }
-    const next = [...current, lastRemoved];
-    await saveWatchlist(next);
-    setRows(next);
+    const { row, listId } = lastRemoved;
     setLastRemoved(null);
+    await addSymbolToList(listId, row.symbol, row.label);
+    await refreshAll();
   };
 
   /* List sidebar + CSV handlers. Every action is a plain click or key press:
@@ -349,6 +358,7 @@ export function WATCHPane({ code }: FunctionPaneProps) {
     if (!created) return;
     await setActiveWatchlist(created.id);
     await refreshAll();
+    renameCancelled.current = false;
     setRenamingId(created.id);
     setRenameDraft(created.name);
   };
@@ -357,6 +367,10 @@ export function WATCHPane({ code }: FunctionPaneProps) {
     const id = renamingId;
     const name = renameDraft.trim();
     setRenamingId(null);
+    if (renameCancelled.current) {
+      renameCancelled.current = false;
+      return;
+    }
     if (!id || !name) return;
     await renameWatchlist(id, name);
     await refreshAll();
@@ -393,6 +407,7 @@ export function WATCHPane({ code }: FunctionPaneProps) {
       const parts = [`Added ${result.added.length}`];
       if (result.duplicates.length) parts.push(`${result.duplicates.length} already present`);
       if (result.invalid.length) parts.push(`${result.invalid.length} invalid: ${result.invalid.slice(0, 5).join(", ")}`);
+      if (result.limited.length) parts.push(`${result.limited.length} not added (list full at ${MAX_SYMBOLS_PER_WATCHLIST})`);
       setImportNote(parts.join(" · "));
       await refreshAll();
     } catch {
@@ -759,7 +774,7 @@ export function WATCHPane({ code }: FunctionPaneProps) {
                 type="button"
                 className="btn btn--ghost watch-lists__new"
                 onClick={onCreateList}
-                disabled={lists.length >= 20}
+                disabled={lists.length >= MAX_WATCHLISTS}
               >
                 + New
               </button>
@@ -777,7 +792,11 @@ export function WATCHPane({ code }: FunctionPaneProps) {
                       onBlur={() => void commitRename()}
                       onKeyDown={(e) => {
                         if (e.key === "Enter") void commitRename();
-                        if (e.key === "Escape") setRenamingId(null);
+                        if (e.key === "Escape") {
+                          // Flag the cancel so a blur that follows cannot commit it.
+                          renameCancelled.current = true;
+                          setRenamingId(null);
+                        }
                       }}
                       maxLength={40}
                     />
@@ -799,6 +818,7 @@ export function WATCHPane({ code }: FunctionPaneProps) {
                         className="btn btn--ghost"
                         aria-label={`Rename ${l.name}`}
                         onClick={() => {
+                          renameCancelled.current = false;
                           setRenamingId(l.id);
                           setRenameDraft(l.name);
                         }}
@@ -1023,7 +1043,7 @@ export function WATCHPane({ code }: FunctionPaneProps) {
               role="alert"
               aria-live="assertive"
             >
-              <span>Removed {lastRemoved.symbol}</span>
+              <span>Removed {lastRemoved.row.symbol}</span>
               <button
                 type="button"
                 className="btn btn--ghost watch-undo__btn"

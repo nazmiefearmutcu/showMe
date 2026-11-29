@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   DEFAULT_WATCHLIST_ID,
+  MAX_SYMBOLS_PER_WATCHLIST,
   addSymbol,
   addSymbolToList,
   clearWatchlist,
@@ -137,5 +138,34 @@ describe("watchlist CSV helpers", () => {
     expect(isValidWatchSymbol("BRK.B")).toBe(true);
     expect(isValidWatchSymbol("GBPUSD=X")).toBe(true);
     expect(isValidWatchSymbol("NOT VALID")).toBe(false);
+  });
+});
+
+describe("watchlist review fixes", () => {
+  beforeEach(async () => {
+    resetWatchlistStoreForTests();
+    localStorage.clear();
+    await clearWatchlist();
+  });
+
+  it("strips a UTF-8 byte-order mark so the header is still skipped", () => {
+    expect(parseWatchlistCsv("\uFEFFsymbol\nAAPL\n")).toEqual(["AAPL"]);
+  });
+
+  it("refuses an invalid ticker in addSymbolToList so it cannot reach storage or export", async () => {
+    const id = (await loadWatchlistStore()).activeId;
+    await addSymbolToList(id, "=HYPERLINK(1)");
+    await addSymbolToList(id, "BAD TICKER");
+    expect(await loadWatchlist()).toEqual([]);
+  });
+
+  it("reports rows over the per-list cap as limited, not as invalid", async () => {
+    const id = (await loadWatchlistStore()).activeId;
+    const full = Array.from({ length: MAX_SYMBOLS_PER_WATCHLIST }, (_, i) => `S${i}`);
+    await importSymbolsToList(id, full);
+    const result = await importSymbolsToList(id, ["EXTRA"]);
+    expect(result.limited).toEqual(["EXTRA"]);
+    expect(result.invalid).toEqual([]);
+    expect(result.added).toEqual([]);
   });
 });
