@@ -111,6 +111,8 @@ def _run(coro: Any) -> Any:
 
 def _news_only(rows: list[dict[str, Any]], *, providers: list[dict[str, Any]] | None = None, notes: list[str] | None = None) -> Respond:
     def respond(path: str, params: dict[str, str], request: httpx.Request) -> tuple[int, Any]:
+        if path == "/v1/markets/quality/gate":
+            return 404, {"detail": "quality gate not found"}  # TOP's gate aside is not under test here
         assert path == "/v1/markets/news", path
         return _envelope(rows, providers=providers, notes=notes)
 
@@ -130,7 +132,7 @@ def test_top_ok_maps_story_leads_and_sends_contract_params() -> None:
         hours="6", limit="20", min_quality="premium", topics="earnings, m_and_a",
         asset_classes="equities", countries="us", q="nvidia",
     ))
-    query = seen[0].url.params
+    query = seen[-1].url.params  # the quality gate is requested first, the news request last
     assert query["hours"] == "6" and query["limit"] == "20" and query["min_quality"] == "premium"
     assert query["topics"] == "earnings,m_and_a" and query["asset_classes"] == "equities"
     assert query["countries"] == "US" and query["q"] == "nvidia" and query["story"] == "true"
