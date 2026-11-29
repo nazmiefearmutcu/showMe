@@ -782,6 +782,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": ""
   },
   {
+    "code": "PMAC",
+    "name": "Portfolio Macro Sensitivity",
+    "category": "portfolio",
+    "description": "Regresses the book's monthly return on monthly changes in CPI, unemployment, the 10-year Treasury yield and the high-yield spread (FRED, keyless). Historical association only."
+  },
+  {
     "code": "PNAV",
     "name": "Portfolio NAV & Returns",
     "category": "portfolio",
@@ -960,6 +966,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "name": "Treasury Auction Calendar",
     "category": "bond",
     "description": "Upcoming + recent Treasury auctions (Bills/Notes/Bonds/TIPS/FRN)."
+  },
+  {
+    "code": "TAXR",
+    "name": "Tax-Year Realized Report",
+    "category": "portfolio",
+    "description": "Realized gains and losses for one tax year from the local tax-lot ledger: short and long term split, each sale, and wash-sale flags on loss sales. Informational only."
   },
   {
     "code": "TCA",

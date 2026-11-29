@@ -685,6 +685,8 @@
       "keys": [
         "action",
         "budget_mb",
+        "content",
+        "encoding",
         "name",
         "names",
         "q",
@@ -694,7 +696,8 @@
       "conditional": [],
       "dynamic": false,
       "files": [
-        "ui/src/functions/FILES.tsx"
+        "ui/src/functions/FILES.tsx",
+        "ui/src/sheet/io-files.ts"
       ]
     },
     "FLDS": {
@@ -1387,6 +1390,14 @@
       "dynamic": false,
       "files": [
         "ui/src/functions/PIB.tsx"
+      ]
+    },
+    "PMAC": {
+      "keys": [],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/PMAC.tsx"
       ]
     },
     "PNAV": {
@@ -2095,6 +2106,10 @@
     {
       "where": "ui/src/functions/SURF.tsx:175",
       "why": "params expression not resolvable (CallExpression)"
+    },
+    {
+      "where": "ui/src/functions/TAXR.tsx:94",
+      "why": "params expression not resolvable (ConditionalExpression)"
     },
     {
       "where": "ui/src/lib/market-data.ts:1187",

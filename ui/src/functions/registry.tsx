@@ -327,6 +327,12 @@ const CONXPane = lazy(() => import("./CONX").then((m) => ({ default: m.CONXPane 
 // Fincept parity
 const AKSHPane = lazy(() => import("./AKSH").then((m) => ({ default: m.AKSHPane })));
 
+// Fincept parity
+const TAXRPane = lazy(() => import("./TAXR").then((m) => ({ default: m.TAXRPane })));
+
+// Fincept parity
+const PMACPane = lazy(() => import("./PMAC").then((m) => ({ default: m.PMACPane })));
+
 const PANES: Record<string, PaneComponent> = {
   AGENT: AGENTPane,
   ANR: ANRPane,
@@ -538,6 +544,8 @@ const PANES: Record<string, PaneComponent> = {
   ASIA: ASIAPane,
   CONX: CONXPane,
   AKSH: AKSHPane,
+  TAXR: TAXRPane,
+  PMAC: PMACPane,
 };
 
 const NATIVE_FUNCTION_ENTRIES: FunctionEntry[] = [

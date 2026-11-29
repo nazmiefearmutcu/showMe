@@ -1039,6 +1039,20 @@ def _function_usage(
             "inputs": ["universe (symbols, comma list, at least 5; default 20-name large-cap set)", "horizon (trading days, 5-126, default 21)", "days (calendar lookback, 60-3650, default 1460)", "candidates (number of expressions to request, 2-10, default 6)", "top_k (top candidates by absolute train IC carried forward, 1-5, default 3)"],
             "steps": ["Call only on an explicit user request: one run makes one request to the configured model.", "status llm_not_configured means nothing was sent; ask the user to choose a provider and save its key in Preferences.", "Read candidates[] for every proposal: parse_status, parse_error or eval_error, train and test IC summaries, decay (held-out minus train mean IC) and the model rationale.", "Read selected for the expressions carried forward, and windows for the train and held-out date ranges and the embargo.", "Read llm for provider, model and tokens_in and tokens_out. status llm_error names a model failure; no_valid_candidates means no proposal parsed and evaluated."],
         }
+    if upper == "TAXR":
+        return {
+            "purpose": "Tax-year realized P&L report from the local tax-lot ledger, with short and long term split and a 30-day wash-sale check on loss sales.",
+            "scope": "portfolio",
+            "inputs": ["year"],
+            "steps": ["Pass year (whole number 1970-2100); empty means the current UTC year.", "Reads recorded sales for that year and the short and long totals from the local ledger.", "Flags a loss sale when a ledger lot of the same symbol was opened within 30 days either side.", "Returns rows, totals and a disclaimer. Not tax advice."],
+        }
+    if upper == "PMAC":
+        return {
+            "purpose": "Historical sensitivity of the local book's monthly return to four macro factors, with coefficient, t-statistic, R-squared and sample size.",
+            "scope": "portfolio",
+            "inputs": ["none (reads the local book)"],
+            "steps": ["Reads the local book's positions and prices their weights from the last close.", "Builds the covered sleeve's monthly return from five years of daily closes at current weights.", "Fetches CPIAUCSL, UNRATE, DGS10 and BAMLH0A0HYM2 from FRED's keyless CSV.", "Runs a univariate OLS per factor; samples under 24 months are flagged as indicative. Missing data is a reason, not zero."],
+        }
     if upper == "GEO":
         return {
             "purpose": "Geopolitical events on a world map: GDELT headlines by country, GDELT places with coordinates and optional ACLED conflict events, with country hotspots.",
