@@ -28,4 +28,15 @@ describe("buildBriefItems sourcing", () => {
     expect(buildBriefItems(null)).toEqual([]);
     expect(buildBriefItems(undefined)).toEqual([]);
   });
+
+  it("carries the Awareness substance onto each sourced line and omits it when absent", () => {
+    const items = buildBriefItems({
+      articles: [
+        { title: "Headline row", publisher: "Reuters", url: "https://example.com/a", substance: "headline" },
+        { title: "Full row", publisher: "Reuters", url: "https://example.com/b", substance: "full" },
+        { title: "Unknown row", publisher: "Reuters", url: "https://example.com/c", substance: "weird" },
+      ],
+    } as never);
+    expect(items.map((i) => i.substance)).toEqual(["headline", "full", undefined]);
+  });
 });

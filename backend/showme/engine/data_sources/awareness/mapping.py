@@ -24,6 +24,13 @@ def _text_or_none(value: Any) -> str | None:
     return text or None
 
 
+def _int_or_none(value: Any) -> int | None:
+    """An integer count, or None when Awareness gave none (bools and text are not counts)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return int(value)
+
+
 def _relevance(raw: Any) -> dict[str, Any] | None:
     """Awareness relevance verdict for the row, or None when Awareness gave none (the v2 default)."""
     if not isinstance(raw, dict) or not raw:
@@ -104,6 +111,7 @@ def news_row(item: dict[str, Any]) -> dict[str, Any]:
         "quality_reasons": list(item.get("quality_reasons") or []),
         "story_id": item.get("story_id"),
         "story_size": item.get("story_size") or 1,
+        "story_corroboration": _int_or_none(item.get("story_corroboration")),
         "is_paywalled": bool(item.get("is_paywalled")),
     }
 

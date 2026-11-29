@@ -98,6 +98,7 @@ export function NALRTPane({ code }: FunctionPaneProps) {
             state={state}
             error={error}
             data={data}
+            datasets={data?.data?.dataset_freshness}
             onRetry={refetch}
             toolbar={toolbar}
             emptyTitle="No alerts in this window"

@@ -2,12 +2,21 @@ import { useState, type ReactNode } from "react";
 import { relativeTimeLabel } from "@/lib/time";
 import { useFunction } from "@/lib/useFunction";
 import { useWorkspace } from "@/lib/workspace";
+import "@/styles/awareness-news.css";
 import { EntityChip } from "./EntityChip";
 import { ImportanceMeter } from "./ImportanceMeter";
 import { QualityPill } from "./QualityPill";
 import { SentimentChip } from "./SentimentChip";
+import { SubstanceBadge } from "./SubstanceBadge";
 import { TierBadge } from "./TierBadge";
-import { hhmmUtc } from "./format";
+import {
+  hhmmUtc,
+  relevanceTag,
+  resolveNewsBody,
+  rowCorroborationLabel,
+  whyShownParts,
+  type NewsBody,
+} from "./format";
 import type { NewsPayload, NewsRow, StoryItem } from "./news-types";
 
 const ASSET_OR_PLACE = new Set(["equity", "crypto", "fx", "commodity", "index", "country"]);
@@ -57,6 +66,58 @@ export function openArticle(url: string | null | undefined) {
   window.open(safe, "_blank", "noopener,noreferrer");
 }
 
+/**
+ * The body of a news row: the row's own text, or a `display_summary` with its
+ * attribution ("Summary from <publisher>"). The publisher links only for http(s).
+ * Renders nothing for a headline-only row.
+ */
+export function NewsBodyBlock({
+  body,
+  maxChars,
+}: {
+  body: NewsBody | null;
+  maxChars?: number;
+}) {
+  if (!body) return null;
+  const text = maxChars ? body.text.slice(0, maxChars) : body.text;
+  if (body.kind === "own") {
+    return <p className="aw-row__summary">{text}</p>;
+  }
+  const pubUrl = safeArticleUrl(body.publisherUrl);
+  return (
+    <div>
+      <p className="aw-row__summary">{text}</p>
+      <span className="aw-row__attr">
+        Summary from{" "}
+        {pubUrl ? (
+          <a
+            className="aw-row__attr-link"
+            href={pubUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            {body.publisher}
+          </a>
+        ) : (
+          body.publisher
+        )}
+        {body.suffix}
+      </span>
+    </div>
+  );
+}
+
+/** "why shown: tier3 +28 · relevance +19 · ..." from the signed quality components. */
+export function WhyShown({ reasons }: { reasons: string[] | null | undefined }) {
+  const parts = whyShownParts(reasons);
+  if (parts.length === 0) return null;
+  return (
+    <p className="aw-why-line">
+      why shown: {parts.map((p) => p.text).join(" · ")}
+    </p>
+  );
+}
+
 export function StoryRow({
   row,
   code,
@@ -72,11 +133,15 @@ export function StoryRow({
   const url = safeArticleUrl(row.url) ?? safeArticleUrl(row.link);
   const rel = relativeTimeLabel(row.published_at, nowMs) ?? "";
   const abs = hhmmUtc(row.published_at);
-  const body = row.excerpt ?? row.summary ?? "";
   const extraSources = Math.max(0, (row.story_size ?? 1) - 1);
   const showBadge = row.content_type && CONTENT_BADGES.has(row.content_type);
   const showLang = row.language && row.language !== "en";
   const sentimentModel = row.sentiment_model ?? null;
+  const body = resolveNewsBody(row);
+  // "N independent sources" when Awareness gives story_corroboration; otherwise "N reports"
+  // from story_size (collapsed reports, which include syndicated copies).
+  const corro = rowCorroborationLabel(row);
+  const relTag = relevanceTag(row.relevance);
 
   // The detail call is keyed by the row id (the lead item): awareness answers /news/{id}
   // directly, while a story hash only resolves through the 720 h /stories window.
@@ -121,6 +186,8 @@ export function StoryRow({
       <div className="aw-row__meta">
         <span className="aw-row__publisher">{row.publisher}</span>
         <TierBadge tier={row.publisher_tier} />
+        {row.author ? <span className="aw-row__author">{row.author}</span> : null}
+        <SubstanceBadge substance={row.substance} />
         {showBadge ? <span className="aw-row__badge">{row.content_type}</span> : null}
         {showLang ? <span className="aw-row__badge">{row.language}</span> : null}
         <span className="aw-row__time" title={`${abs} UTC`}>
@@ -131,6 +198,8 @@ export function StoryRow({
             {"\u{1F512}"}
           </span>
         ) : null}
+        {corro ? <span className="aw-row__corro">{corro}</span> : null}
+        {relTag ? <span className="aw-row__relevance">{relTag}</span> : null}
         <span className="aw-row__spacer" />
         {leading}
         <ImportanceMeter importance={row.importance} />
@@ -165,7 +234,8 @@ export function StoryRow({
       >
         {row.title}
       </button>
-      {body ? <p className="aw-row__summary">{body}</p> : null}
+      <NewsBodyBlock body={body} />
+      <WhyShown reasons={row.quality_reasons} />
       <div className="aw-row__chips">
         {chipSymbols.map((s) => (
           <EntityChip
@@ -210,7 +280,7 @@ export function StoryRow({
             aria-expanded={expanded}
             onClick={() => setExpanded((v) => !v)}
           >
-            +{extraSources} sources {expanded ? "\u25B4" : "\u25BE"}
+            +{extraSources} reports {expanded ? "\u25B4" : "\u25BE"}
           </button>
         ) : null}
       </div>

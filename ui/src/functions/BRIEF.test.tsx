@@ -284,3 +284,141 @@ describe("BRIEF pane — controls", () => {
     ).toBeInTheDocument();
   });
 });
+
+describe("BRIEF pane — publisher tier and author on article rows", () => {
+  it("renders the publisher tier and the author when the payload carries them", () => {
+    setMockFn({
+      state: "ok",
+      data: {
+        data: {
+          status: "ok",
+          articles: [
+            {
+              title: "Tiered row",
+              link: "https://ex.example/t",
+              source: "Reuters",
+              substance: "full",
+              section: "top_stories",
+              publisher_tier: 1,
+              author: "Jane Doe",
+              quality_reasons: [],
+            },
+            {
+              title: "Untiered row",
+              link: "https://ex.example/u",
+              source: "Blog",
+              substance: null,
+              section: "top_stories",
+              publisher_tier: null,
+              author: null,
+              quality_reasons: [],
+            },
+          ],
+        },
+      },
+    });
+    render(<BRIEFPane code="BRIEF" />);
+    expect(screen.getByLabelText("Tier 1")).toHaveTextContent("T1");
+    expect(screen.getByText("Jane Doe")).toBeInTheDocument();
+    expect(screen.getByLabelText("Tier unknown")).toHaveTextContent("T?");
+  });
+});
+
+describe("BRIEF pane — corroboration and relevance on article rows", () => {
+  it("reads independent sources from story_corroboration, reports from story_size, and tags off-topic rows", () => {
+    setMockFn({
+      state: "ok",
+      data: {
+        data: {
+          status: "ok",
+          articles: [
+            {
+              title: "Corroborated row",
+              link: "https://ex.example/c",
+              source: "Reuters",
+              substance: "full",
+              section: "top_stories",
+              story_size: 5,
+              story_corroboration: 2,
+              relevance: { class: "company" },
+              quality_reasons: [],
+            },
+            {
+              title: "Reports row",
+              link: "https://ex.example/r",
+              source: "Fortune",
+              substance: "full",
+              section: "top_stories",
+              story_size: 3,
+              story_corroboration: null,
+              relevance: { class: "offtopic" },
+              quality_reasons: [],
+            },
+            {
+              title: "Single row",
+              link: "https://ex.example/s",
+              source: "Blog",
+              substance: "full",
+              section: "top_stories",
+              story_size: 1,
+              relevance: { class: "opinion_promo" },
+              quality_reasons: [],
+            },
+          ],
+        },
+      },
+    });
+    render(<BRIEFPane code="BRIEF" />);
+    expect(screen.getByText("2 independent sources")).toBeInTheDocument();
+    expect(screen.getByText("3 reports")).toBeInTheDocument();
+    expect(screen.getByText("off-topic")).toBeInTheDocument();
+    expect(screen.getByText("opinion/promo")).toBeInTheDocument();
+    expect(screen.queryByText("company")).toBeNull();
+    expect(screen.getAllByText(/reports|independent/)).toHaveLength(2);
+  });
+});
+
+describe("BRIEF pane — Awareness news fields on article rows", () => {
+  it("a headline row shows 'Headline only' and no body; an attributed summary names its publisher", () => {
+    setMockFn({
+      state: "ok",
+      data: {
+        data: {
+          status: "ok",
+          articles: [
+            {
+              title: "Headline row",
+              link: "https://ex.example/h",
+              source: "Reuters",
+              substance: "headline",
+              section: "top_stories",
+              summary: "Should not show.",
+              quality_reasons: ["tier3:+28"],
+            },
+            {
+              title: "Attributed row",
+              link: "https://ex.example/a",
+              source: "Fortune",
+              substance: "summary",
+              section: "top_stories",
+              summary: null,
+              excerpt: null,
+              summary_source: "feed",
+              display_summary: "Attributed body.",
+              display_summary_publisher: "Fortune",
+              display_summary_url: "https://fortune.example/a",
+            },
+          ],
+        },
+      },
+    });
+    render(<BRIEFPane code="BRIEF" />);
+    expect(screen.getByText("Headline only")).toBeInTheDocument();
+    expect(screen.queryByText("Should not show.")).toBeNull();
+    expect(screen.getByText("Attributed body.")).toBeInTheDocument();
+    expect(screen.getByText(/Summary from/)).toHaveTextContent(
+      "Summary from Fortune · publisher summary",
+    );
+    expect(screen.getByText("why shown: tier3 +28")).toBeInTheDocument();
+  });
+});

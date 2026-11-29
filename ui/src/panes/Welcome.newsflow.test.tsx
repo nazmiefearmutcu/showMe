@@ -165,16 +165,34 @@ describe("Newsflow reads the Awareness TOP rows", () => {
     );
   });
 
-  it("does not render a javascript: or relative url as a link", () => {
+  it("drops a line whose link is not http(s), as the brief ribbons do", () => {
     topPayload = {
       status: "ok",
       rows: [
         row({ id: "x1", title: "Injected", url: "javascript:alert(1)", publisher: "Evil" }),
+        row({ id: "x2", title: "Relative", url: "/local/path", link: null, publisher: "Local" }),
       ],
     };
     render(<Welcome />);
-    expect(newsflow().querySelector("a.terminal-newsflow__item")).toBeNull();
-    expect(within(newsflow()).getByRole("button", { name: /Injected/ })).toBeTruthy();
+    expect(within(newsflow()).queryByText("Injected")).toBeNull();
+    expect(within(newsflow()).queryByText("Relative")).toBeNull();
+    expect(newsflow().querySelectorAll(".terminal-newsflow__listitem").length).toBe(0);
+  });
+
+  it("drops a line without a publisher, and keeps one whose http(s) link is in link", () => {
+    topPayload = {
+      status: "ok",
+      rows: [
+        row({ id: "x3", title: "Unnamed", url: "https://ex.example/u", publisher: "", source: null }),
+        row({ id: "x4", title: "Linked only", url: null, link: "https://ex.example/l", publisher: "Ex" }),
+      ],
+    };
+    render(<Welcome />);
+    expect(within(newsflow()).queryByText("Unnamed")).toBeNull();
+    const links = [
+      ...newsflow().querySelectorAll<HTMLAnchorElement>("a.terminal-newsflow__item"),
+    ];
+    expect(links.map((a) => a.getAttribute("href"))).toEqual(["https://ex.example/l"]);
   });
 
   it("header reads N headlines · Awareness with no cached note on a live answer", () => {

@@ -194,6 +194,7 @@ function NewsPaneFrame(p: NewsPaneFrameProps) {
             state={p.state}
             error={p.error}
             data={p.data}
+            datasets={p.data?.data?.dataset_freshness}
             onRetry={p.refetch}
             toolbar={
               <div className="aw-toolbar" role="toolbar" aria-label={`${p.code} filters`}>

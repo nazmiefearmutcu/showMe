@@ -27,6 +27,10 @@ import {
   StatusSection,
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
+import { NewsBodyBlock, WhyShown } from "./awareness/StoryRow";
+import { SubstanceBadge } from "./awareness/SubstanceBadge";
+import { TierBadge } from "./awareness/TierBadge";
+import { relevanceTag, resolveNewsBody, rowCorroborationLabel } from "./awareness/format";
 import {
   FunctionControlGroup,
   LoadStatePill,
@@ -41,6 +45,19 @@ interface BRIEFArticle {
   link?: string | null;
   url?: string | null;
   summary?: string | null;
+  /** Awareness v2 news fields (BRIEF articles are Awareness news rows). */
+  excerpt?: string | null;
+  substance?: string | null;
+  publisher_tier?: number | null;
+  author?: string | null;
+  story_size?: number | null;
+  story_corroboration?: number | null;
+  relevance?: { class?: string | null } | null;
+  summary_source?: string | null;
+  display_summary?: string | null;
+  display_summary_publisher?: string | null;
+  display_summary_url?: string | null;
+  quality_reasons?: string[] | null;
   published_at?: string | null;
   source?: string | null;
   feed?: string | null;
@@ -355,6 +372,17 @@ function ArticleItem({ article }: { article: BRIEFArticle }) {
             </span>
           </>
         )}
+        <TierBadge tier={article.publisher_tier} />
+        {article.author?.trim() ? (
+          <span className="u-text-mute">{article.author.trim()}</span>
+        ) : null}
+        <SubstanceBadge substance={article.substance} />
+        {rowCorroborationLabel(article) ? (
+          <span className="u-text-mute">{rowCorroborationLabel(article)}</span>
+        ) : null}
+        {relevanceTag(article.relevance) ? (
+          <span className="u-text-mute">{relevanceTag(article.relevance)}</span>
+        ) : null}
         {severity === "medium" && (
           <Pill tone="warn" variant="soft" withDot={false}>
             medium
@@ -369,11 +397,8 @@ function ArticleItem({ article }: { article: BRIEFArticle }) {
       <div className="u-text-mute" style={citationStyle}>
         {citationParts(article).join(" · ")}
       </div>
-      {article.summary ? (
-        <p className="u-text-mute" style={summaryStyle}>
-          {article.summary}
-        </p>
-      ) : null}
+      <NewsBodyBlock body={resolveNewsBody(article)} />
+      <WhyShown reasons={article.quality_reasons} />
     </li>
   );
 }
@@ -471,9 +496,4 @@ const citationStyle: CSSProperties = {
   fontSize: "var(--font-size-sm)",
   marginTop: 2,
   fontFamily: "JetBrains Mono, monospace",
-};
-const summaryStyle: CSSProperties = {
-  fontSize: "var(--font-size-md)",
-  margin: "4px 0 0",
-  maxWidth: 860,
 };

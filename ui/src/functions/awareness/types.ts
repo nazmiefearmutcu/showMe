@@ -23,6 +23,27 @@ export interface FeedHealth {
   never?: number;
 }
 
+/**
+ * One row of `data.dataset_freshness` (from Awareness `/status`): how current a whole
+ * dataset (news, econ, corp, sentiment.market, ...) is, independent of single providers.
+ */
+export type DatasetStatus = "fresh" | "stale" | "down" | "empty" | "unknown";
+
+export interface DatasetFreshness {
+  dataset: string;
+  status: DatasetStatus | string;
+  status_reported?: string | null;
+  reason?: string | null;
+  description?: string | null;
+  newest_at?: string | null;
+  age_minutes?: number | null;
+  fresh_within_minutes?: number | null;
+  providers?: string[];
+  as_of?: string | null;
+  source?: string | null;
+  live?: boolean;
+}
+
 export interface AwarenessMeta {
   providers?: AwarenessProvider[];
   feed_health?: FeedHealth;

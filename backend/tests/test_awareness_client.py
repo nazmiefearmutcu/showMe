@@ -108,3 +108,11 @@ def test_news_row_keeps_legacy_keys_with_real_attribution() -> None:
     assert row["importance_score"] == 61.0 and row["quality_label"] == "premium"
     assert row["story_size"] == 3 and row["entities"][0]["id"] == "NVDA"
     assert news_row({"title": "x"})["story_size"] == 1
+
+
+def test_news_row_passes_story_corroboration_as_int_or_none() -> None:
+    assert news_row({**ITEM, "story_corroboration": 3})["story_corroboration"] == 3
+    assert news_row({**ITEM, "story_corroboration": 2.0})["story_corroboration"] == 2
+    assert news_row({**ITEM, "story_corroboration": None})["story_corroboration"] is None
+    assert news_row({**ITEM, "story_corroboration": "3"})["story_corroboration"] is None
+    assert news_row({"title": "x"})["story_corroboration"] is None

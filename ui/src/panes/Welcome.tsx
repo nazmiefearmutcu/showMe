@@ -2,6 +2,8 @@ import { foldSearchText } from "@/lib/search-fold";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Pill, Skeleton, Sparkline } from "@/design-system";
 import { TierBadge } from "@/functions/awareness/TierBadge";
+import { SubstanceBadge } from "@/functions/awareness/SubstanceBadge";
+import { isSubstance } from "@/functions/awareness/format";
 import { navigate } from "@/lib/router";
 import { toast } from "@/lib/toast";
 import { useSentimentStore, isGaugeStale, type MarketGauge } from "@/lib/sentiment-store";
@@ -125,6 +127,8 @@ interface BriefItem {
   source?: string;
   /** Article link (http/https only). */
   url?: string;
+  /** Awareness substance of the article: full | summary | headline. */
+  substance?: "full" | "summary" | "headline";
 }
 
 /**
@@ -253,6 +257,7 @@ interface BriefArticle {
   sentiment?: string;
   severity?: string;
   importance_score?: number;
+  substance?: string | null;
 }
 
 interface BriefResponse {
@@ -283,12 +288,14 @@ interface NewsRow {
   id?: string | null;
   title?: string | null;
   url?: string | null;
+  link?: string | null;
   publisher?: string | null;
   source?: string | null;
   publisher_tier?: number | null;
   published_at?: string | null;
   sentiment?: string | null;
   quality_label?: string | null;
+  substance?: string | null;
 }
 
 /** TOP's `data` dict: status, rows and, on an Awareness outage, a reason. */
@@ -317,6 +324,12 @@ function safeNewsHref(raw: string | null | undefined): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** A Newsflow line needs a named publisher and a valid http(s) link (url, else link). */
+function isSourcedNewsRow(row: NewsRow): boolean {
+  const named = (row.publisher ?? row.source ?? "").trim();
+  return named.length > 0 && safeNewsHref(row.url ?? row.link) !== undefined;
 }
 
 function newsRowSource(row: NewsRow): string {
@@ -372,7 +385,8 @@ export function buildBriefItems(
       if (!source || !url) return null;
       const sym = String(a.matched_symbol ?? a.symbol ?? "").toUpperCase();
       const tag = !sym || sym === "MACRO" ? "MARKET" : sym;
-      return { tag, tone: briefArticleTone(a), text, source, url } as BriefItem;
+      const substance = isSubstance(a.substance) ? a.substance : undefined;
+      return { tag, tone: briefArticleTone(a), text, source, url, substance } as BriefItem;
     })
     .filter((item): item is BriefItem => !!item)
     .slice(0, limit);
@@ -867,6 +881,7 @@ export function Welcome() {
                       {item.text}
                     </span>
                   )}
+                  <SubstanceBadge substance={item.substance} />
                   <span className="terminal-brief-ribbon__source">
                     {item.source ?? "—"}
                   </span>
@@ -2024,7 +2039,10 @@ function NewsflowPanel({ ready, tz }: { ready: boolean; tz: string }) {
   });
   // TOP answers a {status, rows} dict from the Awareness news service.
   const payload = top.data?.data;
-  const rows: NewsRow[] = payload && Array.isArray(payload.rows) ? payload.rows : [];
+  // A line without a publisher or a valid http(s) link is unsourced: dropped, as the brief ribbons are.
+  const rows: NewsRow[] = (payload && Array.isArray(payload.rows) ? payload.rows : []).filter(
+    isSourcedNewsRow,
+  );
   const outage = payload?.status === "provider_unavailable";
   const cached =
     rows.length > 0 &&
@@ -2085,7 +2103,7 @@ function NewsflowPanel({ ready, tz }: { ready: boolean; tz: string }) {
         {!outage &&
           rows.map((row, idx) => {
             const title = row.title?.trim() || "(untitled)";
-            const href = safeNewsHref(row.url);
+            const href = safeNewsHref(row.url ?? row.link);
             const tone = newsRowTone(row);
             const source = newsRowSource(row);
             const stamp = row.published_at ? formatNewsTimestamp(row.published_at, tz) : "";
@@ -2101,6 +2119,7 @@ function NewsflowPanel({ ready, tz }: { ready: boolean; tz: string }) {
                   {typeof row.publisher_tier === "number" && (
                     <TierBadge tier={row.publisher_tier} />
                   )}
+                  <SubstanceBadge substance={row.substance} />
                   <span className="terminal-newsflow__title">{title}</span>
                 </span>
               </>
