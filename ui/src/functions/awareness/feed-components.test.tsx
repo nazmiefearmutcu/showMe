@@ -99,15 +99,16 @@ describe("FeedBanner", () => {
     expect(screen.queryByText("Fed cuts rates")).toBeNull();
   });
 
-  it("renders nothing when the provider is unavailable", () => {
-    const { container } = render(
+  it("names the missing provider instead of hiding when the provider is unavailable", () => {
+    render(
       <FeedBanner
         rows={[row({ id: "a", importance: 99 })]}
         windowLabel="24h"
         available={false}
       />,
     );
-    expect(container.textContent).toBe("");
+    expect(screen.getByRole("status").textContent).toMatch(/news provider is not answering/);
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
   });
 });
 
@@ -117,8 +118,14 @@ describe("PriorityChip", () => {
     expect(screen.getByText("Critical")).toBeTruthy();
     rerender(<PriorityChip importance={72} />);
     expect(screen.getByText("High")).toBeTruthy();
-    rerender(<PriorityChip importance={null} />);
+    rerender(<PriorityChip importance={40} />);
     expect(screen.getByText("Routine")).toBeTruthy();
+  });
+
+  it("labels a story with no score Unscored, not Routine", () => {
+    render(<PriorityChip importance={null} />);
+    expect(screen.getByText("Unscored")).toBeTruthy();
+    expect(screen.queryByText("Routine")).toBeNull();
   });
 });
 

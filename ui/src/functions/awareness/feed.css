@@ -27,6 +27,13 @@
   font-size: 13px;
 }
 
+/* The critical banner stays in view while the list scrolls. */
+.aw-banner--critical {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
 .aw-banner--quiet {
   border-left-color: var(--border-strong);
   color: var(--text-mute);
@@ -147,6 +154,11 @@
 .aw-prio--high {
   color: var(--warn);
   border-color: var(--warn);
+}
+
+.aw-prio--unscored {
+  color: var(--text-mute);
+  border-style: dashed;
 }
 
 .aw-feed-summary {

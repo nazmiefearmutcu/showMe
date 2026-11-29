@@ -24,9 +24,41 @@ export interface FeedBannerProps {
   onOpen?: (row: NewsRow) => void;
 }
 
+/** Shown in place of the banner while the news provider is not answering. */
+const BANNER_UNAVAILABLE_TEXT =
+  "Critical-story check unavailable: the news provider is not answering.";
+
+/** Session-scoped dismissal: survives pane remounts in this session, never reaches the server. */
+const DISMISS_KEY = "showme.news.banner.dismissed";
+
+function readDismissed(): string | null {
+  try {
+    return window.sessionStorage.getItem(DISMISS_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeDismissed(id: string): void {
+  try {
+    window.sessionStorage.setItem(DISMISS_KEY, id);
+  } catch {
+    // Storage blocked: the dismissal lasts until the pane remounts.
+  }
+}
+
 export function FeedBanner({ rows, windowLabel, available, nowMs, onOpen }: FeedBannerProps) {
-  const [dismissedId, setDismissedId] = useState<string | null>(null);
-  if (!available) return null;
+  const [dismissedId, setDismissedId] = useState<string | null>(readDismissed);
+  if (!available) {
+    return (
+      <div className="aw-banner aw-banner--quiet" role="status">
+        {BANNER_UNAVAILABLE_TEXT}
+      </div>
+    );
+  }
+
+  // No loaded stories (still loading, or an empty window): nothing is known, so no claim is made.
+  if (rows.length === 0) return null;
 
   const critical = criticalRows(rows);
   if (critical.length === 0) {
@@ -75,7 +107,10 @@ export function FeedBanner({ rows, windowLabel, available, nowMs, onOpen }: Feed
       <button
         type="button"
         className="aw-btn aw-btn--ghost"
-        onClick={() => setDismissedId(lead.id)}
+        onClick={() => {
+          writeDismissed(lead.id);
+          setDismissedId(lead.id);
+        }}
       >
         Dismiss
       </button>

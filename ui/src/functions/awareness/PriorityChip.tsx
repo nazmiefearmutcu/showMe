@@ -2,7 +2,7 @@ import { PRIORITY_LABEL, priorityOf } from "./feed-model";
 
 /**
  * Priority label from the awareness importance score: Critical (85+), High (70+), Routine.
- * A story with no importance score is labelled Routine; the importance meter next to it
+ * A story with no importance score is labelled Unscored; the importance meter next to it
  * shows the score itself, or nothing when the score is missing.
  */
 export function PriorityChip({ importance }: { importance: number | null | undefined }) {
