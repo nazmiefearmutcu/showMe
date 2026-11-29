@@ -17,12 +17,30 @@ import {
 
 export const ALERT_FEED_INTERVAL_MS = 30_000;
 const CURSOR_KEY = "showme.alert-feed.cursor";
+/* The ALRT pane evaluates the same rules while it is open and records its own
+   fire. The backend fires the same crossing a moment later. Within this window
+   the feed skips the backend copy so the user sees one entry and one banner. */
+const CLIENT_FIRE_WINDOW_MS = 5 * 60_000;
+const clientFires = new Map<string, number>();
+
+/** The ALRT pane calls this when it fires an alert itself (live or manual test). */
+export function noteClientAlertFire(alertId: string, at: number = Date.now()): void {
+  clientFires.set(alertId, at);
+}
+
+function firedInPaneRecently(alertId: string | null | undefined, now: number): boolean {
+  if (!alertId) return false;
+  const at = clientFires.get(alertId);
+  return at !== undefined && now - at < CLIENT_FIRE_WINDOW_MS;
+}
 
 export interface AlertFireRow {
   ts: string;
   alert_id?: string | null;
   condition?: string | null;
   context?: Record<string, unknown> | null;
+  /** True for a fire the user asked for with "Test" (the backend flags it). */
+  test?: boolean;
 }
 
 function readCursor(): string | null {
@@ -85,9 +103,14 @@ export async function pollAlertFires(now: number = Date.now()): Promise<number> 
   let newest = cursor;
   for (const row of rows) {
     if (!row || typeof row.ts !== "string") continue;
+    if (firedInPaneRecently(row.alert_id, now)) {
+      if (row.ts > newest) newest = row.ts;
+      continue;
+    }
     const ctx = (row.context ?? {}) as Record<string, unknown>;
     const symbol = typeof ctx.symbol === "string" ? ctx.symbol : (row.condition ?? "alert");
-    const title = `Alert · ${symbol}`;
+    const isTest = row.test === true || ctx.test === true;
+    const title = `${isTest ? "Alert test" : "Alert"} · ${symbol}`;
     const body = fireBody(row);
     center.notify({
       id: `alert-fire-${row.ts}-${row.alert_id ?? ""}`,

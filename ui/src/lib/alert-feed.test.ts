@@ -14,7 +14,7 @@ vi.mock("./tauri", () => ({
   isInTauri: () => inTauri,
 }));
 
-import { parseFireTs, pollAlertFires } from "./alert-feed";
+import { noteClientAlertFire, parseFireTs, pollAlertFires } from "./alert-feed";
 import { toastFor, toast, useToastStore } from "./toast";
 import { useNotificationCenter } from "./notification-center";
 
@@ -155,6 +155,50 @@ describe("pollAlertFires", () => {
       useNotificationCenter.getState().items.every((i) => i.category === "alerts"),
     ).toBe(true);
     expect(useToastStore.getState().toasts).toHaveLength(0);
+  });
+
+  it("labels a test fire as a test in the history", async () => {
+    localStorage.setItem(CURSOR, "2026-01-01T00:00:00.000000+00:00");
+    sidecarFetch.mockResolvedValue({
+      fires: [
+        {
+          ts: "2026-01-01T00:01:00.000000+00:00",
+          alert_id: "a3",
+          condition: "AAPL.price > 200",
+          test: true,
+          context: { symbol: "AAPL", test: true },
+        },
+      ],
+    });
+    await pollAlertFires();
+    const titles = useNotificationCenter.getState().items.map((i) => i.title);
+    expect(titles).toEqual(["Alert test · AAPL"]);
+  });
+
+  it("skips the backend copy of a fire the ALRT pane already recorded", async () => {
+    localStorage.setItem(CURSOR, "2026-01-01T00:00:00.000000+00:00");
+    noteClientAlertFire("dup-1");
+    sidecarFetch.mockResolvedValue({
+      fires: [
+        {
+          ts: "2026-01-01T00:02:00.000000+00:00",
+          alert_id: "dup-1",
+          condition: "AAPL.price > 200",
+          context: { symbol: "AAPL" },
+        },
+        {
+          ts: "2026-01-01T00:03:00.000000+00:00",
+          alert_id: "other-1",
+          condition: "MSFT.price < 100",
+          context: { symbol: "MSFT" },
+        },
+      ],
+    });
+    const recorded = await pollAlertFires();
+    expect(recorded).toBe(1);
+    const titles = useNotificationCenter.getState().items.map((i) => i.title);
+    expect(titles).toEqual(["Alert · MSFT"]);
+    expect(localStorage.getItem(CURSOR)).toBe("2026-01-01T00:03:00.000000+00:00");
   });
 
   it("does not fetch while the alerts category is off, but moves the cursor past the gap", async () => {

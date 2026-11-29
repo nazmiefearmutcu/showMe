@@ -134,6 +134,24 @@ describe("store", () => {
     expect(loadOverrides()).toEqual({ "toggle-sidebar": "Mod+Shift+G" });
   });
 
+  it("drops a stored override that clashes with another action's binding on load", () => {
+    // A saved override can collide with a default added in a later release,
+    // or be edited by hand. The clash must not survive into the live keymap.
+    localStorage.setItem(
+      "showme.keybindings.v1",
+      JSON.stringify({ "split-horizontal": "Mod+B", "open-agent": "Mod+Shift+J" }),
+    );
+    expect(loadOverrides()).toEqual({ "open-agent": "Mod+Shift+J" });
+  });
+
+  it("drops a stored override that is a reserved editing shortcut on load", () => {
+    localStorage.setItem(
+      "showme.keybindings.v1",
+      JSON.stringify({ "command-palette": "Mod+C" }),
+    );
+    expect(loadOverrides()).toEqual({});
+  });
+
   it("keeps the default for an action with no override", () => {
     const map = effectiveBindings({ "toggle-sidebar": "Mod+Shift+G" });
     for (const action of KEY_ACTIONS) {

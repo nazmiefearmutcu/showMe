@@ -48,6 +48,7 @@ import { parseDecimalSafe } from "@/lib/validators";
 import { invoke, isInTauri } from "@/lib/tauri";
 import { toastFor } from "@/lib/toast";
 import { useNotificationCenter } from "@/lib/notification-center";
+import { noteClientAlertFire } from "@/lib/alert-feed";
 import { fetchQuote, type QuoteSnapshot } from "@/lib/quotes";
 import { normalizeSymbol, useLiveQuote, type QuoteView } from "@/lib/market-data";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
@@ -387,6 +388,7 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
   // both the manual "test fire" button and the real evaluation loop. `test`
   // tags the notification copy so a manual fire reads distinctly.
   const fireAlert = async (row: AlertRow, opts?: { test?: boolean }) => {
+    noteClientAlertFire(row.id);
     setRows(await recordFire(row.id));
     const tag = opts?.test ? " (test)" : "";
     if (isInTauri()) {

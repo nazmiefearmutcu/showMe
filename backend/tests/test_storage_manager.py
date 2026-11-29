@@ -144,3 +144,27 @@ def test_routes_report_usage_clear_and_query(home, monkeypatch):
     assert cleared.status_code == 200
     assert cleared.json()["removed_files"] == 1
     assert client.post("/api/storage/clear", json={"category": "runtime"}).status_code == 422
+
+
+def test_sql_console_opens_database_whose_name_has_url_characters(home):
+    # '#' and '%' are legal in file names; they must not break the
+    # read-only URI the console opens (a raw "file:" path cut at '#').
+    db = home / "state" / "a#b%20c.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE t (x INTEGER)")
+    conn.execute("INSERT INTO t VALUES (7)")
+    conn.commit()
+    conn.close()
+    out = sm.run_query("state/a#b%20c.db", "SELECT x FROM t")
+    assert out["rows"] == [[7]]
+    assert out["mode"] == "read-only"
+
+
+def test_sql_console_hides_login_and_session_stores(home):
+    # WebAuthn and session stores are sign-in data: never offered to the console.
+    for name in ("webauthn.sqlite", "session_store.db", "auth_tokens.sqlite3"):
+        sqlite3.connect(home / "runtime" / name).close()
+    listed = {d["path"] for d in sm.usage()["databases"]}
+    assert not any(n in p for p in listed for n in ("webauthn", "session", "auth"))
+    with pytest.raises(sm.StorageError):
+        sm.run_query("runtime/webauthn.sqlite", "SELECT 1")

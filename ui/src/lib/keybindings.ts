@@ -176,6 +176,26 @@ function cleanOverrides(map: BindingMap): BindingMap {
   return out;
 }
 
+/**
+ * Overrides that may be used when loading: a reserved editing shortcut, or a
+ * binding that another action also resolves to, is dropped so the action falls
+ * back to its default and no key is ever silently shared. Saved data can go
+ * stale (a later release adds a default that collides with an old override).
+ */
+function usableOverrides(map: BindingMap): BindingMap {
+  const effective = effectiveBindings(map);
+  const out: BindingMap = {};
+  for (const action of KEY_ACTIONS) {
+    const value = map[action.id];
+    if (!value || value === action.defaultBinding) continue;
+    if (RESERVED_BINDINGS.includes(value)) continue;
+    const shared = KEY_ACTIONS.some((o) => o.id !== action.id && effective[o.id] === value);
+    if (shared) continue;
+    out[action.id] = value;
+  }
+  return out;
+}
+
 /** The effective binding for every action (defaults plus overrides). */
 export function effectiveBindings(overrides: BindingMap): BindingMap {
   const out: BindingMap = {};
@@ -196,7 +216,7 @@ export function loadOverrides(): BindingMap {
       const parsed = parseBinding(data[action.id]);
       if (parsed) out[action.id] = parsed;
     }
-    return cleanOverrides(out);
+    return usableOverrides(out);
   } catch {
     return {};
   }

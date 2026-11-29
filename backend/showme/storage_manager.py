@@ -24,7 +24,7 @@ MAX_QUERY_CHARS = 2000
 QUERY_BUDGET_S = 3.0
 _DB_SUFFIXES = (".db", ".sqlite", ".sqlite3")
 # Files whose names say they hold secrets are never opened by the console.
-_SECRETISH = re.compile(r"(secret|credential|token|vault|key)", re.IGNORECASE)
+_SECRETISH = re.compile(r"(secret|credential|token|vault|key|webauthn|passw|cookie|session|auth)", re.IGNORECASE)
 _ROTATED_LOG = re.compile(r"^sidecar\.log\.\d+$")
 
 _ALLOWED_ACTIONS = frozenset(
@@ -171,7 +171,8 @@ def run_query(relative: str, query: str) -> dict[str, Any]:
     if not re.match(r"^(select|with)\b", text, re.IGNORECASE):
         raise StorageError("only SELECT queries can run here")
 
-    uri = f"file:{path.as_posix()}?mode=ro"
+    # as_uri() percent-encodes "#", "%" and spaces; a raw path would be cut at "#".
+    uri = f"{path.as_uri()}?mode=ro"
     started = time.monotonic()
     deadline = started + QUERY_BUDGET_S
     timed_out = threading.Event()
