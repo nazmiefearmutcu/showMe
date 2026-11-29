@@ -42,6 +42,14 @@ import {
   type LastResult,
 } from "@/lib/trading-store";
 import { toast } from "@/lib/toast";
+import { downloadCsv, fileSlug } from "@/viz";
+import {
+  POSITIONS_CSV_HEADER,
+  positionsCsvRows,
+  sectorKey,
+  sectorOptions,
+} from "./PORT.holdings";
+import { HoldingsPanel } from "./PORT.holdings-panel";
 import { OrderTicket, ConfirmModal as TradingConfirmModal } from "./OrderTicket";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
@@ -63,6 +71,10 @@ interface Position {
   unrealized_pnl?: number | null;
   weight?: number;
   currency?: string;
+  /** Previous-close based day change in percent; absent when no previous close. */
+  day_change_pct?: number | null;
+  /** Sector from the instrument profile; absent or null means unclassified. */
+  sector?: string | null;
   [key: string]: unknown;
 }
 
@@ -1071,6 +1083,30 @@ function PORTView({
     });
   }, [positions, sortBy, sortDir]);
 
+  // Sector filter and tile selection are shared by the holdings panel and the
+  // blotter: a donut slice filters the table, a tile highlights its row.
+  const [sectorFilter, setSectorFilter] = useState<string | null>(null);
+  const [selectedSymbol, setSelectedSymbol] = useState<string | null>(null);
+  const sectors = useMemo(() => sectorOptions(positions), [positions]);
+  const visiblePositions = useMemo(
+    () => (sectorFilter ? sortedPositions.filter((p) => sectorKey(p) === sectorFilter) : sortedPositions),
+    [sortedPositions, sectorFilter],
+  );
+  const onSelectSector = (sector: string) =>
+    setSectorFilter((current) => (current === sector ? null : sector));
+  const exportPositionsCsv = () => {
+    downloadCsv(
+      fileSlug("port", "positions", sectorFilter ?? "all"),
+      POSITIONS_CSV_HEADER,
+      positionsCsvRows(visiblePositions),
+      {
+        source: "PORT · local book; marks as shown in the table",
+        asOf: utcNow,
+        note: sectorFilter ? `sector filter: ${sectorFilter}` : "no sector filter",
+      },
+    );
+  };
+
   const cols = useMemo(
     () => positionColumns({ busySymbol, brokerReadOnly, onPreviewClose, onClosePosition }),
     [busySymbol, brokerReadOnly, onPreviewClose, onClosePosition],
@@ -1152,10 +1188,38 @@ function PORTView({
               {Object.keys(cardClasses).length} classes
             </Pill>
           </header>
+          <div className="port-blotter-tools">
+            <label className="port-blotter-tools__sector">
+              <span className="port-label">Sector</span>
+              <select
+                value={sectorFilter ?? ""}
+                onChange={(e) => setSectorFilter(e.target.value || null)}
+                aria-label="Filter positions by sector"
+              >
+                <option value="">All sectors</option>
+                {sectors.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <span className="port-blotter-tools__count terminal-grid-numeric">
+              {visiblePositions.length} of {positions.length} shown
+            </span>
+            <button
+              type="button"
+              className="btn btn--ghost"
+              onClick={exportPositionsCsv}
+              disabled={visiblePositions.length === 0}
+            >
+              Export CSV
+            </button>
+          </div>
           <DataGrid
             className="showme-port__grid showme-motion-grid port-main-grid"
             columns={cols}
-            rows={sortedPositions}
+            rows={visiblePositions}
             rowKey={(p, idx) => `${p.symbol}-${idx}`}
             rowClassName={(p, idx) =>
               [
@@ -1163,6 +1227,7 @@ function PORTView({
                 "showme-row-reveal",
                 `showme-motion-grid__row--${Math.min(idx, 10)}`,
                 p._live_ts ? "showme-motion-grid__row--live" : "",
+                p.symbol === selectedSymbol ? "port-row--selected" : "",
               ].filter(Boolean).join(" ")
             }
             density="compact"
@@ -1174,6 +1239,17 @@ function PORTView({
         </section>
 
         <aside className="port-risk-rail" aria-label="Portfolio risk and allocation">
+          <section className="port-rail-panel">
+            <HoldingsPanel
+              positions={positions}
+              selectedSymbol={selectedSymbol}
+              selectedSector={sectorFilter}
+              onSelectSymbol={setSelectedSymbol}
+              onSelectSector={onSelectSector}
+              asOf={utcNow}
+            />
+          </section>
+
           <section className="port-rail-panel">
             <header className="port-section-head port-section-head--compact">
               <h3>Allocation</h3>
