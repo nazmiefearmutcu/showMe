@@ -1,5 +1,6 @@
 /**
- * Feed summary: sentiment share, entity counts and holdings for the loaded stories.
+ * Feed summary: sentiment share, entity counts, the located-stories map and holdings for the
+ * loaded stories.
  *
  * Collapsed by default so the list stays calm; one button opens it. Every figure states
  * its basis: the stories loaded for the window. The sentiment share is hidden until at
@@ -14,6 +15,7 @@ import {
   sentimentShare,
   type EntityCount,
 } from "./feed-model";
+import { FeedGeoMap } from "./FeedGeoMap";
 import type { NewsRow } from "./news-types";
 
 export interface FeedSummaryProps {
@@ -145,6 +147,16 @@ export function FeedSummary({
                 ))}
               </ul>
             )}
+          </div>
+
+          <div className="aw-feed-summary__block">
+            <h4 className="aw-drawer__h">Where the stories are</h4>
+            <FeedGeoMap
+              rows={rows}
+              windowLabel={windowLabel}
+              activeEntity={activeEntity}
+              onCountry={onEntity}
+            />
           </div>
 
           <div className="aw-feed-summary__block">

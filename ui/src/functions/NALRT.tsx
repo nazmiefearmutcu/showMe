@@ -9,6 +9,7 @@ import { Pane, PaneBody, PaneHeader } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { NewsFrame } from "./awareness/NewsFrame";
+import { SignalList } from "./awareness/SignalList";
 import { hourOption } from "./awareness/format";
 import type { NewsPayload, NewsRow } from "./awareness/news-types";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
@@ -49,6 +50,8 @@ export function NALRTPane({ code }: FunctionPaneProps) {
 
   const rows: NewsRow[] = data?.data?.rows ?? [];
   const critical = rows.filter((r) => r.severity === "critical").length;
+  const signals = data?.data?.signals ?? [];
+  const signalsMeta = data?.data?.signals_meta;
 
   const toolbar = (
     <div className="aw-toolbar" role="toolbar" aria-label="News alert filters">
@@ -83,6 +86,14 @@ export function NALRTPane({ code }: FunctionPaneProps) {
           subtitle={`Importance ${THRESHOLD_LABEL[minImportance]}, last ${hours}h`}
         />
         <PaneBody>
+          {rows.length > 0 ? (
+            <SignalList
+              signals={signals}
+              meta={signalsMeta}
+              rows={rows}
+              loadedCount={rows.length}
+            />
+          ) : null}
           <NewsFrame
             code={code}
             subject="news alerts"
