@@ -275,7 +275,15 @@ def _parse_csv_table(text: str, truncated: bool) -> tuple[list[str], list[dict[s
         header = next(reader)
     except (StopIteration, csv.Error):
         return None
-    columns = [c.strip() or f"column_{i + 1}" for i, c in enumerate(header)]
+    columns: list[str] = []
+    for i, raw_name in enumerate(header):
+        base = raw_name.strip() or f"column_{i + 1}"
+        name, suffix = base, 2
+        # Duplicate headers get a numbered name; otherwise one column's values would overwrite another's.
+        while name in columns:
+            name = f"{base}_{suffix}"
+            suffix += 1
+        columns.append(name)
     if not columns:
         return None
     rows: list[dict[str, Any]] = []

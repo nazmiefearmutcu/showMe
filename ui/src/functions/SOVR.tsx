@@ -316,7 +316,7 @@ export function SOVRPane({ code }: FunctionPaneProps) {
             Ratings from the Wikipedia sovereign ratings list, revision{" "}
             {ratingsNote?.revision_id ?? "—"}
             {ratingsNote?.retrieved ? ` (retrieved ${ratingsNote.retrieved})` : ""}.
-            Ungraded cells show a dash.
+            Ungraded cells show a dash. Wikipedia text, CC BY-SA 4.0.
           </p>
         ) : (
           <p role="note" className="u-text-mute" style={noteStyle}>

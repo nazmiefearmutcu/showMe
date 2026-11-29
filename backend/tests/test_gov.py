@@ -417,3 +417,51 @@ def test_failed_answers_are_never_cached(monkeypatch: pytest.MonkeyPatch) -> Non
 
     monkeypatch.setattr(gd, "_get_json", up)
     assert _run(source="ckan", query="retry-me")["status"] == "ok"
+
+
+def test_ckan_resource_links_must_be_http_or_https(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A portal can publish a javascript: resource link; the UI must never receive it as an href."""
+    pkg = {
+        "id": "p1",
+        "name": "ds",
+        "title": "DS",
+        "resources": [
+            {"id": "r1", "name": "bad", "format": "CSV", "url": "javascript:alert(1)"},
+            {"id": "r2", "name": "good", "format": "CSV", "url": "https://data.example.org/a.csv"},
+        ],
+    }
+
+    async def fake_get(url: str, params: dict[str, Any] | None = None) -> tuple[Any, None]:
+        return {"success": True, "result": {"count": 1, "results": [pkg]}}, None
+
+    monkeypatch.setattr(gd, "_get_json", fake_get)
+    data = _run(source="ckan", query="ds")
+    resources = data["datasets"][0]["resources"]
+    assert resources[0]["url"] is None
+    assert resources[1]["url"] == "https://data.example.org/a.csv"
+
+
+def test_treasury_text_fields_stay_text_and_amounts_stay_numeric(monkeypatch: pytest.MonkeyPatch) -> None:
+    payload = {"data": [
+        {"record_date": "2026-11-27", "security_desc": "Treasury Bills",
+         "security_type_desc": "Marketable", "avg_interest_rate_amt": "4.12"},
+    ]}
+
+    async def fake_get(url: str, params: dict[str, Any] | None = None) -> tuple[Any, None]:
+        return payload, None
+
+    monkeypatch.setattr(gd, "_get_json", fake_get)
+    data = _run(source="treasury", dataset="avg_interest_rates")
+    assert data["rows"][0]["security_type_desc"] == "Marketable"
+    assert data["rows"][0]["avg_interest_rate_amt"] == pytest.approx(4.12)
+
+
+def test_duplicate_csv_headers_keep_every_column(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_stream(url: str) -> tuple[str, bool, None]:
+        return "a,a,b\n1,2,3\n", False, None
+
+    monkeypatch.setattr(gd, "_stream_text", fake_stream)
+    data = _run(source="ckan", resource_url="https://data.example.org/dup.csv")
+    preview = data["preview"]
+    assert preview["columns"] == ["a", "a_2", "b"]
+    assert preview["rows"][0] == {"a": "1", "a_2": "2", "b": "3"}

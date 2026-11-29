@@ -176,6 +176,24 @@ describe("GOV pane — catalogues", () => {
     expect(screen.getByText("CSV · 2.0 kB")).toBeTruthy();
   });
 
+  it("never links a resource whose URL is not http or https", () => {
+    setMain("ok", {
+      ...DATASETS,
+      datasets: [
+        {
+          ...DATASETS.datasets[0],
+          url: "javascript:alert(1)",
+          resources: [{ id: "r9", name: "Scripted", format: "CSV", url: "javascript:alert(2)" }],
+        },
+      ],
+    });
+    render(<GOVPane code="GOV" />);
+    fireEvent.click(screen.getByText("Air quality 2025"));
+    expect(screen.queryByLabelText("Open raw Scripted")).toBeNull();
+    expect(screen.queryByText("Open dataset page")).toBeNull();
+    expect(document.querySelectorAll("a[href^=\"javascript\"]").length).toBe(0);
+  });
+
   it("previews a CSV resource through the resource_url call", () => {
     setMain("ok", DATASETS);
     mocks.preview = {

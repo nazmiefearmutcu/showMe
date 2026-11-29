@@ -286,6 +286,12 @@ function dayPart(iso: string | null | undefined): string {
   return iso ? iso.slice(0, 10) : "—";
 }
 
+/** Only http(s) links reach an href; a portal-supplied javascript: or data: link is dropped. */
+function safeHref(url: string | null | undefined): string | null {
+  const trimmed = url?.trim() ?? "";
+  return /^https?:\/\//i.test(trimmed) ? trimmed : null;
+}
+
 function isPreviewable(format: string | undefined): boolean {
   return format === "CSV" || format === "JSON";
 }
@@ -518,10 +524,10 @@ function CkanView({
               <div className="u-text-mute" style={noteStyle}>
                 {selected.organization ?? "Unknown publisher"} · modified{" "}
                 {dayPart(selected.modified)}
-                {selected.url ? (
+                {safeHref(selected.url) ? (
                   <>
                     {" · "}
-                    <a href={selected.url} target="_blank" rel="noopener noreferrer">
+                    <a href={safeHref(selected.url) ?? undefined} target="_blank" rel="noopener noreferrer">
                       Open dataset page
                     </a>
                   </>
@@ -541,7 +547,7 @@ function CkanView({
                         {res.format || "—"} · {bytesLabel(res.size_bytes)}
                       </span>
                       <span style={{ display: "flex", gap: 8 }}>
-                        {isPreviewable(res.format) && res.url ? (
+                        {isPreviewable(res.format) && safeHref(res.url) ? (
                           <button
                             type="button"
                             className="btn"
@@ -551,9 +557,9 @@ function CkanView({
                             Preview
                           </button>
                         ) : null}
-                        {res.url ? (
+                        {safeHref(res.url) ? (
                           <a
-                            href={res.url}
+                            href={safeHref(res.url) ?? undefined}
                             target="_blank"
                             rel="noopener noreferrer"
                             aria-label={`Open raw ${res.name ?? "resource"}`}

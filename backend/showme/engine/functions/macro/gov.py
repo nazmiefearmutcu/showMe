@@ -21,6 +21,7 @@ from __future__ import annotations
 from collections import Counter
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlparse
 
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import Instrument
@@ -100,6 +101,14 @@ def _text(value: Any, limit: int = 240) -> str | None:
     return text[:limit] if text else None
 
 
+def _http_url(value: Any, limit: int = 800) -> str | None:
+    """A link the UI may place in an href: http or https only (a portal can publish javascript: links)."""
+    text = _text(value, limit)
+    if text is None:
+        return None
+    return text if urlparse(text).scheme.lower() in ("http", "https") and urlparse(text).netloc else None
+
+
 # ── CKAN ────────────────────────────────────────────────────────────────
 
 
@@ -115,7 +124,7 @@ def _dataset_row(pkg: dict[str, Any], portal: dict[str, str]) -> dict[str, Any]:
             "name": _text(res.get("name") or res.get("description") or res.get("id"), 160),
             "format": (_text(res.get("format"), 20) or "").upper(),
             "size_bytes": int(size) if isinstance(size, (int, float)) and not isinstance(size, bool) else None,
-            "url": _text(res.get("url"), 800),
+            "url": _http_url(res.get("url")),
             "last_modified": _text(res.get("last_modified"), 40),
         })
     formats = sorted({r["format"] for r in resources if r["format"]})
@@ -218,10 +227,14 @@ async def _treasury(params: dict[str, Any]) -> tuple[dict[str, Any], list[str], 
             if field in ("record_date", cfg["group_field"]):
                 continue
             value = row.get(field)
-            try:
-                out[field] = float(value) if value not in (None, "", "null") else None
-            except (TypeError, ValueError):
-                out[field] = None
+            if field.endswith("_amt"):
+                try:
+                    out[field] = float(value) if value not in (None, "", "null") else None
+                except (TypeError, ValueError):
+                    out[field] = None
+            else:
+                # Text fields (for example security_type_desc) stay text; they are never coerced to numbers.
+                out[field] = _text(value, 120) if value not in (None, "", "null") else None
         rows.append(out)
     dates = [r["date"] for r in rows if r["date"]]
     as_of = max(dates) if dates else None
