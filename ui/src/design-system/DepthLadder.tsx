@@ -34,10 +34,14 @@ export interface DepthLadderProps {
   tickSize?: number | null;
   /** Explicit decimals for prices (overrides the tick). */
   priceDecimals?: number;
+  /** Full price formatter (overrides the tick and priceDecimals). */
+  formatPrice?: (value: number) => string;
   /** Levels shown per side, nearest the spread first. Default 10. */
   levels?: number;
   mid?: number | null;
   spread?: number | null;
+  /** Extra text after the spread value, e.g. "5.26 bps". */
+  spreadNote?: string | null;
   /** Formats the size column; default is compact with 2 decimals. */
   formatSize?: (value: number) => string;
   /** Called with the picked price (click or Enter/Space on a price). */
@@ -94,7 +98,9 @@ export function DepthLadder({
   levels = 10,
   mid,
   spread,
+  spreadNote,
   formatSize = defaultSize,
+  formatPrice,
   onPickPrice,
   source,
   asOf,
@@ -103,6 +109,7 @@ export function DepthLadder({
   testId,
 }: DepthLadderProps) {
   const decimals = priceDecimals ?? ladderDecimals(tickSize);
+  const px = formatPrice ?? ((v: number) => v.toFixed(decimals));
   const model = useMemo(() => {
     const bidCum = cumulateLadder(sanitizeLadder(bids, "bid"));
     const askCum = cumulateLadder(sanitizeLadder(asks, "ask"));
@@ -118,7 +125,6 @@ export function DepthLadder({
     };
   }, [bids, asks, levels]);
 
-  const px = (v: number) => v.toFixed(decimals);
   const hasLevels = model.bidRows.length > 0 || model.askRows.length > 0;
   const pct = (cum: number) =>
     model.deepest > 0 ? Math.max(1.5, Math.min(100, (cum / model.deepest) * 100)) : 0;
@@ -203,6 +209,7 @@ export function DepthLadder({
             </td>
             <td colSpan={2} className="num depth-ladder__spread">
               {spreadText === "—" ? "spread —" : `${spreadText} spread`}
+              {spreadNote ? <span className="depth-ladder__note"> · {spreadNote}</span> : null}
             </td>
           </tr>
         </tbody>

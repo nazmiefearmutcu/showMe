@@ -262,3 +262,24 @@ describe("MicroTapePanel — window anchor", () => {
     expect(within(flow).getAllByText("50% of classified · partial 32s")).toHaveLength(2);
   });
 });
+
+describe("MicroTapePanel — source label and minimum size", () => {
+  it("labels every tape row with its source and filters rows by minimum size", () => {
+    setFn({
+      state: "ok",
+      data: payload([trade(1, 30, "buy", 1), trade(2, 10, "sell", 20)]),
+    });
+    render(<MicroTapePanel code="MICRO" symbol="BTCUSDT" />);
+    const tape = screen.getByRole("region", { name: "Time and sales" });
+    const table = tape.querySelector("table");
+    expect(table?.getAttribute("data-total-rows")).toBe("2");
+    const sources = Array.from(tape.querySelectorAll(".tape__source")).map((el) => el.textContent);
+    expect(sources).toEqual(["Binance", "Binance"]);
+
+    fireEvent.change(screen.getByLabelText("Minimum trade size"), { target: { value: "10" } });
+    expect(tape.querySelector("table")?.getAttribute("data-total-rows")).toBe("1");
+    // The flow cards are computed from the prints, not from the display filter.
+    const flow = screen.getByRole("region", { name: "Buy and sell flow" });
+    expect(within(flow).getByText("Buy 1m")).toBeInTheDocument();
+  });
+});

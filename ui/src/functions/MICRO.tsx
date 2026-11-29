@@ -36,6 +36,7 @@ import {
   StatusSection,
 } from "@/design-system";
 import { DepthChart, Segmented } from "@/viz";
+import { DepthLadder } from "@/design-system/DepthLadder";
 import { useFunction } from "@/lib/useFunction";
 import { useUtcStamp } from "@/lib/useUtcStamp";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
@@ -232,14 +233,6 @@ export function MICROPane({ code, symbol }: FunctionPaneProps) {
 
   const utcStamp = useUtcStamp(tick, "second");
   const sym = payload.symbol ?? symbol ?? "—";
-
-  // Bar scaling: longest cumulative across both sides anchors the bar width.
-  const maxCum = useMemo(() => {
-    let m = 0;
-    for (const b of bids) m = Math.max(m, b.cum);
-    for (const a of asks) m = Math.max(m, a.cum);
-    return m || 1;
-  }, [bids, asks]);
 
   // Full-book size totals + imbalance (the ladder's deepest cumulative).
   const totalBid = bids.length ? bids[bids.length - 1].cum : 0;
@@ -491,10 +484,15 @@ export function MICROPane({ code, symbol }: FunctionPaneProps) {
                   <DepthLadder
                     asks={asks}
                     bids={bids}
-                    maxCum={maxCum}
+                    levels={Math.max(bids.length, asks.length, 1)}
                     mid={mid}
                     spread={spread}
-                    spreadBps={spreadBps}
+                    spreadNote={spreadBps != null ? `${spreadBps.toFixed(2)} bps` : null}
+                    formatPrice={fmtPx}
+                    formatSize={fmtSize}
+                    source="Binance spot L2 (public REST)"
+                    asOf={sampleAsOf}
+                    testId="micro-ladder"
                   />
 
                   {depthBuckets.length ? <DepthBuckets buckets={depthBuckets} /> : null}
@@ -674,96 +672,6 @@ function ImbalanceGauge({
         · range [−1, +1] · positive = bid-heavy
       </div>
     </section>
-  );
-}
-
-/* ── Two-sided depth ladder ──────────────────────────────────────── */
-
-function DepthLadder({
-  asks,
-  bids,
-  maxCum,
-  mid,
-  spread,
-  spreadBps,
-}: {
-  asks: LadderLevel[];
-  bids: LadderLevel[];
-  maxCum: number;
-  mid: number | null;
-  spread: number | null;
-  spreadBps: number | null;
-}) {
-  // Asks rendered high→low so the spread row sits at the seam (best ask just
-  // above mid, best bid just below). Backend gives bids/asks best-first.
-  const askRows = [...asks].reverse();
-  return (
-    <section style={ladderWrap} aria-label="Order-book depth ladder">
-      <div style={ladderHeadRow}>
-        <span style={ladderHeadCell}>Price</span>
-        <span style={{ ...ladderHeadCell, textAlign: "right" }}>Size</span>
-        <span style={ladderHeadCellBar}>Cumulative</span>
-      </div>
-
-      <div style={ladderSide}>
-        {askRows.map((lvl, i) => (
-          <LadderRow key={`a-${i}`} lvl={lvl} maxCum={maxCum} side="ask" />
-        ))}
-      </div>
-
-      <div style={spreadRow}>
-        <span style={spreadMidStyle}>
-          {mid != null ? fmtPx(mid) : "—"}
-          <span style={spreadMidTag}>MID</span>
-        </span>
-        <span style={spreadValStyle}>
-          {spread != null ? `${fmtPx(spread)} spread` : "—"}
-          {spreadBps != null ? (
-            <span style={spreadBpsTag}>{spreadBps.toFixed(2)} bps</span>
-          ) : null}
-        </span>
-      </div>
-
-      <div style={ladderSide}>
-        {bids.map((lvl, i) => (
-          <LadderRow key={`b-${i}`} lvl={lvl} maxCum={maxCum} side="bid" />
-        ))}
-      </div>
-    </section>
-  );
-}
-
-function LadderRow({
-  lvl,
-  maxCum,
-  side,
-}: {
-  lvl: LadderLevel;
-  maxCum: number;
-  side: "bid" | "ask";
-}) {
-  const width = Math.max(1.5, Math.min(100, (lvl.cum / maxCum) * 100));
-  const tone = side === "bid" ? "var(--positive)" : "var(--negative)";
-  return (
-    <div style={ladderRow}>
-      <span style={{ ...ladderPrice, color: tone }}>{fmtPx(lvl.price)}</span>
-      <span style={ladderSize}>{fmtSize(lvl.size)}</span>
-      <div style={ladderBarCell}>
-        <div
-          aria-hidden
-          style={{
-            ...ladderBarFill,
-            width: `${width}%`,
-            // Bids fill from the right edge, asks from the left — mirrored book.
-            marginLeft: side === "bid" ? "auto" : 0,
-            background: `linear-gradient(${side === "bid" ? "270deg" : "90deg"}, color-mix(in srgb, ${tone} 55%, transparent), color-mix(in srgb, ${tone} 16%, transparent))`,
-            borderInlineStart: side === "ask" ? `2px solid ${tone}` : undefined,
-            borderInlineEnd: side === "bid" ? `2px solid ${tone}` : undefined,
-          }}
-        />
-        <span style={ladderCumLabel}>{fmtCompact(lvl.cum)}</span>
-      </div>
-    </div>
   );
 }
 
@@ -997,130 +905,6 @@ const ladderWrap: CSSProperties = {
   borderRadius: "var(--radius-md)",
   background: "var(--surface-1)",
   overflow: "hidden",
-};
-
-const ladderHeadRow: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "minmax(96px, 1.1fr) minmax(80px, 0.9fr) minmax(0, 2.4fr)",
-  alignItems: "center",
-  gap: 8,
-  padding: "6px 12px",
-  background: "var(--surface-2)",
-  borderBottom: "1px solid var(--border-subtle)",
-};
-
-const ladderHeadCell: CSSProperties = {
-  color: "var(--text-mute)",
-  fontFamily: "JetBrains Mono, monospace",
-  fontSize: "var(--font-size-2xs)",
-  textTransform: "uppercase",
-  letterSpacing: "0.07em",
-};
-
-const ladderHeadCellBar: CSSProperties = {
-  ...ladderHeadCell,
-  textAlign: "right",
-};
-
-const ladderSide: CSSProperties = {
-  display: "grid",
-};
-
-const ladderRow: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "minmax(96px, 1.1fr) minmax(80px, 0.9fr) minmax(0, 2.4fr)",
-  alignItems: "center",
-  gap: 8,
-  padding: "2px 12px",
-  borderBottom:
-    "1px solid color-mix(in srgb, var(--border-subtle) 50%, transparent)",
-};
-
-const ladderPrice: CSSProperties = {
-  fontFamily: "JetBrains Mono, monospace",
-  fontVariantNumeric: "tabular-nums",
-  fontWeight: 700,
-  fontSize: "var(--font-size-md)",
-};
-
-const ladderSize: CSSProperties = {
-  fontFamily: "JetBrains Mono, monospace",
-  fontVariantNumeric: "tabular-nums",
-  color: "var(--text-secondary)",
-  fontSize: "var(--font-size-md)",
-  textAlign: "right",
-};
-
-const ladderBarCell: CSSProperties = {
-  position: "relative",
-  height: 18,
-  display: "flex",
-  alignItems: "center",
-};
-
-const ladderBarFill: CSSProperties = {
-  height: 14,
-  borderRadius: 2,
-  transition: "width var(--motion-base)",
-};
-
-const ladderCumLabel: CSSProperties = {
-  position: "absolute",
-  right: 4,
-  fontFamily: "JetBrains Mono, monospace",
-  fontVariantNumeric: "tabular-nums",
-  fontSize: "var(--font-size-2xs)",
-  color: "var(--text-secondary)",
-  pointerEvents: "none",
-};
-
-const spreadRow: CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "space-between",
-  gap: 8,
-  padding: "6px 12px",
-  background: "var(--surface-3)",
-  borderTop: "1px solid var(--border-subtle)",
-  borderBottom: "1px solid var(--border-subtle)",
-};
-
-const spreadMidStyle: CSSProperties = {
-  display: "inline-flex",
-  alignItems: "baseline",
-  gap: 6,
-  fontFamily: "JetBrains Mono, monospace",
-  fontVariantNumeric: "tabular-nums",
-  fontWeight: 700,
-  fontSize: 14,
-  color: "var(--text-display)",
-};
-
-const spreadMidTag: CSSProperties = {
-  fontSize: "var(--font-size-xs)",
-  fontWeight: 700,
-  letterSpacing: "0.1em",
-  color: "var(--text-mute)",
-};
-
-const spreadValStyle: CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  gap: 8,
-  fontFamily: "JetBrains Mono, monospace",
-  fontVariantNumeric: "tabular-nums",
-  fontSize: "var(--font-size-sm)",
-  color: "var(--text-secondary)",
-};
-
-const spreadBpsTag: CSSProperties = {
-  padding: "1px 7px",
-  borderRadius: 999,
-  background: "var(--surface-1)",
-  border: "1px solid var(--border-subtle)",
-  color: "var(--accent)",
-  fontSize: "var(--font-size-2xs)",
-  fontWeight: 600,
 };
 
 /* shared */
