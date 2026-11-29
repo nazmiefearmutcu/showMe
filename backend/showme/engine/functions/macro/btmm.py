@@ -20,6 +20,9 @@ from showme.engine.core.instrument import Instrument
 
 BIS_CBPOL_URL = "https://data.bis.org/static/bulk/WS_CBPOL_csv_col.zip"
 CACHE_TTL_SECONDS = 60 * 60 * 6
+# Disk file name of the CBPOL bulk zip; other BIS bulk datasets (bisd.py) use their own names
+# in the same cache folder.
+_CBPOL_CACHE_NAME = "bis_cbpol.zip"
 
 _CACHE_LOCK = threading.Lock()
 _CACHE_AT = 0.0
@@ -540,8 +543,8 @@ def _parse_bis_zip(payload: bytes) -> list[dict[str, Any]]:
     return daily or parsed
 
 
-def _read_disk_cache(max_age_seconds: int | None) -> bytes | None:
-    path = _disk_cache_path()
+def _read_disk_cache(max_age_seconds: int | None, name: str = _CBPOL_CACHE_NAME) -> bytes | None:
+    path = _disk_cache_path(name)
     try:
         stat = path.stat()
     except OSError:
@@ -554,8 +557,8 @@ def _read_disk_cache(max_age_seconds: int | None) -> bytes | None:
         return None
 
 
-def _write_disk_cache(payload: bytes) -> None:
-    path = _disk_cache_path()
+def _write_disk_cache(payload: bytes, name: str = _CBPOL_CACHE_NAME) -> None:
+    path = _disk_cache_path(name)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(payload)
@@ -563,20 +566,20 @@ def _write_disk_cache(payload: bytes) -> None:
         return
 
 
-def _disk_cache_mtime() -> float | None:
+def _disk_cache_mtime(name: str = _CBPOL_CACHE_NAME) -> float | None:
     try:
-        return _disk_cache_path().stat().st_mtime
+        return _disk_cache_path(name).stat().st_mtime
     except OSError:
         return None
 
 
-def _disk_cache_path() -> Path:
+def _disk_cache_path(name: str = _CBPOL_CACHE_NAME) -> Path:
     root = os.environ.get("SHOWME_HOME")
     if root:
         base = Path(root).expanduser()
     else:
         base = Path.home() / "Library" / "Application Support" / "showMe"
-    return base / "cache" / "bis_cbpol.zip"
+    return base / "cache" / name
 
 
 def _parse_bis_row(row: dict[str, str], fields: list[str]) -> dict[str, Any] | None:

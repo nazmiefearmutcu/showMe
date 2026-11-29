@@ -30,6 +30,7 @@ import { maxOf, minOf } from "@/lib/maxOf";
 import { formatPercent, formatNumber, formatMissing } from "@/lib/format";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
+import { openFunctionTarget } from "@/lib/palette-actions";
 import type { FunctionPaneProps } from "./registry-types";
 
 interface BTMMRow {
@@ -488,6 +489,22 @@ export function BTMMPane({ code }: FunctionPaneProps) {
           />
           <StatusDivider />
           <StatusSection label="filter" value={`${country}/${region}`} tone="accent" />
+          <StatusDivider />
+          <button
+            type="button"
+            onClick={() => openFunctionTarget("BISD")}
+            aria-label="Open BIS datasets: credit, property prices and debt securities"
+            style={{
+              background: "none",
+              border: "none",
+              padding: 0,
+              color: "var(--accent)",
+              cursor: "pointer",
+              font: "inherit",
+            }}
+          >
+            BIS datasets →
+          </button>
         </PaneFooter>
       </Pane>
     </div>

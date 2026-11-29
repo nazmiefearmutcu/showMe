@@ -136,7 +136,7 @@ def gov() -> FunctionManifest:
                 label="ACS vintage",
                 control=ControlKind.NUMBER,
                 required=False,
-                description="ACS 5-year vintage, 2009 to 2024. Default 2023.",
+                description="ACS 5-year vintage, 2009 to 2024 (default 2023). County Business Patterns is published 2017 to 2022 and is clamped to that range.",
                 min=2009,
                 max=2024,
                 step=1,
@@ -148,6 +148,41 @@ def gov() -> FunctionManifest:
                 required=False,
                 description="Census ACS table variable: population, median household income, housing units.",
                 options=["B01003_001E", "B19013_001E", "B25001_001E"],
+            ),
+            InputSpec(
+                name="preset",
+                label="Census dataset",
+                control=ControlKind.SELECT,
+                required=False,
+                description="Census preset: ACS 5-year state estimates, County Business Patterns by NAICS sector, or monthly US trade.",
+                options=["acs", "business", "trade"],
+            ),
+            InputSpec(
+                name="naics",
+                label="NAICS sector",
+                control=ControlKind.SELECT,
+                required=False,
+                description="County Business Patterns NAICS 2017 sector (preset=business).",
+                options=["23", "31-33", "44-45", "52", "54", "62", "72"],
+            ),
+            InputSpec(
+                name="metric",
+                label="Business metric",
+                control=ControlKind.SELECT,
+                required=False,
+                description="County Business Patterns metric (preset=business): establishments, paid employees or annual payroll.",
+                options=["ESTAB", "EMP", "PAYANN"],
+            ),
+            InputSpec(
+                name="months",
+                label="Trade months",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Monthly trade window length, 3 to 60 months (preset=trade).",
+                min=3,
+                max=60,
+                step=1,
+                unit="months",
             ),
         ],
         defaults={
@@ -163,6 +198,10 @@ def gov() -> FunctionManifest:
             "limit": 60,
             "year": 2023,
             "variable": "B01003_001E",
+            "preset": "acs",
+            "naics": "72",
+            "metric": "ESTAB",
+            "months": 12,
         },
         provider_chain=ProviderChain(
             primary="govdata_ckan",
@@ -186,7 +225,7 @@ def gov() -> FunctionManifest:
         methodology=(
             "GOV reads public open-data APIs. CKAN datasets and resources are shown as the portal publishes them; "
             "a resource preview parses at most 2 MB and 200 rows. Treasury values are Fiscal Data as reported. "
-            "Census ACS values are 5-year estimates; suppressed cells are gaps. Congress bills require a key "
+            "Census ACS values are 5-year estimates; County Business Patterns counts are annual state figures with suppressed cells as gaps; trade is monthly all-country USD, not seasonally adjusted. Congress bills require a key "
             "(CONGRESS_API_KEY) and show needs_key without it. Failures are reported as provider_unavailable."
         ),
         field_dict={
@@ -194,6 +233,9 @@ def gov() -> FunctionManifest:
             "datasets[].modified": FieldDef(description="Portal metadata_modified timestamp.", source="ckan"),
             "rows[].value": FieldDef(description="Reported value in the dataset unit; null when missing.", source="treasury_fiscal_data"),
             "states[].value": FieldDef(description="ACS estimate; null when suppressed.", source="census_acs"),
+            "rows[].exports": FieldDef(unit="USD", description="All-country US exports for the month; null when unavailable.", source="census_trade"),
+            "rows[].imports": FieldDef(unit="USD", description="All-country US imports for the month; null when unavailable.", source="census_trade"),
+            "rows[].balance": FieldDef(unit="USD", description="Exports minus imports; null when either side is missing.", source="census_trade"),
             "bills[].latest_action_date": FieldDef(description="Date of the latest bill action.", source="congress_gov"),
         },
         provenance=ProvenanceSpec(require_source_list=True, require_as_of=True, require_latency_ms=True),

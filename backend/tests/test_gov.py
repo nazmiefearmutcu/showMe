@@ -513,3 +513,216 @@ def test_data_gov_uses_the_new_catalog_search_not_the_retired_ckan_api(monkeypat
     assert ds["formats"] == ["CSV", "HTML"]
     assert ds["resources"][0]["url"] == "https://example.gov/gdp.csv"
     assert [o["title"] for o in orgs.data["organizations"]] == ["Census Bureau", "Small Office"]
+
+
+# ── Census presets: County Business Patterns and keyless trade ───────────
+
+
+def test_cbp_states_gaps_labels_and_sector_params(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+    payload = [
+        ["NAME", "ESTAB", "state", "NAICS2017"],
+        ["Alabama", "10342", "01", "72"],
+        ["Alaska", "N", "02", "72"],
+        ["Arizona", "21000", "04", "72"],
+    ]
+
+    async def fake_get(url: str, params: dict[str, Any] | None = None) -> tuple[Any, None]:
+        if url.endswith("/cbp/variables/ESTAB.json"):
+            seen["label_url"] = url
+            return {"label": "Number of establishments"}, None
+        seen["url"] = url
+        seen["params"] = params
+        return payload, None
+
+    monkeypatch.setattr(gd, "_get_json", fake_get)
+    data = _run(source="census", preset="business", naics="72", metric="ESTAB", year=2022)
+    assert data["status"] == "ok"
+    assert seen["url"].endswith("/2022/cbp")
+    assert seen["params"]["NAICS2017"] == "72"
+    assert seen["params"]["get"] == "NAME,ESTAB"
+    assert seen["label_url"].endswith("/2022/cbp/variables/ESTAB.json")
+    assert data["source_key"] == "census_cbp"
+    assert data["as_of"] == "County Business Patterns 2022"
+    assert data["naics_label"] == "Accommodation and food services"
+    assert data["variable_label"] == "Number of establishments · NAICS 72 Accommodation and food services"
+    assert [s["name"] for s in data["states"]] == ["Arizona", "Alabama", "Alaska"]
+    assert data["states"][-1]["value"] is None
+
+
+def test_cbp_bad_sector_or_metric_is_input_error_and_no_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    _no_network(monkeypatch)
+    bad_naics = _run(source="census", preset="business", naics="99")
+    assert bad_naics["status"] == "input_error"
+    bad_metric = _run(source="census", preset="business", naics="72", metric="REVENUE")
+    assert bad_metric["status"] == "input_error"
+
+
+def test_cbp_year_is_clamped_to_the_published_range(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+
+    async def fake_get(url: str, params: dict[str, Any] | None = None) -> tuple[Any, None]:
+        if url.endswith(".json"):
+            return None, "HTTP 404"
+        seen["url"] = url
+        return [["NAME", "EMP", "state", "NAICS2017"], ["Ohio", "5000", "39", "62"]], None
+
+    monkeypatch.setattr(gd, "_get_json", fake_get)
+    data = _run(source="census", preset="business", naics="62", metric="EMP", year=2024)
+    assert seen["url"].endswith("/2022/cbp")
+    assert data["year"] == 2022
+    assert data["states"][0]["value"] == 5000.0
+
+
+def test_cbp_failure_is_provider_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_get(url: str, params: dict[str, Any] | None = None) -> tuple[Any, None]:
+        return None, "unreachable (ConnectError)"
+
+    monkeypatch.setattr(gd, "_get_json", fake_get)
+    data = _run(source="census", preset="business", naics="23", metric="PAYANN")
+    assert data["status"] == "provider_unavailable"
+    assert "states" not in data
+    assert "ConnectError" in str(data["reason"])
+
+
+def test_trade_keeps_total_rows_and_computes_balance(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[dict[str, Any]] = []
+    exports = [
+        ["ALL_VAL_MO", "CTY_CODE", "CTY_NAME", "E_COMMODITY", "time"],
+        ["300000000000", "0000", "ALL COUNTRIES", "TOTAL FOR ALL COMMODITIES", "2026-06"],
+        ["999", "0000", "ALL COUNTRIES", "84 MACHINERY", "2026-06"],
+        ["310000000000", "0000", "ALL COUNTRIES", "TOTAL FOR ALL COMMODITIES", "2026-07"],
+    ]
+    imports = [
+        ["GEN_VAL_MO", "CTY_CODE", "CTY_NAME", "I_COMMODITY", "time"],
+        ["330000000000", "0000", "ALL COUNTRIES", "TOTAL FOR ALL COMMODITIES", "2026-06"],
+        ["N", "0000", "ALL COUNTRIES", "TOTAL FOR ALL COMMODITIES", "2026-07"],
+    ]
+
+    async def fake_get(url: str, params: dict[str, Any] | None = None) -> tuple[Any, None]:
+        seen.append({"url": url, "params": dict(params or {})})
+        return (exports if url.endswith("/exports/hs") else imports), None
+
+    monkeypatch.setattr(gd, "_get_json", fake_get)
+    data = _run(source="census", preset="trade", months=6)
+    assert data["status"] == "ok"
+    assert data["source_key"] == "census_trade"
+    assert data["unit"] == "USD"
+    by_period = {r["period"]: r for r in data["rows"]}
+    assert by_period["2026-06"]["exports"] == 300000000000.0
+    assert by_period["2026-06"]["imports"] == 330000000000.0
+    assert by_period["2026-06"]["balance"] == -30000000000.0
+    # A suppressed import month is a gap: no balance, never zero.
+    assert by_period["2026-07"]["imports"] is None
+    assert by_period["2026-07"]["balance"] is None
+    assert data["as_of"] == "Trade through 2026-07"
+    export_call = next(c for c in seen if c["url"].endswith("/exports/hs"))
+    assert export_call["url"].startswith(gd.TRADE_BASE)
+    assert export_call["params"]["CTY_CODE"] == gd.TRADE_ALL_COUNTRIES
+    assert export_call["params"]["get"].startswith("ALL_VAL_MO")
+    assert export_call["params"]["time"].startswith("from ")
+
+
+def test_trade_window_spans_the_requested_months(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[dict[str, Any]] = []
+
+    async def fake_get(url: str, params: dict[str, Any] | None = None) -> tuple[Any, None]:
+        seen.append(dict(params or {}))
+        return [["ALL_VAL_MO", "time", "CTY_CODE", "CTY_NAME"], ["1", "2026-01", "0000", "ALL"]], None
+
+    monkeypatch.setattr(gd, "_get_json", fake_get)
+    data = _run(source="census", preset="trade", months=4)
+    start, end = data["window"]["start"], data["window"]["end"]
+    assert end > start
+    year_s, month_s = start.split("-")
+    year_e, month_e = end.split("-")
+    assert (int(year_e) * 12 + int(month_e)) - (int(year_s) * 12 + int(month_s)) == 3
+    assert seen[0]["time"] == f"from {start} to {end}"
+
+
+def test_trade_one_side_down_is_partial_not_invented(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_get(url: str, params: dict[str, Any] | None = None) -> tuple[Any, None]:
+        if url.endswith("/imports/hs"):
+            return None, "HTTP 500"
+        # The total row must be identified by its commodity column (review fix: a row without
+        # it is not a month total). The old fixture had no commodity column and relied on that.
+        return [["ALL_VAL_MO", "CTY_CODE", "E_COMMODITY", "time"],
+                ["100", "0000", "TOTAL FOR ALL COMMODITIES", "2026-05"]], None
+
+    monkeypatch.setattr(gd, "_get_json", fake_get)
+    data = _run(source="census", preset="trade")
+    assert data["status"] == "ok"
+    row = data["rows"][0]
+    assert row["exports"] == 100.0
+    assert row["imports"] is None
+    assert row["balance"] is None
+    assert "imports unavailable" in str(data["partial_reason"])
+
+
+def test_trade_both_down_is_provider_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_get(url: str, params: dict[str, Any] | None = None) -> tuple[Any, None]:
+        return None, "unreachable (ReadTimeout)"
+
+    monkeypatch.setattr(gd, "_get_json", fake_get)
+    data = _run(source="census", preset="trade")
+    assert data["status"] == "provider_unavailable"
+    assert "rows" not in data
+    assert "ReadTimeout" in str(data["reason"])
+
+
+def test_census_unknown_preset_is_input_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    _no_network(monkeypatch)
+    data = _run(source="census", preset="housing")
+    assert data["status"] == "input_error"
+
+
+def test_trade_month_without_total_row_is_a_gap_not_a_commodity_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review fix: only the all-commodities total is a month's total. A commodity row never stands in for it."""
+    exports = [
+        ["ALL_VAL_MO", "CTY_CODE", "CTY_NAME", "E_COMMODITY", "time"],
+        ["999", "0000", "ALL COUNTRIES", "84 MACHINERY", "2026-06"],
+    ]
+    imports = [
+        ["GEN_VAL_MO", "CTY_CODE", "CTY_NAME", "I_COMMODITY", "time"],
+        ["330000000000", "0000", "ALL COUNTRIES", "TOTAL FOR ALL COMMODITIES", "2026-06"],
+    ]
+
+    async def fake_get(url: str, params: dict[str, Any] | None = None) -> tuple[Any, None]:
+        return (exports if url.endswith("/exports/hs") else imports), None
+
+    monkeypatch.setattr(gd, "_get_json", fake_get)
+    data = _run(source="census", preset="trade", months=3)
+    by_period = {r["period"]: r for r in data["rows"]}
+    assert by_period["2026-06"]["exports"] is None
+    assert by_period["2026-06"]["balance"] is None
+    assert by_period["2026-06"]["imports"] == 330000000000.0
+
+
+def test_trade_without_commodity_column_is_unexpected_shape(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review fix: without the commodity column the total cannot be identified, so nothing is summed."""
+    exports = [
+        ["ALL_VAL_MO", "CTY_CODE", "CTY_NAME", "time"],
+        ["300000000000", "0000", "ALL COUNTRIES", "2026-06"],
+    ]
+    imports = [
+        ["GEN_VAL_MO", "CTY_CODE", "CTY_NAME", "I_COMMODITY", "time"],
+        ["330000000000", "0000", "ALL COUNTRIES", "TOTAL FOR ALL COMMODITIES", "2026-06"],
+    ]
+
+    async def fake_get(url: str, params: dict[str, Any] | None = None) -> tuple[Any, None]:
+        return (exports if url.endswith("/exports/hs") else imports), None
+
+    monkeypatch.setattr(gd, "_get_json", fake_get)
+    data = _run(source="census", preset="trade", months=3)
+    assert data["status"] == "ok"
+    assert data["partial_reason"] is not None and "exports unavailable" in data["partial_reason"]
+    assert all(r["exports"] is None for r in data["rows"])
+
+
+def test_census_nan_and_infinite_cells_are_gaps() -> None:
+    """Review fix: float('nan') and inf are not numbers; they must never reach a row as a value."""
+    assert gd._census_number("nan") is None
+    assert gd._census_number("inf") is None
+    assert gd._census_number("-666666666") is None
+    assert gd._census_number("N") is None
+    assert gd._census_number("12.5") == 12.5

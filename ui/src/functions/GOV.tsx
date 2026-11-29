@@ -7,8 +7,9 @@
  *    table for the chosen dataset and a CSV/JSON preview of one resource.
  *  - Treasury: US Treasury Fiscal Data (keyless) average interest rates or Debt
  *    to the Penny, as a time-series chart and a dated table.
- *  - Census: ACS 5-year state estimates for one variable, a top-states bar chart
- *    and the full state table.
+ *  - Census: three presets. ACS 5-year state estimates for one variable; County
+ *    Business Patterns by NAICS sector and metric (state bars and table); and
+ *    monthly all-country US exports, imports and balance (a chart and table).
  *  - Congress: Congress.gov bills. Without CONGRESS_API_KEY the pane states the
  *    key is required and shows no rows.
  *
@@ -147,6 +148,18 @@ interface GovData {
   bills?: GovBill[];
   type_summary?: { type: string; count: number }[];
   total_count?: number | null;
+  preset?: string;
+  naics_label?: string | null;
+  year?: number;
+  partial_reason?: string | null;
+  window?: { start: string; end: string } | null;
+}
+
+interface GovTradeRow {
+  period: string;
+  exports: number | null;
+  imports: number | null;
+  balance: number | null;
 }
 
 const SOURCE_OPTIONS: { value: GovSource; label: string }[] = [
@@ -193,6 +206,34 @@ const CENSUS_VARIABLE_IDS: readonly CensusVariableId[] = CENSUS_VARIABLE_OPTIONS
   (o) => o.value,
 );
 const CENSUS_YEARS = [2024, 2023, 2022, 2021, 2020, 2019, 2018, 2017, 2016, 2015] as const;
+type CensusPresetId = "acs" | "business" | "trade";
+type CensusMetricId = "ESTAB" | "EMP" | "PAYANN";
+type CensusNaicsId = "23" | "31-33" | "44-45" | "52" | "54" | "62" | "72";
+
+const CENSUS_PRESET_OPTIONS: { value: CensusPresetId; label: string }[] = [
+  { value: "acs", label: "ACS" },
+  { value: "business", label: "NAICS" },
+  { value: "trade", label: "Trade" },
+];
+const CENSUS_PRESET_IDS: readonly CensusPresetId[] = CENSUS_PRESET_OPTIONS.map((o) => o.value);
+const CBP_METRIC_OPTIONS: { value: CensusMetricId; label: string }[] = [
+  { value: "ESTAB", label: "Establishments" },
+  { value: "EMP", label: "Employees" },
+  { value: "PAYANN", label: "Payroll" },
+];
+const CBP_METRIC_IDS: readonly CensusMetricId[] = CBP_METRIC_OPTIONS.map((o) => o.value);
+const CBP_NAICS_OPTIONS: { value: CensusNaicsId; label: string }[] = [
+  { value: "23", label: "23 Construction" },
+  { value: "31-33", label: "31-33 Manufacturing" },
+  { value: "44-45", label: "44-45 Retail trade" },
+  { value: "52", label: "52 Finance and insurance" },
+  { value: "54", label: "54 Professional services" },
+  { value: "62", label: "62 Health care" },
+  { value: "72", label: "72 Accommodation and food" },
+];
+const CBP_NAICS_IDS: readonly CensusNaicsId[] = CBP_NAICS_OPTIONS.map((o) => o.value);
+const CBP_YEARS = [2022, 2021, 2020, 2019, 2018, 2017] as const;
+const TRADE_MONTHS = [6, 12, 24, 36] as const;
 const CHART_STATES = 15;
 
 const STATUS_TITLE: Record<string, string> = {
@@ -1154,23 +1195,53 @@ function TreasuryView({
   );
 }
 
-/* ── Census ACS ──────────────────────────────────────────────────────── */
+/* ── Census (ACS, County Business Patterns, trade) ──────────────────── */
 
 function CensusView({
   code,
   source,
   onSource,
 }: Omit<FrameProps, "subtitle" | "trailing" | "footer" | "children">) {
+  const [preset, setPreset] = usePersistentOption<CensusPresetId>(
+    "showme.gov.census.preset",
+    CENSUS_PRESET_IDS,
+    "acs",
+  );
   const [variable, setVariable] = usePersistentOption<CensusVariableId>(
     "showme.gov.census.variable",
     CENSUS_VARIABLE_IDS,
     "B01003_001E",
   );
   const [year, setYear] = useState<number>(2023);
-  const main = useFunction<GovData>({ code, params: { source: "census", variable, year } });
+  const [naics, setNaics] = usePersistentOption<CensusNaicsId>(
+    "showme.gov.census.naics",
+    CBP_NAICS_IDS,
+    "72",
+  );
+  const [metric, setMetric] = usePersistentOption<CensusMetricId>(
+    "showme.gov.census.metric",
+    CBP_METRIC_IDS,
+    "ESTAB",
+  );
+  const [cbpYear, setCbpYear] = useState<number>(2022);
+  const [tradeMonths, setTradeMonths] = useState<number>(12);
+
+  const params =
+    preset === "business"
+      ? { source: "census", preset, naics, metric, year: cbpYear }
+      : preset === "trade"
+        ? { source: "census", preset, months: tradeMonths }
+        : { source: "census", variable, year };
+  const main = useFunction<GovData>({ code, params });
   const payload = main.data?.data;
   const isOk = main.state === "ok" && payload?.status === "ok";
-  const states = useMemo(() => payload?.states ?? [], [payload]);
+  const isTrade = preset === "trade";
+  const states = useMemo(() => (isTrade ? [] : payload?.states ?? []), [payload, isTrade]);
+  const tradeRows = useMemo<GovTradeRow[]>(
+    () => (isTrade ? ((payload?.rows ?? []) as unknown as GovTradeRow[]) : []),
+    [payload, isTrade],
+  );
+  const hasData = isTrade ? tradeRows.length > 0 : states.length > 0;
 
   const chart = useMemo(() => {
     const ranked = states.filter((s) => s.value !== null).slice(0, CHART_STATES);
@@ -1184,7 +1255,18 @@ function CensusView({
     return { categories: ranked.map((s) => s.name ?? s.fips ?? "—"), series };
   }, [states, payload]);
 
-  const columns = useMemo<DataGridColumn<GovState>[]>(
+  const tradeSeries = useMemo<TsSeries[]>(() => {
+    const points = (key: "exports" | "imports") =>
+      tradeRows
+        .map((r) => ({ t: Date.parse(`${r.period}-01T00:00:00Z`), v: r[key] }))
+        .filter((p) => Number.isFinite(p.t));
+    return [
+      { id: "exports", label: "Exports", points: points("exports") },
+      { id: "imports", label: "Imports", points: points("imports") },
+    ];
+  }, [tradeRows]);
+
+  const stateColumns = useMemo<DataGridColumn<GovState>[]>(
     () => [
       {
         key: "name",
@@ -1215,77 +1297,200 @@ function CensusView({
     [payload],
   );
 
+  const tradeColumns = useMemo<DataGridColumn<GovTradeRow>[]>(() => {
+    const money = (v: number | null) => (v === null ? "—" : formatCompact(v));
+    return [
+      {
+        key: "period",
+        header: "Month",
+        width: 120,
+        render: (r) => <span style={numericStyle}>{r.period}</span>,
+      },
+      {
+        key: "exports",
+        header: "Exports (USD)",
+        numeric: true,
+        width: 160,
+        render: (r) => <span style={numericStyle}>{money(r.exports)}</span>,
+      },
+      {
+        key: "imports",
+        header: "Imports (USD)",
+        numeric: true,
+        width: 160,
+        render: (r) => <span style={numericStyle}>{money(r.imports)}</span>,
+      },
+      {
+        key: "balance",
+        header: "Balance (USD)",
+        numeric: true,
+        width: 160,
+        render: (r) => <span style={numericStyle}>{money(r.balance)}</span>,
+      },
+    ];
+  }, []);
+
+  const yearOptions = preset === "business" ? CBP_YEARS : CENSUS_YEARS;
+  const yearValue = preset === "business" ? cbpYear : year;
+  const onYear = (next: number) => (preset === "business" ? setCbpYear(next) : setYear(next));
+
   const trailing = (
     <>
       <SegmentedControl
-        label="VARIABLE"
-        value={variable}
-        options={CENSUS_VARIABLE_OPTIONS}
-        onChange={setVariable}
+        label="DATASET"
+        value={preset}
+        options={CENSUS_PRESET_OPTIONS}
+        onChange={setPreset}
       />
-      <label className="u-inline-form">
-        <span className="u-text-mute">VINTAGE</span>
-        <select
-          className="input"
-          aria-label="ACS 5-year vintage"
-          value={year}
-          onChange={(e) => setYear(Number(e.target.value))}
-        >
-          {CENSUS_YEARS.map((y) => (
-            <option key={y} value={y}>
-              {y}
-            </option>
-          ))}
-        </select>
-      </label>
+      {preset === "acs" ? (
+        <SegmentedControl
+          label="VARIABLE"
+          value={variable}
+          options={CENSUS_VARIABLE_OPTIONS}
+          onChange={setVariable}
+        />
+      ) : null}
+      {preset === "business" ? (
+        <>
+          <label className="u-inline-form">
+            <span className="u-text-mute">SECTOR</span>
+            <select
+              className="input"
+              aria-label="NAICS sector"
+              value={naics}
+              onChange={(e) => setNaics(e.target.value as CensusNaicsId)}
+            >
+              {CBP_NAICS_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <SegmentedControl
+            label="METRIC"
+            value={metric}
+            options={CBP_METRIC_OPTIONS}
+            onChange={setMetric}
+          />
+        </>
+      ) : null}
+      {preset === "trade" ? (
+        <label className="u-inline-form">
+          <span className="u-text-mute">MONTHS</span>
+          <select
+            className="input"
+            aria-label="Trade window months"
+            value={tradeMonths}
+            onChange={(e) => setTradeMonths(Number(e.target.value))}
+          >
+            {TRADE_MONTHS.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : (
+        <label className="u-inline-form">
+          <span className="u-text-mute">{preset === "business" ? "YEAR" : "VINTAGE"}</span>
+          <select
+            className="input"
+            aria-label={preset === "business" ? "County Business Patterns year" : "ACS 5-year vintage"}
+            value={yearValue}
+            onChange={(e) => onYear(Number(e.target.value))}
+          >
+            {yearOptions.map((y) => (
+              <option key={y} value={y}>
+                {y}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
     </>
   );
+
+  const subtitle = isTrade
+    ? `US trade, USD, monthly · ${payload?.source ?? "US Census"}`
+    : `${payload?.variable_label ?? (preset === "business" ? "County Business Patterns" : "ACS 5-year estimates")} · ${payload?.source ?? "US Census"}`;
 
   return (
     <GovFrame
       code={code}
       source={source}
       onSource={onSource}
-      subtitle={`${payload?.variable_label ?? "ACS 5-year estimates"} · ${payload?.source ?? "US Census ACS"}`}
+      subtitle={subtitle}
       trailing={trailing}
       footer={footerFor(payload?.source, payload?.as_of, payload?.fetched_at)}
     >
       <PaneState
         state={main.state}
         error={main.error}
-        empty={!isOk || states.length === 0}
-        emptyTitle={STATUS_TITLE[payload?.status ?? ""] ?? "No state values"}
+        empty={!isOk || !hasData}
+        emptyTitle={STATUS_TITLE[payload?.status ?? ""] ?? (isTrade ? "No trade values" : "No state values")}
         emptyBody={
-          payload?.reason ?? "The Census API returned no state rows for this variable."
+          payload?.reason ??
+          (isTrade
+            ? "The Census trade API returned no monthly values for this window."
+            : "The Census API returned no state rows for this variable.")
         }
         emptyIcon="⌂"
         onRetry={main.refetch}
       >
-        <div className="u-grid-gap-14">
-          {payload?.key_note ? (
+        {isTrade ? (
+          <div className="u-grid-gap-14">
             <p className="u-text-mute" style={noteStyle} role="note">
-              {payload.key_note}. Suppressed cells show a dash.
+              Monthly all-country totals, not seasonally adjusted. Balance is exports minus imports; a
+              month with a missing side shows a dash.
+              {payload?.partial_reason ? ` ${payload.partial_reason}.` : ""}
             </p>
-          ) : null}
-          <BarChart
-            categories={chart.categories}
-            series={chart.series}
-            orientation="horizontal"
-            valueFormat={{ decimals: 0 }}
-            height={Math.max(180, chart.categories.length * 22 + 40)}
-            title={`Top ${chart.categories.length} states`}
-            source={payload?.source ?? null}
-            asOf={payload?.as_of ?? null}
-            exportName={`gov-census-${variable}-${year}`}
-          />
-          <DataGrid<GovState>
-            columns={columns}
-            rows={states}
-            rowKey={(s, i) => s.fips ?? i}
-            ariaLabel="Census state values"
-            density="compact"
-          />
-        </div>
+            <TimeSeriesChart
+              series={tradeSeries}
+              height={260}
+              title="US exports and imports (USD billions)"
+              valueFormat={{ multiplier: 1e-9, decimals: 1, suffix: " B" }}
+              source={payload?.source ?? null}
+              asOf={payload?.as_of ?? null}
+              exportName={`gov-census-trade-${payload?.window?.end ?? "latest"}`}
+              hideValueModes
+              emptyText="No monthly values"
+            />
+            <DataGrid<GovTradeRow>
+              columns={tradeColumns}
+              rows={tradeRows}
+              rowKey={(r) => r.period}
+              ariaLabel="US trade by month"
+              density="compact"
+            />
+          </div>
+        ) : (
+          <div className="u-grid-gap-14">
+            {payload?.key_note ? (
+              <p className="u-text-mute" style={noteStyle} role="note">
+                {payload.key_note}. Suppressed cells show a dash.
+              </p>
+            ) : null}
+            <BarChart
+              categories={chart.categories}
+              series={chart.series}
+              orientation="horizontal"
+              valueFormat={{ decimals: 0 }}
+              height={Math.max(180, chart.categories.length * 22 + 40)}
+              title={`Top ${chart.categories.length} states`}
+              source={payload?.source ?? null}
+              asOf={payload?.as_of ?? null}
+              exportName={`gov-census-${preset}-${preset === "business" ? `${naics}-${metric}-${cbpYear}` : `${variable}-${year}`}`}
+            />
+            <DataGrid<GovState>
+              columns={stateColumns}
+              rows={states}
+              rowKey={(s, i) => s.fips ?? i}
+              ariaLabel="Census state values"
+              density="compact"
+            />
+          </div>
+        )}
       </PaneState>
     </GovFrame>
   );
