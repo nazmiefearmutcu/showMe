@@ -31,6 +31,9 @@ _STATUS_API: dict[str, tuple[bool | None, bool | None]] = {
     "all": (None, None),
 }
 
+_EXCHANGES = ("polymarket", "kalshi")
+_KALSHI_SITE = "https://kalshi.com/markets"
+
 
 @FunctionRegistry.register
 class POLYFunction(BaseFunction):
@@ -64,6 +67,16 @@ class POLYFunction(BaseFunction):
             min_liq = float(params.get("min_liquidity_usd") or 0)
         except (TypeError, ValueError):
             min_liq = 0.0
+
+        # Exchange switch (manifest `exchange`): Polymarket Gamma or Kalshi's
+        # public trade-API markets. Both feed the same payload envelope.
+        exchange = str(params.get("exchange") or "polymarket").strip().lower()
+        if exchange not in _EXCHANGES:
+            exchange = "polymarket"
+        if exchange == "kalshi":
+            return await _execute_kalshi(
+                query=query, status=status, limit=limit, timeout=timeout, min_liq=min_liq,
+            )
 
         # 1) Preferred path: an injected polymarket adapter, when present.
         adapter = getattr(self.deps, "polymarket", None)
@@ -101,6 +114,7 @@ class POLYFunction(BaseFunction):
                 )
 
         compact: list[dict[str, Any]] = []
+        liquidity_removed = 0
         for r in raw_rows:
             row = _shape_market(r)
             if status == "open" and (r.get("closed") is True or r.get("active") is False
@@ -112,6 +126,7 @@ class POLYFunction(BaseFunction):
             if status == "resolved" and not row["resolved"]:
                 continue
             if min_liq and (row.get("liquidity") is None or row["liquidity"] < min_liq):
+                liquidity_removed += 1
                 continue
             # Topic relevance is decided by Polymarket's own search (public-search),
             # so no client-side all-words filter is applied here.
@@ -158,6 +173,9 @@ class POLYFunction(BaseFunction):
             data={
                 "status": status_label,
                 "data_mode": "delayed_reference" if compact else "cached_snapshot",
+                "exchange": "polymarket",
+                "liquidity_floor_removed": liquidity_removed,
+                "min_liquidity_usd": min_liq,
                 "query": query,
                 "rows": table_rows,
                 "markets": compact,
@@ -212,6 +230,148 @@ class POLYFunction(BaseFunction):
                       "fetched": len(raw_rows), "limit": limit, "min_liquidity_usd": min_liq,
                       **({"resolved_scan_window": resolved_scan_window} if status == "resolved" else {})},
         )
+
+
+async def _execute_kalshi(
+    *, query: Any, status: str, limit: int, timeout: float, min_liq: float
+) -> FunctionResult:
+    """POLY on Kalshi's public markets endpoint (keyless read).
+
+    Kalshi has no text search, so a topic filters the newest window fetched.
+    Prices are dollar quotes in [0, 1]; a missing quote is a gap, never zero.
+    """
+    from showme.providers._http import get_client
+    from showme.engine.data_sources.alt import kalshi_adapter as kalshi
+
+    kalshi_status = kalshi.STATUS_QUERY.get(status, "open")
+    window = min(max(limit * 4, 200), 1000)
+    as_of = datetime.now(timezone.utc).isoformat()
+    try:
+        client = await get_client()
+        raw_rows = await asyncio.wait_for(
+            kalshi.fetch_markets(client, status=kalshi_status, limit=window), timeout=timeout,
+        )
+    except Exception as e:  # noqa: BLE001 - real network outage
+        reason = str(e) or type(e).__name__
+        return FunctionResult(
+            code="POLY",
+            instrument=None,
+            data={
+                "status": "provider_unavailable",
+                "data_mode": "not_configured",
+                "exchange": "kalshi",
+                "reason": f"Kalshi market data unavailable: {reason}",
+                "rows": [],
+                "markets": [],
+                "cards": [{"key": "data_mode", "label": "Mode", "value": "not_configured"}],
+                "as_of": as_of,
+                "methodology": (
+                    "POLY reads Kalshi's public markets endpoint (api.elections.kalshi.com, no key). "
+                    "This response indicates a real network or provider outage; no odds are fabricated."
+                ),
+                "field_dictionary": {},
+                "next_actions": ["Check network access to api.elections.kalshi.com or switch to Polymarket."],
+            },
+            # The outage answered for no one: no source is listed.
+            sources=[],
+            warnings=["Kalshi market-data feed unavailable; showing no markets rather than fabricated odds."],
+            metadata={"exchange": "kalshi", "query": query, "provider_errors": [f"kalshi: {reason}"]},
+        )
+
+    compact: list[dict[str, Any]] = []
+    liquidity_removed = 0
+    for r in raw_rows:
+        if query and not _matches_query(r, query):
+            continue
+        if min_liq and (r.get("liquidity") is None or r["liquidity"] < min_liq):
+            liquidity_removed += 1
+            continue
+        compact.append(r)
+    compact.sort(key=lambda x: ((x.get("liquidity") or 0.0), (x.get("volume") or 0.0)), reverse=True)
+    compact = compact[:limit]
+
+    table_rows: list[dict[str, Any]] = []
+    for m in compact:
+        for outcome, price, basis in (
+            ("YES", m.get("yes_price"), m.get("price_basis")),
+            ("NO", m.get("no_price"), m.get("no_price_basis")),
+        ):
+            if price is None:
+                continue
+            table_rows.append({
+                "market_id": m.get("slug"),
+                "question": m.get("question"),
+                "outcome": outcome,
+                "price": price,
+                "implied_prob": round(price * 100.0, 6),
+                "price_basis": basis,
+                "liquidity_usd": m.get("liquidity"),
+                "volume": m.get("volume"),
+                "end_date": m.get("end_date"),
+                "source": "kalshi_trade_api",
+                "url": m.get("url"),
+            })
+    total_liquidity = round(sum(x.get("liquidity") or 0.0 for x in compact), 2)
+    top_market = compact[0].get("question") if compact else None
+    live = bool(compact)
+
+    warnings: list[str] = []
+    if query:
+        warnings.append(
+            f"Kalshi has no text search: {query!r} was matched against the {len(raw_rows)} newest markets fetched."
+        )
+    if not compact:
+        warnings.append("Kalshi returned no markets for this status and filters.")
+    return FunctionResult(
+        code="POLY",
+        instrument=None,
+        data={
+            "status": "ok" if compact else "empty",
+            "data_mode": "delayed_reference" if live else "cached_snapshot",
+            "exchange": "kalshi",
+            "liquidity_floor_removed": liquidity_removed,
+            "min_liquidity_usd": min_liq,
+            "query": query,
+            "rows": table_rows,
+            "markets": compact,
+            "series": [],
+            "surface": [],
+            "cards": [
+                {"key": "market_count", "label": "Markets", "value": len(compact)},
+                {"key": "total_liquidity_usd", "label": "Liquidity", "value": total_liquidity, "unit": "USD"},
+                {"key": "top_market", "label": "Top Market", "value": _short(top_market)},
+                {"key": "data_mode", "label": "Mode", "value": "delayed_reference" if live else "cached_snapshot"},
+                {"key": "as_of", "label": "As of", "value": as_of},
+            ],
+            "as_of": as_of,
+            "market_count": len(compact),
+            "total_liquidity_usd": total_liquidity,
+            "top_market": top_market,
+            "methodology": (
+                "POLY reads Kalshi's public markets endpoint (no key). status=open, closed and resolved map to "
+                "Kalshi's open, closed and settled filters; all sends none. Yes and No prices are dollar quotes "
+                "in [0, 1]: the bid/ask mid when both sides quote, otherwise the last trade. A missing No quote "
+                "is derived as 1 minus the Yes price and labelled derived_from_yes. Volume is contracts traded, "
+                "not USD, and liquidity is Kalshi's dollar liquidity figure where published."
+            ),
+            "field_dictionary": {
+                "market_id": "Kalshi market ticker.",
+                "question": "Market title.",
+                "outcome": "YES or NO.",
+                "price": "Dollar quote in [0, 1].",
+                "implied_prob": "price * 100 (percent).",
+                "price_basis": "mid, last_trade or derived_from_yes.",
+                "liquidity_usd": "Kalshi liquidity in dollars, null when not published.",
+                "volume": "Contracts traded (not USD).",
+                "end_date": "Market close time.",
+                "source": "kalshi_trade_api.",
+            },
+        },
+        sources=["kalshi"],
+        warnings=warnings,
+        metadata={"exchange": "kalshi", "query": query, "matched": len(compact),
+                  "fetched": len(raw_rows), "limit": limit, "min_liquidity_usd": min_liq},
+    )
 
 
 async def _fetch_gamma_markets(

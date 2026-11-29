@@ -54,7 +54,7 @@ def polyd() -> FunctionManifest:
                 control=ControlKind.SELECT,
                 required=True,
                 description="Which part of the market to load.",
-                options=["overview", "book", "history", "trades", "holders", "leaderboard"],
+                options=["overview", "book", "history", "trades", "holders", "leaderboard", "related", "comments"],
             ),
             InputSpec(
                 name="interval",

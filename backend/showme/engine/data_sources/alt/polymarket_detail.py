@@ -295,12 +295,91 @@ async def fetch_leaderboard(client: httpx.AsyncClient, period: str, order: str, 
         "category": "OVERALL", "timePeriod": period.upper(),
         "orderBy": LEADERBOARD_SORTS[order], "limit": limit,
     }))
+def parse_related(event: Any, slug: str) -> list[dict[str, Any]]:
+    """Sibling markets of one event (the market itself is excluded)."""
+    if not isinstance(event, dict):
+        return []
+    out: list[dict[str, Any]] = []
+    for m in _as_list(event.get("markets")):
+        if not isinstance(m, dict) or not m.get("slug") or m.get("slug") == slug:
+            continue
+        prices = [_f(p) for p in _as_list(m.get("outcomePrices"))]
+        yes = prices[0] if prices else None
+        out.append({
+            "slug": str(m.get("slug")),
+            "question": m.get("question"),
+            "yes_price": yes,
+            "implied_prob": round(yes * 100.0, 4) if yes is not None else None,
+            "volume": _f(m.get("volume")),
+            "liquidity": _f(m.get("liquidity")),
+            "end_date": m.get("endDate"),
+            "closed": m.get("closed"),
+        })
+    return out
+
+
+_CONTROL = {chr(c) for c in range(0, 32) if chr(c) not in "\n"}
+
+
+def _plain_text(value: Any, limit: int = 600) -> str | None:
+    """Comment body as plain text: control characters dropped, length capped."""
+    if not isinstance(value, str):
+        return None
+    text = "".join(ch for ch in value if ch not in _CONTROL).strip()
+    if not text:
+        return None
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _author(item: dict[str, Any]) -> str | None:
+    profile = item.get("profile") if isinstance(item.get("profile"), dict) else {}
+    name = profile.get("pseudonym") or profile.get("name")
+    if isinstance(name, str) and name.strip():
+        return name.strip()[:40]
+    addr = item.get("userAddress")
+    if isinstance(addr, str) and len(addr) > 12:
+        return f"{addr[:6]}…{addr[-4:]}"
+    return None
+
+
+def parse_comments(payload: Any) -> list[dict[str, Any]]:
+    """Normalised event comments. Bodies are plain text; authors are shortened."""
+    items = payload if isinstance(payload, list) else (
+        payload.get("data") if isinstance(payload, dict) else None
+    )
+    out: list[dict[str, Any]] = []
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict):
+            continue
+        body = _plain_text(item.get("body"))
+        if body is None:
+            continue
+        out.append({
+            "id": str(item.get("id")) if item.get("id") is not None else None,
+            "body": body,
+            "author": _author(item),
+            "created_at": item.get("createdAt"),
+            "likes": _f(item.get("reactionCount")),
+        })
+    return out
+
+
+async def fetch_event(client: httpx.AsyncClient, event_id: str) -> dict[str, Any]:
+    payload = await fetch_json(client, f"{GAMMA_BASE}/events/{event_id}", {})
+    return payload if isinstance(payload, dict) else {}
+
+
+async def fetch_comments(client: httpx.AsyncClient, event_id: str, limit: int = 20) -> list[dict[str, Any]]:
+    return parse_comments(await fetch_json(client, f"{GAMMA_BASE}/comments", {
+        "parent_entity_type": "Event", "parent_entity_id": event_id,
+        "limit": limit, "order": "createdAt", "ascending": "false",
+    }))
 
 
 __all__ = [
     "CLOB_BASE", "DATA_BASE", "GAMMA_BASE", "HISTORY_INTERVALS", "LEADERBOARD_PERIODS",
-    "LEADERBOARD_SORTS", "concentration", "fetch_book", "fetch_holders", "fetch_history",
-    "fetch_leaderboard", "fetch_market", "fetch_trades", "iso_from_epoch", "outcome_labels",
-    "parse_book", "parse_history", "parse_holders", "parse_leaderboard", "parse_trades",
-    "token_ids",
+    "LEADERBOARD_SORTS", "concentration", "fetch_book", "fetch_comments", "fetch_event",
+    "fetch_holders", "fetch_history", "fetch_leaderboard", "fetch_market", "fetch_trades",
+    "iso_from_epoch", "outcome_labels", "parse_book", "parse_comments", "parse_history",
+    "parse_holders", "parse_leaderboard", "parse_related", "parse_trades", "token_ids",
 ]

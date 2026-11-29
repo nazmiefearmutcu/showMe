@@ -19,6 +19,7 @@ import {
   StatCard,
   Tabs,
 } from "@/design-system";
+import { openFunctionTarget } from "@/lib/palette-actions";
 import {
   DepthChart,
   formatCompact,
@@ -123,6 +124,49 @@ export interface PolydPayload {
   leaderboard?: PolydLeader[];
   period?: string;
   order?: string;
+  event?: { id?: string | null; title?: string | null };
+  related?: PolydRelated[];
+  comments?: PolydComment[];
+}
+
+/** A sibling market under the same event (section=related). */
+export interface PolydRelated {
+  slug: string;
+  question?: string | null;
+  yes_price?: number | null;
+  implied_prob?: number | null;
+  volume?: number | null;
+  liquidity?: number | null;
+  end_date?: string | null;
+  closed?: boolean | null;
+}
+
+/** One event comment (section=comments). Body is plain text from the backend. */
+export interface PolydComment {
+  id?: string | null;
+  body: string;
+  author?: string | null;
+  created_at?: string | null;
+  likes?: number | null;
+}
+
+/**
+ * Subject terms for a news search, from a market question. Stop words, numbers
+ * and punctuation are dropped; the first three content words are kept as a
+ * lowercase, hyphen-joined token so it is safe in a route segment.
+ */
+export function newsSubject(question: string | null | undefined): string {
+  const stop = new Set([
+    "will", "the", "be", "by", "in", "on", "of", "a", "an", "to", "at", "for", "and", "or",
+    "is", "are", "does", "do", "before", "after", "than", "above", "below", "who", "what",
+    "when", "which", "this", "that", "with", "from", "win",
+  ]);
+  const words = String(question ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length > 2 && !stop.has(w) && !/^\d+$/.test(w));
+  return words.slice(0, 3).join("-");
 }
 
 // ── Pure helpers (unit-tested) ──────────────────────────────────────────
@@ -215,6 +259,8 @@ const TABS = [
   { id: "history", label: "Chart" },
   { id: "trades", label: "Trades" },
   { id: "holders", label: "Holders" },
+  { id: "related", label: "Related" },
+  { id: "comments", label: "Comments" },
 ] as const;
 type TabId = (typeof TABS)[number]["id"];
 
@@ -269,10 +315,21 @@ export function POLYMarketDetail({ slug, question, onClose }: POLYMarketDetailPr
     params: { slug, section: "holders" },
     enabled: Boolean(slug) && tab === "holders",
   });
+  const related = useFunction<PolydPayload>({
+    code: CODE,
+    params: { slug, section: "related" },
+    enabled: Boolean(slug) && tab === "related",
+  });
+  const comments = useFunction<PolydPayload>({
+    code: CODE,
+    params: { slug, section: "comments" },
+    enabled: Boolean(slug) && tab === "comments",
+  });
 
   const head = overview.data?.data;
   const outcomes = head?.outcomes ?? [];
   const title = question ?? head?.market?.question ?? slug;
+  const subject = newsSubject(title);
 
   return (
     <section
@@ -285,16 +342,32 @@ export function POLYMarketDetail({ slug, question, onClose }: POLYMarketDetailPr
           <div style={eyebrowStyle}>Market detail · {SOURCE}</div>
           <h3 style={titleStyle}>{title}</h3>
         </div>
-        {onClose ? (
+        <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => openFunctionTarget("NI")}
+            disabled={!subject}
             style={closeStyle}
-            aria-label="Close market detail"
+            aria-label="Open the News Index"
+            title={
+              subject
+                ? "Open the News Index (topic presets; this market's terms are not sent yet)"
+                : "Open the News Index"
+            }
           >
-            Close
+            News
           </button>
-        ) : null}
+          {onClose ? (
+            <button
+              type="button"
+              onClick={onClose}
+              style={closeStyle}
+              aria-label="Close market detail"
+            >
+              Close
+            </button>
+          ) : null}
+        </div>
       </header>
 
       <Tabs
@@ -331,6 +404,8 @@ export function POLYMarketDetail({ slug, question, onClose }: POLYMarketDetailPr
         {tab === "holders" ? (
           <HoldersBody state={holders} slug={slug} outcomes={outcomes} />
         ) : null}
+        {tab === "related" ? <RelatedBody state={related} /> : null}
+        {tab === "comments" ? <CommentsBody state={comments} /> : null}
       </div>
     </section>
   );
@@ -692,6 +767,104 @@ function TradesBody({ state, slug }: { state: SectionState; slug: string }) {
         testId="poly-tape"
       />
       <SourceLine asOf={payload.as_of} note="Data API trades" />
+    </div>
+  );
+}
+
+function RelatedBody({ state }: { state: SectionState }) {
+  const payload = sectionPayload(state);
+  if (isGated(state, payload)) {
+    return <SectionStatus state={state} emptyHint="Related markets are not available." />;
+  }
+  const rows = payload?.related ?? [];
+  if (rows.length === 0) {
+    return (
+      <Empty
+        title="No related markets"
+        body={payload?.reason ?? "No sibling markets are listed under this event."}
+      />
+    );
+  }
+  const cols: DataGridColumn<PolydRelated>[] = [
+    {
+      key: "question",
+      header: "Market",
+      render: (r) => r.question ?? r.slug,
+    },
+    {
+      key: "yes",
+      header: "YES",
+      numeric: true,
+      width: 90,
+      render: (r) => (r.implied_prob == null ? "—" : `${r.implied_prob.toFixed(1)}%`),
+    },
+    {
+      key: "liquidity",
+      header: "Liquidity",
+      numeric: true,
+      width: 110,
+      render: (r) => fmtUsd(r.liquidity),
+    },
+    {
+      key: "closes",
+      header: "Closes",
+      width: 110,
+      render: (r) => (r.end_date ? r.end_date.slice(0, 10) : "—"),
+    },
+  ];
+  return (
+    <div>
+      <DataGrid columns={cols} rows={rows} rowKey={(r) => r.slug} density="compact" />
+      <SourceLine
+        asOf={payload?.as_of}
+        note={payload?.event?.title ? `event: ${payload.event.title}` : "Gamma event"}
+      />
+    </div>
+  );
+}
+
+function CommentsBody({ state }: { state: SectionState }) {
+  const payload = sectionPayload(state);
+  if (isGated(state, payload)) {
+    return <SectionStatus state={state} emptyHint="Comments are not available." />;
+  }
+  const comments = payload?.comments ?? [];
+  if (comments.length === 0) {
+    return (
+      <Empty
+        title="No comments"
+        body={payload?.reason ?? "No comments were posted on this event."}
+      />
+    );
+  }
+  return (
+    <div>
+      <ul
+        aria-label="Event comments"
+        style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gap: 10 }}
+      >
+        {comments.map((c, i) => (
+          <li
+            key={c.id ?? `${i}-${c.created_at ?? ""}`}
+            style={{
+              borderTop: "1px solid var(--border-subtle)",
+              paddingTop: 8,
+              fontSize: "var(--font-size-sm)",
+            }}
+          >
+            <div style={{ ...mutedStyle, fontVariantNumeric: "tabular-nums" }}>
+              {c.author ?? "anonymous"}
+              {c.created_at ? ` · ${fmtAsOf(c.created_at) ?? c.created_at}` : ""}
+              {c.likes != null ? ` · ${c.likes} likes` : ""}
+            </div>
+            {/* Plain text: React escapes the body, so no markup from the author is rendered. */}
+            <p style={{ margin: "4px 0 0", whiteSpace: "pre-wrap", color: "var(--text-primary)" }}>
+              {c.body}
+            </p>
+          </li>
+        ))}
+      </ul>
+      <SourceLine asOf={payload?.as_of} note="Gamma comments, plain text" />
     </div>
   );
 }
