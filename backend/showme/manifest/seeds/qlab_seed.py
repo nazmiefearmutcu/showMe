@@ -1,0 +1,330 @@
+"""QLAB - quant lab (labels, factor expressions, TopK-Dropout, CFA statistics, book walk, AS quotes).
+
+Every input declared here is read by the handler in engine/functions/quant/qlab.py.
+Research output only: nothing here places an order.
+"""
+from __future__ import annotations
+
+from ..enums import AssetClass, Category, ChartKind, ControlKind
+from ..registry import manifest
+from ..spec import (
+    AxisSpec,
+    CachingPolicy,
+    CardSchema,
+    CardSlot,
+    ChartGrammar,
+    ColumnSpec,
+    FieldDef,
+    Formula,
+    FunctionManifest,
+    InputSpec,
+    OutputContract,
+    PaneGrammar,
+    ProvenanceSpec,
+    ProviderChain,
+    SemanticTest,
+    TableSchema,
+)
+
+
+@manifest()
+def qlab() -> FunctionManifest:
+    return FunctionManifest(
+        code="QLAB",
+        name="Quant Lab",
+        category=Category.PORTFOLIO,
+        intent=(
+            "Quant research tools: supervised label generators (fixed horizon, triple barrier, "
+            "trend scanning) with purge length, a safe factor expression engine over a universe, "
+            "TopK-Dropout rotation, CFA-style statistics (trend, bootstrap, t-test, sample size), "
+            "a level-by-level order-book slippage walk, and Avellaneda-Stoikov market-making quotes."
+        ),
+        asset_classes=[AssetClass.EQUITY, AssetClass.ETF, AssetClass.CRYPTO, AssetClass.INDEX],
+        inputs=[
+            InputSpec(
+                name="mode",
+                label="Tool",
+                control=ControlKind.SELECT,
+                required=True,
+                description="Which quant tool to run.",
+                options=["labels", "factor", "topk", "cfa", "book", "avs"],
+            ),
+            InputSpec(
+                name="symbol",
+                label="Symbol",
+                control=ControlKind.SYMBOL_PICKER,
+                required=False,
+                description="Single instrument for labels, CFA and the order-book walk.",
+            ),
+            InputSpec(
+                name="universe",
+                label="Universe",
+                control=ControlKind.TEXT,
+                required=False,
+                description="Comma-separated symbols (max 15) for factor and TopK-Dropout.",
+            ),
+            InputSpec(
+                name="expression",
+                label="Factor expression",
+                control=ControlKind.TEXT,
+                required=False,
+                description="Whitelisted expression over open, high, low, close, volume.",
+            ),
+            InputSpec(
+                name="processors",
+                label="Processors",
+                control=ControlKind.TEXT,
+                required=False,
+                description="Comma-separated: zscore, winsorize, rank, tanh, fillna (applied in order).",
+            ),
+            InputSpec(
+                name="ic_horizon",
+                label="IC horizon",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Forward bars for the rank IC of the factor; 0 disables.",
+                min=0,
+                max=250,
+                step=1,
+                unit="bars",
+            ),
+            InputSpec(
+                name="label_method",
+                label="Label method",
+                control=ControlKind.SELECT,
+                required=False,
+                description="Label family for the labels tool.",
+                options=["triple_barrier", "fixed_horizon", "trend_scanning"],
+            ),
+            InputSpec(
+                name="horizon",
+                label="Horizon",
+                control=ControlKind.HORIZON,
+                required=False,
+                description="Label horizon in bars (sets the purge length).",
+                min=1,
+                max=250,
+                step=1,
+                unit="bars",
+            ),
+            InputSpec(
+                name="k",
+                label="Top K",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Positions held by the rotation strategy.",
+                min=1,
+                max=15,
+                step=1,
+            ),
+            InputSpec(
+                name="n_drop",
+                label="Max drops per rebalance",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Laggard holdings sold at each rebalance.",
+                min=0,
+                max=15,
+                step=1,
+            ),
+            InputSpec(
+                name="rebalance_every",
+                label="Rebalance every",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Bars between rebalances.",
+                min=1,
+                max=250,
+                step=1,
+                unit="bars",
+            ),
+            InputSpec(
+                name="analysis",
+                label="Analysis",
+                control=ControlKind.SELECT,
+                required=False,
+                description="CFA analysis type.",
+                options=["trend", "bootstrap_mean", "t_test", "permutation", "sample_size"],
+            ),
+            InputSpec(
+                name="side",
+                label="Side",
+                control=ControlKind.SELECT,
+                required=False,
+                description="Order side for the book walk.",
+                options=["buy", "sell"],
+            ),
+            InputSpec(
+                name="size",
+                label="Size",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Base-asset units for the book walk.",
+                min=0,
+                step=0.0001,
+            ),
+            InputSpec(
+                name="mid",
+                label="Mid price",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Mid price for the quote model.",
+                min=0,
+            ),
+            InputSpec(
+                name="inventory",
+                label="Inventory",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Signed inventory for the quote model.",
+            ),
+            InputSpec(
+                name="gamma",
+                label="Risk aversion (gamma)",
+                control=ControlKind.MODEL_ASSUMPTION,
+                required=False,
+                description="Model assumption: inventory risk aversion.",
+                min=0.000001,
+                max=1000,
+            ),
+            InputSpec(
+                name="sigma",
+                label="Volatility (sigma)",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Volatility per square root of time (quote model) or sample sd (sample size).",
+                min=0,
+            ),
+            InputSpec(
+                name="time_left",
+                label="Time left",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Time to horizon in the units of sigma.",
+                min=0,
+            ),
+            InputSpec(
+                name="margin",
+                label="Margin of error",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Allowed error for the sample-size calculator.",
+                min=0,
+            ),
+            InputSpec(
+                name="confidence",
+                label="Confidence",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Confidence level for the sample-size calculator.",
+                min=0.5,
+                max=0.999,
+                step=0.005,
+            ),
+        ],
+        defaults={
+            "mode": "labels",
+            "label_method": "triple_barrier",
+            "horizon": 10,
+            "expression": "ts_mean(close, 20) / close",
+            "k": 5,
+            "n_drop": 1,
+            "rebalance_every": 5,
+            "analysis": "trend",
+            "side": "buy",
+            "size": 1,
+            "mid": 100,
+            "inventory": 0,
+            "gamma": 0.1,
+            "sigma": 0.02,
+            "time_left": 1,
+            "margin": 0.01,
+            "confidence": 0.95,
+            "ic_horizon": 0,
+        },
+        provider_chain=ProviderChain(
+            primary="yfinance",
+            fallbacks=["binance"],
+            acceptable_modes=[],
+        ),
+        caching=CachingPolicy(ttl_seconds=900, scope="per_input", persist=False),
+        output_contract=OutputContract(
+            must_have=["as_of", "mode", "status"],
+            rows=True,
+            series=True,
+            cards=True,
+            warnings=True,
+            next_actions=True,
+        ),
+        chart_grammar=ChartGrammar(
+            kind=ChartKind.TIME_SERIES_LINE,
+            x_axis=AxisSpec(type="time", unit="ms", label="Date"),
+            y_axis=AxisSpec(type="numeric", unit="", label="Value"),
+            panes=[PaneGrammar(name="equity", series_kind="line", height_pct=100)],
+            overlay_support=False,
+            compare_support=False,
+        ),
+        table_schema=TableSchema(
+            columns=[
+                ColumnSpec(key="symbol", label="Symbol", kind="text"),
+                ColumnSpec(key="score", label="Score", kind="number", format="%.4f"),
+                ColumnSpec(key="rank", label="Rank", kind="number", format="%d"),
+            ],
+            sortable=True,
+            filterable=True,
+        ),
+        card_schema=CardSchema(
+            slots=[
+                CardSlot(key="status", label="Status", kind="badge"),
+                CardSlot(key="as_of", label="As of", kind="timestamp"),
+            ],
+        ),
+        methodology=(
+            "Labels: fixed horizon uses the sign of the forward return; triple barrier labels the first "
+            "touch of +/- multiplier times rolling volatility of log returns within the horizon; trend "
+            "scanning uses the largest-|t| forward OLS slope. Each result reports its horizon as the purge "
+            "length. Factor expressions are parsed with a whitelist (no eval). TopK-Dropout keeps the top K "
+            "names and sells at most n_drop laggards per rebalance. Book walks fill the published Binance "
+            "ladder; a size above displayed depth is reported, not extrapolated. Avellaneda-Stoikov quotes "
+            "are a model output from user inputs; the arrival intensity k is an assumption."
+        ),
+        formula_dict={
+            "TripleBarrier": Formula(
+                expression=r"y_t = \pm 1 \text{ if first touch of } \ln p_t \pm m\,\sigma_t \text{ within } H",
+                variables={"H": "horizon", "m": "profit_mult / stop_mult", "sigma_t": "rolling sd of log returns"},
+            ),
+            "AvellanedaStoikov": Formula(
+                expression=r"r = s - q\gamma\sigma^2(T-t),\; \delta = \gamma\sigma^2(T-t) + \tfrac{2}{\gamma}\ln(1+\gamma/k)",
+                variables={"q": "inventory", "gamma": "risk aversion", "k": "arrival intensity (assumption)"},
+            ),
+        },
+        field_dict={
+            "scores[]": FieldDef(description="Latest cross-sectional factor scores.", source="computed"),
+            "equity[]": FieldDef(description="TopK-Dropout equity from 1.0 at the first rebalance.", source="computed"),
+            "walk": FieldDef(description="Book walk: average fill, slippage bps, depth used.", source="provider"),
+            "quotes": FieldDef(description="Avellaneda-Stoikov bid, ask, reservation price.", source="computed"),
+        },
+        provenance=ProvenanceSpec(
+            require_source_list=True,
+            require_as_of=True,
+            require_latency_ms=False,
+        ),
+        alerting=None,
+        semantic_tests=[
+            SemanticTest(
+                name="qlab_labels_report_purge_horizon",
+                description="Label results carry purge_bars equal to their horizon.",
+                inputs={},
+                assertions=["purge_bars == horizon"],
+            ),
+            SemanticTest(
+                name="qlab_factor_expression_is_whitelisted",
+                description="Expressions outside the whitelist are refused before evaluation.",
+                inputs={},
+                assertions=["invalid_input status for __import__('os')"],
+            ),
+        ],
+    )
+
+
+__all__ = ["qlab"]
