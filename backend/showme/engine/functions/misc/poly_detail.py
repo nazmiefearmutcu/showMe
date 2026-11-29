@@ -20,6 +20,7 @@ from showme.engine.core.instrument import Instrument
 from showme.engine.data_sources.alt import polymarket_detail as pd
 
 SECTIONS = ("overview", "book", "history", "trades", "holders", "leaderboard")
+_NOT_CONFIGURED_STATUSES = frozenset({"provider_unavailable", "invalid_input", "not_found", "unavailable"})
 _SLUG_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789-_")
 
 
@@ -83,7 +84,7 @@ class POLYDFunction(BaseFunction):
             if outcome_index >= len(tokens):
                 return {**base, "status": "unavailable", "reason": "No CLOB token for this outcome."}
             book = await pd.fetch_book(client, tokens[outcome_index])
-            return {**base, "book": book, "status": "ok" if book["bids"] or book["asks"] else "cached_snapshot",
+            return {**base, "book": book, "status": "ok" if book["bids"] or book["asks"] else "empty",
                     "reason": None if book["bids"] or book["asks"] else "The order book is empty right now."}
 
         if section == "history":
@@ -91,14 +92,14 @@ class POLYDFunction(BaseFunction):
                 return {**base, "status": "unavailable", "reason": "No CLOB token for this outcome."}
             points = await pd.fetch_history(client, tokens[outcome_index], interval)
             return {**base, "interval": interval, "history": points,
-                    "status": "ok" if points else "cached_snapshot",
+                    "status": "ok" if points else "empty",
                     "reason": None if points else "No price history is published for this window."}
 
         if section == "trades":
             if not condition_id:
                 return {**base, "status": "unavailable", "reason": "Market has no condition id for trades."}
             trades = await pd.fetch_trades(client, str(condition_id))
-            return {**base, "trades": trades, "status": "ok" if trades else "cached_snapshot",
+            return {**base, "trades": trades, "status": "ok" if trades else "empty",
                     "reason": None if trades else "No recent trades were returned."}
 
         # holders
@@ -106,10 +107,11 @@ class POLYDFunction(BaseFunction):
             return {**base, "status": "unavailable", "reason": "Market has no condition id for holders."}
         by_outcome = await pd.fetch_holders(client, str(condition_id))
         concentrations = {
-            key: pd.concentration([h["amount"] for h in rows]) for key, rows in by_outcome.items()
+            key: {**pd.concentration([h["amount"] for h in rows]), "listed_holders": len(rows)}
+            for key, rows in by_outcome.items()
         }
         return {**base, "holders": by_outcome, "concentration": concentrations,
-                "status": "ok" if by_outcome else "cached_snapshot",
+                "status": "ok" if by_outcome else "empty",
                 "reason": None if by_outcome else "The holders feed returned no positions for this market."}
 
     async def _leaderboard(self, period: str, order: str, as_of: str, timeout: float) -> FunctionResult:
@@ -123,14 +125,13 @@ class POLYDFunction(BaseFunction):
                            reason=f"Polymarket leaderboard unavailable: {str(e) or type(e).__name__}",
                            period=period, order=order)
         return _result("leaderboard", None, as_of=as_of, period=period, order=order,
-                       leaderboard=rows, status="ok" if rows else "cached_snapshot",
+                       leaderboard=rows, status="ok" if rows else "empty",
                        reason=None if rows else "The leaderboard returned no traders for this window.")
 
 
 def _result(section: str, slug: str | None, *, as_of: str, status: str = "ok", reason: str | None = None,
             **extra: Any) -> FunctionResult:
-    data_mode = "delayed_reference" if status == "ok" else (
-        "cached_snapshot" if status == "cached_snapshot" else "not_configured")
+    data_mode = "not_configured" if status in _NOT_CONFIGURED_STATUSES else "delayed_reference"
     data = {
         "status": status,
         "data_mode": data_mode,

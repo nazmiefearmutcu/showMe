@@ -184,7 +184,7 @@ def test_book_uses_outcome_token_and_reports_empty_book():
 
     result = _run(handler, slug="fed-cut-dec", section="book", outcome_index=1)
     assert seen["token"] == "222"
-    assert result.data["status"] == "cached_snapshot"
+    assert result.data["status"] == "empty"
     assert result.data["book"]["bids"] == []
     assert result.data["reason"]
 
@@ -295,3 +295,32 @@ def test_leaderboard_outage_is_explicit():
 def test_json_serialisable_payload():
     result = _run(_router({GAMMA: MARKET}), slug="fed-cut-dec", section="overview")
     json.dumps(result.data)
+
+
+def test_live_but_empty_section_is_empty_not_cached():
+    def handler(request):
+        if request.url.host + request.url.path == GAMMA:
+            return httpx.Response(200, json=MARKET)
+        return httpx.Response(200, json=[])
+
+    result = _run(handler, slug="fed-cut-dec", section="trades")
+    assert result.data["status"] == "empty"
+    assert result.data["data_mode"] == "delayed_reference"
+    assert result.warnings == []
+
+
+def test_holder_concentration_reports_how_many_holders_it_covers():
+    def handler(request):
+        path = request.url.host + request.url.path
+        if path == GAMMA:
+            return httpx.Response(200, json=MARKET)
+        if path == HOLD:
+            return httpx.Response(200, json=[{"token": "111", "holders": [
+                {"proxyWallet": "0x1", "amount": 300, "outcomeIndex": 0},
+                {"proxyWallet": "0x2", "amount": 100, "outcomeIndex": 0},
+            ]}])
+        return httpx.Response(404)
+
+    conc = _run(handler, slug="fed-cut-dec", section="holders").data["concentration"]["0"]
+    assert conc["listed_holders"] == 2
+    assert conc["hhi"] == pytest.approx(0.75**2 * 1e4 + 0.25**2 * 1e4, abs=0.1)

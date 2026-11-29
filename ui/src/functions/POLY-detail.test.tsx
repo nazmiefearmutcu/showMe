@@ -12,6 +12,8 @@ import {
   fmtCents,
   fmtSignedUsd,
   historyToPoints,
+  isMarketSlug,
+  tickDecimals,
   toTapeTrades,
   tradePressure,
 } from "./POLY-detail";
@@ -198,7 +200,7 @@ describe("POLYMarketDetail", () => {
     fixtures.current = {
       overview: OVERVIEW,
       book: {
-        status: "cached_snapshot",
+        status: "empty",
         reason: "The order book is empty right now.",
         book: {
           bids: [],
@@ -248,7 +250,7 @@ describe("POLYMarketDetail", () => {
     fixtures.current = {
       overview: OVERVIEW,
       trades: {
-        status: "cached_snapshot",
+        status: "empty",
         trades: [],
         reason: "No recent trades were returned.",
         as_of: AS_OF,
@@ -306,5 +308,56 @@ describe("POLYLeaderboardPane", () => {
     render(<POLYLeaderboardPane />);
     expect(screen.getByText("Leaderboard unavailable")).toBeTruthy();
     expect(screen.getByText(/503/)).toBeTruthy();
+  });
+});
+
+describe("POLYD review fixes", () => {
+  it("derives price decimals from the tick size and rejects implausible ticks", () => {
+    expect(tickDecimals(0.01)).toBe(2);
+    expect(tickDecimals(0.001)).toBe(3);
+    expect(tickDecimals(null)).toBeUndefined();
+    expect(tickDecimals(0)).toBeUndefined();
+    expect(tickDecimals(Number.NaN)).toBeUndefined();
+  });
+
+  it("only treats Gamma-style slugs as detail keys", () => {
+    expect(isMarketSlug("fed-cut-dec-2026")).toBe(true);
+    expect(isMarketSlug("Fed cut?")).toBe(false);
+    expect(isMarketSlug("")).toBe(false);
+    expect(isMarketSlug(null)).toBe(false);
+  });
+
+  it("labels holder concentration as scoped to the listed holders", () => {
+    fixtures.current = {
+      overview: OVERVIEW,
+      holders: {
+        status: "ok",
+        holders: {
+          "0": [
+            { trader: "alpha", amount: 300, avg_price: 0.4, outcome_index: 0 },
+            { trader: "beta", amount: 100, avg_price: 0.6, outcome_index: 0 },
+          ],
+        },
+        concentration: { "0": { top10_share_pct: 100, hhi: 6250, listed_holders: 2 } },
+        as_of: AS_OF,
+      },
+    };
+    render(<POLYMarketDetail slug="fed-cut" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Holders" }));
+    expect(screen.getByText("of 2 listed holders (derived)")).toBeTruthy();
+    expect(screen.getByText("0 to 10,000, listed holders only")).toBeTruthy();
+    expect(screen.getByText("Share of listed")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Export CSV" })).toBeTruthy();
+  });
+
+  it("shows an empty holders state instead of a zero concentration", () => {
+    fixtures.current = {
+      overview: OVERVIEW,
+      holders: { status: "empty", holders: {}, concentration: {}, as_of: AS_OF },
+    };
+    render(<POLYMarketDetail slug="fed-cut" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Holders" }));
+    expect(screen.getByText("No holder positions")).toBeTruthy();
+    expect(screen.getAllByText("—").length).toBeGreaterThan(1);
   });
 });

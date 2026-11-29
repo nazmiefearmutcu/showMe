@@ -189,6 +189,17 @@ function fmtNum(v: number | null | undefined, digits = 4): string {
   return v.toFixed(digits);
 }
 
+/** Decimal places implied by a tick size, e.g. 0.01 -> 2, 0.001 -> 3. Null -> undefined. */
+export function tickDecimals(tick: number | null | undefined): number | undefined {
+  if (tick == null || !Number.isFinite(tick) || tick <= 0 || tick > 1) return undefined;
+  return Math.min(6, Math.max(0, Math.round(-Math.log10(tick))));
+}
+
+/** A Gamma market slug (lowercase letters, digits, hyphen, underscore). */
+export function isMarketSlug(id: string | null | undefined): boolean {
+  return typeof id === "string" && /^[a-z0-9_-]+$/.test(id);
+}
+
 function fmtAsOf(iso: string | null | undefined): string | null {
   if (!iso) return null;
   const d = new Date(iso);
@@ -396,7 +407,11 @@ function OverviewBody({ state }: { state: SectionState }) {
         <StatCard label="Last trade" value={fmtCents(numberOf("last_trade"))} />
         <StatCard label="Best bid" value={fmtCents(numberOf("best_bid"))} />
         <StatCard label="Best ask" value={fmtCents(numberOf("best_ask"))} />
-        <StatCard label="Spread" value={fmtNum(numberOf("spread"), 3)} caption="Gamma" />
+        <StatCard
+          label="Spread"
+          value={fmtCents(numberOf("spread"))}
+          caption="Gamma"
+        />
         <StatCard
           label="24h change"
           value={
@@ -520,7 +535,8 @@ function BookBody({
         <DepthChart
           bids={book.bids.map((l) => [l.price, l.size] as const)}
           asks={book.asks.map((l) => [l.price, l.size] as const)}
-          title="Order book depth"
+          title={`Order book depth${book.tick_size ? ` · tick ${book.tick_size}` : ""}`}
+          priceDecimals={tickDecimals(book.tick_size)}
           source="Polymarket CLOB"
           asOf={book.as_of}
           exportName={`poly-${slug}-book-${outcome}`}
@@ -643,12 +659,12 @@ function TradesBody({ state, slug }: { state: SectionState; slug: string }) {
         <StatCard
           label="Buy size"
           value={formatCompact(buySize, 2)}
-          caption="recent prints"
+          caption="shares, recent prints"
         />
         <StatCard
           label="Sell size"
           value={formatCompact(sellSize, 2)}
-          caption="recent prints"
+          caption="shares, recent prints"
         />
         <StatCard
           label="Pressure (derived)"
@@ -710,7 +726,7 @@ function HoldersBody({
     },
     {
       key: "share",
-      header: "Share",
+      header: "Share of listed",
       align: "right",
       numeric: true,
       render: (r) => `${(r.share * 100).toFixed(1)}%`,
@@ -740,14 +756,14 @@ function HoldersBody({
           value={
             conc?.top10_share_pct == null ? "—" : `${conc.top10_share_pct.toFixed(1)}%`
           }
-          caption="derived"
+          caption={`of ${holders.length} listed holders (derived)`}
         />
         <StatCard
           label="HHI"
           value={conc?.hhi == null ? "—" : formatCompact(conc.hhi, 0)}
-          caption="0 to 10,000, derived"
+          caption="0 to 10,000, listed holders only"
         />
-        <StatCard label="Holders listed" value={holders.length} />
+        <StatCard label="Holders listed" value={holders.length} caption="largest first" />
       </div>
       {rows.length ? (
         <DataGrid

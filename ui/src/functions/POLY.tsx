@@ -36,7 +36,7 @@ import { useUtcStamp } from "@/lib/useUtcStamp";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
-import { POLYMarketDetail } from "./POLY-detail";
+import { isMarketSlug, POLYMarketDetail } from "./POLY-detail";
 import type { FunctionPaneProps } from "./registry-types";
 
 // ── Real backend payload shape (engine/functions/misc/poly.py + seed) ────
@@ -490,7 +490,7 @@ export function POLYPane({ code }: FunctionPaneProps) {
                     <MarketCard
                       key={`${m.id}-${m.question}`}
                       market={m}
-                      onDetails={setDetailId}
+                      onDetails={isMarketSlug(m.id) ? setDetailId : undefined}
                       selected={m.id === detailId}
                     />
                   ))}
@@ -501,7 +501,9 @@ export function POLYPane({ code }: FunctionPaneProps) {
                   rows={markets}
                   rowKey={(m) => `${m.id}-${m.question}`}
                   density="compact"
-                  onRowClick={(m) => setDetailId(m.id)}
+                  onRowClick={(m) => {
+                    if (isMarketSlug(m.id)) setDetailId(m.id);
+                  }}
                   onRowDoubleClick={(m) => openMarket(m.url)}
                 />
               )}
