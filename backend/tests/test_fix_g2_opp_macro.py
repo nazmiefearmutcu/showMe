@@ -72,7 +72,8 @@ def test_ecst_compare_success_labels_both_series(monkeypatch):
     )
     data = result.data
 
-    assert fred.calls == ["DGS10", "DGS2"]
+    # USREC is the recession overlay ECST reads on every request (not a compare leg).
+    assert [c for c in fred.calls if c != "USREC"] == ["DGS10", "DGS2"]
     assert data["compare_series_id"] == "DGS2"
     assert data["compare_series_name"] == "DGS2 title"
     assert data["compare_source_mode"] == "fred"

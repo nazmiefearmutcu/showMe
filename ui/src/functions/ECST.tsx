@@ -1,14 +1,14 @@
 /**
  * ECST — Economic statistics.
  *
- * Single FRED-series time-series viewer. Header SegmentedControl picks the
- * series_id (CPIAUCSL / GDPC1 / UNRATE / DGS10 / DGS2) and an optional
- * compare series (`compare_with`); body shows a KPI ribbon from the
- * backend's `cards` array, a Sparkline of the value path across ascending
- * dates (a dual indexed overlay when a compare series is active), and a
- * dense DataGrid of (date, value, source).
+ * FRED-backed series viewer. Header controls pick the series, one compare series
+ * (`compare_with`), up to four overlay series (`compare_series`), the window, the
+ * transform, the frequency and the recession shading. The body shows six stat cards
+ * (latest, change, year-on-year, five-year min / max / percentile), a TimeSeriesChart
+ * with Line / Area / Bar / Scatter, normalisation and CSV / PNG export, and a sortable
+ * observation table with a provenance-stamped CSV export.
  */
-import { useMemo, type CSSProperties } from "react";
+import { useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import {
   DataGrid,
   type DataGridColumn,
@@ -19,15 +19,24 @@ import {
   PaneHeader,
   Pill,
   Skeleton,
-  Sparkline,
   StatCard,
   StatusDivider,
   StatusSection,
 } from "@/design-system";
+import { downloadCsv, fileSlug, TimeSeriesChart } from "@/viz";
 import { useFunction } from "@/lib/useFunction";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
+import {
+  buildChartSeries,
+  computeStats,
+  exportTable,
+  numeric,
+  recessionBands,
+  type EcstStats,
+  type ObsPoint,
+} from "./ECST-model";
 
 const SERIES = [
   { value: "CPIAUCSL", label: "CPI" },
@@ -50,6 +59,9 @@ const COMPARE_OPTIONS: { value: string; label: string; title: string }[] = [
   })),
 ];
 const COMPARE_IDS = COMPARE_OPTIONS.map((o) => o.value);
+
+// Overlays: `compare_series` takes up to four extra FRED ids, comma separated.
+const MAX_OVERLAYS = 4;
 
 // `date_range` and `transform` are the backend's exact params (ecst.py). Only the
 // non-default values go on the wire, so the default request stays unchanged.
@@ -87,6 +99,13 @@ const FREQUENCY_OPTIONS = [
 ] as const;
 const FREQUENCY_IDS = FREQUENCY_OPTIONS.map((o) => o.value);
 
+const RECESSION_ON = "on";
+const RECESSION_OPTIONS = [
+  { value: RECESSION_ON, label: "On", title: "Shade US recession periods (FRED USREC)" },
+  { value: "off", label: "Off", title: "Hide recession shading" },
+] as const;
+const RECESSION_IDS = RECESSION_OPTIONS.map((o) => o.value);
+
 interface EcstRow {
   date?: string;
   series_id?: string;
@@ -103,11 +122,28 @@ interface EcstCard {
   value?: number | string | null;
 }
 
+interface EcstComparison {
+  series_id: string;
+  series_name?: string;
+  unit?: string;
+  status?: string;
+  reason?: string | null;
+  rows?: { date: string; value: number | string | null }[];
+}
+
+interface EcstRecessions {
+  status?: string;
+  as_of?: string | null;
+  reason?: string | null;
+  periods?: { start: string; end: string }[];
+}
+
 interface EcstPayload {
   series_id?: string;
   series_name?: string;
   unit?: string;
   frequency?: string;
+  transform?: string;
   rows?: EcstRow[];
   history?: EcstRow[];
   cards?: EcstCard[];
@@ -117,6 +153,9 @@ interface EcstPayload {
   compare_series_id?: string;
   compare_series_name?: string;
   compare_source_mode?: string;
+  compare_unit?: string;
+  comparisons?: EcstComparison[];
+  recessions?: EcstRecessions;
   status?: string;
   reason?: string;
   unhonoured_params?: string[];
@@ -137,6 +176,13 @@ export function ECSTPane({ code }: FunctionPaneProps) {
     COMPARE_IDS,
     COMPARE_OFF,
   );
+  const [recessionChoice, setRecessionChoice] = usePersistentOption<string>(
+    "showme.ecst.recessions",
+    RECESSION_IDS,
+    RECESSION_ON,
+  );
+  // Overlays are a per-visit choice: not persisted, so a reload starts from one series.
+  const [overlays, setOverlays] = useState<string[]>([]);
 
   const [dateRange, setDateRange] = usePersistentOption<string>(
     "showme.ecst.range",
@@ -155,15 +201,31 @@ export function ECSTPane({ code }: FunctionPaneProps) {
     FREQUENCY_NATIVE,
   );
 
+  // Overlays exclude the main series and the compare series: each id is plotted once.
+  const overlayCandidates = SERIES.filter(
+    (s) => s.value !== seriesId && s.value !== compareWith,
+  );
+  const activeOverlays = overlays
+    .filter((id) => overlayCandidates.some((c) => c.value === id))
+    .slice(0, MAX_OVERLAYS);
+  const overlayKey = activeOverlays.join(",");
+
+  const toggleOverlay = (id: string) =>
+    setOverlays((prev) => {
+      if (prev.includes(id)) return prev.filter((x) => x !== id);
+      return prev.length >= MAX_OVERLAYS ? prev : [...prev, id];
+    });
+
   const params = useMemo(
     () => ({
       series_id: seriesId,
       ...(compareWith !== COMPARE_OFF ? { compare_with: compareWith } : {}),
+      ...(overlayKey ? { compare_series: overlayKey } : {}),
       ...(dateRange !== RANGE_DEFAULT ? { date_range: dateRange } : {}),
       ...(transform !== TRANSFORM_LEVEL ? { transform } : {}),
       ...(requestFrequency !== FREQUENCY_NATIVE ? { frequency: requestFrequency } : {}),
     }),
-    [seriesId, compareWith, dateRange, transform, requestFrequency],
+    [seriesId, compareWith, overlayKey, dateRange, transform, requestFrequency],
   );
 
   const { state, data, error, refetch } = useFunction<EcstPayload>({
@@ -182,7 +244,7 @@ export function ECSTPane({ code }: FunctionPaneProps) {
     [payload.rows, payload.history],
   );
 
-  // Ascending dates so the sparkline reads left-to-right oldest→newest.
+  // Ascending dates: the chart and the statistics read oldest to newest.
   const sortedRows = useMemo(() => {
     return [...rows].sort((a, b) => {
       const ta = new Date(String(a.date ?? "")).getTime();
@@ -192,16 +254,17 @@ export function ECSTPane({ code }: FunctionPaneProps) {
     });
   }, [rows]);
 
-  const cards = useMemo<EcstCard[]>(
-    () => (Array.isArray(payload.cards) ? payload.cards : []),
-    [payload.cards],
-  );
-  const values = useMemo(
+  const obs = useMemo<ObsPoint[]>(
     () =>
-      sortedRows
-        .map((r) => numeric(r.value))
-        .filter((v): v is number => v != null),
+      sortedRows.map((r) => ({
+        date: String(r.date ?? "").slice(0, 10),
+        value: numeric(r.value),
+      })),
     [sortedRows],
+  );
+  const stats = useMemo<EcstStats>(
+    () => computeStats(obs, { yoyMeaningful: payload.transform !== "yoy" }),
+    [obs, payload.transform],
   );
 
   const unit = payload.unit ?? rows[0]?.unit ?? "";
@@ -212,27 +275,90 @@ export function ECSTPane({ code }: FunctionPaneProps) {
   const compareMode = payload.compare_source_mode ?? null;
   // The backend only emits compare fields when the pane sent `compare_with`,
   // so the payload is the source of truth for what is on screen.
-  const compareActive = payload.compare_series_id != null;
+  const compareId = payload.compare_series_id ?? null;
 
-  // Paired (date, value, compare_value) observations for the overlay —
-  // only rows carrying BOTH values, so the two lines share one x-axis.
-  const comparePairs = useMemo(() => {
-    if (!compareActive) return [];
-    const pairs: { date: string; value: number; compare: number }[] = [];
-    for (const row of sortedRows) {
-      const v = numeric(row.value);
-      const c = numeric(row.compare_value);
-      if (v == null || c == null) continue;
-      pairs.push({
-        date: String(row.date ?? "").slice(0, 10),
-        value: v,
-        compare: c,
-      });
-    }
-    return pairs;
-  }, [sortedRows, compareActive]);
+  const comparisons = useMemo<EcstComparison[]>(
+    () => (Array.isArray(payload.comparisons) ? payload.comparisons : []),
+    [payload.comparisons],
+  );
+  const readableOverlays = useMemo(
+    () => comparisons.filter((c) => c.status === "ok" && (c.rows ?? []).length > 0),
+    [comparisons],
+  );
+  const unavailableOverlays = useMemo(
+    () => comparisons.filter((c) => !(c.status === "ok" && (c.rows ?? []).length > 0)),
+    [comparisons],
+  );
 
-  const trend = useMemo(() => deriveTrendTone(values), [values]);
+  const compareUnit = payload.compare_unit ?? "";
+  const chartSeries = useMemo(
+    () =>
+      buildChartSeries({
+        main: { id: seriesId, label: seriesName, unit, rows: obs },
+        compareWith: compareId
+          ? {
+              id: compareId,
+              label: compareName ?? compareId,
+              unit: compareUnit,
+              rows: sortedRows.map((r) => ({
+                date: String(r.date ?? ""),
+                compare_value: r.compare_value,
+              })),
+            }
+          : null,
+        overlays: readableOverlays.map((c) => ({
+          id: c.series_id,
+          label: c.series_name ?? c.series_id,
+          unit: c.unit ?? "",
+          rows: c.rows ?? [],
+        })),
+      }),
+    [seriesId, seriesName, unit, obs, compareId, compareName, compareUnit, sortedRows, readableOverlays],
+  );
+
+  const recessionsOn = recessionChoice === RECESSION_ON;
+  const recession = payload.recessions;
+  const bands = useMemo(
+    () =>
+      recessionsOn && recession?.status === "ok" ? recessionBands(recession.periods) : [],
+    [recessionsOn, recession],
+  );
+
+  // Plotted values are rebased to 100 whenever more than one series shares the chart,
+  // so series in different units compare on one scale.
+  const multi = chartSeries.length > 1;
+  const normalize: "none" | "index100" = multi ? "index100" : "none";
+  const chartKey = `${seriesId}|${compareWith}|${overlayKey}`;
+
+  const noteParts: string[] = [];
+  if (multi) noteParts.push("index 100 = first value of each series in view");
+  if (compareMode === "macro_series_baseline") noteParts.push("compare: labelled baseline (not live)");
+  if (compareMode === "provider_unavailable") noteParts.push("compare series unavailable: overlay omitted");
+  for (const c of unavailableOverlays) {
+    noteParts.push(`${c.series_id} unavailable${c.reason ? `: ${c.reason}` : ""}`);
+  }
+  if (!recessionsOn) {
+    noteParts.push("recession shading off");
+  } else if (recession?.status === "ok") {
+    noteParts.push(`recessions: FRED USREC through ${recession.as_of ?? "—"}`);
+  } else {
+    noteParts.push(`recession dates unavailable${recession?.reason ? `: ${recession.reason}` : ""}`);
+  }
+
+  const sourceIds = [seriesId, ...(compareId ? [compareId] : []), ...readableOverlays.map((c) => c.series_id)];
+  const provenance = {
+    source: `${sourceMode} · ${sourceIds.join(", ")}`,
+    asOf: stats.latest?.date ?? null,
+  };
+
+  const exportCsv = () => {
+    const { header, rows: tableRows } = exportTable(chartSeries);
+    downloadCsv(fileSlug("ecst", seriesId, "table"), header, tableRows, {
+      ...provenance,
+      note: `raw values as published; transform ${payload.transform ?? "level"}; frequency ${frequency}; blank cell = no observation`,
+    });
+  };
+
   // F4 fix (A1-ECST-M): the backend can serve the labelled
   // `macro_series_baseline` fallback; a green "live" pill over it contradicts
   // the muted source pill next to it. Only real providers are live.
@@ -250,6 +376,8 @@ export function ECSTPane({ code }: FunctionPaneProps) {
         key: "date",
         header: "Date",
         width: 124,
+        sortable: true,
+        sortValue: (row) => String(row.date ?? ""),
         render: (row) => (
           <span style={dateCellStyle}>{String(row.date ?? "—").slice(0, 10)}</span>
         ),
@@ -259,6 +387,8 @@ export function ECSTPane({ code }: FunctionPaneProps) {
         header: "Value",
         width: 160,
         numeric: true,
+        sortable: true,
+        sortValue: (row) => numeric(row.value) ?? Number.NEGATIVE_INFINITY,
         render: (row) => {
           const n = numeric(row.value);
           if (n == null) return <span style={primaryNumStyle}>—</span>;
@@ -274,6 +404,7 @@ export function ECSTPane({ code }: FunctionPaneProps) {
         key: "source_mode",
         header: "Source",
         width: 220,
+        sortable: true,
         render: (row) => (
           <Pill
             tone={row.source_mode === "fred" ? "positive" : "muted"}
@@ -321,7 +452,7 @@ export function ECSTPane({ code }: FunctionPaneProps) {
                         : state}
                 </Pill>
               </span>
-              {compareActive ? (
+              {compareId ? (
                 <span data-testid="ecst-compare-pill">
                   <Pill
                     tone={
@@ -356,6 +487,11 @@ export function ECSTPane({ code }: FunctionPaneProps) {
                 onChange={(next) => setCompareWith(next)}
                 title="Compare with another series"
               />
+              <OverlayPicker
+                candidates={overlayCandidates}
+                active={activeOverlays}
+                onToggle={toggleOverlay}
+              />
               <SegmentedControl
                 label="RANGE"
                 value={dateRange}
@@ -377,8 +513,14 @@ export function ECSTPane({ code }: FunctionPaneProps) {
                 onChange={(next) => setRequestFrequency(next)}
                 title="Resampling frequency"
               />
+              <SegmentedControl
+                label="RECESSIONS"
+                value={recessionChoice}
+                options={RECESSION_OPTIONS}
+                onChange={(next) => setRecessionChoice(next)}
+                title="Recession shading"
+              />
               <LoadStatePill state={state} />
-
             </FunctionControlGroup>
           }
         />
@@ -432,28 +574,44 @@ export function ECSTPane({ code }: FunctionPaneProps) {
                   Showing {seriesId} at its native frequency ({frequency}).
                 </div>
               ) : null}
-              <KPIRibbon cards={cards} seriesId={seriesId} frequency={frequency} />
-              {comparePairs.length >= 2 ? (
-                <CompareOverlay
-                  seriesName={seriesName}
-                  compareName={compareName ?? compareWith}
-                  pairs={comparePairs}
-                  compareMode={compareMode}
-                />
-              ) : (
-                <SeriesChart
-                  values={values}
-                  seriesName={seriesName}
-                  tone={trend.tone}
-                  summary={trend.summary}
-                />
-              )}
+              <StatCards stats={stats} unit={unit} transform={payload.transform} />
+              <TimeSeriesChart
+                key={chartKey}
+                series={chartSeries}
+                bands={bands}
+                title={seriesName}
+                subtitle={`${sortedRows.length} observations · ${frequency}`}
+                height={260}
+                normalize={normalize}
+                allowTypeSwitch
+                valueFormat={unit === "%" ? { suffix: "%" } : undefined}
+                source={provenance.source}
+                asOf={provenance.asOf}
+                note={noteParts.join(" · ")}
+                exportName={`ecst-${seriesId.toLowerCase()}`}
+                testId="ecst-chart"
+              />
+              <div style={tableToolbarStyle}>
+                <span style={chartHintStyle}>
+                  {sortedRows.length} observations · sort any column · as of {provenance.asOf ?? "—"}
+                </span>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={exportCsv}
+                  disabled={sortedRows.length === 0}
+                >
+                  Export CSV
+                </button>
+              </div>
               <DataGrid
                 columns={COLS}
                 rows={sortedRows}
                 rowKey={(row, i) => `${row.date ?? ""}-${i}`}
                 density="compact"
                 ariaLabel="ECST observations"
+                defaultSortKey="date"
+                defaultSortDir="descending"
               />
             </div>
           )}
@@ -480,249 +638,99 @@ export function ECSTPane({ code }: FunctionPaneProps) {
   );
 }
 
-function KPIRibbon({
-  cards,
-  seriesId,
-  frequency,
+function OverlayPicker({
+  candidates,
+  active,
+  onToggle,
 }: {
-  cards: EcstCard[];
-  seriesId: string;
-  frequency: string;
+  candidates: readonly { value: string; label: string }[];
+  active: readonly string[];
+  onToggle: (id: string) => void;
 }) {
-  if (cards.length === 0) {
-    return (
-      <section style={kpiGridStyle} aria-label="ECST KPI ribbon">
-        <StatCard
-          label="Series"
-          value={seriesId}
-          caption={frequency}
-          tone="neutral"
-        />
-      </section>
-    );
-  }
+  const full = active.length >= MAX_OVERLAYS;
   return (
-    <section style={kpiGridStyle} aria-label="ECST KPI ribbon">
-      {cards.map((card, i) => {
-        const n = numeric(card.value);
+    <div role="group" aria-label="Overlay series" className="fn-segmented" title="Overlay up to four more series">
+      <span style={overlayLabelStyle}>OVERLAY</span>
+      {candidates.map((c) => {
+        const on = active.includes(c.value);
         return (
-          <StatCard
-            key={`${card.label ?? "card"}-${i}`}
-            label={card.label ?? "—"}
-            value={
-              n == null
-                ? card.value == null || card.value === ""
-                  ? "—"
-                  : String(card.value)
-                : n.toLocaleString("en-US", { maximumFractionDigits: 4 })
-            }
-            caption={frequency}
-            tone="neutral"
-          />
+          <button
+            key={c.value}
+            type="button"
+            aria-pressed={on}
+            disabled={!on && full}
+            onClick={() => onToggle(c.value)}
+            title={`${on ? "Remove" : "Overlay"} ${c.value}`}
+            className={`fn-segmented__opt${on ? " fn-segmented__opt--active" : ""}`}
+          >
+            {c.label}
+          </button>
         );
       })}
+    </div>
+  );
+}
+
+function StatCards({
+  stats,
+  unit,
+  transform,
+}: {
+  stats: EcstStats;
+  unit: string;
+  transform: string | undefined;
+}) {
+  const fmt = (v: number | null) =>
+    v == null ? "—" : v.toLocaleString("en-US", { maximumFractionDigits: 4 });
+  const signed = (v: number | null) =>
+    v == null ? "—" : `${v > 0 ? "+" : ""}${v.toLocaleString("en-US", { maximumFractionDigits: 4 })}`;
+  const pct = (v: number | null) =>
+    v == null ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(2)}%`;
+  const yoyCaption =
+    stats.yoyBase != null
+      ? `vs ${stats.yoyBase}`
+      : transform === "yoy"
+        ? "series is already y/y"
+        : "needs a prior-year value";
+  const cards: { label: string; value: ReactNode; caption: ReactNode }[] = [
+    {
+      label: "Latest",
+      value: fmt(stats.latest?.value ?? null),
+      caption: stats.latest ? `${unit || "value"} · ${stats.latest.date}` : "no observation",
+    },
+    {
+      label: "Change vs prev",
+      value: signed(stats.change),
+      caption: stats.prev ? `${pct(stats.changePct)} vs ${stats.prev.date}` : "needs two observations",
+    },
+    {
+      label: "Year over year",
+      value: pct(stats.yoy),
+      caption: yoyCaption,
+    },
+    {
+      label: "5Y min",
+      value: fmt(stats.min5y),
+      caption: stats.n5y > 0 ? `${stats.n5y} obs in 5Y` : "no obs in 5Y",
+    },
+    {
+      label: "5Y max",
+      value: fmt(stats.max5y),
+      caption: stats.n5y > 0 ? `${stats.n5y} obs in 5Y` : "no obs in 5Y",
+    },
+    {
+      label: "5Y percentile",
+      value: stats.pct5y == null ? "—" : `${Math.round(stats.pct5y)}%`,
+      caption: "obs at or below latest",
+    },
+  ];
+  return (
+    <section style={kpiGridStyle} aria-label="ECST statistics">
+      {cards.map((c) => (
+        <StatCard key={c.label} label={c.label} value={c.value} caption={c.caption} tone="neutral" />
+      ))}
     </section>
   );
-}
-
-function SeriesChart({
-  values,
-  seriesName,
-  tone,
-  summary,
-}: {
-  values: number[];
-  seriesName: string;
-  tone: "positive" | "negative" | "neutral";
-  summary: string;
-}) {
-  if (values.length < 2) {
-    return (
-      <div style={chartFrameStyle}>
-        <div style={chartHeaderStyle}>
-          <span style={chartTitleStyle}>{seriesName}</span>
-          <span style={chartHintStyle}>need ≥2 obs to draw a line</span>
-        </div>
-      </div>
-    );
-  }
-  return (
-    <div style={chartFrameStyle}>
-      <div style={chartHeaderStyle}>
-        <span style={chartTitleStyle}>{seriesName}</span>
-        <span style={chartHintStyle}>{summary}</span>
-      </div>
-      <div style={chartCanvasStyle} aria-label="value sparkline">
-        <Sparkline
-          values={values}
-          width={920}
-          height={140}
-          tone={tone === "neutral" ? "accent" : tone}
-          ariaLabel={`${seriesName} trend`}
-        />
-      </div>
-    </div>
-  );
-}
-
-/**
- * Dual-series overlay for `compare_with`. Both series are indexed to 100 at
- * the first paired observation so a level series (CPI ~311) and a rate
- * series (10Y ~4.2) share one honest scale; the legend states the rebasing
- * explicitly. A baseline compare series is labelled as such — never drawn
- * as if it were a live provider feed.
- */
-function CompareOverlay({
-  seriesName,
-  compareName,
-  pairs,
-  compareMode,
-}: {
-  seriesName: string;
-  compareName: string;
-  pairs: { date: string; value: number; compare: number }[];
-  compareMode: string | null;
-}) {
-  const WIDTH = 920;
-  const HEIGHT = 140;
-  const PAD = 6;
-
-  const chart = useMemo(() => {
-    if (pairs.length < 2) return null;
-    const baseV = pairs[0].value;
-    const baseC = pairs[0].compare;
-    if (!baseV || !baseC) return null;
-    const indexedV = pairs.map((p) => (p.value / baseV) * 100);
-    const indexedC = pairs.map((p) => (p.compare / baseC) * 100);
-    let min = indexedV[0];
-    let max = indexedV[0];
-    for (const v of indexedV) {
-      if (v < min) min = v;
-      if (v > max) max = v;
-    }
-    for (const v of indexedC) {
-      if (v < min) min = v;
-      if (v > max) max = v;
-    }
-    const span = max - min || 1;
-    const step = (WIDTH - PAD * 2) / (pairs.length - 1);
-    const toPath = (series: number[]) =>
-      series
-        .map((v, i) => {
-          const x = PAD + i * step;
-          const y = HEIGHT - PAD - ((v - min) / span) * (HEIGHT - PAD * 2);
-          return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
-        })
-        .join(" ");
-    return {
-      pathV: toPath(indexedV),
-      pathC: toPath(indexedC),
-      min,
-      max,
-    };
-  }, [pairs]);
-
-  if (!chart) {
-    return (
-      <div style={chartFrameStyle}>
-        <div style={chartHeaderStyle}>
-          <span style={chartTitleStyle}>
-            {seriesName} vs {compareName}
-          </span>
-          <span style={chartHintStyle}>
-            compare series returned no overlapping observations
-          </span>
-        </div>
-      </div>
-    );
-  }
-
-  const baseline = compareMode === "macro_series_baseline";
-  const firstDate = pairs[0]?.date || "—";
-
-  return (
-    <div style={chartFrameStyle}>
-      <div style={chartHeaderStyle}>
-        <span style={chartTitleStyle}>
-          {seriesName} vs {compareName}
-        </span>
-        <span style={chartHintStyle}>
-          {`${pairs.length} paired obs · both indexed to 100 at ${firstDate}`}
-          {baseline ? " · compare: labelled baseline (not live)" : ""}
-        </span>
-      </div>
-      <div style={chartCanvasStyle}>
-        <svg
-          width="100%"
-          viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
-          role="img"
-          aria-label={`${seriesName} versus ${compareName}, both indexed to 100 at ${firstDate}`}
-          preserveAspectRatio="none"
-          style={{ display: "block", width: "100%", height: HEIGHT }}
-        >
-          <path
-            d={chart.pathV}
-            fill="none"
-            stroke="var(--accent)"
-            strokeWidth={1.6}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            vectorEffect="non-scaling-stroke"
-          />
-          <path
-            d={chart.pathC}
-            fill="none"
-            stroke="var(--accent-2, var(--accent))"
-            strokeWidth={1.6}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            strokeDasharray="5 3"
-            vectorEffect="non-scaling-stroke"
-          />
-        </svg>
-      </div>
-      <div style={compareLegendStyle}>
-        <span style={legendItemStyle}>
-          <span
-            aria-hidden
-            style={{ ...legendDotStyle, background: "var(--accent)" }}
-          />
-          {seriesName}
-        </span>
-        <span style={legendItemStyle}>
-          <span
-            aria-hidden
-            style={{
-              ...legendDotStyle,
-              background: "var(--accent-2, var(--accent))",
-            }}
-          />
-          {compareName}
-          {baseline ? " (baseline)" : ""}
-        </span>
-        <span style={chartHintStyle}>
-          {`index 100 = ${pairs[0].value.toLocaleString("en-US", { maximumFractionDigits: 4 })} / ${pairs[0].compare.toLocaleString("en-US", { maximumFractionDigits: 4 })}`}
-        </span>
-      </div>
-    </div>
-  );
-}
-
-function deriveTrendTone(values: number[]): {
-  tone: "positive" | "negative" | "neutral";
-  summary: string;
-} {  if (values.length < 2) {
-    return { tone: "neutral", summary: "no trend" };
-  }
-  const first = values[0];
-  const last = values[values.length - 1];
-  const diff = last - first;
-  const pct = first !== 0 ? (diff / Math.abs(first)) * 100 : 0;
-  const tone: "positive" | "negative" | "neutral" =
-    diff > 0 ? "positive" : diff < 0 ? "negative" : "neutral";
-  const sign = diff > 0 ? "+" : "";
-  const summary = `${values.length} obs · Δ ${sign}${diff.toLocaleString("en-US", { maximumFractionDigits: 2 })} (${sign}${pct.toFixed(2)}%)`;
-  return { tone, summary };
 }
 
 function normalizeRows(payload: unknown): EcstRow[] {
@@ -732,42 +740,18 @@ function normalizeRows(payload: unknown): EcstRow[] {
   return [];
 }
 
-function numeric(value: unknown): number | null {
-  if (typeof value === "number") return Number.isFinite(value) ? value : null;
-  if (typeof value === "string") {
-    const n = Number(value.replace(/[%,]/g, ""));
-    return Number.isFinite(n) ? n : null;
-  }
-  return null;
-}
-
 const kpiGridStyle: CSSProperties = {
   display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))",
+  gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
   gap: 10,
 };
 
-const chartFrameStyle: CSSProperties = {
-  display: "grid",
-  gap: 8,
-  background: "var(--surface-2)",
-  border: "1px solid var(--border-card)",
-  borderRadius: "var(--radius-md)",
-  padding: 12,
-};
-
-const chartHeaderStyle: CSSProperties = {
+const tableToolbarStyle: CSSProperties = {
   display: "flex",
   alignItems: "center",
   justifyContent: "space-between",
   gap: 8,
-};
-
-const chartTitleStyle: CSSProperties = {
-  fontSize: "var(--font-size-md)",
-  fontWeight: 600,
-  color: "var(--text-primary)",
-  letterSpacing: "0.02em",
+  flexWrap: "wrap",
 };
 
 const chartHintStyle: CSSProperties = {
@@ -777,11 +761,11 @@ const chartHintStyle: CSSProperties = {
   letterSpacing: "0.04em",
 };
 
-const chartCanvasStyle: CSSProperties = {
-  width: "100%",
-  display: "flex",
-  alignItems: "stretch",
-  justifyContent: "stretch",
+const overlayLabelStyle: CSSProperties = {
+  fontFamily: "JetBrains Mono, monospace",
+  fontSize: "var(--font-size-2xs)",
+  color: "var(--text-mute)",
+  letterSpacing: "0.08em",
 };
 
 const dateCellStyle: CSSProperties = {
@@ -804,27 +788,4 @@ const unitStyle: CSSProperties = {
   fontFamily: "JetBrains Mono, monospace",
   fontSize: "var(--font-size-2xs)",
   color: "var(--text-mute)",
-};
-
-const compareLegendStyle: CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  gap: 14,
-  flexWrap: "wrap",
-  fontFamily: "JetBrains Mono, monospace",
-  fontSize: "var(--font-size-2xs)",
-  color: "var(--text-secondary)",
-};
-
-const legendItemStyle: CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  gap: 6,
-};
-
-const legendDotStyle: CSSProperties = {
-  width: 8,
-  height: 3,
-  borderRadius: 2,
-  display: "inline-block",
 };
