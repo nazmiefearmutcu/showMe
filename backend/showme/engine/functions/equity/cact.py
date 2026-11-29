@@ -21,6 +21,8 @@ from showme.engine.functions.calendar._common import (
     calendar_metadata,
     calendar_status,
     aw_freshness,
+    row_provider,
+    split_terms,
     with_dataset_freshness,
     data_meta,
     iso_day,
@@ -34,39 +36,67 @@ from showme.engine.functions.equity._common import FIELD_DICTIONARIES, series_ro
 _FILINGS_MAX_DAYS = 365
 _METHODOLOGY = (
     "CACT merges dividends and splits from the Awareness corporate calendar (Yahoo event series as a "
-    "supplement) with 8-K filings from the Awareness SEC index (up to the most recent 365 days). Rows carry "
-    "their source. Dividends and splits are de-duplicated across providers on (action type, date, value); "
-    "8-K filings are de-duplicated by accession, so distinct filings on one date all stay. Dividend and "
-    "split values are as published. events_8k carries one entry per 8-K filing with all of its item codes. "
+    "supplement) with 8-K filings from the Awareness SEC index (up to the most recent 365 days). US dividends "
+    "and splits come from Zacks (corp.zacks_actions; a row Nasdaq also had keeps Nasdaq's record and "
+    "announcement dates). Borsa Istanbul dividends and bonus issues come from KAP (corp.kap_detail). Rows carry "
+    "their source and provider. Dividends and splits are de-duplicated across providers on (action type, date, "
+    "value); 8-K filings are de-duplicated by accession, so distinct filings on one date all stay. Dividend values "
+    "are cash per share as published. A split value is new shares per old share (ratio_first / ratio_second, for "
+    "every provider); kind is forward or reverse and factor shows it as text (1-for-19, 3-for-2, 1.05-for-1). "
+    "events_8k carries one entry per 8-K filing with all of its item codes. "
     "For Borsa Istanbul symbols (.IS) the filings leg reads KAP instead of the SEC: material event disclosures "
     "(ODA) and financial reports (FR), one row per disclosure (action_type KAP) with its subject and KAP link."
 )
 
 
+_FIELD_DICTIONARY = {
+    **FIELD_DICTIONARIES["corporate_actions"],
+    "provider": "Provider the row came from (Zacks, Nasdaq, KAP or SEC pipelines), as the calendar names it.",
+    "ratio": "Split ratio as the provider writes it (Zacks '1.05:1', Nasdaq '1:40'); kept as published.",
+    "kind": "Split direction: forward or reverse. Awareness's own kind, else derived from ratio_first and ratio_second.",
+    "factor": "Split factor as text: 1-for-N (reverse), A-for-B (forward), or the value when no small pair fits.",
+    "pay_date": "Dividend payment date, when the provider states it.",
+    "yield_pct": "Annual dividend yield in percent, as the provider states it (Zacks).",
+}
+
+
 def _corporate_row(item: dict[str, Any]) -> dict[str, Any] | None:
     fields = item.get("fields") or {}
     kind = item.get("type")
+    provider = row_provider(item)
     if kind == "dividend":
         value = parse_float(fields.get("amount"))
-        unit = "cash/share"
-    elif kind == "split":
-        # "1:30" means one old share becomes thirty new: value is new shares per old share.
-        to_units = parse_float(fields.get("ratio_to"))
-        from_units = parse_float(fields.get("ratio_from"))
-        value = (to_units / from_units) if to_units and from_units else None
-        unit = str(fields.get("ratio") or "split ratio")
-    else:
-        return None
-    if value is None:
-        return None
-    return {
-        "action_type": kind,
-        "event_date": str(item.get("date") or "")[:10],
-        "value": value,
-        "unit": unit,
-        "ratio": fields.get("ratio") if kind == "split" else None,
-        "source": "awareness:corporate",
-    }
+        if value is None:
+            return None
+        return {
+            "action_type": kind,
+            "event_date": str(item.get("date") or "")[:10],
+            "value": value,
+            "unit": "cash/share",
+            "ratio": None,
+            "pay_date": fields.get("pay_date"),
+            "yield_pct": parse_float(fields.get("yield_pct")),
+            "provider": provider,
+            "source": "awareness:corporate",
+        }
+    if kind == "split":
+        # Value is new shares per old share (ratio_first / ratio_second); see split_terms.
+        terms = split_terms(fields)
+        value = terms["new_per_old"]
+        if value is None:
+            return None
+        return {
+            "action_type": kind,
+            "event_date": str(item.get("date") or "")[:10],
+            "value": value,
+            "unit": terms["factor"],
+            "ratio": fields.get("ratio"),
+            "kind": terms["kind"],
+            "factor": terms["factor"],
+            "provider": provider,
+            "source": "awareness:corporate",
+        }
+    return None
 
 
 def _yahoo_rows(events: dict[str, Any]) -> list[dict[str, Any]]:
@@ -295,7 +325,7 @@ class CACTFunction(BaseFunction):
                 "dataset_freshness": await aw_freshness(self, "corp"),
                 "window": window,
                 "methodology": _METHODOLOGY,
-                "field_dictionary": FIELD_DICTIONARIES["corporate_actions"],
+                "field_dictionary": _FIELD_DICTIONARY,
                 "reason": outage_reason or (None if unique else (
                     f"No dividend, split or KAP material disclosure rows for {symbol} in this window."
                     if symbol.endswith(_KAP_SUFFIX)

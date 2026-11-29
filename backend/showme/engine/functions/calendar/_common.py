@@ -605,3 +605,91 @@ def market_implied_view(raw: Any) -> dict[str, Any] | None:
     if not isinstance(raw, dict) or not raw:
         return None
     return {key: raw.get(key) for key in _MARKET_IMPLIED_KEYS}
+
+
+# ── Corporate-action split terms (Awareness v2) ──
+
+_SPLIT_KINDS = frozenset({"forward", "reverse"})
+# Forward factors are shown as a small integer pair (3-for-2) only when one fits within this tolerance.
+_FACTOR_TOLERANCE = 0.01
+_FACTOR_MAX_DENOMINATOR = 10
+
+
+def _plain_number(value: float) -> str:
+    return f"{value:.4f}".rstrip("0").rstrip(".")
+
+
+def split_new_per_old(fields: dict[str, Any]) -> float | None:
+    """New shares per old share: ``ratio_first / ratio_second`` for every provider.
+
+    Awareness split rows carry ``ratio_first`` and ``ratio_second`` (Zacks ``"1.05:1"``, Nasdaq ``"1:40"``,
+    KAP bonus issues ``1.5 : 1``). ``ratio_to`` / ``ratio_from`` are read only when the first pair is missing.
+    Returns None when no usable pair exists: a value is never invented.
+    """
+    first = parse_float(fields.get("ratio_first"))
+    second = parse_float(fields.get("ratio_second"))
+    if first is not None and second is not None and first > 0 and second > 0:
+        return first / second
+    to_units = parse_float(fields.get("ratio_to"))
+    from_units = parse_float(fields.get("ratio_from"))
+    if to_units and from_units and to_units > 0 and from_units > 0:
+        return to_units / from_units
+    return None
+
+
+def split_kind(fields: dict[str, Any], new_per_old: float | None) -> str | None:
+    """``forward`` or ``reverse``. Awareness's own ``kind`` wins; otherwise it is derived from the ratio.
+
+    With both ratio_first and ratio_second: first < second is reverse, first > second is forward, equal is None.
+    With only the fallback pair: the value decides (above 1 forward, below 1 reverse, exactly 1 None).
+    """
+    given = str(fields.get("kind") or "").strip().lower()
+    if given in _SPLIT_KINDS:
+        return given
+    first = parse_float(fields.get("ratio_first"))
+    second = parse_float(fields.get("ratio_second"))
+    if first is not None and second is not None and first > 0 and second > 0:
+        if first < second:
+            return "reverse"
+        if first > second:
+            return "forward"
+        return None
+    if new_per_old is None or new_per_old == 1:
+        return None
+    return "forward" if new_per_old > 1 else "reverse"
+
+
+def split_factor(kind: str | None, new_per_old: float | None) -> str | None:
+    """Display text for a split factor, never the raw decimal.
+
+    reverse: ``1-for-N`` with N = round(1 / value), e.g. 0.0526 -> ``1-for-19``.
+    forward: ``A-for-B`` from the smallest integer pair (denominator up to 10) within 1 percent of the value,
+    e.g. 1.5 -> ``3-for-2``, 2 -> ``2-for-1``. When no small pair fits, the value itself: ``1.05-for-1``.
+    """
+    if new_per_old is None or new_per_old <= 0:
+        return None
+    if kind == "reverse" or (kind is None and new_per_old < 1):
+        ratio = round(1.0 / new_per_old)
+        if ratio >= 1:
+            return f"1-for-{ratio}"
+    elif kind == "forward" or new_per_old == 1:
+        for denominator in range(1, _FACTOR_MAX_DENOMINATOR + 1):
+            numerator = round(new_per_old * denominator)
+            if numerator >= 1 and abs(numerator / denominator - new_per_old) <= _FACTOR_TOLERANCE * new_per_old:
+                return f"{numerator}-for-{denominator}"
+    return f"{_plain_number(new_per_old)}-for-1"
+
+
+def split_terms(fields: dict[str, Any]) -> dict[str, Any]:
+    """``{new_per_old, kind, factor}`` of one split row, all derived by the helpers above."""
+    value = split_new_per_old(fields)
+    kind = split_kind(fields, value)
+    return {"new_per_old": value, "kind": kind, "factor": split_factor(kind, value)}
+
+
+def row_provider(item: dict[str, Any]) -> str | None:
+    """The provider of a calendar row: its first source's provider, when the row names one."""
+    for source in item.get("sources") or []:
+        if isinstance(source, dict) and str(source.get("provider") or "").strip():
+            return str(source["provider"]).strip()
+    return None
