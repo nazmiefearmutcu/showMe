@@ -1,4 +1,5 @@
 import { err, isMatrix, type Matrix, type Scalar } from "../values";
+import { getModelOutput } from "../model-outputs";
 import {
   collectNumbers,
   finite,
@@ -6,6 +7,7 @@ import {
   type FunctionSpec,
   matrixArg,
   numArg,
+  textArg,
 } from "./args";
 
 /** Numeric cells of a range in order. Text and blanks are skipped, as Excel does for IRR. */
@@ -108,6 +110,18 @@ export function solveRate(
 }
 
 export const FINANCE_FUNCTIONS: FunctionSpec[] = [
+  {
+    // MODEL("DCF", "fair_value_per_share") reads a headline output a model pane has published.
+    // No published value is #N/A: the sheet never shows a guess for a model that did not run.
+    name: "MODEL",
+    min: 2,
+    max: 2,
+    fn: (a) => {
+      const output = getModelOutput(textArg(a, 0), textArg(a, 1));
+      if (!output) throw err("#N/A");
+      return output.value;
+    },
+  },
   {
     name: "NPV",
     min: 2,

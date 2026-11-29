@@ -6,7 +6,7 @@ import { lookupFunction, supportedFunctionNames } from "./index";
 type Input = string | number | boolean | null;
 
 /** 2024-01-15 12:00 UTC, so TODAY and NOW are deterministic. */
-const FIXED_NOW = new Date(Date.UTC(2024, 0, 15, 12, 0, 0));
+const FIXED_NOW = new Date(2024, 0, 15, 12, 0, 0);
 
 /**
  * Evaluates `formula` in Z100 of a fresh workbook after writing `setup` (A1-style keys).
@@ -335,7 +335,21 @@ describe("text", () => {
     expect(calc('=TEXT(0.256,"0.0%")')).toBe("25.6%");
     expect(calc('=TEXT(5,"0000")')).toBe("0005");
     expect(calc('=TEXT(-1.5,"0.0")')).toBe("-1.5");
-    expect(calc('=TEXT(45292,"yyyy")')).toBe("#VALUE!");
+    expect(calc('=TEXT(45292,"yyyy")')).toBe("2024");
+  });
+
+  it("formats dates and times with TEXT codes", () => {
+    // 45292 is 2024-01-01; 45292.5 adds noon.
+    expect(calc('=TEXT(45292,"yyyy-mm-dd")')).toBe("2024-01-01");
+    expect(calc('=TEXT(45306,"dd mmm yyyy")')).toBe("15 Jan 2024");
+    expect(calc('=TEXT(45306,"dddd, mmmm d")')).toBe("Monday, January 15");
+    expect(calc('=TEXT(45306,"ddd")')).toBe("Mon");
+    expect(calc('=TEXT(45292.5,"hh:mm:ss")')).toBe("12:00:00");
+    expect(calc('=TEXT(45292.75,"h:mm AM/PM")')).toBe("6:00 PM");
+    expect(calc('=TEXT(45292.25,"hh:mm AM/PM")')).toBe("06:00 AM");
+    expect(calc('=TEXT(45292.5,"yy/m/d ""at"" h:mm")')).toBe("24/1/1 at 12:00");
+    expect(calc('=TEXT(-1,"yyyy")')).toBe("#VALUE!");
+    expect(calc('=TEXT(60,"yyyy-mm-dd")')).toBe("1900-02-29");
   });
 
   it("finds text with FIND (case-sensitive) and SEARCH (case-insensitive)", () => {

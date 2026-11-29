@@ -1,3 +1,5 @@
+import { MAX_ROWS } from "../address";
+import { isWholeColumn } from "../formula/rewrite";
 import {
   err,
   type Matrix,
@@ -176,7 +178,11 @@ export const LOOKUP_FUNCTIONS: FunctionSpec[] = [
     name: "ROWS",
     min: 1,
     max: 1,
-    fn: (a) => matrixArg(a, 0).rows,
+    // A whole-column reference spans the whole grid, not just the rows that hold values.
+    fn: (a) => {
+      const node = a.node(0);
+      return node.t === "ref" && isWholeColumn(node) ? MAX_ROWS : matrixArg(a, 0).rows;
+    },
   },
   {
     name: "COLUMNS",

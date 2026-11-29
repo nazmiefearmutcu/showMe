@@ -20,6 +20,7 @@ import {
 } from "react";
 import { Pane, PaneBody, PaneFooter, PaneHeader, Tabs } from "@/design-system";
 import {
+  boxContains,
   boxToA1,
   formatNumber,
   isError,
@@ -62,9 +63,13 @@ import {
   importFile,
   type ImportedFile,
 } from "@/sheet/io";
+import { storeXlsxInFiles } from "@/sheet/io-files";
+import { planSheetRefresh, sentTableCode } from "@/sheet/refresh";
+import { subscribeModelOutputs } from "@/sheet/model-outputs";
 import { SHEET_IMPORT_EVENT, takeQueuedSheetImports } from "@/sheet/bridge";
 import { draftOf, toEngineRows, uniqueSheetName } from "@/sheet/rows";
 import { SheetGrid } from "@/sheet/ui/SheetGrid";
+import { type SheetMenuItem, SheetContextMenu } from "@/sheet/ui/SheetContextMenu";
 import type { FunctionPaneProps } from "./registry-types";
 import "@/sheet/ui/SheetPane.css";
 
@@ -158,6 +163,7 @@ export function SHEETPane({ code }: FunctionPaneProps) {
   const [matchCase, setMatchCase] = useState(false);
   const [wholeCell, setWholeCell] = useState(false);
   const [hitIndex, setHitIndex] = useState(-1);
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const dirtyRef = useRef(false);
   const clipboardRef = useRef<ClipboardState | null>(null);
   const pasteValuesRef = useRef(false);
@@ -464,14 +470,37 @@ export function SHEETPane({ code }: FunctionPaneProps) {
     setMessage(null);
     try {
       const bytes = await exportXlsx(wb);
-      if (!downloadXlsx(bytes, `workbook-${new Date().toISOString().slice(0, 10)}.xlsx`)) {
-        setMessage("XLSX download is not available in this window.");
+      const name = `workbook-${new Date().toISOString().slice(0, 10)}.xlsx`;
+      // The export is kept in FILES (source SHEET); the browser download is a second copy.
+      let storedName: string | null = null;
+      let storeProblem: string | null = null;
+      try {
+        storedName = await storeXlsxInFiles(bytes, name);
+      } catch (err) {
+        storeProblem = errorText(err);
+      }
+      const downloaded = downloadXlsx(bytes, name);
+      if (storedName !== null) setNotices([`Saved ${storedName} to FILES (source SHEET).`]);
+      if (storeProblem !== null) setMessage(`Not saved to FILES: ${storeProblem}`);
+      if (!downloaded && storedName === null) {
+        setMessage("XLSX export is not available in this window.");
       }
     } catch (err) {
       setMessage(errorText(err));
     } finally {
       setBusy(null);
     }
+  };
+
+  // Refresh a table sent from a pane: written over the same cells, as one undoable change.
+  const onRefreshTable = () => {
+    if (!wb) return;
+    const plan = planSheetRefresh(wb, activeName);
+    if (plan.kind === "refresh") {
+      const sheet = activeName;
+      runMutation(`Refresh ${plan.sourceCode} table`, (w) => w.importRows(sheet, 0, 0, plan.rows));
+    }
+    setNotices([plan.message]);
   };
 
   // Tables sent from other panes ("Send to SHEET"): queued until the workbook is ready.
@@ -503,6 +532,17 @@ export function SHEETPane({ code }: FunctionPaneProps) {
     // runMutation is stable; selectSheet only calls state setters and touch.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [load.kind, runMutation]);
+
+  // Model panes (DCF, WACC) publish headline outputs: MODEL() cells update when they do. A refresh
+  // is not an edit, so it does not mark the workbook unsaved.
+  useEffect(() => {
+    return subscribeModelOutputs(() => {
+      const s = sessionRef.current;
+      if (!s) return;
+      s.wb.refreshModelOutputs();
+      setVersion((v) => v + 1);
+    });
+  }, []);
 
   // ---- clipboard ----------------------------------------------------------------------------------
   const onCopy = (e: ClipboardEvent<HTMLDivElement>) => {
@@ -619,6 +659,11 @@ export function SHEETPane({ code }: FunctionPaneProps) {
         return;
       }
     }
+    if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+      e.preventDefault();
+      openMenuAtFocus();
+      return;
+    }
     if (NAV_KEYS.has(e.key)) {
       e.preventDefault();
       const next = moveSelection(selection, e.key as NavKey, {
@@ -674,6 +719,114 @@ export function SHEETPane({ code }: FunctionPaneProps) {
     }
   };
 
+  // ---- cell context menu ------------------------------------------------------------------------
+  const closeMenu = useCallback(() => setMenu(null), []);
+
+  /** Opens the menu under the active cell (keyboard: the ContextMenu key or Shift+F10). */
+  const openMenuAtFocus = () => {
+    const el = document.querySelector<HTMLElement>(
+      `.sheet-grid [data-a1="${toA1(selection.focus.row, selection.focus.col)}"]`,
+    );
+    const rect = el?.getBoundingClientRect();
+    setMenu({ x: rect ? rect.left : 120, y: rect ? rect.bottom : 120 });
+  };
+
+  /** Right-click: a cell outside the current selection becomes the selection first, as in Excel. */
+  const onGridContextMenu = (pos: Pos, x: number, y: number) => {
+    if (!boxContains(box, pos.row, pos.col)) setSelection(singleCell(pos.row, pos.col));
+    setMenu({ x, y });
+  };
+
+  /** Copies the selection into this sheet's clipboard (the menu's Copy and Cut use it). */
+  const copyBoxToClipboard = (target: Box) => {
+    if (!wb) return;
+    const tsv = wb
+      .rowsOf(activeName, target)
+      .map((r) => r.join("\t"))
+      .join("\n");
+    clipboardRef.current = { clip: wb.copy(activeName, target), tsv };
+  };
+
+  const menuItems = ((): SheetMenuItem[] => {
+    const own = clipboardRef.current;
+    const rows = box.r2 - box.r1 + 1;
+    const cols = box.c2 - box.c1 + 1;
+    const target = box;
+    const plural = (n: number, word: string) => `${n} ${word}${n > 1 ? "s" : ""}`;
+    return [
+      {
+        id: "cut",
+        label: "Cut",
+        shortcut: "Ctrl+X",
+        disabled: draft !== null,
+        onSelect: () => {
+          copyBoxToClipboard(target);
+          runMutation("Cut", (w) => w.clearBox(activeName, target));
+        },
+      },
+      {
+        id: "copy",
+        label: "Copy",
+        shortcut: "Ctrl+C",
+        disabled: draft !== null,
+        onSelect: () => copyBoxToClipboard(target),
+      },
+      {
+        id: "paste",
+        label: "Paste",
+        shortcut: "Ctrl+V",
+        disabled: own === null || draft !== null,
+        onSelect: () => {
+          if (own)
+            runMutation("Paste", (w) => w.paste(activeName, target.r1, target.c1, own.clip, "all"));
+        },
+      },
+      {
+        id: "paste-values",
+        label: "Paste values",
+        shortcut: "Ctrl+Shift+V",
+        disabled: own === null || draft !== null,
+        onSelect: () => {
+          if (own)
+            runMutation("Paste values", (w) =>
+              w.paste(activeName, target.r1, target.c1, own.clip, "values"),
+            );
+        },
+      },
+      { kind: "separator" },
+      {
+        id: "insert-rows",
+        label: `Insert ${plural(rows, "row")} above`,
+        onSelect: insertRows,
+      },
+      {
+        id: "delete-rows",
+        label: `Delete ${plural(rows, "row")}`,
+        onSelect: deleteRows,
+      },
+      {
+        id: "insert-cols",
+        label: `Insert ${plural(cols, "column")} left`,
+        onSelect: insertCols,
+      },
+      {
+        id: "delete-cols",
+        label: `Delete ${plural(cols, "column")}`,
+        onSelect: deleteCols,
+      },
+      { kind: "separator" },
+      {
+        id: "clear",
+        label: "Clear contents",
+        shortcut: "Del",
+        onSelect: () =>
+          runMutation(selectedCount > 1 ? "Clear cells" : `Clear ${boxToA1(target)}`, (w) =>
+            w.clearBox(activeName, target),
+          ),
+      },
+    ];
+  })();
+
   // ---- render ---------------------------------------------------------------------------------------
   if (load.kind === "loading" || !wb || !history) {
     if (load.kind === "blocked") {
@@ -707,6 +860,7 @@ export function SHEETPane({ code }: FunctionPaneProps) {
     );
   }
 
+  const sentCode = sentTableCode(wb, activeName);
   const focusRaw = wb.getCell(activeName, selection.focus.row, selection.focus.col)?.raw;
   const barValue = draft ? draft.text : draftOf(focusRaw);
   const selectionLabel = boxToA1(box);
@@ -842,6 +996,16 @@ export function SHEETPane({ code }: FunctionPaneProps) {
               disabled={busy !== null}
             />
           </label>
+          {sentCode !== null ? (
+            <button
+              type="button"
+              className="sheet-btn"
+              onClick={onRefreshTable}
+              title={`Refresh this table from the latest ${sentCode} table sent in this session`}
+            >
+              Refresh table
+            </button>
+          ) : null}
           <button type="button" className="sheet-btn" onClick={onExportCsv}>
             Export CSV
           </button>
@@ -946,7 +1110,12 @@ export function SHEETPane({ code }: FunctionPaneProps) {
           onPaste={onPaste}
           onCopy={onCopy}
           onCut={onCut}
+          onContextMenu={onGridContextMenu}
         />
+
+        {menu !== null ? (
+          <SheetContextMenu x={menu.x} y={menu.y} items={menuItems} onClose={closeMenu} />
+        ) : null}
 
         <div className="sheet-tabs-row">
           <Tabs

@@ -167,7 +167,9 @@ export function PropsEditor({ block, onChange }: PropsEditorProps) {
             upper: true,
             hint: "Financials from FA for this symbol.",
           })}
-          {text("field", block.field, { hint: "Key from the FA output, for example pb." })}
+          {text("field", block.field, {
+            hint: "An FA ratio, for example return_on_equity, gross_margin or current_ratio.",
+          })}
           {text("label", block.label)}
         </>
       );

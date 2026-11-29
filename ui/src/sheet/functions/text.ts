@@ -8,11 +8,15 @@ import {
   scalarArg,
   textArg,
 } from "./args";
+import { formatDateText, isDateTextPattern } from "./datetext";
 import { roundHalfAway } from "./math";
 
-/** Numeric TEXT() formats: 0, #, ",", "." and a trailing %. Date and time codes are not supported. */
+/**
+ * TEXT() formats. Date and time codes (yyyy, mmm, dd, hh:mm, AM/PM ...) format the value as an Excel
+ * serial; otherwise numeric codes apply: 0, #, ",", "." and a trailing %.
+ */
 export function formatWithPattern(x: number, pattern: string): string {
-  if (/[ymdhsYMDHS]/.test(pattern.replace(/"[^"]*"/g, ""))) throw err("#VALUE!");
+  if (isDateTextPattern(pattern)) return formatDateText(x, pattern);
   const percent = pattern.includes("%");
   const value = x * (percent ? 100 : 1);
   const core = pattern.replace(/[^0#.,]/g, "");

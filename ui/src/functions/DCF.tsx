@@ -38,6 +38,7 @@ import {
   usePersistentOption,
   usePersistentString,
 } from "./function-control-state";
+import { publishModelOutputs } from "@/sheet/model-outputs";
 import type { FunctionPaneProps } from "./registry-types";
 
 interface DCFCashflowRow {
@@ -164,6 +165,23 @@ export function DCFPane({ code, symbol }: FunctionPaneProps) {
     payload?.fcfe_source === "user_override" || payload?.shares_source === "user_override";
 
   const fairValue = payload?.fair_value_per_share ?? null;
+
+  // Headline outputs for SHEET's MODEL("DCF", name). Only an "ok" result is published; anything
+  // else clears the last published values so a sheet never reads an old model run.
+  useEffect(() => {
+    publishModelOutputs(
+      "DCF",
+      payload?.status === "ok"
+        ? {
+            fair_value_per_share: payload.fair_value_per_share,
+            equity_value: payload.equity_value,
+            wacc: payload.wacc,
+            terminal_value_share: payload.terminal_value_share,
+          }
+        : null,
+      data?.asOf ?? null,
+    );
+  }, [payload, data?.asOf]);
   const mark = markPct > 0 ? markPct : null;
   const upsidePct =
     fairValue != null && mark != null && mark > 0

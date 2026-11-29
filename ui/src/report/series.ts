@@ -137,6 +137,36 @@ export function pickField(result: ResultLike | null | undefined, field: string):
   return null;
 }
 
+/**
+ * A fundamental block's field from an FA output. FA returns its ratios under `ratios`
+ * (return_on_equity, gross_margin, ...), so a plain key is looked up there as well as at the top
+ * level. A dotted path such as "ratios.current_ratio" is followed as written. Missing keys give
+ * null, never a guess.
+ */
+export function pickFundamental(result: ResultLike | null | undefined, field: string): unknown {
+  const key = field.trim();
+  if (!result || !key) return null;
+  if (key.includes(".")) {
+    let node: unknown = result.data;
+    for (const part of key.split(".")) {
+      if (!node || typeof node !== "object" || Array.isArray(node)) return null;
+      node = (node as Row)[part];
+    }
+    return node === undefined ? null : node;
+  }
+  const top = pickField(result, key);
+  if (top !== null) return top;
+  const data = result.data;
+  if (data && typeof data === "object" && !Array.isArray(data)) {
+    const ratios = (data as Row).ratios;
+    if (ratios && typeof ratios === "object" && !Array.isArray(ratios)) {
+      const value = (ratios as Row)[key];
+      return value === undefined ? null : value;
+    }
+  }
+  return null;
+}
+
 /** Value and column names of the first rows, for a table that shows the first few columns. */
 export function tableColumns(rows: Row[], maxColumns = 6): string[] {
   if (rows.length === 0) return [];

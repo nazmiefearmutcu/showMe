@@ -23,6 +23,7 @@ const NUMBER_RE = /^(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?/;
 const SHEET_RE = /^([A-Za-z_][A-Za-z0-9_.]*)!/;
 const CELL_RE = /^\$?[A-Za-z]{1,3}\$?\d+/;
 const WORD_RE = /^[A-Za-z_][A-Za-z0-9_.]*/;
+const COLUMN_RANGE_RE = /^(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})/;
 const ERROR_RE = /^#(NULL!|DIV\/0!|VALUE!|REF!|NAME\?|NUM!|N\/A)/;
 const OPS2 = ["<>", "<=", ">="];
 const OPS1 = ["+", "-", "*", "/", "^", "&", "=", "<", ">", "%"];
@@ -45,7 +46,29 @@ function readCell(src: string, pos: number): { part: CellPart; len: number } | n
   return { part, len: m[0].length };
 }
 
-/** Reads `A1` or `A1:B2` at `pos`, pushing a ref token. Returns the new position. */
+/**
+ * Reads a whole-column range such as `A:A` or `$B:$D` at `pos`. It spans every row, so its row
+ * bounds are fixed (absolute) and the end is the last grid row. Returns null when not a column range.
+ */
+function readColumnRange(
+  src: string,
+  pos: number,
+): { a: CellPart; b: CellPart; len: number } | null {
+  const m = COLUMN_RANGE_RE.exec(src.slice(pos));
+  if (!m) return null;
+  const end = pos + m[0].length;
+  if (/[A-Za-z0-9_.(]/.test(src[end] ?? "")) return null;
+  const c1 = lettersToCol(m[2]);
+  const c2 = lettersToCol(m[4]);
+  if (c1 < 0 || c2 < 0) return null;
+  return {
+    a: { row: 0, col: c1, absRow: true, absCol: m[1] === "$" },
+    b: { row: MAX_ROWS - 1, col: c2, absRow: true, absCol: m[3] === "$" },
+    len: m[0].length,
+  };
+}
+
+/** Reads `A1`, `A1:B2` or `A:B` at `pos`, pushing a ref token. Returns the new position. */
 function readRef(
   src: string,
   pos: number,
@@ -53,6 +76,11 @@ function readRef(
   out: Token[],
   startPos: number,
 ): number {
+  const columns = readColumnRange(src, pos);
+  if (columns) {
+    out.push({ k: "ref", sheet, a: columns.a, b: columns.b, pos: startPos });
+    return pos + columns.len;
+  }
   const first = readCell(src, pos);
   if (!first) throw new FormulaParseError("Invalid reference", pos);
   let end = pos + first.len;
@@ -159,6 +187,10 @@ export function tokenize(src: string): Token[] {
       if (sheetMatch) {
         const start = pos;
         pos = readRef(src, pos + sheetMatch[0].length, sheetMatch[1], out, start);
+        continue;
+      }
+      if (readColumnRange(src, pos)) {
+        pos = readRef(src, pos, undefined, out, pos);
         continue;
       }
       const cell = readCell(src, pos);

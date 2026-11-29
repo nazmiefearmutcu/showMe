@@ -10,7 +10,7 @@
  *   - Lists `warnings` and the resolved `sources` so the user can tell
  *     when the function fell back to FRED-default stubs.
  */
-import { useMemo, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import {
   DataGrid,
   type DataGridColumn,
@@ -27,6 +27,7 @@ import {
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
 import { useUtcStamp } from "@/lib/useUtcStamp";
+import { publishModelOutputs } from "@/sheet/model-outputs";
 import { defaultSymbolForFunction } from "@/lib/symbols";
 import { maxOf, minOf } from "@/lib/maxOf";
 import {
@@ -131,6 +132,27 @@ export function WACCPane({ code, symbol }: FunctionPaneProps) {
   const sources = Array.isArray(data?.sources) ? data?.sources : [];
   const fellBack = warnings.some((w) => /fred|damodaran|yfinance|beta/i.test(String(w)));
   // WACC#6: a labelled default or stale snapshot input makes the result partial.
+  // Headline outputs for SHEET's MODEL("WACC", name). A partial or synthetic-beta result is not
+  // published: those are labelled estimates, and a sheet should not carry them as the model.
+  const publishable =
+    payload.data_state !== "partial" &&
+    payload.data_state !== "synthetic_beta" &&
+    !sources.some((s) => String(s).toLowerCase() === "synthetic_beta");
+  useEffect(() => {
+    publishModelOutputs(
+      "WACC",
+      publishable
+        ? {
+            wacc: payload.wacc,
+            re_capm: payload.re_capm,
+            rd: payload.rd,
+            equity_weight: payload.equity_weight,
+            debt_weight: payload.debt_weight,
+          }
+        : null,
+      data?.asOf ?? null,
+    );
+  }, [payload, publishable, data?.asOf]);
   const partialInputs = payload.data_state === "partial";
   const syntheticBeta = payload.data_state === "synthetic_beta"
     || sources.some((s) => String(s).toLowerCase() === "synthetic_beta");

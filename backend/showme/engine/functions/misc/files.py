@@ -32,7 +32,7 @@ PREVIEW_CAP_CHARS = 65_536
 PREVIEW_SNIFF_BYTES = 8_192
 MAX_WRITE_BYTES = 20 * 1024 * 1024
 MAX_NAME_CHARS = 160
-WRITE_SOURCES = ("UPLOAD", "SAVE_AS", "NOTE")
+WRITE_SOURCES = ("UPLOAD", "SAVE_AS", "NOTE", "SHEET")
 
 # One lock covers index and trash mutations so concurrent requests cannot drop an entry.
 _STORE_LOCK = threading.RLock()
@@ -298,7 +298,7 @@ class FILESFunction(BaseFunction):
         "recoverable delete and storage use."
     )
 
-    _ACTIONS = ("list", "preview", "upload", "save_as", "rename", "delete", "restore")
+    _ACTIONS = ("list", "preview", "upload", "save_as", "sheet_export", "rename", "delete", "restore")
 
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
         # A local store on this machine, never a market feed.
@@ -317,7 +317,7 @@ class FILESFunction(BaseFunction):
                 return self._list(params)
             if action == "preview":
                 return self._preview(params)
-            if action in ("upload", "save_as"):
+            if action in ("upload", "save_as", "sheet_export"):
                 return self._write(action, params)
             if action == "rename":
                 return self._rename(params)
@@ -502,7 +502,8 @@ class FILESFunction(BaseFunction):
         else:
             raise ValueError("encoding must be text or base64")
         overwrite = _truthy(params.get("overwrite"))
-        source = "UPLOAD" if action == "upload" else "SAVE_AS"
+        # The producer is recorded at write time: uploads, Save As copies and SHEET workbook exports.
+        source = {"upload": "UPLOAD", "sheet_export": "SHEET"}.get(action, "SAVE_AS")
         row = write_managed_file(name, data, source=source, overwrite=overwrite)
         renamed = row["name"] != name
         warnings = [f"{name} already existed, so it was saved as {row['name']}."] if renamed else []
