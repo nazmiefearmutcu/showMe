@@ -3,10 +3,10 @@
 The model proposes candidate expressions in the factor_expr grammar as JSON.
 Each candidate is parsed first; one that does not parse is listed with its
 error and never evaluated. A parsed candidate is evaluated on the bars and its
-per-date cross-sectional IC is measured on purged, embargoed folds
-(``purged_kfold.purged_kfold_splits``): for each fold the held-out block is
-scored, and the training bars of that fold are never allowed to overlap the
-held-out block, its label horizon, or the embargo after it.
+per-date cross-sectional IC is measured on an in-sample window (the first
+``IN_SAMPLE_FRACTION`` of dates, ranking only) and on purged, embargoed held-out
+folds (``purged_kfold.purged_kfold_splits``) over the remaining dates. The in-sample
+window stops one horizon before the held-out region, so no training label overlaps it.
 
 A candidate is accepted only when it passes every gate on the held-out folds:
 
@@ -57,6 +57,7 @@ MIN_FOLDS = 2
 MAX_FOLDS = 6
 MIN_SAMPLES_PER_WINDOW = 4
 MAX_RATIONALE_CHARS = 300
+IN_SAMPLE_FRACTION = 0.3
 NULL_DRAWS = 50
 MIN_NULL_DRAWS = 10
 NULL_QUANTILE = 0.95
@@ -175,44 +176,54 @@ class WalkForwardFold:
     test: pd.Index
     purged: int
     embargoed: int
+    lo: int
+    hi: int
 
 
 def purged_walk_forward(
     index: pd.Index, horizon: int, n_folds: int,
 ) -> tuple[list[WalkForwardFold] | None, str | None]:
-    """Purged, embargoed folds over the sample dates, or the reason they cannot be built.
+    """In-sample window for ranking, then purged, embargoed held-out folds, or the reason they cannot be built.
 
-    Each held-out block is ``n / n_folds`` contiguous dates. Its training dates drop
-    the ``horizon`` dates before the block (the label purge) and the ``horizon``
-    dates after it (the embargo). Within each block and each training set the
-    samples are taken every ``horizon`` dates, so no two samples share a forward
-    return. ``assert_no_leakage`` is run on the splits before any score is taken.
+    The first ``IN_SAMPLE_FRACTION`` of the dates is the training window. Its samples stop one
+    horizon before the held-out region, so no training label reaches into it. Only this
+    window feeds the training IC used for ranking and the sign gate; it is the same for every
+    fold and it never contains a held-out date.
+
+    The remaining dates are split into ``n_folds`` contiguous held-out blocks. Each block's
+    label horizon before it and its embargo after it are purged from the neighbouring block
+    (``purged_kfold_splits``), and ``assert_no_leakage`` runs before any score is taken.
     """
     horizon = max(1, int(horizon))
     n = len(index)
     if not MIN_FOLDS <= int(n_folds) <= MAX_FOLDS:
         return None, f"n_folds must be from {MIN_FOLDS} to {MAX_FOLDS}"
-    if n < int(n_folds) * MIN_SAMPLES_PER_WINDOW * horizon:
+    cut = int(n * IN_SAMPLE_FRACTION)
+    n_oos = n - cut
+    if n_oos < int(n_folds) * MIN_SAMPLES_PER_WINDOW * horizon:
         return None, "not enough dates for purged folds at this horizon"
+    in_sample = fl.sample_every(index[: max(0, cut - horizon)], horizon)
+    if len(in_sample) < MIN_SAMPLES_PER_WINDOW:
+        return None, "not enough dates before the held-out region for a training window"
     try:
         splits: list[PurgedFold] = purged_kfold_splits(
-            n, int(n_folds), purge_len=horizon, embargo_pct=min(0.2, horizon / n),
+            n_oos, int(n_folds), purge_len=horizon, embargo_pct=min(0.2, horizon / n_oos),
         )
     except ValueError as exc:
         return None, str(exc)
-    assert_no_leakage(splits, n=n)
+    assert_no_leakage(splits, n=n_oos)
     folds: list[WalkForwardFold] = []
     for split in splits:
-        test = fl.sample_every(index[split.test_lo : split.test_hi], horizon)
-        train = fl.sample_every(index[split.train_idx], horizon)
-        if len(test) < MIN_SAMPLES_PER_WINDOW or len(train) < MIN_SAMPLES_PER_WINDOW:
+        lo, hi = cut + split.test_lo, cut + split.test_hi
+        test = fl.sample_every(index[lo:hi], horizon)
+        if len(test) < MIN_SAMPLES_PER_WINDOW:
             return None, (
                 f"fold {split.fold + 1} has fewer than {MIN_SAMPLES_PER_WINDOW} non-overlapping "
-                "train or held-out dates"
+                "held-out dates"
             )
         folds.append(WalkForwardFold(
-            fold=split.fold + 1, train=train, test=test,
-            purged=split.purged, embargoed=split.embargoed,
+            fold=split.fold + 1, train=in_sample, test=test,
+            purged=split.purged, embargoed=split.embargoed, lo=lo, hi=hi,
         ))
     return folds, None
 
@@ -406,13 +417,13 @@ async def run_mining(
         )
         return out
     test_all = [f.test for f in walk]
-    train_all = [f.train for f in walk]
+    train_sample = walk[0].train
     out["windows"] = {
         "scheme": "purged_walk_forward",
         "folds": len(walk),
         "purge_days": int(horizon),
         "embargo_days": int(horizon),
-        "train_samples": int(sum(len(f.train) for f in walk)),
+        "train_samples": int(len(train_sample)),
         "test_samples": int(sum(len(f.test) for f in walk)),
         "train_start": _iso(min(f.train[0] for f in walk)),
         "train_end": _iso(max(f.train[-1] for f in walk)),
@@ -486,7 +497,7 @@ async def run_mining(
             row["reason"] = str(exc)
             rejected.append(row)
             continue
-        row["train"] = _pooled(panel, forward, train_all)
+        row["train"] = _pooled(panel, forward, [train_sample])
         row["test"] = _pooled(panel, forward, test_all)
         train_mean, test_mean = _mean(row["train"]), _mean(row["test"])
         if train_mean is not None and test_mean is not None:

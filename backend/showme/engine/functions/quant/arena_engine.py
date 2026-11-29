@@ -534,8 +534,12 @@ async def run_round(
         for sym in list(book.stops):
             if book.signed_qty(sym) == 0.0:
                 book.clear_stop(sym)
+        applied_stops: dict[str, float] = {}
         for sym, stop in stops.items():
+            # set_stop is a no-op when the trade did not open a position (below the minimum notional).
             book.set_stop(sym, stop, bar_ms=int(snap.bar_ms[sym]))
+            if sym in book.stops:
+                applied_stops[sym] = stop
         entry.update(
             {
                 "status": "ok",
@@ -543,7 +547,7 @@ async def run_round(
                 "targets": targets,
                 "rationale": decision.rationale,
                 "actions": decision.actions,
-                "stops": dict(stops),
+                "stops": applied_stops,
                 "fills": len(fills),
                 "unpriced_targets": unpriced,
             }

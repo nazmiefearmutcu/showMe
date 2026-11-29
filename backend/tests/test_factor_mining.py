@@ -22,7 +22,7 @@ from showme.engine.services import factor_mining as fm
 # ------------------------------------------------------------------ fixtures
 
 
-def _growth_panel(n_dates: int = 420, n_names: int = 6) -> pd.DataFrame:
+def _growth_panel(n_dates: int = 520, n_names: int = 6) -> pd.DataFrame:
     """Each name grows at its own constant rate, so its rank is the same every date (after day 0)."""
     dates = pd.bdate_range(end=datetime(2026, 10, 30, tzinfo=timezone.utc).date(), periods=n_dates)
     t = np.arange(n_dates, dtype=float)

@@ -71,15 +71,21 @@ def runtime(tmp_path, monkeypatch):
         calls.append((provider, model))
         return llm.LlmReply(replies[model], input_tokens=100, output_tokens=20)
 
+    async def funding_fetcher(symbols, start_ms, end_ms):
+        # Offline: no funding events and no errors. The real Binance fetcher must never run in tests.
+        return {s: [] for s in symbols}, {}
+
     arena_mod.RUNTIME.store_path = tmp_path / "arena_state.json"
     arena_mod.RUNTIME.clock = clock
     arena_mod.RUNTIME.fetcher = fetcher
     arena_mod.RUNTIME.llm = llm_call
+    arena_mod.RUNTIME.funding_fetcher = funding_fetcher
     yield {"clock": clock, "state": state, "calls": calls, "replies": replies, "path": tmp_path / "arena_state.json"}
     arena_mod.RUNTIME.store_path = None
     arena_mod.RUNTIME.clock = None
     arena_mod.RUNTIME.fetcher = None
     arena_mod.RUNTIME.llm = None
+    arena_mod.RUNTIME.funding_fetcher = None
 
 
 def _call(**params):
