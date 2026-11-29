@@ -151,6 +151,8 @@ class TAUCFunction(BaseFunction):
             "gaps": table["gaps"],
             "as_of": table["as_of"],
             "window": {"start": table["window_start"], "end": table["window_end"]},
+            "coverage_years": table["coverage_years"],
+            "uncovered_days": table["uncovered_days"],
             "horizon_days": days,
             "summary": {
                 "action": "prices",
@@ -171,12 +173,21 @@ class TAUCFunction(BaseFunction):
                 "tenors": "Constant-maturity par yields in percent, keyed by tenor label (e.g. '10 Yr').",
             },
         }
+        notes: list[str] = []
         if not table["observed"]:
-            payload["reason"] = (
+            notes.append(
                 f"The daily yield curve has no value in the {days}-day window "
                 f"({table['window_start']} to {table['window_end']}); every weekday is a gap."
             )
             payload["next_actions"] = ["Widen the horizon, or retry later."]
+        if table["uncovered_days"]:
+            notes.append(
+                f"The feed covered {', '.join(str(y) for y in table['coverage_years']) or 'no year'} only; "
+                f"{table['uncovered_days']} weekday(s) of the window fall in a year it did not return "
+                "and are not shown."
+            )
+        if notes:
+            payload["reason"] = " ".join(notes)
         return FunctionResult(
             code=self.code, instrument=None,
             data=payload,
@@ -207,7 +218,7 @@ class TAUCFunction(BaseFunction):
                     dataset,
                     filters={"record_date": f"gte:{start}"},
                     sort="-record_date",
-                    page_size=500,
+                    page_size=FISCAL_PAGE_SIZE,
                 ),
                 timeout=timeout,
             )
@@ -223,15 +234,42 @@ class TAUCFunction(BaseFunction):
         rows = [_fiscal_row(item, spec) for item in raw if isinstance(item, dict)]
         rows = sorted((row for row in rows if row["record_date"]), key=lambda row: row["record_date"])
         as_of = rows[-1]["record_date"] if rows else None
+        # The request asks for the newest 500 records. A look-back with more records than
+        # that is cut short: the oldest records are missing, and the pane must say so.
+        total = _fiscal_total(envelope)
+        truncated = total is not None and total > len(raw) or (total is None and len(raw) >= FISCAL_PAGE_SIZE)
         payload = _fiscal_payload(dataset, spec, lookback, start, rows, status="ok" if rows else "empty")
         payload["as_of"] = as_of
+        payload["truncated"] = bool(truncated)
+        payload["total_records"] = total
+        warnings: list[str] = []
+        if truncated:
+            note = (
+                f"Fiscal Data has {total if total is not None else 'more than ' + str(len(raw))} records in the "
+                f"look-back; only the newest {len(raw)} are shown. Older records are not shown."
+            )
+            warnings.append(note)
+            payload["truncation_note"] = note
         if not rows:
             payload["reason"] = f"Fiscal Data returned no {spec['label']} rows since {start}."
             payload["next_actions"] = ["Widen the look-back, or retry later."]
         return FunctionResult(
             code=self.code, instrument=None, data=payload, sources=["treasury_fiscal_data"],
-            metadata={"live": True, "data_mode": "live_official"},
+            warnings=warnings, metadata={"live": True, "data_mode": "live_official"},
         )
+
+
+FISCAL_PAGE_SIZE = 500
+
+
+def _fiscal_total(envelope: Any) -> int | None:
+    """The Fiscal Data ``meta.total-count`` for the query, or None when the answer has none."""
+    meta = envelope.get("meta") if isinstance(envelope, dict) else None
+    raw = meta.get("total-count") if isinstance(meta, dict) else None
+    try:
+        return int(raw) if raw is not None else None
+    except (TypeError, ValueError):
+        return None
 
 
 FISCAL_SPECS: dict[str, dict[str, Any]] = {
@@ -259,7 +297,12 @@ PRICE_TENORS: tuple[str, ...] = (
 
 
 def build_par_yield_table(frame: Any, *, days: int, today: date) -> dict[str, Any]:
-    """Weekday table over ``[today - days + 1, today]`` with feed values, gaps as nulls."""
+    """Weekday table over ``[today - days + 1, today]`` with feed values, gaps as nulls.
+
+    The feed covers whole calendar years (the adapter reads one year's file). Weekdays in
+    a year the feed did not return are left out of the table, not shown as gaps: a gap
+    means the feed had no value for that day, and no value was ever asked for those days.
+    """
     columns = [str(c) for c in frame.columns]
     tenors = [t for t in PRICE_TENORS if t in columns] + [c for c in columns if c not in PRICE_TENORS]
     by_date: dict[date, dict[str, float | None]] = {}
@@ -268,12 +311,13 @@ def build_par_yield_table(frame: Any, *, days: int, today: date) -> dict[str, An
         if day is None:
             continue
         by_date[day] = {tenor: _finite(record.get(tenor)) for tenor in tenors}
+    covered_years = sorted({day.year for day in by_date})
     span = max(1, min(int(days), 366))
     start = today - timedelta(days=span - 1)
     rows: list[dict[str, Any]] = []
     cursor = start
     while cursor <= today:
-        if cursor.weekday() < 5:
+        if cursor.weekday() < 5 and cursor.year in covered_years:
             values = by_date.get(cursor) or {}
             has_value = any(v is not None for v in values.values())
             row: dict[str, Any] = {"date": cursor.isoformat(), "gap": not has_value}
@@ -288,8 +332,15 @@ def build_par_yield_table(frame: Any, *, days: int, today: date) -> dict[str, An
         "observed": len(observed),
         "gaps": len(rows) - len(observed),
         "as_of": observed[-1]["date"] if observed else None,
-        "window_start": start.isoformat(),
+        "window_start": rows[0]["date"] if rows else start.isoformat(),
         "window_end": today.isoformat(),
+        "coverage_years": covered_years,
+        "uncovered_days": sum(
+            1
+            for k in range(span)
+            if (start + timedelta(days=k)).weekday() < 5
+            and (start + timedelta(days=k)).year not in covered_years
+        ),
     }
 
 

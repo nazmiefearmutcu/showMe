@@ -84,6 +84,8 @@ interface TAUCData {
   dataset_label?: string | null;
   value_label?: string | null;
   from_date?: string | null;
+  truncated?: boolean;
+  truncation_note?: string | null;
   summary?: {
     action?: string;
     horizon_days?: number;
@@ -678,9 +680,9 @@ export function TAUCPane({ code }: FunctionPaneProps) {
             tone={feedOk ? "positive" : "neutral"}
           />
         </section>
-        {payload?.status === "empty" ? (
+        {payload?.reason ? (
           <p role="note" style={noteStyle}>
-            {payload.reason ?? "The yield curve has no value in this window; every weekday is a gap."}
+            {payload.reason}
           </p>
         ) : (
           <p role="note" style={noteStyle}>
@@ -731,13 +733,16 @@ export function TAUCPane({ code }: FunctionPaneProps) {
     }
     const latest = fiscalRows[0];
     const unit = payload?.unit ?? null;
+    // The KPI names the category of the newest row: an interest-expense day has several
+    // categories, so a bare value would read as the total.
+    const latestCaption = `${latest.category ?? payload?.value_label ?? "VALUE"} · ${latest.record_date}`;
     return (
       <div className="u-grid-gap-14">
         <section style={kpiGridStyle} aria-label="Fiscal Data summary">
           <StatCard
             label={payload?.dataset_label ?? "Fiscal Data"}
             value={fmtFiscal(latest.value, unit)}
-            caption={`${payload?.value_label ?? "VALUE"} · ${latest.record_date}`}
+            caption={latestCaption}
             tone="neutral"
           />
           <StatCard
@@ -759,6 +764,12 @@ export function TAUCPane({ code }: FunctionPaneProps) {
             tone={state === "ok" ? "positive" : "neutral"}
           />
         </section>
+        {payload?.truncated ? (
+          <p role="note" style={noteStyle}>
+            {payload.truncation_note ??
+              "Only the newest records fit the look-back limit; older records are not shown."}
+          </p>
+        ) : null}
         <DataGrid
           columns={FISCAL_COLS}
           rows={fiscalRows}

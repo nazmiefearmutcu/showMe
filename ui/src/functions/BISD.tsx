@@ -255,7 +255,7 @@ export function BISDPane({ code }: FunctionPaneProps) {
               <section style={kpiGridStyle} aria-label="BIS summary">
                 <StatCard
                   label="Latest"
-                  value={latest ? formatValue(latest.value ?? 0) : "—"}
+                  value={latest && latest.value !== null ? formatValue(latest.value) : "—"}
                   caption={
                     latest
                       ? `${latest.period}${unitText ? ` · ${unitText}` : ""}`
@@ -304,6 +304,7 @@ export function BISDPane({ code }: FunctionPaneProps) {
                 asOf={payload?.as_of ?? null}
                 exportName={`bisd-${dataset}-${country}-${fromYear}`}
                 hideValueModes
+                hidePresets
                 emptyText="No published values"
               />
               <DataGrid<BisdRow>

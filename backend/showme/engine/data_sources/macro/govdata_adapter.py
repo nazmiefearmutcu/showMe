@@ -18,6 +18,7 @@ import csv
 import hashlib
 import io
 import json
+import math
 import os
 import time
 from pathlib import Path
@@ -482,10 +483,10 @@ def _census_number(raw: Any) -> float | None:
     such as "N" or "S" for suppressed cells. Both become None, never zero.
     """
     try:
-        number: float | None = float(raw)
+        number: float = float(raw)
     except (TypeError, ValueError):
         return None
-    if number < 0:
+    if not math.isfinite(number) or number < 0:
         return None
     return number
 
@@ -563,8 +564,9 @@ async def census_trade_series(
     the total-for-all-commodities row is the one kept.
     """
     cfg = TRADE_FLOWS[flow]
+    commodity_field = "E_COMMODITY" if flow == "exports" else "I_COMMODITY"
     params: dict[str, Any] = {
-        "get": f"{cfg['field']},CTY_CODE,CTY_NAME",
+        "get": f"{cfg['field']},CTY_CODE,CTY_NAME,{commodity_field}",
         "CTY_CODE": TRADE_ALL_COUNTRIES,
         "time": f"from {start} to {end}",
     }
@@ -584,14 +586,16 @@ async def census_trade_series(
     try:
         value_i = header.index(cfg["field"])
         time_i = header.index("time")
+        commodity_i = header.index(commodity_field)
     except ValueError:
-        return None, "Census trade answer is missing the requested field", False
-    commodity_i = next((header.index(name) for name in ("E_COMMODITY", "I_COMMODITY") if name in header), None)
+        return None, "Census trade answer is missing the requested field or the commodity total column", False
     by_period: dict[str, float | None] = {}
     for record in payload[1:]:
-        if not isinstance(record, list) or len(record) <= max(value_i, time_i):
+        if not isinstance(record, list) or len(record) <= max(value_i, time_i, commodity_i):
             continue
-        if commodity_i is not None and len(record) > commodity_i and "TOTAL" not in str(record[commodity_i]).upper():
+        # Only the all-commodities total row is a trade total. Any other row is one commodity
+        # and must never stand in for the month's total; a month without a total row is a gap.
+        if "TOTAL" not in str(record[commodity_i]).upper():
             continue
         period = str(record[time_i])
         if period in by_period:

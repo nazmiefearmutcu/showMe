@@ -272,3 +272,59 @@ def test_query_dataset_builds_fiscal_url_and_filter(monkeypatch: pytest.MonkeyPa
 
 def test_tauc_module_exposes_fiscal_specs() -> None:
     assert set(tauc_module.FISCAL_SPECS) == {"debt_to_the_penny", "interest_expense"}
+
+
+# ---- review fixes: feed year coverage, Fiscal truncation -----------------------
+
+
+def test_window_days_in_a_year_the_feed_did_not_return_are_not_gaps() -> None:
+    """The feed is one calendar year. Days of an uncovered year are left out, not shown as feed gaps."""
+    today = date(2026, 1, 6)  # Tuesday, early January: the window reaches into 2025
+    frame = _curve({date(2026, 1, 2): 4.0, date(2026, 1, 5): 4.1})
+    table = build_par_yield_table(frame, days=10, today=today)
+    assert all(date.fromisoformat(r["date"]).year == 2026 for r in table["rows"])
+    assert table["coverage_years"] == [2026]
+    assert table["uncovered_days"] == 3  # Mon 29, Tue 30 and Wed 31 December 2025 are in the window
+    assert table["observed"] == 2
+
+
+def test_prices_reports_uncovered_window_days_in_the_reason() -> None:
+    """The feed returns 2025 only; the live window is in 2026, so nothing is covered and the reason says so."""
+
+    class _Feed:
+        async def yield_curve(self) -> pd.DataFrame:
+            return _curve({date(2025, 12, 31): 4.1})
+
+    result = _run(TAUCFunction(FunctionDeps(ustreasury=_Feed())).execute(action="prices", horizon_days=10))
+    assert result.data["status"] == "empty"
+    assert result.data["uncovered_days"] > 0
+    assert "not shown" in str(result.data["reason"])
+    assert result.data["coverage_years"] == [2025]
+    assert result.data["rows"] == []
+
+
+def test_fiscal_answer_at_the_record_cap_says_older_records_are_missing() -> None:
+    raw = [
+        {"record_date": f"2026-{(i // 28) + 1:02d}-{(i % 28) + 1:02d}", "expense_catg_desc": "Bills",
+         "security_type_desc": "Bills", "expense_amt": "1"}
+        for i in range(500)
+    ]
+    client = _FiscalClient({"data": raw, "meta": {"total-count": 1200}})
+    result = _run(TAUCFunction(FunctionDeps(extras={"treasury_direct": client})).execute(
+        action="fiscal", dataset="interest_expense",
+    ))
+    assert result.data["truncated"] is True
+    assert result.data["total_records"] == 1200
+    assert "older records" in result.data["truncation_note"].lower()
+    assert result.warnings and "only the newest 500" in result.warnings[0]
+
+
+def test_fiscal_complete_answer_is_not_marked_truncated() -> None:
+    client = _FiscalClient({"data": [
+        {"record_date": "2026-11-25", "tot_pub_debt_out_amt": "1", "meta": None},
+    ], "meta": {"total-count": 1}})
+    result = _run(TAUCFunction(FunctionDeps(extras={"treasury_direct": client})).execute(
+        action="fiscal", dataset="debt_to_the_penny",
+    ))
+    assert result.data["truncated"] is False
+    assert result.warnings == []

@@ -644,7 +644,10 @@ def test_trade_one_side_down_is_partial_not_invented(monkeypatch: pytest.MonkeyP
     async def fake_get(url: str, params: dict[str, Any] | None = None) -> tuple[Any, None]:
         if url.endswith("/imports/hs"):
             return None, "HTTP 500"
-        return [["ALL_VAL_MO", "CTY_CODE", "time"], ["100", "0000", "2026-05"]], None
+        # The total row must be identified by its commodity column (review fix: a row without
+        # it is not a month total). The old fixture had no commodity column and relied on that.
+        return [["ALL_VAL_MO", "CTY_CODE", "E_COMMODITY", "time"],
+                ["100", "0000", "TOTAL FOR ALL COMMODITIES", "2026-05"]], None
 
     monkeypatch.setattr(gd, "_get_json", fake_get)
     data = _run(source="census", preset="trade")
@@ -671,3 +674,55 @@ def test_census_unknown_preset_is_input_error(monkeypatch: pytest.MonkeyPatch) -
     _no_network(monkeypatch)
     data = _run(source="census", preset="housing")
     assert data["status"] == "input_error"
+
+
+def test_trade_month_without_total_row_is_a_gap_not_a_commodity_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review fix: only the all-commodities total is a month's total. A commodity row never stands in for it."""
+    exports = [
+        ["ALL_VAL_MO", "CTY_CODE", "CTY_NAME", "E_COMMODITY", "time"],
+        ["999", "0000", "ALL COUNTRIES", "84 MACHINERY", "2026-06"],
+    ]
+    imports = [
+        ["GEN_VAL_MO", "CTY_CODE", "CTY_NAME", "I_COMMODITY", "time"],
+        ["330000000000", "0000", "ALL COUNTRIES", "TOTAL FOR ALL COMMODITIES", "2026-06"],
+    ]
+
+    async def fake_get(url: str, params: dict[str, Any] | None = None) -> tuple[Any, None]:
+        return (exports if url.endswith("/exports/hs") else imports), None
+
+    monkeypatch.setattr(gd, "_get_json", fake_get)
+    data = _run(source="census", preset="trade", months=3)
+    by_period = {r["period"]: r for r in data["rows"]}
+    assert by_period["2026-06"]["exports"] is None
+    assert by_period["2026-06"]["balance"] is None
+    assert by_period["2026-06"]["imports"] == 330000000000.0
+
+
+def test_trade_without_commodity_column_is_unexpected_shape(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review fix: without the commodity column the total cannot be identified, so nothing is summed."""
+    exports = [
+        ["ALL_VAL_MO", "CTY_CODE", "CTY_NAME", "time"],
+        ["300000000000", "0000", "ALL COUNTRIES", "2026-06"],
+    ]
+    imports = [
+        ["GEN_VAL_MO", "CTY_CODE", "CTY_NAME", "I_COMMODITY", "time"],
+        ["330000000000", "0000", "ALL COUNTRIES", "TOTAL FOR ALL COMMODITIES", "2026-06"],
+    ]
+
+    async def fake_get(url: str, params: dict[str, Any] | None = None) -> tuple[Any, None]:
+        return (exports if url.endswith("/exports/hs") else imports), None
+
+    monkeypatch.setattr(gd, "_get_json", fake_get)
+    data = _run(source="census", preset="trade", months=3)
+    assert data["status"] == "ok"
+    assert data["partial_reason"] is not None and "exports unavailable" in data["partial_reason"]
+    assert all(r["exports"] is None for r in data["rows"])
+
+
+def test_census_nan_and_infinite_cells_are_gaps() -> None:
+    """Review fix: float('nan') and inf are not numbers; they must never reach a row as a value."""
+    assert gd._census_number("nan") is None
+    assert gd._census_number("inf") is None
+    assert gd._census_number("-666666666") is None
+    assert gd._census_number("N") is None
+    assert gd._census_number("12.5") == 12.5

@@ -497,3 +497,47 @@ describe("TAUC pane — Fiscal Data view", () => {
     expect(screen.getByText(/did not answer \(treasury_direct/)).toBeInTheDocument();
   });
 });
+
+describe("TAUC pane — review fixes (Fiscal caption, truncation, coverage)", () => {
+  it("names the category of the newest interest-expense row in the KPI caption", () => {
+    setMockFn({ state: "ok", data: fiscalPayload("interest") });
+    render(<TAUCPane code="TAUC" />);
+    fireEvent.click(screen.getByRole("button", { name: "Fiscal Data" }));
+    expect(screen.getByText("Bills · 2026-10-31")).toBeInTheDocument();
+  });
+
+  it("says when the Fiscal Data answer was cut at the record cap", () => {
+    const base = fiscalPayload("interest");
+    setMockFn({
+      state: "ok",
+      data: {
+        ...base,
+        data: {
+          ...base.data,
+          truncated: true,
+          truncation_note: "Only the newest 500 records are shown. Older records are not shown.",
+        },
+      },
+    });
+    render(<TAUCPane code="TAUC" />);
+    fireEvent.click(screen.getByRole("button", { name: "Fiscal Data" }));
+    expect(screen.getByText(/Only the newest 500 records are shown/)).toBeInTheDocument();
+  });
+
+  it("shows the coverage reason for a prices window the feed did not fully return", () => {
+    const base = pricesPayload();
+    setMockFn({
+      state: "ok",
+      data: {
+        ...base,
+        data: {
+          ...base.data,
+          reason: "The feed covered 2026 only; 3 weekday(s) of the window fall in a year it did not return and are not shown.",
+        },
+      },
+    });
+    render(<TAUCPane code="TAUC" />);
+    fireEvent.click(screen.getByRole("button", { name: "Prices" }));
+    expect(screen.getByText(/are not shown/)).toBeInTheDocument();
+  });
+});

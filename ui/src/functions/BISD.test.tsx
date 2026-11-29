@@ -43,10 +43,11 @@ vi.mock("@/viz", async (importOriginal) => {
   const React = await import("react");
   return {
     ...actual,
-    TimeSeriesChart: (props: { series: unknown[] }) =>
+    TimeSeriesChart: (props: { series: unknown[]; hidePresets?: boolean }) =>
       React.createElement("div", {
         "data-testid": "ts-chart",
         "data-series": String(props.series.length),
+        "data-presets-hidden": String(props.hidePresets === true),
       }),
   };
 });
@@ -140,6 +141,12 @@ describe("BISD pane — data honesty", () => {
     expect(gapRow?.textContent).toContain("—");
     // 152.2 is the latest value: it appears in the KPI card and in the table.
     expect(screen.getAllByText("152.2").length).toBeGreaterThan(0);
+  });
+
+  it("hides the chart range presets, because the FROM control owns the period", () => {
+    setMain("ok", { data: okPayload(), sources: ["BIS"] });
+    render(<BISDPane code="BISD" />);
+    expect(screen.getByTestId("ts-chart").getAttribute("data-presets-hidden")).toBe("true");
   });
 
   it("passes the observed series to the chart kit", () => {
