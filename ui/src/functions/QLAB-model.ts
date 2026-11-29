@@ -7,6 +7,25 @@
 
 export type QlabTool = "labels" | "factor" | "topk" | "cfa" | "book" | "avs";
 
+export type LabelMethod =
+  | "triple_barrier"
+  | "fixed_horizon"
+  | "trend_scanning"
+  | "mean_reversion"
+  | "bollinger";
+
+/** Label families in the labels-tool picker, in display order. */
+export const LABEL_METHODS: ReadonlyArray<LabelMethod> = [
+  "triple_barrier",
+  "fixed_horizon",
+  "trend_scanning",
+  "mean_reversion",
+  "bollinger",
+];
+
+/** Families whose label reads a sigma threshold (k_sigma). */
+export const LABEL_METHODS_WITH_SIGMA: ReadonlyArray<LabelMethod> = ["mean_reversion", "bollinger"];
+
 export const QLAB_TOOLS: ReadonlyArray<{ id: QlabTool; label: string; note: string }> = [
   { id: "labels", label: "Labels", note: "Supervised targets with purge length" },
   { id: "factor", label: "Factors", note: "Expression scores over a universe" },
@@ -21,7 +40,8 @@ export interface QlabForm {
   universe: string;
   expression: string;
   processors: string;
-  labelMethod: "triple_barrier" | "fixed_horizon" | "trend_scanning";
+  labelMethod: LabelMethod;
+  kSigma: number;
   horizon: number;
   k: number;
   nDrop: number;
@@ -44,6 +64,7 @@ export const DEFAULT_QLAB_FORM: QlabForm = {
   expression: "ts_mean(close, 20) / close",
   processors: "",
   labelMethod: "triple_barrier",
+  kSigma: 2,
   horizon: 10,
   k: 5,
   nDrop: 1,
@@ -69,6 +90,8 @@ export function buildQlabParams(tool: QlabTool, form: QlabForm): Record<string, 
         symbol: form.symbol.trim().toUpperCase(),
         label_method: form.labelMethod,
         horizon: form.horizon,
+        // Only the threshold families read k_sigma; other methods never send it.
+        ...(LABEL_METHODS_WITH_SIGMA.includes(form.labelMethod) ? { k_sigma: form.kSigma } : {}),
       };
     case "factor":
       return {

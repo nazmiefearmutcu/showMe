@@ -71,13 +71,24 @@ def btune() -> FunctionManifest:
                 description="Single instrument; for matrix runs use BMTX.",
             ),
             InputSpec(
+                name="spec_id",
+                label="Saved strategy id",
+                control=ControlKind.TEXT,
+                required=False,
+                description=(
+                    "Id of a saved STRA strategy to sweep. When set it overrides Strategy, "
+                    "and param_grid must use 'alias.param' keys (e.g. 'fast_ma.period')."
+                ),
+            ),
+            InputSpec(
                 name="param_grid",
                 label="Parameter grid",
                 control=ControlKind.CONSTRAINT_SET,
                 required=True,
                 description=(
-                    "Dict of param_name → list_of_values. Cartesian "
-                    "product is searched (grid) or sampled (random)."
+                    "Dict of param_name → list_of_values. For a built-in strategy the keys are its "
+                    "parameters; for a saved strategy (spec_id) the keys are 'alias.param' pairs "
+                    "of its indicators. Cartesian product is searched (grid) or sampled (random)."
                 ),
             ),
             InputSpec(

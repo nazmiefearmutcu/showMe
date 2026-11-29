@@ -86,6 +86,87 @@ class _RunConfig:
     embargo_pct: float = 0.01
     benchmark: str = _BENCHMARK_DEFAULT
     rolling_window: int = 63
+    # Label-driven strategy (optional). None means a registry or saved strategy runs.
+    label_method: str | None = None
+    label_horizon: int = 10
+    label_entry: int = 1
+    label_exit: int = -1
+    label_k_sigma: float = 2.0
+
+
+LABEL_METHODS = ("fixed_horizon", "triple_barrier", "trend_scanning", "mean_reversion", "bollinger")
+
+
+def _label_config(params: dict[str, Any]) -> dict[str, Any]:
+    """Resolve the optional label-driven strategy inputs. Raises _InputError for a bad value."""
+    raw = params.get("label_method")
+    if raw in (None, "", "none"):
+        return {"label_method": None, "label_horizon": 10, "label_entry": 1,
+                "label_exit": -1, "label_k_sigma": 2.0}
+    method = str(raw).strip()
+    if method not in LABEL_METHODS:
+        raise _InputError(f"BTFW: label_method must be none or one of {', '.join(LABEL_METHODS)}, got {raw!r}.")
+    horizon = _int_param(params, ("label_horizon",), 10)
+    if horizon < 2 or horizon > 250:
+        raise _InputError(f"BTFW: label_horizon must be between 2 and 250, got {horizon}.")
+    entry = _int_param(params, ("label_entry",), 1)
+    exit_ = _int_param(params, ("label_exit",), -1)
+    for name, value in (("label_entry", entry), ("label_exit", exit_)):
+        if value not in (-1, 0, 1):
+            raise _InputError(f"BTFW: {name} must be -1, 0 or 1, got {value}.")
+    if entry == exit_:
+        raise _InputError("BTFW: label_entry and label_exit must differ.")
+    k_sigma = _float_param(params, ("label_k_sigma",), 2.0)
+    if not 0.1 <= k_sigma <= 10.0:
+        raise _InputError(f"BTFW: label_k_sigma must be between 0.1 and 10, got {k_sigma}.")
+    return {"label_method": method, "label_horizon": horizon, "label_entry": entry,
+            "label_exit": exit_, "label_k_sigma": k_sigma}
+
+
+def _label_strategy(close_frame: pd.DataFrame, cfg: _RunConfig) -> tuple[Any, list[str], int]:
+    """Build a causal strategy fn from labels: enter long on the entry event, exit on the exit event.
+
+    A label at bar t reads prices up to t + horizon, so its event is applied
+    only from bar t + horizon (a shift by the horizon). The decision at each bar
+    then depends only on prices up to that bar. Returns (strategy_fn, warnings,
+    horizon).
+    """
+    from showme.engine.quantlab import labels as lab
+
+    close = close_frame["close"].astype(float).tolist()
+    h = cfg.label_horizon
+    method = cfg.label_method
+    if method == "fixed_horizon":
+        res = lab.fixed_horizon_labels(close, horizon=h)
+    elif method == "triple_barrier":
+        res = lab.triple_barrier_labels(close, horizon=h)
+    elif method == "trend_scanning":
+        res = lab.trend_scanning_labels(close, window_min=min(5, h), window_max=h)
+    elif method == "mean_reversion":
+        res = lab.mean_reversion_labels(close, window=h, k_sigma=cfg.label_k_sigma)
+    else:
+        res = lab.bollinger_labels(close, window=h, k_sigma=cfg.label_k_sigma)
+    events = lab.label_to_signal(res.labels, cfg.label_entry, cfg.label_exit)
+    # Forward-reading labels lag by their horizon; the Bollinger label reads up to t, so lag 0.
+    lag = lab.signal_lag(res.method, res.horizon)
+    # event[t] becomes actionable at bar t + lag, so no decision reads prices past its bar.
+    shifted: list[int] = [0] * len(events)
+    for i in range(lag, len(events)):
+        ev = events[i - lag]
+        shifted[i] = 0 if ev is None else int(ev)
+    pos_of = {ts: i for i, ts in enumerate(close_frame.index)}
+
+    def fn(window: pd.DataFrame, state: dict[str, Any]) -> int:
+        i = pos_of.get(window.iloc[-1, 0])
+        held = int(state.get("pos", 0))
+        if i is None:
+            return held
+        ev = shifted[i]
+        if held == 0:
+            return 1 if ev == 1 else 0
+        return 0 if ev == -1 else held
+
+    return fn, list(res.warnings), lag
 
 
 def _first_present(params: dict[str, Any], keys: tuple[str, ...]) -> tuple[str | None, Any]:
@@ -176,6 +257,7 @@ def _run_config(params: dict[str, Any]) -> _RunConfig:
         warmup=warmup, live=live, interval=interval, notes=tuple(notes),
         scheme=scheme, purge_bars=None if purge_bars < 0 else purge_bars,
         embargo_pct=embargo_pct, benchmark=benchmark, rolling_window=rolling_window,
+        **_label_config(params),
     )
 
 
@@ -234,6 +316,9 @@ class BTFWFunction(BaseFunction):
         cfg: _RunConfig,
     ) -> FunctionResult:
         strategy_name = cfg.strategy
+        if cfg.label_method is not None:
+            # A label-driven run replaces the registry or saved strategy.
+            strategy_name = f"label_{cfg.label_method}"
         days = cfg.days
         fee_bps = cfg.fee_bps
         allow_short = cfg.allow_short
@@ -241,7 +326,7 @@ class BTFWFunction(BaseFunction):
         sources = ["yfinance"]
         fetch_error = ""
         spec = None
-        if strategy_name not in STRATEGY_REGISTRY:
+        if cfg.label_method is None and strategy_name not in STRATEGY_REGISTRY:
             # Any saved StrategySpec can be validated out of sample, not only
             # the three built-in registry strategies.
             spec = _load_saved_spec(strategy_name)
@@ -289,9 +374,13 @@ class BTFWFunction(BaseFunction):
         walk_steps = cfg.walk_steps
         train_pct = cfg.train_pct
         walk_mode = cfg.walk_mode
+        label_warnings: list[str] = []
+        label_lag = 0
         try:
             strategy_fn = None
-            if spec is not None:
+            if cfg.label_method is not None:
+                strategy_fn, label_warnings, label_lag = _label_strategy(df, cfg)
+            elif spec is not None:
                 from showme.strategies.walkforward_spec import spec_strategy_fn
                 strategy_fn = spec_strategy_fn(spec, df)
             wf = WalkForwardBacktest(
@@ -299,7 +388,10 @@ class BTFWFunction(BaseFunction):
                 mode=walk_mode, initial_cash=cash, fee_bps=fee_bps,
                 allow_short=allow_short, warmup=cfg.warmup,
                 strategy_fn=strategy_fn, scheme=cfg.scheme,
-                purge_len=cfg.purge_bars, embargo_pct=cfg.embargo_pct,
+                # Purge defaults to the label horizon for label-driven runs (purge = horizon).
+                purge_len=(cfg.purge_bars if cfg.purge_bars is not None
+                           else (cfg.label_horizon if cfg.label_method else None)),
+                embargo_pct=cfg.embargo_pct,
             )
             res = wf.run()
         except ValueError as exc:
@@ -421,11 +513,17 @@ class BTFWFunction(BaseFunction):
         summary["oos_sortino"] = measured.get("sortino")
         summary["oos_calmar"] = measured.get("calmar")
         data.update(analytics)
+        data["label_method"] = cfg.label_method
+        data["label_horizon"] = cfg.label_horizon if cfg.label_method else None
+        data["label_entry"] = cfg.label_entry if cfg.label_method else None
+        data["label_exit"] = cfg.label_exit if cfg.label_method else None
+        # A label at bar t is only actionable from bar t + horizon (causal shift).
+        data["signal_lag_bars"] = label_lag if cfg.label_method else None
         return FunctionResult(
             code=self.code, instrument=instrument,
             data=data,
             sources=sources,
-            warnings=sample_warnings,
+            warnings=[*[f"labels: {w}" for w in label_warnings], *sample_warnings],
             metadata={"days": days, "fee_bps": fee_bps, "allow_short": allow_short,
                       "walk_steps": res.summary["n_splits"], "walk_mode": walk_mode,
                       "scheme": cfg.scheme, "in_sample": False, "synthetic_history": False},

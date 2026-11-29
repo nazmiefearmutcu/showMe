@@ -17,6 +17,8 @@ import random
 import statistics
 import time
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
@@ -170,17 +172,19 @@ class BTUNEFunction(BaseFunction):
         for cfg in planned:
             try:
                 is_metrics = Backtest(
-                    train_df, _build_strategy(spec["strategy"], cfg),
+                    train_df, _strategy_for(spec, cfg, train_df),
                     initial_cash=INITIAL_CASH, fee_bps=spec["fee_bps"],
                 ).run().metrics
                 oos_metrics = Backtest(
-                    df, _build_strategy(spec["strategy"], cfg),
+                    df, _strategy_for(spec, cfg, df),
                     initial_cash=INITIAL_CASH, fee_bps=spec["fee_bps"], eval_start=split_idx,
                 ).run().metrics
             except Exception as exc:
                 skipped.append(f"{_label_cfg(cfg)}: {type(exc).__name__}: {exc}")
                 continue
-            rows.append(_row(cfg, is_metrics, oos_metrics, spec["metric"]))
+            row = _row(cfg, is_metrics, oos_metrics, spec["metric"])
+            row["spec_id"] = spec["spec_id"]
+            rows.append(row)
 
         if skipped:
             warnings.append(
@@ -215,6 +219,7 @@ class BTUNEFunction(BaseFunction):
                 "symbol": instrument.symbol,
                 "strategy": spec["strategy"],
                 "strategy_id": spec["strategy"],
+                "spec_id": spec["spec_id"],
                 "metric": spec["metric"],
                 "search_mode": spec["search_mode"],
                 "n_samples": spec["n_samples"] if spec["search_mode"] == "random" else None,
@@ -291,12 +296,118 @@ class BTUNEFunction(BaseFunction):
         )
 
 
+def _load_saved_spec_for_sweep(spec_id: str) -> tuple[Any | None, str | None]:
+    """A saved StrategySpec by id. Returns (spec, None) or (None, reason)."""
+    from showme.strategies.store import StrategyStore, UnknownStrategy
+    try:
+        return StrategyStore.fresh().get(spec_id), None
+    except (UnknownStrategy, ValueError):
+        return None, f"no saved strategy with id '{spec_id}'"
+    except Exception:  # noqa: BLE001 - a broken store is a named input error, not a crash
+        return None, "the saved strategy store is unavailable"
+
+
+def _apply_overrides(saved: Any, cfg: dict[str, Any]) -> Any:
+    """A copy of the saved spec with each ``alias.param`` swept value applied.
+
+    The saved spec is never mutated: each sweep row works on its own copy, so
+    the rule builder stays the source of truth.
+    """
+    variant = saved.model_copy(deep=True)
+    by_alias = {ref.alias: ref for ref in variant.indicators}
+    for key, value in cfg.items():
+        alias, _, param = key.partition(".")
+        by_alias[alias].params[param] = value
+    return variant
+
+
+def _strategy_for(spec: dict[str, Any], cfg: dict[str, Any], frame: pd.DataFrame) -> Any:
+    """The StrategyFn for one parameter set on one frame (train or full history)."""
+    saved = spec.get("saved")
+    if saved is None:
+        return _build_strategy(spec["strategy"], cfg)
+    from showme.strategies.walkforward_spec import spec_strategy_fn
+    return spec_strategy_fn(_apply_overrides(saved, cfg), frame)
+
+
+# Parameters read by computable indicator ids that the catalogue does not describe.
+_COMPUTED_PARAMS: dict[str, tuple[str, ...]] = {
+    "bollinger_upper": ("period", "num_std", "std_dev"),
+    "bollinger_lower": ("period", "num_std", "std_dev"),
+}
+
+
+@lru_cache(maxsize=1)
+def _catalog_param_names() -> dict[str, frozenset[str]]:
+    """Indicator id -> parameter names declared in the indicator catalogue ({} when unavailable)."""
+    try:
+        from showme.indicators.catalog.loader import load_indicator_catalog
+        cat = load_indicator_catalog(Path(__file__).resolve().parents[3] / "indicators" / "catalog" / "indicators.yml")
+    except Exception:  # noqa: BLE001 - an unreadable catalogue skips the name check, it never blocks a sweep
+        return {}
+    return {e.id: frozenset(p.name for p in e.parameters) for e in cat.entries}
+
+
+def _declared_param_names(indicator_id: str) -> frozenset[str] | None:
+    """Parameter names a sweep may vary for this indicator, or None when they are not known."""
+    from showme.strategies.label_indicators import LABEL_PARAMS
+    if indicator_id in LABEL_PARAMS:
+        return frozenset(LABEL_PARAMS[indicator_id])
+    if indicator_id in _COMPUTED_PARAMS:
+        return frozenset(_COMPUTED_PARAMS[indicator_id])
+    return _catalog_param_names().get(indicator_id)
+
+
+def _validate_spec_grid(saved: Any, grid: Any) -> str | None:
+    """A saved-spec grid maps 'alias.param' to a value list; the alias and parameter must exist.
+
+    A parameter the indicator does not declare would change nothing, so every
+    row would repeat the same result. That is refused up front, not swept.
+    """
+    if not isinstance(grid, dict) or not grid:
+        return ("a saved strategy needs param_grid mapping 'alias.param' (an indicator "
+                "alias and one of its parameters) to a non-empty list of values")
+    by_alias = {ref.alias: ref for ref in saved.indicators}
+    for key in grid:
+        alias, sep, param = str(key).partition(".")
+        if not sep or not param:
+            return f"param_grid key '{key}' must read 'alias.param', e.g. 'fast.period'"
+        if alias not in by_alias:
+            return f"param_grid key '{key}' names unknown indicator alias '{alias}'"
+        declared = _declared_param_names(by_alias[alias].id)
+        if declared is not None and param not in declared:
+            return (f"param_grid key '{key}': '{param}' is not a parameter of "
+                    f"{by_alias[alias].id} (it takes {', '.join(sorted(declared))})")
+    return None
+
+
 def _resolve_spec(params: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
-    """Read the declared inputs (seed names first, legacy names as aliases)."""
+    """Read the declared inputs (seed names first, legacy names as aliases).
+
+    A saved StrategySpec is swept when ``spec_id`` is given, or when the
+    strategy id is not a built-in GRIDS name but is a saved spec id. Its grid
+    keys are ``alias.param`` so each indicator parameter in the rule builder can
+    be swept; each result row carries the spec id it came from.
+    """
+    spec_id = str(params.get("spec_id") or "").strip()
     strategy = str(params.get("strategy_id") or params.get("strategy") or "sma_crossover")
-    if strategy not in GRIDS:
-        return None, f"unsupported strategy '{strategy}'; choose one of {sorted(GRIDS)}"
-    grid = params.get("param_grid") or params.get("grid") or GRIDS[strategy]
+    saved = None
+    if spec_id:
+        saved, reason = _load_saved_spec_for_sweep(spec_id)
+        if saved is None:
+            return None, reason
+    elif strategy not in GRIDS:
+        saved, _reason = _load_saved_spec_for_sweep(strategy)
+        if saved is None:
+            return None, f"unsupported strategy '{strategy}'; choose one of {sorted(GRIDS)} or a saved strategy id"
+    if saved is not None:
+        strategy = saved.id
+        grid = params.get("param_grid") or params.get("grid")
+        problem = _validate_spec_grid(saved, grid)
+        if problem is not None:
+            return None, problem
+    else:
+        grid = params.get("param_grid") or params.get("grid") or GRIDS[strategy]
     if not isinstance(grid, dict) or not grid:
         return None, "param_grid must map each parameter name to a non-empty list of values"
     for key, values in grid.items():
@@ -327,6 +438,8 @@ def _resolve_spec(params: dict[str, Any]) -> tuple[dict[str, Any] | None, str | 
         return None, f"frequency '{frequency}' is not implemented; only {list(SUPPORTED_FREQUENCIES)} bars are supported"
     return {
         "strategy": strategy,
+        "saved": saved,
+        "spec_id": saved.id if saved is not None else None,
         "grid": grid,
         "metric": metric,
         "search_mode": search_mode,
@@ -466,6 +579,7 @@ def _unavailable_result(
             "reason": reason,
             "strategy": strategy,
             "strategy_id": strategy,
+            "spec_id": spec["spec_id"] if spec else None,
             "symbol": instrument.symbol,
             "metric": spec["metric"] if spec else None,
             "search_mode": spec["search_mode"] if spec else None,

@@ -76,3 +76,84 @@ describe("STRA pane", () => {
     expect(screen.getByText("Existing")).toBeInTheDocument();
   });
 });
+
+describe("STRA signal modes and entry filter (quant01)", () => {
+  it("changes nothing until Apply template is clicked, then fills the draft from the template", () => {
+    render(<STRAPane />);
+    fireEvent.click(screen.getByRole("button", { name: /^\+ new strategy$/i }));
+    expect(screen.getByTestId("stra-signal-apply")).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Signal mode"), { target: { value: "crossover" } });
+    expect(useStrategyStore.getState().draft?.entry_rules ?? []).toHaveLength(0);
+    expect(screen.getByTestId("stra-signal-apply")).toBeEnabled();
+    fireEvent.click(screen.getByTestId("stra-signal-apply"));
+    const draft = useStrategyStore.getState().draft;
+    expect(draft?.indicators?.map((i) => i.alias)).toEqual(["fast_ma", "slow_ma"]);
+    expect(draft?.entry_rules?.[0]).toMatchObject({
+      kind: "crosses_above", left: "fast_ma", right: "slow_ma",
+    });
+    expect(draft?.exit_rules?.[0]).toMatchObject({ kind: "crosses_below" });
+  });
+
+  it("the label template reads one label indicator and maps +1 to entry, -1 to exit", () => {
+    render(<STRAPane />);
+    fireEvent.click(screen.getByRole("button", { name: /^\+ new strategy$/i }));
+    fireEvent.change(screen.getByLabelText("Signal mode"), { target: { value: "label_mean_reversion" } });
+    fireEvent.click(screen.getByTestId("stra-signal-apply"));
+    const draft = useStrategyStore.getState().draft;
+    expect(draft?.indicators).toEqual([
+      { alias: "lbl", id: "label_mean_reversion", params: { window: 20, k_sigma: 2 } },
+    ]);
+    expect(draft?.entry_rules?.[0]).toMatchObject({ kind: "greater_than", left: "lbl", right: "literal:0.5" });
+    expect(draft?.exit_rules?.[0]).toMatchObject({ kind: "less_than", left: "lbl", right: "literal:-0.5" });
+  });
+
+  it("the mean-reversion template uses the Bollinger bands", () => {
+    render(<STRAPane />);
+    fireEvent.click(screen.getByRole("button", { name: /^\+ new strategy$/i }));
+    fireEvent.change(screen.getByLabelText("Signal mode"), { target: { value: "mean_reversion" } });
+    fireEvent.click(screen.getByTestId("stra-signal-apply"));
+    const draft = useStrategyStore.getState().draft;
+    expect(draft?.indicators?.map((i) => i.id)).toEqual([
+      "bollinger_upper", "bollinger_lower", "bollinger_bands",
+    ]);
+    expect(draft?.entry_rules?.[0]).toMatchObject({ kind: "less_than", right: "bb_lower" });
+  });
+
+  it("the entry filter is disabled until an entry rule exists, then gates every entry rule", () => {
+    render(<STRAPane />);
+    fireEvent.click(screen.getByRole("button", { name: /^\+ new strategy$/i }));
+    expect(screen.getByLabelText("Entry filter indicator")).toBeDisabled();
+    const addRule = screen.getAllByRole("button", { name: /add rule/i })[0];
+    fireEvent.click(addRule);
+    fireEvent.click(addRule);
+    fireEvent.change(screen.getByLabelText("Entry filter indicator"), { target: { value: "close" } });
+    let rules = useStrategyStore.getState().draft?.entry_rules ?? [];
+    expect(rules).toHaveLength(2);
+    expect(rules.every((r) => r.filter?.operand === "close")).toBe(true);
+    expect(rules[0].filter).toMatchObject({ kind: "greater_than", threshold: 0 });
+
+    fireEvent.change(screen.getByLabelText("Entry filter operator"), { target: { value: "less_than" } });
+    fireEvent.change(screen.getByLabelText("Entry filter threshold"), { target: { value: "25" } });
+    rules = useStrategyStore.getState().draft?.entry_rules ?? [];
+    expect(rules.every((r) => r.filter?.kind === "less_than" && r.filter?.threshold === 25)).toBe(true);
+
+    fireEvent.change(screen.getByLabelText("Entry filter indicator"), { target: { value: "" } });
+    rules = useStrategyStore.getState().draft?.entry_rules ?? [];
+    expect(rules.every((r) => !r.filter)).toBe(true);
+  });
+
+  it("the filter threshold accepts negative and decimal values and commits only finite numbers", () => {
+    render(<STRAPane />);
+    fireEvent.click(screen.getByRole("button", { name: /^\+ new strategy$/i }));
+    fireEvent.click(screen.getAllByRole("button", { name: /add rule/i })[0]);
+    fireEvent.change(screen.getByLabelText("Entry filter indicator"), { target: { value: "close" } });
+    const box = screen.getByLabelText("Entry filter threshold") as HTMLInputElement;
+    fireEvent.change(box, { target: { value: "-1.5" } });
+    let rules = useStrategyStore.getState().draft?.entry_rules ?? [];
+    expect(rules[0].filter?.threshold).toBe(-1.5);
+    expect(box.value).toBe("-1.5");
+    fireEvent.change(box, { target: { value: "" } });
+    rules = useStrategyStore.getState().draft?.entry_rules ?? [];
+    expect(rules[0].filter?.threshold).toBe(-1.5);
+  });
+});
