@@ -11,6 +11,7 @@ from typing import Any
 
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import Instrument
+from showme.engine.services.ledger import LedgerError
 
 
 def _symbol(params: dict[str, Any], instrument: Instrument | None) -> str | None:
@@ -189,15 +190,20 @@ class LOTSFunction(BaseFunction):
                         ["long_term_threshold_days"],
                     )
                 threshold = int(parsed)
-            res = tax_lots.sell(
-                symbol=symbol,
-                quantity=quantity,
-                price=price,
-                method=method,
-                account=params.get("account"),
-                specific_lot_ids=lot_ids or None,
-                long_term_days=threshold,
-            )
+            try:
+                res = tax_lots.sell(
+                    symbol=symbol,
+                    quantity=quantity,
+                    price=price,
+                    method=method,
+                    account=params.get("account"),
+                    specific_lot_ids=lot_ids or None,
+                    long_term_days=threshold,
+                )
+            except LedgerError as exc:
+                # The journal refused the sale (unknown method, lot not open on the
+                # sale date, ...). Nothing was written.
+                return _input_error(f"sell refused: {exc.message}; no lot was sold.", [exc.field or "quantity"])
             if lot_ids:
                 res["method_note"] = "lot_ids were given, so the lots were selected by id (SPECIFIC); the method input was not used."
             return FunctionResult(code=self.code, instrument=None, data=res)

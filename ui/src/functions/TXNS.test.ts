@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { buildTradeCsv } from "./TXNS.csv";
+import {
+  describeImpact,
+  editBody,
+  emptyTicket,
+  ledgerCsvRows,
+  LEDGER_CSV_HEADER,
+  ticketBody,
+  ticketFromEntry,
+  validateTicket,
+} from "./TXNS.ledger";
+import type { LedgerEntry, LedgerImpact } from "@/lib/ledger";
 import type { StateTrade } from "@/lib/state";
 
 const sample: StateTrade[] = [
@@ -46,5 +57,105 @@ describe("TXNS buildTradeCsv", () => {
   it("RFC4180 escapes commas inside trade_id", () => {
     const lines = buildTradeCsv([sample[1]]).split("\n");
     expect(lines[1].startsWith('"t,with,commas",MSFT,SHORT,5,,,-50,,,writable')).toBe(true);
+  });
+});
+
+const TODAY = "2026-11-29";
+
+describe("TXNS ledger ticket validation", () => {
+  it("accepts a complete buy and produces the server body", () => {
+    const form = { ...emptyTicket("buy", TODAY), symbol: " aapl ", quantity: "10", price: "0", date: "2024-01-15" };
+    expect(validateTicket(form, TODAY)).toEqual({});
+    expect(ticketBody(form)).toMatchObject({
+      kind: "buy",
+      symbol: "AAPL",
+      date: "2024-01-15",
+      quantity: 10,
+      price: 0,
+      account: "main",
+    });
+  });
+
+  it("requires a positive quantity and a non-negative price", () => {
+    const errors = validateTicket(
+      { ...emptyTicket("sell", TODAY), symbol: "AAPL", date: "2025-01-01", quantity: "0", price: "-1" },
+      TODAY,
+    );
+    expect(errors.quantity).toMatch(/greater than zero/);
+    expect(errors.price).toMatch(/zero or greater/);
+  });
+
+  it("rejects a missing trade date and a future trade date", () => {
+    expect(validateTicket({ ...emptyTicket("close", TODAY), symbol: "AAPL", price: "1", date: "" }, TODAY).date).toMatch(/required/);
+    expect(
+      validateTicket({ ...emptyTicket("close", TODAY), symbol: "AAPL", price: "1", date: "2026-12-01" }, TODAY).date,
+    ).toMatch(/future/);
+  });
+
+  it("checks the split ratio and rejects ratio 1", () => {
+    const base = { ...emptyTicket("split", TODAY), symbol: "NVDA", date: "2024-06-10" };
+    expect(validateTicket({ ...base, ratio: "1" }, TODAY).ratio).toMatch(/not 1/);
+    expect(validateTicket({ ...base, ratio: "0.5" }, TODAY)).toEqual({});
+    expect(ticketBody({ ...base, ratio: "10" })).toMatchObject({ kind: "split", ratio: 10 });
+  });
+
+  it("needs lot ids for SPECIFIC sells and sends them as a list", () => {
+    const base = { ...emptyTicket("sell", TODAY), symbol: "MSFT", date: "2025-01-02", quantity: "2", price: "5", method: "SPECIFIC" };
+    expect(validateTicket(base, TODAY).lot_ids).toMatch(/at least one/);
+    expect(ticketBody({ ...base, lot_ids: "a1, b2 ," })).toMatchObject({ method: "SPECIFIC", lot_ids: ["a1", "b2"] });
+  });
+
+  it("enforces the notes length cap", () => {
+    const form = { ...emptyTicket("buy", TODAY), symbol: "AAPL", quantity: "1", price: "1", date: "2024-01-01", notes: "x".repeat(281) };
+    expect(validateTicket(form, TODAY).notes).toMatch(/280/);
+  });
+
+  it("edits send only the fields that the row kind allows", () => {
+    const entry: LedgerEntry = {
+      id: 7, kind: "buy", date: "2024-01-15", symbol: "AAPL", account: "main", quantity: 10, price: 100,
+      ratio: null, lot_id: "lot7", group_id: null, notes: "old", source: "manual", open_remaining: 10,
+      realized_pnl: null, holding_days: null, term: null, lot_price: null,
+    };
+    const form = { ...ticketFromEntry(entry), price: "105" };
+    expect(editBody(form)).toEqual({ date: "2024-01-15", notes: "old", account: "main", quantity: 10, price: 105 });
+    const splitEntry = { ...entry, id: 8, kind: "split" as const, ratio: 2, quantity: null, price: null };
+    expect(editBody(ticketFromEntry(splitEntry))).toEqual({ date: "2024-01-15", notes: "old", account: "main", ratio: 2 });
+  });
+
+  it("describes a previewed impact in plain lines", () => {
+    const impact: LedgerImpact = {
+      symbols: {
+        AAPL: {
+          before: { open_quantity: 10, open_cost: 1000, open_lots: [] },
+          after: { open_quantity: 6, open_cost: 600, open_lots: [] },
+        },
+      },
+      realized_pnl_delta: 80,
+      new_sales: [{ symbol: "AAPL", lot_id: "lot1", qty: 4, sale_price: 120, realized_pnl: 80, term: "short", holding_days: 40 }],
+    };
+    const lines = describeImpact(impact);
+    expect(lines[0]).toBe("AAPL: open quantity 10 → 6");
+    expect(lines).toContain("Realized P&L change: +80.00");
+    expect(lines.some((line) => line.includes("lot1"))).toBe(true);
+    expect(describeImpact(null)).toEqual([]);
+  });
+
+  it("exports the full ledger with the canonical header and no invented values", () => {
+    expect(LEDGER_CSV_HEADER[0]).toBe("id");
+    const rows = ledgerCsvRows([
+      {
+        id: 2, kind: "sell", date: "2025-03-03", symbol: "AAPL", account: "main", quantity: 4, price: 120,
+        ratio: null, lot_id: "lot1", group_id: "g1", notes: "", source: "manual", open_remaining: null,
+        realized_pnl: 80, holding_days: 400, term: "long", lot_price: 100,
+      },
+      {
+        id: 1, kind: "buy", date: "2024-01-15", symbol: "AAPL", account: "main", quantity: 10, price: 100,
+        ratio: null, lot_id: "lot1", group_id: null, notes: "", source: "manual", open_remaining: 6,
+        realized_pnl: null, holding_days: null, term: null, lot_price: null,
+      },
+    ]);
+    expect(rows.map((r) => r[0])).toEqual([1, 2]);
+    expect(rows[1][11]).toBe(80);
+    expect(rows[0][11]).toBeNull();
   });
 });
