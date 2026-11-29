@@ -73,18 +73,27 @@ def _row(item: dict[str, Any], section: str) -> dict[str, Any]:
     }
 
 
-def _passed_label(row: dict[str, Any]) -> str:
-    name = str(row.get("symbol") or row.get("company") or "(unnamed)")
-    return f"{name} {row['date']}" if row.get("date") else f"{name} (no date)"
+def _row_name(row: dict[str, Any]) -> str:
+    return str(row.get("symbol") or row.get("company") or "(unnamed)")
 
 
 def _date_passed_warning(rows: list[dict[str, Any]]) -> str:
-    shown = ", ".join(_passed_label(row) for row in rows[:_WARNING_NAME_LIMIT])
+    shown = ", ".join(f"{_row_name(row)} {row['date']}" for row in rows[:_WARNING_NAME_LIMIT])
     more = f", and {len(rows) - _WARNING_NAME_LIMIT} more" if len(rows) > _WARNING_NAME_LIMIT else ""
     noun = "IPO" if len(rows) == 1 else "IPOs"
     return (
         f"{len(rows)} {noun} scheduled before today ({shown}{more}) has no priced or withdrawn update "
         "from its source; left out of upcoming"
+    )
+
+
+def _undated_warning(items: list[dict[str, Any]]) -> str:
+    shown = ", ".join(_row_name(item) for item in items[:_WARNING_NAME_LIMIT])
+    more = f", and {len(items) - _WARNING_NAME_LIMIT} more" if len(items) > _WARNING_NAME_LIMIT else ""
+    noun = "IPO" if len(items) == 1 else "IPOs"
+    return (
+        f"{len(items)} {noun} scheduled without a date ({shown}{more}) left out of upcoming: "
+        "the source gives no date to place them by"
     )
 
 
@@ -123,6 +132,7 @@ class IPOFunction(BaseFunction):
 
         sections: dict[str, list[dict[str, Any]]] = {name: [] for name in SECTIONS}
         date_passed: list[dict[str, Any]] = []
+        undated: list[dict[str, Any]] = []
         closed_deals = 0
         unknown_statuses: set[str] = set()
         warnings: list[str] = []
@@ -135,7 +145,10 @@ class IPOFunction(BaseFunction):
                 continue
             if status in _SCHEDULED_STATUSES:
                 day = parse_day(item.get("date"))
-                if day is not None and day >= today:
+                if day is None:
+                    # No date: not known to be before today, so it is neither "passed" nor guessed as upcoming.
+                    undated.append(item)
+                elif day >= today:
                     sections["upcoming"].append(_row(item, "upcoming"))
                 else:
                     # The source has given no priced or withdrawn update for a scheduled date that has passed.
@@ -149,6 +162,8 @@ class IPOFunction(BaseFunction):
         if date_passed:
             date_passed.sort(key=lambda row: str(row.get("date") or ""))
             warnings.append(_date_passed_warning(date_passed))
+        if undated:
+            warnings.append(_undated_warning(undated))
         if unknown_statuses:
             warnings.append(f"IPO statuses not recognised, left out: {', '.join(sorted(unknown_statuses))}")
 

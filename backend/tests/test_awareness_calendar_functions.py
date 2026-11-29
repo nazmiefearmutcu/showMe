@@ -531,6 +531,21 @@ def test_ipo_past_dated_scheduled_row_goes_to_date_passed_and_future_one_is_upco
     ]
 
 
+def test_ipo_undated_scheduled_row_is_not_called_passed_nor_upcoming():
+    fn = ipo_mod.IPOFunction(FunctionDeps())
+    undated = _ipo_row("XYZ", "scheduled", 0)
+    undated["date"] = None
+    fn._awareness = Routes({"/calendar/corporate": [undated]})
+    result = _run(fn.execute(days_back=30, days_ahead=60))
+    assert result.data["sections"]["upcoming"] == []
+    assert result.data["date_passed"] == []
+    assert result.data["count"] == 0
+    assert result.warnings == [
+        "1 IPO scheduled without a date (XYZ) left out of upcoming: the source gives no date to place them by"
+    ]
+    assert not any("before today" in w for w in result.warnings)
+
+
 def test_ipo_date_passed_warning_names_at_most_five_then_counts_the_rest():
     fn = ipo_mod.IPOFunction(FunctionDeps())
     fn._awareness = Routes({"/calendar/corporate": [_ipo_row(f"S{i}", "scheduled", -(10 + i)) for i in range(7)]})
@@ -910,7 +925,14 @@ def test_stale_providers_serve_cached_snapshot_for_every_calendar_function():
     ]
     for fn_cls, params, table in cases:
         # IPO relies only on its own providers, so its stale provider must be one of them.
-        provider = "corp.sec_ipo" if fn_cls is ipo_mod.IPOFunction else "test.stale"
+        # Data_mode is scoped to the providers a function relies on, so the stale provider must be one of them:
+        # IPO relies on corp.sec_ipo; EVTS, DVD and CACT rely on the US dividend provider corp.nasdaq.
+        if fn_cls is ipo_mod.IPOFunction:
+            provider = "corp.sec_ipo"
+        elif fn_cls in (EVTSFunction, DVDFunction, CACTFunction):
+            provider = "corp.nasdaq"
+        else:
+            provider = "test.stale"
         result = _stale_case(fn_cls, params, table, provider)
         assert result.metadata.get("data_mode") == "cached_snapshot", fn_cls.__name__
         assert result.metadata.get("live") is False, fn_cls.__name__

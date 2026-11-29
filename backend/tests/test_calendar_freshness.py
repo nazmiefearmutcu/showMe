@@ -402,3 +402,46 @@ def test_awareness_client_source_compiles_without_syntax_warning():
         compile(source, client_mod.__file__, "exec")
     syntax = [w for w in caught if issubclass(w.category, SyntaxWarning)]
     assert syntax == [], [str(w.message) for w in syntax]
+
+
+# ── data_mode is scoped to the providers the call relies on ──────────────
+
+def test_dvd_unrelated_provider_outage_keeps_data_mode_live():
+    # DVD asks for dividend only; a SEC earnings outage is not one of its providers.
+    fn = DVDFunction(FunctionDeps())
+    row = {"date": "2026-11-30", "symbol": "AAPL", "status": "confirmed", "fields": {"amount": 0.25},
+           "sources": [{"provider": "corp.nasdaq"}]}
+    sec_down = _provider("corp.sec_earnings", "down", NASDAQ_DOWN_LAST_OK, "SEC 503")
+    fn._awareness = Routes({"/calendar/corporate": [row]}, providers=[sec_down, _provider("corp.nasdaq", "ok", _ago(1))])
+    result = _run(fn.execute(symbol="AAPL", history="false"))
+    assert result.data["status"] == "ok"
+    assert result.metadata["data_mode"] == "live_official"
+    assert result.metadata["live"] is True
+    assert result.metadata["stale"] is False
+    assert not any("corp.sec_earnings" in w for w in result.warnings)
+
+
+def test_evts_unrelated_provider_outage_keeps_data_mode_live():
+    # EVTS asked for dividend only; Zacks (earnings) being down is not relied on here.
+    fn = EVTSFunction(FunctionDeps())
+    upcoming_day = (datetime.now(UTC) + timedelta(days=5)).date().isoformat()
+    row = {"date": upcoming_day, "type": "dividend", "symbol": "AAPL", "status": "confirmed",
+           "fields": {}, "sources": [{"provider": "corp.nasdaq"}]}
+    zacks_down = _provider("corp.zacks", "down", NASDAQ_DOWN_LAST_OK, "Zacks 500")
+    fn._awareness = Routes({"/calendar/corporate": [row]}, providers=[zacks_down, _provider("corp.nasdaq", "ok", _ago(1))])
+    result = _run(fn.execute(symbol="AAPL", types="dividend"))
+    assert result.data["status"] == "ok"
+    assert result.metadata["data_mode"] == "live_official"
+    assert result.metadata["stale"] is False
+
+
+def test_cact_unrelated_provider_outage_keeps_data_mode_live():
+    # CACT asks for dividend, split and filing; a Zacks earnings outage is not one of its providers.
+    fn = CACTFunction(FunctionDeps())
+    zacks_down = _provider("corp.zacks", "down", NASDAQ_DOWN_LAST_OK, "Zacks 500")
+    fn._awareness = Routes({"/calendar/corporate": [], "/filings": []}, providers=[zacks_down])
+    result = _run(fn.execute(symbol="KO"))
+    assert result.metadata["stale"] is False
+    assert result.metadata["data_mode"] == "live_official"
+    assert result.metadata["live"] is True
+    assert not any("corp.zacks" in w for w in result.warnings)
