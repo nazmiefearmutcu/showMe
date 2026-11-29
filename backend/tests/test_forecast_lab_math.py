@@ -229,6 +229,54 @@ def test_decomposition_rejects_short_series() -> None:
         fc.classical_decompose(np.arange(10.0), 7)
 
 
+def test_stl_recovers_known_seasonal_and_sums_to_zero() -> None:
+    m = 7
+    n = 280
+    t = np.arange(n, dtype=float)
+    pattern = np.sin(2 * np.pi * np.arange(m) / m) * 3.0
+    true_season = np.array([pattern[i % m] for i in range(n)])
+    rng = np.random.default_rng(21)
+    y = 50.0 + 0.05 * t + true_season + rng.normal(0.0, 0.3, n)
+    out = fc.stl_decompose(y, m)
+    assert abs(float(np.sum(out["seasonal_index"]))) < 1e-9
+    one_cycle = out["seasonal"][:m]
+    assert abs(float(np.sum(one_cycle))) < 1e-9
+    corr = float(np.corrcoef(out["seasonal"], true_season)[0, 1])
+    assert corr > 0.98
+    assert float(np.std(out["resid"])) < 0.6
+    assert np.all(np.isfinite(out["trend"]))
+
+
+def test_stl_identity_holds_exactly() -> None:
+    m = 5
+    y = _seasonal(120, m, seed=31)
+    out = fc.stl_decompose(y, m)
+    recon = out["trend"] + out["seasonal"] + out["resid"]
+    assert float(np.max(np.abs(recon - y))) < 1e-9
+
+
+def test_stl_robust_keeps_spike_in_residual_and_trend_steady() -> None:
+    m = 7
+    n = 210
+    rng = np.random.default_rng(22)
+    t = np.arange(n, dtype=float)
+    clean = 100.0 + 0.02 * t + 2.0 * np.sin(2 * np.pi * t / m) + rng.normal(0.0, 0.2, n)
+    spiked = clean.copy()
+    spiked[120] += 40.0
+    base = fc.stl_decompose(clean, m)
+    out = fc.stl_decompose(spiked, m)
+    assert float(out["resid"][120]) > 25.0
+    assert abs(float(out["trend"][120]) - float(base["trend"][120])) < 1.0
+    assert float(out["robust_weights"][120]) < 0.05
+
+
+def test_stl_rejects_short_series_and_small_period() -> None:
+    with pytest.raises(ValueError):
+        fc.stl_decompose(np.arange(10.0), 7)
+    with pytest.raises(ValueError):
+        fc.stl_decompose(np.arange(100.0), 1)
+
+
 def test_anomaly_flags_injected_outlier_and_counts() -> None:
     rng = np.random.default_rng(14)
     x = rng.normal(0, 1, 300)

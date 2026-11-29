@@ -35,6 +35,7 @@ from showme.engine.core.instrument import AssetClass, Instrument
 
 VIEWS: tuple[str, ...] = ("forecast", "decompose", "tests", "risk")
 _RETURN_SAMPLE_MAX = 2000  # cap on the returns sent for the histogram
+DECOMPOSE_METHODS: tuple[str, ...] = ("stl", "classical")
 MODELS: tuple[str, ...] = ("auto", "arima", "holt_winters", "naive", "seasonal_naive", "drift",
                            "linear", "ridge", "lasso", "elastic_net", "knn")
 HISTORY_START = datetime(1999, 1, 1, tzinfo=timezone.utc)
@@ -305,11 +306,24 @@ class FCSTFunction(BaseFunction):
                 threshold = float(thr_raw)
             except (TypeError, ValueError):
                 return {"status": "input_error", "view": "decompose", "reason": "anomaly_threshold must be a number."}
+        decomp = str(params.get("decompose_method", "stl") or "stl").strip().lower()
+        if decomp not in DECOMPOSE_METHODS:
+            return {"status": "input_error", "view": "decompose",
+                    "reason": f"decompose_method must be one of {', '.join(DECOMPOSE_METHODS)}."}
         y = series.to_numpy(dtype=float)
         if meta["target"] == "return":
             return {"status": "input_error", "view": "decompose", "reason": "decomposition needs target=level."}
         try:
-            dec = fx.classical_decompose(y, period)
+            if decomp == "stl":
+                dec = fx.stl_decompose(y, period)
+                method_label = (
+                    "STL seasonal-trend decomposition by LOESS (numpy): seasonal window "
+                    f"{dec['windows']['seasonal']}, robust bisquare iterations; the seasonal "
+                    "component is centred to sum to zero over one period."
+                )
+            else:
+                dec = fx.classical_decompose(y, period)
+                method_label = "Classical additive decomposition: centred moving average trend and mean seasonal index. Not STL."
         except ValueError as exc:
             return {"status": "insufficient_history", "view": "decompose", "reason": str(exc)}
         idx = series.index
@@ -332,6 +346,7 @@ class FCSTFunction(BaseFunction):
         return {
             "status": "ok", "view": "decompose", "series": meta,
             "period": period,
+            "decomposition": decomp,
             "dates": [d.date().isoformat() for d in idx],
             "observed": _nan_list(y),
             "trend": _nan_list(dec["trend"]),
@@ -340,9 +355,9 @@ class FCSTFunction(BaseFunction):
             "seasonal_index": _nan_list(dec["seasonal_index"]),
             "anomalies": {"method": method, "basis": basis_name, "threshold": an["threshold"], "count": an["count"],
                           "flags": flagged[-200:]},
-            "method": "Classical additive decomposition: centred moving average trend and mean seasonal index (not STL).",
+            "method": method_label,
             "caption": "Anomaly flags are statistical outliers, not trading signals.",
-            "assumptions": {"period": period, "anomaly_method": method},
+            "assumptions": {"period": period, "anomaly_method": method, "decompose_method": decomp},
         }
 
     def _tests_view(self, series: pd.Series, params: dict[str, Any], meta: dict[str, Any], warnings: list[str],

@@ -6,7 +6,7 @@
  * shows: reasons, gaps, sources, controls and the request each tab makes.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 interface Call {
   code: string;
@@ -370,6 +370,56 @@ describe("FCST pane", () => {
     openTab("Decompose");
     expect(screen.getByText(/not trading signals/)).toBeInTheDocument();
     expect(screen.getByText("Flagged points")).toBeInTheDocument();
+  });
+});
+
+describe("FCST decomposition panes", () => {
+  const decomposePayload = {
+    status: "ok",
+    view: "decompose",
+    series: SERIES,
+    period: 5,
+    decomposition: "stl",
+    dates: ["2026-11-25", "2026-11-26"],
+    observed: [200, 201],
+    trend: [199.5, 200.5],
+    seasonal: [0.2, -0.2],
+    resid: [0.3, 0.5],
+    anomalies: { method: "residual_mad", basis: "residual", threshold: 3.5, count: 0, flags: [] },
+    caption: "Anomaly flags are statistical outliers, not trading signals.",
+    method: "STL seasonal-trend decomposition by LOESS (numpy).",
+  };
+
+  it("stacks trend, seasonal and residual as three panes", () => {
+    responses.decompose = decomposePayload;
+    render(<FCSTPane code="FCST" symbol="AAPL" />);
+    openTab("Decompose");
+    expect(screen.getByText(/trend and flagged points \(STL\)/)).toBeInTheDocument();
+    expect(screen.getByText("Seasonal")).toBeInTheDocument();
+    expect(screen.getByText("Residual")).toBeInTheDocument();
+    expect(screen.getByText(/STL seasonal-trend decomposition/)).toBeInTheDocument();
+  });
+
+  it("re-requests the anomaly view with the threshold the slider sets, once the drag settles", async () => {
+    responses.decompose = decomposePayload;
+    render(<FCSTPane code="FCST" symbol="AAPL" />);
+    openTab("Decompose");
+    const slider = screen.getByRole("slider", { name: "Anomaly threshold" });
+    expect(calls.some((c) => c.params?.view === "decompose" && c.params?.anomaly_threshold === undefined)).toBe(true);
+    const before = calls.filter((c) => c.params?.view === "decompose").length;
+    fireEvent.change(slider, { target: { value: "4.1" } });
+    fireEvent.change(slider, { target: { value: "4.2" } });
+    // The value shown moves at once; the server is asked only after the drag pauses.
+    expect(screen.getByText("4.2")).toBeInTheDocument();
+    expect(calls.filter((c) => c.params?.view === "decompose").length).toBe(before);
+    await waitFor(() => {
+      const last = [...calls].reverse().find((c) => c.params?.view === "decompose");
+      expect(last?.params?.anomaly_threshold).toBe(4.2);
+    });
+    expect(calls.filter((c) => c.params?.view === "decompose").length).toBe(before + 1);
+    fireEvent.click(screen.getByRole("button", { name: /Default 3\.5/ }));
+    const reset = [...calls].reverse().find((c) => c.params?.view === "decompose");
+    expect(reset?.params?.anomaly_threshold).toBeUndefined();
   });
 });
 

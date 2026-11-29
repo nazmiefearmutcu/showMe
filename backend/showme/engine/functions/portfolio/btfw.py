@@ -41,6 +41,7 @@ from showme.engine.services.backtest_analytics import (
 from showme.engine.services.backtest_framework import (
     STRATEGY_REGISTRY, WalkForwardBacktest,
 )
+from showme.engine.services.incremental_model import run_incremental
 
 # Cap on the ledger returned to the UI. The full ledger is exported from the
 # UI's own rows, so the cap is stated in the payload, never silently applied.
@@ -59,6 +60,7 @@ DEFAULT_WALK_STEPS = 5
 
 # BTFW#1 sample floor for the headline out-of-sample Sharpe/CAGR.
 _MIN_OOS_BARS = 126  # about half a trading year of daily bars
+_WARMUP_DEFAULT = 30
 _MIN_OOS_TRADES = 5
 
 
@@ -512,6 +514,11 @@ class BTFWFunction(BaseFunction):
         summary["oos_max_drawdown"] = measured.get("max_drawdown")
         summary["oos_sortino"] = measured.get("sortino")
         summary["oos_calmar"] = measured.get("calmar")
+        ppy = periods_per_year(cfg.interval, crypto=instrument.asset_class == AssetClass.CRYPTO)
+        # Per-window OOS results: each fold's test slice measured on its own, so the
+        # UI can chart the window-by-window history a single headline hides.
+        data["oos_windows"] = oos_window_records(eq, res.folds, ppy)
+        data["window_count"] = len(data["oos_windows"])
         data.update(analytics)
         data["label_method"] = cfg.label_method
         data["label_horizon"] = cfg.label_horizon if cfg.label_method else None
@@ -519,6 +526,9 @@ class BTFWFunction(BaseFunction):
         data["label_exit"] = cfg.label_exit if cfg.label_method else None
         # A label at bar t is only actionable from bar t + horizon (causal shift).
         data["signal_lag_bars"] = label_lag if cfg.label_method else None
+        # Drift monitor: the incremental model run over the same bars. It is a
+        # strategy-independent diagnostic of how predictable the price path is.
+        data["drift"] = _drift_monitor(df)
         return FunctionResult(
             code=self.code, instrument=instrument,
             data=data,
@@ -528,6 +538,117 @@ class BTFWFunction(BaseFunction):
                       "walk_steps": res.summary["n_splits"], "walk_mode": walk_mode,
                       "scheme": cfg.scheme, "in_sample": False, "synthetic_history": False},
         )
+
+
+def _drift_monitor(df: pd.DataFrame) -> dict[str, Any]:
+    """Incremental model and ADWIN drift events over the run's close series."""
+    if "close" not in df.columns or df.empty:
+        return {"status": "unavailable", "measured": False, "reason": "no close column in OHLCV"}
+    last = df.index[-1]
+    as_of = str(pd.Timestamp(last).date())
+    try:
+        return run_incremental(df["close"].astype(float), as_of=as_of)
+    except Exception as exc:  # noqa: BLE001 - the monitor is a diagnostic; a failure is named
+        return {"status": "unavailable", "measured": False,
+                "reason": f"drift monitor failed: {type(exc).__name__}"}
+
+
+def oos_window_records(eq: Any, folds: Any, ppy: float) -> list[dict[str, Any]]:
+    """One record per walk-forward window, measured on that window's out-of-sample
+    slice of the stitched OOS curve. Sharpe is annualised with ``ppy``; a window with
+    too few bars reports null with the reason, never zero."""
+    values = np.asarray(eq, dtype=float)
+    total = values.size
+    out: list[dict[str, Any]] = []
+    offset = 0
+    for f in folds:
+        n_bars = int(f.test_bars or 0)
+        # The stitched curve starts at the initial cash and gains one point per OOS
+        # return. A fold of n bars is scored from its first bar, so it contributes
+        # n - 1 returns: its equity path is the n points from where the previous
+        # fold ended (values[offset]) to values[offset + n - 1].
+        n_ret = max(n_bars - 1, 0)
+        lo, hi = min(offset, total), min(offset + n_ret + 1, total)
+        offset += n_ret
+        base_rec: dict[str, Any] = {
+            "window": int(f.fold) + 1,
+            "test_start": f.test_start,
+            "test_end": f.test_end,
+            "test_bars": n_bars,
+            "trades": f.metrics.get("trades"),
+        }
+        if hi - lo < 2:
+            out.append({**base_rec, "measured": False, "oos_return": None, "sharpe": None,
+                        "max_drawdown": None, "reason": "fewer than two out-of-sample bars in this window"})
+            continue
+        path = values[lo:hi]
+        base = path[0]
+        if not np.isfinite(path).all() or base <= 0:
+            out.append({**base_rec, "measured": False, "oos_return": None, "sharpe": None,
+                        "max_drawdown": None, "reason": "non-finite equity in this window"})
+            continue
+        rets = path[1:] / path[:-1] - 1.0
+        sharpe = None
+        if rets.size >= 5:
+            sd = float(np.std(rets, ddof=1))
+            if sd > 0 and math.isfinite(sd):
+                sharpe = round(float(np.mean(rets)) / sd * math.sqrt(ppy), 4)
+        running_peak = np.maximum.accumulate(path)
+        max_dd = float(np.min(path / running_peak - 1.0))
+        out.append({
+            **base_rec,
+            "measured": True,
+            "oos_return": round(float(path[-1] / path[0] - 1.0), 6),
+            "sharpe": sharpe,
+            "max_drawdown": round(max_dd, 6),
+            "reason": None if sharpe is not None else "Sharpe needs at least five bars with variance",
+        })
+    return out
+
+
+def estimated_bars(days: int, interval: str, *, crypto: bool) -> int:
+    """Bars a history of ``days`` calendar days holds at ``interval`` (an estimate;
+    the exact count comes from the provider when a run is made)."""
+    return max(0, int(round(float(days) * periods_per_year(interval, crypto=crypto) / 365.0)))
+
+
+def window_preview(n_bars: int, *, walk_steps: int, train_pct: float, walk_mode: str = "anchored",
+                   warmup: int = _WARMUP_DEFAULT) -> dict[str, Any]:
+    """Fold boundaries a walk-forward run with these settings would use on ``n_bars``.
+
+    The arithmetic mirrors WalkForwardBacktest's walk-forward fold layout (a test
+    asserts the two agree), so the windows can be shown before any data is fetched.
+    """
+    if walk_steps < 2:
+        return {"status": "input_error", "reason": "walk_steps must be at least 2", "folds": []}
+    if not 0.1 <= train_pct <= 0.95:
+        return {"status": "input_error", "reason": "train_pct must be between 0.1 and 0.95", "folds": []}
+    if walk_mode not in ("anchored", "rolling"):
+        return {"status": "input_error", "reason": "walk_mode must be 'anchored' or 'rolling'", "folds": []}
+    usable = int(n_bars) - int(warmup)
+    if usable < walk_steps * 4:
+        return {"status": "insufficient_bars", "bars": int(n_bars), "warmup": int(warmup), "folds": [],
+                "reason": f"{walk_steps} windows need at least {walk_steps * 4 + warmup} bars; got {n_bars}."}
+    fold_len = usable // walk_steps
+    folds: list[dict[str, Any]] = []
+    for k in range(walk_steps):
+        fold_lo = warmup + k * fold_len
+        fold_hi = warmup + (k + 1) * fold_len if k < walk_steps - 1 else int(n_bars)
+        n_train = max(2, int((fold_hi - fold_lo) * train_pct))
+        train_lo = 0 if walk_mode == "anchored" else fold_lo
+        train_hi = fold_lo + n_train
+        test_lo, test_hi = train_hi, fold_hi
+        if test_hi - test_lo < 2:
+            continue
+        folds.append({
+            "window": k + 1,
+            "train_lo": train_lo, "train_hi": train_hi,
+            "test_lo": test_lo, "test_hi": test_hi,
+            "train_bars": train_hi - train_lo,
+            "test_bars": test_hi - test_lo,
+        })
+    return {"status": "ok", "bars": int(n_bars), "warmup": int(warmup), "walk_steps": walk_steps,
+            "walk_mode": walk_mode, "train_pct": train_pct, "folds": folds}
 
 
 def _curve_points(series: Any, ts_key: str, value_key: str) -> list[dict[str, Any]]:

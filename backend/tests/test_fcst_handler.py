@@ -155,6 +155,36 @@ def test_decompose_view_flags_and_counts() -> None:
     assert "not trading signals" in data["caption"]
 
 
+def test_decompose_defaults_to_stl_and_keeps_residual_identity() -> None:
+    res = _execute(FunctionDeps(yfinance=_FakeYF()), instrument=AAPL, view="decompose", period=5)
+    data = res.data
+    assert data["status"] == "ok"
+    assert data["decomposition"] == "stl"
+    assert "STL" in data["method"] and "not STL" not in data["method"]
+    assert data["assumptions"]["decompose_method"] == "stl"
+    obs = np.array([np.nan if v is None else v for v in data["observed"]], dtype=float)
+    trend = np.array([np.nan if v is None else v for v in data["trend"]], dtype=float)
+    seas = np.array([np.nan if v is None else v for v in data["seasonal"]], dtype=float)
+    resid = np.array([np.nan if v is None else v for v in data["resid"]], dtype=float)
+    assert np.all(np.isfinite(trend))
+    assert np.nanmax(np.abs(obs - trend - seas - resid)) < 1e-6
+
+
+def test_decompose_classical_is_labelled_not_stl() -> None:
+    res = _execute(FunctionDeps(yfinance=_FakeYF()), instrument=AAPL, view="decompose", period=5,
+                   decompose_method="classical")
+    data = res.data
+    assert data["status"] == "ok"
+    assert data["decomposition"] == "classical"
+    assert "Not STL" in data["method"]
+
+
+def test_decompose_rejects_unknown_method() -> None:
+    res = _execute(FunctionDeps(yfinance=_FakeYF()), instrument=AAPL, view="decompose", period=5,
+                   decompose_method="x13")
+    assert res.data["status"] == "input_error"
+
+
 def test_tests_view_reports_stationarity_and_null_granger_without_second_symbol() -> None:
     res = _execute(FunctionDeps(yfinance=_FakeYF()), instrument=AAPL, view="tests")
     tests = res.data["tests"]
