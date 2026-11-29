@@ -13,6 +13,8 @@ export const MARKET_BOARD_STORAGE_KEY = "showme.market-board.v1";
 export const BOARD_COLUMN_COUNT = 3;
 export const MAX_BOARD_PANELS = 24;
 export const MAX_PANEL_SYMBOLS = 60;
+/** Distinct symbols across the whole board: every one is polled, so the total is bounded. */
+export const MAX_BOARD_SYMBOLS = 150;
 export const MAX_PANEL_TITLE = 60;
 
 const SYMBOL_PATTERN = /^[A-Z0-9^][A-Z0-9.\-=^:/_]{0,19}$/;
@@ -84,6 +86,24 @@ export function normalizeShares(values: readonly number[], count: number): numbe
   return values.map((v) => v / total);
 }
 
+function distinctSymbolCount(panels: readonly MarketPanel[]): number {
+  return new Set(panels.flatMap((p) => p.symbols)).size;
+}
+
+/** Keep at most MAX_BOARD_SYMBOLS distinct symbols across the board, in panel order; the rest are dropped. */
+export function fitSymbolBudget(panels: readonly MarketPanel[]): MarketPanel[] {
+  const seen = new Set<string>();
+  return panels.map((p) => ({
+    ...p,
+    symbols: p.symbols.filter((s) => {
+      if (seen.has(s)) return true;
+      if (seen.size >= MAX_BOARD_SYMBOLS) return false;
+      seen.add(s);
+      return true;
+    }),
+  }));
+}
+
 /** Give every column's panels normalized weights, keeping the order they already have. */
 export function rebalanceWeights(panels: MarketPanel[]): MarketPanel[] {
   const out = panels.map((p) => ({ ...p }));
@@ -111,7 +131,7 @@ export function defaultBoard(defaults: readonly DefaultPanelSpec[]): MarketBoard
   }));
   return {
     version: MARKET_BOARD_VERSION,
-    panels: rebalanceWeights(panels),
+    panels: rebalanceWeights(fitSymbolBudget(panels)),
     columnSizes: equalShares(BOARD_COLUMN_COUNT),
   };
 }
@@ -154,7 +174,7 @@ export function parseBoard(raw: unknown): MarketBoard | null {
     : [];
   return {
     version: MARKET_BOARD_VERSION,
-    panels: rebalanceWeights(panels),
+    panels: rebalanceWeights(fitSymbolBudget(panels)),
     columnSizes: normalizeShares(sizes, BOARD_COLUMN_COUNT),
   };
 }
@@ -172,7 +192,13 @@ export function boardSymbols(board: MarketBoard): string[] {
   return out;
 }
 
-export type BoardEditError = "limit" | "invalid" | "duplicate" | "missing" | "empty_title";
+export type BoardEditError =
+  | "limit"
+  | "board_limit"
+  | "invalid"
+  | "duplicate"
+  | "missing"
+  | "empty_title";
 
 export interface BoardEdit {
   board: MarketBoard;
@@ -195,7 +221,9 @@ export function addPanel(
     column,
     weight: 1,
   };
-  return { board: { ...board, panels: rebalanceWeights([...board.panels, panel]) } };
+  const panels = [...board.panels, panel];
+  if (distinctSymbolCount(panels) > MAX_BOARD_SYMBOLS) return { board, error: "board_limit" };
+  return { board: { ...board, panels: rebalanceWeights(panels) } };
 }
 
 export function editPanel(
@@ -211,6 +239,7 @@ export function editPanel(
   const symbols =
     patch.symbols === undefined ? current.symbols : uniqueSymbols(patch.symbols);
   const panels = board.panels.map((p, i) => (i === index ? { ...p, title, symbols } : p));
+  if (distinctSymbolCount(panels) > MAX_BOARD_SYMBOLS) return { board, error: "board_limit" };
   return { board: { ...board, panels } };
 }
 
@@ -230,6 +259,9 @@ export function addSymbolToPanel(board: MarketBoard, id: string, raw: string): B
   const panel = board.panels[index];
   if (panel.symbols.includes(symbol)) return { board, error: "duplicate" };
   if (panel.symbols.length >= MAX_PANEL_SYMBOLS) return { board, error: "limit" };
+  const isNewToBoard = !board.panels.some((p) => p.symbols.includes(symbol));
+  if (isNewToBoard && distinctSymbolCount(board.panels) >= MAX_BOARD_SYMBOLS)
+    return { board, error: "board_limit" };
   const panels = board.panels.map((p, i) =>
     i === index ? { ...p, symbols: [...p.symbols, symbol] } : p,
   );

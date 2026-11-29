@@ -29,6 +29,7 @@ import {
   addSymbolToPanel,
   BOARD_COLUMN_COUNT,
   boardSymbols,
+  MAX_BOARD_SYMBOLS,
   defaultBoard,
   editPanel,
   MAX_BOARD_PANELS,
@@ -71,6 +72,7 @@ const AGE_TICK_MS = 5000;
 
 const EDIT_ERRORS: Record<string, string> = {
   limit: `A panel holds at most ${MAX_PANEL_SYMBOLS} symbols, and the board at most ${MAX_BOARD_PANELS} panels.`,
+  board_limit: `The board watches at most ${MAX_BOARD_SYMBOLS} distinct symbols. Remove one before adding another.`,
   invalid: "That is not a valid ticker. Use letters, digits and . - = ^ : / (max 20).",
   duplicate: "That symbol is already on this panel.",
   missing: "That panel no longer exists.",

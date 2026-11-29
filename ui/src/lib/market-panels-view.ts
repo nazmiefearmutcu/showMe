@@ -36,7 +36,8 @@ export function summarizeTransport(
   if (states.length === 0) return "empty";
   if (states.every((s) => s === "live")) return "live";
   if (states.some((s) => s === "live")) return "partial";
-  if (states.every((s) => s === "offline" || s === "error")) return "offline";
+  // Nothing is live: name the worst state present, so a failure is never hidden behind "idle" or "connecting".
+  if (states.some((s) => s === "offline" || s === "error")) return "offline";
   if (states.some((s) => s === "stale" || s === "reconnecting")) return "stale";
   if (states.some((s) => s === "connecting")) return "connecting";
   return "idle";

@@ -46,6 +46,12 @@ describe("summarizeTransport", () => {
     expect(summarizeTransport(["connecting", "idle"])).toBe("connecting");
     expect(summarizeTransport(["idle"] as TransportState[])).toBe("idle");
   });
+
+  it("never hides a failed symbol behind idle or connecting neighbours", () => {
+    expect(summarizeTransport(["offline", "idle"])).toBe("offline");
+    expect(summarizeTransport(["error", "connecting"])).toBe("offline");
+    expect(summarizeTransport(["offline", "stale"])).toBe("offline");
+  });
 });
 
 describe("panelView", () => {

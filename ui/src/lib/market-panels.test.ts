@@ -6,7 +6,9 @@ import {
   defaultBoard,
   editPanel,
   MARKET_BOARD_STORAGE_KEY,
+  MAX_BOARD_SYMBOLS,
   MAX_PANEL_SYMBOLS,
+  fitSymbolBudget,
   normalizeBoardSymbol,
   panelsInColumn,
   parseBoard,
@@ -167,6 +169,58 @@ describe("market board model", () => {
     const weighted = setColumnWeights(board, 2, [3, 1]);
     expect(panelsInColumn(weighted, 2).map((p) => p.weight)).toEqual([0.75, 0.25]);
     expect(setColumnSizes(board, [0, 1, 1]).columnSizes).toEqual([1 / 3, 1 / 3, 1 / 3]);
+  });
+});
+
+describe("market board total symbol budget", () => {
+  /** A board that already polls exactly MAX_BOARD_SYMBOLS distinct symbols across several panels. */
+  function fullBoard() {
+    const symbols = Array.from({ length: MAX_BOARD_SYMBOLS }, (_, i) => `S${i}`);
+    const panels = [];
+    for (let i = 0; i < symbols.length; i += MAX_PANEL_SYMBOLS) {
+      panels.push({
+        id: `p${i}`,
+        title: `Panel ${i}`,
+        symbols: symbols.slice(i, i + MAX_PANEL_SYMBOLS),
+        column: (i / MAX_PANEL_SYMBOLS) % 3,
+      });
+    }
+    return defaultBoard(panels);
+  }
+
+  it("refuses a new symbol once the board already polls the budget, and names why", () => {
+    const board = fullBoard();
+    expect(boardSymbols(board)).toHaveLength(MAX_BOARD_SYMBOLS);
+    // p120 holds 30 symbols, so only the board-wide budget can refuse this one.
+    const edit = addSymbolToPanel(board, "p120", "NEWONE");
+    expect(edit.error).toBe("board_limit");
+    expect(edit.board).toBe(board);
+  });
+
+  it("still accepts a symbol that is already on the board, since it adds no new poll", () => {
+    const board = fullBoard();
+    const edit = addSymbolToPanel(board, "p120", "S0");
+    expect(edit.error).toBeUndefined();
+    expect(boardSymbols(edit.board)).toHaveLength(MAX_BOARD_SYMBOLS);
+  });
+
+  it("refuses a new panel or an edit that would push the board past the budget", () => {
+    const board = fullBoard();
+    const p120 = board.panels.find((p) => p.id === "p120")!.symbols;
+    expect(addPanel(board, { title: "Extra", symbols: ["EXTRA1"] }).error).toBe("board_limit");
+    expect(editPanel(board, "p120", { symbols: [...p120, "EXTRA1"] }).error).toBe("board_limit");
+    expect(editPanel(board, "p120", { symbols: p120 }).error).toBeUndefined();
+  });
+
+  it("trims a stored board that exceeds the budget, keeping panel order", () => {
+    const stored = fullBoard();
+    const overfull = {
+      ...stored,
+      panels: [...stored.panels, { id: "x", title: "Extra", symbols: ["EXTRA1", "EXTRA2"], column: 0, weight: 1 }],
+    };
+    const trimmed = fitSymbolBudget(overfull.panels);
+    expect(new Set(trimmed.flatMap((p) => p.symbols)).size).toBe(MAX_BOARD_SYMBOLS);
+    expect(trimmed[trimmed.length - 1].symbols).toEqual([]);
   });
 });
 
