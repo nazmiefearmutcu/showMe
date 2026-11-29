@@ -239,8 +239,28 @@ def _connector_rows() -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
                 conn_id = f"{conn_id}#{obj.__name__}"
             seen.add(conn_id)
             rows.append(_describe(obj, name, category, conn_id, module_name, is_source, REGISTRY))
+    rows = _merge_provider_wrappers(rows)
     rows.sort(key=lambda r: (r["category"], r["name"]))
     return rows, import_errors
+
+
+def _merge_provider_wrappers(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A provider class that wraps a data-source adapter of the same name is the
+    same connector seen from two layers; list it once (the adapter row), with
+    the provider's mode and quota folded in, so the catalogue has no duplicates."""
+    sources = {r["name"]: r for r in rows if r["origin"] == "data_sources"}
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        twin = sources.get(row["name"]) if row["origin"] == "providers" else None
+        if twin is None:
+            out.append(row)
+            continue
+        twin["mode"] = twin.get("mode") or row.get("mode")
+        twin["quota"] = twin.get("quota") or row.get("quota")
+        twin["probe"] = bool(twin.get("probe") or row.get("probe"))
+        twin["endpoints"] = twin.get("endpoints") or row.get("endpoints")
+        twin["layers"] = ["data_sources", "providers"]
+    return out
 
 
 def _endpoint_summary(name: str) -> list[dict[str, Any]]:

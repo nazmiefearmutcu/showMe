@@ -39,6 +39,12 @@ export interface BarSeries {
   kind?: "bar" | "line";
   /** Bars always use the primary scale; a line on "right" uses a secondary scale. */
   axis?: "left" | "right";
+  /**
+   * Line series only: draw one continuous line across categories this series
+   * has no value for (e.g. a yield curve with unpublished tenors). Missing
+   * points are still not drawn and read as gaps in tooltips and exports.
+   */
+  connectGaps?: boolean;
 }
 
 export interface BarMarker {

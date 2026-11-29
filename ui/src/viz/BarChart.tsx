@@ -479,12 +479,13 @@ function paintBars(ctx: CanvasRenderingContext2D, size: CanvasSize, scene: Scene
     const scale = vertical && line.series.axis === "right" ? secondary : value;
     if (!scale) continue;
     const color = seriesHue(theme, line);
-    const runs = lineRuns(
+    const split = lineRuns(
       line.series.values,
       n,
       (i) => band.center(i),
       (v) => scale.toPx(v),
     );
+    const runs = line.series.connectGaps ? [split.flat()] : split;
     const at = (p: { cat: number; val: number }): [number, number] =>
       vertical ? [p.cat, p.val] : [p.val, p.cat];
     ctx.setLineDash([]);

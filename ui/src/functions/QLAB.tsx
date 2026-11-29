@@ -365,7 +365,7 @@ function LabelsView({ payload }: { payload: QlabPayload }) {
   return (
     <>
       <div style={GRID_STYLE}>
-        <StatCard label="Method" value={payload.method ?? "—"} />
+        <StatCard label="Method" value={payload.method ? payload.method.replace(/_/g, " ") : "—"} />
         <StatCard
           label="Purge (bars)"
           value={payload.purge_bars ?? "—"}

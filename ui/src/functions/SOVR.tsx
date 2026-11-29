@@ -512,6 +512,8 @@ export function SOVRPane({ code }: FunctionPaneProps) {
           id: c.id,
           label: c.name,
           kind: "line" as const,
+          // A curve runs through the tenors this source publishes.
+          connectGaps: true,
           values: curveCategories.map(
             (label) => c.points.find((p) => p.tenor === label)?.yield_pct ?? null,
           ),
@@ -678,8 +680,9 @@ export function SOVRPane({ code }: FunctionPaneProps) {
       <div className="u-grid-gap-14">
         {curvesOnly ? (
           <p role="note" className="u-text-mute" style={noteStyle}>
-            Sovereign yields are unavailable ({payload?.reason ?? "no yield could be read"}); the yield
-            curves below still answered.
+            Sovereign yields are unavailable:{" "}
+            {(payload?.reason ?? "no 10Y yield could be read").replace(/[.\s]+$/, "")}. The yield
+            curves below come from other sources and did answer.
           </p>
         ) : (
           <Tabs
