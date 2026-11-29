@@ -148,6 +148,22 @@ def test_discrete_allocation_never_spends_more_than_capital():
     assert result["allocated"] + result["leftover_cash"] == pytest.approx(12_345.0)
 
 
+def test_discrete_allocation_buys_one_share_when_the_budget_is_exact():
+    result = om.discrete_allocation({"A": 1.0}, {"A": 1000.0}, 1000.0)
+    assert result["shares"] == {"A": 1}
+    assert result["leftover_cash"] == pytest.approx(0.0)
+
+
+def test_discrete_allocation_does_not_overweight_a_symbol_with_leftover_cash():
+    # Target 500/500. A lands exactly on target (50 x 10). B's 1000 price never
+    # fits its 500 target, so the 500 leftover must stay as cash instead of
+    # buying more A and turning the 50/50 request into 100% A.
+    result = om.discrete_allocation({"A": 0.5, "B": 0.5}, {"A": 10.0, "B": 1000.0}, 1000.0)
+    assert result["shares"] == {"A": 50, "B": 0}
+    assert result["leftover_cash"] == pytest.approx(500.0)
+    assert result["allocated"] == pytest.approx(500.0)
+
+
 # ------------------------------------------------- buy-and-hold backtest ---
 
 
@@ -155,6 +171,7 @@ def test_buy_and_hold_constant_returns_match_the_closed_form():
     days = 252
     index = pd.bdate_range("2025-01-01", periods=days)
     returns = pd.DataFrame({"A": np.full(days, 0.001), "B": np.full(days, 0.002)}, index=index)
+    run = om.buy_and_hold_backtest(returns, {"A": 0.5, "B": 0.5})
     run = om.buy_and_hold_backtest(returns, {"A": 0.5, "B": 0.5})
     expected_final = 0.5 * 1.001**days + 0.5 * 1.002**days
     assert run["status"] == "ok"
@@ -170,6 +187,23 @@ def test_buy_and_hold_max_drawdown_on_a_known_path():
     assert run["stats"]["total_return"] == pytest.approx(-0.34, abs=1e-12)
 
 
+def test_buy_and_hold_series_labels_each_value_with_its_own_close_date():
+    index = pd.bdate_range("2025-01-01", periods=3)
+    returns = pd.DataFrame({"A": [0.1, -0.5, 0.2]}, index=index)
+    run = om.buy_and_hold_backtest(returns, {"A": 1.0})
+    dates = [point["date"] for point in run["series"]]
+    values = [round(point["value"], 6) for point in run["series"]]
+    # Base 100 on the first common date, then each close on its own date.
+    assert dates == ["2025-01-01", "2025-01-01", "2025-01-02", "2025-01-03"]
+    assert values == [100.0, 110.0, 55.0, 66.0]
+
+
+def test_buy_and_hold_no_overlap_when_no_common_dates():
+    index = pd.bdate_range("2025-01-01", periods=2)
+    run = om.buy_and_hold_backtest(pd.DataFrame({"A": [np.nan, np.nan]}, index=index), {"A": 1.0})
+    assert run["status"] == "no_overlap"
+
+
 def test_buy_and_hold_reports_turnover_from_the_current_book():
     index = pd.bdate_range("2025-01-01", periods=5)
     returns = pd.DataFrame({"A": [0.0] * 5, "B": [0.0] * 5}, index=index)
@@ -177,6 +211,32 @@ def test_buy_and_hold_reports_turnover_from_the_current_book():
         returns, {"A": 0.8, "B": 0.2}, current_weights={"A": 0.5, "B": 0.5},
     )
     assert run["stats"]["initial_turnover"] == pytest.approx(0.3)
+
+
+def test_backtest_section_keeps_the_current_book_for_a_lowercase_universe():
+    from showme.engine.functions.portfolio.port_opt import _backtest_section
+
+    index = pd.bdate_range("2025-01-01", periods=4)
+    rets = pd.DataFrame({"spy": [0.01, -0.02, 0.01], "qqq": [0.0, 0.01, 0.02]},
+                        index=index[1:])
+    out = {"hrp": {"weights": {"spy": 0.4, "qqq": 0.6}}}
+    section = _backtest_section(
+        rets, out, {"current_weights": {"SPY": 0.5, "QQQ": 0.5}}, 0.0,
+    )
+    labels = [c["id"] for c in section["curves"]]
+    assert labels == ["current", "hrp"]
+    assert section["current_source"] == "current_weights input"
+    assert section["stats"][0]["initial_turnover"] is None
+
+
+def test_backtest_section_falls_back_to_equal_weight_when_no_key_matches():
+    from showme.engine.functions.portfolio.port_opt import _backtest_section
+
+    index = pd.bdate_range("2025-01-01", periods=4)
+    rets = pd.DataFrame({"spy": [0.01, -0.02, 0.01], "qqq": [0.0, 0.01, 0.02]}, index=index[1:])
+    section = _backtest_section(rets, {}, {"current_weights": {"ZZZ": 1.0}}, 0.0)
+    assert section["current_source"].startswith("equal-weight default")
+    assert section["curves"][0]["id"] == "current"
 
 
 # ------------------------------------------------- Ledoit-Wolf shrinkage ---
