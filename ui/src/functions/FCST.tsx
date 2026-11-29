@@ -951,7 +951,11 @@ function DecomposeTab({
         <StatCard
           label="Threshold"
           value={num(payload.anomalies?.threshold, 2)}
-          caption={payload.anomalies?.method ?? ""}
+          caption={
+            ({ residual_mad: "residual MAD", zscore: "z-score", iqr: "IQR" } as Record<string, string>)[
+              payload.anomalies?.method ?? ""
+            ] ?? (payload.anomalies?.method ?? "").replace(/_/g, " ")
+          }
         />
       </div>
       <Caption>{payload.method}</Caption>
