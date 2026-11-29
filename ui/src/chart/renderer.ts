@@ -906,11 +906,11 @@ export function drawChart(input: RenderInput): void {
     ctx.stroke();
     ctx.fillStyle = p.axisText;
     ctx.textAlign = "center";
-    ctx.fillText(
-      fmtTime(bar.t, visibleSpanMs, stepMs, input.timeZone),
-      x,
-      L.timeTop + Math.round(vp.timeAxisHeight / 2),
-    );
+    const tickLabel = fmtTime(bar.t, visibleSpanMs, stepMs, input.timeZone);
+    /* an edge label slides inside the plot instead of being clipped */
+    const half = ctx.measureText(tickLabel).width / 2;
+    const tx = Math.max(half + 2, Math.min(L.plotW - half - 2, x));
+    ctx.fillText(tickLabel, tx, L.timeTop + Math.round(vp.timeAxisHeight / 2));
   }
 
   /* axes borders */

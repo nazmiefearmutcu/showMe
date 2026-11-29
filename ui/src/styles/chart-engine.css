@@ -682,7 +682,9 @@
   z-index: 40;
   display: flex;
   align-items: center;
-  justify-content: center;
+  /* left-aligned: the frame's resize grip owns the bottom-right corner */
+  justify-content: flex-start;
+  padding-left: 2px;
 }
 
 .sm-chart__tz-btn {
