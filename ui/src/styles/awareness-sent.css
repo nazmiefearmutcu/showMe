@@ -1,0 +1,179 @@
+/* Awareness sentiment lane: MSENT regime and positioning, SOSC symbol card, Welcome regime line. */
+
+.aw-card--regime,
+.aw-card--positioning,
+.aw-card--symbol {
+  grid-column: 1 / -1;
+}
+
+.aw-regime__head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-3, 12px);
+}
+
+.aw-regime__score {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-lg, 18px);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.aw-regime__count,
+.aw-regime__method,
+.aw-regime__source,
+.aw-regime__dir,
+.aw-regime__reason,
+.aw-symcard__meta {
+  color: var(--text-mute);
+  font-size: var(--font-size-2xs, 11px);
+}
+
+.aw-regime__method {
+  margin: 4px 0 8px;
+}
+
+.aw-regime__crypto {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3, 12px);
+  margin: 6px 0;
+  padding: 0;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-sm, 12px);
+  font-variant-numeric: tabular-nums;
+}
+
+.aw-regime__table,
+.aw-pos__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--font-size-sm, 12px);
+}
+
+.aw-regime__table th,
+.aw-regime__table td,
+.aw-pos__table th,
+.aw-pos__table td {
+  text-align: left;
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border-row);
+  vertical-align: top;
+}
+
+.aw-regime__num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.aw-regime__row--unused,
+.aw-regime__row--unused th,
+.aw-regime__row--unused td {
+  color: var(--text-mute);
+}
+
+.aw-regime__reason,
+.aw-regime__dir {
+  display: block;
+  font-style: italic;
+}
+
+.aw-regime__notes {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  color: var(--text-mute);
+  font-size: var(--font-size-2xs, 11px);
+}
+
+.aw-pos__scroll {
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.aw-pos__section + .aw-pos__section {
+  margin-top: var(--space-3, 12px);
+}
+
+.aw-pos__section h4,
+.aw-symcard h4 {
+  margin: 0 0 4px;
+  font-size: var(--font-size-sm, 12px);
+  color: var(--text-display);
+}
+
+.aw-symcard-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--space-3, 12px);
+}
+
+.aw-symcard {
+  border: 1px solid var(--border-row);
+  background: var(--surface-2);
+  padding: var(--space-3, 12px);
+  min-width: 0;
+}
+
+.aw-symcard__composite {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-3, 12px);
+  margin-bottom: 6px;
+}
+
+.aw-symcard__score {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-lg, 18px);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.aw-symcard__kv {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 10px;
+  margin: 6px 0 0;
+  font-size: var(--font-size-sm, 12px);
+}
+
+.aw-symcard__kv dt {
+  color: var(--text-mute);
+}
+
+.aw-symcard__kv dd {
+  margin: 0;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.aw-symcard__group {
+  margin-top: 8px;
+}
+
+.aw-symcard__group h5 {
+  margin: 0;
+  font-size: var(--font-size-2xs, 11px);
+  color: var(--text-mute);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.aw-mood__regime {
+  display: grid;
+  gap: 2px;
+  margin-top: var(--space-2, 8px);
+  font-size: var(--font-size-sm, 12px);
+}
+
+.aw-mood__regime p {
+  margin: 0;
+}
+
+.aw-mood__regime-label {
+  color: var(--text-mute);
+}

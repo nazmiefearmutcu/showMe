@@ -39,10 +39,51 @@ export interface MarketGauge {
   /** Crypto Fear & Greed for the footnote; null when Awareness has none. */
   cryptoScore: number | null;
   cryptoRating: string | null;
+  /**
+   * Awareness regime from the same route: an accepted regime, a non-ok reason, or
+   * null/absent when the route has no regime key (optional so older readings still type-check).
+   */
+  regime?: GaugeRegime | null;
+}
+
+/** Crypto sub-score of the regime (BTC or ETH). */
+export interface GaugeRegimeCrypto {
+  score: number | null;
+  label: string | null;
+}
+
+/** Awareness regime as the market-gauge route returns it (`regime` key). */
+export type GaugeRegime =
+  | {
+      ok: true;
+      score: number;
+      label: string | null;
+      components_used: number | null;
+      components_total: number | null;
+      crypto: Partial<Record<"BTC" | "ETH", GaugeRegimeCrypto>>;
+      source: string | null;
+      generated_at: string | null;
+      notes: string[];
+    }
+  | { ok: false; reason: string | null };
+
+/** Wire shape of the route's `regime` key. */
+export interface GaugeRegimeResponse {
+  ok?: boolean;
+  score?: number | null;
+  label?: string | null;
+  components_used?: number | null;
+  components_total?: number | null;
+  crypto?: Partial<Record<"BTC" | "ETH", { score?: number | null; label?: string | null } | null>> | null;
+  source?: string | null;
+  generated_at?: string | null;
+  notes?: unknown;
+  reason?: string | null;
 }
 
 /** Wire shape of `/api/sentiment/market-gauge` (see showme-payload-contract). */
 export interface MarketGaugeResponse {
+  regime?: GaugeRegimeResponse | null;
   ok?: boolean;
   score?: number | null;
   rating?: string | null;
@@ -74,6 +115,50 @@ interface SentimentStoreShape {
   _inflight: AbortController | null;
 
   refresh: () => Promise<void>;
+}
+
+function finiteOrNull(v: unknown): number | null {
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
+function stringOrNull(v: unknown): string | null {
+  return typeof v === "string" && v.trim() ? v : null;
+}
+
+/**
+ * Validates the route's `regime` key. Pure, exported for tests. Absent input
+ * gives null; `ok: false` keeps the backend reason; an ok regime without a
+ * finite 0-100 score is treated as not ok, never as a value.
+ */
+export function parseGaugeRegime(raw: GaugeRegimeResponse | null | undefined): GaugeRegime | null {
+  if (!raw || typeof raw !== "object") return null;
+  if (raw.ok !== true) {
+    return { ok: false, reason: stringOrNull(raw.reason) };
+  }
+  const score = raw.score;
+  if (typeof score !== "number" || !Number.isFinite(score) || score < 0 || score > 100) {
+    return { ok: false, reason: "Regime payload had no valid score" };
+  }
+  const crypto: Partial<Record<"BTC" | "ETH", GaugeRegimeCrypto>> = {};
+  for (const key of ["BTC", "ETH"] as const) {
+    const c = raw.crypto?.[key];
+    if (c && typeof c === "object") {
+      crypto[key] = { score: finiteOrNull(c.score), label: stringOrNull(c.label) };
+    }
+  }
+  return {
+    ok: true,
+    score,
+    label: stringOrNull(raw.label),
+    components_used: finiteOrNull(raw.components_used),
+    components_total: finiteOrNull(raw.components_total),
+    crypto,
+    source: stringOrNull(raw.source),
+    generated_at: stringOrNull(raw.generated_at),
+    notes: Array.isArray(raw.notes)
+      ? raw.notes.filter((n): n is string => typeof n === "string" && n.trim() !== "")
+      : [],
+  };
 }
 
 /** Validates a route answer. Pure, exported for tests. */
@@ -122,6 +207,7 @@ export function parseMarketGauge(
         typeof raw.crypto_rating === "string" && raw.crypto_rating
           ? raw.crypto_rating
           : null,
+      regime: parseGaugeRegime(raw.regime),
     },
   };
 }

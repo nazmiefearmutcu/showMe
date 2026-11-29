@@ -156,3 +156,66 @@ describe("sentiment-store.refresh", () => {
     expect(useSentimentStore.getState().gauge?.score).toBe(80);
   });
 });
+
+describe("parseMarketGauge regime (Awareness regime key)", () => {
+  const REGIME_OK = {
+    ok: true,
+    score: 20.5,
+    label: "fear",
+    components_used: 9,
+    components_total: 9,
+    crypto: {
+      BTC: { score: 37.5, label: "fear" },
+      ETH: { score: 41, label: "neutral" },
+    },
+    source: "Awareness regime",
+    generated_at: "2026-11-29T01:59:59Z",
+    notes: ["one note"],
+  };
+
+  it("keeps an ok regime from the response", () => {
+    const parsed = parseMarketGauge({ ...OK_BODY, regime: REGIME_OK });
+    if (!("gauge" in parsed)) throw new Error("expected a gauge");
+    expect(parsed.gauge.regime).toEqual({
+      ok: true,
+      score: 20.5,
+      label: "fear",
+      components_used: 9,
+      components_total: 9,
+      crypto: {
+        BTC: { score: 37.5, label: "fear" },
+        ETH: { score: 41, label: "neutral" },
+      },
+      source: "Awareness regime",
+      generated_at: "2026-11-29T01:59:59Z",
+      notes: ["one note"],
+    });
+  });
+
+  it("keeps the backend reason for a regime that is not ok", () => {
+    const parsed = parseMarketGauge({
+      ...OK_BODY,
+      regime: { ok: false, reason: "regime: sentiment.market dataset stale" },
+    });
+    if (!("gauge" in parsed)) throw new Error("expected a gauge");
+    expect(parsed.gauge.regime).toEqual({
+      ok: false,
+      reason: "regime: sentiment.market dataset stale",
+    });
+  });
+
+  it("is null when the route has no regime key", () => {
+    const parsed = parseMarketGauge(OK_BODY);
+    if (!("gauge" in parsed)) throw new Error("expected a gauge");
+    expect(parsed.gauge.regime).toBeNull();
+  });
+
+  it("treats an ok regime without a valid score as not ok, never as a value", () => {
+    const parsed = parseMarketGauge({ ...OK_BODY, regime: { ok: true, score: 140 } });
+    if (!("gauge" in parsed)) throw new Error("expected a gauge");
+    expect(parsed.gauge.regime).toEqual({
+      ok: false,
+      reason: "Regime payload had no valid score",
+    });
+  });
+});

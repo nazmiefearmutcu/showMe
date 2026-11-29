@@ -35,6 +35,9 @@ import {
 } from "./awareness/FearGreedGauge";
 import { TermStructureChart, nearTermAboveSpot } from "./awareness/TermStructureChart";
 import { SentimentBars } from "./awareness/SentimentBars";
+import { RegimeSection, type MsentRegime } from "./awareness/RegimeComponents";
+import { PositioningSection, type MsentPositioning } from "./awareness/PositioningSections";
+import type { DatasetFreshness } from "./awareness/types";
 
 interface HistoryPoint {
   ts: string;
@@ -96,6 +99,9 @@ interface MsentData {
   social?: { stocks?: SocialRow[]; crypto?: SocialRow[] };
   sources?: unknown;
   meta?: AwarenessMeta;
+  regime?: MsentRegime | null;
+  positioning?: MsentPositioning | null;
+  dataset_freshness?: DatasetFreshness[] | null;
 }
 
 interface NewsSeriesBucket {
@@ -230,6 +236,10 @@ export function MSENTPane({ code }: FunctionPaneProps) {
   ) : (
     <PaneState state={state} error={error} empty={false} onRetry={refetch} loadingRows={8}>
       <div className="aw-msent">
+        <RegimeSection
+          regime={payload?.regime}
+          fallbackNote={sectionNote(providers, "Awareness has no market regime.")}
+        />
         <FearGreedCard cnn={payload?.cnn ?? null} providers={providers} />
         <ComponentsCard cnn={payload?.cnn ?? null} providers={providers} />
         <CryptoCard crypto={payload?.crypto ?? null} providers={providers} />
@@ -243,6 +253,10 @@ export function MSENTPane({ code }: FunctionPaneProps) {
           providers={providers}
           selected={ticker}
           onPick={setPicked}
+        />
+        <PositioningSection
+          positioning={payload?.positioning}
+          fallbackNote={sectionNote(providers, "Awareness has no positioning block.")}
         />
         <NewsCard
           ticker={ticker}
@@ -278,6 +292,7 @@ export function MSENTPane({ code }: FunctionPaneProps) {
               providers={providers}
               feedHealth={payload.meta.feed_health}
               generatedAt={payload.meta.generated_at}
+              datasets={payload.dataset_freshness}
             />
           ) : null}
           {body}

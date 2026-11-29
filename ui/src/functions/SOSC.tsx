@@ -38,6 +38,8 @@ import { ProviderHealthStrip } from "./awareness/ProviderHealthStrip";
 import type { AwarenessMeta } from "./awareness/types";
 import { SentimentBars } from "./awareness/SentimentBars";
 import { formatUtcStamp } from "./awareness/FearGreedGauge";
+import { SymbolCard, type SymbolCardPayload } from "./awareness/SymbolCard";
+import type { DatasetFreshness } from "./awareness/types";
 
 interface SOSCRow {
   platform?: string;
@@ -106,6 +108,8 @@ interface SOSCData {
   methodology?: string;
   next_actions?: string[];
   meta?: AwarenessMeta;
+  symbol_card?: SymbolCardPayload | null;
+  dataset_freshness?: DatasetFreshness[] | null;
 }
 
 const WINDOW_OPTIONS = [
@@ -252,8 +256,10 @@ export function SOSCPane({ code, symbol }: FunctionPaneProps) {
             providers={payload.meta.providers}
             feedHealth={payload.meta.feed_health}
             generatedAt={payload.meta.generated_at}
+            datasets={payload.dataset_freshness}
           />
         ) : null}
+        <SymbolCard card={payload?.symbol_card} />
         <section style={kpiGridStyle} aria-label="SOSC sentiment summary">
           <StatCard
             label="Weighted mean"
