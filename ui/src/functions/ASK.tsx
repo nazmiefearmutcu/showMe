@@ -16,6 +16,7 @@ import {
   CardBody,
   CardHeader,
   Empty,
+  Markdown,
   Pane,
   PaneBody,
   PaneFooter,
@@ -690,7 +691,7 @@ function ChatBubble({
         </div>
 
         {/* Narrative */}
-        <p style={agentNarrative}>{r.narrative}</p>
+        <Markdown source={r.narrative} data-testid="ask-narrative" />
 
         {/* Highlights with ACTIONABLE citation chips (A4). Each [n] resolves
             to the matching evidence ref's function code (by index, then the
@@ -1227,14 +1228,6 @@ const planChipRow: CSSProperties = {
   alignItems: "center",
 };
 
-const agentNarrative: CSSProperties = {
-  margin: 0,
-  fontSize: "var(--font-size-lg)",
-  lineHeight: 1.55,
-  color: "var(--text-primary)",
-  whiteSpace: "pre-wrap",
-  overflowWrap: "anywhere",
-};
 
 const highlightRow: CSSProperties = {
   display: "flex",

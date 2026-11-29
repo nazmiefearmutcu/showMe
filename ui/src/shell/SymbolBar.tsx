@@ -11,6 +11,7 @@ import {
   type SymbolMatch,
 } from "@/lib/symbol-resolver";
 import { symbolSuggestions } from "@/lib/symbol-suggest";
+import { parseAssetTypeScope } from "@/lib/asset-type-search";
 import { navigate } from "@/lib/router";
 import { pushCommandHistory } from "@/lib/command-history";
 import { Pill } from "@/design-system";
@@ -43,7 +44,11 @@ export function SymbolBar({ code, symbol }: SymbolBarProps) {
   const searchSeq = useRef(0);
   const listId = `symbol-bar-options-${code}`;
 
-  const query = draft.trim();
+  /* "/crypto btc" scopes the type-ahead to one asset type; the prefix is not
+     a symbol, so the scope's term alone drives the search. */
+  const scope = useMemo(() => parseAssetTypeScope(draft), [draft]);
+  const scopeClass = scope?.assetClass;
+  const query = scope ? scope.term : draft.trim();
   const isIdle = !query || query.toUpperCase() === normalizeSymbolInput(symbol);
 
   /* Options follow the draft. Listed companies and coins found by the
@@ -51,6 +56,8 @@ export function SymbolBar({ code, symbol }: SymbolBarProps) {
      (recents, the static catalog) fill the rest. An idle box — empty, or
      still showing the pane's symbol — offers recents and the default list. */
   const options = useMemo<SymbolMatch[]>(() => {
+    // A scoped draft offers only that asset type's directory matches.
+    if (scopeClass) return remote.slice(0, MAX_OPTIONS);
     const local = symbolSuggestions(draft, symbol, recent).map((s) => ({ symbol: s }));
     if (isIdle) return local.slice(0, MAX_OPTIONS);
     const seen = new Set<string>();
@@ -61,7 +68,7 @@ export function SymbolBar({ code, symbol }: SymbolBarProps) {
       out.push(item);
     }
     return out.slice(0, MAX_OPTIONS);
-  }, [draft, symbol, recent, remote, isIdle]);
+  }, [draft, symbol, recent, remote, isIdle, scopeClass]);
 
   useEffect(() => {
     const normalized = normalizeSymbolInput(symbol);
@@ -85,12 +92,12 @@ export function SymbolBar({ code, symbol }: SymbolBarProps) {
       return;
     }
     const timer = window.setTimeout(() => {
-      void searchSymbols(query, 8).then((rows) => {
+      void searchSymbols(query, 8, undefined, scopeClass).then((rows) => {
         if (seq === searchSeq.current) setRemote(rows);
       });
     }, SEARCH_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [query, isIdle]);
+  }, [query, isIdle, scopeClass]);
 
   useEffect(() => {
     setActive(-1);
@@ -113,6 +120,12 @@ export function SymbolBar({ code, symbol }: SymbolBarProps) {
    * (and "open anyway" — the directory covers US listings only).
    */
   const submit = async (typed: string) => {
+    /* A scoped draft ("/crypto btc") is not a symbol: open the best match
+       of that asset type, or do nothing until the type-ahead has one. */
+    if (parseAssetTypeScope(typed)) {
+      if (remote[0]) go(remote[0].symbol);
+      return;
+    }
     const resolved = await resolveSymbolDetailed(typed);
     if (!resolved.symbol) return;
     if (resolved.known === false) {

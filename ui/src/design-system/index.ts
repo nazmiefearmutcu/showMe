@@ -46,4 +46,5 @@ export { buildGridCsv, downloadGridCsv, csvEscape, gridCsvFilename } from "./gri
 export type { GridCsvColumn } from "./grid-csv";
 export { copyTextToClipboard, buildTsvRow, scalarToText } from "./clipboard";
 export { compareGridValues } from "./DataGrid";
+export { Markdown } from "./Markdown";
 export type { DataGridProps, DataGridSortDir, DataGridCopyEvent } from "./DataGrid";

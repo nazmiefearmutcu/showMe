@@ -106,11 +106,14 @@ export async function searchSymbols(
   query: string,
   limit = 8,
   signal?: AbortSignal,
+  assetClass?: string,
 ): Promise<SymbolMatch[]> {
   const q = String(query ?? "").trim();
   if (!q) return [];
   try {
-    const qs = new URLSearchParams({ q, limit: String(limit) });
+    const params: Record<string, string> = { q, limit: String(limit) };
+    if (assetClass) params.asset_class = assetClass;
+    const qs = new URLSearchParams(params);
     const payload = await sidecarFetch<{ results?: unknown }>(
       `/api/symbol/search?${qs.toString()}`,
       signal ? { signal } : undefined,
