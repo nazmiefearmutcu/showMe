@@ -29,6 +29,7 @@ import {
   downloadCsv,
   type TsPoint,
 } from "@/viz";
+import "./poly-detail.css";
 
 /** Row type the TradeTape component accepts (kept in sync by inference). */
 type TapeTrade = Parameters<typeof TradeTape>[0]["trades"][number];
@@ -400,7 +401,7 @@ function OverviewBody({ state }: { state: SectionState }) {
 
   return (
     <div>
-      <div style={statGridStyle}>
+      <div style={statGridStyle} className="poly-detail-stats">
         <StatCard label="Volume" value={fmtUsd(numberOf("volume"))} />
         <StatCard label="Liquidity" value={fmtUsd(numberOf("liquidity"))} />
         <StatCard label="Open interest" value={fmtUsd(numberOf("open_interest"))} />
@@ -421,7 +422,11 @@ function OverviewBody({ state }: { state: SectionState }) {
         />
         <StatCard
           label="Ends"
-          value={typeof endDate === "string" ? endDate.slice(0, 10) : "—"}
+          value={
+            typeof endDate === "string" && !Number.isNaN(Date.parse(endDate))
+              ? new Date(endDate).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })
+              : "—"
+          }
         />
       </div>
       {payload.rows && payload.rows.length ? (
@@ -981,7 +986,7 @@ const closeStyle: CSSProperties = {
 };
 const statGridStyle: CSSProperties = {
   display: "grid",
-  gridTemplateColumns: "repeat(auto-fill, minmax(120px, 1fr))",
+  gridTemplateColumns: "repeat(auto-fill, minmax(132px, 1fr))",
   gap: 8,
   margin: "10px 0",
 };

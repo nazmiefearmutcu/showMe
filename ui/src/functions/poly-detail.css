@@ -1,0 +1,6 @@
+/* The market detail sits in a side column: its KPI cards use a smaller
+   value size so amounts like $48.23M are shown whole, never "$48.…". */
+.poly-detail-stats .stat-card__value {
+  font-size: 20px;
+  line-height: 1.2;
+}
