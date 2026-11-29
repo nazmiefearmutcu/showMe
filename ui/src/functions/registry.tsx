@@ -212,6 +212,15 @@ const NGASPane = lazy(() => import("./NGAS").then((m) => ({ default: m.NGASPane 
 const CPFPane = lazy(() => import("./CPF").then((m) => ({ default: m.CPFPane })));
 const CHGSPane = lazy(() => import("./CHGS").then((m) => ({ default: m.CHGSPane })));
 
+// Fincept parity
+const PNAVPane = lazy(() => import("./PNAV").then((m) => ({ default: m.PNAVPane })));
+
+// Fincept parity
+const SWPMPane = lazy(() => import("./SWPM").then((m) => ({ default: m.SWPMPane })));
+
+// Fincept parity
+const CDSWPane = lazy(() => import("./CDSW").then((m) => ({ default: m.CDSWPane })));
+
 const PANES: Record<string, PaneComponent> = {
   AGENT: AGENTPane,
   ANR: ANRPane,
@@ -384,6 +393,9 @@ const PANES: Record<string, PaneComponent> = {
   DINE: DINEPane,
   FLY: FLYPane,
   LANG: LANGPane,
+  PNAV: PNAVPane,
+  SWPM: SWPMPane,
+  CDSW: CDSWPane,
 };
 
 const NATIVE_FUNCTION_ENTRIES: FunctionEntry[] = [

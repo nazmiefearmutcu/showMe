@@ -190,6 +190,20 @@
         "ui/src/functions/CACT.tsx"
       ]
     },
+    "CDSW": {
+      "keys": [
+        "coupon_bps",
+        "maturity_years",
+        "notional",
+        "recovery_pct",
+        "spread_bps"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/CDSW.tsx"
+      ]
+    },
     "CHGS": {
       "keys": [
         "days",
@@ -622,6 +636,7 @@
     },
     "GC3D": {
       "keys": [
+        "dataset",
         "days"
       ],
       "conditional": [],
@@ -976,7 +991,8 @@
     },
     "OMON": {
       "keys": [
-        "expiry"
+        "expiry",
+        "oi_strike"
       ],
       "conditional": [],
       "dynamic": false,
@@ -1000,6 +1016,7 @@
         "rate",
         "spot",
         "strategy",
+        "target_days",
         "underlying"
       ],
       "conditional": [],
@@ -1020,10 +1037,21 @@
     },
     "OVME": {
       "keys": [
+        "ask",
         "asset_class",
+        "bid",
         "div_yield",
+        "forward",
+        "kind",
+        "market_price",
+        "mode",
+        "model",
+        "notional",
+        "r_domestic",
+        "r_foreign",
         "rate",
         "spot",
+        "steps",
         "strike",
         "type",
         "vol",
@@ -1066,6 +1094,16 @@
       "dynamic": false,
       "files": [
         "ui/src/functions/PIB.tsx"
+      ]
+    },
+    "PNAV": {
+      "keys": [
+        "benchmark"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/PNAV.tsx"
       ]
     },
     "POLY": {
@@ -1266,6 +1304,22 @@
       "dynamic": false,
       "files": [
         "ui/src/functions/PortfolioAnalytics.tsx"
+      ]
+    },
+    "SWPM": {
+      "keys": [
+        "direction",
+        "fixed_frequency",
+        "fixed_rate_pct",
+        "float_frequency",
+        "notional",
+        "tenor_years",
+        "use_sofr"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/SWPM.tsx"
       ]
     },
     "TAUC": {
@@ -1517,9 +1571,13 @@
         "benchmark",
         "benchmark_rate",
         "coupon",
+        "day_count",
         "freq",
+        "maturity_date",
         "maturity_years",
-        "price"
+        "price",
+        "settlement",
+        "ytm"
       ],
       "conditional": [],
       "dynamic": false,
@@ -1550,7 +1608,7 @@
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/CRVF.tsx:93",
+      "where": "ui/src/functions/CRVF.tsx:112",
       "why": "params expression not resolvable (Identifier)"
     },
     {

@@ -140,6 +140,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": ""
   },
   {
+    "code": "CDSW",
+    "name": "CDS Pricer",
+    "category": "derivative",
+    "description": "Single-name CDS from the protection buyer's side: flat hazard calibrated to a user-supplied spread and recovery (both required, never filled), upfront value and points, risky PV01, premium and protection leg PVs, model par spread, hazard rate, survival to maturity and survival curve chart. Uses the same Treasury discount curve as SWPM."
+  },
+  {
     "code": "CHGS",
     "name": "Chart Studies",
     "category": "chart",
@@ -638,6 +644,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": ""
   },
   {
+    "code": "PNAV",
+    "name": "Portfolio NAV & Returns",
+    "category": "portfolio",
+    "description": "Daily NAV and cash-flow-adjusted TWR from the local tax-lot ledger, with benchmark comparison, drawdowns, rolling risk, return distribution with VaR/CVaR, relative metrics, labelled Monte Carlo and holdings correlation."
+  },
+  {
     "code": "POLY",
     "name": "Polymarket",
     "category": "misc",
@@ -750,6 +762,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "name": "Portfolio Stress Test",
     "category": "portfolio",
     "description": "Apply historical and custom shock scenarios to portfolio."
+  },
+  {
+    "code": "SWPM",
+    "name": "Swap Manager",
+    "category": "derivative",
+    "description": "Plain-vanilla fixed-vs-floating IRS on the FRED Treasury par-yield curve: swap value to payer or receiver, par swap rate, fixed and floating leg PVs, DV01 by leg (+1bp re-bootstrap), fixed and floating cash-flow schedules, optional SOFR first fixing, curve table and leg-PV chart. Fixed rate is required for swap value and fixed leg (input_required otherwise)."
   },
   {
     "code": "TAUC",
