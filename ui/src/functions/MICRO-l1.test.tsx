@@ -6,7 +6,7 @@
  * clamped to its 0-20 bps scale.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import {
   MicroDepthFooter,
   MicroL1Card,
@@ -67,6 +67,24 @@ describe("MicroL1Card", () => {
       screen.getByText(/Source: yfinance · as of 2026-11-29T10:00:00\+00:00/),
     ).toBeTruthy();
     expect(screen.queryByRole("table")).toBeNull();
+  });
+
+  it("never presents the retrieval time as the quote time", () => {
+    render(
+      <MicroL1Card
+        symbol="AAPL"
+        bestBid={189.95}
+        bestAsk={190.05}
+        mid={190}
+        spread={0.1}
+        spreadBps={5.26}
+        asOf={null}
+        retrievedAt="2026-11-29T10:00:00+00:00"
+        source="stooq"
+      />,
+    );
+    expect(screen.getByText(/as of — \(provider gave no quote time\)/)).toBeTruthy();
+    expect(screen.getByText(/retrieved 2026-11-29T10:00:00\+00:00/)).toBeTruthy();
   });
 
   it("renders a dash for a missing value instead of zero", () => {
@@ -171,5 +189,14 @@ describe("MICRO equity L1 wiring", () => {
     expect(screen.getByTestId("micro-l1-card")).toBeTruthy();
     expect(screen.getByText("L1 quote")).toBeTruthy();
     expect(screen.queryByText("Empty book")).toBeNull();
+  });
+
+  it("never shows the Binance imbalance panel for an equity quote, even on the Imbalance view", () => {
+    render(<MICROPane code="MICRO" symbol="AAPL" />);
+    const group = screen.getByRole("radiogroup", { name: "MICRO view" });
+    fireEvent.click(within(group).getByRole("radio", { name: "Imbalance" }));
+    expect(screen.getByTestId("micro-l1-card")).toBeTruthy();
+    expect(screen.queryByTestId("micro-imbalance")).toBeNull();
+    expect(screen.queryByText(/Binance spot L2/)).toBeNull();
   });
 });

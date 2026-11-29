@@ -63,8 +63,34 @@ def test_equity_top_of_book_is_l1_with_null_sizes(monkeypatch) -> None:
     assert data["imbalance"] is None
     assert data["microprice"] is None
     assert data["rows"] == []
-    assert data["as_of"] == "2026-11-29T10:00:00+00:00"
+    # The quote has no provider time here, so as_of stays None; the retrieval
+    # clock is reported separately and is never presented as the quote time.
+    assert data["as_of"] is None
+    assert data["retrieved_at"] == "2026-11-29T10:00:00+00:00"
     assert data["quote_source"] == "yfinance"
+
+
+def test_as_of_is_the_provider_quote_time_not_the_retrieval_clock(monkeypatch) -> None:
+    data = _run(
+        monkeypatch,
+        _snap(as_of="2026-11-28T20:00:00+00:00", fetched_at="2026-11-29T10:00:00+00:00"),
+    ).data
+    assert data["as_of"] == "2026-11-28T20:00:00+00:00"
+    assert data["retrieved_at"] == "2026-11-29T10:00:00+00:00"
+
+
+def test_slow_quote_provider_falls_back_to_explicit_unavailable(monkeypatch) -> None:
+    async def _slow(symbol: str) -> Any:
+        await asyncio.sleep(1.0)
+        return _snap()
+
+    monkeypatch.setattr(quotes, "fetch_quote_snapshot", _slow)
+    monkeypatch.setattr(micro_mod, "_L1_QUOTE_TIMEOUT_S", 0.05)
+    handler = micro_mod.MICROFunction(deps=None)
+    instrument = Instrument(symbol="AAPL", asset_class=AssetClass.EQUITY)
+    data = asyncio.run(handler.execute(instrument=instrument)).data
+    assert data["data_mode"] == "explicit_unavailable"
+    assert data["bids"] == [] and data["asks"] == []
 
 
 def test_equity_l1_states_that_level_two_needs_a_broker_feed(monkeypatch) -> None:

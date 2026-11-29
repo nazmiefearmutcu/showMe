@@ -67,7 +67,10 @@ export interface MicroL1CardProps {
   mid: number | null;
   spread: number | null;
   spreadBps: number | null;
+  /** Provider observation time of the quote; null when the provider gave none. */
   asOf: string | null;
+  /** When showMe fetched the quote (retrieval clock, not the quote time). */
+  retrievedAt?: string | null;
   source: string | null;
   methodology?: string;
 }
@@ -80,6 +83,7 @@ export function MicroL1Card({
   spread,
   spreadBps,
   asOf,
+  retrievedAt,
   source,
   methodology,
 }: MicroL1CardProps) {
@@ -115,7 +119,8 @@ export function MicroL1Card({
         />
       </div>
       <p style={metaStyle}>
-        Source: {source ?? "quote provider"} · as of {asOf ?? "—"}
+        Source: {source ?? "quote provider"} · as of {asOf ?? "— (provider gave no quote time)"}
+        {retrievedAt ? ` · retrieved ${retrievedAt}` : ""}
       </p>
       {methodology ? <p style={metaStyle}>{methodology}</p> : null}
     </section>

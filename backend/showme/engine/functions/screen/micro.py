@@ -412,6 +412,10 @@ class MICROFunction(BaseFunction):
         )
 
 
+# Upper bound for the equity quote lookup so a slow provider cannot hang MICRO.
+_L1_QUOTE_TIMEOUT_S = 8.0
+
+
 def _finite_positive(value: Any) -> float | None:
     try:
         number = float(value)
@@ -433,8 +437,10 @@ async def _equity_l1_result(code: str, instrument: Instrument, sym: str) -> Func
     from showme import quotes
 
     try:
-        snap = await quotes.fetch_quote_snapshot(sym)
-    except Exception:  # noqa: BLE001 - any provider failure means no L1
+        snap = await asyncio.wait_for(
+            quotes.fetch_quote_snapshot(sym), timeout=_L1_QUOTE_TIMEOUT_S
+        )
+    except Exception:  # noqa: BLE001 - provider failure or timeout means no L1
         return None
     if not isinstance(snap, dict):
         return None
@@ -448,7 +454,11 @@ async def _equity_l1_result(code: str, instrument: Instrument, sym: str) -> Func
     mid = (bid + ask) / 2
     spread = ask - bid
     spread_bps = (spread / mid) * 10_000 if mid else None
-    as_of = str(snap.get("fetched_at") or datetime.now(timezone.utc).isoformat())
+    # as_of is the provider's observation time of the quote (ASOF-3). It is None
+    # when the provider published none; the retrieval clock is reported apart.
+    observed = snap.get("as_of")
+    as_of = str(observed) if observed else None
+    retrieved_at = str(snap.get("fetched_at") or datetime.now(timezone.utc).isoformat())
     warning = (
         "Level 2 depth needs a broker feed; this is the top-of-book quote only "
         f"(source: {source}). Sizes and depth levels are not available."
@@ -480,6 +490,7 @@ async def _equity_l1_result(code: str, instrument: Instrument, sym: str) -> Func
                 "spread_bps = spread / mid * 10000. No sizes are published by this feed, "
                 "so imbalance and microprice are not computed."
             ),
+            "retrieved_at": retrieved_at,
             "cards": {"symbol": sym, "bid": bid, "ask": ask, "spread_bps": spread_bps,
                       "data_mode": "l1_quote_only", "as_of": as_of, "source": source},
             "provider_notes": [warning],

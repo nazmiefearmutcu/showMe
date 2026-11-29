@@ -102,6 +102,8 @@ interface MicroPayload {
   methodology?: string;
   /** Quote provider behind an L1 (top-of-book only) payload. */
   quote_source?: string | null;
+  /** When showMe retrieved the L1 quote (not the provider's quote time). */
+  retrieved_at?: string | null;
 }
 
 interface LadderLevel {
@@ -376,7 +378,7 @@ export function MICROPane({ code, symbol }: FunctionPaneProps) {
                 <MethodologyBox text={payload.methodology} />
               ) : null}
             </div>
-          ) : isL1 && view !== "imbalance" ? (
+          ) : isL1 ? (
             <MicroL1Card
               symbol={sym}
               bestBid={bestBid}
@@ -385,6 +387,7 @@ export function MICROPane({ code, symbol }: FunctionPaneProps) {
               spread={spread}
               spreadBps={spreadBps}
               asOf={sampleAsOf}
+              retrievedAt={typeof payload.retrieved_at === "string" ? payload.retrieved_at : null}
               source={data?.sources?.join(", ") ?? payload.quote_source ?? null}
               methodology={payload.methodology}
             />
