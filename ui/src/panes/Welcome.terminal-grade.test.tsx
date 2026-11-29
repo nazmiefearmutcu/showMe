@@ -179,12 +179,14 @@ describe("A2. BRIEF live wiring", () => {
         ],
       },
     };
-    const { findByText, getByText } = render(<Welcome />);
+    const { findByText, getByText, queryByText } = render(<Welcome />);
     const link = (await findByText(/Apple saves/i)).closest("a");
     expect(link?.getAttribute("href")).toBe("https://www.ft.com/content/apple");
     expect(link?.getAttribute("rel")).toBe("noopener noreferrer");
     expect(getByText("Financial Times")).toBeInTheDocument();
-    expect(getByText(/Unsafe link stays plain text/i).closest("a")).toBeNull();
+    // A line without a valid http(s) source link is unsourced, so the brief drops it entirely
+    // (it is never rendered, neither as a link nor as plain text).
+    expect(queryByText(/Unsafe link stays plain text/i)).toBeNull();
   });
 });
 
