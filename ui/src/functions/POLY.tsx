@@ -37,6 +37,7 @@ import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import { isMarketSlug, POLYMarketDetail } from "./POLY-detail";
+import { POLYBlotter, type PolyAccountState } from "./POLY-blotter";
 import type { FunctionPaneProps } from "./registry-types";
 
 // ── Real backend payload shape (engine/functions/misc/poly.py + seed) ────
@@ -85,6 +86,8 @@ interface PolyPayload {
   as_of?: string;
   methodology?: string;
   warnings?: string[];
+  /** Signed-account state for the open-orders blotter (credential presence only). */
+  account?: PolyAccountState;
 }
 
 // A market groups its outcome rows (YES / NO / candidates) under one
@@ -589,6 +592,9 @@ export function POLYPane({ code }: FunctionPaneProps) {
               ) : null}
             </div>
           )}
+          <div style={{ marginTop: 12 }}>
+            <POLYBlotter account={payload.account ?? null} loading={state === "loading"} />
+          </div>
         </PaneBody>
         <PaneFooter>
           <StatusSection
