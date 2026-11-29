@@ -100,7 +100,7 @@ export function GEOPane({ code }: FunctionPaneProps) {
     AUTO_OPTIONS,
     "on",
   );
-  const [tab, setTab] = useState<Tab>("events");
+  const [pickedTab, setTab] = useState<Tab | null>(null);
   // Text filters: typed in `draft`, submitted to `applied` on Apply.
   const [draft, setDraft] = useState({ country: "", city: "", keyword: "" });
   const [applied, setApplied] = useState({ country: "", city: "", keyword: "" });
@@ -214,6 +214,11 @@ export function GEOPane({ code }: FunctionPaneProps) {
       note: `window ${filters.window}; category ${filters.category}; ${events.length} rows shown`,
     });
   };
+
+  // Until the user picks a view, open on Places when there are no headline
+  // rows but the event export has pins (e.g. GDELT DOC rate limited).
+  const tab: Tab =
+    pickedTab ?? (events.length === 0 && locations.length > 0 ? "places" : "events");
 
   const selectMarker = (id: string) => {
     setSelectedKey(id);

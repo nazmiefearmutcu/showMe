@@ -297,6 +297,17 @@ describe("GEOPane places table", () => {
   });
 });
 
+describe("GEOPane default view", () => {
+  it("opens on Places when no headline rows arrived but the event export has pins", () => {
+    mock.state = "ok";
+    mock.data = { data: { ...payloadOk, events: [], events_total: 0 } };
+    render(<GEOPane code="GEO" />);
+    expect(screen.getByRole("table", { name: "Event places" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Events 0" }));
+    expect(screen.getByRole("table", { name: "Geopolitical events" })).toBeTruthy();
+  });
+});
+
 describe("GEOPane linked selection", () => {
   it("selects an event from the table and shows its detail with a source link", () => {
     render(<GEOPane code="GEO" />);
