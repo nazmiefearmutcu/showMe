@@ -2016,11 +2016,11 @@
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/awareness/StoryDrawer.tsx:53",
+      "where": "ui/src/functions/awareness/StoryDrawer.tsx:56",
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/awareness/StoryRow.tsx:98",
+      "where": "ui/src/functions/awareness/StoryRow.tsx:105",
       "why": "code not resolvable to a registry entry"
     },
     {
