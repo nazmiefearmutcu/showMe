@@ -30,6 +30,8 @@ export interface AskTraceCall {
   sources?: string[];
   /** Present on tool-loop calls only. */
   params?: Record<string, unknown>;
+  /** Data mode the function reported for this call; null or absent means not reported. */
+  data_mode?: string | null;
 }
 
 export interface AskStreamTrace {
@@ -252,6 +254,7 @@ function evidenceFromCall(call: AskTraceCall): AskEvidence {
     rows: typeof call.rows === "number" ? call.rows : undefined,
     elapsed_ms: typeof call.elapsed_ms === "number" ? call.elapsed_ms : null,
     reason: null,
+    data_mode: typeof call.data_mode === "string" ? call.data_mode : null,
   };
 }
 

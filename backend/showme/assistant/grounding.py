@@ -31,6 +31,27 @@ _NUMBER_RE = re.compile(r"(?<![A-Za-z_])-?\d+(?:[.,]\d+)*")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
 _ROW_KEYS = ("rows", "items", "news", "articles", "records", "data")
 
+# Data-mode labels a function result may carry. Anything else is "not reported"
+# (None): the UI names the gap instead of assuming a mode.
+KNOWN_DATA_MODES: frozenset[str] = frozenset({"live", "cached", "synthetic", "delayed", "stale", "snapshot"})
+
+
+def normalize_data_mode(raw: Any) -> str | None:
+    """A known data-mode label, lower-cased; None when absent or unknown."""
+    if isinstance(raw, str) and raw.strip().lower() in KNOWN_DATA_MODES:
+        return raw.strip().lower()
+    return None
+
+
+def data_mode_of(payload: Any) -> str | None:
+    """The data mode a function payload reports, at top level or under ``data``."""
+    if not isinstance(payload, dict):
+        return None
+    mode = normalize_data_mode(payload.get("data_mode"))
+    if mode is None and isinstance(payload.get("data"), dict):
+        mode = normalize_data_mode(payload["data"].get("data_mode"))
+    return mode
+
 
 @dataclass
 class Evidence:
@@ -46,6 +67,8 @@ class Evidence:
     sources: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     sample: list[dict[str, Any]] = field(default_factory=list)
+    # live | cached | synthetic | delayed | stale | snapshot, or None (not reported).
+    data_mode: str | None = None
 
     def to_payload(self) -> dict[str, Any]:
         return {
@@ -124,16 +147,20 @@ def evidence_from_call(
     as_of: str | None = None,
     sources: Iterable[str] | None = None,
     warnings: Iterable[str] | None = None,
+    data_mode: str | None = None,
 ) -> Evidence:
     """Build one evidence item from a finished call.
 
     ``rows`` is taken from ``payload`` when not given. A call that failed or
-    returned no row shape keeps ``rows=None`` (a gap, not zero).
+    returned no row shape keeps ``rows=None`` (a gap, not zero). The data mode
+    is the one passed in, else the one the payload reports; None when neither does.
     """
     if rows is None and payload is not None:
         rows = count_rows(payload)
     elapsed = round(float(elapsed_ms), 1) if isinstance(elapsed_ms, (int, float)) else None
+    mode = normalize_data_mode(data_mode) or data_mode_of(payload)
     return Evidence(
+        data_mode=mode,
         n=n,
         code=str(code).upper(),
         origin=origin,

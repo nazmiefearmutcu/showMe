@@ -321,13 +321,31 @@ async def _fanout(plan: Plan, deps: Any) -> dict[str, Any]:
     }
 
 
+# Data-mode labels a function result may carry. Anything else is reported as
+# None ("not reported") rather than guessed, so the UI never invents a mode.
+KNOWN_DATA_MODES = frozenset({"live", "cached", "synthetic", "delayed", "stale", "snapshot"})
+
+
+def _data_mode(*sources: Any) -> str | None:
+    """First ``data_mode`` a function result reports, normalised; None when absent or unknown."""
+    for src in sources:
+        if not isinstance(src, dict):
+            continue
+        raw = src.get("data_mode")
+        if isinstance(raw, str) and raw.strip().lower() in KNOWN_DATA_MODES:
+            return raw.strip().lower()
+    return None
+
+
 def _branch_evidence(branch_name: str, branch: dict[str, Any]) -> list[dict[str, Any]]:
     if not isinstance(branch, dict):
         return []
     out: list[dict[str, Any]] = []
     for item in branch.get("evidence") or []:
         if isinstance(item, dict):
-            out.append({"branch": branch_name, **item})
+            # Keep the branch's own data mode when it supplied one.
+            # A label the item carries is normalised too: an unknown one becomes None, never passed through.
+            out.append({"branch": branch_name, **item, "data_mode": _data_mode(item)})
     if out:
         return out
     data = branch.get("data")
@@ -336,6 +354,7 @@ def _branch_evidence(branch_name: str, branch: dict[str, Any]) -> list[dict[str,
     sources: list[str] = []
     status = branch.get("kind") or "ok"
     elapsed_ms = None
+    mode: str | None = _data_mode(branch)
     if isinstance(data, dict):
         payload = data.get("data") if isinstance(data.get("data"), (dict, list)) else data
         sources = list(data.get("sources") or [])
@@ -343,6 +362,7 @@ def _branch_evidence(branch_name: str, branch: dict[str, Any]) -> list[dict[str,
         rows = _extract_rows_for_evidence(payload)
         if isinstance(payload, dict):
             status = str(payload.get("status") or data.get("status") or status)
+        mode = _data_mode(payload, data) or mode
     return [{
         "branch": branch_name,
         "code": str(code).upper(),
@@ -351,6 +371,7 @@ def _branch_evidence(branch_name: str, branch: dict[str, Any]) -> list[dict[str,
         "rows": len(rows),
         "top": [_evidence_row_label(row) for row in rows[:5]],
         "elapsed_ms": elapsed_ms,
+        "data_mode": mode,
     }]
 
 

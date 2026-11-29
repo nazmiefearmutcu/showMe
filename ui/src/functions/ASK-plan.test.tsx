@@ -2,10 +2,32 @@
  * ASK plan card: editable steps (code, params JSON, enable, reorder, remove,
  * add) and the Run button, which is disabled when nothing is enabled.
  */
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ASKPlanCard } from "./ASK-plan";
 import type { PlanStep } from "@/lib/ask-plan";
+
+// The backend gate is mocked: EMSX is the one code it denies; everything else is allowed.
+const gateMock = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/ask", () => ({ fetchAskGate: gateMock }));
+
+function allowAllButEmsx(codes: string[]) {
+  return Promise.resolve(
+    Object.fromEntries(
+      codes.map((code) => [
+        code,
+        code === "EMSX"
+          ? { code, allowed: false, reason: "explicit deny list (order, execution or account change)" }
+          : { code, allowed: true, reason: "read-only category 'equity'" },
+      ]),
+    ),
+  );
+}
+
+beforeEach(() => {
+  gateMock.mockReset();
+  gateMock.mockImplementation(allowAllButEmsx);
+});
 
 function step(id: string, code: string, extra: Partial<PlanStep> = {}): PlanStep {
   return {
@@ -39,6 +61,31 @@ function setup(list: PlanStep[] = steps, running = false) {
 }
 
 afterEach(() => cleanup());
+
+describe("ASKPlanCard backend gate", () => {
+  it("marks a step the backend gate denies as blocked and passes that change up", async () => {
+    const { onChange } = setup([step("a", "QUOT"), step("b", "EMSX")]);
+    await waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
+    const next = onChange.mock.calls[0][0] as PlanStep[];
+    expect(next[0].status).toBe("idle");
+    expect(next[1].status).toBe("blocked");
+    expect(next[1].error).toContain("Blocked by the assistant policy");
+  });
+
+  it("keeps Run disabled and says why when the policy check cannot be reached", async () => {
+    gateMock.mockRejectedValueOnce(new Error("sidecar down"));
+    const { onRun } = setup();
+    expect(await screen.findByText(/could not be reached \(sidecar down\)/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Run steps" })).toBeDisabled();
+    expect(onRun).not.toHaveBeenCalled();
+  });
+
+  it("sends each distinct plan code to the gate once", async () => {
+    setup([step("a", "QUOT"), step("b", "QUOT"), step("c", "DES")]);
+    await waitFor(() => expect(gateMock).toHaveBeenCalled());
+    expect(gateMock.mock.calls[0][0]).toEqual(["QUOT", "DES"]);
+  });
+});
 
 describe("ASKPlanCard", () => {
   it("summarises enabled steps and shows the rationale", () => {
@@ -93,8 +140,9 @@ describe("ASKPlanCard", () => {
     expect(onChange.mock.calls[0][0].at(-1).code).toBe("NEWS");
   });
 
-  it("runs only when pressed and is disabled with no enabled steps", () => {
+  it("runs only when pressed and is disabled with no enabled steps", async () => {
     const { onRun } = setup();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Run steps" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Run steps" }));
     expect(onRun).toHaveBeenCalledTimes(1);
   });

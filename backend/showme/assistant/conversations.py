@@ -163,6 +163,39 @@ class ConversationStore:
 
     # -- turns ------------------------------------------------------------
 
+    def delete_last_turn(self, session_id: str) -> dict[str, Any] | None:
+        """Remove the newest question/answer pair so a regenerated answer replaces it.
+
+        Returns None for an unknown session. A lone trailing row (an answer
+        with no question before it) is removed on its own.
+        """
+        with self._connect() as conn:
+            exists = conn.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,)).fetchone()
+            if exists is None:
+                return None
+            rows = conn.execute(
+                "SELECT id, role FROM messages WHERE session_id = ? ORDER BY id DESC LIMIT 2",
+                (session_id,),
+            ).fetchall()
+            if rows:
+                drop = [rows[0]["id"]]
+                if rows[0]["role"] == "assistant" and len(rows) == 2 and rows[1]["role"] == "user":
+                    drop.append(rows[1]["id"])
+                marks = ",".join("?" for _ in drop)
+                conn.execute(f"DELETE FROM messages WHERE id IN ({marks})", tuple(drop))
+                conn.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", (_now(), session_id))
+        return self.get_session(session_id)
+
+    def clear_turns(self, session_id: str) -> dict[str, Any] | None:
+        """Remove every stored turn, keeping the conversation and its title. None if unknown."""
+        with self._connect() as conn:
+            exists = conn.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,)).fetchone()
+            if exists is None:
+                return None
+            conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
+            conn.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", (_now(), session_id))
+        return self.get_session(session_id)
+
     def append_turn(
         self,
         session_id: str,

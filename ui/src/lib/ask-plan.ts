@@ -37,6 +37,34 @@ export const BLOCKED_PLAN_CODES: ReadonlySet<string> = new Set([
   "PORT_WHATIF",
 ]);
 
+/**
+ * Applies the backend gate's answers to plan steps. A step the gate denies is
+ * marked blocked with its reason. A step the gate did not answer for (for
+ * example a code past the server's per-request cap) is also blocked: an
+ * unchecked step must never run. Returns the same array when nothing changes,
+ * so callers can skip a state update.
+ */
+export function applyGateDecisions(
+  steps: readonly PlanStep[],
+  decisions: Readonly<Record<string, { allowed: boolean; reason: string }>>,
+): PlanStep[] {
+  let changed = false;
+  const next = steps.map((step) => {
+    if (step.status === "blocked") return step;
+    const decision = decisions[step.code.trim().toUpperCase()];
+    if (decision?.allowed) return step;
+    changed = true;
+    return {
+      ...step,
+      status: "blocked" as const,
+      error: decision
+        ? `Blocked by the assistant policy: ${decision.reason}`
+        : "Blocked: the assistant policy check did not answer for this function",
+    };
+  });
+  return changed ? next : (steps as PlanStep[]);
+}
+
 const CODE_PATTERN = /^[A-Z][A-Z0-9_]{1,31}$/;
 
 export function isValidPlanCode(code: string): boolean {

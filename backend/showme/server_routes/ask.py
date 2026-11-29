@@ -22,6 +22,7 @@ from . import AppDeps
 
 LOG = logging.getLogger("showme.server.ask")
 MAX_QUERY_CHARS = 2_000
+MAX_GATE_CODES = 50
 
 
 def _engine_deps(deps: AppDeps, _safe_import: Any) -> Any:
@@ -150,6 +151,52 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         if not deleted:
             raise HTTPException(status_code=404, detail="session not found")
         return {"deleted": True, "id": session_id}
+
+    @router.delete("/api/ask/sessions/{session_id}/turns/last")
+    async def delete_last_turn(session_id: str) -> dict[str, Any]:
+        """Drop the newest stored question/answer pair (Regenerate replaces it instead of appending)."""
+        from showme.assistant.conversations import default_store
+
+        found = await asyncio.to_thread(default_store().delete_last_turn, session_id)
+        if found is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        return found
+
+    @router.get("/api/ask/gate")
+    async def ask_gate(codes: str = Query(default="", max_length=1024)) -> dict[str, Any]:
+        """Backend category gate verdict for plan steps: one decision per requested code.
+
+        Plan execution in the Ask pane asks this before a step may run, so the UI
+        never relies on its own copy of the deny list alone. Unknown codes are denied.
+        """
+        from showme.assistant.ask_policy import decide
+        from showme.server import _load_function_index
+
+        wanted: list[str] = []
+        for raw in codes.split(","):
+            code = raw.strip().upper()
+            if code and code not in wanted:
+                wanted.append(code)
+        wanted = wanted[:MAX_GATE_CODES]
+        if not wanted:
+            return {"decisions": {}, "count": 0}
+        entries = await asyncio.to_thread(_load_function_index)
+        categories = {
+            str(getattr(entry, "code", "") or "").upper(): getattr(entry, "category", None)
+            for entry in (entries or [])
+        }
+        decisions = {code: decide(code, categories.get(code)).to_dict() for code in wanted}
+        return {"decisions": decisions, "count": len(decisions)}
+
+    @router.delete("/api/ask/sessions/{session_id}/turns")
+    async def clear_turns(session_id: str) -> dict[str, Any]:
+        """Remove every stored turn so Clear in the pane matches the saved conversation."""
+        from showme.assistant.conversations import default_store
+
+        found = await asyncio.to_thread(default_store().clear_turns, session_id)
+        if found is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        return found
 
     @router.get("/api/ask/sessions/{session_id}/export", response_model=None)
     async def export_session(session_id: str, format: str = Query(default="md", pattern="^(md|json)$")):

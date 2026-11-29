@@ -36,8 +36,10 @@ import {
 } from "@/design-system";
 import {
   ask,
+  clearAskTurns,
   createAskSession,
   deleteAskSession,
+  deleteLastAskTurn,
   getAskSession,
   listAskSessions,
   renameAskSession,
@@ -198,13 +200,17 @@ function answerMarkdown(turn: ChatTurn): string {
           rows: typeof e.rows === "number" ? e.rows : null,
           elapsed_ms: typeof e.elapsed_ms === "number" ? e.elapsed_ms : null,
           sources: e.sources ?? [],
+          data_mode: e.data_mode ?? null,
         }));
   return messageMarkdown({
     id: 0,
     role: "assistant",
     content: r.narrative,
     trace: { calls },
-    meta: { method: r.plan_method ?? "deterministic", cost_usd: r.cost_usd ?? 0 },
+    meta: {
+      method: r.plan_method ?? "deterministic",
+      cost_usd: typeof r.cost_usd === "number" ? r.cost_usd : null,
+    },
     created_at: "",
   });
 }
@@ -279,7 +285,9 @@ const ANSWER_DISCLOSURE =
 
 /** Honest model label for the header/status pills. */
 function modelLabel(result: AskResponse | null): string {
-  if (result?.was_llm_called && result.model_used) return result.model_used;
+  // Planner provenance: the model only counts when the planner itself was the LLM.
+  const planMethod = result?.plan_method ?? (result?.was_llm_called ? "llm" : "deterministic");
+  if (result && planMethod === "llm" && result.model_used) return result.model_used;
   return DETERMINISTIC_PLAN_LABEL;
 }
 
@@ -440,6 +448,12 @@ export function ASKPane({ code }: FunctionPaneProps) {
   };
 
   const deleteSession = async (id: string) => {
+    // A streamed answer is still writing into the open conversation; deleting
+    // it now would orphan that turn. Stop the question first.
+    if (running && id === activeSessionId) {
+      setNotice("Stop the running question before deleting this conversation.");
+      return;
+    }
     try {
       await deleteAskSession(id);
       if (!mountedRef.current) return;
@@ -532,10 +546,15 @@ export function ASKPane({ code }: FunctionPaneProps) {
     if (running) return;
     if (!q) return;
     let history: AskHistoryTurn[];
+    // Only a saved answer has a stored pair to replace. After a failed ask nothing was
+    // stored for it, so deleting the newest stored pair would remove an unrelated answer.
+    let replaceStored = false;
     if (regenerate) {
       // Regenerate replaces the last answer; the history is the turns before its question.
       const target = findRegenerateTarget(thread);
       if (!target) return;
+      const lastAgent = [...thread].reverse().find((turn) => turn.role === "agent");
+      replaceStored = Boolean(lastAgent?.result);
       history = historyOfTurns(thread.slice(0, target.keepIndex));
       setThread((prev) => prev.slice(0, target.keepIndex + 1));
     } else {
@@ -551,6 +570,16 @@ export function ASKPane({ code }: FunctionPaneProps) {
     }
     setRunning(true);
     try {
+      // Regenerate replaces the stored answer instead of appending a duplicate pair.
+      if (replaceStored && activeSessionId) {
+        try {
+          await deleteLastAskTurn(activeSessionId);
+        } catch (err) {
+          if (mountedRef.current) {
+            setNotice(`Could not remove the stored answer; it may be kept twice: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        }
+      }
       const outcome = await askFetch.run((signal) => runAskOnce(q, signal, history));
       const r = outcome.response;
       if (!askFetch.isMounted()) return;
@@ -632,6 +661,25 @@ export function ASKPane({ code }: FunctionPaneProps) {
     );
     setAttached([]);
     void execute(query, false);
+  };
+
+  // Clear hides the thread and, for a saved conversation, removes its stored
+  // turns too, so reloading the conversation cannot bring the cleared answers back.
+  const clearThread = () => {
+    if (running) return;
+    setThread([]);
+    setPlanByTurn({});
+    if (!activeSessionId) return;
+    const sid = activeSessionId;
+    void clearAskTurns(sid)
+      .then(() => {
+        if (mountedRef.current) void refreshSessions();
+      })
+      .catch((err: unknown) => {
+        if (mountedRef.current) {
+          setNotice(`Clear failed to reach the saved conversation: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      });
   };
 
   const regenerateLast = () => {
@@ -801,7 +849,7 @@ export function ASKPane({ code }: FunctionPaneProps) {
       void newSession();
     } else if (key === "l") {
       e.preventDefault();
-      if (!running) setThread([]);
+      clearThread();
     } else if (key === "r") {
       e.preventDefault();
       regenerateLast();
@@ -1010,7 +1058,7 @@ export function ASKPane({ code }: FunctionPaneProps) {
               <button
                 type="button"
                 style={historyClear}
-                onClick={() => setThread([])}
+                onClick={clearThread}
                 disabled={running}
                 aria-label="Clear session thread"
                 title="Clear session thread"
@@ -1312,7 +1360,10 @@ function ChatBubble({
   }
   const r = turn.result;
   if (!r) return null;
-  const llmPlanned = Boolean(r.was_llm_called && r.model_used);
+  // The badge describes the PLANNER only (plan_method). The answer text is always
+  // compiled deterministically, so an LLM-written narrative must not read as "AI plan".
+  const planMethod = r.plan_method ?? (r.was_llm_called ? "llm" : "deterministic");
+  const llmPlanned = planMethod === "llm" && Boolean(r.model_used);
   // Audit A8 L: resolved once per turn — was recomputed per highlight and
   // three more times in the reasoning trace.
   const evidence = collectEvidence(r);
@@ -1327,6 +1378,7 @@ function ChatBubble({
           rows: typeof e.rows === "number" ? e.rows : null,
           elapsed_ms: typeof e.elapsed_ms === "number" ? e.elapsed_ms : null,
           sources: e.sources ?? [],
+          data_mode: e.data_mode ?? null,
         }));
   return (
     <div style={agentRow}>

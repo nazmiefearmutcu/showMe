@@ -58,10 +58,18 @@ import {
   type McpToolRow,
   type McpTransport,
 } from "@/lib/mcp";
+import {
+  MCP_CATALOG,
+  catalogCommandPreview,
+  catalogEntryById,
+  catalogToDraft,
+} from "@/lib/mcp-catalog";
+import { AllServersTools } from "./MCP-all-tools";
 import type { FunctionPaneProps } from "./registry-types";
 import "./MCP.css";
 
 type Section = "servers" | "tools" | "call" | "export";
+type ToolScope = "server" | "all";
 
 const SECTION_ITEMS: Array<{ id: Section; label: string }> = [
   { id: "servers", label: "Servers" },
@@ -268,13 +276,32 @@ function AddServerForm({
   const [draft, setDraft] = useState<McpServerDraft>(EMPTY_DRAFT);
   const [errors, setErrors] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  const [catalogId, setCatalogId] = useState("");
+  const [reviewed, setReviewed] = useState(false);
+  const catalogEntry = catalogEntryById(catalogId);
 
   const set = <K extends keyof McpServerDraft>(key: K, value: McpServerDraft[K]) =>
     setDraft((prev) => ({ ...prev, [key]: value }));
 
+  // Picking a catalog entry only pre-fills the draft; the command must be confirmed before saving.
+  const pickCatalog = (value: string) => {
+    const entry = catalogEntryById(value);
+    setCatalogId(value);
+    setReviewed(false);
+    setErrors([]);
+    setDraft(entry ? catalogToDraft(entry) : EMPTY_DRAFT);
+  };
+
   const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const problems = validateServerDraft(draft);
+    if (catalogEntry && /<[^>\n]+>/.test(draft.argsText)) {
+      // A catalog placeholder such as <folder you allow> must be replaced, never saved literally.
+      problems.push("Replace each <...> placeholder in the arguments with a real value before adding this server.");
+    }
+    if (catalogEntry && !reviewed) {
+      problems.push("Confirm that you have read the command before adding this server.");
+    }
     setErrors(problems);
     if (problems.length > 0 || busy) return;
     setBusy(true);
@@ -296,6 +323,44 @@ function AddServerForm({
         runs until you press Start. Environment and header values are saved in the showMe
         data folder; only their names are displayed.
       </p>
+      <Field id={`${baseId}-catalog`} label="Start from a known server (optional)">
+        <select
+          id={`${baseId}-catalog`}
+          className="mcp-input"
+          value={catalogId}
+          onChange={(e) => pickCatalog(e.target.value)}
+        >
+          <option value="">Blank form</option>
+          {MCP_CATALOG.map((entry) => (
+            <option key={entry.id} value={entry.id}>
+              {entry.name}: {entry.summary}
+            </option>
+          ))}
+        </select>
+      </Field>
+      {catalogEntry ? (
+        <div className="mcp-note" data-testid="mcp-catalog-review">
+          <p>{catalogEntry.installNote}</p>
+          <p>
+            Command to save: <code>{catalogCommandPreview(catalogEntry)}</code>
+          </p>
+          <p>Source: {catalogEntry.sourceUrl}</p>
+          {catalogEntry.canWrite ? (
+            <p>
+              This server can change files or data. Tools with write-like names start disabled;
+              review the others in the Tools tab before enabling them.
+            </p>
+          ) : null}
+          <label className="mcp-check">
+            <input
+              type="checkbox"
+              checked={reviewed}
+              onChange={(e) => setReviewed(e.target.checked)}
+            />
+            I have read this command and trust its source
+          </label>
+        </div>
+      ) : null}
       <div className="mcp-grid-2">
         <Field id={`${baseId}-name`} label="Name">
           <input
@@ -1059,6 +1124,7 @@ export function MCPPane(_props: FunctionPaneProps) {
   });
   const [toolQuery, setToolQuery] = useState("");
   const [toolError, setToolError] = useState<string | null>(null);
+  const [toolScope, setToolScope] = useState<ToolScope>("server");
 
   const loadServers = useCallback(async () => {
     try {
@@ -1318,6 +1384,23 @@ export function MCPPane(_props: FunctionPaneProps) {
           ) : null}
 
           {section === "tools" ? (
+            <div className="mcp-tab-host">
+              <Tabs
+                variant="segmented"
+                ariaLabel="Tool scope"
+                active={toolScope}
+                onChange={(id) => setToolScope(id as ToolScope)}
+                items={[
+                  { id: "server", label: "This server" },
+                  { id: "all", label: "All running servers" },
+                ]}
+              />
+            </div>
+          ) : null}
+
+          {section === "tools" && toolScope === "all" ? (
+            <AllServersTools servers={(servers ?? []).filter((s) => s.runtime.status === "running")} />
+          ) : section === "tools" ? (
             active && sameServerTools.data ? (
               <>
                 {toolsNotice ? <p className="mcp-note">{toolsNotice}</p> : null}

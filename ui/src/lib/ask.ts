@@ -63,6 +63,8 @@ export interface AskEvidence {
   top?: string[];
   elapsed_ms?: number | null;
   reason?: string | null;
+  /** live | cached | synthetic | delayed | stale | snapshot, or null when the call did not report one. */
+  data_mode?: string | null;
 }
 
 export interface AskResponse {
@@ -184,6 +186,37 @@ export async function renameAskSession(id: string, title: string): Promise<AskSe
     method: "PATCH",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ title }),
+  });
+}
+
+/** The backend category gate's verdict for one function code (ask_policy.decide). */
+export interface AskGateDecision {
+  code: string;
+  allowed: boolean;
+  reason: string;
+}
+
+/** Asks the backend gate about plan steps. Unknown codes come back denied. */
+export async function fetchAskGate(codes: string[]): Promise<Record<string, AskGateDecision>> {
+  const query = codes.map((code) => encodeURIComponent(code)).join(",");
+  const body = await sidecarFetch<{ decisions: Record<string, AskGateDecision> }>(
+    `/api/ask/gate?codes=${query}`,
+  );
+  return body.decisions ?? {};
+}
+
+/** Drop the newest stored question/answer pair so a regenerated answer replaces it. */
+export async function deleteLastAskTurn(id: string): Promise<AskSessionDetail> {
+  return sidecarFetch<AskSessionDetail>(
+    `/api/ask/sessions/${encodeURIComponent(id)}/turns/last`,
+    { method: "DELETE" },
+  );
+}
+
+/** Remove every stored turn of a conversation (the conversation and its title stay). */
+export async function clearAskTurns(id: string): Promise<AskSessionDetail> {
+  return sidecarFetch<AskSessionDetail>(`/api/ask/sessions/${encodeURIComponent(id)}/turns`, {
+    method: "DELETE",
   });
 }
 
