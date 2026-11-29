@@ -1,0 +1,332 @@
+/**
+ * TRDF pane — honesty, state and export tests.
+ *
+ * Pins: provider and empty states name the reason and never show numbers;
+ * a missing flow is a dash, not zero; year, reporter and commodity controls
+ * drive the request params; CSV export carries raw USD values with a
+ * provenance line; the chord model keeps partner-to-partner flows null.
+ *
+ * `useFunction` is mocked so each test drives one payload shape.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  TRDFPane,
+  buildChordModel,
+  ratioPct,
+  usdMillions,
+  type TrdfPartner,
+  type TrdfPayload,
+} from "./TRDF";
+import * as exportModule from "@/viz/export";
+
+interface MockState {
+  state: "idle" | "loading" | "ok" | "error" | "refreshing";
+  data?: { data?: TrdfPayload; warnings?: string[]; sources?: string[] };
+  error?: Error | null;
+  params?: Record<string, unknown>;
+}
+
+const mock: MockState = { state: "idle", data: undefined, error: null, params: undefined };
+const refetchSpy = vi.fn();
+
+vi.mock("@/lib/useFunction", () => ({
+  useFunction: (args: { params?: Record<string, unknown> }) => {
+    mock.params = args.params;
+    return { state: mock.state, data: mock.data, error: mock.error, refetch: refetchSpy };
+  },
+}));
+
+vi.mock("@/viz/export", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/viz/export")>();
+  return {
+    ...actual,
+    downloadCsv: vi.fn(() => true),
+    downloadCanvasPng: vi.fn(() => true),
+  };
+});
+
+const PARTNERS: TrdfPartner[] = [
+  {
+    partner_code: 156,
+    partner: "China",
+    iso3: "CHN",
+    exports_usd: 30_000_000,
+    imports_usd: 60_000_000,
+    total_usd: 90_000_000,
+    balance_usd: -30_000_000,
+    share: 0.3,
+    yoy: 0.2,
+    prior_total_usd: 75_000_000,
+  },
+  {
+    partner_code: 4,
+    partner: "Afghanistan",
+    iso3: "AFG",
+    exports_usd: 10_000_000,
+    imports_usd: 5_000_000,
+    total_usd: 15_000_000,
+    balance_usd: 5_000_000,
+    share: 0.05,
+    yoy: null,
+    prior_total_usd: null,
+  },
+  {
+    partner_code: 276,
+    partner: "Germany",
+    iso3: "DEU",
+    exports_usd: 20_000_000,
+    imports_usd: null,
+    total_usd: null,
+    balance_usd: null,
+    share: null,
+    yoy: null,
+    prior_total_usd: 40_000_000,
+  },
+];
+
+function okPayload(overrides: Partial<TrdfPayload> = {}): TrdfPayload {
+  return {
+    status: "ok",
+    reason: null,
+    source: "UN Comtrade public preview (keyless)",
+    as_of: "2023",
+    reporter: { code: 842, iso3: "USA", name: "USA" },
+    year: 2023,
+    prior_year: 2022,
+    flow: "both",
+    commodity: "TOTAL",
+    commodity_name: null,
+    top_n: 15,
+    partner_count: 3,
+    partners: PARTNERS,
+    totals: {
+      exports_usd: 100_000_000,
+      imports_usd: 200_000_000,
+      total_usd: 300_000_000,
+      balance_usd: -100_000_000,
+      prior_total_usd: 270_000_000,
+    },
+    commodities: [
+      {
+        code: "84",
+        name: "Machinery",
+        exports_usd: 5_000_000,
+        imports_usd: 9_000_000,
+        total_usd: 14_000_000,
+      },
+      {
+        code: "01",
+        name: "Live animals",
+        exports_usd: 1_000_000,
+        imports_usd: null,
+        total_usd: null,
+      },
+    ],
+    commodity_status: "ok",
+    yoy_status: "ok",
+    cached: false,
+    ...overrides,
+  };
+}
+
+function setPayload(payload: TrdfPayload, state: MockState["state"] = "ok") {
+  mock.state = state;
+  mock.data = {
+    data: payload,
+    warnings: [],
+    sources: payload.status === "ok" ? ["un_comtrade:preview"] : [],
+  };
+  mock.error = null;
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  refetchSpy.mockClear();
+  vi.mocked(exportModule.downloadCsv).mockClear();
+  mock.params = undefined;
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+describe("TRDF helpers", () => {
+  it("formats US dollars as millions and gaps as a dash", () => {
+    expect(usdMillions(1_500_000)).toBe("1.5");
+    expect(usdMillions(-30_000_000)).toBe("-30.0");
+    expect(usdMillions(null)).toBe("—");
+    expect(usdMillions(undefined)).toBe("—");
+  });
+
+  it("formats a ratio as a signed percentage and a gap as a dash", () => {
+    expect(ratioPct(0.2)).toMatch(/\+?20/);
+    expect(ratioPct(null)).toBe("—");
+  });
+
+  it("keeps partner-to-partner cells null and drops the flow the selection excludes", () => {
+    const both = buildChordModel("USA", PARTNERS, "both");
+    expect(both.labels).toEqual(["USA", "China", "Afghanistan", "Germany"]);
+    expect(both.matrix[0][1]).toBe(30_000_000);
+    expect(both.matrix[1][0]).toBe(60_000_000);
+    expect(both.matrix[1][2]).toBeNull();
+    expect(both.codes[0]).toBeNull();
+
+    const exportsOnly = buildChordModel("USA", PARTNERS, "exports");
+    expect(exportsOnly.matrix[0][1]).toBe(30_000_000);
+    expect(exportsOnly.matrix[1][0]).toBeNull();
+  });
+
+  it("caps the chord at the requested partner count", () => {
+    const model = buildChordModel("USA", PARTNERS, "both", 2);
+    expect(model.labels).toHaveLength(3);
+  });
+});
+
+describe("TRDF pane states", () => {
+  it("names the provider and the reason when UN Comtrade is unavailable, with no numbers", () => {
+    setPayload(
+      {
+        status: "provider_unavailable",
+        reason: "UN Comtrade did not answer: comtrade rate limited (HTTP 429).",
+        partners: [],
+        reporter: { code: 842, iso3: "USA", name: "USA" },
+        year: 2023,
+      },
+      "ok",
+    );
+    render(<TRDFPane code="TRDF" />);
+    expect(screen.getByText("UN Comtrade is unavailable")).toBeTruthy();
+    expect(screen.getByText(/rate limited \(HTTP 429\)/)).toBeTruthy();
+    expect(screen.queryByText("Partners")).toBeNull();
+  });
+
+  it("explains an empty year instead of inventing zeros", () => {
+    setPayload(
+      {
+        status: "no_data",
+        reason:
+          "UN Comtrade has no total trade rows for USA in 2026. The year may not be published yet.",
+        partners: [],
+        year: 2026,
+      },
+      "ok",
+    );
+    render(<TRDFPane code="TRDF" />);
+    expect(screen.getByText("No trade rows for this selection")).toBeTruthy();
+    expect(screen.getByText(/may not be published yet/)).toBeTruthy();
+  });
+
+  it("shows a loading state without a stale table", () => {
+    setPayload(okPayload(), "loading");
+    mock.data = undefined;
+    const { container } = render(<TRDFPane code="TRDF" />);
+    expect(container.querySelector("table")).toBeNull();
+  });
+
+  it("states the source and data year in the footer", () => {
+    setPayload(okPayload());
+    render(<TRDFPane code="TRDF" />);
+    expect(screen.getAllByText(/UN Comtrade public preview/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/data year 2023/).length).toBeGreaterThan(0);
+  });
+});
+
+describe("TRDF partner table", () => {
+  it("renders gaps as a dash and balance in US$ millions", () => {
+    setPayload(okPayload());
+    render(<TRDFPane code="TRDF" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Partners" }));
+    const table = screen.getByRole("table", { name: /Trade partners of USA in 2023/ });
+    const germanyRow = Array.from(table.querySelectorAll("tbody tr")).find((tr) =>
+      tr.textContent?.includes("Germany"),
+    );
+    expect(germanyRow).toBeTruthy();
+    const cells = Array.from(germanyRow!.querySelectorAll("td")).map((td) =>
+      td.textContent?.trim(),
+    );
+    expect(cells).toContain("20.0");
+    expect(cells.filter((c) => c === "—").length).toBeGreaterThanOrEqual(3);
+    expect(cells).not.toContain("0.0");
+  });
+
+  it("states the unavailable prior year instead of showing an invented change", () => {
+    setPayload(okPayload({ yoy_status: "unavailable" }));
+    render(<TRDFPane code="TRDF" />);
+    expect(screen.getByText(/Year-on-year change is unavailable for 2022/)).toBeTruthy();
+  });
+
+  it("exports raw USD values with a provenance line", () => {
+    setPayload(okPayload());
+    render(<TRDFPane code="TRDF" />);
+    fireEvent.click(screen.getByRole("button", { name: /Download 3 partners as CSV/ }));
+    const call = vi.mocked(exportModule.downloadCsv).mock.calls[0];
+    expect(call).toBeTruthy();
+    const [filename, header, rows, provenance] = call;
+    expect(filename).toMatch(/^trdf-usa-2023-both-total/);
+    expect(header).toContain("exports_usd");
+    expect(rows[0][3]).toBe(30_000_000);
+    expect(rows[2][4]).toBe("");
+    expect(provenance).toMatchObject({
+      source: "UN Comtrade public preview (keyless)",
+      asOf: "2023",
+    });
+  });
+
+  it("disables the CSV button when there are no rows to export", () => {
+    setPayload(okPayload({ status: "no_data", partners: [] }), "ok");
+    render(<TRDFPane code="TRDF" />);
+    const csv = screen.getByRole("button", {
+      name: /Download 0 partners as CSV/,
+    }) as HTMLButtonElement;
+    expect(csv.disabled).toBe(true);
+  });
+});
+
+describe("TRDF controls", () => {
+  it("steps the year back and sends it as the request param", () => {
+    setPayload(okPayload());
+    render(<TRDFPane code="TRDF" />);
+    fireEvent.click(screen.getByRole("button", { name: /Previous year, 2022/ }));
+    expect(mock.params?.year).toBe(2022);
+  });
+
+  it("sends a reporter typed in the form, upper-cased", () => {
+    setPayload(okPayload());
+    render(<TRDFPane code="TRDF" />);
+    const input = screen.getByLabelText("REPORTER") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "deu" } });
+    fireEvent.submit(input.closest("form") as HTMLFormElement);
+    expect(mock.params?.reporter).toBe("DEU");
+    expect(localStorage.getItem("showme.trdf.reporter")).toBe("DEU");
+  });
+
+  it("sends a commodity chapter typed in the form", () => {
+    setPayload(okPayload());
+    render(<TRDFPane code="TRDF" />);
+    const input = screen.getByLabelText("HS") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "84" } });
+    fireEvent.submit(input.closest("form") as HTMLFormElement);
+    expect(mock.params?.commodity).toBe("84");
+  });
+
+  it("sends the chosen flow and partner count", () => {
+    setPayload(okPayload());
+    render(<TRDFPane code="TRDF" />);
+    fireEvent.click(screen.getByRole("button", { name: "Exports" }));
+    expect(mock.params?.flow).toBe("exports");
+    fireEvent.change(screen.getByLabelText("Number of partners"), {
+      target: { value: "25" },
+    });
+    expect(mock.params?.top_n).toBe(25);
+  });
+});
+
+describe("TRDF commodities", () => {
+  it("says the chapter breakdown is unavailable when the provider failed", () => {
+    setPayload(okPayload({ commodity_status: "unavailable", commodities: [] }));
+    render(<TRDFPane code="TRDF" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Commodities" }));
+    expect(screen.getByText(/HS chapter breakdown is unavailable/)).toBeTruthy();
+  });
+});

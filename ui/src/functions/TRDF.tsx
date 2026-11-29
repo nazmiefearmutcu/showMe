@@ -1,0 +1,707 @@
+/**
+ * TRDF — Trade Flows (UN Comtrade public preview, keyless).
+ *
+ * One reporter country and year. Three views behind Tabs:
+ *  - Flows: chord diagram of the reporter and its top partners (exports and
+ *    imports as ribbons). Clicking a partner node selects that partner in the
+ *    table.
+ *  - Partners: ranked partner table in US$ millions with share and year-on-year
+ *    change, CSV export with provenance lines.
+ *  - Commodities: the reporter's World trade by HS 2-digit chapter.
+ *
+ * Gaps are shown as an em dash, never as zero. Every answer names its source
+ * and data year; a rate-limited, unreachable or empty provider shows the reason
+ * the backend returned instead of stand-in numbers.
+ */
+import { useMemo, useState, type FormEvent, type ReactNode } from "react";
+import {
+  DataGrid,
+  type DataGridColumn,
+  Pane,
+  PaneBody,
+  PaneFooter,
+  PaneHeader,
+  PaneState,
+  Pill,
+  StatusSection,
+  Tabs,
+} from "@/design-system";
+import {
+  BarChart,
+  ChordDiagram,
+  downloadCsv,
+  fileSlug,
+  formatCompact,
+  formatPct,
+  type BarSeries,
+} from "@/viz";
+import { useFunction } from "@/lib/useFunction";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
+import { usePersistentOption } from "./function-control-state";
+import type { FunctionPaneProps } from "./registry-types";
+
+export type TrdfFlow = "both" | "exports" | "imports";
+
+export interface TrdfPartner {
+  partner_code: number;
+  partner?: string | null;
+  iso3?: string | null;
+  exports_usd?: number | null;
+  imports_usd?: number | null;
+  total_usd?: number | null;
+  balance_usd?: number | null;
+  share?: number | null;
+  yoy?: number | null;
+  prior_total_usd?: number | null;
+}
+
+export interface TrdfCommodity {
+  code: string;
+  name?: string | null;
+  exports_usd?: number | null;
+  imports_usd?: number | null;
+  total_usd?: number | null;
+}
+
+export interface TrdfTotals {
+  exports_usd?: number | null;
+  imports_usd?: number | null;
+  total_usd?: number | null;
+  balance_usd?: number | null;
+  prior_total_usd?: number | null;
+}
+
+export interface TrdfPayload {
+  status?: "ok" | "no_data" | "provider_unavailable" | "input_error";
+  reason?: string | null;
+  source?: string;
+  as_of?: string | null;
+  fetched_at?: string | null;
+  reporter?: { code: number; iso3?: string | null; name?: string | null } | null;
+  year?: number | null;
+  prior_year?: number | null;
+  flow?: TrdfFlow;
+  commodity?: string | null;
+  commodity_name?: string | null;
+  top_n?: number;
+  partner_count?: number;
+  partners?: TrdfPartner[];
+  totals?: TrdfTotals | null;
+  commodities?: TrdfCommodity[];
+  commodity_status?: "ok" | "no_data" | "unavailable";
+  yoy_status?: "ok" | "unavailable";
+  cached?: boolean;
+}
+
+type View = "flows" | "partners" | "commodities";
+
+const FLOW_OPTIONS = [
+  { value: "both", label: "Both" },
+  { value: "exports", label: "Exports" },
+  { value: "imports", label: "Imports" },
+] as const;
+const FLOW_IDS = FLOW_OPTIONS.map((o) => o.value) as TrdfFlow[];
+const TOP_OPTIONS = [10, 15, 25, 50] as const;
+/** Partners drawn on the chord; the rest stay in the table. */
+const CHORD_PARTNERS = 12;
+/** Commodity chapters drawn as bars; the full list stays in the CSV. */
+const BAR_CHAPTERS = 15;
+const REPORTER_STORAGE_KEY = "showme.trdf.reporter";
+const DEFAULT_REPORTER = "USA";
+const MILLION = 1_000_000;
+const DASH = "—";
+
+/* ── pure helpers (exported for tests) ──────────────────────────────── */
+
+/** US$ value to millions with one decimal, or an em dash for a gap. */
+export function usdMillions(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return DASH;
+  return (value / MILLION).toLocaleString("en-US", {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  });
+}
+
+/** Ratio (0.1 = 10%) as a signed percentage, or an em dash for a gap. */
+export function ratioPct(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return DASH;
+  return formatPct(value, 1, true);
+}
+
+export function partnerLabel(row: TrdfPartner): string {
+  return row.partner?.trim() || `Code ${row.partner_code}`;
+}
+
+export interface ChordModel {
+  labels: string[];
+  /** Partner code for each label index, null for the reporter (index 0). */
+  codes: (number | null)[];
+  matrix: (number | null)[][];
+}
+
+/**
+ * Reporter at index 0, then the top partners. matrix[0][j] is the reporter's
+ * exports to partner j and matrix[j][0] its imports from partner j. Partner to
+ * partner flows are not in the data, so they stay null.
+ */
+export function buildChordModel(
+  reporterLabel: string,
+  partners: TrdfPartner[],
+  flow: TrdfFlow,
+  limit: number = CHORD_PARTNERS,
+): ChordModel {
+  const shown = partners.slice(0, limit);
+  const n = shown.length + 1;
+  const labels = [reporterLabel, ...shown.map(partnerLabel)];
+  const codes: (number | null)[] = [null, ...shown.map((p) => p.partner_code)];
+  const matrix: (number | null)[][] = Array.from({ length: n }, () =>
+    Array<number | null>(n).fill(null),
+  );
+  shown.forEach((p, idx) => {
+    const j = idx + 1;
+    matrix[0][j] = flow === "imports" ? null : (p.exports_usd ?? null);
+    matrix[j][0] = flow === "exports" ? null : (p.imports_usd ?? null);
+  });
+  return { labels, codes, matrix };
+}
+
+function csvNumber(value: number | null | undefined): number | string {
+  return value == null || !Number.isFinite(value) ? "" : value;
+}
+
+/* ── local storage (best effort; a blocked store falls back to defaults) ── */
+
+function readStoredReporter(): string {
+  try {
+    const raw =
+      typeof localStorage === "undefined"
+        ? null
+        : localStorage.getItem(REPORTER_STORAGE_KEY);
+    return raw && /^[A-Za-z]{3}$|^\d{1,3}$/.test(raw)
+      ? raw.toUpperCase()
+      : DEFAULT_REPORTER;
+  } catch {
+    return DEFAULT_REPORTER;
+  }
+}
+
+function storeReporter(value: string): void {
+  try {
+    if (typeof localStorage !== "undefined")
+      localStorage.setItem(REPORTER_STORAGE_KEY, value);
+  } catch {
+    /* private window or blocked storage: the choice simply is not remembered */
+  }
+}
+
+/* ── pane ───────────────────────────────────────────────────────────── */
+
+const VIEW_TABS: { id: View; label: string }[] = [
+  { id: "flows", label: "Flows" },
+  { id: "partners", label: "Partners" },
+  { id: "commodities", label: "Commodities" },
+];
+
+const STATUS_TITLE: Record<string, string> = {
+  provider_unavailable: "UN Comtrade is unavailable",
+  no_data: "No trade rows for this selection",
+  input_error: "Check the inputs",
+};
+
+export function TRDFPane({ code }: FunctionPaneProps) {
+  const currentYear = new Date().getFullYear();
+  const [reporter, setReporter] = useState<string>(readStoredReporter);
+  const [reporterDraft, setReporterDraft] = useState<string>(reporter);
+  const [flow, setFlow] = usePersistentOption<TrdfFlow>(
+    "showme.trdf.flow",
+    FLOW_IDS,
+    "both",
+  );
+  const [yearOverride, setYearOverride] = useState<number | null>(null);
+  const [commodity, setCommodity] = useState<string>("TOTAL");
+  const [commodityDraft, setCommodityDraft] = useState<string>("TOTAL");
+  const [topN, setTopN] = useState<number>(15);
+  const [view, setView] = useState<View>("flows");
+  const [selectedCode, setSelectedCode] = useState<number | null>(null);
+
+  const params: Record<string, unknown> = { reporter, flow, commodity, top_n: topN };
+  if (yearOverride != null) params.year = yearOverride;
+
+  const { state, data, error, refetch } = useFunction<TrdfPayload>({ code, params });
+  const payload: TrdfPayload = data?.data ?? {};
+  const status = payload.status ?? "ok";
+  const partners = useMemo(() => payload.partners ?? [], [payload.partners]);
+  const isOk = status === "ok" && partners.length > 0;
+
+  const year = payload.year ?? yearOverride ?? currentYear - 1;
+  const reporterLabel = payload.reporter?.iso3 ?? payload.reporter?.name ?? reporter;
+  const commodityLabel =
+    payload.commodity === "TOTAL" || !payload.commodity
+      ? "all commodities"
+      : `HS ${payload.commodity}${payload.commodity_name ? ` ${payload.commodity_name}` : ""}`;
+  const asOfLabel = payload.as_of ? `data year ${payload.as_of}` : "no data year";
+  const sourceLabel = payload.source ?? "UN Comtrade public preview (keyless)";
+  const reporterName = payload.reporter?.name ?? payload.reporter?.iso3 ?? reporter;
+  const fileBase = fileSlug(
+    "trdf",
+    reporterLabel,
+    year,
+    payload.flow ?? flow,
+    payload.commodity ?? commodity,
+  );
+
+  const chord = useMemo(
+    () => buildChordModel(reporterName, partners, payload.flow ?? flow),
+    [reporterName, partners, payload.flow, flow],
+  );
+
+  const pillTone = isOk ? (payload.cached ? "muted" : "positive") : "warn";
+  const pillText = isOk ? (payload.cached ? "cached" : "live") : status.replace("_", " ");
+
+  const tableColumns = useMemo<DataGridColumn<TrdfPartner>[]>(
+    () => [
+      {
+        key: "partner",
+        header: "Partner",
+        width: 220,
+        sortable: true,
+        sortValue: (r) => partnerLabel(r),
+        render: (r) => (
+          <span>
+            <span>{partnerLabel(r)}</span>
+            {r.iso3 ? <span className="u-text-mute">{` ${r.iso3}`}</span> : null}
+          </span>
+        ),
+      },
+      {
+        key: "exports",
+        header: "Exports $M",
+        numeric: true,
+        width: 120,
+        sortable: true,
+        sortValue: (r) => r.exports_usd ?? null,
+        render: (r) => <span style={numericStyle}>{usdMillions(r.exports_usd)}</span>,
+      },
+      {
+        key: "imports",
+        header: "Imports $M",
+        numeric: true,
+        width: 120,
+        sortable: true,
+        sortValue: (r) => r.imports_usd ?? null,
+        render: (r) => <span style={numericStyle}>{usdMillions(r.imports_usd)}</span>,
+      },
+      {
+        key: "total",
+        header: "Total $M",
+        numeric: true,
+        width: 120,
+        sortable: true,
+        sortValue: (r) => r.total_usd ?? null,
+        render: (r) => <span style={numericStyle}>{usdMillions(r.total_usd)}</span>,
+      },
+      {
+        key: "balance",
+        header: "Balance $M",
+        numeric: true,
+        width: 120,
+        sortable: true,
+        sortValue: (r) => r.balance_usd ?? null,
+        render: (r) => (
+          <span
+            style={{
+              ...numericStyle,
+              color:
+                r.balance_usd == null
+                  ? undefined
+                  : r.balance_usd >= 0
+                    ? "var(--positive)"
+                    : "var(--negative)",
+            }}
+          >
+            {usdMillions(r.balance_usd)}
+          </span>
+        ),
+      },
+      {
+        key: "share",
+        header: "Share",
+        numeric: true,
+        width: 90,
+        sortable: true,
+        sortValue: (r) => r.share ?? null,
+        render: (r) => (
+          <span style={numericStyle}>
+            {r.share == null ? DASH : formatPct(r.share, 1, false)}
+          </span>
+        ),
+      },
+      {
+        key: "yoy",
+        header: `YoY vs ${payload.prior_year ?? year - 1}`,
+        numeric: true,
+        width: 120,
+        sortable: true,
+        sortValue: (r) => r.yoy ?? null,
+        render: (r) => <span style={numericStyle}>{ratioPct(r.yoy)}</span>,
+      },
+    ],
+    [payload.prior_year, year],
+  );
+
+  const csvHeader = [
+    "partner_code",
+    "partner",
+    "iso3",
+    "exports_usd",
+    "imports_usd",
+    "total_usd",
+    "balance_usd",
+    "share",
+    "yoy",
+    "prior_total_usd",
+  ];
+
+  function exportCsv() {
+    const rows = partners.map((p) => [
+      p.partner_code,
+      p.partner ?? "",
+      p.iso3 ?? "",
+      csvNumber(p.exports_usd),
+      csvNumber(p.imports_usd),
+      csvNumber(p.total_usd),
+      csvNumber(p.balance_usd),
+      csvNumber(p.share),
+      csvNumber(p.yoy),
+      csvNumber(p.prior_total_usd),
+    ]);
+    downloadCsv(fileBase, csvHeader, rows, {
+      source: sourceLabel,
+      asOf: payload.as_of ?? null,
+      note: "US dollars as reported; empty cells are gaps, not zeros.",
+    });
+  }
+
+  const commodityRows = useMemo(
+    () => (payload.commodities ?? []).slice(0, BAR_CHAPTERS),
+    [payload.commodities],
+  );
+  const barSeries: BarSeries[] = useMemo(
+    () => [
+      {
+        id: "exports",
+        label: "Exports",
+        values: commodityRows.map((c) =>
+          c.exports_usd == null ? null : c.exports_usd / MILLION,
+        ),
+      },
+      {
+        id: "imports",
+        label: "Imports",
+        values: commodityRows.map((c) =>
+          c.imports_usd == null ? null : c.imports_usd / MILLION,
+        ),
+      },
+    ],
+    [commodityRows],
+  );
+
+  function submitReporter(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const next = reporterDraft.trim().toUpperCase();
+    if (!next || next === reporter) return;
+    setReporter(next);
+    storeReporter(next);
+    setYearOverride(null);
+    setSelectedCode(null);
+  }
+
+  function submitCommodity(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const next = commodityDraft.trim().toUpperCase() || "TOTAL";
+    setCommodity(next);
+  }
+
+  function stepYear(delta: number) {
+    const next = Math.min(currentYear, Math.max(1988, year + delta));
+    setYearOverride(next);
+  }
+
+  function selectPartnerFromChord(index: number) {
+    const code = chord.codes[index] ?? null;
+    setSelectedCode((prev) => (code == null || prev === code ? null : code));
+  }
+
+  const selectedPartner = partners.find((p) => p.partner_code === selectedCode) ?? null;
+
+  const totals = payload.totals;
+  const views: Record<View, ReactNode> = {
+    flows: (
+      <div className="u-grid-gap-14" data-testid="trdf-flows">
+        <ChordDiagram
+          labels={chord.labels}
+          matrix={chord.matrix}
+          focus={0}
+          valueFormat={(v) => `$${formatCompact(v)}`}
+          onSelect={selectPartnerFromChord}
+          title={`${reporterLabel} trade with its top partners`}
+          subtitle={`${payload.flow ?? flow} · ${commodityLabel}`}
+          height={420}
+          source={sourceLabel}
+          asOf={asOfLabel}
+          exportName={fileBase}
+          emptyText="No partner flows to draw for this selection."
+          testId="trdf-chord"
+        />
+        {selectedPartner ? (
+          <p role="status" className="u-text-mute" style={noteStyle}>
+            Selected {partnerLabel(selectedPartner)}: total{" "}
+            {usdMillions(selectedPartner.total_usd)} $M, balance{" "}
+            {usdMillions(selectedPartner.balance_usd)} $M. Click the node again to clear.
+          </p>
+        ) : null}
+      </div>
+    ),
+    partners: (
+      <div className="u-grid-gap-14" data-testid="trdf-partners">
+        <div style={summaryStyle} aria-label="Reporter World totals">
+          <span>World exports {usdMillions(totals?.exports_usd)} $M</span>
+          <span>World imports {usdMillions(totals?.imports_usd)} $M</span>
+          <span>Balance {usdMillions(totals?.balance_usd)} $M</span>
+          <span>
+            Showing top {partners.length} of {payload.partner_count ?? partners.length}{" "}
+            partners
+          </span>
+        </div>
+        <DataGrid
+          columns={tableColumns}
+          rows={partners}
+          rowKey={(r) => r.partner_code}
+          density="compact"
+          ariaLabel={`Trade partners of ${reporterLabel} in ${year}`}
+          defaultSortKey="total"
+          defaultSortDir="descending"
+          onRowClick={(r) =>
+            setSelectedCode((prev) => (prev === r.partner_code ? null : r.partner_code))
+          }
+          rowClassName={(r) =>
+            r.partner_code === selectedCode ? "is-selected" : undefined
+          }
+        />
+        <p className="u-text-mute" style={noteStyle}>
+          Yearly values are US dollars as reported. A dash means the source did not report
+          that flow or the prior year. Balance is exports minus imports.
+        </p>
+      </div>
+    ),
+    commodities: (
+      <div className="u-grid-gap-14" data-testid="trdf-commodities">
+        {payload.commodity_status === "ok" && commodityRows.length > 0 ? (
+          <BarChart
+            categories={commodityRows.map((c) =>
+              c.name ? `${c.code} ${c.name}` : `HS ${c.code}`,
+            )}
+            series={barSeries}
+            mode="grouped"
+            orientation="horizontal"
+            valueFormat={{ decimals: 0, suffix: " $M" }}
+            height={Math.max(260, commodityRows.length * 26 + 80)}
+            title={`${reporterLabel} trade by HS chapter`}
+            subtitle={`Top ${commodityRows.length} chapters by total trade, $M`}
+            source={sourceLabel}
+            asOf={asOfLabel}
+            exportName={`${fileBase}-chapters`}
+            emptyText="No chapter values for this year."
+            testId="trdf-chapters"
+          />
+        ) : (
+          <p role="status" className="u-text-mute" style={noteStyle}>
+            {payload.commodity_status === "unavailable"
+              ? "The HS chapter breakdown is unavailable from UN Comtrade right now."
+              : "No HS chapter rows were returned for this year."}
+          </p>
+        )}
+      </div>
+    ),
+  };
+
+  const body = (
+    <PaneState
+      state={state}
+      error={error}
+      empty={!isOk}
+      emptyTitle={STATUS_TITLE[status] ?? "No trade rows"}
+      emptyBody={
+        payload.reason ??
+        `No partner rows came back for ${reporterLabel} in ${year}. Try another year or reporter.`
+      }
+      emptyIcon="⇄"
+      onRetry={refetch}
+    >
+      <div className="u-grid-gap-14">
+        <Tabs
+          items={VIEW_TABS}
+          active={view}
+          onChange={(id) => setView(id as View)}
+          variant="segmented"
+          ariaLabel="Trade views"
+        />
+        {views[view]}
+      </div>
+    </PaneState>
+  );
+
+  return (
+    <div className="u-pane-host">
+      <Pane>
+        <PaneHeader
+          code={code}
+          title="Trade Flows"
+          subtitle={`${reporterName} · ${year} · ${commodityLabel} · ${sourceLabel}`}
+          trailing={
+            <FunctionControlGroup>
+              <Pill tone={pillTone} variant="soft">
+                {pillText}
+              </Pill>
+              <form onSubmit={submitReporter} aria-label="Reporter" style={inlineFormStyle}>
+                <label htmlFor="trdf-reporter" style={labelStyle}>
+                  REPORTER
+                </label>
+                <input
+                  id="trdf-reporter"
+                  className="input"
+                  value={reporterDraft}
+                  onChange={(e) => setReporterDraft(e.target.value)}
+                  maxLength={3}
+                  size={4}
+                  aria-describedby="trdf-reporter-hint"
+                  style={{ textTransform: "uppercase" }}
+                />
+                <span id="trdf-reporter-hint" className="u-text-mute" style={hintStyle}>
+                  ISO3, e.g. USA
+                </span>
+                <button type="submit" className="btn">
+                  Apply
+                </button>
+              </form>
+              <div role="group" aria-label="Year" style={inlineFormStyle}>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => stepYear(-1)}
+                  disabled={year <= 1988}
+                  aria-label={`Previous year, ${year - 1}`}
+                >
+                  ‹
+                </button>
+                <span style={numericStyle} aria-live="polite">
+                  {year}
+                </span>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => stepYear(1)}
+                  disabled={year >= currentYear}
+                  aria-label={`Next year, ${year + 1}`}
+                >
+                  ›
+                </button>
+              </div>
+              <SegmentedControl
+                label="FLOW"
+                value={flow}
+                options={FLOW_OPTIONS}
+                onChange={setFlow}
+              />
+              <form
+                onSubmit={submitCommodity}
+                aria-label="Commodity"
+                style={inlineFormStyle}
+              >
+                <label htmlFor="trdf-commodity" style={labelStyle}>
+                  HS
+                </label>
+                <input
+                  id="trdf-commodity"
+                  className="input"
+                  value={commodityDraft}
+                  onChange={(e) => setCommodityDraft(e.target.value)}
+                  maxLength={6}
+                  size={6}
+                  aria-describedby="trdf-commodity-hint"
+                />
+                <span id="trdf-commodity-hint" className="u-text-mute" style={hintStyle}>
+                  TOTAL or 2-digit
+                </span>
+                <button type="submit" className="btn">
+                  Apply
+                </button>
+              </form>
+              <label style={labelStyle}>
+                <span>TOP</span>
+                <select
+                  className="input"
+                  value={topN}
+                  onChange={(e) => setTopN(Number(e.target.value))}
+                  aria-label="Number of partners"
+                >
+                  {TOP_OPTIONS.map((n) => (
+                    <option key={n} value={n}>
+                      {n}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="button"
+                className="btn"
+                onClick={exportCsv}
+                disabled={!isOk}
+                title="Download partner table as CSV"
+                aria-label={`Download ${partners.length} partners as CSV`}
+              >
+                CSV
+              </button>
+              <LoadStatePill state={state} status={isOk ? "ok" : status} />
+            </FunctionControlGroup>
+          }
+        />
+        <PaneBody>
+          {payload.yoy_status === "unavailable" && isOk ? (
+            <p role="note" className="u-text-mute" style={noteStyle}>
+              Year-on-year change is unavailable for {payload.prior_year ?? year - 1}; those
+              cells show a dash.
+            </p>
+          ) : null}
+          {body}
+        </PaneBody>
+        <PaneFooter>
+          <StatusSection label="source" value={sourceLabel} tone="accent" />
+          <StatusSection label="data" value={asOfLabel} tone="accent" />
+          <StatusSection label="flow" value={payload.flow ?? flow} tone="accent" />
+        </PaneFooter>
+      </Pane>
+    </div>
+  );
+}
+
+/* ── styles ─────────────────────────────────────────────────────────── */
+
+const numericStyle = { fontVariantNumeric: "tabular-nums", textAlign: "right" } as const;
+const noteStyle = { margin: 0, fontSize: 12, lineHeight: 1.5 } as const;
+const summaryStyle = {
+  display: "flex",
+  flexWrap: "wrap",
+  gap: "6px 18px",
+  fontSize: 12,
+  fontVariantNumeric: "tabular-nums",
+} as const;
+const inlineFormStyle = { display: "inline-flex", alignItems: "center", gap: 6 } as const;
+const labelStyle = {
+  fontSize: 11,
+  letterSpacing: "0.04em",
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 6,
+} as const;
+const hintStyle = { fontSize: 11 } as const;
