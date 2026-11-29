@@ -26,6 +26,34 @@ export interface AlertRow {
   fired_count: number;
   last_fired_at?: string;
   active: boolean;
+  /** Minimum minutes between two fires of this alert. Absent on rows saved
+   *  before the setting existed; those keep the 5 minute default. */
+  cooldown_minutes?: number;
+}
+
+/** Cooldown used when a row carries no (or an invalid) setting. */
+export const DEFAULT_ALERT_COOLDOWN_MINUTES = 5;
+/** Accepted range for the cooldown setting, in whole minutes. */
+export const ALERT_COOLDOWN_MINUTES_RANGE = { min: 1, max: 1440 } as const;
+
+/** True when `value` is a whole number of minutes inside the accepted range. */
+export function isValidCooldownMinutes(value: number): boolean {
+  return (
+    Number.isInteger(value) &&
+    value >= ALERT_COOLDOWN_MINUTES_RANGE.min &&
+    value <= ALERT_COOLDOWN_MINUTES_RANGE.max
+  );
+}
+
+/** The cooldown window for a row, in milliseconds. Invalid or missing values
+ *  fall back to the default rather than disabling the gate. */
+export function alertCooldownMs(row: Pick<AlertRow, "cooldown_minutes">): number {
+  const minutes = row.cooldown_minutes;
+  const effective =
+    typeof minutes === "number" && isValidCooldownMinutes(minutes)
+      ? minutes
+      : DEFAULT_ALERT_COOLDOWN_MINUTES;
+  return effective * 60_000;
 }
 
 const KEY = "showme.alerts";

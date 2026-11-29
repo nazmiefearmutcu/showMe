@@ -104,12 +104,17 @@ def tech() -> FunctionManifest:
                 required=True,
                 description=(
                     "Indicator families to return. Each family becomes its own"
-                    " sub-pane (RSI/MACD/ATR/ADX/Stochastic/OBV) or price overlay"
-                    " (SMA/EMA/Bollinger/Ichimoku). Omit to return every family."
+                    " sub-pane (RSI/MACD/ATR/ADX/Stochastic/OBV/CMF/Aroon/ROC/CCI/Williams %R/MFI)"
+                    " or price overlay (SMA/EMA/WMA/DEMA/TEMA/BB/Donchian/Keltner/Supertrend/"
+                    "Ichimoku). Engine-backed families (Supertrend, Keltner, MFI, CCI,"
+                    " WilliamsR, ROC) report the latest bar with formula and window. Omit to"
+                    " return every family."
                 ),
                 options=[
-                    "SMA", "EMA", "BB", "Ichimoku",
-                    "RSI", "MACD", "ATR", "ADX", "Stochastic", "OBV",
+                    "SMA", "EMA", "WMA", "DEMA", "TEMA", "BB", "Donchian", "Keltner",
+                    "Supertrend", "Ichimoku", "Aroon",
+                    "RSI", "MACD", "ROC", "Stochastic", "CCI", "WilliamsR", "MFI",
+                    "ATR", "ADX", "OBV", "CMF",
                 ],
             ),
             InputSpec(

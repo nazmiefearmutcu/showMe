@@ -14,7 +14,18 @@ import pandas as pd
 from showme.engine.core.base_data_source import DataKind, DataRequest
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import AssetClass, Instrument
+from showme.engine.functions.chart.tech_breadth import (
+    breadth_rows,
+    engine_readings,
+    family_periods,
+    last_finite,
+    points_for,
+    series_columns,
+)
 from showme.engine.functions.chart.tech_rating import technical_votes
+
+# Summary keys for the engine-backed families (latest reading).
+_ENGINE_SUMMARY_KEY: dict[str, str] = {"WilliamsR": "williams_r"}
 
 
 def _ema(s: pd.Series, period: int) -> pd.Series:
@@ -157,7 +168,10 @@ class TECHFunction(BaseFunction):
     asset_classes = (AssetClass.EQUITY, AssetClass.CRYPTO, AssetClass.ETF,
                       AssetClass.FX, AssetClass.COMMODITY, AssetClass.INDEX)
     category = "chart"
-    description = "30+ technical indicators (RSI/MACD/ATR/Bollinger/Stochastic/ADX/OBV/Ichimoku/...)"
+    description = (
+        "22 indicator families (SMA/EMA/WMA/DEMA/TEMA/BB/Donchian/Keltner/Supertrend/"
+        "Ichimoku/Aroon/RSI/MACD/ROC/Stochastic/CCI/Williams %R/MFI/ATR/ADX/OBV/CMF)"
+    )
 
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
         if instrument is None:
@@ -290,6 +304,11 @@ class TECHFunction(BaseFunction):
         def _has(family: str) -> bool:
             return wanted is None or family in wanted
 
+        # Breadth families: series (per bar) and engine readings (latest bar).
+        periods = family_periods(params)
+        breadth_cols = series_columns(df, _has, periods)
+        engine = engine_readings(df, _has, periods)
+
         enriched_rows: list[dict[str, Any]] = []
         for base in ohlcv:
             idx = pd.Timestamp(base["date"])
@@ -319,6 +338,8 @@ class TECHFunction(BaseFunction):
                 row["senkou_b"] = _clean_float(ichi["senkou_b"].get(idx))
             if obv is not None and _has("OBV"):
                 row["obv"] = _clean_float(obv.get(idx))
+            for col, series in breadth_cols.items():
+                row[col] = _clean_float(series.get(idx))
             enriched_rows.append(row)
 
         summary: dict[str, Any] = {"last_price": float(df["close"].iloc[-1])}
@@ -339,6 +360,10 @@ class TECHFunction(BaseFunction):
         if _has("Ichimoku"):
             summary["tenkan"] = _clean_float(ichi["tenkan"].iloc[-1])
             summary["kijun"] = _clean_float(ichi["kijun"].iloc[-1])
+        for col, series in breadth_cols.items():
+            summary[col] = last_finite(series)
+        for family, reading in engine.items():
+            summary[_ENGINE_SUMMARY_KEY.get(family, family.lower())] = reading["value"]
         summary["samples"] = len(ohlcv)
         # Aggregate rating always uses every indicator, whatever `studies`
         # filtered out of the rows, so the verdict does not depend on the view.
@@ -445,6 +470,34 @@ class TECHFunction(BaseFunction):
             },
             "status": "ok",
         }
+        results["indicators"].update(
+            {col: points_for(series, tail) for col, series in breadth_cols.items()}
+        )
+        results["indicator_rows"].extend(
+            breadth_rows(wanted=_has, periods=periods, summary=summary, engine=engine)
+        )
+        results["indicator_params"].update(
+            {f"{family.lower()}_period": periods[family] for family in periods if _has(family)}
+        )
+        results["field_dictionary"].update({
+            "wma": "Linearly weighted moving average (WMA family).",
+            "dema": "Double exponential moving average.",
+            "tema": "Triple exponential moving average.",
+            "aroon_up": "Aroon up, 0-100 (bars since the highest high).",
+            "aroon_down": "Aroon down, 0-100 (bars since the lowest low).",
+            "donchian_upper": "Donchian channel upper band (highest high).",
+            "donchian_lower": "Donchian channel lower band (lowest low).",
+            "donchian_mid": "Donchian channel midline.",
+            "cmf": "Chaikin Money Flow, -1 to 1 (volume-weighted close location).",
+        })
+        results["methodology"] += (
+            " Breadth families: WMA is linearly weighted; DEMA and TEMA are built from"
+            " EMAs; Aroon measures bars since the window's extreme; Donchian is the"
+            " rolling high/low channel; CMF weights the close location by volume."
+            " Supertrend, Keltner, MFI, CCI, Williams %R and ROC report the latest bar"
+            " from the engine indicator modules, with their formula and window in"
+            " indicator_rows; they are not drawn as a series."
+        )
         return FunctionResult(
             code=self.code, instrument=instrument,
             data=results, sources=["yfinance"],
@@ -469,7 +522,11 @@ _SUPPORTED_INTERVALS: tuple[str, ...] = ("1m", "5m", "15m", "30m", "1h", "4h", "
 # `studies` options.
 _STUDY_FAMILIES: dict[str, str] = {
     name.upper(): name
-    for name in ("SMA", "EMA", "BB", "Ichimoku", "RSI", "MACD", "ATR", "ADX", "Stochastic", "OBV")
+    for name in (
+        "SMA", "EMA", "WMA", "DEMA", "TEMA", "BB", "Donchian", "Keltner", "Supertrend",
+        "Ichimoku", "Aroon", "RSI", "MACD", "ROC", "Stochastic", "CCI", "WilliamsR",
+        "MFI", "ATR", "ADX", "OBV", "CMF",
+    )
 }
 
 

@@ -35,6 +35,7 @@ from typing import Any, Callable
 import numpy as np
 import pandas as pd
 
+from showme.engine.indicators import breadth
 from showme.strategies.spec import IndicatorRef
 
 LOG = logging.getLogger("showme.strategies.compute")
@@ -432,7 +433,50 @@ def _compute_kdj(df: pd.DataFrame, params: dict[str, Any]) -> pd.Series:
     return _kdj_components(df, params)["k"]
 
 
+def _compute_wma(df: pd.DataFrame, params: dict[str, Any]) -> pd.Series:
+    return breadth.wma(df["close"], int(_param(params, "period", 20))).rename("wma")
+
+
+def _compute_dema(df: pd.DataFrame, params: dict[str, Any]) -> pd.Series:
+    return breadth.dema(df["close"], int(_param(params, "period", 20))).rename("dema")
+
+
+def _compute_tema(df: pd.DataFrame, params: dict[str, Any]) -> pd.Series:
+    return breadth.tema(df["close"], int(_param(params, "period", 20))).rename("tema")
+
+
+def _donchian_frame(df: pd.DataFrame, params: dict[str, Any]) -> pd.DataFrame:
+    return breadth.donchian(df["high"], df["low"], int(_param(params, "period", 20)))
+
+
+def _compute_donchian(df: pd.DataFrame, params: dict[str, Any]) -> pd.Series:
+    """Primary output = upper band; ``{alias}_lower`` and ``{alias}_mid`` are
+    exposed via the multi-output registry."""
+    return _donchian_frame(df, params)["upper"].rename("donchian_upper")
+
+
+def _compute_aroon(df: pd.DataFrame, params: dict[str, Any]) -> pd.Series:
+    """Primary output = Aroon up (0-100); ``{alias}_down`` via the registry."""
+    frame = breadth.aroon(df["high"], df["low"], int(_param(params, "period", 25)))
+    return frame["aroon_up"].rename("aroon_up")
+
+
+def _compute_cmf(df: pd.DataFrame, params: dict[str, Any]) -> pd.Series:
+    if "volume" not in df.columns:
+        raise ValueError("CMF needs a volume column")
+    return breadth.cmf(
+        df["high"], df["low"], df["close"], df["volume"],
+        int(_param(params, "period", 20)),
+    ).rename("cmf")
+
+
 _FUNCTIONS: dict[str, Callable[[pd.DataFrame, dict[str, Any]], pd.Series]] = {
+    "wma": _compute_wma,
+    "dema": _compute_dema,
+    "tema": _compute_tema,
+    "donchian": _compute_donchian,
+    "aroon": _compute_aroon,
+    "cmf": _compute_cmf,
     "rsi": _compute_rsi,
     "macd": _compute_macd,
     "macd_signal": _compute_macd_signal,
@@ -463,6 +507,13 @@ _FUNCTIONS: dict[str, Callable[[pd.DataFrame, dict[str, Any]], pd.Series]] = {
 _MULTI_OUTPUTS: dict[
     str, Callable[[pd.DataFrame, dict[str, Any]], dict[str, pd.Series]]
 ] = {
+    "donchian": lambda df, p: {
+        "lower": _donchian_frame(df, p)["lower"],
+        "mid": _donchian_frame(df, p)["mid"],
+    },
+    "aroon": lambda df, p: {
+        "down": breadth.aroon(df["high"], df["low"], int(_param(p, "period", 25)))["aroon_down"],
+    },
     "stochastic": lambda df, p: {
         "d": _stoch_k_d(df, p)[1],
     },
@@ -478,6 +529,17 @@ _MULTI_OUTPUTS: dict[
         "j": _kdj_components(df, p)["j"],
     },
 }
+
+
+def computable_indicator_ids() -> frozenset[str]:
+    """Indicator ids the rule engine can evaluate, primary and multi-output.
+
+    The breadth families (WMA, DEMA, TEMA, Donchian, Aroon, CMF) are computable
+    before they have curated catalog metadata; rule validation accepts them
+    alongside the catalog ids, so a rule never fails on a missing id that the
+    engine can in fact compute.
+    """
+    return frozenset(_FUNCTIONS)
 
 
 def compute(
