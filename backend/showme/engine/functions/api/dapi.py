@@ -202,6 +202,8 @@ DAPI_CURATED_ROUTES: list[dict[str, str]] = [
     {"method": "GET", "path": "/api/ask/gate", "purpose": "Backend category gate verdict for plan steps: one decision per requested code.", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "no", "example": "/api/ask/gate"},
     {"method": "DELETE", "path": "/api/ask/sessions/{session_id}/turns", "purpose": "Remove every stored turn so Clear in the pane matches the saved conversation.", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/ask/sessions/<session_id>/turns"},
     {"method": "DELETE", "path": "/api/ask/sessions/{session_id}/turns/last", "purpose": "Drop the newest stored question/answer pair (Regenerate replaces it instead of appending).", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/ask/sessions/<session_id>/turns/last"},
+    {"method": "POST", "path": "/api/news/analyze", "purpose": "Analyse one story with the configured LLM (summary, entities, market relevance); returns a not-configured state without an LLM key.", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/news/analyze"},
+    {"method": "POST", "path": "/api/news/translate", "purpose": "Translate one story's headline and summary with the configured LLM; returns a not-configured state without an LLM key.", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/news/translate"},
 ]
 
 

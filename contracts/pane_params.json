@@ -1212,7 +1212,8 @@
       "keys": [
         "hours",
         "limit",
-        "topic"
+        "topic",
+        "view"
       ],
       "conditional": [],
       "dynamic": false,
@@ -1741,7 +1742,8 @@
         "limit",
         "min_quality",
         "q",
-        "topics"
+        "topics",
+        "view"
       ],
       "conditional": [],
       "dynamic": false,
@@ -2003,11 +2005,11 @@
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/awareness/StoryDrawer.tsx:52",
+      "where": "ui/src/functions/awareness/StoryDrawer.tsx:53",
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/awareness/StoryRow.tsx:94",
+      "where": "ui/src/functions/awareness/StoryRow.tsx:98",
       "why": "code not resolvable to a registry entry"
     },
     {
