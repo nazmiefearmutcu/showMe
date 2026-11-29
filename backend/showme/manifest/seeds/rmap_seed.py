@@ -59,18 +59,9 @@ def rmap() -> FunctionManifest:
                 step=1,
                 unit="s",
             ),
-            InputSpec(
-                name="provider_mode",
-                label="Data mode",
-                control=ControlKind.PROVIDER_MODE,
-                required=False,
-                description="Preferred provider mode; each source may downgrade and report it.",
-                options=[DataMode.LIVE_OFFICIAL.value, DataMode.CACHED_SNAPSHOT.value],
-            ),
         ],
         defaults={
             "timeout": 12,
-            "provider_mode": DataMode.LIVE_OFFICIAL.value,
         },
         provider_chain=ProviderChain(
             primary="yfinance_and_sec_edgar",

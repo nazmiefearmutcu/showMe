@@ -396,6 +396,7 @@
     },
     "ECST": {
       "keys": [
+        "compare_series",
         "compare_with",
         "date_range",
         "frequency",
@@ -1211,6 +1212,14 @@
         "ui/src/functions/REGM.tsx"
       ]
     },
+    "RMAP": {
+      "keys": [],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/RMAP.tsx"
+      ]
+    },
     "RPAR": {
       "keys": [
         "live_risk",
@@ -1409,6 +1418,20 @@
       "dynamic": false,
       "files": [
         "ui/src/functions/TRAN.tsx"
+      ]
+    },
+    "TRDF": {
+      "keys": [
+        "commodity",
+        "flow",
+        "reporter",
+        "top_n",
+        "year"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/TRDF.tsx"
       ]
     },
     "TRDH": {
@@ -1614,6 +1637,34 @@
     {
       "where": "ui/src/functions/DEBT.tsx:126",
       "why": "params expression not resolvable (ConditionalExpression)"
+    },
+    {
+      "where": "ui/src/functions/MICRO-tape.tsx:41",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/functions/POLY-detail.tsx:246",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/functions/POLY-detail.tsx:251",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/functions/POLY-detail.tsx:256",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/functions/POLY-detail.tsx:261",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/functions/POLY-detail.tsx:266",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/functions/POLY-detail.tsx:828",
+      "why": "code not resolvable to a registry entry"
     },
     {
       "where": "ui/src/functions/portfolio/PerformanceAttribution.tsx:224",

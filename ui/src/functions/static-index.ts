@@ -704,6 +704,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": "Classify regime via trend + vol + drawdown + curve, optionally cluster history."
   },
   {
+    "code": "RMAP",
+    "name": "Relationship Map",
+    "category": "equity",
+    "description": "Ticker-centred node-link graph of holders (HDS), officers (DES CEO, FORM4 insiders), peers (RV), approximate supply-chain partners (SPLC) and recent SEC filings (8-K, 10-K, 10-Q). Every edge names its source and as-of date; failing sources are reported, not drawn."
+  },
+  {
     "code": "RPAR",
     "name": "Risk Parity (ERC)",
     "category": "portfolio",
@@ -816,6 +822,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "name": "Earnings Transcript or Release",
     "category": "news",
     "description": ""
+  },
+  {
+    "code": "TRDF",
+    "name": "Trade Flows",
+    "category": "macro",
+    "description": "Bilateral trade for a reporter country and year from UN Comtrade (keyless public preview): partner table with exports, imports, balance, share and year-on-year change, top partners for a chord view, and the HS 2-digit chapter breakdown. Gaps are null; provider failures are reported, never filled."
   },
   {
     "code": "TRDH",

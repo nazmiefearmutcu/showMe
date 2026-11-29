@@ -794,6 +794,27 @@ def _function_usage(
             ],
             "example": {'exchanges': 'XNYS,XIST,XTKS', 'days': 14},
         }
+    if upper == "POLYD":
+        return {
+            "purpose": "Detail for one Polymarket market: stats, order book, outcome price history, trades, top holders and the leaderboard.",
+            "scope": "global",
+            "inputs": ["slug", "section", "interval", "outcome_index", "period", "order"],
+            "steps": [
+                "Pass the market slug (POLY's detail drawer does this) and the section to load.",
+                "Each section is one keyless public call (Gamma, CLOB or Data API); a failure is reported, never filled.",
+            ],
+        }
+    if upper == "RMAP":
+        return {
+            "purpose": "Relationship map of an equity: institutional and insider holders, officers, peers, approximate suppliers and customers, and recent filings.",
+            "scope": "symbol",
+            "inputs": ["symbol", "timeout (per-source budget, seconds)"],
+            "steps": [
+                "Select an equity or ETF and Run; the ticker sits at the centre of the graph.",
+                "Filter node types with the chips; select a node to see its details, source and the related function.",
+                "Supplier and customer links are approximate (as in SPLC); a source that is down adds no nodes.",
+            ],
+        }
     if upper == "TRDF":
         return {
             "purpose": "Bilateral trade for one reporter country and year from UN Comtrade: partners, balance, share, year-on-year change and HS chapters.",

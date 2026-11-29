@@ -164,6 +164,10 @@ def _join_sources(parts: list[str], fallback: str) -> str:
 class RMAPFunction(BaseFunction):
     code = "RMAP"
     name = "Relationship Map"
+    description = (
+        "Network of a ticker's holders, officers, peers, suppliers and customers and recent filings, "
+        "each edge naming its source."
+    )
     asset_classes = (AssetClass.EQUITY, AssetClass.ETF)
     category = "equity"
 
