@@ -12,7 +12,47 @@ import { openArticle, safeArticleUrl } from "./StoryRow";
 import { articleMarkdown, markdownFilename, saveTextFile } from "./article-actions";
 import { useBookmarks, type Bookmarks } from "./bookmarks";
 import { AnalysisPanel, TranslatePanel } from "./StoryAiPanels";
+import { useMonitors, watchColorVar } from "./monitors";
 import type { NewsPayload, NewsRow } from "./news-types";
+
+/** Watches that matched this story at the last scan (24h window). */
+function WatchMatches({ row }: { row: NewsRow }) {
+  const monitors = useMonitors();
+  const hits = monitors.hitsFor(row.id);
+  return (
+    <section className="aw-drawer__section" aria-label="Watch matches">
+      <h4 className="aw-drawer__h">
+        Matches <span className="aw-mono">{hits.length}</span>
+      </h4>
+      {monitors.error ? (
+        <p className="aw-drawer__empty" role="note">
+          Watch state unavailable: {monitors.error}
+        </p>
+      ) : !monitors.loaded ? (
+        <p className="aw-drawer__empty">Loading watches</p>
+      ) : hits.length === 0 ? (
+        <p className="aw-drawer__empty">
+          No watch matches this story. Matches are checked on each news scan.
+        </p>
+      ) : (
+        <ul className="aw-watch-matches">
+          {hits.map((hit) => (
+            <li key={hit.monitor_id} className="aw-watch-matches__item">
+              <span
+                className="aw-watch-matches__swatch"
+                aria-hidden="true"
+                style={{ background: watchColorVar(hit.color) }}
+              />
+              <span>{hit.label}</span>
+              <span className="aw-muted">matched {hit.matched.join(", ")}</span>
+              <span className="aw-mono aw-muted">{hhmmUtc(hit.hit_utc)} UTC</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
 
 export interface StoryDrawerProps {
   row: NewsRow;
@@ -273,6 +313,7 @@ export function StoryDrawer({
         </section>
 
         <NearbyInfra row={row} />
+        <WatchMatches row={row} />
         <AnalysisPanel row={row} />
         <TranslatePanel row={row} />
 

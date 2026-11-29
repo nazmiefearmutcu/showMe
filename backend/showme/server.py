@@ -1648,7 +1648,11 @@ def build_app(engine_root: Path | None) -> FastAPI:
                 from showme.engine.services.alert_engine import AlertEngine
                 from showme.engine.services.function_factory import get_factory
 
-                alert_engine = AlertEngine(deps=getattr(get_factory(), "deps", None))
+                # news_scan: the background evaluator also scans the news window for keyword
+                # monitors, critical stories and volume spikes (throttled to once a minute).
+                alert_engine = AlertEngine(
+                    deps=getattr(get_factory(), "deps", None), news_scan=True
+                )
                 alert_engine.start(interval_seconds=30)
             except Exception as exc:  # noqa: BLE001 — non-fatal
                 LOG.warning("alert evaluator startup skipped: %s", exc)

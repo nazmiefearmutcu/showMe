@@ -15,6 +15,7 @@ The pure parsing and prompt helpers take no I/O so they can be tested directly.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -97,6 +98,21 @@ def cache_put(story_id: str, kind: str, lang: str, payload: dict[str, Any], mode
 
 
 # ---------------------------------------------------------------- analysis
+
+
+def analysis_input_digest(title: str, summary: str | None) -> str:
+    """Short digest of the text the analysis was built from.
+
+    The cache is keyed by story id, so a story whose headline or summary changes upstream
+    needs a new key; this digest is part of the cache sub-key for that reason.
+    """
+    text = f"{title or ''}\n{summary or ''}".strip()
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+
+def analysis_cache_lang(language: str | None, title: str, summary: str | None) -> str:
+    """Cache sub-key: the language plus the input digest. A changed text is a cache miss."""
+    return f"{(language or '').lower() or 'any'}#{analysis_input_digest(title, summary)}"
 
 
 def analysis_prompt(title: str, summary: str | None, language: str | None) -> tuple[str, str]:

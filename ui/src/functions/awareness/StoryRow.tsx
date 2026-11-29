@@ -15,6 +15,7 @@ import { cleanTickers } from "./ticker-actions-model";
 import { VelocityChip } from "./VelocityChip";
 import { useBookmarks, type Bookmarks } from "./bookmarks";
 import { hhmmUtc } from "./format";
+import { useMonitors, watchColorVar } from "./monitors";
 import type { NewsPayload, NewsRow, StoryItem } from "./news-types";
 
 const ASSET_OR_PLACE = new Set(["equity", "crypto", "fx", "commodity", "index", "country"]);
@@ -104,6 +105,10 @@ export function StoryRow({
   const ownBookmarks = useBookmarks();
   const bookmarks = sharedBookmarks ?? ownBookmarks;
   const saved = bookmarks.isSaved(row);
+  // Keyword watches: a matching row gets a colour stripe in the colour of its first watch.
+  const monitors = useMonitors();
+  const watchHits = monitors.hitsFor(row.id);
+  const watchLabel = watchHits.map((h) => h.label).join(", ");
 
   // The detail call is keyed by the row id (the lead item): awareness answers /news/{id}
   // directly, while a story hash only resolves through the 720 h /stories window.
@@ -135,6 +140,13 @@ export function StoryRow({
       className="aw-row"
       aria-label={label}
       data-row-index={index}
+      data-watch-hits={watchHits.length}
+      title={watchHits.length > 0 ? `Watch: ${watchLabel}` : undefined}
+      style={
+        watchHits.length > 0
+          ? { boxShadow: `inset 3px 0 0 ${watchColorVar(watchHits[0].color)}` }
+          : undefined
+      }
       tabIndex={-1}
       onClick={(e) => {
         const target = e.target as HTMLElement;

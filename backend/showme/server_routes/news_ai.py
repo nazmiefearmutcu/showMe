@@ -1,7 +1,8 @@
 """Per-story news analysis and translation routes.
 
 * ``POST /api/news/analyze``: structured analysis of one story through the LLM router. The
-  result is cached per story id; ``cached`` says when it came from the cache.
+  result is cached per story id and input text, so a changed headline or summary is a new
+  analysis; ``cached`` says when it came from the cache.
 * ``POST /api/news/translate``: translate the headline and summary to English through the
   configured provider, cached per story id and target language.
 
@@ -47,7 +48,7 @@ def _llm_status(error: str | None) -> str:
 
 
 async def _analyze(body: AnalyzeBody) -> dict[str, Any]:
-    lang = (body.language or "").lower() or "any"
+    lang = news_ai.analysis_cache_lang(body.language, body.title, body.summary)
     if not body.refresh:
         cached = await asyncio.to_thread(news_ai.cache_get, body.story_id, news_ai.ANALYSIS_KIND, lang)
         if cached is not None:

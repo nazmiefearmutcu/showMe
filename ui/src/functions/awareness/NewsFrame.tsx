@@ -4,6 +4,7 @@ import { PaneState } from "@/design-system";
 import { AwarenessUnavailable } from "./AwarenessUnavailable";
 import { ProviderHealthStrip } from "./ProviderHealthStrip";
 import { StoryList, type OpenRequest } from "./StoryList";
+import { WatchBar } from "./WatchBar";
 import { newsMeta, type NewsPayload, type NewsRow } from "./news-types";
 import { uniqueCount } from "./format";
 import type { PaneStateKind } from "@/design-system/PaneState";
@@ -90,6 +91,7 @@ export function NewsFrame({
   return (
     <div className="aw-frame">
       {toolbar}
+      <WatchBar />
       <ProviderHealthStrip
         providers={meta.providers}
         feedHealth={meta.feed_health}

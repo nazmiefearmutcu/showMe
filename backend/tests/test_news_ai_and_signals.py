@@ -374,3 +374,20 @@ def test_translate_detected_english_is_already_en_and_key_never_echoed(client, m
         "/api/news/translate", json={"story_id": "s5", "title": "Texte", "language": "fr"}
     )
     assert "secret-test-key" not in other.text
+
+
+def test_analyze_changed_headline_is_a_cache_miss(client, monkeypatch) -> None:
+    calls = {"n": 0}
+    text = '{"summary": "Fed held rates.", "key_points": ["Unchanged"]}'
+
+    async def counting(self, req):  # noqa: ARG001
+        calls["n"] += 1
+        return llm_router.LLMResult(text=text, model="claude-haiku")
+
+    monkeypatch.setattr(llm_router.LLMRouter, "complete", counting)
+    first = client.post("/api/news/analyze", json=ANALYZE).json()
+    assert first["cached"] is False
+    edited = dict(ANALYZE, title=ANALYZE["title"] + " (updated)")
+    second = client.post("/api/news/analyze", json=edited).json()
+    assert second["cached"] is False
+    assert calls["n"] == 2
