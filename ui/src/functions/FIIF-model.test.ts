@@ -81,7 +81,7 @@ describe("rollingCaption", () => {
   });
 
   it("names the window a computed sum covers", () => {
-    expect(rollingCaption(120.5, 9, 5)).toBe("last 5 sessions");
+    expect(rollingCaption(120.5, 9, 5)).toBe("last 5 stored sessions");
   });
 });
 

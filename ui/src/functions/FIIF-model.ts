@@ -99,7 +99,8 @@ export function rollingCaption(
   sessionsCollected: number,
   window: number,
 ): string {
-  if (value != null && Number.isFinite(value)) return `last ${window} sessions`;
+  // "Stored" because the app may have missed a trading day; the window is the last N sessions it stored.
+  if (value != null && Number.isFinite(value)) return `last ${window} stored sessions`;
   const missing = Math.max(0, window - sessionsCollected);
   return missing > 0
     ? `collecting · ${sessionsCollected}/${window} sessions`

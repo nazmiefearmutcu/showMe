@@ -331,3 +331,51 @@ def test_stale_cached_session_adds_a_warning_naming_the_fetch_time() -> None:
     assert result.data["cache_state"] == "stale"
     assert result.warnings
     assert result.metadata["data_mode"] == "cached_snapshot"
+
+
+# ------------------------------------------------------------- review fixes
+
+
+def test_cached_not_published_answer_is_not_served_as_stale_during_an_outage() -> None:
+    t0 = dt.datetime(2026, 11, 28, 12, 0, tzinfo=dt.UTC)
+    seed = NseFiiDiiAdapter(http_client=_client(_ok_json_handler([])), clock=lambda: t0)
+    record, _, _ = _run(seed.fetch_latest())
+    assert record is None  # NSE answered "no session yet" and that is cached for 30 minutes
+
+    def down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("no route")
+
+    later = NseFiiDiiAdapter(http_client=_client(down), clock=lambda: t0 + dt.timedelta(hours=2))
+    with pytest.raises(FiiDiiProviderError):
+        _run(later.fetch_latest())
+
+
+def test_unreadable_history_is_never_overwritten() -> None:
+    from showme.app_paths import state_path
+
+    target = state_path(adapter_mod.HISTORY_FILE)
+    target.mkdir()  # exists but cannot be read as a file
+    with pytest.raises(OSError):
+        record_session(_record(0), "t")
+    assert target.is_dir()
+
+
+def test_corrupt_history_is_moved_aside_and_a_new_history_starts() -> None:
+    from showme.app_paths import state_path
+
+    target = state_path(adapter_mod.HISTORY_FILE)
+    target.write_text("{not json", encoding="utf-8")
+    stored = record_session(_record(0), "t")
+    assert [day["date"] for day in stored] == ["2026-11-01"]
+    assert target.with_name("fiidii_daily.corrupt.json").read_text(encoding="utf-8") == "{not json"
+
+
+def test_unwritable_history_still_serves_the_session_with_a_warning() -> None:
+    from showme.app_paths import state_path
+
+    state_path(adapter_mod.HISTORY_FILE).mkdir()
+    result = _run_fn(FakeAdapter(_record(0)))
+    assert result.data["status"] == "ok"
+    assert result.data["as_of"] == "2026-11-01"
+    assert result.data["history_sessions"] == 1
+    assert any("could not be saved" in warning for warning in result.warnings)

@@ -150,12 +150,33 @@ def load_history(path: Path | None = None) -> list[dict[str, Any]]:
     return sorted(rows, key=lambda r: r["date"])
 
 
+def _read_history_doc(path: Path) -> dict[str, Any]:
+    """The stored history document, or an empty one when none exists yet.
+
+    A file that exists but cannot be read raises ``OSError`` so that it is never
+    overwritten with a one-session history. Corrupt JSON is moved aside as
+    ``<name>.corrupt.json`` for inspection and a new history is started.
+    """
+    if not path.exists():
+        return {}
+    text = path.read_text(encoding="utf-8")
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        os.replace(path, path.with_name(f"{path.stem}.corrupt.json"))
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
 def record_session(record: dict[str, Any], fetched_at: str, path: Path | None = None) -> list[dict[str, Any]]:
-    """Store one session (idempotent per trade date) and return the full history, oldest first."""
+    """Store one session (idempotent per trade date) and return the full history, oldest first.
+
+    Raises ``OSError`` when the local history cannot be read or written.
+    """
     target = path or state_path(HISTORY_FILE)
     with _LOCK:
-        doc = _read_json(target)
-        days = doc.get("days") if isinstance(doc, dict) and isinstance(doc.get("days"), dict) else {}
+        doc = _read_history_doc(target)
+        days = doc.get("days") if isinstance(doc.get("days"), dict) else {}
         days[record["date"]] = {
             "fii": record["fii"],
             "dii": record["dii"],
@@ -199,7 +220,9 @@ class NseFiiDiiAdapter:
             payload = await self._fetch()
             record = parse_payload(payload)
         except FiiDiiProviderError:
-            if cached is not None:
+            # Only a cached session can stand in for an outage. A cached "not published"
+            # answer must not be served as one, or an outage would read as no release.
+            if cached is not None and cached["record"] is not None:
                 return cached["record"], "stale", cached["fetched_at"]
             raise
         fetched_at = now.isoformat()

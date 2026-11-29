@@ -248,8 +248,17 @@ class FIIFFunction(BaseFunction):
                 next_actions=["The session appears after NSE publishes it in the evening."],
             )
 
-        stored = record_session(record, fetched_at)
         stale = cache_state == "stale"
+        warnings: list[str] = []
+        if stale:
+            warnings.append(f"NSE could not be reached: showing the session cached on {fetched_at}.")
+        try:
+            stored = record_session(record, fetched_at)
+        except OSError:
+            # The feed answered, but the local history could not be read or written.
+            # Serve this session from memory and say so, rather than failing the pane.
+            stored = _with_session_in_memory(record, fetched_at)
+            warnings.append("The session could not be saved to local history; the history shown may be incomplete.")
         return _envelope(
             status="ok",
             reason=None,
@@ -258,11 +267,21 @@ class FIIFFunction(BaseFunction):
             cache_state=cache_state,
             fetched_at=fetched_at,
             data_mode="live_official" if cache_state == "fresh" else "cached_snapshot",
-            warnings=(
-                [f"NSE could not be reached: showing the session cached on {fetched_at}."] if stale else []
-            ),
+            warnings=warnings,
             next_actions=["The feed is retried automatically; no action is needed."] if stale else [],
         )
+
+
+def _with_session_in_memory(record: dict[str, Any], fetched_at: str) -> list[dict[str, Any]]:
+    """The stored history with this session added in memory only (oldest first)."""
+    merged = {day["date"]: day for day in load_history()}
+    merged[record["date"]] = {
+        "date": record["date"],
+        "fii": record["fii"],
+        "dii": record["dii"],
+        "fetched_at": fetched_at,
+    }
+    return [merged[key] for key in sorted(merged)]
 
 
 __all__ = ["FIIFFunction", "LOOKBACK_ROWS", "DEFAULT_LOOKBACK", "ROLLING_WINDOWS"]
