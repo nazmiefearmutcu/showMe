@@ -73,7 +73,10 @@ class TOPFunction(BaseFunction):
             # ``_epoch`` is the Welcome feed's cache-buster: it changes the request key, never the data.
             _ = params.get("_epoch")
             view = choice(params.get("view"), ("stories", "wire"), "stories")
-            wire = await wire_snapshot(client)
+            # Velocity and cross-story signals need a second (wire) call; callers that
+            # only want the headlines (BRIEF's macro section) pass signals=false.
+            want_signals = str(params.get("signals", "true")).strip().lower() not in ("false", "0", "no", "off")
+            wire = await wire_snapshot(client) if want_signals else {"items": None, "reason": "signals not requested"}
             response, rows = await fetch_news(
                 client,
                 {

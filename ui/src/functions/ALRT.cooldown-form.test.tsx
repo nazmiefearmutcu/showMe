@@ -12,7 +12,9 @@ vi.mock("@/lib/tauri", () => ({
   invoke: vi.fn(async () => undefined),
   isInTauri: vi.fn(() => false),
 }));
-vi.mock("@/lib/toast", () => ({
+vi.mock("@/lib/toast", async (importOriginal) => ({
+  // Keep the real listener API (the notification centre subscribes to it).
+  ...(await importOriginal<typeof import("@/lib/toast")>()),
   toast: { info: vi.fn(), success: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 vi.mock("@/lib/confirm", () => ({ confirmAction: vi.fn(async () => true) }));

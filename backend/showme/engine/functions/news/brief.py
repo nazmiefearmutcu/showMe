@@ -233,7 +233,8 @@ class BRIEFFunction(BaseFunction):
 
     async def _macro_leg(self, limit: int) -> _Leg:
         try:
-            res = await self._child(TOPFunction).execute(limit=limit)
+            # Headlines only: BRIEF does not show velocity or signals, so skip the wire call.
+            res = await self._child(TOPFunction).execute(limit=limit, signals=False)
         except Exception as exc:  # a leg must never sink the whole brief
             return _Leg(MACRO_TAG, "top_stories", reason=f"TOP: {_describe(exc)}")
         return _leg_from_result(MACRO_TAG, "top_stories", res)
