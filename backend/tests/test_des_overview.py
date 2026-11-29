@@ -110,13 +110,22 @@ def test_short_interest_reports_settlement_date_and_provider_days_to_cover() -> 
     assert block["settlement_date_note"] is None
 
 
-def test_short_interest_days_to_cover_is_computed_and_labelled_when_provider_omits_it() -> None:
+def test_short_interest_values_without_settlement_date_are_withheld() -> None:
+    # Honesty rule: a short-interest value that cannot be dated is not shown.
     raw = {"sharesShort": 5_000_000, "averageVolume": 1_000_000}
+    block = build_short_interest(raw, as_of=AS_OF)
+    assert block["status"] == "unavailable"
+    assert "withheld" in block["reason"]
+    assert "days_to_cover" not in block
+
+
+def test_short_interest_days_to_cover_is_computed_and_labelled_when_provider_omits_it() -> None:
+    raw = {"sharesShort": 5_000_000, "averageVolume": 1_000_000, "dateShortInterest": 1_732_838_400}
     block = build_short_interest(raw, as_of=AS_OF)
     assert block["days_to_cover"] == 5.0
     assert block["days_to_cover_basis"].startswith("computed")
-    assert block["settlement_date"] is None
-    assert "not reported" in block["settlement_date_note"]
+    assert block["settlement_date"] is not None
+    assert block["settlement_date_note"] is None
 
 
 # ---------------------------------------------------------------- ownership
@@ -312,6 +321,27 @@ class _Provider:
         return self._payload
 
 
+class _FakeFinra:
+    """Stands in for FINRAShortInterest: one listed symbol, dated settlement."""
+
+    def __init__(self, result: dict[str, Any] | None = None) -> None:
+        self._result = result or {
+            "status": "ok",
+            "symbol": "BANK",
+            "settlement_date": "2026-11-13",
+            "source": "FINRA consolidated short interest",
+            "source_url": "https://cdn.finra.org/equity/otcmarket/biweekly/shrt20261113.csv",
+            "shares_short": 50_000,
+            "shares_short_prior": 40_000,
+            "average_daily_volume": 25_000,
+            "days_to_cover_published": None,
+            "reason": None,
+        }
+
+    async def short_interest_for(self, symbol: str, *, today: Any = None) -> dict[str, Any]:  # noqa: ARG002
+        return dict(self._result)
+
+
 class _FakeSEC:
     def __init__(self, *, cik: str | None = "320193", rows: list[dict[str, Any]] | None = None, fail: bool = False) -> None:
         self._cik = cik
@@ -365,13 +395,15 @@ def _bank_rd() -> ReferenceData:
 def test_des_execute_attaches_overview_blocks_and_filings() -> None:
     fn = DESFunction()
     sec = _FakeSEC(rows=[{"form": "10-K", "filingDate": "2026-02-10", "reportDate": "2025-12-31", "accession": "000000000126000001"}])
-    fn.deps = FunctionDeps(yfinance=_Provider(_bank_rd()), sec_edgar=sec)
+    fn.deps = FunctionDeps(yfinance=_Provider(_bank_rd()), sec_edgar=sec, finra_short_interest=_FakeFinra())
 
     result = asyncio.run(fn.execute(_bank_instrument()))
     data = result.data
     assert data["key_stats"]["groups"][0]["id"] == "valuation"
     assert _items(data["key_stats"])["trailingPE"]["value"] == 11.5
     assert data["short_interest"]["status"] == "ok"
+    assert data["short_interest"]["source"] == "FINRA consolidated short interest"
+    assert data["short_interest"]["settlement_date"] == "2026-11-13"
     assert data["ownership"]["institutions_pct"] == 0.7
     assert [v["dimension"] for v in data["verdicts"]] == [
         "growth", "profitability", "financial_health", "valuation", "risk", "sentiment",
@@ -431,3 +463,163 @@ def test_des_index_skips_overview_blocks() -> None:
     data = asyncio.run(fn.execute(instrument)).data
     assert "verdicts" not in data
     assert "key_stats" not in data
+
+
+# ---------------------------------------------------------------- FINRA settlement file
+
+from datetime import date as _date
+from pathlib import Path as _Path
+
+import httpx
+
+from showme.engine.data_sources.equity import finra_short_interest as finra_mod
+
+_FINRA_FIX = _Path(__file__).parent / "fixtures" / "finra" / "shrt20251215_excerpt.csv"
+_FINRA_URL = "https://cdn.finra.org/equity/otcmarket/biweekly/shrt20251215.csv"
+
+
+def _finra_transport():
+    """Serves the recorded settlement file for 2025-12-15 and 404 for every other date."""
+    body = _FINRA_FIX.read_bytes()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/shrt20251215.csv"):
+            return httpx.Response(200, content=body)
+        return httpx.Response(404)
+
+    return httpx.MockTransport(handler)
+
+
+def test_finra_file_parses_the_recorded_layout_and_keeps_only_dated_rows():
+    rows = finra_mod.parse_short_interest_file(_FINRA_FIX.read_text(encoding="utf-8"))
+    by_symbol = {r["symbol"]: r for r in rows}
+    assert by_symbol["DAY"]["settlement_date"] == "2025-12-15"
+    assert by_symbol["DAY"]["shares_short"] == 10_057_863
+    assert by_symbol["DAY"]["shares_short_prior"] == 5_463_315
+    assert by_symbol["DAY"]["average_daily_volume"] == 4_488_883
+    assert by_symbol["DAY"]["days_to_cover"] == 2.24
+    assert set(by_symbol) == {"A", "AAPL", "DAY", "MSFT", "BRKB"}
+
+
+def test_finra_symbol_matching_ignores_share_class_punctuation():
+    assert finra_mod.normalize_symbol("BRK-B") == "BRKB"
+    assert finra_mod.normalize_symbol("brk.b") == "BRKB"
+
+
+def test_finra_candidate_settlement_dates_are_weekdays_on_or_before_today_newest_first():
+    dates = finra_mod.candidate_settlement_dates(_date(2025, 12, 20))
+    assert dates[0] == _date(2025, 12, 15)  # settlement dates fall on the 15th and month end, not any day
+    assert _date(2025, 12, 15) in dates
+    assert all(d.weekday() < 5 and d <= _date(2025, 12, 20) for d in dates)
+    assert dates == sorted(dates, reverse=True)
+
+
+def test_finra_lookup_reports_settlement_date_source_and_published_days_to_cover():
+    source = finra_mod.FINRAShortInterest(transport=_finra_transport())
+    result = asyncio.run(source.short_interest_for("DAY", today=_date(2025, 12, 20)))
+    assert result["status"] == "ok"
+    assert result["settlement_date"] == "2025-12-15"
+    assert result["source_url"] == _FINRA_URL
+    assert result["shares_short"] == 10_057_863
+    assert result["days_to_cover_published"] == 2.24
+
+
+def test_finra_lookup_for_a_symbol_the_file_does_not_list_is_not_listed_not_zero():
+    source = finra_mod.FINRAShortInterest(transport=_finra_transport())
+    result = asyncio.run(source.short_interest_for("ZZZZ", today=_date(2025, 12, 20)))
+    assert result["status"] == "not_listed"
+    assert result["settlement_date"] == "2025-12-15"
+    assert result["shares_short"] is None
+    assert "not listed" in result["reason"]
+
+
+def test_finra_lookup_when_the_cdn_cannot_be_reached_says_unavailable():
+    def boom(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("no route", request=request)
+
+    source = finra_mod.FINRAShortInterest(transport=httpx.MockTransport(boom))
+    result = asyncio.run(source.short_interest_for("DAY", today=_date(2025, 12, 20)))
+    assert result["status"] == "unavailable"
+    assert result["settlement_date"] is None
+    assert "finra_short_interest" in result["reason"]
+
+
+def _finra_ok(**over):
+    base = {
+        "status": "ok", "symbol": "DAY", "settlement_date": "2025-12-15",
+        "source": "FINRA consolidated short interest", "source_url": _FINRA_URL,
+        "shares_short": 10_000_000, "shares_short_prior": 5_000_000,
+        "average_daily_volume": 4_000_000, "days_to_cover_published": 2.5, "reason": None,
+    }
+    return base | over
+
+
+def test_short_interest_from_finra_uses_its_settlement_date_as_the_as_of_and_the_float_for_percent():
+    raw = {"floatShares": 40_000_000}
+    block = build_short_interest(raw, as_of="2025-12-20T00:00:00+00:00", finra=_finra_ok())
+    assert block["status"] == "ok"
+    assert block["source"] == "FINRA consolidated short interest"
+    assert block["settlement_date"] == "2025-12-15"
+    assert block["short_percent_of_float"] == 0.25  # 10M shares short / 40M float
+    assert block["days_to_cover"] == 2.5 and block["days_to_cover_basis"].startswith("FINRA published")
+    assert block["shares_short_prior_month"] == 5_000_000
+    assert block["is_stale"] is False and block["age_days"] == 5
+
+
+def test_stale_finra_settlement_date_is_flagged_and_still_dated():
+    block = build_short_interest({"floatShares": 40_000_000}, as_of=AS_OF, finra=_finra_ok())
+    assert block["status"] == "ok"
+    assert block["settlement_date"] == "2025-12-15"  # never shown without it
+    assert block["is_stale"] is True
+    assert block["stale_after_days"] == 45
+    assert block["age_days"] > 45
+
+
+def test_finra_days_to_cover_is_computed_and_labelled_when_not_published():
+    finra = _finra_ok(days_to_cover_published=None)
+    block = build_short_interest({"floatShares": 40_000_000}, as_of="2025-12-20T00:00:00+00:00", finra=finra)
+    assert block["days_to_cover"] == 2.5  # 10M short / 4M average daily volume
+    assert block["days_to_cover_basis"].startswith("computed")
+
+
+def test_finra_percent_is_withheld_when_float_is_missing_or_shorts_exceed_it():
+    no_float = build_short_interest({}, as_of=AS_OF, finra=_finra_ok())
+    assert no_float["short_percent_of_float"] is None
+    assert "float" in no_float["short_percent_note"]
+    over = build_short_interest({"floatShares": 5_000_000}, as_of=AS_OF, finra=_finra_ok())
+    assert over["short_percent_of_float"] is None
+    assert "exceed" in over["short_percent_note"]
+
+
+def test_missing_symbol_in_finra_falls_back_to_a_dated_provider_value_and_says_so():
+    not_listed = {"status": "not_listed", "settlement_date": "2025-12-15", "reason": "ZZZ is not listed"}
+    raw = {"shortPercentOfFloat": 0.05, "dateShortInterest": 1_732_838_400, "sharesShort": 2_000_000}
+    block = build_short_interest(raw, as_of=AS_OF, finra=not_listed)
+    assert block["status"] == "ok"
+    assert block["source"] == "yfinance (fallback)"
+    assert block["settlement_date"] is not None
+    assert block["primary_source"]["status"] == "not_listed"
+
+
+def test_missing_symbol_with_no_dated_fallback_is_unavailable_not_zero():
+    not_listed = {"status": "not_listed", "settlement_date": "2025-12-15", "reason": "ZZZ is not listed"}
+    block = build_short_interest({"sharesShort": 2_000_000}, as_of=AS_OF, finra=not_listed)
+    assert block["status"] == "unavailable"
+    assert block.get("short_percent_of_float") is None
+    assert block["primary_source"]["status"] == "not_listed"
+
+
+class _FinraDown:
+    async def short_interest_for(self, symbol: str, *, today: Any = None) -> dict[str, Any]:  # noqa: ARG002
+        raise RuntimeError("cdn timeout")
+
+
+def test_des_names_the_finra_source_when_it_does_not_answer_and_no_fallback_is_dated():
+    rd = _bank_rd()
+    rd.extras["raw"].pop("shortPercentOfFloat", None)
+    rd.extras["raw"].pop("sharesShort", None)
+    fn = DESFunction()
+    fn.deps = FunctionDeps(yfinance=_Provider(rd), sec_edgar=_FakeSEC(rows=[]), finra_short_interest=_FinraDown())
+    block = asyncio.run(fn.execute(_bank_instrument())).data["short_interest"]
+    assert block["status"] == "unavailable"
+    assert "did not answer" in block["primary_source"]["reason"]

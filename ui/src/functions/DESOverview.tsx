@@ -48,14 +48,26 @@ export interface ShortInterestBlock {
   status: "ok" | "unavailable";
   reason?: string;
   source?: string;
+  source_url?: string | null;
   as_of?: string;
   settlement_date?: string | null;
   settlement_date_note?: string | null;
+  age_days?: number | null;
+  is_stale?: boolean;
+  stale_after_days?: number;
   short_percent_of_float?: number | null;
+  short_percent_note?: string | null;
+  percent_of_float_basis?: string | null;
   shares_short?: number | null;
   shares_short_prior_month?: number | null;
   days_to_cover?: number | null;
   days_to_cover_basis?: string | null;
+  primary_source?: {
+    source?: string;
+    status?: string;
+    reason?: string | null;
+    settlement_date?: string | null;
+  };
 }
 
 export interface OwnershipBlock {
@@ -495,6 +507,9 @@ function ShortInterestBody({ block }: { block?: ShortInterestBlock }) {
       />
     );
   }
+  const dated = block.settlement_date
+    ? `${block.source ?? "Provider"} · settlement ${block.settlement_date}`
+    : undefined;
   const rows: { key: string; label: string; value: string | null; note?: string }[] = [
     {
       key: "pct",
@@ -502,6 +517,7 @@ function ShortInterestBody({ block }: { block?: ShortInterestBlock }) {
       value: isFiniteNum(block.short_percent_of_float)
         ? formatOverviewValue(block.short_percent_of_float, "pct")
         : null,
+      note: isFiniteNum(block.short_percent_of_float) ? dated : (block.short_percent_note ?? undefined),
     },
     {
       key: "short",
@@ -523,7 +539,9 @@ function ShortInterestBody({ block }: { block?: ShortInterestBlock }) {
       value: isFiniteNum(block.days_to_cover)
         ? formatOverviewValue(block.days_to_cover, "days")
         : null,
-      note: block.days_to_cover_basis ?? undefined,
+      note: isFiniteNum(block.days_to_cover)
+        ? [block.days_to_cover_basis, dated].filter(Boolean).join(" · ")
+        : undefined,
     },
   ].filter(
     (r): r is { key: string; label: string; value: string; note?: string } =>
@@ -542,10 +560,29 @@ function ShortInterestBody({ block }: { block?: ShortInterestBlock }) {
           </div>
         ))}
       </dl>
+      {block.is_stale && (
+        <p style={noteBlockStyle} role="status">
+          <Pill tone="warn" variant="soft" withDot={false}>
+            Stale
+          </Pill>{" "}
+          {`Settlement date is ${block.age_days ?? "more than"} days old (older than ${block.stale_after_days ?? 45} days). Values are shown with their date.`}
+        </p>
+      )}
       <p style={noteBlockStyle}>
         {block.settlement_date
           ? `Settlement date ${block.settlement_date}.`
           : (block.settlement_date_note ?? "Settlement date not reported by the provider.")}
+        {block.source_url && safeHref(block.source_url) && (
+          <>
+            {" "}
+            <a href={safeHref(block.source_url)} target="_blank" rel="noreferrer">
+              Source file
+            </a>
+          </>
+        )}
+        {block.primary_source?.status && block.source?.startsWith("yfinance") && (
+          <> {`FINRA: ${block.primary_source.reason ?? block.primary_source.status}`}</>
+        )}
       </p>
       <Footer text={asOfText(block.source, block.as_of)} />
     </>

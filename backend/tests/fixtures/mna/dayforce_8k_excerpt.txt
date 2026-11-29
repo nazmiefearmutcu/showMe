@@ -1,0 +1,65 @@
+8-K 
+ false 0001725057 0001725057 2025-08-20 2025-08-20 
+ UNITED STATES
+ SECURITIES AND EXCHANGE COMMISSION
+ WASHINGTON, D.C. 20549
+ FORM 8-K 
+ CURRENT REPORT
+ Pursuant to Section 13 or 15(d)
+ of the Securities Exchange Act of 1934
+ Date of Report (Date of earliest event reported): ( August 20, 2025 ) 
+ Dayforce, Inc. 
+ (Exact name of Registrant as Specified in Its Charter)
+ Delaware 
+ 001-38467 
+ 46-3231686 
+ (State or Other Jurisdiction
+ of Incorporation)
+ (Commission
+ File Number)
+ (IRS Employer
+ Identification No.)
+ 3311 East Old Shakopee Road ,
+ Minneapolis , MN 
+ 55425 
+ (Address of Principal Executive Offices) 
+ (Zip Code) 
+ Registrant's Telephone Number, Including Area Code: (952) 853-8100 
+ Check the appropriate box below if the Form 8-K filing is intended to simultaneously satisfy the filing obligation of the registrant under any of the following provisions (see General Instructions A.2. below):
+ ☐ 
+ Written communications pursuant to Rule 425 under the Securities Act (17 CFR 230.425)
+ ☒ 
+ Soliciting material pursuant to Rule 14a-12 under the Exchange Act (17 CFR 240.14a-12) 
+ ☐ 
+ Pre-commencement communications pursuant to Rule 14d-2(b) under the Exchange Act (17 CFR 240.14d-2(b)) 
+ ☐ 
+ Pre-commencement communications pursuant to Rule 13e-4(c) under the Exchange Act (17 CFR 240.13e-4(c)) 
+ Securities registered pursuant to Section 12(b) of the Act:
+ Title of each class
+ Trading
+Symbol(s)
+ Name of each exchange
+on which registered
+ Common stock, $0.01 par value 
+ DAY 
+ New York Stock Exchange 
+ Indicate by check mark whether the registrant is an emerging growth company as defined in Rule 405 of the Securities Act of 1933 (§ 230.405 of this chapter) or Rule 12b-2 of the Securities Exchange Act of 1934 (§ 240.12b-2 of this chapter).
+ Emerging growth company  ☐ 
+ If an emerging growth company, indicate by check mark if the registrant has elected not to use the extended transition period for complying with any new or revised financial accounting standards provided pursuant to Section 13(a) of the Exchange Act. ☐
+ Item 1.01. 
+ Entry into a Material Definitive Agreement. 
+ Agreement and Plan of Merger 
+ On August 20, 2025, Dayforce, Inc. (the "Company" or "Dayforce") entered into an Agreement and Plan of Merger (the "Merger Agreement") with Dawn Bidco, LLC, a Delaware limited liability company ("Parent"), and Dawn Acquisition Merger Sub, Inc., a Delaware corporation and a direct wholly owned subsidiary of Parent ("Merger Sub"). Parent and Merger Sub are affiliates of Thoma Bravo Fund XVI, L.P., Thoma Bravo Fund XVI-A, L.P., Thoma Bravo Fund XVI-B, SCSP, Thoma Bravo Executive Fund XVI, L.P., Thoma Bravo Employee Fund II, L.P., Thoma Bravo Fund XV, L.P., Thoma Bravo Fund XV-A, L.P., Thoma Bravo Executive Fund XV, L.P., Thoma Bravo Employee Fund, L.P., Thoma Bravo Fund XIV, L.P., Thoma Bravo Fund XIV-A, L.P., Thoma Bravo Executive Fund XIV, L.P. and Thoma Bravo Executive Fund XIV-a, L.P. (collectively, "Thoma Bravo"), investment funds managed by Thoma Bravo, L.P. The transaction includes a significant minority investment from a wholly owned subsidiary of the Abu Dhabi Investment Authority. 
+ The Merger Agreement provides that, among other things and on the terms and subject to the conditions of the Merger Agreement, (1) Merger Sub will merge with and into the Company (the "Merger"), with the Company surviving the Merger as a wholly owned subsidiary of Parent, and (2) at the effective time of the Merger (the "Effective Time"), each issued and outstanding share of common stock of the Company, par value $0.01 per share (the "Company Common Stock"), as of immediately prior to the Effective Time (other than certain excluded shares) will be converted into the right to receive $70.00 in cash, without interest (the "Merger Consideration"). 
+ The Board of Directors of the Company has approved the Merger Agreement and the transactions contemplated thereby and resolved to recommend that the Company's stockholders adopt the Merger Agreement. 
+ Treatment of Company Equity Awards 
+ At the Effective Time, (1) each vested Company stock option with an exercise price less than the Merger Consideration will be converted into the right to receive a cash payment based on the Merger Consideration and the applicable exercise price, (2) each vested Company restricted stock unit ("RSU") and vested Company performance-based restricted stock unit ("PSU") will be converted into the right to receive a cash payment based on the Merger Consideration, and (3) each unvested Company RSU and unvested Company PSU will be converted into an award representing the right to receive a cash payment based on the Merger Consideration, subject to the same terms and conditions that applied to such awards immediately prior to the Effective Time (except that any performance conditions will be deemed achieved at 100% of target performance levels and subject to other specified exceptions). Each unvested Company stock option, and each Company stock option with an exercise price equal to or greater than the Merger Consideration, will be cancelled without consideration. 
+ Conditions to the Merger 
+ The completion of the Merger is subject to the satisfaction or waiver of certain customary mutual closing conditions, including (1) the adoption of the Merger Agreement by the affirmative vote of holders of a majority of the voting power of the outstanding capital stock of the Company (the "Company Stockholder Approval"), (2) the expiration or termination of the applicable waiting period under the Hart-Scott-Rodino Antitrust Improvements Act of 1976, as amended, (3) clearance of the transaction under the Competition Act (Canada), (4) approval by the Officer of the Comptroller of the Currency, (5) receipt of certain other regulatory approvals and (6) the absence of any law or judgment by a governmental entity of competent jurisdiction enjoining or otherwise prohibiting consummation of the Merger. The obligation of each party to consummate the Merger is also conditioned on the other party's representations and warranties being true and correct (subject to certain customary materiality exceptions) and the other party having performed in all material respects its obligations under the Merger Agreement, and the obligation of Parent to consummate the Merger is additionally conditioned on no material adverse effect on the Company having occurred since the execution of the Merger Agreement. The consummation of the Merger is not subject to any financing condition. 
+ -2- 
+ Termination 
+ The Merger Agreement contains termination rights for each of the Company and Parent, including, among others, (1) if the consummation of the Merger does not occur on or before May 21, 2026, (2) if the Company Stockholder Approval is not obtained following the meeting of the Company's stockholders for purposes of obtaining such Company Stockholder Approval and (3) subject to certain conditions, (a) by Parent if the Board of Directors of the Company adversely changes its recommendation in favor of the Merger or (b) by the Company, prior to the receipt of the Company Stockholder Approval, if the Company wishes to terminate the Merger Agreement to enter into a definitive agreement providing for a superior proposal (as defined by the Merger Agreement). The Company and Parent may also terminate the Merger Agreement by mutual written consent. 
+ The Company is required to pay Parent a termination fee of $351 million in cash on termination of the Merger Agreement under specified circumstances, including, among others, termination by Parent in the event that the Board of Directors of the Company adversely changes its recommendation in favor of the Merger or termination by the Company to enter into an agreement providing for a superior proposal. The Merger Agreement also provides that a reverse termination fee of $702 million will be payable by Parent to the Company under specified circumstances, including, among others, if (1) Parent fails to consummate the Merger following satisfaction or waiver of certain closing conditions and the Company's irrevocable confirmation that it is ready, willing and able to consummate the closing or (2) the Company terminates the Merger Agreement due to Parent's breach of its obligations under the Merger Agreement, which breach gives rise to a failure of certain conditions to the Merger and Parent fails to cure such breach. The Merger Agreement also provides that, in certain circumstances, either party is entitled to compel the other party to specifically perform its obligations under the Merger Agreement. 
+ Financing 
+ Parent has obtained equity and debt financing commitments for the purpose of financing the transactions contemplated by the Merger Agreement. 
+ Thoma Bravo has committed to capitalize Parent at the closing of the Merger with equity financing, on the terms and subject to the conditions set forth in an equity commitment letter. In addition, Thoma Bravo has guaranteed certain pa

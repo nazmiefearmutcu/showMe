@@ -245,7 +245,7 @@ const SECTIONS: Record<MnaAnalysis, Section[]> = {
   deal_scan: [
     {
       title: "Search SEC EDGAR",
-      hint: "Full-text search of merger filings. Deal terms are not inferred from snippets.",
+      hint: "Full-text search of merger filings. Each matched document is read; a term the text does not state is shown as not stated, never inferred.",
       fields: SCAN_FIELDS.map((f) => f.id),
     },
   ],
@@ -612,7 +612,7 @@ export function MNAPane({ code }: FunctionPaneProps) {
           </div>
         </PaneBody>
         <PaneFooter>
-          {`Source: ${source} · as of ${asOf ?? "—"}${isScan ? " · deal terms not stated in a snippet are shown as not stated" : " · no market data is fetched"}`}
+          {`Source: ${source} · as of ${asOf ?? "—"}${isScan ? " · terms the filing text does not state are shown as not stated" : " · no market data is fetched"}`}
         </PaneFooter>
       </Pane>
     </div>

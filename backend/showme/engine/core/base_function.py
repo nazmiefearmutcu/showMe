@@ -163,6 +163,8 @@ class FunctionDeps:
     sec_edgar: Any = None
     sec_13f: Any = None
     sec_efts: Any = None
+    sec_filing_bodies: Any = None
+    finra_short_interest: Any = None
     seekingalpha: Any = None
     finra: Any = None
     fred: Any = None

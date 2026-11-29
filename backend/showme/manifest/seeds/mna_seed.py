@@ -92,6 +92,13 @@ def mna() -> FunctionManifest:
                 required=False,
                 description="deal_scan only: maximum filings returned (1-100).",
             ),
+            InputSpec(
+                name="fetch_terms",
+                label="Read filing text",
+                control=ControlKind.BOOLEAN,
+                required=False,
+                description="deal_scan only: open each matched filing document and extract the terms the text states (target, acquirer, price, premium, consideration, advisors, breakup fee, expected close). Off returns the search hits only.",
+            ),
         ],
         defaults={
             "analysis": "lbo",

@@ -282,3 +282,79 @@ describe("DESOverview", () => {
     expect(screen.getByText(/did not answer: timeout/)).toBeTruthy();
   });
 });
+
+describe("DESOverview short interest sources", () => {
+  const FINRA_BLOCK = {
+    status: "ok" as const,
+    source: "FINRA consolidated short interest",
+    source_url: "https://cdn.finra.org/equity/otcmarket/biweekly/shrt20261113.csv",
+    as_of: AS_OF,
+    settlement_date: "2026-11-13",
+    age_days: 17,
+    is_stale: false,
+    stale_after_days: 45,
+    short_percent_of_float: 0.25,
+    shares_short: 10_000_000,
+    shares_short_prior_month: 9_000_000,
+    days_to_cover: 2.5,
+    days_to_cover_basis: "FINRA published days to cover",
+  };
+
+  it("shows the FINRA source and settlement date beside short percent and days to cover", () => {
+    render(
+      <DESOverview
+        overview={{ short_interest: FINRA_BLOCK } as unknown as DESOverviewPayload}
+      />,
+    );
+    fireEvent.click(screen.getByRole("tab", { name: "Ownership and short" }));
+    const section = screen.getByRole("region", { name: "Short interest" });
+    expect(within(section).getByText(/25\.0%|25%/)).toBeTruthy();
+    const matches = within(section).getAllByText(/FINRA consolidated short interest · settlement 2026-11-13/);
+    expect(matches.length).toBeGreaterThanOrEqual(2);
+    expect(within(section).getByRole("link", { name: "Source file" }).getAttribute("href")).toBe(
+      FINRA_BLOCK.source_url,
+    );
+    expect(within(section).queryByText("Stale")).toBeNull();
+  });
+
+  it("flags a stale settlement date and still shows the date", () => {
+    render(
+      <DESOverview
+        overview={
+          {
+            short_interest: { ...FINRA_BLOCK, age_days: 200, is_stale: true },
+          } as unknown as DESOverviewPayload
+        }
+      />,
+    );
+    fireEvent.click(screen.getByRole("tab", { name: "Ownership and short" }));
+    expect(screen.getByText("Stale")).toBeTruthy();
+    expect(screen.getByText(/Settlement date is 200 days old/)).toBeTruthy();
+    expect(screen.getByText(/Settlement date 2026-11-13/)).toBeTruthy();
+  });
+
+  it("says when the value is the provider fallback and why FINRA was not used", () => {
+    render(
+      <DESOverview
+        overview={
+          {
+            short_interest: {
+              status: "ok",
+              source: "yfinance (fallback)",
+              as_of: AS_OF,
+              settlement_date: "2026-11-15",
+              short_percent_of_float: 0.082,
+              primary_source: {
+                source: "FINRA consolidated short interest",
+                status: "not_listed",
+                reason: "ZZZ is not listed in the FINRA file for settlement date 2026-11-13.",
+              },
+            },
+          } as unknown as DESOverviewPayload
+        }
+      />,
+    );
+    fireEvent.click(screen.getByRole("tab", { name: "Ownership and short" }));
+    expect(screen.getByText(/FINRA: ZZZ is not listed/)).toBeTruthy();
+  });
+});
