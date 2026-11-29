@@ -34,6 +34,10 @@ DOC_MAX_RECORDS = 250
 DEFAULT_LIMIT = 300
 MAX_LIMIT = 1000
 HOTSPOT_LIMIT = 15
+# Each upstream gets its own budget inside the server's 14 s function limit,
+# so a slow source is reported as such instead of blanking the whole map.
+SOURCE_BUDGET_S = 11.0
+EVENT_EXPORT_BUDGET_S = 9.0
 UNAVAILABLE_NEXT_ACTIONS = [
     "GDELT is rate limited or unreachable; retry in a few minutes.",
     "Add SHOWME_ACLED_KEY and SHOWME_ACLED_EMAIL for coded conflict events (optional).",
@@ -136,7 +140,7 @@ class GEOFunction(BaseFunction):
         # GDELT GEO 2.0 (api/v2/geo/geo) now answers 404; the pins come from the
         # keyless 15-minute GDELT event export (last two hours, CAMEO-coded,
         # with the action's coordinates).
-        rows, coverage = await gdelt_events.latest_rows(self._client())
+        rows, coverage = await gdelt_events.latest_rows(self._client(), budget=EVENT_EXPORT_BUDGET_S)
         self._events_coverage = coverage
         out: list[dict[str, Any]] = []
         for place in gdelt_events.aggregate_places(rows, category=category):
@@ -211,7 +215,10 @@ class GEOFunction(BaseFunction):
             tasks["gdelt_geo"] = self._geo_rows(category)
         if want_acled:
             tasks["acled"] = self._acled_rows(start, now)
-        results = await asyncio.gather(*tasks.values(), return_exceptions=True)
+        results = await asyncio.gather(
+            *(asyncio.wait_for(task, SOURCE_BUDGET_S) for task in tasks.values()),
+            return_exceptions=True,
+        )
 
         sources: list[dict[str, Any]] = []
         warnings: list[str] = []
@@ -220,7 +227,12 @@ class GEOFunction(BaseFunction):
         for name, outcome in zip(tasks, results, strict=True):
             if isinstance(outcome, BaseException):
                 readable = isinstance(outcome, (geo_feeds.GeoFeedError, DataSourceError))
-                reason = str(outcome)[:200] if readable else f"{type(outcome).__name__}: {str(outcome)[:160]}"
+                if isinstance(outcome, (asyncio.TimeoutError, TimeoutError)):
+                    reason = f"no answer within {SOURCE_BUDGET_S:.0f} s; shown without this source"
+                elif readable:
+                    reason = str(outcome)[:200]
+                else:
+                    reason = f"{type(outcome).__name__}: {str(outcome)[:160]}"
                 sources.append({"id": name, "status": "error", "count": None, "reason": reason})
                 warnings.append(f"{name} unavailable: {reason}")
                 chunks[name] = []
@@ -270,6 +282,12 @@ class GEOFunction(BaseFunction):
         notes: list[str] = []
         if doc_failed and any_ok:
             notes.append("Headline source unavailable; the map shows only the remaining sources.")
+        cov = self._events_coverage or {}
+        if cov and cov.get("files_read", 0) < cov.get("files_requested", 0):
+            notes.append(
+                f"GDELT event export: {cov.get('files_read', 0)} of {cov.get('files_requested', 0)} "
+                "15-minute files read in time; places cover part of the last two hours."
+            )
         if acled_truncated:
             notes.append(
                 f"ACLED returned the maximum of {geo_feeds.ACLED_LIMIT} rows for this window; "

@@ -51,3 +51,42 @@ def test_parse_and_aggregate_places_by_category():
     conflict_only = ge.aggregate_places(rows, category="conflict")
     assert [p["name"] for p in conflict_only] == ["Kyiv, Ukraine"]
     assert ge.aggregate_places(rows, category="economy") == []
+
+
+def test_latest_rows_budget_keeps_the_files_that_arrived():
+    import asyncio
+    import io
+    import zipfile
+
+    import httpx
+
+    from showme.engine.data_sources.news import gdelt_events as g
+
+    def zipped() -> bytes:
+        cols = [""] * 61
+        cols[28], cols[52], cols[56], cols[57], cols[59] = "19", "Kyiv, Ukraine", "50.45", "30.52", "20261129033000"
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("x.export.CSV", "\t".join(cols))
+        return buf.getvalue()
+
+    blob = zipped()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.endswith("lastupdate.txt"):
+            return httpx.Response(200, text="1 x https://data.gdeltproject.org/gdeltv2/20261129033000.export.CSV.zip")
+        if "20261129033000" in url:
+            return httpx.Response(200, content=blob)
+        await asyncio.sleep(5)  # every older file is slow
+        return httpx.Response(200, content=blob)
+
+    async def run():
+        g._file_cache.clear()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await g.latest_rows(client, files=4, budget=0.6)
+
+    rows, cov = asyncio.run(run())
+    g._file_cache.clear()
+    assert len(rows) == 1
+    assert cov["files_requested"] == 4 and cov["files_read"] == 1

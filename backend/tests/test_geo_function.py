@@ -312,3 +312,21 @@ def test_geo_payload_carries_country_counts_beyond_the_hotspot_ranking():
     assert isinstance(counts, dict)
     assert all(isinstance(v, int) and v > 0 for v in counts.values())
     assert sum(counts.values()) == sum(h["count"] for h in res.data["hotspots"])
+
+
+def test_geo_slow_source_is_reported_and_the_rest_still_renders(monkeypatch):
+    import showme.engine.functions.news.geo as geo_mod
+
+    monkeypatch.setattr(geo_mod, "SOURCE_BUDGET_S", 0.3)
+    fn = _fn({**DOC_OK, **GEO_OK})
+
+    async def slow_geo_rows(category):
+        await asyncio.sleep(5)
+        return []
+
+    fn._geo_rows = slow_geo_rows  # type: ignore[method-assign]
+    res = _run(fn, window="7d")
+    geo_row = next(s for s in res.data["sources"] if s["id"] == "gdelt_geo")
+    assert geo_row["status"] == "error"
+    assert "no answer within" in geo_row["reason"]
+    assert res.data["status"] == "ok" and res.data["events"]

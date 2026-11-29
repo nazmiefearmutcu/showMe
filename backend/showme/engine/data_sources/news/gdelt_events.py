@@ -137,14 +137,23 @@ def aggregate_places(rows: list[list[str]], category: str = "all") -> list[dict[
     return out
 
 
-async def latest_rows(client: httpx.AsyncClient, files: int = DEFAULT_FILES, timeout: float = 15.0) -> tuple[list[list[str]], dict[str, Any]]:
+async def latest_rows(
+    client: httpx.AsyncClient,
+    files: int = DEFAULT_FILES,
+    timeout: float = 15.0,
+    budget: float | None = None,
+) -> tuple[list[list[str]], dict[str, Any]]:
     """Rows of the newest ``files`` export files plus a coverage note.
 
     Raises GdeltEventsError when the index cannot be read; a single missing
-    file is reported in the note, not fatal.
+    file is reported in the note, not fatal. With ``budget`` (seconds) the
+    files still downloading when it runs out are skipped and counted as not
+    read, so a cold start returns the files that arrived instead of nothing.
     """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + budget if budget else None
     try:
-        resp = await client.get(LASTUPDATE_URL, timeout=timeout)
+        resp = await client.get(LASTUPDATE_URL, timeout=min(timeout, budget) if budget else timeout)
     except httpx.HTTPError as exc:
         raise GdeltEventsError(f"GDELT export index unreachable: {type(exc).__name__}") from exc
     if resp.status_code == 429:
@@ -173,7 +182,12 @@ async def latest_rows(client: httpx.AsyncClient, files: int = DEFAULT_FILES, tim
                     _file_cache.pop(old, None)
         return rows
 
-    results = await asyncio.gather(*(fetch(s) for s in stamps))
+    tasks = [asyncio.ensure_future(fetch(s)) for s in stamps]
+    remaining = None if deadline is None else max(0.5, deadline - loop.time())
+    done, pending = await asyncio.wait(tasks, timeout=remaining)
+    for task in pending:
+        task.cancel()
+    results = [task.result() if task in done else None for task in tasks]
     rows = [row for chunk in results if chunk for row in chunk]
     got = sum(1 for chunk in results if chunk is not None)
     newest = datetime.strptime(stamps[0], "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
