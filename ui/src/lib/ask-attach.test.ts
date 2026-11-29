@@ -141,3 +141,12 @@ describe("composeQuery", () => {
     expect(query).toBe("Total qty?");
   });
 });
+
+describe("readAttachment binary check", () => {
+  it("refuses binary content even when the NUL byte sits past the first 4 KB", async () => {
+    const body = `${"a".repeat(10_000)}\u0000${"b".repeat(100)}`;
+    const result = await readAttachment(file("late-nul.txt", body));
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toMatch(/looks binary/);
+  });
+});

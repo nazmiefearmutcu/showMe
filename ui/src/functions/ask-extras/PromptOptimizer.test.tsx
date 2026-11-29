@@ -47,7 +47,8 @@ describe("PromptOptimizer", () => {
       expect.any(AbortSignal),
     );
     expect(screen.getAllByText("Missing")).toHaveLength(2);
-    expect(screen.getByRole("status").textContent).toBe("lite mode");
+    // "lite mode" is an internal reason; the panel states what actually happened.
+    expect(screen.getByRole("status").textContent).toBe("Checklist only · no model call");
   });
 
   it("shows the rewrite beside the draft and only inserts it when the user accepts", async () => {

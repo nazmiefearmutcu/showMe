@@ -585,25 +585,31 @@ export function ASKPane({ code }: FunctionPaneProps) {
   // Guarded send: with the compliance preset on, advice-seeking questions are
   // declined here, and a guard that cannot run fails closed (nothing is sent).
   // Attachments travel as a bounded summary inside the question.
+  // Resolves true when the question may be sent. Used by every send path, so
+  // regenerate cannot re-send a question the preset would decline.
+  const passesCompliance = async (question: string): Promise<boolean> => {
+    if (compliance !== "on") return true;
+    let decision: Awaited<ReturnType<typeof guardText>> | null = null;
+    try {
+      decision = await guardText(question, "query");
+    } catch {
+      decision = null;
+    }
+    if (!decision) {
+      setNotice("The compliance check could not run, so the question was not sent.");
+      return false;
+    }
+    if (decision.advice_request) {
+      setNotice(decision.compliance_message ?? "The compliance preset declined this question.");
+      return false;
+    }
+    return true;
+  };
+
   const run = async () => {
     const question = draft.trim();
     if (!question || running) return;
-    if (compliance === "on") {
-      let decision: Awaited<ReturnType<typeof guardText>> | null = null;
-      try {
-        decision = await guardText(question, "query");
-      } catch {
-        decision = null;
-      }
-      if (!decision) {
-        setNotice("The compliance check could not run, so the question was not sent.");
-        return;
-      }
-      if (decision.advice_request) {
-        setNotice(decision.compliance_message ?? "The compliance preset declined this question.");
-        return;
-      }
-    }
+    if (!(await passesCompliance(question))) return;
     const { query, dropped } = composeQuery(
       question,
       attached.map((a) => a.attachment),
@@ -620,7 +626,10 @@ export function ASKPane({ code }: FunctionPaneProps) {
   const regenerateLast = () => {
     if (running) return;
     const target = findRegenerateTarget(thread);
-    if (target) void execute(target.query, true);
+    if (!target) return;
+    void passesCompliance(target.query).then((ok) => {
+      if (ok) void execute(target.query, true);
+    });
   };
 
   const runPlan = async (turnId: string, steps: PlanStep[]) => {

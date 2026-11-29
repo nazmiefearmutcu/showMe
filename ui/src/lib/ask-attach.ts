@@ -90,8 +90,9 @@ export function parseDelimited(text: string, delimiter: string): string[][] {
   return rows.filter((r) => !(r.length === 1 && r[0] === ""));
 }
 
+/** Whole-file check: a NUL anywhere means binary content, so the file is refused. */
 function containsNul(text: string): boolean {
-  return text.slice(0, 4096).includes("\u0000");
+  return text.includes("\u0000");
 }
 
 function clip(text: string, max: number): { text: string; truncated: boolean } {

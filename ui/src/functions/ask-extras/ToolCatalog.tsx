@@ -55,6 +55,7 @@ export function ToolCatalog({ entries: entriesProp, onUseInAsk }: ToolCatalogPro
   const [category, setCategory] = useState(CATALOG_ALL);
   const [selected, setSelected] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
+  const [copyBlocked, setCopyBlocked] = useState(false);
 
   const categories = useMemo(
     () => groupByCategory(entries).map((g) => g.category),
@@ -74,6 +75,7 @@ export function ToolCatalog({ entries: entriesProp, onUseInAsk }: ToolCatalogPro
   const copyCode = async (code: string) => {
     const ok = await copyText(code);
     setCopied(ok ? code : null);
+    setCopyBlocked(!ok);
   };
 
   if (entries.length === 0) {
@@ -164,6 +166,7 @@ export function ToolCatalog({ entries: entriesProp, onUseInAsk }: ToolCatalogPro
                   onClick={() => {
                     setSelected(item.code);
                     setCopied(null);
+                    setCopyBlocked(false);
                   }}
                   style={{
                     display: "flex",
@@ -270,6 +273,11 @@ export function ToolCatalog({ entries: entriesProp, onUseInAsk }: ToolCatalogPro
               {copied === detail.code ? (
                 <span role="status" style={{ color: "var(--text-mute)" }}>
                   Copied
+                </span>
+              ) : null}
+              {copyBlocked ? (
+                <span role="status" style={{ color: "var(--warn)" }}>
+                  Copy was blocked: select the code and copy it instead
                 </span>
               ) : null}
             </div>

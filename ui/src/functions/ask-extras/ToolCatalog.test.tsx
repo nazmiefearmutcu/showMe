@@ -74,6 +74,17 @@ describe("ToolCatalog", () => {
     expect(copyText).toHaveBeenCalledWith("FA");
   });
 
+  it("says when the copy was blocked instead of staying silent", async () => {
+    vi.mocked(copyText).mockResolvedValueOnce(false);
+    render(<ToolCatalog entries={ENTRIES} />);
+    fireEvent.click(screen.getByRole("button", { name: /FA/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy code" }));
+    await waitFor(() =>
+      expect(screen.getByText(/Copy was blocked/)).toBeInTheDocument(),
+    );
+    expect(screen.queryByText("Copied")).toBeNull();
+  });
+
   it("offers Ask about a tool when a handler is supplied", () => {
     const onUse = vi.fn();
     render(<ToolCatalog entries={ENTRIES} onUseInAsk={onUse} />);

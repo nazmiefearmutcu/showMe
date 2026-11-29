@@ -7,7 +7,7 @@
  * anywhere; the panel states that and shows when each conversation was last
  * updated.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   getAskSession,
   listAskSessions,
@@ -62,6 +62,8 @@ export function RunHistory({ onOpenSession }: RunHistoryProps) {
   const [detail, setDetail] = useState<AskSessionDetail | null>(null);
   const [expanded, setExpanded] = useState<Set<number>>(() => new Set());
   const [status, setStatus] = useState<string | null>(null);
+  // The conversation most recently asked for; stale responses are dropped against it.
+  const requestRef = useRef<string | null>(null);
 
   useEffect(() => {
     const timer = setTimeout(() => setDebounced(query), 250);
@@ -91,17 +93,22 @@ export function RunHistory({ onOpenSession }: RunHistoryProps) {
 
   const openTranscript = async (id: string) => {
     if (openId === id) {
+      requestRef.current = null;
       setOpenId(null);
       setDetail(null);
       return;
     }
+    requestRef.current = id;
     setOpenId(id);
     setDetail(null);
     setExpanded(new Set());
     setStatus(null);
     try {
-      setDetail(await getAskSession(id));
+      const loaded = await getAskSession(id);
+      // A slower earlier request must not overwrite the conversation opened since.
+      if (requestRef.current === id) setDetail(loaded);
     } catch (err) {
+      if (requestRef.current !== id) return;
       setStatus(
         `Could not load that conversation: ${err instanceof Error ? err.message : String(err)}`,
       );

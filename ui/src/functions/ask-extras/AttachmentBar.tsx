@@ -23,22 +23,38 @@ export interface AttachmentBarProps {
 
 let nextId = 0;
 
-/** Guards the sample and each column name, then returns the cleaned attachment. */
+/** Line breaks inside a name are flattened so that one name is always one line. */
+function oneLine(value: string): string {
+  return value.replace(/\s*[\r\n]+\s*/g, " ").trim();
+}
+
+/**
+ * Guards the sample, the file name and each column name, then returns the
+ * cleaned attachment. Names are guarded as one block, one line each. If the
+ * line count ever changes, the names are replaced by neutral labels (fail
+ * closed) instead of keeping the unguarded originals.
+ */
 export async function guardAttachment(
   attachment: Attachment,
 ): Promise<{ attachment: Attachment; flags: string[] }> {
   const sample = await guardText(attachment.sample, "attachment");
   const flags = new Set(sample.flags);
+  const lines = [attachment.name, ...attachment.columns].map(oneLine);
+  let name = attachment.name;
   let columns = attachment.columns;
-  if (columns.length > 0) {
-    const names = await guardText(columns.join("\n"), "attachment");
-    names.flags.forEach((f) => flags.add(f));
-    const cleaned = names.text.split("\n");
-    if (cleaned.length === columns.length) columns = cleaned;
+  const names = await guardText(lines.join("\n"), "attachment");
+  names.flags.forEach((f) => flags.add(f));
+  const cleaned = names.text.split("\n");
+  if (cleaned.length === lines.length) {
+    [name, ...columns] = cleaned as [string, ...string[]];
+  } else {
+    name = "attached file";
+    columns = attachment.columns.map((_, i) => `column ${i + 1}`);
   }
   return {
     attachment: {
       ...attachment,
+      name,
       sample: sample.text,
       columns,
       sampleTruncated: attachment.sampleTruncated || sample.truncated,
@@ -86,13 +102,19 @@ export function AttachmentBar({ items, onChange, disabled = false }: AttachmentB
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
-        <label
-          htmlFor={inputId}
+        {/* A real button, so keyboard users can reach it; the file input itself is hidden. */}
+        <button
+          type="button"
           className="btn btn--ghost"
-          style={{ cursor: disabled ? "default" : "pointer" }}
+          disabled={disabled || reading}
+          onClick={() => inputRef.current?.click()}
+          aria-describedby={`${inputId}-hint`}
         >
           {reading ? "Reading…" : "Attach file"}
-        </label>
+        </button>
+        <span id={`${inputId}-hint`} className="u-sr-only">
+          Attach .txt, .md, .log, .json, .csv or .tsv files up to 512 KB
+        </span>
         <input
           id={inputId}
           ref={inputRef}

@@ -148,7 +148,9 @@ export function PromptOptimizer({
           <div style={{ fontSize: 11, color: "var(--text-mute)" }} role="status">
             {result.method === "llm"
               ? `Rewritten by the configured model · cost $${result.cost_usd.toFixed(4)} · nothing was sent`
-              : (result.reason ?? "Checklist only · no model call")}
+              : result.reason && result.reason !== "lite mode"
+                ? result.reason
+                : "Checklist only · no model call"}
           </div>
           {result.optimized ? (
             <div style={{ display: "flex", gap: 8 }}>

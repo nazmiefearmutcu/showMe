@@ -137,6 +137,11 @@ ADVICE_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
     re.compile(r"\bis it (?:a )?good (?:time|idea) to (?:buy|sell|invest)\b", re.IGNORECASE),
     re.compile(
+        r"\bshould i (?:put|park|allocate|move)\b[^?.\n]{0,40}"
+        r"\b(money|savings|cash|retirement|portfolio|funds)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
         r"\bmy (portfolio|money|savings|retirement)\b[^?.\n]{0,60}"
         r"\b(what|where|how) should i\b",
         re.IGNORECASE,

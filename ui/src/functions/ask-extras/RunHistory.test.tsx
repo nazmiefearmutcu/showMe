@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/ask", () => ({
@@ -127,5 +127,37 @@ describe("RunHistory", () => {
     await waitFor(() =>
       expect(screen.getByRole("alert")).toHaveTextContent("sidecar offline"),
     );
+  });
+});
+
+describe("RunHistory transcript loading", () => {
+  it("ignores a transcript that arrives after another conversation was opened", async () => {
+    let resolveFirst: (detail: AskSessionDetail) => void = () => {};
+    getMock.mockImplementation((id: string) =>
+      id === "s1"
+        ? new Promise<AskSessionDetail>((resolve) => {
+            resolveFirst = resolve;
+          })
+        : Promise.resolve({
+            ...DETAIL,
+            id: "s2",
+            messages: [{ ...DETAIL.messages[0], id: 9, content: "Second question" }],
+          }),
+    );
+    render(<RunHistory onOpenSession={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Apple week/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Rates/ }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Expand question" })).toBeInTheDocument(),
+    );
+    await act(async () => {
+      resolveFirst({
+        ...DETAIL,
+        messages: [{ ...DETAIL.messages[0], id: 1, content: "First question" }],
+      });
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Expand question" }));
+    expect(screen.getByText("Second question")).toBeInTheDocument();
+    expect(screen.queryByText("First question")).toBeNull();
   });
 });

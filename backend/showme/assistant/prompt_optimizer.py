@@ -25,11 +25,16 @@ _NOT_TICKERS = {
     "I", "A", "AN", "AND", "OR", "THE", "FOR", "WITH", "VS", "OF", "TO", "IN", "ON",
     "US", "USA", "EU", "UK", "CSV", "PDF", "JSON", "API", "LLM", "ETF", "IPO", "YTD",
     "TLDR", "AI", "OK", "NOT", "IS", "IT", "ME", "MY", "DES", "FA", "GP", "PORT", "SCAN",
+    "WHAT", "WHY", "HOW", "WHEN", "WHERE", "WHICH", "WHO", "SHOW", "GIVE", "LIST", "ALL",
+    "NEW", "TOP", "BUY", "SELL", "PLEASE", "ABOUT", "FROM", "BY", "AT", "AS", "BE", "DO",
+    "ARE", "CAN", "WILL", "LAST", "PAST", "TIME", "RANGE", "TABLE", "CHART", "GDP", "CPI",
 }
 _TIME_RANGE = re.compile(
-    r"\b(today|yesterday|this (week|month|quarter|year)|last \w+|ytd|since\b|"
+    r"\b(today|yesterday|this (week|month|quarter|year)|"
+    r"last (\d+\s*)?(day|week|month|quarter|year)s?|ytd|since\b|"
     r"\d+\s*(d|day|days|w|week|weeks|m|mo|month|months|y|yr|year|years)\b|"
-    r"q[1-4]\b|1d|5d|1m|3m|6m|1y|5y|max|past \w+|between\b|from \d{4}|\b(19|20)\d{2}\b)",
+    r"q[1-4]\b|1d|5d|1m|3m|6m|1y|5y|max|past (\d+\s*)?(day|week|month|quarter|year)s?|"
+    r"between\b|from \d{4}|\b(19|20)\d{2}\b)",
     re.IGNORECASE,
 )
 _FORMAT = re.compile(

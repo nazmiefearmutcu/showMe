@@ -85,6 +85,61 @@ describe("ASK AI extras", () => {
     expect(input.value).toBe(ADVICE);
   });
 
+  it("does not re-send a declined question through regenerate", async () => {
+    const stored = {
+      id: "s1",
+      title: "Advice",
+      created_at: "2026-11-28T09:00:00Z",
+      updated_at: "2026-11-28T09:00:00Z",
+      message_count: 2,
+      messages: [
+        { id: 1, role: "user", content: ADVICE, trace: null, meta: null, created_at: "2026-11-28T09:00:00Z" },
+        { id: 2, role: "assistant", content: "Earlier answer.", trace: null, meta: null, created_at: "2026-11-28T09:00:01Z" },
+      ],
+    };
+    sidecarMock.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === "/api/ask/sessions") {
+        return { sessions: [stored], count: 1, query: "" };
+      }
+      if (path === "/api/ask/sessions/s1") return stored;
+      if (path === "/api/ai/guard") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { text: string; kind: string };
+        const advice = body.kind === "query" && /should i buy/i.test(body.text);
+        return {
+          kind: body.kind,
+          text: body.text,
+          flags: [],
+          removed: 0,
+          truncated: false,
+          original_chars: body.text.length,
+          returned_chars: body.text.length,
+          advice_request: advice,
+          compliance_message: advice ? "showMe does not give personalised investment advice." : null,
+        };
+      }
+      throw new Error(`unexpected sidecar path in test: ${path}`);
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      throw new Error("no network in tests");
+    });
+    render(<ASKPane code="ASK" />);
+    fireEvent.click(screen.getByRole("button", { name: "Compliance: off" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Advice/ }));
+    await waitFor(() => expect(screen.getByText(ADVICE)).toBeInTheDocument());
+
+    fireEvent.keyDown(screen.getByLabelText("Type your query"), { key: "r", ctrlKey: true });
+
+    await waitFor(() =>
+      expect(screen.getByTestId("ask-notice")).toHaveTextContent(
+        "does not give personalised investment advice",
+      ),
+    );
+    const streamCalls = fetchSpy.mock.calls.filter(([url]) =>
+      String(url).includes("/api/ask/stream"),
+    );
+    expect(streamCalls).toHaveLength(0);
+  });
+
   it("switches to the Tools view and back to Chat", async () => {
     render(<ASKPane code="ASK" />);
     fireEvent.click(screen.getByRole("tab", { name: "Tools" }));
