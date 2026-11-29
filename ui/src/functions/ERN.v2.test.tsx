@@ -143,7 +143,7 @@ describe("ERN deadline rows", () => {
     ]);
     const { container } = render(<ERNPane code="ERN" />);
     // The report day counts only the non-deadline row.
-    expect(container.querySelector(".aw-ern__daymeta")!.textContent).toBe("1 reports");
+    expect(container.querySelector(".aw-ern__daymeta")!.textContent).toBe("1 report");
     expect(container.textContent).toContain("1 KAP deadlines");
     const section = screen.getByRole("rowgroup", { name: "KAP deadline windows" });
     expect(section.textContent).toContain("DEAD");

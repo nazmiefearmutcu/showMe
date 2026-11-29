@@ -272,7 +272,7 @@ export function ERNPane({ code }: FunctionPaneProps) {
                 <header className="aw-ern__slothead" role="presentation">
                   <span className="aw-ern__daytitle">{dayHeading(day.date)}</span>
                   <span className="aw-ern__slotlabel">{TIME_LABEL[slot.time]}</span>
-                  <span className="aw-ern__daymeta">{slot.rows.length} reports</span>
+                  <span className="aw-ern__daymeta">{reportsText(slot.rows.length)}</span>
                 </header>
                 {slot.rows.map((r, i) => (
                   <ErnRowView key={`${r.symbol ?? ""}-${i}`} row={r} />
@@ -311,7 +311,7 @@ export function ERNPane({ code }: FunctionPaneProps) {
         <PaneHeader
           code={code}
           title="Earnings calendar"
-          subtitle={`${weekLabel(from)} · ${reportRows.length} reports · ${watchCount} on watchlist${
+          subtitle={`${weekLabel(from)} · ${reportsText(reportRows.length)} · ${watchCount} on watchlist${
             deadlineCount > 0 ? ` · ${deadlineCount} KAP deadlines` : ""
           }`}
           trailing={
@@ -396,7 +396,7 @@ export function ERNPane({ code }: FunctionPaneProps) {
               >
                 <span className="aw-ern__tabday">{shortDay(tab.date)}</span>
                 <span className="aw-ern__tabcount">
-                  {tab.count} reports{tab.watch > 0 ? `, ${tab.watch} on watchlist` : ""}
+                  {reportsText(tab.count)}{tab.watch > 0 ? `, ${tab.watch} on watchlist` : ""}
                 </span>
               </button>
             ))}
@@ -550,6 +550,11 @@ function ErnRowView({ row }: { row: ErnRow }) {
       </span>
     </div>
   );
+}
+
+/** "1 report" / "N reports". */
+function reportsText(n: number): string {
+  return n === 1 ? "1 report" : `${n} reports`;
 }
 
 function TimeBadge({ time }: { time: string | null | undefined }) {
