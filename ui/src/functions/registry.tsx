@@ -336,6 +336,9 @@ const PMACPane = lazy(() => import("./PMAC").then((m) => ({ default: m.PMACPane 
 // Fincept parity
 const QLEXPane = lazy(() => import("./QLEX").then((m) => ({ default: m.QLEXPane })));
 
+// Fincept parity
+const BISDPane = lazy(() => import("./BISD").then((m) => ({ default: m.BISDPane })));
+
 const PANES: Record<string, PaneComponent> = {
   AGENT: AGENTPane,
   ANR: ANRPane,
@@ -550,6 +553,7 @@ const PANES: Record<string, PaneComponent> = {
   TAXR: TAXRPane,
   PMAC: PMACPane,
   QLEX: QLEXPane,
+  BISD: BISDPane,
 };
 
 const NATIVE_FUNCTION_ENTRIES: FunctionEntry[] = [

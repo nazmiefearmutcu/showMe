@@ -92,6 +92,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": ""
   },
   {
+    "code": "BISD",
+    "name": "BIS Statistics",
+    "category": "macro",
+    "description": "BIS statistics by country: private non-financial credit, real residential property prices and debt securities outstanding, with country and from-year filters."
+  },
+  {
     "code": "BLAK",
     "name": "Black-Litterman",
     "category": "portfolio",

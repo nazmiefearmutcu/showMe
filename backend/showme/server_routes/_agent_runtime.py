@@ -1074,6 +1074,13 @@ def _function_usage(
             "inputs": ["endpoint (catalogue id, e.g. bs_price)", "params (JSON object of the endpoint's typed parameters, e.g. spot, strike, rate, vol, tau)"],
             "steps": ["Call GET /api/pricing-explorer/catalogue to list endpoints and their typed parameters.", "Call POST /api/pricing-explorer/run with {\"endpoint\": id, \"params\": {...}}; a 422 names the invalid parameter.", "Read outputs, rows and series; series are capped at 25 lines; assumptions and source are returned with every result."],
         }
+    if upper == "BISD":
+        return {
+            "purpose": "Show a BIS statistics series for one dataset and country from a chosen year, with the BIS series key, unit and gaps as nulls.",
+            "scope": "Country area code (for example US, GB, JP, DE or XM for the euro area); datasets are credit, property_prices and debt_securities.",
+            "inputs": ["dataset: credit | property_prices | debt_securities (default credit)", "country: BIS area code, for example US (default US)", "from_year: first calendar year, 1940 to 2100 (default 2000)"],
+            "steps": ["Validate dataset and from_year; an unknown dataset is an input error and no feed is read.", "Fetch the BIS bulk flow for the dataset (live_official, else cached_snapshot) reusing the btmm.py fetch and cache.", "Filter rows to the country and from_year; periods with no published value are null rows.", "Return rows with period, value, unit and series_key, plus source and as-of metadata."],
+        }
     if upper == "GEO":
         return {
             "purpose": "Geopolitical events on a world map: GDELT headlines by country, GDELT places with coordinates and optional ACLED conflict events, with country hotspots.",

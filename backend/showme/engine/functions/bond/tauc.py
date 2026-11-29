@@ -209,7 +209,7 @@ class TAUCFunction(BaseFunction):
             payload["reason"] = f"Dataset must be one of {', '.join(FISCAL_SPECS)}, got {dataset!r}."
             return FunctionResult(
                 code=self.code, instrument=None, data=payload, sources=[],
-                warnings=[payload["reason"]], metadata={"live": False, "degraded": True, "data_mode": "input_error"},
+                warnings=[payload["reason"]], metadata={"live": False, "degraded": True},
             )
         client = self.deps.get("treasury_direct") or TreasuryDirectAdapter()
         try:

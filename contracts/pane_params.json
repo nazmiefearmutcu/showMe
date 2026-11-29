@@ -109,6 +109,18 @@
         "ui/src/functions/BETA.tsx"
       ]
     },
+    "BISD": {
+      "keys": [
+        "country",
+        "dataset",
+        "from_year"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/BISD.tsx"
+      ]
+    },
     "BLAK": {
       "keys": [
         "delta",
@@ -897,7 +909,11 @@
         "country",
         "dataset",
         "limit",
+        "metric",
+        "months",
+        "naics",
         "portal",
+        "preset",
         "query",
         "resource_url",
         "rows",
@@ -1716,6 +1732,7 @@
     "TAUC": {
       "keys": [
         "action",
+        "dataset",
         "horizon_days"
       ],
       "conditional": [],
