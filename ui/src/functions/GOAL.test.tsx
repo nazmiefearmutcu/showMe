@@ -8,6 +8,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import {
   DEFAULT_GOAL_INPUTS,
   fanSeries,
+  goalRequestSource,
   parseGoalNumber,
   pathSeries,
   type GoalReport,
@@ -45,7 +46,11 @@ vi.mock("@/viz", async (importOriginal) => {
   };
 });
 
+const nav = vi.hoisted(() => ({ openFunctionTarget: vi.fn() }));
+vi.mock("@/lib/palette-actions", () => ({ openFunctionTarget: nav.openFunctionTarget }));
+
 import { GOALPane } from "./GOAL";
+import { GOAL_HANDOFF_KEY, readGoalHandoff } from "./goal-handoff";
 
 function report(overrides: Partial<GoalReport> = {}): GoalReport {
   return {
@@ -86,6 +91,7 @@ function report(overrides: Partial<GoalReport> = {}): GoalReport {
       value_at_goal_no_new_saving: 500000,
       funded_ratio_no_new_saving: 0.277,
       shortfall_no_new_saving: 1306111,
+      required_annual_return_no_new_saving: 0.077,
     },
     warnings: [],
     ...overrides,
@@ -231,5 +237,112 @@ describe("GOALPane", () => {
     fireEvent.change(seed, { target: { value: "7" } });
     fireEvent.keyDown(seed, { key: "Enter" });
     expect(mockFn.calls[mockFn.calls.length - 1].mc_seed).toBe(7);
+  });
+
+  it("offers manual, SPY history and portfolio NAV, and sends the matching request", () => {
+    setFn("ok", report());
+    render(<GOALPane code="GOAL" />);
+    const select = screen.getByLabelText("Return assumptions") as HTMLSelectElement;
+    expect(Array.from(select.options).map((o) => o.textContent)).toEqual([
+      "Manual",
+      "SPY history",
+      "Portfolio NAV",
+    ]);
+    fireEvent.change(select, { target: { value: "nav" } });
+    const last = mockFn.calls[mockFn.calls.length - 1];
+    expect(last.return_source).toBe("historical");
+    expect(last.history_source).toBe("nav");
+    fireEvent.change(select, { target: { value: "proxy" } });
+    const proxy = mockFn.calls[mockFn.calls.length - 1];
+    expect(proxy.return_source).toBe("historical");
+    expect(proxy.history_source).toBe("proxy");
+    fireEvent.change(select, { target: { value: "manual" } });
+    expect(mockFn.calls[mockFn.calls.length - 1].return_source).toBe("manual");
+  });
+
+  it("names the portfolio NAV in the subtitle only when the NAV was used", () => {
+    setFn(
+      "ok",
+      report({
+        return_source: "historical",
+        history_source: "nav",
+        assumptions: [{ name: "Expected return", value: 0.09, source: "portfolio NAV 2.0-year time-weighted CAGR" }],
+      }),
+    );
+    render(<GOALPane code="GOAL" />);
+    expect(screen.getByText("Portfolio NAV return assumptions")).toBeTruthy();
+  });
+
+  it("says the NAV fell back to the proxy when the proxy was used", () => {
+    setFn(
+      "ok",
+      report({
+        return_source: "historical",
+        history_source: "proxy",
+        warnings: ["Portfolio NAV history unavailable (the tax-lot ledger has no buys or sells); SPY proxy history used instead."],
+      }),
+    );
+    render(<GOALPane code="GOAL" />);
+    expect(screen.getByText("Proxy index return assumptions")).toBeTruthy();
+    expect(screen.getByText(/Portfolio NAV history unavailable/)).toBeTruthy();
+  });
+
+  it("shows the return the goal needs with no new saving on the goal tab", () => {
+    setFn("ok", report());
+    render(<GOALPane code="GOAL" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Goal" }));
+    expect(screen.getByText("Return needed, no new saving")).toBeTruthy();
+    expect(screen.getByText("7.7%")).toBeTruthy();
+    expect(screen.getByText("27.7%")).toBeTruthy();
+  });
+
+  it("hands the needed return and horizon to PORT_OPT with Optimise for this return", () => {
+    window.sessionStorage.clear();
+    nav.openFunctionTarget.mockClear();
+    setFn("ok", report());
+    render(<GOALPane code="GOAL" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Goal" }));
+    fireEvent.click(screen.getByRole("button", { name: "Optimise for this return" }));
+    const handoff = readGoalHandoff();
+    expect(handoff).toMatchObject({
+      source: "GOAL",
+      targetReturn: 0.077,
+      horizonYears: DEFAULT_GOAL_INPUTS.goal_years,
+      goalNominal: 1806111,
+      asOf: "2026-11-01",
+    });
+    expect(window.sessionStorage.getItem(GOAL_HANDOFF_KEY)).not.toBeNull();
+    expect(nav.openFunctionTarget).toHaveBeenCalledWith("PORT_OPT");
+    window.sessionStorage.clear();
+  });
+
+  it("disables the optimise hand-off when no return is defined", () => {
+    setFn(
+      "ok",
+      report({
+        goal: {
+          target_nominal: 1806111,
+          target_real: 1000000,
+          required_monthly: 1200,
+          value_at_goal_no_new_saving: 0,
+          funded_ratio_no_new_saving: 0,
+          shortfall_no_new_saving: 1806111,
+          required_annual_return_no_new_saving: null,
+        },
+      }),
+    );
+    render(<GOALPane code="GOAL" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Goal" }));
+    const button = screen.getByRole("button", { name: "Optimise for this return" }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(screen.getByText("Needs a positive balance and a goal date")).toBeTruthy();
+  });
+});
+
+describe("GOAL request mapping", () => {
+  it("maps the single selector onto return_source and history_source", () => {
+    expect(goalRequestSource("manual")).toEqual({ return_source: "manual", history_source: "proxy" });
+    expect(goalRequestSource("proxy")).toEqual({ return_source: "historical", history_source: "proxy" });
+    expect(goalRequestSource("nav")).toEqual({ return_source: "historical", history_source: "nav" });
   });
 });

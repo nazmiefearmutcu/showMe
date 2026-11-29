@@ -52,9 +52,31 @@ export interface GoalReport {
     value_at_goal_no_new_saving: number;
     funded_ratio_no_new_saving: number | null;
     shortfall_no_new_saving: number;
+    /** Annual return that grows today's balance to the nominal goal with no new saving; null when undefined. */
+    required_annual_return_no_new_saving?: number | null;
   };
+  /** Which history seeded the historical assumptions: "nav", "proxy", or null for manual. */
+  history_source?: "nav" | "proxy" | null;
   warnings: string[];
   methodology?: string;
+}
+
+/** How the pane asks for history: the manual values, the proxy index or the portfolio NAV. */
+export type GoalReturnMode = "manual" | "proxy" | "nav";
+export const GOAL_RETURN_MODES = ["manual", "proxy", "nav"] as const;
+export const GOAL_RETURN_MODE_LABELS: Record<GoalReturnMode, string> = {
+  manual: "Manual",
+  proxy: "SPY history",
+  nav: "Portfolio NAV",
+};
+
+/** Map the pane's single selector onto the two backend parameters. */
+export function goalRequestSource(mode: GoalReturnMode): {
+  return_source: "manual" | "historical";
+  history_source: "proxy" | "nav";
+} {
+  if (mode === "manual") return { return_source: "manual", history_source: "proxy" };
+  return { return_source: "historical", history_source: mode === "nav" ? "nav" : "proxy" };
 }
 
 export const DEFAULT_GOAL_INPUTS = {

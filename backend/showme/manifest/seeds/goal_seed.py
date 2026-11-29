@@ -61,15 +61,26 @@ def goal() -> FunctionManifest:
                 label="Return assumptions",
                 control=ControlKind.SELECT,
                 required=False,
-                description="Manual values, or the CAGR and volatility of a proxy index's calendar-year returns.",
+                description="Manual values, or the CAGR and volatility of the history chosen in history_source.",
                 options=["manual", "historical"],
+            ),
+            InputSpec(
+                name="history_source",
+                label="History source",
+                control=ControlKind.SELECT,
+                required=False,
+                description=(
+                    "proxy: calendar-year returns of the proxy index. nav: time-weighted daily NAV of the local "
+                    "tax-lot ledger; falls back to the proxy when the NAV cannot be built."
+                ),
+                options=["proxy", "nav"],
             ),
             InputSpec(
                 name="proxy",
                 label="Proxy index",
                 control=ControlKind.BENCHMARK_PICKER,
                 required=False,
-                description="Ticker whose history seeds the return assumptions when return_source is historical.",
+                description="Ticker whose history seeds the return assumptions when return_source is historical and history_source is proxy.",
             ),
             _num("expected_return", "Expected return", 0.06, "Annual return used for the projection (manual)."),
             _num("volatility", "Volatility", 0.15, "Annual volatility used by the Monte Carlo (manual)."),
@@ -88,6 +99,7 @@ def goal() -> FunctionManifest:
             "contribution_growth": 0.02,
             "withdrawal_rate": 0.04,
             "return_source": "manual",
+            "history_source": "proxy",
             "proxy": "SPY",
             "expected_return": 0.06,
             "volatility": 0.15,

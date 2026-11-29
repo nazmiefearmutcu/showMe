@@ -2,9 +2,12 @@
 
 Retirement path (accumulation, then withdrawal), a goal funding calculation and
 a seeded Monte Carlo success probability. Return and volatility assumptions are
-either entered by the user or taken from the calendar-year history of a proxy
-index (default SPY) through yfinance. When history is requested but unavailable
-the manual assumptions are used and the assumption row says so.
+either entered by the user or taken from history. History is either the
+calendar-year returns of a proxy index (default SPY, through yfinance) or the
+time-weighted NAV of the user's own tax-lot ledger (``history_source=nav``, priced
+through yfinance). A NAV that cannot be built falls back to the proxy, and a failed
+proxy to the manual assumptions; each step is named in the assumption rows and
+warnings.
 
 Nothing is recommended and no account is needed. Every assumption is returned
 with its source so the panel can state it.
@@ -27,13 +30,16 @@ from showme.engine.core.base_function import BaseFunction, FunctionRegistry, Fun
 from showme.engine.core.instrument import AssetClass, Instrument
 
 PRICE_SOURCE = "yfinance"
+LEDGER_SOURCE = "local_tax_lot_ledger"
 DEFAULT_PROXY = "SPY"
+HISTORY_SOURCES = ("proxy", "nav")
 _SYMBOL_RE = re.compile(r"^[A-Z0-9.^=\-]{1,16}$")
 MAX_TRIALS = 10000
 DEFAULT_TRIALS = 2000
 HISTORY_YEARS = 10
 _METHODOLOGY = (
-    "GOAL projects savings with monthly compounding at the annual return you set (or the proxy's history). "
+    "GOAL projects savings with monthly compounding at the annual return you set (or the proxy's or the portfolio "
+    "NAV's history). "
     "Withdrawals are a fixed share of the retirement balance in year one and indexed to inflation after that. "
     "The Monte Carlo draws lognormal annual returns whose median equals the given compound return, with the given "
     "volatility, from a seeded generator; it is a labelled simulation of assumptions, not a forecast or advice. "
@@ -82,6 +88,14 @@ def _status(status: str, reason: str, as_of: str) -> FunctionResult:
     )
 
 
+def _sources_for(history: str | None) -> list[str]:
+    if history == "nav":
+        return ["user_input", LEDGER_SOURCE, PRICE_SOURCE]
+    if history == "proxy":
+        return ["user_input", PRICE_SOURCE]
+    return ["user_input"]
+
+
 @FunctionRegistry.register
 class GOALFunction(BaseFunction):
     code = "GOAL"
@@ -89,8 +103,9 @@ class GOALFunction(BaseFunction):
     category = "portfolio"
     asset_classes = (AssetClass.FUND, AssetClass.EQUITY, AssetClass.ETF)
     description = (
-        "Retirement and goal planner: contributions, inflation, return assumptions (manual or proxy history), "
-        "withdrawal phase, required monthly saving, and a seeded Monte Carlo success probability with percentile bands."
+        "Retirement and goal planner: contributions, inflation, return assumptions (manual, proxy history or "
+        "portfolio NAV history), withdrawal phase, required monthly saving, and a seeded Monte Carlo success "
+        "probability with percentile bands."
     )
 
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
@@ -118,6 +133,9 @@ class GOALFunction(BaseFunction):
         source = str(params.get("return_source") or "manual").strip().lower()
         if source not in ("manual", "historical"):
             return _status("input_error", "return_source must be manual or historical.", as_of)
+        history_source = str(params.get("history_source") or "proxy").strip().lower()
+        if history_source not in HISTORY_SOURCES:
+            return _status("input_error", "history_source must be proxy or nav.", as_of)
         proxy = str(params.get("proxy") or DEFAULT_PROXY).strip().upper()
         if not _SYMBOL_RE.match(proxy):
             return _status("input_error", "proxy must be a ticker symbol.", as_of)
@@ -126,18 +144,32 @@ class GOALFunction(BaseFunction):
         assumptions: list[dict[str, Any]] = []
         warnings: list[str] = []
         providers: dict[str, Any] = {}
+        used_history: str | None = None
         if source == "historical":
-            hist, hist_err = await self._historical(proxy)
-            providers["yfinance"] = {"requested": [proxy], "error": hist_err}
-            if hist is not None and hist.get("cagr") is not None and hist.get("volatility") is not None:
-                ret, vol = float(hist["cagr"]), float(hist["volatility"])
-                assumptions.append({"name": "Expected return", "value": ret, "source": f"{proxy} {hist['years']}-year CAGR (yfinance year-end closes)"})
-                assumptions.append({"name": "Volatility", "value": vol, "source": f"{proxy} annualised std of calendar-year returns"})
-            else:
-                reason = hist_err or f"fewer than three calendar years of {proxy} closes"
-                warnings.append(f"Historical assumptions unavailable ({reason}); manual assumptions used.")
-                assumptions.append({"name": "Expected return", "value": ret, "source": "manual (historical unavailable)"})
-                assumptions.append({"name": "Volatility", "value": vol, "source": "manual (historical unavailable)"})
+            if history_source == "nav":
+                nav, nav_reason, nav_meta = await self._nav_history()
+                providers[LEDGER_SOURCE] = nav_meta
+                if nav is not None and nav.get("cagr") is not None and nav.get("volatility") is not None:
+                    ret, vol = float(nav["cagr"]), float(nav["volatility"])
+                    used_history = "nav"
+                    assumptions.append({"name": "Expected return", "value": ret, "source": f"portfolio NAV {nav['years']:.1f}-year time-weighted CAGR (tax-lot ledger, price-only)"})
+                    assumptions.append({"name": "Volatility", "value": vol, "source": f"portfolio NAV annualised std of daily returns ({nav['observations']} sessions)"})
+                else:
+                    reason = nav_reason or "no usable NAV history"
+                    warnings.append(f"Portfolio NAV history unavailable ({reason}); {proxy} proxy history used instead.")
+            if used_history is None:
+                hist, hist_err = await self._historical(proxy)
+                providers["yfinance"] = {"requested": [proxy], "error": hist_err}
+                if hist is not None and hist.get("cagr") is not None and hist.get("volatility") is not None:
+                    ret, vol = float(hist["cagr"]), float(hist["volatility"])
+                    used_history = "proxy"
+                    assumptions.append({"name": "Expected return", "value": ret, "source": f"{proxy} {hist['years']}-year CAGR (yfinance year-end closes)"})
+                    assumptions.append({"name": "Volatility", "value": vol, "source": f"{proxy} annualised std of calendar-year returns"})
+                else:
+                    reason = hist_err or f"fewer than three calendar years of {proxy} closes"
+                    warnings.append(f"Historical assumptions unavailable ({reason}); manual assumptions used.")
+                    assumptions.append({"name": "Expected return", "value": ret, "source": "manual (historical unavailable)"})
+                    assumptions.append({"name": "Volatility", "value": vol, "source": "manual (historical unavailable)"})
         else:
             assumptions.append({"name": "Expected return", "value": ret, "source": "manual input"})
             assumptions.append({"name": "Volatility", "value": vol, "source": "manual input"})
@@ -185,6 +217,7 @@ class GOALFunction(BaseFunction):
             "reason": None,
             "as_of": as_of,
             "return_source": source,
+            "history_source": used_history,
             "assumptions": assumptions,
             "retirement": {
                 "years_to_retire": years_to,
@@ -207,10 +240,67 @@ class GOALFunction(BaseFunction):
             instrument=None,
             data=data,
             metadata={"data_state": "ok", "as_of": as_of, "live": False, "data_mode": "modeled",
-                      "return_source": source},
-            sources=["user_input", PRICE_SOURCE] if source == "historical" else ["user_input"],
+                      "return_source": source, "history_source": used_history},
+            sources=_sources_for(used_history),
             warnings=warnings,
         )
+
+    async def _nav_history(self) -> tuple[dict[str, Any] | None, str | None, dict[str, Any]]:
+        """Historical assumptions from the portfolio NAV built out of the local tax-lot ledger.
+
+        Returns (assumptions, reason, provider_meta). Nothing is invented: an empty ledger, a missing
+        adapter or unpriced holdings give a reason and no assumptions.
+        """
+        from showme.engine.functions.portfolio import pnav as pnav_fn
+        from showme.engine.functions.portfolio import pnav_math as pm
+
+        trades = pm.read_ledger(pnav_fn._ledger_path())
+        meta: dict[str, Any] = {"requested": [], "errors": {}, "ledger_trades": len(trades)}
+        if not trades:
+            return None, "the tax-lot ledger has no buys or sells", meta
+        if self.deps.yfinance is None:
+            return None, "yfinance adapter is not configured", meta
+        symbols = sorted({t.symbol for t in trades})
+        meta["requested"] = symbols
+        start = datetime.combine(min(t.day for t in trades).date(), datetime.min.time(), tzinfo=timezone.utc)
+        start -= timedelta(days=7)
+        results = await asyncio.gather(
+            *(self._fetch_close(sym, start) for sym in symbols),
+            return_exceptions=True,
+        )
+        closes: dict[str, pd.Series] = {}
+        for sym, res in zip(symbols, results):
+            if isinstance(res, BaseException):
+                meta["errors"][sym] = f"{type(res).__name__}: {res}".strip()
+            elif res is None or res.empty:
+                meta["errors"][sym] = "no close history"
+            else:
+                closes[sym] = res
+        if not closes:
+            return None, "no daily closes for any ledger symbol (" + ", ".join(symbols) + ")", meta
+        frame = pm.nav_history(trades, pd.DataFrame({s: closes[s] for s in closes}))
+        valid_index = frame["twr"].dropna()
+        if valid_index.empty:
+            return None, "the NAV could not be valued on any day", meta
+        span_years = (valid_index.index[-1] - frame.index[0]).days / 365.25
+        growth = float(valid_index.iloc[-1]) / 100.0
+        assumptions = gp.nav_historical_assumptions(growth, span_years, frame["ret"].dropna().tolist())
+        meta["gap_days"] = int(frame["gap"].sum()) if "gap" in frame else 0
+        meta["priced_through"] = valid_index.index[-1].strftime("%Y-%m-%d")
+        if assumptions["cagr"] is None or assumptions["volatility"] is None:
+            return None, str(assumptions.get("reason") or "no usable NAV history"), meta
+        return assumptions, None, meta
+
+    async def _fetch_close(self, symbol: str, start: datetime) -> pd.Series:
+        from showme.engine.functions.portfolio import pnav as pnav_fn
+
+        inst = Instrument(symbol=symbol, asset_class=AssetClass.EQUITY)
+        frame = await asyncio.wait_for(
+            self.deps.yfinance.fetch(DataRequest(kind=DataKind.OHLCV, instrument=inst, start=start, interval="1d",
+                                                 extra={"timeout": 8.0})),
+            timeout=9.0,
+        )
+        return pnav_fn._normalize_close(frame)
 
     async def _historical(self, proxy: str) -> tuple[dict[str, Any] | None, str | None]:
         if self.deps.yfinance is None:

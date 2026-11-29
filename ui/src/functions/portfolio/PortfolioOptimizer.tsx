@@ -20,6 +20,7 @@ import {
 import { BarChart, type BarSeries, TimeSeriesChart, type TsSeries } from "@/viz";
 import { useFunction } from "@/lib/useFunction";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "../function-controls";
+import { GoalHandoffBanner } from "./GoalHandoffBanner";
 import { usePersistentNumber, usePersistentOption } from "../function-control-state";
 import type { FunctionPaneProps } from "../registry-types";
 import {
@@ -307,6 +308,7 @@ export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
       ) : (
         <div className="portfolio-analytics-view">
           {badge}
+          <GoalHandoffBanner points={frontier} />
           <section className="portfolio-analytics-summary">
             <div className="portfolio-analytics-summary__hero">
               <span className="portfolio-analytics-label">

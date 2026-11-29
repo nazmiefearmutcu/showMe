@@ -97,7 +97,20 @@ def goal_plan(
         "value_at_goal_no_new_saving": grown,
         "funded_ratio_no_new_saving": min(grown / nominal, 1.0) if nominal > 0 else None,
         "shortfall_no_new_saving": max(nominal - grown, 0.0),
+        "required_annual_return_no_new_saving": required_return_no_new_saving(nominal, current, years),
     }
+
+
+def required_return_no_new_saving(nominal: float, current: float, years: float) -> float | None:
+    """Annual return that grows the current balance to the nominal target with no new saving.
+
+    None when it cannot be defined: no balance to grow, no time, or a non-positive target.
+    """
+    if not (math.isfinite(nominal) and math.isfinite(current) and math.isfinite(years)):
+        return None
+    if nominal <= 0 or current <= 0 or years <= 0:
+        return None
+    return (nominal / current) ** (1.0 / years) - 1.0
 
 
 def withdrawal_path(
@@ -244,8 +257,47 @@ def historical_assumptions(annual_returns: Sequence[float]) -> dict[str, float |
     return {"cagr": cagr, "volatility": math.sqrt(var), "years": len(vals)}
 
 
+NAV_TRADING_DAYS = 252
+NAV_MIN_RETURNS = 60
+
+
+def nav_historical_assumptions(
+    growth: float | None,
+    years: float,
+    daily_returns: Sequence[float],
+    *,
+    min_years: float = 1.0,
+) -> dict[str, Any]:
+    """CAGR and annualised volatility of a portfolio NAV (time-weighted, price-only).
+
+    ``growth`` is the chain-linked index value over the window divided by its base (1.0 = flat);
+    ``years`` the calendar span of that window. Volatility is the sample standard deviation of
+    one-session returns times sqrt(252); returns spanning a gap must already be excluded by the caller.
+    Too short a history yields null assumptions and a reason, never a guess.
+    """
+    rets = [float(x) for x in daily_returns if x is not None and math.isfinite(float(x))]
+    out: dict[str, Any] = {"cagr": None, "volatility": None, "years": round(float(years or 0.0), 4),
+                           "observations": len(rets), "reason": None}
+    if growth is None or not math.isfinite(growth) or growth <= 0:
+        out["reason"] = "the portfolio NAV has no positive value to compound"
+        return out
+    if years < min_years:
+        out["reason"] = f"the portfolio NAV spans {years:.2f} years; at least {min_years:g} needed"
+        return out
+    out["cagr"] = growth ** (1.0 / years) - 1.0
+    if len(rets) >= NAV_MIN_RETURNS:
+        mean = sum(rets) / len(rets)
+        var = sum((r - mean) ** 2 for r in rets) / (len(rets) - 1)
+        out["volatility"] = math.sqrt(var) * math.sqrt(NAV_TRADING_DAYS)
+    else:
+        out["reason"] = f"only {len(rets)} daily return(s); at least {NAV_MIN_RETURNS} needed for volatility"
+    return out
+
+
 __all__ = [
     "PlanInputError",
+    "nav_historical_assumptions",
+    "required_return_no_new_saving",
     "accumulation_path",
     "deterministic_retirement",
     "goal_plan",

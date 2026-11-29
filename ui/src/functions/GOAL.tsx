@@ -5,8 +5,10 @@
  * seeded simulation, the deterministic path and the withdrawal phase), Goal (the
  * target in nominal terms, required monthly saving and funding without new saving)
  * and Assumptions (every input and its source). Inputs commit on Enter or blur, so
- * typing does not refetch per keystroke. The simulation is labelled as such and no
- * advice is given.
+ * typing does not refetch per keystroke. Historical assumptions come from the SPY
+ * proxy or from the user's own portfolio NAV. "Optimise for this return" hands the
+ * return the goal needs to PORT_OPT. The simulation is labelled as such and no advice
+ * is given.
  */
 import { useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
@@ -24,19 +26,25 @@ import {
 import type { DataGridColumn } from "@/design-system";
 import { TimeSeriesChart } from "@/viz";
 import { formatMissing, formatPercent } from "@/lib/format";
+import { openFunctionTarget } from "@/lib/palette-actions";
 import { useFunction } from "@/lib/useFunction";
 import { LoadStatePill, FunctionControlGroup } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
+import { writeGoalHandoff } from "./goal-handoff";
 import {
   DEFAULT_GOAL_INPUTS,
   GOAL_INPUT_LABELS,
+  GOAL_RETURN_MODES,
+  GOAL_RETURN_MODE_LABELS,
   fanSeries,
+  goalRequestSource,
   parseGoalNumber,
   pathSeries,
   type GoalAssumption,
   type GoalInputKey,
   type GoalReport,
+  type GoalReturnMode,
 } from "./GOAL-model";
 
 const TAB_IDS = ["retirement", "goal", "assumptions"] as const;
@@ -47,7 +55,12 @@ const TABS: { id: TabId; label: string }[] = [
   { id: "assumptions", label: "Assumptions" },
 ];
 
-const SOURCE_LINE = "User inputs; proxy-index history when selected";
+const SOURCE_LINE = "User inputs; proxy-index or portfolio NAV history when selected";
+const HISTORY_SUBTITLE: Record<GoalReturnMode, string> = {
+  manual: "Manual return assumptions",
+  proxy: "Proxy index return assumptions",
+  nav: "Portfolio NAV return assumptions",
+};
 const PCT = { fromFraction: true, digits: 1 } as const;
 /** Rates are typed and shown as percentages; the request still carries the fraction. */
 const PERCENT_INPUTS: ReadonlySet<GoalInputKey> = new Set([
@@ -142,14 +155,15 @@ export function GOALPane({ code }: FunctionPaneProps) {
   const [inputs, setInputs] = useState<Record<GoalInputKey, number>>({
     ...DEFAULT_GOAL_INPUTS,
   });
-  const [source, setSource] = usePersistentOption<"manual" | "historical">(
+  const [source, setSource] = usePersistentOption<GoalReturnMode>(
     "goal.source",
-    ["manual", "historical"] as const,
+    GOAL_RETURN_MODES,
     "manual",
   );
+  const [handoffNote, setHandoffNote] = useState<string | null>(null);
 
   const params = useMemo(
-    () => ({ ...inputs, return_source: source, proxy: "SPY" }),
+    () => ({ ...inputs, ...goalRequestSource(source), proxy: "SPY" }),
     [inputs, source],
   );
   const { state, data, error, refetch } = useFunction<GoalReport>({ code: "GOAL", params });
@@ -157,6 +171,30 @@ export function GOALPane({ code }: FunctionPaneProps) {
   const asOf = report?.as_of ?? null;
   const sourceLine = `${SOURCE_LINE}${asOf ? ` · as of ${asOf}` : ""}`;
   const startYear = new Date().getUTCFullYear();
+  const requiredReturn = report?.goal?.required_annual_return_no_new_saving ?? null;
+  /** What the run actually used: a failed NAV or proxy falls back, and the subtitle says so. */
+  const usedHistory: GoalReturnMode =
+    report?.return_source === "historical" && report.history_source
+      ? report.history_source === "nav"
+        ? "nav"
+        : "proxy"
+      : "manual";
+
+  const optimiseForReturn = () => {
+    if (requiredReturn === null) return;
+    const stored = writeGoalHandoff({
+      source: "GOAL",
+      targetReturn: requiredReturn,
+      horizonYears: inputs.goal_years,
+      goalNominal: report?.goal?.target_nominal ?? null,
+      asOf,
+    });
+    if (!stored) {
+      setHandoffNote("Browser storage is blocked, so the return cannot be passed to the optimiser.");
+      return;
+    }
+    openFunctionTarget("PORT_OPT");
+  };
 
   const setInput = (key: GoalInputKey) => (next: number) =>
     setInputs((prev) => ({ ...prev, [key]: next }));
@@ -299,6 +337,32 @@ export function GOALPane({ code }: FunctionPaneProps) {
           value={money(g?.shortfall_no_new_saving)}
           tone="negative"
         />
+        <StatCard
+          label="Return needed, no new saving"
+          value={pct(requiredReturn)}
+          caption={
+            requiredReturn === null
+              ? "Needs a positive balance and a goal date"
+              : `Annual, from current savings over ${inputs.goal_years} years`
+          }
+        />
+        <div style={{ gridColumn: "1 / -1", display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+          <button
+            type="button"
+            onClick={optimiseForReturn}
+            disabled={requiredReturn === null}
+          >
+            Optimise for this return
+          </button>
+          <span style={{ fontSize: 12, color: "var(--text-mute)" }}>
+            Opens PORT_OPT with this return and horizon, to see the lowest-volatility frontier point that reaches it.
+          </span>
+          {handoffNote ? (
+            <span role="alert" style={{ fontSize: 12, color: "var(--warn)" }}>
+              {handoffNote}
+            </span>
+          ) : null}
+        </div>
       </div>
     );
   } else {
@@ -319,11 +383,7 @@ export function GOALPane({ code }: FunctionPaneProps) {
         <PaneHeader
           code={code}
           title="Goal planning"
-          subtitle={
-            report?.return_source === "historical"
-              ? "Historical return assumptions"
-              : "Manual return assumptions"
-          }
+          subtitle={HISTORY_SUBTITLE[usedHistory]}
           trailing={
             <FunctionControlGroup>
               <LoadStatePill state={state} status={report?.status} />
@@ -339,10 +399,13 @@ export function GOALPane({ code }: FunctionPaneProps) {
                 <select
                   aria-label="Return assumptions"
                   value={source}
-                  onChange={(e) => setSource(e.target.value as "manual" | "historical")}
+                  onChange={(e) => setSource(e.target.value as GoalReturnMode)}
                 >
-                  <option value="manual">Manual</option>
-                  <option value="historical">SPY history</option>
+                  {GOAL_RETURN_MODES.map((mode) => (
+                    <option key={mode} value={mode}>
+                      {GOAL_RETURN_MODE_LABELS[mode]}
+                    </option>
+                  ))}
                 </select>
               </label>
             </FunctionControlGroup>
