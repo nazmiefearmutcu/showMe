@@ -127,10 +127,59 @@ def test_v7_quote_fills_missing_bid_ask_open_high_low_and_name(monkeypatch: pyte
     assert out["ask"] == 200.1
     assert out["open"] == 196.5
     assert out["high"] == 201.25
-    # A numeric 0 returned by the provider is kept as provider data; only an
-    # absent or unparseable field becomes null.
-    assert out["low"] == 0.0
+    # A 0 day low is a placeholder Yahoo returns when no range exists, not a
+    # price: it becomes a gap, never a zero shown as market data (review fix).
+    assert out["low"] is None
     assert out["name"] == "Apple Inc."
+
+
+def test_zero_bid_ask_and_day_range_are_gaps_not_prices(monkeypatch: pytest.MonkeyPatch) -> None:
+    meta = {
+        "regularMarketPrice": 200.0,
+        "previousClose": 195.0,
+        "currency": "USD",
+        "bid": 0,
+        "ask": 0,
+        "regularMarketDayHigh": 0,
+        "regularMarketDayLow": 0,
+        "regularMarketOpen": 0,
+    }
+    monkeypatch.setattr(quotes.requests, "get", lambda *a, **k: _Resp(_chart_payload(meta)))
+    _no_v7(monkeypatch)
+    out = fetch_equity_quote_sync("AAPL")
+    for key in ("bid", "ask", "open", "high", "low"):
+        assert out[key] is None, key
+
+
+def test_v7_bbo_drops_zero_placeholders(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Session:
+        def get(self, *_a: Any, **_k: Any) -> _Resp:
+            return _Resp({"quoteResponse": {"result": [{"bid": 0, "ask": 0, "regularMarketOpen": 0}]}})
+
+    monkeypatch.setattr(quotes, "_yahoo_v7_session", lambda: (_Session(), "crumb"))
+    assert quotes._fetch_yahoo_v7_bbo("AAPL") == {}
+
+
+def test_binance_24h_open_is_not_offered_as_the_session_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    payload = {
+        "symbol": "BTCUSDT",
+        "lastPrice": "60000.00",
+        "openPrice": "59000.00",
+        "highPrice": "61000.00",
+        "lowPrice": "58000.00",
+        "priceChangePercent": "1.69",
+        "volume": "100",
+        "quoteVolume": "6000000",
+        "bidPrice": "59999.00",
+        "askPrice": "60001.00",
+    }
+    monkeypatch.setattr(quotes.requests, "get", lambda *a, **k: _Resp(payload))
+    out = quotes._fetch_binance_quote("BTCUSDT")
+    assert out["open"] is None
+    assert out["high"] == 61000.0
+    assert out["low"] == 58000.0
+    assert out["bid"] == 59999.0
+    assert out["previous_close"] == 59000.0
 
 
 def test_v7_failure_leaves_fields_null(monkeypatch: pytest.MonkeyPatch) -> None:

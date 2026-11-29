@@ -359,7 +359,7 @@ def _fetch_yahoo_v7_bbo(symbol: str) -> dict[str, Any]:
         ("high", "regularMarketDayHigh"),
         ("low", "regularMarketDayLow"),
     ):
-        value = number(result.get(field))
+        value = market_price(result.get(field))
         if value is not None:
             out[key] = value
     name = result.get("shortName")
@@ -408,7 +408,9 @@ def _fetch_binance_quote(symbol: str) -> dict[str, Any]:
         volume=number(payload.get("volume")),
         bid=number(payload.get("bidPrice")),
         ask=number(payload.get("askPrice")),
-        open_price=prev,
+        # Binance's openPrice is the open of the rolling 24h window, not a session
+        # open, so it is not offered as the Open column (the column stays a gap).
+        open_price=None,
         high=number(payload.get("highPrice")),
         low=number(payload.get("lowPrice")),
         source="binance",
@@ -794,11 +796,11 @@ def normalized_snapshot(
         "change_pct": change_pct,
         "regularMarketChangePercent": change_pct,
         "volume": volume,
-        "bid": bid,
-        "ask": ask,
-        "open": open_price,
-        "high": high,
-        "low": low,
+        "bid": market_price(bid),
+        "ask": market_price(ask),
+        "open": market_price(open_price),
+        "high": market_price(high),
+        "low": market_price(low),
         "name": name,
         "source": source,
         "provider_symbol": provider_symbol,
@@ -812,6 +814,17 @@ def _clean_name(value: Any) -> str | None:
     if isinstance(value, str) and value.strip():
         return value.strip()
     return None
+
+
+def market_price(value: Any) -> float | None:
+    """A quoted price (bid, ask, open, high, low): a positive number, else None.
+
+    Providers report 0 for a bid, ask or day range that does not exist (outside
+    a session, or on an index). That zero is a placeholder, not a price, so it is
+    a gap here and never shown as market data.
+    """
+    out = number(value)
+    return out if out is not None and out > 0 else None
 
 
 def number(value: Any) -> float | None:
