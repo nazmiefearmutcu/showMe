@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from showme.secret_store import resolve_env
 import time
 from typing import Any
 
@@ -51,7 +52,7 @@ class OpenFIGIAdapter(BaseDataSource):
         self.base_url = (config or {}).get(
             "base_url", "https://api.openfigi.com/v3"
         )
-        self.api_key = os.environ.get(self.api_key_env)
+        self.api_key = resolve_env(self.api_key_env)
         # Authenticated bumps the per-min budget to 250 → ~4 rps.
         if self.api_key:
             self.rate_limit_rps = 4.0

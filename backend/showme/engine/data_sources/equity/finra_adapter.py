@@ -17,6 +17,7 @@ QUERY SEMANTICS (verified against the live weeklySummary endpoint):
 from __future__ import annotations
 
 import os
+from showme.secret_store import resolve_env
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -130,7 +131,7 @@ class FINRAAdapter(BaseDataSource):
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:
         super().__init__(config)
-        self.api_key = os.environ.get("FINRA_API_KEY", "")
+        self.api_key = resolve_env("FINRA_API_KEY")
         self.api_secret = os.environ.get("FINRA_API_SECRET", "")
         self._token: str | None = None
         self._client: httpx.AsyncClient | None = None

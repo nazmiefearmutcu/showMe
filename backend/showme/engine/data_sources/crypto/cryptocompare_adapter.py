@@ -8,6 +8,7 @@ DATA PIPELINE:
 from __future__ import annotations
 
 import os
+from showme.secret_store import resolve_env
 from typing import Any
 
 import httpx
@@ -26,7 +27,7 @@ class CryptoCompareAdapter(BaseDataSource):
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:
         super().__init__(config)
-        self.api_key = os.environ.get("CRYPTOCOMPARE_API_KEY", "")
+        self.api_key = resolve_env("CRYPTOCOMPARE_API_KEY")
         self.base_url = (config or {}).get("base_url", "https://min-api.cryptocompare.com/data")
         self._client: httpx.AsyncClient | None = None
 

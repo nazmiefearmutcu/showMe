@@ -49,3 +49,30 @@ def _clear_model_load_failure_latches():
             if hasattr(cls, "_load_error"):
                 cls._load_error = None
     yield
+
+
+@pytest.fixture(autouse=True)
+def _isolate_api_key_vault():
+    """API keys saved from Preferences live in the OS vault. Tests never touch
+    the real vault (a developer's saved FRED key must not change adapter
+    behaviour): every test starts with an empty in-memory vault."""
+    from showme import secret_store
+
+    class _EmptyVault:
+        def __init__(self) -> None:
+            self.items: dict[str, str] = {}
+
+        def get(self, account: str) -> str | None:
+            return self.items.get(account)
+
+        def set(self, account: str, value: str) -> None:
+            self.items[account] = value
+
+        def delete(self, account: str) -> bool:
+            return self.items.pop(account, None) is not None
+
+    secret_store.set_vault_for_tests(_EmptyVault())
+    try:
+        yield
+    finally:
+        secret_store.set_vault_for_tests(None)

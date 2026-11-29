@@ -20,6 +20,7 @@ import json
 import logging
 import os
 from dataclasses import dataclass, field
+from functools import partial
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -141,13 +142,16 @@ def default_ledger_path() -> Path:
 
 
 def daily_cap_usd() -> float:
+    """Env ``SHOWME_LLM_DAILY_USD`` wins; otherwise the cap saved in Preferences."""
     raw = os.environ.get("SHOWME_LLM_DAILY_USD")
     if raw:
         try:
             return max(0.0, float(raw))
         except ValueError:
             return DEFAULT_DAILY_CAP_USD
-    return DEFAULT_DAILY_CAP_USD
+    from . import llm_settings
+
+    return llm_settings.load().daily_cap_usd
 
 
 def cost_for(provider: str, model: str, in_tokens: int, out_tokens: int) -> float:
@@ -168,9 +172,11 @@ ProviderCall = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 
 @dataclass
 class Provider:
-    name: str            # "anthropic" or "openai"
+    name: str            # "anthropic", "openai" or "openai_compatible"
     model: str           # e.g. "claude-haiku-4-5"
     call: ProviderCall   # coroutine implementation
+    # Extra instructions appended to the planner system prompt (from Preferences).
+    system_suffix: str = ""
 
 
 # ── Planner contract ──────────────────────────────────────────────────────
@@ -254,7 +260,8 @@ async def llm_plan_for(
     for prov in providers:
         try:
             envelope = {
-                "system": _system_prompt(function_codes),
+                "system": _system_prompt(function_codes)
+                + (f"\n\nAdditional instructions from the user:\n{prov.system_suffix}" if prov.system_suffix else ""),
                 "user": text,
                 "model": prov.model,
             }
@@ -320,50 +327,112 @@ async def plan_for_smart(
 
 # ── Provider builders (real network) ─────────────────────────────────────
 
-def build_default_providers() -> list[Provider]:
-    """Build providers from environment.
+_ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
+_OPENAI_URL = "https://api.openai.com/v1/chat/completions"
 
-    Honors:
-      * ``ANTHROPIC_API_KEY`` → Haiku 4.5 (latest at time of writing).
-      * ``OPENAI_API_KEY``   → GPT-4o-mini.
-    Returns an empty list if neither is configured (planner falls back).
+
+def _env_or_vault(provider: str) -> str | None:
+    from . import secret_store
+
+    key, _source = secret_store.resolve_key(provider)
+    return key
+
+
+def build_default_providers() -> list[Provider]:
+    """Build providers from the saved Preferences choice, env vars and the OS vault.
+
+    Keys: the environment variable (``ANTHROPIC_API_KEY`` / ``OPENAI_API_KEY``)
+    wins, then the key saved from Preferences (``secret_store``).
+
+    Order: the provider chosen in Preferences comes first, the others follow
+    as fallbacks. ``openai_compatible`` is included only with a base URL and
+    needs no key (Ollama, LM Studio). Returns an empty list when nothing is
+    usable, and the planner falls back to the deterministic path.
     """
+    from . import llm_settings
+
+    settings = llm_settings.load()
+    system_suffix = settings.system_prompt.strip()
     out: list[Provider] = []
-    if os.environ.get("ANTHROPIC_API_KEY"):
-        out.append(Provider(
+
+    def _anthropic() -> Provider | None:
+        key = _env_or_vault("anthropic")
+        if not key:
+            return None
+        model = os.environ.get("SHOWME_LLM_HAIKU_MODEL") or (
+            settings.model if settings.provider == "anthropic" else llm_settings.DEFAULT_MODELS["anthropic"]
+        )
+        return Provider(
             name="anthropic",
-            model=os.environ.get("SHOWME_LLM_HAIKU_MODEL", "claude-haiku-4-5"),
-            call=_anthropic_call,
-        ))
-    if os.environ.get("OPENAI_API_KEY"):
-        out.append(Provider(
+            model=model,
+            call=partial(_anthropic_call, api_key=key, temperature=settings.temperature,
+                         max_tokens=settings.max_tokens),
+            system_suffix=system_suffix,
+        )
+
+    def _openai() -> Provider | None:
+        key = _env_or_vault("openai")
+        if not key:
+            return None
+        model = os.environ.get("SHOWME_LLM_OPENAI_MODEL") or (
+            settings.model if settings.provider == "openai" else llm_settings.DEFAULT_MODELS["openai"]
+        )
+        return Provider(
             name="openai",
-            model=os.environ.get("SHOWME_LLM_OPENAI_MODEL", "gpt-4o-mini"),
-            call=_openai_call,
-        ))
+            model=model,
+            call=partial(_openai_call, api_key=key, base_url=_OPENAI_URL, json_mode=True,
+                         temperature=settings.temperature, max_tokens=settings.max_tokens),
+            system_suffix=system_suffix,
+        )
+
+    def _compatible() -> Provider | None:
+        if not settings.base_url or not settings.model:
+            return None
+        root = settings.base_url.rstrip("/")
+        return Provider(
+            name="openai_compatible",
+            model=settings.model,
+            call=partial(_openai_call, api_key=_env_or_vault("openai_compatible") or "",
+                         base_url=f"{root}/chat/completions", json_mode=False,
+                         temperature=settings.temperature, max_tokens=settings.max_tokens),
+            system_suffix=system_suffix,
+        )
+
+    builders = {"anthropic": _anthropic, "openai": _openai, "openai_compatible": _compatible}
+    order = [settings.provider] + [p for p in ("anthropic", "openai") if p != settings.provider]
+    for name in order:
+        prov = builders[name]()
+        if prov is not None:
+            out.append(prov)
     return out
 
 
-async def _anthropic_call(envelope: dict[str, Any]) -> dict[str, Any]:
+async def _anthropic_call(
+    envelope: dict[str, Any],
+    *,
+    api_key: str | None = None,
+    temperature: float = 0.0,
+    max_tokens: int = 512,
+) -> dict[str, Any]:
     """Anthropic Messages API. Imports kept lazy so tests don't need httpx."""
     import httpx  # type: ignore
-    api_key = os.environ.get("ANTHROPIC_API_KEY", "")
-    if not api_key:
+    key = api_key or os.environ.get("ANTHROPIC_API_KEY", "")
+    if not key:
         raise LlmPlannerError("ANTHROPIC_API_KEY missing")
     headers = {
-        "x-api-key": api_key,
+        "x-api-key": key,
         "anthropic-version": "2023-06-01",
         "content-type": "application/json",
     }
     body = {
         "model": envelope["model"],
-        "max_tokens": 512,
+        "max_tokens": max_tokens,
+        "temperature": temperature,
         "system": envelope["system"],
         "messages": [{"role": "user", "content": envelope["user"]}],
     }
     async with httpx.AsyncClient(timeout=30) as client:
-        res = await client.post("https://api.anthropic.com/v1/messages",
-                                headers=headers, json=body)
+        res = await client.post(_ANTHROPIC_URL, headers=headers, json=body)
         res.raise_for_status()
         data = res.json()
     text = "".join(p.get("text", "") for p in data.get("content", []))
@@ -375,27 +444,36 @@ async def _anthropic_call(envelope: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-async def _openai_call(envelope: dict[str, Any]) -> dict[str, Any]:
+async def _openai_call(
+    envelope: dict[str, Any],
+    *,
+    api_key: str | None = None,
+    base_url: str = _OPENAI_URL,
+    json_mode: bool = True,
+    temperature: float = 0.0,
+    max_tokens: int = 512,
+) -> dict[str, Any]:
+    """OpenAI chat-completions wire format; also used for OpenAI-compatible servers."""
     import httpx  # type: ignore
-    api_key = os.environ.get("OPENAI_API_KEY", "")
-    if not api_key:
+    key = api_key if api_key is not None else os.environ.get("OPENAI_API_KEY", "")
+    headers = {"content-type": "application/json"}
+    if key:
+        headers["authorization"] = f"Bearer {key}"
+    elif base_url == _OPENAI_URL:
         raise LlmPlannerError("OPENAI_API_KEY missing")
-    headers = {
-        "authorization": f"Bearer {api_key}",
-        "content-type": "application/json",
-    }
-    body = {
+    body: dict[str, Any] = {
         "model": envelope["model"],
         "messages": [
             {"role": "system", "content": envelope["system"]},
             {"role": "user", "content": envelope["user"]},
         ],
-        "response_format": {"type": "json_object"},
-        "temperature": 0,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
     }
+    if json_mode:
+        body["response_format"] = {"type": "json_object"}
     async with httpx.AsyncClient(timeout=30) as client:
-        res = await client.post("https://api.openai.com/v1/chat/completions",
-                                headers=headers, json=body)
+        res = await client.post(base_url, headers=headers, json=body)
         res.raise_for_status()
         data = res.json()
     text = data["choices"][0]["message"]["content"]

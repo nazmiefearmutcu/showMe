@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from showme.secret_store import resolve_env
 from typing import Any
 
 import httpx
@@ -20,7 +21,7 @@ class TradingEconomicsAdapter(BaseDataSource):
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:
         super().__init__(config)
-        self.api_key = os.environ.get(self.api_key_env, "").strip()
+        self.api_key = resolve_env(self.api_key_env).strip()
         self.base_url = (config or {}).get("base_url", "https://api.tradingeconomics.com")
         self._client: httpx.AsyncClient | None = None
 

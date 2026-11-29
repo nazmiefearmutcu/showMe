@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from showme.secret_store import resolve_env
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -21,7 +22,7 @@ class FinnhubNewsAdapter(BaseDataSource):
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:
         super().__init__(config)
-        self.api_key = os.environ.get(self.api_key_env, "")
+        self.api_key = resolve_env(self.api_key_env)
         self.base_url = (config or {}).get("base_url", "https://finnhub.io/api/v1")
         self._client: httpx.AsyncClient | None = None
 

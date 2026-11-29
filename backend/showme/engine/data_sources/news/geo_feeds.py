@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from showme.secret_store import resolve_env
 import time
 from datetime import datetime
 from typing import Any
@@ -48,7 +49,7 @@ def _cache_put(key: tuple, value: Any) -> None:
 
 
 def acled_credentials() -> tuple[str | None, str | None]:
-    key = (os.environ.get("SHOWME_ACLED_KEY") or "").strip() or None
+    key = (resolve_env("SHOWME_ACLED_KEY") or "").strip() or None
     email = (os.environ.get("SHOWME_ACLED_EMAIL") or "").strip() or None
     return key, email
 

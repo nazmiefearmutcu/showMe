@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import math
 import os
+from showme.secret_store import resolve_env
 import re
 import time
 from collections import OrderedDict
@@ -76,7 +77,7 @@ class CoinGeckoAdapter(BaseDataSource):
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:
         super().__init__(config)
-        self.api_key = os.environ.get("COINGECKO_API_KEY", "")
+        self.api_key = resolve_env("COINGECKO_API_KEY")
         # Pro keys are only valid on the pro host; sending them to the free
         # endpoint leaves the 30/min anonymous quota in place while the
         # adapter assumes the 500/min paid budget.
