@@ -28,6 +28,8 @@
  */
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import {
+  DataGrid,
+  type DataGridColumn,
   Empty,
   FlashValue,
   Pane,
@@ -104,6 +106,28 @@ interface TechData {
   resolution?: string;
   indicator_params?: Record<string, number>;
   methodology?: string;
+  technical_rating?: TechRating | null;
+}
+
+interface TechRatingIndicator {
+  key?: string;
+  indicator?: string;
+  rule?: string;
+  signal?: "buy" | "neutral" | "sell" | null;
+}
+
+interface TechRating {
+  rating?: string | null;
+  score?: number | null;
+  buy?: number;
+  neutral?: number;
+  sell?: number;
+  counted?: number;
+  total?: number;
+  min_votes?: number;
+  missing_inputs?: string[];
+  indicators?: TechRatingIndicator[];
+  scale?: string;
 }
 
 interface TechEnvelope {
@@ -338,6 +362,7 @@ export function TECHPane({ code, symbol }: FunctionPaneProps) {
           {`Degraded: ${warnings[0]}`}
         </Pill>
       ) : null}
+      {payload?.technical_rating ? <TechRatingPanel rating={payload.technical_rating} /> : null}
       {visibleCards.length === 0 ? (
         <Empty
           title="All indicator families hidden"
@@ -395,6 +420,109 @@ export function TECHPane({ code, symbol }: FunctionPaneProps) {
         </PaneFooter>
       </Pane>
     </div>
+  );
+}
+
+/**
+ * Aggregate rating from the indicator votes (buy / neutral / sell). The meter and the
+ * table show the same tallies; every row states the rule that produced its vote.
+ */
+function TechRatingPanel({ rating }: { rating: TechRating }) {
+  const buy = rating.buy ?? 0;
+  const neutral = rating.neutral ?? 0;
+  const sell = rating.sell ?? 0;
+  const counted = rating.counted ?? buy + neutral + sell;
+  const indicators = useMemo(() => rating.indicators ?? [], [rating]);
+  const cols: DataGridColumn<TechRatingIndicator>[] = useMemo(
+    () => [
+      {
+        key: "indicator",
+        header: "Indicator",
+        width: 180,
+        render: (r) => <span style={ratingStrongStyle}>{r.indicator ?? "—"}</span>,
+      },
+      {
+        key: "signal",
+        header: "Vote",
+        width: 110,
+        render: (r) =>
+          r.signal ? (
+            <Pill
+              tone={r.signal === "buy" ? "positive" : r.signal === "sell" ? "negative" : "muted"}
+              variant="soft"
+              withDot={false}
+            >
+              {r.signal}
+            </Pill>
+          ) : (
+            <span className="u-text-mute">no data</span>
+          ),
+      },
+      {
+        key: "rule",
+        header: "Rule",
+        render: (r) => <span className="u-text-mute">{r.rule ?? "—"}</span>,
+      },
+    ],
+    [],
+  );
+  const tone = rating.rating?.includes("BUY")
+    ? "positive"
+    : rating.rating?.includes("SELL")
+      ? "negative"
+      : "neutral";
+  const share = (n: number) => (counted > 0 ? `${((n / counted) * 100).toFixed(1)}%` : "0%");
+  const insufficient = rating.rating == null;
+  return (
+    <section style={ratingWrapStyle} aria-label="Technical rating">
+      <div style={cardGridStyle}>
+        <StatCard
+          label="Technical rating"
+          value={insufficient ? "—" : (rating.rating ?? "—")}
+          caption={
+            insufficient
+              ? `NEEDS ${rating.min_votes ?? 5} VOTES, HAVE ${counted}`
+              : `SCORE ${rating.score != null ? rating.score.toFixed(2) : "—"} · ${counted} VOTES`
+          }
+          tone={tone}
+        />
+      </div>
+      <div
+        role="meter"
+        aria-label={`Votes: ${buy} buy, ${neutral} neutral, ${sell} sell`}
+        aria-valuemin={0}
+        aria-valuemax={counted}
+        aria-valuenow={buy}
+        style={ratingMeterStyle}
+      >
+        <span style={{ ...ratingSegmentStyle, width: share(buy), background: "var(--positive)" }} />
+        <span style={{ ...ratingSegmentStyle, width: share(neutral), background: "var(--border-strong)" }} />
+        <span style={{ ...ratingSegmentStyle, width: share(sell), background: "var(--negative)" }} />
+      </div>
+      <div style={ratingTallyStyle}>
+        <Pill tone="positive" variant="soft" withDot={false}>{`${buy} buy`}</Pill>
+        <Pill tone="muted" variant="soft" withDot={false}>{`${neutral} neutral`}</Pill>
+        <Pill tone="negative" variant="soft" withDot={false}>{`${sell} sell`}</Pill>
+        {rating.missing_inputs && rating.missing_inputs.length > 0 ? (
+          <span className="u-text-mute" style={ratingNoteStyle}>
+            Not counted (missing inputs): {rating.missing_inputs.join(", ")}
+          </span>
+        ) : null}
+      </div>
+      {rating.scale ? (
+        <span className="u-text-mute" style={ratingNoteStyle}>
+          {rating.scale}
+        </span>
+      ) : null}
+      <DataGrid
+        columns={cols}
+        rows={indicators}
+        rowKey={(r, i) => `${r.key ?? "i"}-${i}`}
+        density="compact"
+        ariaLabel="Technical rating per indicator"
+        keyboardNavigable
+      />
+    </section>
   );
 }
 
@@ -890,6 +1018,43 @@ const studyTitleStyle: CSSProperties = {
   fontSize: "var(--font-size-2xs)",
   letterSpacing: "0.08em",
   color: "var(--accent)",
+  fontWeight: 600,
+};
+
+const ratingWrapStyle: CSSProperties = {
+  display: "grid",
+  gap: 8,
+};
+
+const ratingMeterStyle: CSSProperties = {
+  display: "flex",
+  height: 8,
+  width: "100%",
+  borderRadius: 4,
+  overflow: "hidden",
+  background: "var(--surface-2)",
+};
+
+const ratingSegmentStyle: CSSProperties = {
+  display: "block",
+  height: "100%",
+  transition: "width 200ms ease",
+};
+
+const ratingTallyStyle: CSSProperties = {
+  display: "flex",
+  flexWrap: "wrap",
+  alignItems: "center",
+  gap: 8,
+};
+
+const ratingNoteStyle: CSSProperties = {
+  fontSize: "var(--font-size-sm)",
+};
+
+const ratingStrongStyle: CSSProperties = {
+  fontFamily: "JetBrains Mono, monospace",
+  fontVariantNumeric: "tabular-nums",
   fontWeight: 600,
 };
 

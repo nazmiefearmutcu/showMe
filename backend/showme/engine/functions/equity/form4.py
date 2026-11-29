@@ -11,6 +11,7 @@ from showme.engine.core.base_data_source import DataKind, DataRequest
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.functions.equity._common import date_label, finite, frame_rows
+from showme.engine.functions.equity.form4_xml import parse_form4_xml, plan_sales_summary
 
 
 @FunctionRegistry.register
@@ -92,6 +93,10 @@ class FORM4Function(BaseFunction):
                                   data=data,
                                   sources=["yfinance", "form4_model"] if yfin_rows else ["form4_model"],
                                   metadata={"provider_errors": [f"sec_edgar: {str(e) or type(e).__name__}"]})
+        # Per-trade facts from the Form 4 XML (10b5-1 flag, shares owned after). Read
+        # from the unfiltered filing list; a failure only adds a note and never blocks
+        # the existing table.
+        xml_rows, plan_sales, xml_notes = await _xml_transactions(self.deps.sec_edgar, sym, rows)
         # Aggregate counts
         rows = _filter_rows(rows, months=months, transaction_types=transaction_types)
         # FORM4#6: the yfinance rows are the returned table, so the same window and
@@ -138,6 +143,12 @@ class FORM4Function(BaseFunction):
                     for k, v in sorted(by_month.items(), reverse=True)
                 ],
                 "methodology": "FORM4 prefers parsed insider-transaction tables from Yahoo holdings data and keeps SEC Form 4 filing links as evidence. If XML transaction parsing is unavailable, rows are labelled as filing metadata instead of pretending to be parsed trades.",
+                # SEC Form 4 XML trades (the most recent filings). The 10b5-1 flag is
+                # null when the filing has no aff10b5One element; owned-after is null
+                # when the XML lacks sharesOwnedFollowingTransaction.
+                "transactions": xml_rows,
+                "plan_sales": plan_sales,
+                "xml_notes": xml_notes,
                 **extra,
                 "field_dictionary": {
                     "insider": "Reporting owner or insider name.",
@@ -151,6 +162,84 @@ class FORM4Function(BaseFunction):
             },
             sources=["yfinance", "sec_edgar"] if yfin_rows else ["sec_edgar"],
         )
+
+
+XML_FILING_LIMIT = 12
+XML_TIMEOUT_S = 6.0
+
+
+def _xml_url(cik: str, accession: str, primary_document: str) -> str:
+    name = (primary_document or "").split("/")[-1]
+    return f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession.replace('-', '')}/{name}"
+
+
+async def _xml_transactions(
+    sec: Any,
+    symbol: str,
+    filings: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None, list[str]]:
+    """Parse the newest Form 4 XML documents into per-trade rows.
+
+    Returns ``(rows, plan_sales, notes)``. Any failure (no adapter, no CIK, a fetch or
+    parse error) is recorded in ``notes`` and yields no rows, never an estimate.
+    """
+    if sec is None:
+        return [], None, ["SEC adapter not configured; no Form 4 XML read"]
+    candidates = [
+        f for f in filings
+        if isinstance(f, dict) and f.get("accession") and f.get("primaryDocument")
+        and str(f.get("form") or "4").strip().upper() == "4"
+    ][:XML_FILING_LIMIT]
+    if not candidates:
+        return [], None, ["no Form 4 index entries to read"]
+    try:
+        cik = await asyncio.wait_for(sec.cik_for(symbol), timeout=XML_TIMEOUT_S)
+    except Exception as exc:
+        return [], None, [f"CIK lookup failed: {type(exc).__name__}"]
+    if not cik:
+        return [], None, ["no CIK for this ticker"]
+
+    async def _read(filing: dict[str, Any]) -> dict[str, Any]:
+        text = await asyncio.wait_for(
+            sec.form4_xml(cik, filing["accession"], filing["primaryDocument"]),
+            timeout=XML_TIMEOUT_S,
+        )
+        return parse_form4_xml(text)
+
+    results = await asyncio.gather(*(_read(f) for f in candidates), return_exceptions=True)
+    rows: list[dict[str, Any]] = []
+    failed = 0
+    for filing, result in zip(candidates, results):
+        if isinstance(result, BaseException):
+            failed += 1
+            continue
+        url = _xml_url(cik, filing["accession"], filing["primaryDocument"])
+        for txn in result["transactions"]:
+            rows.append({
+                "symbol": symbol,
+                "filingDate": filing.get("filingDate"),
+                "transaction_date": txn["transaction_date"] or filing.get("filingDate"),
+                "filer": result["reporting_owner"],
+                "insider": result["reporting_owner"],
+                "role": result["officer_title"],
+                "transaction": txn["transaction"],
+                "code": txn["code"],
+                "transaction_type": txn["transaction_type"],
+                "shares": txn["shares"],
+                "price": txn["price"],
+                "value": txn["value"],
+                "shares_owned_after": txn["shares_owned_after"],
+                "aff_10b5_1": txn["aff_10b5_1"],
+                "filing_url": url,
+                "accession": filing["accession"],
+                "source_mode": "sec_form4_xml",
+            })
+    notes: list[str] = []
+    if failed:
+        notes.append(f"{failed} of {len(candidates)} Form 4 XML document(s) could not be read")
+    if not rows:
+        return [], None, notes or ["no non-derivative transactions in the parsed Form 4 XML"]
+    return rows, plan_sales_summary(rows), notes
 
 
 def _fallback_form4(symbol: str) -> dict[str, Any]:

@@ -14,6 +14,7 @@ import pandas as pd
 from showme.engine.core.base_data_source import DataKind, DataRequest
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import AssetClass, Instrument
+from showme.engine.functions.chart.tech_rating import technical_votes
 
 
 def _ema(s: pd.Series, period: int) -> pd.Series:
@@ -339,7 +340,33 @@ class TECHFunction(BaseFunction):
             summary["tenkan"] = _clean_float(ichi["tenkan"].iloc[-1])
             summary["kijun"] = _clean_float(ichi["kijun"].iloc[-1])
         summary["samples"] = len(ohlcv)
+        # Aggregate rating always uses every indicator, whatever `studies`
+        # filtered out of the rows, so the verdict does not depend on the view.
+        last = -1
+        rating = technical_votes({
+            "close": _clean_float(close.iloc[last]),
+            "sma_fast": _clean_float(sma_fast_s.iloc[last]),
+            "sma_slow": _clean_float(sma_slow_s.iloc[last]),
+            "ema": _clean_float(ema.iloc[last]),
+            "rsi": _clean_float(rsi.iloc[last]),
+            "macd": _clean_float(macd_df["macd"].iloc[last]),
+            "macd_signal": _clean_float(macd_df["macd_signal"].iloc[last]),
+            "stoch_k": _clean_float(stoch_df["stoch_k"].iloc[last]),
+            "adx": _clean_float(adx["adx"].iloc[last]),
+            "plus_di": _clean_float(adx["plus_di"].iloc[last]),
+            "minus_di": _clean_float(adx["minus_di"].iloc[last]),
+            "bb_upper": _clean_float(bb["bb_upper"].iloc[last]),
+            "bb_lower": _clean_float(bb["bb_lower"].iloc[last]),
+            # Senkou spans are shifted 26 bars forward: the cloud drawn at the
+            # latest bar was computed 26 bars earlier, which is what the value
+            # at the last index already holds.
+            "ichimoku_span_a": _clean_float(ichi["senkou_a"].iloc[last]),
+            "ichimoku_span_b": _clean_float(ichi["senkou_b"].iloc[last]),
+            "obv": _clean_float(obv.iloc[last]) if obv is not None else None,
+            "obv_ema": _clean_float(_ema(obv, 20).iloc[last]) if obv is not None else None,
+        })
         results: dict[str, Any] = {
+            "technical_rating": rating,
             "model": "builtin",
             "ohlcv": ohlcv[-tail:],
             "bars": ohlcv[-tail:],

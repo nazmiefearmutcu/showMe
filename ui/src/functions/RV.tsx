@@ -31,8 +31,74 @@ import { useFunction } from "@/lib/useFunction";
 import { navigate } from "@/lib/router";
 import { useWorkspace } from "@/lib/workspace";
 import { defaultSymbolForFunction } from "@/lib/symbols";
-import { FunctionControlGroup, LoadStatePill } from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
+
+interface ImpliedItem {
+  multiple?: string;
+  key?: string;
+  implied_price?: number | null;
+  inputs?: { target_multiple?: number; peer_median?: number };
+}
+
+interface ImpliedSkip {
+  multiple?: string;
+  reason?: string;
+}
+
+interface ImpliedBlock {
+  price?: number | null;
+  items?: ImpliedItem[];
+  skipped?: ImpliedSkip[];
+  average?: number | null;
+  low?: number | null;
+  high?: number | null;
+  upside_pct?: number | null;
+  peer_set?: string[];
+  method?: string;
+}
+
+interface SentimentComponent {
+  key?: string;
+  label?: string;
+  value?: number | null;
+  base_weight?: number;
+  effective_weight?: number | null;
+  source?: string;
+  reason?: string | null;
+}
+
+interface SentimentHeadline {
+  id?: string;
+  title?: string;
+  publisher_name?: string | null;
+  url?: string | null;
+  published_at?: string | null;
+  sentiment?: string | null;
+  sentiment_score?: number | null;
+}
+
+interface SentimentBlock {
+  status?: string;
+  reason?: string | null;
+  score?: number | null;
+  label?: string | null;
+  confidence_pct?: number | null;
+  headline_count?: number;
+  min_headlines?: number;
+  components?: SentimentComponent[];
+  tally?: { bullish?: number; neutral?: number; bearish?: number };
+  headlines?: SentimentHeadline[];
+  as_of?: string | null;
+  notes?: string[];
+  weights_note?: string;
+  return_21d_pct?: number | null;
+}
+
+const VIEW_OPTIONS = [
+  { value: "implied", label: "Implied price" },
+  { value: "sentiment", label: "Sentiment" },
+] as const;
 
 interface RVRow {
   symbol?: string;
@@ -61,6 +127,8 @@ interface RVData {
   reason?: string;
   methodology?: string;
   field_dictionary?: Record<string, unknown>;
+  implied_price?: ImpliedBlock | null;
+  sentiment?: SentimentBlock | null;
 }
 
 type Better = "low" | "high";
@@ -114,6 +182,8 @@ export function RVPane({ code, symbol }: FunctionPaneProps) {
   const target = rows.find((r) => r.is_target) ?? null;
   const medianRow = useMemo(() => computeMedianRow(rows), [rows]);
   const bestByMetric = useMemo(() => computeBestByMetric(rows), [rows]);
+  // Panels below the comp table share one slot, chosen by a segmented control.
+  const [view, setView] = useState<string>("implied");
   const cheapestPeer = useMemo(() => {
     const peers = rows.filter((r) => !r.is_target && finite(r.pe) != null);
     if (!peers.length) return null;
@@ -316,6 +386,19 @@ export function RVPane({ code, symbol }: FunctionPaneProps) {
         density="compact"
         ariaLabel="RV peer multiples comp table"
       />
+      <section aria-label="RV valuation panels" className="u-grid-gap-8">
+        <SegmentedControl
+          label="VIEW"
+          value={view}
+          options={VIEW_OPTIONS}
+          onChange={setView}
+        />
+        {view === "implied" ? (
+          <ImpliedPricePanel block={payload?.implied_price ?? null} />
+        ) : (
+          <SentimentPanel block={payload?.sentiment ?? null} />
+        )}
+      </section>
     </div>
   );
 
@@ -385,6 +468,286 @@ export function RVPane({ code, symbol }: FunctionPaneProps) {
 /* ── derived rows ──────────────────────────────────────────────────── */
 
 /** Median per metric across the RETURNED rows (client-side derivation). */
+/** Implied target share price at each peer-median multiple, with the peer set listed. */
+function ImpliedPricePanel({ block }: { block: ImpliedBlock | null }) {
+  const items = useMemo(() => block?.items ?? [], [block]);
+  const cols: DataGridColumn<ImpliedItem>[] = useMemo(
+    () => [
+      {
+        key: "multiple",
+        header: "Multiple",
+        width: 130,
+        render: (r) => <span style={monoStrongStyle}>{r.multiple ?? "—"}</span>,
+      },
+      {
+        key: "target",
+        header: "Target",
+        numeric: true,
+        width: 110,
+        render: (r) => <span style={monoPrimaryStyle}>{fmtMult(r.inputs?.target_multiple)}</span>,
+      },
+      {
+        key: "peer",
+        header: "Peer median",
+        numeric: true,
+        width: 130,
+        render: (r) => <span style={monoPrimaryStyle}>{fmtMult(r.inputs?.peer_median)}</span>,
+      },
+      {
+        key: "implied",
+        header: "Implied price",
+        numeric: true,
+        width: 140,
+        sortValue: (r) => r.implied_price ?? null,
+        render: (r) => <span style={monoStrongStyle}>{fmtPrice(r.implied_price)}</span>,
+      },
+    ],
+    [],
+  );
+  const nothingComputed = items.length === 0 && (block?.skipped?.length ?? 0) === 0;
+  if (!block || block.price == null || nothingComputed) {
+    return (
+      <Empty
+        title="Implied price unavailable"
+        body={
+          block?.skipped?.[0]?.reason
+            ? `No implied price: ${block.skipped[0].reason}.`
+            : "The target share price or the peer multiples were not returned, so no implied price is computed."
+        }
+        icon="∅"
+      />
+    );
+  }
+  const upside = finite(block.upside_pct);
+  return (
+    <div className="u-grid-gap-8">
+      <section style={kpiGridStyle} aria-label="RV implied price ribbon">
+        <StatCard
+          label="Average implied"
+          value={fmtPrice(block.average)}
+          caption={`VS PRICE ${fmtPrice(block.price)}`}
+          tone={upside == null ? "neutral" : upside >= 0 ? "positive" : "negative"}
+        />
+        <StatCard
+          label="Implied range"
+          value={block.low != null && block.high != null ? `${fmtPrice(block.low)} to ${fmtPrice(block.high)}` : "—"}
+          caption={`${items.length} MULTIPLE${items.length === 1 ? "" : "S"} USED`}
+          tone="neutral"
+        />
+        <StatCard
+          label="Upside"
+          value={upside == null ? "—" : `${upside >= 0 ? "+" : ""}${upside.toFixed(1)}%`}
+          caption="AVERAGE IMPLIED VS PRICE"
+          tone={upside == null ? "neutral" : upside >= 0 ? "positive" : "negative"}
+        />
+      </section>
+      {items.length > 0 ? (
+        <DataGrid
+          columns={cols}
+          rows={items}
+          rowKey={(r, i) => `${r.key ?? "m"}-${i}`}
+          density="compact"
+          ariaLabel="RV implied price by multiple"
+          keyboardNavigable
+        />
+      ) : null}
+      {block.skipped && block.skipped.length > 0 ? (
+        <span className="u-text-mute" style={panelNoteStyle}>
+          Not computed: {block.skipped.map((s) => `${s.multiple ?? "multiple"} (${s.reason ?? "missing input"})`).join("; ")}
+        </span>
+      ) : null}
+      <span className="u-text-mute" style={panelNoteStyle}>
+        Peer set: {block.peer_set && block.peer_set.length ? block.peer_set.join(", ") : "—"}. {block.method ?? ""}
+      </span>
+    </div>
+  );
+}
+
+/** Per-ticker sentiment composite: weights shown, coverage threshold, headline tally. */
+function SentimentPanel({ block }: { block: SentimentBlock | null }) {
+  const components = useMemo(() => block?.components ?? [], [block]);
+  const headlines = useMemo(() => block?.headlines ?? [], [block]);
+  const componentCols: DataGridColumn<SentimentComponent>[] = useMemo(
+    () => [
+      {
+        key: "component",
+        header: "Component",
+        width: 200,
+        render: (r) => <span style={monoStrongStyle}>{r.label ?? r.key ?? "—"}</span>,
+      },
+      {
+        key: "value",
+        header: "Value",
+        numeric: true,
+        width: 96,
+        render: (r) => <span style={monoPrimaryStyle}>{fmtSigned(r.value)}</span>,
+      },
+      {
+        key: "base",
+        header: "Base wt",
+        numeric: true,
+        width: 88,
+        render: (r) => <span style={monoMutedStyle}>{fmtWeight(r.base_weight)}</span>,
+      },
+      {
+        key: "effective",
+        header: "Used wt",
+        numeric: true,
+        width: 96,
+        render: (r) => <span style={monoMutedStyle}>{fmtWeight(r.effective_weight)}</span>,
+      },
+      {
+        key: "source",
+        header: "Source",
+        width: 260,
+        render: (r) =>
+          r.value == null ? (
+            <span className="u-text-mute">{r.reason ?? "No value"}</span>
+          ) : (
+            <span className="u-text-mute">{r.source ?? "—"}</span>
+          ),
+      },
+    ],
+    [],
+  );
+  const headlineCols: DataGridColumn<SentimentHeadline>[] = useMemo(
+    () => [
+      {
+        key: "published",
+        header: "Published",
+        width: 130,
+        render: (r) => (
+          <span style={monoMutedStyle}>{String(r.published_at ?? "—").slice(0, 16).replace("T", " ")}</span>
+        ),
+      },
+      {
+        key: "publisher",
+        header: "Source",
+        width: 140,
+        render: (r) => <span className="u-text-mute">{r.publisher_name ?? "—"}</span>,
+      },
+      {
+        key: "title",
+        header: "Headline",
+        width: 360,
+        render: (r) =>
+          r.url && r.url.startsWith("https://") ? (
+            <a href={r.url} target="_blank" rel="noopener noreferrer">
+              {r.title ?? "Untitled"}
+            </a>
+          ) : (
+            <span>{r.title ?? "Untitled"}</span>
+          ),
+      },
+      {
+        key: "score",
+        header: "Score",
+        numeric: true,
+        width: 90,
+        render: (r) => <span style={monoPrimaryStyle}>{fmtSigned(r.sentiment_score)}</span>,
+      },
+      {
+        key: "tone",
+        header: "Tone",
+        width: 110,
+        render: (r) => (
+          <Pill
+            tone={r.sentiment === "positive" ? "positive" : r.sentiment === "negative" ? "negative" : "muted"}
+            variant="soft"
+            withDot={false}
+          >
+            {r.sentiment ?? "neutral"}
+          </Pill>
+        ),
+      },
+    ],
+    [],
+  );
+  if (!block) {
+    return (
+      <Empty
+        title="Sentiment unavailable"
+        body="The sentiment inputs were not returned for this ticker."
+        icon="∅"
+      />
+    );
+  }
+  const ok = block.status === "ok";
+  const tally = block.tally ?? {};
+  return (
+    <div className="u-grid-gap-8">
+      <section style={kpiGridStyle} aria-label="RV sentiment ribbon">
+        <StatCard
+          label="Composite"
+          value={ok ? fmtSigned(block.score) : "—"}
+          caption={
+            ok
+              ? `${(block.label ?? "neutral").toUpperCase()} · CONFIDENCE ${block.confidence_pct?.toFixed(0) ?? "—"}%`
+              : "INSUFFICIENT COVERAGE"
+          }
+          tone={block.label === "bullish" ? "positive" : block.label === "bearish" ? "negative" : "neutral"}
+        />
+        <StatCard
+          label="Headlines scored"
+          value={String(block.headline_count ?? 0)}
+          caption={`MINIMUM ${block.min_headlines ?? "—"}`}
+          tone="neutral"
+        />
+        <StatCard
+          label="Bullish / neutral / bearish"
+          value={`${tally.bullish ?? 0} / ${tally.neutral ?? 0} / ${tally.bearish ?? 0}`}
+          caption="HEADLINE TONE TALLY"
+          tone="neutral"
+        />
+      </section>
+      {!ok ? (
+        <div role="note" style={panelNoteStyle}>
+          {block.reason ?? "Not enough scored headlines for a composite."}
+        </div>
+      ) : null}
+      <DataGrid
+        columns={componentCols}
+        rows={components}
+        rowKey={(r, i) => `${r.key ?? "c"}-${i}`}
+        density="compact"
+        ariaLabel="RV sentiment components and weights"
+      />
+      {headlines.length > 0 ? (
+        <DataGrid
+          columns={headlineCols}
+          rows={headlines}
+          rowKey={(r, i) => `${r.id ?? "h"}-${i}`}
+          density="compact"
+          ariaLabel="RV scored headlines"
+          keyboardNavigable
+        />
+      ) : null}
+      <span className="u-text-mute" style={panelNoteStyle}>
+        As of {block.as_of ? String(block.as_of).slice(0, 19).replace("T", " ") : "—"} UTC. {block.weights_note ?? ""}
+        {(block.notes ?? []).length > 0 ? ` ${(block.notes ?? []).join(" ")}` : ""}
+      </span>
+    </div>
+  );
+}
+
+function fmtPrice(v: number | null | undefined): string {
+  const n = finite(v);
+  return n == null ? "—" : `$${n.toFixed(2)}`;
+}
+
+function fmtSigned(v: number | null | undefined): string {
+  const n = finite(v);
+  if (n == null) return "—";
+  return `${n >= 0 ? "+" : ""}${n.toFixed(2)}`;
+}
+
+function fmtWeight(v: number | null | undefined): string {
+  const n = finite(v);
+  return n == null ? "—" : `${(n * 100).toFixed(0)}%`;
+}
+
+const panelNoteStyle: CSSProperties = { fontSize: "var(--font-size-sm)" };
+
 function computeMedianRow(rows: RVRow[]): RVRow {
   const out: RVRow = { symbol: MEDIAN_LABEL };
   const writable = out as unknown as Record<string, unknown>;

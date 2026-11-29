@@ -42,8 +42,9 @@ import {
 } from "@/lib/format";
 import { safeHref } from "@/lib/safe-href";
 import { useChartTrading } from "./useChartTrading";
+import { DESOverview, type DESOverviewPayload } from "./DESOverview";
 
-interface DESData {
+interface DESData extends DESOverviewPayload {
   status?: string;
   reason?: string;
   nextAction?: string;
@@ -856,6 +857,16 @@ function DESView({ data, symbol }: { data?: DESData; symbol: string }) {
             </Card>
           ) : null}
         </div>
+      ) : null}
+
+      {!crypto ? (
+        <DESOverview
+          overview={data}
+          currency={data.currency}
+          last={data.regularMarketPrice ?? data.currentPrice ?? data.price ?? null}
+          low52={data.fiftyTwoWeekLow ?? null}
+          high52={data.fiftyTwoWeekHigh ?? null}
+        />
       ) : null}
     </div>
   );

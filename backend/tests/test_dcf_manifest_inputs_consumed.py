@@ -35,7 +35,7 @@ def test_declared_dcf_inputs_are_the_names_the_handler_reads() -> None:
     declared = {spec.name for spec in REGISTRY.get("DCF").inputs}
     # Red before the fix: discount_rate / growth_rate / terminal_growth /
     # projection_years were declared but never read.
-    assert declared == {"symbol", "wacc", "growth_high", "growth_terminal", "years"}
+    assert declared == {"symbol", "wacc", "growth_high", "growth_terminal", "years", "growth_fade"}
 
 
 def test_wacc_input_reaches_the_discount_rate() -> None:

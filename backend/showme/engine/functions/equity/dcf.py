@@ -234,6 +234,11 @@ class DCFFunction(BaseFunction):
         discount_rate_data_state: str | None = None
         fcfe = params.get("fcfe")
         shares = params.get("shares_outstanding")
+        # Fade: stage-1 growth glides linearly to growth_terminal across the projection.
+        # Off by default, so the two-stage result is unchanged unless it is asked for.
+        growth_fade = _truthy(params.get("growth_fade"))
+        caller_price = _positive_number(params.get("market_price"))
+        provider_price: float | None = None
         warnings: list[str] = []
         sources: list[str] = []
         if caller_rate is None:
@@ -320,6 +325,7 @@ class DCFFunction(BaseFunction):
                 ))
                 raw = (rd.extras or {}).get("raw", {}) if hasattr(rd, "extras") else {}
                 provider_raw_fcfe = raw.get("freeCashflow")
+                provider_price = _quote_price(raw)
                 if provider_raw_fcfe is not None:
                     fcfe = provider_raw_fcfe
                     fcfe_source = "yfinance"
@@ -389,18 +395,13 @@ class DCFFunction(BaseFunction):
                       "field_dictionary": FIELD_DICTIONARIES["valuation"]},
                 sources=list(set(sources)), warnings=warnings,
             )
-        # Stage 1: explicit forecast
-        cashflows = []
-        cf = fcfe
-        for t in range(1, N + 1):
-            cf = cf * (1 + g_high)
-            cashflows.append({"year": t, "fcfe": cf,
-                              "pv": cf / (1 + wacc) ** t,
-                              "discount_factor": 1 / (1 + wacc) ** t})
+        # Stage 1: explicit forecast (the same path the reverse solver uses)
+        cashflows, cf = _project_fcfe(fcfe, N, g_high, g_terminal, wacc, growth_fade)
         pv_explicit = sum(c["pv"] for c in cashflows)
         # Stage 2: terminal value
         tv = (cf * (1 + g_terminal)) / (wacc - g_terminal)
         pv_tv = tv / (1 + wacc) ** N
+        terminal_share = pv_tv / (pv_explicit + pv_tv) if (pv_explicit + pv_tv) != 0 else None
         # Equity value (FCFE basis — already after debt)
         equity_value = pv_explicit + pv_tv
         # Per-share needs a share count: caller override first, then provider.
@@ -432,6 +433,12 @@ class DCFFunction(BaseFunction):
         per_share = equity_value / shares if shares else None
         if per_share is None:
             warnings.append("shares_outstanding: no share count from the caller or the provider; fair value per share is not computed.")
+        # Reverse DCF: the market price is the caller's override, else the provider quote.
+        market_price = caller_price if caller_price is not None else provider_price
+        reverse = _reverse_dcf(
+            fcfe=fcfe, years=N, g_terminal=g_terminal, wacc=wacc, shares=shares,
+            market_price=market_price, fade=growth_fade,
+        )
         bridge = [
             {"component": "PV explicit FCFE", "value": pv_explicit},
             {"component": "PV terminal value", "value": pv_tv},
@@ -458,6 +465,10 @@ class DCFFunction(BaseFunction):
                                    "shares_source": shares_source or "missing"},
                    "pv_explicit": pv_explicit,
                    "terminal_value": tv, "pv_terminal": pv_tv,
+                   # PV terminal / (PV explicit + PV terminal): the share of value that sits beyond the projection.
+                   "terminal_value_share": terminal_share,
+                   "growth_fade": growth_fade,
+                   "reverse_dcf": reverse,
                    "equity_value": equity_value,
                    "fair_value_per_share": per_share,
                    "shares_outstanding": shares,
@@ -467,3 +478,156 @@ class DCFFunction(BaseFunction):
                    "field_dictionary": FIELD_DICTIONARIES["valuation"]},
             sources=list(set(sources)), warnings=warnings,
         )
+
+
+# Growth bounds for the reverse solver. Outside them the market price cannot be
+# explained by the model, so the solver reports that instead of a clamped number.
+REVERSE_BOUNDS: tuple[float, float] = (-0.20, 0.60)
+_BISECT_STEPS = 100
+_BISECT_TOL = 1e-8
+
+
+def _truthy(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(value)
+
+
+def _positive_number(value: Any) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 and number != float("inf") else None
+
+
+def _quote_price(raw: dict[str, Any]) -> float | None:
+    """The first positive quote field the provider returned."""
+    for key in ("currentPrice", "regularMarketPrice", "previousClose"):
+        price = _positive_number(raw.get(key))
+        if price is not None:
+            return price
+    return None
+
+
+def _project_fcfe(
+    fcfe: float,
+    years: int,
+    g_high: float,
+    g_terminal: float,
+    wacc: float,
+    fade: bool,
+) -> tuple[list[dict[str, Any]], float]:
+    """Stage-1 FCFE projection, shared by the forward DCF and the reverse solver.
+
+    Without fade every year grows at ``g_high``. With fade, year ``t`` grows at
+    ``g_high + (g_terminal - g_high) * t / years``, so the last projected year already
+    grows at the terminal rate and the terminal value starts from a steady state.
+    Returns ``(cashflows, final_fcfe)``.
+    """
+    cashflows: list[dict[str, Any]] = []
+    cf = fcfe
+    for t in range(1, years + 1):
+        growth = g_high + (g_terminal - g_high) * (t / years) if fade else g_high
+        cf = cf * (1 + growth)
+        cashflows.append({
+            "year": t,
+            "growth": growth,
+            "fcfe": cf,
+            "pv": cf / (1 + wacc) ** t,
+            "discount_factor": 1 / (1 + wacc) ** t,
+        })
+    return cashflows, cf
+
+
+def _value_per_share(
+    g_high: float,
+    *,
+    fcfe: float,
+    years: int,
+    g_terminal: float,
+    wacc: float,
+    shares: float,
+    fade: bool,
+) -> tuple[float, float]:
+    """(value per share, terminal value share) for one stage-1 growth rate."""
+    cashflows, cf = _project_fcfe(fcfe, years, g_high, g_terminal, wacc, fade)
+    pv_explicit = sum(c["pv"] for c in cashflows)
+    pv_terminal = (cf * (1 + g_terminal)) / (wacc - g_terminal) / (1 + wacc) ** years
+    total = pv_explicit + pv_terminal
+    share = pv_terminal / total if total != 0 else float("nan")
+    return total / shares, share
+
+
+def _reverse_dcf(
+    *,
+    fcfe: float,
+    years: int,
+    g_terminal: float,
+    wacc: float,
+    shares: float | None,
+    market_price: float | None,
+    fade: bool,
+) -> dict[str, Any]:
+    """Solve the stage-1 growth at which the DCF equals the market price.
+
+    Uses the forward valuation path (``_value_per_share``), so the two results cannot
+    diverge. Value per share rises with growth when FCFE is positive, so a bisection
+    over ``REVERSE_BOUNDS`` converges. A price outside the bounds is reported as
+    ``outside_bounds`` with the value range, never clamped.
+    """
+    result: dict[str, Any] = {
+        "status": "ok",
+        "reason": None,
+        "market_price": market_price,
+        "bounds": list(REVERSE_BOUNDS),
+        "implied_growth_high": None,
+        "terminal_value_share": None,
+        "fade": fade,
+    }
+    if fcfe <= 0 or years < 1:
+        result.update(status="not_applicable",
+                      reason="Reverse DCF needs a positive starting FCFE and at least one projection year.")
+        return result
+    if shares is None or shares <= 0:
+        result.update(status="no_shares", reason="Reverse DCF needs a share count.")
+        return result
+    if market_price is None:
+        result.update(status="no_price",
+                      reason="No market price from the provider or the caller, so the implied growth is not solved.")
+        return result
+
+    params = {"fcfe": fcfe, "years": years, "g_terminal": g_terminal, "wacc": wacc,
+              "shares": shares, "fade": fade}
+    low, high = REVERSE_BOUNDS
+    value_low, _ = _value_per_share(low, **params)
+    value_high, _ = _value_per_share(high, **params)
+    if not (value_low <= market_price <= value_high):
+        result.update(
+            status="outside_bounds",
+            reason=(
+                f"The market price {market_price:.2f} is outside the model value range "
+                f"{value_low:.2f} to {value_high:.2f} for stage-1 growth {low:.0%} to {high:.0%}; "
+                "no implied growth is reported."
+            ),
+        )
+        return result
+
+    lo, hi = low, high
+    for _ in range(_BISECT_STEPS):
+        mid = (lo + hi) / 2
+        value_mid, _ = _value_per_share(mid, **params)
+        if value_mid < market_price:
+            lo = mid
+        else:
+            hi = mid
+        if hi - lo < _BISECT_TOL:
+            break
+    solved = (lo + hi) / 2
+    _, share = _value_per_share(solved, **params)
+    result.update(
+        implied_growth_high=round(solved, 6),
+        terminal_value_share=None if share != share else round(share, 6),
+        reason=None,
+    )
+    return result

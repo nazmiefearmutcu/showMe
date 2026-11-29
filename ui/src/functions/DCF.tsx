@@ -42,9 +42,18 @@ import type { FunctionPaneProps } from "./registry-types";
 
 interface DCFCashflowRow {
   year?: number;
+  growth?: number;
   fcfe?: number;
   pv?: number;
   discount_factor?: number;
+}
+
+interface DCFReverse {
+  status?: string;
+  reason?: string | null;
+  market_price?: number | null;
+  implied_growth_high?: number | null;
+  bounds?: number[];
 }
 
 interface DCFBridgeRow {
@@ -66,6 +75,9 @@ interface DCFData {
   pv_explicit?: number;
   terminal_value?: number;
   pv_terminal?: number;
+  terminal_value_share?: number | null;
+  growth_fade?: boolean;
+  reverse_dcf?: DCFReverse | null;
   equity_value?: number;
   fair_value_per_share?: number | null;
   shares_outstanding?: number | null;
@@ -84,6 +96,11 @@ const YEARS_OPTIONS = [
   { value: 10, label: "10y" },
 ] as const;
 const YEARS_IDS = YEARS_OPTIONS.map((o) => o.value);
+const FADE_OPTIONS = [
+  { value: "off", label: "Hold" },
+  { value: "on", label: "Fade" },
+] as const;
+const FADE_IDS = FADE_OPTIONS.map((o) => o.value);
 
 export function DCFPane({ code, symbol }: FunctionPaneProps) {
   // FCFE and shares are optional manual overrides ($M). Empty = provider.
@@ -111,6 +128,12 @@ export function DCFPane({ code, symbol }: FunctionPaneProps) {
     YEARS_IDS,
     10,
   );
+  // Growth fade is off by default, so the two-stage result is unchanged unless chosen.
+  const [fade, setFade] = usePersistentOption<string>(
+    "showme.dcf.growth_fade",
+    FADE_IDS,
+    "off",
+  );
   const effectiveSymbol =
     symbol || defaultSymbolForFunction(code, ["EQUITY", "ETF"]);
   const { state, data, error, refetch } = useFunction<DCFData>({
@@ -123,6 +146,7 @@ export function DCFPane({ code, symbol }: FunctionPaneProps) {
       growth_terminal: round6(termPct / 100),
       ...(waccOverridePct != null ? { wacc: round6(waccOverridePct / 100) } : {}),
       years,
+      growth_fade: fade === "on",
     },
     enabled: !!effectiveSymbol,
   });
@@ -142,6 +166,19 @@ export function DCFPane({ code, symbol }: FunctionPaneProps) {
     fairValue != null && mark != null && mark > 0
       ? (fairValue / mark - 1) * 100
       : null;
+  const reverse = payload?.reverse_dcf ?? null;
+  const reverseValue =
+    reverse?.status === "ok" ? fmtPct(reverse.implied_growth_high) : "—";
+  const reverseCaption = (() => {
+    if (reverse?.status === "ok") {
+      return reverse.market_price != null
+        ? `STAGE-1 GROWTH AT $${reverse.market_price.toFixed(2)}`
+        : "STAGE-1 GROWTH";
+    }
+    if (reverse?.status === "outside_bounds") return "PRICE OUTSIDE -20% TO 60% GROWTH";
+    if (reverse?.status === "no_price") return "NO MARKET PRICE FROM PROVIDER";
+    return (reverse?.reason ?? "NOT SOLVED").toUpperCase();
+  })();
 
   const CF_COLS: DataGridColumn<DCFCashflowRow>[] = useMemo(
     () => [
@@ -153,6 +190,13 @@ export function DCFPane({ code, symbol }: FunctionPaneProps) {
         render: (r) => (
           <span style={monoStrongStyle}>{r.year ?? "—"}</span>
         ),
+      },
+      {
+        key: "growth",
+        header: "Growth",
+        numeric: true,
+        width: 104,
+        render: (r) => <span style={monoMutedStyle}>{fmtPct(r.growth)}</span>,
       },
       {
         key: "fcfe",
@@ -336,6 +380,18 @@ export function DCFPane({ code, symbol }: FunctionPaneProps) {
           caption={`G_HIGH ${fmtPct(payload?.g_high)} · G_TERM ${fmtPct(payload?.g_terminal)}`}
           tone="neutral"
         />
+        <StatCard
+          label="Terminal share"
+          value={fmtPct(payload?.terminal_value_share)}
+          caption="PV TERMINAL / (PV EXPLICIT + PV TERMINAL)"
+          tone="neutral"
+        />
+        <StatCard
+          label="Market-implied growth"
+          value={reverseValue}
+          caption={reverseCaption}
+          tone="neutral"
+        />
       </section>
       {cashflows.length === 0 ? (
         <Empty
@@ -386,7 +442,7 @@ export function DCFPane({ code, symbol }: FunctionPaneProps) {
         <PaneHeader
           code={code}
           title={`DCF — ${effectiveSymbol ?? ""}`}
-          subtitle={`two-stage FCFE · ${payload?.years ?? years}y @ discount rate ${payload?.discount_rate != null ? fmtPct(payload.discount_rate) : "—"}${payload?.wacc_source === "cost_of_equity" ? " (cost of equity)" : payload?.wacc_source === "input" ? " (input)" : ""}${manualOverride ? " · manual override" : ""}`}
+          subtitle={`${fade === "on" ? "FCFE, growth fading to terminal" : "two-stage FCFE"} · ${payload?.years ?? years}y @ discount rate ${payload?.discount_rate != null ? fmtPct(payload.discount_rate) : "—"}${payload?.wacc_source === "cost_of_equity" ? " (cost of equity)" : payload?.wacc_source === "input" ? " (input)" : ""}${manualOverride ? " · manual override" : ""}`}
           trailing={
             <FunctionControlGroup>
               <Pill tone="muted" variant="soft" withDot={false}>
@@ -397,6 +453,12 @@ export function DCFPane({ code, symbol }: FunctionPaneProps) {
                 value={years}
                 options={YEARS_OPTIONS}
                 onChange={setYears}
+              />
+              <SegmentedControl
+                label="GROWTH"
+                value={fade}
+                options={FADE_OPTIONS}
+                onChange={setFade}
               />
               <LoadStatePill state={state} status={status} />
 
