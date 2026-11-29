@@ -1,0 +1,121 @@
+import { describe, expect, it } from "vitest";
+import {
+  cellText,
+  extractRows,
+  extractSeries,
+  numericValue,
+  pickField,
+  tableColumns,
+  timeValue,
+} from "./series";
+
+describe("extractRows reads rows from any result shape", () => {
+  it("prefers the top-level rows", () => {
+    expect(extractRows({ rows: [{ a: 1 }] })).toEqual([{ a: 1 }]);
+  });
+
+  it("reads data.rows, data.series or a bare data array", () => {
+    expect(extractRows({ data: { rows: [{ a: 2 }] } })).toEqual([{ a: 2 }]);
+    expect(extractRows({ data: { series: [{ a: 3 }] } })).toEqual([{ a: 3 }]);
+    expect(extractRows({ data: [{ a: 4 }, "junk", null, [1]] })).toEqual([{ a: 4 }]);
+  });
+
+  it("returns nothing rather than a single object of values", () => {
+    expect(extractRows({ data: { price: 10 } })).toEqual([]);
+    expect(extractRows(null)).toEqual([]);
+    expect(extractRows(undefined)).toEqual([]);
+  });
+});
+
+describe("numericValue and timeValue never invent a number", () => {
+  it("accepts finite numbers and numeric strings only", () => {
+    expect(numericValue(3)).toBe(3);
+    expect(numericValue("2.5")).toBe(2.5);
+    expect(numericValue(Number.NaN)).toBeNull();
+    expect(numericValue(Number.POSITIVE_INFINITY)).toBeNull();
+    expect(numericValue("")).toBeNull();
+    expect(numericValue("n/a")).toBeNull();
+    expect(numericValue(null)).toBeNull();
+  });
+
+  it("reads ISO dates and epoch seconds or milliseconds", () => {
+    expect(timeValue("2026-01-02T00:00:00Z")).toBe(Date.parse("2026-01-02T00:00:00Z"));
+    expect(timeValue(1_700_000_000)).toBe(1_700_000_000_000);
+    expect(timeValue(1_700_000_000_000)).toBe(1_700_000_000_000);
+    expect(timeValue("not a date")).toBeNull();
+  });
+});
+
+describe("extractSeries builds chart points", () => {
+  const rows = [
+    { date: "2026-01-03", close: 103 },
+    { date: "2026-01-01", close: 101 },
+    { date: "2026-01-02", close: null },
+  ];
+
+  it("sorts by time and keeps a gap as null, never zero", () => {
+    const out = extractSeries(rows, "close");
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    expect(out.series.points.map((p) => p.v)).toEqual([101, null, 103]);
+    expect(out.series.gaps).toBe(1);
+    expect(out.series.timeKey).toBe("date");
+    expect(out.series.valueKey).toBe("close");
+  });
+
+  it("picks the first numeric column when no field is named", () => {
+    const out = extractSeries([{ time: "2026-01-01", volume: 5, close: 1 }]);
+    expect(out.ok && out.series.valueKey).toBe("volume");
+  });
+
+  it("names the missing field instead of plotting something else", () => {
+    const out = extractSeries(rows, "vwap");
+    expect(out.ok).toBe(false);
+    if (!out.ok) expect(out.reason).toContain('"vwap"');
+  });
+
+  it("explains why nothing can be plotted", () => {
+    expect(extractSeries([]).ok).toBe(false);
+    const noTime = extractSeries([{ name: "x", value: 2 }]);
+    expect(noTime.ok).toBe(false);
+    if (!noTime.ok) expect(noTime.reason).toMatch(/date or time/);
+    const noNumber = extractSeries([{ date: "2026-01-01", name: "x" }]);
+    expect(noNumber.ok).toBe(false);
+    if (!noNumber.ok) expect(noNumber.reason).toMatch(/numeric/);
+  });
+
+  it("drops rows whose time cannot be read", () => {
+    const out = extractSeries(
+      [
+        { date: "2026-01-01", close: 1 },
+        { date: "bad", close: 9 },
+      ],
+      "close",
+    );
+    expect(out.ok && out.series.points).toEqual([{ t: Date.parse("2026-01-01"), v: 1 }]);
+  });
+});
+
+describe("pickField and table helpers", () => {
+  it("reads a field from data or from the first row", () => {
+    expect(pickField({ data: { pb: 4.2 } }, "pb")).toBe(4.2);
+    expect(pickField({ data: { rows: [{ pb: 3 }] } }, "pb")).toBe(3);
+    expect(pickField({ data: { pe: 9 } }, "pb")).toBeNull();
+    expect(pickField({ data: { pb: 1 } }, "")).toBeNull();
+  });
+
+  it("chooses up to six columns that hold scalar values", () => {
+    const cols = tableColumns([
+      { a: 1, b: "x", c: { nested: true }, d: 2, e: 3, f: 4, g: 5 },
+    ]);
+    expect(cols).toEqual(["a", "b", "d", "e", "f", "g"]);
+  });
+
+  it("shows missing values as an em dash and booleans as yes or no", () => {
+    expect(cellText(null)).toBe("—");
+    expect(cellText(Number.NaN)).toBe("—");
+    expect(cellText(true)).toBe("yes");
+    expect(cellText(false)).toBe("no");
+    expect(cellText(12)).toBe("12");
+  });
+});
