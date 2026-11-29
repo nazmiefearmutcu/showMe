@@ -338,6 +338,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": "Income statement + balance sheet + cash flow, 5-year trend."
   },
   {
+    "code": "FACT",
+    "name": "Factor Lab",
+    "category": "portfolio",
+    "description": "Factor research: momentum, low-volatility, value and size scores over a universe, per-date rank information coefficient with ICIR, quantile returns with the top-minus-bottom spread, and an OLS exposure regression with Newey-West t-stats."
+  },
+  {
     "code": "FCST",
     "name": "Forecast Lab",
     "category": "chart",

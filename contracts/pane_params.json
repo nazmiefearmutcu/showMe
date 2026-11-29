@@ -290,6 +290,7 @@
     "DCF": {
       "keys": [
         "fcfe",
+        "growth_fade",
         "growth_high",
         "growth_terminal",
         "shares_outstanding",
@@ -508,6 +509,20 @@
       "dynamic": false,
       "files": [
         "ui/src/functions/FA.tsx"
+      ]
+    },
+    "FACT": {
+      "keys": [
+        "buckets",
+        "days",
+        "factor",
+        "horizon",
+        "symbols"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/FACT.tsx"
       ]
     },
     "FCST": {
@@ -1196,10 +1211,13 @@
     },
     "PORT_OPT": {
       "keys": [
+        "allocation",
+        "backtest",
         "days",
         "live",
         "mode",
         "risk_free",
+        "risk_model",
         "symbols"
       ],
       "conditional": [],
