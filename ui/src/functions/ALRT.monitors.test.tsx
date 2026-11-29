@@ -1,7 +1,8 @@
 /**
  * ALRT monitors: indicator rules are checked only by the server, the pane syncs
- * every server-checkable rule, and the form adds an indicator monitor with its
- * own check interval. No network: the sync client and quotes are mocked.
+ * only those indicator rules (price levels stay with the pane, so no alert fires
+ * from both sides), and the form adds an indicator monitor with its own check
+ * interval. No network: the sync client and quotes are mocked.
  */
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -99,7 +100,7 @@ describe("ALRT monitors", () => {
     expect(screen.getByText("BTC.RSI(1h) < 30")).toBeInTheDocument();
   });
 
-  it("syncs every server-checkable rule, including the indicator monitor, with its interval", async () => {
+  it("syncs only the indicator monitors, with their interval; price levels stay with the pane", async () => {
     await saveAlerts([
       INDICATOR_ROW,
       {
@@ -124,18 +125,14 @@ describe("ALRT monitors", () => {
     await mountPane();
     await waitFor(() => expect(syncMock).toHaveBeenCalled());
     const rules = syncMock.mock.calls.at(-1)?.[0] as Array<Record<string, unknown>>;
-    expect(rules.map((r) => r.id).sort()).toEqual(["m-1", "p-1"]);
-    expect(rules.find((r) => r.id === "m-1")).toMatchObject({
+    expect(rules.map((r) => r.id)).toEqual(["m-1"]);
+    expect(rules[0]).toMatchObject({
       condition: "BTC.RSI(1h) < 30",
       interval_seconds: 300,
       cooldown_seconds: 300,
       active: true,
     });
-    expect(rules.find((r) => r.id === "p-1")).toMatchObject({
-      condition: "AAPL.price > 200",
-      interval_seconds: 60,
-    });
-    expect(screen.getByTestId("alrt-monitor-status")).toHaveTextContent(/2 stored/);
+    expect(screen.getByTestId("alrt-monitor-status")).toHaveTextContent(/1 stored/);
   });
 
   it("says the monitor was not synced when the sidecar cannot be reached", async () => {

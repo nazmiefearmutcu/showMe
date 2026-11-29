@@ -266,8 +266,9 @@ function evidenceFromCall(call: AskTraceCall): AskEvidence {
 export function envelopeToResponse(env: AskStreamEnvelope, query: string): AskResponse {
   const llmWritten = env.method === "llm" || env.method === "llm_tools";
   const usage = parseAskUsage(env.usage);
-  // With usage recorded, the planner's own provenance is authoritative. The
-  // answer writer's method and model are a different call and no longer stand in.
+  // With usage recorded, the planner's own provenance is authoritative for the
+  // plan card only. model_used, provider and was_llm_called keep describing the
+  // answer as a whole (the writer), which is what the answer card reports.
   const planLlm = usage ? usage.plan.method === "llm" : llmWritten;
   const calls = env.trace?.calls ?? env.evidence ?? [];
   const phases: AskPhase[] = (env.trace?.phases ?? []).map((p) => ({
@@ -286,12 +287,10 @@ export function envelopeToResponse(env: AskStreamEnvelope, query: string): AskRe
     elapsed_ms: env.elapsed_ms ?? 0,
     warnings: env.warnings ?? [],
     plan_method: planLlm ? "llm" : "deterministic",
-    model_used: usage ? usage.plan.model : (env.model_used ?? null),
-    provider: usage ? usage.plan.provider : (env.provider ?? null),
+    model_used: env.model_used ?? null,
+    provider: env.provider ?? null,
     cost_usd: env.cost_usd ?? 0,
-    was_llm_called: usage
-      ? planLlm && Boolean(usage.plan.model)
-      : llmWritten && Boolean(env.model_used),
+    was_llm_called: llmWritten && Boolean(env.model_used),
     usage,
   };
 }

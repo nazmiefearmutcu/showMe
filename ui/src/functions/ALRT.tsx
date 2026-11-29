@@ -16,11 +16,11 @@
  * A per-alert cooldown (`FIRE_COOLDOWN_MS`, derived from `last_fired_at`)
  * blocks an immediate refire.
  *
- * Monitors: indicator rules (BTC.RSI(1h) < 30) and the level rules the server
- * can express are synced to the backend (lib/alert-monitors.ts). The server
- * checks them on each rule's own interval while showMe runs, also with this
- * pane closed. Indicator rules are checked only by the server; cross alerts
- * stay with the pane and are checked only while it is open.
+ * Monitors: indicator rules (BTC.RSI(1h) < 30) are synced to the backend
+ * (lib/alert-monitors.ts). The server checks them on each rule's own interval
+ * while showMe runs, also with this pane closed. Price levels and cross alerts
+ * are checked only by the pane while it is open, so a price alert never fires
+ * from both sides.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -1122,10 +1122,9 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
                 : "enter symbol, threshold, then check quote"}
             </span>
             <span>
-              eval · the background evaluator checks level alerts and indicator monitors on
-              their interval, also while this pane is closed. Price-level evaluation uses live quote ticks plus a
-              {Math.round(POLL_MS / 1000)}s REST poll evaluate price levels while this pane is open,
-              and cross alerts only then. Each alert fires at most once per its cooldown; an
+              eval · the background evaluator checks indicator monitors on their own interval,
+              also while this pane is closed. Price levels and cross alerts are checked only while
+              this pane is open, on live quote ticks and a {Math.round(POLL_MS / 1000)}s REST poll. Each alert fires at most once per its cooldown; an
               alert already past its level on first observation does not fire until a new crossing.
             </span>
             <span data-testid="alrt-monitor-status">{monitorStatus}</span>

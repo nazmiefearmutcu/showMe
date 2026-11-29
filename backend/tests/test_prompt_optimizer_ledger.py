@@ -94,3 +94,31 @@ def test_record_spend_swallows_save_errors():
     prov = SimpleNamespace(name="anthropic", model="m")
     # Must not raise.
     po._record_spend(_BrokenLedger(), prov, 1, 1, 0.0)
+
+
+@pytest.mark.asyncio
+async def test_malformed_token_count_keeps_the_paid_rewrite():
+    """A provider that returns a non-numeric token count must not lose the rewrite it already paid for."""
+    second_calls: list[dict] = []
+
+    async def first_call(envelope):
+        return {"plan_json": "Compare AAPL and MSFT over the last 1y in a table.", "input_tokens": "many", "output_tokens": None}
+
+    async def second_call(envelope):
+        second_calls.append(envelope)
+        return {"plan_json": "A different rewrite.", "input_tokens": 1, "output_tokens": 1}
+
+    providers = [
+        SimpleNamespace(name="anthropic", model="claude-haiku-4-5", call=first_call),
+        SimpleNamespace(name="openai", model="gpt-4o-mini", call=second_call),
+    ]
+    ledger = _BrokenLedger()
+
+    rewrite, usd = await optimize_with_llm(
+        "compare aapl msft", providers=providers, ledger=ledger, cap_usd=1.0
+    )
+
+    assert rewrite == "Compare AAPL and MSFT over the last 1y in a table."
+    assert second_calls == []
+    assert usd == 0.0
+    assert len(ledger.appended) == 1

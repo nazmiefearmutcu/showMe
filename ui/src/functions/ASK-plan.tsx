@@ -77,7 +77,7 @@ function PlanProvenance({ usage }: { usage: AskUsage | null }) {
   if (usage.plan.method !== "llm") {
     return (
       <p style={hint} data-testid="ask-plan-provenance">
-        Plan built by rules: no model was called, so the plan has no tokens or cost.
+        Plan built by rules: no model was called for the plan, so it has no tokens or cost.
       </p>
     );
   }

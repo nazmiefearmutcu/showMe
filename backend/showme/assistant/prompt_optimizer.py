@@ -176,14 +176,23 @@ async def optimize_with_llm(
             continue
         # The call succeeded and is paid for: record it, but never fall through
         # to another paid provider because of a bookkeeping error.
-        in_tokens = int(res.get("input_tokens") or 0)
-        out_tokens = int(res.get("output_tokens") or 0)
+        in_tokens = _as_tokens(res.get("input_tokens"))
+        out_tokens = _as_tokens(res.get("output_tokens"))
         usd = cost_for(prov.name, prov.model, in_tokens, out_tokens)
         _record_spend(ledger, prov, in_tokens, out_tokens, usd)
         return rewrite, usd
     if last_error is not None:
         raise RuntimeError(f"no provider produced a rewrite: {last_error}")
     raise RuntimeError("no provider configured")
+
+
+def _as_tokens(value: Any) -> int:
+    """Token count from a provider reply. Malformed values count as 0 and are logged, never raised."""
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        _log.warning("prompt optimizer: provider returned a non-numeric token count: %r", value)
+        return 0
 
 
 def _record_spend(ledger: Any, prov: Any, in_tokens: int, out_tokens: int, usd: float) -> None:

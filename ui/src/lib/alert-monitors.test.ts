@@ -88,20 +88,16 @@ describe("parseAlertCondition", () => {
 });
 
 describe("monitor mapping", () => {
-  it("maps an above or below price level to the quote grammar", () => {
-    expect(monitorCondition(BASE)).toBe("AAPL.price > 200");
-    expect(monitorCondition({ ...BASE, direction: "below", threshold: 150 })).toBe(
-      "AAPL.price < 150",
-    );
-    expect(monitorCondition({ ...BASE, field: "change_pct", threshold: -2.5 })).toBe(
-      "AAPL.change_pct > -2.5",
-    );
+  it("keeps price levels with the pane so a price alert never fires from both sides", () => {
+    expect(monitorCondition(BASE)).toBeNull();
+    expect(monitorCondition({ ...BASE, direction: "below", threshold: 150 })).toBeNull();
+    expect(monitorCondition({ ...BASE, field: "change_pct", threshold: -2.5 })).toBeNull();
+    expect(isPaneOnly(BASE)).toBe(true);
   });
 
   it("leaves cross alerts with the pane", () => {
     expect(monitorCondition({ ...BASE, direction: "cross_up" })).toBeNull();
     expect(isPaneOnly({ ...BASE, direction: "cross_down" })).toBe(true);
-    expect(isPaneOnly(BASE)).toBe(false);
   });
 
   it("uses an indicator row's own condition", () => {
@@ -122,15 +118,17 @@ describe("monitor mapping", () => {
   });
 
   it("builds the rule list with cooldown in seconds and keeps inactive rules disabled", () => {
+    const indicator = { ...BASE, symbol: "AAPL", condition: "AAPL.RSI(1h) > 70" };
     const rules = monitorRules([
-      { ...BASE, cooldown_minutes: 10, interval_seconds: 120 },
-      { ...BASE, id: "b", active: false },
-      { ...BASE, id: "c", direction: "cross_up" },
+      { ...indicator, cooldown_minutes: 10, interval_seconds: 120 },
+      { ...indicator, id: "b", active: false },
+      { ...BASE, id: "c" },
+      { ...BASE, id: "d", direction: "cross_up" },
     ]);
     expect(rules).toEqual([
       {
         id: "a-1",
-        condition: "AAPL.price > 200",
+        condition: "AAPL.RSI(1h) > 70",
         interval_seconds: 120,
         cooldown_seconds: 600,
         active: true,
@@ -138,7 +136,7 @@ describe("monitor mapping", () => {
       },
       {
         id: "b",
-        condition: "AAPL.price > 200",
+        condition: "AAPL.RSI(1h) > 70",
         interval_seconds: DEFAULT_MONITOR_INTERVAL_SECONDS,
         cooldown_seconds: 300,
         active: false,
