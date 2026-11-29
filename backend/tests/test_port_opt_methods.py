@@ -15,6 +15,7 @@ import pandas as pd
 import pytest
 
 from showme.engine.core.base_function import FunctionDeps, FunctionRegistry
+from showme.engine.services import optimizer as mv
 from showme.engine.services import optimizer_methods as om
 
 
@@ -373,9 +374,38 @@ def test_port_opt_applies_decay_to_the_method_sections():
     assert "decay_half_life" not in result.data["unapplied_inputs"]
 
 
-def test_port_opt_reports_decay_as_unapplied_for_the_markowitz_modes():
-    result = _port(mode="max_sharpe", decay_half_life=60, risk_free=0.0)
-    assert "decay_half_life" in result.data["unapplied_inputs"]
+def test_port_opt_applies_decay_to_the_markowitz_modes():
+    plain = _port(mode="all", risk_free=0.0)
+    decayed = _port(mode="all", decay_half_life=60, risk_free=0.0)
+    assert "decay_half_life" not in decayed.data["unapplied_inputs"]
+    for section in ("max_sharpe", "min_volatility", "risk_parity"):
+        assert decayed.data[section]["decay_half_life"] == 60, section
+        assert decayed.data[section]["covariance_estimator"] == "decay_weighted_sample", section
+        assert sum(decayed.data[section]["weights"].values()) == pytest.approx(1.0, abs=1e-6), section
+    assert decayed.data["min_volatility"]["weights"] != plain.data["min_volatility"]["weights"]
+    rc = decayed.data["min_volatility"]["risk_contribution"]
+    assert sum(rc.values()) == pytest.approx(1.0, abs=1e-9)
+
+
+def test_markowitz_solvers_accept_decayed_moments_and_default_to_sample_estimates():
+    returns = _fixed_returns(seed=9, n=300)
+    cov_plain = returns.cov().to_numpy()
+    mu_plain = returns.mean().to_numpy()
+    mu_a, cov_a, _ = om._scenario_inputs(returns, cov_plain * 252, 40)
+    moments = (mu_a / 252.0, cov_a / 252.0)
+    default = mv.min_volatility(returns, risk_free=0.0)
+    explicit = mv.min_volatility(returns, risk_free=0.0, moments=(mu_plain, cov_plain))
+    assert explicit.weights == pytest.approx(default.weights)
+    decayed = mv.min_volatility(returns, risk_free=0.0, moments=moments)
+    assert decayed.volatility != pytest.approx(default.volatility)
+    frontier = mv.efficient_frontier(returns, points=5, risk_free=0.0, moments=moments)
+    assert frontier and all(sum(p.weights.values()) == pytest.approx(1.0, abs=1e-6) for p in frontier)
+
+
+def test_markowitz_moments_with_the_wrong_shape_are_rejected():
+    returns = _fixed_returns(seed=9, n=50)
+    with pytest.raises(ValueError, match="moments must match"):
+        mv.risk_parity(returns, moments=(np.zeros(2), np.eye(2)))
 
 
 def test_port_opt_rejects_a_non_positive_decay_half_life():

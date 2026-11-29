@@ -162,7 +162,7 @@ export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
     "ledoit_wolf",
   );
 
-  // METHODS only: exponential decay of the scenario weights (half-life in trading days).
+  // Exponential decay of the scenario weights (half-life in trading days), for every optimiser.
   const [decay, setDecay] = usePersistentOption<DecayKey>(
     "showme.port_opt.decay",
     ["off", "63", "126", "252"],
@@ -185,7 +185,9 @@ export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
       days: 756,
       risk_free: riskFreePct / 100,
     };
-    if (mode !== "methods") return base;
+    if (mode !== "methods") {
+      return decay === "off" ? base : { ...base, decay_half_life: Number(decay) };
+    }
     // The chosen estimator feeds the covariance methods; backtest and allocation
     // are computed for this run only.
     return {
@@ -547,6 +549,12 @@ export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
                 ]}
                 onChange={setMode}
               />
+              <SegmentedControl
+                label="DECAY"
+                value={decay}
+                options={DECAY_OPTIONS}
+                onChange={setDecay}
+              />
               {mode === "methods" ? (
                 <>
                   <label className="portfolio-control-field" htmlFor={`popt-${code}-capital`}>
@@ -570,12 +578,6 @@ export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
                     value={covModel}
                     options={COV_MODEL_OPTIONS}
                     onChange={setCovModel}
-                  />
-                  <SegmentedControl
-                    label="DECAY"
-                    value={decay}
-                    options={DECAY_OPTIONS}
-                    onChange={setDecay}
                   />
                   <SegmentedControl
                     label="ALLOC"

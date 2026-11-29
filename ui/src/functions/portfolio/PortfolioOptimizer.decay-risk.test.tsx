@@ -97,6 +97,16 @@ describe("PORT_OPT decay control", () => {
     expect(params.decay_half_life).toBe(126);
   });
 
+  it("sends the chosen half-life for the Markowitz modes too", () => {
+    ok(PAYLOAD);
+    render(<PortfolioOptimizerPane code="PORT_OPT" />);
+    const decay = within(screen.getByLabelText("DECAY"));
+    fireEvent.click(decay.getByRole("button", { name: "63d" }));
+    const params = lastFnArgs?.params as Record<string, unknown>;
+    expect(params.mode).toBe("all");
+    expect(params.decay_half_life).toBe(63);
+  });
+
   it("does not send decay in the default ALL mode", () => {
     ok({
       status: "ok",

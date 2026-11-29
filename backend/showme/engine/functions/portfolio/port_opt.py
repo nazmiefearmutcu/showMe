@@ -145,10 +145,6 @@ class PortOptFunction(BaseFunction):
                     return _input_error(f"decay_half_life {decay_value} must be a positive number of trading days.",
                                         next_actions=["Pass decay_half_life as a positive number such as 126, or 0 to turn decay off."])
                 decay_half_life = decay_value
-        if decay_half_life is not None and mode not in _NEW_MODES_SET:
-            # Decay feeds the covariance and CVaR estimators only; the Markowitz
-            # solvers keep their sample estimates, so the input is reported as unapplied.
-            unapplied.append("decay_half_life")
         return_model = str(params.get("return_model") or "mean_historical").lower()
         if return_model not in _APPLIED_RETURN_MODELS:
             unapplied.append("return_model")
@@ -287,15 +283,18 @@ class PortOptFunction(BaseFunction):
             "dropped_symbols": dropped,
             "unapplied_inputs": unapplied,
         }
+        # Decay-weighted daily mean and covariance for the Markowitz solvers (None = sample estimates).
+        markowitz_moments = _decayed_daily_moments(rets, decay_half_life)
         if mode in ("frontier", "all"):
             ef = efficient_frontier(rets, points=points, allow_short=allow_short, risk_free=rf,
-                                    max_weight=max_weight)
+                                    max_weight=max_weight, moments=markowitz_moments)
             out["efficient_frontier"] = [
                 {"label": f"vol {p.volatility:.2%}", "return": p.expected_return, "vol": p.volatility,
                  "sharpe": p.sharpe, "weights": p.weights} for p in ef
             ]
         if mode in ("max_sharpe", "all"):
-            ms = max_sharpe(rets, risk_free=rf, allow_short=allow_short, max_weight=max_weight)
+            ms = max_sharpe(rets, risk_free=rf, allow_short=allow_short, max_weight=max_weight,
+                            moments=markowitz_moments)
             out["max_sharpe"] = {
                 "weights": ms.weights, "return": ms.expected_return,
                 "vol": ms.volatility, "sharpe": ms.sharpe,
@@ -307,7 +306,8 @@ class PortOptFunction(BaseFunction):
                     f"(last step moved weights by {ms.solver_residual:.2e}); weights may not be optimal."
                 )
         if mode in ("min_vol", "all"):
-            mv = min_volatility(rets, allow_short=allow_short, risk_free=rf, max_weight=max_weight)
+            mv = min_volatility(rets, allow_short=allow_short, risk_free=rf, max_weight=max_weight,
+                                moments=markowitz_moments)
             out["min_volatility"] = {
                 "weights": mv.weights, "return": mv.expected_return,
                 "vol": mv.volatility, "sharpe": mv.sharpe,
@@ -320,7 +320,7 @@ class PortOptFunction(BaseFunction):
                 )
         if mode in ("risk_parity", "all"):
             try:
-                rp = risk_parity(rets, risk_free=rf)
+                rp = risk_parity(rets, risk_free=rf, moments=markowitz_moments)
             except ValueError as exc:
                 # A zero-variance asset has no defined risk contribution: report
                 # that honestly instead of inventing equal-risk weights.
@@ -338,6 +338,13 @@ class PortOptFunction(BaseFunction):
                         "risk_parity did not reach equal risk contribution "
                         f"(max RC deviation {rp.max_rc_error:.2e}); weights are not ERC."
                     )
+        if markowitz_moments is not None:
+            for section in ("efficient_frontier", "max_sharpe", "min_volatility", "risk_parity"):
+                if isinstance(out.get(section), dict):
+                    out[section]["decay_half_life"] = decay_half_life
+                    out[section]["covariance_estimator"] = "decay_weighted_sample"
+            if mode in ("frontier", "all"):
+                out["covariance_model"] = "decay_weighted_sample"
         method_cov_for_rc: Any = None
         if mode in _NEW_MODES_SET:
             cov_wanted = mode == "methods" or mode in _COV_METHOD_SECTIONS
@@ -433,6 +440,8 @@ class PortOptFunction(BaseFunction):
             w_vec = np.array([float(weights_map[c]) for c in cols], dtype=float)
             if section in _METHODS_SECTIONS and method_cov_for_rc is not None:
                 cov_rc = method_cov_for_rc
+            elif markowitz_moments is not None:
+                cov_rc = markowitz_moments[1] * om.TRADING_DAYS
             else:
                 cov_rc = sample_cov
             rc = om.risk_contributions(w_vec, cov_rc)
@@ -498,8 +507,8 @@ class PortOptFunction(BaseFunction):
             "risk_contribution": "Per-asset share of the section's portfolio variance, w_i (Sigma w)_i / w' Sigma w; sums to 1.",
             "sample_size": "Trading-day returns used (samples), the recommended minimum (252) and whether it is met; "
                            "with decay_half_life also the effective scenario count 1 / sum(p^2).",
-            "decay_half_life": "Half-life in trading days of the exponential scenario weights used by the method "
-                               "sections and cvar (0 or omitted = equal weights).",
+            "decay_half_life": "Half-life in trading days of the exponential scenario weights used by every optimiser "
+                               "(Markowitz sections, method sections and cvar; 0 or omitted = equal weights).",
             "lp_relative_gap": "cvar only: relative duality gap of the interior-point solve; below 1e-8 the LP optimum is certified.",
         }
         return FunctionResult(code=self.code, instrument=None, data=out,
@@ -515,6 +524,15 @@ class PortOptFunction(BaseFunction):
                                          # thing keeping the pill honest.
                                          "live": live and not fallback,
                                          "fallback": fallback})
+
+
+def _decayed_daily_moments(rets: pd.DataFrame, decay_half_life: float | None) -> tuple[np.ndarray, np.ndarray] | None:
+    """Decay-weighted daily (mean, covariance) for the Markowitz solvers, or None when decay is off."""
+    if decay_half_life is None:
+        return None
+    mu_a, cov_a, _ = om._scenario_inputs(rets, rets.cov().to_numpy(dtype=float) * om.TRADING_DAYS,
+                                         decay_half_life)
+    return mu_a / om.TRADING_DAYS, cov_a / om.TRADING_DAYS
 
 
 def _backtest_section(rets: pd.DataFrame, out: dict[str, Any], params: dict[str, Any], rf: float) -> dict[str, Any]:
