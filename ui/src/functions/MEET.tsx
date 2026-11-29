@@ -40,7 +40,13 @@ import {
 import { useFunction } from "@/lib/useFunction";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { ProviderHealthStrip } from "./awareness/ProviderHealthStrip";
-import type { AwarenessMeta } from "./awareness/types";
+import type { AwarenessMeta, DatasetFreshness } from "./awareness/types";
+import {
+  CancelledPill,
+  EconStatusPill,
+  FrozenSourcePill,
+  type EconStateInput,
+} from "./awareness/EconStatusPill";
 import { useLiveQuote } from "@/lib/market-data";
 import { toast } from "@/lib/toast";
 import { formatPrice } from "@/lib/format";
@@ -76,6 +82,7 @@ import {
   type MeetCountryEntry,
   type MeetData,
   type MeetRow,
+  type MeetRowDetails,
 } from "./meet/helpers";
 
 const KIND_OPTIONS = [
@@ -391,6 +398,8 @@ export function MEETPane({ code }: FunctionPaneProps) {
   // Provider health from the backend's data.meta (ProviderHealthStrip): stale or degraded Awareness
   // providers stay visible next to the rows they fed.
   const awarenessMeta = (payload as { meta?: AwarenessMeta } | null | undefined)?.meta;
+  const datasetFreshness = (payload as { dataset_freshness?: DatasetFreshness[] | null } | null | undefined)
+    ?.dataset_freshness;
   const droppedNoTime = typeof payload?.dropped_no_time === "number"
     ? payload.dropped_no_time
     : 0;
@@ -869,6 +878,7 @@ export function MEETPane({ code }: FunctionPaneProps) {
           providers={awarenessMeta?.providers}
           feedHealth={awarenessMeta?.feed_health}
           generatedAt={awarenessMeta?.generated_at}
+          datasets={datasetFreshness}
         />
         <PaneFooter>
           <StatusSection
@@ -1527,7 +1537,14 @@ function CalendarSection({
         header: "Event",
         sortable: true,
         sortValue: (r) => r.title ?? "",
-        render: (r) => <span style={titleStyle}>{r.title}</span>,
+        render: (r) => (
+          <span style={econEventCellStyle}>
+            <span style={titleStyle}>{r.title}</span>
+            <CancelledPill status={econStateOf(r.details).status} />
+            <EconStatusPill row={econStateOf(r.details)} />
+            <FrozenSourcePill row={econStateOf(r.details)} />
+          </span>
+        ),
       },
       {
         key: "actual",
@@ -1540,11 +1557,19 @@ function CalendarSection({
           const value = r.details?.actual;
           // Pending release: honest "—" plus a pending badge, never a guess.
           if (value == null || String(value).trim() === "") {
+            // The payload's actual_state says why there is no print; awaiting stays "pending".
+            const state = econStateOf(r.details).actual_state;
+            const label =
+              state === "unavailable"
+                ? "actual unavailable"
+                : state === "past_no_actual"
+                  ? "no actual yet"
+                  : "pending";
             return (
               <span style={pendingCellStyle}>
                 <span style={monoMuteStyle}>—</span>
                 <Pill tone="muted" variant="soft" withDot={false}>
-                  pending
+                  {label}
                 </Pill>
               </span>
             );
@@ -2130,6 +2155,22 @@ function utcLabel(iso: string | undefined | null): string {
   return new Date(ts).toISOString().replace("T", " ").slice(0, 16);
 }
 
+/**
+ * Awareness v2 release keys of an economic row, read from `details`. Absent keys stay
+ * absent (null/false), so a row without them renders exactly as before.
+ */
+function econStateOf(details: MeetRowDetails | undefined): EconStateInput {
+  const d = (details ?? {}) as Record<string, unknown>;
+  return {
+    actual_state: typeof d.actual_state === "string" ? d.actual_state : null,
+    // The backend copies the calendar `status` into details (world_events.py _ECON_V2_DETAIL_KEYS).
+    status: typeof d.status === "string" ? d.status : null,
+    stale: d.stale === true,
+    stale_note: typeof d.stale_note === "string" ? d.stale_note : null,
+    actual_note: typeof d.actual_note === "string" ? d.actual_note : null,
+  };
+}
+
 function fmtDetail(value: unknown): string {
   if (value == null || value === "") return "—";
   return String(value);
@@ -2330,6 +2371,12 @@ const titleStyle: CSSProperties = {
   fontSize: "var(--font-size-md)",
   color: "var(--text-primary)",
   overflowWrap: "anywhere",
+};
+const econEventCellStyle: CSSProperties = {
+  display: "inline-flex",
+  flexWrap: "wrap",
+  alignItems: "center",
+  gap: 6,
 };
 const metaStyle: CSSProperties = {
   fontFamily: "JetBrains Mono, monospace",

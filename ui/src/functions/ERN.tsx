@@ -33,7 +33,17 @@ import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 import { AwarenessUnavailable } from "./awareness/AwarenessUnavailable";
 import { ProviderHealthStrip } from "./awareness/ProviderHealthStrip";
-import type { AwarenessMeta } from "./awareness/types";
+import type { AwarenessMeta, DatasetFreshness } from "./awareness/types";
+import { SurpriseCell } from "./awareness/SurpriseCell";
+import { FrozenSourcePill } from "./awareness/EconStatusPill";
+import {
+  capitalise,
+  dateStatusOf,
+  isHttpUrl,
+  providerNames,
+  timeLabel,
+} from "./awareness/cal-format";
+import "@/styles/awareness-cal.css";
 
 export interface ErnRow {
   date: string;
@@ -41,6 +51,8 @@ export interface ErnRow {
   symbol?: string | null;
   company?: string | null;
   eps_estimate?: number | null;
+  eps_estimate_low?: number | null;
+  eps_estimate_high?: number | null;
   num_estimates?: number | null;
   fiscal_quarter?: string | null;
   market_cap?: number | null;
@@ -52,8 +64,18 @@ export interface ErnRow {
   date_kind?: "deadline" | "report_date" | string | null;
   /** Row status from Awareness, e.g. "estimated" for KAP deadlines. */
   status?: string | null;
+  /** Date status from Awareness: reported | confirmed | unconfirmed | conflict | deadline | unstated. */
+  date_status?: string | null;
+  /** {provider: date} for each source that dated the report (shown on a conflict). */
+  date_sources?: Record<string, string> | null;
   /** Reporting period the deadline or report covers, e.g. "Q3 2026". */
   report_period?: string | null;
+  /** Start of a KAP deadline window; the row's `date` is the window's end. */
+  deadline_window_start?: string | null;
+  eps_actual?: number | null;
+  eps_surprise_pct?: number | null;
+  stale?: boolean | null;
+  sec_url?: string | null;
 }
 
 interface ErnPayload {
@@ -62,6 +84,7 @@ interface ErnPayload {
   rows?: ErnRow[];
   by_day?: Record<string, number>;
   meta?: AwarenessMeta;
+  dataset_freshness?: DatasetFreshness[] | null;
 }
 
 const WINDOW_DAYS = 7;
@@ -383,6 +406,7 @@ export function ERNPane({ code }: FunctionPaneProps) {
           providers={meta.providers}
           feedHealth={meta.feed_health}
           generatedAt={meta.generated_at}
+          datasets={payload.dataset_freshness}
         />
         <PaneBody>{body}</PaneBody>
         <PaneFooter>
@@ -407,10 +431,20 @@ function ErnRowView({ row }: { row: ErnRow }) {
   const symbol = row.symbol ?? "";
   // KAP expected reports are legal deadline windows, never confirmed report dates.
   const isDeadline = row.date_kind === "deadline";
+  const dateStatus = dateStatusOf(row.date_status, row.date_sources);
+  const reported = row.eps_actual != null && Number.isFinite(row.eps_actual);
+  // Row meta: the row's source providers, then its market cap, e.g. "Zacks · $262B".
+  const sourceNames = providerNames(row.sources).map(capitalise).join(" · ");
+  const metaSource = [sourceNames, row.market_cap != null ? fmtCap(row.market_cap) : ""]
+    .filter((part) => part.length > 0)
+    .join(" · ");
   return (
     <div className="aw-ern__row" role="row" data-date-kind={row.date_kind ?? "report_date"}>
       <span role="cell">
         <TimeBadge time={row.time_of_day} />
+        {timeLabel(row.time_of_day) ? (
+          <span className="aw-ern__timelabel aw-ern__mute">{timeLabel(row.time_of_day)}</span>
+        ) : null}
         {isDeadline ? (
           <span className="aw-ern__deadline aw-ern__mute" title="Disclosure deadline, not a confirmed report date">
             deadline {row.date}
@@ -440,18 +474,60 @@ function ErnRowView({ row }: { row: ErnRow }) {
       </span>
       <span className="aw-ern__company" role="cell">
         {row.company ?? formatMissing}
-        {row.status ? (
-          <span className="aw-ern__status aw-ern__mute" data-status={row.status}>
-            {" "}
-            {row.status}
-          </span>
-        ) : null}
+        <span className="aw-ern__meta">
+          {dateStatus ? (
+            <span
+              className={`aw-state aw-state--${dateStatus.tone}`}
+              data-date-status={row.date_status}
+              title={dateStatus.title}
+            >
+              {dateStatus.label}
+            </span>
+          ) : null}
+          {row.status ? (
+            <span className="aw-ern__status aw-ern__mute" data-status={row.status}>
+              {row.status}
+            </span>
+          ) : null}
+          <FrozenSourcePill row={{ stale: row.stale === true }} />
+          {isDeadline && row.deadline_window_start ? (
+            <span className="aw-ern__mute">
+              window {row.deadline_window_start} → {row.date}
+            </span>
+          ) : null}
+          {metaSource ? <span className="aw-ern__mute">{metaSource}</span> : null}
+          {isHttpUrl(row.sec_url) ? (
+            <a
+              href={row.sec_url!.trim()}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="aw-ern__sec"
+            >
+              SEC
+            </a>
+          ) : null}
+        </span>
       </span>
       <span className="aw-ern__fq" role="cell">
         {row.report_period ?? row.fiscal_quarter ?? formatMissing}
       </span>
-      <span className="aw-num" role="cell">
-        {fmtEps(row.eps_estimate)}
+      <span className="aw-num" role="cell" title={epsRangeTitle(row)}>
+        {row.eps_estimate != null && Number.isFinite(row.eps_estimate) ? (
+          fmtEps(row.eps_estimate)
+        ) : (
+          <span className="aw-ern__mute">no published estimate</span>
+        )}
+        {reported ? (
+          <span className="aw-ern__actual" data-testid="ern-eps-actual">
+            <span className="aw-ern__mute">act {fmtEps(row.eps_actual)} </span>
+            <SurpriseCell
+              surprise={row.eps_surprise_pct ?? null}
+              unit="%"
+              direction={null}
+              released={reported}
+            />
+          </span>
+        ) : null}
       </span>
       <span className="aw-num aw-ern__mute" role="cell">
         {row.num_estimates ?? formatMissing}
@@ -486,6 +562,15 @@ function TimeBadge({ time }: { time: string | null | undefined }) {
       {short}
     </span>
   );
+}
+
+/** Title for the EPS estimate cell: the estimate range when both bounds exist. */
+function epsRangeTitle(row: ErnRow): string | undefined {
+  const { eps_estimate_low: low, eps_estimate_high: high } = row;
+  if (low == null || high == null || !Number.isFinite(low) || !Number.isFinite(high)) {
+    return undefined;
+  }
+  return `estimate range ${fmtEps(low)} to ${fmtEps(high)}`;
 }
 
 const TIME_LABEL: Record<(typeof TIME_ORDER)[number], string> = {

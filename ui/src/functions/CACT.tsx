@@ -39,7 +39,8 @@ import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 import { AwarenessUnavailable } from "./awareness/AwarenessUnavailable";
 import { ProviderHealthStrip } from "./awareness/ProviderHealthStrip";
-import type { AwarenessMeta } from "./awareness/types";
+import type { AwarenessMeta, DatasetFreshness } from "./awareness/types";
+import "@/styles/awareness-cal.css";
 
 interface CACTRow {
   symbol?: string;
@@ -58,12 +59,17 @@ interface CACTRow {
   subject?: string | null;
   /** Link to the source document (KAP disclosure page for KAP rows). */
   url?: string | null;
+  /** KAP disclosure summary text (KAP rows only). */
+  summary?: string | null;
 }
 
 interface CACTData {
   status?: string;
   reason?: string;
   rows?: CACTRow[];
+  /** Row counts by kind; `KAP` is the number of KAP disclosures returned. */
+  counts?: { KAP?: number | null; [kind: string]: number | null | undefined } | null;
+  dataset_freshness?: DatasetFreshness[] | null;
   meta?: AwarenessMeta;
   methodology?: string;
   field_dictionary?: Record<string, unknown>;
@@ -215,7 +221,8 @@ export function CACTPane({ code, symbol }: FunctionPaneProps) {
           if (r.action_type !== "KAP") {
             return <span style={notesStyle}>{buildNotes(r)}</span>;
           }
-          // KAP disclosures: subject (or form) linked to the KAP disclosure page.
+          // KAP disclosures: subject linked to the KAP disclosure page, with form and summary beside it.
+          // Subject and form together, as the link text (form alone when no subject).
           const label = [r.subject, r.form].filter(Boolean).join(" · ") || "KAP disclosure";
           const href = safeHref(r.url);
           return (
@@ -227,6 +234,7 @@ export function CACTPane({ code, symbol }: FunctionPaneProps) {
               ) : (
                 label
               )}
+              {r.summary ? <span className="aw-cal__note">{r.summary}</span> : null}
             </span>
           );
         },
@@ -329,6 +337,14 @@ export function CACTPane({ code, symbol }: FunctionPaneProps) {
           caption={`WINDOW ${windowFilter.toUpperCase()}`}
           tone="neutral"
         />
+        {typeof payload?.counts?.KAP === "number" && Number.isFinite(payload.counts.KAP) ? (
+          <StatCard
+            label="KAP disclosures"
+            value={String(payload.counts.KAP)}
+            caption="FROM PAYLOAD COUNTS"
+            tone="neutral"
+          />
+        ) : null}
       </section>
       <DataGrid
         columns={COLS}
@@ -382,6 +398,7 @@ export function CACTPane({ code, symbol }: FunctionPaneProps) {
           providers={meta.providers}
           feedHealth={meta.feed_health}
           generatedAt={meta.generated_at}
+          datasets={payload?.dataset_freshness}
         />
         <PaneBody>{body}</PaneBody>
         <PaneFooter>

@@ -32,6 +32,10 @@ import {
 } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
+import { ProviderHealthStrip } from "./awareness/ProviderHealthStrip";
+import type { AwarenessMeta, DatasetFreshness } from "./awareness/types";
+import { dateStatusOf, isHttpUrl, timeLabel } from "./awareness/cal-format";
+import "@/styles/awareness-cal.css";
 
 interface EERow {
   symbol?: string;
@@ -41,6 +45,12 @@ interface EERow {
   estimate?: number | null;
   surprisePercent?: number | null;
   source_mode?: string;
+  /** Awareness v2: time of day, date status, derived-from-filing flag, filing link, per-field sources. */
+  time_of_day?: string | null;
+  date_status?: string | null;
+  eps_actual_derived?: boolean | null;
+  sec_url?: string | null;
+  value_sources?: Record<string, string> | null;
 }
 
 interface EEData {
@@ -55,7 +65,10 @@ interface EEData {
     date?: string | null;
     estimate?: number | null;
     status?: string;
+    date_status?: string | null;
   } | null;
+  meta?: AwarenessMeta;
+  dataset_freshness?: DatasetFreshness[] | null;
 }
 
 const HISTORY_OPTIONS = [
@@ -100,6 +113,7 @@ export function EEPane({ code, symbol }: FunctionPaneProps) {
 
   const stats = useMemo(() => deriveStats(rows), [rows]);
   const nextReportDate = payload?.next_report?.date ?? null;
+  const nextReportLabel = dateStatusOf(payload?.next_report?.date_status, null)?.label ?? null;
   const status = payload?.status ?? "—";
   const isUnavailable =
     rows.length > 0 &&
@@ -125,9 +139,20 @@ export function EEPane({ code, symbol }: FunctionPaneProps) {
         key: "period",
         header: "Period",
         width: 124,
-        render: (r) => (
-          <span style={monoPrimaryStyle}>{String(r.period ?? r.date ?? "—").slice(0, 16)}</span>
-        ),
+        render: (r) => {
+          const dateStatus = dateStatusOf(r.date_status, null);
+          return (
+            <span>
+              <span style={monoPrimaryStyle}>{String(r.period ?? r.date ?? "—").slice(0, 16)}</span>
+              {dateStatus ? (
+                <span className={`aw-state aw-state--${dateStatus.tone}`} data-date-status={r.date_status ?? undefined}>
+                  {dateStatus.label}
+                </span>
+              ) : null}
+              {timeLabel(r.time_of_day) ? <span className="aw-cal__note">{timeLabel(r.time_of_day)}</span> : null}
+            </span>
+          );
+        },
       },
       {
         key: "estimate",
@@ -135,7 +160,12 @@ export function EEPane({ code, symbol }: FunctionPaneProps) {
         numeric: true,
         width: 104,
         render: (r) => (
-          <span style={monoMutedStyle}>{fmtEps(r.estimate)}</span>
+          <span>
+            <span style={monoMutedStyle}>{fmtEps(r.estimate)}</span>
+            {r.value_sources?.eps_estimate ? (
+              <span className="aw-cal__note">estimate: {r.value_sources.eps_estimate}</span>
+            ) : null}
+          </span>
         ),
       },
       {
@@ -144,7 +174,14 @@ export function EEPane({ code, symbol }: FunctionPaneProps) {
         numeric: true,
         width: 104,
         render: (r) => (
-          <span style={monoStrongStyle}>{fmtEps(r.actual)}</span>
+          <span>
+            <span style={monoStrongStyle}>{fmtEps(r.actual)}</span>
+            {r.eps_actual_derived === true ? (
+              <span className="aw-cal__note" title="EPS actual derived from the filing">
+                derived from filing
+              </span>
+            ) : null}
+          </span>
         ),
       },
       {
@@ -164,25 +201,38 @@ export function EEPane({ code, symbol }: FunctionPaneProps) {
         key: "source_mode",
         header: "Source",
         width: 200,
-        render: (r) =>
-          r.source_mode ? (
-            <Pill
-              tone={
-                r.source_mode.includes("unavailable")
-                  ? "warn"
-                  : r.source_mode.includes("finnhub") ||
-                      r.source_mode.includes("yfinance")
-                    ? "accent"
-                    : "muted"
-              }
-              variant="soft"
-              withDot={false}
-            >
-              {r.source_mode}
-            </Pill>
-          ) : (
-            <span className="u-text-mute">—</span>
-          ),
+        render: (r) => (
+          <span>
+            {r.source_mode ? (
+              <Pill
+                tone={
+                  r.source_mode.includes("unavailable")
+                    ? "warn"
+                    : r.source_mode.includes("finnhub") ||
+                        r.source_mode.includes("yfinance")
+                      ? "accent"
+                      : "muted"
+                }
+                variant="soft"
+                withDot={false}
+              >
+                {r.source_mode}
+              </Pill>
+            ) : (
+              <span className="u-text-mute">—</span>
+            )}
+            {isHttpUrl(r.sec_url) ? (
+              <a
+                href={r.sec_url!.trim()}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="aw-ern__sec"
+              >
+                SEC
+              </a>
+            ) : null}
+          </span>
+        ),
       },
     ],
     [],
@@ -319,6 +369,12 @@ export function EEPane({ code, symbol }: FunctionPaneProps) {
             </FunctionControlGroup>
           }
         />
+        <ProviderHealthStrip
+          providers={payload?.meta?.providers}
+          feedHealth={payload?.meta?.feed_health}
+          generatedAt={payload?.meta?.generated_at}
+          datasets={payload?.dataset_freshness}
+        />
         <PaneBody>{body}</PaneBody>
         <PaneFooter>
           <StatusSection
@@ -332,7 +388,11 @@ export function EEPane({ code, symbol }: FunctionPaneProps) {
           <StatusDivider />
           <StatusSection
             label="next report"
-            value={nextReportDate ?? "—"}
+            value={
+              nextReportDate
+                ? `${nextReportDate}${nextReportLabel ? ` · ${nextReportLabel}` : ""}`
+                : "—"
+            }
           />
           <StatusDivider />
           <StatusSection
