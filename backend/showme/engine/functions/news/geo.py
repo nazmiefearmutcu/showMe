@@ -290,7 +290,7 @@ class GEOFunction(BaseFunction):
             },
             sources=[],
             warnings=[reason],
-            metadata={"live": False, "data_mode": "input_error"},
+            metadata={"live": False, "data_mode": "unavailable"},
         )
 
 

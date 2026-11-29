@@ -155,7 +155,9 @@ def _result(section: str, slug: str | None, *, as_of: str, status: str = "ok", r
         data=data,
         sources=["polymarket"],
         warnings=warnings,
-        metadata={"section": section, "slug": slug},
+        # The envelope's data mode must match the payload's: without it the
+        # response sanitizer read a refused/invalid call as live (offline T10).
+        metadata={"section": section, "slug": slug, "data_mode": data_mode, "live": False},
     )
 
 
