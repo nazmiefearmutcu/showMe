@@ -1,0 +1,248 @@
+import { describe, expect, it } from "vitest";
+import {
+  categoriesOf,
+  columnFromPath,
+  csvTable,
+  defaultParamsText,
+  draftsFromFields,
+  filterChannels,
+  filterConnectors,
+  fmtCell,
+  formatAgeMs,
+  keyLabel,
+  mappingFromDrafts,
+  parseParams,
+  reasonLine,
+  statusWord,
+  type ConnectorRow,
+  type HubChannel,
+} from "./CONX-model";
+
+function row(partial: Partial<ConnectorRow> & { id: string; name: string }): ConnectorRow {
+  return {
+    category: "crypto",
+    origin: "data_sources",
+    key_required: false,
+    key_env: null,
+    key_present: null,
+    rate_limit: null,
+    supported_kinds: [],
+    mode: null,
+    last_success_at: null,
+    last_error: null,
+    probe: false,
+    endpoints: [],
+    status: "not_observed",
+    ...partial,
+  };
+}
+
+describe("statusWord", () => {
+  it("names every backend status and never maps a missing key to a failure", () => {
+    expect(statusWord("no_key")).toEqual({ label: "Key missing", tone: "warn" });
+    expect(statusWord("provider_unavailable").tone).toBe("negative");
+    expect(statusWord("ready").label).toBe("Ready");
+    expect(statusWord(undefined).label).toBe("Unknown");
+    expect(statusWord("some_new_state").label).toBe("some new state");
+  });
+});
+
+describe("reasonLine", () => {
+  it("names the missing key variable", () => {
+    expect(reasonLine({ status: "key_missing", key_env: "FRED_API_KEY" })).toBe(
+      "Set FRED_API_KEY to use this connector.",
+    );
+  });
+  it("prefers the backend reason when present", () => {
+    expect(
+      reasonLine({ status: "provider_unavailable", reason: "HTTP 503 from CoinGecko" }),
+    ).toBe("HTTP 503 from CoinGecko");
+  });
+});
+
+describe("filterConnectors", () => {
+  const rows = [
+    row({
+      id: "crypto/coingecko",
+      name: "coingecko",
+      status: "ready",
+      supported_kinds: ["QUOTE"],
+    }),
+    row({
+      id: "macro/fred",
+      name: "fred",
+      category: "macro",
+      key_required: true,
+      key_present: false,
+      status: "no_key",
+    }),
+    row({ id: "news/gdelt", name: "gdelt", category: "news", status: "error" }),
+  ];
+
+  it("matches name, category and supported kind case-insensitively", () => {
+    expect(filterConnectors(rows, { query: "GECKO" }).map((r) => r.id)).toEqual([
+      "crypto/coingecko",
+    ]);
+    expect(filterConnectors(rows, { query: "macro" }).map((r) => r.id)).toEqual([
+      "macro/fred",
+    ]);
+    expect(filterConnectors(rows, { query: "quote" }).map((r) => r.id)).toEqual([
+      "crypto/coingecko",
+    ]);
+  });
+
+  it("combines category and status filters", () => {
+    expect(
+      filterConnectors(rows, { category: "news", status: "error" }).map((r) => r.id),
+    ).toEqual(["news/gdelt"]);
+    expect(filterConnectors(rows, { status: "no_key" }).map((r) => r.id)).toEqual([
+      "macro/fred",
+    ]);
+    expect(filterConnectors(rows, {})).toHaveLength(3);
+  });
+
+  it("lists categories sorted and unique", () => {
+    expect(categoriesOf(rows)).toEqual(["crypto", "macro", "news"]);
+  });
+});
+
+describe("keyLabel", () => {
+  it("separates keyless, key set, missing and unknown", () => {
+    expect(keyLabel({ key_required: false, key_present: null, key_env: null })).toBe(
+      "No key",
+    );
+    expect(keyLabel({ key_required: true, key_present: true, key_env: "X" })).toBe(
+      "Key set",
+    );
+    expect(
+      keyLabel({ key_required: true, key_present: false, key_env: "FRED_API_KEY" }),
+    ).toBe("Needs FRED_API_KEY");
+    expect(keyLabel({ key_required: null, key_present: null, key_env: null })).toBe(
+      "Unknown",
+    );
+  });
+});
+
+describe("parseParams", () => {
+  it("treats empty text as no overrides", () => {
+    expect(parseParams("   ")).toEqual({ ok: true, value: {} });
+  });
+  it("accepts a JSON object only", () => {
+    expect(parseParams('{"query":"btc"}')).toEqual({ ok: true, value: { query: "btc" } });
+    expect(parseParams("[1,2]").ok).toBe(false);
+    expect(parseParams("not json").ok).toBe(false);
+  });
+});
+
+describe("defaultParamsText", () => {
+  it("renders the documented defaults or an empty object", () => {
+    expect(defaultParamsText(undefined)).toBe("{}");
+    expect(
+      defaultParamsText({
+        id: "a",
+        label: "A",
+        doc: "",
+        needs_key: false,
+        params: { ids: "bitcoin" },
+      }),
+    ).toContain('"ids": "bitcoin"');
+  });
+});
+
+describe("fmtCell", () => {
+  it("shows gaps as a dash and never as zero", () => {
+    expect(fmtCell(null)).toBe("—");
+    expect(fmtCell(undefined)).toBe("—");
+    expect(fmtCell("")).toBe("—");
+    expect(fmtCell(0)).toBe("0");
+    expect(fmtCell(Number.NaN)).toBe("—");
+    expect(fmtCell(true)).toBe("true");
+  });
+});
+
+describe("csvTable", () => {
+  it("keeps the column order and writes a gap as null", () => {
+    const { header, body } = csvTable(["a", "b"], [{ a: 1, b: null }, { a: 2 }]);
+    expect(header).toEqual(["a", "b"]);
+    expect(body).toEqual([
+      [1, null],
+      [2, null],
+    ]);
+  });
+});
+
+describe("mapping drafts", () => {
+  it("builds unique column names from the last two path parts", () => {
+    const drafts = draftsFromFields([
+      { path: "data.price", type: "number" },
+      { path: "quote.price", type: "number" },
+      { path: "weird", type: "unknown" },
+    ]);
+    expect(drafts.map((d) => d.column)).toEqual(["data_price", "quote_price", "weird"]);
+    expect(drafts[2].type).toBe("text");
+    expect(columnFromPath("a.b.c")).toBe("b_c");
+  });
+
+  it("rejects an empty selection, a blank name and a duplicate name", () => {
+    const base = draftsFromFields([
+      { path: "x", type: "text" },
+      { path: "y", type: "text" },
+    ]);
+    expect(mappingFromDrafts(base.map((d) => ({ ...d, enabled: false }))).ok).toBe(false);
+    expect(mappingFromDrafts([{ ...base[0], column: " " }]).ok).toBe(false);
+    const dup = mappingFromDrafts([
+      { ...base[0], column: "same" },
+      { ...base[1], column: "same" },
+    ]);
+    expect(dup).toEqual({ ok: false, error: 'Column name "same" is used twice.' });
+  });
+
+  it("emits only enabled fields as the backend mapping", () => {
+    const base = draftsFromFields([
+      { path: "x", type: "number" },
+      { path: "y", type: "text" },
+    ]);
+    const out = mappingFromDrafts([
+      { ...base[0], enabled: true },
+      { ...base[1], enabled: false },
+    ]);
+    expect(out).toEqual({ ok: true, value: [{ column: "x", path: "x", type: "number" }] });
+  });
+});
+
+describe("hub helpers", () => {
+  const channels: HubChannel[] = [
+    {
+      topic: "btcusdt",
+      subscribers: 2,
+      status: "live",
+      source: "binance",
+      last_publish_ts: 1,
+      last_tick_age_ms: 120,
+      reconnects: 0,
+      errors: 0,
+      dropped: 0,
+      last_error: null,
+    },
+    {
+      topic: "ethusdt",
+      subscribers: 1,
+      status: "stale",
+      source: "polling",
+      last_publish_ts: null,
+      last_tick_age_ms: null,
+      reconnects: 1,
+      errors: 2,
+      dropped: 0,
+      last_error: "timeout",
+    },
+  ];
+
+  it("filters topics by substring and keeps unknown ages as a dash", () => {
+    expect(filterChannels(channels, "ETH").map((c) => c.topic)).toEqual(["ethusdt"]);
+    expect(filterChannels(channels, "")).toHaveLength(2);
+    expect(formatAgeMs(null)).toBe("—");
+    expect(formatAgeMs(120)).toBe("120 ms");
+    expect(formatAgeMs(2500)).toBe("2.5 s");
+  });
+});

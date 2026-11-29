@@ -1,0 +1,364 @@
+"""CONX (Data Connectors): registration, catalogue, probes and runs (network mocked),
+mapping, saved datasets, Python environment and the stream inspector."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+
+import httpx
+import pytest
+
+from showme.engine.core.base_data_source import BaseDataSource, DataRequest
+from showme.engine.core.base_function import FunctionRegistry
+from showme.engine.data_sources import connector_catalog as cc
+from showme.engine.data_sources import connector_datasets as ds
+from showme.engine.data_sources import connector_state as cs
+from showme.engine.functions.misc.conx import ACTIONS, CONXFunction
+
+
+@pytest.fixture(autouse=True)
+def _isolated_state(tmp_path, monkeypatch):
+    monkeypatch.setenv("SHOWME_HOME", str(tmp_path))
+    monkeypatch.delenv("FRED_API_KEY", raising=False)
+    # Keep the OS vault out of the tests: keys come from the environment only.
+    import showme.secret_store as secret_store
+
+    monkeypatch.setattr(secret_store, "_keychain_value", lambda *_a, **_k: None)
+    cs.reset()
+    cs.set_hub_probe(None)
+    yield
+    cs.reset()
+    cs.set_hub_probe(None)
+
+
+def _run(coro):
+    return asyncio.run(coro)
+
+
+def _client(handler):
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+
+def _execute(**params):
+    return _run(CONXFunction().execute(**params))
+
+
+# --------------------------------------------------------------- registration
+
+
+def test_conx_is_registered_under_its_code():
+    assert FunctionRegistry.get("CONX") is not None
+    assert FunctionRegistry.get("CONX") is CONXFunction
+
+
+def test_unknown_action_is_an_input_error():
+    result = _execute(action="not_an_action")
+    assert result.data["status"] == "input_error"
+    assert result.data["rows"] == []
+    assert set(ACTIONS) >= {"catalogue", "test", "run", "map_preview", "stream_topics"}
+
+
+# --------------------------------------------------------------- catalogue
+
+
+def test_catalogue_groups_connectors_with_honest_status_fields():
+    result = _execute(action="catalogue")
+    data = result.data
+    assert data["status"] == "ok"
+    assert data["counts"]["total"] == len(data["rows"]) > 0
+    allowed = {"ready", "error", "no_key", "not_observed"}
+    for row in data["rows"]:
+        assert row["status"] in allowed
+        assert row["id"].count("/") >= 1
+        assert row["category"]
+    assert data["counts"]["probe"] >= 1
+    assert result.metadata["live"] is False
+
+
+def test_catalogue_reports_missing_key_as_no_key_not_zero():
+    data = cc.catalogue()
+    fred = [r for g in data["groups"] for r in g["connectors"] if r["id"] == "macro/fred"]
+    assert fred, "macro/fred must be in the catalogue"
+    assert fred[0]["key_required"] is True
+    assert fred[0]["key_present"] is False
+    assert fred[0]["status"] == "no_key"
+    assert fred[0]["rate_limit"] is None or isinstance(fred[0]["rate_limit"], str)
+
+
+def test_catalogue_status_becomes_ready_only_after_a_success(monkeypatch):
+    before = {r["id"]: r for g in cc.catalogue()["groups"] for r in g["connectors"]}
+    assert before["crypto/coingecko"]["status"] == "not_observed"
+    cs.record_success("coingecko")
+    after = {r["id"]: r for g in cc.catalogue()["groups"] for r in g["connectors"]}
+    assert after["crypto/coingecko"]["status"] == "ready"
+    assert after["crypto/coingecko"]["last_success_at"]
+
+
+# --------------------------------------------------------------- ledger
+
+
+def test_ledger_records_last_error_redacted_and_clears_on_success():
+    cs.record_failure("demo_conn", "GET https://x.test/?api_key=SECRETVALUE123 failed")
+    error = cs.last_error("demo_conn")
+    assert error is not None
+    assert "SECRETVALUE123" not in error["message"]
+    cs.record_success("demo_conn")
+    assert cs.last_error("demo_conn") is None
+    assert cs.last_success("demo_conn")
+
+
+class _UnitSource(BaseDataSource):
+    name = "conx_unit_source"
+    supported_kinds = ()
+
+    async def fetch(self, request: DataRequest):  # pragma: no cover - not called
+        return None
+
+
+def test_base_data_source_hooks_feed_the_ledger():
+    src = _UnitSource()
+    src._record_failure(RuntimeError("down"))
+    assert cs.last_error("conx_unit_source")["message"] == "down"
+    src._record_success()
+    assert cs.last_error("conx_unit_source") is None
+    assert cs.last_success("conx_unit_source")
+
+
+# --------------------------------------------------------------- test action
+
+
+def test_test_without_probe_makes_no_request():
+    out = _run(cc.test_connector("providers/binance"))
+    assert out["status"] == "no_probe"
+
+
+def test_test_reachable_probe_reports_ok_and_records_success():
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(200, text="pong")
+
+    out = _run(cc.test_connector("crypto/coingecko", client=_client(handler)))
+    assert out["status"] == "ok"
+    assert out["http_status"] == 200
+    assert seen == ["https://api.coingecko.com/api/v3/ping"]
+    assert cs.last_success("coingecko")
+
+
+def test_test_missing_key_names_the_variable_and_sends_nothing(monkeypatch):
+    called = []
+
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - must not run
+        called.append(request)
+        return httpx.Response(200)
+
+    out = _run(cc.test_connector("macro/fred", client=_client(handler)))
+    assert out["status"] == "key_missing"
+    assert out["key_env"] == "FRED_API_KEY"
+    assert "FRED_API_KEY" in out["reason"]
+    assert called == []
+
+
+def test_test_provider_error_is_provider_unavailable():
+    out = _run(cc.test_connector("crypto/coingecko", client=_client(lambda r: httpx.Response(503))))
+    assert out["status"] == "provider_unavailable"
+    assert out["http_status"] == 503
+    assert cs.last_error("coingecko")
+
+
+# --------------------------------------------------------------- run action
+
+
+def test_run_returns_rows_preview_count_and_columns():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.params["query"] == "btc"
+        body = {"articles": [{"title": "A", "url": "https://a.test"}, {"title": "B", "url": "https://b.test"}]}
+        return httpx.Response(200, json=body)
+
+    out = _run(cc.run_endpoint("news/gdelt", "artlist", {"query": "btc"}, client=_client(handler)))
+    assert out["status"] == "ok"
+    assert out["count"] == 2
+    assert out["columns"] == ["title", "url"]
+    assert out["rows"][0] == {"title": "A", "url": "https://a.test"}
+    assert out["params"]["query"] == "btc"
+
+
+def test_run_action_accepts_json_string_params_and_raw_text(monkeypatch):
+    monkeypatch.setattr(cc, "_owned_client", lambda client: (_client(lambda r: httpx.Response(
+        200, json={"articles": [{"title": "Z"}]})), True))
+    result = _execute(action="run", connector_id="news/gdelt", endpoint="artlist",
+                      params='{"query": "eth"}', raw=True)
+    assert result.data["status"] == "ok"
+    assert result.data["raw_json"].startswith("{")
+
+
+def test_run_rejects_unknown_parameter_and_endpoint():
+    bad_param = _run(cc.run_endpoint("news/gdelt", "artlist", {"nope": "1"}, client=_client(lambda r: None)))
+    assert bad_param["status"] == "input_error"
+    assert "nope" in bad_param["reason"]
+    bad_endpoint = _run(cc.run_endpoint("news/gdelt", "missing", None, client=_client(lambda r: None)))
+    assert bad_endpoint["status"] == "input_error"
+    assert "artlist" in bad_endpoint["endpoints"]
+
+
+def test_run_keyed_endpoint_without_key_does_not_call_provider():
+    called = []
+    out = _run(cc.run_endpoint("macro/fred", "series_observations", None,
+                               client=_client(lambda r: called.append(r) or httpx.Response(200))))
+    assert out["status"] == "key_missing"
+    assert called == []
+
+
+def test_run_transport_error_message_never_contains_the_key(monkeypatch):
+    monkeypatch.setenv("FRED_API_KEY", "SECRETKEY987654")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(f"cannot reach {request.url}")
+
+    out = _run(cc.run_endpoint("macro/fred", "series_observations", None, client=_client(handler)))
+    assert out["status"] == "provider_unavailable"
+    assert "SECRETKEY987654" not in json.dumps(out)
+
+
+def test_run_shape_error_when_rows_path_missing():
+    out = _run(cc.run_endpoint("news/gdelt", "artlist", None,
+                               client=_client(lambda r: httpx.Response(200, json={"other": []}))))
+    assert out["status"] == "shape_error"
+    assert out["count"] == 0
+    assert "articles" in out["reason"]
+
+
+def test_run_provider_http_error_is_provider_unavailable():
+    out = _run(cc.run_endpoint("news/gdelt", "artlist", None,
+                               client=_client(lambda r: httpx.Response(500))))
+    assert out["status"] == "provider_unavailable"
+    assert "HTTP 500" in out["reason"]
+
+
+# --------------------------------------------------------------- rows and mapping
+
+
+def test_extract_rows_paths():
+    payload = {"a": {"items": [{"x": 1}, {"x": 2}]}, "m": {"k1": {"v": 1}, "k2": {"v": 2}}}
+    assert [r["x"] for r in cc.extract_rows(payload, "a.items")] == [1, 2]
+    assert len(cc.extract_rows(payload["m"], "*")) == 2
+    assert cc.extract_rows({"v": 3}, "") == [{"v": 3}]
+    with pytest.raises(KeyError):
+        cc.extract_rows(payload, "a.nope")
+
+
+def test_inspect_finds_row_lists_in_a_json_sample():
+    sample = json.dumps({"meta": {"total": 2}, "data": [{"sym": "A", "px": 1}, {"sym": "B", "px": 2}]})
+    result = _execute(action="inspect", payload_text=sample)
+    paths = [c["path"] for c in result.data["candidates"]]
+    assert "data" in paths
+    data_c = next(c for c in result.data["candidates"] if c["path"] == "data")
+    assert data_c["count"] == 2
+    assert data_c["keys"] == ["sym", "px"]
+
+
+def test_map_preview_coerces_numbers_and_counts_failures_without_zeros():
+    csv_text = "symbol,price,when\nAAA,\"1,234.5\",2026-01-02\nBBB,not-a-number,\nCCC,7,2026-01-03\n"
+    mapping = [
+        {"column": "Symbol", "path": "symbol", "type": "text"},
+        {"column": "Price", "path": "price", "type": "number"},
+        {"column": "When", "path": "when", "type": "date"},
+    ]
+    result = _execute(action="map_preview", payload_text=csv_text, rows_path="", mapping=mapping)
+    data = result.data
+    assert data["status"] == "ok"
+    assert data["row_count"] == 3
+    assert data["rows"][0] == {"Symbol": "AAA", "Price": 1234.5, "When": "2026-01-02"}
+    assert data["rows"][1]["Price"] is None  # failed coercion is a gap, not zero
+    assert data["rows"][1]["When"] is None  # empty date is a gap
+    assert data["stats"]["Price"] == {"filled": 2, "missing": 0, "coerce_failed": 1}
+    assert data["stats"]["When"]["missing"] == 1
+
+
+def test_map_preview_without_mapping_lists_fields():
+    sample = json.dumps([{"a": 1, "nested": {"b": "x"}}])
+    result = _execute(action="map_preview", payload_text=sample, rows_path="", mapping=None)
+    assert result.data["status"] == "needs_mapping"
+    paths = [f["path"] for f in result.data["fields"]]
+    assert "a" in paths and "nested.b" in paths
+
+
+def test_map_preview_rejects_bad_type_and_bad_payload():
+    bad_type = _execute(action="map_preview", payload_text="x\n1\n", mapping=[{"column": "c", "path": "x", "type": "color"}])
+    assert bad_type.data["status"] == "input_error"
+    bad_payload = _execute(action="map_preview", payload_text="{not json", mapping=[{"column": "c", "path": "x"}])
+    assert bad_payload.data["status"] == "input_error"
+
+
+def test_save_list_and_get_dataset_roundtrip(tmp_path):
+    sample = "symbol,price\nAAA,10\nBBB,\n"
+    mapping = [{"column": "Symbol", "path": "symbol", "type": "text"},
+               {"column": "Price", "path": "price", "type": "number"}]
+    saved = _execute(action="save_dataset", payload_text=sample, rows_path="", mapping=mapping,
+                     dataset_name="My prices")
+    assert saved.data["status"] == "saved"
+    dataset_id = saved.data["dataset"]["id"]
+    assert (tmp_path / "runtime" / "connectors" / "datasets" / f"{dataset_id}.json").is_file()
+
+    listed = _execute(action="list_datasets")
+    assert [d["id"] for d in listed.data["datasets"]] == [dataset_id]
+
+    opened = _execute(action="get_dataset", dataset_id=dataset_id)
+    assert opened.data["status"] == "ok"
+    assert opened.data["rows"][1] == {"Symbol": "BBB", "Price": None}
+    assert opened.data["count"] == 2
+
+
+def test_dataset_id_is_validated_against_path_traversal():
+    assert ds.get_dataset("../../etc/passwd") is None
+    assert _execute(action="get_dataset", dataset_id="../x").data["status"] == "not_found"
+
+
+def test_save_requires_name_and_mapping():
+    out = _execute(action="save_dataset", payload_text="a\n1\n", mapping=None, dataset_name="x")
+    assert out.data["status"] == "input_error"
+
+
+# --------------------------------------------------------------- environment and stream
+
+
+def test_python_env_is_read_only_and_lists_versions():
+    result = _execute(action="python_env")
+    env = result.data["env"]
+    assert env["read_only"] is True
+    names = {p["name"]: p for p in env["packages"]}
+    assert "httpx" in names
+    assert names["httpx"]["status"] in {"installed", "not_installed"}
+    if names["httpx"]["status"] == "installed":
+        assert names["httpx"]["version"]
+
+
+def test_stream_topics_reports_hub_not_running_without_constructing_one():
+    result = _execute(action="stream_topics")
+    assert result.data["status"] == "hub_not_running"
+    assert result.data["channels"] == []
+
+
+def test_stream_topics_maps_hub_channels():
+    class _Hub:
+        def stats(self):
+            return {
+                "generated_at": "2026-11-29T10:00:00+00:00",
+                "totals": {"channel_count": 1},
+                "channels": [{
+                    "symbol": "btcusdt", "subscribers": 2, "status": "live", "source": "binance",
+                    "last_tick_ts": 1.0, "last_tick_age_ms": 120.0, "reconnect_count": 0,
+                    "error_count": 1, "dropped_tick_count": 0, "last_error": "timeout",
+                }],
+            }
+
+    cs.set_hub_probe(lambda: _Hub())
+    result = _execute(action="stream_topics")
+    assert result.data["status"] == "ok"
+    row = result.data["channels"][0]
+    assert row["topic"] == "btcusdt"
+    assert row["subscribers"] == 2
+    assert row["last_error"] == "timeout"
+    assert result.data["count"] == 1

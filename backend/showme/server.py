@@ -1324,6 +1324,10 @@ def _make_stream_hub_provider() -> Callable[[], Any]:
     # shutdown branch can introspect "is a hub instance live?" without forcing
     # construction.
     get_stream_hub._state = state  # type: ignore[attr-defined]
+    # CONX inspector: expose the hub only if it already exists (never constructs it).
+    from showme.engine.data_sources.connector_state import set_hub_probe
+
+    set_hub_probe(lambda: state.get("hub"))
     return get_stream_hub
 
 
