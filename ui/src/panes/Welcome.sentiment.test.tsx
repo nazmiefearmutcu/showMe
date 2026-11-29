@@ -178,9 +178,12 @@ describe("Welcome — BRIEF never shows demo headlines; MOVERS demo badge", () =
     expect(queryByText(/NVDA breaking/i)).toBeNull();
   });
 
-  it("renders 'Demo data' badge on the MOVERS panel header", () => {
+  it("states 'No live rows' on the MOVERS header and never renders demo rows", () => {
     const { getByTestId } = render(<Welcome />);
-    expect(getByTestId("movers-demo-banner").textContent).toMatch(/Demo data/i);
+    expect(getByTestId("movers-demo-banner").textContent).toMatch(/No live rows/i);
+    const movers = getByTestId("movers-demo-banner").closest(".terminal-panel--movers");
+    expect(movers?.querySelector("[data-demo='1']")).toBeNull();
+    expect(movers?.querySelector("[data-testid^='mover-demo-']")).toBeNull();
   });
 });
 
