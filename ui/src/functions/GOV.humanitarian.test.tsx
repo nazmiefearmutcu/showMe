@@ -286,4 +286,15 @@ describe("GOV pane — Humanitarian pager and resource count", () => {
     fireEvent.click(screen.getByRole("button", { name: "Syrian Arab Republic" }));
     expect(screen.queryByRole("group", { name: "Dataset pages" })).toBeNull();
   });
+
+  it("does not offer Next past the last offset the backend accepts", () => {
+    setMain("ok", HDX);
+    render(<GOVPane code="GOV" />);
+    openHumanitarian();
+    setMain("ok", { ...SYRIA_DATASETS, dataset_count: 10100 });
+    fireEvent.click(screen.getByRole("button", { name: "Syrian Arab Republic" }));
+    for (let i = 0; i < 500; i += 1) fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(lastMain()).toMatchObject({ start: 10000 });
+    expect((screen.getByRole("button", { name: "Next" }) as HTMLButtonElement).disabled).toBe(true);
+  }, 60_000);
 });

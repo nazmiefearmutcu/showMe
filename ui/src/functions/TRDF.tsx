@@ -303,7 +303,10 @@ export function TRDFPane({ code }: FunctionPaneProps) {
     ORDER_IDS,
     "total",
   );
-  const [orderDir, setOrderDir] = useState<"ascending" | "descending">("descending");
+  // A restored order starts in its own natural direction (partner name A to Z, the rest largest first).
+  const [orderDir, setOrderDir] = useState<"ascending" | "descending">(
+    () => ORDER_OPTIONS.find((o) => o.value === orderBy)?.defaultDir ?? "descending",
+  );
   const [absoluteBalance, setAbsoluteBalance] = useState(false);
   const [view, setView] = useState<View>("flows");
   const [selectedCode, setSelectedCode] = useState<number | null>(null);
@@ -579,7 +582,7 @@ export function TRDFPane({ code }: FunctionPaneProps) {
           <span>{scopeLabel} imports {usdMillions(totals?.imports_usd)} $M</span>
           <span>Balance {usdMillions(totals?.balance_usd)} $M</span>
           <span>
-            {showAll
+            {showAll && partners.length >= (payload.partner_count ?? partners.length)
               ? `Showing all ${partners.length} partners`
               : `Showing top ${partners.length} of ${payload.partner_count ?? partners.length} partners`}
           </span>

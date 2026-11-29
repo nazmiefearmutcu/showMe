@@ -689,6 +689,8 @@ function countText(value: number | null | undefined): string {
 
 const hdxChipRowStyle = { display: "flex", flexWrap: "wrap", gap: 6 } as const;
 const HDX_PAGE_SIZE = 20;
+// The backend accepts offsets up to its Solr window (HDX_MAX_START); Next stops before passing it.
+const HDX_MAX_OFFSET = 10000;
 const hdxPagerStyle = { display: "flex", alignItems: "center", gap: 8 } as const;
 
 function HumanitarianView({
@@ -872,7 +874,8 @@ function HumanitarianView({
   const pageFrom = start + 1;
   const pageTo = start + datasets.length;
   const canPrevious = start > 0;
-  const canNext = totalDatasets !== null && pageTo < totalDatasets;
+  const canNext =
+    totalDatasets !== null && pageTo < totalDatasets && start + HDX_PAGE_SIZE <= HDX_MAX_OFFSET;
   const rangeText =
     start === 0
       ? `Showing the newest ${datasets.length}.`

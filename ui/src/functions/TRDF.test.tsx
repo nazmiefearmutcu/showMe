@@ -434,4 +434,21 @@ describe("TRDF partner ordering and show-all", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Partners" }));
     expect(screen.getByText("Showing top 3 of 3 partners")).toBeTruthy();
   });
+
+  it("does not call a capped All list complete", () => {
+    setPayload(okPayload({ top_n: 300, partner_count: 500 }));
+    render(<TRDFPane code="TRDF" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Partners" }));
+    expect(screen.getByText("Showing top 3 of 500 partners")).toBeTruthy();
+    expect(screen.queryByText(/Showing all/)).toBeNull();
+  });
+
+  it("a restored partner-name order starts A to Z, not Z to A", () => {
+    localStorage.setItem("showme.trdf.order", "partner");
+    setPayload(okPayload());
+    render(<TRDFPane code="TRDF" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Partners" }));
+    expect((screen.getByLabelText("Order partners by") as HTMLSelectElement).value).toBe("partner");
+    expect(partnerOrder()).toEqual(["Afghanistan", "China", "Germany"]);
+  });
 });
