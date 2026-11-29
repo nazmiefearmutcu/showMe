@@ -91,7 +91,7 @@ def test_messageless_retry_error_after_autostart_names_the_exception_type() -> N
 
     client = _client(handler)
 
-    async def autostarted() -> bool:
+    async def autostarted(*_args: object) -> bool:  # receives the call's deadline
         return True
 
     client._try_autostart = autostarted  # type: ignore[method-assign]

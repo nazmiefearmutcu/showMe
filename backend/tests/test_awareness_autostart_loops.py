@@ -361,3 +361,37 @@ def test_two_threads_asking_for_the_client_at_once_share_one(monkeypatch: pytest
     for thread in threads:
         thread.join(timeout=10)
     assert len(got) == 2 and got[0] is got[1]
+
+
+def test_a_dead_child_from_an_earlier_attempt_does_not_hide_a_later_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "awareness"
+    python = _touch(home / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python"))
+    monkeypatch.setenv("SHOWME_AWARENESS_HOME", str(home))
+    monkeypatch.setenv("SHOWME_AWARENESS_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.delenv("SHOWME_AWARENESS_EXE", raising=False)
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    client = aw_client.AwarenessClient("http://127.0.0.1:59999", autostart=True)
+    state = _service(client, monkeypatch)
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(aw_client, "_monotonic", lambda: clock["now"])
+
+    class DeadChild:
+        def poll(self) -> int:
+            return 3
+
+    def popen_dies(argv: list[str], **_kwargs: Any) -> DeadChild:
+        state["launched"] += 1
+        return DeadChild()
+
+    monkeypatch.setattr(aw_client.subprocess, "Popen", popen_dies)
+    with pytest.raises(aw_client.AwarenessUnavailable) as first:
+        asyncio.run(client.get("/news"))
+    assert "code 3" in first.value.reason
+
+    python.unlink()  # the checkout is gone by the next attempt, after the cooldown
+    clock["now"] += aw_client.AUTOSTART_COOLDOWN_S + 1
+    with pytest.raises(aw_client.AwarenessUnavailable) as later:
+        asyncio.run(client.get("/news"))
+    assert "not installed" in later.value.reason, later.value.reason

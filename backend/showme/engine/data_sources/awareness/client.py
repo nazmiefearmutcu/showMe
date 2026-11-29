@@ -264,7 +264,9 @@ class AwarenessClient:
         full = f"/v1/markets{path}" if not path.startswith("/v1/") else path
         started = _monotonic()
         try:
-            return await self._request("GET", full, params=params)
+            response = await self._request("GET", full, params=params)
+            self._autostart_note = None  # it answers: an old "starting" note no longer applies
+            return response
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
             deadline = started + CALL_BUDGET_S
             if await self._try_autostart(deadline):
@@ -274,9 +276,13 @@ class AwarenessClient:
                         "Awareness has just started and is still loading; retry shortly."
                     ) from exc
                 try:
-                    # The retry gets only what is left of the call's budget, so the pane never hits its timeout.
-                    return await self._request("GET", full, params=params, timeout=min(self.timeout, remaining))
-                except httpx.HTTPError as retry_exc:
+                    # The retry gets only what is left of the call's budget, so the pane never hits its timeout
+                    # (wait_for bounds the wall clock; httpx's timeout alone is per phase).
+                    share = min(self.timeout, remaining)
+                    return await asyncio.wait_for(
+                        self._request("GET", full, params=params, timeout=share), share
+                    )
+                except (httpx.HTTPError, asyncio.TimeoutError) as retry_exc:
                     # A timeout can carry an empty message: name the exception type instead.
                     raise AwarenessUnavailable(
                         f"awareness service did not answer after autostart: {str(retry_exc) or type(retry_exc).__name__}"
@@ -393,6 +399,10 @@ class AwarenessClient:
             if not cooling:
                 self._last_autostart = now
                 self._launching = True
+                # A new attempt: forget the previous child, so its exit never hides this attempt's own reason.
+                self._launch_proc = None
+                self._launch_label = None
+                self._launch_log = None
         if cooling:
             # Another caller launched it moments ago: wait for it instead of failing at once with "not running".
             return await self._wait_for_other_launch(deadline_cap)
