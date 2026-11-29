@@ -45,6 +45,7 @@ interface KpiData {
   input_sources?: Record<string, string>;
   sector?: SectorInfo;
   applicable_kpis?: string[];
+  as_of?: string | null;
 }
 
 /** Sector kind to the KPI cards shown for it. Kinds without a set show an explicit notice. */
@@ -417,7 +418,7 @@ export function SectorKpiPanel({ symbol }: { symbol: string }) {
   return (
     <section aria-label="Sector KPIs" style={{ display: "grid", gap: 10, minWidth: 0 }}>
       <p style={{ margin: 0, fontSize: 11, color: "var(--text-mute)" }}>
-        {`Sector ${sector?.sector ?? "—"}${sector?.industry ? ` · ${sector.industry}` : ""}. Values use the inputs shown on each card; blank provider-backed inputs come from the provider snapshot. Source: SECTOR function, your inputs.`}
+        {`Sector ${sector?.sector ?? "—"}${sector?.industry ? ` · ${sector.industry}` : ""}. Values use the inputs shown on each card; blank provider-backed inputs come from the provider snapshot. Source: SECTOR function, your inputs · as of ${payload?.as_of ?? "—"}.`}
       </p>
       {set.map((k) => (
         <KpiCard key={`${symbol}-${k}`} kpi={k} symbol={symbol} />

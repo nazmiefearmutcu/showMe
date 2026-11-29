@@ -39,6 +39,7 @@ export interface ReverseDcfInputs {
   terminal_growth?: number;
   discount_rate?: number;
   shares_outstanding?: number;
+  fade?: boolean;
 }
 
 /** The prefill the table was last written with, for which symbol. */
@@ -97,6 +98,7 @@ export function buildFootballPrefill(
     if (g !== undefined) reverse.terminal_growth = g;
     if (rate !== undefined) reverse.discount_rate = rate;
     if (shares !== undefined) reverse.shares_outstanding = shares;
+    if (typeof a.growth_fade === "boolean") reverse.fade = a.growth_fade;
   }
   return { rows: [dcfsRow, rvRow], reverse };
 }

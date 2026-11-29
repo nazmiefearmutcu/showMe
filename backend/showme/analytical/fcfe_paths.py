@@ -105,10 +105,16 @@ def simulate_per_share(
     shares: float,
     seed: int,
     samples: int,
+    fade: bool = False,
 ) -> dict[str, Any]:
-    """Seeded draws of stage-1 growth (normal, floored at -100%) and the per-share value."""
+    """Seeded draws of stage-1 growth and the per-share value.
+
+    Each year's draw is normal around that year's DCF growth (the same ``growth_path``
+    the DCF uses, so the fade flag matches the base case), floored at -100%.
+    """
     rng = np.random.default_rng(seed)
-    growth = np.maximum(rng.normal(growth_mean, growth_sd, size=(samples, years)), -1.0)
+    mean = growth_path(growth_mean, years, g_terminal, fade)
+    growth = np.maximum(rng.normal(mean, growth_sd, size=(samples, years)), -1.0)
     res = value_per_share_paths(fcfe0, growth, g_terminal=g_terminal,
                                 discount_rate=discount_rate, shares=shares)
     return {"per_share": res["per_share"], "growth": growth}

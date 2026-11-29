@@ -73,6 +73,7 @@ interface DCFSData {
   surface?: DCFSGridCell[];
   tornado?: DCFSTornadoRow[];
   simulation?: DCFSSimulation;
+  as_of?: string | null;
   methodology?: string;
 }
 
@@ -277,7 +278,7 @@ export function DCFSPane({ code, symbol }: FunctionPaneProps) {
         onGrowthSd={setMcSd}
         samples={mcSamples}
         onSamples={setMcSamples}
-        asOf={null}
+        asOf={payload?.as_of ?? null}
         symbol={effectiveSymbol}
       />
     </div>

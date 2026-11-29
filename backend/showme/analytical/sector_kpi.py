@@ -188,8 +188,10 @@ def ltv_cac(*, arr: Any, customers: Any, churn: Any, gross_margin: Any, sm_spend
 def biotech_pipeline(*, assets: Sequence[Mapping[str, Any]], shares: Any = None) -> dict[str, Any]:
     """Sum of user-entered risk-adjusted NPVs across pipeline assets; per share when shares given.
 
-    Each asset is ``{name, risk_adjusted_npv}`` in the same currency unit as ``shares``
-    (millions). An asset without a numeric value is named and makes the total a gap.
+    Each asset is ``{name, risk_adjusted_npv}`` in full currency units; ``shares`` is an
+    absolute share count (the provider's count when the caller leaves it blank), so the
+    per-share value is total / shares in the same currency. An asset without a numeric
+    value is named and makes the total a gap.
     """
     rows: list[dict[str, Any]] = []
     bad: list[str] = []
@@ -213,7 +215,7 @@ def biotech_pipeline(*, assets: Sequence[Mapping[str, Any]], shares: Any = None)
     per_share = (total / sh) if (sh is not None and sh > 0) else None
     return _result("biotech_pipeline", status="ok", value=total, unit="money",
                    inputs={**inputs, "per_share": per_share, "asset_count": len(rows)},
-                   missing=[], reason=None if sh else "enter shares (millions) to see the value per share.",
+                   missing=[], reason=None if per_share is not None else "enter a positive share count to see the value per share.",
                    formula=formula)
 
 

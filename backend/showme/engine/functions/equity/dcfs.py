@@ -191,6 +191,7 @@ class DCFSensitivityFunction(BaseFunction):
             "g_terminal": base_data.get("g_terminal"),
             "g_high": base_data.get("g_high"),
             "years": base_data.get("years"),
+            "growth_fade": base_data.get("growth_fade"),
             "starting_fcfe": base_data.get("starting_fcfe"),
             "shares_outstanding": base_data.get("shares_outstanding"),
             "wacc_override": "wacc" in base_params,
@@ -280,7 +281,7 @@ def _simulation_band(params: dict[str, Any], base_data: dict[str, Any], growth_h
         "growth_mean": growth_high,
         "growth_sd": sd,
         "growth_sd_source": sd_source,
-        "method": "normal draws of stage-1 growth per year, floored at -100%, valued with the DCF per-share path",
+        "method": "normal draws of stage-1 growth per year around the DCF growth path, floored at -100%, valued with the DCF per-share path",
     }
     fcfe0 = _finite(base_data.get("starting_fcfe"))
     shares = _finite(base_data.get("shares_outstanding"))
@@ -298,6 +299,7 @@ def _simulation_band(params: dict[str, Any], base_data: dict[str, Any], growth_h
     draws = simulate_per_share(
         fcfe0=fcfe0, years=years, growth_mean=float(growth_high), growth_sd=float(sd),
         g_terminal=g_term, discount_rate=rate, shares=shares, seed=seed, samples=samples,
+        fade=bool(base_data.get("growth_fade")),
     )["per_share"]
     values = [float(v) for v in draws]
     arr = np.asarray(values, dtype=float)

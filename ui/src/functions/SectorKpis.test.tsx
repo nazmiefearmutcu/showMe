@@ -88,6 +88,15 @@ describe("SectorKpiPanel routing", () => {
     expect(screen.getByText(/Sector Financial Services · Banks - Regional/)).toBeTruthy();
   });
 
+  it("states the as-of time of the sector read in the panel", () => {
+    probe = {
+      state: "ok",
+      data: { data: { ...sectorPayload("banks"), as_of: "2026-11-30T10:00:00+00:00" } },
+    };
+    render(<SectorKpiPanel symbol="JPM" />);
+    expect(screen.getByText(/as of 2026-11-30T10:00:00\+00:00/)).toBeTruthy();
+  });
+
   it("shows the software KPIs for a software issuer", () => {
     probe = {
       state: "ok",
