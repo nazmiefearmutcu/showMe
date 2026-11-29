@@ -231,3 +231,28 @@ def test_factor_math_helpers_are_gap_safe():
     vol = fl.low_volatility(prices.pct_change())
     assert vol.iloc[:10].isna().all().all()
     assert np.isfinite(fl.forward_returns(prices, 21).dropna().to_numpy()).all()
+
+
+def test_every_manifest_must_have_key_is_returned_on_every_path():
+    import showme.manifest.seeds.fact_seed  # noqa: F401
+    from showme.manifest.registry import REGISTRY
+
+    must_have = REGISTRY.get("FACT").output_contract.must_have
+    paths = {
+        "ok": _run(_FakeAdapter(_UNIVERSE + _REGRESSORS), symbols=_UNIVERSE, regressors=_REGRESSORS,
+                   target="AAA", days=1460),
+        "partial": _run(_FakeAdapter(_UNIVERSE + _REGRESSORS, unavailable=("FFF",)), symbols=_UNIVERSE,
+                        regressors=_REGRESSORS, target="AAA", days=1460),
+        "input_error": _run(_FakeAdapter(_UNIVERSE), symbols=["AAA", "BBB"]),
+        "provider_unavailable": _run(None, symbols=_UNIVERSE, regressors=_REGRESSORS),
+    }
+    for name, result in paths.items():
+        missing = [key for key in must_have if key not in result.data]
+        assert not missing, f"FACT {name} path misses must_have keys: {missing}"
+    assert paths["ok"].data["data_mode"] == "delayed_reference"
+    assert paths["partial"].data["data_mode"] == "delayed_reference"
+    assert paths["input_error"].data["data_mode"] == "unavailable"
+    assert paths["provider_unavailable"].data["data_mode"] == "unavailable"
+    # Gap paths carry no numbers: empty lists and an unavailable exposure, never zeros.
+    assert paths["provider_unavailable"].data["factors"] == []
+    assert paths["provider_unavailable"].data["exposure"]["status"] == "unavailable"

@@ -32,7 +32,7 @@ vi.mock("@/viz", async (importOriginal) => {
   };
 });
 
-import { FactorLabPane } from "./FACT";
+import { FactorLabPane, IC_ROLLING_WINDOW, fmtCoef, rollingMean } from "./FACT";
 
 function ok(payload: Record<string, unknown>, warnings: string[] = []) {
   mockReturn.current = {
@@ -336,12 +336,63 @@ describe("FactorLabPane results", () => {
     ok(OK_PAYLOAD);
     render(<FactorLabPane code="FACT" />);
     fireEvent.click(screen.getByRole("tab", { name: "IC" }));
-    expect(screen.getByTestId("ts-chart").textContent).toBe("ic,rank_ic");
+    expect(screen.getByTestId("ts-chart").textContent).toBe("ic,rank_ic,ic_rolling");
+  });
+
+  it("draws the exposure residuals as their own chart on the exposure tab", () => {
+    ok({
+      ...OK_PAYLOAD,
+      exposure: {
+        ...OK_PAYLOAD.exposure,
+        residuals: [
+          { date: "2026-01-02", value: 0.01 },
+          { date: "2026-01-05", value: null },
+          { date: "2026-01-06", value: -0.004 },
+        ],
+      },
+    });
+    render(<FactorLabPane code="FACT" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Exposure" }));
+    expect(screen.getAllByTestId("ts-chart").map((n) => n.textContent)).toEqual([
+      "residual",
+    ]);
+  });
+});
+
+describe("rollingMean", () => {
+  it("averages the trailing window and leaves the first positions as gaps", () => {
+    expect(rollingMean([1, 2, 3, 4, 5, 6], 4)).toEqual([null, 1.5, 2, 2.5, 3.5, 4.5]);
+  });
+
+  it("skips missing values rather than counting them as zero", () => {
+    // Position 1 sees only one observed value (below the minimum of two), so it is a gap.
+    expect(rollingMean([1, null, 3, null], 4)).toEqual([null, null, 2, 2]);
+  });
+
+  it("uses the pane window for the IC overlay", () => {
+    expect(IC_ROLLING_WINDOW).toBe(12);
+    const values = Array.from({ length: 20 }, () => 0.1);
+    const out = rollingMean(values, IC_ROLLING_WINDOW);
+    expect(out.slice(0, 5).every((v) => v === null)).toBe(true);
+    expect(out[19]).toBeCloseTo(0.1, 12);
   });
 
   it("has no manual Refresh control; updates arrive automatically", () => {
     ok(OK_PAYLOAD);
     render(<FactorLabPane code="FACT" />);
     expect(screen.queryByRole("button", { name: /refresh/i })).toBeNull();
+  });
+});
+
+describe("fmtCoef", () => {
+  it("keeps a small daily intercept visible instead of printing zero", () => {
+    expect(fmtCoef(0.0001)).toBe("1.00e-4");
+    expect(fmtCoef(-0.0003)).toBe("-3.00e-4");
+  });
+
+  it("uses three decimals for ordinary betas and a dash for a gap", () => {
+    expect(fmtCoef(1.08)).toBe("1.080");
+    expect(fmtCoef(0)).toBe("0.000");
+    expect(fmtCoef(null)).toBe("—");
   });
 });

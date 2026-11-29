@@ -331,8 +331,14 @@ class PortOptFunction(BaseFunction):
                 cov_ann = None
             for name in wanted:
                 if name == "cvar":
-                    alloc = om.cvar_allocation(rets, cov_ann if cov_ann is not None else rets.cov().to_numpy() * 252.0, rf,
-                                               alpha=cvar_alpha)
+                    try:
+                        alloc = om.cvar_allocation(
+                            rets, cov_ann if cov_ann is not None else rets.cov().to_numpy() * 252.0, rf,
+                            alpha=cvar_alpha,
+                        )
+                    except ValueError as exc:
+                        warnings.append(f"cvar was not computed: {exc}.")
+                        continue
                 elif name == "hrp":
                     alloc = om.hrp_allocation(rets, cov_ann, rf)
                 elif name == "inverse_vol":
@@ -384,8 +390,13 @@ class PortOptFunction(BaseFunction):
                 })
         if weight_rows:
             out["rows"] = weight_rows
+        try:
+            summary_as_of = pd.Timestamp(rets.index[-1]).date().isoformat() if len(rets.index) else None
+        except (TypeError, ValueError):
+            summary_as_of = None
         out["summary"] = {
             "mode": mode,
+            "as_of": summary_as_of,
             "symbols": len(rets.columns),
             "samples": int(len(rets)),
             "risk_free": rf,

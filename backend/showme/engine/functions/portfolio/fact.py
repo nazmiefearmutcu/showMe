@@ -61,11 +61,39 @@ def _as_list(value: Any, default: list[str]) -> list[str]:
     return out
 
 
+def _gap_payload(
+    status: str,
+    reason: str,
+    next_actions: list[str],
+    *,
+    symbols: list[str] | None = None,
+    dropped: list[str] | None = None,
+) -> dict[str, Any]:
+    """Every manifest must_have key with explicit empty values for a path without figures.
+
+    Nothing here is estimated or filled: the lists are empty and the sections say why.
+    """
+    return {
+        "status": status,
+        "reason": reason,
+        "as_of": None,
+        "data_mode": "unavailable",
+        "symbols": list(symbols or []),
+        "dropped_symbols": list(dropped or []),
+        "factors": [],
+        "ic_series": [],
+        "quantiles": {"status": "unavailable", "reason": reason},
+        "exposure": {"status": "unavailable", "reason": reason},
+        "snapshot": [],
+        "next_actions": next_actions,
+    }
+
+
 def _input_error(reason: str, next_actions: list[str]) -> FunctionResult:
     return FunctionResult(
         code="FACT",
         instrument=None,
-        data={"status": "input_error", "reason": reason, "next_actions": next_actions},
+        data=_gap_payload("input_error", reason, next_actions),
         sources=[],
         warnings=[f"FACT was not computed: {reason}"],
     )
@@ -164,16 +192,16 @@ class FactFunction(BaseFunction):
         if len(usable) < _MIN_NAMES:
             return FunctionResult(
                 code=self.code, instrument=None,
-                data={
-                    "status": "provider_unavailable",
-                    "reason": (
+                data=_gap_payload(
+                    "provider_unavailable",
+                    (
                         f"Only {len(usable)} of {len(symbols)} symbols have {_MIN_HISTORY_ROWS}+ daily closes "
                         f"from yfinance; FACT needs {_MIN_NAMES}. No factor values were computed."
                     ),
-                    "symbols": usable,
-                    "dropped_symbols": dropped,
-                    "next_actions": ["Retry once the market-data provider is reachable, or change the universe."],
-                },
+                    ["Retry once the market-data provider is reachable, or change the universe."],
+                    symbols=usable,
+                    dropped=dropped,
+                ),
                 sources=sources,
                 warnings=["Price history unavailable for most of the universe: no factor results."],
                 metadata={"days": days, "horizon": horizon, "live": True},
@@ -244,6 +272,8 @@ class FactFunction(BaseFunction):
         out: dict[str, Any] = {
             "status": status,
             "as_of": as_of,
+            # Delayed daily closes from yfinance when figures exist; otherwise nothing was measured.
+            "data_mode": "delayed_reference" if status in ("ok", "partial") else "unavailable",
             "symbols": usable,
             "dropped_symbols": dropped,
             "factor": factor,

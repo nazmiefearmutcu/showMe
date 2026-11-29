@@ -248,10 +248,18 @@ def cvar_allocation(
     alpha: float = 0.05,
     iterations: int = 3000,
 ) -> Allocation:
-    """Minimise historical CVaR_alpha of the daily portfolio loss over the simplex."""
+    """Minimise historical CVaR_alpha of the daily portfolio loss over the simplex.
+
+    Scenarios are the complete-case days: a day where any asset has no return
+    is dropped, so a NaN can never reach the loss sample. The result reports how
+    many complete scenarios were used.
+    """
     if not 0.0 < alpha < 0.5:
         raise ValueError("cvar alpha must be in (0, 0.5)")
-    R = returns.to_numpy(dtype=float)
+    complete = returns.dropna()
+    if len(complete) < 2:
+        raise ValueError(f"CVaR needs at least two days with a return for every asset; got {len(complete)}")
+    R = complete.to_numpy(dtype=float)
     T, n = R.shape
     tail_count = max(1, int(math.ceil(alpha * T)))
 

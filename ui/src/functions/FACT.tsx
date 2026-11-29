@@ -135,6 +135,7 @@ export interface ExposurePayload {
   r2?: number | null;
   adj_r2?: number | null;
   coefficients?: ExposureCoefficient[];
+  residuals?: Array<{ date: string | null; value: number | null }>;
 }
 
 export interface IcPoint {
@@ -180,6 +181,40 @@ function fmtPct(value: number | null, digits = 2): string {
 function fmtP(value: number | null): string {
   if (value == null) return DASH;
   return value < 0.001 ? "<0.001" : value.toFixed(3);
+}
+
+/**
+ * Regression coefficients and standard errors span orders of magnitude (a daily
+ * intercept is about 1e-4). Fixed three decimals would print such a value as
+ * "0.000", which reads as zero, so small magnitudes switch to scientific notation.
+ */
+export function fmtCoef(value: number | null): string {
+  if (value == null) return DASH;
+  const abs = Math.abs(value);
+  if (abs !== 0 && abs < 0.01) return value.toExponential(2);
+  return value.toFixed(3);
+}
+
+/** Samples in the trailing IC mean. Non-overlapping samples, so 12 is about a year at a 21-day horizon. */
+export const IC_ROLLING_WINDOW = 12;
+
+/**
+ * Trailing mean over the last `window` finite values. A position with fewer
+ * than half the window observed is a gap (null), never a mean of one or two
+ * values presented as a trend.
+ */
+export function rollingMean(
+  values: Array<number | null>,
+  window: number,
+): Array<number | null> {
+  const minimum = Math.ceil(window / 2);
+  return values.map((_, i) => {
+    const seen = values
+      .slice(Math.max(0, i - window + 1), i + 1)
+      .filter((v): v is number => v != null && Number.isFinite(v));
+    if (seen.length < minimum) return null;
+    return seen.reduce((sum, v) => sum + v, 0) / seen.length;
+  });
 }
 
 function parseUniverse(text: string): string[] {
@@ -245,29 +280,24 @@ export function FactorLabPane({ code }: FunctionPaneProps) {
   const exposure = payload?.exposure;
   const hasResult = status === "ok" || status === "partial";
 
-  const tsSeries: TsSeries[] = useMemo(
-    () =>
-      [
-        {
-          id: "ic",
-          label: "Pearson IC",
-          points: icSeries.map((p) => ({
-            t: p.date ? Date.parse(p.date) : NaN,
-            v: num(p.ic),
-          })),
-        },
-        {
-          id: "rank_ic",
-          label: "Rank IC",
-          points: icSeries.map((p) => ({
-            t: p.date ? Date.parse(p.date) : NaN,
-            v: num(p.rank_ic),
-          })),
-          dashed: true,
-        },
-      ].map((s) => ({ ...s, points: s.points.filter((pt) => Number.isFinite(pt.t)) })),
-    [icSeries],
-  );
+  const tsSeries: TsSeries[] = useMemo(() => {
+    const times = icSeries.map((p) => (p.date ? Date.parse(p.date) : NaN));
+    const pearson = icSeries.map((p) => num(p.ic));
+    const rank = icSeries.map((p) => num(p.rank_ic));
+    const build = (values: Array<number | null>) =>
+      times
+        .map((t, i) => ({ t, v: values[i] ?? null }))
+        .filter((pt) => Number.isFinite(pt.t));
+    return [
+      { id: "ic", label: "Pearson IC", points: build(pearson) },
+      { id: "rank_ic", label: "Rank IC", points: build(rank), dashed: true },
+      {
+        id: "ic_rolling",
+        label: `Rolling mean (${IC_ROLLING_WINDOW})`,
+        points: build(rollingMean(pearson, IC_ROLLING_WINDOW)),
+      },
+    ];
+  }, [icSeries]);
 
   const bucketRows = asArray<QuantileBucket>(quantiles?.bucket_rows);
   const bucketSeries: BarSeries[] = useMemo(
@@ -293,6 +323,19 @@ export function FactorLabPane({ code }: FunctionPaneProps) {
       },
     ],
     [exposureRows],
+  );
+
+  const residualSeries: TsSeries[] = useMemo(
+    () => [
+      {
+        id: "residual",
+        label: "Residual",
+        points: asArray<{ date: string | null; value: number | null }>(exposure?.residuals)
+          .map((p) => ({ t: p.date ? Date.parse(p.date) : NaN, v: num(p.value) }))
+          .filter((pt) => Number.isFinite(pt.t)),
+      },
+    ],
+    [exposure],
   );
 
   const factorColumns: DataGridColumn<FactorRow>[] = [
@@ -425,14 +468,14 @@ export function FactorLabPane({ code }: FunctionPaneProps) {
       header: "Coef.",
       align: "right",
       numeric: true,
-      render: (r) => fmt(num(r.coef)),
+      render: (r) => fmtCoef(num(r.coef)),
     },
     {
       key: "se",
       header: "Std. err.",
       align: "right",
       numeric: true,
-      render: (r) => fmt(num(r.se)),
+      render: (r) => fmtCoef(num(r.se)),
     },
     {
       key: "t",
@@ -455,7 +498,7 @@ export function FactorLabPane({ code }: FunctionPaneProps) {
       render: (r) =>
         num(r.ci_low) == null || num(r.ci_high) == null
           ? DASH
-          : `${fmt(num(r.ci_low), 2)} to ${fmt(num(r.ci_high), 2)}`,
+          : `${fmtCoef(num(r.ci_low))} to ${fmtCoef(num(r.ci_high))}`,
     },
   ];
 
@@ -667,6 +710,19 @@ export function FactorLabPane({ code }: FunctionPaneProps) {
                     rows={exposureRows}
                     rowKey={(r) => r.name}
                     empty={DASH}
+                  />
+                  <TimeSeriesChart
+                    title="Regression residuals"
+                    subtitle="Target daily return minus the fitted regressor return"
+                    series={residualSeries}
+                    refLines={[{ value: 0, label: "0" }]}
+                    hidePresets
+                    hideValueModes
+                    height={200}
+                    source={source}
+                    asOf={asOf}
+                    exportName="fact-residuals"
+                    emptyText="No residuals for this regression."
                   />
                   <p style={{ color: "var(--text-mute)", fontSize: 12, margin: 0 }}>
                     Standard errors:{" "}

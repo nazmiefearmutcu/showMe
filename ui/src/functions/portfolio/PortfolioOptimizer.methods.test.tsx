@@ -225,3 +225,15 @@ describe("PORT_OPT METHODS results", () => {
     expect(screen.queryByRole("table", { name: "Whole-share allocation" })).toBeNull();
   });
 });
+
+describe("PORT_OPT METHODS frontier panel", () => {
+  it("hides the empty efficient-frontier panel in METHODS mode when the run has no frontier", () => {
+    ok({ ...METHODS_PAYLOAD, efficient_frontier: [] });
+    render(<PortfolioOptimizerPane code="PORT_OPT" />);
+    fireEvent.click(screen.getByRole("button", { name: "METHODS" }));
+    expect(screen.queryByText("Efficient frontier")).toBeNull();
+    expect(
+      screen.getByRole("table", { name: "PORT_OPT optimizer weight matrix" }),
+    ).toBeTruthy();
+  });
+});

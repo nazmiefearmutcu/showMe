@@ -335,10 +335,12 @@ export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
             </div>
 
             <aside className="portfolio-analytics-rail">
-              <section className="portfolio-visual-panel">
-                <SectionHead title="Efficient frontier" meta={`${frontier.length} point(s)`} />
-                <FrontierChart points={frontier} />
-              </section>
+              {frontier.length > 0 || mode !== "methods" ? (
+                <section className="portfolio-visual-panel">
+                  <SectionHead title="Efficient frontier" meta={`${frontier.length} point(s)`} />
+                  <FrontierChart points={frontier} />
+                </section>
+              ) : null}
 
               {payload?.backtest || payload?.allocation ? (
                 <MethodsPanel

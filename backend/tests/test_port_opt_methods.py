@@ -213,3 +213,29 @@ def test_allocation_for_a_section_that_was_not_computed_is_an_input_error():
 def test_cvar_alpha_out_of_range_is_an_input_error():
     result = _port(mode="cvar", cvar_alpha=0.9)
     assert result.data["status"] == "input_error"
+
+
+def test_cvar_scores_only_complete_days_and_never_returns_nan_weights():
+    rng = np.random.default_rng(5)
+    raw = rng.normal(0.0005, 0.01, size=(300, 3))
+    returns = pd.DataFrame(raw, columns=["A", "B", "C"])
+    # A has no return on every seventh day (a gap in its history), so a pairwise frame has NaN cells.
+    returns.iloc[::7, 0] = np.nan
+    cov = returns.cov().to_numpy() * 252
+    alloc = om.cvar_allocation(returns, cov, 0.0, alpha=0.05, iterations=300)
+    assert np.isfinite(alloc.weights).all()
+    assert alloc.weights.sum() == pytest.approx(1.0)
+    assert alloc.extra["scenarios"] == len(returns.dropna())
+    assert np.isfinite(alloc.extra["cvar_1d"])
+
+
+def test_cvar_with_fewer_than_two_complete_days_is_an_error_not_nan():
+    returns = pd.DataFrame({"A": [0.01, np.nan], "B": [np.nan, 0.02]})
+    with pytest.raises(ValueError, match="at least two days"):
+        om.cvar_allocation(returns, np.eye(2) * 0.04, 0.0)
+
+
+def test_port_opt_summary_states_the_as_of_date_of_its_returns():
+    # The methods panel prints this as its as-of; a missing date would show a dash on every run.
+    result = _port(mode="methods", risk_model="ledoit_wolf", risk_free=0.0)
+    assert result.data["summary"]["as_of"] == "2026-10-30"
