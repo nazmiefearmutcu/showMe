@@ -101,6 +101,17 @@ def fact() -> FunctionManifest:
                 step=1,
                 unit="days",
             ),
+            InputSpec(
+                name="expression",
+                label="Custom factor",
+                control=ControlKind.TEXT,
+                required=False,
+                description=(
+                    "Optional factor expression, e.g. -delta(close, 5) / ts_std(returns, 20). Fields: open, "
+                    "high, low, close, volume, returns. Evaluated on the same universe and dates and reported "
+                    "under custom, next to the built-in factors. Invalid text is reported, never estimated."
+                ),
+            ),
         ],
         defaults={
             "factor": "momentum",
