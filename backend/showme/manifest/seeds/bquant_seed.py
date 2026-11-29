@@ -71,10 +71,80 @@ def bquant() -> FunctionManifest:
                     "change readiness; ok requires a successful loopback probe of the notebook route."
                 ),
             ),
+            InputSpec(
+                name="action",
+                label="Action",
+                control=ControlKind.SELECT,
+                required=False,
+                options=[
+                    "status",
+                    "kernel_start",
+                    "kernel_status",
+                    "kernel_run",
+                    "kernel_poll",
+                    "kernel_interrupt",
+                    "kernel_stop",
+                    "examples",
+                    "example",
+                ],
+                description=(
+                    "status (default) reports the Jupyter bridge readiness. The kernel_* actions run cells "
+                    "in a local Python subprocess that starts only on kernel_start; examples and example "
+                    "list and read the bundled notebooks."
+                ),
+            ),
+            InputSpec(
+                name="session_id",
+                label="Kernel session",
+                control=ControlKind.TEXT,
+                required=False,
+                description="Kernel session id returned by kernel_start.",
+            ),
+            InputSpec(
+                name="code",
+                label="Cell source",
+                control=ControlKind.TEXT,
+                required=False,
+                description="Python source of the cell to run (kernel_run).",
+            ),
+            InputSpec(
+                name="cell_id",
+                label="Cell id",
+                control=ControlKind.TEXT,
+                required=False,
+                description="Notebook cell id, echoed back with the run.",
+            ),
+            InputSpec(
+                name="run_id",
+                label="Run id",
+                control=ControlKind.TEXT,
+                required=False,
+                description="Run id returned by kernel_run (kernel_poll).",
+            ),
+            InputSpec(
+                name="timeout_s",
+                label="Cell time limit",
+                control=ControlKind.NUMBER,
+                required=False,
+                min=1,
+                max=1800,
+                step=1,
+                unit="s",
+                description="Per-cell limit in seconds (1 to 1800). A cell over the limit is stopped with a TimeoutError.",
+            ),
+            InputSpec(
+                name="name",
+                label="Example",
+                control=ControlKind.TEXT,
+                required=False,
+                description="Example notebook file name from the examples action.",
+            ),
         ],
         defaults={
+            "action": "status",
             "notebook_url": "/notebook",
             "jupyter_running": False,
+            "timeout_s": 60,
         },
         # Internal-only surface: BQUANT is a readiness pointer, not a live
         # data provider. acceptable_modes declares NOT_CONFIGURED so the UI
