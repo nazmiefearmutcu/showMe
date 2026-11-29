@@ -17,6 +17,7 @@ import {
 import { useFunction } from "@/lib/useFunction";
 import { navigate } from "@/lib/router";
 import { BacktestResults } from "./backtest/BacktestResults";
+import { RetrainPanel, retrainPropsFromBtfw } from "./backtest/RetrainPanel";
 import { normalizeReport } from "./backtest/report-model";
 import {
   formatCompactNumber,
@@ -895,6 +896,7 @@ function PortfolioAnalyticsView({
           report={normalizeReport(payload)}
           stem={`btfw-${String(payload.symbol ?? "symbol")}`}
         />
+        <RetrainPanel {...retrainPropsFromBtfw(payload)} />
       </div>
     );
   }

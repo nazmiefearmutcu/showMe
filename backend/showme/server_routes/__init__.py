@@ -62,6 +62,7 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
         assistant,
         bars,
         bots,
+        btfw_schedules,
         broker,
         exchange,
         flowmap_ws,
@@ -120,6 +121,7 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
     assistant.register(app, deps)
     bars.register(app, deps)
     bots.register(app, deps)
+    btfw_schedules.register(app, deps)
     state.register(app, deps)
     sheet.register(app, deps)
     strategies.register(app, deps)

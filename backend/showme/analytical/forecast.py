@@ -875,6 +875,159 @@ def classical_decompose(y: Any, period: int) -> dict[str, np.ndarray]:
     return {"trend": trend, "seasonal": seasonal, "resid": resid, "seasonal_index": idx}
 
 
+def _odd_at_least(value: float, minimum: int = 3) -> int:
+    k = max(int(minimum), int(math.ceil(value)))
+    return k if k % 2 == 1 else k + 1
+
+
+def _loess(x: np.ndarray, y: np.ndarray, xout: np.ndarray, q: int,
+           weights: np.ndarray, degree: int) -> np.ndarray:
+    """Cleveland LOESS: at each ``xout`` point, the ``q`` nearest neighbours
+    are weighted by the tricube kernel (times the robustness ``weights``) and
+    a degree-0 (weighted mean) or degree-1 (weighted line) fit is evaluated at
+    that point. ``x`` must be sorted and equally spaced (the STL callers pass
+    integer positions), so the neighbourhood is a contiguous block and the
+    line fit is the closed-form weighted least squares, vectorised per chunk."""
+    n = x.size
+    q = min(max(int(q), 2), n)
+    if degree == 0:
+        return _loess_mean(x, y, xout, q, weights)
+    out = np.empty(xout.size, dtype=float)
+    offsets = np.arange(q)[None, :]
+    chunk = 512
+    for lo in range(0, xout.size, chunk):
+        xo = xout[lo:lo + chunk][:, None]
+        start = np.clip(np.searchsorted(x, xo[:, 0]) - q // 2, 0, n - q)
+        idx = start[:, None] + offsets
+        xb, yb, wb = x[idx], y[idx], weights[idx]
+        dx = xb - xo
+        d = np.abs(dx)
+        h = d.max(axis=1, keepdims=True)
+        u = np.where(h > 0, d / np.where(h > 0, h, 1.0), 0.0)
+        w = wb * np.clip(1.0 - u ** 3, 0.0, None) ** 3
+        s0 = w.sum(axis=1)
+        s1 = (w * dx).sum(axis=1)
+        s2 = (w * dx * dx).sum(axis=1)
+        t0 = (w * yb).sum(axis=1)
+        t1 = (w * dx * yb).sum(axis=1)
+        det = s0 * s2 - s1 * s1
+        safe_s0 = np.where(s0 > 0, s0, 1.0)
+        line = np.where(det > 1e-12 * safe_s0 * safe_s0,
+                        (s2 * t0 - s1 * t1) / np.where(det != 0, det, 1.0),
+                        t0 / safe_s0)
+        out[lo:lo + chunk] = np.where(s0 > 0, line, yb.mean(axis=1))
+    return out
+
+
+def _loess_mean(x: np.ndarray, y: np.ndarray, xout: np.ndarray, q: int,
+                weights: np.ndarray) -> np.ndarray:
+    """Degree-0 LOESS, vectorised in row chunks: the tricube-weighted mean of the
+    ``q`` nearest neighbours of every ``xout`` point."""
+    out = np.empty(xout.size, dtype=float)
+    chunk = 256
+    for lo in range(0, xout.size, chunk):
+        xo = xout[lo:lo + chunk]
+        dist = np.abs(xo[:, None] - x[None, :])
+        h = np.partition(dist, q - 1, axis=1)[:, q - 1]
+        safe = np.where(h > 0, h, 1.0)
+        u = np.where(h[:, None] > 0, dist / safe[:, None], 0.0)
+        tri = np.clip(1.0 - u ** 3, 0.0, None) ** 3
+        wmat = tri * weights[None, :]
+        s0 = wmat.sum(axis=1)
+        num = wmat @ y
+        fallback = float(y.mean())
+        out[lo:lo + chunk] = np.where(s0 > 0, num / np.where(s0 > 0, s0, 1.0), fallback)
+    return out
+
+
+def _loess_jumped(x: np.ndarray, y: np.ndarray, q: int, weights: np.ndarray,
+                  degree: int, jump: int) -> np.ndarray:
+    """LOESS evaluated every ``jump`` points and linearly interpolated between
+    (R's stl convention), so long series stay fast with the same smoother."""
+    if jump <= 1:
+        return _loess(x, y, x, q, weights, degree)
+    knots = np.unique(np.r_[np.arange(0, x.size, jump), x.size - 1])
+    vals = _loess(x, y, x[knots], q, weights, degree)
+    return np.interp(x, x[knots], vals)
+
+
+def _moving_average(values: np.ndarray, k: int) -> np.ndarray:
+    return np.convolve(values, np.ones(k) / k, mode="valid")
+
+
+def _stl_seasonal(detrended: np.ndarray, m: int, s_win: int, l_win: int,
+                  rob: np.ndarray) -> np.ndarray:
+    """One STL seasonal step: LOESS-smooth every cycle-subseries (extended by
+    one point at each end), remove the low-pass component, return the seasonal."""
+    n = detrended.size
+    ext = np.zeros(n + 2 * m)
+    for j in range(m):
+        pos = np.arange(j, n, m)
+        if pos.size == 0:
+            continue
+        k = np.arange(pos.size, dtype=float)
+        xo = np.arange(-1, pos.size + 1, dtype=float)
+        sm = _loess(k, detrended[pos], xo, s_win, rob[pos], degree=0)
+        ext[j + m * (np.arange(-1, pos.size + 1) + 1)] = sm
+    low = _moving_average(ext, m)
+    low = _moving_average(low, m)
+    low = _moving_average(low, 3)
+    xs = np.arange(n, dtype=float)
+    low_smooth = _loess_jumped(xs, low, l_win, np.ones(n), 1, math.ceil(l_win / 10))
+    return ext[m:m + n] - low_smooth
+
+
+def stl_decompose(y: Any, period: int, *, robust: bool = True, seasonal_window: int = 7,
+                  trend_window: int | None = None, low_pass_window: int | None = None,
+                  inner: int | None = None, outer: int | None = None) -> dict[str, Any]:
+    """Seasonal-trend decomposition by LOESS (Cleveland, Cleveland, McRae and
+    Terpenning 1990), written in numpy. ``y = trend + seasonal + resid`` holds
+    exactly. The seasonal component is centred so that its values over one
+    period sum to zero (the removed mean moves into the trend). ``robust`` adds
+    bisquare outer iterations (R's defaults: inner 1, outer 15) so isolated
+    spikes do not pull the trend or the seasonal. Windows follow the standard
+    defaults: trend = nextodd(ceil(1.5 p / (1 - 1.5 / s))), low-pass = nextodd(p)."""
+    arr = _clean(y)
+    m = int(period)
+    n = arr.size
+    if m < 2:
+        raise ValueError("period must be >= 2")
+    if n < 2 * m + 2:
+        raise ValueError(f"need at least {2 * m + 2} points for period {m}; got {n}")
+    s_win = _odd_at_least(seasonal_window, 3)
+    t_win = int(trend_window) if trend_window else _odd_at_least(1.5 * m / (1.0 - 1.5 / s_win))
+    l_win = int(low_pass_window) if low_pass_window else _odd_at_least(m)
+    n_inner = int(inner) if inner is not None else (1 if robust else 2)
+    n_outer = int(outer) if outer is not None else (15 if robust else 0)
+    x = np.arange(n, dtype=float)
+    trend = np.zeros(n)
+    seasonal = np.zeros(n)
+    rob = np.ones(n)
+    for _ in range(n_outer + 1):
+        for _ in range(n_inner):
+            seasonal = _stl_seasonal(arr - trend, m, s_win, l_win, rob)
+            trend = _loess_jumped(x, arr - seasonal, t_win, rob, 1, math.ceil(t_win / 10))
+        resid = arr - trend - seasonal
+        if robust:
+            h = 6.0 * float(np.median(np.abs(resid)))
+            if h > 0:
+                u = np.abs(resid) / h
+                rob = np.where(u < 1.0, (1.0 - u ** 2) ** 2, 0.0)
+    pattern = np.array([float(np.mean(seasonal[j::m])) for j in range(m)])
+    pattern = pattern - float(pattern.mean())
+    seasonal_centred = np.array([pattern[t % m] for t in range(n)])
+    trend = trend + (seasonal - seasonal_centred)
+    seasonal = seasonal_centred
+    resid = arr - trend - seasonal
+    return {
+        "trend": trend, "seasonal": seasonal, "resid": resid,
+        "seasonal_index": pattern, "robust_weights": rob,
+        "windows": {"seasonal": s_win, "trend": t_win, "low_pass": l_win},
+        "iterations": {"inner": n_inner, "outer": n_outer if robust else 0},
+        "robust": bool(robust),
+    }
+
+
 def _avg_path_c(n: float) -> float:
     """Average path length of an unsuccessful BST search over n points (Liu et
     al. 2008): the normaliser for isolation-forest path lengths."""

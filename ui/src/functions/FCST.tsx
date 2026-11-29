@@ -15,7 +15,7 @@
  * never display intervals. The source and as-of date are always visible.
  * There is no refresh button: the function is live under the app's policy.
  */
-import { useState, type ReactNode } from "react";
+import { useId, useState, type CSSProperties, type ReactNode } from "react";
 import {
   DataGrid,
   type DataGridColumn,
@@ -125,6 +125,7 @@ interface DecomposeData {
   reason?: string;
   series?: SeriesMeta;
   period?: number;
+  decomposition?: string;
   dates?: string[];
   observed?: (number | null)[];
   trend?: (number | null)[];
@@ -423,6 +424,7 @@ export function FCSTPane({ code, symbol }: FunctionPaneProps) {
     ANOMALY_IDS,
     "residual_mad",
   );
+  const [threshold, setThreshold] = useState<number | null>(null);
   const [confidence, setConfidence] = usePersistentOption<number>(
     "showme.fcst.confidence",
     CONFIDENCE_IDS,
@@ -456,7 +458,14 @@ export function FCSTPane({ code, symbol }: FunctionPaneProps) {
   const decomposeReq = useFunction<DecomposeData>({
     code,
     symbol: effectiveSymbol,
-    params: { view: "decompose", period, anomaly_method: anomaly, target: "level" },
+    params: {
+      view: "decompose",
+      period,
+      anomaly_method: anomaly,
+      anomaly_threshold: threshold ?? undefined,
+      decompose_method: "stl",
+      target: "level",
+    },
     enabled: tab === "decompose" && !!effectiveSymbol,
   });
   const testsReq = useFunction<TestsData>({
@@ -532,7 +541,12 @@ export function FCSTPane({ code, symbol }: FunctionPaneProps) {
             period={period}
             setPeriod={setPeriod}
             anomaly={anomaly}
-            setAnomaly={setAnomaly}
+            setAnomaly={(v) => {
+              setAnomaly(v);
+              setThreshold(null);
+            }}
+            threshold={threshold}
+            setThreshold={setThreshold}
           />
         ) : tab === "tests" ? (
           <TestsTab
@@ -879,18 +893,101 @@ function ForecastTab({
 
 /* ── decomposition ─────────────────────────────────────────────────── */
 
+/** Same label style as the shared segmented controls (not exported from there). */
+const controlLabelStyle: CSSProperties = {
+  padding: "0 5px",
+  fontFamily: "JetBrains Mono, monospace",
+  fontSize: "var(--font-size-xs)",
+  color: "var(--text-mute)",
+  letterSpacing: "0.06em",
+  whiteSpace: "nowrap",
+};
+
+/** Threshold slider ranges per anomaly method; `fallback` is the backend default. */
+const THRESHOLD_RANGE: Record<
+  string,
+  { min: number; max: number; step: number; fallback: number; decimals: number; label: string }
+> = {
+  residual_mad: { min: 2, max: 6, step: 0.1, fallback: 3.5, decimals: 1, label: "robust z" },
+  zscore: { min: 1.5, max: 5, step: 0.1, fallback: 3, decimals: 1, label: "z-score" },
+  iqr: { min: 1, max: 4, step: 0.1, fallback: 1.5, decimals: 1, label: "IQR multiplier" },
+  isolation_forest: {
+    min: 0.5,
+    max: 0.8,
+    step: 0.01,
+    fallback: 0.6,
+    decimals: 2,
+    label: "isolation score",
+  },
+};
+
+function ThresholdControl({
+  method,
+  value,
+  onChange,
+}: {
+  method: string;
+  value: number | null;
+  onChange: (v: number | null) => void;
+}) {
+  const id = useId();
+  const spec = THRESHOLD_RANGE[method] ?? THRESHOLD_RANGE.residual_mad;
+  const current = value ?? spec.fallback;
+  return (
+    <div className="fn-segmented" style={{ alignItems: "center" }}>
+      <label htmlFor={id} style={controlLabelStyle}>
+        Threshold ({spec.label})
+      </label>
+      <input
+        id={id}
+        type="range"
+        min={spec.min}
+        max={spec.max}
+        step={spec.step}
+        value={current}
+        aria-label="Anomaly threshold"
+        onChange={(e) => onChange(Number(e.target.value))}
+        style={{ width: 160 }}
+      />
+      <output htmlFor={id} aria-live="polite" style={{ fontVariantNumeric: "tabular-nums" }}>
+        {current.toFixed(spec.decimals)}
+      </output>
+      {value !== null ? (
+        <button
+          type="button"
+          onClick={() => onChange(null)}
+          style={{
+            background: "transparent",
+            border: "1px solid var(--border-subtle)",
+            borderRadius: 4,
+            color: "var(--text-mute)",
+            padding: "2px 8px",
+            cursor: "pointer",
+          }}
+        >
+          Default {spec.fallback.toFixed(spec.decimals)}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 function DecomposeTab({
   req,
   period,
   setPeriod,
   anomaly,
   setAnomaly,
+  threshold,
+  setThreshold,
 }: {
   req: Req<DecomposeData>;
   period: number;
   setPeriod: (v: number) => void;
   anomaly: string;
   setAnomaly: (v: string) => void;
+  threshold: number | null;
+  setThreshold: (v: number | null) => void;
 }) {
   const { node, payload } = gate(req);
   const controls = (
@@ -907,6 +1004,7 @@ function DecomposeTab({
         options={ANOMALY_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
         onChange={setAnomaly}
       />
+      <ThresholdControl method={anomaly} value={threshold} onChange={setThreshold} />
     </FunctionControlGroup>
   );
   if (!payload) {
@@ -926,29 +1024,30 @@ function DecomposeTab({
     color: "var(--warn)",
   }));
   const meta = payload.series;
+  const sourceProps = {
+    source: meta?.source ?? null,
+    asOf: meta?.as_of ?? null,
+    hidePresets: true,
+    hideValueModes: true,
+  } as const;
+  const methodName = payload.decomposition === "classical" ? "classical" : "STL";
   return (
     <div className="u-grid-gap-8">
       {controls}
       <TimeSeriesChart
+        testId="fcst-decompose-trend"
         series={[
           { id: "observed", label: "Observed", points: at(payload.observed) },
           { id: "trend", label: "Trend", points: at(payload.trend) },
         ]}
         markers={flags}
-        height={260}
-        title={`${meta?.label ?? ""} · trend and flagged points`}
-        source={meta?.source ?? null}
-        asOf={meta?.as_of ?? null}
-        hidePresets
-        hideValueModes
+        height={240}
+        title={`${meta?.label ?? ""} · trend and flagged points (${methodName})`}
         exportName={`fcst-decompose-${meta?.label ?? "series"}`}
-        lowerPane={{
-          series: [{ id: "residual", label: "Residual", points: at(payload.resid) }],
-          height: 120,
-          title: "Residual",
-        }}
+        {...sourceProps}
       />
       <TimeSeriesChart
+        testId="fcst-decompose-seasonal"
         series={[
           {
             id: "seasonal",
@@ -956,12 +1055,17 @@ function DecomposeTab({
             points: at(payload.seasonal),
           },
         ]}
-        height={140}
-        title="Seasonal component"
-        hidePresets
-        hideValueModes
-        source={meta?.source ?? null}
-        asOf={meta?.as_of ?? null}
+        height={130}
+        title="Seasonal"
+        {...sourceProps}
+      />
+      <TimeSeriesChart
+        testId="fcst-decompose-residual"
+        series={[{ id: "residual", label: "Residual", points: at(payload.resid) }]}
+        refLines={[{ value: 0 }]}
+        height={130}
+        title="Residual"
+        {...sourceProps}
       />
       <div
         className="u-grid-gap-8"

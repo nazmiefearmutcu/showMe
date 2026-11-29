@@ -137,7 +137,15 @@ def fcst() -> FunctionManifest:
                 label="Decomposition period",
                 control=ControlKind.NUMBER,
                 required=False,
-                description="Period for classical decomposition (decompose view).",
+                description="Seasonal period for the decompose view: 5 (trading week), 7, 12, 21 (monthly) or 52 (weekly).",
+            ),
+            InputSpec(
+                name="decompose_method",
+                label="Decomposition method",
+                control=ControlKind.SELECT,
+                required=False,
+                description="stl (LOESS seasonal-trend, default) or classical (centred moving average, not STL).",
+                options=["stl", "classical"],
             ),
             InputSpec(
                 name="anomaly_method",
