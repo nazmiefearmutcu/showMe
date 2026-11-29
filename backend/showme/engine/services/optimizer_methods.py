@@ -233,6 +233,77 @@ def max_diversification_allocation(
     )
 
 
+# ------------------------------------------------- minimum tracking error ---
+
+def min_tracking_error_allocation(
+    returns: pd.DataFrame,
+    benchmark: pd.Series,
+    cov: np.ndarray,
+    rf: float,
+    *,
+    benchmark_symbol: str = "SPY",
+    max_iter: int = 20000,
+    tol: float = 1e-12,
+) -> Allocation:
+    """Long-only weights that minimise ex-ante tracking error against a benchmark.
+
+    The active daily return is ``R w - b``, so its variance is
+    ``w' Sigma w - 2 w' c + var(b)`` where ``Sigma`` is the covariance estimator
+    the run selected (annualised ``cov``) and ``c`` is the sample covariance of
+    each asset with the benchmark. This is a convex quadratic over the simplex,
+    solved by projected gradient descent with the step 1/L (L = 2 lambda_max(Sigma)),
+    so the objective never increases. Only dates where every asset and the
+    benchmark have a return are used; too few such dates is an error, never a
+    filled series.
+    """
+    aligned = pd.concat([returns, benchmark.rename("__benchmark__")], axis=1, join="inner").dropna()
+    if len(aligned) < 20:
+        raise ValueError(
+            f"tracking error needs at least 20 days with a return for every asset and {benchmark_symbol}; "
+            f"got {len(aligned)}"
+        )
+    R = aligned.iloc[:, :-1].to_numpy(dtype=float)
+    b = aligned["__benchmark__"].to_numpy(dtype=float)
+    n = R.shape[1]
+    sigma = np.asarray(cov, dtype=float) * 1.0
+    centred_r = R - R.mean(axis=0)
+    centred_b = b - b.mean()
+    c = (centred_r.T @ centred_b) / (len(b) - 1) * TRADING_DAYS
+    var_b = float(centred_b @ centred_b / (len(b) - 1)) * TRADING_DAYS
+    lipschitz = 2.0 * float(np.max(np.linalg.eigvalsh((sigma + sigma.T) / 2.0)))
+    step = 1.0 / max(lipschitz, 1e-12)
+
+    def te_squared(w: np.ndarray) -> float:
+        return max(float(w @ sigma @ w - 2.0 * (w @ c) + var_b), 0.0)
+
+    w = np.full(n, 1.0 / n)
+    converged = False
+    it = 0
+    for it in range(1, max_iter + 1):
+        grad = 2.0 * (sigma @ w - c)
+        nxt = project_simplex(w - step * grad)
+        if float(np.max(np.abs(nxt - w))) < tol:
+            w = nxt
+            converged = True
+            break
+        w = nxt
+    te_ann = math.sqrt(te_squared(w))
+    mu = _annualised_mu(returns)
+    ret, vol, sharpe = _portfolio_stats(w, mu, sigma, rf)
+    active_mean = float(np.mean(R @ w - b)) * TRADING_DAYS
+    return Allocation(
+        list(returns.columns), w, vol, ret, sharpe, converged=converged, iterations=it,
+        extra={
+            "benchmark": benchmark_symbol,
+            "tracking_error": te_ann,
+            "active_return": active_mean,
+            "benchmark_vol": math.sqrt(var_b),
+            "scenarios": int(len(aligned)),
+            "method": "projected_gradient_min_tracking_error",
+        },
+    )
+
+
 # ------------------------------------------------------------- CVaR ---
 
 def cvar_of_losses(losses: np.ndarray, alpha: float) -> tuple[float, float]:
