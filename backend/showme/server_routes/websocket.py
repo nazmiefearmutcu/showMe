@@ -19,6 +19,41 @@ from . import AppDeps
 
 LOG = logging.getLogger("showme.server.websocket")
 
+# Crypto ticker topic: updates are coalesced to 50 ms frames; at most 24 pairs.
+CRYPTO_TICKER_COALESCE_S = 0.05
+CRYPTO_TICKER_MAX_PAIRS = 24
+
+
+def _build_crypto_feeds(pairs: list[tuple[str, str]]) -> list[Any]:
+    """Producer factory for ``/ws/crypto-ticker`` (a seam so tests inject fakes)."""
+    from showme.engine.data_sources.crypto.exchange_tickers import build_feeds
+
+    return build_feeds(pairs)
+
+
+def _ws_gate_code(websocket: WebSocket, deps: AppDeps) -> int | None:
+    """Origin and token gate shared by the crypto ticker topic.
+
+    Mirrors ``/ws/quote``: returns the close code to refuse with, or ``None``.
+    """
+    origin = websocket.headers.get("origin")
+    require_origin = os.environ.get("SHOWME_WS_REQUIRE_ORIGIN", "1").strip().lower() not in {
+        "0", "false", "no", "off",
+    }
+    if require_origin and not origin:
+        return 1008
+    if origin is not None and origin not in deps.ws_allowed_origins:
+        return 1008
+    expected_token = os.environ.get("SHOWME_AUTH_TOKEN")
+    require_token = os.environ.get("SHOWME_WS_REQUIRE_TOKEN", "1").strip().lower() not in {
+        "0", "false", "no", "off",
+    }
+    if expected_token and require_token:
+        provided = _extract_ws_token(websocket) or ""
+        if not hmac.compare_digest(provided, expected_token):
+            return 4401
+    return None
+
 
 def _extract_ws_token(websocket: WebSocket) -> str | None:
     """SEC-13: pull the bearer token from any of the WS-compatible channels.
@@ -256,5 +291,100 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                 if incoming is not None:
                     incoming.cancel()
                 await asyncio.gather(watcher, *([incoming] if incoming is not None else []), return_exceptions=True)
+
+    @router.websocket("/ws/crypto-ticker")
+    async def ws_crypto_ticker(websocket: WebSocket) -> None:
+        """Push-only crypto ticker topic from Binance, Kraken and HyperLiquid.
+
+        Query: ``pairs=venue:SYMBOL,...`` (max 24). Server frames:
+        ``{"type": "ticks", "ticks": [...], "venues": {...}?}``. Updates are
+        coalesced to ``CRYPTO_TICKER_COALESCE_S`` (50 ms); a venue's state
+        (live | reconnecting | degraded | polled) rides along when it changes.
+        """
+        from showme.engine.data_sources.crypto.exchange_tickers import (
+            STATE_DEGRADED,
+            VenueState,
+        )
+
+        close_code = _ws_gate_code(websocket, deps)
+        if close_code is not None:
+            await websocket.close(code=close_code)
+            return
+        pairs: list[tuple[str, str]] = []
+        for item in (websocket.query_params.get("pairs") or "").split(","):
+            if not item.strip():
+                continue
+            venue, sep, symbol = item.strip().partition(":")
+            if not sep:
+                await websocket.close(code=4400)
+                return
+            pairs.append((venue.strip().lower(), symbol.strip()))
+        if not pairs or len(pairs) > CRYPTO_TICKER_MAX_PAIRS:
+            await websocket.close(code=4400)
+            return
+        try:
+            feeds = _build_crypto_feeds(pairs)
+        except ValueError:
+            await websocket.close(code=4400)
+            return
+        await websocket.accept(subprotocol=_authenticated_subprotocol(websocket))
+
+        ticks: dict[tuple[str, str], dict[str, Any]] = {}
+        dirty: set[tuple[str, str]] = set()
+        venue_states: dict[str, str] = {}
+        state_dirty = False
+
+        async def _pump(feed: Any) -> None:
+            nonlocal state_dirty
+            try:
+                async for event in feed.run():
+                    if isinstance(event, VenueState):
+                        if venue_states.get(event.venue) != event.state:
+                            venue_states[event.venue] = event.state
+                            state_dirty = True
+                        continue
+                    key = (event.venue, event.symbol)
+                    ticks[key] = event.to_dict()
+                    dirty.add(key)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - one venue must not kill the topic
+                LOG.warning("crypto ticker venue %s stopped: %s", getattr(feed, "venue", "?"), exc)
+                venue_states[getattr(feed, "venue", "?")] = STATE_DEGRADED
+                state_dirty = True
+
+        async def _flush() -> None:
+            nonlocal state_dirty
+            while True:
+                await asyncio.sleep(CRYPTO_TICKER_COALESCE_S)
+                if not dirty and not state_dirty:
+                    continue
+                frame: dict[str, Any] = {
+                    "type": "ticks",
+                    "ticks": [ticks[key] for key in sorted(dirty)],
+                }
+                if state_dirty:
+                    frame["venues"] = dict(venue_states)
+                dirty.clear()
+                state_dirty = False
+                await websocket.send_json(frame)
+
+        async def _watch() -> None:
+            while True:
+                message = await websocket.receive()
+                if message["type"] == "websocket.disconnect":
+                    return
+
+        pumps = [asyncio.create_task(_pump(feed), name=f"crypto-ticker-{feed.venue}") for feed in feeds]
+        flusher = asyncio.create_task(_flush(), name="crypto-ticker-flush")
+        watcher = asyncio.create_task(_watch(), name="crypto-ticker-watch")
+        try:
+            await asyncio.wait({watcher, flusher}, return_when=asyncio.FIRST_COMPLETED)
+        except WebSocketDisconnect:
+            pass
+        finally:
+            for task in (*pumps, flusher, watcher):
+                task.cancel()
+            await asyncio.gather(*pumps, flusher, watcher, return_exceptions=True)
 
     app.include_router(router)
