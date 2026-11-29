@@ -155,3 +155,30 @@ def test_apply_overrides_changes_only_the_copy(saved_crossover):
     assert by_alias["fast_ma"].params == {"period": 5}
     assert by_alias["slow_ma"].params == {"period": 30}
     assert saved_crossover.indicators[0].params == {"period": 10}
+
+
+def test_grid_parameter_the_indicator_does_not_declare_is_refused(equity, saved_crossover):
+    # A typo would otherwise sweep nothing: every row would repeat the same result.
+    res = _run(BTUNEFunction(_deps()).execute(
+        instrument=equity, live_backtest=True, spec_id=saved_crossover.id,
+        param_grid={"fast_ma.perid": [5, 10]},
+    ))
+    assert res.data["status"] == "input_error"
+    assert "'perid' is not a parameter of sma" in res.data["reason"]
+
+
+def test_label_indicator_parameters_are_sweepable(equity, monkeypatch):
+    from showme.strategies.spec import IndicatorRef, Rule, StrategySpec
+
+    spec = StrategySpec(
+        name="label sweep", timeframe="1d",
+        indicators=[IndicatorRef(alias="lbl", id="label_mean_reversion",
+                                 params={"window": 10, "k_sigma": 2.0})],
+        entry_rules=[Rule(kind="greater_than", left="lbl", right="literal:0.5")],
+        exit_rules=[Rule(kind="less_than", left="lbl", right="literal:-0.5")],
+    )
+    monkeypatch.setattr(btune_mod, "_load_saved_spec_for_sweep", lambda _id: (spec, None))
+    problem = btune_mod._validate_spec_grid(spec, {"lbl.window": [5, 10], "lbl.k_sigma": [1.5, 2.0]})
+    assert problem is None
+    problem = btune_mod._validate_spec_grid(spec, {"lbl.windw": [5]})
+    assert problem is not None and "'windw'" in problem

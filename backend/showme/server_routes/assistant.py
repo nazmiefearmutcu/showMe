@@ -28,7 +28,10 @@ def _indicator_catalog_ids() -> set[str]:
             Path(__file__).resolve().parents[1]
             / "indicators" / "catalog" / "indicators.yml"
         )
-        return {e.id for e in cat.entries}
+        # Computable ids (incl. the label indicators) are valid rule operands too,
+        # exactly as the strategies create/update route accepts them.
+        from showme.strategies.compute import computable_indicator_ids
+        return {e.id for e in cat.entries} | set(computable_indicator_ids())
     except Exception as exc:  # noqa: BLE001
         LOG.warning("indicator catalog unavailable for validation: %s", exc)
         return set()

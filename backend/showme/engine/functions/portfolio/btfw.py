@@ -147,11 +147,12 @@ def _label_strategy(close_frame: pd.DataFrame, cfg: _RunConfig) -> tuple[Any, li
     else:
         res = lab.bollinger_labels(close, window=h, k_sigma=cfg.label_k_sigma)
     events = lab.label_to_signal(res.labels, cfg.label_entry, cfg.label_exit)
-    horizon = int(res.horizon)
-    # Shift by the label horizon: event[t] becomes actionable at bar t + horizon.
+    # Forward-reading labels lag by their horizon; the Bollinger label reads up to t, so lag 0.
+    lag = lab.signal_lag(res.method, res.horizon)
+    # event[t] becomes actionable at bar t + lag, so no decision reads prices past its bar.
     shifted: list[int] = [0] * len(events)
-    for i in range(horizon, len(events)):
-        ev = events[i - horizon]
+    for i in range(lag, len(events)):
+        ev = events[i - lag]
         shifted[i] = 0 if ev is None else int(ev)
     pos_of = {ts: i for i, ts in enumerate(close_frame.index)}
 
@@ -165,7 +166,7 @@ def _label_strategy(close_frame: pd.DataFrame, cfg: _RunConfig) -> tuple[Any, li
             return 1 if ev == 1 else 0
         return 0 if ev == -1 else held
 
-    return fn, list(res.warnings), horizon
+    return fn, list(res.warnings), lag
 
 
 def _first_present(params: dict[str, Any], keys: tuple[str, ...]) -> tuple[str | None, Any]:
@@ -374,10 +375,11 @@ class BTFWFunction(BaseFunction):
         train_pct = cfg.train_pct
         walk_mode = cfg.walk_mode
         label_warnings: list[str] = []
+        label_lag = 0
         try:
             strategy_fn = None
             if cfg.label_method is not None:
-                strategy_fn, label_warnings, _horizon = _label_strategy(df, cfg)
+                strategy_fn, label_warnings, label_lag = _label_strategy(df, cfg)
             elif spec is not None:
                 from showme.strategies.walkforward_spec import spec_strategy_fn
                 strategy_fn = spec_strategy_fn(spec, df)
@@ -386,7 +388,10 @@ class BTFWFunction(BaseFunction):
                 mode=walk_mode, initial_cash=cash, fee_bps=fee_bps,
                 allow_short=allow_short, warmup=cfg.warmup,
                 strategy_fn=strategy_fn, scheme=cfg.scheme,
-                purge_len=cfg.purge_bars, embargo_pct=cfg.embargo_pct,
+                # Purge defaults to the label horizon for label-driven runs (purge = horizon).
+                purge_len=(cfg.purge_bars if cfg.purge_bars is not None
+                           else (cfg.label_horizon if cfg.label_method else None)),
+                embargo_pct=cfg.embargo_pct,
             )
             res = wf.run()
         except ValueError as exc:
@@ -513,7 +518,7 @@ class BTFWFunction(BaseFunction):
         data["label_entry"] = cfg.label_entry if cfg.label_method else None
         data["label_exit"] = cfg.label_exit if cfg.label_method else None
         # A label at bar t is only actionable from bar t + horizon (causal shift).
-        data["signal_lag_bars"] = cfg.label_horizon if cfg.label_method else None
+        data["signal_lag_bars"] = label_lag if cfg.label_method else None
         return FunctionResult(
             code=self.code, instrument=instrument,
             data=data,

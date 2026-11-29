@@ -21,6 +21,7 @@ from typing import Sequence
 import numpy as np
 
 MIN_CLASS_SHARE = 0.10
+LABEL_CLASSES: tuple[int, ...] = (-1, 0, 1)
 
 
 class LabelError(ValueError):
@@ -70,10 +71,14 @@ def _summarise(method: str, labels: list[int | None], horizon: int) -> LabelResu
         if len(counts) < 2:
             warnings.append("only one label class observed; a classifier cannot learn from it")
         else:
-            smallest = min(share.values())
+            # Every possible class counts, so an absent class (0%) is flagged too.
+            full = {str(c): counts.get(str(c), 0) / total for c in LABEL_CLASSES}
+            smallest_cls = min(full, key=full.get)
+            smallest = full[smallest_cls]
             if smallest < MIN_CLASS_SHARE:
                 warnings.append(
                     f"smallest class is {smallest * 100:.1f}% of labels (under {int(MIN_CLASS_SHARE * 100)}%)"
+                    f": class {smallest_cls} has {counts.get(smallest_cls, 0)} of {total} labels"
                 )
     return LabelResult(
         method=method,
@@ -318,6 +323,17 @@ def label_to_signal(labels: Sequence[int | None], entry_label: int, exit_label: 
         else:
             out.append(0)
     return out
+
+
+def signal_lag(method: str, horizon: int) -> int:
+    """Bars between a label's bar and the first bar its signal may act on.
+
+    Forward-reading labels (fixed_horizon, triple_barrier, trend_scanning and
+    mean_reversion) read prices up to t + horizon, so their events lag by the
+    horizon. The Bollinger band-position label reads prices up to t only, so it
+    acts at t. Purging still uses the horizon for every method (see LabelResult).
+    """
+    return 0 if method == "bollinger" else int(horizon)
 
 
 def purged_train_mask(n: int, train_end: int, purge_bars: int) -> np.ndarray:

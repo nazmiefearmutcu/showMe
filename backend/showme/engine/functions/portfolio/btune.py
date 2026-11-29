@@ -17,6 +17,8 @@ import random
 import statistics
 import time
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
@@ -328,18 +330,54 @@ def _strategy_for(spec: dict[str, Any], cfg: dict[str, Any], frame: pd.DataFrame
     return spec_strategy_fn(_apply_overrides(saved, cfg), frame)
 
 
+# Parameters read by computable indicator ids that the catalogue does not describe.
+_COMPUTED_PARAMS: dict[str, tuple[str, ...]] = {
+    "bollinger_upper": ("period", "num_std", "std_dev"),
+    "bollinger_lower": ("period", "num_std", "std_dev"),
+}
+
+
+@lru_cache(maxsize=1)
+def _catalog_param_names() -> dict[str, frozenset[str]]:
+    """Indicator id -> parameter names declared in the indicator catalogue ({} when unavailable)."""
+    try:
+        from showme.indicators.catalog.loader import load_indicator_catalog
+        cat = load_indicator_catalog(Path(__file__).resolve().parents[3] / "indicators" / "catalog" / "indicators.yml")
+    except Exception:  # noqa: BLE001 - an unreadable catalogue skips the name check, it never blocks a sweep
+        return {}
+    return {e.id: frozenset(p.name for p in e.parameters) for e in cat.entries}
+
+
+def _declared_param_names(indicator_id: str) -> frozenset[str] | None:
+    """Parameter names a sweep may vary for this indicator, or None when they are not known."""
+    from showme.strategies.label_indicators import LABEL_PARAMS
+    if indicator_id in LABEL_PARAMS:
+        return frozenset(LABEL_PARAMS[indicator_id])
+    if indicator_id in _COMPUTED_PARAMS:
+        return frozenset(_COMPUTED_PARAMS[indicator_id])
+    return _catalog_param_names().get(indicator_id)
+
+
 def _validate_spec_grid(saved: Any, grid: Any) -> str | None:
-    """A saved-spec grid maps 'alias.param' to a value list; the alias must exist."""
+    """A saved-spec grid maps 'alias.param' to a value list; the alias and parameter must exist.
+
+    A parameter the indicator does not declare would change nothing, so every
+    row would repeat the same result. That is refused up front, not swept.
+    """
     if not isinstance(grid, dict) or not grid:
         return ("a saved strategy needs param_grid mapping 'alias.param' (an indicator "
                 "alias and one of its parameters) to a non-empty list of values")
-    aliases = {ref.alias for ref in saved.indicators}
+    by_alias = {ref.alias: ref for ref in saved.indicators}
     for key in grid:
         alias, sep, param = str(key).partition(".")
         if not sep or not param:
             return f"param_grid key '{key}' must read 'alias.param', e.g. 'fast.period'"
-        if alias not in aliases:
+        if alias not in by_alias:
             return f"param_grid key '{key}' names unknown indicator alias '{alias}'"
+        declared = _declared_param_names(by_alias[alias].id)
+        if declared is not None and param not in declared:
+            return (f"param_grid key '{key}': '{param}' is not a parameter of "
+                    f"{by_alias[alias].id} (it takes {', '.join(sorted(declared))})")
     return None
 
 

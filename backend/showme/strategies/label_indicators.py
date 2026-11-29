@@ -7,10 +7,12 @@ mapped to trade events by ``label_to_signal``: +1 where the label equals
 ``entry_label`` (default +1), -1 where it equals ``exit_label`` (default -1),
 0 otherwise, and NaN where the label is not yet observed.
 
-Causality: a label at bar t reads prices up to t + horizon. The series is
-therefore shifted forward by the label horizon, so the value a rule sees at
-bar i is the event computed for bar i - horizon, which needed only prices up
-to i. Without the shift a rule would act on the future.
+Causality: a forward-reading label at bar t reads prices up to t + horizon.
+The series is therefore shifted forward by the horizon, so the value a rule
+sees at bar i is the event computed for bar i - horizon, which needed only
+prices up to i. Without the shift a rule would act on the future. The
+Bollinger label reads prices up to t only and is not shifted (see
+``labels.signal_lag``).
 
 Rules use the series like any indicator, e.g. ``lbl > literal:0.5`` for entry
 and ``lbl < literal:-0.5`` for exit.
@@ -44,8 +46,10 @@ def _signal_series(df: pd.DataFrame, result: ql.LabelResult, params: dict[str, A
     entry, exit_ = _label_levels(params)
     events = ql.label_to_signal(result.labels, entry, exit_)
     values = np.array([np.nan if v is None else float(v) for v in events], dtype=float)
-    # Causal shift: the event for bar t is known only once bar t + horizon has closed.
-    return pd.Series(values, index=df.index, dtype=float).shift(result.horizon)
+    # Causal shift: a forward-reading label at bar t is known only once bar t + horizon
+    # has closed. The Bollinger label reads prices up to t only, so it shifts by 0.
+    lag = ql.signal_lag(result.method, result.horizon)
+    return pd.Series(values, index=df.index, dtype=float).shift(lag)
 
 
 def _compute_label_mean_reversion(df: pd.DataFrame, params: dict[str, Any]) -> pd.Series:
@@ -75,10 +79,17 @@ def _compute_label_fixed_horizon(df: pd.DataFrame, params: dict[str, Any]) -> pd
     return _signal_series(df, result, params)
 
 
+# Parameter names each label id reads from its IndicatorRef.params (used by BTUNE sweep checks).
+LABEL_PARAMS: dict[str, tuple[str, ...]] = {
+    "label_mean_reversion": ("window", "k_sigma", "entry_label", "exit_label"),
+    "label_bollinger": ("window", "k_sigma", "entry_label", "exit_label"),
+    "label_fixed_horizon": ("horizon", "threshold", "entry_label", "exit_label"),
+}
+
 LABEL_FUNCTIONS: dict[str, Callable[[pd.DataFrame, dict[str, Any]], pd.Series]] = {
     "label_mean_reversion": _compute_label_mean_reversion,
     "label_bollinger": _compute_label_bollinger,
     "label_fixed_horizon": _compute_label_fixed_horizon,
 }
 
-__all__ = ["LABEL_FUNCTIONS"]
+__all__ = ["LABEL_FUNCTIONS", "LABEL_PARAMS"]

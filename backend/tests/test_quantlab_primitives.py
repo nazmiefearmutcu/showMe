@@ -411,3 +411,13 @@ def test_label_to_signal_maps_entry_and_exit_events():
 def test_label_to_signal_rejects_equal_entry_and_exit():
     with pytest.raises(labels.LabelError):
         labels.label_to_signal([1, 0], entry_label=1, exit_label=1)
+
+
+def test_balance_warning_flags_a_class_that_never_occurs():
+    # Mean reversion with only up-reversions and no down-stretch: class -1 is 0% and must be named.
+    from showme.engine.quantlab import labels as lab
+
+    summary = lab._summarise("mean_reversion", [1] * 9 + [0] * 91, 5)
+    assert any("class -1" in w and "under 10" in w for w in summary.warnings), summary.warnings
+    balanced = lab._summarise("mean_reversion", [1] * 40 + [0] * 40 + [-1] * 40, 5)
+    assert balanced.warnings == []

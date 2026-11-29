@@ -141,4 +141,19 @@ describe("STRA signal modes and entry filter (quant01)", () => {
     rules = useStrategyStore.getState().draft?.entry_rules ?? [];
     expect(rules.every((r) => !r.filter)).toBe(true);
   });
+
+  it("the filter threshold accepts negative and decimal values and commits only finite numbers", () => {
+    render(<STRAPane />);
+    fireEvent.click(screen.getByRole("button", { name: /^\+ new strategy$/i }));
+    fireEvent.click(screen.getAllByRole("button", { name: /add rule/i })[0]);
+    fireEvent.change(screen.getByLabelText("Entry filter indicator"), { target: { value: "close" } });
+    const box = screen.getByLabelText("Entry filter threshold") as HTMLInputElement;
+    fireEvent.change(box, { target: { value: "-1.5" } });
+    let rules = useStrategyStore.getState().draft?.entry_rules ?? [];
+    expect(rules[0].filter?.threshold).toBe(-1.5);
+    expect(box.value).toBe("-1.5");
+    fireEvent.change(box, { target: { value: "" } });
+    rules = useStrategyStore.getState().draft?.entry_rules ?? [];
+    expect(rules[0].filter?.threshold).toBe(-1.5);
+  });
 });

@@ -132,3 +132,57 @@ def test_walk_forward_without_labels_reports_no_label_fields():
     assert res.data.get("status") == "ok", res.data
     assert res.data["label_method"] is None
     assert res.data["signal_lag_bars"] is None
+
+
+def test_bollinger_signal_is_not_delayed_by_its_window():
+    # The Bollinger label reads prices up to t only: its signal acts at t (lag 0),
+    # while forward-reading labels lag by their horizon.
+    from showme.engine.quantlab import labels as lab
+
+    assert lab.signal_lag("bollinger", 20) == 0
+    assert lab.signal_lag("mean_reversion", 20) == 20
+    frame = _frame(bars=400, seed=5)
+    res = _run(BTFWFunction(FunctionDeps(yfinance=_FakeYF(frame))).execute(
+        instrument=Instrument(symbol="AAPL", asset_class=AssetClass.EQUITY),
+        live_backtest=True, label_method="bollinger", label_horizon=10, label_k_sigma=1.0,
+        walk_steps=3,
+    ))
+    assert res.data.get("status") == "ok", res.data
+    assert res.data["signal_lag_bars"] == 0
+
+
+def test_label_run_purges_by_its_horizon_when_no_purge_is_given(monkeypatch):
+    seen: dict = {}
+    real = btfw_mod.WalkForwardBacktest
+
+    def _spy(*args, **kwargs):
+        seen["purge_len"] = kwargs.get("purge_len")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(btfw_mod, "WalkForwardBacktest", _spy)
+    frame = _frame(bars=400, seed=5)
+    res = _run(BTFWFunction(FunctionDeps(yfinance=_FakeYF(frame))).execute(
+        instrument=Instrument(symbol="AAPL", asset_class=AssetClass.EQUITY),
+        live_backtest=True, label_method="triple_barrier", label_horizon=7,
+        scheme="purged_kfold", walk_steps=3,
+    ))
+    assert res.data.get("status") == "ok", res.data
+    assert seen["purge_len"] == 7
+
+
+def test_explicit_purge_overrides_the_label_horizon(monkeypatch):
+    seen: dict = {}
+    real = btfw_mod.WalkForwardBacktest
+
+    def _spy(*args, **kwargs):
+        seen["purge_len"] = kwargs.get("purge_len")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(btfw_mod, "WalkForwardBacktest", _spy)
+    frame = _frame(bars=400, seed=5)
+    _run(BTFWFunction(FunctionDeps(yfinance=_FakeYF(frame))).execute(
+        instrument=Instrument(symbol="AAPL", asset_class=AssetClass.EQUITY),
+        live_backtest=True, label_method="triple_barrier", label_horizon=7,
+        scheme="purged_kfold", purge_bars=3, walk_steps=3,
+    ))
+    assert seen["purge_len"] == 3

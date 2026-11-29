@@ -1079,22 +1079,45 @@ function EntryFilterRow({
         </select>
       </span>
       <span style={CONTROL_BOX_STYLE}>
-        <input
-          className="ds-field__input terminal-grid-numeric"
-          type="number"
-          step="any"
-          aria-label="Entry filter threshold"
+        <FilterThresholdInput
+          value={current?.threshold ?? 0}
           disabled={!current}
-          value={current ? current.threshold : ""}
-          onChange={(e) => {
-            const v = Number(e.target.value);
-            if (current && e.target.value !== "" && Number.isFinite(v)) {
-              writeFilter({ ...current, threshold: v });
-            }
-          }}
+          onCommit={(v) => current && writeFilter({ ...current, threshold: v })}
         />
       </span>
     </div>
+  );
+}
+
+/**
+ * Threshold box for the entry filter. While focused it keeps the text the user
+ * typed, so "-", "-1." and "0." survive the intermediate states; only finite
+ * numbers are committed to the spec, and blur shows the committed value again.
+ */
+function FilterThresholdInput({
+  value, disabled, onCommit,
+}: {
+  value: number;
+  disabled: boolean;
+  onCommit: (v: number) => void;
+}) {
+  const [text, setText] = useState<string | null>(null);
+  return (
+    <input
+      className="ds-field__input terminal-grid-numeric"
+      type="number"
+      step="any"
+      aria-label="Entry filter threshold"
+      disabled={disabled}
+      value={text ?? String(value)}
+      onFocus={() => setText(String(value))}
+      onBlur={() => setText(null)}
+      onChange={(e) => {
+        setText(e.target.value);
+        const next = Number(e.target.value);
+        if (e.target.value !== "" && Number.isFinite(next)) onCommit(next);
+      }}
+    />
   );
 }
 
