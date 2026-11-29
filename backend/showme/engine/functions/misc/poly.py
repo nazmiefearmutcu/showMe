@@ -272,7 +272,8 @@ async def _execute_kalshi(
                 "field_dictionary": {},
                 "next_actions": ["Check network access to api.elections.kalshi.com or switch to Polymarket."],
             },
-            sources=["kalshi"],
+            # The outage answered for no one: no source is listed.
+            sources=[],
             warnings=["Kalshi market-data feed unavailable; showing no markets rather than fabricated odds."],
             metadata={"exchange": "kalshi", "query": query, "provider_errors": [f"kalshi: {reason}"]},
         )

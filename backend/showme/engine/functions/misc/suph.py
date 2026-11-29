@@ -83,7 +83,8 @@ def _result(*, status: str, symbol: str, days: str, as_of: str, reason: str | No
             series_points: list[dict[str, Any]] | None = None,
             snapshot: dict[str, Any] | None = None) -> FunctionResult:
     points = series_points or []
-    live = status == "ok"
+    # "empty" means CoinGecko answered without market-cap history: live, but no series.
+    live = status in ("ok", "empty")
     data_mode = "delayed_reference" if live else ("not_configured" if status in
                                                   {"provider_unavailable", "invalid_input", "not_found"}
                                                   else "cached_snapshot")
@@ -140,7 +141,7 @@ def _result(*, status: str, symbol: str, days: str, as_of: str, reason: str | No
         instrument=None,
         data=data,
         # A source is listed only when it answered: an outage or invalid input names none.
-        sources=["coingecko"] if status == "ok" else [],
+        sources=["coingecko"] if status in ("ok", "empty") else [],
         warnings=warnings,
         metadata={"symbol": symbol, "days": days, "points": len(points)},
     )

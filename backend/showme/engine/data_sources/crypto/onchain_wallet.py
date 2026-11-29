@@ -117,10 +117,13 @@ async def evm_token_transfers(client: httpx.AsyncClient, chain: str, address: st
 
 
 def parse_evm_holdings(native: dict[str, Any], tokens: list[dict[str, Any]], chain: str) -> list[dict[str, Any]]:
-    """Native coin plus ERC-20 balances. Blockscout's exchange_rate is the USD price."""
+    """Native coin plus ERC-20 balances. Blockscout's exchange_rate is the USD price.
+
+    Zero balances are not holdings and are left out.
+    """
     rows: list[dict[str, Any]] = []
     native_bal = _scaled(native.get("coin_balance"), 18)
-    if native_bal is not None:
+    if native_bal is not None and native_bal > 0:
         rate = _num(native.get("exchange_rate"))
         rows.append(_holding(
             symbol=EVM_CHAINS[chain]["native"], name=EVM_CHAINS[chain]["native_name"], contract="native",
@@ -129,7 +132,7 @@ def parse_evm_holdings(native: dict[str, Any], tokens: list[dict[str, Any]], cha
     for item in tokens:
         token = item.get("token") if isinstance(item.get("token"), dict) else {}
         bal = _scaled(item.get("value"), token.get("decimals"))
-        if bal is None:
+        if bal is None or bal <= 0:
             continue
         rate = _num(token.get("exchange_rate"))
         rows.append(_holding(
@@ -158,7 +161,8 @@ def parse_evm_activity(address: str, txs: list[dict[str, Any]], transfers: list[
         failed = str(tx.get("status") or "").lower() == "error"
         meta[h] = {"timestamp": tx.get("timestamp"), "status": "failed" if failed else "ok"}
         value = _scaled(tx.get("value"), 18)
-        if not value:
+        if not value or failed:
+            # A failed transaction moves no value: it is listed, never classified as a transfer.
             continue
         if _addr(tx.get("from")) == addr:
             legs.setdefault(h, []).append(_leg("out", native, value, "native"))
@@ -174,6 +178,8 @@ def parse_evm_activity(address: str, txs: list[dict[str, Any]], transfers: list[
         symbol = str(token.get("symbol") or "") or "?"
         contract = str(token.get("address") or token.get("address_hash") or "")
         meta.setdefault(h, {"timestamp": t.get("timestamp"), "status": "ok"})
+        if meta[h].get("status") == "failed":
+            continue
         frm = _addr(t.get("from"))
         to = _addr(t.get("to"))
         if frm == addr and to != addr:
@@ -223,10 +229,15 @@ async def sol_transaction(client: httpx.AsyncClient, signature: str) -> dict[str
 
 
 def parse_sol_holdings(sol_balance_value: float | None, accounts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """SOL plus SPL balances. Several token accounts for one mint are summed into one holding.
+
+    Zero balances are not holdings and are left out.
+    """
     rows: list[dict[str, Any]] = []
-    if sol_balance_value is not None:
+    if sol_balance_value is not None and sol_balance_value > 0:
         rows.append(_holding(symbol=SOLANA["native"], name=SOLANA["native_name"], contract="native",
                              balance=sol_balance_value, price=None, price_source=None))
+    by_mint: dict[str, float] = {}
     for acc in accounts:
         info = _sol_info(acc)
         amount = info.get("tokenAmount") if isinstance(info.get("tokenAmount"), dict) else {}
@@ -235,6 +246,10 @@ def parse_sol_holdings(sol_balance_value: float | None, accounts: list[dict[str,
             balance = _scaled(amount.get("amount"), amount.get("decimals"))
         mint = str(info.get("mint") or "")
         if balance is None or not mint:
+            continue
+        by_mint[mint] = by_mint.get(mint, 0.0) + balance
+    for mint, balance in by_mint.items():
+        if balance <= 0:
             continue
         rows.append(_holding(symbol=None, name=None, contract=mint, balance=balance, price=None, price_source=None))
     return rows
@@ -304,9 +319,11 @@ def _classify(legs: list[dict[str, Any]]) -> str:
 
 
 def _rows(legs: dict[str, list[dict[str, Any]]], meta: dict[str, dict[str, Any]], chain: str) -> list[dict[str, Any]]:
+    """Every transaction the address took part in is listed, including those with no value legs (OTHER)."""
     explorer = EVM_CHAINS[chain]["explorer"]
     out: list[dict[str, Any]] = []
-    for h, leg_list in legs.items():
+    for h in dict.fromkeys([*legs.keys(), *meta.keys()]):
+        leg_list = legs.get(h, [])
         m = meta.get(h, {})
         out.append({
             "hash": h,
@@ -393,8 +410,10 @@ async def solana_prices(client: httpx.AsyncClient, contracts: list[str]) -> tupl
     try:
         r = await client.get(f"{COINGECKO}/simple/price", params={"ids": "solana", "vs_currencies": "usd"})
         if r.status_code == 200:
-            sol = _num(((r.json() or {}).get("solana") or {}).get("usd"))
-    except httpx.HTTPError:
+            body = r.json()
+            sol_body = body.get("solana") if isinstance(body, dict) else None
+            sol = _num(sol_body.get("usd")) if isinstance(sol_body, dict) else None
+    except Exception:  # noqa: BLE001 - a price feed failure is a gap, never a failed wallet read
         sol = None
     mints = [c for c in contracts if c and c != "native"][:30]
     if mints:
@@ -402,11 +421,17 @@ async def solana_prices(client: httpx.AsyncClient, contracts: list[str]) -> tupl
             r = await client.get(f"{COINGECKO}/simple/token_price/solana",
                                  params={"contract_addresses": ",".join(mints), "vs_currencies": "usd"})
             if r.status_code == 200:
-                for mint, body in (r.json() or {}).items():
-                    price = _num(body.get("usd")) if isinstance(body, dict) else None
-                    if price is not None:
-                        prices[mint] = price
-        except httpx.HTTPError:
+                body = r.json()
+                if isinstance(body, dict):
+                    for key, entry in body.items():
+                        price = _num(entry.get("usd")) if isinstance(entry, dict) else None
+                        if price is None:
+                            continue
+                        # CoinGecko may echo a mint in another case: match it back to the requested mint.
+                        for mint in mints:
+                            if mint == key or mint.lower() == str(key).lower():
+                                prices[mint] = price
+        except Exception:  # noqa: BLE001 - token prices are optional; unpriced rows stay gaps
             pass
     return prices, sol
 

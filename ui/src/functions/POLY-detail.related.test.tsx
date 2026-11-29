@@ -150,10 +150,11 @@ describe("POLYMarketDetail related and comments tabs", () => {
     expect(screen.getByText(/not grouped under an event/)).toBeTruthy();
   });
 
-  it("opens the news function with the market subject terms", () => {
+  it("opens the News Index without a subject (NI takes topic presets)", () => {
     fixtures.current = { overview: { status: "ok", cards: [], outcomes: [] } };
     render(<POLYMarketDetail slug="fed-hold" question="Will the Fed cut rates in 2026?" />);
-    fireEvent.click(screen.getByRole("button", { name: /News for/ }));
-    expect(openFunctionTarget).toHaveBeenCalledWith("NI", "fed-cut-rates");
+    fireEvent.click(screen.getByRole("button", { name: "Open the News Index" }));
+    // NI takes topic presets, not a free-text subject: the button opens it without a symbol.
+    expect(openFunctionTarget).toHaveBeenCalledWith("NI");
   });
 });

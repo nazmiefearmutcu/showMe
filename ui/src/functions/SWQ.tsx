@@ -206,7 +206,12 @@ export function SWQPane({ code }: FunctionPaneProps) {
             label="Max slippage"
             value={slippage}
             options={SLIPPAGE_OPTIONS}
-            onChange={(v) => setSlippage(v as SlippageId)}
+            onChange={(v) => {
+              // Slippage is a request parameter: changing it re-runs the applied preview at once.
+              const next = v as SlippageId;
+              setSlippage(next);
+              setApplied((prev) => (prev ? { ...prev, slippage: next } : prev));
+            }}
           />
           <button type="submit" className="btn">
             Preview quote
@@ -309,7 +314,7 @@ export function SWQPane({ code }: FunctionPaneProps) {
                 <DataGrid
                   columns={cols}
                   rows={route}
-                  rowKey={(r) => r.label}
+                  rowKey={(_r, idx) => idx}
                   density="compact"
                 />
               ) : null}

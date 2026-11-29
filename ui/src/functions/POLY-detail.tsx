@@ -344,11 +344,15 @@ export function POLYMarketDetail({ slug, question, onClose }: POLYMarketDetailPr
         <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
           <button
             type="button"
-            onClick={() => openFunctionTarget("NI", subject)}
+            onClick={() => openFunctionTarget("NI")}
             disabled={!subject}
             style={closeStyle}
-            aria-label={`News for ${title}`}
-            title={subject ? `Search news for ${subject}` : "No subject terms to search"}
+            aria-label="Open the News Index"
+            title={
+              subject
+                ? "Open the News Index (topic presets; this market's terms are not sent yet)"
+                : "Open the News Index"
+            }
           >
             News
           </button>

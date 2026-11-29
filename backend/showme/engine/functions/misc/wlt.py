@@ -163,7 +163,8 @@ def _format_hint(chain: str) -> str:
 
 def _result(*, section: str, chain: str, address: str, as_of: str, status: str = "ok",
             reason: str | None = None, **extra: Any) -> FunctionResult:
-    live = status in ("ok",)
+    # "empty" is a real answer from the indexer (no balance or no transaction), so it is live data.
+    live = status in ("ok", "empty")
     data_mode = "delayed_reference" if live else ("not_configured" if status in
                                                   {"provider_unavailable", "invalid_input"} else "cached_snapshot")
     rows = extra.pop("rows", [])
@@ -192,7 +193,7 @@ def _result(*, section: str, chain: str, address: str, as_of: str, status: str =
         instrument=None,
         data=data,
         # Only providers that answered are listed; a refused or invalid request names none.
-        sources=list(data["source"]) if status == "ok" else [],
+        sources=list(data["source"]) if status in ("ok", "empty") else [],
         warnings=warnings,
         metadata={"chain": chain, "section": section, "rows": len(rows)},
     )

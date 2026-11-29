@@ -90,6 +90,13 @@ describe("SWQ pane", () => {
     expect(screen.getAllByText("70%").length).toBeGreaterThan(0);
   });
 
+  it("re-runs the applied preview at once when the slippage changes", () => {
+    render(<SWQPane code="SWQ" />);
+    fireEvent.click(screen.getByText("1%"));
+    const last = useFunctionSpy.mock.calls.at(-1)?.[0] as { params: Record<string, unknown> };
+    expect(last.params).toMatchObject({ amount: 1, slippage_bps: "100" });
+  });
+
   it("says that nothing is signed", () => {
     render(<SWQPane code="SWQ" />);
     expect(screen.getAllByText(/Nothing is signed/).length).toBeGreaterThan(0);

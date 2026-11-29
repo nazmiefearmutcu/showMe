@@ -185,7 +185,9 @@ def test_evm_activity_classifies_swap_send_and_receive() -> None:
     rows = {r["hash"]: r for r in ow.parse_evm_activity(me, txs, transfers, "ethereum")}
     assert rows["0xswap"]["type"] == "SWAP"
     assert rows["0xsend"]["type"] == "SEND"
-    assert rows["0xrecv"]["type"] == "RECEIVE"
+    # A failed transaction moves no value, so an inbound token row on it is not a receive.
+    assert rows["0xrecv"]["type"] == "OTHER"
+    assert rows["0xrecv"]["legs"] == []
     assert rows["0xrecv"]["status"] == "failed"
     assert rows["0xrecv"]["explorer_url"].startswith("https://etherscan.io/tx/")
 

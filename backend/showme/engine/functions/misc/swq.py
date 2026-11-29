@@ -176,7 +176,8 @@ def _num(value: Any) -> float | None:
 
 def _result(*, status: str, as_of: str, reason: str | None = None, from_mint: str = "", to_mint: str = "",
             amount: float | None = None, slippage_bps: int = 50, quote: dict[str, Any] | None = None) -> FunctionResult:
-    live = status == "ok"
+    # "empty" means the aggregator answered with no route: that is a live answer, not a cached one.
+    live = status in ("ok", "empty")
     data_mode = "delayed_reference" if live else ("not_configured" if status == "provider_unavailable" else "cached_snapshot")
     data = {
         "status": status,
@@ -209,7 +210,7 @@ def _result(*, status: str, as_of: str, reason: str | None = None, from_mint: st
         code="SWQ",
         instrument=None,
         data=data,
-        sources=["jupiter_lite_api", "solana_rpc"] if status == "ok" else [],
+        sources=["jupiter_lite_api", "solana_rpc"] if status in ("ok", "empty") else [],
         warnings=warnings,
         metadata={"slippage_bps": slippage_bps},
     )

@@ -375,7 +375,7 @@ function HoldingsView({ payload }: { payload: WalletPayload }) {
           testId="wlt-donut"
         />
       ) : null}
-      <DataGrid columns={cols} rows={rows} rowKey={(r) => r.contract} density="compact" />
+      <DataGrid columns={cols} rows={rows} rowKey={(r, idx) => `${r.contract}-${idx}`} density="compact" />
       {payload.methodology ? <p style={methodStyle}>{payload.methodology}</p> : null}
     </div>
   );
