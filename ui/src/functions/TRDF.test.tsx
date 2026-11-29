@@ -353,3 +353,102 @@ describe("TRDF commodities", () => {
     expect(screen.getByText(/HS chapter breakdown is unavailable/)).toBeTruthy();
   });
 });
+
+function partnerOrder(): string[] {
+  const table = screen.getByRole("table", { name: /Trade partners of USA in 2023/ });
+  return Array.from(table.querySelectorAll("tbody tr")).map(
+    (tr) => ["China", "Afghanistan", "Germany"].find((name) => tr.textContent?.includes(name)) ?? "?",
+  );
+}
+
+describe("TRDF partner ordering and show-all", () => {
+  it("orders by total by default, with a gap last", () => {
+    setPayload(okPayload());
+    render(<TRDFPane code="TRDF" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Partners" }));
+    expect(partnerOrder()).toEqual(["China", "Afghanistan", "Germany"]);
+    expect((screen.getByLabelText("Order partners by") as HTMLSelectElement).value).toBe("total");
+  });
+
+  it("re-orders the table from the ORDER select and sends nothing to the backend", () => {
+    setPayload(okPayload());
+    render(<TRDFPane code="TRDF" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Partners" }));
+    fireEvent.change(screen.getByLabelText("Order partners by"), { target: { value: "exports" } });
+    expect(partnerOrder()).toEqual(["China", "Germany", "Afghanistan"]);
+    expect(mock.params?.flow).toBe("both");
+  });
+
+  it("orders balance by sign by default and by size when the magnitude option is on", () => {
+    setPayload(okPayload());
+    render(<TRDFPane code="TRDF" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Partners" }));
+    fireEvent.change(screen.getByLabelText("Order partners by"), { target: { value: "balance" } });
+    expect(partnerOrder()).toEqual(["Afghanistan", "China", "Germany"]);
+    const magnitude = screen.getByRole("checkbox", { name: /Balance by size/ }) as HTMLInputElement;
+    expect(magnitude.disabled).toBe(false);
+    fireEvent.click(magnitude);
+    expect(partnerOrder()).toEqual(["China", "Afghanistan", "Germany"]);
+  });
+
+  it("disables the magnitude option unless the table is ordered by balance", () => {
+    setPayload(okPayload());
+    render(<TRDFPane code="TRDF" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Partners" }));
+    const magnitude = screen.getByRole("checkbox", { name: /Balance by size/ }) as HTMLInputElement;
+    expect(magnitude.disabled).toBe(true);
+  });
+
+  it("clicking the active column header reverses the order", () => {
+    setPayload(okPayload());
+    render(<TRDFPane code="TRDF" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Partners" }));
+    const header = screen.getByRole("columnheader", { name: /Total \$M/ });
+    fireEvent.click(header);
+    expect(partnerOrder()).toEqual(["Afghanistan", "China", "Germany"]);
+    expect(header.getAttribute("aria-sort")).toBe("ascending");
+  });
+
+  it("the CSV follows the grid order", () => {
+    setPayload(okPayload());
+    render(<TRDFPane code="TRDF" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Partners" }));
+    fireEvent.change(screen.getByLabelText("Order partners by"), { target: { value: "exports" } });
+    fireEvent.click(screen.getByRole("button", { name: /Download 3 partners as CSV/ }));
+    const rows = vi.mocked(exportModule.downloadCsv).mock.calls[0][2];
+    expect(rows.map((r) => r[0])).toEqual([156, 276, 4]);
+  });
+
+  it("offers All for TOP, sends the all-partners ceiling and says so", () => {
+    setPayload(okPayload({ top_n: 300 }));
+    render(<TRDFPane code="TRDF" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Partners" }));
+    fireEvent.change(screen.getByLabelText("Number of partners"), { target: { value: "300" } });
+    expect(mock.params?.top_n).toBe(300);
+    expect(screen.getByText("Showing all 3 partners")).toBeTruthy();
+  });
+
+  it("names the top-N cap when a limited number is shown", () => {
+    setPayload(okPayload());
+    render(<TRDFPane code="TRDF" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Partners" }));
+    expect(screen.getByText("Showing top 3 of 3 partners")).toBeTruthy();
+  });
+
+  it("does not call a capped All list complete", () => {
+    setPayload(okPayload({ top_n: 300, partner_count: 500 }));
+    render(<TRDFPane code="TRDF" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Partners" }));
+    expect(screen.getByText("Showing top 3 of 500 partners")).toBeTruthy();
+    expect(screen.queryByText(/Showing all/)).toBeNull();
+  });
+
+  it("a restored partner-name order starts A to Z, not Z to A", () => {
+    localStorage.setItem("showme.trdf.order", "partner");
+    setPayload(okPayload());
+    render(<TRDFPane code="TRDF" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Partners" }));
+    expect((screen.getByLabelText("Order partners by") as HTMLSelectElement).value).toBe("partner");
+    expect(partnerOrder()).toEqual(["Afghanistan", "China", "Germany"]);
+  });
+});

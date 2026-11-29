@@ -66,6 +66,13 @@ def tpcl() -> FunctionManifest:
                 description="Nominal GDP for the same year and currency (trade-to-GDP mode).",
             ),
             InputSpec(
+                name="country",
+                label="Country (ISO3)",
+                control=ControlKind.TEXT,
+                required=False,
+                description="Trade-to-GDP mode: fetch the latest World Bank NE.TRD.GNFS.ZS value for this country (for example USA). Empty means use the trade and GDP you type.",
+            ),
+            InputSpec(
                 name="nonmember_imports_usd",
                 label="Imports from non-member (USD)",
                 control=ControlKind.NUMBER,

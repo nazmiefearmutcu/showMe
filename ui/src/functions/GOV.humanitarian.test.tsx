@@ -234,3 +234,67 @@ describe("GOV pane — Humanitarian view", () => {
     expect(screen.queryByRole("button", { name: /refresh/i })).toBeNull();
   });
 });
+
+describe("GOV pane — Humanitarian pager and resource count", () => {
+  it("shows the resource count of each dataset in a Resources column", () => {
+    setMain("ok", HDX);
+    render(<GOVPane code="GOV" />);
+    openHumanitarian();
+    setMain("ok", SYRIA_DATASETS);
+    fireEvent.click(screen.getByRole("button", { name: "Syrian Arab Republic" }));
+    expect(screen.getByRole("columnheader", { name: "Resources" })).toBeTruthy();
+    const row = screen.getByRole("link", { name: "Syrian Arab Republic - CERF Allocations" }).closest("tr");
+    expect(row?.textContent).toContain("2");
+  });
+
+  it("pages the dataset list with Next and Previous, sending start and rows", () => {
+    setMain("ok", HDX);
+    render(<GOVPane code="GOV" />);
+    openHumanitarian();
+    setMain("ok", SYRIA_DATASETS);
+    fireEvent.click(screen.getByRole("button", { name: "Syrian Arab Republic" }));
+    expect(lastMain()).toMatchObject({ country: "syr", start: 0, rows: 20 });
+    expect(screen.getByRole("button", { name: "Previous" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByText(/Showing the newest 1\./)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(lastMain()).toMatchObject({ country: "syr", start: 20 });
+    expect(screen.getByText(/Showing 21 to 21, newest first\./)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Previous" }).hasAttribute("disabled")).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Previous" }));
+    expect(lastMain()).toMatchObject({ start: 0 });
+  });
+
+  it("starts again at the first page when the location or the topic changes", () => {
+    setMain("ok", HDX);
+    render(<GOVPane code="GOV" />);
+    openHumanitarian();
+    setMain("ok", SYRIA_DATASETS);
+    fireEvent.click(screen.getByRole("button", { name: "Syrian Arab Republic" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(lastMain()).toMatchObject({ start: 20 });
+    fireEvent.click(screen.getByRole("button", { name: /Conflict and violence/ }));
+    expect(lastMain()).toMatchObject({ theme: "conflict", start: 0 });
+  });
+
+  it("hides the pager when the location has no more than one page", () => {
+    setMain("ok", HDX);
+    render(<GOVPane code="GOV" />);
+    openHumanitarian();
+    setMain("ok", { ...SYRIA_DATASETS, dataset_count: 1 });
+    fireEvent.click(screen.getByRole("button", { name: "Syrian Arab Republic" }));
+    expect(screen.queryByRole("group", { name: "Dataset pages" })).toBeNull();
+  });
+
+  it("does not offer Next past the last offset the backend accepts", () => {
+    setMain("ok", HDX);
+    render(<GOVPane code="GOV" />);
+    openHumanitarian();
+    setMain("ok", { ...SYRIA_DATASETS, dataset_count: 10100 });
+    fireEvent.click(screen.getByRole("button", { name: "Syrian Arab Republic" }));
+    for (let i = 0; i < 500; i += 1) fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(lastMain()).toMatchObject({ start: 10000 });
+    expect((screen.getByRole("button", { name: "Next" }) as HTMLButtonElement).disabled).toBe(true);
+  }, 60_000);
+});

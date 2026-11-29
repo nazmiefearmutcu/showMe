@@ -37,7 +37,7 @@ def trdf() -> FunctionManifest:
             InputSpec(name='year', label='Year', control=ControlKind.NUMBER, required=False, description='Calendar year of annual trade, 1988 to the current year. Default is the previous year.'),
             InputSpec(name='flow', label='Flow', control=ControlKind.SELECT, required=False, description='exports, imports or both. Ranks partners and drives the chord.', options=['both', 'exports', 'imports']),
             InputSpec(name='commodity', label='Commodity', control=ControlKind.TEXT, required=False, description='TOTAL or a 2-digit HS chapter (01 to 99). Default TOTAL.'),
-            InputSpec(name='top_n', label='Top partners', control=ControlKind.NUMBER, required=False, description='Partners returned, ranked by the selected flow. 1 to 50, default 15.'),
+            InputSpec(name='top_n', label='Top partners', control=ControlKind.NUMBER, required=False, description='Partners returned, ranked by the selected flow. 1 to 300 (300 returns every partner the source reports), default 15.'),
         ],
         provider_chain=ProviderChain(
             primary="un_comtrade",

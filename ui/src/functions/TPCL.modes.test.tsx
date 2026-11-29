@@ -175,3 +175,66 @@ describe("TPCLPane modes", () => {
     expect(table.textContent).toContain("20");
   });
 });
+
+describe("TPCL trade to GDP from the World Bank", () => {
+  it("sends the country as an upper-case ISO3 code and omits it when blank", () => {
+    expect(buildTpclParams({ mode: "trade_gdp", country: " usa ", trade: "", gdp: "" })).toEqual({
+      mode: "trade_gdp",
+      country: "USA",
+    });
+    expect(buildTpclParams({ mode: "trade_gdp", country: "  ", trade: "5" })).toEqual({
+      mode: "trade_gdp",
+      trade_usd: 5,
+    });
+  });
+
+  it("labels the action as a fetch once a country is typed, and sends it", () => {
+    render(<TPCLPane code="TPCL" />);
+    fireEvent.click(screen.getByRole("button", { name: "Trade to GDP" }));
+    fireEvent.change(screen.getByLabelText("Country ISO3"), { target: { value: "deu" } });
+    fireEvent.click(screen.getByRole("button", { name: "Fetch trade share" }));
+    expect(lastParams).toEqual({ mode: "trade_gdp", country: "DEU" });
+  });
+
+  it("shows a fetched value with its World Bank year and tags the input as data", () => {
+    mock.state = "ok";
+    mock.data = {
+      data: {
+        status: "ok",
+        mode: "trade_gdp",
+        trade_to_gdp_pct: 55.3,
+        source: "data",
+        year: 2023,
+        reason: null,
+        formulas: ["Trade openness: trade-to-GDP = (exports + imports) / GDP x 100"],
+        inputs: [{ key: "trade_to_gdp_pct", value: 55.3, source: "data", year: 2023 }],
+      },
+    };
+    render(<TPCLPane code="TPCL" />);
+    fireEvent.click(screen.getByRole("button", { name: "Trade to GDP" }));
+    expect(screen.getByLabelText("Calculator results").textContent).toContain("Trade to GDP, World Bank 2023");
+    const inputs = screen.getByLabelText("Inputs");
+    expect(inputs.textContent).toContain("World Bank, 2023");
+    expect(screen.getByText(/NE\.TRD\.GNFS\.ZS, 2023/)).toBeTruthy();
+  });
+
+  it("names the failed fetch and keeps the typed value when the server falls back", () => {
+    mock.state = "ok";
+    mock.data = {
+      data: {
+        status: "ok",
+        mode: "trade_gdp",
+        trade_to_gdp_pct: 60,
+        source: "user",
+        year: null,
+        reason: "World Bank did not answer (ReadTimeout).",
+        inputs: [{ key: "trade_usd", value: 600, source: "user" }],
+      },
+    };
+    render(<TPCLPane code="TPCL" />);
+    fireEvent.click(screen.getByRole("button", { name: "Trade to GDP" }));
+    expect(screen.getByRole("status").textContent).toContain("World Bank did not answer");
+    expect(screen.getByLabelText("Calculator results").textContent).toContain("60%");
+    expect(screen.getByLabelText("Calculator results").textContent).not.toContain("World Bank 2023");
+  });
+});

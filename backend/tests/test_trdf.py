@@ -353,3 +353,21 @@ def test_reporter_iso3_prefers_the_current_area_over_a_historical_one():
     ]
     by_iso3, _names, _iso = _partner_directory(rows)
     assert by_iso3["USA"] == 842
+
+
+def test_top_n_above_the_old_cap_returns_every_partner_for_show_all(monkeypatch):
+    _fake(monkeypatch, FakeComtrade())
+    data = _run(reporter="USA", year=2023, top_n=300).data
+    assert data["top_n"] == 300
+    assert len(data["partners"]) == data["partner_count"] == 3
+
+
+def test_top_n_is_clamped_to_the_all_partners_ceiling(monkeypatch):
+    _fake(monkeypatch, FakeComtrade())
+    data = _run(reporter="USA", year=2023, top_n=5000).data
+    assert data["top_n"] == 300
+
+
+def test_top_n_defaults_to_fifteen_when_absent(monkeypatch):
+    _fake(monkeypatch, FakeComtrade())
+    assert _run(reporter="USA", year=2023).data["top_n"] == 15

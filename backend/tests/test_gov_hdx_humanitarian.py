@@ -225,3 +225,31 @@ def test_resource_url_still_routes_to_the_preview_not_the_preset(monkeypatch: py
 def test_module_exposes_the_theme_list_used_by_the_pane() -> None:
     terms = [term for term, _label in gov_mod.HDX_THEMES]
     assert terms == list(THEME_COUNTS)
+
+
+def test_start_offset_is_passed_to_the_dataset_query_and_returned(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, dict[str, Any]]] = []
+    _router(monkeypatch, calls=calls)
+    data = _run(country="syr", rows=20, start=40)
+    assert data["start"] == 40
+    dataset_calls = [params for _url, params in calls if "fq" in params]
+    assert dataset_calls[0]["start"] == 40
+    assert dataset_calls[0]["rows"] == 20
+
+
+def test_start_defaults_to_zero_and_is_floored_and_not_sent_to_facets(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, dict[str, Any]]] = []
+    _router(monkeypatch, calls=calls)
+    assert _run(country="syr")["start"] == 0
+    assert _run(country="syr", start=-15)["start"] == 0
+    assert _run(country="syr", start="abc")["start"] == 0
+    assert all("start" not in params for _url, params in calls if "fq" not in params)
+
+
+def test_start_is_capped_at_the_solr_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, dict[str, Any]]] = []
+    _router(monkeypatch, calls=calls)
+    data = _run(country="syr", start=99999)
+    assert data["start"] == gov_mod.HDX_MAX_START
+    dataset_calls = [params for _url, params in calls if "fq" in params]
+    assert dataset_calls[0]["start"] == gov_mod.HDX_MAX_START

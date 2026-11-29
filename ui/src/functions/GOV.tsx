@@ -688,6 +688,10 @@ function countText(value: number | null | undefined): string {
 }
 
 const hdxChipRowStyle = { display: "flex", flexWrap: "wrap", gap: 6 } as const;
+const HDX_PAGE_SIZE = 20;
+// The backend accepts offsets up to its Solr window (HDX_MAX_START); Next stops before passing it.
+const HDX_MAX_OFFSET = 10000;
+const hdxPagerStyle = { display: "flex", alignItems: "center", gap: 8 } as const;
 
 function HumanitarianView({
   code,
@@ -702,11 +706,13 @@ function HumanitarianView({
 }) {
   const [country, setCountry] = useState("");
   const [theme, setTheme] = useState("");
+  // Offset into the location's newest-first dataset list. Any change of location or topic starts again at 0.
+  const [start, setStart] = useState(0);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
 
   const main = useFunction<GovData>({
     code,
-    params: { source: "ckan", view: "humanitarian", country, theme, rows: 20 },
+    params: { source: "ckan", view: "humanitarian", country, theme, rows: HDX_PAGE_SIZE, start },
   });
   const payload = main.data?.data;
   const countries = useMemo(() => payload?.countries ?? [], [payload]);
@@ -746,7 +752,10 @@ function HumanitarianView({
             type="button"
             className="btn"
             aria-pressed={country === c.code}
-            onClick={() => setCountry(country === c.code ? "" : (c.code ?? ""))}
+            onClick={() => {
+              setCountry(country === c.code ? "" : (c.code ?? ""));
+              setStart(0);
+            }}
           >
             {c.name ?? c.code ?? "—"}
           </button>
@@ -802,6 +811,13 @@ function HumanitarianView({
         render: (d) => <span className="u-text-mute">{(d.formats ?? []).join(", ") || "—"}</span>,
       },
       {
+        key: "resources",
+        header: "Resources",
+        numeric: true,
+        width: 100,
+        render: (d) => <span style={numericStyle}>{countText(d.resource_count)}</span>,
+      },
+      {
         key: "preview",
         header: "Preview",
         width: 120,
@@ -854,6 +870,17 @@ function HumanitarianView({
     payload?.as_of ? `fetched ${payload.as_of.slice(0, 16).replace("T", " ")}` : "live"
   }`;
 
+  const totalDatasets = payload?.dataset_count ?? null;
+  const pageFrom = start + 1;
+  const pageTo = start + datasets.length;
+  const canPrevious = start > 0;
+  const canNext =
+    totalDatasets !== null && pageTo < totalDatasets && start + HDX_PAGE_SIZE <= HDX_MAX_OFFSET;
+  const rangeText =
+    start === 0
+      ? `Showing the newest ${datasets.length}.`
+      : `Showing ${pageFrom} to ${pageTo}, newest first.`;
+
   const content = (
     <div className="u-grid-gap-14">
       <div className="u-grid-gap-8">
@@ -865,7 +892,10 @@ function HumanitarianView({
               className="btn"
               aria-pressed={theme === t.term}
               title={t.gap_reason ?? `HDX text matches for "${t.term}"`}
-              onClick={() => setTheme(theme === t.term ? "" : t.term)}
+              onClick={() => {
+                setTheme(theme === t.term ? "" : t.term);
+                setStart(0);
+              }}
             >
               {t.label} <span className="u-text-mute">{countText(t.dataset_count)}</span>
             </button>
@@ -889,8 +919,8 @@ function HumanitarianView({
       {country ? (
         <div className="u-grid-gap-8">
           <p role="note" className="u-text-mute" style={noteStyle}>
-            {countryName}: {countText(payload?.dataset_count)} datasets in HDX
-            {theme ? `, filtered by "${theme}"` : ""}. Showing the newest {datasets.length}.
+            {countryName}: {countText(totalDatasets)} datasets in HDX
+            {theme ? `, filtered by "${theme}"` : ""}. {rangeText}
           </p>
           <DataGrid<GovDataset>
             columns={datasetColumns}
@@ -900,6 +930,26 @@ function HumanitarianView({
             density="compact"
             empty={<span className="u-text-mute">No datasets for this location and topic.</span>}
           />
+          {totalDatasets !== null && totalDatasets > HDX_PAGE_SIZE ? (
+            <div role="group" aria-label="Dataset pages" style={hdxPagerStyle}>
+              <button
+                type="button"
+                className="btn"
+                disabled={!canPrevious}
+                onClick={() => setStart(Math.max(0, start - HDX_PAGE_SIZE))}
+              >
+                Previous
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={!canNext}
+                onClick={() => setStart(start + HDX_PAGE_SIZE)}
+              >
+                Next
+              </button>
+            </div>
+          ) : null}
           {previewUrl ? (
             <div className="u-grid-gap-8">
               <p className="u-text-mute" style={noteStyle}>
