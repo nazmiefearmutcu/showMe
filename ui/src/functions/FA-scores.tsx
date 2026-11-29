@@ -198,7 +198,7 @@ function PiotroskiCard({ piotroski }: { piotroski?: FAPiotroski }) {
         trailing={
           ok ? (
             <Pill tone="accent" variant="soft" withDot={false}>
-              {piotroski?.score} / {piotroski?.max_score ?? 9}
+              {piotroski?.score} / {piotroski?.evaluated ?? 0}
             </Pill>
           ) : null
         }
@@ -384,11 +384,11 @@ export function DuPontPanel({
         trailing={
           dupont.reconciles === true ? (
             <Pill tone="positive" variant="soft" withDot={false}>
-              reconciles to reported ROE
+              matches net income / equity
             </Pill>
           ) : dupont.reconciles === false ? (
             <Pill tone="negative" variant="soft" withDot={false}>
-              does not reconcile
+              does not match net income / equity
             </Pill>
           ) : null
         }
@@ -421,7 +421,7 @@ export function DuPontPanel({
             ]}
           />
           <p className="u-text-secondary">
-            Reported ROE: {formatFraction(dupont.reported_roe)}.
+            ROE from net income / total equity: {formatFraction(dupont.reported_roe)}.
             {three.missing_inputs.length
               ? ` Three-step missing: ${three.missing_inputs.map((k) => metricLabel(k)).join(", ")}.`
               : ""}

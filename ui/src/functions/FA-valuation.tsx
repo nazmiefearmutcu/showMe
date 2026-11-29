@@ -202,7 +202,9 @@ function GrahamCard({
           <div className="u-grid-gap-8">
             <div className="fa-score-headline">
               <span className="fa-score-value terminal-grid-numeric">
-                {formatCurrency(graham.value ?? 0, { fractionDigits: 2 })}
+                {graham.value != null
+                  ? formatCurrency(graham.value, { fractionDigits: 2 })
+                  : "—"}
               </span>
               <span className="u-text-secondary">
                 sqrt(22.5 x EPS x book value per share)

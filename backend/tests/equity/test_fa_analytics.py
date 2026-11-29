@@ -151,6 +151,8 @@ def test_dupont_three_step_reconciles_with_reported_roe() -> None:
     assert result["reported_roe"] == round(10 / 50, 4)
     assert result["reconciles"] is True
     assert three["missing_inputs"] == []
+    # reported_roe is computed from the same statement values; the note must say so.
+    assert "not an independent" in result["note"]
 
 
 def test_dupont_five_step_names_missing_inputs() -> None:

@@ -400,7 +400,11 @@ def dupont(v: Mapping[str, float]) -> dict[str, Any]:
         },
         "reported_roe": _round(reported_roe),
         "reconciles": reconciles,
-        "note": "Pretax income is derived as net income plus income tax expense (no separate pretax line in the canonical set).",
+        "note": (
+            "Pretax income is derived as net income plus income tax expense (no separate pretax line in the "
+            "canonical set). reported_roe is net income / total equity from the same statement values, so the "
+            "check confirms the decomposition arithmetic; it is not an independent reported ROE figure."
+        ),
     }
 
 

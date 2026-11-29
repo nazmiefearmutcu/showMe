@@ -137,7 +137,10 @@ describe("FA scores", () => {
 
   it("shows Piotroski as a count of evaluated tests with unknowns not counted", () => {
     render(<FAScores scores={{ piotroski: piotroskiOk }} />);
-    expect(screen.getByText("8 / 9")).toBeInTheDocument();
+    // The headline is out of the tests evaluated (8), not the nine-point scale:
+    // an unknown test can never pass, so "8 / 9" would overstate the evidence.
+    expect(screen.getByText("8 / 8")).toBeInTheDocument();
+    expect(screen.queryByText("8 / 9")).not.toBeInTheDocument();
     expect(screen.getByText(/1 unknown and not counted/)).toBeInTheDocument();
     expect(screen.getByText("unknown")).toBeInTheDocument();
     expect(screen.getByText("fail")).toBeInTheDocument();
@@ -158,9 +161,10 @@ describe("FA scores", () => {
 });
 
 describe("DuPont panel", () => {
-  it("shows both decompositions and reconciliation against reported ROE", () => {
+  it("shows both decompositions and the check against net income / equity", () => {
     render(<DuPontPanel dupont={dupont} />);
-    expect(screen.getByText("reconciles to reported ROE")).toBeInTheDocument();
+    expect(screen.getByText("matches net income / equity")).toBeInTheDocument();
+    expect(screen.getByText(/ROE from net income \/ total equity: 24\.0%/)).toBeInTheDocument();
     expect(screen.getByRole("group", { name: "Three-step DuPont" })).toBeInTheDocument();
     expect(screen.getByRole("group", { name: "Five-step DuPont" })).toBeInTheDocument();
     expect(screen.getByText(/Five-step missing: Interest expense/)).toBeInTheDocument();
@@ -168,7 +172,7 @@ describe("DuPont panel", () => {
 
   it("flags a mismatch rather than hiding it", () => {
     render(<DuPontPanel dupont={{ ...dupont, reconciles: false }} />);
-    expect(screen.getByText("does not reconcile")).toBeInTheDocument();
+    expect(screen.getByText("does not match net income / equity")).toBeInTheDocument();
   });
 
   it("shows an empty state without statement inputs", () => {
