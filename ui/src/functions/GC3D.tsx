@@ -38,6 +38,8 @@ import { useFunction } from "@/lib/useFunction";
 import { defaultSymbolForFunction } from "@/lib/symbols";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
+import { SurfaceInspectorToggle } from "./surface/SurfaceInspectorToggle";
+import { inspectorGridFromSurfaceData } from "./surface/SurfaceInspector";
 import type { FunctionPaneProps } from "./registry-types";
 import {
   buildSurfaceData,
@@ -312,17 +314,32 @@ export function GC3DPane({ code, symbol }: FunctionPaneProps) {
           ]}
         />
         {tab === "surface" ? (
-          <SurfaceView
-            data={grid}
-            views={["3d", "heat", "lines", "table"]}
-            defaultView="3d"
-            height={320}
-            source={sourceLine || "FRED"}
-            asOf={asOf}
-            note={methodNote}
-            exportName={exportBase}
-            testId="gc3d-surface"
-          />
+          <>
+            <SurfaceView
+              data={grid}
+              views={["3d", "heat", "lines", "table"]}
+              defaultView="3d"
+              height={320}
+              source={sourceLine || "FRED"}
+              asOf={asOf}
+              note={methodNote}
+              exportName={exportBase}
+              testId="gc3d-surface"
+            />
+            <SurfaceInspectorToggle
+              inspector={{
+                payload,
+                grid: inspectorGridFromSurfaceData(grid),
+                exportName: exportBase,
+                testId: "gc3d",
+                summary: [
+                  { label: "Dataset", value: activeDataset },
+                  { label: "Source", value: sourceLine || "FRED" },
+                  { label: "As of", value: asOf ?? "—" },
+                ],
+              }}
+            />
+          </>
         ) : tracks.length ? (
           <TimeSeriesChart
             series={tracks}

@@ -32,6 +32,13 @@ import { StrsPriceBasis } from "./strs-basis";
 import { PcaScreePanel } from "./PcaScree";
 import { VarGridPanel } from "./VarGrid";
 import { StressPnlPanel } from "./StressPnl";
+import {
+  StressExecutedEcho,
+  StressShockEditor,
+  emptyShockDraft,
+  strsCustomParams,
+  type StressShockDraft,
+} from "./portfolio/StressShockEditor";
 
 type Row = Record<string, unknown>;
 
@@ -228,7 +235,8 @@ const TOOL_CONFIG: Record<string, ToolConfig> = {
     title: "Stress Test",
     subtitle: "Scenario P&L and stressed return ranking",
     supportsLive: true,
-    modes: ["compare", "list"],
+    // custom: the user's own shock vector (action=custom), edited in StressShockEditor.
+    modes: ["compare", "custom", "list"],
   },
   TLH: {
     title: "Tax-Loss Harvesting",
@@ -254,6 +262,8 @@ export function PortfolioAnalyticsPane({ code, symbol }: FunctionPaneProps) {
   const live = liveOverride?.code === upper ? liveOverride.value : ["REBA", "STRS", "PVAR", "PCAS", "BTFW"].includes(upper);
   const setLive = (value: boolean) => setLiveOverride({ code: upper, value });
   const [mode, setMode] = useState(config.modes?.[0] ?? "all");
+  // STRS custom shock vector: typed per factor, sent as fractions in action=custom.
+  const [shockDraft, setShockDraft] = useState<StressShockDraft>(emptyShockDraft);
   // MLSIG label horizon in bars (sent as label_horizon). Default matches the
   // routed run (1 bar).
   const [horizon, setHorizon] = useState("1");
@@ -332,8 +342,9 @@ export function PortfolioAnalyticsPane({ code, symbol }: FunctionPaneProps) {
         riskPct,
         winRate,
         btfw,
+        shockDraft,
       }),
-    [upper, symbols, targetText, live, mode, account, capital, entry, stop, target, blak, cash, cashAccount, horizon, side, riskPct, winRate, btfw],
+    [upper, symbols, targetText, live, mode, account, capital, entry, stop, target, blak, cash, cashAccount, horizon, side, riskPct, winRate, btfw, shockDraft],
   );
   const { state, data, error, refetch } = useFunction<PortfolioPayload>({
     code: upper,
@@ -473,6 +484,10 @@ export function PortfolioAnalyticsPane({ code, symbol }: FunctionPaneProps) {
             btfw={btfw}
             setBtfw={setBtfw}
           />
+          {upper === "STRS" && mode === "custom" ? (
+            // Shown before any run so the user can type the vector; it is not part of the data view.
+            <StressShockEditor draft={shockDraft} onChange={setShockDraft} />
+          ) : null}
           {body}
         </PaneBody>
         <PaneFooter>
@@ -1023,6 +1038,8 @@ function PortfolioAnalyticsView({
 
       {code === "STRS" ? <StrsPriceBasis payload={payload} /> : null}
 
+      {code === "STRS" ? <StressExecutedEcho payload={payload} /> : null}
+
       {code === "PCAS" && payload?.status === "ok" ? <PcaScreePanel payload={payload} /> : null}
 
       {code === "PVAR" && payload?.status === "ok" ? <VarGridPanel payload={payload} /> : null}
@@ -1356,6 +1373,7 @@ function buildParams(
     riskPct: string;
     winRate: string;
     btfw: BtfwInputs;
+    shockDraft: StressShockDraft;
   },
 ): Record<string, unknown> {
   const symbols = splitSymbols(state.symbols);
@@ -1409,6 +1427,10 @@ function buildParams(
         live_portfolio: state.live,
       };
     case "STRS":
+      // custom: the typed shock vector (percent / 100 fractions); blank rows are not sent.
+      if (state.mode === "custom") {
+        return { action: "custom", refresh_prices: state.live, ...strsCustomParams(state.shockDraft) };
+      }
       return { action: state.mode, refresh_prices: state.live };
     case "PVAR":
       return { confidence: 0.95, max_positions: 12, live_risk: state.live };

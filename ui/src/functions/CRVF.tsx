@@ -35,6 +35,8 @@ import {
 } from "@/design-system";
 import { BarChart, SurfaceView, type BarSeries, type SurfaceData } from "@/viz";
 import { useFunction } from "@/lib/useFunction";
+import { SurfaceInspectorToggle } from "./surface/SurfaceInspectorToggle";
+import { inspectorGridFromSurfaceData } from "./surface/SurfaceInspector";
 import { defaultSymbolForFunction } from "@/lib/symbols";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
@@ -312,21 +314,36 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
           />
         </section>
         {overlay ? (
-          <SurfaceView
-            data={overlay}
-            views={["lines", "table"]}
-            defaultView="lines"
-            height={230}
-            source={curveSource}
-            asOf={asOf}
-            note={
-              curves.length > 1
-                ? `Overlay: ${curves.map((c) => c.label).join(", ")}. Each curve is the FRED observation on or before its date (7-day tolerance); a gap means no observation in that window.`
-                : "Single curve: the overlay needs FRED history to draw earlier curves."
-            }
-            exportName="crvf-curves"
-            testId="crvf-overlay"
-          />
+          <>
+            <SurfaceView
+              data={overlay}
+              views={["lines", "table"]}
+              defaultView="lines"
+              height={230}
+              source={curveSource}
+              asOf={asOf}
+              note={
+                curves.length > 1
+                  ? `Overlay: ${curves.map((c) => c.label).join(", ")}. Each curve is the FRED observation on or before its date (7-day tolerance); a gap means no observation in that window.`
+                  : "Single curve: the overlay needs FRED history to draw earlier curves."
+              }
+              exportName="crvf-curves"
+              testId="crvf-overlay"
+            />
+            <SurfaceInspectorToggle
+              inspector={{
+                payload,
+                grid: inspectorGridFromSurfaceData(overlay),
+                exportName: "crvf-curves",
+                testId: "crvf",
+                summary: [
+                  { label: "Source", value: curveSource },
+                  { label: "As of", value: asOf ?? "—" },
+                  { label: "Curves", value: curves.length },
+                ],
+              }}
+            />
+          </>
         ) : null}
         {changes ? (
           <BarChart

@@ -508,13 +508,50 @@ def _detect_delimiter(header: str) -> str:
     return best if counts[best] else ","
 
 
-def _resolve_header(fields: Iterable[str]) -> tuple[dict[str, int], list[str]]:
+# Per-surface column schemas (surface-csv-import). Each surface lists the header names it
+# accepts for every axis; the first name is the canonical one shown in messages. Only that
+# surface's own synonyms are accepted, so a file with a plain `iv` column is never read as
+# a skew (the generic aliases are for files with no schema).
+SURFACE_SCHEMAS: dict[str, dict[str, tuple[str, ...]]] = {
+    # Implied vol: strike across, days to expiry down, implied vol in the cell.
+    "ivol": {
+        "x": ("strike",),
+        "y": ("dte", "tenor", "expiry"),
+        "z": ("iv", "vol", "implied_vol"),
+    },
+    # Option vol delta: delta across, tenor (days) down, 25-delta skew in the cell.
+    "ovdv": {
+        "x": ("delta",),
+        "y": ("dte", "tenor", "expiry"),
+        "z": ("skew",),
+    },
+    # Generic matrix: column key across, row key down, value in the cell.
+    "matrix": {
+        "x": ("col_key", "col", "column"),
+        "y": ("row_key", "row", "series"),
+        "z": ("value", "val"),
+    },
+}
+
+SCHEMA_TITLES: dict[str, str] = {
+    "ivol": "Implied vol surface (strike, dte, iv)",
+    "ovdv": "Option vol delta surface (delta, dte, skew)",
+    "matrix": "Matrix (row_key, col_key, value)",
+}
+
+
+def _resolve_header(
+    fields: Iterable[str], schema: dict[str, tuple[str, ...]] | None = None
+) -> tuple[dict[str, int], list[str]]:
     lowered = [f.strip().lower().replace(" ", "_") for f in fields]
     found: dict[str, int] = {}
-    for axis, aliases in _ALIASES.items():
-        for alias in aliases:
-            if alias in lowered:
+    used: set[int] = set()
+    for axis in ("x", "y", "z"):
+        candidates = schema[axis] if schema else _ALIASES[axis]
+        for alias in candidates:
+            if alias in lowered and lowered.index(alias) not in used:
                 found[axis] = lowered.index(alias)
+                used.add(found[axis])
                 break
     missing = [axis for axis in ("x", "y", "z") if axis not in found]
     return found, missing
@@ -524,7 +561,7 @@ def _split(line: str, delim: str) -> list[str]:
     return next(csv.reader([line], delimiter=delim))
 
 
-def parse_surface_csv(text: str) -> dict[str, Any]:
+def parse_surface_csv(text: str, schema: str | None = None) -> dict[str, Any]:
     """Validate a user CSV and return a grid plus errors with line numbers.
 
     Accepts comma, semicolon or tab delimiters and header aliases (strike,
@@ -532,8 +569,30 @@ def parse_surface_csv(text: str) -> dict[str, Any]:
     z). Non-numeric z, empty keys, duplicate (x, y) pairs and too many rows or
     axis values are reported per line. A missing (x, y) pair is a gap; nothing
     is coerced to zero.
+
+    ``schema`` names a per-surface column set from ``SURFACE_SCHEMAS`` (for example
+    ``ivol`` reads strike, dte and iv). A header that lacks one of those columns is
+    an input error that names the missing column. Without a schema the generic
+    aliases decide the columns.
     """
-    result: dict[str, Any] = {"status": "ok", "errors": [], "surface": None, "preview": [], "rows": 0}
+    result: dict[str, Any] = {
+        "status": "ok",
+        "errors": [],
+        "surface": None,
+        "preview": [],
+        "rows": 0,
+        "schema": schema,
+    }
+    sch: dict[str, tuple[str, ...]] | None = None
+    if schema is not None:
+        if schema not in SURFACE_SCHEMAS:
+            accepted_schemas = ", ".join(sorted(SURFACE_SCHEMAS))
+            result.update(
+                status="input_error",
+                errors=[{"line": 0, "message": f"Unknown CSV schema {schema!r}. Use one of: {accepted_schemas}."}],
+            )
+            return result
+        sch = SURFACE_SCHEMAS[schema]
     # Excel writes a UTF-8 byte-order mark; without stripping it the first
     # header name is "﻿x" and the x column is reported as missing.
     lines = [line for line in (text or "").lstrip("﻿").splitlines() if line.strip()]
@@ -541,13 +600,19 @@ def parse_surface_csv(text: str) -> dict[str, Any]:
         result.update(status="input_error", errors=[{"line": 0, "message": "The file is empty."}])
         return result
     delim = _detect_delimiter(lines[0])
-    cols, missing = _resolve_header(_split(lines[0], delim))
+    cols, missing = _resolve_header(_split(lines[0], delim), sch)
     if missing:
-        accepted = "; ".join(f"{axis}: {', '.join(names[:4])}" for axis, names in _ALIASES.items())
-        result.update(
-            status="input_error",
-            errors=[{"line": 1, "message": f"Missing column(s): {', '.join(missing)}. Accepted names: {accepted}."}],
-        )
+        if sch is not None:
+            wanted = ", ".join(f"{sch[axis][0]} ({axis})" for axis in ("x", "y", "z"))
+            names = ", ".join(f"{sch[axis][0]} ({axis})" for axis in missing)
+            message = (
+                f"Missing column(s): {names}. {SCHEMA_TITLES[schema]} needs: {wanted}. "
+                "Listed synonyms for these columns are also accepted."
+            )
+        else:
+            accepted = "; ".join(f"{axis}: {', '.join(names[:4])}" for axis, names in _ALIASES.items())
+            message = f"Missing column(s): {', '.join(missing)}. Accepted names: {accepted}."
+        result.update(status="input_error", errors=[{"line": 1, "message": message}])
         return result
     cells: dict[tuple[str, str], float] = {}
     x_order: list[str] = []

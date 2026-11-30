@@ -154,6 +154,18 @@ def surf() -> FunctionManifest:
                 required=False,
                 description="custom_csv: CSV with x, y, z columns (header aliases accepted).",
             ),
+            InputSpec(
+                name="schema",
+                label="CSV column schema",
+                control=ControlKind.SELECT,
+                required=False,
+                description=(
+                    "custom_csv: per-surface column set. ivol reads strike, dte, iv; ovdv reads "
+                    "delta, dte, skew; matrix reads col_key, row_key, value. Blank uses the generic "
+                    "x, y, z aliases."
+                ),
+                options=["", "ivol", "ovdv", "matrix"],
+            ),
         ],
         defaults={
             "surface": "catalogue",
@@ -166,6 +178,7 @@ def surf() -> FunctionManifest:
             "days": 756,
             "custom_shock": None,
             "csv_text": "",
+            "schema": "",
         },
         provider_chain=ProviderChain(
             primary="yfinance",

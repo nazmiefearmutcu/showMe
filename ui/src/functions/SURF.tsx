@@ -30,13 +30,12 @@ import { BarChart, downloadCsv, fileSlug, SurfaceView, type SurfaceViewId } from
 import { useFunction } from "@/lib/useFunction";
 import { openFunctionTarget } from "@/lib/palette-actions";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
+import { SurfaceInspector } from "./surface/SurfaceInspector";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 import {
-  downloadText,
   gridCounts,
   groupSurfaces,
-  rawJson,
   resolveView,
   SURF_AXES,
   SURF_COMPUTED_IDS,
@@ -162,9 +161,6 @@ export function SURFPane({ code }: FunctionPaneProps) {
   const [forwardDraft, setForwardDraft] = useState("");
   const [forward, setForward] = useState("");
   const [inspect, setInspect] = useState(false);
-  const [inspectTab, setInspectTab] = useState<"summary" | "raw" | "rows" | "log">(
-    "summary",
-  );
 
   const isComputed =
     surface !== "catalogue" && (COMPUTED_IDS as readonly string[]).includes(surface);
@@ -473,132 +469,26 @@ export function SURFPane({ code }: FunctionPaneProps) {
   })();
 
   const inspector = (
-    <section aria-label="Inspector" style={inspectorStyle}>
-      <Tabs
-        variant="segmented"
-        ariaLabel="Inspector tabs"
-        active={inspectTab}
-        onChange={(id) => setInspectTab(id as typeof inspectTab)}
-        items={[
-          { id: "summary", label: "Summary" },
-          { id: "raw", label: "Raw JSON" },
-          { id: "rows", label: "Chart source" },
-          { id: "log", label: "Log" },
-        ]}
-      />
-      {inspectTab === "summary" ? (
-        <dl style={dlStyle}>
-          <dt>Surface</dt>
-          <dd>{selected?.title ?? surface}</dd>
-          <dt>Tier</dt>
-          <dd>
-            {selected
-              ? (SURF_TIER_LABEL[selected.tier as keyof typeof SURF_TIER_LABEL] ??
-                selected.tier)
-              : "—"}
-          </dd>
-          <dt>Source</dt>
-          <dd>{sourceLabel}</dd>
-          <dt>As of</dt>
-          <dd>{asOf ?? "—"}</dd>
-          <dt>Cells</dt>
-          <dd>{counts.total ? `${counts.finite} of ${counts.total}` : "—"}</dd>
-          <dt>Method</dt>
-          <dd>{payload?.methodology ?? "—"}</dd>
-        </dl>
-      ) : null}
-      {inspectTab === "raw" ? (
-        <div className="u-grid-gap-8">
-          <div>
-            <button
-              type="button"
-              className="btn"
-              onClick={() => downloadText(`${exportName}.json`, rawJson(payload))}
-              disabled={!payload}
-            >
-              Download JSON
-            </button>
-          </div>
-          <pre style={preStyle} data-testid="surf-raw">
-            {payload ? rawJson(payload) : "No payload yet."}
-          </pre>
-        </div>
-      ) : null}
-      {inspectTab === "rows" ? (
-        <div style={{ overflowX: "auto" }}>
-          <table style={tableStyle}>
-            <thead>
-              <tr>
-                <th scope="col">y</th>
-                <th scope="col">x</th>
-                <th scope="col" style={{ textAlign: "right" }}>
-                  z
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {grid
-                ? grid.z
-                    .flatMap((row, iy) =>
-                      row.flatMap((v, ix) =>
-                        // Gaps are not rows: only finite cells are listed.
-                        typeof v === "number"
-                          ? [
-                              <tr key={`${iy}-${ix}`}>
-                                <td>{grid.y_labels[iy]}</td>
-                                <td>{grid.x_labels[ix]}</td>
-                                <td
-                                  style={{
-                                    textAlign: "right",
-                                    fontVariantNumeric: "tabular-nums",
-                                  }}
-                                >
-                                  {v.toFixed(4)}
-                                </td>
-                              </tr>,
-                            ]
-                          : [],
-                      ),
-                    )
-                    .slice(0, 500)
-                : null}
-            </tbody>
-          </table>
-        </div>
-      ) : null}
-      {inspectTab === "log" ? (
-        <table style={tableStyle} data-testid="surf-log">
-          <thead>
-            <tr>
-              <th scope="col">Source</th>
-              <th scope="col">Target</th>
-              <th scope="col">Result</th>
-              <th scope="col" style={{ textAlign: "right" }}>
-                Rows
-              </th>
-              <th scope="col" style={{ textAlign: "right" }}>
-                ms
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {(lineage?.fetch_log ?? []).map((row, i) => (
-              <tr key={`${row.source}-${row.target}-${i}`}>
-                <td>{row.source ?? "—"}</td>
-                <td>{row.target ?? "—"}</td>
-                <td>{row.ok ? "ok" : (row.error ?? "no data")}</td>
-                <td style={{ textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
-                  {row.rows ?? "—"}
-                </td>
-                <td style={{ textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
-                  {row.ms ?? "—"}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      ) : null}
-    </section>
+    <SurfaceInspector
+      payload={payload}
+      grid={grid}
+      lineage={lineage}
+      exportName={exportName}
+      testId="surf"
+      summary={[
+        { label: "Surface", value: selected?.title ?? surface },
+        {
+          label: "Tier",
+          value: selected
+            ? (SURF_TIER_LABEL[selected.tier as keyof typeof SURF_TIER_LABEL] ?? selected.tier)
+            : "—",
+        },
+        { label: "Source", value: sourceLabel },
+        { label: "As of", value: asOf ?? "—" },
+        { label: "Cells", value: counts.total ? `${counts.finite} of ${counts.total}` : "—" },
+        { label: "Method", value: payload?.methodology ?? "—" },
+      ]}
+    />
   );
 
   return (
@@ -1117,37 +1007,3 @@ const visuallyHiddenStyle: CSSProperties = {
   pointerEvents: "none",
 };
 
-const inspectorStyle: CSSProperties = {
-  border: "1px solid var(--border-subtle)",
-  borderRadius: 8,
-  padding: 12,
-  display: "grid",
-  gap: 10,
-  background: "var(--surface-2)",
-};
-
-const dlStyle: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "max-content 1fr",
-  gap: "4px 12px",
-  margin: 0,
-  fontSize: 12,
-};
-
-const preStyle: CSSProperties = {
-  maxHeight: 320,
-  overflow: "auto",
-  margin: 0,
-  fontSize: 11,
-  background: "var(--bg)",
-  color: "var(--text-primary)",
-  padding: 10,
-  borderRadius: 6,
-  border: "1px solid var(--border-subtle)",
-};
-
-const tableStyle: CSSProperties = {
-  width: "100%",
-  borderCollapse: "collapse",
-  fontSize: 12,
-};

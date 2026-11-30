@@ -3585,6 +3585,117 @@ html[data-platform="linux"] .titlebar {
   flex-wrap: wrap;
   gap: var(--space-3);
 }
+.stress-shock-editor {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  min-width: 0;
+  padding: var(--space-4) 10px;
+}
+.stress-shock-editor__help,
+.stress-shock-echo {
+  color: var(--text-mute);
+  margin: 0;
+}
+.stress-shock-editor__table {
+  border-collapse: collapse;
+  width: 100%;
+}
+.stress-shock-editor__table th,
+.stress-shock-editor__table td {
+  padding: var(--space-2) var(--space-2);
+  text-align: left;
+}
+.stress-shock-editor__num {
+  text-align: right !important;
+  font-variant-numeric: tabular-nums;
+}
+.stress-shock-editor__percent {
+  text-align: right;
+  width: 7ch;
+  font-variant-numeric: tabular-nums;
+}
+.stress-shock-editor__foot {
+  align-items: flex-end;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+.stress-shock-editor__field {
+  display: grid;
+  gap: 2px;
+  font-size: 0.85em;
+  color: var(--text-mute);
+}
+.csv-import-button {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+.csv-import-button__label {
+  cursor: pointer;
+}
+.csv-import-button__hint,
+.csv-imported-surface__note {
+  color: var(--text-mute);
+  font-size: 12px;
+}
+.csv-imported-surface {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.csv-imported-surface__head {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+.csv-imported-surface__badge {
+  border: 1px solid var(--warn);
+  border-radius: var(--radius-pill);
+  color: var(--warn);
+  font-size: 12px;
+  padding: 2px 10px;
+}
+.csv-imported-surface__error {
+  color: var(--negative);
+  margin: 0;
+}
+.csv-imported-surface__skipped summary {
+  cursor: pointer;
+  color: var(--text-mute);
+  font-size: 12px;
+}
+.surface-inspector-host {
+  display: grid;
+  gap: var(--space-3);
+  justify-items: start;
+  margin-top: var(--space-3);
+  min-width: 0;
+  width: 100%;
+}
+.surface-inspector-host > section {
+  width: 100%;
+}
+.visually-hidden {
+  border: 0;
+  clip: rect(0 0 0 0);
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  position: absolute;
+  white-space: nowrap;
+  width: 1px;
+}
+.stress-shock-editor__issues {
+  color: var(--warn);
+  margin: 0;
+  padding-left: 18px;
+}
 .portfolio-analytics-num {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
