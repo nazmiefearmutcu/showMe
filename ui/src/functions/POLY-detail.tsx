@@ -10,7 +10,7 @@
  *
  * `POLYLeaderboardPane` is the POLYD pane itself (section=leaderboard).
  */
-import { useMemo, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import {
   DataGrid,
   type DataGridColumn,
@@ -51,6 +51,7 @@ import "./poly-detail.css";
 type TapeTrade = Parameters<typeof TradeTape>[0]["trades"][number];
 import { useFunction, type UseFunctionResult } from "@/lib/useFunction";
 import { usePersistentOption } from "./function-control-state";
+import { mirrorUrlParams, readUrlParam } from "@/lib/url-state";
 
 const CODE = "POLYD";
 const SOURCE = "Polymarket";
@@ -344,12 +345,8 @@ export const POLY_TAB_PARAM = "poly_tab";
 
 /** Tab named by the page URL, or overview when absent or unknown. Never throws. */
 export function readTabFromUrl(search: string = typeof window !== "undefined" ? window.location.search : ""): TabId {
-  try {
-    const value = new URLSearchParams(search).get(POLY_TAB_PARAM);
-    return TAB_IDS.find((id) => id === value) ?? "overview";
-  } catch {
-    return "overview";
-  }
+  const value = readUrlParam(POLY_TAB_PARAM, search);
+  return TAB_IDS.find((id) => id === value) ?? "overview";
 }
 
 /**
@@ -357,15 +354,7 @@ export function readTabFromUrl(search: string = typeof window !== "undefined" ? 
  * The overview tab is the default, so it removes the parameter instead of writing it.
  */
 export function writeTabToUrl(tab: TabId): void {
-  try {
-    if (typeof window === "undefined") return;
-    const url = new URL(window.location.href);
-    if (tab === "overview") url.searchParams.delete(POLY_TAB_PARAM);
-    else url.searchParams.set(POLY_TAB_PARAM, tab);
-    if (url.href !== window.location.href) window.history.replaceState(window.history.state, "", url.href);
-  } catch {
-    /* history unavailable: the tab stays in this session only */
-  }
+  mirrorUrlParams({ [POLY_TAB_PARAM]: tab === "overview" ? null : tab });
 }
 
 /** Human label for a backend data_mode value. Unknown or missing values are not labelled. */
@@ -385,6 +374,13 @@ const INTERVALS = [
 ] as const;
 type IntervalId = (typeof INTERVALS)[number]["id"];
 const INTERVAL_IDS = INTERVALS.map((i) => i.id);
+
+/** A picked book level; `seq` changes on every pick so repeated picks of one price still apply. */
+export interface BookPick {
+  price: number;
+  side: "bid" | "ask";
+  seq: number;
+}
 
 export interface POLYMarketDetailProps {
   slug: string;
@@ -406,6 +402,13 @@ export function POLYMarketDetail({ slug, question, onClose, onPickPrice }: POLYM
     "1w",
   );
   const [outcome, setOutcome] = useState(0);
+  // A price level clicked on the Book tab: loaded into the trade ticket, which is then shown.
+  const [picked, setPicked] = useState<BookPick | null>(null);
+  const pickFromBook = (price: number, side: "bid" | "ask") => {
+    setPicked((prev) => ({ price, side, seq: (prev?.seq ?? 0) + 1 }));
+    setTab("trade");
+    onPickPrice?.(price, side);
+  };
 
   const overview = useFunction<PolydPayload>({
     code: CODE,
@@ -508,7 +511,7 @@ export function POLYMarketDetail({ slug, question, onClose, onPickPrice }: POLYM
             outcomes={outcomes}
             outcome={outcome}
             onOutcome={setOutcome}
-            onPickPrice={onPickPrice}
+            onPickPrice={pickFromBook}
           />
         ) : null}
         {tab === "history" ? (
@@ -530,6 +533,7 @@ export function POLYMarketDetail({ slug, question, onClose, onPickPrice }: POLYM
             outcomes={outcomes}
             outcome={outcome}
             onOutcome={setOutcome}
+            pick={picked}
           />
         ) : null}
         {tab === "trades" ? <TradesBody state={trades} slug={slug} /> : null}
@@ -1215,6 +1219,7 @@ function TradeBody({
   outcomes,
   outcome,
   onOutcome,
+  pick,
 }: {
   state: SectionState;
   slug: string;
@@ -1222,6 +1227,7 @@ function TradeBody({
   outcomes: string[];
   outcome: number;
   onOutcome: (n: number) => void;
+  pick?: BookPick | null;
 }) {
   const payload = sectionPayload(state);
   const book = payload?.book;
@@ -1232,6 +1238,15 @@ function TradeBody({
   const [priceEdit, setPriceEdit] = useState<string | null>(null);
   const [sizeText, setSizeText] = useState("");
   const [reviewOpen, setReviewOpen] = useState(false);
+  const pickTick = book?.tick_size ?? market?.order_tick_size ?? null;
+
+  // A level picked on the Book tab loads its price (snapped to the tick grid) into the ticket.
+  // Keyed on `seq`, so the same level picked twice still reloads the ticket.
+  useEffect(() => {
+    if (!pick) return;
+    setPriceEdit(String(pickTick ? snapToTick(pick.price, pickTick) : pick.price));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only a new pick reloads the ticket
+  }, [pick?.seq]);
 
   const picker =
     outcomes.length > 1 ? (

@@ -37,7 +37,8 @@ import { useUtcStamp } from "@/lib/useUtcStamp";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
-import { isMarketSlug, POLYMarketDetail } from "./POLY-detail";
+import { isMarketSlug, POLY_TAB_PARAM, POLYMarketDetail } from "./POLY-detail";
+import { mirrorUrlParams, readUrlParam } from "@/lib/url-state";
 import { POLYBlotter, type PolyAccountState } from "./POLY-blotter";
 import { isKalshiTicker, KalshiMarketDetail } from "./POLY-kalshi-detail";
 import type { FunctionPaneProps } from "./registry-types";
@@ -196,6 +197,15 @@ const END_WINDOWS = [
 type EndWindowId = (typeof END_WINDOWS)[number]["id"];
 
 const PAGE_SIZE = 20;
+
+/** Query parameter that holds the open Polymarket market slug, so a shared link restores the detail. */
+export const POLY_MARKET_PARAM = "poly_market";
+
+/** Market slug named by the page URL; null unless it is a valid Gamma slug (Kalshi tickers are not). */
+export function marketFromUrl(search?: string): string | null {
+  const value = readUrlParam(POLY_MARKET_PARAM, search);
+  return isMarketSlug(value) ? value : null;
+}
 const TAG_CHIPS = 12;
 const LIQ_DEFAULT = 10_000;
 const LIQ_MAX = 100_000;
@@ -224,7 +234,10 @@ export function POLYPane({ code }: FunctionPaneProps) {
   const [topicDraft, setTopicDraft] = useState("");
   const [topic, setTopic] = useState("");
   // Market (slug) whose detail panel is open below the list; null = closed.
-  const [detailId, setDetailId] = useState<string | null>(null);
+  // A shared link restores the open Polymarket detail; Kalshi never reads the slug.
+  const [detailId, setDetailId] = useState<string | null>(() =>
+    exchange === "polymarket" ? marketFromUrl() : null,
+  );
   // Bundle D / PERF-04. Visibility-aware poll.
   const tick = useVisibilityTick(REFRESH_MS);
 
@@ -255,6 +268,14 @@ export function POLYPane({ code }: FunctionPaneProps) {
   }, [endWindow]);
 
   const isPolymarket = exchange === "polymarket";
+  // Mirror the open market into the page URL (replaceState); closing it also drops the detail tab.
+  useEffect(() => {
+    const open = isPolymarket && detailId != null && isMarketSlug(detailId);
+    mirrorUrlParams({
+      [POLY_MARKET_PARAM]: open ? detailId : null,
+      ...(open ? {} : { [POLY_TAB_PARAM]: null }),
+    });
+  }, [detailId, isPolymarket]);
   const { state, data, error, refetch } = useFunction<unknown>({
     code,
     params: {
