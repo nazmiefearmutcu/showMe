@@ -67,7 +67,9 @@ export interface LocalWakeHandle {
 export function defaultLocalWakeDeps(): LocalWakeDeps {
   return {
     probe: probeVoiceStatus,
-    transcribe: transcribeClip,
+    // Wake clips never go to the OpenAI tier: the listener says the microphone stays local.
+    transcribe: (blob, language) =>
+      transcribeClip(blob, language, undefined, { localOnly: true }),
     recorderFactory: defaultRecorderFactory(),
     mimeType: () => pickRecorderMime(),
     openMic: (gain) => openMicGain(gain),

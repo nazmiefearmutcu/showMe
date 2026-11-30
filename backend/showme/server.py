@@ -1230,6 +1230,10 @@ def _install_middlewares(app: FastAPI) -> None:
                 request_limit = 14_000_000
             elif sheet_path == "/API/SHEET/WORKSPACE":
                 request_limit = 7_000_000
+            elif sheet_path == "/API/VOICE/TRANSCRIBE":
+                # A recorded dictation clip (WAV at 16 kHz) passes 256 KB after about 8 seconds.
+                # Same cap as server_routes/voice.py MAX_AUDIO_BYTES (8 MiB), which that route enforces.
+                request_limit = 8 * 1024 * 1024
             else:
                 request_limit = (
                     2_100_000

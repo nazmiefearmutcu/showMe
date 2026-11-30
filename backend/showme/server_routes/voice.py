@@ -155,14 +155,27 @@ def _normalise_result(result: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-async def transcribe_clip(body: bytes, content_type: str, language: str | None) -> dict[str, Any]:
+async def transcribe_clip(
+    body: bytes, content_type: str, language: str | None, local_only: bool = False
+) -> dict[str, Any]:
+    """Transcribes one clip. ``local_only`` keeps the clip on this machine: the OpenAI tier is refused."""
     status = engine_status()
-    if not status["available"]:
+    local_ready = any(engine != "openai-whisper-api" for engine in status["engines"])
+    if local_only and not local_ready:
+        error = (
+            "No local speech engine is ready. Wake listening never sends the microphone to a "
+            "cloud service. " + status["detail"]
+        )
+    elif not status["available"]:
+        error = status["detail"]
+    else:
+        error = None
+    if error is not None:
         return {
             "state": "unavailable",
             "text": None,
             "model": None,
-            "error": status["detail"],
+            "error": error,
             "as_of": _now_iso(),
         }
     folder = runtime_path("voice/.placeholder").parent
@@ -171,7 +184,9 @@ async def transcribe_clip(body: bytes, content_type: str, language: str | None) 
     path.write_bytes(body)
     started = time.perf_counter()
     try:
-        result = await transcription_service.transcribe(path, language=language)
+        result = await transcription_service.transcribe(
+            path, language=language, allow_cloud=not local_only
+        )
     except Exception as exc:  # noqa: BLE001 - the engine error becomes a state
         result = {"error": str(exc) or type(exc).__name__}
     finally:
@@ -195,6 +210,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
     async def post_voice_transcribe(
         request: Request,
         language: str | None = Query(default=None, max_length=16),
+        local_only: bool = Query(default=False),
     ) -> dict[str, Any]:
         content_type = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
         if content_type not in _EXTENSIONS:
@@ -209,6 +225,6 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             raise HTTPException(status_code=422, detail="audio clip is empty")
         if len(body) > MAX_AUDIO_BYTES:
             raise HTTPException(status_code=413, detail="audio clip is too large")
-        return await transcribe_clip(body, content_type, language)
+        return await transcribe_clip(body, content_type, language, local_only=local_only)
 
     app.include_router(router)
