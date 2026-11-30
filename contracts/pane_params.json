@@ -1453,9 +1453,12 @@
         "butterfly_25d",
         "dte_max",
         "dte_min",
+        "end_date",
         "iv_method",
+        "lookback",
         "pair",
         "risk_reversal_25d",
+        "start_date",
         "strike_window_pct"
       ],
       "conditional": [],
