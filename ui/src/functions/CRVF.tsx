@@ -321,7 +321,6 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
               storageKey="showme.crvf.overlay-view"
               initialView="lines"
               data={overlay}
-              views={["lines", "table"]}
               height={230}
               source={curveSource}
               asOf={asOf}

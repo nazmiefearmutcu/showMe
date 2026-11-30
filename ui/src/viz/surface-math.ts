@@ -785,6 +785,52 @@ export function nearestPoint(
   return best;
 }
 
+/**
+ * Index of the shared x value nearest to a pixel column (-1 when no x is finite).
+ * Every line series of one grid shares its x list, so the crosshair reads it once.
+ */
+export function nearestXIndex(xs: readonly number[], xScale: ValueScale, px: number): number {
+  let best = -1;
+  let bestDist = Number.POSITIVE_INFINITY;
+  xs.forEach((xv, i) => {
+    if (!isFiniteNumber(xv)) return;
+    const d = Math.abs(xScale.toPx(xv) - px);
+    if (d < bestDist) {
+      bestDist = d;
+      best = i;
+    }
+  });
+  return best;
+}
+
+/** One crosshair row: a visible series, its label and its value at one x index (null = gap). */
+export interface CrosshairRow {
+  series: number;
+  label: string;
+  value: number | null;
+}
+
+/**
+ * Every visible series' value at the x index j, in series order. Hidden series are
+ * left out; a gap or a missing point reads null rather than being carried forward.
+ */
+export function crosshairRows(
+  series: readonly LineSeries[],
+  hidden: ReadonlySet<string>,
+  j: number,
+): CrosshairRow[] {
+  const out: CrosshairRow[] = [];
+  series.forEach((s, si) => {
+    if (hidden.has(s.id)) return;
+    const v = s.ys[j];
+    out.push({ series: si, label: s.label, value: isFiniteNumber(v) ? v : null });
+  });
+  return out;
+}
+
+/** Plot rect for the line view: a rotated value title on the left, value labels right, x labels below. */
+export const LINES_GUTTERS = { left: 22, right: 64, top: 8, bottom: 40 } as const;
+
 /* ------------------------------------------------------------- export */
 
 /** Wide CSV grid: first column the y label, one column per x value, z values raw (gaps empty). */

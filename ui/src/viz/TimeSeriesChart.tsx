@@ -26,20 +26,26 @@ import { valueScale, type ValueScale } from "./ticks";
 import { Segmented, VizEmpty, VizFrame, VizTooltip } from "./VizFrame";
 import type { LegendItem, SegmentedOption, TooltipRow } from "./VizFrame";
 import {
+  axisScale,
+  axisTitle,
+  chartTypeLabel,
   clampRange,
   cleanPoints,
   dataBounds,
   effectiveKind,
+  formatExactValue,
   formatSeriesValue,
   isPlottable,
   lastFinite,
   mergedTimes,
   medianSpacing,
+  nextChartType,
   normalizeSeries,
   panRange,
   pointNear,
   presetRange,
   visibleDomain,
+  withUnit,
   zoomRange,
   type PaneDomain,
   type TsBand,
@@ -123,6 +129,8 @@ interface Entry {
   tolMs: number;
   /** Id of the series this one shades down to or up to (a fan band). */
   fillTo?: string;
+  unit?: string;
+  source?: string;
 }
 
 interface Sides {
@@ -160,6 +168,8 @@ interface Tip {
   y: number;
   title: string;
   rows: TooltipRow[];
+  /** Source and observation line under the rows. */
+  footer?: string;
 }
 
 interface PaneSpec {
@@ -280,6 +290,31 @@ function axisOptions(fmt: TsValueFormat | undefined, mode: TsNormalize): ValueAx
   if (mode === "percent") return { suffix: "%" };
   if (mode === "index100") return {};
   return { suffix: fmt?.suffix ?? "", multiplier: fmt?.multiplier ?? 1, decimals: fmt?.decimals };
+}
+
+/**
+ * Value-axis options for one side. A plain level axis (no % or index, no fixed
+ * suffix) takes its scale from the visible domain: thousands, millions, billions,
+ * trillions or a power of ten, so the labels and the axis title agree.
+ */
+function sideAxisOptions(spec: PaneSpec, fmt: TsValueFormat | undefined, pd: PaneDomain): ValueAxisOptions {
+  const base = axisOptions(fmt, spec.mode);
+  if (spec.mode !== "none" || fmt?.suffix) return base;
+  const maxAbs = Math.max(Math.abs(pd.domain.min), Math.abs(pd.domain.max)) * (fmt?.multiplier ?? 1);
+  return { ...base, unit: axisScale(maxAbs).unit };
+}
+
+/** Axis title for a side of the main pane: the scale name and the series' unit(s). */
+function sideCaption(spec: PaneSpec, side: Side): string | null {
+  const pd = spec.domains[side];
+  if (!pd || spec.role !== "main") return null;
+  const fmt = side === "left" ? spec.leftFormat : spec.rightFormat;
+  const units = spec.mode === "none" ? spec.entries.filter((e) => e.axis === side).map((e) => e.unit ?? "") : [];
+  const name = spec.mode === "none" && !fmt?.suffix
+    ? axisScale(Math.max(Math.abs(pd.domain.min), Math.abs(pd.domain.max)) * (fmt?.multiplier ?? 1)).name
+    : "";
+  const text = axisTitle(name, units);
+  return text || null;
 }
 
 /** Bar slots per axis group, keyed by pane and id so bars of one axis share the band. */
@@ -482,18 +517,18 @@ function paintPane(
     }
   }
 
-  if (right) {
+  if (right && spec.domains.right) {
     drawValueAxis(ctx, right, rect, theme, {
       side: "right",
       grid: true,
-      ...axisOptions(spec.rightFormat, spec.mode),
+      ...sideAxisOptions(spec, spec.rightFormat, spec.domains.right),
     });
   }
-  if (left) {
+  if (left && spec.domains.left) {
     drawValueAxis(ctx, left, rect, theme, {
       side: "left",
       grid: !right,
-      ...axisOptions(spec.leftFormat, spec.mode),
+      ...sideAxisOptions(spec, spec.leftFormat, spec.domains.left),
     });
   }
   if (spec.showTimeAxis) drawTimeAxis(ctx, xs, rect, theme);
@@ -593,6 +628,17 @@ function paintPane(
     ctx.textBaseline = "top";
     ctx.fillText(spec.caption, rect.x + 6, rect.y + 4);
   }
+
+  // Axis titles: the scale name (thousands, billions, x1e-6) and the unit, at the top corner of each axis side.
+  for (const side of ["left", "right"] as const) {
+    const text = sideCaption(spec, side);
+    if (!text) continue;
+    setFont(ctx, theme, 10, false);
+    ctx.fillStyle = theme.textMute;
+    ctx.textBaseline = "top";
+    ctx.textAlign = side === "left" ? "left" : "right";
+    ctx.fillText(text, side === "left" ? rect.x + 6 : rect.x + rect.w - 6, rect.y + 4);
+  }
 }
 
 interface PlotPaneProps {
@@ -603,9 +649,11 @@ interface PlotPaneProps {
   grow?: boolean;
   heightPx?: number;
   exportCanvas?: MutableRefObject<HTMLCanvasElement | null>;
+  /** The T key cycles the chart type (only when the chart offers the type switch). */
+  typeKey?: boolean;
 }
 
-function PlotPane({ spec, label, handlers, grow = false, heightPx, exportCanvas }: PlotPaneProps) {
+function PlotPane({ spec, label, handlers, grow = false, heightPx, exportCanvas, typeKey = false }: PlotPaneProps) {
   const theme = useVizTheme();
   const { hostRef, canvasRef, size } = useCanvas(
     (ctx, s) => paintPane(ctx, s, theme, spec),
@@ -638,8 +686,12 @@ function PlotPane({ spec, label, handlers, grow = false, heightPx, exportCanvas 
       className={`viz-host ts-pane${role === "lower" ? " ts-pane--lower" : ""}`}
       role="img"
       aria-label={label}
-      aria-keyshortcuts={role === "lower" ? undefined : "ArrowLeft ArrowRight + - 0"}
-      title={role === "lower" ? undefined : "Drag or ←/→ to pan · wheel or +/− to zoom · double-click or 0 to reset"}
+      aria-keyshortcuts={role === "lower" ? undefined : typeKey ? "ArrowLeft ArrowRight + - 0 T" : "ArrowLeft ArrowRight + - 0"}
+      title={
+        role === "lower"
+          ? undefined
+          : `Drag or ←/→ to pan · wheel or +/− to zoom · double-click or 0 to reset${typeKey ? " · T to change chart type" : ""}`
+      }
       tabIndex={role === "lower" ? -1 : 0}
       onKeyDown={(e) => {
         if (handlers.key(e.key)) e.preventDefault();
@@ -665,6 +717,7 @@ function PlotPane({ spec, label, handlers, grow = false, heightPx, exportCanvas 
           hostHeight={size.height}
           title={tip.title}
           rows={tip.rows}
+          footer={tip.footer}
         />
       )}
     </div>
@@ -703,7 +756,13 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
   const bodyHeight = height + (lowerPane ? lowerHeight + STACK_GAP : 0);
 
   const [normMode, setNormMode] = useState<TsNormalize>(props.normalize ?? "none");
-  const [typeChoice, setTypeChoice] = useState<SwitchKind>(() => dominantKind(series));
+  const [typeChoice, setTypeChoiceState] = useState<SwitchKind>(() => dominantKind(series));
+  /* Screen readers hear each chart-type change once, through this polite live region. */
+  const [typeAnnouncement, setTypeAnnouncement] = useState("");
+  const setTypeChoice = (kind: SwitchKind) => {
+    setTypeChoiceState(kind);
+    setTypeAnnouncement(`Chart type: ${chartTypeLabel(kind)}`);
+  };
   const [hiddenOverrides, setHiddenOverrides] = useState<Map<string, boolean>>(() => new Map());
   const [range, setRange] = useState<TsRange | null>(null);
   const [preset, setPreset] = useState<TsPreset | "">("ALL");
@@ -720,6 +779,8 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
       out.push({
         id: s.id,
         label: s.label,
+        unit: s.unit,
+        source: s.source,
         color: s.color ?? seriesColor(theme, out.length),
         kind: effectiveKind(s, allowTypeSwitch ? typeChoice : null),
         axis: s.axis ?? "right",
@@ -797,13 +858,18 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
           const p = pointNear(e.points, anchorT, e.tolMs);
           return {
             label: e.label,
-            value: formatSeriesValue(p ? p.v : null, e.mode, formatFor(e)),
+            value: formatExactValue(p ? p.v : null, e.mode, formatFor(e), e.unit),
             color: e.color,
           };
         });
+  // The footer names the provider behind the rows and the observation the readout sits on.
+  const tipSources = Array.from(new Set(visible.map((e) => e.source).filter((x): x is string => !!x)));
+  const sourceText = tipSources.length > 0 ? tipSources.join(" · ") : (source ?? null);
+  const tipFooter =
+    anchorT == null ? undefined : `Source: ${sourceText ?? "not stated"} · observation ${tooltipTitle}`;
   const tipFor = (pane: Pane): Tip | null =>
     hover && hover.pane === pane && anchorT != null
-      ? { x: hover.x, y: hover.y, title: tooltipTitle, rows: tipRows }
+      ? { x: hover.x, y: hover.y, title: tooltipTitle, rows: tipRows, footer: tipFooter }
       : null;
 
   const handlers: PointerHandlers = {
@@ -846,6 +912,10 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
     },
     key: (key) => {
       const L = latest.current;
+      if ((key === "t" || key === "T") && allowTypeSwitch) {
+        setTypeChoice(nextChartType(typeChoice));
+        return true;
+      }
       if (key === "0" || key === "Home") {
         setRange(null);
         setPreset("ALL");
@@ -888,7 +958,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
     color: e.color,
     hidden: isHidden(e),
     dashed: e.dashed,
-    value: formatSeriesValue(lastFinite(e.points), e.mode, formatFor(e)),
+    value: withUnit(formatSeriesValue(lastFinite(e.points), e.mode, formatFor(e)), e.mode, formatFor(e), e.unit),
   }));
 
   const exportCsv = () => {
@@ -1024,6 +1094,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
           handlers={handlers}
           grow
           exportCanvas={exportCanvas}
+          typeKey={allowTypeSwitch}
         />
         {lowerSpec && (
           <PlotPane
@@ -1038,6 +1109,9 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
             <VizEmpty>{emptyMsg}</VizEmpty>
           </div>
         )}
+        <div className="ts-live" aria-live="polite">
+          {allowTypeSwitch ? typeAnnouncement : ""}
+        </div>
       </div>
     </VizFrame>
   );

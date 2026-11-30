@@ -170,7 +170,7 @@ describe("SurfaceView partly filled grids", () => {
     expect(screen.getByText("21.0%")).toBeInTheDocument();
   });
 
-  it("treats a single-row grid as a curve: lines and table only, no 3D or heat stripes", () => {
+  it("treats a single-row grid as a curve: 3D and heat stay listed but disabled, lines opens", () => {
     render(
       <SurfaceView
         data={{ ...GRID, y: [30], z: [[0.21, 0.2, null]], yTickLabels: ["1M"] }}
@@ -178,8 +178,10 @@ describe("SurfaceView partly filled grids", () => {
       />,
     );
     const views = screen.getByRole("radiogroup", { name: "Surface view" });
-    expect(within(views).queryByRole("radio", { name: "Heat" })).toBeNull();
-    expect(within(views).queryByRole("radio", { name: "3D" })).toBeNull();
+    const heat = within(views).getByRole("radio", { name: "Heat" });
+    expect(heat).toBeDisabled();
+    expect(heat).toHaveAttribute("title", expect.stringMatching(/single curve/));
+    expect(within(views).getByRole("radio", { name: "3D" })).toBeDisabled();
     expect(within(views).getByRole("radio", { name: "Lines" })).toHaveAttribute("aria-checked", "true");
     expect(screen.queryByRole("status")).toBeNull();
   });
@@ -201,3 +203,57 @@ describe("SurfaceView hover after a data change", () => {
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
 });
+
+describe("SurfaceView capability fallback", () => {
+  it("keeps an unsupported view in the switch, disabled, with the reason as its title", () => {
+    render(
+      <SurfaceView
+        data={GRID}
+        views={["3d", "lines", "table"]}
+        unsupported={{ "3d": "Needs the full 3D grid." }}
+        defaultView="3d"
+      />,
+    );
+    const views = within(switchOf());
+    expect(views.getAllByRole("radio").map((r) => r.textContent)).toEqual(["3D", "Lines", "Table"]);
+    expect(views.getByRole("radio", { name: "3D" })).toBeDisabled();
+    expect(views.getByRole("radio", { name: "3D" })).toHaveAttribute("title", "Needs the full 3D grid.");
+    /* The default is disabled, so the first enabled view opens instead. */
+    expect(views.getByRole("radio", { name: "Lines" })).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("states that no view can draw when every offered view is unsupported", () => {
+    render(
+      <SurfaceView data={GRID} views={["heat", "3d"]} unsupported={{ heat: "No heat here.", "3d": "No 3D here." }} />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("No heat here.");
+    expect(screen.getByRole("status")).toHaveTextContent("No 3D here.");
+  });
+});
+
+describe("SurfaceView shared selection", () => {
+  it("picks a table cell, shows it in the note, and clears it when picked again", () => {
+    render(<SurfaceView data={GRID} defaultView="table" exportName="vol" source="Test" />);
+    const cell = screen.getByRole("cell", { name: /^21\.0%/ });
+    fireEvent.click(cell);
+    expect(cell).toHaveAttribute("aria-current", "true");
+    expect(screen.getByText(/Selected: Expiry 1M, Strike/)).toBeInTheDocument();
+    fireEvent.click(cell);
+    expect(cell).not.toHaveAttribute("aria-current");
+    expect(screen.queryByText(/Selected:/)).toBeNull();
+  });
+
+  it("keeps the picked cell when the view changes", () => {
+    render(<SurfaceView data={GRID} views={["table", "lines"]} defaultView="table" />);
+    fireEvent.click(screen.getByRole("cell", { name: /^21\.0%/ }));
+    fireEvent.click(within(switchOf()).getByRole("radio", { name: "Lines" }));
+    expect(screen.getByText(/Selected: Expiry 1M, Strike/)).toBeInTheDocument();
+  });
+
+  it("the table cell selection and the readout use the same grid value", () => {
+    render(<SurfaceView data={GRID} views={["table"]} defaultView="table" />);
+    fireEvent.click(screen.getByRole("cell", { name: "no value" }));
+    expect(screen.getByText(/Selected: Expiry 1M, Strike 110 = —/)).toBeInTheDocument();
+  });
+});
+

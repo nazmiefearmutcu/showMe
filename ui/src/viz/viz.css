@@ -258,3 +258,18 @@
   height: 6px;
   border-radius: 3px;
 }
+
+/* Selected cell readout shown in the frame note (surface views). */
+.viz-selection {
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Tooltip footer: the source and observation line under the rows. */
+.viz-tooltip__foot {
+  margin-top: 4px;
+  padding-top: 3px;
+  border-top: 1px solid var(--border-subtle);
+  color: var(--text-mute);
+  font-size: 10px;
+}

@@ -488,6 +488,8 @@ export function DEXP({ code }: FunctionPaneProps) {
       label: unit ? `${s.label} (${unit})` : s.label,
       points: toTsPoints(loadOf(s.key).payload?.series?.observations),
       axis: axisOf[s.key] ?? "left",
+      unit: unit || undefined,
+      source: loadOf(s.key).payload?.source ?? loadOf(s.key).payload?.series?.source ?? undefined,
     };
   });
   // Same index-100 rule as ECST: two or more series on the right axis rebase to 100.

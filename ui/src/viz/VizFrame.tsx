@@ -188,6 +188,7 @@ export function VizTooltip({
   hostHeight,
   title,
   rows,
+  footer,
 }: {
   x: number;
   y: number;
@@ -195,6 +196,8 @@ export function VizTooltip({
   hostHeight: number;
   title?: string;
   rows: TooltipRow[];
+  /** Optional last line (e.g. "Source: FRED · observation 2026-11-01"). */
+  footer?: string;
 }) {
   const flipX = x > hostWidth * 0.6;
   const flipY = y > hostHeight * 0.6;
@@ -214,6 +217,7 @@ export function VizTooltip({
           <span className="viz-tooltip__value">{r.value}</span>
         </div>
       ))}
+      {footer && <div className="viz-tooltip__foot">{footer}</div>}
     </div>
   );
 }

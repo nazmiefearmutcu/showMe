@@ -5,7 +5,7 @@
  * line, is skipped by every extent, and reads "—" in a tooltip) and is never
  * coerced to zero. Everything here is DOM-free so it can be tested exactly.
  */
-import { formatCompact, isFiniteNumber } from "./format";
+import { formatCompact, isFiniteNumber, unitFor, type UnitScale } from "./format";
 import { niceDomain, type Domain } from "./ticks";
 
 export interface TsPoint {
@@ -30,6 +30,10 @@ export interface TsSeries {
    * time stamps both share (a fan band). The pair's own lines are still drawn.
    */
   fillTo?: string;
+  /** The series' own unit as the provider states it ("USD", "%", "Millions of USD"). Shown on the axis and tooltip. */
+  unit?: string;
+  /** Provider name for the tooltip's source line ("FRED", "DBnomics"). */
+  source?: string;
 }
 
 /** Shaded span behind the data (recessions, stress periods). */
@@ -302,4 +306,67 @@ export function formatSeriesValue(v: number | null, mode: TsNormalize, fmt?: TsV
     return `${scaled.toLocaleString("en-US", digits)}${suffix}`;
   }
   return `${formatCompact(scaled)}${suffix}`;
+}
+
+/** The chart types the T key and the type switch cycle through, in order. */
+export const CHART_TYPE_CYCLE = ["line", "area", "bar", "scatter"] as const;
+export type CycleKind = (typeof CHART_TYPE_CYCLE)[number];
+
+/** Next chart type after `current` in the cycle (a step or unknown kind starts at line). */
+export function nextChartType(current: string): CycleKind {
+  const i = CHART_TYPE_CYCLE.indexOf(current as CycleKind);
+  return CHART_TYPE_CYCLE[(i < 0 ? 0 : i + 1) % CHART_TYPE_CYCLE.length];
+}
+
+/** Human label of a chart type for the live announcement and the switch. */
+export function chartTypeLabel(kind: string): string {
+  return kind === "area" ? "Area" : kind === "bar" ? "Bar" : kind === "scatter" ? "Scatter" : "Line";
+}
+
+/**
+ * Scale for a value axis, chosen from the largest magnitude on it: thousands,
+ * millions, billions or trillions (K / M / B / T), or a power of ten for values
+ * too small for those words (below one thousandth, shown as "×1e-6"). The name
+ * is what the axis title says; "" means the values are printed as they are.
+ */
+export function axisScale(maxAbs: number): { unit: UnitScale; name: string } {
+  if (!Number.isFinite(maxAbs) || maxAbs === 0) return { unit: { divisor: 1, suffix: "" }, name: "" };
+  const abs = Math.abs(maxAbs);
+  if (abs < 1e-3) {
+    const e = Math.floor(Math.log10(abs));
+    const e3 = Math.floor(e / 3) * 3;
+    return { unit: { divisor: Math.pow(10, e3), suffix: "" }, name: `× 1e${e3}` };
+  }
+  const unit = unitFor(abs);
+  const names: Record<string, string> = { K: "thousands", M: "millions", B: "billions", T: "trillions" };
+  return { unit, name: names[unit.suffix] ?? "" };
+}
+
+/**
+ * Axis title for one side: the scale name and the series' unit, e.g. "billions · USD".
+ * Empty when neither applies, so the axis is drawn as before.
+ */
+export function axisTitle(scaleName: string, units: readonly string[]): string {
+  const unique = Array.from(new Set(units.map((u) => u.trim()).filter(Boolean)));
+  const unitText = unique.join(", ");
+  if (scaleName && unitText) return `${scaleName} · ${unitText}`;
+  return scaleName || unitText;
+}
+
+/** Appends a series' own unit to a value when the value is a plain level (no %, no index, no suffix). */
+export function withUnit(text: string, mode: TsNormalize, fmt: TsValueFormat | undefined, unit?: string): string {
+  if (!unit || text === "—" || mode !== "none" || fmt?.suffix) return text;
+  return `${text} ${unit}`;
+}
+
+/**
+ * Tooltip value at full precision (exact-value readout): a plain level keeps its
+ * digits (up to six decimals, grouped), with the series unit after it. Explicit
+ * formats (suffix, fixed decimals) and normalised modes use the normal formatter.
+ */
+export function formatExactValue(v: number | null, mode: TsNormalize, fmt?: TsValueFormat, unit?: string): string {
+  if (!isPlottable(v)) return "—";
+  if (mode !== "none" || fmt?.suffix || fmt?.decimals != null) return formatSeriesValue(v, mode, fmt);
+  const text = (v * (fmt?.multiplier ?? 1)).toLocaleString("en-US", { maximumFractionDigits: 6 });
+  return unit ? `${text} ${unit}` : text;
 }

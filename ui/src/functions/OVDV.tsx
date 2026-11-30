@@ -105,6 +105,11 @@ const PAIR_IDS = PAIRS.map((p) => p.id);
 
 // Canonical delta order across the smile (puts -> ATM -> calls).
 const DELTA_ORDER = ["10P", "25P", "ATM", "25C", "10C"];
+/** A one-tenor or one-delta grid is a curve: 3D and heat stay listed but disabled, with the reason. */
+const CURVE_GRID_REASONS: Partial<Record<"3d" | "heat", string>> = {
+  "3d": "Needs at least 2 tenors and 2 deltas; this grid is a single curve.",
+  heat: "Heat needs at least 2 tenors and 2 deltas; this grid is a single curve.",
+};
 const REFRESH_MS = 60_000;
 
 export function OVDVPane({ code }: FunctionPaneProps) {
@@ -508,7 +513,7 @@ export function OVDVPane({ code }: FunctionPaneProps) {
                 <PersistentSurfaceView
                   storageKey="showme.ovdv.surface-view"
                   data={surfaceData}
-                  views={tenors.length > 1 && deltas.length > 1 ? undefined : ["heat", "table"]}
+                  unsupported={tenors.length > 1 && deltas.length > 1 ? undefined : CURVE_GRID_REASONS}
                   title="Tenor × delta vol"
                   subtitle={`${tenors.length} tenors · ${deltas.length} deltas · ${payload.pair ?? pair}`}
                   height={260}
