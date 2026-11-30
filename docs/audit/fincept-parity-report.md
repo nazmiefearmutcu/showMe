@@ -63,11 +63,10 @@ forced login anywhere.
 
 ## Verification
 
-* Full backend suite on a clean snapshot of `parity/lead`: 13,743 passed (wave-7 head; one
-  websocket order-stream test failed once under parallel load and passes alone), 0 real failures (one pre-existing
+* Full backend suite on a clean snapshot of the final `parity/lead` head: 13,776 passed, 0 failed (one pre-existing
   failure on the base, `tests/test_websocket_auth.py::test_map_stream_accepts_token_subprotocol_and_cleans_up`,
   is deselected and reported; it is flaky under load and also fails on `parity/base`).
-* Full UI suite: 1,125 files, 10,597 tests passed, 0 failed. `tsc --noEmit` clean, ESLint zero
+* Full UI suite on the same head: 1,128 files, 10,641 tests passed, 0 failed. `tsc --noEmit` clean, ESLint zero
   warnings, ruff clean.
 * Tauri shell: `cargo check` clean after the native CSV dialog and notebook changes.
 * Audit gates: truth gate (T1–T9), offline honesty (T10), data-mode vocabulary and declaration, DAPI
