@@ -7,6 +7,9 @@
  *     PUT); a partial basket is never produced, and a refusal names each
  *     failing leg by its position;
  *   - sell legs go first, so the short side is placed before the long hedge;
+ *   - the backend (PAPR basket, option_listing.py) then checks each contract
+ *     against the listed option chain before any preview or send, and refuses
+ *     the whole basket naming any leg that is not listed or cannot be verified;
  *   - symbols use the OCC layout (root padded to six, YYMMDD, C or P, strike
  *     times 1000 in eight digits).
  *
