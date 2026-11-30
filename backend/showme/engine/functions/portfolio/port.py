@@ -355,6 +355,8 @@ async def _supplied_rows_result(deps: FunctionDeps, rows: list[dict[str, Any]], 
             "asset_class": asset_class,
             "sector": _optional_text(row.get("sector")),
             "currency": currency,
+            # market_value and unrealized_pnl are converted into the base ccy (fx_rate).
+            "value_ccy": ccy,
             "quantity": qty,
             "avg_cost": avg,
             "last": last,
@@ -643,6 +645,9 @@ class PORTFunction(BaseFunction):
                 "symbol": sym,
                 "asset_class": pos.instrument.asset_class.value,
                 "currency": pos.currency,
+                # market_value and unrealized_pnl are converted into the book's base ccy (fx_rate),
+                # so the value unit is the base, not the row's own currency.
+                "value_ccy": ccy,
                 "account": pos.account,
                 "sector": _sector_of(pos),
                 "quantity": qty,

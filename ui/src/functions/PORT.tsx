@@ -28,13 +28,11 @@ import { sidecarFetch } from "@/lib/sidecar";
 import { confirmAction } from "@/lib/confirm";
 import {
   formatCompactNumber,
-  formatCurrency,
+  formatDeclaredAmount,
   formatMissing,
   formatNumber,
   formatPercent,
   formatPrice,
-  isoCurrency,
-  formatRowCurrency,
 } from "@/lib/format";
 import { formatTime } from "@/lib/timezone";
 import { usePortfolioStore, type PortfolioGroup } from "@/lib/portfolio-store";
@@ -84,6 +82,13 @@ interface Position {
   unrealized_pnl?: number | null;
   weight?: number;
   currency?: string;
+  /**
+   * The unit of market_value and unrealized_pnl when it is not the row's own currency: the local
+   * book's rows keep their native currency but are valued in the book's base currency (fx_rate).
+   */
+  value_ccy?: string | null;
+  /** Units of value_ccy per one unit of currency (the backend FX rate); null when unknown. */
+  fx_rate?: number | null;
   /** Previous-close based day change in percent; absent when no previous close. */
   day_change_pct?: number | null;
   /** Sector from the instrument profile; absent or null means unclassified. */
@@ -115,6 +120,8 @@ function positionCurrentPrice(p: PriceFields): number | undefined {
 interface CloseRecord {
   symbol: string;
   asset_class?: string;
+  /** ISO code (or stablecoin code) of the closed position; absent on older records. */
+  currency?: string | null;
   quantity?: number;
   avg_cost?: number;
   exit_price?: number;
@@ -156,6 +163,8 @@ interface PortData {
     /** Positions with no valued market value (no quote, no rate). */
     n_unpriced?: number;
   };
+  /** Currency every local-book total is expressed in (the function's base ccy; USD when absent). */
+  ccy?: string;
   by_asset_class?: Record<string, number>;
   by_currency?: Record<string, number>;
   /** Risk KPIs over the past year of closes, current weights (back-cast). */
@@ -165,13 +174,69 @@ interface PortData {
   [key: string]: unknown;
 }
 
-// Compact, sign-correct USD formatter. Sign comes BEFORE the symbol so
-// negatives render as "-$1.50B" not "$-1.50B". See ui/src/lib/format.ts.
-const fmt$ = (n?: number) => formatCurrency(n, { compact: true });
+/**
+ * A total in the currency it is expressed in. `ccy` null means the totals mix currencies or
+ * have no verified unit: the amount is then a plain number, never converted or labelled as USD.
+ */
+const fmtTotalMoney = (n: number | null | undefined, ccy: string | null) =>
+  formatDeclaredAmount(n, ccy, { compact: true });
 
-/** A position's amount in the row's own ISO code (never converted). A row with no code is USD. */
+/**
+ * A position's amount in the row's own currency (never converted). A row with no declared code
+ * is an unverified unit: it is shown as a plain number, never assumed to be dollars.
+ */
 const fmtPositionMoney = (n: number | undefined, ccy: string | null | undefined) =>
-  formatRowCurrency(n, ccy, { compact: true });
+  formatDeclaredAmount(n, ccy, { compact: true });
+
+/**
+ * The currency a row's market_value and unrealized_pnl are expressed in: the backend's value_ccy
+ * when it sends one (a local-book row is valued in the base currency), else the row's own
+ * currency. Null when neither is declared, so the amount shows as a plain number.
+ */
+function valueCurrencyOf(p: { currency?: string | null; value_ccy?: string | null }): string | null {
+  const value = (p.value_ccy ?? "").trim();
+  if (value !== "") return value;
+  const own = (p.currency ?? "").trim();
+  return own === "" ? null : own;
+}
+
+/**
+ * Units of the value currency per one unit of the row's own currency: 1 when they are the same
+ * code, the backend's fx_rate when they differ, and null when the rate is unknown.
+ */
+function valueFxOf(p: { currency?: string | null; value_ccy?: string | null; fx_rate?: number | null }): number | null {
+  const value = valueCurrencyOf(p);
+  const own = (p.currency ?? "").trim();
+  if (value == null || own === "" || value.toUpperCase() === own.toUpperCase()) return 1;
+  return typeof p.fx_rate === "number" && Number.isFinite(p.fx_rate) && p.fx_rate > 0 ? p.fx_rate : null;
+}
+
+/** The local book's base currency (the function's ccy; USD when the payload omits it). */
+function localBookCurrency(ccy: string | undefined): string {
+  const clean = (ccy ?? "").trim();
+  return clean === "" ? "USD" : clean;
+}
+
+/**
+ * The ChangeText affixes that name a currency: "$" for USD, the code after the number for any
+ * other currency, and no symbol when the currency is unverified (null).
+ */
+function currencyAffixes(ccy: string | null | undefined): { prefix: string; suffix: string } {
+  const code = (ccy ?? "").trim();
+  if (code === "") return { prefix: "", suffix: "" };
+  return code.toUpperCase() === "USD" ? { prefix: "$", suffix: "" } : { prefix: "", suffix: ` ${code}` };
+}
+
+/**
+ * The one declared currency every row is in, or null when the rows mix currencies or any row has
+ * no declared code (an unverified unit is never assumed to be USD).
+ */
+function singleCurrencyOf(rows: Position[]): string | null {
+  const codes = new Set(rows.map((r) => (r.currency ?? "").trim()));
+  if (codes.size !== 1) return null;
+  const [only] = [...codes];
+  return only === "" ? null : only;
+}
 
 function PortfolioExchangeDeck({ hasAnyCredential }: { hasAnyCredential: boolean }) {
   const groups = usePortfolioStore((s) => s.groups);
@@ -236,11 +301,17 @@ function PortfolioCommandBar() {
   // Broker equity is summed in each account's own currency. One currency is shown
   // in that currency (never converted as if it were USD); mixed currencies are not
   // added together, so the total shows as a plain number with a "mixed" note.
-  const equityCurrencies = Array.from(new Set(groups.map((g) => g.account?.currency ?? "USD")));
+  // An account with no declared currency is an unverified unit (null), never assumed to be USD.
+  const equityCurrencies = Array.from(
+    new Set(groups.map((g) => (g.account?.currency ?? "").trim() || null)),
+  );
+  // No connection means no equity to show: a gap, not a zero.
   const brokerEquityText =
-    equityCurrencies.length <= 1
-      ? formatCurrency(accountEquity, { compact: true, currency: equityCurrencies[0] ?? "USD" })
-      : `${formatCompactNumber(accountEquity)} mixed`;
+    groups.length === 0
+      ? formatMissing
+      : equityCurrencies.length <= 1
+        ? formatDeclaredAmount(accountEquity, equityCurrencies[0] ?? null, { compact: true })
+        : `${formatCompactNumber(accountEquity)} mixed`;
   const positions = groups.reduce((sum, g) => sum + g.positions.length, 0);
   const orders = groups.reduce((sum, g) => sum + g.orders.length, 0);
   const currencies = Object.keys(totals.equity_by_currency ?? {});
@@ -249,7 +320,11 @@ function PortfolioCommandBar() {
     <div className="port-command-bar">
       <div className="port-command-bar__hero">
         <span className="port-label">Net liquidation</span>
-        <strong>{formatCurrency(totals.stable_usd_equivalent ?? 0, { compact: true })}</strong>
+        <strong>
+          {totals.stable_usd_equivalent == null
+            ? formatMissing
+            : formatDeclaredAmount(totals.stable_usd_equivalent, "USD", { compact: true })}
+        </strong>
         <span className="port-subtle">
           {currencies.length ? currencies.join(" / ") : "USD stable eq."}
         </span>
@@ -495,14 +570,19 @@ function CredentialGroup({ g }: { g: PortfolioGroup }) {
                 <td align="right" className="terminal-grid-numeric">
                   {current != null ? formatPrice(current) : formatMissing}
                 </td>
-                <td align="right" className="terminal-grid-numeric">{formatCurrency(notional, { compact: true, currency: isoCurrency(g.account?.currency) })}</td>
+                <td align="right" className="terminal-grid-numeric">{formatDeclaredAmount(notional, g.account?.currency, { compact: true })}</td>
                 <td
                   align="right"
                   className="terminal-grid-numeric"
                   data-testid={`port-broker-pnl-${p.symbol}`}
                 >
                   {typeof p.unrealized_pnl === "number" && Number.isFinite(p.unrealized_pnl) ? (
-                    <DeltaChip value={p.unrealized_pnl} format="currency" fractionDigits={2} />
+                    <DeltaChip
+                      value={p.unrealized_pnl}
+                      format="currency"
+                      fractionDigits={2}
+                      currency={g.account?.currency ?? null}
+                    />
                   ) : (
                     formatMissing
                   )}
@@ -616,11 +696,15 @@ export function overlayLivePositions(
   const overlaid = positions.map((p) => {
     const tick = live[p.symbol];
     if (!tick) return p;
+    // The live price is in the row's own currency; the row's value is in value_ccy. Convert it
+    // with the row's FX rate, and keep the snapshot when no rate is known (never mix units).
+    const fx = valueFxOf(p);
+    if (fx == null) return p;
     const last = tick.price;
     const qty = Number(p.quantity) || 0;
     const cost = positionEntryPrice(p) ?? 0;
-    const market_value = qty * last;
-    const unrealized_pnl = market_value - qty * cost;
+    const market_value = qty * last * fx;
+    const unrealized_pnl = market_value - qty * cost * fx;
     return {
       ...p,
       last,
@@ -848,6 +932,12 @@ export function PORTPane({ code }: FunctionPaneProps) {
   const viewClassBreakdown = brokerSurfaced
     ? aggregateByClass(brokerPositions)
     : classBreakdown;
+  // Every total in the view is in one currency: the local book's base ccy, or the single
+  // currency all surfaced broker rows share. Rows in several currencies are not added up
+  // (null), so their totals show as plain numbers rather than a converted or assumed figure.
+  const viewTotalsCurrency = brokerSurfaced
+    ? singleCurrencyOf(brokerPositions)
+    : localBookCurrency(data?.data?.ccy);
 
   async function previewClose(position: Position) {
     setBusySymbol(position.symbol);
@@ -959,6 +1049,7 @@ export function PORTPane({ code }: FunctionPaneProps) {
           positions={viewPositions}
           totals={viewTotals}
           byClass={viewClassBreakdown}
+          totalsCurrency={viewTotalsCurrency}
           closePreview={closePreview}
           closeError={closeError}
           busySymbol={busySymbol}
@@ -1042,6 +1133,7 @@ function PORTView({
   positions,
   totals,
   byClass,
+  totalsCurrency,
   closePreview,
   closeError,
   busySymbol,
@@ -1057,6 +1149,8 @@ function PORTView({
   positions: Position[];
   totals?: PortData["totals"];
   byClass?: Record<string, number>;
+  /** Currency of every total in this view; null when the totals mix currencies. */
+  totalsCurrency: string | null;
   risk?: PortRisk | null;
   income?: PortIncome | null;
   closePreview: CloseResponse | null;
@@ -1187,7 +1281,7 @@ function PORTView({
           <strong
             className={`terminal-grid-numeric${tickFlashClass(equityFlash) ? ` ${tickFlashClass(equityFlash)}` : ""}`}
           >
-            {fmt$(headlineValue)}
+            {fmtTotalMoney(headlineValue, totalsCurrency)}
           </strong>
           <span
             className={`port-terminal-summary__pnl port-terminal-summary__pnl--${pnlTone}${tickFlashClass(pnlFlash) ? ` ${tickFlashClass(pnlFlash)}` : ""}`}
@@ -1198,15 +1292,15 @@ function PORTView({
                   ? totals.unrealized_pnl
                   : null
               }
-              prefix="$"
+              {...currencyAffixes(totalsCurrency)}
               digits={0}
             />
             {pnlPct != null ? <em>{formatPercent(pnlPct, { signed: true })}</em> : null}
           </span>
         </div>
         <div className="port-terminal-summary__tiles">
-          <PortfolioMetric label="Cost basis" value={fmt$(totals?.cost_basis)} />
-          <PortfolioMetric label="Cash" value={fmt$(totals?.cash)} />
+          <PortfolioMetric label="Cost basis" value={fmtTotalMoney(totals?.cost_basis, totalsCurrency)} />
+          <PortfolioMetric label="Cash" value={fmtTotalMoney(totals?.cash, totalsCurrency)} />
           <PortfolioMetric label="Positions" value={formatNumber(positions.length)} />
           <PortfolioMetric
             label="Largest"
@@ -1311,7 +1405,13 @@ function PORTView({
             </header>
             <div className="port-allocation-stack">
               {Object.entries(cardClasses).map(([cls, mv]) => (
-                <AssetClassCard key={cls} cls={cls} mv={mv} totalMV={totalMV} />
+                <AssetClassCard
+                  key={cls}
+                  cls={cls}
+                  mv={mv}
+                  totalMV={totalMV}
+                  currency={totalsCurrency}
+                />
               ))}
             </div>
           </section>
@@ -1358,10 +1458,12 @@ function AssetClassCard({
   cls,
   mv,
   totalMV,
+  currency,
 }: {
   cls: string;
   mv: number;
   totalMV: number;
+  currency: string | null;
 }) {
   const share = totalMV > 0 ? Math.max(0, Math.min(1, mv / totalMV)) : 0;
   const pct = share * 100;
@@ -1378,7 +1480,7 @@ function AssetClassCard({
           key={`${cls}-mv-${mv}`}
           className={`${liveCellClass("neutral")} terminal-grid-numeric`}
         >
-          {fmt$(mv)}
+          {fmtTotalMoney(mv, currency)}
         </span>
       </div>
       {totalMV > 0 && (
@@ -1493,7 +1595,7 @@ function positionColumns({
           key={liveMotionKey(p, "market_value")}
           className={`${liveCellClass("neutral")} terminal-grid-numeric`}
         >
-          {fmtPositionMoney(p.market_value, p.currency)}
+          {fmtPositionMoney(p.market_value, valueCurrencyOf(p))}
         </span>
       ),
     },
@@ -1509,7 +1611,7 @@ function positionColumns({
           return <span className="u-text-mute terminal-grid-numeric">—</span>;
         return (
           <span key={liveMotionKey(p, "unrealized_pnl")} className="terminal-grid-numeric">
-            <DeltaChip value={v} format="currency" fractionDigits={0} />
+            <DeltaChip value={v} format="currency" fractionDigits={0} currency={valueCurrencyOf(p)} />
           </span>
         );
       },
@@ -1594,7 +1696,7 @@ function WeightFill({ pct }: { pct: number | null }) {
   );
 }
 
-function ClosePreviewPanel({
+export function ClosePreviewPanel({
   preview,
   error,
 }: {
@@ -1633,11 +1735,15 @@ function ClosePreviewPanel({
           numeric
           value={
             r.exit_price != null && Number.isFinite(r.exit_price)
-              ? `$${formatPrice(r.exit_price)}`
+              ? `${currencyAffixes(r.currency).prefix}${formatPrice(r.exit_price)}${currencyAffixes(r.currency).suffix}`
               : formatMissing
           }
         />
-        <Kpi label="Notional" numeric value={fmt$(r.market_value)} />
+        <Kpi
+          label="Notional"
+          numeric
+          value={formatDeclaredAmount(r.market_value, r.currency, { compact: true })}
+        />
         <Kpi
           label="Realized P&L"
           numeric
@@ -1648,7 +1754,7 @@ function ClosePreviewPanel({
                   ? r.realized_pnl
                   : null
               }
-              prefix="$"
+              {...currencyAffixes(r.currency)}
               digits={0}
             />
           }

@@ -14,6 +14,10 @@ from showme.engine.functions.equity._common import date_label, finite, frame_row
 from showme.engine.functions.equity.form4_xml import parse_form4_xml, plan_sales_summary
 
 
+# The unit every Form 4 amount is reported in (SEC filings of US issuers are in USD).
+FORM4_CURRENCY = "USD"
+
+
 @FunctionRegistry.register
 class FORM4Function(BaseFunction):
     code = "FORM4"
@@ -23,6 +27,13 @@ class FORM4Function(BaseFunction):
     description = "Recent SEC Form 4 (insider) filings for the given ticker."
 
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
+        result = await self._execute(instrument, **params)
+        # The payload declares the unit of every amount, so the pane labels from the declaration.
+        if isinstance(result.data, dict):
+            result.data.setdefault("currency", FORM4_CURRENCY)
+        return result
+
+    async def _execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
         sym = (instrument.symbol if instrument else
                params.get("symbol") or "").upper()
         if not sym:

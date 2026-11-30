@@ -39,12 +39,12 @@ import {
 } from "@/lib/performance-store";
 import { useBotEcosystemPolling } from "@/lib/useBotEcosystemPolling";
 import {
-  formatCurrency,
+  formatDeclaredAmount,
   formatNumber,
   formatPercent,
   formatPrice,
-  formatSignedCurrency,
   formatMissing,
+  quoteCurrencyOf,
 } from "@/lib/format";
 import { formatTime } from "@/lib/timezone";
 import { isKaosRecord } from "@/lib/kaos-venues";
@@ -112,7 +112,12 @@ const TRADE_CSV_COLUMNS: GridCsvColumn<TradeRow>[] = [
   { key: "pnl_pct", header: "PnL %", value: (t) => t.pnl_pct },
 ];
 
-const TRADE_COLUMNS: DataGridColumn<TradeRow>[] = [
+/**
+ * Trade columns for one bot. A trade's PnL is in the bot's quote currency (the "/QUOTE" of its
+ * symbol), so the column is built per quote; a bot with no quote shows an unlabelled number.
+ */
+function buildTradeColumns(quote: string | null): DataGridColumn<TradeRow>[] {
+  return [
   {
     key: "entry_time",
     header: "Entry",
@@ -158,7 +163,9 @@ const TRADE_COLUMNS: DataGridColumn<TradeRow>[] = [
     sortable: true,
     sortValue: (t) => t.pnl,
     render: (t) => (
-      <span className={_pnlClass(t.pnl)}>{formatSignedCurrency(t.pnl)}</span>
+      <span className={_pnlClass(t.pnl)}>
+        {formatDeclaredAmount(t.pnl, quote, { signed: true })}
+      </span>
     ),
   },
   {
@@ -173,7 +180,29 @@ const TRADE_COLUMNS: DataGridColumn<TradeRow>[] = [
       <span className={_pnlClass(t.pnl_pct)}>{formatPercent(t.pnl_pct, { signed: true })}</span>
     ),
   },
-];
+  ];
+}
+
+const tradeColumnSets = new Map<string, DataGridColumn<TradeRow>[]>();
+
+/** Stable column identity per quote, so the grid keeps its sort across renders. */
+function tradeColumnsFor(quote: string | null): DataGridColumn<TradeRow>[] {
+  const key = quote ?? "";
+  let cols = tradeColumnSets.get(key);
+  if (!cols) {
+    cols = buildTradeColumns(quote);
+    tradeColumnSets.set(key, cols);
+  }
+  return cols;
+}
+
+/** The one quote currency every bot shares, or null when the bots mix quotes or have none. */
+function sharedQuoteOf(symbols: string[]): string | null {
+  const quotes = new Set(symbols.map((s) => quoteCurrencyOf(s) ?? ""));
+  if (quotes.size !== 1) return null;
+  const only = [...quotes][0];
+  return only === "" ? null : only;
+}
 
 /**
  * F2 — render a metric that may arrive as the string "inf"/"-inf" (the backend
@@ -222,9 +251,9 @@ function BotPill({
     : "u-text-secondary";
   // F3 — the explicit-sign currency helper handles the "+" prefix + sentinel.
   // When signPrefix is forced "+" we still want the helper's sign for negatives.
-  const valueText = signPrefix === "+"
-    ? formatSignedCurrency(entry.total_pnl)
-    : formatCurrency(entry.total_pnl);
+  const valueText = formatDeclaredAmount(entry.total_pnl, quoteCurrencyOf(entry.symbol), {
+    signed: signPrefix === "+",
+  });
   // F4 — accessible name so each KPI pill reads as "label: symbol value".
   const accessibleName = `${label}: ${entry.symbol} ${valueText}`;
   return (
@@ -257,7 +286,14 @@ function PerfSummaryLive({ summary }: { summary: string }) {
  * size N shown prominently. When N is small the ratios are de-emphasised and a
  * caveat title spells out that few-trade ratios are unreliable.
  */
-function RiskMetrics({ metrics }: { metrics: PerformanceMetrics }) {
+function RiskMetrics({
+  metrics,
+  quote,
+}: {
+  metrics: PerformanceMetrics;
+  /** Quote currency of the bot's PnL (null when its symbol names none). */
+  quote: string | null;
+}) {
   const n = metrics.trade_count;
   const lowN = n < MIN_RELIABLE_N;
   const caveat = lowN
@@ -310,7 +346,9 @@ function RiskMetrics({ metrics }: { metrics: PerformanceMetrics }) {
               {formatRatio(metrics.profit_factor)}
             </td>
             <td data-testid="perf-expectancy">
-              {metrics.expectancy != null ? formatSignedCurrency(metrics.expectancy) : formatMissing}
+              {metrics.expectancy != null
+                ? formatDeclaredAmount(metrics.expectancy, quote, { signed: true })
+                : formatMissing}
             </td>
             <td data-testid="perf-max-consec-losses">
               {metrics.max_consecutive_losses != null
@@ -395,6 +433,8 @@ function PERFBotsView() {
   );
 
   const totalPnL = leaderboard.reduce((acc, e) => acc + e.total_pnl, 0);
+  // The fleet total adds PnL across bots, so it is labelled only when every bot shares one quote.
+  const boardQuote = sharedQuoteOf(leaderboard.map((e) => e.symbol));
 
   // H-SUP-1 — four distinct semantics so an all-positive portfolio still
   // shows "Laggard" (the worst-ranked bot, even if positive) and an
@@ -416,12 +456,14 @@ function PERFBotsView() {
   // F4 — single announced summary; gated inside PerfSummaryLive so the poll
   // doesn't re-announce.
   const summary =
-    `${formatNumber(leaderboard.length)} bots, total PnL ${formatSignedCurrency(totalPnL)}` +
+    `${formatNumber(leaderboard.length)} bots, total PnL ${formatDeclaredAmount(totalPnL, boardQuote, { signed: true })}` +
     (selected ? `, selected: ${selected.symbol}` : "");
 
   // F1 — the simulated baseline disclosed near the curve; honest fallback to
   // the documented $10k when an older payload omits starting_equity.
   const startingEquity = selected?.starting_equity ?? 10_000;
+  // The selected bot's PnL and equity are in its symbol's quote currency (null when unnamed).
+  const selectedQuote = selected ? quoteCurrencyOf(selected.symbol) : null;
   const isFallbackEquity = selected?.equity_source === FALLBACK_EQUITY_SOURCE;
   const selectedMode = botModeLabel(
     leaderboard.find((e) => e.bot_id === selected?.bot_id)?.mode,
@@ -514,7 +556,9 @@ function PERFBotsView() {
       sortable: true,
       sortValue: (e) => e.total_pnl,
       render: (e) => (
-        <span className={_pnlClass(e.total_pnl)}>{formatSignedCurrency(e.total_pnl)}</span>
+        <span className={_pnlClass(e.total_pnl)}>
+          {formatDeclaredAmount(e.total_pnl, quoteCurrencyOf(e.symbol), { signed: true })}
+        </span>
       ),
     },
     {
@@ -534,7 +578,7 @@ function PERFBotsView() {
             data-testid={`perf-row-dd-${e.bot_id}`}
             className={ddLoss < 0 ? "u-text-negative" : undefined}
           >
-            {ddLoss < 0 ? formatSignedCurrency(ddLoss) : formatCurrency(0)}
+            {formatDeclaredAmount(ddLoss, quoteCurrencyOf(e.symbol), { signed: true })}
           </span>
         );
       },
@@ -547,7 +591,7 @@ function PERFBotsView() {
       <PerfSummaryLive summary={summary} />
       <div style={{ display: "flex", gap: 24, alignItems: "center", padding: "8px 16px",
                     borderBottom: "1px solid var(--border-card)" }}>
-        <KPI label="Total PnL" value={totalPnL} fmt={(v) => formatSignedCurrency(v)} />
+        <KPI label="Total PnL" value={totalPnL} fmt={(v) => formatDeclaredAmount(v, boardQuote, { signed: true })} />
         <KPI label="Bot count" value={leaderboard.length} fmt={(v) => formatNumber(v)} />
         <BotPill
           label="Leader"
@@ -697,18 +741,18 @@ function PERFBotsView() {
               <KPI label="Trades" value={selected.metrics.trade_count} fmt={(v) => formatNumber(v)} />
               <KPI label="Win %" value={selected.metrics.win_rate}
                    fmt={(v) => formatPercent(v, { fromFraction: true, digits: 0 })} />
-              <KPI label="Total PnL" value={selected.metrics.total_pnl} fmt={(v) => formatSignedCurrency(v)} />
-              <KPI label="Avg PnL" value={selected.metrics.avg_pnl} fmt={(v) => formatSignedCurrency(v)} />
+              <KPI label="Total PnL" value={selected.metrics.total_pnl} fmt={(v) => formatDeclaredAmount(v, selectedQuote, { signed: true })} />
+              <KPI label="Avg PnL" value={selected.metrics.avg_pnl} fmt={(v) => formatDeclaredAmount(v, selectedQuote, { signed: true })} />
               {/* F3 — Max DD as a negative loss, red. */}
               <KPI
                 label="Max DD"
                 value={selected.metrics.max_drawdown > 0 ? -selected.metrics.max_drawdown : 0}
-                fmt={(v) => (v < 0 ? formatSignedCurrency(v) : formatCurrency(0))}
+                fmt={(v) => formatDeclaredAmount(v, selectedQuote, { signed: true })}
               />
             </div>
 
             {/* F2 — surfaced risk metrics with sample-size honesty. */}
-            <RiskMetrics metrics={selected.metrics} />
+            <RiskMetrics metrics={selected.metrics} quote={selectedQuote} />
 
             <h4 style={{ margin: "8px 0 4px" }}>Equity curve</h4>
             {/* F1 — disclose the curve is SIMULATED + RELATIVE, not a real
@@ -718,7 +762,7 @@ function PERFBotsView() {
               className="u-text-secondary"
               style={{ fontSize: "var(--font-size-sm)", marginBottom: 4 }}
             >
-              Simulated ({formatCurrency(startingEquity)} start) — a relative
+              Simulated ({formatDeclaredAmount(startingEquity, selectedQuote)} start) — a relative
               curve accumulating net PnL; not the real account balance.
             </div>
             {/* F1 — fallback-equity warn marker, mirroring BOT/BOTS. */}
@@ -767,7 +811,7 @@ function PERFBotsView() {
               </div>
             )}
             <DataGrid
-              columns={TRADE_COLUMNS}
+              columns={tradeColumnsFor(selectedQuote)}
               rows={selected.trades.slice(-TRADES_WINDOW).reverse()}
               density="compact"
               ariaLabel="Recent trades"

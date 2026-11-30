@@ -14,7 +14,12 @@ import { useEffect, useMemo, useState } from "react";
 import { TimeSeriesChart, VizEmpty, type TsSeries } from "@/viz";
 import { sidecarFetch } from "@/lib/sidecar";
 import type { BotPerformanceDetail } from "@/lib/performance-store";
-import { formatCurrency, formatMissing, formatPercent } from "@/lib/format";
+import {
+  formatDeclaredAmount,
+  formatMissing,
+  formatPercent,
+  quoteCurrencyOf,
+} from "@/lib/format";
 import {
   compareSeriesLabel,
   detailToPoints,
@@ -105,7 +110,7 @@ export function BotEquityChart({ detail, mode, startingEquity }: BotEquityChartP
       <div data-testid="perf-equity-empty">
         <VizEmpty>
           Not enough trade data: at least 2 closed trades are needed for the equity curve
-          (simulated start {formatCurrency(startingEquity)}).
+          (simulated start {formatDeclaredAmount(startingEquity, quoteCurrencyOf(detail.symbol))}).
         </VizEmpty>
       </div>
     );
@@ -121,7 +126,10 @@ export function BotEquityChart({ detail, mode, startingEquity }: BotEquityChartP
         title="Equity (simulated)"
         height={240}
         refLines={[
-          { value: startingEquity, label: `start ${formatCurrency(startingEquity)}` },
+          {
+            value: startingEquity,
+            label: `start ${formatDeclaredAmount(startingEquity, quoteCurrencyOf(detail.symbol))}`,
+          },
         ]}
         lowerPane={{
           title: "Drawdown",
