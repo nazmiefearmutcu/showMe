@@ -346,13 +346,16 @@ class PortOptFunction(BaseFunction):
                         "risk_parity did not reach equal risk contribution "
                         f"(max RC deviation {rp.max_rc_error:.2e}); weights are not ERC."
                     )
+        markowitz_ran = mode in ("frontier", "all", "max_sharpe", "min_vol", "risk_parity")
         if markowitz_moments is not None:
             for section in ("efficient_frontier", "max_sharpe", "min_volatility", "risk_parity"):
                 if isinstance(out.get(section), dict):
                     out[section]["decay_half_life"] = decay_half_life
                     out[section]["covariance_estimator"] = "decay_weighted_sample"
-            if mode in ("frontier", "all"):
-                out["covariance_model"] = "decay_weighted_sample"
+        if markowitz_ran and markowitz_moments is not None:
+            # Every Markowitz mode states the decayed covariance its solver used, not only the frontier.
+            # Without decay the sample covariance is the default and stays unlabelled (None).
+            out["covariance_model"] = "decay_weighted_sample"
         method_cov_for_rc: Any = None
         if mode in _NEW_MODES_SET:
             cov_wanted = mode == "methods" or mode in _COV_METHOD_SECTIONS

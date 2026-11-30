@@ -89,21 +89,15 @@ def _ci(lo: float | None, hi: float | None) -> list[float | None] | None:
 
 
 def per_date_ic(scores: pd.DataFrame, fwd: pd.DataFrame, min_names: int = 5) -> pd.Series:
-    """Spearman rank IC for each date with at least ``min_names`` paired names and variation."""
-    out: dict[Any, float] = {}
-    for dt in scores.index.intersection(fwd.index):
-        s = scores.loc[dt]
-        r = fwd.loc[dt]
-        mask = s.notna() & r.notna()
-        if int(mask.sum()) < min_names:
-            continue
-        rs = s[mask].rank()
-        rr = r[mask].rank()
-        sd_s, sd_r = float(rs.std()), float(rr.std())
-        if not sd_s or not sd_r or not math.isfinite(sd_s) or not math.isfinite(sd_r):
-            continue
-        out[dt] = float(np.corrcoef(rs.to_numpy(), rr.to_numpy())[0, 1])
-    return pd.Series(out, dtype=float).sort_index()
+    """Spearman rank IC for each date with at least ``min_names`` paired names and variation.
+
+    Delegates to the shared cross-sectional IC in factor_lab, so the report and the IC
+    pane compute the same number from the same code.
+    """
+    from showme.engine.services import factor_lab
+
+    frame = factor_lab.cross_sectional_ic(scores, fwd, min_names=min_names)
+    return frame["rank_ic"].dropna().astype(float).sort_index()
 
 
 def _bucket_of(scores_row: pd.Series, q: int) -> pd.Series | None:

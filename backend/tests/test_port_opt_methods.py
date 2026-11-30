@@ -473,3 +473,34 @@ def test_decay_input_help_text_matches_the_behaviour_it_describes():
     spec = next(i for i in port_opt.inputs if i.name == "decay_half_life")
     assert "do not apply" not in spec.description
     assert "Markowitz" in spec.description
+
+
+def test_max_sharpe_alone_labels_the_decayed_covariance_it_used():
+    decayed = _port(mode="max_sharpe", decay_half_life=60, risk_free=0.0)
+    plain = _port(mode="max_sharpe", risk_free=0.0)
+    assert decayed.data["covariance_model"] == "decay_weighted_sample"
+    assert decayed.data["summary"]["covariance_model"] == "decay_weighted_sample"
+    # Without decay the sample covariance stays the unlabelled default, as before.
+    assert "covariance_model" not in plain.data
+
+
+def test_max_sharpe_risk_contributions_use_the_decayed_covariance():
+    from showme.engine.functions.portfolio.return_series import close_to_daily_returns
+
+    decayed = _port(mode="max_sharpe", decay_half_life=60, risk_free=0.0)
+    section = decayed.data["max_sharpe"]
+    names = list(section["weights"])
+    w = np.array([section["weights"][n] for n in names])
+    fake = _FakeYFinance(_NAMES)
+    rets = pd.concat(
+        {
+            n: close_to_daily_returns(pd.DataFrame({"close": fake._closes[n].to_numpy()}, index=fake._closes[n].index))
+            for n in names
+        },
+        axis=1,
+    )
+    _mu, cov_a, _p = om._scenario_inputs(rets, rets.cov().to_numpy() * 252.0, 60)
+    expected = om.risk_contributions(w, cov_a)
+    got = np.array([section["risk_contribution"][n] for n in names])
+    assert got == pytest.approx(expected, abs=1e-6)
+    assert got.sum() == pytest.approx(1.0, abs=1e-9)
