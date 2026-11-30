@@ -192,6 +192,15 @@ def _state_for_status(host: str, status: int) -> ProviderError | None:
             f"{host} has no such series or dataset (HTTP {status})",
             "Check the series id for this provider.",
         )
+    if status == 409 and host.endswith("statcan.gc.ca"):
+        # WDS user guide, Availability: tables are locked from midnight to 8:30 a.m. Eastern
+        # while the day's release loads, and methods can answer 409 in that window.
+        return ProviderError(
+            "provider_unavailable",
+            "Statistics Canada locks its tables from midnight to 8:30 a.m. Eastern while it loads "
+            "the day's release (HTTP 409)",
+            "Data return after 8:30 a.m. Eastern; the pane fetches again on its next update.",
+        )
     return ProviderError(
         "provider_unavailable",
         f"{host} answered HTTP {status}",
