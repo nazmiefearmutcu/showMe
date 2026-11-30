@@ -227,7 +227,8 @@ async def test_anthropic_tool_loop_records_calls_and_grounds_the_answer(tmp_path
     assert saved["messages"][1]["trace"]["tool_calls"][0]["code"] == "DES"
     assert done["session_id"] == store_session["id"]
     ledger = CostLedger.load(tmp_path / "ledger.json")
-    assert [e.purpose for e in ledger.entries] == ["ask_tools"]
+    # One ledger entry per model turn: the loop records each turn as it completes.
+    assert [e.purpose for e in ledger.entries] == ["ask_tools", "ask_tools"]
 
 
 @pytest.mark.asyncio

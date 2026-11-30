@@ -19,7 +19,11 @@ SQLite transaction, so two requests cannot both move the same task.
 Budget: a task asks for ``lite`` or ``deep``. A ``deep`` task falls back to
 ``lite`` once the task has spent ``TASK_LLM_CAP_USD`` or the daily LLM cap
 (``showme.llm.daily_cap_usd`` against the ``CostLedger``) is reached. Lite runs
-make no model call.
+make no model call. Inside a run, every model call (planner, tool turns,
+narration, router) reserves an estimate of its cost from the task ceiling before
+it is sent (``showme.run_budget.reserve_call``); a call that would pass the
+ceiling is not sent, and spend is written to the task as it is recorded, even
+after a cancel.
 
 Safety: tasks run the same ASK pipeline as an interactive question, so the
 destructive-function gate (``ask_policy``) and the planner step guard apply.
@@ -42,6 +46,8 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from ..run_budget import RunBudget, bound_budget
 
 LOG = logging.getLogger("showme.assistant.tasks")
 
@@ -291,6 +297,14 @@ class TaskStore:
             conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
         return True
 
+    def raise_cost(self, task_id: str, total_usd: float) -> None:
+        """Record spend that a finished or stopped run incurred. Never lowers the stored total."""
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE tasks SET cost_usd = MAX(cost_usd, ?) WHERE id = ?",
+                (float(total_usd), task_id),
+            )
+
     def reconcile_interrupted(self) -> int:
         """Mark tasks that were queued or running when the process stopped as failed."""
         with self._connect() as conn:
@@ -391,8 +405,10 @@ class TaskRunner:
         pipeline: PipelineFn = default_pipeline,
         missing_input: MissingInputFn = default_missing_input,
         mode_for: ModeFn = llm_mode_for,
+        task_cap_usd: float = TASK_LLM_CAP_USD,
     ) -> None:
         self.store = store
+        self.task_cap_usd = float(task_cap_usd)
         self.pipeline = pipeline
         self.missing_input = missing_input
         self.mode_for = mode_for
@@ -485,10 +501,36 @@ class TaskRunner:
                 return str(rec["state"])
             await event.wait()
 
+    def _budget_for(self, task_id: str) -> RunBudget:
+        """The task ceiling, counting what it already spent in earlier runs (pause, reply, resume).
+
+        Every addition is written to the store as it happens, so spend that arrives after the
+        run was cancelled (a worker thread still finishing a model call) is kept on the task too.
+        """
+        rec = self.store.get(task_id)
+        spent = float(rec["cost_usd"] or 0.0) if rec is not None else 0.0
+        return RunBudget(self.task_cap_usd, spent=spent,
+                         on_change=lambda total: self._persist_spend(task_id, total))
+
+    def _persist_spend(self, task_id: str, total: float) -> None:
+        try:
+            self.store.raise_cost(task_id, total)
+        except Exception as exc:  # noqa: BLE001 - a failed write is logged; the model call itself is unaffected
+            LOG.warning("task %s spend not saved: %s", task_id, exc)
+
+    def _settle(self, task_id: str, budget: RunBudget) -> None:
+        """Keep the spend of a run that ended by pause, cancel, failure or completion (also see _persist_spend)."""
+        try:
+            self.store.raise_cost(task_id, budget.spent)
+        except TaskNotFound:
+            pass
+
     async def _run(self, task_id: str, context: Any) -> None:
         me = asyncio.current_task()
+        budget = self._budget_for(task_id)
         try:
-            await self._execute(task_id, context)
+            with bound_budget(budget):
+                await self._execute(task_id, context, budget)
         except asyncio.CancelledError:
             LOG.info("task %s cancelled", task_id)
             raise
@@ -496,6 +538,7 @@ class TaskRunner:
             LOG.exception("task %s crashed", task_id)
             self._fail(task_id, str(exc) or type(exc).__name__)
         finally:
+            self._settle(task_id, budget)
             if self._runs.get(task_id) is me:
                 self._runs.pop(task_id, None)
 
@@ -506,7 +549,8 @@ class TaskRunner:
             LOG.warning("input check failed: %s", exc)
             return None
 
-    async def _execute(self, task_id: str, context: Any) -> None:
+    async def _execute(self, task_id: str, context: Any, budget: RunBudget | None = None) -> None:
+        budget = budget or self._budget_for(task_id)
         rec = self._require(task_id)
         if rec["state"] == "queued":
             rec = self.store.transition(task_id, "running")
@@ -558,9 +602,11 @@ class TaskRunner:
         current = self._require(task_id)
         if current["state"] != "running":
             return
+        # The run budget already counts every model call the run made (ledger and reservations), so the
+        # stored total is not summed again; the answer's own cost is only a floor for the record.
         self.store.transition(
             task_id, "done", result=summary,
-            cost_usd=float(current["cost_usd"] or 0.0) + float(summary["cost_usd"]),
+            cost_usd=max(float(current["cost_usd"] or 0.0), budget.spent, float(summary["cost_usd"])),
         )
 
 

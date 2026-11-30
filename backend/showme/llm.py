@@ -28,6 +28,7 @@ from typing import Any
 from collections.abc import Awaitable, Callable, Iterable
 
 from .agents.planner import Plan, plan_for
+from .run_budget import note_spend, reserve_call
 
 LOG = logging.getLogger("showme.llm")
 
@@ -119,6 +120,8 @@ class CostLedger:
 
     def append(self, entry: CostEntry) -> None:
         self.entries.append(entry)
+        # A background task run counts its own spend here (see showme.run_budget).
+        note_spend(entry.usd)
 
     def today_spend(self) -> float:
         # ASOF-7: ts is written in UTC, so compare each entry's LOCAL calendar
@@ -209,6 +212,20 @@ def cost_for(provider: str, model: str, in_tokens: int, out_tokens: int) -> floa
     return (in_tokens / 1_000_000.0) * in_p + (out_tokens / 1_000_000.0) * out_p
 
 
+EST_OUTPUT_TOKENS = 1024
+"""Output-token bound used to estimate a call's cost before it is sent (the reservation)."""
+
+
+def estimate_call_usd(provider: str, model: str, payload_chars: int, max_output_tokens: int = EST_OUTPUT_TOKENS) -> float:
+    """Conservative pre-call cost: about two characters per input token, plus the full output bound.
+
+    Real tokenisers yield fewer input tokens than characters / 2 for prose and JSON, so the
+    estimate normally exceeds the billed cost; a run budget reserves this amount while a call is in flight.
+    """
+    in_tokens = max(0, int(payload_chars)) // 2 + 64
+    return cost_for(provider, model, in_tokens, max(0, int(max_output_tokens)))
+
+
 # ── Provider transports (injectable) ──────────────────────────────────────
 
 ProviderCall = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
@@ -222,6 +239,8 @@ class Provider:
     call: ProviderCall   # coroutine implementation
     # Extra instructions appended to the planner system prompt (from Preferences).
     system_suffix: str = ""
+    # The output-token limit the transport sends; the run-budget reservation is priced from it.
+    max_output_tokens: int = 0
 
 
 # ── Planner contract ──────────────────────────────────────────────────────
@@ -310,7 +329,10 @@ async def llm_plan_for(
                 "user": text,
                 "model": prov.model,
             }
-            res = await prov.call(envelope)
+            est = estimate_call_usd(prov.name, prov.model, len(json.dumps(envelope, ensure_ascii=False)),
+                                    prov.max_output_tokens or EST_OUTPUT_TOKENS)
+            with reserve_call(est):
+                res = await prov.call(envelope)
             plan_dict = parse_plan_response(res["plan_json"])
             in_tokens = int(res.get("input_tokens") or 0)
             out_tokens = int(res.get("output_tokens") or 0)
@@ -413,6 +435,7 @@ def build_default_providers() -> list[Provider]:
             call=partial(_anthropic_call, api_key=key, temperature=settings.temperature,
                          max_tokens=settings.max_tokens),
             system_suffix=system_suffix,
+            max_output_tokens=settings.max_tokens,
         )
 
     def _openai() -> Provider | None:
@@ -428,6 +451,7 @@ def build_default_providers() -> list[Provider]:
             call=partial(_openai_call, api_key=key, base_url=_OPENAI_URL, json_mode=True,
                          temperature=settings.temperature, max_tokens=settings.max_tokens),
             system_suffix=system_suffix,
+            max_output_tokens=settings.max_tokens,
         )
 
     def _compatible() -> Provider | None:
@@ -441,6 +465,7 @@ def build_default_providers() -> list[Provider]:
                          base_url=f"{root}/chat/completions", json_mode=False,
                          temperature=settings.temperature, max_tokens=settings.max_tokens),
             system_suffix=system_suffix,
+            max_output_tokens=settings.max_tokens,
         )
 
     builders = {"anthropic": _anthropic, "openai": _openai, "openai_compatible": _compatible}
