@@ -33,7 +33,7 @@ export function rowProvenance(
   const bundled = meta?.source === "bundled";
   return {
     provider: bundled
-      ? "Bundled function index (offline fallback)"
+      ? "Bundled function index (fallback, engine index not loaded)"
       : "Function index (/api/function-index)",
     basis: `${entry.category} · manifest entry ${entry.code}`,
     fetched_at: meta?.asOf ?? null,
@@ -53,7 +53,7 @@ export function formatAsOf(iso: string | null | undefined): string | null {
 /** Header wording naming the source and as-of time of the catalogue. */
 export function describeCatalogSource(meta: FunctionIndexMeta | null): string {
   if (meta?.source === "bundled") {
-    return "source: bundled fallback index · as of not recorded (offline)";
+    return "source: bundled fallback index · engine index not loaded · as of not recorded";
   }
   const asOf = formatAsOf(meta?.asOf);
   return asOf
@@ -124,20 +124,14 @@ export function describeUsage(row: AskToolUsageRow | null, loaded: boolean): str
   if (!loaded) return "Usage not loaded yet.";
   if (!row) return "Not called in saved conversations.";
   const times = row.calls === 1 ? "1 time" : `${row.calls} times`;
-  const when = row.last_used_at ? `, last used ${formatWhen(row.last_used_at)}` : "";
+  const when = row.last_used_at ? `, last used ${formatAsOf(row.last_used_at) ?? row.last_used_at}` : "";
   return `Called ${times} in saved conversations${when}.`;
-}
-
-function formatWhen(iso: string): string {
-  const parsed = Date.parse(iso);
-  if (Number.isNaN(parsed)) return iso;
-  return new Date(parsed).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
 }
 
 type Loaded<T> =
   | { status: "idle" }
   | { status: "loading" }
-  | { status: "ready"; data: T }
+  | { status: "ready"; data: T; receivedAt: string }
   | { status: "error"; message: string };
 
 export interface ToolCatalogProps {
@@ -196,7 +190,9 @@ export function ToolCatalog({
     setDetail({ status: "loading" });
     fetchToolDetail(selected).then(
       (data) => {
-        if (!cancelled) setDetail({ status: "ready", data });
+        if (!cancelled) {
+          setDetail({ status: "ready", data, receivedAt: new Date().toISOString() });
+        }
       },
       (err: unknown) => {
         if (!cancelled) {
@@ -423,7 +419,13 @@ export function ToolCatalog({
 
             <section aria-label="Saved usage" style={{ display: "grid", gap: 2 }}>
               <b>Usage</b>
-              <span style={{ color: "var(--text-mute)" }}>From saved conversations only.</span>
+              <span style={{ color: "var(--text-mute)" }}>
+                From saved conversations only
+                {currentDetail.status === "ready" && currentDetail.data.usage
+                  ? ` · source: ${currentDetail.data.usage.source} · as of ${formatAsOf(currentDetail.data.usage.as_of) ?? "not recorded"}`
+                  : ""}
+                .
+              </span>
               {currentDetail.status === "error" ? (
                 <span role="status" style={{ color: "var(--warn)" }}>
                   Usage unavailable: {currentDetail.message}
@@ -546,6 +548,9 @@ function ManifestSection({ detail }: { detail: Loaded<AskToolDetail> }) {
       ) : null}
       <span style={{ color: "var(--text-mute)" }}>
         {tool.read_only ? "Read-only: agents may use it." : "Not read-only: agents may not use it."}
+      </span>
+      <span style={{ color: "var(--text-mute)" }}>
+        Source: engine manifest · as of {formatAsOf(detail.receivedAt) ?? "not recorded"}
       </span>
     </div>
   );

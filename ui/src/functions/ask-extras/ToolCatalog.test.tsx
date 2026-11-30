@@ -144,7 +144,7 @@ describe("ToolCatalog", () => {
     expect(await screen.findByText("Parameters (manifest)")).toBeInTheDocument();
     expect(screen.getByText(/Ticker to look up/)).toBeInTheDocument();
     expect(screen.getByText(/Data source: sec_edgar, then yahoo/)).toBeInTheDocument();
-    expect(screen.getByText("From saved conversations only.")).toBeInTheDocument();
+    expect(screen.getByText(/From saved conversations only/)).toBeInTheDocument();
     await waitFor(() =>
       expect(screen.getByTestId("ask-tool-usage")).toHaveTextContent(
         /Called 3 times in saved conversations, last used/,
@@ -167,6 +167,21 @@ describe("ToolCatalog", () => {
     fireEvent.click(screen.getByRole("button", { name: /DES/ }));
     expect(await screen.findByText(/saved conversations could not be read/)).toBeInTheDocument();
     expect(screen.queryByText(/Not called in saved conversations/)).toBeNull();
+  });
+
+  it("states the usage source and as-of time from the backend, and the manifest source and time", async () => {
+    render(<ToolCatalog entries={ENTRIES} />);
+    fireEvent.click(screen.getByRole("button", { name: /DES/ }));
+    await waitFor(() =>
+      expect(screen.getByText(/source: saved ASK conversations only · as of 2026-11-29 10:00 UTC/)).toBeInTheDocument(),
+    );
+    expect(screen.getByText(/Source: engine manifest · as of \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/)).toBeInTheDocument();
+  });
+
+  it("shows last-used times in UTC, matching the catalogue's other stamps", () => {
+    expect(describeUsage({ code: "DES", calls: 3, last_used_at: "2026-11-28T09:00:00+00:00" }, true)).toBe(
+      "Called 3 times in saved conversations, last used 2026-11-28 09:00 UTC.",
+    );
   });
 
   it("says a tool no saved answer called is not called in saved conversations", async () => {
@@ -274,7 +289,7 @@ describe("ToolCatalog as-of time", () => {
     );
     expect(describeCatalogSource(null)).toBe("source: function index · as of not recorded");
     expect(describeCatalogSource({ source: "bundled", asOf: null })).toBe(
-      "source: bundled fallback index · as of not recorded (offline)",
+      "source: bundled fallback index · engine index not loaded · as of not recorded",
     );
   });
 
@@ -282,7 +297,7 @@ describe("ToolCatalog as-of time", () => {
     expect(rowProvenance(ENTRIES[0], META).fetched_at).toBe(META.asOf);
     expect(rowProvenance(ENTRIES[0]).fetched_at).toBeNull();
     const bundled = rowProvenance(ENTRIES[0], { source: "bundled", asOf: null });
-    expect(bundled.provider).toBe("Bundled function index (offline fallback)");
+    expect(bundled.provider).toBe("Bundled function index (fallback, engine index not loaded)");
     expect(bundled.fetched_at).toBeNull();
   });
 
