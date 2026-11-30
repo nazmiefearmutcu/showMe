@@ -49,6 +49,15 @@ describe("blockHealth", () => {
     ).toBe(true);
   });
 
+  it("is DEGRADED, not STALE, for a date-only as-of that the freshness window cannot judge", () => {
+    // A filing date is midnight UTC, far past the five-minute window: it must not read "not current".
+    const h = blockHealth("2026-11-29", true, NOW);
+    expect(h.tier).toBe("degraded");
+    expect(h.stale).toBe(false);
+    expect(h.age).toBeNull();
+    expect(h.summary).toContain("is a date only");
+  });
+
   it("never reports a future stamp as older than zero", () => {
     const h = blockHealth(new Date(NOW + 60_000).toISOString(), true, NOW);
     expect(h.age).toBe("<1s");

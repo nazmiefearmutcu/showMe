@@ -7,7 +7,12 @@
  * unbound source is never LIVE. The function is pure: the caller passes `now`, so the
  * chip and the exported file can both say how old a value was at the moment they show it.
  */
-import { PANE_STALE_AFTER_MS, paneAgeMs, paneStampedAt } from "@/lib/pane-contract-store";
+import {
+  PANE_STALE_AFTER_MS,
+  paneAgeMs,
+  paneAsOfIsDateOnly,
+  paneStampedAt,
+} from "@/lib/pane-contract-store";
 import { formatTickAge } from "@/lib/tape-health";
 
 export type BlockTier = "live" | "degraded" | "stale";
@@ -45,6 +50,16 @@ export function blockHealth(
       age: null,
       stale: false,
       summary: "Data DEGRADED · no as-of time reported by the source",
+    };
+  }
+  // A bare date (a filing or a daily close) has no time of day, so the five-minute window
+  // cannot judge it: it is never LIVE and never STALE by that window (pane contract rule).
+  if (paneAsOfIsDateOnly(snap)) {
+    return {
+      tier: "degraded",
+      age: null,
+      stale: false,
+      summary: `Data DEGRADED · as-of ${asOf} is a date only, so its freshness cannot be judged`,
     };
   }
   const ageMs = paneAgeMs(snap, now) ?? 0;

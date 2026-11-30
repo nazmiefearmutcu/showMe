@@ -542,6 +542,21 @@ describe("report blocks: freshness chip, stale values and Refresh all", () => {
     expect(chip?.getAttribute("data-tier")).toBe("degraded");
   });
 
+  it("does not call a date-only fundamental stale, and shows its chip as DEGRADED", () => {
+    liveState.current = {
+      state: "ok",
+      data: { data: { ratios: { return_on_equity: 0.31 } }, fetched_at: "2026-11-29" },
+      error: undefined,
+    };
+    const { container } = renderBlock(
+      block("fundamental", { symbol: "MSFT", field: "return_on_equity", label: "ROE" }),
+    );
+    expect(container.querySelector('[data-tier="degraded"]')).not.toBeNull();
+    expect(container.querySelector('[data-tier="stale"]')).toBeNull();
+    expect(container.querySelector(".rpt-stale")).toBeNull();
+    expect(screen.queryByText(/Not current: this value is older/)).toBeNull();
+  });
+
   it("re-runs a bound table call when the report refresh key changes", () => {
     liveState.current = { state: "ok", data: { rows: [{ a: 1 }] }, error: undefined };
     const onSnapshot = vi.fn();
