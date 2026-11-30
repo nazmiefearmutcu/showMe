@@ -162,6 +162,7 @@ def quantile_section(scores: pd.DataFrame, fwd: pd.DataFrame, q: int = 5) -> dic
         label = f"Q{i}" + (" (lowest score)" if i == 1 else " (highest score)" if i == q else "")
         rows.append({"bucket": i, "label": label, "value": value, "n": int(row["periods"])})
     spread = res["spread"]
+    bucket_n = sum(1 for r in res["bucket_rows"] if _finite(r["mean_return"]) is not None)
     mean = _finite(spread["mean"])
     sd = _finite(spread["std"])
     spread_n = int(spread["n"] or 0)
@@ -182,8 +183,9 @@ def quantile_section(scores: pd.DataFrame, fwd: pd.DataFrame, q: int = 5) -> dic
                 t_stat=_finite(spread["t_stat"]),
             ),
             _metric(
-                "monotonicity", "Bucket monotonicity (Spearman)", res["monotonicity"], periods,
-                "Spearman rank correlation between bucket index and the bucket's mean forward return.",
+                "monotonicity", "Bucket monotonicity (Spearman)", res["monotonicity"], bucket_n,
+                "Spearman rank correlation between bucket index and the bucket's mean forward return. "
+                "n counts the buckets with a mean (not dates).",
             ),
         ],
         "series": rows,
@@ -191,8 +193,15 @@ def quantile_section(scores: pd.DataFrame, fwd: pd.DataFrame, q: int = 5) -> dic
     }
 
 
-def risk_section(scores: pd.DataFrame, close: pd.DataFrame, q: int = 5, cost_bps: float = 0.0) -> dict[str, Any]:
-    """Equal-weight top-bucket portfolio, decided at each bar's close and held over the next bar."""
+def risk_section(
+    scores: pd.DataFrame, close: pd.DataFrame, q: int = 5, cost_bps: float = 0.0, interval: str = "1d"
+) -> dict[str, Any]:
+    """Equal-weight top-bucket portfolio, decided at each bar's close and held over the next bar.
+
+    The VaR and CVaR horizon is one bar, labelled "1-day" for daily bars and "1-bar (<interval>)"
+    otherwise, so an intraday run is never reported as a daily figure.
+    """
+    bar = "1-day" if interval == "1d" else f"1-bar ({interval})"
     dates = close.index
     cols = {name: j for j, name in enumerate(close.columns)}
     ret = close.pct_change().to_numpy(dtype=float)
@@ -261,12 +270,12 @@ def risk_section(scores: pd.DataFrame, close: pd.DataFrame, q: int = 5, cost_bps
                 trough=_label(trough),
             ),
             _metric(
-                "var95", "1-day VaR 95% (historical)", var95, n,
-                "Negative 5th percentile of daily net portfolio returns, shown as a positive loss.",
+                "var95", f"{bar} VaR 95% (historical)", var95, n,
+                "Negative 5th percentile of per-bar net portfolio returns, shown as a positive loss.",
             ),
             _metric(
-                "cvar95", "1-day CVaR 95% (historical)", cvar95, n,
-                "Mean loss of the daily net returns at or below the 5th percentile, shown as a positive loss.",
+                "cvar95", f"{bar} CVaR 95% (historical)", cvar95, n,
+                "Mean loss of the per-bar net returns at or below the 5th percentile, shown as a positive loss.",
             ),
             _metric(
                 "total_return_net", "Total return (net of costs)", float(equity.iloc[-1] - 1.0), n,
@@ -325,13 +334,14 @@ def build_sections(
     quantiles: int,
     cost_bps: float,
     oos_fraction: float,
+    interval: str = "1d",
 ) -> list[dict[str, Any]]:
     """Run every section. Returns the sections in SECTION_ORDER, each computed or skipped."""
     ic = per_date_ic(values, forward)
     results = {
         "ic": ic_section(ic),
         "quantiles": quantile_section(values, forward, quantiles),
-        "risk": risk_section(values, close, quantiles, cost_bps),
+        "risk": risk_section(values, close, quantiles, cost_bps, interval=interval),
         "oos": oos_section(ic, oos_fraction),
     }
     return [results[sid] for sid in SECTION_ORDER]

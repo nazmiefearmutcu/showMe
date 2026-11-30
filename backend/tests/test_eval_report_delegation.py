@@ -117,3 +117,33 @@ def test_oos_skip_reports_the_real_in_sample_and_holdout_counts():
     section = er.oos_section(ic, oos_fraction=0.3)
     assert section["status"] == "skipped"
     assert "got 6 in-sample and 2 holdout dates" in section["reason"]
+
+
+# ---------- review fixes: sample sizes and horizon labels ----------
+
+def test_monotonicity_n_counts_buckets_not_dates():
+    scores, fwd, _close = _panel(dates=30, names=20, seed=3)
+    section = er.quantile_section(scores, fwd, q=5)
+    mono = next(m for m in section["metrics"] if m["name"] == "monotonicity")
+    # Spearman is taken over the five bucket means, so n is the bucket count, not the date count.
+    assert mono["n"] == 5
+
+
+def test_risk_var_label_states_the_bar_interval():
+    scores, _fwd, close = _panel(dates=80, names=12, seed=7)
+    daily = er.risk_section(scores, close, q=5, cost_bps=0)
+    labels = {m["name"]: m["label"] for m in daily["metrics"]}
+    assert labels["var95"].startswith("1-day VaR")
+    hourly = er.risk_section(scores, close, q=5, cost_bps=0, interval="1h")
+    labels = {m["name"]: m["label"] for m in hourly["metrics"]}
+    assert labels["var95"].startswith("1-bar (1h) VaR")
+    assert labels["cvar95"].startswith("1-bar (1h) CVaR")
+    # The figures themselves do not depend on the label.
+    assert {m["name"]: m["value"] for m in hourly["metrics"]} == {m["name"]: m["value"] for m in daily["metrics"]}
+
+
+def test_build_sections_passes_the_interval_to_risk():
+    scores, fwd, close = _panel(dates=80, names=12, seed=7)
+    sections = er.build_sections(scores, close, fwd, quantiles=5, cost_bps=0, oos_fraction=0.3, interval="4h")
+    risk = next(s for s in sections if s["id"] == "risk")
+    assert any(m["label"].startswith("1-bar (4h) VaR") for m in risk["metrics"])

@@ -132,7 +132,8 @@ class EVALRPTFunction(BaseFunction):
         forward = close.shift(-forward_bars) / close - 1.0
         pairs = int((values.notna() & forward.notna()).to_numpy().sum())
         sections = eval_report.build_sections(
-            values, close, forward, quantiles=quantiles, cost_bps=cost_bps, oos_fraction=oos_fraction
+            values, close, forward, quantiles=quantiles, cost_bps=cost_bps,
+            oos_fraction=oos_fraction, interval=interval,
         )
         priced_dates = close.dropna(how="all").index
         cover = _cover(
