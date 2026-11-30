@@ -925,12 +925,14 @@
     "GEX": {
       "keys": [
         "expiry_filter",
-        "live_options"
+        "live_options",
+        "user_csv_text"
       ],
       "conditional": [],
       "dynamic": false,
       "files": [
-        "ui/src/functions/GEX.tsx"
+        "ui/src/functions/GEX.tsx",
+        "ui/src/functions/surface/GexUserCsvImport.tsx"
       ]
     },
     "GLCO": {
@@ -2277,7 +2279,7 @@
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/CRVF.tsx:146",
+      "where": "ui/src/functions/CRVF.tsx:148",
       "why": "params expression not resolvable (Identifier)"
     },
     {
@@ -2385,7 +2387,7 @@
       "why": "params expression not resolvable (BinaryExpression)"
     },
     {
-      "where": "ui/src/functions/SURF.tsx:184",
+      "where": "ui/src/functions/SURF.tsx:201",
       "why": "params expression not resolvable (CallExpression)"
     },
     {
