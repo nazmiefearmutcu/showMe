@@ -548,20 +548,20 @@ const surfaceCenterStyle: CSSProperties = {
   fontWeight: 700,
 };
 
-const numFieldStyle: CSSProperties = {
+export const numFieldStyle: CSSProperties = {
   display: "inline-flex",
   alignItems: "center",
   gap: 4,
 };
 
-const numFieldLabelStyle: CSSProperties = {
+export const numFieldLabelStyle: CSSProperties = {
   fontFamily: "JetBrains Mono, monospace",
   fontSize: "var(--font-size-xs)",
   color: "var(--text-mute)",
   letterSpacing: "0.06em",
 };
 
-const numInputStyle: CSSProperties = {
+export const numInputStyle: CSSProperties = {
   width: 68,
   fontFamily: "JetBrains Mono, monospace",
   fontVariantNumeric: "tabular-nums",
