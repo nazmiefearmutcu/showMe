@@ -1452,6 +1452,7 @@
     "PAPR": {
       "keys": [
         "action",
+        "legs",
         "order_status",
         "portfolio"
       ],
@@ -1459,6 +1460,7 @@
       "dynamic": true,
       "files": [
         "ui/src/functions/OMON-ticket.tsx",
+        "ui/src/functions/OSA.tsx",
         "ui/src/functions/PAPR.tsx"
       ]
     },

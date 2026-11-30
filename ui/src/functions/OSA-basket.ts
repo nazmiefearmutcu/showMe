@@ -24,6 +24,16 @@ export interface BasketLegInput {
   type: TemplateSide | null;
   /** Signed quantity: positive buys, negative sells. */
   qty: number;
+  /**
+   * Exchange freeze quantity for the contract, in contracts. Null when no
+   * connected source publishes it, in which case the leg is not checked.
+   */
+  freezeQuantity?: number | null;
+  /**
+   * Time to expiry in years that the leg's premium was priced with (OSA EXP Y).
+   * The backend marks the contract from its expiry date, so the two must agree.
+   */
+  expiryYears?: number | null;
 }
 
 export interface PlannedBasketLeg {
@@ -42,7 +52,47 @@ export interface BasketLegFailure {
 export type BasketPlan =
   { ok: true; legs: PlannedBasketLeg[] } | { ok: false; failures: BasketLegFailure[] };
 
+/** Shares per option contract. Premiums are quoted per share. */
+export const OPTION_MULTIPLIER = 100;
+
+/** One order of a paper basket, in the shape the PAPR basket action takes. */
+export interface PaperBasketLeg {
+  index: number;
+  broker: string;
+  symbol: string;
+  side: "buy" | "sell";
+  quantity: number;
+  order_type: "market";
+  /** Per-contract price from the OSA model (premium x 100). Labelled model-priced. */
+  model_price: number;
+  /** Model inputs that let the backend re-mark the position from the OSA model. */
+  model_iv?: number;
+  model_rate?: number;
+  model_div_yield?: number;
+}
+
+/**
+ * Model inputs the backend keeps so an option position can be marked to the OSA
+ * model later. `vols[i]` is the decimal IV of leg i, or null when not entered.
+ */
+export interface PaperBasketModel {
+  vols: readonly (number | null | undefined)[];
+  /** Risk-free rate as a decimal (0.045 = 4.5%). */
+  rate: number;
+  /** Dividend yield as a decimal. */
+  divYield: number;
+}
+
+export type PaperBasketPlan =
+  { ok: true; legs: PaperBasketLeg[] } | { ok: false; failures: BasketLegFailure[] };
+
 const ROOT_RE = /^[A-Z]{1,6}$/;
+// Listed US options expire after the 16:00 New York close; 21:00 UTC is the fixed
+// stand-in used by the backend (paper_ops._EXPIRY_UTC). Keep the two in step.
+const EXPIRY_UTC_MS = 21 * 3600 * 1000;
+const MS_PER_YEAR = 365 * 86400 * 1000;
+/** Two days, so a year fraction typed to two decimals still agrees. */
+const EXPIRY_TOLERANCE_YEARS = 2 / 365;
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 /** Parses a YYYY-MM-DD expiry into its parts, or null when it is not a real date. */
@@ -117,6 +167,11 @@ export function legResolutionProblem(
   if (occSymbol(leg.underlying, leg.expiry, leg.type, leg.strike) == null) {
     return "strike cannot be expressed as a contract (use up to three decimals)";
   }
+  if (leg.freezeQuantity != null && Number.isFinite(leg.freezeQuantity)) {
+    if (Math.abs(leg.qty) > leg.freezeQuantity) {
+      return `quantity ${Math.abs(leg.qty)} exceeds the freeze quantity ${leg.freezeQuantity}; split the order`;
+    }
+  }
   return null;
 }
 
@@ -156,4 +211,71 @@ export function planOptionBasket(
   const sells = resolved.filter((l) => l.side === "sell");
   const buys = resolved.filter((l) => l.side === "buy");
   return { ok: true, legs: [...sells, ...buys] };
+}
+
+/**
+ * Plans a paper basket: the all-or-nothing contract plan, then one market order
+ * per leg priced from the OSA model premium (per share x 100). A leg with no
+ * usable premium refuses the whole basket and is named by its position, so a
+ * partial basket is never sent. `premiums[i]` is the premium of leg i, or null.
+ */
+export function planPaperBasket(
+  legs: readonly BasketLegInput[],
+  premiums: readonly (number | null | undefined)[],
+  paperBroker: string,
+  today: Date = new Date(),
+  model?: PaperBasketModel,
+): PaperBasketPlan {
+  const plan = planOptionBasket(legs, today);
+  if (!plan.ok) return plan;
+  const failures: BasketLegFailure[] = [];
+  const out: PaperBasketLeg[] = [];
+  for (const planned of plan.legs) {
+    const premium = premiums[planned.index];
+    if (premium == null || !Number.isFinite(premium) || premium <= 0) {
+      failures.push({ index: planned.index, reason: "no model premium for this leg yet" });
+      continue;
+    }
+    const leg: PaperBasketLeg = {
+      index: planned.index,
+      broker: paperBroker,
+      symbol: planned.symbol,
+      side: planned.side,
+      quantity: planned.quantity,
+      order_type: "market",
+      model_price: Math.round(premium * OPTION_MULTIPLIER * 10000) / 10000,
+    };
+    const vol = model?.vols[planned.index];
+    if (model && vol != null && Number.isFinite(vol) && vol > 0) {
+      // Inputs travel only with a usable vol; a leg without one stays unmarked later.
+      leg.model_iv = vol;
+      leg.model_rate = model.rate;
+      leg.model_div_yield = model.divYield;
+    }
+    out.push(leg);
+  }
+  if (failures.length === 0) {
+    // The premium was priced with EXP Y, but the backend marks the contract from the
+    // expiry date. A mismatch would show a false P&L jump right after sending.
+    for (const planned of plan.legs) {
+      const input = legs[planned.index];
+      const years = input.expiryYears;
+      if (years == null || !Number.isFinite(years) || years <= 0 || !input.expiry) continue;
+      const parts = parseExpiry(input.expiry);
+      if (!parts) continue;
+      const derived = (parts.ms + EXPIRY_UTC_MS - today.getTime()) / MS_PER_YEAR;
+      if (Math.abs(derived - years) > EXPIRY_TOLERANCE_YEARS) {
+        failures.push({
+          index: planned.index,
+          reason: `EXP Y ${years.toFixed(3)} disagrees with the expiry date (${Math.max(derived, 0).toFixed(3)} years to expiry); make them match`,
+        });
+      }
+    }
+  }
+  if (failures.length > 0) {
+    // Named in the order the user entered the legs, not the planner's sell-first order.
+    failures.sort((a, b) => a.index - b.index);
+    return { ok: false, failures };
+  }
+  return { ok: true, legs: out };
 }

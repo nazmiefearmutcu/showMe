@@ -65,6 +65,7 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
         btfw_schedules,
         broker,
         exchange,
+        osa_strategies,
         flowmap_ws,
         fx_rates,
         voice,
@@ -122,6 +123,7 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
     ledger.register(app, deps)
     portfolio_store.register(app, deps)
     broker.register(app, deps)
+    osa_strategies.register(app, deps)
     exchange.register(app, deps)
     instant.register(app, deps)
     integrations.register(app, deps)

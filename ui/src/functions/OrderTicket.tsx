@@ -194,7 +194,10 @@ export function OrderTicket({ credentialId, brokerName, accountLabel }: Props) {
   const qtyValid = !qtyErr && Number.isFinite(t.quantity) && t.quantity > 0;
   const limitValid = !showLimit || (!limitErr && t.limitPrice != null && t.limitPrice > 0);
   const stopValid = !showStop || (!stopErr && t.stopPrice != null && t.stopPrice > 0);
-  const formValid = symbolValid && qtyValid && limitValid && stopValid && !submitting;
+  // An Alpaca ticket may not submit until its lot and product check is clear.
+  const equityGateOpen = !isAlpacaBrokerName(brokerName) || t.lotGate?.status === "ok";
+  const formValid =
+    symbolValid && qtyValid && limitValid && stopValid && !submitting && equityGateOpen;
   const showMargin = marginCapable;
   const cryptoOnLiveVenue =
     !isPaperPortfolioBroker(brokerName) && symbolValid && isCryptoSymbolShape(t.symbol);
@@ -404,6 +407,9 @@ export function OrderTicket({ credentialId, brokerName, accountLabel }: Props) {
           orderType={t.orderType}
           quantity={t.quantity}
           limitPrice={t.limitPrice}
+          productType={t.productType ?? "delivery"}
+          onProductTypeChange={(value) => setField("productType", value)}
+          onGateChange={(gate) => setField("lotGate", gate)}
         />
       )}
 

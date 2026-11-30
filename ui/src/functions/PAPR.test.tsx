@@ -132,6 +132,27 @@ describe("PAPR pane labelling and data", () => {
     );
   });
 
+  it("labels option marks from the OSA model and names the model-marked legs", () => {
+    const pos = (OVERVIEW.positions ?? [])[0];
+    mockState.overview = {
+      data: {
+        ...OVERVIEW,
+        positions: [{ ...pos, symbol: "AAPL 261218C00190000", mark_source: "model" }],
+        model_marked: ["AAPL 261218C00190000"],
+        // The backend sends symbol -> reason; the pane lists the symbols.
+        unpriced: { "AAPL 261218C00200000": "no model inputs" } as unknown as string[],
+      },
+    };
+    render(<PAPRPane code="PAPR" />);
+    expect(screen.getByTestId("papr-model-marked")).toHaveTextContent(
+      "Model-marked, not quoted: AAPL 261218C00190000",
+    );
+    expect(screen.getByText(/78,500\.00 \(model\)/)).toBeInTheDocument();
+    expect(screen.getByTestId("papr-unpriced")).toHaveTextContent(
+      "Unpriced, so not valued: AAPL 261218C00200000",
+    );
+  });
+
   it("shows an honest empty state with the create form when no portfolio exists", () => {
     mockState.overview = { data: { status: "empty", action: "overview", portfolios: [] } };
     render(<PAPRPane code="PAPR" />);

@@ -72,6 +72,10 @@ class OrderRequest(BaseModel):
     # venue rejects non-default values instead of silently dropping them.
     margin_mode: str | None = Field(default=None, max_length=8)
     reduce_only: bool = False
+    # Equity product type (delivery | intraday | margin). Not a wire field for
+    # Alpaca: the route checks it against the account and never sends it on.
+    # Omitted means delivery, the cash product every account can use.
+    product_type: str | None = Field(default=None, max_length=16)
     # Required typed-confirmation. Backwards-compat alias
     # ``confirm_account_label`` accepted so callers that already use the
     # bots-route field name keep working (see bots.py:349/426).

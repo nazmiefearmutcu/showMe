@@ -143,6 +143,56 @@ def _require_typed_confirmation(broker: Any, provided: str) -> None:
         )
 
 
+async def _equity_order_gate(
+    broker: Any,
+    symbol: str,
+    quantity: float,
+    raw_product_type: str | None,
+) -> str:
+    """Product-type and lot-size gate for equity submits. Fails closed.
+
+    Returns the normalised product type. Every venue gets the format check;
+    only Alpaca accounts also get the offered-by-account and lot-size checks,
+    because only the Alpaca adapter reads a margin multiplier and an
+    instrument record. Paper portfolios are unaffected by the lot rule.
+    """
+    from showme.brokers.alpaca import AlpacaPaperBroker
+    from showme.brokers.equity_order import (
+        lot_size_error,
+        normalise_product_type,
+        supported_product_types,
+    )
+
+    try:
+        product_type = normalise_product_type(raw_product_type)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not isinstance(broker, AlpacaPaperBroker):
+        return product_type
+    account: dict[str, Any] | None = None
+    try:
+        account = await broker.account()
+    except Exception:  # noqa: BLE001 - delivery needs no margin record; others are refused below
+        account = None
+    offered = supported_product_types(account)["supported"]
+    if product_type not in offered:
+        raise HTTPException(
+            status_code=400,
+            detail=f"product type '{product_type}' is not offered by this account",
+        )
+    try:
+        meta = await broker.instrument_meta(symbol)
+    except Exception as exc:  # noqa: BLE001 - an unverified lot size is a refusal, not a pass
+        raise HTTPException(
+            status_code=503,
+            detail=f"instrument record unavailable; lot size cannot be verified: {exc}",
+        ) from exc
+    reason = lot_size_error(quantity, meta.get("lot_size"), meta.get("min_order_size"))
+    if reason:
+        raise HTTPException(status_code=400, detail=reason)
+    return product_type
+
+
 def register(app: FastAPI, deps: AppDeps) -> None:
     router = APIRouter()
 
@@ -274,6 +324,18 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             origin = normalize_origin(payload.origin)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        product_type = await _equity_order_gate(
+            broker,
+            payload.symbol.strip().upper(),
+            payload.quantity,
+            payload.product_type,
+        )
+        if product_type != "delivery" and origin != "manual":
+            # The approval queue stores plain orders and would drop the product type.
+            raise HTTPException(
+                status_code=400,
+                detail="intraday and margin product types can only be placed manually",
+            )
         notes = payload.notes or ""
         is_market = str(payload.order_type).strip().lower() == "market"
         is_paper = (
@@ -362,7 +424,9 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=502, detail=str(exc)) from exc
-        return {"broker": broker.name, "order": order.to_dict()}
+        order_row = order.to_dict()
+        order_row["product_type"] = product_type
+        return {"broker": broker.name, "product_type": product_type, "order": order_row}
 
     @router.post("/api/broker/order-preview")
     async def broker_order_preview(payload: OrderPreviewRequest) -> dict[str, Any]:

@@ -34,6 +34,7 @@
  */
 import { create } from "zustand";
 import { sidecarFetch } from "./sidecar";
+import { isAlpacaBrokerName } from "./equity-order-preview";
 import { usePortfolioStore } from "./portfolio-store";
 
 /**
@@ -99,6 +100,19 @@ export interface TicketState {
   product?: "MIS" | "NRML";
   lotSize?: number;
   referencePrice?: number;
+  /** Equity product type (Alpaca tickets). Omitted means delivery. */
+  productType?: "delivery" | "intraday" | "margin";
+  /**
+   * Lot and product check from the equity preview. Submit is refused unless
+   * the status is "ok". Undefined on tickets that have no equity preview.
+   */
+  lotGate?: LotGate;
+}
+
+/** Result of the equity preview's lot-size and product-type check. */
+export interface LotGate {
+  status: "pending" | "ok" | "blocked";
+  reason?: string;
 }
 
 export interface PendingConfirm {
@@ -159,6 +173,7 @@ const _DEFAULT_TICKET = (
   accountLabel: string,
 ): TicketState => ({
   credentialId, brokerName, accountLabel,
+  productType: "delivery",
   symbol: "", side: "buy", orderType: "market", quantity: 0,
   limitPrice: null, stopPrice: null, tif: "gtc", notes: "",
 });
@@ -184,6 +199,9 @@ function _ticketToBody(t: TicketState): Record<string, unknown> {
   if (t.product) body.product = t.product;
   if (t.lotSize != null) body.lot_size = t.lotSize;
   if (t.orderType === "market" && t.referencePrice != null) body.limit_price = t.referencePrice;
+  // Every equity submit states its product type; the server checks it against
+  // the account and refuses one the account does not offer.
+  if (t.productType && isAlpacaBrokerName(t.brokerName)) body.product_type = t.productType;
   return body;
 }
 
@@ -213,6 +231,21 @@ export const useTradingStore = create<TradingStoreShape>((set, get) => ({
     // first POST was still in-flight, so this protects us from racing the
     // confirm dialog itself.
     if (get().submitting) return;
+    // Lot and product gate: an equity ticket whose preview has not cleared the
+    // lot size (or failed to load it) is refused here, before any confirmation.
+    // An Alpaca ticket with no gate yet (preview not run) is refused too: fail closed.
+    const gate: LotGate | undefined =
+      t.lotGate ?? (isAlpacaBrokerName(t.brokerName) ? { status: "pending" } : undefined);
+    if (gate && gate.status !== "ok") {
+      set({
+        lastResult: {
+          ok: false,
+          kind: "submit",
+          error: gate.reason ?? "lot size not verified yet; wait for the preview",
+        },
+      });
+      return;
+    }
     // Prefer the caller-provided label; fall back to whatever was wired in at
     // openTicket time. The confirm() guard rejects empty values either way.
     const resolved = accountLabel || t.accountLabel || "";

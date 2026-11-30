@@ -11,9 +11,10 @@ from __future__ import annotations
 
 import asyncio
 import math
+import re
 import uuid
 from collections.abc import Awaitable, Callable, Iterable
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timezone
 from typing import Any
 
 from .base import BaseBroker, BrokerError
@@ -31,6 +32,77 @@ QUOTE_TIMEOUT_S = 5.0
 # Offline placeholder quotes (quotes.fallback_quote_snapshot) are never a price.
 TEMPLATE_QUOTE_SOURCE = "showme_quote_template"
 _TARGET_LOCKS: dict[tuple[str, str], asyncio.Lock] = {}
+# OCC option symbol: padded root, YYMMDD, C or P, strike x1000 in eight digits.
+_OCC_RE = re.compile(r"^[A-Z]{1,6} *\d{6}[CP]\d{8}$")
+_OCC_PARTS_RE = re.compile(r"^([A-Z]{1,6}) *(\d{2})(\d{2})(\d{2})([CP])(\d{8})$")
+# Listed US equity options settle after the 16:00 New York close; 21:00 UTC is a fixed stand-in.
+_EXPIRY_UTC = time(21, 0)
+CONTRACT_MULTIPLIER = 100
+
+
+def _occ_parts(symbol: str) -> tuple[str, date, bool, float] | None:
+    """Underlying root, expiry date, is_call and strike of an OCC symbol, or None."""
+    m = _OCC_PARTS_RE.match(symbol)
+    if m is None:
+        return None
+    try:
+        expiry = date(2000 + int(m.group(2)), int(m.group(3)), int(m.group(4)))
+    except ValueError:
+        return None
+    return m.group(1), expiry, m.group(5) == "C", int(m.group(6)) / 1000.0
+
+
+def _norm_cdf(x: float) -> float:
+    return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
+
+
+def model_option_price(
+    symbol: str,
+    spot: float,
+    *,
+    vol: float | None,
+    rate: float,
+    div_yield: float,
+    now: datetime,
+) -> float | None:
+    """Per-contract Black-Scholes-Merton value (per share x 100), or None when uncomputable.
+
+    Same formula as the OSA model. At or after expiry the value is intrinsic.
+    """
+    parts = _occ_parts(symbol)
+    if parts is None or vol is None or not math.isfinite(spot) or spot <= 0:
+        return None
+    _root, expiry, is_call, strike = parts
+    expiry_at = datetime.combine(expiry, _EXPIRY_UTC, tzinfo=timezone.utc)
+    years = max((expiry_at - now).total_seconds(), 0.0) / (365.0 * 86400.0)
+    if years <= 0:
+        per_share = max(spot - strike, 0.0) if is_call else max(strike - spot, 0.0)
+    else:
+        vol_sqrt = vol * math.sqrt(years)
+        d1 = (math.log(spot / strike) + (rate - div_yield + 0.5 * vol * vol) * years) / vol_sqrt
+        d2 = d1 - vol_sqrt
+        df_r = math.exp(-rate * years)
+        df_q = math.exp(-div_yield * years)
+        if is_call:
+            per_share = spot * df_q * _norm_cdf(d1) - strike * df_r * _norm_cdf(d2)
+        else:
+            per_share = strike * df_r * _norm_cdf(-d2) - spot * df_q * _norm_cdf(-d1)
+    value = round(max(per_share, 0.0) * CONTRACT_MULTIPLIER, 4)
+    return value if math.isfinite(value) and value > 0 else None
+
+
+def _model_input(raw: Any, field: str, lo: float, hi: float) -> float | None:
+    if raw in (None, ""):
+        return None
+    if isinstance(raw, bool):
+        raise BrokerError(f"{field} must be numeric")
+    try:
+        value = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise BrokerError(f"{field} must be numeric") from exc
+    if not math.isfinite(value) or not lo <= value <= hi:
+        raise BrokerError(f"{field} must be between {lo:g} and {hi:g}")
+    return value
 
 
 def _now() -> str:
@@ -64,12 +136,44 @@ def _open_symbols(book_state: dict[str, Any]) -> set[str]:
 
 
 async def mark_portfolio(portfolio_id: str, quote_fn: QuoteFn) -> dict[str, Any]:
-    """Mark every held or resting symbol to its live quote and fire crossed orders."""
-    symbols = sorted(_open_symbols(load_book(portfolio_id).state))
+    """Mark every held or resting symbol to its live quote and fire crossed orders.
+
+    An OCC option leg that carries model inputs (vol, rate, dividend yield) is
+    marked from the OSA model at the underlying's live quote. Those marks are
+    labelled ``model`` and never fill resting orders. An option leg with no model
+    inputs stays unpriced, because no live option quote exists.
+    """
+    state = load_book(portfolio_id).state
+    symbols = sorted(_open_symbols(state))
+    models: dict[str, Any] = state.get("option_models") or {}
+    now = datetime.now(tz=timezone.utc)
     marked: dict[str, float] = {}
     unpriced: dict[str, str] = {}
     quotes: dict[str, tuple[float, str]] = {}
+    model_marks: dict[str, tuple[float, str]] = {}
     for sym in symbols:
+        model = models.get(sym)
+        parts = _occ_parts(sym)
+        if model and parts is not None:
+            root = parts[0]
+            spot, spot_stamp, err = await last_price(root, quote_fn)
+            if err or spot is None or spot_stamp is None:
+                unpriced[sym] = f"model mark needs the live quote of {root}: {err or 'no live price'}"
+                continue
+            value = model_option_price(
+                sym,
+                spot,
+                vol=model.get("vol"),
+                rate=float(model.get("rate") or 0.0),
+                div_yield=float(model.get("div_yield") or 0.0),
+                now=now,
+            )
+            if value is None:
+                unpriced[sym] = "model mark could not be computed from the stored inputs"
+                continue
+            model_marks[sym] = (value, spot_stamp)
+            marked[sym] = value
+            continue
         price, stamp, err = await last_price(sym, quote_fn)
         if err or price is None or stamp is None:
             unpriced[sym] = err or "no live price"
@@ -80,11 +184,14 @@ async def mark_portfolio(portfolio_id: str, quote_fn: QuoteFn) -> dict[str, Any]
     with edit_book(portfolio_id) as book:
         for sym, (price, stamp) in quotes.items():
             fills.extend(book.on_price(sym, price, stamp))
+        for sym, (value, stamp) in model_marks.items():
+            book.mark_model(sym, value, stamp)
         account = book.account()
     return {
         "status": "ok" if not unpriced else "partial",
         "label": PAPER_LABEL,
         "marked": marked,
+        "model_marked": sorted(model_marks),
         "unpriced": unpriced,
         "fills": fills,
         "account": account,
@@ -257,6 +364,30 @@ def _validate_leg(index: int, leg: Any, basket_id: str, confirmations: dict[str,
     except KeyError as exc:
         raise BrokerError(f"unknown account {name}") from exc
     live = not _is_paper(broker)
+    model_price: float | None = None
+    model_raw = leg.get("model_price")
+    if model_raw not in (None, ""):
+        # A per-contract model price (OSA premium x 100) for an OCC option leg on
+        # a PAPER portfolio. It is labelled model-priced everywhere it appears.
+        if live:
+            raise BrokerError("model_price is only accepted for PAPER portfolios")
+        if not _OCC_RE.match(symbol):
+            raise BrokerError("model_price is only accepted for OCC option symbols")
+        try:
+            model_price = float(model_raw)
+        except (TypeError, ValueError) as exc:
+            raise BrokerError("model_price must be numeric") from exc
+        if not math.isfinite(model_price) or model_price <= 0:
+            raise BrokerError("model_price must be a positive finite number")
+    model_inputs: dict[str, float | None] = {"vol": None, "rate": None, "div_yield": None}
+    if model_price is not None:
+        # Inputs that let the position be re-marked from the OSA model later. Blank
+        # inputs leave the position unmarked (never a guessed vol).
+        model_inputs = {
+            "vol": _model_input(leg.get("model_iv"), "model_iv", 0.0001, 5.0),
+            "rate": _model_input(leg.get("model_rate"), "model_rate", -0.1, 1.0),
+            "div_yield": _model_input(leg.get("model_div_yield"), "model_div_yield", 0.0, 1.0),
+        }
     if live:
         # Live venues do not take margin fields here; refuse rather than
         # silently placing a simplified order (same rule as /api/broker/orders).
@@ -287,6 +418,8 @@ def _validate_leg(index: int, leg: Any, basket_id: str, confirmations: dict[str,
         "margin_mode": leg.get("margin_mode", "cross"),
         "reduce_only": bool(leg.get("reduce_only", False)),
         "client_id": str(leg.get("client_id") or f"{basket_id}:{index}"),
+        "model_price": model_price,
+        "model_inputs": model_inputs if model_price is not None else None,
         "label": PAPER_LABEL if not live else "LIVE",
     }
 
@@ -330,22 +463,29 @@ async def run_basket(
     priced: dict[str, tuple[float | None, str | None]] = {}
     rows: list[dict[str, Any]] = []
     for leg in normalized:
-        price: float | None = None
-        stamp: str | None = None
-        if leg["symbol"] not in priced:
-            price, stamp, _err = await last_price(leg["symbol"], quote_fn)
-            priced[leg["symbol"]] = (price, stamp)
-        price, stamp = priced[leg["symbol"]]
+        if leg.get("model_price") is not None:
+            # Option leg priced from the OSA model: no quote is fetched, and the
+            # row says so. The price is never presented as a live quote.
+            price: float | None = float(leg["model_price"])
+            stamp: str | None = None
+            source: str | None = "model"
+        else:
+            if leg["symbol"] not in priced:
+                live_price, live_stamp, _err = await last_price(leg["symbol"], quote_fn)
+                priced[leg["symbol"]] = (live_price, live_stamp)
+            price, stamp = priced[leg["symbol"]]
+            source = "live" if price is not None else None
         notional = leg["quantity"] * price if price is not None else None
         row = {
             "index": leg["index"],
             "broker": leg["broker"],
-            "label": leg["label"],
+            "label": leg["label"] if source != "model" else f"{leg['label']} model-priced",
             "symbol": leg["symbol"],
             "side": leg["side"],
             "quantity": leg["quantity"],
             "order_type": leg["order_type"],
             "reference_price": price,
+            "price_source": source,
             "quote_ts": stamp,
             "notional": notional,
             "client_id": leg["client_id"],
@@ -369,6 +509,7 @@ async def run_basket(
         "failed": failed,
         "total_notional": total_notional,
         "unpriced_symbols": unpriced,
+        "model_priced_legs": sum(1 for r in rows if r.get("price_source") == "model"),
         "legs": rows,
         "errors": [],
         "as_of": _now(),
@@ -410,6 +551,14 @@ async def _place_leg(
                         reference_price=price,
                         quote_ts=stamp,
                     )
+                    inputs = leg.get("model_inputs") or {}
+                    if leg.get("model_price") is not None and inputs.get("vol") is not None:
+                        # Keep the model inputs so the option position can be re-marked later.
+                        book.state.setdefault("option_models", {})[leg["symbol"]] = {
+                            "vol": inputs["vol"],
+                            "rate": inputs.get("rate") or 0.0,
+                            "div_yield": inputs.get("div_yield") or 0.0,
+                        }
                 return {"status": "placed", "order_id": order["id"], "order_status": order["status"]}
         notes = f"client:{leg['client_id']}"
         if _is_paper(broker) and price is not None:

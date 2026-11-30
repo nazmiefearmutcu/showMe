@@ -1,12 +1,14 @@
 /**
  * Equity order preview panel: product type, lot-size check and margin preview.
  *
- * Shown inside OrderTicket for Alpaca accounts only. It is read-only and
- * never submits: the order still goes through the ticket's own confirmation.
- * Product type is previewed here; the submit payload does not carry it, and
- * the panel says so.
+ * Shown inside OrderTicket for Alpaca accounts only. It never submits: the
+ * order still goes through the ticket's own confirmation. The product type is
+ * chosen here and sent with the order; the server refuses one the account does
+ * not offer. The lot and product result is reported upward as a gate, so the
+ * ticket refuses to submit while the lot check is not clear.
  */
 import { useEffect, useState } from "react";
+import type { LotGate } from "@/lib/trading-store";
 import {
   PRODUCT_TYPES,
   canRequestPreview,
@@ -23,6 +25,11 @@ interface Props {
   orderType: string;
   quantity: number;
   limitPrice: number | null;
+  /** Controlled product type; the component keeps its own choice when omitted. */
+  productType?: ProductType;
+  onProductTypeChange?: (value: ProductType) => void;
+  /** Reports the lot and product gate whenever it changes. */
+  onGateChange?: (gate: LotGate) => void;
 }
 
 type PreviewState =
@@ -33,6 +40,34 @@ type PreviewState =
 
 const DEBOUNCE_MS = 350;
 
+/**
+ * The submit gate for the current preview state. Only a ready, supported
+ * preview with no lot error and an offered product type clears it; anything
+ * else keeps the ticket from submitting.
+ */
+export function lotGateFor(state: PreviewState, productType: ProductType): LotGate {
+  if (state.status === "idle") {
+    return { status: "pending", reason: "enter a symbol and quantity to check the lot size" };
+  }
+  if (state.status === "loading") {
+    return { status: "pending", reason: "lot size check is still loading" };
+  }
+  if (state.status === "error") {
+    return { status: "blocked", reason: `lot size not verified: ${state.message}` };
+  }
+  const data = state.data;
+  if (!data.supported) {
+    return { status: "blocked", reason: data.reason };
+  }
+  if (!data.product_types.supported.includes(productType)) {
+    return { status: "blocked", reason: `product type '${productType}' is not offered by this account` };
+  }
+  if (data.preview.lot_error) {
+    return { status: "blocked", reason: data.preview.lot_error };
+  }
+  return { status: "ok" };
+}
+
 export function EquityOrderPreview({
   brokerName,
   symbol,
@@ -40,11 +75,27 @@ export function EquityOrderPreview({
   orderType,
   quantity,
   limitPrice,
+  productType: controlledType,
+  onProductTypeChange,
+  onGateChange,
 }: Props) {
-  const [productType, setProductType] = useState<ProductType>("delivery");
+  const [localType, setLocalType] = useState<ProductType>("delivery");
+  const productType = controlledType ?? localType;
+  const setProductType = (value: ProductType) => {
+    setLocalType(value);
+    onProductTypeChange?.(value);
+  };
   const [state, setState] = useState<PreviewState>({ status: "idle" });
   const ready = canRequestPreview(symbol, quantity);
   const limitKey = limitPrice ?? "";
+  const gate = lotGateFor(state, productType);
+  const gateKey = `${gate.status}|${gate.reason ?? ""}`;
+
+  useEffect(() => {
+    onGateChange?.(gate);
+    // The gate is re-reported when its status or reason changes, not on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gateKey]);
 
   useEffect(() => {
     if (!ready) {
@@ -212,8 +263,8 @@ export function EquityOrderPreview({
       <div className="order-ticket__hint" data-testid="equity-preview-source">
         As of {state.asOf}. Source: {data.account_source ?? "account unavailable"}; price{" "}
         {data.price_source ?? "unavailable"}; {p.required_source};{" "}
-        {data.product_types.source}. Product type is previewed only and is not sent with the
-        order.
+        {data.product_types.source}. The product type is sent with the order and the server
+        refuses one the account does not offer.
       </div>
     </section>
   );

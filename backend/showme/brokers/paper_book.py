@@ -385,6 +385,23 @@ class PaperBook:
         self._touch()
         return fills
 
+    def mark_model(self, symbol: Any, price: Any, ts: str | None = None) -> None:
+        """Mark a model-priced option position. Never fills orders or liquidates.
+
+        Model marks come from the OSA Black-Scholes model with the underlying's
+        live quote. They update the position's P&L but must not trigger resting
+        orders, which only a live quote may do.
+        """
+        sym = _symbol(symbol)
+        mark = _positive(price, "mark price")
+        stamp = ts or _now()
+        self.state["marks"][sym] = {"price": mark, "ts": stamp, "source": "model"}
+        pos = self.state["positions"].get(sym)
+        if pos is not None:
+            pos["mark_price"] = mark
+            pos["mark_ts"] = stamp
+        self._touch()
+
     # ── internals ─────────────────────────────────────────────────────────
 
     def _leverage(self, symbol: str, value: Any) -> float:
@@ -610,6 +627,12 @@ class PaperBook:
 
     # ── views ─────────────────────────────────────────────────────────────
 
+    def _mark_source(self, symbol: str) -> str | None:
+        mark = self.state["marks"].get(symbol)
+        if not mark:
+            return None
+        return "model" if mark.get("source") == "model" else "live"
+
     def positions_view(self) -> list[dict[str, Any]]:
         rows = []
         for pos in self.state["positions"].values():
@@ -623,6 +646,7 @@ class PaperBook:
                 "entry_price": float(pos["entry_price"]),
                 "mark_price": float(pos["mark_price"]),
                 "mark_ts": pos.get("mark_ts"),
+                "mark_source": self._mark_source(pos["symbol"]),
                 "notional": notional,
                 "margin": float(pos["margin"]),
                 "leverage": float(pos["leverage"]),

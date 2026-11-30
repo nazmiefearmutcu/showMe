@@ -32,6 +32,8 @@ import {
   type GridCsvColumn,
 } from "@/design-system";
 import { formatNumber, formatNumberFixed } from "@/lib/format";
+import { runFunction } from "@/lib/functions";
+import { sidecarFetch } from "@/lib/sidecar";
 import { useFunction } from "@/lib/useFunction";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentNumber, usePersistentString } from "./function-control-state";
@@ -42,12 +44,19 @@ import { StraddleSimulator } from "./OSA-straddle";
 import {
   buildTemplateLegs,
   deleteStrategy,
+  libraryFromServer,
   maxTargetDays,
+  mirrorLibrary,
   readLibrary,
   saveStrategy,
   type OsaAnalytics,
   type SavedStrategy,
 } from "./OSA-model";
+import {
+  planPaperBasket,
+  type BasketLegFailure,
+  type PaperBasketPlan,
+} from "./OSA-basket";
 
 /* ── model types ───────────────────────────────────────────────────── */
 
@@ -58,6 +67,8 @@ interface OsaLeg {
   type: "CALL" | "PUT";
   expiry: number | null; // years, null until entered
   vol: number | null; // decimal IV, null until entered
+  /** Listed expiry as YYYY-MM-DD. Needed to resolve the option contract; null until entered. */
+  expiryDate?: string | null;
 }
 
 interface OsaLegRow {
@@ -71,6 +82,33 @@ interface OsaLegRow {
   premium?: number;
   initial_value?: number;
 }
+
+/** One leg as the PAPR basket action reports it. */
+interface PaperBasketRow {
+  index: number;
+  symbol: string;
+  side: string;
+  quantity: number;
+  reference_price: number | null;
+  price_source: string | null;
+  status?: string;
+  reason?: string;
+}
+
+interface PaperBasketData {
+  status?: string;
+  label?: string;
+  placed?: number;
+  failed?: number;
+  model_priced_legs?: number;
+  legs: PaperBasketRow[];
+  errors?: Array<{ index: number; reason: string }>;
+}
+
+type BasketView =
+  | { kind: "refused"; failures: BasketLegFailure[] }
+  | { kind: "error"; message: string }
+  | { kind: "result"; mode: "preview" | "send"; data: PaperBasketData | null };
 
 interface OsaCurvePoint {
   spot?: number;
@@ -135,6 +173,11 @@ interface PayoffRow {
 const LEGS_KEY = "showme.osa.legs";
 const PRESET_KEY = "showme.osa.preset";
 const MAX_LEGS = 4;
+const PORTFOLIO_ID_RE = /^pf_[0-9a-f]{12}$/;
+
+function errText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
 
 /**
  * A leg with a side and quantity only. Strike, expiry and vol stay null until
@@ -192,13 +235,18 @@ function sanitizeLeg(raw: unknown): OsaLeg | null {
   const side = String(rec.type ?? "").toUpperCase();
   const type: OsaLeg["type"] | null = side === "CALL" || side === "PUT" ? side : null;
   if (!Number.isFinite(qty) || qty === 0 || type === null) return null;
-  return {
+  const leg: OsaLeg = {
     qty,
     strike: positiveOrNull(rec.strike),
     type,
     expiry: positiveOrNull(rec.expiry),
     vol: positiveOrNull(rec.vol),
   };
+  // A listed expiry date is kept only in the YYYY-MM-DD form the planner accepts.
+  if (typeof rec.expiryDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(rec.expiryDate)) {
+    leg.expiryDate = rec.expiryDate;
+  }
+  return leg;
 }
 
 function readStoredLegs(key: string): OsaLeg[] {
@@ -292,6 +340,31 @@ export function OSAPane({ code }: FunctionPaneProps) {
   const [library, setLibrary] = useState<SavedStrategy[]>(() => readLibrary());
   const [libraryName, setLibraryName] = useState("");
   const [libraryMsg, setLibraryMsg] = useState<string | null>(null);
+  // "server" once the app library answered; "local" when it did not (browser copy shown).
+  const [libraryMode, setLibraryMode] = useState<"checking" | "server" | "local">("checking");
+  const [basketPortfolio, setBasketPortfolio] = usePersistentString("showme.osa.basket_portfolio", "");
+  const [basketBusy, setBasketBusy] = useState<"basket_preview" | "basket_submit" | null>(null);
+  const [basketView, setBasketView] = useState<BasketView | null>(null);
+
+  // The app library (server-side, app home) is the source of truth; the browser
+  // copy is a mirror that is shown only when the app library is unreachable.
+  useEffect(() => {
+    let alive = true;
+    sidecarFetch<{ strategies?: unknown }>("/api/osa/strategies")
+      .then((res) => {
+        if (!alive) return;
+        const items = libraryFromServer(res.strategies);
+        setLibrary(items);
+        mirrorLibrary(items);
+        setLibraryMode("server");
+      })
+      .catch(() => {
+        if (alive) setLibraryMode("local");
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const templateInput = {
     spot: positiveOrNull(spot),
@@ -381,16 +454,42 @@ export function OSAPane({ code }: FunctionPaneProps) {
   const maxDays = maxTargetDays(firstExpiry);
   const targetReason = analytics?.target_day?.reason ?? null;
 
+  const libraryPayload = (name: string) => ({
+    name,
+    preset,
+    legs: legs.map((l) => ({
+      qty: l.qty,
+      type: l.type,
+      strike: l.strike,
+      expiry_date: l.expiryDate ?? null,
+      expiry: l.expiry,
+      vol: l.vol,
+    })),
+  });
+
   const saveLibrary = () => {
-    const result = saveStrategy(
-      library,
-      libraryName,
-      legs.map((l) => ({ ...l })),
-      preset,
-    );
+    const name = libraryName.trim();
+    const result = saveStrategy(library, libraryName, legs.map((l) => ({ ...l })), preset);
     setLibrary(result.items);
-    setLibraryMsg(result.error ?? (result.persisted ? `Saved "${libraryName.trim()}" in this browser.` : null));
-    if (result.error == null) setLibraryName("");
+    if (result.error != null) {
+      setLibraryMsg(result.error);
+      return;
+    }
+    setLibraryName("");
+    const localNote = result.persisted ? "" : " The browser copy is session-only.";
+    sidecarFetch("/api/osa/strategies", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(libraryPayload(name)),
+    })
+      .then(() => {
+        setLibraryMode("server");
+        setLibraryMsg(`Saved "${name}" to the app library.${localNote}`);
+      })
+      .catch((err: unknown) => {
+        setLibraryMode("local");
+        setLibraryMsg(`Saved "${name}" in this browser only; the app library did not confirm (${errText(err)}).${localNote}`);
+      });
   };
 
   const loadLibrary = (item: SavedStrategy) => {
@@ -402,12 +501,77 @@ export function OSAPane({ code }: FunctionPaneProps) {
   const removeLibrary = (name: string) => {
     const result = deleteStrategy(library, name);
     setLibrary(result.items);
-    // A failed write means the entry returns on reload: say so rather than claim a delete.
-    setLibraryMsg(
-      result.persisted
-        ? `Deleted "${name}".`
-        : `Deleted "${name}" for this session only; browser storage is unavailable, so it may return on reload.`,
+    // The browser copy is removed at once; the app library is then asked to confirm.
+    const localMsg = result.persisted
+      ? `Deleted "${name}".`
+      : `Deleted "${name}" for this session only; browser storage is unavailable, so it may return on reload.`;
+    setLibraryMsg(localMsg);
+    sidecarFetch(`/api/osa/strategies/${encodeURIComponent(name)}`, { method: "DELETE" })
+      .then(() => {
+        setLibraryMode("server");
+        setLibraryMsg(`${localMsg} Removed from the app library too.`);
+      })
+      .catch((err: unknown) => {
+        setLibraryMsg(`${localMsg} The app library did not confirm the delete (${errText(err)}).`);
+      });
+  };
+
+  // Sends the priced legs to the paper engine as one basket (planned first, all or nothing).
+  const runBasket = async (action: "basket_preview" | "basket_submit") => {
+    const portfolio = basketPortfolio.trim();
+    if (legs.length === 0) {
+      setBasketView({ kind: "error", message: "Add a leg before sending a basket." });
+      return;
+    }
+    if (!PORTFOLIO_ID_RE.test(portfolio)) {
+      setBasketView({
+        kind: "error",
+        message: "Enter the paper portfolio id (pf_ then 12 hex characters) before sending.",
+      });
+      return;
+    }
+    // A refresh in flight means the premiums on screen may be stale, so the basket waits for it.
+    if (!isOk || state === "refreshing") {
+      setBasketView({ kind: "error", message: "Premiums are still loading; nothing was sent." });
+      return;
+    }
+    const plan: PaperBasketPlan = planPaperBasket(
+      legs.map((l) => ({
+        underlying: ticker || null,
+        expiry: l.expiryDate ?? null,
+        strike: l.strike,
+        type: l.type,
+        qty: l.qty,
+        // No connected source publishes freeze quantities, so no leg is checked against one.
+        freezeQuantity: null,
+        // The premium was priced with EXP Y; the planner refuses a leg whose date disagrees.
+        expiryYears: l.expiry,
+      })),
+      legs.map((_, i) => num(legRows[i]?.premium)),
+      `paper:${portfolio}`,
+      new Date(),
+      // Vols, rate and dividend yield let the backend re-mark these option legs from the model.
+      { vols: legs.map((l) => l.vol), rate: rate / 100, divYield: divPct / 100 },
     );
+    if (!plan.ok) {
+      setBasketView({ kind: "refused", failures: plan.failures });
+      return;
+    }
+    setBasketBusy(action);
+    try {
+      const res = await runFunction<PaperBasketData>("PAPR", {
+        params: { action, legs: JSON.stringify(plan.legs) },
+      });
+      setBasketView({
+        kind: "result",
+        mode: action === "basket_preview" ? "preview" : "send",
+        data: res.data ?? null,
+      });
+    } catch (err) {
+      setBasketView({ kind: "error", message: `Basket not sent: ${errText(err)}` });
+    } finally {
+      setBasketBusy(null);
+    }
   };
 
   const setTarget = (days: number | null) => {
@@ -585,6 +749,7 @@ export function OSAPane({ code }: FunctionPaneProps) {
             <span>SIDE</span>
             <span>TYPE</span>
             <span>STRIKE</span>
+            <span>EXP DATE</span>
             <span>EXP Y</span>
             <span>IV</span>
             <span>QTY</span>
@@ -628,6 +793,13 @@ export function OSAPane({ code }: FunctionPaneProps) {
                   min={0.01}
                   ariaLabel={`Leg ${idx + 1} strike`}
                   onChange={(v) => patchLeg(idx, { strike: v })}
+                />
+                <input
+                  type="date"
+                  aria-label={`Leg ${idx + 1} expiry date`}
+                  value={leg.expiryDate ?? ""}
+                  onChange={(e) => patchLeg(idx, { expiryDate: e.target.value || null })}
+                  style={numInputStyle}
                 />
                 <NumInput
                   value={leg.expiry}
@@ -785,7 +957,11 @@ export function OSAPane({ code }: FunctionPaneProps) {
               Save strategy
             </button>
             <span className="u-text-mute" style={noteTextStyle}>
-              saved in this browser only (local storage)
+              {libraryMode === "server"
+                ? "app library (saved on this machine)"
+                : libraryMode === "local"
+                  ? "this browser only: the app library is unavailable"
+                  : "checking the app library"}
             </span>
           </div>
           {library.length > 0 && (
@@ -820,6 +996,57 @@ export function OSAPane({ code }: FunctionPaneProps) {
               {libraryMsg}
             </span>
           )}
+        </section>
+
+        {/* option basket: the priced legs go to the paper engine as one basket */}
+        <section aria-label="Option basket (paper)" style={libraryStyle}>
+          <div style={libraryRowStyle}>
+            <Field
+              label="Paper portfolio id"
+              type="text"
+              value={basketPortfolio}
+              width={180}
+              aria-label="Paper portfolio id for the basket"
+              onChange={(e) => setBasketPortfolio(e.target.value)}
+            />
+            <button
+              type="button"
+              className="btn btn--ghost"
+              onClick={() => void runBasket("basket_preview")}
+              disabled={basketBusy != null || legs.length === 0}
+            >
+              Preview basket
+            </button>
+            <button
+              type="button"
+              className="btn btn--accent"
+              onClick={() => void runBasket("basket_submit")}
+              disabled={basketBusy != null || legs.length === 0}
+            >
+              Send basket to paper
+            </button>
+            <span className="u-text-mute" style={noteTextStyle}>
+              PAPER only · each leg is priced at the OSA model premium x 100 and labelled model-priced
+            </span>
+          </div>
+          {basketView?.kind === "refused" && (
+            <div role="alert" className="order-ticket__error" data-testid="osa-basket-refused">
+              Basket not sent.{" "}
+              {basketView.failures
+                .map((f) => (f.index >= 0 ? `Leg ${f.index + 1}: ${f.reason}` : f.reason))
+                .join("; ")}
+            </div>
+          )}
+          {basketView?.kind === "error" && (
+            <span role="status" className="u-text-mute" style={noteTextStyle}>
+              {basketView.message}
+            </span>
+          )}
+          {basketView?.kind === "result" && <PaperBasketResult view={basketView} />}
+          <span className="u-text-mute" style={noteTextStyle}>
+            Contracts are built from the entered underlying, expiry date and strike. Freeze quantity is not
+            checked: no connected source publishes it. Listing is not confirmed by the paper venue.
+          </span>
         </section>
 
         {/* secondary table — expiry P&L at the decision-relevant prices */}
@@ -907,6 +1134,57 @@ export function OSAPane({ code }: FunctionPaneProps) {
 }
 
 /* ── payoff chart (inline SVG, tokens only) ─────────────────────────── */
+
+function PaperBasketResult({ view }: { view: Extract<BasketView, { kind: "result" }> }) {
+  const data = view.data;
+  if (!data) {
+    return (
+      <span role="status" className="u-text-mute" style={noteTextStyle}>
+        The paper engine returned no basket result.
+      </span>
+    );
+  }
+  return (
+    <div role="status" data-testid="osa-basket-result" style={libraryStyle}>
+      <span className="u-text-mute" style={noteTextStyle}>
+        {data.label ?? "PAPER"} ·{" "}
+        {view.mode === "preview"
+          ? "preview, nothing placed"
+          : `${data.placed ?? 0} placed, ${data.failed ?? 0} failed`}{" "}
+        · {data.model_priced_legs ?? 0} leg(s) priced from the model
+      </span>
+      <ul aria-label="Basket legs" style={libraryListStyle}>
+        {data.legs.map((row) => (
+          <li key={`${row.index}-${row.symbol}`} style={libraryItemStyle}>
+            <span style={monoStyle}>{row.symbol}</span>
+            <span>
+              {row.side} {row.quantity}
+            </span>
+            <span style={monoStyle}>@ {fmtNum(row.reference_price)}</span>
+            <span className="u-text-mute">
+              {row.price_source === "model"
+                ? "model-priced"
+                : row.price_source === "live"
+                  ? "live quote"
+                  : "unpriced"}
+            </span>
+            {row.status && (
+              <span className="u-text-mute">
+                {row.status}
+                {row.reason ? `: ${row.reason}` : ""}
+              </span>
+            )}
+          </li>
+        ))}
+      </ul>
+      {data.errors?.map((e) => (
+        <span key={`e-${e.index}`} className="u-text-mute" style={noteTextStyle}>
+          Leg {e.index + 1}: {e.reason}
+        </span>
+      ))}
+    </div>
+  );
+}
 
 const CHART_W = 560;
 // FIX R2-#9: vertical budget trim (was 150) so the primary grid gains a row
@@ -1412,7 +1690,7 @@ const editorWrapStyle: CSSProperties = {
   minWidth: 0,
 };
 
-const EDITOR_COLS = "64px 52px minmax(64px,1fr) minmax(58px,1fr) minmax(54px,1fr) 48px 76px 22px";
+const EDITOR_COLS = "64px 52px minmax(64px,1fr) 124px minmax(58px,1fr) minmax(54px,1fr) 48px 76px 22px";
 
 const editorGridStyle: CSSProperties = {
   display: "grid",

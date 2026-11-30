@@ -221,3 +221,113 @@ def test_order_preview_route_has_no_price_when_quote_unavailable(client: TestCli
     body = r.json()
     assert body["preview"]["notional"] is None
     assert body["price_source"] is None
+
+
+# ── submit gate: product type and lot size on POST /api/broker/orders ──────────
+
+from fastapi import HTTPException  # noqa: E402
+
+from showme.server_routes.broker import _equity_order_gate  # noqa: E402
+
+CASH_RAW = {"buying_power": "5000", "multiplier": "1", "cash": "5000"}
+MARGIN_RAW = {"buying_power": "8000", "multiplier": "4", "cash": "5000"}
+ALPACA_NAME = AlpacaPaperBroker(api_key="k", secret="s", http_call=None).name  # typed-label identity
+WHOLE_LOT_ASSET = {"symbol": "AAPL", "tradable": True, "min_trade_increment": "1", "min_order_size": "1"}
+
+
+@pytest.mark.asyncio
+async def test_gate_refuses_a_lot_violation_with_the_reason() -> None:
+    broker = AlpacaPaperBroker(api_key="k", secret="s", http_call=_alpaca_http(account=CASH_RAW, assets=WHOLE_LOT_ASSET))
+    with pytest.raises(HTTPException) as exc:
+        await _equity_order_gate(broker, "AAPL", 2.5, "delivery")
+    assert exc.value.status_code == 400
+    assert "lot size" in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_gate_refuses_a_product_type_the_account_does_not_offer() -> None:
+    broker = AlpacaPaperBroker(api_key="k", secret="s", http_call=_alpaca_http(account=CASH_RAW, assets=WHOLE_LOT_ASSET))
+    with pytest.raises(HTTPException) as exc:
+        await _equity_order_gate(broker, "AAPL", 5, "intraday")
+    assert exc.value.status_code == 400
+    assert "not offered by this account" in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_gate_passes_an_offered_product_and_a_lot_multiple_and_echoes_the_type() -> None:
+    broker = AlpacaPaperBroker(api_key="k", secret="s", http_call=_alpaca_http(account=MARGIN_RAW, assets=WHOLE_LOT_ASSET))
+    assert await _equity_order_gate(broker, "AAPL", 5, "intraday") == "intraday"
+
+
+@pytest.mark.asyncio
+async def test_gate_defaults_to_delivery_when_no_product_type_is_given() -> None:
+    broker = AlpacaPaperBroker(api_key="k", secret="s", http_call=_alpaca_http(account=CASH_RAW, assets=WHOLE_LOT_ASSET))
+    assert await _equity_order_gate(broker, "AAPL", 5, None) == "delivery"
+
+
+@pytest.mark.asyncio
+async def test_gate_fails_closed_when_the_instrument_record_is_unreadable() -> None:
+    async def _http(method, path, query, body):
+        if path == "/v2/account":
+            return CASH_RAW
+        raise RuntimeError("assets endpoint down")
+
+    broker = AlpacaPaperBroker(api_key="k", secret="s", http_call=_http)
+    with pytest.raises(HTTPException) as exc:
+        await _equity_order_gate(broker, "AAPL", 5, "delivery")
+    assert exc.value.status_code == 503
+    assert "lot size cannot be verified" in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_gate_rejects_an_unknown_product_type_on_every_venue() -> None:
+    with pytest.raises(HTTPException) as exc:
+        await _equity_order_gate(object(), "AAPL", 1, "options")
+    assert exc.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_gate_leaves_paper_orders_unaffected_by_the_lot_rule() -> None:
+    # A non-Alpaca venue only gets the format check: a fractional quantity passes.
+    assert await _equity_order_gate(object(), "AAPL", 2.5, None) == "delivery"
+
+
+def test_submit_route_refuses_a_lot_violation_before_sending(client: TestClient) -> None:
+    _register("alpaca-preview-test", _alpaca_http(account=CASH_RAW, assets=WHOLE_LOT_ASSET))
+    r = client.post("/api/broker/orders", json={
+        "broker": "alpaca-preview-test", "symbol": "AAPL", "side": "buy", "quantity": 2.5,
+        "order_type": "limit", "limit_price": 100, "confirmation_token": ALPACA_NAME,
+    })
+    assert r.status_code == 400, r.text
+    assert "lot size" in r.json()["detail"]
+
+
+def test_submit_route_refuses_a_product_type_the_account_lacks(client: TestClient) -> None:
+    _register("alpaca-preview-test", _alpaca_http(account=CASH_RAW, assets=WHOLE_LOT_ASSET))
+    r = client.post("/api/broker/orders", json={
+        "broker": "alpaca-preview-test", "symbol": "AAPL", "side": "buy", "quantity": 5,
+        "order_type": "limit", "limit_price": 100, "product_type": "margin",
+        "confirmation_token": ALPACA_NAME,
+    })
+    assert r.status_code == 400, r.text
+    assert "not offered" in r.json()["detail"]
+
+
+def test_submit_route_refuses_an_unknown_product_type(client: TestClient) -> None:
+    r = client.post("/api/broker/orders", json={
+        "broker": "paper", "symbol": "AAPL", "side": "buy", "quantity": 1,
+        "order_type": "limit", "limit_price": 100, "product_type": "options",
+        "confirmation_token": "paper",
+    })
+    assert r.status_code == 400, r.text
+
+
+def test_submit_route_leaves_paper_orders_unaffected_by_the_lot_rule(client: TestClient) -> None:
+    r = client.post("/api/broker/orders", json={
+        "broker": "paper", "symbol": "AAPL", "side": "buy", "quantity": 2.5,
+        "order_type": "limit", "limit_price": 100, "confirmation_token": "paper",
+    })
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["product_type"] == "delivery"
+    assert body["order"]["product_type"] == "delivery"
