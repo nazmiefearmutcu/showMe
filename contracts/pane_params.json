@@ -2321,11 +2321,11 @@
       "why": "params expression not resolvable (AsExpression)"
     },
     {
-      "where": "ui/src/functions/NOTE.tsx:397",
+      "where": "ui/src/functions/NOTE.tsx:418",
       "why": "params expression not resolvable (CallExpression)"
     },
     {
-      "where": "ui/src/functions/NOTE.tsx:498",
+      "where": "ui/src/functions/NOTE.tsx:519",
       "why": "params expression not resolvable (Identifier)"
     },
     {
