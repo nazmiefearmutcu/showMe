@@ -192,7 +192,8 @@ def test_facets_list_distinct_countries_exchanges_and_sectors() -> None:
     result = _scan(_Batch(_RECORDS))
     facets = result.metadata["facets"]
     assert facets["country"] == ["France", "United States"]
-    assert facets["exchange"] == ["NYSE", "NasdaqGS", "PAR"]
+    # Wave 5: one venue label per exchange ("NasdaqGS" is canonicalised to NASDAQ).
+    assert facets["exchange"] == ["NASDAQ", "NYSE", "PAR"]
     assert facets["sector"] == ["Healthcare", "Technology"]
 
 

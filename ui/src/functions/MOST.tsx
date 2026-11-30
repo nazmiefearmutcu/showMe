@@ -47,6 +47,12 @@ import {
 } from "@/lib/grid-layout";
 import { ColumnOrderMenu, type ColumnMenuItem } from "./column-order-menu";
 import { SymbolRowMenu } from "./symbol-row-menu";
+import {
+  MOST_HIDEABLE_COLUMNS,
+  readMostHiddenColumns,
+  toggleHiddenColumn,
+  writeMostHiddenColumns,
+} from "./most-hidden-columns";
 import { formatTime } from "@/lib/timezone";
 import { formatCompactNumber, formatMissing, formatPrice } from "@/lib/format";
 import { FunctionControlGroup, LoadStatePill, RowLimitControl } from "./function-controls";
@@ -262,20 +268,34 @@ export function MOSTPane({ code }: FunctionPaneProps) {
     () => resolveMovableOrder(MOST_MOVABLE_COLUMNS, layoutState.order),
     [layoutState.order],
   );
+  // Optional columns the user hid in the Columns menu. Persisted under one key
+  // (MOST is a single table); a hidden column drops out of the grid and its order.
+  const [hiddenCols, setHiddenCols] = useState<string[]>(() => readMostHiddenColumns());
+  const visibleOrder = useMemo(
+    () => movableOrder.filter((key) => !hiddenCols.includes(key)),
+    [movableOrder, hiddenCols],
+  );
   const fullOrder = useMemo(
-    () => fullColumnOrder(MOST_PINNED_FIRST, movableOrder, []),
-    [movableOrder],
+    () => fullColumnOrder(MOST_PINNED_FIRST, visibleOrder, []),
+    [visibleOrder],
   );
   const columnMenuItems = useMemo<ColumnMenuItem[]>(
     () =>
       movableOrder.map((key) => ({
         key,
         label: MOST_COLUMN_LABELS[key] ?? key,
-        hideable: false,
-        hidden: false,
+        hideable: MOST_HIDEABLE_COLUMNS.includes(key),
+        hidden: hiddenCols.includes(key),
       })),
-    [movableOrder],
+    [movableOrder, hiddenCols],
   );
+  const onToggleColumn = useCallback((key: string) => {
+    setHiddenCols((prev) => {
+      const next = toggleHiddenColumn(prev, key);
+      writeMostHiddenColumns(next);
+      return next;
+    });
+  }, []);
   const onColumnWidthChange = useCallback((key: string, width: number | null) => {
     setLayoutState((prev) => {
       const widths = { ...prev.widths };
@@ -292,6 +312,8 @@ export function MOSTPane({ code }: FunctionPaneProps) {
     layoutSaver.cancel();
     writeGridLayout(MOST_LAYOUT_SCOPE, EMPTY_GRID_LAYOUT);
     setLayoutState(EMPTY_GRID_LAYOUT);
+    writeMostHiddenColumns([]);
+    setHiddenCols([]);
   };
   const [rowMenu, setRowMenu] = useState<{ symbol: string; anchor: { x: number; y: number } } | null>(
     null,
@@ -485,6 +507,10 @@ export function MOSTPane({ code }: FunctionPaneProps) {
       },
     ],
     [payload?.live, setFocusedTarget, maxVolume, maxDollarVolume],
+  );
+  const visibleCols = useMemo(
+    () => cols.filter((c) => !hiddenCols.includes(c.key)),
+    [cols, hiddenCols],
   );
 
   const activeFilters: Array<{ id: string; label: string; onRemove?: () => void }> = [
@@ -713,7 +739,7 @@ export function MOSTPane({ code }: FunctionPaneProps) {
                     <div className="u-inline-flex u-gap-6" style={{ justifyContent: "flex-end", marginBottom: 6 }}>
                       <ColumnOrderMenu
                         items={columnMenuItems}
-                        onToggle={() => undefined}
+                        onToggle={onToggleColumn}
                         onMove={onMoveColumn}
                       />
                       <button type="button" className="btn btn--ghost" onClick={onResetLayout}>
@@ -721,7 +747,7 @@ export function MOSTPane({ code }: FunctionPaneProps) {
                       </button>
                     </div>
                     <DataGrid
-                      columns={cols}
+                      columns={visibleCols}
                       rows={rows}
                       rowKey={(r, i) => `${r.symbol ?? r.ticker ?? ""}-${i}`}
                       density="compact"

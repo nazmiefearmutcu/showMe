@@ -2,32 +2,48 @@
  * EQS visual criteria builder.
  *
  * Rows of field / operator / value compile to the EQS DSL through
- * lib/screener/criteria. The generated DSL is shown read-only with an explicit
- * "Use in query" action, so the typed query is never overwritten silently.
+ * lib/screener/criteria, so the builder and the typed query share one engine
+ * path. The generated DSL is shown in an editable box. Hand edits are kept as
+ * they are: while the box differs from the generated text, a note says so, and
+ * "Regenerate from rows" puts the generated text back. Nothing overwrites a
+ * hand edit silently.
+ *
+ * The sort control sends the backend `sort_by`, which decides which rows the
+ * row limit keeps. Each picker says how many scanned rows reported its field.
  */
-import type { CSSProperties } from "react";
+import { useState, type CSSProperties } from "react";
 import {
   CRITERION_FIELDS,
-  EMPTY_FACETS,
+  DEFAULT_EQS_SORT,
+  EMPTY_FACET_COVERAGE,
+  EQS_SORT_OPTIONS,
   SECTORS,
   applyUniversePick,
   compileCriteria,
   fieldByKey,
   newCriterion,
   opsFor,
+  pickerCoverageNote,
   universePickValue,
   type Criterion,
   type CriterionOp,
+  type FacetCoverage,
   type ScreenerFacets,
   type UniversePickerField,
+  EMPTY_FACETS,
 } from "@/lib/screener/criteria";
 
 export interface EQSCriteriaBuilderProps {
   criteria: Criterion[];
   onChange: (next: Criterion[]) => void;
   onUseDsl: (dsl: string) => void;
-  /** Region and exchange values seen in the last scan; empty before the first run. */
+  /** Region, exchange and sector values seen in the last scan; empty before the first run. */
   facets?: ScreenerFacets;
+  /** Rows that reported each facet in the last scan; null before the first run. */
+  facetCoverage?: FacetCoverage;
+  /** Current backend sort key (`sort_by`). */
+  sortBy?: string;
+  onSortByChange?: (key: string) => void;
 }
 
 const SECTOR_FIELD = "sector";
@@ -47,10 +63,18 @@ export function EQSCriteriaBuilder({
   onChange,
   onUseDsl,
   facets = EMPTY_FACETS,
+  facetCoverage = EMPTY_FACET_COVERAGE,
+  sortBy = DEFAULT_EQS_SORT,
+  onSortByChange,
 }: EQSCriteriaBuilderProps) {
   const compiled = compileCriteria(criteria);
   const hasRows = criteria.length > 0;
-  const canUse = compiled.dsl != null && compiled.dsl.length > 0;
+  const generatedDsl = compiled.dsl ?? "";
+  // null = the box follows the rows. A string = the user typed in it, and it is kept.
+  const [dslDraft, setDslDraft] = useState<string | null>(null);
+  const dslText = dslDraft ?? generatedDsl;
+  const handEdited = dslDraft !== null && dslDraft.trim() !== generatedDsl.trim();
+  const canUse = dslText.trim().length > 0;
 
   /** Options for a picker: scan facets (or the sector list), plus the current value so it never vanishes. */
   const pickerOptions = (field: UniversePickerField): string[] => {
@@ -87,7 +111,10 @@ export function EQSCriteriaBuilder({
         {PICKERS.map((p) => {
           const current = universePickValue(criteria, p.field);
           const options = pickerOptions(p.field);
-          const noScan = p.field !== "sector" && facets[p.field].length === 0;
+          const note =
+            p.field === SECTOR_FIELD
+              ? null
+              : pickerCoverageNote(facets[p.field], facetCoverage[p.field]);
           return (
             <label key={p.field} className="u-flex u-gap-4 u-items-center u-text-10 u-text-mute">
               <span>{p.label}</span>
@@ -104,13 +131,37 @@ export function EQSCriteriaBuilder({
                   </option>
                 ))}
               </select>
-              {noScan && (
-                <span className="u-text-10 u-text-mute">run a screen to list values</span>
+              {note && (
+                <span className="u-text-10 u-text-mute" data-testid={`eqs-picker-note-${p.field}`}>
+                  {note}
+                </span>
               )}
             </label>
           );
         })}
       </div>
+
+      {onSortByChange && (
+        <div className="u-flex u-gap-6 u-flex-wrap u-items-center" data-testid="eqs-sort">
+          <label className="u-flex u-gap-4 u-items-center u-text-10 u-text-mute">
+            <span>Sort</span>
+            <select
+              aria-label="Sort scan results"
+              value={sortBy}
+              onChange={(e) => onSortByChange(e.target.value)}
+              style={selectStyle}
+            >
+              {EQS_SORT_OPTIONS.map((o) => (
+                <option key={o.key} value={o.key}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <span className="u-text-10 u-text-mute">the row limit keeps the first rows in this order</span>
+        </div>
+      )}
+
       {criteria.map((c, index) => {
         const field = fieldByKey(c.field);
         const ops = opsFor(field);
@@ -189,7 +240,7 @@ export function EQSCriteriaBuilder({
             </button>
             {issue && (
               <span role="alert" className="u-text-10" style={issueStyle}>
-                {issue.message}
+                Criterion {index + 1}: {issue.message}
               </span>
             )}
           </div>
@@ -217,18 +268,45 @@ export function EQSCriteriaBuilder({
 
       {hasRows && (
         <div style={previewStyle} data-testid="eqs-generated-dsl">
-          <span className="u-text-10 u-text-mute">Generated DSL</span>
-          <code className="u-mono u-text-11" style={codeStyle}>
-            {compiled.dsl ?? "Fix the highlighted criteria to generate the DSL."}
-          </code>
-          <button
-            type="button"
-            className="btn btn--accent u-btn-mini"
-            disabled={!canUse}
-            onClick={() => compiled.dsl && onUseDsl(compiled.dsl)}
-          >
-            Use in query
-          </button>
+          <div className="u-flex u-gap-6 u-items-center u-flex-wrap">
+            <label htmlFor="eqs-dsl-preview" className="u-text-10 u-text-mute">
+              Generated DSL (editable)
+            </label>
+            {handEdited && (
+              <span className="u-text-10" data-testid="eqs-dsl-edited" style={{ color: "var(--warn)" }}>
+                Edited by hand. Rows no longer set this text.
+              </span>
+            )}
+          </div>
+          <textarea
+            id="eqs-dsl-preview"
+            className="u-mono u-text-11"
+            rows={2}
+            spellCheck={false}
+            value={dslText}
+            placeholder={compiled.dsl == null ? "Fix the highlighted criteria to generate the DSL." : undefined}
+            onChange={(e) => setDslDraft(e.target.value)}
+            style={codeStyle}
+          />
+          <div className="u-flex u-gap-6 u-flex-wrap">
+            <button
+              type="button"
+              className="btn btn--accent u-btn-mini"
+              disabled={!canUse}
+              onClick={() => onUseDsl(dslText.trim())}
+            >
+              Use in query
+            </button>
+            {handEdited && (
+              <button
+                type="button"
+                className="btn btn--ghost u-btn-mini"
+                onClick={() => setDslDraft(null)}
+              >
+                Regenerate from rows
+              </button>
+            )}
+          </div>
         </div>
       )}
     </div>
@@ -266,9 +344,8 @@ const issueStyle: CSSProperties = {
 
 const previewStyle: CSSProperties = {
   display: "flex",
-  flexWrap: "wrap",
-  alignItems: "center",
-  gap: 8,
+  flexDirection: "column",
+  gap: 6,
   padding: "6px 8px",
   background: "var(--surface-2)",
   border: "1px solid var(--border-subtle)",
@@ -276,8 +353,13 @@ const previewStyle: CSSProperties = {
 };
 
 const codeStyle: CSSProperties = {
-  flex: 1,
+  width: "100%",
   minWidth: 0,
-  overflowWrap: "anywhere",
+  resize: "vertical",
+  background: "var(--surface-1)",
   color: "var(--text-secondary)",
+  border: "1px solid var(--border-subtle)",
+  borderRadius: "var(--radius-sm)",
+  padding: "4px 6px",
+  fontFamily: "JetBrains Mono, monospace",
 };
