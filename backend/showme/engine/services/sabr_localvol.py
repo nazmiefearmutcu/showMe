@@ -346,8 +346,9 @@ def dupire_local_vol(
 
     Gatheral's form in log-moneyness x = ln(K / F(T)) with total variance
     w = iv^2 T. The time derivative is taken at fixed K: dw/dT|K = dw/dT|x -
-    (r - q) dw/dx, where dw/dT|x is a central difference of the neighbouring
-    expiries read at the same x. Edge expiries, cells without both neighbours
+    (r - q) dw/dx, where dw/dT|x is the 3-point non-uniform derivative over the
+    neighbouring expiries read at the same x (expiries are unevenly spaced, so a
+    plain central difference would be biased). Edge expiries, cells without both neighbours
     and cells with a non-positive denominator are None.
     """
     n_t = len(expiry_t)
@@ -367,8 +368,10 @@ def dupire_local_vol(
         )
     for i in range(1, n_t - 1):
         t_prev, t_next, t_here = expiry_t[i - 1], expiry_t[i + 1], expiry_t[i]
-        if not t_next > t_prev or t_here <= 0:
+        if not (t_prev < t_here < t_next):
             continue
+        # Non-uniform 3-point derivative in T at the middle expiry (the expiries are uneven).
+        h0, h1 = t_here - t_prev, t_next - t_here
         for j in range(len(strikes)):
             w = ws[i][j]
             if w is None or w <= 0:
@@ -378,7 +381,11 @@ def dupire_local_vol(
             w_next = _interp_at(xs[i + 1], ws[i + 1], x)
             if w_prev is None or w_next is None:
                 continue
-            dw_dt_x = (w_next - w_prev) / (t_next - t_prev)
+            dw_dt_x = (
+                (-h1 / (h0 * (h0 + h1))) * w_prev
+                + ((h1 - h0) / (h0 * h1)) * w
+                + (h0 / (h1 * (h0 + h1))) * w_next
+            )
             dw_dx = _d1_nonuniform(xs[i], ws[i], j)
             d2w_dx2 = _d2_nonuniform(xs[i], ws[i], j)
             if dw_dx is None or d2w_dx2 is None:

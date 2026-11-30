@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   localVolCoverageNote,
   surfaceCapabilities,
+  sparseGridWarning,
   surfaceCoverage,
   unsupportedViewsNote,
 } from "./surface-capabilities";
@@ -55,5 +56,40 @@ describe("surfaceCoverage and local vol note", () => {
       "1 of 3 cells n/a: sparse IV grid, derived not extrapolated.",
     );
     expect(localVolCoverageNote([[0.3, 0.31]])).toBeNull();
+  });
+});
+
+describe("sparseGridWarning", () => {
+  it("returns null for a dense grid", () => {
+    expect(
+      sparseGridWarning([
+        [0.2, 0.21, 0.22, 0.23],
+        [0.2, 0.21, null, 0.23],
+      ]),
+    ).toBeNull();
+  });
+
+  it("returns null for an empty grid", () => {
+    expect(sparseGridWarning([])).toBeNull();
+  });
+
+  it("flags a grid at or above a quarter gaps and names the count and share", () => {
+    const text = sparseGridWarning([
+      [0.2, null, null, 0.23],
+      [0.2, 0.21, 0.22, 0.23],
+    ]);
+    expect(text).toMatch(/^Sparse grid: 2 of 8 cells \(25%\)/);
+    expect(text).toMatch(/not extrapolated/);
+  });
+
+  it("does not flag a grid just below the threshold", () => {
+    expect(
+      sparseGridWarning([
+        [0.2, null, 0.22, 0.23],
+        [0.2, 0.21, 0.22, 0.23],
+        [0.2, 0.21, 0.22, 0.23],
+        [0.2, 0.21, 0.22, 0.23],
+      ]),
+    ).toBeNull();
   });
 });

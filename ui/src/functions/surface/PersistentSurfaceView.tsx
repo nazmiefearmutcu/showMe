@@ -7,7 +7,11 @@
  * `defaultView` on the next mount. A view the surface does not support is never
  * stored, and the first supported view is used instead.
  */
-import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from "react";
+import type {
+  KeyboardEvent as ReactKeyboardEvent,
+  MouseEvent as ReactMouseEvent,
+  ReactNode,
+} from "react";
 import { SurfaceView, type SurfaceViewId, type SurfaceViewProps } from "@/viz";
 import { usePersistentOption } from "@/functions/function-control-state";
 import type { SurfaceInspectorProps } from "./SurfaceInspector";
@@ -43,6 +47,11 @@ export interface PersistentSurfaceViewProps extends Omit<SurfaceViewProps, "defa
    * Inspector toggle sits under the chart; the drawer stays closed until asked for.
    */
   inspector?: Omit<SurfaceInspectorProps, "testId"> & { testId?: string };
+  /**
+   * Optional warning shown above the surface only while the 3D view is the active one
+   * (for example a sparse-grid badge on a derived surface). Null hides it.
+   */
+  viewWarning?: ReactNode;
 }
 
 export function PersistentSurfaceView({
@@ -50,6 +59,7 @@ export function PersistentSurfaceView({
   initialView = "heat",
   views,
   inspector,
+  viewWarning,
   ...rest
 }: PersistentSurfaceViewProps) {
   const offered = (views && views.length ? views : SURFACE_VIEW_IDS).filter(
@@ -86,6 +96,7 @@ export function PersistentSurfaceView({
       onKeyUpCapture={onKeyUpCapture}
       data-surface-view-store={storageKey}
     >
+      {viewWarning && defaultView === "3d" ? viewWarning : null}
       <SurfaceView
         key={offered.join(",")}
         {...rest}

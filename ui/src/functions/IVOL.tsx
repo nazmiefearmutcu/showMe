@@ -74,7 +74,12 @@ import { inspectorGridFromSurfaceData } from "./surface/SurfaceInspector";
 import { CsvImportedSurface } from "./surface/CsvImportedSurface";
 import { SabrFitPanel } from "./surface/SabrFitPanel";
 import { SurfaceMetricsStrip } from "./surface/SurfaceMetricsStrip";
-import { localVolCoverageNote, sabrLocalVolCoverageNote } from "./surface/surface-capabilities";
+import {
+  localVolCoverageNote,
+  sabrLocalVolCoverageNote,
+  sparseGridWarning,
+} from "./surface/surface-capabilities";
+import { SparseGridBadge } from "./surface/SparseGridBadge";
 import {
   buildSurface,
   DTE_RANGE_IDS,
@@ -443,6 +448,25 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [kind, analytics, surfaceCells, spot, liquidity, xAxis, dteRange, windowPct, payload],
   );
+  // The provider IV grid under a local-vol surface, built with the same filters.
+  const ivSource = useMemo(
+    () =>
+      kind === "local_vol"
+        ? buildSurface({
+            kind: "iv",
+            analytics,
+            cells: surfaceCells as ChainCell[],
+            spot: spot ?? null,
+            liquidity,
+            xAxis,
+            dte: dteRange,
+            windowPct,
+            nowMs,
+          })
+        : null,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [kind, analytics, surfaceCells, spot, liquidity, xAxis, dteRange, windowPct, payload],
+  );
 
   const frontLabel = String(series[0]?.t ?? expiries[0] ?? "front");
   const backLabel = String(
@@ -476,6 +500,13 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
       : kind === "sabr_local_vol" && built.data
         ? sabrLocalVolCoverageNote(built.data.z)
         : null;
+  // The sparse warning describes the provider's quoted IV grid that Dupire was derived from.
+  // Dupire itself leaves edge expiries and strikes null by construction, so counting its own
+  // gaps would flag a dense chain.
+  const sparseWarning =
+    kind === "local_vol" && built.data && ivSource?.data
+      ? sparseGridWarning(ivSource.data.z)
+      : null;
 
   // ---- table columns -----------------------------------------------------
   const smileCols = useMemo<DataGridColumn<SmileRow>[]>(
@@ -796,6 +827,9 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
                     }
                     exportName={`ivol-${kind}-${payload.symbol ?? symbol ?? "surface"}`}
                     testId="ivol-surface"
+                    viewWarning={
+                      sparseWarning ? <SparseGridBadge text={sparseWarning} testId="ivol-sparse-badge" /> : null
+                    }
                     inspector={{
                       payload,
                       grid: inspectorGridFromSurfaceData(built.data),

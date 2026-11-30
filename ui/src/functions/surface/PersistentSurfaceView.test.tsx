@@ -100,4 +100,16 @@ describe("PersistentSurfaceView", () => {
     render(<PersistentSurfaceView storageKey={KEY} data={GRID} initialView="lines" />);
     expect(activeView()).toBe("Lines");
   });
+
+  it("shows the view warning only while the 3D view is the active one", () => {
+    const first = render(
+      <PersistentSurfaceView storageKey={KEY} data={GRID} viewWarning={<p>sparse badge</p>} />,
+    );
+    expect(first.queryByText("sparse badge")).toBeNull();
+    fireEvent.click(within(first.container).getByRole("radio", { name: "3D" }));
+    expect(first.getByText("sparse badge")).toBeTruthy();
+    fireEvent.click(within(first.container).getByRole("radio", { name: "Table" }));
+    expect(first.queryByText("sparse badge")).toBeNull();
+    first.unmount();
+  });
 });

@@ -347,3 +347,17 @@ def test_sabr_local_vol_is_null_when_one_expiry_fit_is_poor() -> None:
     assert all(v is None for v in out["grids"]["sabr_iv"][1])
     assert all(v is None for v in out["grids"]["sabr_local_vol"][1])
     assert all(v is None for v in out["grids"]["sabr_local_vol"][0])
+
+
+def test_dupire_time_derivative_is_exact_on_a_nonuniform_expiry_grid() -> None:
+    # Total variance w = c * T^2 (no strike dependence, zero rates): dw/dT = 2cT exactly, so the
+    # local vol is sqrt(2) * IV at every interior expiry. A midpoint-biased central difference on
+    # uneven expiries fails this, which is why the derivative is taken with the 3-point formula.
+    c = 0.04
+    times = [0.1, 0.25, 1.0, 1.5, 2.2]
+    strikes = [80.0, 100.0, 120.0]
+    iv = [[(c * t) ** 0.5] * len(strikes) for t in times]
+    lv = dupire_local_vol(100.0, 0.0, 0.0, times, strikes, iv)
+    for i in range(1, len(times) - 1):
+        expected = (2.0 * c * times[i]) ** 0.5
+        assert lv[i][1] == pytest.approx(expected, rel=1e-4)

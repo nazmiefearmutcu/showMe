@@ -615,6 +615,72 @@ describe("IVOL pane — local vol coverage (surface-local-vol)", () => {
   });
 });
 
+describe("IVOL pane — sparse local-vol 3D warning (surface-local-vol)", () => {
+  it("shows the sparse-grid badge in the 3D view of a thin local-vol grid", () => {
+    const base = livePayloadWithDelta();
+    const analytics = (base.data as Record<string, unknown>).analytics as Record<string, unknown>;
+    analytics.axes = {
+      strikes: [180, 190, 200],
+      expiries: [
+        { expiry: EXPIRY, dte: 30, t: 30 / 365 },
+        { expiry: NEXT_EXPIRY, dte: 120, t: 120 / 365 },
+      ],
+    };
+    analytics.grids = {
+      // The quoted IV grid is thin: 3 of 6 cells have no quote.
+      iv: [
+        [0.3, null, null],
+        [0.31, 0.32, null],
+      ],
+      local_vol: [
+        [0.3, 0.31, 0.32],
+        [0.31, 0.32, 0.33],
+      ],
+    };
+    analytics.methods = { local_vol: "Dupire local vol note" };
+    mockFn.state = "ok";
+    mockFn.data = base;
+    render(<IVOLPane code="IVOL" symbol="AAPL" />);
+    fireEvent.click(screen.getByRole("radio", { name: "Local vol" }));
+    expect(screen.queryByTestId("ivol-sparse-badge")).toBeNull();
+    fireEvent.click(screen.getByRole("radio", { name: "3D" }));
+    const badge = screen.getByTestId("ivol-sparse-badge");
+    expect(badge.textContent).toMatch(/Sparse grid: 3 of 6 cells \(50%\)/);
+    expect(badge.textContent).toMatch(/not extrapolated/);
+  });
+
+  it("does not flag a dense quoted grid whose Dupire output has structural edge gaps", () => {
+    // Dupire leaves edge expiries and edge strikes null by construction. A fully quoted IV
+    // grid must not be called sparse because of those edge nulls.
+    const base = livePayloadWithDelta();
+    const analytics = (base.data as Record<string, unknown>).analytics as Record<string, unknown>;
+    analytics.axes = {
+      strikes: [180, 190, 200],
+      expiries: [
+        { expiry: EXPIRY, dte: 30, t: 30 / 365 },
+        { expiry: NEXT_EXPIRY, dte: 120, t: 120 / 365 },
+      ],
+    };
+    analytics.grids = {
+      iv: [
+        [0.3, 0.31, 0.32],
+        [0.31, 0.32, 0.33],
+      ],
+      local_vol: [
+        [null, null, null],
+        [null, 0.32, null],
+      ],
+    };
+    analytics.methods = { local_vol: "Dupire local vol note" };
+    mockFn.state = "ok";
+    mockFn.data = base;
+    render(<IVOLPane code="IVOL" symbol="AAPL" />);
+    fireEvent.click(screen.getByRole("radio", { name: "Local vol" }));
+    fireEvent.click(screen.getByRole("radio", { name: "3D" }));
+    expect(screen.queryByTestId("ivol-sparse-badge")).toBeNull();
+  });
+});
+
 describe("IVOL pane — surface metrics strip", () => {
   it("renders the metrics strip beside a grid surface", () => {
     mockFn.state = "ok";
