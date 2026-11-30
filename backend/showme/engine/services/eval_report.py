@@ -12,6 +12,16 @@ Sections:
              at 95%, total return net of a flat cost per unit of notional traded
   oos        holdout tail of the date sequence: IC in-sample versus the tail. The
              factor is fixed (not fitted), so this is a stability check, not a model test.
+
+Shared delegation (no section re-implements a shared number):
+  ic         factor_lab.cross_sectional_ic (through per_date_ic)
+  quantiles  factor_lab.quantile_returns, which buckets with factor_lab.assign_buckets
+  risk       backtest_analytics.drawdown_series for the drawdown; the top bucket comes
+             from factor_lab.assign_buckets, the same rule as the quantile section
+  oos        factor_lab.holdout_ic_split
+
+Canonical bucket rule: rank by score (ties broken by position), bucket floor((rank-1)*q/n).
+Bucket 1 is the lowest score and bucket q the highest.
 """
 
 from __future__ import annotations
@@ -22,6 +32,8 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+
+from showme.engine.services import backtest_analytics, factor_lab
 
 MIN_DATES = 5
 MIN_RETURN_BARS = 30
@@ -94,20 +106,19 @@ def per_date_ic(scores: pd.DataFrame, fwd: pd.DataFrame, min_names: int = 5) -> 
     Delegates to the shared cross-sectional IC in factor_lab, so the report and the IC
     pane compute the same number from the same code.
     """
-    from showme.engine.services import factor_lab
-
     frame = factor_lab.cross_sectional_ic(scores, fwd, min_names=min_names)
     return frame["rank_ic"].dropna().astype(float).sort_index()
 
 
 def _bucket_of(scores_row: pd.Series, q: int) -> pd.Series | None:
-    """Bucket 1 (lowest score) .. q (highest) for the names with a score on this date."""
-    valid = scores_row.dropna()
-    n = len(valid)
-    if n < max(q, 5):
+    """Bucket 1 (lowest score) .. q (highest) for the names with a score on this date.
+
+    Uses factor_lab.assign_buckets, the same rule the quantile section reports.
+    """
+    valid = pd.to_numeric(scores_row, errors="coerce").dropna()
+    if len(valid) < max(q, 5):
         return None
-    rk = valid.rank(method="average")
-    return (((rk - 1.0) * q) // n).astype(int) + 1
+    return factor_lab.assign_buckets(valid, q) + 1
 
 
 def ic_section(ic: pd.Series) -> dict[str, Any]:
@@ -137,47 +148,44 @@ def ic_section(ic: pd.Series) -> dict[str, Any]:
 
 
 def quantile_section(scores: pd.DataFrame, fwd: pd.DataFrame, q: int = 5) -> dict[str, Any]:
-    buckets: dict[int, list[float]] = {b: [] for b in range(1, q + 1)}
-    spreads: list[float] = []
-    dates = 0
-    for dt in scores.index.intersection(fwd.index):
-        bucket = _bucket_of(scores.loc[dt], q)
-        if bucket is None:
+    """Quantile means and the top-minus-bottom spread, delegated to factor_lab.quantile_returns."""
+    min_names = max(q, 5)
+    res = factor_lab.quantile_returns(scores, fwd, buckets=q, min_names=min_names)
+    periods = int(res["periods"])
+    if periods < MIN_DATES:
+        return _skip("quantiles", f"Needs at least {MIN_DATES} dates with {min_names} or more scored names; got {periods}.")
+    rows: list[dict[str, Any]] = []
+    for i, row in enumerate(res["bucket_rows"], start=1):
+        value = _finite(row["mean_return"])
+        if value is None:
             continue
-        r = fwd.loc[dt].reindex(bucket.index)
-        ok = r.notna()
-        if int(ok.sum()) < q:
-            continue
-        dates += 1
-        means: dict[int, float] = {}
-        for b in range(1, q + 1):
-            vals = r[ok & (bucket == b)]
-            if len(vals):
-                means[b] = float(vals.mean())
-                buckets[b].append(float(vals.mean()))
-        if 1 in means and q in means:
-            spreads.append(means[q] - means[1])
-    if dates < MIN_DATES:
-        return _skip("quantiles", f"Needs at least {MIN_DATES} dates with {max(q, 5)} or more scored names; got {dates}.")
-    rows = []
-    for b in range(1, q + 1):
-        vals = pd.Series(buckets[b], dtype=float)
-        if len(vals) == 0:
-            continue
-        label = f"Q{b}" + (" (lowest score)" if b == 1 else " (highest score)" if b == q else "")
-        rows.append({"bucket": b, "label": label, "value": _finite(vals.mean()), "n": int(len(vals))})
-    spread = pd.Series(spreads, dtype=float)
-    mean, _sd, lo, hi = _mean_interval(spread)
+        label = f"Q{i}" + (" (lowest score)" if i == 1 else " (highest score)" if i == q else "")
+        rows.append({"bucket": i, "label": label, "value": value, "n": int(row["periods"])})
+    spread = res["spread"]
+    bucket_n = sum(1 for r in res["bucket_rows"] if _finite(r["mean_return"]) is not None)
+    mean = _finite(spread["mean"])
+    sd = _finite(spread["std"])
+    spread_n = int(spread["n"] or 0)
+    lo = hi = None
+    if mean is not None and sd is not None and spread_n >= 2:
+        se = sd / math.sqrt(spread_n)
+        lo, hi = mean - _Z95 * se, mean + _Z95 * se
     return {
         "id": "quantiles",
         "title": SECTION_TITLES["quantiles"],
         "status": "ok",
         "metrics": [
             _metric(
-                "quantile_spread", f"Top minus bottom Q{q}", mean, int(len(spread)),
+                "quantile_spread", f"Top minus bottom Q{q}", mean, spread_n,
                 "Per date: mean forward return of the highest-score bucket minus the lowest, averaged over dates. "
-                "Interval: 95% normal interval on the per-date mean.",
+                "Interval: 95% normal interval on the per-date mean. Buckets: factor_lab.assign_buckets rule.",
                 ci95=_ci(lo, hi),
+                t_stat=_finite(spread["t_stat"]),
+            ),
+            _metric(
+                "monotonicity", "Bucket monotonicity (Spearman)", res["monotonicity"], bucket_n,
+                "Spearman rank correlation between bucket index and the bucket's mean forward return. "
+                "n counts the buckets with a mean (not dates).",
             ),
         ],
         "series": rows,
@@ -185,8 +193,15 @@ def quantile_section(scores: pd.DataFrame, fwd: pd.DataFrame, q: int = 5) -> dic
     }
 
 
-def risk_section(scores: pd.DataFrame, close: pd.DataFrame, q: int = 5, cost_bps: float = 0.0) -> dict[str, Any]:
-    """Equal-weight top-bucket portfolio, decided at each bar's close and held over the next bar."""
+def risk_section(
+    scores: pd.DataFrame, close: pd.DataFrame, q: int = 5, cost_bps: float = 0.0, interval: str = "1d"
+) -> dict[str, Any]:
+    """Equal-weight top-bucket portfolio, decided at each bar's close and held over the next bar.
+
+    The VaR and CVaR horizon is one bar, labelled "1-day" for daily bars and "1-bar (<interval>)"
+    otherwise, so an intraday run is never reported as a daily figure.
+    """
+    bar = "1-day" if interval == "1d" else f"1-bar ({interval})"
     dates = close.index
     cols = {name: j for j, name in enumerate(close.columns)}
     ret = close.pct_change().to_numpy(dtype=float)
@@ -229,9 +244,10 @@ def risk_section(scores: pd.DataFrame, close: pd.DataFrame, q: int = 5, cost_bps
     gross_s = pd.Series(gross, index=net_s.index)
     # The peak starts at the initial capital of 1.0, so a loss on the first holding period counts.
     equity_path = np.concatenate(([1.0], np.cumprod(1.0 + net_s.to_numpy(dtype=float))))
-    peak = np.maximum.accumulate(equity_path)
     equity = pd.Series(equity_path[1:], index=net_s.index)
-    drawdown = pd.Series(equity_path[1:] / peak[1:] - 1.0, index=net_s.index)
+    # Underwater curve from the shared helper (running peak of the path, starting at 1.0).
+    drawdown_path = backtest_analytics.drawdown_series(pd.Series(equity_path))
+    drawdown = pd.Series(drawdown_path.to_numpy(dtype=float)[1:], index=net_s.index)
     trough = drawdown.idxmin()
     q05 = float(net_s.quantile(0.05))
     tail = net_s[net_s <= q05]
@@ -254,12 +270,12 @@ def risk_section(scores: pd.DataFrame, close: pd.DataFrame, q: int = 5, cost_bps
                 trough=_label(trough),
             ),
             _metric(
-                "var95", "1-day VaR 95% (historical)", var95, n,
-                "Negative 5th percentile of daily net portfolio returns, shown as a positive loss.",
+                "var95", f"{bar} VaR 95% (historical)", var95, n,
+                "Negative 5th percentile of per-bar net portfolio returns, shown as a positive loss.",
             ),
             _metric(
-                "cvar95", "1-day CVaR 95% (historical)", cvar95, n,
-                "Mean loss of the daily net returns at or below the 5th percentile, shown as a positive loss.",
+                "cvar95", f"{bar} CVaR 95% (historical)", cvar95, n,
+                "Mean loss of the per-bar net returns at or below the 5th percentile, shown as a positive loss.",
             ),
             _metric(
                 "total_return_net", "Total return (net of costs)", float(equity.iloc[-1] - 1.0), n,
@@ -276,27 +292,32 @@ def risk_section(scores: pd.DataFrame, close: pd.DataFrame, q: int = 5, cost_bps
 
 
 def oos_section(ic: pd.Series, oos_fraction: float) -> dict[str, Any]:
-    n_total = len(ic)
-    cut = int(round(n_total * (1.0 - oos_fraction)))
-    head, tail = ic.iloc[:cut], ic.iloc[cut:]
-    if len(head) < MIN_DATES or len(tail) < MIN_DATES:
+    """Holdout split of the per-date IC series, delegated to factor_lab.holdout_ic_split."""
+    split = factor_lab.holdout_ic_split(ic, oos_fraction, min_each=MIN_DATES)
+    if split is None:
+        n_total = int(pd.to_numeric(ic, errors="coerce").dropna().shape[0])
+        cut = int(round(n_total * (1.0 - oos_fraction)))
         return _skip(
             "oos",
             f"Needs at least {MIN_DATES} dates on each side of the holdout split; "
-            f"got {len(head)} in-sample and {len(tail)} holdout dates.",
+            f"got {cut} in-sample and {n_total - cut} holdout dates.",
         )
-    head_mean, _hs, _hl, _hh = _mean_interval(head)
-    tail_mean, _ts, lo, hi = _mean_interval(tail)
+    head = split["in_sample"]
+    tail = split["holdout"]
+    lo = hi = None
+    if tail["mean"] is not None and tail["std"] is not None and tail["n"] >= 2:
+        se = tail["std"] / math.sqrt(tail["n"])
+        lo, hi = tail["mean"] - _Z95 * se, tail["mean"] + _Z95 * se
     return {
         "id": "oos",
         "title": SECTION_TITLES["oos"],
         "status": "ok",
-        "split_date": _label(tail.index[0]),
+        "split_date": _label(split["split_date"]),
         "metrics": [
-            _metric("in_sample_mean_ic", "Mean rank IC, in-sample", head_mean, len(head),
+            _metric("in_sample_mean_ic", "Mean rank IC, in-sample", head["mean"], head["n"],
                     "Mean per-date rank IC over the dates before the split."),
             _metric(
-                "holdout_mean_ic", "Mean rank IC, holdout", tail_mean, len(tail),
+                "holdout_mean_ic", "Mean rank IC, holdout", tail["mean"], tail["n"],
                 "Mean per-date rank IC over the final holdout dates. The factor is fixed, not fitted, "
                 "so this is a stability check. Interval: 95% normal interval on the per-date mean.",
                 ci95=_ci(lo, hi),
@@ -313,13 +334,14 @@ def build_sections(
     quantiles: int,
     cost_bps: float,
     oos_fraction: float,
+    interval: str = "1d",
 ) -> list[dict[str, Any]]:
     """Run every section. Returns the sections in SECTION_ORDER, each computed or skipped."""
     ic = per_date_ic(values, forward)
     results = {
         "ic": ic_section(ic),
         "quantiles": quantile_section(values, forward, quantiles),
-        "risk": risk_section(values, close, quantiles, cost_bps),
+        "risk": risk_section(values, close, quantiles, cost_bps, interval=interval),
         "oos": oos_section(ic, oos_fraction),
     }
     return [results[sid] for sid in SECTION_ORDER]

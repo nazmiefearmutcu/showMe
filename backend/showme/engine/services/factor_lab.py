@@ -161,6 +161,45 @@ def cross_sectional_ic(signal: pd.DataFrame, forward: pd.DataFrame, *, min_names
     return out
 
 
+def assign_buckets(scores: pd.Series, buckets: int) -> pd.Series:
+    """Canonical bucket rule shared by every quantile and risk view.
+
+    Names are ranked by score with ties broken by position (rank method "first"),
+    then bucket ``floor((rank - 1) * buckets / n)`` gives 0 for the lowest score up
+    to ``buckets - 1`` for the highest. Returns integer bucket indexes aligned to the
+    names that have a finite score. A name is never dropped or zero-filled here;
+    callers decide the minimum cross-section size.
+    """
+    buckets = int(buckets)
+    valid = pd.to_numeric(scores, errors="coerce").dropna()
+    n = int(len(valid))
+    if n == 0:
+        return pd.Series(dtype=int)
+    ranks = valid.rank(method="first").to_numpy(dtype=float)
+    b = np.clip(np.floor((ranks - 1.0) * buckets / n).astype(int), 0, buckets - 1)
+    return pd.Series(b, index=valid.index, dtype=int)
+
+
+def holdout_ic_split(ic: pd.Series, oos_fraction: float, *, min_each: int) -> dict[str, Any] | None:
+    """Split a per-date IC series at the holdout boundary.
+
+    The first ``1 - oos_fraction`` of the dates are in-sample, the rest holdout. Returns
+    None when either side has fewer than ``min_each`` dates, so the caller can skip the
+    section instead of reporting a thin statistic. The factor is fixed, not fitted, so
+    the two halves are a stability check, not a model test.
+    """
+    values = pd.to_numeric(ic, errors="coerce").dropna().astype(float)
+    cut = int(round(len(values) * (1.0 - float(oos_fraction))))
+    head, tail = values.iloc[:cut], values.iloc[cut:]
+    if len(head) < min_each or len(tail) < min_each:
+        return None
+    return {
+        "split_date": tail.index[0],
+        "in_sample": ic_summary(head),
+        "holdout": ic_summary(tail),
+    }
+
+
 def quantile_returns(
     signal: pd.DataFrame,
     forward: pd.DataFrame,
@@ -191,10 +230,8 @@ def quantile_returns(
         n = int(mask.sum())
         if n < max(min_names, buckets):
             continue
-        ranks = s[mask].rank(method="first").to_numpy(dtype=float)
+        b = assign_buckets(s[mask], buckets).to_numpy(dtype=int)
         rets = r[mask].to_numpy(dtype=float)
-        b = np.floor((ranks - 1.0) * buckets / n).astype(int)
-        b = np.clip(b, 0, buckets - 1)
         means: list[float] = []
         counts: list[int] = []
         for i in range(buckets):
