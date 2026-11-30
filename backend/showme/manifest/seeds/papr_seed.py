@@ -50,14 +50,15 @@ def papr() -> FunctionManifest:
                 control=ControlKind.SELECT,
                 required=False,
                 description=(
-                    "overview marks and shows a portfolio; create/top_up/reset/delete manage portfolios; "
+                    "overview marks and shows a portfolio; option_risk previews one option order's holdings, "
+                    "max loss and margin estimate without placing it; create/top_up/reset/delete manage portfolios; "
                     "order/cancel trade; replicate copies a live account; basket_preview/basket_submit, "
                     "broadcast_preview/broadcast_submit and target_preview/target_submit place multi-leg "
                     "or position-targeted orders. Submit actions place orders."
                 ),
                 options=[
                     "overview", "create", "top_up", "reset", "delete", "order", "cancel", "replicate",
-                    "basket_preview", "basket_submit", "broadcast_preview", "broadcast_submit",
+                    "option_risk", "basket_preview", "basket_submit", "broadcast_preview", "broadcast_submit",
                     "target_preview", "target_submit",
                 ],
             ),
@@ -294,6 +295,60 @@ def papr() -> FunctionManifest:
                 required=False,
                 description="Signed target position. The order sends the delta. Negative means short.",
                 step=0.001,
+                depends_on=["action"],
+            ),
+            InputSpec(
+                name="option_type",
+                label="Option type",
+                control=ControlKind.SELECT,
+                required=False,
+                description="CALL or PUT for action=option_risk.",
+                options=["CALL", "PUT"],
+                depends_on=["action"],
+            ),
+            InputSpec(
+                name="strike",
+                label="Strike",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Option strike for action=option_risk. Used for the bounded put loss and the margin.",
+                step=0.01,
+                depends_on=["action"],
+            ),
+            InputSpec(
+                name="spot",
+                label="Underlier price",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Underlier spot for action=option_risk. Used for the margin estimate; null gives no margin.",
+                step=0.01,
+                depends_on=["action"],
+            ),
+            InputSpec(
+                name="premium",
+                label="Premium per unit",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Premium per unit for action=option_risk (chain mid or limit).",
+                step=0.01,
+                depends_on=["action"],
+            ),
+            InputSpec(
+                name="underlier",
+                label="Underlier",
+                control=ControlKind.TEXT,
+                required=False,
+                description="Underlier symbol for action=option_risk. Long shares of it can cover a sold call.",
+                depends_on=["action"],
+            ),
+            InputSpec(
+                name="lot_size",
+                label="Lot size",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Units per option lot for action=option_risk (100 for listed US equity options).",
+                min=1,
+                step=1,
                 depends_on=["action"],
             ),
         ],

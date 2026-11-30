@@ -272,7 +272,7 @@ describe("FIIF pane", () => {
 });
 
 describe("FIIF pane index overlay", () => {
-  it("draws the NIFTY 50 return on its own percent chart, not on the crore axis", () => {
+  it("aligns the NIFTY 50 return with the flows on the right axis and keeps cumulative crore on its own chart", () => {
     setCall(
       "ok",
       okPayload({
@@ -290,10 +290,12 @@ describe("FIIF pane index overlay", () => {
       }),
     );
     renderPane();
-    expect(screen.getByTestId("fiif-index-chart")).toBeTruthy();
+    // The index return is a line on the flow chart's own right (percent) axis, not a separate chart.
     expect(screen.getByTestId("fiif-net-chart")).toBeTruthy();
+    expect(screen.queryByTestId("fiif-index-chart")).toBeNull();
+    expect(screen.getByTestId("fiif-cumulative-chart")).toBeTruthy();
     expect(screen.queryByText(/Right axis is shared/)).toBeNull();
-    expect(screen.getAllByText(/NIFTY 50 daily return/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/right axis/).length).toBeGreaterThan(0);
   });
 
   it("says why the overlay is empty when the index fetched but no session has a return yet", () => {

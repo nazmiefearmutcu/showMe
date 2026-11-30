@@ -5,7 +5,7 @@
  * This module only shapes it for the chart, the table and the CSV export, and keeps
  * a gap a gap: a null leg renders as an em dash, never as zero.
  */
-import type { BarSeries } from "@/viz";
+import type { BarSeries, TsPoint, TsSeries } from "@/viz";
 
 export type FiifLookback = "20D" | "60D" | "1Y" | "MAX";
 
@@ -146,8 +146,10 @@ export function hasIndexOverlay(rows: readonly FiifRow[]): boolean {
 }
 
 /**
- * Diverging net-flow bars (FII and DII side by side, negative below zero) with the
- * running FII cumulative as a line on the right axis. Gaps stay gaps.
+ * Diverging net-flow bars (FII and DII side by side, negative below zero) with the NIFTY 50
+ * daily return as a line on the right axis, so flows and the index share one session axis.
+ * The right axis is the percent scale only; the cumulative crore lines live in their own
+ * chart (see cumulativeSeries). Gaps stay gaps.
  */
 export function flowChartModel(rows: readonly FiifRow[]): FlowChartModel {
   return {
@@ -161,9 +163,9 @@ export function flowChartModel(rows: readonly FiifRow[]): FlowChartModel {
       },
       { id: "dii_net", label: "DII net", values: rows.map((r) => r.dii_net), kind: "bar" },
       {
-        id: "fii_cum",
-        label: "FII/FPI cumulative",
-        values: rows.map((r) => r.fii_cum),
+        id: "index_return",
+        label: "NIFTY 50 daily return (%)",
+        values: rows.map((r) => r.index_return_pct ?? null),
         kind: "line",
         axis: "right",
       },
@@ -171,25 +173,24 @@ export function flowChartModel(rows: readonly FiifRow[]): FlowChartModel {
   };
 }
 
-/** One NIFTY 50 daily-return point on the session's own date (epoch ms, UTC midnight). */
-export interface IndexReturnPoint {
-  t: number;
-  /** Percent close to close, or null for a gap (never zero). */
-  v: number | null;
-}
-
 /**
- * The NIFTY 50 daily return per session as time points for the index chart. It is a
- * separate chart with its own percent axis: plotted on the flow chart's right axis it
- * would sit on the crore scale and read as flat. A session with no return is a gap.
+ * Cumulative FII/FPI and DII net as time series for the cumulative chart, on the crore
+ * scale. They are kept off the flow chart's right axis, which carries the NIFTY 50 percent
+ * return, so the percent line is never drawn on a scale sized by cumulative crore.
+ * A session without a cumulative value is a gap, never a zero.
  */
-export function indexReturnPoints(rows: readonly FiifRow[]): IndexReturnPoint[] {
-  return rows.flatMap((r) => {
-    const t = Date.parse(`${r.date}T00:00:00Z`);
-    if (!Number.isFinite(t)) return [];
-    const v = r.index_return_pct;
-    return [{ t, v: v != null && Number.isFinite(v) ? v : null }];
-  });
+export function cumulativeSeries(rows: readonly FiifRow[]): TsSeries[] {
+  const points = (pick: (r: FiifRow) => number | null | undefined): TsPoint[] =>
+    rows.flatMap((r) => {
+      const t = Date.parse(`${r.date}T00:00:00Z`);
+      if (!Number.isFinite(t)) return [];
+      const v = pick(r);
+      return [{ t, v: v != null && Number.isFinite(v) ? v : null }];
+    });
+  return [
+    { id: "fii_cum", label: "FII/FPI cumulative", points: points((r) => r.fii_cum), kind: "line" },
+    { id: "dii_cum", label: "DII cumulative", points: points((r) => r.dii_cum), kind: "line" },
+  ];
 }
 
 /** Table rows newest first, for reading; the export stays chronological. */

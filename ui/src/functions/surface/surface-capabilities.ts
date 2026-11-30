@@ -102,3 +102,18 @@ export function localVolCoverageNote(
   if (total === 0 || gaps === 0) return null;
   return `${gaps} of ${total} cells n/a: sparse IV grid, derived not extrapolated.`;
 }
+
+/**
+ * SABR local-vol note. Dupire here runs on the SABR fitted surface, so it is always labelled
+ * an approximation after the fit, not a read of the provider grid. Cells are n/a where no
+ * SABR fit exists or outside the fit's moneyness band; they are never extrapolated.
+ */
+export function sabrLocalVolCoverageNote(
+  z: readonly (readonly (number | null)[])[],
+): string {
+  const label =
+    "Approximation: Dupire recomputed on the SABR fitted surface, not read from the provider grid.";
+  const { total, gaps } = surfaceCoverage(z);
+  if (total === 0 || gaps === 0) return label;
+  return `${label} ${gaps} of ${total} cells n/a where no SABR fit exists or outside its band.`;
+}
