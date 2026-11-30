@@ -214,37 +214,27 @@ export const WORKFLOW_TEMPLATES: readonly WorkflowTemplate[] = [
   {
     id: "research-multi-indicator-scanner",
     category: "research",
-    title: "Oversold RSI scanner",
+    title: "Oversold RSI bars",
     summary:
-      "Read the technical indicator set for one symbol and raise an alert when RSI is below 30.",
-    math: "RSI = 100 - 100 / (1 + average_gain / average_loss) over the chosen period, from the TECH function. The condition tests rsi < 30 (the conventional oversold line); a missing RSI takes neither branch, so no alert fires on a gap.",
+      "Read the technical indicator rows for one symbol and keep the bars where RSI is below 30.",
+    math: "RSI = 100 - 100 / (1 + average_gain / average_loss) over the chosen period, from the TECH function. The filter keeps rows where rsi < 30, the conventional oversold line. A bar with no RSI is dropped, not counted as oversold.",
     applicability:
-      "Mean-reversion screening on a watch list. RSI is one indicator, so confirm with price action before acting. Change the threshold in the condition node.",
+      "Mean-reversion screening on a watch list. RSI is one indicator, so confirm with price action before acting. Change the 30 in the filter node.",
     graph: build(
       "tpl-research-multi-indicator-scanner",
-      "Oversold RSI scanner",
-      "Technical indicators for one symbol; alert when RSI is below 30.",
+      "Oversold RSI bars",
+      "Technical indicator rows for one symbol; keep the bars with RSI below 30.",
       [
         { id: "n1", kind: "fn:TECH", x: 40, y: 80, params: { symbol: "AAPL" } },
         {
           id: "n2",
-          kind: "logic.condition",
+          kind: "transform.filter",
           x: 300,
           y: 80,
-          params: { field: "rsi", op: "lt", threshold: 30 },
-        },
-        {
-          id: "n3",
-          kind: "alert.notify",
-          x: 560,
-          y: 80,
-          params: { field: "rsi", message: "RSI below 30 (oversold): {value}", op: "truthy" },
+          params: { field: "rsi", op: "lt", value: 30 },
         },
       ],
-      [
-        ["n1", "result", "n2", "value"],
-        ["n2", "true", "n3", "value"],
-      ],
+      [["n1", "result", "n2", "table"]],
     ),
   },
   {
@@ -278,51 +268,33 @@ export const WORKFLOW_TEMPLATES: readonly WorkflowTemplate[] = [
     category: "research",
     title: "Daily digest for research",
     summary:
-      "Run the daily TL;DR digest and keep its bullet list as the research note body.",
-    math: "The TL;DR function returns up to eight bullets. When no language model answers it falls back to a deterministic template, labelled as such. The graph keeps the bullets field unchanged; nothing is rewritten or scored.",
+      "Run the daily TL;DR digest on its own. Its bullets, source label and as-of time are the output.",
+    math: "The TL;DR function returns up to eight bullets. When no language model answers it falls back to a deterministic template, labelled as such. The graph runs the function unchanged; nothing is rewritten or scored.",
     applicability:
       "Morning research prep. Check the source label on the digest before quoting it: model output is a summary, not a fact, and the cited headlines are the record.",
     graph: build(
       "tpl-research-ai-research-agent",
       "Daily digest for research",
-      "TL;DR digest with the bullet list kept as the digest column.",
-      [
-        { id: "n1", kind: "fn:TLDR", x: 40, y: 80 },
-        {
-          id: "n2",
-          kind: "transform.map",
-          x: 320,
-          y: 80,
-          params: { field: "bullets", as: "digest" },
-        },
-      ],
-      [["n1", "result", "n2", "table"]],
+      "TL;DR digest, run unchanged.",
+      [{ id: "n1", kind: "fn:TLDR", x: 40, y: 80 }],
+      [],
     ),
   },
   {
     id: "research-news-sentiment-pipeline",
     category: "research",
-    title: "Market sentiment pipeline",
+    title: "Market sentiment snapshot",
     summary:
-      "Pull the market sentiment snapshot and project the CNN fear and greed reading into one column.",
-    math: "Projection only. The CNN reading is taken as the source reports it; a missing reading is a gap. No sentiment score is computed here.",
+      "Run the market sentiment snapshot (CNN fear and greed, crypto and VIX sections) as one result.",
+    math: "The snapshot is returned as the source reports it. A missing section is null, and no sentiment score is computed here.",
     applicability:
-      "Context for risk-on or risk-off checks. The sentiment feed can be a cached snapshot, so read the status and as-of time before using it.",
+      "Context for risk-on or risk-off checks. The feed can be a cached snapshot, so read the status and as-of time before using it.",
     graph: build(
       "tpl-research-news-sentiment-pipeline",
-      "Market sentiment pipeline",
-      "Market sentiment snapshot projected to the CNN reading.",
-      [
-        { id: "n1", kind: "fn:MSENT", x: 40, y: 80 },
-        {
-          id: "n2",
-          kind: "transform.map",
-          x: 320,
-          y: 80,
-          params: { field: "cnn", as: "fear_greed" },
-        },
-      ],
-      [["n1", "result", "n2", "table"]],
+      "Market sentiment snapshot",
+      "Market sentiment snapshot, run unchanged.",
+      [{ id: "n1", kind: "fn:MSENT", x: 40, y: 80 }],
+      [],
     ),
   },
   {
@@ -380,37 +352,27 @@ export const WORKFLOW_TEMPLATES: readonly WorkflowTemplate[] = [
   {
     id: "trading-price-alert",
     category: "trading",
-    title: "Price alert, paper sell",
+    title: "Bars above a level",
     summary:
-      "When the close is above the level, place a paper sell. The order is simulated and nothing is sent.",
-    math: "The condition tests close > level on the price-graph output. The order fires only on the true branch. A missing close takes neither branch, so no order is placed on a gap.",
+      "List the price bars whose close is above 200. No order is placed: the graph has no latest-bar node, so this is a level review, not a trigger.",
+    math: "Filter: keep each bar where close > 200, from the price-graph bars. A bar with no close is dropped, not counted as above the level.",
     applicability:
-      "Testing a take-profit rule on paper. A LIVE run needs the typed LIVE confirmation, and the level should be set by you, not taken from the template.",
+      "Reviewing how often a price closed above a level before writing a rule. Change the level in the filter node.",
     graph: build(
       "tpl-trading-price-alert",
-      "Price alert, paper sell",
-      "Price graph close compared with 200; paper sell on breach.",
+      "Bars above a level",
+      "Price bars filtered to closes above 200; no order is placed.",
       [
         { id: "n1", kind: "fn:GP", x: 40, y: 80, params: { symbol: "AAPL" } },
         {
           id: "n2",
-          kind: "logic.condition",
+          kind: "transform.filter",
           x: 300,
           y: 80,
-          params: { field: "close", op: "gt", threshold: 200 },
-        },
-        {
-          id: "n3",
-          kind: "trade.order",
-          x: 560,
-          y: 80,
-          params: { symbol: "AAPL", side: "sell", quantity: 5, orderType: "market" },
+          params: { field: "close", op: "gt", value: 200 },
         },
       ],
-      [
-        ["n1", "result", "n2", "value"],
-        ["n2", "true", "n3", "trigger"],
-      ],
+      [["n1", "result", "n2", "table"]],
     ),
   },
   {
@@ -452,41 +414,40 @@ export const WORKFLOW_TEMPLATES: readonly WorkflowTemplate[] = [
   {
     id: "risk-daily-monitor",
     category: "risk",
-    title: "Daily VaR headroom",
+    title: "Expected shortfall alert",
     summary:
-      "Compute the headroom between the 5 percent VaR limit and today's VaR, and keep only the rows in breach.",
-    math: "headroom = var_pct - 0.05, from the PVAR function. The filter keeps rows where headroom < 0, which means VaR is above the 5 percent limit. A missing var_pct gives a null headroom and the row is dropped, not counted as safe.",
+      "Raise an alert when the portfolio expected shortfall, as a fraction of value, is above the limit.",
+    math: "expected_shortfall_pct from the PVAR function (a positive number is a loss, as a fraction of portfolio value). The condition tests expected_shortfall_pct > 0.075; the alert fires on the true branch. A missing value takes neither branch. PVAR reports status modeled when it has no live returns, so check the status before acting.",
     applicability:
-      "Daily risk monitoring that shows the size of a breach rather than only a yes or no. PVAR reports status modeled without live returns; check the status before acting.",
+      "Daily tail-loss monitoring. The 7.5 percent limit is an example: set it to your own limit in the condition and alert nodes.",
     graph: build(
       "tpl-risk-daily-monitor",
-      "Daily VaR headroom",
-      "VaR headroom against a 5 percent limit; keeps rows in breach.",
+      "Expected shortfall alert",
+      "Expected shortfall fraction compared with a 7.5 percent limit; alert on breach.",
       [
         { id: "n1", kind: "fn:PVAR", x: 40, y: 80 },
         {
           id: "n2",
-          kind: "transform.compute",
+          kind: "logic.condition",
           x: 300,
           y: 80,
-          params: {
-            name: "headroom",
-            leftField: "var_pct",
-            op: "sub",
-            rightValue: 0.05,
-          },
+          params: { field: "expected_shortfall_pct", op: "gt", threshold: 0.075 },
         },
         {
           id: "n3",
-          kind: "transform.filter",
+          kind: "alert.notify",
           x: 560,
           y: 80,
-          params: { field: "headroom", op: "lt", value: 0 },
+          params: {
+            field: "expected_shortfall_pct",
+            message: "Expected shortfall above 7.5 percent: {value}",
+            op: "truthy",
+          },
         },
       ],
       [
-        ["n1", "result", "n2", "table"],
-        ["n2", "table", "n3", "table"],
+        ["n1", "result", "n2", "value"],
+        ["n2", "true", "n3", "value"],
       ],
     ),
   },

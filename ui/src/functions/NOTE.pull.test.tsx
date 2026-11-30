@@ -156,3 +156,26 @@ describe("NOTE sentiment by ticker", () => {
     );
   });
 });
+
+describe("NOTE pull with a failing source", () => {
+  it("names the failing source even when another source imported notes", async () => {
+    vi.mocked(runFunction).mockResolvedValueOnce({
+      data: {
+        status: "ok",
+        imported: 1,
+        updated: 0,
+        found: 1,
+        as_of: "2026-11-30T09:00:00+00:00",
+        reason: "Notion did not answer (ConnectionError), so Notion pages were not imported.",
+        sources: {},
+      },
+    } as never);
+    render(<NOTEPane code="NOTE" />);
+    fireEvent.click(screen.getByRole("button", { name: "Pull from Granola" }));
+    const result = await screen.findByRole("region", { name: "Pull result" });
+    expect(within(result).getByRole("status")).toHaveTextContent(
+      "Imported 1 and updated 0 of 1 meeting notes read.",
+    );
+    expect(within(result).getByText(/Notion did not answer/)).toBeInTheDocument();
+  });
+});

@@ -82,6 +82,22 @@ describe("workflow templates", () => {
     }
   });
 
+  it("no table step is fed directly by a function whose payload is one object", () => {
+    // A table node reads a list of rows (asTable). PVAR, TLDR and MSENT return a single object
+    // with no rows list, so wiring them into a table node throws at run time. Checked against the
+    // handlers' data dicts: pvar.py, tldr.py, msent.py.
+    const SINGLE_OBJECT_CODES = new Set(["PVAR", "TLDR", "MSENT"]);
+    for (const template of WORKFLOW_TEMPLATES) {
+      const kindById = new Map(template.graph.nodes.map((n) => [n.id, n.kind]));
+      for (const edge of template.graph.edges) {
+        if (edge.toPort !== "table") continue;
+        const from = kindById.get(edge.from) ?? "";
+        if (!from.startsWith("fn:")) continue;
+        expect(SINGLE_OBJECT_CODES.has(from.slice(3)), `${template.id}: ${from} -> table`).toBe(false);
+      }
+    }
+  });
+
   it("filters by category", () => {
     expect(templatesFor("risk").map((t) => t.id)).toEqual([
       "risk-var-limit",

@@ -226,5 +226,5 @@ def resolve_interpreter(path: str, listing: dict[str, Any] | None = None) -> dic
                 )
             return row
     raise _kernel_mod.KernelError(
-        "That interpreter is not in the detected list. Refresh the environment list and choose one from it."
+        "That interpreter is not in the detected list. Choose one of the environments the picker lists."
     )

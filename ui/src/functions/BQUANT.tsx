@@ -711,6 +711,9 @@ function NotebookTab(p: NotebookTabProps) {
               ))}
           </select>
           {p.interpreterLoading ? <span style={mutedStyle}>Detecting…</span> : null}
+          {!p.interpreterLoading && p.interpreterAsOf ? (
+            <span style={mutedStyle}>Detected {p.interpreterAsOf}</span>
+          ) : null}
         </label>
         <button type="button" className="btn" onClick={p.onInterrupt} disabled={p.kernelState !== "busy"}>
           Interrupt

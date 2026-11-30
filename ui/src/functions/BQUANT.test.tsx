@@ -459,6 +459,7 @@ describe("BQUANT notebook — Python environment choice", () => {
     expect(screen.getByRole("option", { name: /Python 3\.11\.9 · numpy 1\.26\.4 · pandas not installed/ })).toBeInTheDocument();
     expect(screen.queryByRole("option", { name: /C:\/broken/ })).toBeNull();
     expect(screen.queryByText(/exited with code 9009/)).toBeNull();
+    expect(screen.getByText(/Detected 2026-11-30T09:00:00\+00:00/)).toBeInTheDocument();
     fireEvent.mouseDown(screen.getByRole("combobox", { name: "Python environment" }));
     expect(runFunctionMock).toHaveBeenCalledTimes(1);
     expect(runFunctionMock).toHaveBeenCalledWith("BQUANT", expect.objectContaining({ params: { action: "interpreters" } }));
@@ -499,7 +500,7 @@ describe("BQUANT notebook — Python environment choice", () => {
   it("shows the backend reason when a chosen environment is refused", async () => {
     runFunctionMock
       .mockResolvedValueOnce({ data: TWO_ENVIRONMENTS })
-      .mockResolvedValueOnce({ data: { request: "error", reason: "That interpreter is not in the detected list. Refresh the environment list and choose one from it." } });
+      .mockResolvedValueOnce({ data: { request: "error", reason: "That interpreter is not in the detected list. Choose one of the environments the picker lists." } });
     render(<BQUANTPane code="BQUANT" />);
     const picker = screen.getByRole("combobox", { name: "Python environment" });
     fireEvent.mouseDown(picker);

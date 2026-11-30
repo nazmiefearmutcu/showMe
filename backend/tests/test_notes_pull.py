@@ -188,6 +188,25 @@ async def test_notion_is_imported_only_with_a_token_and_only_meeting_pages(home:
 
 
 @pytest.mark.asyncio
+async def test_a_failing_source_is_named_even_when_another_source_imported(home: Path, monkeypatch) -> None:
+    db = _granola_db(home / "notes.sqlite", [("m9", "Standup", "Ship Friday", "2026-11-22T10:00:00+00:00")])
+    monkeypatch.setenv("GRANOLA_DB_PATH", str(db))
+
+    class _BrokenNotion:
+        api_key = "test-token"
+
+        async def search(self, *_args, **_kwargs):
+            raise ConnectionError("offline")
+
+    monkeypatch.setattr(notes_mod, "NotionAdapter", _BrokenNotion)
+    out = (await _run(action="pull", source="all")).data
+    assert out["status"] == "ok"
+    assert out["imported"] == 1
+    assert out["sources"]["notion"]["status"] == "unreachable"
+    assert "Notion" in out["reason"] and "ConnectionError" in out["reason"]
+
+
+@pytest.mark.asyncio
 async def test_a_failing_notion_call_is_reported_not_as_an_empty_result(home: Path, monkeypatch) -> None:
     monkeypatch.setenv("GRANOLA_DB_PATH", str(home / "missing.sqlite"))
 

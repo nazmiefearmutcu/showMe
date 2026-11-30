@@ -608,6 +608,9 @@ export function NOTEPane(_props: FunctionPaneProps) {
                   ? `Already up to date: ${pullResult.found} meeting notes read.`
                   : `Imported ${pullResult.imported} and updated ${pullResult.updated} of ${pullResult.found} meeting notes read.`}{" "}
                 As of {formatSavedAt(pullResult.asOf)}. Pulled notes are copies that keep their source.
+                {pullResult.reason ? (
+                  <div style={{ color: "var(--text-mute)", marginTop: 4 }}>{pullResult.reason}</div>
+                ) : null}
               </div>
             ) : (
               <div role="status" style={{ color: "var(--text-mute)" }}>

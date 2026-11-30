@@ -297,7 +297,7 @@ class NOTEFunction(BaseFunction):
             return mark_local(await self._digest(params))
         if action == "pull":
             # Reads the meeting-notes sources (local Granola database; Notion only with a token) outside the store lock.
-            return await self._pull(params)
+            return mark_local(await self._pull(params))
         return mark_local(await self._run(instrument, **params))
 
     async def _pull(self, params: dict[str, Any]) -> FunctionResult:
@@ -393,7 +393,8 @@ class NOTEFunction(BaseFunction):
                 "updated": updated,
                 "found": found,
                 "sources": sources,
-                "reason": " ".join(reasons) if status in ("not_configured", "unreadable", "unreachable", "no_meeting_table") else None,
+                # Every source's reason is kept, so a failing source is not hidden behind an ok status.
+                "reason": " ".join(reasons) or None,
                 "label": "Imported from the source with its name on each note. Pulled notes are copies; the source is not changed.",
                 "as_of": now,
                 "next_actions": [] if status == "ok" else [
