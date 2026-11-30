@@ -8,7 +8,12 @@
  */
 import { describe, expect, it } from "vitest";
 import { createPriceScale, createTimeScale } from "./scales";
-import { drawChart, fitPriceToVisible, normalizeCompareSeries } from "./renderer";
+import {
+  drawChart,
+  fitPriceToVisible,
+  normalizeCompareSeries,
+  visibleBarWindow,
+} from "./renderer";
 import type { Bar, CompareSeriesInput, RenderInput, ThemePalette, Viewport } from "./types";
 import type { Drawing } from "./drawings";
 
@@ -426,5 +431,32 @@ describe("fitPriceToVisible — level reach cap", () => {
     const ladder = fitWith([95, 90.5, 86]);
     expect(ladder.min).toBeCloseTo(one.min, 9);
     expect(ladder.min).toBeGreaterThanOrEqual(95 - 1e-9);
+  });
+});
+
+describe("visibleBarWindow", () => {
+  const bars: Bar[] = Array.from({ length: 50 }, (_, i) => ({
+    t: 1_700_000_000_000 + i * 60_000,
+    o: 1,
+    h: 1,
+    l: 1,
+    c: 1,
+    v: 1,
+  }));
+
+  function scaleAt(from: number, to: number) {
+    const time = createTimeScale();
+    time.setViewport(VIEWPORT);
+    time.setRange(from, to);
+    return time;
+  }
+
+  it("is the on-screen bar window, clamped to the loaded bars", () => {
+    expect(visibleBarWindow(scaleAt(10, 20), bars)).toEqual({ from: 10, to: 20 });
+    expect(visibleBarWindow(scaleAt(-5, 70), bars)).toEqual({ from: 0, to: 49 });
+  });
+
+  it("cuts the window at the replay index", () => {
+    expect(visibleBarWindow(scaleAt(10, 40), bars, 25)).toEqual({ from: 10, to: 25 });
   });
 });

@@ -11,6 +11,7 @@
  */
 import type {
   Bar,
+  BarIndexWindow,
   CrosshairState,
   IndicatorResult,
   PositionLine,
@@ -1451,6 +1452,23 @@ function drawLegend(
 export const LEVEL_REACH_BAR_RANGE_FRAC = 0.5;
 export const LEVEL_REACH_PRICE_FRAC = 0.002;
 
+/** Inclusive bar-index window on screen, after the replay cut (`lastIndex`).
+ *  The price fit and the overlay-level scope (overlay-levels.ts) both read it,
+ *  so a level counts for the axis only while it is on the screen. */
+export function visibleBarWindow(
+  time: TimeScale,
+  bars: Bar[],
+  lastIndex?: number,
+): BarIndexWindow {
+  const rng = time.range();
+  const from = Math.max(0, Math.floor(rng.from));
+  let to = Math.min(bars.length - 1, Math.ceil(rng.to));
+  if (lastIndex != null && Number.isFinite(lastIndex)) {
+    to = Math.min(to, Math.max(0, Math.floor(lastIndex)));
+  }
+  return { from, to };
+}
+
 /** Autofit helper the shell calls when data/viewport changes. `lastIndex`
  *  (bar replay) excludes bars after the cursor from the fit. */
 export function fitPriceToVisible(
@@ -1465,12 +1483,9 @@ export function fitPriceToVisible(
    *  level never flattens the candles. */
   extraLevels?: readonly number[],
 ): void {
-  const rng = time.range();
-  const i0 = Math.max(0, Math.floor(rng.from));
-  let i1 = Math.min(bars.length - 1, Math.ceil(rng.to));
-  if (lastIndex != null && Number.isFinite(lastIndex)) {
-    i1 = Math.min(i1, Math.max(0, Math.floor(lastIndex)));
-  }
+  const win = visibleBarWindow(time, bars, lastIndex);
+  const i0 = win.from;
+  const i1 = win.to;
   let min = Infinity;
   let max = -Infinity;
   for (let i = i0; i <= i1; i++) {
