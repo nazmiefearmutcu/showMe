@@ -13,6 +13,7 @@
  * router still owns navigation; it pushes route changes into the *focused*
  * leaf so ⌘K and the sidebar remain symmetric with single-pane mode.
  */
+import { createContext, useContext, useEffect, useState } from "react";
 import { create } from "zustand";
 import { normalizeSymbolInput } from "./symbols";
 
@@ -470,7 +471,7 @@ export function loadWorkspace(state: SerializedWorkspace): void {
   useWorkspace.getState().setTree(tree, firstLeafId(tree));
 }
 
-function remapIds(node: WorkspaceNode): WorkspaceNode {
+function remapIds(node: WorkspaceNode, seenKeys: Set<string> = new Set()): WorkspaceNode {
   if (node.kind === "leaf") {
     const symbol = normalizeSymbolInput(node.symbol);
     // Persisted/imported trees can carry a malformed link group (legacy
@@ -478,16 +479,112 @@ function remapIds(node: WorkspaceNode): WorkspaceNode {
     // real group; anything else is sanitized away rather than surviving
     // into linking behavior.
     const linkGroup = isLinkGroupId(node.linkGroup) ? node.linkGroup : undefined;
-    // The restore key is kept when it is well formed; a missing or malformed
-    // one gets a fresh key so the pane still has its own.
-    const restoreKey = sanitizeRestoreKey(node.restoreKey) ?? newRestoreKey();
+    // The restore key is kept when it is well formed; a missing, malformed
+    // or repeated one (a hand-edited or doubly imported file) gets a fresh
+    // key, so two panes never share saved state.
+    let restoreKey = sanitizeRestoreKey(node.restoreKey);
+    if (!restoreKey || seenKeys.has(restoreKey)) restoreKey = newRestoreKey();
+    seenKeys.add(restoreKey);
     return { ...node, id: nextId(), symbol: symbol || undefined, linkGroup, restoreKey };
   }
   return {
     ...node,
     id: nextId(),
-    children: node.children.map(remapIds),
+    children: node.children.map((child) => remapIds(child, seenKeys)),
   };
+}
+
+// ── Per-pane state (survives layout switches) ────────────────────────────
+
+/** The restore key of the leaf a pane renders in; null outside a leaf. */
+export const PaneRestoreKeyContext = createContext<string | null>(null);
+
+/** Type guard for a fixed vocabulary of string values (for usePaneState). */
+export function oneOf<T extends string>(options: readonly T[]): (value: unknown) => value is T {
+  return (value: unknown): value is T =>
+    typeof value === "string" && (options as readonly string[]).includes(value);
+}
+
+/** Type guard for free text (a filter or search string) kept by usePaneState. */
+export function isText(value: unknown): value is string {
+  return typeof value === "string";
+}
+
+/** Stored value for a pane key, or the fallback when absent, unreadable or invalid. Never throws. */
+export function readPaneState<T>(
+  storageKey: string | null,
+  fallback: T,
+  validate?: (value: unknown) => value is T,
+): T {
+  if (!storageKey) return fallback;
+  try {
+    if (typeof localStorage === "undefined") return fallback;
+    const raw = localStorage.getItem(storageKey);
+    if (raw === null) return fallback;
+    const parsed: unknown = JSON.parse(raw);
+    if (validate && !validate(parsed)) return fallback;
+    return parsed as T;
+  } catch {
+    return fallback;
+  }
+}
+
+/** Persist a pane's value. A blocked or full storage just means the value is not remembered. */
+export function writePaneState(storageKey: string, value: unknown): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(storageKey, JSON.stringify(value));
+  } catch {
+    // Quota exceeded or storage disabled: the pane keeps working in memory.
+  }
+}
+
+interface PaneStateEntry<T> {
+  key: string | null;
+  value: T;
+  dirty: boolean;
+}
+
+/**
+ * Per-pane UI state (a filter, a selection, a search string) that survives
+ * preset loads and file imports. The value is saved under the leaf's restore
+ * key, so the same pane brings its state back after the layout is loaded
+ * again. Outside a leaf there is no key and the hook behaves like useState.
+ * Storage errors are swallowed, so the pane still works without persistence.
+ */
+export function usePaneState<T>(
+  name: string,
+  fallback: T,
+  validate?: (value: unknown) => value is T,
+): [T, (next: T | ((prev: T) => T)) => void] {
+  const restoreKey = useContext(PaneRestoreKeyContext);
+  const storageKey = restoreKey ? paneStateKey(restoreKey, name) : null;
+  const [entry, setEntry] = useState<PaneStateEntry<T>>(() => ({
+    key: storageKey,
+    value: readPaneState(storageKey, fallback, validate),
+    dirty: false,
+  }));
+  // The pane moved onto another restore key (a layout was loaded): read that key's value.
+  if (entry.key !== storageKey) {
+    setEntry({ key: storageKey, value: readPaneState(storageKey, fallback, validate), dirty: false });
+  }
+  const value = entry.key === storageKey ? entry.value : readPaneState(storageKey, fallback, validate);
+
+  useEffect(() => {
+    if (storageKey && entry.dirty && entry.key === storageKey) {
+      writePaneState(storageKey, entry.value);
+    }
+  }, [storageKey, entry]);
+
+  const set = (next: T | ((prev: T) => T)) => {
+    setEntry((prev) => {
+      const base =
+        prev.key === storageKey ? prev.value : readPaneState(storageKey, fallback, validate);
+      const resolved = typeof next === "function" ? (next as (prev: T) => T)(base) : next;
+      return { key: storageKey, value: resolved, dirty: true };
+    });
+  };
+  return [value, set];
 }
 
 function deepClone<T>(value: T): T {

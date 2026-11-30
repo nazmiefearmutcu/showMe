@@ -6,7 +6,7 @@
  * sparkline column, sectioned filter strip, hover-lift rows.
  */
 import { foldSearchText } from "@/lib/search-fold";
-import { useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { useMemo, type CSSProperties, type ReactNode } from "react";
 import {
   DataGrid,
   type DataGridColumn,
@@ -25,6 +25,7 @@ import {
   StatusSection,
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
+import { isText, usePaneState } from "@/lib/workspace";
 import { useUtcStamp } from "@/lib/useUtcStamp";
 import { openFunctionTarget } from "@/lib/palette-actions";
 import { queueExplorerSeries } from "@/lib/explorer-handoff";
@@ -333,7 +334,7 @@ export function BTMMPane({ code }: FunctionPaneProps) {
   const good = useLastGood<BTMMPayload>(state, data?.data, data?.fetched_at, JSON.stringify({ country, region }));
   const payload = useMemo(() => normalizePayload(good.shown), [good.shown]);
   const rawRows = payload.rows;
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = usePaneState<string>("search", "", isText);
   const rows = useMemo(() => filterRows(rawRows, search), [rawRows, search]);
   const summary = payload.summary;
   const largestMove = summary?.largest_last_move;

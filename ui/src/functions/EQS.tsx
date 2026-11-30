@@ -35,6 +35,7 @@ import {
   type FunctionCallResult,
 } from "@/lib/functions";
 import { formatPercent } from "@/lib/format";
+import { isText, usePaneState } from "@/lib/workspace";
 import { navigate } from "@/lib/router";
 import { openBacktestWith } from "@/lib/backtest-handoff";
 import { useDailyTrends } from "@/lib/useDailyTrend";
@@ -172,7 +173,7 @@ export function EQSPane({ code }: FunctionPaneProps) {
   const [saveName, setSaveName] = useState("");
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [pendingReplace, setPendingReplace] = useState<string | null>(null);
-  const [filterText, setFilterText] = useState("");
+  const [filterText, setFilterText] = usePaneState<string>("filter-text", "", isText);
   const [sortKey, setSortKey] = useState<string>("");
   const [sortDir, setSortDir] = useState<SortDirection>("desc");
   const [pageSize, setPageSize] = useState<number>(25);
