@@ -10,7 +10,13 @@
  */
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Card, CardBody, CardHeader } from "@/design-system";
-import { probeVoiceStatus, type VoiceStatus } from "@/lib/gained-dictation";
+import {
+  getLastTranscribeTiming,
+  probeVoiceStatus,
+  subscribeTranscribeTiming,
+  type TranscribeTiming,
+  type VoiceStatus,
+} from "@/lib/gained-dictation";
 import {
   DEFAULT_WAKE_PHRASE,
   getWakeState,
@@ -52,6 +58,15 @@ function engineLine(engine: VoiceStatus | null, checked: boolean): string {
   return `${engine.detail}${stamp}`;
 }
 
+/** The last measured local transcription. Shown only when a clip was actually timed. */
+function timingLine(timing: TranscribeTiming): string {
+  const when = new Date(timing.measuredAt);
+  const stamp = Number.isNaN(when.getTime()) ? "" : ` Measured ${when.toLocaleTimeString()}.`;
+  const model = timing.model ? ` with model ${timing.model}` : "";
+  const clip = timing.clipBytes != null ? `, ${(timing.clipBytes / 1024).toFixed(0)} KB clip` : "";
+  return `Last local transcription took ${Math.round(timing.elapsedMs)} ms${model}${clip}.${stamp}`;
+}
+
 function wakeMessage(status: string, detail: string | null, phrase: string): string {
   switch (status) {
     case "listening":
@@ -86,6 +101,11 @@ export function VoiceSection() {
   const speech = isSpeechOutputSupported();
   const [engine, setEngine] = useState<VoiceStatus | null>(null);
   const [engineChecked, setEngineChecked] = useState(false);
+  const timing = useSyncExternalStore(
+    subscribeTranscribeTiming,
+    getLastTranscribeTiming,
+    getLastTranscribeTiming,
+  );
 
   useEffect(() => {
     let live = true;
@@ -167,6 +187,14 @@ export function VoiceSection() {
           >
             {engineLine(engine, engineChecked)}
           </p>
+          {timing ? (
+            <p
+              data-testid="voice-transcribe-timing"
+              style={{ fontSize: 12, color: "var(--text-mute)", margin: "4px 0 0" }}
+            >
+              {timingLine(timing)}
+            </p>
+          ) : null}
         </CardBody>
       </Card>
 

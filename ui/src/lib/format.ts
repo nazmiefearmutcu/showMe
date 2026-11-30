@@ -17,6 +17,38 @@ import { displayAmount } from "./display-currency";
 /** Em-dash sentinel for missing / not-applicable values. */
 export const formatMissing = "—";
 
+/** A three-letter ISO 4217 code. Other codes (e.g. "USDT") cannot go to Intl.NumberFormat. */
+const ISO_4217 = /^[A-Z]{3}$/;
+
+/**
+ * The value as an ISO 4217 code, or undefined. Use it to pass a payload's own currency
+ * to formatCurrency: undefined keeps the USD-and-display-currency default.
+ */
+export function isoCurrency(value: unknown): string | undefined {
+  return typeof value === "string" && ISO_4217.test(value) ? value : undefined;
+}
+
+/**
+ * An amount in its row's own currency. A non-USD ISO code is shown in that code and never
+ * converted. USD, or no code, is a USD amount and follows the display currency.
+ */
+export function formatRowCurrency(
+  input: number | null | undefined,
+  ccy: string | null | undefined,
+  opts: FormatCurrencyOptions = {},
+): string {
+  const raw = (ccy ?? "").trim();
+  if (raw === "") return formatCurrency(input, opts);
+  const upper = raw.toUpperCase();
+  if (upper === "USD") return formatCurrency(input, opts);
+  // A code is used as written when it is a clean ISO code in one case. A mixed-case code such as
+  // the pence quote "GBp" is not GBP: it stays as written, so it is shown as a number with that
+  // code after it and is never converted or re-labelled as pounds.
+  const clean = raw === upper || raw === raw.toLowerCase();
+  const code = clean ? upper : raw;
+  return formatCurrency(input, { ...opts, currency: code });
+}
+
 const isFiniteNumber = (n: unknown): n is number =>
   typeof n === "number" && Number.isFinite(n);
 
@@ -55,10 +87,21 @@ export function formatCurrency(
   // fractionDigits is omitted we keep the legacy min-0 behaviour. Compact
   // notation is left untouched so "$1.2B" never grows unwanted min digits.
   const minDigits = fractionDigits != null && !compact ? fractionDigits : 0;
+  const notation = compact ? "compact" : "standard";
+  if (!ISO_4217.test(currency)) {
+    // Not an ISO 4217 code (for example the stablecoin "USDT"): Intl would throw, so
+    // show the number with the code written after it. The amount is never converted.
+    const body = new Intl.NumberFormat("en-US", {
+      notation,
+      maximumFractionDigits: digits,
+      minimumFractionDigits: minDigits,
+    }).format(Math.abs(n));
+    return `${n < 0 ? "-" : ""}${body} ${currency}`;
+  }
   const fmt = new Intl.NumberFormat("en-US", {
     style: "currency",
     currency,
-    notation: compact ? "compact" : "standard",
+    notation,
     maximumFractionDigits: digits,
     minimumFractionDigits: minDigits,
   });

@@ -48,6 +48,7 @@ import {
   windowPoints,
   twrTimedValues,
   ZERO_LINE,
+  formatPnavAmount,
   type PeriodPreset,
   type PnavPeriod,
   type PnavDrawdown,
@@ -353,8 +354,8 @@ export function PNAVPane({ code }: FunctionPaneProps) {
       >
         <StatCard
           label="NAV"
-          value={k?.nav_last == null ? formatMissing : formatNumberFixed(k.nav_last, 0)}
-          caption={`Cost ${k?.cost_basis_last == null ? formatMissing : formatNumberFixed(k.cost_basis_last, 0)}`}
+          value={formatPnavAmount(k?.nav_last, k?.nav_currency)}
+          caption={`Cost ${formatPnavAmount(k?.cost_basis_last, k?.nav_currency)}${k?.nav_currency === null ? " · no single currency" : ""}`}
         />
         <StatCard
           label="TWR since first trade"

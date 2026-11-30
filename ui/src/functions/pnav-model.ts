@@ -6,6 +6,7 @@
  */
 import type { TsPoint, TsSeries, TsRefLine } from "@/viz";
 import type { TimedValue } from "@/viz";
+import { formatCurrency, formatMissing, formatNumberFixed } from "@/lib/format";
 
 export interface PnavPoint {
   d: string;
@@ -77,9 +78,12 @@ export interface PnavReport {
   };
   warnings?: string[];
   series?: { points: PnavPoint[]; basis: string };
+  currency?: { base: string | null; by_symbol: Record<string, string | null>; note: string };
   kpis?: {
     nav_last: number | null;
     cost_basis_last: number | null;
+    /** ISO code every priced holding trades in, or null when there is no single currency. */
+    nav_currency?: string | null;
     unrealized_vs_cost: number | null;
     twr_total: number | null;
     cagr: number | null;
@@ -141,6 +145,20 @@ export interface PnavReport {
     n_obs: number;
     min_obs: number;
   };
+}
+
+/**
+ * An NAV or cost amount in the report's currency.
+ *
+ * USD is the native currency, so the display currency applies. Another ISO code is shown in
+ * that code and never converted. No single currency (null) shows the plain number with no
+ * symbol, since a symbol would name a currency the book does not have.
+ */
+export function formatPnavAmount(value: number | null | undefined, ccy: string | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return formatMissing;
+  if (ccy == null) return formatNumberFixed(value, 0);
+  if (ccy === "USD") return formatCurrency(value);
+  return formatCurrency(value, { currency: ccy });
 }
 
 export const PERIOD_PRESETS = ["1M", "3M", "YTD", "1Y", "3Y", "MAX"] as const;

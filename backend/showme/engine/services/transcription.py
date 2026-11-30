@@ -171,9 +171,23 @@ def _cache_path(key: str) -> Path:
     return _cache_dir() / f"{key}.txt"
 
 
+FALLBACK_MODEL_ENV = "SHOWME_WHISPER_FALLBACK_MODEL"
+DEFAULT_FALLBACK_MODEL = "base"
+
+
+def fallback_model_name() -> str:
+    """Model for the fallback tiers (1 and 2). Tier 0 always uses the large-v3 singleton.
+
+    Set SHOWME_WHISPER_FALLBACK_MODEL (for example ``small`` or ``large-v3``) to trade
+    speed against accuracy. The value is read here, so a change applies to the next call.
+    """
+    value = (os.environ.get(FALLBACK_MODEL_ENV) or "").strip()
+    return value or DEFAULT_FALLBACK_MODEL
+
+
 async def transcribe(audio_path: str | Path,
                       *, language: str | None = None,
-                      model_name: str = "base",
+                      model_name: str | None = None,
                       use_singleton: bool | None = None) -> dict[str, Any]:
     """Transcribe a local audio file (.mp3/.m4a/.wav). Returns
     ``{text, language, model, segments}``.
@@ -231,6 +245,8 @@ async def transcribe(audio_path: str | Path,
         except Exception:
             LOG.warning("transcribe tier0 (whisper singleton) failed; "
                         "falling through to legacy tiers", exc_info=True)
+
+    model_name = model_name or fallback_model_name()
 
     # Tier 1: whisper.cpp / openai-whisper
     try:
@@ -298,7 +314,7 @@ async def transcribe(audio_path: str | Path,
 
 
 async def transcribe_url(url: str, *, language: str | None = None,
-                          model_name: str = "base",
+                          model_name: str | None = None,
                           use_singleton: bool | None = None) -> dict[str, Any]:
     """Download an audio URL into a tmp file and transcribe.
 

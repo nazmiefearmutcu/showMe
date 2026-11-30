@@ -203,7 +203,7 @@ function GrahamCard({
             <div className="fa-score-headline">
               <span className="fa-score-value terminal-grid-numeric">
                 {graham.value != null
-                  ? formatCurrency(graham.value, { fractionDigits: 2 })
+                  ? formatCurrency(graham.value, { fractionDigits: 2, currency })
                   : "—"}
               </span>
               <span className="u-text-secondary">
@@ -214,7 +214,7 @@ function GrahamCard({
               EPS {formatScore(graham.eps, 2)} and book value per share{" "}
               {formatScore(graham.book_value_per_share, 2)} {currency}, against a price of{" "}
               {graham.price != null
-                ? formatCurrency(graham.price, { fractionDigits: 2 })
+                ? formatCurrency(graham.price, { fractionDigits: 2, currency })
                 : "—"}
               {premium != null
                 ? ` (${formatFraction(Math.abs(premium))} ${premium > 0 ? "upside to" : "above"} the number).`

@@ -24,6 +24,50 @@ export interface TranscribeResult {
   model: string | null;
   error: string | null;
   as_of: string;
+  /** Measured by the sidecar for this call (wall-clock ms). Absent on older sidecars. */
+  elapsed_ms?: number | null;
+  clip_bytes?: number | null;
+}
+
+/** The most recent measured local transcription, shown in Preferences. Never estimated. */
+export interface TranscribeTiming {
+  elapsedMs: number;
+  clipBytes: number | null;
+  model: string | null;
+  measuredAt: string;
+}
+
+let lastTiming: TranscribeTiming | null = null;
+const timingListeners = new Set<() => void>();
+
+function recordTiming(result: TranscribeResult): void {
+  if (typeof result.elapsed_ms !== "number" || !Number.isFinite(result.elapsed_ms)) return;
+  // A call that reached the engine is timed; an unavailable or errored call is not a timing.
+  if (result.state !== "ok" && result.state !== "no_speech") return;
+  lastTiming = {
+    elapsedMs: result.elapsed_ms,
+    clipBytes: typeof result.clip_bytes === "number" ? result.clip_bytes : null,
+    model: result.model,
+    measuredAt: result.as_of,
+  };
+  timingListeners.forEach((cb) => cb());
+}
+
+export function getLastTranscribeTiming(): TranscribeTiming | null {
+  return lastTiming;
+}
+
+export function subscribeTranscribeTiming(cb: () => void): () => void {
+  timingListeners.add(cb);
+  return () => {
+    timingListeners.delete(cb);
+  };
+}
+
+/** Test-only: clears the recorded timing. */
+export function __resetTranscribeTimingForTests(): void {
+  lastTiming = null;
+  timingListeners.forEach((cb) => cb());
 }
 
 export interface RecorderLike {
@@ -121,11 +165,13 @@ export async function transcribeClip(
     );
   }
   try {
-    return await sidecarFetch<TranscribeResult>(`/api/voice/transcribe${query}`, {
+    const result = await sidecarFetch<TranscribeResult>(`/api/voice/transcribe${query}`, {
       method: "POST",
       headers: { "Content-Type": "audio/wav" },
       body: wav,
     });
+    recordTiming(result);
+    return result;
   } catch (err) {
     return errorResult(
       err instanceof Error && err.message

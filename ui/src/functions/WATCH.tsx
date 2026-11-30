@@ -77,7 +77,6 @@ import { ColumnOrderMenu, type ColumnMenuItem } from "./column-order-menu";
 import { SymbolRowMenu } from "./symbol-row-menu";
 import {
   formatCompactNumber,
-  formatCurrency,
   formatMissing,
   formatPercent,
   formatPrice,
@@ -838,7 +837,7 @@ export function WATCHPane({ code }: FunctionPaneProps) {
               : null;
           return (
             <span className="terminal-grid-numeric u-text-secondary">
-              {notional == null ? formatMissing : formatCurrency(notional, { compact: true })}
+              {notional == null ? formatMissing : formatCompactNumber(notional)}
             </span>
           );
         },

@@ -87,12 +87,31 @@ def test_test_with_variable_but_no_driver_says_driver_missing(monkeypatch):
     assert "showMe does not add packages" in out["reason"]
 
 
-def test_test_with_variable_and_driver_but_no_adapter_is_adapter_pending(monkeypatch):
+def test_test_with_variable_and_driver_but_missing_module_stays_driver_missing(monkeypatch):
+    # The old expectation (adapter_pending) locked in the gap: postgres now has a driver probe.
+    # With the driver really absent, the probe names the module and never reports ready.
+    import sys
+
     monkeypatch.setenv("SHOWME_POSTGRES_URL", "postgresql://example.test/db")
     monkeypatch.setattr(cc, "_driver_installed", lambda module: True)
+    monkeypatch.setitem(sys.modules, "psycopg", None)
     out = _run(cc.test_connector("database/postgres"))
-    assert out["status"] == "adapter_pending"
+    assert out["status"] == "driver_missing"
+    assert out["driver"] == "psycopg"
     assert cc.connector_by_id("database/postgres")["status"] == "not_configured"
+
+
+def test_test_with_driver_and_successful_call_sets_ready(monkeypatch):
+    import sys
+    from unittest.mock import MagicMock
+
+    monkeypatch.setenv("SHOWME_POSTGRES_URL", "postgresql://u:p@example.test:5432/db")
+    monkeypatch.setattr(cc, "_driver_installed", lambda module: True)
+    fake = MagicMock()
+    monkeypatch.setitem(sys.modules, "psycopg", fake)
+    out = _run(cc.test_connector("database/postgres"))
+    assert out["status"] == "ok"
+    assert cc.connector_by_id("database/postgres")["status"] == "ready"
 
 
 def test_sqlite_without_path_is_key_missing():

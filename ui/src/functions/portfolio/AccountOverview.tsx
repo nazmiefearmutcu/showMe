@@ -29,6 +29,7 @@ import {
   DataQualityBadge,
   emptyCopy,
   fmtMoney,
+  rowCurrency,
   MetricStrip,
   numLoose,
   PaneGate,
@@ -75,7 +76,7 @@ const ACCOUNT_BASE_COLUMNS: DataGridColumn<Row>[] = [
     align: "right",
     numeric: true,
     render: (row) => (
-      <span className="portfolio-analytics-num">{fmtMoney(row.market_value)}</span>
+      <span className="portfolio-analytics-num">{fmtMoney(row.market_value, false, rowCurrency(row))}</span>
     ),
   },
   {
@@ -86,7 +87,7 @@ const ACCOUNT_BASE_COLUMNS: DataGridColumn<Row>[] = [
     numeric: true,
     render: (row) => (
       <span className={`portfolio-analytics-num ${toneClass(typeof row.unrealized_pnl === "number" ? row.unrealized_pnl : null) ?? ""}`}>
-        {fmtMoney(row.unrealized_pnl)}
+        {fmtMoney(row.unrealized_pnl, false, rowCurrency(row))}
       </span>
     ),
   },
@@ -113,7 +114,7 @@ function buildAccountColumns(
       width: 110,
       align: "right",
       numeric: true,
-      render: (row) => <span className="portfolio-analytics-num">{fmtMoney(row.cash)}</span>,
+      render: (row) => <span className="portfolio-analytics-num">{fmtMoney(row.cash, false, rowCurrency(row))}</span>,
     });
   }
   if (hasMargin) {
@@ -123,7 +124,7 @@ function buildAccountColumns(
       width: 110,
       align: "right",
       numeric: true,
-      render: (row) => <span className="portfolio-analytics-num">{fmtMoney(row.margin)}</span>,
+      render: (row) => <span className="portfolio-analytics-num">{fmtMoney(row.margin, false, rowCurrency(row))}</span>,
     });
   }
   columns.push(
@@ -223,7 +224,7 @@ const POSITION_COLUMNS: DataGridColumn<Row>[] = [
     align: "right",
     numeric: true,
     render: (row) => (
-      <span className="portfolio-analytics-num">{fmtMoney(row.market_value)}</span>
+      <span className="portfolio-analytics-num">{fmtMoney(row.market_value, false, rowCurrency(row))}</span>
     ),
   },
   {
@@ -234,11 +235,22 @@ const POSITION_COLUMNS: DataGridColumn<Row>[] = [
     numeric: true,
     render: (row) => (
       <span className={`portfolio-analytics-num ${toneClass(typeof row.unrealized_pnl === "number" ? row.unrealized_pnl : null) ?? ""}`}>
-        {fmtMoney(row.unrealized_pnl)}
+        {fmtMoney(row.unrealized_pnl, false, rowCurrency(row))}
       </span>
     ),
   },
 ];
+
+/**
+ * Total market value over positions. Values are summed in each position's own currency:
+ * one currency is shown in that code; mixed currencies are a plain number with a "mixed" note.
+ */
+function accountTotalText(total: number | null, positions: Row[]): string {
+  if (total == null) return formatMissing;
+  const currencies = Array.from(new Set(positions.map((p) => rowCurrency(p) ?? "USD")));
+  if (currencies.length === 1) return formatCurrency(total, { currency: currencies[0] });
+  return `${formatNumber(total, 0)} mixed`;
+}
 
 export function AccountOverviewPane({ code }: FunctionPaneProps) {
   const { state, data, error, refetch } = useFunction<AcctPayload>({ code });
@@ -274,11 +286,11 @@ export function AccountOverviewPane({ code }: FunctionPaneProps) {
     ? (summary?.unreadable_cash_currencies as unknown[]).map(String)
     : [];
   const cashText = Object.keys(cashByCcy).length
-    ? Object.entries(cashByCcy).map(([ccy, v]) => `${ccy} ${fmtMoney(v)}`).join(" · ")
+    ? Object.entries(cashByCcy).map(([ccy, v]) => `${ccy} ${fmtMoney(v, false, ccy)}`).join(" · ")
     : unreadableCash.length ? `unreadable (${unreadableCash.join(", ")})` : formatMissing;
   const equityText = Object.keys(equityByCcy).length
     ? Object.entries(equityByCcy)
-        .map(([ccy, v]) => `${ccy} ${typeof v === "number" ? fmtMoney(v) : "unknown"}`)
+        .map(([ccy, v]) => `${ccy} ${typeof v === "number" ? fmtMoney(v, false, ccy) : "unknown"}`)
         .join(" · ")
     : formatMissing;
 
@@ -328,6 +340,10 @@ export function AccountOverviewPane({ code }: FunctionPaneProps) {
     if (fromSummary != null) return fromSummary;
     return null;
   }, [cross, summary]);
+
+  // Market values are summed in each position's own currency. One currency is shown
+  // in that currency; mixed currencies are shown as a plain number with a "mixed" note.
+  const totalMvText = accountTotalText(totalMv, positions);
 
   const totalUnrealized = useMemo(() => {
     let total = 0;
@@ -383,7 +399,7 @@ export function AccountOverviewPane({ code }: FunctionPaneProps) {
           <section className="portfolio-analytics-summary">
             <div className="portfolio-analytics-summary__hero">
               <span className="portfolio-analytics-label">Total market value</span>
-              <strong>{totalMv == null ? formatMissing : formatCurrency(totalMv)}</strong>
+              <strong>{totalMvText}</strong>
               <span>
                 {accounts.length} account(s) · {positions.length} position(s)
               </span>

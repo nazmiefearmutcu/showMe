@@ -27,11 +27,14 @@ import { navigate } from "@/lib/router";
 import { sidecarFetch } from "@/lib/sidecar";
 import { confirmAction } from "@/lib/confirm";
 import {
+  formatCompactNumber,
   formatCurrency,
   formatMissing,
   formatNumber,
   formatPercent,
   formatPrice,
+  isoCurrency,
+  formatRowCurrency,
 } from "@/lib/format";
 import { formatTime } from "@/lib/timezone";
 import { usePortfolioStore, type PortfolioGroup } from "@/lib/portfolio-store";
@@ -166,6 +169,10 @@ interface PortData {
 // negatives render as "-$1.50B" not "$-1.50B". See ui/src/lib/format.ts.
 const fmt$ = (n?: number) => formatCurrency(n, { compact: true });
 
+/** A position's amount in the row's own ISO code (never converted). A row with no code is USD. */
+const fmtPositionMoney = (n: number | undefined, ccy: string | null | undefined) =>
+  formatRowCurrency(n, ccy, { compact: true });
+
 function PortfolioExchangeDeck({ hasAnyCredential }: { hasAnyCredential: boolean }) {
   const groups = usePortfolioStore((s) => s.groups);
   const loading = usePortfolioStore((s) => s.loading);
@@ -226,6 +233,14 @@ function PortfolioCommandBar() {
   const credentials = useExchangeStore((s) => s.credentials);
   const errors = groups.filter((g) => g.error).length;
   const accountEquity = groups.reduce((sum, g) => sum + (g.account?.equity ?? 0), 0);
+  // Broker equity is summed in each account's own currency. One currency is shown
+  // in that currency (never converted as if it were USD); mixed currencies are not
+  // added together, so the total shows as a plain number with a "mixed" note.
+  const equityCurrencies = Array.from(new Set(groups.map((g) => g.account?.currency ?? "USD")));
+  const brokerEquityText =
+    equityCurrencies.length <= 1
+      ? formatCurrency(accountEquity, { compact: true, currency: equityCurrencies[0] ?? "USD" })
+      : `${formatCompactNumber(accountEquity)} mixed`;
   const positions = groups.reduce((sum, g) => sum + g.positions.length, 0);
   const orders = groups.reduce((sum, g) => sum + g.orders.length, 0);
   const currencies = Object.keys(totals.equity_by_currency ?? {});
@@ -243,7 +258,7 @@ function PortfolioCommandBar() {
         <AccountStat label="Connections" value={`${groups.length}/${credentials.length}`} />
         <AccountStat label="Positions" value={formatNumber(positions)} />
         <AccountStat label="Open orders" value={formatNumber(orders)} />
-        <AccountStat label="Broker equity" value={formatCurrency(accountEquity, { compact: true })} />
+        <AccountStat label="Broker equity" value={brokerEquityText} />
         <AccountStat
           label="Status"
           value={errors ? `${errors} error` : loading ? "syncing" : "ready"}
@@ -480,7 +495,7 @@ function CredentialGroup({ g }: { g: PortfolioGroup }) {
                 <td align="right" className="terminal-grid-numeric">
                   {current != null ? formatPrice(current) : formatMissing}
                 </td>
-                <td align="right" className="terminal-grid-numeric">{formatCurrency(notional, { compact: true })}</td>
+                <td align="right" className="terminal-grid-numeric">{formatCurrency(notional, { compact: true, currency: isoCurrency(g.account?.currency) })}</td>
                 <td
                   align="right"
                   className="terminal-grid-numeric"
@@ -1478,7 +1493,7 @@ function positionColumns({
           key={liveMotionKey(p, "market_value")}
           className={`${liveCellClass("neutral")} terminal-grid-numeric`}
         >
-          {fmt$(p.market_value)}
+          {fmtPositionMoney(p.market_value, p.currency)}
         </span>
       ),
     },
