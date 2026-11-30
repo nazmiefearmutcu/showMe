@@ -30,7 +30,7 @@ import { PaneState } from "@/design-system/PaneState";
 import { copyTextToClipboard } from "@/design-system/clipboard";
 import { sidecarBaseUrl } from "@/lib/sidecar";
 import { useFunction } from "@/lib/useFunction";
-import { oneOf, usePaneState } from "@/lib/workspace";
+import { isText, oneOf, usePaneState } from "@/lib/workspace";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 
@@ -93,11 +93,10 @@ function mutatesBadge(state: string): { label: string; tone: "negative" | "warn"
 
 type StateFilter = "all" | "read" | "mutating";
 const isStateFilter = oneOf<StateFilter>(["all", "read", "mutating"]);
-const isString = (value: unknown): value is string => typeof value === "string";
 
 export function DAPIPane({ code }: FunctionPaneProps) {
-  const [filter, setFilter] = usePaneState<string>("filter", "", isString);
-  const [methodFilter, setMethodFilter] = usePaneState<string>("method", "ALL", isString);
+  const [filter, setFilter] = usePaneState<string>("filter", "", isText);
+  const [storedMethod, setMethodFilter] = usePaneState<string>("method", "ALL", isText);
   const [stateFilter, setStateFilter] = usePaneState<StateFilter>("state", "all", isStateFilter);
   const [expanded, setExpanded] = useState<string | null>(null);
   const { state, data, error, refetch } = useFunction<DAPIData>({ code });
@@ -113,6 +112,9 @@ export function DAPIPane({ code }: FunctionPaneProps) {
     }
     return ["ALL", ...Array.from(set).sort()];
   }, [routes]);
+  // A method remembered from an earlier session may no longer be offered; fall back to ALL
+  // rather than filtering every route out with no chip shown as active.
+  const methodFilter = methods.includes(storedMethod) ? storedMethod : "ALL";
 
   const visible = useMemo(() => {
     const needle = filter.trim().toLowerCase();

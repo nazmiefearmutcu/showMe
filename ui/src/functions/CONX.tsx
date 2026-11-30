@@ -29,7 +29,7 @@ import {
 } from "@/design-system";
 import { downloadCsv } from "@/viz";
 import { useFunction } from "@/lib/useFunction";
-import { oneOf, usePaneState } from "@/lib/workspace";
+import { isText, oneOf, usePaneState } from "@/lib/workspace";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 import {
@@ -79,7 +79,6 @@ const STATUS_OPTIONS = [
 ] as const;
 type StatusFilter = (typeof STATUS_OPTIONS)[number]["value"];
 const isStatusFilter = oneOf(STATUS_OPTIONS.map((option) => option.value));
-const isString = (value: unknown): value is string => typeof value === "string";
 
 const TYPE_OPTIONS: MappingType[] = ["text", "number", "date", "bool"];
 
@@ -110,8 +109,13 @@ export function CONXPane({ code }: FunctionPaneProps) {
     [catalogQ.data],
   );
   const connectors = useMemo<ConnectorRow[]>(() => catalog.rows ?? [], [catalog.rows]);
-  const [query, setQuery] = usePaneState<string>("query", "", isString);
-  const [category, setCategory] = usePaneState<string>("category", "all", isString);
+  const categoryOptions = useMemo(() => categoriesOf(connectors), [connectors]);
+  const [query, setQuery] = usePaneState<string>("query", "", isText);
+  const [storedCategory, setCategory] = usePaneState<string>("category", "all", isText);
+  // A category remembered from an earlier catalogue may be gone; fall back to all
+  // so the select and the list agree.
+  const category =
+    storedCategory === "all" || categoryOptions.includes(storedCategory) ? storedCategory : "all";
   const [statusFilter, setStatusFilter] = usePaneState<StatusFilter>("status", "all", isStatusFilter);
   const visible = useMemo(
     () =>
@@ -534,7 +538,7 @@ export function CONXPane({ code }: FunctionPaneProps) {
                 onChange={(e) => setCategory(e.target.value)}
               >
                 <option value="all">All categories</option>
-                {categoriesOf(connectors).map((c) => (
+                {categoryOptions.map((c) => (
                   <option key={c} value={c}>
                     {c}
                   </option>

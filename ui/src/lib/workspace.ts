@@ -505,6 +505,11 @@ export function oneOf<T extends string>(options: readonly T[]): (value: unknown)
     typeof value === "string" && (options as readonly string[]).includes(value);
 }
 
+/** Type guard for free text (a filter or search string) kept by usePaneState. */
+export function isText(value: unknown): value is string {
+  return typeof value === "string";
+}
+
 /** Stored value for a pane key, or the fallback when absent, unreadable or invalid. Never throws. */
 export function readPaneState<T>(
   storageKey: string | null,

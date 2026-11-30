@@ -25,6 +25,7 @@ import {
   StatusSection,
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
+import { isText, usePaneState } from "@/lib/workspace";
 import { FunctionControlGroup } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 
@@ -125,7 +126,7 @@ export function AKSHPane({ code }: FunctionPaneProps) {
   );
 
   const [endpointId, setEndpointId] = useState(DEFAULT_ENDPOINT);
-  const [filter, setFilter] = useState("");
+  const [filter, setFilter] = usePaneState<string>("filter", "", isText);
   // Form values are kept per endpoint, so switching endpoints never mixes parameters.
   const [drafts, setDrafts] = useState<Record<string, Record<string, string>>>({});
   const [applied, setApplied] = useState<AksApplied | null>(null);
