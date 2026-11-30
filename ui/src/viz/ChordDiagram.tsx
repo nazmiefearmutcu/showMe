@@ -22,6 +22,7 @@ import {
   arcVisible,
   chordLayout,
   groupAt,
+  ribbonFill,
   groupLabel,
   polar,
   ribbonAt,
@@ -44,6 +45,11 @@ export interface ChordDiagramProps {
   matrix: (number | null)[][];
   /** Group drawn first, at 12 o'clock (the reporter, for trade flows). */
   focus?: number;
+  /**
+   * Optional colour for the ribbon between groups `from` and `to` (a CSS colour or `var(--token)`).
+   * Null or undefined keeps the default series colour of the `from` group.
+   */
+  ribbonColor?: (from: number, to: number) => string | null | undefined;
   valueFormat?: (v: number) => string;
   onSelect?: (index: number) => void;
   title?: ReactNode;
@@ -108,6 +114,7 @@ function paintChord(
   layout: ChordLayout,
   labels: readonly string[],
   hover: HoverTarget | null,
+  ribbonColor?: (from: number, to: number) => string | null | undefined,
 ): void {
   const { outer, inner } = radii(size);
   ctx.save();
@@ -118,7 +125,7 @@ function paintChord(
     ctx.beginPath();
     for (const seg of ribbonSegments(r, inner)) applySeg(ctx, seg);
     ctx.closePath();
-    ctx.fillStyle = withAlpha(seriesColor(theme, r.from), active ? 0.5 : 0.06);
+    ctx.fillStyle = ribbonFill(ribbonColor?.(r.from, r.to), seriesColor(theme, r.from), active);
     ctx.fill();
     if (hover?.kind === "ribbon" && hover.index === idx) {
       ctx.strokeStyle = theme.text;
@@ -159,6 +166,7 @@ export function ChordDiagram({
   labels,
   matrix,
   focus,
+  ribbonColor,
   valueFormat,
   onSelect,
   title,
@@ -182,9 +190,9 @@ export function ChordDiagram({
   const [tip, setTip] = useState<TipState | null>(null);
 
   const paint = (ctx: CanvasRenderingContext2D, size: CanvasSize) => {
-    paintChord(ctx, size, theme, layout, labels, hoverRef.current);
+    paintChord(ctx, size, theme, layout, labels, hoverRef.current, ribbonColor);
   };
-  const { hostRef, canvasRef, size, repaint } = useCanvas(paint, [layout, labels, theme]);
+  const { hostRef, canvasRef, size, repaint } = useCanvas(paint, [layout, labels, theme, ribbonColor]);
 
   const liveRef = useRef({ size, onSelect, layout, labels, matrix });
   liveRef.current = { size, onSelect, layout, labels, matrix };

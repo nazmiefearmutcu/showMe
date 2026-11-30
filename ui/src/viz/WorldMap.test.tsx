@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { WorldMap, shapeFromDrag } from "./WorldMap";
+import { WorldMap, headingDegrees, headingVector, shapeFromDrag } from "./WorldMap";
 
 describe("WorldMap", () => {
   it("says why the map is empty instead of painting zeros", () => {
@@ -100,5 +100,39 @@ describe("WorldMap drawn areas and trails", () => {
       />,
     );
     expect(screen.getByRole("img", { name: "Track — world map" })).toBeInTheDocument();
+  });
+});
+
+describe("WorldMap heading arrows", () => {
+  // Identity-style projection: x grows east, y grows south (screen coordinates).
+  const project = (lon: number, lat: number): [number, number] => [lon, -lat];
+
+  it("accepts only usable headings and reports no arrow for the rest", () => {
+    expect(headingDegrees(0)).toBe(0);
+    expect(headingDegrees(360)).toBe(360);
+    expect(headingDegrees(null)).toBeNull();
+    expect(headingDegrees(undefined)).toBeNull();
+    expect(headingDegrees(Number.NaN)).toBeNull();
+    expect(headingDegrees(511)).toBeNull();
+    expect(headingDegrees(-1)).toBeNull();
+  });
+
+  it("points north up the screen and east to the right", () => {
+    const north = headingVector(0, 0, 0, project);
+    expect(north?.[0]).toBeCloseTo(0, 6);
+    expect(north?.[1]).toBeCloseTo(-1, 6);
+    const east = headingVector(0, 0, 90, project);
+    expect(east?.[0]).toBeCloseTo(1, 6);
+    expect(east?.[1]).toBeCloseTo(0, 6);
+    const south = headingVector(0, 0, 180, project);
+    expect(south?.[1]).toBeCloseTo(1, 6);
+  });
+
+  it("returns a unit vector for every heading", () => {
+    for (const h of [15, 77, 200, 333]) {
+      const v = headingVector(40, 10, h, project);
+      expect(v).not.toBeNull();
+      expect(Math.hypot(v![0], v![1])).toBeCloseTo(1, 6);
+    }
   });
 });

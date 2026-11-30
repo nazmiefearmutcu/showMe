@@ -13,7 +13,7 @@
  * and data year; a rate-limited, unreachable or empty provider shows the reason
  * the backend returned instead of stand-in numbers.
  */
-import { useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import {
   DataGrid,
   type DataGridColumn,
@@ -227,6 +227,34 @@ export function balanceTone(
   if (exports > imports) return "exports";
   if (imports > exports) return "imports";
   return "balanced";
+}
+
+/**
+ * Ribbon colour for the chord ribbon between groups `from` and `to`. Index 0 is the reporter and `codes`
+ * maps each index to its partner code; only a reporter-partner ribbon (either direction) takes that partner's
+ * balance colour, and a partner-to-partner ribbon (never reported) keeps the default.
+ */
+export function chordPairRibbonColor(
+  codes: readonly (number | null)[],
+  partners: readonly TrdfPartner[],
+  from: number,
+  to: number,
+): string | null {
+  const index = from === 0 ? to : to === 0 ? from : -1;
+  if (index <= 0) return null;
+  const row = partners.find((p) => p.partner_code === codes[index]);
+  return row ? balanceRibbonColor(row) : null;
+}
+
+/**
+ * Ribbon colour for one partner row: the theme's positive token where the reporter exports more, the negative
+ * token where it imports more, and null (the default series colour) when balanced or a side is missing.
+ */
+export function balanceRibbonColor(row: Pick<TrdfPartner, "exports_usd" | "imports_usd">): string | null {
+  const tone = balanceTone(row);
+  if (tone === "exports") return "var(--positive)";
+  if (tone === "imports") return "var(--negative)";
+  return null;
 }
 
 /** The value a partner row is ordered by; null sorts last whichever way the order runs. */
@@ -500,6 +528,12 @@ export function TRDFPane({ code }: FunctionPaneProps) {
     [reporterName, partners, payload.flow, flow],
   );
 
+  /** Both ribbons of a reporter-partner pair take that partner's balance colour. */
+  const chordRibbonColor = useCallback(
+    (from: number, to: number) => chordPairRibbonColor(chord.codes, partners, from, to),
+    [chord, partners],
+  );
+
   const pillTone = isOk ? (payload.cached ? "muted" : "positive") : "warn";
   const pillText = isOk ? (payload.cached ? "cached" : "live") : status.replace("_", " ");
 
@@ -681,6 +715,8 @@ export function TRDFPane({ code }: FunctionPaneProps) {
               labels={chord.labels}
               matrix={chord.matrix}
               focus={0}
+              ribbonColor={chordRibbonColor}
+              note="Ribbon colour is the reporter's balance with each partner: positive where it exports more, negative where it imports more, neutral when balanced or a side is missing."
               valueFormat={(v) => `$${formatCompact(v)}`}
               onSelect={selectPartnerFromChord}
               title={`${reporterLabel} trade with its top partners`}

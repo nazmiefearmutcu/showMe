@@ -232,6 +232,7 @@ export function VSLPane({ code }: FunctionPaneProps) {
             lon: p.lon,
             label: `Fix ${p.ts}`,
             category: p.speed_band,
+            heading: p.heading,
             detail: [
               `Speed: ${formatKn(p.sog)}`,
               `Heading: ${p.heading == null ? "not reported" : `${Math.round(p.heading)}°`}`,
@@ -790,7 +791,7 @@ export function VSLPane({ code }: FunctionPaneProps) {
           {!showLoading && (
             <WorldMap
               title={mapTitle}
-              subtitle="Pins are coloured by speed band. Heading and speed are in the pin detail."
+              subtitle="Pins are coloured by speed band. Arrows point along the reported heading; speed and heading are in the pin detail."
               drawMode={view === "area" ? drawing : null}
               onAreaDrawn={onAreaDrawn}
               areaShape={view === "area" ? searchShape(applied.bbox, applied.circle ?? "") : null}

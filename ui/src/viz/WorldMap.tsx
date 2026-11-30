@@ -44,6 +44,11 @@ export interface MapMarker {
   color?: string;
   /** Extra tooltip lines. */
   detail?: string[];
+  /**
+   * Reported heading in degrees clockwise from true north. A single pin with a usable heading gets a
+   * direction arrow; null or missing draws no arrow (never a guessed north).
+   */
+  heading?: number | null;
 }
 
 export type { MapArea, TrailPoint } from "./map-shapes";
@@ -118,6 +123,54 @@ export function choroplethColor(
   }
   const span = domain.max - domain.min || 1;
   return sequentialColor((v - domain.min) / span);
+}
+
+/** A heading in degrees when it is a usable angle (0 to 360 inclusive), else null. */
+export function headingDegrees(heading: number | null | undefined): number | null {
+  return typeof heading === "number" && Number.isFinite(heading) && heading >= 0 && heading <= 360 ? heading : null;
+}
+
+/**
+ * Unit screen vector along a heading from a point (exported for tests). It projects a short step
+ * along the heading, so the arrow follows the projection; null when the step has no screen length.
+ */
+export function headingVector(
+  lat: number,
+  lon: number,
+  heading: number,
+  project: (lon: number, lat: number) => [number, number],
+): [number, number] | null {
+  const rad = (heading * Math.PI) / 180;
+  const step = 0.5;
+  const toLat = Math.max(-89.9, Math.min(89.9, lat + Math.cos(rad) * step));
+  const toLon = lon + (Math.sin(rad) * step) / Math.max(Math.cos((lat * Math.PI) / 180), 0.05);
+  const [x0, y0] = project(lon, lat);
+  const [x1, y1] = project(toLon, toLat);
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const len = Math.hypot(dx, dy);
+  return len < 1e-9 ? null : [dx / len, dy / len];
+}
+
+/** Arrow outside a pin of radius r, pointing along the unit vector dir (a shaft and two barbs). */
+function drawHeadingArrow(ctx: CanvasRenderingContext2D, x: number, y: number, dir: [number, number], r: number, color: string): void {
+  const [ux, uy] = dir;
+  const bx = x + ux * (r + 2);
+  const by = y + uy * (r + 2);
+  const tx = x + ux * (r + 9);
+  const ty = y + uy * (r + 9);
+  const back = Math.atan2(uy, ux) + Math.PI;
+  ctx.beginPath();
+  ctx.moveTo(bx, by);
+  ctx.lineTo(tx, ty);
+  for (const side of [-0.5, 0.5]) {
+    ctx.moveTo(tx, ty);
+    ctx.lineTo(tx + Math.cos(back + side) * 4, ty + Math.sin(back + side) * 4);
+  }
+  ctx.lineCap = "round";
+  ctx.lineWidth = 1.6;
+  ctx.strokeStyle = color;
+  ctx.stroke();
 }
 
 /** Grid clustering of projected markers (exported for tests). */
@@ -338,6 +391,11 @@ export function WorldMap({
         ctx.strokeStyle = withAlpha(theme.bg, 0.9);
         ctx.lineWidth = 1;
         ctx.stroke();
+        if (items.length === 1) {
+          const heading = headingDegrees(items[0].heading);
+          const dir = heading == null ? null : headingVector(items[0].lat, items[0].lon, heading, (lo, la) => proj.project(lo, la));
+          if (dir) drawHeadingArrow(ctx, g.x, g.y, dir, r, withAlpha(theme.text, 0.9));
+        }
         if (items.length > 1) {
           ctx.fillStyle = theme.text;
           ctx.textAlign = "center";

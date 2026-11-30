@@ -12,8 +12,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import {
   TRDFPane,
+  balanceRibbonColor,
   balanceTone,
   buildChordModel,
+  chordPairRibbonColor,
   buildTrdfPartnerCsv,
   fetchedAtLabel,
   ratioPct,
@@ -561,5 +563,37 @@ describe("buildTrdfPartnerCsv", () => {
     const lines = csv.split("\n");
     expect(lines.some((line) => line.startsWith("# as_of"))).toBe(false);
     expect(lines[4]).toBe("9,\"Korea, Rep.\",,,5,,,,,");
+  });
+});
+
+describe("balanceRibbonColor", () => {
+  it("colours a ribbon by the reporter's balance with the partner", () => {
+    expect(balanceRibbonColor({ exports_usd: 30, imports_usd: 10 })).toBe("var(--positive)");
+    expect(balanceRibbonColor({ exports_usd: 10, imports_usd: 30 })).toBe("var(--negative)");
+  });
+
+  it("keeps the default colour when balanced or when a side is missing", () => {
+    expect(balanceRibbonColor({ exports_usd: 20, imports_usd: 20 })).toBeNull();
+    expect(balanceRibbonColor({ exports_usd: null, imports_usd: 20 })).toBeNull();
+  });
+});
+
+describe("chordPairRibbonColor", () => {
+  const partner = (code: number, exports_usd: number | null, imports_usd: number | null) =>
+    ({ partner_code: code, partner: "P" + code, exports_usd, imports_usd }) as unknown as Parameters<typeof chordPairRibbonColor>[1][number];
+  const partners = [partner(826, 30, 10), partner(156, 5, 40), partner(276, null, 8)];
+  const codes = [null, 826, 156, 276];
+
+  it("colours both ribbons of a reporter-partner pair by that partner's balance", () => {
+    expect(chordPairRibbonColor(codes, partners, 0, 1)).toBe("var(--positive)");
+    expect(chordPairRibbonColor(codes, partners, 1, 0)).toBe("var(--positive)");
+    expect(chordPairRibbonColor(codes, partners, 0, 2)).toBe("var(--negative)");
+    expect(chordPairRibbonColor(codes, partners, 2, 0)).toBe("var(--negative)");
+  });
+
+  it("leaves the default colour for a missing side, a self ribbon and partner-to-partner ribbons", () => {
+    expect(chordPairRibbonColor(codes, partners, 0, 3)).toBeNull();
+    expect(chordPairRibbonColor(codes, partners, 0, 0)).toBeNull();
+    expect(chordPairRibbonColor(codes, partners, 1, 2)).toBeNull();
   });
 });

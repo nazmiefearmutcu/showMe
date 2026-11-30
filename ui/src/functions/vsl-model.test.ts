@@ -196,3 +196,21 @@ describe("sourceHealthLine", () => {
     expect(line.records).toBe("— positions · — vessels with static data stored");
   });
 });
+
+describe("vessel and trail heading", () => {
+  it("carries the reported heading on the pin so the map can draw an arrow", () => {
+    const [m] = vesselMarkers([vessel({ heading: 95 })]);
+    expect(m.heading).toBe(95);
+    const [n] = vesselMarkers([vessel({ heading: null })]);
+    expect(n.heading).toBeNull();
+  });
+
+  it("keeps each recorded fix's own heading and never invents one", () => {
+    const fixes = [
+      { ts: "2026-11-30T10:00:00Z", lat: 1, lon: 2, sog: 5, heading: 40, speed_band: "slow" },
+      { ts: "2026-11-30T10:05:00Z", lat: 1.1, lon: 2.1, sog: 5, heading: null, speed_band: "slow" },
+    ] as unknown as Parameters<typeof trailMarkers>[0];
+    const markers = trailMarkers(fixes, 123456789);
+    expect(markers.map((m) => m.heading)).toEqual([40, null]);
+  });
+});
