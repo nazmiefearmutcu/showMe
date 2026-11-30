@@ -43,6 +43,18 @@ def client_for(injected: AwarenessClient | None) -> AwarenessClient:
     return injected if injected is not None else get_awareness_client()
 
 
+def reported_total(meta: dict[str, Any] | None) -> int | None:
+    """The match total the awareness envelope reports, or None when it reports none.
+
+    Only a real non-negative integer counts. A missing, boolean, fractional or negative value is
+    None, so the feed footer falls back to the loaded count and never shows a guessed total.
+    """
+    value = (meta or {}).get("total")
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
 def bounded_int(value: Any, default: int, lo: int, hi: int) -> int:
     """Parse a GET string or number as an int inside [lo, hi]; bad input means default.
 

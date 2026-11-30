@@ -139,8 +139,8 @@ export function sentimentShare(rows: readonly NewsRow[]): SentimentShare {
   };
   let total = 0;
   for (const r of rows) {
-    if (typeof r.sentiment_score !== "number" || !Number.isFinite(r.sentiment_score))
-      continue;
+    const tone = signedTone(r);
+    if (tone === null) continue;
     if (
       r.sentiment !== "positive" &&
       r.sentiment !== "negative" &&
@@ -150,7 +150,7 @@ export function sentimentShare(rows: readonly NewsRow[]): SentimentShare {
     }
     out.scored += 1;
     out[r.sentiment] += 1;
-    total += r.sentiment_score;
+    total += tone;
   }
   if (out.scored > 0) out.mean = total / out.scored;
   return out;
@@ -172,9 +172,19 @@ export interface EntitySummary {
   tickers: EntityCount[];
 }
 
-function finiteScore(row: NewsRow): number | null {
+/**
+ * Signed tone on -1..+1: the single rule every news tone figure uses, and the same rule as
+ * backend nsig._signed_tone (the NSIG trending board). A positive label keeps the magnitude, a
+ * negative label flips it, a neutral label is zero. A missing score or an unknown label gives
+ * null, which is a gap: the row is counted but not toned.
+ */
+export function signedTone(row: NewsRow): number | null {
   const v = row.sentiment_score;
-  return typeof v === "number" && Number.isFinite(v) ? v : null;
+  if (typeof v !== "number" || !Number.isFinite(v)) return null;
+  if (row.sentiment === "positive") return Math.abs(v);
+  if (row.sentiment === "negative") return -Math.abs(v);
+  if (row.sentiment === "neutral") return 0;
+  return null;
 }
 
 /**
@@ -193,7 +203,7 @@ export function aggregateTags(
   >();
   for (const row of rows) {
     const seen = new Set<string>();
-    const score = finiteScore(row);
+    const tone = signedTone(row);
     for (const tag of tagsOf(row)) {
       if (!tag.key || seen.has(tag.key)) continue;
       seen.add(tag.key);
@@ -203,8 +213,8 @@ export function aggregateTags(
         map.set(tag.key, hit);
       }
       hit.count += 1;
-      if (score !== null) {
-        hit.tone += score;
+      if (tone !== null) {
+        hit.tone += tone;
         hit.scored += 1;
       }
     }
