@@ -737,6 +737,7 @@ def parse_surface_csv(text: str, schema: str | None = None) -> dict[str, Any]:
             result.update(
                 status="input_error",
                 errors=[{"line": 0, "message": f"Unknown CSV schema {schema!r}. Use one of: {accepted_schemas}."}],
+                error_count=1,
             )
             return result
         sch = SURFACE_SCHEMAS[schema]
@@ -750,7 +751,7 @@ def parse_surface_csv(text: str, schema: str | None = None) -> dict[str, Any]:
         if line.strip()
     ]
     if not numbered:
-        result.update(status="input_error", errors=[{"line": 0, "message": "The file is empty."}])
+        result.update(status="input_error", errors=[{"line": 0, "message": "The file is empty."}], error_count=1)
         return result
     header_no, header_line = numbered[0]
     delim = _detect_delimiter(header_line)
@@ -766,7 +767,7 @@ def parse_surface_csv(text: str, schema: str | None = None) -> dict[str, Any]:
         else:
             accepted = "; ".join(f"{axis}: {', '.join(names[:4])}" for axis, names in _ALIASES.items())
             message = f"Missing column(s): {', '.join(missing)}. Accepted names: {accepted}."
-        result.update(status="input_error", errors=[{"line": header_no, "message": message}])
+        result.update(status="input_error", errors=[{"line": header_no, "message": message}], error_count=1)
         return result
     cells: dict[tuple[str, str], float] = {}
     parsed_rows: list[dict[str, Any]] = []

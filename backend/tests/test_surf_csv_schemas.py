@@ -309,3 +309,24 @@ def test_handler_reports_the_true_rejected_line_count():
     assert res.data["status"] == "ok"
     assert res.data["error_count"] == 60
     assert len(res.data["errors"]) == 50
+
+
+def test_header_level_rejection_reports_one_rejected_line_not_zero():
+    # A header that lacks a required column is one rejected line. The count must not read 0,
+    # which the SURF pane would show as "Lines not imported (0)".
+    out = m.parse_surface_csv("foo;bar\n1;2\n", schema="ivol")
+    assert out["status"] == "input_error"
+    assert out["error_count"] == 1
+    res = _run(surface="custom_csv", csv_text="foo;bar\n1;2\n", schema="ivol")
+    assert res.data["status"] == "input_error"
+    assert res.data["error_count"] == 1
+
+
+def test_handler_all_rows_rejected_reports_the_true_rejected_line_count():
+    # Semicolon file with decimal commas: every row fails, so no row is accepted (input_error).
+    # The true rejected total must reach the UI, not the 50 listed errors.
+    lines = ["strike;dte;iv"] + [f"{100 + i};30;0,20" for i in range(75)]
+    res = _run(surface="custom_csv", csv_text="\n".join(lines) + "\n", schema="ivol")
+    assert res.data["status"] == "input_error"
+    assert res.data["error_count"] == 75
+    assert len(res.data["errors"]) == 50

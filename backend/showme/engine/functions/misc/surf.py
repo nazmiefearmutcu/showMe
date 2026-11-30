@@ -954,7 +954,8 @@ class SURFFunction(BaseFunction):
         if parsed["status"] != "ok" or parsed["surface"] is None:
             return FunctionResult(code=self.code, instrument=None,
                                   data={"status": "input_error", "reason": "The CSV did not validate.", "surface": "custom_csv",
-                                        "schema": schema, "errors": parsed["errors"], "missing": [],
+                                        "schema": schema, "errors": parsed["errors"],
+                                        "error_count": parsed.get("error_count") or len(parsed["errors"]), "missing": [],
                                         "next_actions": ["Fix the listed lines and import again."]},
                                   warnings=[e["message"] for e in parsed["errors"][:5]])
         warnings = [f"Line {e['line']}: {e['message']}" for e in parsed["errors"][:10]]
