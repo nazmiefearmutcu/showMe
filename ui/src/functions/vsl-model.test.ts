@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   TRAIL_CATEGORY,
   bboxProblem,
+  capNotice,
   formatAge,
   formatCount,
   formatKn,
@@ -194,5 +195,23 @@ describe("sourceHealthLine", () => {
       records: { positions_stored: null, vessels_stored: null, shown: null, window_hours: 2 },
     });
     expect(line.records).toBe("— positions · — vessels with static data stored");
+  });
+});
+
+describe("capNotice", () => {
+  it("names the cap when the store held more vessels", () => {
+    expect(capNotice({ status: "ok", truncated: true, cap: 2000 })).toBe(
+      "The local store holds more than 2000 vessels. Counts and the routes table cover only the newest 2000.",
+    );
+  });
+
+  it("is null when the result is complete or the payload does not say", () => {
+    expect(capNotice({ status: "ok", truncated: false, cap: 2000 })).toBeNull();
+    expect(capNotice({ status: "ok" })).toBeNull();
+    expect(capNotice(undefined)).toBeNull();
+  });
+
+  it("falls back to a generic line when the cap is not reported", () => {
+    expect(capNotice({ status: "ok", truncated: true })).toContain("newest vessels");
   });
 });

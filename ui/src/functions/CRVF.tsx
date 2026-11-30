@@ -42,7 +42,7 @@ import { PersistentSurfaceView } from "./surface/PersistentSurfaceView";
 import { CsvImportedSurface } from "./surface/CsvImportedSurface";
 import { SurfaceMetricsStrip } from "./surface/SurfaceMetricsStrip";
 import { SurfaceInspectorToggle } from "./surface/SurfaceInspectorToggle";
-import { inspectorGridFromSurfaceData } from "./surface/SurfaceInspector";
+import { inspectorGridFromSurfaceData, lineageFromEnvelope } from "./surface/SurfaceInspector";
 import { defaultSymbolForFunction } from "@/lib/symbols";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
@@ -378,6 +378,20 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
                 grid: inspectorGridFromSurfaceData(overlay),
                 exportName: "crvf-curves",
                 testId: "crvf",
+                lineage: lineageFromEnvelope({
+                  sources: data?.sources,
+                  sourceLabel: chartSource,
+                  asOf,
+                  ok: !!payload && !isUnavailable,
+                  reason: crvfFallbackReason({
+                    unavailableReason: isUnavailable ? (payload?.reason ?? null) : null,
+                    modelFixture: isModelFixture,
+                    modelCause: payload?.reason ?? fixtureCause,
+                    compareFailures,
+                  }),
+                  elapsedMs: data?.elapsed_ms ?? null,
+                  grid: inspectorGridFromSurfaceData(overlay),
+                }),
                 summary: [
                   { label: "Source", value: chartSource },
                   { label: "As of", value: asOf ?? "—" },
@@ -566,6 +580,24 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
 
 /** Curves as a shared grid: rows = curves (one line each), columns = tenors by maturity. */
 /** Caption for the overlay: what is drawn, how each curve is dated, and what was not drawn. */
+/**
+ * Why CRVF fell back, one line per cause for the inspector Log: an unavailable request keeps the
+ * backend's reason; a labelled computed model names its cause; each overlay curve that did not draw
+ * names its own reason. Null when every curve came from its provider.
+ */
+export function crvfFallbackReason(input: {
+  unavailableReason: string | null;
+  modelFixture: boolean;
+  modelCause: string;
+  compareFailures: CRVFCompareStatus[];
+}): string | null {
+  if (input.unavailableReason) return input.unavailableReason;
+  const parts: string[] = [];
+  if (input.modelFixture) parts.push(`computed model used: ${input.modelCause}`);
+  for (const f of input.compareFailures) parts.push(`${f.id}: ${f.reason ?? f.status}`);
+  return parts.length ? parts.join("; ") : null;
+}
+
 function overlayNote(
   curves: CRVFCurve[],
   sourceMode: string,

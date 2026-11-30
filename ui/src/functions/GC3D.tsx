@@ -46,7 +46,7 @@ import {
 import { SurfaceInspectorToggle } from "./surface/SurfaceInspectorToggle";
 import { SurfaceMetricsStrip } from "./surface/SurfaceMetricsStrip";
 import { CsvImportedSurface } from "./surface/CsvImportedSurface";
-import { inspectorGridFromSurfaceData } from "./surface/SurfaceInspector";
+import { inspectorGridFromSurfaceData, lineageFromEnvelope } from "./surface/SurfaceInspector";
 import type { FunctionPaneProps } from "./registry-types";
 import {
   buildSurfaceData,
@@ -341,6 +341,15 @@ export function GC3DPane({ code, symbol }: FunctionPaneProps) {
                 grid: inspectorGridFromSurfaceData(grid),
                 exportName: exportBase,
                 testId: "gc3d",
+                lineage: lineageFromEnvelope({
+                  sources: data?.sources,
+                  sourceLabel: sourceLine || "FRED",
+                  asOf,
+                  ok: !!payload && !unavailable,
+                  reason: unavailable ? (payload?.reason ?? null) : null,
+                  elapsedMs: data?.elapsed_ms ?? null,
+                  grid: inspectorGridFromSurfaceData(grid),
+                }),
                 summary: [
                   { label: "Dataset", value: activeDataset },
                   { label: "Source", value: sourceLine || "FRED" },

@@ -135,6 +135,10 @@ export interface VslPayload {
   };
   snapshot?: VslSnapshotMeta;
   routes?: VslRoute[];
+  /** Fleet and routes views: true when the local store held more vessels than the cap. */
+  truncated?: boolean | null;
+  /** The vessel cap the backend applied (FLEET_LIMIT); null when the view does not report it. */
+  cap?: number | null;
   ports?: VslPort[];
   points?: VslTrackPoint[];
   history_starts?: string | null;
@@ -266,6 +270,18 @@ export interface VslHealthLine {
   lastPosition: string;
   records: string;
   credits: string;
+}
+
+/**
+ * The notice shown when the store held more vessels than the backend cap: the counts cover only the
+ * newest vessels. Null when the result is complete, or when the payload does not say (never assumed).
+ */
+export function capNotice(payload: VslPayload | undefined): string | null {
+  if (!payload || payload.truncated !== true) return null;
+  const cap = payload.cap ?? null;
+  return cap != null
+    ? `The local store holds more than ${cap} vessels. Counts and the routes table cover only the newest ${cap}.`
+    : "The local store holds more vessels than this view counts. Counts cover only the newest vessels.";
 }
 
 export function sourceHealthLine(payload: VslPayload | undefined): VslHealthLine {

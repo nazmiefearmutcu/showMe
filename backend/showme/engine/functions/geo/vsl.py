@@ -58,6 +58,22 @@ def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _capped_positions(conn: Any, now: datetime) -> tuple[list[dict[str, Any]], bool]:
+    """Newest ``FLEET_LIMIT`` vessels plus a flag telling whether the store held more.
+
+    One extra row is read so the truncation probe is exact: a store with exactly the cap is not truncated.
+    """
+    raw = store.latest_positions(conn, now=now, limit=FLEET_LIMIT + 1)
+    return raw[:FLEET_LIMIT], len(raw) > FLEET_LIMIT
+
+
+def _cap_note(scope: str) -> str:
+    return (
+        f"The {scope} holds more than {FLEET_LIMIT} stored vessels; only the newest {FLEET_LIMIT} are counted "
+        "here. Vessels beyond the cap are not in this result."
+    )
+
+
 def _as_int(value: Any, default: int) -> int:
     try:
         return int(float(str(value)))
@@ -247,7 +263,7 @@ class VSLFunction(BaseFunction):
     async def _fleet(self, conn: Any, bbox: tuple[float, float, float, float] | None, listen: int,
                      now: datetime) -> dict[str, Any]:
         snap = await _snapshot(conn, bbox, listen, now)
-        rows = store.latest_positions(conn, now=now, limit=FLEET_LIMIT)
+        rows, truncated = _capped_positions(conn, now)
         vessels = [_vessel_public(r, now) for r in rows]
         in_region = [v for v in vessels if mm.in_bbox(v["lat"], v["lon"], bbox)] if bbox else None
         known = [v for v in vessels if v["moving"] is not None]
@@ -273,12 +289,13 @@ class VSLFunction(BaseFunction):
                 "avg_speed_kn": mm.average([v["sog"] for v in vessels if v["sog"] is not None]),
             },
             "bbox": list(bbox) if bbox else None,
+            "truncated": truncated,
             "records": _records(conn, now, len(vessels)),
             "sources": [
                 _aisstream_source(snap, now),
                 {"id": "local_store", "status": "ok" if vessels else "empty", "count": len(vessels)},
             ],
-            "notes": [NOTE_UNIVERSAL],
+            "notes": [NOTE_UNIVERSAL, *([_cap_note("fleet")] if truncated else [])],
             "next_actions": [],
         }
 
@@ -498,7 +515,7 @@ class VSLFunction(BaseFunction):
         }, now=now)
 
     def _routes(self, conn: Any, now: datetime) -> dict[str, Any]:
-        rows = store.latest_positions(conn, now=now, limit=FLEET_LIMIT)
+        rows, truncated = _capped_positions(conn, now)
         catalogue = unlocode.status()
         resolving = catalogue["status"] == "configured"
         groups: dict[str, dict[str, Any]] = {}
@@ -539,6 +556,8 @@ class VSLFunction(BaseFunction):
             "Destinations are self-reported in AIS and often stale. The feed has no origin, so route "
             "progress is null rather than estimated.",
         ]
+        if truncated:
+            notes.append(_cap_note("store") + " Route counts cover only those vessels.")
         if not resolving:
             notes.append(
                 "Destinations are not pinned to ports: the UN/LOCODE catalogue is not installed or could not be read "
@@ -548,6 +567,8 @@ class VSLFunction(BaseFunction):
             "status": "ok" if out else "empty",
             "routes": out,
             "vessels": vessels,
+            "truncated": truncated,
+            "cap": FLEET_LIMIT,
             "as_of": rows[0]["ts"] if rows else None,
             "sources": [
                 {"id": "local_store", "status": "ok" if out else "empty", "count": len(out)},
