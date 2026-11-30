@@ -115,3 +115,29 @@ def score_text(text: str) -> dict[str, Any]:
 
 def score_batch(texts: list[str]) -> list[dict[str, Any]]:
     return [score_text(t) for t in texts]
+
+
+# Human-readable names of the scoring tiers above, keyed by the model kind that
+# ``_load_model`` reports and by the ``model`` id prefix a provider attaches.
+TIER_LABELS: dict[str, str] = {
+    "finbert": "Tier 1 · FinBERT",
+    "default": "Tier 1 · finance transformer",
+    "vader": "Tier 2 · VADER",
+    "keyword": "Tier 3 · keyword heuristic",
+}
+
+
+def scoring_tier(model: Any) -> str | None:
+    """Name the scoring tier behind a headline's ``model`` id.
+
+    Returns ``None`` when no model id was reported (a gap, not a tier). A model id
+    whose prefix is not one of the local tiers is named as the provider's own model
+    so the reader can see it was not scored by this service.
+    """
+    if model is None:
+        return None
+    text = str(model).strip()
+    if not text:
+        return None
+    kind = text.split(":", 1)[0].strip().lower()
+    return TIER_LABELS.get(kind, f"Provider model ({kind})")

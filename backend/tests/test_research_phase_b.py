@@ -287,6 +287,32 @@ def test_rv_sentiment_block_is_ok_with_enough_headlines(monkeypatch) -> None:
     assert "awareness:sentiment" in res.sources
 
 
+def test_rv_sentiment_headlines_carry_the_scoring_tier_per_row(monkeypatch) -> None:
+    res = _run_rv(monkeypatch, count=6, bars=_bars())
+    rows = res.data["sentiment"]["headlines"]
+    assert len(rows) == 5
+    for row in rows:
+        # every row has the tier key; the tier is named from the model id, never guessed
+        assert "scoring_tier" in row
+        assert row["scoring_tier"] == "Tier 1 · FinBERT"
+        assert {"title", "publisher_name", "published_at", "sentiment", "sentiment_score"} <= row.keys()
+
+
+def test_headline_rows_without_a_model_have_no_tier_not_a_guess() -> None:
+    from showme.engine.services.sentiment import scoring_tier
+
+    assert scoring_tier(None) is None
+    assert scoring_tier("") is None
+    assert scoring_tier("vader:0.4") == "Tier 2 · VADER"
+    assert scoring_tier("keyword") == "Tier 3 · keyword heuristic"
+    assert scoring_tier("acme-llm:v2") == "Provider model (acme-llm)"
+    from showme.engine.functions.equity.sentiment_composite import headline_row
+
+    row = headline_row({"title": "x", "sentiment": "positive", "sentiment_score": 0.3})
+    assert row["scoring_tier"] is None  # a provider that reports no model leaves the tier empty
+    assert row["title"] == "x" and row["sentiment"] == "positive"
+
+
 def test_rv_sentiment_reports_missing_momentum_instead_of_guessing(monkeypatch) -> None:
     res = _run_rv(monkeypatch, count=6, bars=None)
     sentiment = res.data["sentiment"]

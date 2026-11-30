@@ -196,6 +196,38 @@ describe("RV sentiment panel", () => {
     ).toContain("Ticker is not on the ApeWisdom ranked list");
   });
 
+  it("shows the scoring tier for each scored headline, or not reported when absent", () => {
+    mockFn.state = "ok";
+    const withTiers = { ...sentiment("ok", 6), headlines: [
+      {
+        id: "h1",
+        title: "Chip maker beats estimates",
+        publisher_name: "Reuters",
+        published_at: "2026-11-28T09:00:00+00:00",
+        sentiment: "positive",
+        sentiment_score: 0.4,
+        scoring_tier: "Tier 1 · FinBERT",
+      },
+      {
+        id: "h2",
+        title: "Supplier warns on demand",
+        publisher_name: "Bloomberg",
+        published_at: "2026-11-28T08:00:00+00:00",
+        sentiment: "negative",
+        sentiment_score: -0.3,
+        scoring_tier: null,
+      },
+    ] };
+    mockFn.data = { data: payload(withTiers) };
+    render(<RVPane code="RV" symbol="AAPL" />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Sentiment" }));
+    const grid = screen.getByLabelText("RV scored headlines");
+    expect(grid.textContent).toContain("Tier");
+    expect(grid.textContent).toContain("Tier 1 · FinBERT");
+    expect(grid.textContent).toContain("not reported");
+  });
+
   it("states insufficient coverage instead of a composite score", () => {
     mockFn.state = "ok";
     mockFn.data = { data: payload(sentiment("insufficient_coverage", 2)) };

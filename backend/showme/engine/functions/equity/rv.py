@@ -15,7 +15,8 @@ from showme.engine.core.base_function import BaseFunction, FunctionRegistry, Fun
 from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.data_sources.awareness import AwarenessUnavailable, get_awareness_client
 from showme.engine.functions.equity._common import finite, reference_profile
-from showme.engine.functions.equity.sentiment_composite import compose_sentiment
+from showme.engine.functions.equity.sentiment_composite import compose_sentiment, headline_row
+from showme.engine.services.sentiment import scoring_tier
 from showme.engine.functions.news.sosc import _base_symbol, _headline, _social_match
 
 # Seconds allowed for the sentiment inputs; a slow source yields an unavailable block.
@@ -269,7 +270,9 @@ class RVFunction(BaseFunction):
                 notes.append(f"Awareness headlines unavailable: {entity}")
             else:
                 body = entity.data if isinstance(entity.data, dict) else {}
-                headlines = [_headline(h) for h in (body.get("headlines") or []) if isinstance(h, dict)][:25]
+                headlines = [
+                    _tiered_headline(h) for h in (body.get("headlines") or []) if isinstance(h, dict)
+                ][:25]
                 # A count the provider did not return is not zero: fall back to the
                 # headlines actually received, so a missing field does not read as
                 # "No scored headlines in the window".
@@ -328,7 +331,7 @@ class RVFunction(BaseFunction):
             mention_change_pct=social_change,
             as_of=as_of,
         )
-        composite["headlines"] = headlines[:10]
+        composite["headlines"] = [headline_row(h) for h in headlines[:10]]
         composite["notes"] = notes
         composite["return_21d_pct"] = None if return_21d_pct is None else round(return_21d_pct, 2)
         composite["analyst_count"] = finite(analyst.get("analyst_count"))
@@ -541,6 +544,12 @@ def _implied_price_block(
             "EV/EBITDA uses (peer median x EBITDA - net debt) / shares, with EBITDA = EV / target EV/EBITDA"
         ),
     }
+
+
+def _tiered_headline(item: dict[str, Any]) -> dict[str, Any]:
+    """Flatten one Awareness headline and name its scoring tier (None when unreported)."""
+    flat = _headline(item)
+    return {**flat, "scoring_tier": scoring_tier(flat.get("sentiment_model"))}
 
 
 def _sources(peer_source: str, *, live: bool) -> list[str]:
