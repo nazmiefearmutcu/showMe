@@ -1,14 +1,16 @@
 /**
- * CSV import for a surface pane (surface-csv-import). A visible button opens the file
- * picker; the chosen file is read as text in the webview and handed to the pane as USER CSV.
+ * CSV import for a surface pane (surface-csv-import). A visible button opens the file picker.
  *
- * Desktop note: the Tauri shell keeps the fs scope locked to the app folder (SEC-03), so
- * the renderer cannot read a path picked through the native dialog. The webview's own file
- * input gives the same picker with the file content, so it is used in every environment.
+ * Desktop: the native open dialog is shown by the Rust command `pick_csv_file`, which reads the
+ * picked file itself (2 MB cap) and returns its text. The renderer never names a path, so the
+ * fs scope stays locked to the app folder (SEC-03). Browser builds use the webview file input,
+ * which gives the same picker with the file content.
  */
 import { useId, useRef, type ChangeEvent } from "react";
 import { SURF_CSV_MAX_BYTES } from "@/functions/surf-catalogue";
 import type { CsvSchemaId } from "@/functions/surf-csv-schemas";
+import { pickCsvWithNativeDialog } from "@/lib/file-pickers";
+import { isInTauri } from "@/lib/tauri";
 
 export type { CsvSchemaId } from "@/functions/surf-csv-schemas";
 
@@ -72,19 +74,38 @@ export function CsvImportButton({
     }
   };
 
+  const openPicker = async () => {
+    if (!isInTauri()) {
+      inputRef.current?.click();
+      return;
+    }
+    const outcome = await pickCsvWithNativeDialog();
+    if (outcome.status === "opened") onImport({ name: outcome.name, text: outcome.text });
+    else if (outcome.status === "failed") onError(outcome.message);
+    else if (outcome.status === "unavailable") inputRef.current?.click();
+    // "cancelled": the user closed the dialog; nothing to report.
+  };
+
   return (
     <div className="csv-import-button" data-schema={schema}>
-      <label htmlFor={inputId} className="btn csv-import-button__label">
+      <button
+        type="button"
+        className="btn csv-import-button__label"
+        disabled={disabled}
+        onClick={() => void openPicker()}
+        aria-describedby={`${inputId}-hint`}
+      >
         Import CSV
-      </label>
+      </button>
       <input
         id={inputId}
         ref={inputRef}
         type="file"
+        tabIndex={-1}
+        aria-hidden="true"
         accept=".csv,.tsv,.txt,text/csv"
         disabled={disabled}
         onChange={onPick}
-        aria-describedby={`${inputId}-hint`}
         className="visually-hidden"
       />
       <span id={`${inputId}-hint`} className="csv-import-button__hint">

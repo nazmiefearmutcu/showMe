@@ -201,3 +201,35 @@ def test_axis_cap_never_draws_the_rejected_201st_value_as_an_empty_column():
     assert len(out["surface"]["x_labels"]) == m.MAX_IMPORT_AXIS
     assert out["surface"]["x_labels"][-1] == str(m.MAX_IMPORT_AXIS - 1)
     assert any("capped" in e["message"] for e in out["errors"])
+
+
+def test_tab_delimited_ivol_parses_like_comma_input():
+    out = m.parse_surface_csv("strike\tdte\tiv\n100\t30\t0.20\n110\t30\t0.22\n", schema="ivol")
+    assert out["status"] == "ok"
+    assert out["rows"] == 2
+    assert out["surface"]["x_labels"] == ["100", "110"]
+    assert out["surface"]["z"][0] == [pytest.approx(0.20), pytest.approx(0.22)]
+
+
+def test_tab_delimited_ovdv_with_header_aliases_is_read():
+    out = m.parse_surface_csv("Delta\tDTE\tSkew\n25\t30\t1.5\n-25\t30\t2.0\n", schema="ovdv")
+    assert out["status"] == "ok"
+    assert out["surface"]["x_labels"] == ["25", "-25"]
+
+
+def test_tab_delimited_matrix_is_read():
+    out = m.parse_surface_csv("row_key\tcol_key\tvalue\nSPY\tTLT\t-0.3\nSPY\tGLD\t0.1\n", schema="matrix")
+    assert out["status"] == "ok"
+    assert out["surface"]["x_labels"] == ["TLT", "GLD"]
+
+
+def test_tab_delimited_missing_column_is_named_with_its_line_number():
+    out = m.parse_surface_csv("delta\tdte\tiv\n25\t30\t0.2\n", schema="ovdv")
+    assert out["status"] == "input_error"
+    assert out["errors"][0]["message"].startswith("Missing column(s): skew (z)")
+
+
+def test_tab_row_with_too_few_cells_is_reported_by_physical_line():
+    out = m.parse_surface_csv("strike\tdte\tiv\n100\t30\t0.2\n110\t30\n", schema="ivol")
+    lines = [e["line"] for e in out.get("errors", [])]
+    assert 3 in lines
