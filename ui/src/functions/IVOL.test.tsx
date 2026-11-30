@@ -42,6 +42,51 @@ vi.mock("@/lib/useFunction", () => ({
   },
 }));
 
+// The strip is generated from the IVOL seed manifest. This fixture carries the same
+// options the seed declares: dte_max presets 30 / 90 / 365, strike windows 0-30, default 30.
+vi.mock("@/manifest/registry", () => ({
+  useManifest: (code: string) =>
+    code !== "IVOL"
+      ? null
+      : {
+          code: "IVOL",
+          name: "Implied Vol Surface",
+          category: "options",
+          intent: "test",
+          asset_classes: ["option"],
+          inputs: [
+            {
+              name: "iv_method",
+              label: "IV method",
+              control: "select",
+              required: false,
+              description: "IV method",
+              options: ["provider", "newton", "bisection", "brent"],
+              depends_on: [],
+            },
+            {
+              name: "strike_window_pct",
+              label: "Strike window",
+              control: "number",
+              required: false,
+              description: "Strike window",
+              options: [0, 5, 10, 20, 30],
+              depends_on: [],
+            },
+            {
+              name: "dte_max",
+              label: "DTE max",
+              control: "number",
+              required: false,
+              description: "DTE max",
+              options: [30, 90, 365],
+              depends_on: [],
+            },
+          ],
+          defaults: { strike_window_pct: 30, iv_method: "provider" },
+        },
+}));
+
 import { IVOLPane } from "./IVOL";
 
 const EXPIRY = "2026-06-19";

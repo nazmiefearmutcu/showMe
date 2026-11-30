@@ -175,6 +175,39 @@ def ovdv() -> FunctionManifest:
                 options=["realized_stdev", "realized_ewma"],
             ),
             InputSpec(
+                name="lookback",
+                label="Lookback",
+                control=ControlKind.SELECT,
+                required=False,
+                description=(
+                    "Trailing daily-close history the realized-vol anchor is drawn from: 1D, 5D (7 calendar "
+                    "days), 1M, 3M or 1Y (400 calendar days, the seed default). A tenor whose window is longer "
+                    "than the history is computed over the returns available and says so. Free yfinance history; "
+                    "option-chain history is not available."
+                ),
+                options=["1D", "5D", "1M", "3M", "1Y"],
+            ),
+            InputSpec(
+                name="start_date",
+                label="Start date",
+                control=ControlKind.TEXT,
+                required=False,
+                description=(
+                    "First day of the realized-vol history (YYYY-MM-DD). Overrides the lookback. "
+                    "Blank means the lookback applies."
+                ),
+            ),
+            InputSpec(
+                name="end_date",
+                label="End date",
+                control=ControlKind.TEXT,
+                required=False,
+                description=(
+                    "Last day of the realized-vol history (YYYY-MM-DD). Blank means the latest close. "
+                    "With only an end date the lookback counts back from it."
+                ),
+            ),
+            InputSpec(
                 name="provider_mode",
                 label="Data mode",
                 control=ControlKind.PROVIDER_MODE,
@@ -196,6 +229,7 @@ def ovdv() -> FunctionManifest:
             "vol_source": "user_inputs",
             "strike_window_pct": 0.0,
             "iv_method": "realized_stdev",
+            "lookback": "1Y",
             "provider_mode": DataMode.MODELED.value,
         },
         provider_chain=ProviderChain(
@@ -299,6 +333,7 @@ def ovdv() -> FunctionManifest:
             "controls": FieldDef(description="Applied DTE window, strike window and IV method, each with its source (user, seed_default or unbounded).", source="input|seed"),
             "excluded_tenors": FieldDef(description="Tenors left out by the DTE window.", source="derived"),
             "removed_cells": FieldDef(description="Delta wings left out by the strike window.", source="derived"),
+            "history": FieldDef(description="Applied realized-vol history window: source, lookback (with its source), start and end dates, fetch start and any ignored input named in warnings.", source="input|seed"),
         },
         provenance=ProvenanceSpec(
             require_source_list=True,

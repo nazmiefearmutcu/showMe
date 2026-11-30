@@ -44,14 +44,20 @@ import { usePersistentNumber, usePersistentOption, usePersistentString } from ".
 import { basketNotice, parseBasket } from "./surface/basket";
 import {
   dteCaption,
+  isIsoDay,
   ivCaption,
+  ovdvLookbackFromSeed,
+  ovdvLookbackLabel,
   ovdvOptionLabel,
+  ovdvPeriodCaption,
+  ovdvPeriodRequestParams,
   ovdvStripFromManifest,
   parseDteField,
   parseOptionalNumber,
   quoteCaption,
   strikeCaption,
   type OvdvControlValues,
+  type OvdvPeriodValues,
   type OvdvStripControl,
 } from "./surface/ovdv-controls";
 import type { FunctionPaneProps } from "./registry-types";
@@ -165,6 +171,25 @@ export function OVDVPane({ code }: FunctionPaneProps) {
   const [bfText, setBfText] = useState("");
   const [storedStrike, setStrike] = usePersistentNumber("showme.ovdv.strike-window", 0);
   const [storedIv, setIvMethod] = usePersistentString("showme.ovdv.iv-method", "realized_stdev");
+  // Period: the realized-vol history window. The lookback presets and seed default come
+  // from the seed; the start and end dates are typed per visit and never seeded.
+  const lookbackSpec = useMemo(() => ovdvLookbackFromSeed(manifest), [manifest]);
+  const [storedLookback, setStoredLookback] = usePersistentString(
+    "showme.ovdv.lookback",
+    lookbackSpec.seedDefault ?? "",
+  );
+  const [periodStart, setPeriodStart] = useState("");
+  const [periodEnd, setPeriodEnd] = useState("");
+  // A stored preset the seed no longer offers falls back to the seed default.
+  const lookbackValue =
+    lookbackSpec.options.length === 0 || lookbackSpec.options.includes(storedLookback)
+      ? storedLookback
+      : (lookbackSpec.seedDefault ?? storedLookback);
+  const periodValues: OvdvPeriodValues = {
+    lookback: lookbackValue,
+    start: periodStart,
+    end: periodEnd,
+  };
   const ivOptions = stripBy.iv_method?.options ?? [];
   // A stored method the seed no longer offers falls back to the seed default.
   const ivValue =
@@ -189,6 +214,11 @@ export function OVDVPane({ code }: FunctionPaneProps) {
   if (seedIv != null && controlValues.ivMethod !== seedIv) {
     requestParams.iv_method = controlValues.ivMethod;
   }
+  // The Period row: a lookback the seed default does not cover, or a typed start/end date.
+  const periodParams = ovdvPeriodRequestParams(periodValues, lookbackSpec.seedDefault);
+  if (periodParams.lookback !== undefined) requestParams.lookback = periodParams.lookback;
+  if (periodParams.start_date !== undefined) requestParams.start_date = periodParams.start_date;
+  if (periodParams.end_date !== undefined) requestParams.end_date = periodParams.end_date;
   const rrValue = parseOptionalNumber(rrText);
   const bfValue = parseOptionalNumber(bfText);
   if (rrValue != null) requestParams.risk_reversal_25d = rrValue;
@@ -456,6 +486,15 @@ export function OVDVPane({ code }: FunctionPaneProps) {
         />
         <PaneBody>
           {strip.length > 0 ? (
+            <>
+            <OvdvPeriodRow
+              options={lookbackSpec.options}
+              values={periodValues}
+              seedLookback={lookbackSpec.seedDefault}
+              onLookback={setStoredLookback}
+              onStart={setPeriodStart}
+              onEnd={setPeriodEnd}
+            />
             <OvdvControlStrip
               controls={strip}
               dteMin={dteMin}
@@ -473,6 +512,7 @@ export function OVDVPane({ code }: FunctionPaneProps) {
               onRr={setRrText}
               onBf={setBfText}
             />
+            </>
           ) : (
             <p className="u-text-mute" style={tinyNote} data-testid="ovdv-strip-pending">
               Controls appear once the OVDV seed manifest loads.
@@ -733,6 +773,88 @@ interface OvdvControlStripProps {
   seedIv: string | null;
   onIv: (value: string) => void;
 }
+
+interface OvdvPeriodRowProps {
+  options: string[];
+  values: OvdvPeriodValues;
+  seedLookback: string | null;
+  onLookback: (value: string) => void;
+  onStart: (value: string) => void;
+  onEnd: (value: string) => void;
+}
+
+/**
+ * The Period row: lookback presets from the seed plus an optional start and end date.
+ * A date range overrides the lookback (the caption says so). Clearing returns to the lookback.
+ */
+function OvdvPeriodRow({ options, values, seedLookback, onLookback, onStart, onEnd }: OvdvPeriodRowProps) {
+  const datesSet = values.start !== "" || values.end !== "";
+  return (
+    <div role="group" aria-label="Period" data-testid="ovdv-period-row" style={stripWrap}>
+      <div style={stripRow}>
+        <div style={fieldStyle}>
+          <span style={sectionLabel}>Period</span>
+          <span className="u-text-mute" style={captionStyle}>
+            {ovdvPeriodCaption(values, seedLookback)}
+          </span>
+          {options.length > 0 ? (
+            <SegmentedControl<string>
+              label=""
+              title="Lookback"
+              value={values.lookback}
+              options={options.map((o) => ({ value: o, label: ovdvLookbackLabel(o) }))}
+              onChange={onLookback}
+            />
+          ) : null}
+        </div>
+        <label style={fieldStyle}>
+          <span style={sectionLabel}>Start date</span>
+          <input
+            type="date"
+            aria-label="Start date"
+            value={values.start}
+            max={isIsoDay(values.end) ? values.end : undefined}
+            onChange={(e) => onStart(e.target.value)}
+            style={inputStyle}
+          />
+        </label>
+        <label style={fieldStyle}>
+          <span style={sectionLabel}>End date</span>
+          <input
+            type="date"
+            aria-label="End date"
+            value={values.end}
+            min={isIsoDay(values.start) ? values.start : undefined}
+            onChange={(e) => onEnd(e.target.value)}
+            style={inputStyle}
+          />
+        </label>
+        {datesSet ? (
+          <button
+            type="button"
+            onClick={() => {
+              onStart("");
+              onEnd("");
+            }}
+            style={clearDatesStyle}
+          >
+            Clear dates
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+const clearDatesStyle: CSSProperties = {
+  alignSelf: "flex-end",
+  background: "none",
+  border: "none",
+  color: "var(--accent)",
+  cursor: "pointer",
+  font: "inherit",
+  padding: "4px 0",
+};
 
 /**
  * The OVDV control strip. Every label, help text, option list, bound and seed

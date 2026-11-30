@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildSurface,
+  dteBandsFromBounds,
   dteFromExpiry,
   filterGrid,
   gridKeyFor,
@@ -11,6 +12,8 @@ import {
 
 // Fixed "today": 2026-11-29 00:00 UTC.
 const NOW = Date.UTC(2026, 10, 29);
+// The IVOL seed's expiry presets (dte_max options 30, 90, 365): ids "30" = 1-30 days, "90" = 31-90, "365" = 91-365.
+const BANDS = dteBandsFromBounds([30, 90, 365]);
 const EXP_30 = "2026-12-29"; // 30 days
 const EXP_60 = "2027-01-28"; // 60 days
 const EXP_200 = "2027-06-17"; // 200 days
@@ -161,14 +164,14 @@ describe("filterGrid", () => {
   };
 
   it("keeps expiries in the DTE range and strikes inside the window", () => {
-    const out = filterGrid(model, { dte: "short", windowPct: 10, spot: 100 });
+    const out = filterGrid(model, { dte: "30", windowPct: 10, spot: 100, bands: BANDS });
     expect(out.expiries.map((e) => e.expiry)).toEqual([EXP_30]);
     expect(out.strikes).toEqual([95, 100, 105]);
     expect(out.z).toEqual([[2, 3, 4]]);
   });
 
   it("drops expiries with an unknown DTE unless every expiry is wanted", () => {
-    expect(filterGrid(model, { dte: "mid", windowPct: 0, spot: 100 }).expiries).toEqual([]);
+    expect(filterGrid(model, { dte: "90", windowPct: 0, spot: 100, bands: BANDS }).expiries).toEqual([]);
     expect(
       filterGrid(model, { dte: "all", windowPct: 0, spot: 100 }).expiries,
     ).toHaveLength(3);
@@ -250,7 +253,7 @@ describe("buildSurface", () => {
   });
 
   it("states the reason when the window and DTE filters leave nothing", () => {
-    const out = buildSurface({ ...base, kind: "iv", dte: "long", windowPct: 5 });
+    const out = buildSurface({ ...base, kind: "iv", dte: "365", bands: BANDS, windowPct: 5 });
     expect(out.data).toBeNull();
     expect(out.reason).toMatch(/Widen the range/);
   });
@@ -284,7 +287,7 @@ describe("buildSurface", () => {
   });
 
   it("uses only the expiries inside the chosen DTE range for skew rows", () => {
-    const out = buildSurface({ ...base, kind: "skew", dte: "long" });
+    const out = buildSurface({ ...base, kind: "skew", dte: "365", bands: BANDS });
     expect(out.data).toBeNull();
     expect(out.reason).toMatch(/No expiry in the selected range/);
   });

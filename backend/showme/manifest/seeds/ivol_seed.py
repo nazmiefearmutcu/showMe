@@ -126,12 +126,13 @@ def ivol() -> FunctionManifest:
                 required=False,
                 description=(
                     "Keep strikes within this percent of spot (default 30). 0 keeps every strike. "
-                    "Wings outside the window are dropped before the IV solve."
+                    "Wings outside the window are dropped before the IV solve. Options are the windows the pane offers."
                 ),
                 min=0.0,
                 max=100.0,
                 step=5.0,
                 unit="%",
+                options=[0, 5, 10, 20, 30],
             ),
             InputSpec(
                 name="dte_min",
@@ -149,11 +150,16 @@ def ivol() -> FunctionManifest:
                 label="DTE max",
                 control=ControlKind.NUMBER,
                 required=False,
-                description="Longest days-to-expiry included. Empty means no upper bound.",
+                description=(
+                    "Longest days-to-expiry included. Empty means no upper bound. Options are the expiry "
+                    "presets the pane offers: each preset runs from the previous bound plus one day "
+                    "(1-30, 31-90 and 91-365 days), next to All expiries."
+                ),
                 min=0.0,
                 max=3650.0,
                 step=1.0,
                 unit="days",
+                options=[30, 90, 365],
             ),
             InputSpec(
                 name="provider_mode",

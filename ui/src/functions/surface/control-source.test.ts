@@ -7,6 +7,7 @@ import {
   ivMethodsFromSeed,
   sourceCaption,
 } from "./control-source";
+import { dteBandsFromBounds } from "./surface-grid";
 
 describe("IV method and DTE request parameters", () => {
   it("sends nothing for the seed defaults so the backend default applies", () => {
@@ -20,10 +21,16 @@ describe("IV method and DTE request parameters", () => {
     }
   });
 
-  it("maps the DTE presets to dte_min and dte_max in days", () => {
-    expect(dteRequestParams("short")).toEqual({ dte_min: 1, dte_max: 30 });
-    expect(dteRequestParams("mid")).toEqual({ dte_min: 31, dte_max: 90 });
-    expect(dteRequestParams("long")).toEqual({ dte_min: 91, dte_max: 365 });
+  it("maps the seed-derived DTE presets to dte_min and dte_max in days", () => {
+    // The IVOL seed declares dte_max options 30, 90, 365: each preset starts one day after the previous bound.
+    const bands = dteBandsFromBounds([30, 90, 365]);
+    expect(dteRequestParams("30", bands)).toEqual({ dte_min: 1, dte_max: 30 });
+    expect(dteRequestParams("90", bands)).toEqual({ dte_min: 31, dte_max: 90 });
+    expect(dteRequestParams("365", bands)).toEqual({ dte_min: 91, dte_max: 365 });
+  });
+
+  it("sends nothing for a preset id the seed does not declare", () => {
+    expect(dteRequestParams("30", {})).toEqual({});
   });
 });
 

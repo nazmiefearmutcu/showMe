@@ -12,6 +12,7 @@ from showme.engine.core.base_function import BaseFunction, FunctionRegistry, Fun
 from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.functions._fred_csv import fetch_fred_csv_series
 from showme.engine.functions.fx._frankfurter import fetch_frankfurter_rate, fetch_frankfurter_rates_dated
+from showme.engine.functions.fx._ovdv_history import ovdv_history_request
 from showme.engine.functions.fx._ovdv_controls import (
     DEFAULT_IV_METHOD,
     DEFAULT_STRIKE_WINDOW_PCT,
@@ -1023,6 +1024,7 @@ class OVDVFunction(BaseFunction):
             # No usable history and no user ATM: say so explicitly, emit no vols.
             unavailable = _vol_unavailable(self, instrument, pair, tenors, rv_warning or "no vol source")
             unavailable.data["controls"] = _ovdv_controls_payload(controls)
+            unavailable.data["history"] = _history_window(params).payload()
             unavailable.data["excluded_tenors"] = dte_dropped
             unavailable.data["tenors_requested"] = [t["label"] for t in requested]
             return unavailable
@@ -1077,7 +1079,9 @@ class OVDVFunction(BaseFunction):
         head_bf = bf_25
 
         as_of = datetime.now(timezone.utc).isoformat()
+        history_request = _history_window(params)
         warnings: list[str] = []
+        warnings.extend(history_request.warnings)
         if rv_warning:
             warnings.append(rv_warning)
         if dte_dropped:
@@ -1133,6 +1137,7 @@ class OVDVFunction(BaseFunction):
             "rows": surface,
             "series": series,
             "tenors": [t["label"] for t in tenors],
+            "history": history_request.payload(),
             "deltas": smile_deltas,
             "atm_vol_pct": round(head_term * 100, 4) if head_term is not None else None,
             "atm_1m_vol_pct": round(atm_1m * 100, 4) if atm_1m is not None else None,
@@ -1471,13 +1476,19 @@ async def _atm_term_structure(
             curve.append(atm)
         return curve, "live_realized_vol", "delayed_reference", "yfinance", ("; ".join(window_notes) or None)
 
+    if closes:
+        reason = (
+            f"live realized-vol history unavailable: the requested history has {len(closes)} close(s), "
+            f"which gives {len(returns)} daily return(s); realized vol needs at least 4"
+        )
+    else:
+        reason = "live realized-vol history unavailable (yfinance returned no usable daily closes)"
     return (
         None,
         "none",
         "provider_unavailable",
         None,
-        "live realized-vol history unavailable (yfinance returned no usable daily closes); "
-        "no reference vol is substituted",
+        f"{reason}; no reference vol is substituted",
     )
 
 
@@ -1599,14 +1610,44 @@ def _vol_unavailable(
     )
 
 
+def _history_window(params: dict[str, Any]) -> Any:
+    """The OVDV history window from the request. Names each history input it reads."""
+    window_inputs = {
+        "lookback": params.get("lookback"),
+        "start_date": params.get("start_date"),
+        "end_date": params.get("end_date"),
+        "history_days": params.get("history_days"),
+    }
+    return ovdv_history_request(window_inputs)
+
+
+def _index_day(stamp: Any) -> Any:
+    """Calendar day of one history index entry, or None when the index carries no date."""
+    if isinstance(stamp, datetime):
+        return stamp.date()
+    text = str(stamp or "")[:10]
+    try:
+        return datetime.strptime(text, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
 async def _close_series(fn: BaseFunction, pair: str, params: dict[str, Any]) -> list[float]:
-    """Fetch >=1Y of daily closes for ``<PAIR>`` via the yfinance adapter."""
+    """Daily closes for ``<PAIR>`` inside the requested history window (lookback or date range).
+
+    The window comes from ``ovdv_history_request``: a trailing lookback preset, or an explicit
+    start/end range. A date range needs dated history; undated history returns no closes, so
+    the caller reports the vol as unavailable instead of applying the range to the wrong rows.
+    """
     if not getattr(fn, "deps", None) or not fn.deps.yfinance:
         return []
-    days = int(float(params.get("history_days", 400)))
-    start = datetime.now(timezone.utc) - timedelta(days=max(40, days))
+    window = _history_window(params)
     inst = Instrument(symbol=pair, asset_class=AssetClass.FX)
     timeout = float(params.get("yfinance_timeout", params.get("timeout", 6)))
+    start = datetime.combine(window.fetch_start, datetime.min.time(), tzinfo=timezone.utc)
+    end_at: datetime | None = None
+    if window.end is not None:
+        end_at = datetime.combine(window.end + timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc)
     try:
         df = await asyncio.wait_for(
             fn.deps.yfinance.fetch(
@@ -1614,6 +1655,7 @@ async def _close_series(fn: BaseFunction, pair: str, params: dict[str, Any]) -> 
                     kind=DataKind.OHLCV,
                     instrument=inst,
                     start=start,
+                    end=end_at,
                     interval="1d",
                     extra={"timeout": timeout},
                 )
@@ -1633,10 +1675,22 @@ async def _close_series(fn: BaseFunction, pair: str, params: dict[str, Any]) -> 
                 break
         if col is None:
             return []
-        for value in df[col].tolist():
+        values = df[col].tolist()
+        stamps = list(df.index)
+        if window.dates_applied and len(stamps) != len(values):
+            return []
+        for position, value in enumerate(values):
             num = _num(value)
-            if num is not None and num > 0:
-                closes.append(num)
+            if num is None or num <= 0:
+                continue
+            if window.dates_applied:
+                day = _index_day(stamps[position])
+                if day is None:
+                    # Undated rows cannot be placed in a date range; the whole series is refused.
+                    return []
+                if not window.contains(day):
+                    continue
+            closes.append(num)
     except Exception:
         return []
     return closes

@@ -71,22 +71,65 @@ export const X_AXIS_LABELS: Record<XAxis, string> = {
   moneyness: "K / S",
 };
 
-export type DteRange = "all" | "short" | "mid" | "long";
-export const DTE_RANGES: Record<DteRange, { label: string; min: number; max: number }> = {
-  all: {
-    label: "All expiries",
-    min: Number.NEGATIVE_INFINITY,
-    max: Number.POSITIVE_INFINITY,
-  },
-  short: { label: "1-30 days", min: 1, max: 30 },
-  mid: { label: "31-90 days", min: 31, max: 90 },
-  long: { label: "91-365 days", min: 91, max: 365 },
-};
-export const DTE_RANGE_IDS: readonly DteRange[] = ["all", "short", "mid", "long"];
+/** Expiry range id: "all", or a preset id taken from the seed (its upper bound in days). */
+export type DteRange = string;
+export const DTE_ALL: DteRange = "all";
+export const DTE_ALL_LABEL = "All expiries";
 
-/** Strike window as a percent of spot either side; 0 means every strike. */
-export const WINDOW_OPTIONS = [0, 5, 10, 20, 30] as const;
-export type WindowPct = (typeof WINDOW_OPTIONS)[number];
+/** One expiry preset: a DTE window in days. */
+export interface DteBand {
+  label: string;
+  min: number;
+  max: number;
+}
+
+/** Keep the finite, non-negative numbers from a seed option list, sorted and de-duplicated. */
+export function numericOptions(options: readonly unknown[] | null | undefined): number[] {
+  const out: number[] = [];
+  for (const raw of options ?? []) {
+    if (typeof raw !== "number" && !(typeof raw === "string" && raw.trim() !== "")) continue;
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= 0 && !out.includes(n)) out.push(n);
+  }
+  return out.sort((a, b) => a - b);
+}
+
+/**
+ * Expiry presets built from the IVOL seed's dte_max options (upper bounds in days). Each
+ * preset runs from the previous bound plus one day, so bounds 30, 90, 365 give
+ * 1-30, 31-90 and 91-365 days. Keyed by the preset id (its upper bound as text).
+ */
+export function dteBandsFromBounds(bounds: readonly unknown[] | null | undefined): Record<string, DteBand> {
+  const out: Record<string, DteBand> = {};
+  let previous = 0;
+  for (const max of numericOptions(bounds)) {
+    if (max <= 0) continue;
+    out[String(max)] = { label: `${previous + 1}-${max} days`, min: previous + 1, max };
+    previous = max;
+  }
+  return out;
+}
+
+/** The expiry range ids in display order: All, then each preset. */
+export function dteRangeIds(bands: Record<string, DteBand>): DteRange[] {
+  return [DTE_ALL, ...Object.keys(bands)];
+}
+
+/** Display label for an expiry range id. */
+export function dteRangeLabel(range: DteRange, bands: Record<string, DteBand>): string {
+  return range === DTE_ALL ? DTE_ALL_LABEL : (bands[range]?.label ?? DTE_ALL_LABEL);
+}
+
+/** Strike-window choices as the seed declares them (percent of spot each side; 0 = every strike). */
+export type WindowPct = number;
+export function windowOptionsFromSeed(options: readonly unknown[] | null | undefined): WindowPct[] {
+  return numericOptions(options);
+}
+
+/** A seed default number, or the fallback when the seed declares none. */
+export function numericDefault(raw: unknown, fallback: number): number {
+  return typeof raw === "number" && Number.isFinite(raw) ? raw : fallback;
+}
 
 export const SKEW_BUCKETS = ["10P", "25P", "ATM", "25C", "10C"] as const;
 export type SkewBucket = (typeof SKEW_BUCKETS)[number];
@@ -387,11 +430,10 @@ export function gridFromAnalytics(a: SurfaceAnalytics, key: GridKey): GridModel 
 /** Keep expiries in the DTE range and strikes inside the window. Empty axes are returned as-is. */
 export function filterGrid(
   model: GridModel,
-  opts: { dte: DteRange; windowPct: number; spot: number | null },
+  opts: { dte: DteRange; windowPct: number; spot: number | null; bands?: Record<string, DteBand> },
 ): GridModel {
-  const range = DTE_RANGES[opts.dte];
   const keepExpiry = model.expiries.map((e) =>
-    e.dte == null ? opts.dte === "all" : e.dte >= range.min && e.dte <= range.max,
+    e.dte == null ? opts.dte === DTE_ALL : inDteRange(e.dte, opts.dte, opts.bands),
   );
   const keepStrike = model.strikes.map((k) => {
     if (!(opts.windowPct > 0) || opts.spot == null || !(opts.spot > 0)) return true;
@@ -463,6 +505,8 @@ export interface SurfaceBuildInput {
   liquidity: LiquidityMetric;
   xAxis: XAxis;
   dte: DteRange;
+  /** Expiry presets from the seed (see dteBandsFromBounds). "all" needs none. */
+  bands?: Record<string, DteBand>;
   windowPct: number;
   nowMs: number;
 }
@@ -491,7 +535,7 @@ function labelOf(e: { expiry: string; dte: number | null }): string {
 export function buildSurface(input: SurfaceBuildInput): SurfaceBuild {
   const { kind, analytics, spot, nowMs } = input;
   if (kind === "skew") {
-    const rows = (analytics?.skew ?? []).filter((r) => inDteRange(r.dte, input.dte));
+    const rows = (analytics?.skew ?? []).filter((r) => inDteRange(r.dte, input.dte, input.bands));
     if (!analytics)
       return {
         data: null,
@@ -534,7 +578,7 @@ export function buildSurface(input: SurfaceBuildInput): SurfaceBuild {
 
   if (kind === "dividend") {
     const rows = (analytics?.implied_dividend ?? []).filter((r) =>
-      inDteRange(r.dte, input.dte),
+      inDteRange(r.dte, input.dte, input.bands),
     );
     if (!analytics)
       return {
@@ -585,7 +629,12 @@ export function buildSurface(input: SurfaceBuildInput): SurfaceBuild {
       ...NONE,
     };
   }
-  const filtered = filterGrid(model, { dte: input.dte, windowPct: input.windowPct, spot });
+  const filtered = filterGrid(model, {
+    dte: input.dte,
+    windowPct: input.windowPct,
+    spot,
+    bands: input.bands,
+  });
   if (filtered.strikes.length === 0 || filtered.expiries.length === 0) {
     return {
       data: null,
@@ -615,9 +664,14 @@ export function buildSurface(input: SurfaceBuildInput): SurfaceBuild {
   };
 }
 
-function inDteRange(dte: number, range: DteRange): boolean {
-  const r = DTE_RANGES[range];
-  return dte >= r.min && dte <= r.max;
+/**
+ * True when an expiry's days-to-expiry sits inside the chosen range. "all" keeps every
+ * expiry; an id with no band in the seed-derived table keeps none (nothing is guessed).
+ */
+function inDteRange(dte: number, range: DteRange, bands: Record<string, DteBand> | undefined): boolean {
+  if (range === DTE_ALL) return true;
+  const band = bands?.[range];
+  return band != null && dte >= band.min && dte <= band.max;
 }
 
 function fmtPct(v: number | null): string {
