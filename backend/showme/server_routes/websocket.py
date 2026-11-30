@@ -517,16 +517,17 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                     WS_TOPICS.publish(TOPIC_TRADING_ORDERS)
             except (WebSocketDisconnect, RuntimeError):
                 return
-            except Exception as exc:  # noqa: BLE001
-                LOG.warning("ws_trading_orders: %s", exc)
-                WS_TOPICS.error(TOPIC_TRADING_ORDERS, str(exc) or exc.__class__.__name__)
-                raise
             finally:
                 ORDER_EVENTS.unsubscribe(sub)
                 watcher.cancel()
                 if incoming is not None:
                     incoming.cancel()
                 await asyncio.gather(watcher, *([incoming] if incoming is not None else []), return_exceptions=True)
+        except Exception as exc:  # noqa: BLE001 — recorded for the data-hub table, then re-raised
+            # Covers stream start-up and the send loop alike; recording here keeps one error per failure.
+            LOG.warning("ws_trading_orders: %s", exc)
+            WS_TOPICS.error(TOPIC_TRADING_ORDERS, str(exc) or exc.__class__.__name__)
+            raise
         finally:
             WS_TOPICS.disconnect(TOPIC_TRADING_ORDERS)
 

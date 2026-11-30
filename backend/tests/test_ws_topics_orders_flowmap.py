@@ -109,21 +109,39 @@ def test_trading_orders_bad_token_is_recorded(fresh, monkeypatch) -> None:
     assert row["last_error"] == "rejected: missing or invalid token"
 
 
+def test_trading_orders_stream_startup_failure_is_recorded(fresh, monkeypatch) -> None:
+    def _broken_alpaca():
+        raise ValueError("alpaca stream failed to start")
+
+    monkeypatch.setattr(websocket, "_ensure_alpaca_stream", _broken_alpaca)
+    monkeypatch.setattr(websocket, "_ensure_binance_stream", lambda: {"status": "not_configured"})
+    client = TestClient(_stats_app())
+    with pytest.raises((ValueError, WebSocketDisconnect)):
+        with client.websocket_connect("/ws/trading/orders", headers=_ORIGIN) as ws:
+            ws.receive_json()
+    row = _row(client.get("/api/stream/stats").json()["websocket_topics"], TOPIC_TRADING_ORDERS)
+    assert row["error_count"] == 1
+    assert row["last_error"] == "alpaca stream failed to start"
+    assert row["subscribers"] == 0
+
+
 def test_trading_orders_connection_counts_subscriber_and_hello_frame(fresh, monkeypatch) -> None:
     _stub_order_streams(monkeypatch)
     client = TestClient(_stats_app())
+    seen: dict[str, Any] = {}
     try:
         with client.websocket_connect("/ws/trading/orders", headers=_ORIGIN) as ws:
-            hello = ws.receive_json()
-            assert hello["type"] == "hello"
-            row = _row(client.get("/api/stream/stats").json()["websocket_topics"], TOPIC_TRADING_ORDERS)
-            assert row["subscribers"] == 1
-            assert row["publish_count"] >= 1
-            assert row["last_publish_at"] is not None
+            seen["hello"] = ws.receive_json()
+            seen["row"] = _row(client.get("/api/stream/stats").json()["websocket_topics"], TOPIC_TRADING_ORDERS)
     except concurrent.futures.CancelledError:
         # TestClient cancels the handler as the socket context closes; the teardown
         # assertion below is what this test checks (same harness note as test_ws_topics.py).
         pass
+    # Asserted after the block so a swallowed cancel can never skip these checks.
+    assert seen["hello"]["type"] == "hello"
+    assert seen["row"]["subscribers"] == 1
+    assert seen["row"]["publish_count"] >= 1
+    assert seen["row"]["last_publish_at"] is not None
 
     deadline = time.monotonic() + 5.0
     row = _row(client.get("/api/stream/stats").json()["websocket_topics"], TOPIC_TRADING_ORDERS)
