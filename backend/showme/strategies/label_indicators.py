@@ -79,17 +79,30 @@ def _compute_label_fixed_horizon(df: pd.DataFrame, params: dict[str, Any]) -> pd
     return _signal_series(df, result, params)
 
 
+def _compute_label_trend_scanning(df: pd.DataFrame, params: dict[str, Any]) -> pd.Series:
+    """Trend-scanning label: the sign of the best-fitting trend slope over windows up to ``window``."""
+    window_max = int(_param(params, "window", 20))
+    result = ql.trend_scanning_labels(
+        df["close"].tolist(),
+        window_min=min(5, window_max),
+        window_max=window_max,
+    )
+    return _signal_series(df, result, params)
+
+
 # Parameter names each label id reads from its IndicatorRef.params (used by BTUNE sweep checks).
 LABEL_PARAMS: dict[str, tuple[str, ...]] = {
     "label_mean_reversion": ("window", "k_sigma", "entry_label", "exit_label"),
     "label_bollinger": ("window", "k_sigma", "entry_label", "exit_label"),
     "label_fixed_horizon": ("horizon", "threshold", "entry_label", "exit_label"),
+    "label_trend_scanning": ("window", "entry_label", "exit_label"),
 }
 
 LABEL_FUNCTIONS: dict[str, Callable[[pd.DataFrame, dict[str, Any]], pd.Series]] = {
     "label_mean_reversion": _compute_label_mean_reversion,
     "label_bollinger": _compute_label_bollinger,
     "label_fixed_horizon": _compute_label_fixed_horizon,
+    "label_trend_scanning": _compute_label_trend_scanning,
 }
 
 __all__ = ["LABEL_FUNCTIONS", "LABEL_PARAMS"]

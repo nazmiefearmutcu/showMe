@@ -199,13 +199,24 @@ describe("QLAB signals formatting", () => {
     expect(fmtAge(null)).toBe("—");
   });
 
-  it("builds the signals request from the universe and label horizon only", () => {
+  it("builds the signals request from the universe, index and label horizon", () => {
     const params = buildQlabParams("signals", {
       ...DEFAULT_QLAB_FORM,
       universe: "AAPL, MSFT",
       signalHorizon: 5,
     });
-    expect(params).toEqual({ mode: "signals", universe: "AAPL, MSFT", signal_horizon: 5 });
+    expect(params).toEqual({
+      mode: "signals",
+      universe: "AAPL, MSFT",
+      index: "none",
+      universe_size: 15,
+      signal_horizon: 5,
+    });
+  });
+
+  it("sends the chosen index constituents for ranked signals", () => {
+    const params = buildQlabParams("signals", { ...DEFAULT_QLAB_FORM, index: "SPX", universeSize: 10 });
+    expect(params).toMatchObject({ mode: "signals", index: "SPX", universe_size: 10 });
   });
 });
 

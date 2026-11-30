@@ -148,9 +148,86 @@ def _bb_pct(close: pd.Series, period: int = 20, std: float = 2.0) -> pd.Series:
     return (close - lower) / (upper - lower)
 
 
-def make_features(df: pd.DataFrame, horizon: int = 1) -> pd.DataFrame:
+LABEL_TYPES: tuple[str, ...] = (
+    "binary_updown", "fixed_horizon", "mean_reversion", "trend_scanning", "bollinger",
+)
+MIN_CLASS_SHARE = 0.10  # a class under this share of labelled rows is flagged
+
+
+def label_series(
+    close: pd.Series,
+    label_type: str,
+    horizon: int,
+    *,
+    threshold: float = 0.0,
+    k_sigma: float = 2.0,
+) -> tuple[pd.Series, dict[str, Any]]:
+    """Target series from a label generator in ``showme.engine.quantlab.labels``.
+
+    Labels are +1, -1 or 0 per bar (None before the label's first full window, mapped to NaN).
+    The returned info carries the generator's horizon and purge length, so the walk-forward
+    purge is set from the label rather than assumed. Raises ``labels.LabelError`` on bad inputs.
+    """
+    from showme.engine.quantlab import labels as lab
+
+    values = close.astype(float).tolist()
+    if label_type == "fixed_horizon":
+        res = lab.fixed_horizon_labels(values, horizon=horizon, threshold=threshold)
+    elif label_type == "mean_reversion":
+        res = lab.mean_reversion_labels(values, window=horizon, k_sigma=k_sigma)
+    elif label_type == "trend_scanning":
+        res = lab.trend_scanning_labels(values, window_min=min(5, horizon), window_max=horizon)
+    elif label_type == "bollinger":
+        res = lab.bollinger_labels(values, window=horizon, k_sigma=k_sigma)
+    else:
+        raise ValueError(f"unsupported label_type '{label_type}'")
+    target = pd.Series([np.nan if v is None else float(v) for v in res.labels], index=close.index)
+    info = {
+        "label_type": label_type,
+        "method": res.method,
+        "horizon": int(res.horizon),
+        "purge_bars": int(res.purge_bars),
+        "threshold": float(threshold) if label_type == "fixed_horizon" else None,
+        "k_sigma": float(k_sigma) if label_type in ("mean_reversion", "bollinger") else None,
+        "label_warnings": list(res.warnings),
+    }
+    return target, info
+
+
+def class_balance(y01: np.ndarray) -> dict[str, Any]:
+    """Share of the positive (up) class among labelled rows, and a warning when either class is under 10 percent."""
+    n = int(len(y01))
+    if n == 0:
+        return {"rows": 0, "up_share": None, "not_up_share": None, "minority_share": None,
+                "warning": "No labelled rows; class balance is unknown."}
+    up = int(np.sum(y01 > 0.5))
+    up_share = up / n
+    minority = min(up_share, 1.0 - up_share)
+    warning = None
+    if minority < MIN_CLASS_SHARE:
+        smaller = "up" if up_share < 0.5 else "not up"
+        warning = (
+            f"Class imbalance: the {smaller} class is {minority * 100:.1f}% of labelled rows "
+            f"(under {int(MIN_CLASS_SHARE * 100)}%). Accuracy near that share is not skill."
+        )
+    return {"rows": n, "up_share": round(up_share, 6), "not_up_share": round(1.0 - up_share, 6),
+            "minority_share": round(minority, 6), "warning": warning}
+
+
+def make_features(
+    df: pd.DataFrame,
+    horizon: int = 1,
+    *,
+    label_type: str = "binary_updown",
+    label_threshold: float = 0.0,
+    label_k_sigma: float = 2.0,
+) -> pd.DataFrame:
     """Feature matrix plus labels. The newest bars have no forward label yet
-    (``target`` is NaN there) but are kept so the latest bar can be scored."""
+    (``target`` is NaN there) but are kept so the latest bar can be scored.
+
+    ``label_type`` binary_updown keeps the sign of the N-bar forward return. The other
+    types take their target from a label generator (see ``label_series``); the generator's
+    info is stored on ``features.attrs["label"]``, including the purge length to use."""
     f = pd.DataFrame(index=df.index)
     f["ret_1"] = df["close"].pct_change(1)
     f["ret_3"] = df["close"].pct_change(3)
@@ -166,14 +243,24 @@ def make_features(df: pd.DataFrame, horizon: int = 1) -> pd.DataFrame:
         f["vol_z"] = (vol - vol.rolling(20).mean()) / (vol.rolling(20).std(ddof=0) + 1e-9)
     if hasattr(df.index, "dayofweek"):
         f["dow"] = df.index.dayofweek
-    # Target: sign of forward N-bar return
-    fwd = df["close"].pct_change(horizon).shift(-horizon)
-    f["target"] = np.sign(fwd)
+    label_info: dict[str, Any] = {"label_type": "binary_updown", "method": "sign_forward_return",
+                                  "horizon": int(horizon), "purge_bars": int(horizon),
+                                  "threshold": None, "k_sigma": None, "label_warnings": []}
+    if label_type == "binary_updown":
+        # Target: sign of forward N-bar return
+        fwd = df["close"].pct_change(horizon).shift(-horizon)
+        f["target"] = np.sign(fwd)
+    else:
+        f["target"], label_info = label_series(
+            df["close"], label_type, horizon, threshold=label_threshold, k_sigma=label_k_sigma,
+        )
     # Realised return over the NEXT bar (t -> t+1): the P&L of a position
     # decided at the close of bar t. Kept out of the feature matrix.
     f["fwd_ret_1"] = df["close"].pct_change().shift(-1)
     feature_cols = [c for c in f.columns if c not in _NON_FEATURE_COLUMNS]
-    return f.dropna(subset=feature_cols)
+    out = f.dropna(subset=feature_cols)
+    out.attrs["label"] = label_info
+    return out
 
 
 def _oos_sharpe(positions: np.ndarray, realised_next: pd.Series) -> float:
@@ -803,6 +890,7 @@ def fit_predict(
         "latest_bar": _iso(features.index[-1]),
         "signal": _SIGNAL_BY_DIRECTION[direction],
         "labelled_samples": n,
+        "class_balance": class_balance(y01),
         "predictions": predictions,
         "latest_score": _finite(2.0 * float(selected.latest_prob) - 1.0),
     }

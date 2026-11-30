@@ -382,6 +382,17 @@ function ToolForm({
             (v) => patch({ universe: v }),
             "AAPL, MSFT, BTCUSDT",
           )}
+          {selectField(
+            "Index constituents",
+            form.index,
+            ["none", "SPX", "NDX", "DJIA"] as const,
+            (v) => patch({ index: v }),
+          )}
+          {numberField("Index universe size", form.universeSize, (v) => patch({ universeSize: v }), {
+            min: 5,
+            max: 15,
+            step: 1,
+          })}
           {numberField("Label horizon (bars)", form.signalHorizon, (v) => patch({ signalHorizon: v }), {
             min: 1,
             max: 60,

@@ -16,8 +16,12 @@ export const SIGNAL_MODES = [
   "mean_reversion",
   "label_mean_reversion",
   "label_bollinger",
+  "label_fixed_horizon",
+  "label_trend_scanning",
 ] as const;
 export type SignalMode = (typeof SIGNAL_MODES)[number];
+
+type LabelSignalMode = "label_mean_reversion" | "label_bollinger" | "label_fixed_horizon" | "label_trend_scanning";
 
 export const SIGNAL_MODE_LABELS: Record<SignalMode, string> = {
   custom: "custom",
@@ -27,6 +31,8 @@ export const SIGNAL_MODE_LABELS: Record<SignalMode, string> = {
   mean_reversion: "mean reversion",
   label_mean_reversion: "label: mean reversion",
   label_bollinger: "label: bollinger",
+  label_fixed_horizon: "label: fixed horizon",
+  label_trend_scanning: "label: trend scanning",
 };
 
 export interface SignalTemplate {
@@ -79,15 +85,25 @@ export function signalTemplate(mode: SignalMode): SignalTemplate | null {
       return labelTemplate("label_mean_reversion");
     case "label_bollinger":
       return labelTemplate("label_bollinger");
+    case "label_fixed_horizon":
+      return labelTemplate("label_fixed_horizon");
+    case "label_trend_scanning":
+      return labelTemplate("label_trend_scanning");
     case "custom":
       return null;
   }
 }
 
 /** One label indicator; +1 events enter and -1 events exit (see label_indicators.py). */
-function labelTemplate(id: "label_mean_reversion" | "label_bollinger"): SignalTemplate {
+function labelTemplate(id: LabelSignalMode): SignalTemplate {
+  const params: Record<string, number> =
+    id === "label_fixed_horizon"
+      ? { horizon: 20, threshold: 0 }
+      : id === "label_trend_scanning"
+        ? { window: 20 }
+        : { window: 20, k_sigma: 2 };
   return {
-    indicators: [{ alias: "lbl", id, params: { window: 20, k_sigma: 2 } }],
+    indicators: [{ alias: "lbl", id, params }],
     entry_rules: [{ kind: "greater_than", left: "lbl", right: "literal:0.5" }],
     exit_rules: [{ kind: "less_than", left: "lbl", right: "literal:-0.5" }],
     entry_logic: "all",

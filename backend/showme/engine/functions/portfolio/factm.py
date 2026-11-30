@@ -194,6 +194,7 @@ class FactorMiningFunction(BaseFunction):
         days = _as_int(params.get("days"), _DEFAULT_DAYS)
         candidates = _as_int(params.get("candidates"), fm.DEFAULT_CANDIDATES)
         top_k = _as_int(params.get("top_k"), fm.DEFAULT_TOP_K)
+        rounds = _as_int(params.get("rounds"), fm.DEFAULT_ROUNDS)
 
         if len(symbols) < _MIN_NAMES:
             return self._result(_payload(
@@ -221,6 +222,11 @@ class FactorMiningFunction(BaseFunction):
                 "input_error", f"top_k must be a whole number from 1 to {fm.MAX_TOP_K}.",
                 [f"Pass top_k between 1 and {fm.MAX_TOP_K}."],
             ), warnings=["Factor mining was not run: invalid top_k."])
+        if rounds is None or not 1 <= rounds <= fm.MAX_ROUNDS:
+            return self._result(_payload(
+                "input_error", f"rounds must be a whole number from 1 to {fm.MAX_ROUNDS}.",
+                [f"Pass rounds between 1 and {fm.MAX_ROUNDS}."],
+            ), warnings=["Factor mining was not run: invalid rounds."])
 
         target, reason = self.resolve_target()
         if target is None:
@@ -237,13 +243,17 @@ class FactorMiningFunction(BaseFunction):
 
         # The cost is shown before any request: without an explicit confirm_cost the
         # handler returns the estimate and calls neither the model nor the data provider.
+        # Upper bound for the whole loop: every round's prompt, the feedback text carried into rounds
+        # after the first, and the output ceiling of every round.
         system, user = fm.build_prompt(candidates, symbols, horizon)
+        feedback_budget = "x" * fm.FEEDBACK_BUDGET_CHARS
         estimate = llm_pricing.estimate_cost(
             target.provider,
             target.model,
-            input_text=system + user,
-            output_tokens_max=arena_llm.MAX_OUTPUT_TOKENS,
+            input_text=(system + user) * rounds + feedback_budget * (rounds - 1),
+            output_tokens_max=arena_llm.MAX_OUTPUT_TOKENS * rounds,
         ).as_dict()
+        estimate["rounds"] = rounds
         if not _as_bool(params.get("confirm_cost")):
             if estimate["price_known"]:
                 cost_text = f"about ${estimate['estimated_usd']:.4f} (upper bound, {estimate['price_vintage']})"
@@ -253,10 +263,11 @@ class FactorMiningFunction(BaseFunction):
                 _payload(
                     "cost_confirmation_required",
                     (
-                        f"One model request will be sent to {target.provider}:{target.model}, "
+                        f"Up to {rounds} model request(s) to {target.provider}:{target.model}, "
                         f"estimated {estimate['input_tokens_est']} input tokens and up to "
-                        f"{estimate['output_tokens_max']} output tokens, cost {cost_text}. "
-                        "No market data or prompt has been sent yet."
+                        f"{estimate['output_tokens_max']} output tokens in total, cost {cost_text}. "
+                        "No market data or prompt has been sent yet. Later rounds send only the previous round's "
+                        "expressions and gate results, never prices."
                     ),
                     ["Confirm the estimated cost to run factor mining."],
                     symbols=list(symbols),
@@ -295,7 +306,7 @@ class FactorMiningFunction(BaseFunction):
         forward = fl.forward_returns(prices, horizon)
         panels = fd.field_panels(bars, usable, prices.index, prices)
 
-        result = await fm.run_mining(
+        result = await fm.run_rounds(
             field_panels=panels,
             forward=forward,
             index=prices.index,
@@ -304,6 +315,7 @@ class FactorMiningFunction(BaseFunction):
             top_k=top_k,
             llm_call=self.make_call(target),
             universe=usable,
+            rounds=rounds,
         )
 
         llm_info = {
@@ -354,6 +366,9 @@ class FactorMiningFunction(BaseFunction):
             "rejected": result["rejected"],
             "null_baseline": result["null_baseline"],
             "selected": result["selected"],
+            "rounds": result["rounds"],
+            "rounds_requested": result["rounds_requested"],
+            "duplicates_dropped": result["duplicates_dropped"],
             "summary": {
                 "universe": len(usable),
                 "proposed": len(all_rows),

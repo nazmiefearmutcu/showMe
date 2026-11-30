@@ -9,7 +9,11 @@ from typing import Any
 from showme.engine.core.base_data_source import DataKind, DataRequest
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import AssetClass, Instrument
-from showme.engine.services.ml_signals import fit_predict, make_features
+from showme.engine.quantlab.labels import LabelError
+from showme.engine.services.ml_signals import LABEL_TYPES, fit_predict, make_features
+
+# Labels the handler builds. regression_return and ternary_signal are still declared but not built.
+IMPLEMENTED_LABELS: tuple[str, ...] = LABEL_TYPES
 
 
 @FunctionRegistry.register
@@ -97,9 +101,37 @@ class MLSIGFunction(BaseFunction):
                 sources=["yfinance"],
                 metadata={"days": days, "horizon": horizon, "rows": int(len(df)), "live": False, "fallback": True},
             )
-        features = make_features(df, horizon=horizon)
+        label_type = _label_type(params)
+        label_opts = _label_options(params)
+        if label_type not in IMPLEMENTED_LABELS:
+            label_type = "binary_updown"
+        try:
+            features = make_features(
+                df, horizon=horizon, label_type=label_type,
+                label_threshold=label_opts["label_threshold"], label_k_sigma=label_opts["label_k_sigma"],
+            )
+        except LabelError as exc:
+            return FunctionResult(
+                code=self.code,
+                instrument=instrument,
+                data=_no_measured_result(
+                    instrument.symbol,
+                    instrument.asset_class.value,
+                    days,
+                    horizon,
+                    status="input_error",
+                    reason=f"The {label_type} label could not be built: {exc}.",
+                    next_actions=["Change the label horizon or threshold, or choose a longer history."],
+                ),
+                sources=sources,
+                metadata={"days": days, "horizon": horizon, "rows": int(len(df)), "live": live, "fallback": False},
+            )
+        label_info = features.attrs.get("label", {})
+        # Purge length comes from the label generator (its horizon), not from the input alone.
+        purge = int(label_info.get("purge_bars", horizon))
         labelled_rows = int(features["target"].notna().sum())
-        report = fit_predict(features, **_fit_options(params, horizon))
+        report = fit_predict(features, **_fit_options(params, purge))
+        report["label"] = label_info
         report = _enrich_report(
             report,
             symbol=instrument.symbol,
@@ -109,6 +141,11 @@ class MLSIGFunction(BaseFunction):
             source_mode="live_yfinance",
             samples=labelled_rows,
         )
+        balance = report.get("class_balance") if isinstance(report.get("class_balance"), dict) else {}
+        warnings = list(report.get("warnings") or [])
+        if balance.get("warning"):
+            warnings.append(balance["warning"])
+        report["warnings"] = warnings
         report["ignored_options"] = _ignored_options(params, report, interval)
         report["bar_size"] = str(interval)
         return FunctionResult(
@@ -170,6 +207,22 @@ def _fit_options(params: dict[str, Any], horizon: int) -> dict[str, Any]:
     }
 
 
+def _label_type(params: dict[str, Any]) -> str:
+    """The requested label type; blank means the sign-of-forward-return label."""
+    raw = params.get("label_type")
+    if not _present(raw):
+        return "binary_updown"
+    return str(raw).strip().lower()
+
+
+def _label_options(params: dict[str, Any]) -> dict[str, Any]:
+    """Label-generator inputs: fixed-horizon threshold (a fraction of price) and band width in sigma."""
+    return {
+        "label_threshold": max(0.0, _number(params, "label_threshold", 0.0)),
+        "label_k_sigma": max(0.1, _number(params, "label_k_sigma", 2.0)),
+    }
+
+
 def _label_horizon(params: dict[str, Any]) -> int:
     """Label horizon in bars: the seed's ``label_horizon`` input, else legacy ``horizon``.
 
@@ -213,12 +266,13 @@ def _ignored_options(params: dict[str, Any], report: dict[str, Any], interval: A
             "reason": f"{family_text} is not installed; the next gradient-boosting backend in the chain ran.",
         })
     label_type = params.get("label_type")
-    if _present(label_type) and str(label_type).strip() != "binary_updown":
+    requested_label = _label_type(params)
+    if requested_label not in IMPLEMENTED_LABELS:
         rows.append({
             "option": "label_type",
-            "requested": str(label_type).strip(),
+            "requested": requested_label,
             "used": "binary_updown",
-            "reason": "Only the sign-of-forward-return label is implemented.",
+            "reason": f"The {requested_label} label is not built; the sign-of-forward-return label ran instead.",
         })
     if _present(params.get("feature_set")):
         rows.append({

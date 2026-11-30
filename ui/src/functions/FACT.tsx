@@ -64,6 +64,20 @@ const MIN_NAMES = 5;
 const MINING_CANDIDATES = 6;
 const MINING_TOP_K = 3;
 const MINING_DAYS = 1460;
+// Research rounds: each later round is shown the previous round's results and asked for different expressions.
+const MINING_ROUND_OPTIONS = [1, 2, 3] as const;
+
+/** One round of the autonomous mining loop, as the backend logs it. */
+export interface MiningRoundLog {
+  round: number;
+  status: string;
+  reason?: string | null;
+  model?: string | null;
+  tokens_in: number | null;
+  tokens_out: number | null;
+  proposed: number;
+  accepted: number;
+}
 
 /** Grammar hint shown under the custom-factor input. Kept in step with the backend grammar. */
 export const CUSTOM_GRAMMAR_HINT =
@@ -238,6 +252,8 @@ export interface MiningPayload {
   selected?: string[];
   summary?: { universe: number; proposed: number; parsed: number; evaluated: number; selected: number };
   next_actions?: string[];
+  rounds?: MiningRoundLog[];
+  rounds_requested?: number | null;
   [key: string]: unknown;
 }
 
@@ -539,6 +555,7 @@ export function gatesPassedText(candidate: GatedMiningCandidate): string {
 }
 
 function FactMiningPanel({ symbols, horizon }: { symbols: string[]; horizon: HorizonDays }) {
+  const [rounds, setRounds] = usePersistentOption("fact.mining.rounds", MINING_ROUND_OPTIONS, 1);
   const baseParams = useMemo(
     () => ({
       universe: symbols,
@@ -546,8 +563,9 @@ function FactMiningPanel({ symbols, horizon }: { symbols: string[]; horizon: Hor
       candidates: MINING_CANDIDATES,
       top_k: MINING_TOP_K,
       days: MINING_DAYS,
+      rounds,
     }),
-    [symbols, horizon],
+    [symbols, horizon, rounds],
   );
   const baseKey = JSON.stringify(baseParams);
   // A run is tied to the inputs it was asked for. Editing the universe or horizon
@@ -577,6 +595,7 @@ function FactMiningPanel({ symbols, horizon }: { symbols: string[]; horizon: Hor
   const candidates = asArray<GatedMiningCandidate>(payload?.candidates as GatedMiningCandidate[] | undefined);
   const rejected = asArray<GatedMiningCandidate>(payload?.rejected as GatedMiningCandidate[] | undefined);
   const selected = asArray<string>(payload?.selected);
+  const roundLog = asArray<MiningRoundLog>(payload?.rounds as MiningRoundLog[] | undefined);
   const asOf = typeof payload?.as_of === "string" ? payload.as_of : null;
   const llmModel = payload?.llm?.model ?? null;
   const costEstimate = (payload?.cost_estimate ?? null) as MiningCostEstimate | null;
@@ -596,6 +615,27 @@ function FactMiningPanel({ symbols, horizon }: { symbols: string[]; horizon: Hor
   };
   const onConfirm = () => setConfirmedKey(baseKey);
   const busy = state === "loading" || state === "refreshing";
+
+  const roundColumns: DataGridColumn<MiningRoundLog>[] = [
+    { key: "round", header: "Round", align: "right", numeric: true, render: (r) => String(r.round) },
+    { key: "status", header: "Status", render: (r) => r.status.replace(/_/g, " ") },
+    { key: "proposed", header: "Proposed", align: "right", numeric: true, render: (r) => String(r.proposed) },
+    { key: "accepted", header: "Passed gates", align: "right", numeric: true, render: (r) => String(r.accepted) },
+    {
+      key: "tokens_in",
+      header: "Tokens in",
+      align: "right",
+      numeric: true,
+      render: (r) => (r.tokens_in == null ? DASH : r.tokens_in.toLocaleString()),
+    },
+    {
+      key: "tokens_out",
+      header: "Tokens out",
+      align: "right",
+      numeric: true,
+      render: (r) => (r.tokens_out == null ? DASH : r.tokens_out.toLocaleString()),
+    },
+  ];
 
   const candidateColumns: DataGridColumn<GatedMiningCandidate>[] = [
     {
@@ -691,6 +731,17 @@ function FactMiningPanel({ symbols, horizon }: { symbols: string[]; horizon: Hor
   return (
     <section aria-label="Factor mining" style={{ display: "grid", gap: 16 }}>
       <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
+        <SegmentedControl
+          label="Research rounds"
+          value={rounds}
+          options={MINING_ROUND_OPTIONS.map((n) => ({
+            value: n,
+            label: String(n),
+            title: n === 1 ? "One proposal round" : `Up to ${n} rounds; each later round sees the previous results`,
+          }))}
+          onChange={setRounds}
+          disabled={busy}
+        />
         {/* Disabled while a run is in flight: a second click would queue a second paid model call. */}
         <button type="button" className="btn" onClick={onRun} disabled={busy}>
           {resultsCurrent && payload ? "Mine factors again" : "Mine factors"}
@@ -796,6 +847,15 @@ function FactMiningPanel({ symbols, horizon }: { symbols: string[]; horizon: Hor
               emptyText="No carried-forward candidate."
             />
           ) : null}
+          {roundLog.length > 0 ? (
+            <DataGrid
+              ariaLabel="Research rounds"
+              columns={roundColumns}
+              rows={roundLog}
+              rowKey={(r) => `round-${r.round}`}
+              empty="No round ran."
+            />
+          ) : null}
           {candidates.length > 0 ? (
             <DataGrid
               ariaLabel="Mined factor candidates"
@@ -821,7 +881,8 @@ function FactMiningPanel({ symbols, horizon }: { symbols: string[]; horizon: Hor
           ) : null}
           <p style={{ color: "var(--text-mute)", fontSize: 12, margin: 0 }}>
             Source: yfinance daily bars and {llmModel ?? "the configured model"}. As of {asOf ?? DASH}. Modeled:
-            expressions proposed by the model and scored on this universe. Tokens in{" "}
+            expressions proposed by the model and scored on this universe. Rounds run{" "}
+            {roundLog.length || DASH} of {payload?.rounds_requested ?? DASH}. Tokens in{" "}
             {payload?.llm?.tokens_in ?? DASH}, out {payload?.llm?.tokens_out ?? DASH}. Carried forward:{" "}
             {selected.join("; ") || DASH}. Accepted only if the held-out IC beats the shuffled-date null
             (95th percentile over {nullDraws ?? DASH} draws). This is an estimate for research, not a trading
