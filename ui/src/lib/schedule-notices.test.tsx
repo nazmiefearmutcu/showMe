@@ -71,6 +71,25 @@ describe("useScheduleDoneNotices", () => {
     center.useNotificationCenter.setState({ items: [] });
   });
 
+  it("announces a run once when two views watch the same schedule (AGENT and ASK)", async () => {
+    runs = [run("r1")];
+    const agent = renderHook(({ list }) => useScheduleDoneNotices(list), { initialProps: { list: [SCHEDULE] } });
+    const ask = renderHook(({ list }) => useScheduleDoneNotices(list), { initialProps: { list: [SCHEDULE] } });
+    await waitFor(() => expect(studio.listStudioScheduleRuns).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    runs = [run("r9"), run("r1")];
+    agent.rerender({ list: [{ ...SCHEDULE }] });
+    ask.rerender({ list: [{ ...SCHEDULE }] });
+    await waitFor(() => expect(desktop).toHaveBeenCalled());
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(desktop).toHaveBeenCalledTimes(1);
+  });
+
   it("records the first run as the baseline without announcing it", async () => {
     const { rerender } = renderHook(({ list }) => useScheduleDoneNotices(list), {
       initialProps: { list: [SCHEDULE] },
@@ -117,5 +136,36 @@ describe("useScheduleDoneNotices", () => {
     });
     expect(studio.listStudioScheduleRuns).not.toHaveBeenCalled();
     expect(desktop).not.toHaveBeenCalled();
+  });
+});
+
+describe("first run of a new schedule", () => {
+  let desktop: ReturnType<typeof vi.spyOn>;
+  let runs: studio.StudioRun[];
+
+  beforeEach(() => {
+    runs = [];
+    vi.spyOn(studio, "listStudioScheduleRuns").mockImplementation(async () => runs);
+    desktop = vi.spyOn(center, "sendDesktopNotification").mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    center.useNotificationCenter.setState({ items: [] });
+  });
+
+  it("announces the first successful run of a schedule that had no runs yet", async () => {
+    const { rerender } = renderHook(({ list }) => useScheduleDoneNotices(list), {
+      initialProps: { list: [SCHEDULE] },
+    });
+    await waitFor(() => expect(studio.listStudioScheduleRuns).toHaveBeenCalled());
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(desktop).not.toHaveBeenCalled();
+    runs = [run("r7")];
+    rerender({ list: [{ ...SCHEDULE }] });
+    await waitFor(() => expect(desktop).toHaveBeenCalledTimes(1));
+    expect(desktop.mock.calls[0]?.[0]).toMatchObject({ body: "summary r7" });
   });
 });

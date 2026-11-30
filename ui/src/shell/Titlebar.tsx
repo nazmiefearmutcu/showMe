@@ -24,6 +24,7 @@ import { CommandLine } from "./CommandLine";
 import { t, useLocale } from "@/i18n";
 import { PresetMenu } from "./PresetMenu";
 import { NotificationBell } from "./NotificationBell";
+import { ScheduleNoticeWatcher } from "./ScheduleNoticeWatcher";
 import { toast } from "@/lib/toast";
 // Mini-tape styles ride a JS import (same pattern as Workspace.tsx →
 // workspace-ux.css); styles/index.css is left untouched.
@@ -507,6 +508,7 @@ export function Titlebar() {
           <span className="kbd" aria-hidden="true">◐</span>
         </button>
         <NotificationBell />
+        <ScheduleNoticeWatcher />
         <PresetMenu />
       </TopbarSegment>
 

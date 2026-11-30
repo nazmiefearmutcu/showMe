@@ -813,6 +813,9 @@ class StudioStore:
                 raise StudioError(
                     f"interval_minutes must be between {MIN_SCHEDULE_MINUTES} and {MAX_SCHEDULE_MINUTES}"
                 )
+        mode = str(payload.get("mode") or "deterministic")
+        if mode not in ("deterministic", "llm"):
+            raise StudioError("mode must be deterministic or llm")
         with self._lock:
             data = self._load()
             row = {
@@ -823,6 +826,7 @@ class StudioStore:
                 "kind": "cron" if cron_expr else "interval",
                 "cron": cron_expr,
                 "interval_minutes": minutes,
+                "mode": mode,
                 "enabled": bool(payload.get("enabled", True)),
                 "notify_on_done": bool(payload.get("notify_on_done", False)),
                 "conversation_id": None,
@@ -857,17 +861,26 @@ class StudioStore:
             self._save(data)
 
     def record_run(self, run: dict[str, Any]) -> dict[str, Any]:
-        """Append a run to history and bump the schedule's counters."""
+        """Append a run to history and bump the schedule's counters.
+
+        ``last_run_at`` moves for every attempt, including a ``blocked`` one (an
+        LLM schedule held back by the key or the daily cap). ``run_count`` counts
+        only runs that actually executed, so a blocked attempt is not a run.
+        """
         with self._lock:
             data = self._load()
             stamp = run.get("started_at") or now_iso()
             entry = {"id": _new_id(), **run, "started_at": stamp}
             data["runs"].append(entry)
             data["runs"] = data["runs"][-MAX_RUNS_KEPT:]
+            executed = run.get("status") != "blocked"
             for sched in data["schedules"]:
                 if sched["id"] == run.get("schedule_id"):
                     sched["last_run_at"] = stamp
-                    sched["run_count"] = int(sched.get("run_count", 0)) + 1
+                    sched["last_status"] = run.get("status")
+                    sched["last_block_reason"] = run.get("block_reason") if not executed else None
+                    if executed:
+                        sched["run_count"] = int(sched.get("run_count", 0)) + 1
             self._save(data)
         return entry
 

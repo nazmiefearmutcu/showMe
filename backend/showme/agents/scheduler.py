@@ -8,14 +8,30 @@ configured means nothing is sent and the run says so (``notified: []``).
 
 The loop starts with the sidecar (see ``showme.server`` lifespan), so due
 schedules run whether or not the Agents pane is open. Each tick runs every
-enabled schedule that is due. A schedule run never calls a language model:
-it runs the agent's allowed read-only functions, so no daily LLM cap applies.
+enabled schedule that is due.
 
-A run is always recorded, including failures: a missing agent, a function
-that did not answer, or an unexpected error becomes an ``error`` run with
-its reason. The query text is shown in the run, and when it names exactly
+Two modes (``schedule["mode"]``):
+
+* ``deterministic`` (default): the agent's allowed read-only functions run and
+  the trace is the answer. No language model is called, so no cap applies.
+* ``llm``: the same functions run, then the user's own Anthropic or OpenAI key
+  writes a cited summary (``showme.agents.schedule_llm``). The run is
+  ``blocked`` before any function runs when no key is set or when today's LLM
+  cost has reached the daily cap. The model call is charged to the ASK cost
+  ledger.
+
+A run is always recorded, including failures and blocked attempts: a missing
+agent, a function that did not answer, a failed model call or an unexpected
+error becomes an ``error`` run with its reason; a held-back LLM schedule becomes
+a ``blocked`` run. The query text is shown in the run, and when it names exactly
 one ticker-like symbol that symbol is passed to the functions (``symbol_source``
 says so). Otherwise the functions run without a symbol.
+
+Why this loop and not ``showme.engine.services.job_runner``: job_runner keeps
+an interval-only table of allowlisted subprocess scripts (tldr, brief, fetch
+jobs). It cannot run an in-process agent with a cron or preset cadence, so the
+scheduled-query store stays the single source of schedule state and this loop
+drives it. The two schedulers do not share state.
 """
 from __future__ import annotations
 
@@ -24,15 +40,18 @@ import contextlib
 import logging
 import re
 import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
+from .schedule_llm import MODE_DETERMINISTIC, MODE_LLM, LlmGate, Narrator, check_gate, narrate
 from .studio import NotFound, StudioStore, get_store, now_iso
 from .studio_run import Executor, run_agent
 
 LOG = logging.getLogger("showme.agents.scheduler")
 DEFAULT_TICK_SECONDS = 30.0
 SCHEDULE_CONVERSATION_TITLE = "Schedule"
+NARRATIVE_MAX_CHARS = 1200
 
 _TICKER_RE = re.compile(r"(?<![A-Za-z])\$?([A-Z]{1,5})(?![A-Za-z])")
 _NOT_TICKERS = frozenset({
@@ -53,19 +72,22 @@ def log_run_to_conversation(
 ) -> str | None:
     """Append a finished run as an answer in the schedule's own saved conversation.
 
-    A scheduled run never calls a language model, so it is stored as a rule-based
-    answer with zero cost. When the schedule's conversation was deleted, a new one
-    is created and remembered on the schedule. Returns the conversation id, or
-    None when the conversation store could not be written (the run is still kept).
+    A deterministic run is stored as a rule-based answer with zero cost. An LLM
+    run carries its model, provider and cost in the turn metadata. When the
+    schedule's conversation was deleted, a new one is created and remembered on
+    the schedule. Returns the conversation id, or None when the conversation
+    store could not be written (the run is still kept).
     """
     query = str(run.get("query") or sched.get("query") or "Scheduled run")
-    answer = f"[{run.get('status', 'error')}] {run.get('summary') or 'No summary.'}"
+    body = run.get("narrative") or run.get("summary") or "No summary."
+    answer = f"[{run.get('status', 'error')}] {body}"
+    is_llm = run.get("method") == "llm"
     meta = {
-        "method": "deterministic",
-        "method_reason": "scheduled run",
-        "model": None,
-        "provider": None,
-        "cost_usd": 0.0,
+        "method": "llm" if is_llm else "deterministic",
+        "method_reason": "scheduled LLM summary" if is_llm else "scheduled run",
+        "model": run.get("model") if is_llm else None,
+        "provider": run.get("provider") if is_llm else None,
+        "cost_usd": float(run.get("cost_usd") or 0.0) if is_llm else 0.0,
         "mode": "schedule",
         "schedule_id": sched.get("id"),
         "run_id": run.get("id"),
@@ -131,6 +153,29 @@ def symbol_from_query(query: str) -> str | None:
     return found[0] if len(found) == 1 else None
 
 
+def evidence_from_trace(trace_rows: list[dict[str, Any]], captured: dict[str, Any]) -> list[Any]:
+    """Grounding evidence for each trace row, using the raw payload the function returned."""
+    from showme.assistant.grounding import evidence_from_call
+
+    items: list[Any] = []
+    for n, row in enumerate(trace_rows, start=1):
+        payload = captured.get(row["code"])
+        if payload is not None and not isinstance(payload, (dict, list)) and hasattr(payload, "to_dict"):
+            payload = payload.to_dict()
+        items.append(evidence_from_call(
+            n,
+            code=str(row["code"]),
+            origin="planner",
+            status=str(row.get("status") or "unknown"),
+            payload=payload,
+            rows=row.get("rows"),
+            elapsed_ms=row.get("elapsed_ms"),
+            data_mode=row.get("data_mode"),
+            warnings=[str(row["reason"])] if row.get("reason") else None,
+        ))
+    return items
+
+
 class StudioScheduler:
     def __init__(
         self,
@@ -139,11 +184,19 @@ class StudioScheduler:
         executor: Executor | None = None,
         tick_seconds: float = DEFAULT_TICK_SECONDS,
         conversations: Any | None = None,
+        providers_factory: Callable[[], list[Any]] | None = None,
+        ledger_factory: Callable[[], Any] | None = None,
+        cap_factory: Callable[[], float] | None = None,
+        narrator: Narrator | None = None,
     ) -> None:
         self._store = store
         self._executor = executor
         self._conversations = conversations
         self._tick_seconds = tick_seconds
+        self._providers_factory = providers_factory
+        self._ledger_factory = ledger_factory
+        self._cap_factory = cap_factory
+        self._narrator = narrator
         self._running: set[str] = set()
         self._task: asyncio.Task[None] | None = None
 
@@ -159,6 +212,22 @@ class StudioScheduler:
         from showme.assistant.conversations import default_store
 
         return default_store()
+
+    def _llm_gate(self) -> tuple[LlmGate, Any]:
+        """Whether an LLM schedule may run now, and the ledger its cost is charged to."""
+        try:
+            from showme import llm
+
+            providers = self._providers_factory() if self._providers_factory else llm.build_default_providers()
+            ledger = self._ledger_factory() if self._ledger_factory else llm.CostLedger.load()
+            cap = self._cap_factory() if self._cap_factory else llm.daily_cap_usd()
+        except Exception as exc:  # noqa: BLE001 - unreadable LLM settings hold the run back, visibly
+            LOG.warning("LLM settings could not be read for a schedule: %s", exc)
+            gate = LlmGate(blocked=True, reason="llm_unavailable",
+                           message=f"LLM settings could not be read: {(str(exc) or type(exc).__name__)[:160]}. "
+                                   "This LLM schedule did not run.")
+            return gate, None
+        return check_gate(providers, ledger, cap), ledger
 
     async def run_due(self, now: datetime | None = None) -> list[dict[str, Any]]:
         """Run every enabled schedule that is due at ``now``. Returns the recorded runs."""
@@ -182,6 +251,7 @@ class StudioScheduler:
         started = now_iso()
         t0 = time.perf_counter()
         query = str(sched.get("query") or "")
+        mode = str(sched.get("mode") or MODE_DETERMINISTIC)
         base = {
             "schedule_id": sched["id"],
             "agent_id": sched.get("agent_id"),
@@ -189,17 +259,41 @@ class StudioScheduler:
             "query": query,
             "trigger": "scheduler",
             "started_at": started,
+            "mode": mode,
+            "method": "deterministic",
+            "model": None,
+            "provider": None,
+            "cost_usd": 0.0,
         }
+        gate: LlmGate | None = None
+        ledger: Any = None
+        if mode == MODE_LLM:
+            gate, ledger = self._llm_gate()
+            if gate.blocked:
+                # Held back before any function runs: no key, or the daily cap is spent.
+                blocked = {**base, "method": "none", "status": "blocked", "block_reason": gate.reason,
+                           "answered": 0, "failed": 0, "summary": gate.message,
+                           "symbol": None, "symbol_source": "none"}
+                return await self._finish(store, sched, blocked, t0)
         try:
             agent = store.get_agent(str(sched.get("agent_id") or ""))
             symbol = symbol_from_query(query)
             memory = store.injected_memory(query)
+            captured: dict[str, Any] = {}
+            executor = self._executor
+            assert executor is not None  # run_due refuses to start without one
+
+            async def capturing(code: str, params: dict[str, Any]) -> Any:
+                payload = await executor(code, params)
+                captured.setdefault(code, payload)
+                return payload
+
             trace = await run_agent(
                 agent,
                 query=query,
                 symbol=symbol,
                 memory=memory,
-                executor=self._executor,  # type: ignore[arg-type]
+                executor=capturing,
             )
             failed = int(trace["failed"])
             reasons = [
@@ -230,6 +324,28 @@ class StudioScheduler:
                 "symbol": symbol,
                 "symbol_source": "query" if symbol else "none",
             }
+            if gate is not None and answered > 0:
+                narration = await narrate(
+                    query,
+                    evidence_from_trace(trace["trace"], captured),
+                    provider=gate.provider,
+                    ledger=ledger,
+                    narrator=self._narrator,
+                )
+                run["method"] = narration.method
+                run["model"] = narration.model
+                run["provider"] = narration.provider
+                run["cost_usd"] = round(narration.cost_usd, 6)
+                run["dropped_sentences"] = narration.dropped_sentences
+                if narration.method == "llm":
+                    run["narrative"] = narration.text[:NARRATIVE_MAX_CHARS]
+                    run["summary"] = narration.text[:300]
+                else:
+                    run["narration_reason"] = narration.reason
+                if narration.status == "error":
+                    run["status"] = "error"
+                    run["narration_reason"] = narration.reason
+                    run["summary"] = f"{narration.reason}. Function results: {run['summary']}"[:300]
         except NotFound:
             run = {**base, "status": "error", "answered": 0, "failed": 0,
                    "summary": "The agent for this schedule no longer exists.",
@@ -239,15 +355,21 @@ class StudioScheduler:
             run = {**base, "status": "error", "answered": 0, "failed": 0,
                    "summary": f"Run failed: {(str(exc) or type(exc).__name__)[:200]}",
                    "symbol": None, "symbol_source": "none"}
+        return await self._finish(store, sched, run, t0)
+
+    async def _finish(self, store: StudioStore, sched: dict[str, Any], run: dict[str, Any], t0: float) -> dict[str, Any]:
+        """Time, notify, store and (for executed runs) log one finished run."""
         run["elapsed_ms"] = round((time.perf_counter() - t0) * 1000, 1)
         notified: list[str] | None = None
         if sched.get("notify_on_done") and run.get("status") == "ok":
             notified = await asyncio.to_thread(notify_run, sched, run)
         run["notified"] = notified
         entry = store.record_run(run)
-        await asyncio.to_thread(
-            log_run_to_conversation, store, self._get_conversations(), sched, entry
-        )
+        if run.get("status") != "blocked":
+            # A blocked attempt stays in the run history; it is not an answer to save.
+            await asyncio.to_thread(
+                log_run_to_conversation, store, self._get_conversations(), sched, entry
+            )
         return entry
 
     def start(self) -> None:
@@ -285,6 +407,7 @@ def get_scheduler() -> StudioScheduler:
 
 __all__ = [
     "StudioScheduler",
+    "evidence_from_trace",
     "get_scheduler",
     "log_run_to_conversation",
     "notify_run",

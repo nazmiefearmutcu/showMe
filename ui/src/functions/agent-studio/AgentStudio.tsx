@@ -13,7 +13,6 @@ import {
   type CSSProperties,
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
 } from "react";
@@ -24,30 +23,22 @@ import { ToolCatalog, appendAgentFunction } from "../ask-extras/ToolCatalog";
 import {
   AGENT_MODELS,
   MEMORY_TYPES,
-  SCHEDULE_PRESETS,
   addStudioMemory,
   agentExportFilename,
   clearStudioMemory,
-  createStudioSchedule,
   deleteStudioAgent,
   deleteStudioMemory,
-  deleteStudioSchedule,
-  describeSchedule,
   exportStudioAgent,
   findPlaceholders,
   fillTemplate,
   importStudioAgents,
   listStudioAgents,
   listStudioMemory,
-  listStudioScheduleRuns,
   listStudioSchedules,
-  nextRunAt,
-  setStudioScheduleNotify,
   parseFunctionList,
   parseImportText,
   saveStudioAgent,
   setStudioMemoryEnabled,
-  setStudioScheduleEnabled,
   updateStudioMemory,
   testStudioAgent,
   type AgentModel,
@@ -56,20 +47,12 @@ import {
   type MemoryType,
   type StudioAgent,
   type StudioMemoryEntry,
-  type StudioRun,
   type StudioSchedule,
 } from "@/lib/agent-studio";
 import { TeamsView } from "./TeamsView";
+import { SchedulesView } from "./SchedulesView";
 
 const SCHEDULE_REFRESH_MS = 30_000;
-const DEFAULT_CRON = "0 9 * * 1-5";
-
-/** Local, readable form of an ISO stamp; anything else (for example "now") is shown as it is. */
-function formatStamp(value: string | null): string {
-  if (!value) return "never";
-  const parsed = Date.parse(value);
-  return Number.isNaN(parsed) ? value : new Date(parsed).toLocaleString();
-}
 
 type StudioView = "agents" | "teams" | "workflows" | "memory" | "schedules";
 
@@ -89,6 +72,13 @@ interface StudioFormState {
   functions: string;
   model: AgentModel;
 }
+
+const fieldStyle: CSSProperties = {
+  display: "grid",
+  gap: 3,
+  fontSize: 12,
+  color: "var(--text-mute)",
+};
 
 const EMPTY_FORM: StudioFormState = {
   id: null,
@@ -969,289 +959,3 @@ function MemoryView({
   );
 }
 
-// ── Schedules ───────────────────────────────────────────────────────────
-
-function SchedulesView({
-  agents,
-  schedules,
-  onChanged,
-  onNotice,
-}: {
-  agents: StudioAgent[];
-  schedules: StudioSchedule[];
-  onChanged: () => Promise<void>;
-  onNotice: (text: string | null) => void;
-}) {
-  const [agentId, setAgentId] = useState("");
-  const [query, setQuery] = useState("");
-  const [minutes, setMinutes] = useState(60);
-  const [cronMode, setCronMode] = useState(false);
-  const [cronText, setCronText] = useState(DEFAULT_CRON);
-  const [error, setError] = useState<string | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
-  const [runs, setRuns] = useState<StudioRun[]>([]);
-
-  const effectiveAgent = agentId || agents[0]?.id || "";
-
-  const create = async () => {
-    setError(null);
-    try {
-      await createStudioSchedule(
-        cronMode
-          ? { agent_id: effectiveAgent, query, cron: cronText.trim() }
-          : { agent_id: effectiveAgent, query, interval_minutes: minutes },
-      );
-      onNotice("Schedule added. The app runs it on time while it is open.");
-      await onChanged();
-    } catch (err) {
-      setError(errorText(err));
-    }
-  };
-
-  const toggle = async (s: StudioSchedule) => {
-    try {
-      await setStudioScheduleEnabled(s.id, !s.enabled);
-      await onChanged();
-    } catch (err) {
-      setError(errorText(err));
-    }
-  };
-
-  const toggleNotify = async (s: StudioSchedule) => {
-    try {
-      await setStudioScheduleNotify(s.id, !s.notify_on_done);
-      await onChanged();
-    } catch (err) {
-      setError(errorText(err));
-    }
-  };
-
-  const remove = async (s: StudioSchedule) => {
-    try {
-      await deleteStudioSchedule(s.id);
-      if (selected === s.id) setSelected(null);
-      await onChanged();
-    } catch (err) {
-      setError(errorText(err));
-    }
-  };
-
-  useEffect(() => {
-    if (!selected) {
-      setRuns([]);
-      return;
-    }
-    let alive = true;
-    void listStudioScheduleRuns(selected)
-      .then((rows) => {
-        if (alive) setRuns(rows);
-      })
-      .catch((err: unknown) => {
-        if (alive) setError(errorText(err));
-      });
-    return () => {
-      alive = false;
-    };
-  }, [selected, schedules]);
-
-  const runColumns = useMemo<DataGridColumn<StudioRun>[]>(
-    () => [
-      { key: "started_at", header: "started", width: "180px" },
-      { key: "status", header: "status", width: "72px" },
-      { key: "answered", header: "answered", width: "80px", numeric: true },
-      { key: "failed", header: "failed", width: "72px", numeric: true },
-      { key: "summary", header: "summary" },
-      {
-        key: "notified",
-        header: "notice",
-        width: "160px",
-        render: (row) =>
-          row.notified === undefined || row.notified === null
-            ? "—"
-            : row.notified.length > 0
-              ? `sent: ${row.notified.join(", ")}`
-              : "no channel configured",
-      },
-    ],
-    [],
-  );
-
-  return (
-    <div style={{ display: "grid", gap: 10 }}>
-      {agents.length === 0 ? (
-        <Empty
-          title="Create an agent first"
-          body="A schedule runs an agent on an interval."
-        />
-      ) : (
-        <form
-          aria-label="New schedule"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void create();
-          }}
-          className="u-flex u-gap-6 u-items-end"
-          style={{ flexWrap: "wrap" }}
-        >
-          <label style={fieldStyle}>
-            <span>Agent</span>
-            <select value={effectiveAgent} onChange={(e) => setAgentId(e.target.value)}>
-              {agents.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label style={{ ...fieldStyle, flex: "1 1 200px" }}>
-            <span>Query (optional)</span>
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              maxLength={500}
-            />
-          </label>
-          <label style={fieldStyle}>
-            <span>Interval</span>
-            <select
-              value={cronMode ? "cron" : String(minutes)}
-              onChange={(e) => {
-                if (e.target.value === "cron") {
-                  setCronMode(true);
-                } else {
-                  setCronMode(false);
-                  setMinutes(Number(e.target.value));
-                }
-              }}
-            >
-              {SCHEDULE_PRESETS.map((p) => (
-                <option key={p.minutes} value={p.minutes}>
-                  {p.label}
-                </option>
-              ))}
-              <option value="cron">Cron expression</option>
-            </select>
-          </label>
-          {cronMode && (
-            <label style={{ ...fieldStyle, flex: "1 1 180px" }}>
-              <span>Cron (minute hour day month weekday)</span>
-              <input
-                value={cronText}
-                onChange={(e) => setCronText(e.target.value)}
-                maxLength={100}
-                className="u-mono"
-                aria-describedby="cron-help"
-              />
-              <span id="cron-help" className="u-text-mute u-text-11">
-                Local time. Example: 0 9 * * 1-5 is 09:00 on weekdays.
-              </span>
-            </label>
-          )}
-          <button
-            type="submit"
-            className="btn btn--accent u-btn-26"
-            disabled={!effectiveAgent}
-          >
-            Add schedule
-          </button>
-        </form>
-      )}
-      {error && (
-        <div role="status" aria-live="polite" className="u-text-negative">
-          {error}
-        </div>
-      )}
-      {schedules.length === 0 ? (
-        <Empty
-          title="No schedules"
-          body="Scheduled queries run the chosen agent on an interval and keep a run history."
-        />
-      ) : (
-        <ul
-          aria-label="Schedules"
-          style={{ listStyle: "none", padding: 0, margin: 0, display: "grid", gap: 6 }}
-        >
-          {schedules.map((s) => {
-            const next = nextRunAt(s);
-            const nextLabel = !s.enabled
-              ? "paused"
-              : next === null
-                ? "no upcoming run"
-                : next === "now"
-                  ? "now"
-                  : formatStamp(next);
-            return (
-              <li
-                key={s.id}
-                className="u-flex u-items-center u-gap-8"
-                style={{ flexWrap: "wrap" }}
-              >
-                <strong>{s.agent_name}</strong>
-                <span className="u-text-mute u-text-11">
-                  {describeSchedule(s)}
-                </span>
-                <span className="u-text-mute u-text-11 u-mono">
-                  next {nextLabel} · last {formatStamp(s.last_run_at)} · runs{" "}
-                  {s.run_count}
-                </span>
-                <label className="u-flex u-items-center u-gap-4">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(s.notify_on_done)}
-                    onChange={() => void toggleNotify(s)}
-                    aria-label={`Notify when a run finishes for ${s.agent_name}`}
-                  />
-                  <span>notify on done</span>
-                </label>
-                {s.conversation_id ? (
-                  <span className="u-text-mute u-text-11">saved in ASK history</span>
-                ) : null}
-                <label className="u-flex u-items-center u-gap-4">
-                  <input
-                    type="checkbox"
-                    checked={s.enabled}
-                    onChange={() => void toggle(s)}
-                    aria-label={`Enable schedule for ${s.agent_name}`}
-                  />
-                  <span>{s.enabled ? "on" : "off"}</span>
-                </label>
-                <button
-                  type="button"
-                  className="btn u-btn-26"
-                  aria-pressed={selected === s.id}
-                  onClick={() => setSelected(s.id)}
-                >
-                  History
-                </button>
-                <button
-                  type="button"
-                  className="btn u-btn-26"
-                  onClick={() => void remove(s)}
-                >
-                  Delete
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-      {selected && (
-        <DataGrid
-          rows={runs}
-          columns={runColumns}
-          rowKey={(row) => row.id}
-          density="compact"
-          empty="no runs yet"
-          ariaLabel="Schedule run history"
-        />
-      )}
-    </div>
-  );
-}
-
-const fieldStyle: CSSProperties = {
-  display: "grid",
-  gap: 3,
-  fontSize: 12,
-  color: "var(--text-mute)",
-};
