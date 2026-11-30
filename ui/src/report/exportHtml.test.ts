@@ -292,6 +292,35 @@ describe("chart images and freshness in the export", () => {
     expect(html).toContain("<table>");
   });
 
+  it("says in the export why a chart has no picture, instead of dropping it silently", () => {
+    const html = buildReportHtml(docWith([chartBlock]), {
+      generatedAt: GEN,
+      snapshots: snapshot(GEN),
+      chartSkipped: { [chartBlock.id]: "too-large" },
+    });
+    expect(html).toContain('<p class="chart-note">');
+    expect(html).toContain("larger than the export limit");
+    expect(html).toContain("<table>");
+  });
+
+  it("shows no note on a chart that does have a picture", () => {
+    const html = buildReportHtml(docWith([chartBlock]), {
+      generatedAt: GEN,
+      snapshots: snapshot(GEN),
+      chartImages: { [chartBlock.id]: PNG },
+      chartSkipped: {},
+    });
+    expect(html).not.toContain(`<p class="chart-note">`);
+  });
+
+  it("notes a chart that was never drawn when no capture reason is given", () => {
+    const html = buildReportHtml(docWith([chartBlock]), {
+      generatedAt: GEN,
+      snapshots: snapshot(GEN),
+    });
+    expect(html).toContain("has not been drawn");
+  });
+
   it("refuses to embed anything that is not a PNG data URL", () => {
     const refused = [
       "data:image/svg+xml;base64,PHN2Zz4=",

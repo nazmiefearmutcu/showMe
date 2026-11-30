@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { save } from "@tauri-apps/plugin-dialog";
 import {
   describeSaveFailure,
+  pickNotebookWithNativeDialog,
   pickSavePath,
   saveFailureFromError,
   saveTextWithNativeDialog,
@@ -113,5 +114,39 @@ describe("saveTextWithNativeDialog", () => {
     vi.mocked(save).mockResolvedValue(null);
     expect(await saveTextWithNativeDialog("a.txt", "abc")).toEqual({ status: "cancelled" });
     expect(invoke).not.toHaveBeenCalled();
+  });
+});
+
+describe("pickNotebookWithNativeDialog", () => {
+  it("is unavailable outside the desktop app and never calls the native command", async () => {
+    const result = await pickNotebookWithNativeDialog();
+    expect(result.status).toBe("unavailable");
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("returns the name and text of the file the native command read", async () => {
+    vi.mocked(isInTauri).mockReturnValue(true);
+    vi.mocked(invoke).mockResolvedValue({ name: "study.ipynb", text: "{\"cells\":[]}" });
+    expect(await pickNotebookWithNativeDialog()).toEqual({
+      status: "opened",
+      name: "study.ipynb",
+      text: "{\"cells\":[]}",
+    });
+    expect(invoke).toHaveBeenCalledWith("pick_notebook_file");
+  });
+
+  it("reports cancelled when the dialog closes without a file", async () => {
+    vi.mocked(isInTauri).mockReturnValue(true);
+    vi.mocked(invoke).mockResolvedValue(null);
+    expect(await pickNotebookWithNativeDialog()).toEqual({ status: "cancelled" });
+  });
+
+  it("names the reason when the native command refuses the file", async () => {
+    vi.mocked(isInTauri).mockReturnValue(true);
+    vi.mocked(invoke).mockRejectedValue(new Error("the file is not UTF-8 text"));
+    expect(await pickNotebookWithNativeDialog()).toEqual({
+      status: "failed",
+      message: "The notebook could not be opened: the file is not UTF-8 text",
+    });
   });
 });

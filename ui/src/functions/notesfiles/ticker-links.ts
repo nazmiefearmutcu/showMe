@@ -51,6 +51,23 @@ export function findNoteLeafId(
 }
 
 /**
+ * The NOTE leaf a link action applies to. A NOTE pane passes its own leaf id (from
+ * PaneLeafContext), so the chip that was clicked always links its own pane. Without a
+ * usable own leaf (no workspace around the pane) it falls back to findNoteLeafId.
+ */
+export function resolveNoteLeafId(
+  tree: WorkspaceNode,
+  ownLeafId: string | null | undefined,
+  focusedId: string | null | undefined,
+): string | null {
+  if (ownLeafId) {
+    const own = collectLeaves(tree).find((l) => l.id === ownLeafId);
+    if (own?.code === "NOTE") return own.id;
+  }
+  return findNoteLeafId(tree, focusedId);
+}
+
+/**
  * The group a note joins: its current group when it already has one; otherwise
  * the group the other panes already use (the first one in order); otherwise A.
  */

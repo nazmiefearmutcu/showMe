@@ -11,7 +11,7 @@
  * Description or Backtest, and a link-group action that makes the linked panes
  * follow the symbol. Each symbol shows its last quote from the shared store.
  */
-import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { useContext, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import {
   ConfirmDialog,
   DataGrid,
@@ -30,13 +30,14 @@ import { confirmAction } from "@/lib/confirm";
 import { navigateToFunction } from "@/lib/palette-actions";
 import { toast } from "@/lib/toast";
 import { useWorkspace } from "@/lib/workspace";
+import { PaneLeafContext } from "@/lib/pane-leaf";
 import { Markdown } from "./notesfiles/markdown";
 import { NoteSymbolQuotes } from "./notesfiles/NoteSymbolQuotes";
 import {
   TICKER_TARGETS,
   countGroupFollowers,
-  findNoteLeafId,
   pickLinkGroup,
+  resolveNoteLeafId,
 } from "./notesfiles/ticker-links";
 import {
   NOTE_AUTOSAVE_MS,
@@ -269,6 +270,8 @@ export function NOTEPane(_props: FunctionPaneProps) {
   const [tickerMenu, setTickerMenu] = useState<string | null>(null);
   const workspaceTree = useWorkspace((s) => s.tree);
   const workspaceFocusedId = useWorkspace((s) => s.focusedId);
+  // The leaf this pane is rendered in: the chip's link action targets this pane, not the focus.
+  const ownLeafId = useContext(PaneLeafContext);
   const savingRef = useRef(false);
 
   /** Chip click: open the actions panel for that symbol, or close it when it is already open. */
@@ -283,7 +286,7 @@ export function NOTEPane(_props: FunctionPaneProps) {
    */
   const linkTickerToGroup = (symbol: string) => {
     const ws = useWorkspace.getState();
-    const noteId = findNoteLeafId(ws.tree, ws.focusedId);
+    const noteId = resolveNoteLeafId(ws.tree, ownLeafId, ws.focusedId);
     if (!noteId) {
       toast.warn("Open a NOTE pane in the workspace to link it.");
       return;
@@ -298,7 +301,7 @@ export function NOTEPane(_props: FunctionPaneProps) {
         : `This note is in group ${group}. No other pane follows yet.`,
     );
   };
-  const noteLinkId = findNoteLeafId(workspaceTree, workspaceFocusedId);
+  const noteLinkId = resolveNoteLeafId(workspaceTree, ownLeafId, workspaceFocusedId);
   const noteLinkGroup = noteLinkId ? pickLinkGroup(workspaceTree, noteLinkId) : null;
   const noteLinkFollowers =
     noteLinkId && noteLinkGroup ? countGroupFollowers(workspaceTree, noteLinkId, noteLinkGroup) : 0;

@@ -12,7 +12,7 @@ import type { TsPoint } from "@/viz";
 import { markdownToHtml, escapeHtml } from "./markdown";
 import { cellText, tableColumns, type Row } from "./series";
 import { blockHealth } from "./blockHealth";
-import { type ChartImageMap, isPngDataUrl } from "./chartImages";
+import { type ChartImageMap, type ChartImageSkip, chartSkipNote, isPngDataUrl } from "./chartImages";
 import { printTheme, themeFor, type ReportTheme } from "./themes";
 import { headingsOf, type Block, type OutlineEntry, type ReportDocument } from "./model";
 
@@ -40,6 +40,8 @@ export interface ExportOptions {
   snapshots?: SnapshotMap;
   /** PNG data URL of each chart block, keyed by block id. Only PNG data URLs are embedded. */
   chartImages?: ChartImageMap;
+  /** Why a chart has no picture, keyed by block id; its table and a plain note are shown instead. */
+  chartSkipped?: Record<string, ChartImageSkip>;
   theme?: ReportTheme;
   /** Print layout: paper theme forced, @page running header, footer and page numbers. */
   print?: boolean;
@@ -52,6 +54,8 @@ const MAX_CHART_POINTS = 500;
 interface BlockContext {
   now: number;
   image?: string;
+  /** Shown in place of a missing picture. */
+  imageNote?: string;
 }
 
 /** The export moment as epoch ms; falls back to the wall clock when the stamp is unreadable. */
@@ -146,7 +150,7 @@ function blockHtml(
       const picture =
         ctx.image && isPngDataUrl(ctx.image)
           ? `<figure class="chart-image"><img src="${ctx.image}" alt="${title}"></figure>`
-          : "";
+          : `<p class="chart-note">${escapeHtml(ctx.imageNote ?? chartSkipNote(undefined))}</p>`;
       return `<section class="block"><h3>${title}</h3>${stateLine(snap)}${picture}${
         snap?.points && snap.status === "ok" ? pointsHtml(snap.points) : ""
       }${sourceLine(snap, ctx.now)}</section>`;
@@ -226,7 +230,7 @@ pre { background: var(--surface); padding: 10px 12px; border-radius: 4px; overfl
 blockquote { margin: 16px 0; padding-left: 14px; border-left: 3px solid var(--accent); font-style: italic; }
 blockquote footer { font-style: normal; color: var(--muted); font-size: 12px; margin-top: 4px; }
 figure { margin: 16px 0; } figure img { max-width: 100%; height: auto; } figcaption { color: var(--muted); font-size: 12px; }
-.chart-image { margin: 6px 0 10px; } .chart-image img { display: block; width: 100%; }
+.chart-image { margin: 6px 0 10px; } .chart-image img { display: block; width: 100%; } .chart-note { color: var(--muted); font-size: 0.9em; margin: 6px 0 10px; }
 hr { border: 0; border-top: 1px solid var(--rule); margin: 20px 0; }
 .report > footer { margin-top: 36px; border-top: 1px solid var(--rule); padding-top: 10px; color: var(--muted); font-size: 12px; }
 .pagebreak { break-after: page; page-break-after: always; height: 0; }
@@ -255,8 +259,15 @@ export function buildReportHtml(doc: ReportDocument, options: ExportOptions): st
   const outline = headingsOf(doc);
   const now = parseGeneratedAt(options.generatedAt);
   const images = options.chartImages ?? {};
+  const skipped = options.chartSkipped ?? {};
   const body = doc.blocks
-    .map((b) => blockHtml(b, snapshots[b.id], outline, { now, image: images[b.id] }))
+    .map((b) =>
+      blockHtml(b, snapshots[b.id], outline, {
+        now,
+        image: images[b.id],
+        imageNote: skipped[b.id] ? chartSkipNote(skipped[b.id]) : undefined,
+      }),
+    )
     .join("\n");
   // Only blocks still in the report contribute to the sources footer, so a deleted
   // block's stale snapshot never lists a source the report no longer shows.

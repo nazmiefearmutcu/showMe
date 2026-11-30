@@ -1,5 +1,11 @@
-import { describe, expect, it, vi } from "vitest";
-import { captureChartImages, isPngDataUrl } from "./chartImages";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  captureChartCapture,
+  captureChartImages,
+  chartSkipNote,
+  countTooLarge,
+  isPngDataUrl,
+} from "./chartImages";
 
 const PNG = "data:image/png;base64,iVBORw0KGgo=";
 
@@ -72,5 +78,77 @@ describe("captureChartImages", () => {
     canvas.toDataURL = vi.fn(() => PNG);
     expect(captureChartImages()).toEqual({ d1: PNG });
     el.remove();
+  });
+});
+
+describe("captureChartCapture", () => {
+  const SMALL = `data:image/png;base64,${"QUJD".repeat(4)}`;
+  const BIG = `data:image/png;base64,${"A".repeat(8_000_001)}`;
+
+  beforeEach(() => {
+    document.body.innerHTML = "";
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      drawImage: vi.fn(),
+    } as never);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.innerHTML = "";
+  });
+
+  function chartHost(id: string, width: number, height = 100): HTMLCanvasElement {
+    document.body.innerHTML = `<div data-testid="rpt-chart-${id}"><canvas></canvas></div>`;
+    const canvas = document.querySelector("canvas") as HTMLCanvasElement;
+    canvas.width = width;
+    canvas.height = height;
+    return canvas;
+  }
+
+  it("keeps a picture that is already within the limit without redrawing it", () => {
+    const canvas = chartHost("a", 300);
+    canvas.toDataURL = vi.fn(() => SMALL);
+    expect(captureChartCapture(document)).toEqual({ images: { a: SMALL }, skipped: {} });
+  });
+
+  it("redraws an oversized picture at a smaller scale and embeds the first one that fits", () => {
+    const canvas = chartHost("a", 1000);
+    canvas.toDataURL = vi.fn(() => BIG);
+    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockImplementation(function (
+      this: HTMLCanvasElement,
+    ) {
+      return this.width > 400 ? BIG : SMALL;
+    });
+    expect(captureChartCapture(document)).toEqual({ images: { a: SMALL }, skipped: {} });
+  });
+
+  it("names a chart too large when every smaller copy is still over the limit", () => {
+    const canvas = chartHost("a", 2000);
+    canvas.toDataURL = vi.fn(() => BIG);
+    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockImplementation(() => BIG);
+    const capture = captureChartCapture(document);
+    expect(capture.images).toEqual({});
+    expect(capture.skipped).toEqual({ a: "too-large" });
+    expect(countTooLarge(capture.skipped)).toBe(1);
+  });
+
+  it("marks a chart with no canvas as not drawn", () => {
+    document.body.innerHTML = `<div data-testid="rpt-chart-b"></div>`;
+    expect(captureChartCapture(document).skipped).toEqual({ b: "not-drawn" });
+  });
+
+  it("marks a canvas the browser refuses to read as unreadable", () => {
+    const canvas = chartHost("c", 300);
+    canvas.toDataURL = vi.fn(() => {
+      throw new Error("tainted");
+    });
+    expect(captureChartCapture(document).skipped).toEqual({ c: "unreadable" });
+  });
+
+  it("gives a plain note for each skip reason", () => {
+    expect(chartSkipNote("too-large")).toMatch(/larger than the export limit/);
+    expect(chartSkipNote("unreadable")).toMatch(/could not be read/);
+    expect(chartSkipNote("not-drawn")).toMatch(/has not been drawn/);
+    expect(chartSkipNote(undefined)).toMatch(/has not been drawn/);
   });
 });

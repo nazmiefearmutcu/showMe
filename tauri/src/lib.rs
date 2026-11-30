@@ -219,6 +219,7 @@ pub fn run() {
             commands::open_data_folder,
             commands::write_file_to_path,
             commands::copy_managed_file_to_path,
+            commands::pick_notebook_file,
             commands::open_path,
             commands::reveal_path,
             commands::install_to_applications,

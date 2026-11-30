@@ -81,7 +81,7 @@ import {
 } from "@/report/templates";
 import { themeFor, themeVariables, THEMES } from "@/report/themes";
 import { buildReportHtml, type BlockSnapshot, type SnapshotMap } from "@/report/exportHtml";
-import { captureChartImages, type ChartImageMap } from "@/report/chartImages";
+import { captureChartCapture, countTooLarge, type ChartCapture } from "@/report/chartImages";
 import { BlockView } from "@/report/BlockView";
 import { PropsEditor } from "@/report/PropsEditor";
 import {
@@ -133,7 +133,7 @@ export function RPTPane({ code }: FunctionPaneProps) {
   const [snapshots, setSnapshots] = useState<SnapshotMap>({});
   // Chart PNGs read from the canvas when the author switches to preview; export and print read
   // the canvas again while it is on screen, so they carry what the author sees.
-  const [chartImages, setChartImages] = useState<ChartImageMap>({});
+  const [chartCapture, setChartCapture] = useState<ChartCapture>({ images: {}, skipped: {} });
   // Bumped by Refresh all; each live block re-runs its bound call when it changes.
   const [refreshKey, setRefreshKey] = useState(0);
   const canvasRef = useRef<HTMLElement | null>(null);
@@ -159,11 +159,12 @@ export function RPTPane({ code }: FunctionPaneProps) {
         ? buildReportHtml(doc, {
             generatedAt: new Date().toISOString(),
             snapshots,
-            chartImages,
+            chartImages: chartCapture.images,
+            chartSkipped: chartCapture.skipped,
             print: true,
           })
         : "",
-    [mode, doc, snapshots, chartImages],
+    [mode, doc, snapshots, chartCapture],
   );
   const bound = boundCodes(doc);
   const outline = useMemo(() => headingsOf(doc), [doc]);
@@ -357,22 +358,33 @@ export function RPTPane({ code }: FunctionPaneProps) {
   };
 
   /**
-   * Chart PNGs for an export or print. On the canvas the charts are read now; in preview they
+   * Chart pictures for an export or print. On the canvas the charts are read now; in preview they
    * were read when the author switched to preview, and the preview shows that same set.
    */
-  const currentChartImages = (): ChartImageMap =>
-    mode === "edit" ? captureChartImages(canvasRef.current ?? document) : chartImages;
+  const currentChartCapture = (): ChartCapture =>
+    mode === "edit" ? captureChartCapture(canvasRef.current ?? document) : chartCapture;
+
+  /** Notice text for charts that fell back to their data table because the picture was too large. */
+  const tooLargeNote = (capture: ChartCapture): string => {
+    const count = countTooLarge(capture.skipped);
+    if (count === 0) return "";
+    return count === 1
+      ? " One chart picture is over the size limit, so its data table is shown instead."
+      : ` ${count} chart pictures are over the size limit, so their data tables are shown instead.`;
+  };
 
   const showPreview = () => {
-    setChartImages(captureChartImages(canvasRef.current ?? document));
+    setChartCapture(captureChartCapture(canvasRef.current ?? document));
     setMode("preview");
   };
 
   const exportHtml = () => {
+    const capture = currentChartCapture();
     const html = buildReportHtml(doc, {
       generatedAt: new Date().toISOString(),
       snapshots,
-      chartImages: currentChartImages(),
+      chartImages: capture.images,
+      chartSkipped: capture.skipped,
       theme,
     });
     const ok = downloadText(reportFilename(doc.title, "html"), html);
@@ -380,7 +392,7 @@ export function RPTPane({ code }: FunctionPaneProps) {
       ok
         ? {
             tone: "ok",
-            text: "HTML exported. It opens offline and carries each block's source and as-of time.",
+            text: `HTML exported. It opens offline and carries each block's source and as-of time.${tooLargeNote(capture)}`,
           }
         : {
             tone: "error",
@@ -390,10 +402,12 @@ export function RPTPane({ code }: FunctionPaneProps) {
   };
 
   const print = () => {
+    const capture = currentChartCapture();
     const html = buildReportHtml(doc, {
       generatedAt: new Date().toISOString(),
       snapshots,
-      chartImages: currentChartImages(),
+      chartImages: capture.images,
+      chartSkipped: capture.skipped,
       print: true,
     });
     const ok = printHtml(html);
@@ -401,7 +415,7 @@ export function RPTPane({ code }: FunctionPaneProps) {
       ok
         ? {
             tone: "ok",
-            text: "The print dialog opened. Choose Save as PDF to write a PDF with page numbers.",
+            text: `The print dialog opened. Choose Save as PDF to write a PDF with page numbers.${tooLargeNote(capture)}`,
           }
         : { tone: "error", text: "Printing is not available in this environment." },
     );

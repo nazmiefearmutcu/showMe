@@ -34,6 +34,7 @@ import { copyTextToClipboard } from "@/design-system/clipboard";
 import { runFunction } from "@/lib/functions";
 import { useFunction } from "@/lib/useFunction";
 import { toast } from "@/lib/toast";
+import { pickNotebookWithNativeDialog, saveTextWithNativeDialog } from "@/lib/file-pickers";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import {
   listNotebookFiles,
@@ -462,17 +463,59 @@ export function BQUANTPane({ code }: FunctionPaneProps) {
     }
   };
 
-  const saveNotebook = () => {
+  /**
+   * Save as .ipynb. In the desktop app the native save dialog picks the location and the file is
+   * written there; cancelling keeps the notebook as it is. In the browser build the file downloads.
+   */
+  const saveNotebook = async () => {
+    setNotice(null);
     const text = notebookDocumentText(cellsRef.current, new Date().toISOString());
+    const fileName = `${notebookName || "bquant-notebook"}.ipynb`;
+    const outcome = await saveTextWithNativeDialog(fileName, text);
+    if (!mounted.current) return;
+    if (outcome.status === "cancelled") return;
+    if (outcome.status === "saved") {
+      toast.success(`Saved ${outcome.path}`);
+      return;
+    }
+    if (outcome.status === "failed") {
+      setNotice(outcome.message);
+      return;
+    }
     const blob = new Blob([text], { type: "application/x-ipynb+json" });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = `${notebookName || "bquant-notebook"}.ipynb`;
+    anchor.download = fileName;
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 0);
+  };
+
+  /**
+   * Open .ipynb. The desktop app shows the native open dialog and reads the chosen file; the
+   * browser build uses the file input. The notebook is replaced only after the file parses.
+   */
+  const openNotebookFile = async () => {
+    setNotice(null);
+    const outcome = await pickNotebookWithNativeDialog();
+    if (!mounted.current) return;
+    if (outcome.status === "cancelled") return;
+    if (outcome.status === "unavailable") {
+      fileInput.current?.click();
+      return;
+    }
+    if (outcome.status === "failed") {
+      setNotice(outcome.message);
+      return;
+    }
+    try {
+      const parsed = parseNotebookText(outcome.text);
+      requestReplace(parsed.cells, outcome.name, outcome.name.replace(/\.ipynb$/i, "") || "bquant-notebook");
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : `${outcome.name} could not be read as a notebook.`);
+    }
   };
 
   /** Save the notebook into the FILES store (the same nbformat 4 text as the download). */
@@ -638,8 +681,8 @@ export function BQUANTPane({ code }: FunctionPaneProps) {
                 onToggleNav={() => setNavOpen((v) => !v)}
                 onTimeout={(value) => setTimeoutS(value)}
                 onNameChange={setNotebookName}
-                onOpenFile={() => fileInput.current?.click()}
-                onSave={saveNotebook}
+                onOpenFile={() => void openNotebookFile()}
+                onSave={() => void saveNotebook()}
                 filesRows={filesRows}
                 onSaveFiles={() => void saveToFiles()}
                 onToggleFiles={() => void toggleFilesPanel()}

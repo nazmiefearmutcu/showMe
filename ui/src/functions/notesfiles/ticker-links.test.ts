@@ -6,6 +6,7 @@ import {
   countGroupFollowers,
   findNoteLeafId,
   pickLinkGroup,
+  resolveNoteLeafId,
 } from "./ticker-links";
 
 function withGroup(node: LeafNode, group: string): LeafNode {
@@ -65,5 +66,32 @@ describe("pickLinkGroup and followers", () => {
     const tree = split("h", [note, leaf("DES")]);
     expect(pickLinkGroup(tree, note.id)).toBe("A");
     expect(countGroupFollowers(tree, note.id, "A")).toBe(0);
+  });
+});
+
+describe("resolveNoteLeafId", () => {
+  it("uses the pane that rendered the chip, even when another NOTE pane has focus", () => {
+    const n1 = leaf("NOTE");
+    const n2 = leaf("NOTE");
+    const tree = split("h", [n1, n2]);
+    expect(resolveNoteLeafId(tree, n1.id, n2.id)).toBe(n1.id);
+    expect(resolveNoteLeafId(tree, n2.id, n1.id)).toBe(n2.id);
+  });
+
+  it("ignores an own leaf that is not a NOTE pane and falls back to the focus rule", () => {
+    const watch = leaf("WATCH");
+    const note = leaf("NOTE");
+    const tree = split("h", [watch, note]);
+    expect(resolveNoteLeafId(tree, watch.id, null)).toBe(note.id);
+  });
+
+  it("falls back when the own leaf id is missing from the tree", () => {
+    const note = leaf("NOTE");
+    expect(resolveNoteLeafId(note, "gone", null)).toBe(note.id);
+  });
+
+  it("returns null when no NOTE pane is open", () => {
+    const tree = split("h", [leaf("WATCH"), leaf("DES")]);
+    expect(resolveNoteLeafId(tree, null, null)).toBeNull();
   });
 });

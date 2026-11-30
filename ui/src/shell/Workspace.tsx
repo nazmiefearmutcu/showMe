@@ -47,6 +47,7 @@ import "@/styles/workspace-ux.css";
 import { PaneChrome } from "./PaneChrome";
 import { PaneErrorBoundary } from "./PaneErrorBoundary";
 import { PaneVisibilityContext, usePaneIntersection } from "@/lib/pane-visibility";
+import { PaneLeafContext } from "@/lib/pane-leaf";
 
 const Welcome = lazy(() => import("@/panes/Welcome").then((m) => ({ default: m.Welcome })));
 const Preferences = lazy(() =>
@@ -162,7 +163,9 @@ function Leaf({ node }: { node: LeafNode }) {
       )}
       <div className="ws-leaf__body">
         <PaneRestoreKeyContext.Provider value={node.restoreKey ?? null}>
-          <PaneContent leafId={node.id} code={node.code} symbol={node.symbol} />
+          <PaneLeafContext.Provider value={node.id}>
+            <PaneContent leafId={node.id} code={node.code} symbol={node.symbol} />
+          </PaneLeafContext.Provider>
         </PaneRestoreKeyContext.Provider>
       </div>
     </div></PaneVisibilityContext.Provider>
