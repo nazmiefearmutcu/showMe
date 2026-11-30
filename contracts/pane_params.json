@@ -176,10 +176,12 @@
     },
     "BQUANT": {
       "keys": [
-        "action"
+        "action",
+        "interpreter",
+        "session_id"
       ],
       "conditional": [],
-      "dynamic": true,
+      "dynamic": false,
       "files": [
         "ui/src/functions/BQUANT.tsx"
       ]
@@ -1310,6 +1312,7 @@
         "ids",
         "q",
         "sort",
+        "source",
         "view"
       ],
       "conditional": [],
@@ -2246,11 +2249,11 @@
       "why": "params expression not resolvable (AsExpression)"
     },
     {
-      "where": "ui/src/functions/NOTE.tsx:220",
+      "where": "ui/src/functions/NOTE.tsx:279",
       "why": "params expression not resolvable (CallExpression)"
     },
     {
-      "where": "ui/src/functions/NOTE.tsx:321",
+      "where": "ui/src/functions/NOTE.tsx:380",
       "why": "params expression not resolvable (Identifier)"
     },
     {
