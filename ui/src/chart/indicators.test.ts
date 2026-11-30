@@ -571,3 +571,44 @@ describe("property pins (length, no-NaN, warmup) for every indicator", () => {
     }
   });
 });
+
+describe("level scopes (bars a level is relevant on)", () => {
+  it("auto S/R zones record the confirmed touch bars that built them", () => {
+    const closes = [10, 12, 20, 12, 10, 12, 20.05, 12, 10.02, 12, 30];
+    const bars = closes.map((c, i) => ({
+      t: 1_700_000_000_000 + i * 60_000,
+      o: c,
+      h: c,
+      l: c,
+      c,
+      v: 1,
+    }));
+    const res = getDef("auto-sr").compute(bars, { swing: 1, tolerance: 0.5, max: 6 });
+    expect(res.levelScopes).toEqual([
+      { kind: "touches", bars: [4, 8] },
+      { kind: "touches", bars: [2, 6] },
+    ]);
+  });
+
+  it("pivot levels hold from the first bar of the current period to the last bar", () => {
+    const day = 86_400_000;
+    const t0 = Math.floor(1_700_000_000_000 / day) * day;
+    const bars: Bar[] = [
+      { t: t0 + 3_600_000, o: 100, h: 110, l: 95, c: 104, v: 1 },
+      { t: t0 + 7_200_000, o: 104, h: 112, l: 90, c: 100, v: 1 },
+      { t: t0 + day + 3_600_000, o: 100, h: 500, l: 1, c: 300, v: 1 },
+      { t: t0 + day + 7_200_000, o: 300, h: 310, l: 290, c: 305, v: 1 },
+    ];
+    const res = getDef("pivot").compute(bars, { type: "standard", basis: "prev-day" });
+    expect(res.levelScopes).toHaveLength(7);
+    for (const scope of res.levelScopes ?? []) {
+      expect(scope).toEqual({ kind: "span", from: 2, to: 3 });
+    }
+  });
+
+  it("a prev-bar pivot on a single-period series applies from the last bar", () => {
+    const bars = barsFromCloses([10, 11, 12]);
+    const res = getDef("pivot").compute(bars, { type: "standard", basis: "prev-bar" });
+    expect(res.levelScopes?.[0]).toEqual({ kind: "span", from: 2, to: 2 });
+  });
+});

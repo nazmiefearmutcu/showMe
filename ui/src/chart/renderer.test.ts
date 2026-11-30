@@ -8,7 +8,12 @@
  */
 import { describe, expect, it } from "vitest";
 import { createPriceScale, createTimeScale } from "./scales";
-import { drawChart, fitPriceToVisible, normalizeCompareSeries } from "./renderer";
+import {
+  drawChart,
+  fitPriceToVisible,
+  normalizeCompareSeries,
+  visibleBarWindow,
+} from "./renderer";
 import type { Bar, CompareSeriesInput, RenderInput, ThemePalette, Viewport } from "./types";
 import type { Drawing } from "./drawings";
 
@@ -99,6 +104,7 @@ function runDraw(opts: {
   chartType?: RenderInput["chartType"];
   replayIndex?: number;
   compare?: CompareSeriesInput[];
+  positionLines?: RenderInput["positionLines"];
 }): Recorded {
   const bars = opts.bars ?? makeBars(60);
   const time = createTimeScale();
@@ -126,6 +132,7 @@ function runDraw(opts: {
     drawings: opts.drawings,
     replayIndex: opts.replayIndex,
     compare: opts.compare,
+    positionLines: opts.positionLines,
   });
   return rec;
 }
@@ -233,6 +240,29 @@ describe("drawChart — user drawings", () => {
     expect(rec.labels.some((l) => l.startsWith("61.8%"))).toBe(true);
     expect(rec.labels.some((l) => l.startsWith("100.0%"))).toBe(true);
     expect(rec.arcs).toBe(2); // anchor handles
+  });
+});
+
+describe("drawChart — locked position levels", () => {
+  it("draws an in-range entry as a dashed line with its label", () => {
+    const rec = runDraw({ positionLines: [{ price: 130, label: "Entry" }] });
+    expect(rec.labels.some((t) => t.startsWith("Entry"))).toBe(true);
+    expect(rec.labels.some((t) => t.includes("off scale"))).toBe(false);
+  });
+
+  it("names an entry above the visible range at the top edge instead of dropping it", () => {
+    const rec = runDraw({ positionLines: [{ price: 300, label: "Entry" }] });
+    const chip = rec.labels.find((t) => t.includes("off scale"));
+    expect(chip).toBeDefined();
+    expect(chip).toContain("Entry");
+    expect(chip).toContain("▲");
+  });
+
+  it("names an entry below the visible range at the bottom edge", () => {
+    const rec = runDraw({ positionLines: [{ price: 10, label: "Stop" }] });
+    const chip = rec.labels.find((t) => t.includes("off scale"));
+    expect(chip).toContain("Stop");
+    expect(chip).toContain("▼");
   });
 });
 
@@ -356,11 +386,35 @@ describe("fitPriceToVisible — level reach cap", () => {
     expect(withLevel.min).toBeLessThan(base.min);
   });
 
-  it("ignores a level beyond the reach cap (3x the bar range)", () => {
+  it("ignores a level beyond the reach cap (0.5x the bar range past the bar high)", () => {
     const base = fitWith(undefined);
     const far = fitWith([140]);
     expect(far.max).toBeCloseTo(base.max, 9);
     expect(far.min).toBeCloseTo(base.min, 9);
+  });
+
+  it("measures reach from the visible bars only, not bars scrolled out of view", () => {
+    /* Bars 0..19 (100..110) are on screen; bars 20..39 sit at 200..210 and are
+       off screen. A level at 205 is within reach of the off-screen bars but
+       far outside reach of the visible window, so it must not extend the axis. */
+    const wide: Bar[] = [
+      ...bars,
+      ...Array.from({ length: 20 }, (_, i) => ({
+        t: 1_700_000_000_000 + (20 + i) * 60_000,
+        o: 205,
+        h: 210,
+        l: 200,
+        c: 205,
+        v: 1,
+      })),
+    ];
+    const time = createTimeScale();
+    time.setViewport(VIEWPORT);
+    time.setRange(0, 19);
+    const price = createPriceScale();
+    price.setViewport(VIEWPORT);
+    fitPriceToVisible(price, wide, time, 0, undefined, [205]);
+    expect(price.range().max).toBeLessThan(112);
   });
 
   it("ignores non-finite levels", () => {
@@ -377,5 +431,32 @@ describe("fitPriceToVisible — level reach cap", () => {
     const ladder = fitWith([95, 90.5, 86]);
     expect(ladder.min).toBeCloseTo(one.min, 9);
     expect(ladder.min).toBeGreaterThanOrEqual(95 - 1e-9);
+  });
+});
+
+describe("visibleBarWindow", () => {
+  const bars: Bar[] = Array.from({ length: 50 }, (_, i) => ({
+    t: 1_700_000_000_000 + i * 60_000,
+    o: 1,
+    h: 1,
+    l: 1,
+    c: 1,
+    v: 1,
+  }));
+
+  function scaleAt(from: number, to: number) {
+    const time = createTimeScale();
+    time.setViewport(VIEWPORT);
+    time.setRange(from, to);
+    return time;
+  }
+
+  it("is the on-screen bar window, clamped to the loaded bars", () => {
+    expect(visibleBarWindow(scaleAt(10, 20), bars)).toEqual({ from: 10, to: 20 });
+    expect(visibleBarWindow(scaleAt(-5, 70), bars)).toEqual({ from: 0, to: 49 });
+  });
+
+  it("cuts the window at the replay index", () => {
+    expect(visibleBarWindow(scaleAt(10, 40), bars, 25)).toEqual({ from: 10, to: 25 });
   });
 });

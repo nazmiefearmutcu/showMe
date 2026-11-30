@@ -102,12 +102,30 @@ export interface IndicatorPlot {
   colors?: (string | null)[];
 }
 
+/** Bar indices (inclusive) a horizontal level is relevant on.
+ *  - `span`: the level applies to bars from `from` through `to` (e.g. pivots
+ *    of the current period, which hold from the period's first bar onward).
+ *  - `touches`: the level was built from these confirmed bars (auto S/R). */
+export type LevelScope =
+  | { kind: "span"; from: number; to: number }
+  | { kind: "touches"; bars: readonly number[] };
+
+/** Inclusive bar-index window on screen (after the replay cut). */
+export interface BarIndexWindow {
+  from: number;
+  to: number;
+}
+
 export interface IndicatorResult {
   plots: IndicatorPlot[];
   /** Horizontal reference levels (e.g. 70/30 for RSI). */
   levels?: number[];
   /** Optional label per level (same order as `levels`), e.g. "R1". */
   levelLabels?: string[];
+  /** Optional bar scope per level (same order as `levels`). A level without
+   *  a scope is treated as relevant everywhere. The price auto-fit uses it to
+   *  keep only the levels that are on screen (see overlay-levels.ts). */
+  levelScopes?: (LevelScope | undefined)[];
   /** Draw a zero line (oscillators). */
   zeroLine?: boolean;
 }

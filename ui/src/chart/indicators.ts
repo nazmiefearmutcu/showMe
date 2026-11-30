@@ -23,6 +23,7 @@ import type {
   IndicatorParams,
   IndicatorPlot,
   IndicatorResult,
+  LevelScope,
 } from "./types";
 
 type Maybe = number | null;
@@ -1150,10 +1151,12 @@ const PIVOT_BASES = ["auto", "prev-bar", "prev-day", "prev-week", "prev-month"] 
 function pivotSource(
   bars: Bar[],
   basis: string,
-): { h: number; l: number; c: number } | null {
+): { h: number; l: number; c: number; from: number } | null {
   const n = bars.length;
   if (n === 0) return null;
   const prevBar = bars[n >= 2 ? n - 2 : n - 1];
+  /* The levels apply from the first bar of the current period onward. */
+  const fallback = { h: prevBar.h, l: prevBar.l, c: prevBar.c, from: n - 1 };
   let anchor: PeriodAnchor | null = null;
   if (basis === "prev-day") anchor = "session";
   else if (basis === "prev-week") anchor = "week";
@@ -1163,11 +1166,11 @@ function pivotSource(
     if (spacing > 0 && spacing < DAY_MS) anchor = "session";
     else if (spacing >= DAY_MS && spacing < 7 * DAY_MS) anchor = "month";
   }
-  if (anchor === null) return { h: prevBar.h, l: prevBar.l, c: prevBar.c };
+  if (anchor === null) return fallback;
   const current = periodKey(bars[n - 1].t, anchor);
   let end = n - 1;
   while (end >= 0 && periodKey(bars[end].t, anchor) === current) end--;
-  if (end < 0) return { h: prevBar.h, l: prevBar.l, c: prevBar.c };
+  if (end < 0) return fallback;
   const prevKey = periodKey(bars[end].t, anchor);
   let h = Number.NEGATIVE_INFINITY;
   let l = Number.POSITIVE_INFINITY;
@@ -1175,7 +1178,7 @@ function pivotSource(
     h = Math.max(h, bars[i].h);
     l = Math.min(l, bars[i].l);
   }
-  return { h, l, c: bars[end].c };
+  return { h, l, c: bars[end].c, from: end + 1 };
 }
 
 function computePivot(bars: Bar[], params: IndicatorParams = {}): IndicatorResult {
@@ -1183,7 +1186,7 @@ function computePivot(bars: Bar[], params: IndicatorParams = {}): IndicatorResul
   const basis = paramStr(params, "basis", "auto", PIVOT_BASES);
   const src = pivotSource(bars, basis);
   if (!src) return { plots: [], levels: [], levelLabels: [] };
-  const { h, l, c } = src;
+  const { h, l, c, from } = src;
   const range = h - l;
   let p = (h + l + c) / 3;
   let r: [number, number, number];
@@ -1208,10 +1211,13 @@ function computePivot(bars: Bar[], params: IndicatorParams = {}): IndicatorResul
     { label: "R2", value: r[1] },
     { label: "R3", value: r[2] },
   ].filter((row) => Number.isFinite(row.value));
+  /* Every pivot level holds from the current period's first bar onward. */
+  const last = bars.length - 1;
   return {
     plots: [],
     levels: rows.map((x) => x.value),
     levelLabels: rows.map((x) => x.label),
+    levelScopes: rows.map((): LevelScope => ({ kind: "span", from, to: last })),
   };
 }
 
@@ -1227,7 +1233,9 @@ function computeAutoSr(bars: Bar[], params: IndicatorParams): IndicatorResult {
   const tolerance = paramNum(params, "tolerance", 0.5, 0.01, 10) / 100;
   const maxLevels = periodOf(params, "max", 6);
   const n = bars.length;
-  const pivots: number[] = [];
+  /* Each confirmed swing keeps the index of the bar that produced it, so a
+     zone knows which bars it was touched on (its scope for the autofit). */
+  const pivots: { price: number; bar: number }[] = [];
   for (let i = swing; i < n - swing; i++) {
     let isHigh = true;
     let isLow = true;
@@ -1235,23 +1243,25 @@ function computeAutoSr(bars: Bar[], params: IndicatorParams): IndicatorResult {
       if (bars[i].h <= bars[i - k].h || bars[i].h < bars[i + k].h) isHigh = false;
       if (bars[i].l >= bars[i - k].l || bars[i].l > bars[i + k].l) isLow = false;
     }
-    if (isHigh) pivots.push(bars[i].h);
-    if (isLow) pivots.push(bars[i].l);
+    if (isHigh) pivots.push({ price: bars[i].h, bar: i });
+    if (isLow) pivots.push({ price: bars[i].l, bar: i });
   }
-  pivots.sort((a, b) => a - b);
-  const zones: { price: number; touches: number }[] = [];
+  pivots.sort((a, b) => a.price - b.price);
+  const zones: { price: number; touches: number; bars: number[] }[] = [];
   let i = 0;
   while (i < pivots.length) {
-    const ref = pivots[i];
+    const ref = pivots[i].price;
     let sum = 0;
-    let count = 0;
+    const touched: number[] = [];
     let j = i;
-    while (j < pivots.length && pivots[j] <= ref * (1 + tolerance)) {
-      sum += pivots[j];
-      count += 1;
+    while (j < pivots.length && pivots[j].price <= ref * (1 + tolerance)) {
+      sum += pivots[j].price;
+      touched.push(pivots[j].bar);
       j += 1;
     }
-    if (count >= 2) zones.push({ price: sum / count, touches: count });
+    if (touched.length >= 2) {
+      zones.push({ price: sum / touched.length, touches: touched.length, bars: touched });
+    }
     i = j;
   }
   zones.sort((a, b) => b.touches - a.touches || a.price - b.price);
@@ -1260,6 +1270,7 @@ function computeAutoSr(bars: Bar[], params: IndicatorParams): IndicatorResult {
     plots: [],
     levels: top.map((z) => z.price),
     levelLabels: top.map((z) => `S/R ×${z.touches}`),
+    levelScopes: top.map((z): LevelScope => ({ kind: "touches", bars: z.bars })),
   };
 }
 

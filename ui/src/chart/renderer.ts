@@ -11,6 +11,7 @@
  */
 import type {
   Bar,
+  BarIndexWindow,
   CrosshairState,
   IndicatorResult,
   PositionLine,
@@ -622,6 +623,32 @@ function drawHighLowMarks(
   ctx.textAlign = "left";
 }
 
+/** Edge chip for a locked level that lies beyond the visible price range
+ *  (above the top or below the bottom of the main pane). Placed on the
+ *  pane edge it lies beyond, so the viewer knows which way to look. */
+function drawOffScaleLevel(
+  ctx: CanvasRenderingContext2D,
+  line: PositionLine,
+  side: "above" | "below",
+  d: DrawingPaintCtx,
+): void {
+  const color = line.color || d.palette.accent;
+  const arrow = side === "above" ? "▲" : "▼";
+  const text = `${arrow} ${line.label} ${fmtPrice(line.price)} off scale`;
+  const h = 16;
+  const top = side === "above" ? d.pane.top + 2 : d.pane.bottom - h - 2;
+  const w = ctx.measureText(text).width + 10;
+  ctx.save();
+  ctx.fillStyle = color;
+  ctx.globalAlpha = 0.9;
+  ctx.fillRect(6, top, w, h);
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = d.palette.background;
+  ctx.textAlign = "left";
+  ctx.fillText(text, 11, top + h / 2);
+  ctx.restore();
+}
+
 /** Locked reference lines (open position entry, working order levels). */
 function drawPositionLines(
   ctx: CanvasRenderingContext2D,
@@ -632,7 +659,14 @@ function drawPositionLines(
   for (const line of lines) {
     if (!Number.isFinite(line.price)) continue;
     const y = d.pm.toY(line.price);
-    if (!Number.isFinite(y) || y < d.pane.top || y > d.pane.bottom) continue;
+    if (!Number.isFinite(y)) continue;
+    if (y < d.pane.top || y > d.pane.bottom) {
+      /* Outside the autofit reach: the line is not drawn across the plot,
+         but it is named at the edge it lies beyond, so it is never silently
+         missing from the chart. */
+      drawOffScaleLevel(ctx, line, y < d.pane.top ? "above" : "below", d);
+      continue;
+    }
     const yy = Math.round(y) + 0.5;
     const color = line.color || d.palette.accent;
     ctx.save();
@@ -1418,6 +1452,23 @@ function drawLegend(
 export const LEVEL_REACH_BAR_RANGE_FRAC = 0.5;
 export const LEVEL_REACH_PRICE_FRAC = 0.002;
 
+/** Inclusive bar-index window on screen, after the replay cut (`lastIndex`).
+ *  The price fit and the overlay-level scope (overlay-levels.ts) both read it,
+ *  so a level counts for the axis only while it is on the screen. */
+export function visibleBarWindow(
+  time: TimeScale,
+  bars: Bar[],
+  lastIndex?: number,
+): BarIndexWindow {
+  const rng = time.range();
+  const from = Math.max(0, Math.floor(rng.from));
+  let to = Math.min(bars.length - 1, Math.ceil(rng.to));
+  if (lastIndex != null && Number.isFinite(lastIndex)) {
+    to = Math.min(to, Math.max(0, Math.floor(lastIndex)));
+  }
+  return { from, to };
+}
+
 /** Autofit helper the shell calls when data/viewport changes. `lastIndex`
  *  (bar replay) excludes bars after the cursor from the fit. */
 export function fitPriceToVisible(
@@ -1432,12 +1483,9 @@ export function fitPriceToVisible(
    *  level never flattens the candles. */
   extraLevels?: readonly number[],
 ): void {
-  const rng = time.range();
-  const i0 = Math.max(0, Math.floor(rng.from));
-  let i1 = Math.min(bars.length - 1, Math.ceil(rng.to));
-  if (lastIndex != null && Number.isFinite(lastIndex)) {
-    i1 = Math.min(i1, Math.max(0, Math.floor(lastIndex)));
-  }
+  const win = visibleBarWindow(time, bars, lastIndex);
+  const i0 = win.from;
+  const i1 = win.to;
   let min = Infinity;
   let max = -Infinity;
   for (let i = i0; i <= i1; i++) {

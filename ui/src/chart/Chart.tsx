@@ -43,6 +43,7 @@ import {
   normalizeCompareSeries,
   priceMapperFor,
   priceViewportFor,
+  visibleBarWindow,
   resolveCssColor,
   resolvePalette,
 } from "./renderer";
@@ -521,7 +522,12 @@ export function Chart({
     });
     /* Price-denominated overlay levels (pivots, auto S/R) on the price pane
        feed the price auto-fit (see levelsRef). Oscillator thresholds never do. */
-    const overlayLevels = overlayPriceLevels(computed);
+    /* Only levels on screen count: an S/R zone or pivot far back in history
+       must not stretch the axis while it is out of view. */
+    const overlayLevels = overlayPriceLevels(
+      computed,
+      visibleBarWindow(timeRef.current, barsRef.current, replayOn ? replayIdxRef.current : undefined),
+    );
     overlayLevelsRef.current = overlayLevels;
     levelsRef.current = [...positionLevelsRef.current, ...overlayLevels];
     /* An overlay that appears or changes its levels re-fits the price axis
