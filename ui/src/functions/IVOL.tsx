@@ -74,7 +74,8 @@ import { inspectorGridFromSurfaceData } from "./surface/SurfaceInspector";
 import { CsvImportedSurface } from "./surface/CsvImportedSurface";
 import { SabrFitPanel } from "./surface/SabrFitPanel";
 import { SurfaceMetricsStrip } from "./surface/SurfaceMetricsStrip";
-import { localVolCoverageNote } from "./surface/surface-capabilities";
+import { localVolCoverageNote, sparseGridWarning } from "./surface/surface-capabilities";
+import { SparseGridBadge } from "./surface/SparseGridBadge";
 import {
   buildSurface,
   DTE_RANGE_IDS,
@@ -472,6 +473,8 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
   const isGridKind = kind !== "skew" && kind !== "dividend";
   const localVolNote =
     kind === "local_vol" && built.data ? localVolCoverageNote(built.data.z) : null;
+  const sparseWarning =
+    kind === "local_vol" && built.data ? sparseGridWarning(built.data.z) : null;
 
   // ---- table columns -----------------------------------------------------
   const smileCols = useMemo<DataGridColumn<SmileRow>[]>(
@@ -792,6 +795,9 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
                     }
                     exportName={`ivol-${kind}-${payload.symbol ?? symbol ?? "surface"}`}
                     testId="ivol-surface"
+                    viewWarning={
+                      sparseWarning ? <SparseGridBadge text={sparseWarning} testId="ivol-sparse-badge" /> : null
+                    }
                     inspector={{
                       payload,
                       grid: inspectorGridFromSurfaceData(built.data),

@@ -102,3 +102,21 @@ export function localVolCoverageNote(
   if (total === 0 || gaps === 0) return null;
   return `${gaps} of ${total} cells n/a: sparse IV grid, derived not extrapolated.`;
 }
+
+/** Share of gap cells at which a local-vol grid is called sparse and the 3D view is flagged. */
+export const SPARSE_GRID_SHARE = 0.25;
+
+/**
+ * Warning for the 3D view of a derived surface (local vol) whose grid is sparse. Null
+ * when the grid is dense enough (gap share below SPARSE_GRID_SHARE), or empty. The
+ * text names the gap count so the badge never hides how much of the surface is missing.
+ */
+export function sparseGridWarning(
+  z: readonly (readonly (number | null)[])[],
+): string | null {
+  const { total, gaps } = surfaceCoverage(z);
+  if (total === 0 || gaps === 0) return null;
+  if (gaps / total < SPARSE_GRID_SHARE) return null;
+  const pct = Math.round((gaps / total) * 100);
+  return `Sparse grid: ${gaps} of ${total} cells (${pct}%) have no value. The 3D shape is drawn only between quoted points and is not extrapolated.`;
+}
