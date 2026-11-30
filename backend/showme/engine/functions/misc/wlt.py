@@ -77,10 +77,11 @@ class WLTFunction(BaseFunction):
             )
             rows = ow.parse_evm_holdings(native, tokens, chain)
             source = ["blockscout"]
+            price_notes: list[str] = []
             # Blockscout's exchange_rate is null for many tokens; the keyless CoinGecko token price fills those gaps.
             if any(not r["priced"] for r in rows):
                 prices, native_usd = await ow.evm_prices_coingecko(
-                    client, chain, [r["contract"] for r in rows if not r["priced"]],
+                    client, chain, [r["contract"] for r in rows if not r["priced"]], notes=price_notes,
                 )
                 if native_usd is not None:
                     prices = {**prices, "native": native_usd}
@@ -93,7 +94,8 @@ class WLTFunction(BaseFunction):
             )
             rows = ow.parse_sol_holdings(balance, accounts)
             contracts = [r["contract"] for r in rows]
-            prices, sol_price = await ow.solana_prices(client, contracts)
+            price_notes = []
+            prices, sol_price = await ow.solana_prices(client, contracts, notes=price_notes)
             if sol_price is not None:
                 prices = {**prices, "native": sol_price}
             ow.apply_prices(rows, prices, "coingecko")
@@ -118,6 +120,7 @@ class WLTFunction(BaseFunction):
                 1 for r in rows if r.get("contract") != "native" and r.get("verified") is None
             ),
             "reason": None if rows else "No token or native balance was found for this address on this chain.",
+            "price_notes": price_notes,
             "methodology": _HOLDINGS_METHOD,
         }
 
@@ -160,8 +163,8 @@ class WLTFunction(BaseFunction):
 _HOLDINGS_METHOD = (
     "WLT reads a public address without a key. EVM balances come from Blockscout (the native coin and ERC-20 "
     "tokens); USD prices are Blockscout's exchange_rate, and holdings Blockscout does not price are priced from "
-    "keyless CoinGecko when CoinGecko knows the contract. Solana reads SOL and SPL token accounts over public RPC "
-    "and prices them from keyless CoinGecko. A holding with no independent price is unpriced, excluded from the "
+    "keyless CoinGecko when CoinGecko knows the contract. Solana reads SOL and SPL token accounts (Token and Token-2022 programs) over public RPC "
+    "and prices them from keyless CoinGecko, one token per request (its keyless limit). A holding with no independent price is unpriced, excluded from the "
     "portfolio share, and never valued at zero. Share is the holding's USD value over the priced total."
 )
 _ACTIVITY_METHOD = (

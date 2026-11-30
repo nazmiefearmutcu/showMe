@@ -81,6 +81,16 @@ def _isolate_api_key_vault():
 
 
 @pytest.fixture(autouse=True)
+def _clear_coingecko_token_prices():
+    """CoinGecko token prices are cached per process for a few minutes; tests start without them."""
+    from showme.engine.data_sources.crypto import onchain_wallet
+
+    onchain_wallet.clear_price_cache()
+    yield
+    onchain_wallet.clear_price_cache()
+
+
+@pytest.fixture(autouse=True)
 def _reset_poly_full_universe():
     """Each test starts with no Polymarket full-universe snapshot (in-process cache)."""
     from showme.engine.data_sources.alt import polymarket_universe

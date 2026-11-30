@@ -12,6 +12,7 @@ provider does not price is reported as unpriced, never valued at zero.
 from __future__ import annotations
 
 import re
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -39,9 +40,17 @@ SOLANA: dict[str, str] = {
     "native": "SOL",
     "native_name": "Solana",
     "token_program": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+    # Token-2022 (token extensions) mints live under their own program; holdings read both.
+    "token2022_program": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
 }
 CHAINS = ("ethereum", "base", "solana")
 COINGECKO = "https://api.coingecko.com/api/v3"
+# The keyless CoinGecko API prices one contract per token_price request (more answers HTTP 400,
+# checked live 2026-11-30) and allows only a few calls a minute, so each read looks up at most
+# COINGECKO_TOKEN_LOOKUPS contracts and reuses answers for COINGECKO_PRICE_TTL_S seconds.
+COINGECKO_TOKEN_LOOKUPS = 8
+COINGECKO_PRICE_TTL_S = 300.0
+_token_price_cache: dict[tuple[str, str], tuple[float, float | None]] = {}
 SOLANA_TX_SAMPLE = 10  # getTransaction calls per activity request (keyless RPC budget)
 SOL_FEE_NOISE = 0.001  # SOL deltas at or below this are fee noise, not a transfer leg
 
@@ -229,11 +238,15 @@ async def sol_balance(client: httpx.AsyncClient, address: str) -> float | None:
 
 
 async def sol_token_accounts(client: httpx.AsyncClient, address: str) -> list[dict[str, Any]]:
-    result = await sol_rpc(client, "getTokenAccountsByOwner", [
-        address, {"programId": SOLANA["token_program"]}, {"encoding": "jsonParsed"},
-    ])
-    value = (result or {}).get("value") if isinstance(result, dict) else None
-    return [a for a in value or [] if isinstance(a, dict)]
+    """Token accounts under the SPL Token program and the Token-2022 program, in that order."""
+    out: list[dict[str, Any]] = []
+    for program in (SOLANA["token_program"], SOLANA["token2022_program"]):
+        result = await sol_rpc(client, "getTokenAccountsByOwner", [
+            address, {"programId": program}, {"encoding": "jsonParsed"},
+        ])
+        value = (result or {}).get("value") if isinstance(result, dict) else None
+        out.extend(a for a in value or [] if isinstance(a, dict))
+    return out
 
 
 async def sol_signatures(client: httpx.AsyncClient, address: str, limit: int = 20) -> list[dict[str, Any]]:
@@ -438,7 +451,72 @@ def share_of_priced(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], f
     return rows, round(total, 2)
 
 
-async def solana_prices(client: httpx.AsyncClient, contracts: list[str]) -> tuple[dict[str, float], float | None]:
+def clear_price_cache() -> None:
+    """Forget cached CoinGecko token prices (test seam)."""
+    _token_price_cache.clear()
+
+
+async def _coingecko_token_prices(client: httpx.AsyncClient, platform: str, contracts: list[str],
+                                  notes: list[str] | None) -> dict[str, float]:
+    """Keyless CoinGecko token prices, one contract per request.
+
+    A contract CoinGecko does not index, or any failed call, is a gap. Contracts past the per-read
+    cap, or left after a rate-limit answer, are not looked up, and ``notes`` says how many and why.
+    """
+    prices: dict[str, float] = {}
+    now = time.monotonic()
+    looked_up = 0
+    skipped = 0
+    limited = 0
+    for contract in dict.fromkeys(contracts):
+        key = (platform, contract.lower())
+        hit = _token_price_cache.get(key)
+        if hit is not None and now - hit[0] < COINGECKO_PRICE_TTL_S:
+            if hit[1] is not None:
+                prices[contract] = hit[1]
+            continue
+        if limited:
+            limited += 1
+            continue
+        if looked_up >= COINGECKO_TOKEN_LOOKUPS:
+            skipped += 1
+            continue
+        looked_up += 1
+        try:
+            r = await client.get(f"{COINGECKO}/simple/token_price/{platform}",
+                                 params={"contract_addresses": contract, "vs_currencies": "usd"})
+        except Exception:  # noqa: BLE001 - a failed lookup is a gap for this token
+            continue
+        if r.status_code == 429:
+            limited = 1
+            continue
+        if r.status_code != 200:
+            continue
+        try:
+            body = r.json()
+        except ValueError:
+            continue
+        price: float | None = None
+        if isinstance(body, dict):
+            for echoed, entry in body.items():
+                if str(echoed).lower() == contract.lower() and isinstance(entry, dict):
+                    price = _price(entry.get("usd"))
+        _token_price_cache[key] = (now, price)
+        if price is not None:
+            prices[contract] = price
+    if notes is not None:
+        if skipped:
+            notes.append(f"{skipped} token{'s' if skipped != 1 else ''} not looked up: the keyless CoinGecko API "
+                         f"prices one token per request, so each read looks up at most {COINGECKO_TOKEN_LOOKUPS}; "
+                         "they stay unpriced until a later read reaches them.")
+        if limited:
+            notes.append(f"CoinGecko's keyless rate limit was reached; {limited} token{'s' if limited != 1 else ''} "
+                         "were not priced on this read.")
+    return prices
+
+
+async def solana_prices(client: httpx.AsyncClient, contracts: list[str],
+                        notes: list[str] | None = None) -> tuple[dict[str, float], float | None]:
     """Keyless CoinGecko prices: SOL, and SPL mints it indexes. Failures give gaps."""
     sol: float | None = None
     prices: dict[str, float] = {}
@@ -450,29 +528,13 @@ async def solana_prices(client: httpx.AsyncClient, contracts: list[str]) -> tupl
             sol = _price(sol_body.get("usd")) if isinstance(sol_body, dict) else None
     except Exception:  # noqa: BLE001 - a price feed failure is a gap, never a failed wallet read
         sol = None
-    mints = [c for c in contracts if c and c != "native"][:30]
-    if mints:
-        try:
-            r = await client.get(f"{COINGECKO}/simple/token_price/solana",
-                                 params={"contract_addresses": ",".join(mints), "vs_currencies": "usd"})
-            if r.status_code == 200:
-                body = r.json()
-                if isinstance(body, dict):
-                    for key, entry in body.items():
-                        price = _price(entry.get("usd")) if isinstance(entry, dict) else None
-                        if price is None:
-                            continue
-                        # CoinGecko may echo a mint in another case: match it back to the requested mint.
-                        for mint in mints:
-                            if mint == key or mint.lower() == str(key).lower():
-                                prices[mint] = price
-        except Exception:  # noqa: BLE001 - token prices are optional; unpriced rows stay gaps
-            pass
+    mints = [c for c in contracts if c and c != "native"]
+    prices = await _coingecko_token_prices(client, "solana", mints, notes) if mints else {}
     return prices, sol
 
 
-async def evm_prices_coingecko(client: httpx.AsyncClient, chain: str,
-                               contracts: list[str]) -> tuple[dict[str, float], float | None]:
+async def evm_prices_coingecko(client: httpx.AsyncClient, chain: str, contracts: list[str],
+                               notes: list[str] | None = None) -> tuple[dict[str, float], float | None]:
     """Keyless CoinGecko fallback for EVM holdings Blockscout left unpriced.
 
     Returns (contract -> USD, native coin USD). Token keys are the contracts as requested;
@@ -489,28 +551,14 @@ async def evm_prices_coingecko(client: httpx.AsyncClient, chain: str,
             native = _price(eth.get("usd")) if isinstance(eth, dict) else None
     except Exception:  # noqa: BLE001 - a price feed failure is a gap
         native = None
-    wanted = [c for c in dict.fromkeys(contracts) if c and c != "native" and _EVM_ADDR.match(c)][:30]
-    if wanted:
-        try:
-            r = await client.get(f"{COINGECKO}/simple/token_price/{platform}",
-                                 params={"contract_addresses": ",".join(wanted), "vs_currencies": "usd"})
-            if r.status_code == 200:
-                body = r.json()
-                if isinstance(body, dict):
-                    for key, entry in body.items():
-                        price = _price(entry.get("usd")) if isinstance(entry, dict) else None
-                        if price is None:
-                            continue
-                        for contract in wanted:
-                            if contract.lower() == str(key).lower():
-                                prices[contract] = price
-        except Exception:  # noqa: BLE001 - token prices are optional; unpriced rows stay gaps
-            pass
+    wanted = [c for c in dict.fromkeys(contracts) if c and c != "native" and _EVM_ADDR.match(c)]
+    prices = await _coingecko_token_prices(client, platform, wanted, notes) if wanted else {}
     return prices, native
 
 
 __all__ = [
-    "CHAINS", "EVM_CHAINS", "SOLANA", "SOLANA_TX_SAMPLE", "apply_prices", "evm_address",
+    "CHAINS", "COINGECKO_TOKEN_LOOKUPS", "EVM_CHAINS", "SOLANA", "SOLANA_TX_SAMPLE", "apply_prices",
+    "clear_price_cache", "evm_address",
     "evm_prices_coingecko",
     "evm_token_balances", "evm_token_transfers", "evm_transactions", "parse_evm_activity",
     "parse_evm_holdings", "parse_sol_activity", "parse_sol_holdings", "share_of_priced",

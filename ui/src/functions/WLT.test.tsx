@@ -250,6 +250,26 @@ describe("WLT holdings: verification, tail and total", () => {
     expect(total.textContent).toContain("1 unpriced");
   });
 
+  it("says why tokens have no price when the keyless lookup could not reach them", () => {
+    const note =
+      "4 tokens not looked up: the keyless CoinGecko API prices one token per request, so each read looks up at most 8; they stay unpriced until a later read reaches them.";
+    mockState.data = {
+      data: {
+        status: "ok",
+        section: "holdings",
+        total_usd: 2100,
+        rows: verificationRows(),
+        price_notes: [note],
+      },
+      sources: [],
+      warnings: [],
+    };
+    render(<WLTPane code="WLT" />);
+    fireEvent.change(screen.getByLabelText("Address"), { target: { value: ADDR } });
+    fireEvent.click(screen.getByRole("button", { name: "Read wallet" }));
+    expect(screen.getByTestId("wlt-price-note").textContent).toBe(note);
+  });
+
   it("the Verified filter hides unverified tokens and their badge", () => {
     mockState.data = {
       data: { status: "ok", section: "holdings", total_usd: 2100, rows: verificationRows() },

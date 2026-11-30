@@ -91,6 +91,8 @@ interface WalletPayload {
   verification_unknown_count?: number;
   type_counts?: Record<string, number>;
   unclassified_count?: number;
+  /** Why some tokens have no price on this read (keyless lookup cap, rate limit). */
+  price_notes?: string[];
   methodology?: string;
 }
 
@@ -546,6 +548,11 @@ function HoldingsView({ payload }: { payload: WalletPayload }) {
           </div>
         </>
       )}
+      {(payload.price_notes ?? []).map((note) => (
+        <p key={note} style={methodStyle} data-testid="wlt-price-note">
+          {note}
+        </p>
+      ))}
       {payload.methodology ? <p style={methodStyle}>{payload.methodology}</p> : null}
     </div>
   );
