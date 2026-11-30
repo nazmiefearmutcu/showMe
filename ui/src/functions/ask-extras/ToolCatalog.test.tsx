@@ -13,13 +13,17 @@ vi.mock("@/lib/ask-markdown", async (importOriginal) => {
 });
 
 import { copyText } from "@/lib/ask-markdown";
+import { useAppStore } from "@/lib/store";
 import {
   MAX_AGENT_FUNCTIONS,
   ToolCatalog,
   appendAgentFunction,
+  describeCatalogSource,
   describeUsage,
+  formatAsOf,
   groupByCategory,
   matchesCatalogFilter,
+  rowProvenance,
 } from "./ToolCatalog";
 
 const ENTRIES: FunctionEntry[] = [
@@ -125,9 +129,9 @@ describe("ToolCatalog helpers", () => {
 describe("ToolCatalog", () => {
   it("filters the list and reports how many tools are shown", () => {
     render(<ToolCatalog entries={ENTRIES} />);
-    expect(screen.getByText("3 of 3 tools · source: function index")).toBeInTheDocument();
+    expect(screen.getByText("3 of 3 tools · source: function index · as of not recorded")).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Filter tools"), { target: { value: "fund" } });
-    expect(screen.getByText("1 of 3 tools · source: function index")).toBeInTheDocument();
+    expect(screen.getByText("1 of 3 tools · source: function index · as of not recorded")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /DES/ })).toBeNull();
   });
 
@@ -252,5 +256,56 @@ describe("ToolCatalog row provenance", () => {
     fireEvent.click(screen.getByRole("button", { name: "Sources for Crypto scan: 1" }));
     expect(screen.queryByRole("button", { name: /CRYPTO/ })).not.toBeNull();
     expect(screen.getByRole("region", { name: "Sources for Crypto scan" })).toBeInTheDocument();
+  });
+});
+
+describe("ToolCatalog as-of time", () => {
+  const META = { source: "engine" as const, asOf: "2026-11-30T14:05:09.000Z" };
+
+  it("formats the as-of stamp in UTC and refuses an unparsable one", () => {
+    expect(formatAsOf(META.asOf)).toBe("2026-11-30 14:05 UTC");
+    expect(formatAsOf("not a date")).toBeNull();
+    expect(formatAsOf(null)).toBeNull();
+  });
+
+  it("says the as-of time in the header when the index fetch time is known", () => {
+    expect(describeCatalogSource(META)).toBe(
+      "source: function index · as of 2026-11-30 14:05 UTC",
+    );
+    expect(describeCatalogSource(null)).toBe("source: function index · as of not recorded");
+    expect(describeCatalogSource({ source: "bundled", asOf: null })).toBe(
+      "source: bundled fallback index · as of not recorded (offline)",
+    );
+  });
+
+  it("carries the fetch time on each row's provenance and names the bundled fallback", () => {
+    expect(rowProvenance(ENTRIES[0], META).fetched_at).toBe(META.asOf);
+    expect(rowProvenance(ENTRIES[0]).fetched_at).toBeNull();
+    const bundled = rowProvenance(ENTRIES[0], { source: "bundled", asOf: null });
+    expect(bundled.provider).toBe("Bundled function index (offline fallback)");
+    expect(bundled.fetched_at).toBeNull();
+  });
+
+  it("shows the as-of time in the header and in a row's source popover", () => {
+    render(<ToolCatalog entries={ENTRIES} indexMeta={META} />);
+    expect(
+      screen.getByText("3 of 3 tools · source: function index · as of 2026-11-30 14:05 UTC"),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Sources for Fundamentals: 1" }));
+    expect(screen.getByRole("region", { name: "Sources for Fundamentals" })).toHaveTextContent(
+      "14:05 UTC",
+    );
+  });
+
+  it("reads the index source from the app store when no test seam is given", () => {
+    useAppStore.getState().setFunctionIndex(ENTRIES, META);
+    try {
+      render(<ToolCatalog />);
+      expect(
+        screen.getByText("3 of 3 tools · source: function index · as of 2026-11-30 14:05 UTC"),
+      ).toBeInTheDocument();
+    } finally {
+      useAppStore.getState().setFunctionIndex([], undefined);
+    }
   });
 });

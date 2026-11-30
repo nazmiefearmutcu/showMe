@@ -16,19 +16,49 @@ import {
   type AskToolUsageRow,
 } from "@/lib/ask";
 import type { FunctionEntry } from "@/lib/sidecar";
-import { useAppStore } from "@/lib/store";
+import { useAppStore, type FunctionIndexMeta } from "@/lib/store";
 import { copyText } from "@/lib/ask-markdown";
 import { fuzzyScore } from "@/lib/fuzzy";
 import { ProvenanceButton, type ProvenanceSource } from "../awareness/ProvenanceButton";
 
-/** Provenance of one catalogue row: the function index entry it was listed from. */
-export function rowProvenance(entry: Pick<FunctionEntry, "code" | "category">): ProvenanceSource {
+/**
+ * Provenance of one catalogue row: the function index entry it was listed from.
+ * The as-of time is the moment the index was received from the engine; the
+ * bundled offline fallback has none, so its row carries no time.
+ */
+export function rowProvenance(
+  entry: Pick<FunctionEntry, "code" | "category">,
+  meta: FunctionIndexMeta | null = null,
+): ProvenanceSource {
+  const bundled = meta?.source === "bundled";
   return {
-    provider: "Function index (/api/function-index)",
+    provider: bundled
+      ? "Bundled function index (offline fallback)"
+      : "Function index (/api/function-index)",
     basis: `${entry.category} · manifest entry ${entry.code}`,
-    fetched_at: null,
+    fetched_at: meta?.asOf ?? null,
     url: null,
   };
+}
+
+/** "2026-11-30 14:05 UTC", or null when the stamp does not parse. */
+export function formatAsOf(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return null;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${parsed.getUTCFullYear()}-${pad(parsed.getUTCMonth() + 1)}-${pad(parsed.getUTCDate())} ${pad(parsed.getUTCHours())}:${pad(parsed.getUTCMinutes())} UTC`;
+}
+
+/** Header wording naming the source and as-of time of the catalogue. */
+export function describeCatalogSource(meta: FunctionIndexMeta | null): string {
+  if (meta?.source === "bundled") {
+    return "source: bundled fallback index · as of not recorded (offline)";
+  }
+  const asOf = formatAsOf(meta?.asOf);
+  return asOf
+    ? `source: function index · as of ${asOf}`
+    : "source: function index · as of not recorded";
 }
 
 export const CATALOG_ALL = "all";
@@ -113,6 +143,8 @@ type Loaded<T> =
 export interface ToolCatalogProps {
   /** Test seam; defaults to the app store's function index. */
   entries?: readonly FunctionEntry[];
+  /** Test seam; defaults to the store's source and as-of record of the index. */
+  indexMeta?: FunctionIndexMeta | null;
   /** Called with a code when the user asks to ask about it. */
   onUseInAsk?: (code: string) => void;
   /**
@@ -122,9 +154,16 @@ export interface ToolCatalogProps {
   onAddToAgent?: (code: string) => void;
 }
 
-export function ToolCatalog({ entries: entriesProp, onUseInAsk, onAddToAgent }: ToolCatalogProps) {
+export function ToolCatalog({
+  entries: entriesProp,
+  indexMeta: indexMetaProp,
+  onUseInAsk,
+  onAddToAgent,
+}: ToolCatalogProps) {
   const storeEntries = useAppStore((s) => s.functionIndex);
+  const storeMeta = useAppStore((s) => s.functionIndexMeta);
   const entries = entriesProp ?? storeEntries;
+  const meta = entriesProp ? (indexMetaProp ?? null) : storeMeta;
   const [filter, setFilter] = useState("");
   const [category, setCategory] = useState(CATALOG_ALL);
   const [selected, setSelected] = useState<string | null>(null);
@@ -244,7 +283,7 @@ export function ToolCatalog({ entries: entriesProp, onUseInAsk, onAddToAgent }: 
           </select>
         </div>
         <div style={{ fontSize: 11, color: "var(--text-mute)" }}>
-          {visibleCount} of {entries.length} tools · source: function index
+          {visibleCount} of {entries.length} tools · {describeCatalogSource(meta)}
         </div>
         <div
           style={{
@@ -311,7 +350,7 @@ export function ToolCatalog({ entries: entriesProp, onUseInAsk, onAddToAgent }: 
                   </button>
                   <ProvenanceButton
                     subject={item.name}
-                    sources={[rowProvenance(item)]}
+                    sources={[rowProvenance(item, meta)]}
                   />
                 </div>
               ))}
