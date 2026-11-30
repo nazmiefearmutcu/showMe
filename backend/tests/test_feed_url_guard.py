@@ -83,3 +83,24 @@ async def test_a_bad_port_is_refused(monkeypatch):
     monkeypatch.setattr(feed_url_guard, "resolve_host", _fake_dns({"news.example": ["93.184.216.34"]}))
     with pytest.raises(FeedUrlRejected, match="port"):
         await assert_public_feed_url("https://news.example:99999999/rss")
+
+
+async def test_a_lookup_that_never_answers_is_refused_after_the_timeout(monkeypatch):
+    async def hangs(host: str, port: int) -> list[str]:  # noqa: ARG001
+        import asyncio
+
+        await asyncio.sleep(3600)
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr(feed_url_guard, "resolve_host", hangs)
+    with pytest.raises(FeedUrlRejected, match="did not resolve within"):
+        await assert_public_feed_url("https://slow.example/rss.xml", timeout=0.01)
+
+
+async def test_a_name_the_idna_codec_rejects_is_refused_with_a_reason(monkeypatch):
+    async def rejects(host: str, port: int) -> list[str]:  # noqa: ARG001
+        raise UnicodeError("label too long")
+
+    monkeypatch.setattr(feed_url_guard, "resolve_host", rejects)
+    with pytest.raises(FeedUrlRejected, match="cannot resolve"):
+        await assert_public_feed_url("https://" + "a" * 70 + ".example/rss.xml")

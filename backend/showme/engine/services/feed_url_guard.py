@@ -22,6 +22,10 @@ class FeedUrlRejected(ValueError):
     """The feed URL uses a scheme that is not allowed or targets a non-public destination."""
 
 
+# A name lookup that takes longer than this is refused: the OS resolver can stall for many seconds, and
+# the guard runs before the probe's own timeout starts, so it must bound itself.
+DNS_TIMEOUT_S = 5.0
+
 _BLOCKED_HOSTNAMES = frozenset({"localhost", "localhost.localdomain", "metadata", "metadata.google.internal"})
 _BLOCKED_SUFFIXES = (".localhost", ".localdomain", ".local", ".internal", ".lan", ".home.arpa")
 
@@ -49,8 +53,11 @@ async def resolve_host(host: str, port: int) -> list[str]:
     return [str(info[4][0]) for info in infos]
 
 
-async def assert_public_feed_url(url: str) -> None:
-    """Raise ``FeedUrlRejected`` unless ``url`` is http(s) and every address its host resolves to is public."""
+async def assert_public_feed_url(url: str, *, timeout: float = DNS_TIMEOUT_S) -> None:
+    """Raise ``FeedUrlRejected`` unless ``url`` is http(s) and every address its host resolves to is public.
+
+    A lookup that does not answer within ``timeout`` seconds, or a name the resolver rejects, is refused.
+    """
     parts = urlsplit((url or "").strip())
     scheme = (parts.scheme or "").lower()
     if scheme not in ("http", "https"):
@@ -65,9 +72,13 @@ async def assert_public_feed_url(url: str) -> None:
     except ValueError as exc:
         raise FeedUrlRejected("feed url port is not valid") from exc
     try:
-        addresses = await resolve_host(host, port)
-    except OSError as exc:
-        raise FeedUrlRejected(f"cannot resolve host {host!r}: {exc.strerror or type(exc).__name__}") from exc
+        addresses = await asyncio.wait_for(resolve_host(host, port), timeout=timeout)
+    except TimeoutError as exc:
+        raise FeedUrlRejected(f"host {host!r} did not resolve within {timeout:g} s") from exc
+    except (OSError, UnicodeError) as exc:
+        # UnicodeError: a label the IDNA codec rejects (for example one longer than 63 characters).
+        reason = getattr(exc, "strerror", None) or type(exc).__name__
+        raise FeedUrlRejected(f"cannot resolve host {host!r}: {reason}") from exc
     if not addresses:
         raise FeedUrlRejected(f"host {host!r} did not resolve")
     for raw in addresses:
