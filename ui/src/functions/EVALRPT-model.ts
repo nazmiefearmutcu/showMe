@@ -49,6 +49,8 @@ export interface EvalQuantileRow {
   label: string;
   value: number | null;
   n: number;
+  /** How the bucket mean was computed (sent by the engine). */
+  method?: string;
 }
 
 export interface EvalSection {
@@ -126,7 +128,9 @@ const PERCENT_METRICS = new Set([
 export function fmtMetricValue(metric: Pick<EvalMetric, "name" | "value">): string {
   const v = metric.value;
   if (typeof v !== "number" || !Number.isFinite(v)) return "—";
-  if (PERCENT_METRICS.has(metric.name)) return `${(v * 100).toFixed(2)}%`;
+  if (PERCENT_METRICS.has(metric.name) || /^bucket_\d+_mean$/.test(metric.name)) {
+    return `${(v * 100).toFixed(2)}%`;
+  }
   return v.toFixed(4);
 }
 
@@ -186,6 +190,23 @@ export function sectionMetricRows(section: EvalSection): EvalMetric[] {
         n: metric.n,
         method:
           "t-statistic of the mean over its sample: mean divided by its standard error across the n per-date values.",
+        ci95: null,
+      });
+    }
+  }
+  // Quantile bucket means are the section's headline numbers: list each with its method and n,
+  // so the pane table and both exports carry them, not only the chart.
+  if (section.id === "quantiles") {
+    for (const row of (section.series ?? []) as EvalQuantileRow[]) {
+      if (typeof row.bucket !== "number") continue;
+      rows.push({
+        name: `bucket_${row.bucket}_mean`,
+        label: `${row.label} mean forward return`,
+        value: row.value,
+        n: row.n,
+        method:
+          row.method ??
+          `Mean forward return of score bucket ${row.bucket}, averaged over the n dates it was formed.`,
         ci95: null,
       });
     }

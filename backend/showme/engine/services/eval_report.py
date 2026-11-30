@@ -165,7 +165,11 @@ def quantile_section(scores: pd.DataFrame, fwd: pd.DataFrame, q: int = 5) -> dic
         if value is None:
             continue
         label = f"Q{i}" + (" (lowest score)" if i == 1 else " (highest score)" if i == q else "")
-        rows.append({"bucket": i, "label": label, "value": value, "n": int(row["periods"])})
+        rows.append({
+            "bucket": i, "label": label, "value": value, "n": int(row["periods"]),
+            "method": (f"Mean forward return of score bucket {i} of {q}, averaged over the n dates with at least "
+                       f"{min_names} scored names (factor_lab.quantile_returns)."),
+        })
     spread = res["spread"]
     bucket_n = sum(1 for r in res["bucket_rows"] if _finite(r["mean_return"]) is not None)
     mean = _finite(spread["mean"])
@@ -224,21 +228,27 @@ def risk_section(
     gross: list[float] = []
     net: list[float] = []
     net_dates: list[Any] = []
+    # A rebalance whose holding bar has no finite return still cost turnover: carry that cost to the
+    # next bar that has a return instead of dropping it with the bar.
+    carried_cost = 0.0
     # Bar t earns the return from t-1 to t on the position decided at t-1. The first decision (bar 0)
     # is the first holding period, so the loop starts at bar 1 with no earlier position.
     for t in range(1, len(dates)):
         held = weights[t - 1]
         prev = weights[t - 2] if t >= 2 else {}
+        turnover = sum(abs(held.get(n, 0.0) - prev.get(n, 0.0)) for n in set(held) | set(prev))
+        cost = cost_bps / 10000.0 * turnover
         if held:
             valid = [(name, w) for name, w in held.items() if np.isfinite(ret[t, cols[name]])]
             if not valid:
+                carried_cost += cost
                 continue
             total_w = sum(w for _, w in valid)
             g = sum(w * ret[t, cols[name]] for name, w in valid) / total_w
         else:
             g = 0.0
-        turnover = sum(abs(held.get(n, 0.0) - prev.get(n, 0.0)) for n in set(held) | set(prev))
-        cost = cost_bps / 10000.0 * turnover
+        cost += carried_cost
+        carried_cost = 0.0
         gross.append(float(g))
         net.append(float(g - cost))
         net_dates.append(dates[t])

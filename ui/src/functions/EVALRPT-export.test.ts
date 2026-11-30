@@ -136,11 +136,18 @@ describe("EVALRPT export", () => {
           id: "oos",
           title: "Holdout IC",
           status: "ok",
-          measure: "Factor rank-IC stability: the per-date IC series split at the holdout boundary.",
+          measure:
+            "Factor rank-IC stability: the per-date IC series split at the holdout boundary.",
           note: "This is not the walk-forward out-of-sample backtest (backtest_framework.WalkForwardBacktest).",
           split_date: "2026-01-02",
           metrics: [
-            { name: "holdout_mean_ic", label: "Mean rank IC, holdout", value: 0.03, n: 40, method: "Mean." },
+            {
+              name: "holdout_mean_ic",
+              label: "Mean rank IC, holdout",
+              value: 0.03,
+              n: 40,
+              method: "Mean.",
+            },
           ],
         },
       ],
@@ -158,5 +165,61 @@ describe("EVALRPT export", () => {
     expect(escapeHtml('<a href="x">&</a>')).toBe(
       "&lt;a href=&quot;x&quot;&gt;&amp;&lt;/a&gt;",
     );
+  });
+});
+
+describe("EVALRPT export: quantile bucket means", () => {
+  const withBuckets: EvalPayload = {
+    ...payload,
+    sections: [
+      {
+        id: "quantiles",
+        title: "Quantile returns",
+        status: "ok",
+        metrics: [
+          {
+            name: "quantile_spread",
+            label: "Top minus bottom Q5",
+            value: 0.004,
+            n: 100,
+            method: "per date top minus bottom",
+          },
+        ],
+        series: [
+          {
+            bucket: 1,
+            label: "Q1 (lowest score)",
+            value: -0.002,
+            n: 100,
+            method: "bucket 1 mean",
+          },
+          { bucket: 5, label: "Q5 (highest score)", value: 0.003, n: 98 },
+        ],
+      },
+    ],
+  };
+
+  it("writes every bucket mean with its n and method to the CSV", () => {
+    const rows = evalCsvRows(withBuckets);
+    const q1 = rows.find((r) => r[1] === "Q1 (lowest score) mean forward return");
+    expect(q1).toEqual([
+      "Quantile returns",
+      "Q1 (lowest score) mean forward return",
+      -0.002,
+      100,
+      "bucket 1 mean",
+      null,
+      null,
+    ]);
+    const q5 = rows.find((r) => r[1] === "Q5 (highest score) mean forward return");
+    expect(q5?.[3]).toBe(98);
+    expect(String(q5?.[4])).toContain("score bucket 5");
+  });
+
+  it("shows the bucket means as percentages in the HTML table", () => {
+    const html = evalHtml(withBuckets);
+    expect(html).toContain("Q1 (lowest score) mean forward return");
+    expect(html).toContain("-0.20%");
+    expect(html).toContain("0.30%");
   });
 });

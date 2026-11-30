@@ -327,3 +327,23 @@ def test_handler_one_priced_symbol_reports_it_in_the_cover_sample_size():
     assert data["cover"]["date_range"]["bars"] == 120
     assert data["cover"]["date_range"]["start"] == "2024-01-01"
     assert data["cover"]["date_range"]["end"] == "2024-04-29"
+
+
+def test_turnover_into_a_bar_without_returns_is_charged_on_the_next_priced_bar():
+    """A rebalance into names with no return on the next bar still costs turnover; it is carried, not dropped."""
+    n_bars, k = 45, 20
+    idx = pd.date_range("2025-01-01", periods=n_bars, freq="D")
+    a_cols = [f"A{i}" for i in range(5)]
+    b_cols = [f"B{i}" for i in range(5)]
+    close = pd.DataFrame(100.0, index=idx, columns=a_cols + b_cols)
+    close.loc[idx[:k], b_cols] = np.nan  # B names list at bar k: their first return (bar k) is NaN
+    scores = pd.DataFrame(np.nan, index=idx, columns=a_cols + b_cols)
+    scores[a_cols] = [5.0, 4.0, 3.0, 2.0, 1.0]
+    scores.loc[idx[k - 1], b_cols] = [10.0, 9.0, -1.0, -2.0, -3.0]  # one bar: top bucket = B0, B1
+    section = er.risk_section(scores, close, q=5, cost_bps=100)
+    assert section["status"] == "ok"
+    by_name = {m["name"]: m["value"] for m in section["metrics"]}
+    assert by_name["total_return_gross"] == 0.0
+    # Costs: initial buy (turnover 1) at bar 1; the switch into B (turnover 2, its bar has no return)
+    # is carried to bar k+1, where the switch back (turnover 2) is also charged: 1% then 4%.
+    assert by_name["total_return_net"] == pytest.approx(0.99 * 0.96 - 1.0, abs=1e-12)
