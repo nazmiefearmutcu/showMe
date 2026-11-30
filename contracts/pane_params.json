@@ -1450,7 +1450,13 @@
     },
     "OVDV": {
       "keys": [
-        "pair"
+        "butterfly_25d",
+        "dte_max",
+        "dte_min",
+        "iv_method",
+        "pair",
+        "risk_reversal_25d",
+        "strike_window_pct"
       ],
       "conditional": [],
       "dynamic": false,
