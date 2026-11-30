@@ -143,3 +143,24 @@ def test_rejects_malformed_language_tag(client, monkeypatch):
         headers={"content-type": "audio/wav"},
     )
     assert res.status_code == 422
+
+
+def test_openai_tier_discloses_that_the_clip_leaves_the_machine(monkeypatch):
+    from showme.server_routes import voice
+
+    monkeypatch.setattr(voice, "_module_available", lambda name: False)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    status = voice.engine_status()
+    assert status["available"] is True
+    assert status["engines"] == ["openai-whisper-api"]
+    assert "sends the recorded clip to OpenAI" in status["detail"]
+
+
+def test_local_engine_status_has_no_cloud_disclosure(monkeypatch):
+    from showme.server_routes import voice
+
+    monkeypatch.setattr(voice, "_module_available", lambda name: name == "whisper")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    status = voice.engine_status()
+    assert status["engines"] == ["openai-whisper"]
+    assert "OpenAI" not in status["detail"]

@@ -47,6 +47,8 @@ export interface DictateButtonProps {
 const METER_INTERVAL_MS = 100;
 const GAIN_NOT_APPLIED =
   "Gain is not applied: no local speech engine is installed, so the browser recogniser read the microphone directly.";
+const GAIN_NOT_CHECKED =
+  "Gain is not applied: the speech engine status could not be read, so the browser recogniser read the microphone directly.";
 const RECORDING_TIMESLICE_MS = 1000;
 
 export function DictateButton({
@@ -253,7 +255,9 @@ export function DictateButton({
       if (status?.available) {
         void beginRecording(session, gain);
       } else {
-        beginRecognizer(session, GAIN_NOT_APPLIED);
+        // A null status means the sidecar could not be asked, which is not the
+        // same as "no engine installed": say so.
+        beginRecognizer(session, status ? GAIN_NOT_APPLIED : GAIN_NOT_CHECKED);
       }
     });
   };

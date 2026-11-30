@@ -244,6 +244,26 @@ describe("DictateButton microphone gain, recording path", () => {
     expect(screen.getByRole("status").textContent).toContain("Gain is not applied");
   });
 
+  it("does not blame a missing engine when the sidecar status cannot be read", async () => {
+    const mic = micDeps([0.4]);
+    const gained = gainedFor({ probe: async () => null });
+    render(
+      <DictateButton
+        onText={() => {}}
+        scope={{ SpeechRecognition: FakeRecognizer }}
+        micDeps={mic.deps}
+        micGain={0.5}
+        gainedDeps={gained.deps}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Dictate message" }));
+    await waitFor(() => expect(FakeRecognizer.instances).toHaveLength(1));
+    const note = screen.getByRole("status").textContent ?? "";
+    expect(note).toContain("Gain is not applied");
+    expect(note).toContain("could not be read");
+    expect(note).not.toContain("No local speech engine");
+  });
+
   it("cancels a press that stops while the engine probe is still pending", async () => {
     const mic = micDeps([0.4]);
     let resolveProbe: (v: VoiceStatus | null) => void = () => {};

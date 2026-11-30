@@ -105,3 +105,60 @@ def test_defaults_when_no_currencies_given(client, monkeypatch):
 def test_route_is_registered(client):
     paths = {route.path for route in client.app.routes}  # type: ignore[attr-defined]
     assert "/api/fx/rates" in paths
+
+
+def test_unavailable_result_is_not_cached(client, monkeypatch):
+    # A provider outage must not be held for the six-hour TTL.
+    calls: list[str] = []
+    monkeypatch.setattr(fx, "_fetch_euro_rate", _fake({}, calls))
+    first = client.get("/api/fx/rates?currencies=USD").json()
+    assert first["state"] == "unavailable"
+    monkeypatch.setattr(fx, "_fetch_euro_rate", _fake({"USD": 1.08}, calls))
+    second = client.get("/api/fx/rates?currencies=USD").json()
+    assert second["state"] == "ok"
+    assert calls == ["USD", "USD"]
+
+
+def test_partial_result_is_not_cached(client, monkeypatch):
+    calls: list[str] = []
+    monkeypatch.setattr(fx, "_fetch_euro_rate", _fake({"USD": 1.08}, calls))
+    assert client.get("/api/fx/rates?currencies=USD,XXX").json()["state"] == "partial"
+    client.get("/api/fx/rates?currencies=USD,XXX")
+    assert calls == ["USD", "XXX", "USD", "XXX"]
+
+
+def test_euro_rate_requests_a_recent_window_and_takes_the_latest_fixing(monkeypatch):
+    import asyncio
+    from datetime import UTC, datetime, timedelta
+
+    import pandas as pd
+
+    seen: dict[str, object] = {}
+
+    class FakeAdapter:
+        async def euro_rate(self, currency, start=None):
+            seen["start"] = start
+            # Deliberately out of order: the latest fixing must still win.
+            index = pd.to_datetime(["2026-11-27", "2026-11-30", "2026-11-26"])
+            return pd.DataFrame({"value": [1.09, 1.11, 1.08]}, index=index)
+
+    monkeypatch.setattr(fx, "_adapter", FakeAdapter())
+    value, as_of = asyncio.run(fx._fetch_euro_rate("USD"))
+    assert value == 1.11
+    assert as_of == "2026-11-30"
+    expected = (datetime.now(UTC).date() - timedelta(days=fx.LOOKBACK_DAYS)).isoformat()
+    assert seen["start"] == expected
+
+
+def test_nan_and_non_positive_rates_are_missing(monkeypatch):
+    import asyncio
+
+    import pandas as pd
+
+    class FakeAdapter:
+        async def euro_rate(self, currency, start=None):
+            index = pd.to_datetime(["2026-11-30"])
+            return pd.DataFrame({"value": [float("nan")]}, index=index)
+
+    monkeypatch.setattr(fx, "_adapter", FakeAdapter())
+    assert asyncio.run(fx._fetch_euro_rate("USD")) is None

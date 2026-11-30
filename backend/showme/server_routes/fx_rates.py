@@ -7,7 +7,9 @@ the fixing date it was published for, so the client can judge staleness.
 Honesty: a currency the ECB did not return is listed under ``missing`` with a
 null rate, never zero. When no currency can be fetched, ``state`` is
 ``unavailable`` and ``error`` says why. Results are cached in memory for six
-hours (the ECB publishes once per working day).
+hours when every currency came back. A result with a missing currency or an
+outage is not cached, so the next request retries (the ECB publishes once per
+working day).
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, FastAPI, HTTPException, Query
@@ -26,6 +28,7 @@ SOURCE = "ECB"
 DEFAULT_CURRENCIES = ("USD", "GBP", "JPY", "CHF", "CAD", "AUD", "CNY", "TRY")
 MAX_CURRENCIES = 20
 CACHE_TTL_SECONDS = 6 * 60 * 60
+LOOKBACK_DAYS = 14
 _CODE_RE = re.compile(r"^[A-Z]{3}$")
 
 _adapter: Any = None
@@ -47,9 +50,13 @@ def _get_adapter() -> Any:
 
 async def _fetch_euro_rate(currency: str) -> tuple[float, str] | None:
     """(units of ``currency`` per 1 EUR, ISO fixing date) or None when missing."""
-    df = await _get_adapter().euro_rate(currency)
+    # Only a recent window is requested: the ECB series runs back to 1999 and
+    # the latest fixing is all that is shown.
+    start = (datetime.now(UTC).date() - timedelta(days=LOOKBACK_DAYS)).isoformat()
+    df = await _get_adapter().euro_rate(currency, start=start)
     if df is None or getattr(df, "empty", True) or "value" not in df.columns:
         return None
+    df = df.sort_index()
     value = float(df["value"].iloc[-1])
     stamp = df.index[-1]
     if value != value or value <= 0:  # NaN or non-positive: not a usable rate
@@ -116,7 +123,10 @@ async def build_rates(currencies: list[str]) -> dict[str, Any]:
         "rates": rates,
         "missing": missing,
     }
-    _cache[key] = (now, payload)
+    # Only a complete ok result is cached. A provider outage or a partial table
+    # is retried on the next request instead of being held for six hours.
+    if state == "ok":
+        _cache[key] = (now, payload)
     return payload
 
 

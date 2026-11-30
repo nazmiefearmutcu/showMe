@@ -63,6 +63,9 @@ def engine_status() -> dict[str, Any]:
         engines.append("openai-whisper-api")
     if engines:
         detail = "Transcription runs on " + ", ".join(engines) + "."
+        if "openai-whisper-api" in engines:
+            # Disclosed here so the panel can state where the clip goes.
+            detail += " The OpenAI tier sends the recorded clip to OpenAI."
     else:
         detail = (
             "No local speech engine is installed. Install the openai-whisper or "
