@@ -130,3 +130,47 @@ def test_existing_stateless_ask_route_still_registered(client):
     assert "/api/ask" in paths
     assert "/api/ask/stream" in paths
     assert "/api/ask/sessions" in paths
+
+
+def _advice_route_setup(monkeypatch, calls: list[str]):
+    async def fake_ask(req, deps, *, use_llm_planner=True):
+        calls.append(req.query)
+        return SimpleNamespace(
+            plan=SimpleNamespace(to_dict=lambda: {"intent": "scan", "action": "a", "agents": [], "args": {}}),
+            search={"kind": "noop", "warnings": []},
+            narrative="(no summarizer requested)",
+            phases=[],
+            warnings=[],
+            cost_usd=0.0,
+        )
+
+    monkeypatch.setattr(ask_routes, "_engine_deps", lambda deps, safe_import: None)
+    import showme.agents.orchestrator as orch
+    monkeypatch.setattr(orch, "ask", fake_ask)
+
+
+def test_stream_route_declines_advice_by_default(client, monkeypatch):
+    calls: list[str] = []
+    _advice_route_setup(monkeypatch, calls)
+    r = client.post("/api/ask/stream", json={"query": "should I buy AAPL stock right now?", "mode": "lite"})
+    events = _parse_sse(r.text)
+    done = events[-1][1]
+    assert calls == []
+    assert done["method_reason"] == "compliance_advice"
+    stages = [g for g in done["trace"]["guard"] if g.get("stage") == "compliance"]
+    assert stages and stages[0]["preset"] == "on"
+
+
+def test_stream_route_runs_advice_when_preset_is_off(client, monkeypatch):
+    calls: list[str] = []
+    _advice_route_setup(monkeypatch, calls)
+    r = client.post(
+        "/api/ask/stream",
+        json={"query": "should I buy AAPL stock right now?", "mode": "lite", "compliance": False},
+    )
+    events = _parse_sse(r.text)
+    done = events[-1][1]
+    assert calls == ["should I buy AAPL stock right now?"]
+    assert done["method_reason"] != "compliance_advice"
+    stages = [g for g in done["trace"]["guard"] if g.get("stage") == "compliance"]
+    assert stages and stages[0]["preset"] == "off"

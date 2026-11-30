@@ -91,6 +91,8 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                 raise HTTPException(status_code=404, detail="session not found")
         engine_deps = _engine_deps(deps, _safe_import)
         history = normalize_history(body.get("history"))
+        # The compliance preset is on unless the client explicitly turns it off.
+        compliance = body.get("compliance") is not False
         sdeps = AskStreamDeps(ask_fn=ask, store=store)
 
         async def frames():
@@ -101,6 +103,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                 history=history,
                 mode=mode,
                 session_id=session_id,
+                compliance=compliance,
             ):
                 if await request.is_disconnected():
                     LOG.info("ask stream client disconnected; stopping")

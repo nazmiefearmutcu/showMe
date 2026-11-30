@@ -236,6 +236,11 @@ export interface StreamAskOptions {
   history?: AskHistoryTurn[];
   signal?: AbortSignal;
   onFrame?: (frame: AskStreamFrame, state: AskStreamState) => void;
+  /**
+   * The compliance preset. Omitted means the backend default (on). When false the
+   * backend runs advice questions normally and records the preset as off in the trace.
+   */
+  compliance?: boolean;
   /** Injectable for tests; defaults to the global fetch. */
   fetchImpl?: typeof fetch;
 }
@@ -262,6 +267,7 @@ export async function streamAsk(options: StreamAskOptions): Promise<AskStreamEnv
   };
   if (options.sessionId) body.session_id = options.sessionId;
   if (options.history && options.history.length > 0) body.history = options.history;
+  if (options.compliance !== undefined) body.compliance = options.compliance;
 
   const res = await fetchFn(`${base}/api/ask/stream`, {
     method: "POST",

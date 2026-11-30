@@ -274,3 +274,29 @@ describe("function-call event rows in a transcript", () => {
   });
 });
 
+
+describe("RunHistory table", () => {
+  it("shows runs as a table with status, conversation and updated columns", async () => {
+    render(<RunHistory onOpenSession={() => {}} />);
+    const table = await screen.findByRole("table", { name: "Saved runs" });
+    const headers = within(table)
+      .getAllByRole("columnheader")
+      .map((th) => th.textContent);
+    expect(headers).toEqual(["Status", "Conversation", "Updated"]);
+    expect(within(table).getAllByRole("row")).toHaveLength(3);
+  });
+
+  it("opens the transcript in a row spanning the table, under its own run", async () => {
+    render(<RunHistory onOpenSession={() => {}} />);
+    const table = await screen.findByRole("table", { name: "Saved runs" });
+    fireEvent.click(within(table).getByRole("button", { name: /Apple week/ }));
+    const transcriptCell = await screen.findByRole("button", { name: "Export Markdown" });
+    const row = transcriptCell.closest("tr");
+    expect(row).not.toBeNull();
+    expect(row?.querySelector("td")?.getAttribute("colspan")).toBe("3");
+    expect(within(table).getByRole("button", { name: /Apple week/ })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+  });
+});

@@ -477,7 +477,7 @@ function ManifestSection({ detail }: { detail: Loaded<AskToolDetail> }) {
       )}
       {tool.provider ? (
         <span style={{ color: "var(--text-mute)" }}>
-          Provider: {tool.provider.primary}
+          Data source: {tool.provider.primary}
           {tool.provider.fallbacks.length > 0 ? `, then ${tool.provider.fallbacks.join(", ")}` : ""}
           {tool.provider.acceptable_modes.length > 0
             ? ` · data modes: ${tool.provider.acceptable_modes.join(", ")}`

@@ -42,9 +42,25 @@ vi.mock("@/lib/sidecar", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/sidecar")>();
   return {
     ...actual,
-    sidecarFetch: vi.fn(() => Promise.reject(new Error("no sidecar in tests"))),
+    // The compliance preset checks each question through /api/ai/guard (on by default).
+    sidecarFetch: vi.fn((path: string) =>
+      path === "/api/ai/guard"
+        ? Promise.resolve(CLEAN_GUARD)
+        : Promise.reject(new Error("no sidecar in tests")),
+    ),
   };
 });
+const CLEAN_GUARD = {
+  kind: "query",
+  text: "",
+  flags: [],
+  removed: 0,
+  truncated: false,
+  original_chars: 0,
+  returned_chars: 0,
+  advice_request: false,
+  compliance_message: null,
+};
 import { sidecarFetch } from "@/lib/sidecar";
 const sidecarMock = sidecarFetch as unknown as ReturnType<typeof vi.fn>;
 
@@ -113,7 +129,9 @@ beforeEach(() => {
   sessionStorage.clear();
   // Pending forever by default: no state update fires outside act() for the
   // tests that don't care about the ledger. Ledger tests override per-call.
-  sidecarMock.mockImplementation(() => new Promise(() => {}));
+  sidecarMock.mockImplementation((path: string) =>
+    path === "/api/ai/guard" ? Promise.resolve(CLEAN_GUARD) : new Promise(() => {}),
+  );
 });
 
 afterEach(() => {
@@ -445,7 +463,9 @@ describe("ASK pane - real LLM ledger (audit A8 M)", () => {
             remaining_usd: 4.58,
             exhausted: false,
           })
-        : new Promise(() => {}),
+        : path === "/api/ai/guard"
+          ? Promise.resolve(CLEAN_GUARD)
+          : new Promise(() => {}),
     );
     render(<ASKPane code="ASK" />);
     const pill = await screen.findByLabelText(/LLM spend today/i);
@@ -460,7 +480,9 @@ describe("ASK pane - real LLM ledger (audit A8 M)", () => {
     sidecarMock.mockImplementation((path: string) =>
       path === "/api/llm/cost"
         ? Promise.reject(new Error("ledger down"))
-        : new Promise(() => {}),
+        : path === "/api/ai/guard"
+          ? Promise.resolve(CLEAN_GUARD)
+          : new Promise(() => {}),
     );
     render(<ASKPane code="ASK" />);
     const pill = await screen.findByLabelText(/ledger unavailable/i);

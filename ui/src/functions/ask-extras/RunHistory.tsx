@@ -7,7 +7,7 @@
  * anywhere; the panel states that and shows when each conversation was last
  * updated.
  */
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { Pill } from "@/design-system";
 import {
   getAskSession,
@@ -337,149 +337,163 @@ export function RunHistory({ onOpenSession }: RunHistoryProps) {
           No conversations match this filter.
         </p>
       ) : null}
-      <ul
-        style={{
-          listStyle: "none",
-          margin: 0,
-          padding: 0,
-          overflow: "auto",
-          display: "flex",
-          flexDirection: "column",
-          gap: 4,
-        }}
-      >
-        {visible.map((s) => (
-          <li
-            key={s.id}
-            style={{ border: "1px solid var(--border-subtle)", borderRadius: 6 }}
-          >
-            <button
-              type="button"
-              aria-expanded={openId === s.id}
-              onClick={() => void openTranscript(s.id)}
-              style={{
-                display: "flex",
-                width: "100%",
-                justifyContent: "space-between",
-                gap: 8,
-                padding: "6px 8px",
-                fontSize: 12,
-                background: "transparent",
-                color: "var(--text-primary)",
-                border: "none",
-                textAlign: "left",
-                cursor: "pointer",
-              }}
-            >
-              <span
-                style={{
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                {s.title || "Untitled conversation"}
-              </span>
-              <span style={{ display: "inline-flex", gap: 6, alignItems: "center", whiteSpace: "nowrap" }}>
-                <StatusPill status={runStatus(s)} />
-                <span style={{ color: "var(--text-mute)" }}>{formatWhen(s.updated_at)}</span>
-              </span>
-            </button>
-            {openId === s.id ? (
-              <div
-                style={{
-                  padding: "4px 8px 8px",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 6,
-                }}
-              >
-                <div style={{ display: "flex", gap: 6 }}>
-                  <button
-                    type="button"
-                    className="btn btn--ghost"
-                    onClick={() => onOpenSession(s.id)}
-                  >
-                    Open and follow up
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn--ghost"
-                    onClick={exportDetail}
-                    disabled={!detail}
-                  >
-                    Export Markdown
-                  </button>
-                </div>
-                {!detail && !status ? (
-                  <p style={{ margin: 0, fontSize: 12, color: "var(--text-mute)" }}>
-                    Loading transcript…
-                  </p>
-                ) : null}
-                {detail?.messages.map((m) => (
-                  <div
-                    key={m.id}
-                    style={{ borderTop: "1px solid var(--border-subtle)", paddingTop: 6 }}
-                  >
-                    <div
-                      style={{
-                        display: "flex",
-                        gap: 6,
-                        alignItems: "center",
-                        fontSize: 12,
-                      }}
-                    >
+      <div style={{ overflow: "auto", minHeight: 0 }}>
+        <table
+          aria-label="Saved runs"
+          style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}
+        >
+          <thead>
+            <tr style={{ textAlign: "left", fontSize: 11, color: "var(--text-mute)" }}>
+              <th scope="col" style={{ padding: "4px 8px", fontWeight: 500 }}>
+                Status
+              </th>
+              <th scope="col" style={{ padding: "4px 8px", fontWeight: 500 }}>
+                Conversation
+              </th>
+              <th scope="col" style={{ padding: "4px 8px", fontWeight: 500, textAlign: "right" }}>
+                Updated
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {visible.map((s) => {
+              const isOpen = openId === s.id;
+              return (
+                <Fragment key={s.id}>
+                  <tr style={{ borderTop: "1px solid var(--border-subtle)" }}>
+                    <td style={{ padding: "4px 8px", whiteSpace: "nowrap" }}>
+                      <StatusPill status={runStatus(s)} />
+                    </td>
+                    <td style={{ padding: "4px 8px", maxWidth: 0, width: "100%" }}>
                       <button
                         type="button"
-                        className="btn btn--ghost"
-                        aria-expanded={expanded.has(m.id)}
-                        onClick={() => toggleMessage(m.id)}
-                      >
-                        {expanded.has(m.id) ? "Collapse" : "Expand"}{" "}
-                        {m.role === "user" ? "question" : "answer"}
-                      </button>
-                      <span style={{ color: "var(--text-mute)" }}>
-                        {formatWhen(m.created_at)}
-                      </span>
-                      <button
-                        type="button"
-                        className="btn btn--ghost"
-                        style={{ marginLeft: "auto" }}
-                        onClick={async () => {
-                          const ok = await copyText(messageMarkdown(m));
-                          setStatus(
-                            ok
-                              ? "Copied as Markdown"
-                              : "Copy was blocked: select the text and copy it instead",
-                          );
+                        aria-expanded={isOpen}
+                        onClick={() => void openTranscript(s.id)}
+                        style={{
+                          display: "block",
+                          width: "100%",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                          padding: 0,
+                          fontSize: 12,
+                          background: "transparent",
+                          color: "var(--text-primary)",
+                          border: "none",
+                          textAlign: "left",
+                          cursor: "pointer",
                         }}
                       >
-                        Copy
+                        {s.title || "Untitled conversation"}
                       </button>
-                    </div>
-                    {expanded.has(m.id) ? (
-                      <div style={{ whiteSpace: "pre-wrap", fontSize: 12, marginTop: 4 }}>
-                        {m.content}
-                      </div>
-                    ) : null}
-                    {expanded.has(m.id) && m.role === "assistant" ? (
-                      <CallEvents message={m} />
-                    ) : null}
-                  </div>
-                ))}
-                {status ? (
-                  <p
-                    role="status"
-                    style={{ margin: 0, fontSize: 11, color: "var(--text-mute)" }}
-                  >
-                    {status}
-                  </p>
-                ) : null}
-              </div>
-            ) : null}
-          </li>
-        ))}
-      </ul>
+                    </td>
+                    <td
+                      style={{
+                        padding: "4px 8px",
+                        whiteSpace: "nowrap",
+                        textAlign: "right",
+                        color: "var(--text-mute)",
+                        fontVariantNumeric: "tabular-nums",
+                      }}
+                    >
+                      {formatWhen(s.updated_at)}
+                    </td>
+                  </tr>
+                  {isOpen ? (
+                    <tr>
+                      <td colSpan={3} style={{ padding: "4px 8px 10px" }}>
+                        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                          <div style={{ display: "flex", gap: 6 }}>
+                            <button
+                              type="button"
+                              className="btn btn--ghost"
+                              onClick={() => onOpenSession(s.id)}
+                            >
+                              Open and follow up
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn--ghost"
+                              onClick={exportDetail}
+                              disabled={!detail}
+                            >
+                              Export Markdown
+                            </button>
+                          </div>
+                          {!detail && !status ? (
+                            <p style={{ margin: 0, fontSize: 12, color: "var(--text-mute)" }}>
+                              Loading transcript…
+                            </p>
+                          ) : null}
+                          {detail?.messages.map((m) => (
+                            <div
+                              key={m.id}
+                              style={{ borderTop: "1px solid var(--border-subtle)", paddingTop: 6 }}
+                            >
+                              <div
+                                style={{
+                                  display: "flex",
+                                  gap: 6,
+                                  alignItems: "center",
+                                  fontSize: 12,
+                                }}
+                              >
+                                <button
+                                  type="button"
+                                  className="btn btn--ghost"
+                                  aria-expanded={expanded.has(m.id)}
+                                  onClick={() => toggleMessage(m.id)}
+                                >
+                                  {expanded.has(m.id) ? "Collapse" : "Expand"}{" "}
+                                  {m.role === "user" ? "question" : "answer"}
+                                </button>
+                                <span style={{ color: "var(--text-mute)" }}>
+                                  {formatWhen(m.created_at)}
+                                </span>
+                                <button
+                                  type="button"
+                                  className="btn btn--ghost"
+                                  style={{ marginLeft: "auto" }}
+                                  onClick={async () => {
+                                    const ok = await copyText(messageMarkdown(m));
+                                    setStatus(
+                                      ok
+                                        ? "Copied as Markdown"
+                                        : "Copy was blocked: select the text and copy it instead",
+                                    );
+                                  }}
+                                >
+                                  Copy
+                                </button>
+                              </div>
+                              {expanded.has(m.id) ? (
+                                <div style={{ whiteSpace: "pre-wrap", fontSize: 12, marginTop: 4 }}>
+                                  {m.content}
+                                </div>
+                              ) : null}
+                              {expanded.has(m.id) && m.role === "assistant" ? (
+                                <CallEvents message={m} />
+                              ) : null}
+                            </div>
+                          ))}
+                          {status ? (
+                            <p
+                              role="status"
+                              style={{ margin: 0, fontSize: 11, color: "var(--text-mute)" }}
+                            >
+                              {status}
+                            </p>
+                          ) : null}
+                        </div>
+                      </td>
+                    </tr>
+                  ) : null}
+                </Fragment>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
     </section>
   );
 }

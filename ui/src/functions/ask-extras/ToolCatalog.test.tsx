@@ -139,7 +139,7 @@ describe("ToolCatalog", () => {
     expect(screen.getByText(/"symbol": "<ticker>"/)).toBeInTheDocument();
     expect(await screen.findByText("Parameters (manifest)")).toBeInTheDocument();
     expect(screen.getByText(/Ticker to look up/)).toBeInTheDocument();
-    expect(screen.getByText(/Provider: sec_edgar, then yahoo/)).toBeInTheDocument();
+    expect(screen.getByText(/Data source: sec_edgar, then yahoo/)).toBeInTheDocument();
     expect(screen.getByText("From saved conversations only.")).toBeInTheDocument();
     await waitFor(() =>
       expect(screen.getByTestId("ask-tool-usage")).toHaveTextContent(

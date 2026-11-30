@@ -32,7 +32,7 @@ from typing import Any
 from ..agents.orchestrator import set_event_sink
 from ..llm import CostEntry, CostLedger, Provider, build_default_providers, cost_for, daily_cap_usd
 from .conversations import ConversationStore
-from .guardrails import COMPLIANCE_MESSAGE, compliance_decision, scan_untrusted
+from .guardrails import COMPLIANCE_MESSAGE, ComplianceDecision, compliance_decision, scan_untrusted
 from .grounding import (
     NARRATION_SYSTEM_PROMPT,
     Evidence,
@@ -317,8 +317,14 @@ async def stream_answer(
     history: list[dict[str, str]] | None = None,
     mode: str = "lite",
     session_id: str | None = None,
+    compliance: bool = True,
 ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
-    """Run one ask and yield SSE-ready ``(event, data)`` pairs."""
+    """Run one ask and yield SSE-ready ``(event, data)`` pairs.
+
+    ``compliance`` is the user's compliance preset. When True (the default) an
+    advice-seeking question is declined before any planner, function or model call.
+    When False the preset is off: the question runs normally and the trace says so.
+    """
     started = sdeps.clock()
     mode = mode if mode in MODES else "lite"
     providers = sdeps.providers() or []
@@ -341,8 +347,9 @@ async def stream_answer(
     # Guard stage 1: personalised-advice requests get the fixed decline with no
     # planner, function or model call. The decision is recorded in the trace.
     guard_log: list[dict[str, Any]] = []
-    decision = compliance_decision(query)
-    guard_log.append({"stage": "compliance", **decision.to_dict()})
+    decision = compliance_decision(query) if compliance else ComplianceDecision(advice_request=False)
+    guard_log.append({"stage": "compliance", "preset": "on" if compliance else "off",
+                      **decision.to_dict()})
     if decision.advice_request:
         yield ("phase", {"name": "compliance", "status": "done", "output": {"decision": "declined"}})
         answer = decision.message or COMPLIANCE_MESSAGE
