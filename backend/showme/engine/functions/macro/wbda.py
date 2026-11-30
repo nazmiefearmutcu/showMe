@@ -28,7 +28,11 @@ from showme.engine.data_sources.macro import explorer
 from showme.engine.data_sources.macro.explorer import worldbank
 from showme.engine.data_sources.macro.explorer.common import FetchResult, ProviderError
 from showme.engine.functions._fred_csv import fred_with_keyless_fallback
-from showme.engine.functions.macro.ecst_overlays import fetch_recessions
+from showme.engine.functions.macro.ecst_overlays import (
+    fetch_recessions,
+    recessions_skipped,
+    recessions_wanted,
+)
 
 MODES = ("series", "indicators", "countries")
 YEAR_PRESETS = ("5", "10", "20", "50", "custom")
@@ -193,11 +197,14 @@ class WBDAFunction(BaseFunction):
                 blocks.append({"iso3": iso, "name": names.get(iso, iso), "data_state": "ok",
                                "reason": None, "result": outcome})
         await self._add_ranks(blocks, raw_code, start, end)
-        recessions = await fetch_recessions(
-            fred_with_keyless_fallback(None),
-            start_date=f"{start}-01-01",
-            timeout=RECESSION_TIMEOUT_S,
-        )
+        if recessions_wanted(params):
+            recessions = await fetch_recessions(
+                fred_with_keyless_fallback(None),
+                start_date=f"{start}-01-01",
+                timeout=RECESSION_TIMEOUT_S,
+            )
+        else:
+            recessions = recessions_skipped()
         return self._series_result(instrument, raw_code, blocks, start, end, params, recessions)
 
     async def _names(self) -> dict[str, str]:
@@ -287,7 +294,7 @@ class WBDAFunction(BaseFunction):
                 cards.append({"key": "rank", "label": f"Rank, {focus['iso3']}", "value": rank["rank"],
                               "of": rank["of"], "unit": None, "as_of": f"{rank['year']}-01-01"})
         years_preset = str(params.get("years") or "10").strip().lower()
-        if recessions.get("status") != "ok":
+        if recessions.get("status") not in ("ok", "off"):
             warnings.append(f"recession dates unavailable: {recessions.get('reason') or 'no USREC data'}")
         data = {
             "mode": "series",

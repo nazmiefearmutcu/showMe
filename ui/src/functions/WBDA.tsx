@@ -207,15 +207,18 @@ export function WBDAPane({ code }: FunctionPaneProps) {
     years === "custom" ? customWindowError(startYear, endYear, CURRENT_YEAR) : null;
 
   const seriesRequest = useMemo(
-    () =>
-      seriesParams({
+    () => ({
+      ...seriesParams({
         indicator: indicator.trim(),
         countries: selected,
         years,
         startYear,
         endYear,
       }),
-    [indicator, selected, years, startYear, endYear],
+      // Shading off is sent so the backend skips the USREC read; on is the backend default.
+      ...(recessionChoice === "off" ? { recessions: "off" } : {}),
+    }),
+    [indicator, selected, years, startYear, endYear, recessionChoice],
   );
   const seriesEnabled =
     selected.length > 0 && windowError === null && indicator.trim().length > 0;

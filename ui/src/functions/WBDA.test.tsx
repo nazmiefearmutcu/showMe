@@ -456,3 +456,17 @@ describe("WBDA recession shading", () => {
     expect(screen.getByRole("note").textContent).toContain("USREC unavailable: timeout");
   });
 });
+
+describe("WBDA recession shading sent to the backend", () => {
+  it("sends recessions=off with the series request when shading is turned off", () => {
+    localStorage.setItem("showme.wbda.recessions", "off");
+    render(<WBDAPane code="WBDA" />);
+    expect(lastCall("series")?.params.recessions).toBe("off");
+  });
+
+  it("leaves recessions out of the series request while shading is on", () => {
+    render(<WBDAPane code="WBDA" />);
+    expect(lastCall("series")).toBeDefined();
+    expect("recessions" in (lastCall("series")?.params ?? {})).toBe(false);
+  });
+});

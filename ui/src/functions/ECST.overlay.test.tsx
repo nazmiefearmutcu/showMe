@@ -340,3 +340,15 @@ describe("ECST review fixes", () => {
     expect(screen.getByText(/index 100 = first value of each series in view/)).toBeInTheDocument();
   });
 });
+
+describe("ECST recession shading sent to the backend", () => {
+  it("sends recessions=off with the request when shading is turned off, and drops it when on", () => {
+    setMockFn({ state: "ok", ...payload() });
+    render(<ECSTPane code="ECST" />);
+    const group = screen.getByLabelText("Recession shading");
+    fireEvent.click(within(group).getByRole("button", { name: "Off" }));
+    expect(lastFnArgs?.params).toEqual({ series_id: "CPIAUCSL", recessions: "off" });
+    fireEvent.click(within(group).getByRole("button", { name: "On" }));
+    expect(lastFnArgs?.params).toEqual({ series_id: "CPIAUCSL" });
+  });
+});

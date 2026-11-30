@@ -22,6 +22,8 @@ from showme.engine.data_sources.macro.explorer.common import ProviderError, utc_
 from showme.engine.functions.macro.ecst_overlays import (
     fetch_recessions,
     parse_compare_series,
+    recessions_skipped,
+    recessions_wanted,
 )
 
 
@@ -458,10 +460,14 @@ class ECSTFunction(BaseFunction):
                 )
 
         # NBER recession periods (FRED USREC) for the shading band. Read on every
-        # request so the chart can shade without a second round trip.
-        recessions = await fetch_recessions(
-            fred if fred else None, start_date=start_date, timeout=timeout
-        )
+        # request unless the caller turned shading off (recessions=off), so the chart can
+        # shade without a second round trip.
+        if recessions_wanted(params):
+            recessions = await fetch_recessions(
+                fred if fred else None, start_date=start_date, timeout=timeout
+            )
+        else:
+            recessions = recessions_skipped()
 
         # Normalize and construct response metadata
         keyless_fred = isinstance(fred, _KeylessFredCSV)

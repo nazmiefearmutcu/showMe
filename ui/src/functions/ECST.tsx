@@ -259,8 +259,10 @@ export function ECSTPane({ code }: FunctionPaneProps) {
       ...(dateRange !== RANGE_DEFAULT ? { date_range: dateRange } : {}),
       ...(transform !== TRANSFORM_LEVEL ? { transform } : {}),
       ...(requestFrequency !== FREQUENCY_NATIVE ? { frequency: requestFrequency } : {}),
+      // Shading off is sent so the backend skips the USREC read; on is the backend default.
+      ...(recessionChoice !== RECESSION_ON ? { recessions: "off" } : {}),
     }),
-    [seriesId, compareSel, overlayKey, dateRange, transform, requestFrequency],
+    [seriesId, compareSel, overlayKey, dateRange, transform, requestFrequency, recessionChoice],
   );
 
   const { state, data, error, refetch } = useFunction<EcstPayload>({
