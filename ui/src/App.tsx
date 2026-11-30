@@ -24,7 +24,7 @@ import { useRoute, navigate, parseRoute, type Route } from "./lib/router";
 import { toast } from "./lib/toast";
 import { refreshAllPanes } from "./lib/refresh-all";
 import { registerStatusProbe } from "./lib/refresh-registry";
-import { useWorkspace } from "./lib/workspace";
+import { canCloseFocusedPane, useWorkspace } from "./lib/workspace";
 import { normalizeSymbolInput } from "./lib/symbols";
 import { mergeNativeFunctionIndex } from "./functions/registry";
 import { STATIC_FUNCTION_INDEX } from "./functions/static-index";
@@ -307,8 +307,9 @@ export default function App() {
         navigate("/fn/AGENT");
       } else if (action === "close-pane") {
         // Allow native close-window when no split exists.
+        // Grid-aware: a single-tile grid is also the only pane (see canCloseFocusedPane).
         const tree = useWorkspace.getState().tree;
-        if (tree.kind !== "leaf") {
+        if (canCloseFocusedPane(tree)) {
           e.preventDefault();
           closeFocused();
         }

@@ -519,6 +519,16 @@ export function leafCount(node: WorkspaceNode): number {
   return childrenOf(node).reduce((sum, c) => sum + leafCount(c), 0);
 }
 
+/**
+ * True when closing the focused pane would actually remove something. A lone
+ * leaf or a single-tile grid is the only pane on screen; `removeLeaf` returns
+ * null for it, so closing it is a silent no-op and callers must not swallow
+ * the input for it.
+ */
+export function canCloseFocusedPane(node: WorkspaceNode): boolean {
+  return leafCount(node) > 1;
+}
+
 export function findLeaf(node: WorkspaceNode, id: string): LeafNode | null {
   if (node.kind === "leaf") return node.id === id ? node : null;
   for (const c of childrenOf(node)) {

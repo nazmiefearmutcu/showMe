@@ -9,7 +9,7 @@ import {
   toggleTheme as toggleThemeLib,
   type ThemeState,
 } from "@/lib/theme";
-import { findLeaf, useWorkspace } from "@/lib/workspace";
+import { findLeaf, leafCount, useWorkspace } from "@/lib/workspace";
 import { inferAssetClassName, normalizeSymbolInput } from "@/lib/symbols";
 import {
   setActiveSecurity,
@@ -240,7 +240,9 @@ export function Titlebar() {
   const splitFocused = useWorkspace((s) => s.splitFocused);
   const closeFocused = useWorkspace((s) => s.closeFocused);
   const tree = useWorkspace((s) => s.tree);
-  const isOnlyLeaf = tree.kind === "leaf";
+  // Grid-aware: a single-tile free-form grid is also the only pane, so it must
+  // be treated like a lone leaf (removeLeaf returns null for the last tile).
+  const isOnlyLeaf = leafCount(tree) <= 1;
   const route = useRoute();
   const activeCode =
     route.kind === "function" ? route.code : route.kind === "welcome" ? "HOME" : "PREF";
