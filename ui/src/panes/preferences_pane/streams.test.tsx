@@ -71,3 +71,58 @@ describe("StreamsSection backend topic diagnostics", () => {
     );
   });
 });
+
+describe("StreamsSection websocket endpoints", () => {
+  it("lists each websocket endpoint with connections, messages, last message, errors and state", async () => {
+    fetchStreamStatsMock.mockResolvedValue({
+      channels: [],
+      websocket_topics: [
+        {
+          topic: "/ws/quote",
+          subscribers: 2,
+          publish_count: 4200,
+          last_publish_at: "2026-11-30T10:00:00+00:00",
+          last_publish_age_ms: 400,
+          error_count: 0,
+          last_error: null,
+        },
+        {
+          topic: "/ws/market-map",
+          subscribers: 0,
+          publish_count: 0,
+          last_publish_at: null,
+          last_publish_age_ms: null,
+          error_count: 2,
+          last_error: "rejected: Origin not in allowlist",
+        },
+      ],
+    });
+    render(<StreamsSection />);
+
+    expect(await screen.findByText("4,200")).toBeInTheDocument();
+    expect(screen.getByTestId("ws-state-/ws/quote")).toHaveTextContent("LIVE");
+    expect(screen.getByTestId("ws-last-publish-/ws/quote")).toHaveTextContent("<1s ago");
+    expect(screen.getByTestId("ws-state-/ws/market-map")).toHaveTextContent("STALE");
+    expect(screen.getByTestId("ws-last-publish-/ws/market-map")).toHaveTextContent("never");
+    expect(screen.getByTestId("ws-last-error-/ws/market-map")).toHaveTextContent(
+      "rejected: Origin not in allowlist",
+    );
+  });
+
+  it("marks an endpoint with no connections and no errors as IDLE, not as a failure", async () => {
+    fetchStreamStatsMock.mockResolvedValue({
+      channels: [],
+      websocket_topics: [
+        { topic: "/ws/quote", subscribers: 0, publish_count: 0, last_publish_age_ms: null, error_count: 0, last_error: null },
+      ],
+    });
+    render(<StreamsSection />);
+    expect(await screen.findByTestId("ws-state-/ws/quote")).toHaveTextContent("IDLE");
+  });
+
+  it("says so when the backend does not report websocket endpoints", async () => {
+    fetchStreamStatsMock.mockResolvedValue({ channels: [] });
+    render(<StreamsSection />);
+    expect(await screen.findByTestId("ws-topics-unavailable")).toBeInTheDocument();
+  });
+});

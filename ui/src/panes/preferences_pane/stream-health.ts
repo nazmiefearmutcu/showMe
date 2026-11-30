@@ -52,3 +52,40 @@ export function streamAgeText(ageMs: number | null | undefined): string {
   if (m < 60) return `${m}m ago`;
   return `${Math.floor(m / 60)}h ago`;
 }
+
+/** State of a websocket endpoint row: the PaneHealth tiers plus idle (no connections, no error). */
+export type WebSocketTopicState = PaneHealthTier | "idle";
+
+export interface WebSocketTopicHealthInput {
+  subscribers?: number | null;
+  error_count?: number | null;
+}
+
+/**
+ * - subscribers unknown                        -> degraded (cannot prove the endpoint is serving)
+ * - errors on record and nobody connected       -> stale (last attempts failed)
+ * - errors on record with connections open      -> degraded
+ * - connections open and no errors              -> live
+ * - no connections and no errors                -> idle (normal for an unused endpoint)
+ */
+export function webSocketTopicState(input: WebSocketTopicHealthInput): WebSocketTopicState {
+  if (input.subscribers == null) return "degraded";
+  const subs = input.subscribers;
+  const errors = input.error_count ?? 0;
+  if (errors > 0) return subs > 0 ? "degraded" : "stale";
+  return subs > 0 ? "live" : "idle";
+}
+
+export const WS_TOPIC_STATE_LABEL: Record<WebSocketTopicState, string> = {
+  live: "LIVE",
+  degraded: "DEGRADED",
+  stale: "STALE",
+  idle: "IDLE",
+};
+
+export const WS_TOPIC_STATE_TONE: Record<WebSocketTopicState, "positive" | "warn" | "negative" | "muted"> = {
+  live: "positive",
+  degraded: "warn",
+  stale: "negative",
+  idle: "muted",
+};

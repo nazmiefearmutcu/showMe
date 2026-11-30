@@ -13,14 +13,18 @@ import { usePaneIsVisible } from "@/lib/pane-visibility";
 import {
   fetchStreamStats,
   type StreamChannelStats,
+  type WebSocketTopicStats,
 } from "@/lib/sidecar";
 import { SummaryStat } from "./migration";
 import { DataHubInspector } from "./datahub-inspector";
 import {
   STREAM_TIER_LABEL,
   STREAM_TIER_TONE,
+  WS_TOPIC_STATE_LABEL,
+  WS_TOPIC_STATE_TONE,
   streamAgeText,
   streamTopicTier,
+  webSocketTopicState,
 } from "./stream-health";
 
 export function StreamsSection() {
@@ -53,7 +57,73 @@ export function StreamsSection() {
   }, [port, visible]);
 
   const rows = stats?.channels ?? [];
+  const wsRows = stats?.websocket_topics ?? [];
   const subscribers = rows.reduce((sum, row) => sum + row.subscribers, 0);
+  const wsCols = useMemo<DataGridColumn<WebSocketTopicStats>[]>(
+    () => [
+      { key: "topic", header: "Endpoint", width: 140 },
+      {
+        key: "subscribers",
+        header: "Connections",
+        numeric: true,
+        width: 110,
+        render: (row) => (row.subscribers == null ? "—" : row.subscribers.toLocaleString("en-US")),
+      },
+      {
+        key: "publish_count",
+        header: "Messages",
+        numeric: true,
+        width: 100,
+        render: (row) => (row.publish_count == null ? "—" : row.publish_count.toLocaleString("en-US")),
+      },
+      {
+        key: "last_publish_age_ms",
+        header: "Last message",
+        width: 120,
+        render: (row) => (
+          <span className="u-text-secondary" data-testid={`ws-last-publish-${row.topic}`}>
+            {streamAgeText(row.last_publish_age_ms)}
+          </span>
+        ),
+      },
+      {
+        key: "error_count",
+        header: "Errors",
+        numeric: true,
+        width: 80,
+        render: (row) => (row.error_count == null ? "—" : row.error_count),
+      },
+      {
+        key: "last_error",
+        header: "Last error",
+        width: 220,
+        render: (row) =>
+          row.last_error ? (
+            <span className="u-text-negative" title={row.last_error} data-testid={`ws-last-error-${row.topic}`}>
+              {row.last_error.length > 60 ? `${row.last_error.slice(0, 60)}…` : row.last_error}
+            </span>
+          ) : (
+            <span className="u-text-mute">none</span>
+          ),
+      },
+      {
+        key: "state",
+        header: "State",
+        width: 110,
+        render: (row) => {
+          const state = webSocketTopicState(row);
+          return (
+            <span data-testid={`ws-state-${row.topic}`}>
+              <Pill tone={WS_TOPIC_STATE_TONE[state]} withDot={false}>
+                {WS_TOPIC_STATE_LABEL[state]}
+              </Pill>
+            </span>
+          );
+        },
+      },
+    ],
+    [],
+  );
   const cols = useMemo<DataGridColumn<StreamChannelStats>[]>(
     () => [
       { key: "symbol", header: "Symbol", width: 120 },
@@ -177,6 +247,20 @@ export function StreamsSection() {
             columns={cols}
             rows={rows}
             rowKey={(row) => row.symbol}
+            density="compact"
+          />
+        )}
+
+        <h3 className="u-text-12 u-text-mute">WebSocket endpoints</h3>
+        {stats == null ? null : stats.websocket_topics === undefined ? (
+          <div className="u-text-mute u-text-12" data-testid="ws-topics-unavailable">
+            this backend build does not report websocket endpoints
+          </div>
+        ) : (
+          <DataGrid
+            columns={wsCols}
+            rows={wsRows}
+            rowKey={(row) => row.topic}
             density="compact"
           />
         )}

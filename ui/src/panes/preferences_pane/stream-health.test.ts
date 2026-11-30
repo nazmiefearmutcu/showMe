@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { streamAgeText, streamTopicTier } from "./stream-health";
+import { streamAgeText, streamTopicTier, webSocketTopicState } from "./stream-health";
 
 describe("streamTopicTier (PaneHealth tiers)", () => {
   it("is live only for a live channel with a fresh tick and no recorded error", () => {
@@ -46,5 +46,23 @@ describe("streamAgeText", () => {
     expect(streamAgeText(12_000)).toBe("12s ago");
     expect(streamAgeText(90_000)).toBe("1m ago");
     expect(streamAgeText(7_200_000)).toBe("2h ago");
+  });
+});
+
+describe("webSocketTopicState", () => {
+  it("is live with open connections and no recorded error", () => {
+    expect(webSocketTopicState({ subscribers: 2, error_count: 0 })).toBe("live");
+  });
+  it("is idle for an unused endpoint with no error (not a failure)", () => {
+    expect(webSocketTopicState({ subscribers: 0, error_count: 0 })).toBe("idle");
+  });
+  it("is stale when errors were recorded and nobody is connected", () => {
+    expect(webSocketTopicState({ subscribers: 0, error_count: 3 })).toBe("stale");
+  });
+  it("is degraded when errors were recorded but connections are open", () => {
+    expect(webSocketTopicState({ subscribers: 1, error_count: 1 })).toBe("degraded");
+  });
+  it("is degraded, never live, when the connection count is missing", () => {
+    expect(webSocketTopicState({ subscribers: null })).toBe("degraded");
   });
 });

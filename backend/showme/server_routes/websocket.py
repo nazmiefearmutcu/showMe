@@ -15,6 +15,7 @@ from typing import Any
 
 from fastapi import APIRouter, FastAPI, WebSocket, WebSocketDisconnect
 
+from ..ws_topics import TOPIC_MARKET_MAP, TOPIC_QUOTE, WS_TOPICS
 from . import AppDeps
 
 LOG = logging.getLogger("showme.server.websocket")
@@ -80,13 +81,7 @@ def _authenticated_subprotocol(websocket: WebSocket) -> str | None:
 def register(app: FastAPI, deps: AppDeps) -> None:
     router = APIRouter()
 
-    @router.get("/api/stream/stats")
-    async def stream_stats() -> dict[str, Any]:
-        """Return live stream-hub telemetry (S07 envelope).
-
-        Never collapses to a no-op shape when a hub provider is wired —
-        callers can always trust ``totals``/``channels`` to reflect reality.
-        """
+    def _hub_stats() -> dict[str, Any]:
         if deps.get_stream_hub is None:
             return _empty_stream_stats_envelope()
         hub = deps.get_stream_hub()
@@ -110,6 +105,19 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         stats["hub_present"] = True
         return stats
 
+    @router.get("/api/stream/stats")
+    async def stream_stats() -> dict[str, Any]:
+        """Return live stream-hub telemetry (S07 envelope).
+
+        Never collapses to a no-op shape when a hub provider is wired —
+        callers can always trust ``totals``/``channels`` to reflect reality.
+        ``websocket_topics`` lists the websocket endpoints themselves (open
+        connections, messages sent, last send, errors) even without a hub.
+        """
+        payload = _hub_stats()
+        payload["websocket_topics"] = WS_TOPICS.snapshot()
+        return payload
+
     @router.websocket("/ws/quote/{symbol}")
     async def ws_quote(websocket: WebSocket, symbol: str) -> None:
         """Round 29 — Symbol-level real-time quote stream."""
@@ -130,6 +138,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         ).strip().lower() not in {"0", "false", "no", "off"}
         if require_origin and not origin:
             LOG.warning("ws_quote %s rejected: missing Origin header", symbol)
+            WS_TOPICS.error(TOPIC_QUOTE, "rejected: missing Origin header")
             # 1008 = policy violation (RFC 6455). Tests assert this code.
             await websocket.close(code=1008)
             return
@@ -137,6 +146,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             LOG.warning(
                 "ws_quote %s rejected: Origin %r not in allowlist", symbol, origin
             )
+            WS_TOPICS.error(TOPIC_QUOTE, "rejected: Origin not in allowlist")
             await websocket.close(code=1008)
             return
         # SEC-13: AUTH gate. The HTTP auth_token_middleware only matches
@@ -158,66 +168,72 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                 LOG.warning(
                     "ws_quote %s rejected: missing or invalid token", symbol
                 )
+                WS_TOPICS.error(TOPIC_QUOTE, "rejected: missing or invalid token")
                 # 4401 = app-specific "unauthorized" (close codes 4000-4999
                 # are reserved for application use per RFC 6455 §7.4.2).
                 await websocket.close(code=4401)
                 return
         await websocket.accept(subprotocol=_authenticated_subprotocol(websocket))
-        hub = deps.get_stream_hub() if deps.get_stream_hub else None
-        if hub is None:
-            await websocket.send_json({"error": "stream hub unavailable"})
-            await websocket.close()
-            return
+        WS_TOPICS.connect(TOPIC_QUOTE)
         try:
-            sub = await hub.subscribe(symbol)
-        except Exception as exc:  # noqa: BLE001
-            await websocket.send_json({"error": str(exc)})
-            await websocket.close()
-            return
-        async with sub as queue:
-            # HNT-04: a client that disconnects while the channel is silent
-            # (Binance WSS reconnect backoff, thinly-traded polling symbol)
-            # only surfaces on the RECEIVE side — the old handler never read
-            # the socket after accept, so it parked on queue.get() forever
-            # and leaked the queue + handler coroutine + channel
-            # subscription. Mirror flowmap_ws: one receive-side watcher
-            # task races the queue in asyncio.wait; on disconnect the
-            # finally below cancels the watcher and the ``async with sub``
-            # releases the hub subscription.
-            async def _watch_disconnect() -> None:
-                while True:
-                    message = await websocket.receive()
-                    if message["type"] == "websocket.disconnect":
-                        return
-                    # This channel is server-push only; any inbound text
-                    # or binary frame is ignored (kept for liveness).
-
-            watcher = asyncio.create_task(
-                _watch_disconnect(), name=f"ws-quote-recv-{symbol}"
-            )
-            try:
-                while True:
-                    tick_task = asyncio.ensure_future(queue.get())
-                    done, _pending = await asyncio.wait(
-                        {watcher, tick_task},
-                        return_when=asyncio.FIRST_COMPLETED,
-                    )
-                    if tick_task not in done:
-                        # Watcher finished first: the client is gone.
-                        tick_task.cancel()
-                        return
-                    tick = tick_task.result()
-                    await websocket.send_json(tick.to_dict())
-            except WebSocketDisconnect:
+            hub = deps.get_stream_hub() if deps.get_stream_hub else None
+            if hub is None:
+                await websocket.send_json({"error": "stream hub unavailable"})
+                await websocket.close()
                 return
+            try:
+                sub = await hub.subscribe(symbol)
             except Exception as exc:  # noqa: BLE001
-                LOG.warning("ws_quote %s: %s", symbol, exc)
-                with contextlib.suppress(Exception):
-                    await websocket.close()
-            finally:
-                watcher.cancel()
-                await asyncio.gather(watcher, return_exceptions=True)
+                await websocket.send_json({"error": str(exc)})
+                await websocket.close()
+                return
+            async with sub as queue:
+                # HNT-04: a client that disconnects while the channel is silent
+                # (Binance WSS reconnect backoff, thinly-traded polling symbol)
+                # only surfaces on the RECEIVE side — the old handler never read
+                # the socket after accept, so it parked on queue.get() forever
+                # and leaked the queue + handler coroutine + channel
+                # subscription. Mirror flowmap_ws: one receive-side watcher
+                # task races the queue in asyncio.wait; on disconnect the
+                # finally below cancels the watcher and the ``async with sub``
+                # releases the hub subscription.
+                async def _watch_disconnect() -> None:
+                    while True:
+                        message = await websocket.receive()
+                        if message["type"] == "websocket.disconnect":
+                            return
+                        # This channel is server-push only; any inbound text
+                        # or binary frame is ignored (kept for liveness).
 
+                watcher = asyncio.create_task(
+                    _watch_disconnect(), name=f"ws-quote-recv-{symbol}"
+                )
+                try:
+                    while True:
+                        tick_task = asyncio.ensure_future(queue.get())
+                        done, _pending = await asyncio.wait(
+                            {watcher, tick_task},
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        if tick_task not in done:
+                            # Watcher finished first: the client is gone.
+                            tick_task.cancel()
+                            return
+                        tick = tick_task.result()
+                        await websocket.send_json(tick.to_dict())
+                        WS_TOPICS.publish(TOPIC_QUOTE)
+                except WebSocketDisconnect:
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    LOG.warning("ws_quote %s: %s", symbol, exc)
+                    WS_TOPICS.error(TOPIC_QUOTE, str(exc) or exc.__class__.__name__)
+                    with contextlib.suppress(Exception):
+                        await websocket.close()
+                finally:
+                    watcher.cancel()
+                    await asyncio.gather(watcher, return_exceptions=True)
+        finally:
+            WS_TOPICS.disconnect(TOPIC_QUOTE)
     # MAP receives one shared aggregate feed, rather than opening a connection
     # and REST loop for every one of its hundred visible crypto instruments.
     from ..market_map_stream import MarketMapStream
@@ -237,24 +253,28 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             await websocket.close(code=4401)
             return
         await websocket.accept(subprotocol=_authenticated_subprotocol(websocket))
-        async with map_feed.subscribe() as queue:
-            watcher = asyncio.create_task(websocket.receive())
-            incoming = None
-            try:
-                while True:
-                    incoming = asyncio.create_task(queue.get())
-                    done, _ = await asyncio.wait({watcher, incoming}, return_when=asyncio.FIRST_COMPLETED)
-                    if watcher in done:
+        WS_TOPICS.connect(TOPIC_MARKET_MAP)
+        try:
+            async with map_feed.subscribe() as queue:
+                watcher = asyncio.create_task(websocket.receive())
+                incoming = None
+                try:
+                    while True:
+                        incoming = asyncio.create_task(queue.get())
+                        done, _ = await asyncio.wait({watcher, incoming}, return_when=asyncio.FIRST_COMPLETED)
+                        if watcher in done:
+                            incoming.cancel()
+                            await asyncio.gather(incoming, return_exceptions=True)
+                            return
+                        await websocket.send_json(incoming.result())
+                    WS_TOPICS.publish(TOPIC_MARKET_MAP)
+                except (WebSocketDisconnect, RuntimeError):
+                    return
+                finally:
+                    watcher.cancel()
+                    if incoming is not None:
                         incoming.cancel()
-                        await asyncio.gather(incoming, return_exceptions=True)
-                        return
-                    await websocket.send_json(incoming.result())
-            except (WebSocketDisconnect, RuntimeError):
-                return
-            finally:
-                watcher.cancel()
-                if incoming is not None:
-                    incoming.cancel()
-                await asyncio.gather(watcher, *([incoming] if incoming is not None else []), return_exceptions=True)
-
+                    await asyncio.gather(watcher, *([incoming] if incoming is not None else []), return_exceptions=True)
+        finally:
+            WS_TOPICS.disconnect(TOPIC_MARKET_MAP)
     app.include_router(router)

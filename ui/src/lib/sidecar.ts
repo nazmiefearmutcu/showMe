@@ -446,8 +446,22 @@ export interface StreamChannelStats {
   last_error?: string | null;
 }
 
+/** One websocket endpoint (e.g. /ws/quote): open connections, messages sent, last send and errors. */
+export interface WebSocketTopicStats {
+  topic: string;
+  /** Open connections right now. */
+  subscribers: number | null;
+  publish_count: number | null;
+  last_publish_at?: string | null;
+  last_publish_age_ms?: number | null;
+  error_count?: number | null;
+  last_error?: string | null;
+}
+
 export interface StreamStats {
   channels: StreamChannelStats[];
+  /** Websocket endpoints (absent on older backends). */
+  websocket_topics?: WebSocketTopicStats[];
 }
 
 export async function fetchStreamStats(): Promise<StreamStats> {
