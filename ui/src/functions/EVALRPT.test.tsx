@@ -105,6 +105,34 @@ describe("EVALRPTPane", () => {
     expect(screen.queryByRole("table", { name: /metrics/i })).toBeNull();
   });
 
+  it("keeps the cover (source, range, sample size) on the page even when nothing computed", () => {
+    mockPayload = {
+      ...skippedOnly,
+      cover: {
+        data_source: "No prices returned by the keyless daily OHLCV provider (yfinance)",
+        date_range: { start: null, end: null, bars: 0 },
+        costs: { cost_bps: 10, model: "flat" },
+        sample_size: {
+          symbols: 0,
+          symbols_missing: ["AAA", "BBB"],
+          scored_pairs: 0,
+          method: "pairs",
+        },
+        parameters: {
+          expression: "close",
+          forward_bars: 5,
+          quantiles: 5,
+          oos_fraction: 0.3,
+          interval: "1d",
+        },
+      },
+    };
+    render(<EVALRPTPane code="EVALRPT" />);
+    expect(screen.getByText("Sample size")).toBeTruthy();
+    expect(screen.getByText(/No prices returned/)).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Skipped sections" })).toBeTruthy();
+  });
+
   it("shows each metric with its method and n, and lists the skipped section", () => {
     mockPayload = computed;
     render(<EVALRPTPane code="EVALRPT" />);

@@ -111,9 +111,13 @@ class EVALRPTFunction(BaseFunction):
                 for sid in eval_report.SECTION_ORDER
             ]
             cover = _cover(None, None, 0, [], missing, expression, forward_bars, quantiles, cost_bps, oos_fraction, interval, 0)
+            if not frames:
+                # Nothing was priced, so the cover must not claim a data source that returned no bars.
+                cover["data_source"] = "No prices returned by the keyless daily OHLCV provider (yfinance)"
             report = eval_report.compose_report(cover, sections)
             payload = _envelope(
                 "insufficient_universe",
+                source=sources[0] if sources else None,
                 reason=reason,
                 missing_symbols=missing,
                 cover=cover,

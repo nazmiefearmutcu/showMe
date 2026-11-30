@@ -300,3 +300,15 @@ def test_risk_section_charges_cost_on_the_initial_buy():
     # One unit of notional is bought on the first decision: 100 bps of 1.0 on top of the -10% move.
     assert by_name["total_return_net"]["value"] == pytest.approx(-0.11)
     assert "notional traded" in by_name["total_return_net"]["method"]
+
+
+def test_handler_provider_down_does_not_claim_a_data_source():
+    async def _boom(symbol, days, interval):
+        raise RuntimeError("down")
+
+    qlab.RUNTIME.ohlcv = _boom
+    data = _run(universe="AAA,BBB", expression="close / delay(close, 20) - 1")
+    assert data["status"] == "insufficient_universe"
+    assert data["source"] is None
+    assert data["cover"]["data_source"].startswith("No prices returned")
+    assert data["cover"]["sample_size"]["scored_pairs"] == 0
