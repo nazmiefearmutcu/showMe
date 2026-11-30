@@ -267,6 +267,7 @@ DAPI_CURATED_ROUTES: list[dict[str, str]] = [
     {"method": "POST", "path": "/api/btfw/schedules/{schedule_id}/run", "purpose": "Run one scheduled walk-forward backtest now.", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/btfw/schedules/<schedule_id>/run"},
     {"method": "GET", "path": "/api/btfw/windows/preview", "purpose": "Preview the train and test windows a walk-forward configuration would produce, without running it.", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "no", "example": "/api/btfw/windows/preview"},
     {"method": "GET", "path": "/api/trading/kill-switch/preview", "purpose": "What the kill switch would do now: positions to close, bots to stop, queued orders.", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "no", "example": "/api/trading/kill-switch/preview"},
+    {"method": "GET", "path": "/api/mcp/export/activity", "purpose": "Recent MCP tool calls made by connected agents: tool, caller label, time and outcome (local log).", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "no", "example": "/api/mcp/export/activity"},
 ]
 
 

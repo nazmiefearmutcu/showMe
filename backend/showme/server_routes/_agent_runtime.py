@@ -1144,6 +1144,13 @@ def _function_usage(
             "inputs": ["kpi (p_tbv, efficiency_ratio, insurer_pb, rule_of_40, ltv_cac, biotech_pipeline)", "sector (optional override)", "industry (optional)", "price", "shares_outstanding", "book_equity", "intangibles", "non_interest_expense", "revenue", "revenue_growth", "margin", "arr", "customers", "annual_churn", "gross_margin", "sm_spend", "new_customers", "assets"],
             "steps": ["Pick the KPI in kpi and, if the provider does not classify the issuer, set sector.", "Provide the KPI's inputs; blank provider-backed inputs are sourced from the provider snapshot.", "Read the KPI value with its inputs and source; a KPI outside its sector returns not_applicable."],
         }
+    if upper == "PERF":
+        return {
+            "purpose": "Show what fees take off a user's own monthly return series, statistic by statistic, with gross and net side by side.",
+            "scope": "User-entered returns only; no market data, no provider. Result is recalculated when the inputs settle (about 350 ms); no timer.",
+            "inputs": ["returns: monthly returns in percent, separated by commas, spaces or new lines (1.5 = +1.5%), or a JSON list; at least 2, at most 600", "management_fee_pct: annual management fee in percent on opening NAV, accrued monthly (0 to 20, default 2)", "performance_fee_pct: performance fee in percent (0 to 100, default 20)", "high_water_mark: true charges the performance fee only above the previous peak (default true); false charges it on any gain over opening NAV", "risk_free_rate_pct: annual risk-free rate in percent for the Sharpe ratio (-10 to 50, default 0)"],
+            "steps": ["Parse returns into decimals and validate fee and rate bounds; a bad token is named in an input_error response.", "Compute gross statistics, then apply the fee schedule monthly and compute net statistics with the shared return_stats module.", "Return status ok with table rows (cagr, volatility, sharpe, max_drawdown, ending_nav) carrying gross, net and drag, plus total management and performance fees, net_returns, short_history flag, as_of and methodology."],
+        }
     if upper == "GEO":
         return {
             "purpose": "Geopolitical events on a world map: GDELT headlines by country, GDELT places with coordinates and optional ACLED conflict events, with country hotspots.",

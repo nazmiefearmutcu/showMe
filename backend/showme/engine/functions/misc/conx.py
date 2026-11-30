@@ -160,6 +160,14 @@ class CONXFunction(BaseFunction):
         data.setdefault("action", action)
         data.setdefault("rows", [])
         data.setdefault("count", len(data["rows"]))
+        # One-shot actions (clone, feed fetch) carry the click's sequence number; it is echoed so
+        # the pane can match an answer to the click that asked for it and drop a stale one.
+        seq = params.get("seq")
+        if seq is not None:
+            try:
+                data["request_seq"] = int(seq)
+            except (TypeError, ValueError):
+                data["request_seq"] = None
         # Provider-backed actions are live only when they reached a provider; the
         # UI reads the per-call status, so the envelope does not claim more than that.
         metadata = {"action": action, "as_of": data.get("as_of"), "live": action in ("test", "run")}

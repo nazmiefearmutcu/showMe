@@ -299,7 +299,9 @@
         "connector_id",
         "mapping",
         "payload_text",
-        "rows_path"
+        "rows_path",
+        "seq",
+        "source"
       ],
       "conditional": [],
       "dynamic": true,
@@ -1478,6 +1480,20 @@
         "ui/src/functions/PEOP.tsx"
       ]
     },
+    "PERF": {
+      "keys": [
+        "high_water_mark",
+        "management_fee_pct",
+        "performance_fee_pct",
+        "returns",
+        "risk_free_rate_pct"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/PERF-fees.tsx"
+      ]
+    },
     "PIB": {
       "keys": [],
       "conditional": [],
@@ -1771,7 +1787,7 @@
         "refresh_prices"
       ],
       "conditional": [],
-      "dynamic": false,
+      "dynamic": true,
       "files": [
         "ui/src/functions/PortfolioAnalytics.tsx"
       ]
@@ -1788,12 +1804,15 @@
     },
     "SURF": {
       "keys": [
+        "csv_text",
+        "schema",
         "surface"
       ],
       "conditional": [],
       "dynamic": false,
       "files": [
-        "ui/src/functions/SURF.tsx"
+        "ui/src/functions/SURF.tsx",
+        "ui/src/functions/surface/CsvImportedSurface.tsx"
       ]
     },
     "SWPM": {
@@ -2197,7 +2216,7 @@
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/CRVF.tsx:112",
+      "where": "ui/src/functions/CRVF.tsx:115",
       "why": "params expression not resolvable (Identifier)"
     },
     {
@@ -2285,7 +2304,7 @@
       "why": "params expression not resolvable (Identifier)"
     },
     {
-      "where": "ui/src/functions/SURF.tsx:175",
+      "where": "ui/src/functions/SURF.tsx:173",
       "why": "params expression not resolvable (CallExpression)"
     },
     {
