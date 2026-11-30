@@ -42,7 +42,7 @@ import { PersistentSurfaceView } from "./surface/PersistentSurfaceView";
 import { CsvImportedSurface } from "./surface/CsvImportedSurface";
 import { SurfaceMetricsStrip } from "./surface/SurfaceMetricsStrip";
 import { SurfaceInspectorToggle } from "./surface/SurfaceInspectorToggle";
-import { inspectorGridFromSurfaceData } from "./surface/SurfaceInspector";
+import { inspectorGridFromSurfaceData, lineageFromEnvelope } from "./surface/SurfaceInspector";
 import { defaultSymbolForFunction } from "@/lib/symbols";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
@@ -285,27 +285,75 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
         }
       />
     ) : payload?.status === "provider_unavailable" ? (
-      <Empty
-        title={`Curve unavailable — ${summary?.country ?? "country"}`}
-        body={payload.reason ?? "The backend has no curve for this country."}
-        icon="!"
-        action={
-          <button onClick={refetch} className="btn">
-            Retry
-          </button>
-        }
-      />
+      <>
+        <Empty
+          title={`Curve unavailable — ${summary?.country ?? "country"}`}
+          body={payload.reason ?? "The backend has no curve for this country."}
+          icon="!"
+          action={
+            <button onClick={refetch} className="btn">
+              Retry
+            </button>
+          }
+        />
+        {/* The failed request stays inspectable: its provider chain, timing and reason. */}
+        <SurfaceInspectorToggle
+          inspector={{
+            payload,
+            grid: null,
+            exportName: "crvf-curves",
+            testId: "crvf-unavailable",
+            lineage: lineageFromEnvelope({
+              sources: data?.sources,
+              sourceLabel: curveSource,
+              asOf,
+              ok: false,
+              reason: payload.reason ?? null,
+              elapsedMs: data?.elapsed_ms ?? null,
+              grid: null,
+            }),
+            summary: [
+              { label: "Source", value: curveSource },
+              { label: "As of", value: asOf ?? "—" },
+            ],
+          }}
+        />
+      </>
     ) : payload?.status === "empty" ? (
-      <Empty
-        title="No curve points for this selection"
-        body={payload.reason ?? "The tenor filter matches no curve point."}
-        icon="∅"
-        action={
-          <button type="button" onClick={() => setTenorPick([])} className="btn">
-            Clear tenor filter
-          </button>
-        }
-      />
+      <>
+        <Empty
+          title="No curve points for this selection"
+          body={payload.reason ?? "The tenor filter matches no curve point."}
+          icon="∅"
+          action={
+            <button type="button" onClick={() => setTenorPick([])} className="btn">
+              Clear tenor filter
+            </button>
+          }
+        />
+        {/* An empty answer stays inspectable: the Log shows the provider chain and the fetch timing. */}
+        <SurfaceInspectorToggle
+          inspector={{
+            payload,
+            grid: null,
+            exportName: "crvf-curves",
+            testId: "crvf-empty",
+            lineage: lineageFromEnvelope({
+              sources: data?.sources,
+              sourceLabel: curveSource,
+              asOf,
+              ok: true,
+              reason: payload.reason ?? null,
+              elapsedMs: data?.elapsed_ms ?? null,
+              grid: null,
+            }),
+            summary: [
+              { label: "Source", value: curveSource },
+              { label: "As of", value: asOf ?? "—" },
+            ],
+          }}
+        />
+      </>
     ) : rows.length === 0 ? (
       <Empty
         title="No curve returned"
@@ -378,6 +426,20 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
                 grid: inspectorGridFromSurfaceData(overlay),
                 exportName: "crvf-curves",
                 testId: "crvf",
+                lineage: lineageFromEnvelope({
+                  sources: data?.sources,
+                  sourceLabel: chartSource,
+                  asOf,
+                  ok: !!payload && !isUnavailable,
+                  reason: crvfFallbackReason({
+                    unavailableReason: isUnavailable ? (payload?.reason ?? null) : null,
+                    modelFixture: isModelFixture,
+                    modelCause: payload?.reason ?? fixtureCause,
+                    compareFailures,
+                  }),
+                  elapsedMs: data?.elapsed_ms ?? null,
+                  grid: inspectorGridFromSurfaceData(overlay),
+                }),
                 summary: [
                   { label: "Source", value: chartSource },
                   { label: "As of", value: asOf ?? "—" },
@@ -563,6 +625,24 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
 }
 
 /* ── overlay ───────────────────────────────────────────────────────── */
+
+/**
+ * Why CRVF fell back, one line per cause for the inspector Log: an unavailable request keeps the
+ * backend's reason; a labelled computed model names its cause; each overlay curve that did not draw
+ * names its own reason. Null when every curve came from its provider.
+ */
+export function crvfFallbackReason(input: {
+  unavailableReason: string | null;
+  modelFixture: boolean;
+  modelCause: string;
+  compareFailures: CRVFCompareStatus[];
+}): string | null {
+  if (input.unavailableReason) return input.unavailableReason;
+  const parts: string[] = [];
+  if (input.modelFixture) parts.push(`computed model used: ${input.modelCause}`);
+  for (const f of input.compareFailures) parts.push(`${f.id}: ${f.reason ?? f.status}`);
+  return parts.length ? parts.join("; ") : null;
+}
 
 /** Curves as a shared grid: rows = curves (one line each), columns = tenors by maturity. */
 /** Caption for the overlay: what is drawn, how each curve is dated, and what was not drawn. */

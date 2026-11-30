@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   TRAIL_CATEGORY,
   bboxProblem,
+  capNotice,
   formatAge,
   formatCount,
   formatKn,
@@ -213,5 +214,23 @@ describe("vessel and trail heading", () => {
     ] as unknown as Parameters<typeof trailMarkers>[0];
     const markers = trailMarkers(fixes, 123456789);
     expect(markers.map((m) => m.heading)).toEqual([40, null]);
+  });
+});
+
+describe("capNotice", () => {
+  it("names the cap when the store held more vessels", () => {
+    expect(capNotice({ status: "ok", truncated: true, cap: 2000 })).toBe(
+      "The local store holds more than 2000 vessels. Counts and listings cover only the newest 2000.",
+    );
+  });
+
+  it("is null when the result is complete or the payload does not say", () => {
+    expect(capNotice({ status: "ok", truncated: false, cap: 2000 })).toBeNull();
+    expect(capNotice({ status: "ok" })).toBeNull();
+    expect(capNotice(undefined)).toBeNull();
+  });
+
+  it("falls back to a generic line when the cap is not reported", () => {
+    expect(capNotice({ status: "ok", truncated: true })).toContain("newest vessels");
   });
 });

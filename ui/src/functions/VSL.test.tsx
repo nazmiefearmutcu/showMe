@@ -601,3 +601,47 @@ describe("VSL drawn areas, exact circles, track and routes on the map", () => {
     expect(screen.getByTestId("vsl-map")).toHaveTextContent("markers:4");
   });
 });
+
+describe("VSL truncation notice on the routes and fleet views", () => {
+  it("the routes table says when the store held more vessels than the cap", () => {
+    setPayload({
+      status: "ok",
+      as_of: "2026-11-29T11:58:00Z",
+      vessels: [ROUTE_VESSEL(211000001, "ROTTERDAM", 51.95, 4.2)],
+      routes: [
+        {
+          destination: "ROTTERDAM",
+          vessels: 1,
+          moving: 1,
+          avg_speed_kn: 10,
+          progress: null,
+          destination_port: null,
+          first_mmsi: 211000001,
+        },
+      ],
+      truncated: true,
+      cap: 2000,
+      sources: [{ id: "local_store", status: "ok", count: 1 }],
+    });
+    render(<VSLPane code="VSL" />);
+    fireEvent.click(screen.getByRole("button", { name: "Routes" }));
+    expect(screen.getByTestId("vsl-cap-notice")).toHaveTextContent(
+      "The local store holds more than 2000 vessels. Counts and listings cover only the newest 2000.",
+    );
+  });
+
+  it("a complete routes result shows no truncation notice", () => {
+    setPayload({
+      status: "ok",
+      as_of: "2026-11-29T11:58:00Z",
+      vessels: [ROUTE_VESSEL(211000001, "ROTTERDAM", 51.95, 4.2)],
+      routes: [],
+      truncated: false,
+      cap: 2000,
+      sources: [{ id: "local_store", status: "ok", count: 1 }],
+    });
+    render(<VSLPane code="VSL" />);
+    fireEvent.click(screen.getByRole("button", { name: "Routes" }));
+    expect(screen.queryByTestId("vsl-cap-notice")).toBeNull();
+  });
+});

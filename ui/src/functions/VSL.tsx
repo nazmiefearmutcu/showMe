@@ -44,6 +44,7 @@ import {
   type VslTrackPoint,
   type VslView,
   type VslVessel,
+  capNotice,
   sourceHealthLine,
   trailMarkers,
   vesselKey,
@@ -204,6 +205,7 @@ export function VSLPane({ code }: FunctionPaneProps) {
   const ports: VslPort[] = payload?.ports ?? [];
   const points: VslTrackPoint[] = payload?.points ?? [];
   const notice = statusNotice(payload, view);
+  const capText = capNotice(payload);
   const selectedPortRow = ports.find((p) => portKey(p) === selectedPort) ?? null;
   const areaFields = splitBbox(draft.bbox);
   const routeScope =
@@ -766,6 +768,11 @@ export function VSLPane({ code }: FunctionPaneProps) {
           {notice && (
             <div className={`vsl-notice vsl-notice--${notice.tone}`} role="status">
               {notice.text}
+            </div>
+          )}
+          {(view === "fleet" || view === "routes") && capText && (
+            <div className="vsl-notice vsl-notice--warn" role="note" data-testid="vsl-cap-notice">
+              {capText}
             </div>
           )}
 

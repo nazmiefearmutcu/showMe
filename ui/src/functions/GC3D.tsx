@@ -46,7 +46,7 @@ import {
 import { SurfaceInspectorToggle } from "./surface/SurfaceInspectorToggle";
 import { SurfaceMetricsStrip } from "./surface/SurfaceMetricsStrip";
 import { CsvImportedSurface } from "./surface/CsvImportedSurface";
-import { inspectorGridFromSurfaceData } from "./surface/SurfaceInspector";
+import { inspectorGridFromSurfaceData, lineageFromEnvelope } from "./surface/SurfaceInspector";
 import type { FunctionPaneProps } from "./registry-types";
 import {
   buildSurfaceData,
@@ -257,27 +257,77 @@ export function GC3DPane({ code, symbol }: FunctionPaneProps) {
         }
       />
     ) : unavailable ? (
-      <Empty
-        title={`${datasetTitle.split(" (")[0] || "Surface"} unavailable`}
-        body={payload?.reason ?? "The backend returned no surface for this selection."}
-        icon="!"
-        action={
-          <button onClick={refetch} className="btn">
-            Retry
-          </button>
-        }
-      />
+      <>
+        <Empty
+          title={`${datasetTitle.split(" (")[0] || "Surface"} unavailable`}
+          body={payload?.reason ?? "The backend returned no surface for this selection."}
+          icon="!"
+          action={
+            <button onClick={refetch} className="btn">
+              Retry
+            </button>
+          }
+        />
+        {/* The failed request stays inspectable: its provider chain, timing and reason. */}
+        <SurfaceInspectorToggle
+          inspector={{
+            payload,
+            grid: null,
+            exportName: exportBase,
+            testId: "gc3d-unavailable",
+            lineage: lineageFromEnvelope({
+              sources: data?.sources,
+              sourceLabel: sourceLine || "FRED",
+              asOf,
+              ok: false,
+              reason: payload?.reason ?? null,
+              elapsedMs: data?.elapsed_ms ?? null,
+              grid: null,
+            }),
+            summary: [
+              { label: "Dataset", value: activeDataset },
+              { label: "Source", value: sourceLine || "FRED" },
+              { label: "As of", value: asOf ?? "—" },
+            ],
+          }}
+        />
+      </>
     ) : !grid ? (
-      <Empty
-        title="No surface returned"
-        body="FRED returned no date-by-tenor observations for this selection — retry or widen the look-back window."
-        icon="∅"
-        action={
-          <button onClick={refetch} className="btn">
-            Retry
-          </button>
-        }
-      />
+      <>
+        <Empty
+          title="No surface returned"
+          body="FRED returned no date-by-tenor observations for this selection — retry or widen the look-back window."
+          icon="∅"
+          action={
+            <button onClick={refetch} className="btn">
+              Retry
+            </button>
+          }
+        />
+        {/* An empty answer stays inspectable too: the Log shows whether the provider was asked and how long it took. */}
+        <SurfaceInspectorToggle
+          inspector={{
+            payload,
+            grid: null,
+            exportName: exportBase,
+            testId: "gc3d-empty",
+            lineage: lineageFromEnvelope({
+              sources: data?.sources,
+              sourceLabel: sourceLine || "FRED",
+              asOf,
+              ok: true,
+              reason: payload?.reason ?? null,
+              elapsedMs: data?.elapsed_ms ?? null,
+              grid: null,
+            }),
+            summary: [
+              { label: "Dataset", value: activeDataset },
+              { label: "Source", value: sourceLine || "FRED" },
+              { label: "As of", value: asOf ?? "—" },
+            ],
+          }}
+        />
+      </>
     ) : (
       <div className="u-grid-gap-14">
         <SurfaceMetricsStrip
@@ -341,6 +391,15 @@ export function GC3DPane({ code, symbol }: FunctionPaneProps) {
                 grid: inspectorGridFromSurfaceData(grid),
                 exportName: exportBase,
                 testId: "gc3d",
+                lineage: lineageFromEnvelope({
+                  sources: data?.sources,
+                  sourceLabel: sourceLine || "FRED",
+                  asOf,
+                  ok: !!payload && !unavailable,
+                  reason: unavailable ? (payload?.reason ?? null) : null,
+                  elapsedMs: data?.elapsed_ms ?? null,
+                  grid: inspectorGridFromSurfaceData(grid),
+                }),
                 summary: [
                   { label: "Dataset", value: activeDataset },
                   { label: "Source", value: sourceLine || "FRED" },

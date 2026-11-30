@@ -82,19 +82,28 @@ class VSLSFunction(BaseFunction):
 
         conn = store.connect(store.default_path())
         try:
-            rows = store.latest_positions(conn, now=now, limit=FLEET_LIMIT)
+            raw = store.latest_positions(conn, now=now, limit=FLEET_LIMIT + 1)
         finally:
             conn.close()
+        truncated = len(raw) > FLEET_LIMIT
+        rows = raw[:FLEET_LIMIT]
         summary = summarize(rows)
         status = "ok" if rows else "empty"
+        notes = [NOTE_STORE]
+        if truncated:
+            notes.append(
+                f"The store holds more than {FLEET_LIMIT} vessels; the counts above cover only the newest "
+                f"{FLEET_LIMIT}."
+            )
         return self._envelope(instrument, {
             "status": status,
             "reason": None,
             **summary,
+            "truncated": truncated,
             "env": key["env"],
             "window_hours": store.RECENT_HOURS,
             "sources": [{"id": "local_store", "status": status, "count": len(rows)}],
-            "notes": [NOTE_STORE],
+            "notes": notes,
             "next_actions": [] if rows else ["Open the Maritime pane while AIS coverage is active."],
         }, now=now)
 
