@@ -130,8 +130,9 @@ TIER_LABELS: dict[str, str] = {
 def scoring_tier(model: Any) -> str | None:
     """Name the scoring tier behind a headline's ``model`` id.
 
-    Returns ``None`` when no model id was reported (a gap, not a tier). A model id
-    whose prefix is not one of the local tiers is named as the provider's own model
+    Returns ``None`` when no model id was reported (a gap, not a tier), and also for
+    the ``empty`` marker ``score_text`` writes when there was no text to score. A model
+    id whose prefix is not one of the local tiers is named as the provider's own model
     so the reader can see it was not scored by this service.
     """
     if model is None:
@@ -140,4 +141,6 @@ def scoring_tier(model: Any) -> str | None:
     if not text:
         return None
     kind = text.split(":", 1)[0].strip().lower()
+    if kind == "empty":
+        return None
     return TIER_LABELS.get(kind, f"Provider model ({kind})")

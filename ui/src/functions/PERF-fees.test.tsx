@@ -127,6 +127,16 @@ describe("PERF fee view", () => {
     expect(screen.getByText(/No returns to test yet/)).toBeTruthy();
   });
 
+  it("says a single return is not enough instead of showing nothing", () => {
+    render(<PerfFeesPanel />);
+    fireEvent.change(screen.getByLabelText("Monthly returns in percent"), {
+      target: { value: "1.2" },
+    });
+    expect(screen.getByText(/No returns to test yet/)).toBeTruthy();
+    expect(screen.getByText(/at least two monthly returns/i)).toBeTruthy();
+    expect(calls[calls.length - 1].enabled).toBe(false);
+  });
+
   it("sends the typed series and fee inputs to the PERF handler once they settle", async () => {
     render(<PerfFeesPanel />);
     fireEvent.change(screen.getByLabelText("Monthly returns in percent"), {

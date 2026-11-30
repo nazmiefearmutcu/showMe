@@ -27,6 +27,9 @@ export interface ReturnsParse {
 }
 
 const SEPARATORS = /[\s,;]+/;
+// Plain decimal notation only (optional sign, optional exponent), the same forms the
+// backend's float() accepts. Number() would also accept hex ("0x10") and "Infinity".
+const DECIMAL = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i;
 
 /** Split the textarea into monthly percentages. Empty text yields no values and no errors. */
 export function parseReturnsInput(text: string): ReturnsParse {
@@ -36,7 +39,7 @@ export function parseReturnsInput(text: string): ReturnsParse {
     if (raw === "") continue;
     const token = raw.replace(/%$/, "");
     const n = Number(token);
-    if (token === "" || !Number.isFinite(n)) {
+    if (token === "" || !DECIMAL.test(token) || !Number.isFinite(n)) {
       invalid.push(raw);
       continue;
     }

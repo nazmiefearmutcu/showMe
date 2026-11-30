@@ -13,7 +13,6 @@ import statistics
 from datetime import date
 from typing import Any
 
-
 from showme.analytical.mna import InputError, annuity_payment, num, optional_num, xirr
 from showme.analytical.return_stats import gross_vs_net
 

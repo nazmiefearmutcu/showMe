@@ -306,6 +306,8 @@ def test_headline_rows_without_a_model_have_no_tier_not_a_guess() -> None:
     assert scoring_tier("vader:0.4") == "Tier 2 · VADER"
     assert scoring_tier("keyword") == "Tier 3 · keyword heuristic"
     assert scoring_tier("acme-llm:v2") == "Provider model (acme-llm)"
+    # the "empty" marker score_text writes for blank text is no scorer, so no tier
+    assert scoring_tier("empty") is None
     from showme.engine.functions.equity.sentiment_composite import headline_row
 
     row = headline_row({"title": "x", "sentiment": "positive", "sentiment_score": 0.3})

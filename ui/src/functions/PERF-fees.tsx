@@ -95,7 +95,8 @@ export function PerfFeesPanel() {
   const isNumberText = (v: string) => v.trim() !== "" && Number.isFinite(Number(v));
   const liveNumericOk = [mgmt, perf, rf].every(isNumberText);
   const numericOk = [settledMgmt, settledPerf, settledRf].every(isNumberText);
-  const hasSeries = parse.values.length > 0 && parse.invalid.length === 0;
+  // One return is not a series: say what is missing instead of showing nothing.
+  const hasSeries = parse.values.length >= 2 && parse.invalid.length === 0;
   const settledParse = useMemo(() => parseReturnsInput(settledText), [settledText]);
   const settledHasSeries =
     settledParse.invalid.length === 0 && settledParse.values.length >= 2;

@@ -22,6 +22,12 @@ describe("parseReturnsInput", () => {
   it("returns no values and no errors for empty text", () => {
     expect(parseReturnsInput("   ")).toEqual({ values: [], invalid: [] });
   });
+
+  it("accepts only the decimal forms the backend accepts (no hex, no Infinity)", () => {
+    const out = parseReturnsInput("1e1, 0x10, Infinity, -.5");
+    expect(out.values).toEqual([10, -0.5]);
+    expect(out.invalid).toEqual(["0x10", "Infinity"]);
+  });
 });
 
 describe("returnsCountHint", () => {
