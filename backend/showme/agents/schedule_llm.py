@@ -19,6 +19,7 @@ The model call is injectable (``narrator``) so tests never touch the network.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from collections.abc import Awaitable, Callable, Sequence
@@ -186,6 +187,24 @@ def _record_cost(ledger: Any, provider: Any, in_tokens: int, out_tokens: int) ->
     return usd
 
 
+def _ledger_sent_narration(ledger: Any, provider: Any, user: str) -> None:
+    """A narration call that was sent and then failed: ledger its reserved estimate (zero for a local endpoint).
+
+    Best effort: a bookkeeping failure is logged and never replaces the provider's own error.
+    """
+    from showme.assistant.grounding import NARRATION_SYSTEM_PROMPT
+    from showme.llm import estimate_call_usd, ledger_estimated_spend
+
+    try:
+        est = estimate_call_usd(
+            provider.name, provider.model, len(NARRATION_SYSTEM_PROMPT) + len(user),
+            getattr(provider, "max_output_tokens", 0) or 700,
+            base_url=getattr(provider, "base_url", ""))
+        ledger_estimated_spend(ledger, provider.name, provider.model, est, PURPOSE)
+    except Exception:  # noqa: BLE001 - bookkeeping must not replace the provider's failure
+        LOG.warning("schedule narration: could not ledger a failed call's estimate", exc_info=True)
+
+
 async def narrate(
     query: str,
     evidence: Sequence[Any],
@@ -214,7 +233,11 @@ async def narrate(
     call = narrator or default_narrator
     try:
         text, in_tokens, out_tokens = await call(NARRATION_SYSTEM_PROMPT, user, provider)
-    except Exception as exc:  # noqa: BLE001 - a provider fault is a visible error run
+    except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 - a provider fault is a visible error run
+        # The request was sent and may have been billed before it failed: ledger its estimate.
+        _ledger_sent_narration(ledger, provider, user)
+        if isinstance(exc, asyncio.CancelledError):
+            raise
         LOG.warning("schedule narration failed: %s", exc)
         return Narration(status="error", method="llm", provider=provider.name, model=provider.model,
                          reason=f"LLM call failed: {(str(exc) or type(exc).__name__)[:200]}")

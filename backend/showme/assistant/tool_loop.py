@@ -245,6 +245,12 @@ async def run_tool_loop(
                     pass
             return ToolLoopResult(None, calls, step_no - 1, "time_budget", in_tok, out_tok)
         except Exception as exc:  # noqa: BLE001 - model faults end the loop, never the request
+            # The turn was sent and may have been billed before it failed: keep its reservation as the cost.
+            if on_unbilled is not None and estimate > 0:
+                try:
+                    on_unbilled(estimate)
+                except Exception:  # noqa: BLE001 - bookkeeping must not change the loop's answer
+                    pass
             return ToolLoopResult(None, calls, step_no - 1, "step_error", in_tok, out_tok,
                                   error=str(exc) or type(exc).__name__)
         turn_in = int(turn.get("input_tokens") or 0)

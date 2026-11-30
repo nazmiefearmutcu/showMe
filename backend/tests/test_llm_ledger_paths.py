@@ -249,3 +249,59 @@ def test_ask_cost_writer_prices_a_local_endpoint_at_zero(tmp_path):
     ledger = CostLedger(path=tmp_path / "ask.json")
     assert _record_cost(ledger, "openai_compatible", "llama3", 1_000_000, 1_000_000, "ask_narration", LOCAL) == 0.0
     assert _record_cost(ledger, "openai_compatible", "llama3", 1_000_000, 0, "ask_narration", REMOTE) > 0
+
+
+# ---------------------------------------------------------------- review fixes: failed calls keep their estimate
+
+@pytest.mark.asyncio
+async def test_a_schedule_narration_that_raises_after_sending_keeps_its_estimate(tmp_path, monkeypatch):
+    import showme.assistant.grounding as grounding
+    from showme.agents.schedule_llm import narrate
+
+    monkeypatch.setattr(grounding, "grounding_payload", lambda items: "{}")
+    ledger = CostLedger(path=tmp_path / "sched-fail.json")
+    provider = SimpleNamespace(name="anthropic", model="claude-haiku-4-5", base_url="", max_output_tokens=700)
+
+    async def narrator(system, user, prov):
+        raise RuntimeError("HTTP 500 after the request was sent")
+
+    result = await narrate("q", [SimpleNamespace(n=1)], provider=provider, ledger=ledger, narrator=narrator)
+    assert result.status == "error"
+    assert ledger.today_spend() > 0
+    assert ledger.entries[-1].purpose == "schedule_narration"
+    assert ledger.entries[-1].input_tokens == 0
+
+
+@pytest.mark.asyncio
+async def test_a_failed_schedule_narration_on_a_local_endpoint_costs_nothing(tmp_path, monkeypatch):
+    import showme.assistant.grounding as grounding
+    from showme.agents.schedule_llm import narrate
+
+    monkeypatch.setattr(grounding, "grounding_payload", lambda items: "{}")
+    ledger = CostLedger(path=tmp_path / "sched-local.json")
+    provider = SimpleNamespace(name="openai_compatible", model="llama3", base_url=LOCAL, max_output_tokens=700)
+
+    async def narrator(system, user, prov):
+        raise RuntimeError("connection refused")
+
+    result = await narrate("q", [SimpleNamespace(n=1)], provider=provider, ledger=ledger, narrator=narrator)
+    assert result.status == "error"
+    assert ledger.today_spend() == 0.0
+
+
+@pytest.mark.asyncio
+async def test_a_tool_turn_that_raises_after_sending_keeps_its_reservation():
+    seen: list[float] = []
+
+    async def step(messages, tools):
+        raise RuntimeError("HTTP 500 after the request was sent")
+
+    async def dispatch(code, params):
+        return {}
+
+    result = await run_tool_loop(
+        "x", step=step, dispatch=dispatch, tools=[], name_to_code={}, time_budget_s=5.0,
+        estimate_step=lambda messages, tools: 0.07, on_unbilled=seen.append,
+    )
+    assert result.stop_reason == "step_error"
+    assert seen == [pytest.approx(0.07)]
