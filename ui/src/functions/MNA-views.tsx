@@ -797,9 +797,11 @@ export function PremiumResult({ result }: { result: Record<string, unknown> }) {
 export function FootballResult({
   result,
   asOf,
+  source = SOURCE_USER,
 }: {
   result: Record<string, unknown>;
   asOf: string | null;
+  source?: string;
 }) {
   const rows = arr(result.rows);
   const summary = obj(result.summary);
@@ -856,7 +858,7 @@ export function FootballResult({
           }
           showValues="never"
           height={240}
-          source={SOURCE_USER}
+          source={source}
           asOf={asOf}
           exportName="mna-football-field"
         />
@@ -947,6 +949,100 @@ export function SimulationResult({
           exportName="mna-simulation-percentiles"
         />
       )}
+    </div>
+  );
+}
+
+/* ----------------------------------------------------- Regression */
+
+interface RegressionCoef {
+  term: string;
+  estimate: number | null;
+  std_error: number | null;
+  t_stat: number | null;
+}
+
+export function RegressionResult({
+  result,
+  asOf,
+}: {
+  result: Record<string, unknown>;
+  asOf: string | null;
+}) {
+  const status = String(result.status ?? "");
+  const target = String(result.target ?? "premium");
+  const used = num(result.rows_used);
+  const excluded = num(result.rows_excluded);
+  const required = num(result.required_rows);
+  const counts = `${used ?? 0} usable deal rows${
+    excluded ? `, ${excluded} excluded (a term missing)` : ""
+  }${required != null ? `; ${required} needed` : ""}.`;
+  if (status !== "ok") {
+    return (
+      <div style={{ display: "grid", gap: 10, minWidth: 0 }}>
+        <Notice>
+          {`Not enough data for a fit. ${text(result.reason ?? NOT_COMPUTED)}`}
+        </Notice>
+        <p style={{ margin: 0, fontSize: 11, color: "var(--text-mute)" }}>
+          {counts} Source: your deal rows. As of {asOf ?? "—"}.
+        </p>
+      </div>
+    );
+  }
+  const coefs = arr(result.coefficients) as unknown as RegressionCoef[];
+  const columns: DataGridColumn<RegressionCoef>[] = [
+    { key: "term", header: "Term", render: (c) => c.term },
+    {
+      key: "estimate",
+      header: "Coefficient",
+      align: "right",
+      numeric: true,
+      render: (c) => (c.estimate == null ? NOT_COMPUTED : c.estimate.toFixed(4)),
+    },
+    {
+      key: "std_error",
+      header: "Std error",
+      align: "right",
+      numeric: true,
+      render: (c) => (c.std_error == null ? NOT_COMPUTED : c.std_error.toFixed(4)),
+    },
+    {
+      key: "t_stat",
+      header: "t statistic",
+      align: "right",
+      numeric: true,
+      render: (c) => (c.t_stat == null ? NOT_COMPUTED : c.t_stat.toFixed(2)),
+    },
+  ];
+  const r2 = num(result.r_squared);
+  const regressors = Array.isArray(result.regressors)
+    ? (result.regressors as unknown[]).map(String).join(", ")
+    : "—";
+  return (
+    <div style={{ display: "grid", gap: 12, minWidth: 0 }}>
+      <StatRow>
+        <Stat
+          label="R squared"
+          value={r2 == null ? NOT_COMPUTED : r2.toFixed(3)}
+          caption={`fit of ${target === "premium" ? "premium" : "multiple"}`}
+        />
+        <Stat label="Deal rows used" value={String(used ?? 0)} caption={`${excluded ?? 0} excluded`} />
+        <Stat
+          label="Residual df"
+          value={num(result.residual_df) == null ? NOT_COMPUTED : String(result.residual_df)}
+        />
+      </StatRow>
+      <p style={{ margin: 0, fontSize: 11, color: "var(--text-mute)" }}>
+        {String(result.method ?? "OLS with intercept")}. Regressors: {regressors}.
+        Source: your deal rows. As of {asOf ?? "—"}.
+      </p>
+      <DataGrid<RegressionCoef>
+        columns={columns}
+        rows={coefs}
+        rowKey={(c, i) => `${c.term}-${i}`}
+        density="compact"
+        ariaLabel="Regression coefficients"
+      />
     </div>
   );
 }

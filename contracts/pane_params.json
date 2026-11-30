@@ -412,13 +412,17 @@
     "DCFS": {
       "keys": [
         "fcfe",
+        "mc_growth_sd",
+        "mc_samples",
+        "mc_seed",
         "wacc",
         "years"
       ],
       "conditional": [],
       "dynamic": false,
       "files": [
-        "ui/src/functions/DCFS.tsx"
+        "ui/src/functions/DCFS.tsx",
+        "ui/src/functions/MNA-football.tsx"
       ]
     },
     "DDIS": {
@@ -1665,6 +1669,7 @@
       "conditional": [],
       "dynamic": false,
       "files": [
+        "ui/src/functions/MNA-football.tsx",
         "ui/src/functions/RV.tsx"
       ]
     },
@@ -1699,6 +1704,17 @@
       "dynamic": false,
       "files": [
         "ui/src/functions/SECF.tsx"
+      ]
+    },
+    "SECTOR": {
+      "keys": [
+        "assets",
+        "kpi"
+      ],
+      "conditional": [],
+      "dynamic": true,
+      "files": [
+        "ui/src/functions/SectorKpis.tsx"
       ]
     },
     "SOSC": {
@@ -2201,7 +2217,7 @@
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/MNA.tsx:476",
+      "where": "ui/src/functions/MNA.tsx:522",
       "why": "params expression not resolvable (Identifier)"
     },
     {

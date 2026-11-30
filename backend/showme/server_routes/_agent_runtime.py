@@ -1137,6 +1137,13 @@ def _function_usage(
             "inputs": ["universe", "expression", "forward_bars", "quantiles", "cost_bps", "oos_fraction", "days"],
             "steps": ["Enter a universe of symbols (universe) and a factor expression (expression).", "Set the forward-return horizon (forward_bars), the number of quantile buckets (quantiles), the flat cost per unit turnover (cost_bps) and the holdout fraction (oos_fraction).", "Run the function; the cover shows data source, date range, costs and sample size.", "Read each section's metrics with their method and n; check the skipped list for sections that lacked data.", "Export the bundle as HTML or CSV from the pane."],
         }
+    if upper == "SECTOR":
+        return {
+            "purpose": "Compute one sector-specific valuation KPI for an equity, with the inputs shown and not_applicable outside the KPI's sector.",
+            "scope": "equity",
+            "inputs": ["kpi (p_tbv, efficiency_ratio, insurer_pb, rule_of_40, ltv_cac, biotech_pipeline)", "sector (optional override)", "industry (optional)", "price", "shares_outstanding", "book_equity", "intangibles", "non_interest_expense", "revenue", "revenue_growth", "margin", "arr", "customers", "annual_churn", "gross_margin", "sm_spend", "new_customers", "assets"],
+            "steps": ["Pick the KPI in kpi and, if the provider does not classify the issuer, set sector.", "Provide the KPI's inputs; blank provider-backed inputs are sourced from the provider snapshot.", "Read the KPI value with its inputs and source; a KPI outside its sector returns not_applicable."],
+        }
     if upper == "GEO":
         return {
             "purpose": "Geopolitical events on a world map: GDELT headlines by country, GDELT places with coordinates and optional ACLED conflict events, with country hotspots.",

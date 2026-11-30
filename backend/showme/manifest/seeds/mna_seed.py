@@ -48,7 +48,7 @@ def mna() -> FunctionManifest:
                 required=True,
                 description="Which deal analysis to run.",
                 options=["lbo", "accretion", "exchange_ratio", "synergies", "premium",
-                         "football_field", "monte_carlo", "deal_scan"],
+                         "football_field", "monte_carlo", "regression", "deal_scan"],
             ),
             InputSpec(
                 name="payload",
@@ -133,7 +133,8 @@ def mna() -> FunctionManifest:
             "MNA runs the selected deal analysis on the terms the user enters in payload. LBO uses "
             "opening-balance interest, mandatory amortisation and a cash sweep with revolver draws. "
             "Accretion divides pro forma EPS by standalone EPS and reports breakeven synergies. "
-            "Monte Carlo is a seeded simulation over user-set distributions and is labelled as such. "
+            "Monte Carlo values each draw on the DCF engine's per-share path and is a seeded simulation over user-set distributions, labelled as such. "
+            "regression fits OLS of premium or multiple on comparable deal rows and reports insufficient_data below eight complete rows. "
             "deal_scan returns EDGAR full-text hits with the Item 1.01 and 2.01 markers found in each "
             "snippet; terms that the snippet does not state are null, never estimated."
         ),

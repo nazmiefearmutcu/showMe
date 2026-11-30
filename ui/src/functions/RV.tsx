@@ -28,6 +28,7 @@ import {
   StatusSection,
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
+import { SectorKpiDisclosure } from "./SectorKpis";
 import { navigate } from "@/lib/router";
 import { useWorkspace } from "@/lib/workspace";
 import { defaultSymbolForFunction } from "@/lib/symbols";
@@ -442,7 +443,10 @@ export function RVPane({ code, symbol }: FunctionPaneProps) {
             </FunctionControlGroup>
           }
         />
-        <PaneBody>{body}</PaneBody>
+        <PaneBody>
+          {body}
+          {effectiveSymbol ? <SectorKpiDisclosure symbol={effectiveSymbol} /> : null}
+        </PaneBody>
         <PaneFooter>
           <StatusSection
             label="sources"

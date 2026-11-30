@@ -13,6 +13,11 @@ from typing import Any
 
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import AssetClass, Instrument
+from showme.analytical.fcfe_paths import (
+    REVERSE_GROWTH_BOUNDS,
+    growth_path,
+    value_per_share_paths,
+)
 from showme.engine.functions.equity._common import FIELD_DICTIONARIES
 
 
@@ -482,7 +487,7 @@ class DCFFunction(BaseFunction):
 
 # Growth bounds for the reverse solver. Outside them the market price cannot be
 # explained by the model, so the solver reports that instead of a clamped number.
-REVERSE_BOUNDS: tuple[float, float] = (-0.20, 0.60)
+REVERSE_BOUNDS: tuple[float, float] = REVERSE_GROWTH_BOUNDS
 _BISECT_STEPS = 100
 _BISECT_TOL = 1e-8
 
@@ -550,13 +555,42 @@ def _value_per_share(
     shares: float,
     fade: bool,
 ) -> tuple[float, float]:
-    """(value per share, terminal value share) for one stage-1 growth rate."""
-    cashflows, cf = _project_fcfe(fcfe, years, g_high, g_terminal, wacc, fade)
-    pv_explicit = sum(c["pv"] for c in cashflows)
-    pv_terminal = (cf * (1 + g_terminal)) / (wacc - g_terminal) / (1 + wacc) ** years
-    total = pv_explicit + pv_terminal
-    share = pv_terminal / total if total != 0 else float("nan")
-    return total / shares, share
+    """(value per share, terminal value share) for one stage-1 growth rate.
+
+    Delegates to the shared FCFE path (``fcfe_paths``), which the M&A Monte Carlo
+    and the DCFS band also call, so every per-share value comes from one arithmetic.
+    """
+    res = value_per_share_paths(
+        fcfe,
+        growth_path(g_high, years, g_terminal, fade),
+        g_terminal=g_terminal,
+        discount_rate=wacc,
+        shares=shares,
+    )
+    return float(res["per_share"]), float(res["terminal_value_share"])
+
+
+def dcf_reverse_bounds(
+    *,
+    fcfe: float,
+    years: int,
+    g_terminal: float,
+    wacc: float,
+    shares: float,
+    fade: bool = False,
+) -> dict[str, float]:
+    """Per-share DCF value at the reverse-solver growth bounds (-20% and 60%).
+
+    Used by the football-field summary: the bound is a value the forward DCF path
+    produces, never a separate formula. Each bound is returned with its growth rate.
+    """
+    low_g, high_g = REVERSE_BOUNDS
+    low_v, _ = _value_per_share(low_g, fcfe=fcfe, years=years, g_terminal=g_terminal,
+                                wacc=wacc, shares=shares, fade=fade)
+    high_v, _ = _value_per_share(high_g, fcfe=fcfe, years=years, g_terminal=g_terminal,
+                                 wacc=wacc, shares=shares, fade=fade)
+    return {"low_growth": low_g, "low_value": low_v,
+            "high_growth": high_g, "high_value": high_v}
 
 
 def _reverse_dcf(

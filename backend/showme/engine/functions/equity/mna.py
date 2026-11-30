@@ -25,10 +25,11 @@ from showme.analytical import deal_store as store_mod
 from showme.analytical import mna as m
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import AssetClass, Instrument
+from showme.engine.functions.equity.dcf import dcf_reverse_bounds
 from showme.engine.functions.equity.fts import _normalise_hits
 
 ANALYSES = ("lbo", "accretion", "exchange_ratio", "synergies", "premium",
-            "football_field", "monte_carlo", "deal_scan")
+            "football_field", "monte_carlo", "regression", "deal_scan")
 
 DEFAULT_SCAN_FORMS = ["8-K", "S-4", "DEFM14A"]
 DEFAULT_SCAN_QUERY = '"merger agreement"'
@@ -138,6 +139,53 @@ def _truthy(value: Any, default: bool) -> bool:
     return str(value).strip().lower() in ("1", "true", "yes", "on")
 
 
+def _reverse_bounds_block(raw: Any) -> dict[str, Any] | None:
+    """Football-field reverse-DCF bound, valued through the DCF path.
+
+    ``raw`` is ``{fcfe, years, terminal_growth, discount_rate, shares_outstanding, fade?}``
+    (the DCFS assumptions). A missing or unusable block becomes a gap with its reason.
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        return {"reason": "'reverse_dcf' must be an object with fcfe, years, terminal_growth, discount_rate and shares_outstanding."}
+    try:
+        fcfe = m.num(raw, "fcfe")
+        years = int(m.num(raw, "years", lo=1, hi=15))
+        g_term = m.num(raw, "terminal_growth", lo=-0.5, hi=1.0)
+        wacc = m.num(raw, "discount_rate", lo=0.0, hi=1.0)
+        shares = m.num(raw, "shares_outstanding", lo=0.0, allow_zero=False)
+    except m.InputError as exc:
+        return {"reason": f"reverse DCF input: {exc}"}
+    if fcfe <= 0:
+        return {"reason": "the starting FCFE is not positive, so the reverse DCF bound is not defined."}
+    if wacc <= g_term:
+        return {"reason": "the discount rate must exceed terminal growth for the reverse DCF bound."}
+    bounds = dcf_reverse_bounds(fcfe=fcfe, years=years, g_terminal=g_term, wacc=wacc,
+                                shares=shares, fade=bool(raw.get("fade")))
+    return {"low_value": bounds["low_value"], "high_value": bounds["high_value"]}
+
+
+def _lbo_range_block(raw: Any) -> dict[str, Any] | None:
+    """Football-field LBO band: per-share price for the target sponsor IRRs on the LBO inputs."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        return {"status": "insufficient_input", "reason": "'lbo' must be an object with payload, shares_outstanding, existing_net_debt and the target IRRs."}
+    try:
+        payload = raw.get("payload")
+        if not isinstance(payload, dict):
+            raise m.InputError("'lbo.payload' must be the LBO deal terms object.")
+        shares = m.num(raw, "shares_outstanding", lo=0.0, allow_zero=False)
+        net_debt = m.num(raw, "existing_net_debt")
+        irr_low = m.num(raw, "target_irr_low", lo=0.0, hi=5.0, allow_zero=False)
+        irr_high = m.num(raw, "target_irr_high", lo=0.0, hi=5.0, allow_zero=False)
+        return m.lbo_price_range(payload, shares=shares, net_debt=net_debt,
+                                 irr_low=irr_low, irr_high=irr_high)
+    except m.InputError as exc:
+        return {"status": "insufficient_input", "reason": f"LBO range: {exc}"}
+
+
 @FunctionRegistry.register
 class MNAFunction(BaseFunction):
     code = "MNA"
@@ -215,7 +263,13 @@ class MNAFunction(BaseFunction):
                 out["process"] = m.process_scorecard(p)
             return out
         if analysis == "football_field":
-            return m.football_field(p)
+            return m.football_field(
+                p,
+                reverse_bounds=_reverse_bounds_block(p.get("reverse_dcf")),
+                lbo_range=_lbo_range_block(p.get("lbo")),
+            )
+        if analysis == "regression":
+            return m.deal_regression(p)
         # monte_carlo
         return m.monte_carlo_valuation(p)
 

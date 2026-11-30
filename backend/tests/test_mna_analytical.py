@@ -715,3 +715,149 @@ def test_slow_filer_lookup_is_bounded_by_the_scan_budget(monkeypatch):
     data = _run_scan(deps).data
     assert data["industry_medians"][0]["industry"] == "unclassified"
     assert data["industry_medians"][0]["deal_count"] == 1
+
+
+# ---- football field: DCF reverse bound, LBO band (w4-resear02) ------------------
+
+from showme.analytical.fcfe_paths import growth_path, reverse_bounds, value_per_share_paths  # noqa: E402
+from showme.engine.functions.equity import dcf as dcf_engine  # noqa: E402
+
+
+def test_reverse_bound_is_the_dcf_forward_path_at_the_growth_limits():
+    kw = dict(fcfe=1.0e9, years=5, g_terminal=0.025, wacc=0.09, shares=1.0e9)
+    b = dcf_engine.dcf_reverse_bounds(**kw)
+    assert b["low_growth"] == -0.20 and b["high_growth"] == 0.60
+    low_direct, _ = dcf_engine._value_per_share(-0.20, fade=False, **kw)
+    high_direct, _ = dcf_engine._value_per_share(0.60, fade=False, **kw)
+    assert b["low_value"] == pytest.approx(low_direct)
+    assert b["high_value"] == pytest.approx(high_direct)
+    assert b["low_value"] < b["high_value"]
+    # The fcfe_paths helper and the DCF engine share one arithmetic.
+    shared = reverse_bounds(fcfe=1.0e9, years=5, g_terminal=0.025, discount_rate=0.09, shares=1.0e9)
+    assert shared["high_value"] == pytest.approx(b["high_value"])
+
+
+def test_football_field_adds_reverse_dcf_row_from_the_bound():
+    bounds = dcf_engine.dcf_reverse_bounds(fcfe=1.0e9, years=5, g_terminal=0.025, wacc=0.09, shares=1.0e9)
+    r = mna.football_field({"methods": [{"name": "DCFS", "low": 30.0, "high": 40.0}]},
+                           reverse_bounds={"low_value": bounds["low_value"], "high_value": bounds["high_value"]})
+    rev = [row for row in r["rows"] if row["method"].startswith("Reverse DCF")][0]
+    assert rev["status"] == "ok" and rev["source"] == "dcf_path"
+    assert rev["low"] == pytest.approx(bounds["low_value"])
+    assert rev["high"] == pytest.approx(bounds["high_value"])
+    assert r["methods_total"] == 2 and r["methods_used"] == 2
+
+
+def test_football_field_reverse_bound_gap_carries_its_reason():
+    r = mna.football_field({"methods": [{"name": "DCFS", "low": 30.0, "high": 40.0}]},
+                           reverse_bounds={"reason": "the starting FCFE is not positive."})
+    rev = [row for row in r["rows"] if row["method"].startswith("Reverse DCF")][0]
+    assert rev["status"] == "insufficient_input"
+    assert "not positive" in rev["reason"]
+
+
+def test_football_field_with_only_computed_rows_needs_no_user_methods():
+    r = mna.football_field({}, reverse_bounds={"low_value": 20.0, "high_value": 60.0})
+    assert r["methods_total"] == 1 and r["summary"]["low"] == 20.0
+
+
+def test_lbo_price_range_solves_entry_multiple_for_the_target_irrs():
+    p = _lbo_params(hold_years=5)
+    r = mna.lbo_price_range(p, shares=10.0, net_debt=50.0, irr_low=0.20, irr_high=0.25)
+    assert r["status"] == "ok"
+    # Each solved entry multiple reproduces its target IRR on the LBO model.
+    assert mna.lbo(p, entry_multiple=r["entry_multiple_low"])["returns"]["irr"] == pytest.approx(0.25, abs=1e-4)
+    assert mna.lbo(p, entry_multiple=r["entry_multiple_high"])["returns"]["irr"] == pytest.approx(0.20, abs=1e-4)
+    # Per share: (EV at the entry multiple - net debt) / shares.
+    ebitda = p["entry_ebitda"]
+    assert r["low"] == pytest.approx((r["entry_multiple_low"] * ebitda - 50.0) / 10.0)
+    assert r["low"] < r["high"]
+
+
+def test_lbo_price_range_reports_unreachable_band_as_gap():
+    p = _lbo_params(ebitda_growth=0.0, exit_multiple=0.5)
+    r = mna.lbo_price_range(p, shares=10.0, net_debt=0.0, irr_low=0.20, irr_high=0.25)
+    assert r["status"] == "insufficient_input"
+    assert "not reached" in r["reason"]
+
+
+def test_lbo_range_row_in_football_field_is_gap_when_not_ok():
+    r = mna.football_field({}, lbo_range={"status": "insufficient_input", "reason": "no shares"})
+    assert r["rows"][0]["status"] == "insufficient_input" and r["rows"][0]["reason"] == "no shares"
+
+
+# ---- Monte Carlo on the DCF path ----------------------------------------------
+
+def test_monte_carlo_without_dispersion_equals_the_dcf_per_share_value():
+    p = _mc(3) | {"growth_sd": 0.0, "margin_sd": 0.0, "net_debt": 0.0}
+    r = mna.monte_carlo_valuation(p)
+    fcfe0 = p["base_revenue"] * p["margin_mean"] * (1 - p["tax_rate"]) * (1 - p["reinvestment_rate"])
+    expected, _ = dcf_engine._value_per_share(
+        p["growth_mean"], fcfe=fcfe0, years=p["years"], g_terminal=p["terminal_growth"],
+        wacc=p["discount_rate"], shares=p["shares_outstanding"], fade=False)
+    for v in r["per_share_percentiles"].values():
+        assert v == pytest.approx(expected, rel=1e-9)
+    assert "value_per_share_paths" in r["valuation_path"]
+
+
+def test_monte_carlo_percentile_band_is_reproducible_by_seed_and_sample_size():
+    a = mna.monte_carlo_valuation(_mc(21))
+    b = mna.monte_carlo_valuation(_mc(21))
+    assert a == b
+    assert a["seed"] == 21 and a["samples"] == 5000
+
+
+# ---- premium / multiple regression --------------------------------------------
+
+def _deal_rows(n: int):
+    rows = []
+    for i in range(n):
+        mult = 8.0 + (i % 7) * 1.5
+        year = 2015 + (i % 9)
+        premium = 0.10 + 0.02 * mult + 0.005 * (year - 2015)
+        rows.append({"premium": premium, "multiple": mult, "year": year})
+    return rows
+
+
+def test_regression_recovers_exact_coefficients_on_fixture_rows():
+    r = mna.deal_regression({"rows": _deal_rows(20), "target": "premium"})
+    assert r["status"] == "ok"
+    est = {c["term"]: c["estimate"] for c in r["coefficients"]}
+    assert est["multiple"] == pytest.approx(0.02, abs=1e-9)
+    assert est["year"] == pytest.approx(0.005, abs=1e-9)
+    assert r["r_squared"] == pytest.approx(1.0)
+
+
+def test_regression_is_insufficient_below_the_row_threshold():
+    r = mna.deal_regression({"rows": _deal_rows(mna.REGRESSION_MIN_ROWS - 1)})
+    assert r["status"] == "insufficient_data"
+    assert r["coefficients"] is None and r["rows_used"] == mna.REGRESSION_MIN_ROWS - 1
+
+
+def test_regression_excludes_incomplete_rows_and_counts_them():
+    rows = _deal_rows(10) + [{"premium": None, "multiple": 9.0, "year": 2019}, {"multiple": 9.0}]
+    r = mna.deal_regression({"rows": rows, "target": "premium"})
+    assert r["rows_used"] == 10 and r["rows_excluded"] == 2
+
+
+def test_regression_flags_collinear_regressors():
+    rows = [{"premium": 0.2 + 0.01 * i, "multiple": 10.0 + i, "year": 2020} for i in range(10)]
+    r = mna.deal_regression({"rows": rows})
+    assert r["status"] == "collinear"
+
+
+def test_regression_target_multiple_uses_premium_and_year():
+    r = mna.deal_regression({"rows": _deal_rows(12), "target": "multiple"})
+    assert r["regressors"] == ["premium", "year"]
+
+
+def test_regression_rejects_unknown_target():
+    with pytest.raises(InputError, match="target"):
+        mna.deal_regression({"rows": [], "target": "ebitda"})
+
+
+def test_fcfe_paths_growth_fade_reaches_terminal_rate_in_last_year():
+    path = growth_path(0.10, 5, 0.02, True)
+    assert path[-1] == pytest.approx(0.02)
+    res = value_per_share_paths(100.0, path, g_terminal=0.02, discount_rate=0.08, shares=10.0)
+    assert float(res["per_share"]) > 0
