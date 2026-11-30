@@ -543,6 +543,8 @@ export function OSAPane({ code }: FunctionPaneProps) {
         qty: l.qty,
         // No connected source publishes freeze quantities, so no leg is checked against one.
         freezeQuantity: null,
+        // The premium was priced with EXP Y; the planner refuses a leg whose date disagrees.
+        expiryYears: l.expiry,
       })),
       legs.map((_, i) => num(legRows[i]?.premium)),
       `paper:${portfolio}`,

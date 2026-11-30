@@ -29,6 +29,11 @@ export interface BasketLegInput {
    * connected source publishes it, in which case the leg is not checked.
    */
   freezeQuantity?: number | null;
+  /**
+   * Time to expiry in years that the leg's premium was priced with (OSA EXP Y).
+   * The backend marks the contract from its expiry date, so the two must agree.
+   */
+  expiryYears?: number | null;
 }
 
 export interface PlannedBasketLeg {
@@ -82,6 +87,12 @@ export type PaperBasketPlan =
   { ok: true; legs: PaperBasketLeg[] } | { ok: false; failures: BasketLegFailure[] };
 
 const ROOT_RE = /^[A-Z]{1,6}$/;
+// Listed US options expire after the 16:00 New York close; 21:00 UTC is the fixed
+// stand-in used by the backend (paper_ops._EXPIRY_UTC). Keep the two in step.
+const EXPIRY_UTC_MS = 21 * 3600 * 1000;
+const MS_PER_YEAR = 365 * 86400 * 1000;
+/** Two days, so a year fraction typed to two decimals still agrees. */
+const EXPIRY_TOLERANCE_YEARS = 2 / 365;
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 /** Parses a YYYY-MM-DD expiry into its parts, or null when it is not a real date. */
@@ -242,6 +253,24 @@ export function planPaperBasket(
       leg.model_div_yield = model.divYield;
     }
     out.push(leg);
+  }
+  if (failures.length === 0) {
+    // The premium was priced with EXP Y, but the backend marks the contract from the
+    // expiry date. A mismatch would show a false P&L jump right after sending.
+    for (const planned of plan.legs) {
+      const input = legs[planned.index];
+      const years = input.expiryYears;
+      if (years == null || !Number.isFinite(years) || years <= 0 || !input.expiry) continue;
+      const parts = parseExpiry(input.expiry);
+      if (!parts) continue;
+      const derived = (parts.ms + EXPIRY_UTC_MS - today.getTime()) / MS_PER_YEAR;
+      if (Math.abs(derived - years) > EXPIRY_TOLERANCE_YEARS) {
+        failures.push({
+          index: planned.index,
+          reason: `EXP Y ${years.toFixed(3)} disagrees with the expiry date (${Math.max(derived, 0).toFixed(3)} years to expiry); make them match`,
+        });
+      }
+    }
   }
   if (failures.length > 0) {
     // Named in the order the user entered the legs, not the planner's sell-first order.

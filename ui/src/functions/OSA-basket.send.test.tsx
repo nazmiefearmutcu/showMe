@@ -54,9 +54,12 @@ function seedLegs(legs: Array<Record<string, unknown>>) {
   localStorage.setItem("showme.osa.legs", JSON.stringify(legs));
 }
 
+// EXP Y to the fixture expiry date, measured from now, so the planner sees a consistent leg.
+const EXP_Y = (Date.UTC(2026, 11, 18, 21) - Date.now()) / (365 * 86400 * 1000);
+
 const TWO_LEGS = [
-  { qty: 1, strike: 190, type: "CALL", expiry: 0.5, vol: 0.3, expiryDate: "2026-12-18" },
-  { qty: -1, strike: 200, type: "CALL", expiry: 0.5, vol: 0.3, expiryDate: "2026-12-18" },
+  { qty: 1, strike: 190, type: "CALL", expiry: EXP_Y, vol: 0.3, expiryDate: "2026-12-18" },
+  { qty: -1, strike: 200, type: "CALL", expiry: EXP_Y, vol: 0.3, expiryDate: "2026-12-18" },
 ];
 
 beforeEach(() => {

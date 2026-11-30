@@ -202,3 +202,30 @@ describe("planPaperBasket model inputs (re-marking)", () => {
     expect(plan.legs[0].model_iv).toBeUndefined();
   });
 });
+
+describe("planPaperBasket EXP Y against the expiry date", () => {
+  it("accepts an EXP Y that agrees with the expiry date (21:00 UTC stand-in)", () => {
+    // 2026-11-29 12:00 UTC to 2026-12-18 21:00 UTC is 19.375 days, about 0.0531 years.
+    const plan = planPaperBasket(
+      [leg({ expiryYears: 0.053 })],
+      [3],
+      "paper:pf_0123456789ab",
+      TODAY,
+    );
+    expect(plan.ok).toBe(true);
+  });
+
+  it("refuses the whole basket, naming the leg, when EXP Y disagrees with the date", () => {
+    const plan = planPaperBasket(
+      [leg({ strike: 200 }), leg({ strike: 190, qty: -1, expiryYears: 0.3 })],
+      [3, 5],
+      "paper:pf_0123456789ab",
+      TODAY,
+    );
+    expect(plan.ok).toBe(false);
+    if (plan.ok) return;
+    expect(plan.failures).toHaveLength(1);
+    expect(plan.failures[0].index).toBe(1);
+    expect(plan.failures[0].reason).toMatch(/EXP Y 0\.300 disagrees/);
+  });
+});
