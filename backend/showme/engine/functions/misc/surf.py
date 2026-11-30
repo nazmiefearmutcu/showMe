@@ -114,6 +114,8 @@ CONFIDENCES = (0.90, 0.95, 0.99)
 HORIZONS = (1, 5, 10, 20)
 ROLL_WINDOWS = (21, 63, 126, 252)
 VOL_WINDOWS = (21, 63, 126)
+# A root whose latest close is older than this many calendar days is a stale series, not a value.
+_ROOT_STALE_DAYS = 14
 DEFAULT_SCENARIOS: dict[str, float] = {
     "Benchmark -10%": -0.10,
     "Benchmark -20%": -0.20,
@@ -160,7 +162,7 @@ _METHOD = {
     "forward_curve": "Daily settlement for each listed contract month (Yahoo symbol root + month code + year + exchange). Missing contracts are gaps and listed.",
     "crack_crush": "3-2-1 crack = (2 x RBOB + heating oil) x 42 / 3 - WTI ($/bbl). Board crush = 0.022 x meal + 0.11 x oil - beans ($/bu). Continuous front-month series; roll dates are not adjusted.",
     "realised_vol": "Annualised standard deviation of daily log returns over each trailing window, times sqrt(252).",
-    "realised_vol_roots": "Each commodity root's front-month continuous series (Yahoo ROOT=F), fetched on its own. Per root: annualised standard deviation of daily log returns over each trailing window, times sqrt(252), latest value only. Roots with no usable history are gap rows named in missing, never zeros. Rolls are not adjusted, so a root's window can straddle a contract roll.",
+    "realised_vol_roots": "Each commodity root's front-month continuous series (Yahoo ROOT=F), fetched on its own. Per root: annualised standard deviation of daily log returns over each trailing window, times sqrt(252), latest value only. Roots with no usable history, or whose latest close is older than 14 days, are gap rows named in missing, never zeros. Rolls are not adjusted, so a root's window can straddle a contract roll.",
     "policy_path": "Implied rate = 100 minus the settlement price of each listed contract. A risk-neutral read, not a forecast. implied_move_bp is each contract's latest implied rate minus the front contract's, in basis points.",
     "ois_basis": "Proxy only. Each row is a constant-maturity Treasury yield (1M DGS1MO, 3M DGS3MO, 6M DGS6MO, 1Y DGS1, bond-equivalent) minus SOFR, in basis points, on each date where SOFR is published; a Treasury value is used only if it is at most 4 days old. SOFR is an overnight act/360 rate, so this is not a tenor-matched OIS basis.",
     "country_yields": "Long-term government bond yields. US is the 10Y Treasury (DGS10), the last daily value of each month. Other countries are OECD monthly values (IRLTLT01 series). Each cell is a month; months with no value are gaps.",
@@ -562,9 +564,11 @@ class SURFFunction(BaseFunction):
         labels = [f"{w}D" for w in VOL_WINDOWS]
         log: list[dict[str, Any]] = []
         closes = await self._fetch_closes([f"{root}=F" for root in REALISED_ROOTS], 520, timeout, log)
+        cutoff = (datetime.now(UTC).date() - timedelta(days=_ROOT_STALE_DAYS)).isoformat()
         values: dict[str, dict[str, float | None]] = {}
         as_of_by_root: dict[str, str] = {}
         missing: list[str] = []
+        stale: list[tuple[str, str]] = []  # (root, last close) for series older than the cutoff
         for root in REALISED_ROOTS:
             series = closes.get(f"{root}=F")
             if series is None:
@@ -576,18 +580,32 @@ class SURFFunction(BaseFunction):
             if not dates or all(latest.get(label) is None for label in labels):
                 missing.append(root)  # too short for even the shortest window
                 continue
+            if dates[-1] < cutoff:
+                # A dead or delisted series would otherwise show an old value as "latest".
+                missing.append(root)
+                stale.append((root, dates[-1]))
+                continue
             values[root] = {label: latest.get(label) for label in labels}
             as_of_by_root[root] = dates[-1]
         surface = m.grid(labels, list(REALISED_ROOTS), values)
         finite, _total = m.cell_count(surface)
         if not finite:
-            return self._unavailable("realised_vol_roots", "No commodity root returned enough history for realised vol.", missing, log)
+            return self._unavailable("realised_vol_roots",
+                                     "No commodity root returned recent, sufficient history for realised vol.",
+                                     missing, log)
         as_of = max(as_of_by_root.values())
-        warn = [f"No usable history for {', '.join(missing)}; those rows are gaps, not zeros."] if missing else []
+        stale_roots = [root for root, _last in stale]
+        short = [root for root in missing if root not in stale_roots]
+        warn: list[str] = []
+        if short:
+            warn.append(f"No usable history for {', '.join(short)}; those rows are gaps, not zeros.")
+        if stale:
+            named = "; ".join(f"{root} (last close {last})" for root, last in stale)
+            warn.append(f"Latest close older than {_ROOT_STALE_DAYS} days, so these rows are gaps: {named}.")
         return self._ok("realised_vol_roots", "Realised vol by root (%, root x window, latest)", "%", surface,
                         sources=["yfinance"], as_of=as_of, missing=missing, fetch_log=log, warnings=warn,
                         extra={"roots": list(REALISED_ROOTS), "windows": labels, "as_of_by_root": as_of_by_root,
-                               "latest_by_root": values},
+                               "latest_by_root": values, "stale_roots": stale_roots},
                         source_label="Yahoo front-month futures ROOT=F daily (keyless)")
 
     async def _policy_path(self, params: dict[str, Any], timeout: float) -> FunctionResult:

@@ -381,6 +381,13 @@ def test_payload_mirrors_as_of_and_points_at_top_level(fake_download):
 # ----------------------------------------------------------- realised vol by root
 
 
+def _recent_closes(days: int = 300, seed: int = 11, lag_days: int = 0) -> pd.Series:
+    """Business-day closes ending ``lag_days`` before today, so they are not stale."""
+    base = _closes(days, seed=seed)
+    end = pd.Timestamp.now().normalize() - pd.Timedelta(days=lag_days)
+    return pd.Series(base.values, index=pd.bdate_range(end=end, periods=days), dtype=float)
+
+
 def test_realised_vol_roots_is_registered_in_catalogue_as_computed_heat_and_table():
     entry = {s["id"]: s for s in CATALOGUE}["realised_vol_roots"]
     assert entry["tier"] == "computed"
@@ -391,7 +398,7 @@ def test_realised_vol_roots_is_registered_in_catalogue_as_computed_heat_and_tabl
 
 
 def test_realised_vol_roots_builds_root_by_window_grid_with_missing_root_as_gap(fake_download):
-    roots = {root: _closes(300, seed=20 + i) for i, root in enumerate(surf_mod.REALISED_ROOTS) if root != "HO"}
+    roots = {root: _recent_closes(300, seed=20 + i) for i, root in enumerate(surf_mod.REALISED_ROOTS) if root != "HO"}
     downloader = fake_download({f"{root}=F": series for root, series in roots.items()})
     result = _run(surface="realised_vol_roots")
     payload = result.data
@@ -411,8 +418,8 @@ def test_realised_vol_roots_builds_root_by_window_grid_with_missing_root_as_gap(
 
 
 def test_realised_vol_roots_two_roots_others_missing_are_named(fake_download):
-    cl = _closes(300, seed=31)
-    ng = _closes(300, seed=32)
+    cl = _recent_closes(300, seed=31)
+    ng = _recent_closes(300, seed=32)
     fake_download({"CL=F": cl, "NG=F": ng})
     payload = _run(surface="realised_vol_roots").data
     assert payload["status"] == "ok"
@@ -428,10 +435,9 @@ def test_realised_vol_roots_two_roots_others_missing_are_named(fake_download):
     assert payload["latest_by_root"]["NG"]["21D"] is not None
 
 
-def test_realised_vol_roots_as_of_is_latest_root_date(fake_download):
-    early = _closes(300, seed=41)
-    late = _closes(300, seed=42)
-    late.index = late.index + pd.Timedelta(days=7)
+def test_realised_vol_roots_as_of_is_per_root_last_close(fake_download):
+    early = _recent_closes(300, seed=41, lag_days=7)
+    late = _recent_closes(300, seed=42)
     fake_download({"CL=F": early, "NG=F": late})
     payload = _run(surface="realised_vol_roots").data
     assert payload["as_of_by_root"]["CL"] == str(early.index[-1].date())
@@ -440,10 +446,25 @@ def test_realised_vol_roots_as_of_is_latest_root_date(fake_download):
 
 
 def test_realised_vol_roots_too_short_history_is_a_gap_not_a_value(fake_download):
-    fake_download({"CL=F": _closes(300, seed=51), "NG=F": _closes(5, seed=52)})
+    fake_download({"CL=F": _recent_closes(300, seed=51), "NG=F": _recent_closes(5, seed=52)})
     payload = _run(surface="realised_vol_roots").data
     assert "NG" in payload["missing"]
     assert payload["surface_grid"]["z"][payload["surface_grid"]["y_labels"].index("NG")] == [None, None, None]
+
+
+def test_realised_vol_roots_stale_series_is_a_named_gap_not_a_latest_value(fake_download):
+    # NG's fixture ends in 2021: its old value must not be presented as the latest reading.
+    fake_download({"CL=F": _recent_closes(300, seed=61), "NG=F": _closes(300, seed=62)})
+    result = _run(surface="realised_vol_roots")
+    payload = result.data
+    assert payload["status"] == "ok"
+    grid = payload["surface_grid"]
+    assert "NG" in payload["missing"]
+    assert payload["stale_roots"] == ["NG"]
+    assert grid["z"][grid["y_labels"].index("NG")] == [None, None, None]
+    assert "NG" not in payload["latest_by_root"]
+    assert any("older than 14 days" in w and "NG" in w for w in result.warnings)
+    assert payload["as_of"] == payload["as_of_by_root"]["CL"]
 
 
 def test_realised_vol_roots_no_history_is_provider_unavailable(fake_download):
