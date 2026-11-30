@@ -63,6 +63,22 @@ describe("trendingBoard", () => {
     }
   });
 
+  it("scores each ticker as mentions times (1 + |unrounded mean tone|), as the backend does", () => {
+    // AAPL on the fixture: 4 mentions, scored tones +0.5, -0.3, 0 -> mean 0.2 / 3.
+    // Backend score: 4 * (1 + 0.066666...) = 4.266666... -> 4.267. Using the rounded tone
+    // (0.067) would give 4.268, which disagrees with nsig._trending.
+    const stories: NSIGWindowStory[] = fixture.rows.map((r) =>
+      story({
+        id: r.id,
+        symbols: r.symbols,
+        sentiment: r.sentiment,
+        sentiment_score: r.sentiment_score,
+      }),
+    );
+    const aapl = trendingBoard(stories, null).find((row) => row.symbol === "AAPL");
+    expect(aapl?.score).toBe(4.267);
+  });
+
   it("counts each ticker once per story and ranks the most-mentioned first", () => {
     const board = trendingBoard(
       [

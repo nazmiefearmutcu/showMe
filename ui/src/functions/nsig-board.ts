@@ -2,10 +2,12 @@
  * NSIG trending board, built in the UI from the compact window stories the backend sends.
  *
  * The board ranks tickers with the shared feed tag aggregator (aggregateTags in
- * awareness/feed-model.ts), so a ticker reads the same count and mean tone on the NSIG board as
- * in the feed's entity panel. Bullish and bearish counts come from the story labels, the change
- * column compares with the previous-window counts the backend reports for every ticker, and a
- * missing score stays a gap ("—"), never a zero.
+ * awareness/feed-model.ts), so the same stories give the same count and mean tone here as in the
+ * feed's entity panel: one signed-tone rule, each story counted once per ticker. The two surfaces
+ * read different story sets (this board its own window, the feed its loaded rows), so their
+ * numbers agree for a shared story set, not automatically. Bullish and bearish counts come from
+ * the story labels, the change column compares with the previous-window counts the backend
+ * reports for every ticker, and a missing score stays a gap ("—"), never a zero.
  */
 import { aggregateTags } from "./awareness/feed-model";
 
@@ -87,6 +89,7 @@ export function trendingBoard(
   }
   return tickers.map((t) => {
     const st = stats.get(t.key);
+    // The score uses the unrounded mean, as nsig._trending does, so both sides agree to 3 dp.
     const tone = t.meanTone === null ? null : round3(t.meanTone);
     const previous = previousCounts ? (previousCounts[t.key] ?? 0) : null;
     const latest = st?.latest ?? null;
@@ -98,7 +101,7 @@ export function trendingBoard(
       bullish: st?.bullish ?? 0,
       bearish: st?.bearish ?? 0,
       mean_tone: tone,
-      score: round3(t.count * (1 + Math.abs(tone ?? 0))),
+      score: round3(t.count * (1 + Math.abs(t.meanTone ?? 0))),
       latest_headline: latest
         ? {
             id: latest.id,
