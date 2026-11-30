@@ -151,6 +151,11 @@ describe("ARENA pane", () => {
     setFn("ok", payload(), ["Yahoo Finance hourly closes via showMe"]);
     render(<ARENAPane code="ARENA" />);
     expect(screen.getByText("Paper only")).toBeTruthy();
+    // Live is named as unavailable with the reason; it is never offered as a control.
+    const live = screen.getByTestId("arena-live-state");
+    expect(live.textContent).toContain("Live unavailable");
+    expect(live.getAttribute("title")).toContain("signed broker or exchange account");
+    expect(screen.queryByRole("button", { name: /live/i })).toBeNull();
     const grid = screen.getByRole("table", { name: "Alpha Arena leaderboard" });
     const alphaRow = within(grid).getByText("Alpha").closest("tr") as HTMLElement;
     expect(within(alphaRow).getByText("10,120.50")).toBeTruthy();

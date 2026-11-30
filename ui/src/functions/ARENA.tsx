@@ -79,6 +79,9 @@ type ActivityId = (typeof ACTIVITY)[number];
 const SOURCE_LINE =
   "Market: Yahoo Finance hourly closes via showMe (delayed, keyless). Fills: simulated paper books.";
 const DISCLAIMER = "Paper only. No order is sent to any broker or exchange.";
+/** Why live execution is not offered. Shown in the header and its tooltip, never as a gate. */
+const ARENA_LIVE_UNAVAILABLE =
+  "Live execution needs a signed broker or exchange account and an owner decision on per-bot permission. This build runs paper fills only.";
 
 function Metric({
   label,
@@ -1148,6 +1151,15 @@ export function ARENAPane({ code }: FunctionPaneProps) {
               <Pill tone="neutral" variant="soft" withDot={false}>
                 Paper only
               </Pill>
+              <span
+                data-testid="arena-live-state"
+                title={ARENA_LIVE_UNAVAILABLE}
+                aria-label={`Live trading: unavailable. ${ARENA_LIVE_UNAVAILABLE}`}
+              >
+                <Pill tone="muted" variant="soft" withDot={false}>
+                  Live unavailable
+                </Pill>
+              </span>
               <Pill
                 tone={payload?.paused ? "warn" : hasCompetition ? "positive" : "muted"}
                 variant="soft"
