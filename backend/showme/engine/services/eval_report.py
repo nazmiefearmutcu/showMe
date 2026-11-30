@@ -301,9 +301,10 @@ OOS_NOTE = (
     "This is not a walk-forward backtest. It splits the per-date rank IC of this factor expression "
     "in time and compares the two halves. Two other out-of-sample measures exist and are not reused "
     "here: backtest_framework.WalkForwardBacktest, which scores one trading strategy's out-of-sample "
-    "equity, and the Quant Lab top-k rotation walk-forward windows (quantlab.topk.walk_forward_windows, "
-    "QLAB), which score a factor-ranked portfolio's equity per window. Both need portfolio inputs "
-    "(strategy, K, drop count, rebalance cadence) that this report does not take."
+    "equity, and the Quant Lab top-k rotation walk-forward windows (quantlab.topk.walk_forward_windows), "
+    "which score a factor-ranked portfolio's equity per window. WalkForwardBacktest needs a strategy and its "
+    "bars; walk_forward_windows needs a rotation result built from K, drop count and rebalance cadence. "
+    "This report takes a factor expression, a panel and a holdout fraction, so it does not reuse either."
 )
 
 

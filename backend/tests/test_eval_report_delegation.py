@@ -179,3 +179,17 @@ def test_quantile_spread_keeps_its_t_stat_in_the_payload():
     section = er.quantile_section(scores, fwd, q=5)
     spread = next(m for m in section["metrics"] if m["name"] == "quantile_spread")
     assert spread["t_stat"] is not None
+
+
+def test_oos_note_names_existing_walk_forward_callables():
+    # The note points readers at the portfolio-level OOS results; each named callable must exist,
+    # so a rename cannot leave the note pointing at nothing.
+    from showme.engine.quantlab import topk
+    from showme.engine.services import backtest_framework
+
+    scores, fwd, _close = _panel(dates=60)
+    section = er.oos_section(er.per_date_ic(scores, fwd), oos_fraction=0.25)
+    assert hasattr(backtest_framework, "WalkForwardBacktest")
+    assert callable(topk.walk_forward_windows)
+    assert "WalkForwardBacktest needs a strategy" in section["note"]
+    assert "walk_forward_windows needs a rotation result" in section["note"]
