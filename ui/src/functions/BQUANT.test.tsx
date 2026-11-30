@@ -539,5 +539,14 @@ describe("BQUANT notebook — titles, drag reorder and FILES", () => {
       fireEvent.click(screen.getByRole("button", { name: "Open from FILES" }));
       expect(await screen.findByText(/no \.ipynb files in files yet/i)).toBeInTheDocument();
     });
+
+    it("explains a picked file that is not JSON instead of showing the raw parser message", async () => {
+      const { container } = render(<BQUANTPane code="BQUANT" />);
+      const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+      expect(input).not.toBeNull();
+      fireEvent.change(input, { target: { files: [new File(["{oops"], "broken.ipynb")] } });
+      expect(await screen.findByRole("alert")).toHaveTextContent(/not valid JSON/i);
+      expect(screen.getAllByRole("region", { name: /cell \d+/i })).toHaveLength(2);
+    });
   });
 });

@@ -407,7 +407,7 @@ export function BQUANTPane({ code }: FunctionPaneProps) {
   const onFilePicked = async (file: File | undefined) => {
     if (!file) return;
     try {
-      const parsed = ipynbToCells(JSON.parse(await file.text()) as unknown);
+      const parsed = parseNotebookText(await file.text());
       requestReplace(parsed.cells, file.name, file.name.replace(/\.ipynb$/i, "") || "bquant-notebook");
     } catch (err) {
       setNotice(err instanceof Error ? err.message : "This file could not be opened.");

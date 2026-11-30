@@ -355,3 +355,40 @@ def test_publish_count_keeps_counting_when_a_slow_subscriber_drops_ticks() -> No
             assert ch["dropped_tick_count"] > 0
 
     asyncio.run(_run())
+
+
+# ── last_error_age_ms (recent-error window) ─────────────────────────────────
+
+
+def test_last_error_age_is_measured_from_the_error_by_the_backend_clock() -> None:
+    async def _run() -> None:
+        clock = {"t": 1_700_000_000.0}
+        hub = StreamHub(
+            crypto_factory=lambda s: _RaisingSource(s, ticks_before_raise=0, raises_remaining=1),
+            now=lambda: clock["t"],
+        )
+        sub = await hub.subscribe("BTCUSDT")
+        async with sub:
+            for _ in range(200):
+                await asyncio.sleep(0.01)
+                if hub.stats()["channels"] and hub.stats()["channels"][0]["last_error"]:
+                    break
+            ch = hub.stats()["channels"][0]
+            assert ch["last_error"] is not None
+            assert ch["last_error_age_ms"] == 0
+            clock["t"] += 400.0
+            assert hub.stats()["channels"][0]["last_error_age_ms"] == 400_000
+
+    asyncio.run(_run())
+
+
+def test_last_error_age_is_null_when_no_error_was_recorded() -> None:
+    async def _run() -> None:
+        hub = StreamHub(crypto_factory=lambda s: _ScriptedSource(s, []))
+        sub = await hub.subscribe("ETHUSDT")
+        async with sub:
+            ch = hub.stats()["channels"][0]
+            assert ch["last_error"] is None
+            assert ch["last_error_age_ms"] is None
+
+    asyncio.run(_run())

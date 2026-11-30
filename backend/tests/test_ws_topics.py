@@ -6,6 +6,7 @@ injected clock so the publish age is asserted exactly.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -189,3 +190,39 @@ def test_quote_connection_counts_subscriber_and_each_sent_tick(fresh_topics, mon
         time.sleep(0.02)
     assert row["subscribers"] == 0
     assert row["publish_count"] == 2
+
+
+def test_market_map_connection_counts_each_sent_frame(fresh_topics, monkeypatch) -> None:
+    # The upstream feed loops are stubbed out so the test never touches the network.
+    from showme.market_map_stream import MarketMapStream
+
+    async def _no_upstream(self) -> None:
+        return None
+
+    monkeypatch.setattr(MarketMapStream, "_websocket", _no_upstream)
+    monkeypatch.setattr(MarketMapStream, "_poll", _no_upstream)
+    monkeypatch.delenv("SHOWME_AUTH_TOKEN", raising=False)
+    monkeypatch.setenv("SHOWME_WS_REQUIRE_ORIGIN", "1")
+    app = _app()
+    # A non-empty feed makes subscribe() enqueue one frame straight away.
+    app.state.market_map_stream.latest = {"BTC": {"id": "BTC", "ts": 1}}
+    origin = {"origin": "http://localhost:5173"}
+
+    deadline = time.monotonic() + 5.0
+    # TestClient cancels the handler as soon as the socket context closes, and that
+    # cancellation can surface from the handler's teardown. Assertions therefore run
+    # on the registry (no HTTP calls while the socket is open) and the tolerated
+    # cancellation is the harness's own, not an app error.
+    try:
+        with TestClient(app) as client, client.websocket_connect("/ws/market-map", headers=origin) as ws:
+            ws.receive_json()
+            while time.monotonic() < deadline and _row(fresh_topics.snapshot(), TOPIC_MARKET_MAP)["publish_count"] < 1:
+                time.sleep(0.01)
+            row = _row(fresh_topics.snapshot(), TOPIC_MARKET_MAP)
+            assert row["subscribers"] == 1
+            assert row["publish_count"] == 1
+            assert row["last_publish_at"] is not None
+    except concurrent.futures.CancelledError:
+        pass
+    row = _row(fresh_topics.snapshot(), TOPIC_MARKET_MAP)
+    assert row["subscribers"] == 0

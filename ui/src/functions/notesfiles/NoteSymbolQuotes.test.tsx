@@ -46,4 +46,22 @@ describe("NoteSymbolQuotes", () => {
     expect(row).toHaveTextContent("stale");
     expect(row).toHaveTextContent("as of 09:15:00 UTC");
   });
+
+  it("labels a REST snapshot as a snapshot, not a live stream", () => {
+    quoteState.current = {
+      AAPL: {
+        price: 201.25,
+        changePct: 0.8,
+        stale: false,
+        sourceKind: "snapshot",
+        source: "yahoo",
+        fetchedAt: Date.UTC(2026, 10, 30, 10, 0, 0),
+      },
+    };
+    render(<NoteSymbolQuotes symbols={["AAPL"]} />);
+    const row = screen.getByLabelText("Quote for AAPL");
+    expect(row).toHaveTextContent("snapshot");
+    expect(row).not.toHaveTextContent("live");
+    expect(row).toHaveTextContent("yahoo");
+  });
 });

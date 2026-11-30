@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { streamAgeText, streamTopicTier, webSocketTopicState } from "./stream-health";
+import {
+  STREAM_RECENT_ERROR_MS,
+  streamAgeText,
+  streamTopicTier,
+  webSocketTopicState,
+} from "./stream-health";
 
 describe("streamTopicTier (PaneHealth tiers)", () => {
   it("is live only for a live channel with a fresh tick and no recorded error", () => {
@@ -30,7 +35,25 @@ describe("streamTopicTier (PaneHealth tiers)", () => {
         status: "live",
         last_tick_age_ms: 100,
         last_error: "dropped_count=3",
+        last_error_age_ms: 2_000,
       }),
+    ).toBe("degraded");
+  });
+
+  it("returns to live once the last error is older than the recent-error window", () => {
+    expect(
+      streamTopicTier({
+        status: "live",
+        last_tick_age_ms: 100,
+        last_error: "boom",
+        last_error_age_ms: STREAM_RECENT_ERROR_MS + 1,
+      }),
+    ).toBe("live");
+  });
+
+  it("treats an error with an unknown age as recent rather than healthy", () => {
+    expect(
+      streamTopicTier({ status: "live", last_tick_age_ms: 100, last_error: "boom", last_error_age_ms: null }),
     ).toBe("degraded");
   });
 });

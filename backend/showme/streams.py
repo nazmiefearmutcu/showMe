@@ -518,6 +518,8 @@ class _Channel:
     # Ticks fanned out to subscribers (one per upstream tick, counted before queue drops).
     publish_count: int = 0
     last_error: str | None = None
+    # Clock time of the latest error or drop note; drives the recent-error window in the UI.
+    last_error_at: float | None = None
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
 
@@ -636,6 +638,11 @@ class StreamHub:
                     ),
                     "queue_depths": queue_depths,
                     "last_error": channel.last_error,
+                    "last_error_age_ms": (
+                        max(0, int((now - channel.last_error_at) * 1000))
+                        if channel.last_error_at is not None
+                        else None
+                    ),
                     "created_at": channel.created_at,
                     "updated_at": channel.updated_at,
                 }
@@ -742,6 +749,7 @@ class StreamHub:
                                     f"dropped_count={channel.dropped_tick_count} "
                                     f"(slow consumer)"
                                 )
+                                channel.last_error_at = self._now()
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001
@@ -750,6 +758,7 @@ class StreamHub:
                     with self._stats_snapshot_lock:
                         channel.error_count += 1
                         channel.last_error = str(exc) or exc.__class__.__name__
+                        channel.last_error_at = self._now()
                         channel.status = "reconnecting"
                         channel.updated_at = self._now()
                     LOG.warning(

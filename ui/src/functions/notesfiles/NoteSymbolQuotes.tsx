@@ -18,7 +18,9 @@ function SymbolQuoteRow({ symbol }: { symbol: string }) {
   const hasPrice = typeof price === "number" && Number.isFinite(price);
   let state: string;
   if (hasPrice) {
-    state = quote.stale ? "stale" : "live";
+    // "live" only when the price came from a streamed tick; a REST snapshot is labelled as such.
+    if (quote.stale) state = "stale";
+    else state = quote.sourceKind === "tick" ? "live" : "snapshot";
   } else if (quote.error) {
     state = `no quote: ${quote.error}`;
   } else if (quote.loading) {

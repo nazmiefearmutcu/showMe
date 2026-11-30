@@ -12,21 +12,33 @@ export interface StreamTopicHealthInput {
   status?: string | null;
   last_tick_age_ms?: number | null;
   last_error?: string | null;
+  last_error_age_ms?: number | null;
 }
 
 /**
- * - reconnecting, error or unknown status          -> degraded
- * - backend already marked the channel stale        -> stale
- * - live with no tick age yet                       -> degraded (cannot prove freshness)
- * - live with a last error on record (e.g. drops)   -> degraded
- * - live and fresh with no recorded error           -> live
+ * An error (or a slow-consumer drop note) older than this no longer marks a live
+ * topic as degraded. The error text stays visible in the table as history.
+ */
+export const STREAM_RECENT_ERROR_MS = 5 * 60 * 1000;
+
+/**
+ * - reconnecting, error or unknown status                -> degraded
+ * - backend already marked the channel stale              -> stale
+ * - live with no tick age yet                             -> degraded (cannot prove freshness)
+ * - live with an error or drop note in the last 5 minutes -> degraded
+ * - live and fresh, last error older or absent            -> live
+ * An error whose age the backend did not report counts as recent (never healthy by default).
  */
 export function streamTopicTier(input: StreamTopicHealthInput): PaneHealthTier {
   const status = input.status ?? "";
   if (status === "stale") return "stale";
   if (status !== "live") return "degraded";
   if (input.last_tick_age_ms == null) return "degraded";
-  if (input.last_error) return "degraded";
+  if (input.last_error) {
+    const errorAge = input.last_error_age_ms;
+    const recent = errorAge == null || errorAge <= STREAM_RECENT_ERROR_MS;
+    if (recent) return "degraded";
+  }
   return "live";
 }
 

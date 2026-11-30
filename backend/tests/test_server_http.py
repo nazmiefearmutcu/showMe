@@ -178,6 +178,7 @@ def test_stream_stats_envelope_shape(client: TestClient) -> None:
         "reconnecting_count",
         "error_count",
         "dropped_tick_count",
+        "publish_count",
     }
     assert set(body["totals"]) == expected_totals
     for value in body["totals"].values():

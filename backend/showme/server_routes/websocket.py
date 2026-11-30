@@ -267,7 +267,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                             await asyncio.gather(incoming, return_exceptions=True)
                             return
                         await websocket.send_json(incoming.result())
-                    WS_TOPICS.publish(TOPIC_MARKET_MAP)
+                        WS_TOPICS.publish(TOPIC_MARKET_MAP)
                 except (WebSocketDisconnect, RuntimeError):
                     return
                 finally:
