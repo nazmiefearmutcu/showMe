@@ -62,17 +62,25 @@ def _tone_label(score: float | None) -> str | None:
     return "neutral"
 
 
-def _headline_tally(headlines: list[dict[str, Any]]) -> dict[str, int]:
+def _headline_tally(headlines: list[dict[str, Any]]) -> tuple[dict[str, int], int]:
+    """Bullish, neutral and bearish counts, plus the headlines with no tone label.
+
+    A headline the scorer did not label is not a neutral one: it is counted apart
+    as ``unscored`` so a missing tone never reads as a neutral tone.
+    """
     tally = {"bullish": 0, "neutral": 0, "bearish": 0}
+    unscored = 0
     for item in headlines:
-        label = str(item.get("sentiment") or "").lower()
+        label = str(item.get("sentiment") or "").strip().lower()
         if label == "positive":
             tally["bullish"] += 1
         elif label == "negative":
             tally["bearish"] += 1
-        else:
+        elif label == "neutral":
             tally["neutral"] += 1
-    return tally
+        else:
+            unscored += 1
+    return tally, unscored
 
 
 HEADLINE_ROW_FIELDS = (
@@ -154,12 +162,13 @@ def compose_sentiment(
 
     coverage = base_total / sum(BASE_WEIGHTS.values())
     confidence = round(100.0 * _clip(count / CONFIDENCE_HEADLINES, 0.0, 1.0) * coverage, 1)
-    tally = _headline_tally(headlines)
+    tally, unscored = _headline_tally(headlines)
     base = {
         "headline_count": count,
         "min_headlines": MIN_HEADLINES,
         "components": components,
         "tally": tally,
+        "unscored": unscored,
         "as_of": as_of,
         "weights_note": (
             "score = sum(effective_weight x value) over the components with a value; "
