@@ -360,6 +360,27 @@ describe("POLYD review fixes", () => {
     expect(screen.getByRole("button", { name: "Export CSV" })).toBeTruthy();
   });
 
+  it("prints the HHI as a whole number, not a compact unit", () => {
+    fixtures.current = {
+      overview: OVERVIEW,
+      holders: {
+        status: "ok",
+        holders: {
+          "0": [
+            { trader: "alpha", amount: 300, avg_price: 0.4, outcome_index: 0 },
+            { trader: "beta", amount: 100, avg_price: 0.6, outcome_index: 0 },
+          ],
+        },
+        concentration: { "0": { top10_share_pct: 100, hhi: 6250, listed_holders: 2 } },
+        as_of: AS_OF,
+      },
+    };
+    render(<POLYMarketDetail slug="fed-cut" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Holders" }));
+    expect(screen.getByText("6,250")).toBeTruthy();
+    expect(screen.queryByText("6.25K")).toBeNull();
+  });
+
   it("shows the YES and NO listed size side by side with each share", () => {
     fixtures.current = {
       overview: OVERVIEW,

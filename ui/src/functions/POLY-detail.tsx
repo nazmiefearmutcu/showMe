@@ -1174,7 +1174,7 @@ function HoldersBody({
         />
         <StatCard
           label="HHI"
-          value={conc?.hhi == null ? "—" : formatCompact(conc.hhi, 0)}
+          value={conc?.hhi == null ? "—" : Math.round(conc.hhi).toLocaleString("en-US")}
           caption="0 to 10,000, listed holders only"
         />
         <StatCard label="Holders listed" value={holders.length} caption="largest first" />
