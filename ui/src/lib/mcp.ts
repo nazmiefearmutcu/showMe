@@ -156,6 +156,25 @@ export interface McpExportStatus {
 
 export type McpExportClient = "claude_desktop" | "cursor" | "http";
 
+/** One HTTP request to the export endpoint. No arguments or tokens are ever recorded. */
+export interface McpActivityRow {
+  ts: string;
+  origin: string;
+  method: string | null;
+  tool: string | null;
+  ok: boolean;
+  error_code: number | string | null;
+  duration_ms: number;
+}
+
+export interface McpActivityPayload {
+  rows: McpActivityRow[];
+  count: number;
+  cap: number;
+  as_of: string;
+  scope: string;
+}
+
 export interface McpExportConfig {
   client: McpExportClient;
   file_hint: string;
@@ -452,4 +471,5 @@ export const mcpApi = {
     ),
   exportConfig: (client: McpExportClient) =>
     sidecarFetch<McpExportConfig>(`/api/mcp/export/config?client=${client}`),
+  exportActivity: () => sidecarFetch<McpActivityPayload>("/api/mcp/export/activity"),
 };

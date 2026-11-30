@@ -3,7 +3,8 @@
  *
  * Five views over one backend function:
  *  - Catalogue: every adapter with its key requirement, status, rate limit and last
- *    successful call; search and category filters; per-connector Test.
+ *    successful call; search and category filters; per-connector Test, an On switch
+ *    (switched-off connectors are not called) and Clone (copies a free probe under a new id).
  *  - Run: one documented endpoint with typed parameters, a rows preview and CSV export.
  *  - Mapping: a five-step wizard from a pasted JSON or CSV sample to a saved dataset.
  *  - Environment: interpreter and package versions, read only.
@@ -33,6 +34,7 @@ import { isText, oneOf, usePaneState } from "@/lib/workspace";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 import {
+  canClone,
   categoriesOf,
   csvTable,
   defaultParamsText,
@@ -41,16 +43,21 @@ import {
   filterConnectors,
   fmtCell,
   formatAgeMs,
+  isSwitchedOn,
+  canTest,
   keyLabel,
   mappingFromDrafts,
   parseParams,
   reasonLine,
+  rowStatusWord,
   statusWord,
   type CatalogPayload,
+  type ConnectorActionPayload,
   type ConnectorRow,
   type ConnectorTestPayload,
   type DatasetMeta,
   type EnvPayload,
+  type FeedPayload,
   type HubChannel,
   type HubPayload,
   type InspectPayload,
@@ -75,7 +82,10 @@ const STATUS_OPTIONS = [
   { value: "ready", label: "Ready" },
   { value: "not_observed", label: "Not called" },
   { value: "no_key", label: "Key missing" },
+  { value: "not_configured", label: "Not configured" },
+  { value: "driver_missing", label: "Driver missing" },
   { value: "error", label: "Failed" },
+  { value: "disabled", label: "Switched off" },
 ] as const;
 type StatusFilter = (typeof STATUS_OPTIONS)[number]["value"];
 const isStatusFilter = oneOf(STATUS_OPTIONS.map((option) => option.value));
@@ -141,6 +151,88 @@ export function CONXPane({ code }: FunctionPaneProps) {
   const requestTest = (id: string) => {
     if (testId === id) testQ.refetch();
     else setTestId(id);
+  };
+
+  /* ---- switch and clone ------------------------------------------------- */
+  // A switch is a backend write; the catalogue is read again after it succeeds so the row
+  // shows the stored state, not the one the click asked for.
+  const [switchReq, setSwitchReq] = useState<{ connector_id: string; enabled: boolean } | null>(
+    null,
+  );
+  const switchQ = useFunction<ConnectorActionPayload>({
+    code,
+    params: switchReq ? { action: "set_enabled", ...switchReq } : { action: "set_enabled" },
+    enabled: switchReq != null,
+    autoRefreshMs: false,
+  });
+  const switchResult = useMemo(
+    () =>
+      switchReq != null ? payloadOf<ConnectorActionPayload>(switchQ.data?.data) : null,
+    [switchReq, switchQ.data],
+  );
+  const requestSwitch = (id: string, enabled: boolean) => {
+    const next = { connector_id: id, enabled };
+    if (switchReq && JSON.stringify(switchReq) === JSON.stringify(next)) switchQ.refetch();
+    else setSwitchReq(next);
+  };
+
+  // Each clone is a new copy, so every click carries a sequence number and never refetches.
+  const [cloneReq, setCloneReq] = useState<{ connector_id: string; seq: number } | null>(null);
+  const cloneQ = useFunction<ConnectorActionPayload>({
+    code,
+    params: cloneReq
+      ? { action: "clone", connector_id: cloneReq.connector_id, seq: cloneReq.seq }
+      : { action: "clone" },
+    enabled: cloneReq != null,
+    autoRefreshMs: false,
+  });
+  const cloneResult = useMemo(
+    () => (cloneReq != null ? payloadOf<ConnectorActionPayload>(cloneQ.data?.data) : null),
+    [cloneReq, cloneQ.data],
+  );
+  const requestClone = (id: string) =>
+    setCloneReq((prev) => ({ connector_id: id, seq: (prev?.seq ?? 0) + 1 }));
+
+  const reloadCatalog = catalogQ.refetch;
+  useEffect(() => {
+    if (switchResult?.status === "ok" || cloneResult?.status === "ok") reloadCatalog();
+  }, [switchResult, cloneResult, reloadCatalog]);
+  const actionLine = (
+    payload: ConnectorActionPayload | null,
+    done: (p: ConnectorActionPayload) => string,
+  ): string | null => {
+    if (!payload || !payload.status) return null;
+    return payload.status === "ok" ? done(payload) : reasonLine(payload) || statusWord(payload.status).label;
+  };
+  const switchMessage = actionLine(switchResult, (p) =>
+    p.enabled === false
+      ? `${p.name ?? p.connector_id} is switched off. Its tests and runs are paused.`
+      : `${p.name ?? p.connector_id} is switched on.`,
+  );
+  const cloneMessage = actionLine(
+    cloneResult,
+    (p) => `Cloned as ${p.connector_id}. It is listed under custom; test it from its row.`,
+  );
+
+  // A feed from a URL or a local file, loaded into the sample box for the mapping wizard.
+  const [feedSource, setFeedSource] = useState("");
+  const [feedReq, setFeedReq] = useState<{ source: string; seq: number } | null>(null);
+  const feedQ = useFunction<FeedPayload>({
+    code,
+    params: feedReq
+      ? { action: "feed_fetch", source: feedReq.source, seq: feedReq.seq }
+      : { action: "feed_fetch" },
+    enabled: feedReq != null,
+    autoRefreshMs: false,
+  });
+  const feedResult = useMemo(
+    () => (feedReq != null ? payloadOf<FeedPayload>(feedQ.data?.data) : null),
+    [feedReq, feedQ.data],
+  );
+  const loadFeed = () => {
+    const source = feedSource.trim();
+    if (!source) return;
+    setFeedReq((prev) => ({ source, seq: (prev?.seq ?? 0) + 1 }));
   };
 
   /* ---- run -------------------------------------------------------------- */
@@ -347,8 +439,22 @@ export function CONXPane({ code }: FunctionPaneProps) {
     {
       key: "name",
       header: "Connector",
-      render: (r) => <strong>{r.name}</strong>,
-      sortValue: (r) => r.name,
+      render: (r) =>
+        r.origin === "declared" ? (
+          <span title={r.doc ?? undefined}>
+            <strong>{r.label ?? r.name}</strong>
+            {r.driver ? (
+              <span className="u-text-mute">
+                {" "}
+                · driver {r.driver}
+                {r.driver_installed === false ? " (not installed)" : ""}
+              </span>
+            ) : null}
+          </span>
+        ) : (
+          <strong>{r.name}</strong>
+        ),
+      sortValue: (r) => r.label ?? r.name,
     },
     {
       key: "category",
@@ -366,10 +472,30 @@ export function CONXPane({ code }: FunctionPaneProps) {
       key: "status",
       header: "Status",
       render: (r) => {
-        const s = statusWord(r.status);
+        const s = rowStatusWord(r);
         return <Pill tone={s.tone}>{s.label}</Pill>;
       },
-      sortValue: (r) => r.status,
+      sortValue: (r) => rowStatusWord(r).label,
+    },
+    {
+      key: "enabled",
+      header: "On",
+      render: (r) => {
+        const on = isSwitchedOn(r);
+        return (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={on}
+            aria-label={`${r.name} switched ${on ? "on" : "off"}`}
+            className="btn"
+            onClick={() => requestSwitch(r.id, !on)}
+          >
+            {on ? "On" : "Off"}
+          </button>
+        );
+      },
+      sortValue: (r) => (isSwitchedOn(r) ? 1 : 0),
     },
     {
       key: "rate",
@@ -390,12 +516,17 @@ export function CONXPane({ code }: FunctionPaneProps) {
       key: "test",
       header: "",
       render: (r) =>
-        r.probe ? (
+        canTest(r) ? (
           <button
             type="button"
             className="btn"
             onClick={() => requestTest(r.id)}
             aria-label={`Test ${r.name}`}
+            title={
+              r.probe
+                ? "Call the free probe for this connector"
+                : "Check the variable and driver this connector needs; it calls the service only when it has an adapter"
+            }
           >
             Test
           </button>
@@ -407,6 +538,22 @@ export function CONXPane({ code }: FunctionPaneProps) {
             No probe
           </span>
         ),
+    },
+    {
+      key: "clone",
+      header: "",
+      render: (r) =>
+        canClone(r) ? (
+          <button
+            type="button"
+            className="btn"
+            onClick={() => requestClone(r.id)}
+            aria-label={`Clone ${r.name}`}
+            title="Copy this connector's free probe under a new custom id"
+          >
+            Clone
+          </button>
+        ) : null,
     },
   ];
 
@@ -568,6 +715,12 @@ export function CONXPane({ code }: FunctionPaneProps) {
                 Test {testResult.name ?? testId}: {reasonLine(testResult) || "No detail."}
                 {testResult.latency_ms != null ? ` · ${testResult.latency_ms} ms` : ""}
               </span>
+            </div>
+          ) : null}
+          {switchMessage || cloneMessage ? (
+            <div role="status" style={{ ...rowStyle, paddingLeft: 8 }}>
+              {switchMessage ? <span>{switchMessage}</span> : null}
+              {cloneMessage ? <span>{cloneMessage}</span> : null}
             </div>
           ) : null}
           <DataGrid
@@ -761,6 +914,49 @@ export function CONXPane({ code }: FunctionPaneProps) {
             >
               Read sample
             </button>
+            <div style={{ ...rowStyle, marginTop: 12 }}>
+              <label style={{ ...fieldStyle, flex: 1, minWidth: 240 }}>
+                <span>Or load a feed: an https URL, or a .csv, .json or .txt file path</span>
+                <input
+                  aria-label="Feed URL or file path"
+                  value={feedSource}
+                  onChange={(e) => setFeedSource(e.target.value)}
+                  spellCheck={false}
+                />
+              </label>
+              <button
+                type="button"
+                className="btn"
+                onClick={loadFeed}
+                disabled={!feedSource.trim() || feedQ.state === "loading"}
+              >
+                Load feed
+              </button>
+            </div>
+            {feedResult && feedReq ? (
+              <div role="status" style={rowStyle}>
+                {feedResult.status === "ok" ? (
+                  <>
+                    <Pill tone={feedResult.data_mode === "live" ? "positive" : "muted"}>
+                      {feedResult.data_mode === "live" ? "Live" : "Reference file"}
+                    </Pill>
+                    <span>
+                      {feedResult.row_count ?? 0} rows from {feedResult.source}.{" "}
+                      {sourceLine(feedResult.as_of ?? null, null)}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => setSample(feedResult.payload_text ?? "")}
+                    >
+                      Use these rows as the sample
+                    </button>
+                  </>
+                ) : (
+                  <span>{feedResult.reason ?? statusWord(feedResult.status).label}</span>
+                )}
+              </div>
+            ) : null}
           </div>
         ) : null}
         {step === 2 ? (

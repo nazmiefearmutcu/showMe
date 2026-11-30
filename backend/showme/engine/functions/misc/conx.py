@@ -13,6 +13,10 @@ Actions (the ``action`` input):
     get_dataset    one saved dataset with its rows (``dataset_id``)
     python_env     interpreter and package versions, read only
     stream_topics  live stream-hub channels with subscribers, last tick and errors
+    set_enabled    switch one connector on or off (``connector_id``, ``enabled``)
+    clone          copy a probed connector's free probe under a new id (``connector_id``,
+                   optional ``label``)
+    feed_fetch     a CSV or JSON feed from an http(s) URL or local file (``source``)
 
 Every row set is real data from a call or from the user's paste. Missing values are
 null. A provider that is down, or a missing key, returns a status naming the reason.
@@ -44,6 +48,9 @@ ACTIONS = (
     "get_dataset",
     "python_env",
     "stream_topics",
+    "set_enabled",
+    "clone",
+    "feed_fetch",
 )
 KEY_PACKAGES = ("fastapi", "starlette", "httpx", "pydantic", "pandas", "numpy", "uvicorn", "anyio")
 MAX_PREVIEW_ROWS = 50
@@ -51,6 +58,19 @@ MAX_PREVIEW_ROWS = 50
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _flag(value: Any) -> bool | None:
+    """A yes/no from a JSON bool or a text form field. Anything else is None, not guessed."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in ("1", "true", "yes", "on"):
+            return True
+        if text in ("0", "false", "no", "off"):
+            return False
+    return None
 
 
 def _as_mapping(value: Any) -> list[dict[str, str]]:
@@ -143,6 +163,9 @@ class CONXFunction(BaseFunction):
         # Provider-backed actions are live only when they reached a provider; the
         # UI reads the per-call status, so the envelope does not claim more than that.
         metadata = {"action": action, "as_of": data.get("as_of"), "live": action in ("test", "run")}
+        if action == "feed_fetch" and data.get("data_mode"):
+            metadata["data_mode"] = data["data_mode"]
+            metadata["live"] = data["data_mode"] == "live"
         return FunctionResult(code=self.code, instrument=None, data=data, metadata=metadata)
 
     # ------------------------------------------------------------------ actions
@@ -237,6 +260,35 @@ class CONXFunction(BaseFunction):
     async def _stream_topics(self, params: dict[str, Any]) -> dict[str, Any]:
         topics = _stream_topics()
         return {**topics, "rows": topics["channels"], "count": len(topics["channels"])}
+
+    async def _set_enabled(self, params: dict[str, Any]) -> dict[str, Any]:
+        connector_id = str(params.get("connector_id") or "").strip()
+        if not connector_id:
+            return {"status": "input_error", "reason": "Choose a connector to switch."}
+        flag = _flag(params.get("enabled"))
+        if flag is None:
+            return {"status": "input_error", "reason": "Say whether the connector is on (true) or off (false)."}
+        return cc.set_enabled(connector_id, flag)
+
+    async def _clone(self, params: dict[str, Any]) -> dict[str, Any]:
+        connector_id = str(params.get("connector_id") or "").strip()
+        if not connector_id:
+            return {"status": "input_error", "reason": "Choose a connector to clone."}
+        label = str(params.get("label") or "").strip() or None
+        return cc.clone_connector(connector_id, label)
+
+    async def _feed_fetch(self, params: dict[str, Any]) -> dict[str, Any]:
+        from showme.engine.data_sources.feeds.csv_feed_adapter import MAX_ROWS, load_feed
+
+        result = await load_feed(str(params.get("source") or ""))
+        rows = result.get("rows") or []
+        preview = rows[:MAX_PREVIEW_ROWS]
+        # The whole loaded feed (bounded by the loader) goes back as text, so the mapping
+        # wizard reads every row; the preview is only for display.
+        payload_text = json.dumps(rows, ensure_ascii=False, default=str) if result.get("status") == "ok" else None
+        return {**result, "rows": preview, "payload_text": payload_text, "count": result.get("row_count", 0),
+                "rows_truncated": bool(result.get("rows_truncated")) or len(rows) > MAX_PREVIEW_ROWS,
+                "row_limit": MAX_ROWS}
 
 
 __all__ = ["CONXFunction", "ACTIONS"]

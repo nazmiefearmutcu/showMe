@@ -6,6 +6,11 @@ Routes (all under /api, so the sidecar token applies whenever it is set):
   PUT  /api/mcp/export                enable categories and/or disable single functions
   GET  /api/mcp/export/config         one-click client config (?client=claude_desktop|cursor|http)
   POST /api/mcp/export/http           MCP JSON-RPC over HTTP, one message per request
+  GET  /api/mcp/export/activity       the last requests to the HTTP endpoint, newest first
+
+The activity log keeps one row per HTTP request in memory (bounded to ACTIVITY_CAP):
+time, client origin, JSON-RPC method, tool name for tools/call, ok or error code and
+duration. Arguments, the request body and any token are never stored.
 
 The stdio transport is ``python -m showme.mcp.server`` (see ``showme.mcp.server``);
 the config route generates the snippet that starts it.
@@ -16,6 +21,9 @@ import asyncio
 import json
 import os
 import sys
+import threading
+import time
+from collections import deque
 from datetime import datetime, timezone
 from typing import Any
 
@@ -63,6 +71,50 @@ class ExportPatch(BaseModel):
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+ACTIVITY_CAP = 200
+_activity: deque[dict[str, Any]] = deque(maxlen=ACTIVITY_CAP)
+_activity_lock = threading.Lock()
+
+
+def _short(value: Any, limit: int = 120) -> str | None:
+    return value[:limit] if isinstance(value, str) and value else None
+
+
+def record_activity(origin: str | None, body: Any, ok: bool, error_code: Any, started: float) -> None:
+    """Append one row for an HTTP request. Only the method and tool name are read from the body."""
+    method: str | None = None
+    tool: str | None = None
+    if isinstance(body, dict):
+        method = _short(body.get("method"), 80)
+        if method == "tools/call" and isinstance(body.get("params"), dict):
+            tool = _short(body["params"].get("name"), 80)
+    elif isinstance(body, list):
+        method = "batch"
+    row = {
+        "ts": _now(),
+        "origin": _short(origin) or "no origin header",
+        "method": method,
+        "tool": tool,
+        "ok": bool(ok),
+        "error_code": error_code,
+        "duration_ms": round((time.perf_counter() - started) * 1000, 1),
+    }
+    with _activity_lock:
+        _activity.append(row)
+
+
+def activity_rows() -> list[dict[str, Any]]:
+    """Recorded requests, newest first. Each row is a copy."""
+    with _activity_lock:
+        return [dict(row) for row in reversed(_activity)]
+
+
+def reset_activity() -> None:
+    """Test helper: forget every recorded request."""
+    with _activity_lock:
+        _activity.clear()
 
 
 def _stdio_supported() -> bool:
@@ -196,17 +248,44 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             "as_of": _now(),
         }
 
+    @router.get("/api/mcp/export/activity")
+    async def export_activity(request: Request) -> dict[str, Any]:
+        if not _origin_allowed(request.headers.get("origin"), deps.ws_allowed_origins):
+            raise HTTPException(status_code=403, detail="origin not allowed")
+        rows = await asyncio.to_thread(activity_rows)
+        return {
+            "rows": rows,
+            "count": len(rows),
+            "cap": ACTIVITY_CAP,
+            "as_of": _now(),
+            "scope": "Requests to this sidecar since it started, kept in memory. Arguments and tokens are not recorded.",
+        }
+
     @router.post("/api/mcp/export/http")
     async def export_http(request: Request) -> Response:
-        if not _origin_allowed(request.headers.get("origin"), deps.ws_allowed_origins):
+        started = time.perf_counter()
+        origin = request.headers.get("origin")
+        if not _origin_allowed(origin, deps.ws_allowed_origins):
+            record_activity(origin, None, False, 403, started)
             raise HTTPException(status_code=403, detail="origin not allowed")
         try:
             body = await request.json()
         except ValueError:
+            record_activity(origin, None, False, PARSE_ERROR, started)
             return JSONResponse(error_reply(None, PARSE_ERROR, "parse error"), status_code=400)
-        reply = await ShowMeMcpServer().handle(body)
+        try:
+            reply = await ShowMeMcpServer().handle(body)
+        except Exception:
+            record_activity(origin, body, False, "internal_error", started)
+            raise
         if reply is None:
+            record_activity(origin, body, True, None, started)
             return Response(status_code=202)
+        error = reply.get("error") if isinstance(reply, dict) else None
+        if isinstance(error, dict):
+            record_activity(origin, body, False, error.get("code"), started)
+        else:
+            record_activity(origin, body, True, None, started)
         return JSONResponse(reply)
 
     app.include_router(router)
