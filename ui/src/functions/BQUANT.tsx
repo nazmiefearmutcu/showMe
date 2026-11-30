@@ -80,6 +80,20 @@ interface ActionPayload {
   interrupted?: boolean;
   examples?: ExampleRow[];
   notebook?: unknown;
+  interpreters?: InterpreterRow[];
+  note?: string | null;
+  as_of?: string | null;
+}
+
+/** One Python environment the sidecar probed. Missing numpy or pandas is null (not installed there). */
+interface InterpreterRow {
+  path: string;
+  origin: string;
+  usable: boolean;
+  version: string | null;
+  numpy: string | null;
+  pandas: string | null;
+  reason: string | null;
 }
 
 interface ExampleRow {
@@ -177,6 +191,14 @@ export function BQUANTPane({ code }: FunctionPaneProps) {
   const [focusId, setFocusId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [timeoutS, setTimeoutS] = useState<number>(60);
+  // Python environment choice. The list is probed the first time the picker opens (not on mount), so
+  // opening the pane never spawns interpreter probes.
+  const [interpreters, setInterpreters] = useState<InterpreterRow[] | null>(null);
+  const [interpreterPath, setInterpreterPath] = useState("");
+  const [interpreterNote, setInterpreterNote] = useState<string | null>(null);
+  const [interpreterAsOf, setInterpreterAsOf] = useState<string | null>(null);
+  const [interpreterLoading, setInterpreterLoading] = useState(false);
+  const interpreterRequested = useRef(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [navOpen, setNavOpen] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
@@ -203,11 +225,37 @@ export function BQUANTPane({ code }: FunctionPaneProps) {
     }
   }, []);
 
+  const loadInterpreters = useCallback(async () => {
+    if (interpreterRequested.current) return;
+    interpreterRequested.current = true;
+    setInterpreterLoading(true);
+    try {
+      const payload = await callAction("interpreters", {}, 90_000);
+      if (!mounted.current) return;
+      if (payload.request === "ok") {
+        setInterpreters(payload.interpreters ?? []);
+        setInterpreterNote(payload.note ?? null);
+        setInterpreterAsOf(payload.as_of ?? null);
+      } else {
+        setInterpreters([]);
+        setInterpreterNote(payload.reason ?? "The Python environments could not be listed.");
+      }
+    } catch (err) {
+      if (!mounted.current) return;
+      interpreterRequested.current = false;
+      setInterpreterNote(requestErrorText(err, "The Python environments could not be listed."));
+    } finally {
+      if (mounted.current) setInterpreterLoading(false);
+    }
+  }, []);
+
   const startKernel = useCallback(async () => {
     setNotice(null);
+    const params: Record<string, unknown> = sessionRef.current ? { session_id: sessionRef.current } : {};
+    if (interpreterPath) params.interpreter = interpreterPath;
     let payload: ActionPayload;
     try {
-      payload = await callAction("kernel_start", sessionRef.current ? { session_id: sessionRef.current } : {}, 90_000);
+      payload = await callAction("kernel_start", params, 90_000);
     } catch (err) {
       if (!mounted.current) return;
       setNotice(requestErrorText(err, "The kernel did not start."));
@@ -222,7 +270,7 @@ export function BQUANTPane({ code }: FunctionPaneProps) {
     }
     setSessionId(payload.session_id);
     kernelFromPayload(payload);
-  }, [kernelFromPayload]);
+  }, [kernelFromPayload, interpreterPath]);
 
   const stopKernel = useCallback(async () => {
     const id = sessionRef.current;
@@ -495,6 +543,13 @@ export function BQUANTPane({ code }: FunctionPaneProps) {
                 navOpen={navOpen}
                 timeoutS={timeoutS}
                 notebookName={notebookName}
+                interpreters={interpreters}
+                interpreterPath={interpreterPath}
+                interpreterNote={interpreterNote}
+                interpreterAsOf={interpreterAsOf}
+                interpreterLoading={interpreterLoading}
+                onInterpreterPath={setInterpreterPath}
+                onOpenInterpreters={() => void loadInterpreters()}
                 onStart={() => void startKernel()}
                 onStop={() => void stopKernel()}
                 onInterrupt={() => void interruptKernel()}
@@ -591,6 +646,13 @@ interface NotebookTabProps {
   navOpen: boolean;
   timeoutS: number;
   notebookName: string;
+  interpreters: InterpreterRow[] | null;
+  interpreterPath: string;
+  interpreterNote: string | null;
+  interpreterAsOf: string | null;
+  interpreterLoading: boolean;
+  onInterpreterPath: (path: string) => void;
+  onOpenInterpreters: () => void;
   onStart: () => void;
   onStop: () => void;
   onInterrupt: () => void;
@@ -627,6 +689,29 @@ function NotebookTab(p: NotebookTabProps) {
             Start kernel
           </button>
         )}
+        <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+          <span style={mutedStyle}>Python</span>
+          <select
+            aria-label="Python environment"
+            value={p.interpreterPath}
+            disabled={started}
+            onChange={(e) => p.onInterpreterPath(e.target.value)}
+            onFocus={p.onOpenInterpreters}
+            onMouseDown={p.onOpenInterpreters}
+            title={p.interpreterAsOf ? `Detected ${p.interpreterAsOf}` : "Python environments are detected when you open this list"}
+            style={{ ...selectStyle, maxWidth: 320 }}
+          >
+            <option value="">Default interpreter</option>
+            {(p.interpreters ?? [])
+              .filter((row) => row.usable)
+              .map((row) => (
+                <option key={row.path} value={row.path} title={row.path}>
+                  {`Python ${row.version ?? "?"} · numpy ${row.numpy ?? "not installed"} · pandas ${row.pandas ?? "not installed"}`}
+                </option>
+              ))}
+          </select>
+          {p.interpreterLoading ? <span style={mutedStyle}>Detecting…</span> : null}
+        </label>
         <button type="button" className="btn" onClick={p.onInterrupt} disabled={p.kernelState !== "busy"}>
           Interrupt
         </button>
@@ -687,6 +772,11 @@ function NotebookTab(p: NotebookTabProps) {
       {p.notice ? (
         <div role="alert" style={alertStyle}>
           {p.notice}
+        </div>
+      ) : null}
+      {!started && p.interpreterNote ? (
+        <div role="note" style={noteStyle}>
+          {p.interpreterNote}
         </div>
       ) : null}
       {!started && p.kernelState === "not_started" ? (

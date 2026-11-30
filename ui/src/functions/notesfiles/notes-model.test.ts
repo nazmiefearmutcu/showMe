@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  classifyMachineTag,
+  sentimentRollupByTicker,
+} from "./notes-model";
+import {
   canAutosave,
   draftFromNote,
   draftToParams,
@@ -123,5 +127,84 @@ describe("formatting", () => {
   it("labels an empty sentiment as None", () => {
     expect(sentimentLabel("")).toBe("None");
     expect(sentimentLabel("bullish")).toBe("Bullish");
+  });
+});
+
+function noteFor(
+  id: string,
+  symbols: string[],
+  sentiment: NoteRow["sentiment"],
+  tag: NoteRow["sentiment_tag"],
+): NoteRow {
+  return {
+    id,
+    title: id,
+    body: "",
+    category: "General",
+    priority: "normal",
+    sentiment,
+    tags: [],
+    tickers: symbols,
+    symbols,
+    body_mentions: [],
+    body_chars: 0,
+    preview: "",
+    favourite: false,
+    archived: false,
+    created_at: "2026-11-01T00:00:00+00:00",
+    updated_at: "2026-11-01T00:00:00+00:00",
+    sentiment_tag: tag,
+  };
+}
+
+describe("ticker sentiment roll-up", () => {
+  it("counts the user's sentiment and the machine tags per ticker, unset and unscored kept apart", () => {
+    const rows = sentimentRollupByTicker([
+      noteFor("a", ["AAPL"], "bullish", { label: "positive", score: 0.5, model: "m" }),
+      noteFor("b", ["AAPL", "MSFT"], "bearish", { label: "negative", score: -0.4, model: "m" }),
+      noteFor("c", ["AAPL"], "", null),
+      noteFor("d", ["MSFT"], "neutral", { label: "neutral", score: 0.02, model: "m" }),
+    ]);
+    const aapl = rows.find((r) => r.ticker === "AAPL");
+    expect(aapl).toMatchObject({
+      notes: 3,
+      userBullish: 1,
+      userBearish: 1,
+      userNeutral: 0,
+      userUnset: 1,
+      machinePositive: 1,
+      machineNegative: 1,
+      machineNeutral: 0,
+      machineUnscored: 1,
+      scoredNotes: 2,
+    });
+    expect(aapl?.machineScore).toBeCloseTo(0.05, 3);
+    const msft = rows.find((r) => r.ticker === "MSFT");
+    expect(msft).toMatchObject({ notes: 2, userBearish: 1, userNeutral: 1, machineNeutral: 1, machineNegative: 1 });
+  });
+
+  it("reports a null machine score when no note for the ticker is scored, never zero", () => {
+    const [row] = sentimentRollupByTicker([noteFor("a", ["NVDA"], "", null)]);
+    expect(row?.machineScore).toBeNull();
+    expect(row?.machineUnscored).toBe(1);
+    expect(row?.scoredNotes).toBe(0);
+  });
+
+  it("skips notes without symbols and orders by note count, then ticker", () => {
+    const rows = sentimentRollupByTicker([
+      noteFor("x", [], "bullish", null),
+      noteFor("a", ["ZZZ"], "", null),
+      noteFor("b", ["AAA"], "", null),
+      noteFor("c", ["AAA"], "", null),
+    ]);
+    expect(rows.map((r) => r.ticker)).toEqual(["AAA", "ZZZ"]);
+  });
+
+  it("classifies a machine tag by label first and by score band when the label is unknown", () => {
+    expect(classifyMachineTag({ label: "Positive", score: null, model: "m" })).toBe("positive");
+    expect(classifyMachineTag({ label: "mixed-up", score: -0.3, model: "m" })).toBe("negative");
+    expect(classifyMachineTag({ label: "mixed-up", score: 0.05, model: "m" })).toBe("neutral");
+    expect(classifyMachineTag({ label: "mixed-up", score: null, model: "m" })).toBeNull();
+    expect(classifyMachineTag(null)).toBeNull();
   });
 });

@@ -8,6 +8,8 @@ asyncio.run because asyncio subprocesses belong to the loop that created them.
 from __future__ import annotations
 
 import asyncio
+import os
+import sys
 import json
 from pathlib import Path
 from typing import Any
@@ -276,3 +278,147 @@ def test_example_notebooks_call_only_registered_showme_functions() -> None:
     assert called, "the examples should call at least one showMe function"
     for code in called - _ROUTE_ALIAS_CODES:
         assert FunctionRegistry.get(code) is not None, code
+
+
+# ----- Python environment choice ------------------------------------------------
+
+from showme.engine.notebook import interpreters as interp_mod  # noqa: E402
+
+_LAUNCHER_TEXT = (
+    r" -V:3.13 *        C:\Python313\python.exe" + "\n"
+    r" -V:3.11          C:\Users\me\AppData\Local\Programs\Python\Python311\python.exe" + "\n"
+    "garbage line that is not an interpreter\n"
+)
+
+
+def _fake_listing(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    usable = [row for row in rows if row["usable"]]
+    note = interp_mod.NONE_NOTE if not usable else (interp_mod.ONE_ONLY_NOTE if len(usable) == 1 else None)
+    return {"interpreters": rows, "count": len(rows), "usable_count": len(usable), "as_of": "2026-11-30T00:00:00+00:00", "note": note, "source": "test"}
+
+
+def _row(path: str, *, numpy: str | None = "2.4.4", pandas: str | None = "2.3.0", usable: bool = True) -> dict[str, Any]:
+    return {
+        "path": path,
+        "origin": "test",
+        "usable": usable,
+        "version": "3.13.1" if usable else None,
+        "numpy": numpy if usable else None,
+        "pandas": pandas if usable else None,
+        "reason": None if usable else "did not answer",
+    }
+
+
+def test_launcher_listing_is_parsed_and_junk_lines_are_skipped() -> None:
+    paths = interp_mod.parse_launcher_listing(_LAUNCHER_TEXT)
+    assert paths == [
+        r"C:\Python313\python.exe",
+        r"C:\Users\me\AppData\Local\Programs\Python\Python311\python.exe",
+    ]
+    assert interp_mod.parse_launcher_listing(None) == []
+
+
+def test_candidates_are_deduplicated_and_keep_their_origin(monkeypatch: pytest.MonkeyPatch) -> None:
+    py313 = r"C:\Python313\python.exe"
+    monkeypatch.setattr(interp_mod.sys, "executable", py313)
+    monkeypatch.setattr(interp_mod.sys, "frozen", False, raising=False)
+    monkeypatch.setattr(interp_mod.shutil, "which", lambda name: py313 if name == "python" else None)
+    found = interp_mod.candidate_paths(_LAUNCHER_TEXT)
+    paths = [path for path, _ in found]
+    assert len(paths) == len(set(p.lower() for p in paths))
+    assert found[0][1] == "backend interpreter"
+    assert "py launcher" in {origin for _, origin in found}
+
+
+def test_detect_keeps_a_failing_candidate_as_unusable_with_its_reason() -> None:
+    reports = {"C:/good/python.exe": {"version": "3.13.1", "numpy": "2.4.4", "pandas": None}, "C:/bad/python.exe": {"error": "exited with code 9009"}}
+    rows = interp_mod.detect(
+        [("C:/good/python.exe", "py launcher"), ("C:/bad/python.exe", "PATH (python)")],
+        lambda path: reports[path.replace("\\", "/")],
+    )
+    good, bad = rows
+    assert good["usable"] is True and good["numpy"] == "2.4.4" and good["pandas"] is None
+    assert bad["usable"] is False and bad["reason"] == "exited with code 9009" and bad["numpy"] is None
+
+
+def test_list_interpreters_notes_when_only_one_or_none_is_usable() -> None:
+    one = interp_mod.list_interpreters(
+        candidates=[("A", "x"), ("B", "y")],
+        probe=lambda path: {"version": "3.13.1", "numpy": "2.4.4", "pandas": "2.3.0"} if path == "A" else {"error": "no"},
+    )
+    assert one["count"] == 2 and one["usable_count"] == 1
+    assert one["note"] == interp_mod.ONE_ONLY_NOTE
+    assert one["as_of"]
+    none = interp_mod.list_interpreters(candidates=[("A", "x")], probe=lambda _p: {"error": "no"})
+    assert none["usable_count"] == 0 and none["note"] == interp_mod.NONE_NOTE
+    two = interp_mod.list_interpreters(
+        candidates=[("A", "x"), ("B", "y")],
+        probe=lambda _p: {"version": "3.12.0", "numpy": "1.26.4", "pandas": None},
+    )
+    assert two["usable_count"] == 2 and two["note"] is None
+
+
+def test_resolve_accepts_only_detected_usable_interpreters() -> None:
+    listing = _fake_listing([_row("C:/py/python.exe"), _row("C:/old/python.exe", usable=False)])
+    assert interp_mod.resolve_interpreter("C:/py/python.exe", listing)["path"] == "C:/py/python.exe"
+    with pytest.raises(kernel_mod.KernelError, match="not in the detected list"):
+        interp_mod.resolve_interpreter("C:/elsewhere/python.exe", listing)
+    with pytest.raises(kernel_mod.KernelError, match="cannot run cells"):
+        interp_mod.resolve_interpreter("C:/old/python.exe", listing)
+
+
+def test_interpreters_action_reports_detected_rows_through_the_function(monkeypatch: pytest.MonkeyPatch) -> None:
+    listing = _fake_listing([_row("C:/py/python.exe", numpy="1.26.4"), _row("C:/only/python.exe", usable=False)])
+    monkeypatch.setattr(interp_mod, "list_interpreters", lambda **_kw: listing)
+    data = _run("interpreters")
+    assert data["request"] == "ok"
+    assert data["status"] == "ok"
+    assert data["usable_count"] == 1
+    assert {row["path"]: row["numpy"] for row in data["interpreters"] if row["usable"]} == {"C:/py/python.exe": "1.26.4"}
+
+
+def test_kernel_start_refuses_an_interpreter_outside_the_detected_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(interp_mod, "list_interpreters", lambda **_kw: _fake_listing([_row("C:/py/python.exe")]))
+    data = _run("kernel_start", interpreter="C:/somewhere/else/python.exe")
+    assert data["request"] == "error"
+    assert "not in the detected list" in data["reason"]
+    assert kernel_mod.get_session("") is None
+
+
+def test_kernel_start_uses_a_chosen_interpreter_and_keeps_it_for_restarts(monkeypatch: pytest.MonkeyPatch) -> None:
+    chosen = sys.executable
+    monkeypatch.setattr(interp_mod, "list_interpreters", lambda **_kw: _fake_listing([_row(chosen)]))
+
+    async def scenario() -> None:
+        started = await BQuantFunction().execute(action="kernel_start", interpreter=chosen)
+        data = started.data
+        assert data["request"] == "ok", data
+        session = kernel_mod.get_session(data["session_id"])
+        assert session is not None
+        try:
+            assert os.path.normcase(session.info["interpreter"]) == os.path.normcase(chosen)
+            # A restart after a dead process reuses the chosen interpreter, not the default one.
+            await session._kill()
+            session.state = "dead"
+            assert not session.alive
+            await session.start()
+            assert session.alive
+            assert os.path.normcase(session.info["interpreter"]) == os.path.normcase(chosen)
+            # Asking for a different interpreter while this one runs is refused, not silently ignored.
+            other = _row("C:/other/python.exe")
+            monkeypatch.setattr(interp_mod, "list_interpreters", lambda **_kw: _fake_listing([_row(chosen), other]))
+            clash = await BQuantFunction().execute(action="kernel_start", session_id=data["session_id"], interpreter="C:/other/python.exe")
+            assert clash.data["request"] == "error"
+            assert "already running" in clash.data["reason"]
+        finally:
+            await session.stop()
+            kernel_mod.drop_session(session.session_id)
+
+    asyncio.run(scenario())
+
+
+def test_real_probe_reports_this_interpreter_version_without_installing() -> None:
+    report = interp_mod.probe_interpreter(sys.executable)
+    assert "error" not in report
+    assert report["version"].count(".") == 2
+    assert set(report) >= {"version", "numpy", "pandas"}

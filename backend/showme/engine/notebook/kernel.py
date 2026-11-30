@@ -89,6 +89,8 @@ class NotebookKernel:
         self.info: dict[str, Any] = {}
         self.execution_count = 0
         self.reset_note: str | None = None
+        # The interpreter chosen for this session. Restarts after a timeout or interrupt reuse it.
+        self.requested_executable: str | None = None
 
     # ----- lifecycle -------------------------------------------------------
 
@@ -109,10 +111,11 @@ class NotebookKernel:
             "reset_note": self.reset_note,
         }
 
-    async def start(self) -> None:
+    async def start(self, executable: str | None = None) -> None:
         if self.alive:
             return
-        executable = interpreter()
+        executable = executable or self.requested_executable or interpreter()
+        self.requested_executable = executable
         env = dict(os.environ)
         env["PYTHONPATH"] = os.pathsep.join(p for p in (str(_backend_root()), env.get("PYTHONPATH")) if p)
         env["PYTHONIOENCODING"] = "utf-8"

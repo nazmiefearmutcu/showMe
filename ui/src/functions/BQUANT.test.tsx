@@ -423,3 +423,90 @@ describe("BQUANT notebook — kernel is opt-in", () => {
     expect(runFunctionMock).toHaveBeenCalledWith("BQUANT", expect.objectContaining({ params: { action: "example", name: "01_quickstart.ipynb" } }));
   });
 });
+
+/* ── Python environment choice ───────────────────────────────────────── */
+
+const TWO_ENVIRONMENTS = {
+  request: "ok",
+  status: "ok",
+  as_of: "2026-11-30T09:00:00+00:00",
+  note: null,
+  interpreters: [
+    { path: "C:/py313/python.exe", origin: "py launcher", usable: true, version: "3.13.1", numpy: "2.4.4", pandas: "2.3.0", reason: null },
+    { path: "C:/py311/python.exe", origin: "PATH (python)", usable: true, version: "3.11.9", numpy: "1.26.4", pandas: null, reason: null },
+    { path: "C:/broken/python.exe", origin: "PATH (python3)", usable: false, version: null, numpy: null, pandas: null, reason: "exited with code 9009" },
+  ],
+};
+
+describe("BQUANT notebook — Python environment choice", () => {
+  beforeEach(() => {
+    runFunctionMock.mockReset();
+    window.localStorage.clear();
+    setMockFn({ state: "idle", data: undefined });
+  });
+
+  it("does not probe interpreters on mount; the list is detected when the picker opens", () => {
+    render(<BQUANTPane code="BQUANT" />);
+    expect(runFunctionMock).not.toHaveBeenCalled();
+    expect(screen.getByRole("combobox", { name: "Python environment" })).toHaveValue("");
+  });
+
+  it("lists only usable environments with their numpy and pandas versions, missing ones as not installed", async () => {
+    runFunctionMock.mockResolvedValueOnce({ data: TWO_ENVIRONMENTS });
+    render(<BQUANTPane code="BQUANT" />);
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: "Python environment" }));
+    expect(await screen.findByRole("option", { name: /Python 3\.13\.1 · numpy 2\.4\.4 · pandas 2\.3\.0/ })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /Python 3\.11\.9 · numpy 1\.26\.4 · pandas not installed/ })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /C:\/broken/ })).toBeNull();
+    expect(screen.queryByText(/exited with code 9009/)).toBeNull();
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: "Python environment" }));
+    expect(runFunctionMock).toHaveBeenCalledTimes(1);
+    expect(runFunctionMock).toHaveBeenCalledWith("BQUANT", expect.objectContaining({ params: { action: "interpreters" } }));
+  });
+
+  it("says plainly when only one interpreter is found, instead of offering a choice", async () => {
+    runFunctionMock.mockResolvedValueOnce({
+      data: {
+        request: "ok",
+        status: "ok",
+        as_of: "2026-11-30T09:00:00+00:00",
+        note: "Only one Python interpreter was found on this machine, so there is no other environment to choose.",
+        interpreters: [TWO_ENVIRONMENTS.interpreters[0]],
+      },
+    });
+    render(<BQUANTPane code="BQUANT" />);
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: "Python environment" }));
+    expect(await screen.findByText(/Only one Python interpreter was found/)).toHaveAttribute("role", "note");
+    expect((screen.getByRole("combobox", { name: "Python environment" }) as HTMLSelectElement).options).toHaveLength(2);
+  });
+
+  it("starts the kernel under the chosen environment and sends only that path", async () => {
+    runFunctionMock
+      .mockResolvedValueOnce({ data: TWO_ENVIRONMENTS })
+      .mockResolvedValueOnce({ data: { request: "ok", session_id: "s9", kernel: { kernel_state: "idle", python: "3.11.9" } } });
+    render(<BQUANTPane code="BQUANT" />);
+    const picker = screen.getByRole("combobox", { name: "Python environment" });
+    fireEvent.mouseDown(picker);
+    await screen.findByRole("option", { name: /Python 3\.11\.9/ });
+    fireEvent.change(picker, { target: { value: "C:/py311/python.exe" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start kernel" }));
+    expect(await screen.findByText("KERNEL IDLE")).toBeInTheDocument();
+    const start = runFunctionMock.mock.calls[1][1] as { params: Record<string, unknown> };
+    expect(start.params).toEqual({ action: "kernel_start", interpreter: "C:/py311/python.exe" });
+    expect(screen.getByRole("combobox", { name: "Python environment" })).toBeDisabled();
+  });
+
+  it("shows the backend reason when a chosen environment is refused", async () => {
+    runFunctionMock
+      .mockResolvedValueOnce({ data: TWO_ENVIRONMENTS })
+      .mockResolvedValueOnce({ data: { request: "error", reason: "That interpreter is not in the detected list. Refresh the environment list and choose one from it." } });
+    render(<BQUANTPane code="BQUANT" />);
+    const picker = screen.getByRole("combobox", { name: "Python environment" });
+    fireEvent.mouseDown(picker);
+    await screen.findByRole("option", { name: /Python 3\.13\.1/ });
+    fireEvent.change(picker, { target: { value: "C:/py313/python.exe" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start kernel" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("not in the detected list");
+    expect(screen.getByText("KERNEL NOT STARTED")).toBeInTheDocument();
+  });
+});

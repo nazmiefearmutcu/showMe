@@ -111,6 +111,7 @@ class BQuantFunction(BaseFunction):
                 "run_id": params.get("run_id"),
                 "timeout_s": params.get("timeout_s"),
                 "name": params.get("name"),
+                "interpreter": params.get("interpreter"),
             }
             data = await notebook_service.run_action(action, notebook_params, _examples_dir(None))
             return FunctionResult(

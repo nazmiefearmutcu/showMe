@@ -124,9 +124,9 @@ describe("NODE Workflow Editor", () => {
     loadTemplateFunctions();
     render(<NODEPane />);
     fireEvent.click(screen.getByRole("tab", { name: "Templates" }));
-    fireEvent.click(
-      screen.getAllByRole("button", { name: "Use template" })[1] as HTMLElement,
-    );
+    // Pick the trading template that carries an order node by its title, not by its position in the list.
+    const card = screen.getByText("High-beta paper order").closest("div") as HTMLElement;
+    fireEvent.click(within(card).getByRole("button", { name: "Use template" }));
     fireEvent.click(screen.getByRole("button", { name: "Run LIVE…" }));
     const dialog = screen.getByRole("dialog");
     const confirm = within(dialog).getByRole("button", { name: "Run LIVE" });
