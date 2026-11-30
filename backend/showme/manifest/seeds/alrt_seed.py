@@ -74,8 +74,8 @@ def alrt() -> FunctionManifest:
                 label="Direction",
                 control=ControlKind.SELECT,
                 required=True,
-                description="Trigger relationship.",
-                options=["above", "below"],
+                description="Trigger relationship. cross_up / cross_down fire only when the value crosses the level between two evaluation passes.",
+                options=["above", "below", "cross_up", "cross_down"],
             ),
             InputSpec(
                 name="threshold",

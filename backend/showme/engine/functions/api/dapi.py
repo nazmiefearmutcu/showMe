@@ -273,6 +273,7 @@ DAPI_CURATED_ROUTES: list[dict[str, str]] = [
     {"method": "POST", "path": "/api/voice/transcribe", "purpose": "Transcribe one recorded dictation clip with the local speech engine; the clip is deleted after the call.", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/voice/transcribe"},
     {"method": "GET/POST", "path": "/api/osa/strategies", "purpose": "List saved OSA option strategies (legs, strikes, expiries), or save one; kept in the app home.", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/osa/strategies"},
     {"method": "DELETE", "path": "/api/osa/strategies/{name}", "purpose": "Delete one saved OSA option strategy.", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/osa/strategies/<name>"},
+    {"method": "POST", "path": "/api/scanner/rules", "purpose": "Rule scan over a universe: bars per symbol through the keyless providers, STRA indicators and rule semantics, one row per matching symbol.", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/scanner/rules"},
 ]
 
 

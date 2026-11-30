@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
@@ -27,6 +29,16 @@ from showme.engine.services.alert_dsl import (
     parse_condition,
     rsi_wilder,
 )
+
+# Serialises every read-modify-write of alerts.json: the evaluator's fire
+# bookkeeping here and the ALRT route's add / remove / toggle (alrt.py imports
+# this lock). Without it a fire could write back a stale rule list.
+ALERT_STORE_LOCK = threading.Lock()
+
+# Indicator conditions read daily bars; the evaluator runs every 30 s, so bars
+# are reused for this long instead of being refetched on every pass.
+_BARS_TTL_S = 240.0
+_BARS_CACHE: dict[tuple[str, str], tuple[float, Any]] = {}
 
 
 def _alerts_path():
@@ -41,6 +53,39 @@ def _state_path():
     """Per-alert edge state (last evaluated truth). Kept out of alerts.json so
     the ALRT store schema (a strict dataclass) stays unchanged."""
     return runtime_path("alert_state.json")
+
+
+# Indicator-crossing grammar: "<SYMBOL>.<indicator><period> <op> <number>".
+#   AAPL.rsi14 cross_above 30      AAPL.ema20 cross_below 150
+#   AAPL.rsi14 > 70                (current bar value, no crossing needed)
+# The indicator name maps onto the STRA compute ids; ``macd`` takes no period.
+INDICATOR_ALERT_IDS: dict[str, str] = {
+    "rsi": "rsi",
+    "ema": "ema",
+    "sma": "sma",
+    "atr": "atr",
+    "adx": "adx",
+    "cci": "cci",
+    "macd": "macd",
+}
+INDICATOR_CONDITION_RE = re.compile(
+    r"^\s*([A-Za-z0-9._\^]+)\.(rsi|ema|sma|atr|adx|cci|macd)(\d{0,3})\s+"
+    r"(cross_above|cross_below|>=|<=|==|!=|>|<)\s*(-?\d+(?:\.\d+)?)\s*$",
+    re.IGNORECASE,
+)
+INDICATOR_INTERVAL = "1d"
+_INDICATOR_BARS = 300
+
+
+def parse_indicator_condition(condition: str) -> tuple[str, str, int | None, str, float] | None:
+    """Return (symbol, indicator, period, op, threshold) or None when the text is not
+    an indicator condition. ``period`` is None for indicators that take none."""
+    m = INDICATOR_CONDITION_RE.match(condition or "")
+    if not m:
+        return None
+    sym, name, period_s, op, val_s = m.groups()
+    period = int(period_s) if period_s else None
+    return sym.upper(), INDICATOR_ALERT_IDS[name.lower()], period, op.lower(), float(val_s)
 
 
 def edge_should_fire(prev_ok: bool, now_ok: bool) -> bool:
@@ -74,8 +119,17 @@ def read_fire_history(limit: int = 100) -> list[dict[str, Any]]:
     return out
 
 
-def _compare(value: float, op: str, threshold: float) -> bool:
-    """Shared numeric comparison used by quote + news alerts."""
+def _compare(value: float, op: str, threshold: float, prev: float | None = None) -> bool:
+    """Shared numeric comparison used by quote, news and indicator alerts.
+
+    ``cross_above`` / ``cross_below`` need the previous observation ``prev``:
+    they are true only on the bar where the value moved through ``threshold``.
+    Without a previous value a crossing cannot be proven, so it is False.
+    """
+    if op == "cross_above":
+        return prev is not None and prev <= threshold and value > threshold
+    if op == "cross_below":
+        return prev is not None and prev >= threshold and value < threshold
     if op == ">":
         return value > threshold
     if op == ">=":
@@ -201,15 +255,43 @@ class AlertEngine:
             return []
 
     def save_alerts(self, alerts: list[dict[str, Any]]) -> None:
-        _alerts_path().parent.mkdir(parents=True, exist_ok=True)
-        _alerts_path().write_text(json.dumps(alerts, indent=2))
+        path = _alerts_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(alerts, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
 
-    async def evaluate(self, condition: str) -> tuple[bool, dict[str, Any]]:
+    def _persist_fires(self, fired: dict[str, str]) -> None:
+        """Record ``last_fired`` on the CURRENT store, not on the snapshot ``tick``
+        loaded. A rule added, removed or toggled while this pass awaited providers
+        must survive. An unreadable store is left alone rather than overwritten."""
+        path = _alerts_path()
+        with ALERT_STORE_LOCK:
+            try:
+                current = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+            except (OSError, ValueError):
+                return
+            if not isinstance(current, list):
+                return
+            for row in current:
+                if isinstance(row, dict):
+                    ts = fired.get(str(row.get("id")))
+                    if ts:
+                        row["last_fired"] = ts
+            self.save_alerts(current)
+
+    async def evaluate(
+        self, condition: str, prev_value: float | None = None
+    ) -> tuple[bool, dict[str, Any]]:
         """Evaluate "<SYMBOL>.<FIELD> <OP> <VAL>" against a live quote.
 
-        Supported ops: >, >=, <, <=, ==, !=
+        Supported ops: >, >=, <, <=, ==, !=, cross_above, cross_below
         Supported FIELDs: price (=last), bid, ask, volume_24h, change_pct
         News form: NEWS(BTCUSDT).importance >= 70
+
+        ``prev_value`` is the field's value at the previous evaluation pass. A
+        quote crossing (cross_above / cross_below) is true only when it moved
+        through the threshold since that pass; without it no crossing is proven.
 
         Per PY-LINT-04 (R3A): the rule-parse / quote-resolve / comparison
         logic now sits in three named helpers so the public method's CC
@@ -227,6 +309,10 @@ class AlertEngine:
         if news_match:
             return await self._evaluate_news_alert(*news_match.groups())
 
+        indicator = parse_indicator_condition(condition)
+        if indicator is not None:
+            return await self._evaluate_indicator_alert(*indicator)
+
         parsed = self._parse_quote_rule(condition)
         if parsed is None:
             return (False, {"error": "unparseable condition"})
@@ -237,7 +323,7 @@ class AlertEngine:
         quote = await self._resolve_quote(inst)
         if quote is None:
             return (False, {"error": "no quote"})
-        return self._compare_quote_field(sym, field, op, val, quote)
+        return self._compare_quote_field(sym, field, op, val, quote, prev=prev_value)
 
     async def _evaluate_rsi(self, cond: ParsedCondition) -> tuple[bool, dict[str, Any]]:
         """RSI(timeframe, period) of recent closes against the threshold.
@@ -293,13 +379,15 @@ class AlertEngine:
     @staticmethod
     def _parse_quote_rule(condition: str) -> tuple[str, str, str, float] | None:
         m = re.match(
-            r"\s*([A-Za-z0-9._\^]+)\.(\w+)\s*([<>!=]=?|==)\s*(-?\d+(?:\.\d+)?)\s*",
+            r"\s*([A-Za-z0-9._\^]+)\.(\w+)\s*"
+            r"(cross_above|cross_below|[<>!=]=?|==)\s*(-?\d+(?:\.\d+)?)\s*",
             condition or "",
+            flags=re.IGNORECASE,
         )
         if not m:
             return None
         sym, field, op, val_s = m.groups()
-        return sym, field, op, float(val_s)
+        return sym, field, op.lower(), float(val_s)
 
     async def _resolve_instrument(self, sym: str) -> tuple[Any | None, dict[str, Any] | None]:
         if not self.deps:
@@ -347,7 +435,7 @@ class AlertEngine:
 
     @staticmethod
     def _compare_quote_field(
-        sym: str, field: str, op: str, val: float, q: Any
+        sym: str, field: str, op: str, val: float, q: Any, prev: float | None = None
     ) -> tuple[bool, dict[str, Any]]:
         f = field.lower()
         if f == "price":
@@ -364,9 +452,55 @@ class AlertEngine:
             return (False, {"error": f"unknown field {field}"})
         if v is None:
             return (False, {"error": f"field {field} missing"})
-        ok = _compare(v, op, val)
+        ok = _compare(v, op, val, prev=prev)
         return (ok, {"value": v, "threshold": val, "op": op,
-                     "symbol": sym, "field": field})
+                     "symbol": sym, "field": field, "prev_value": prev})
+
+    async def _evaluate_indicator_alert(
+        self, sym: str, indicator: str, period: int | None, op: str, threshold: float
+    ) -> tuple[bool, dict[str, Any]]:
+        """Evaluate an indicator condition on real daily bars.
+
+        Bars come from the same keyless provider chain the STRA backtests use
+        (``strategies.bars_loader``), and the value comes from the STRA compute
+        path, so an alert and a backtest read the same number. Missing bars
+        return an error context (never a value), so the edge memory is kept.
+        """
+        from showme.strategies import compute as strategy_compute
+        from showme.strategies.bars_loader import load_ohlcv
+        from showme.strategies.spec import IndicatorRef
+
+        key = (sym, INDICATOR_INTERVAL)
+        cached = _BARS_CACHE.get(key)
+        if cached is not None and time.monotonic() - cached[0] < _BARS_TTL_S:
+            load = cached[1]
+        else:
+            load = await load_ohlcv(sym, INDICATOR_INTERVAL, limit=_INDICATOR_BARS)
+            if load.ok:
+                _BARS_CACHE[key] = (time.monotonic(), load)
+        if not load.ok:
+            return (False, {"error": load.reason or "no bars", "symbol": sym})
+        params = {"period": period} if period is not None else {}
+        series = strategy_compute.compute(
+            load.df, [IndicatorRef(alias="v", id=indicator, params=params)]
+        )["v"].dropna()
+        if len(series) < 2:
+            return (False, {"error": "indicator warm-up incomplete", "symbol": sym})
+        value = float(series.iloc[-1])
+        prev = float(series.iloc[-2])
+        ok = _compare(value, op, threshold, prev=prev)
+        label = f"{indicator}{period}" if period is not None else indicator
+        return (ok, {
+            "value": value,
+            "prev_value": prev,
+            "threshold": threshold,
+            "op": op,
+            "symbol": sym,
+            "field": label,
+            "interval": load.interval,
+            "source": load.source,
+            "as_of": load.as_of,
+        })
 
     async def _evaluate_news_alert(self, symbol: str, op: str, val_s: str) -> tuple[bool, dict[str, Any]]:
         if not self.deps:
@@ -412,6 +546,7 @@ class AlertEngine:
         alerts = self.load_alerts()
         state = self.load_state()
         fires = 0
+        fired: dict[str, str] = {}
         now = datetime.now(timezone.utc)
         dirty = False
         for a in alerts:
@@ -422,30 +557,39 @@ class AlertEngine:
                 continue
             # Evaluate every pass (even inside cooldown) so the edge memory
             # reflects the real truth of the condition.
-            ok, ctx = await self.evaluate(a.get("condition", ""))
+            entry = state.get(aid) or {}
+            prev_ok = bool(entry.get("last_ok", False))
+            pending = bool(entry.get("pending", False))
+            last_value = entry.get("last_value")
+            prev_value = float(last_value) if isinstance(last_value, (int, float)) else None
+            ok, ctx = await self.evaluate(a.get("condition", ""), prev_value=prev_value)
             if ctx.get("error"):
                 # Missing data is not "condition false": keep the previous edge
                 # memory so a provider blip neither re-arms nor fires the alert.
                 continue
-            entry = state.get(aid) or {}
-            prev_ok = bool(entry.get("last_ok", False))
-            pending = bool(entry.get("pending", False))
             # A crossing (or a still-pending crossing) that lands inside the
             # cooldown is kept pending and fires once the cooldown has passed
             # while the condition still holds. It is not silently dropped.
             wants_fire = bool(ok) and (edge_should_fire(prev_ok, ok) or pending)
             if wants_fire and not self._in_cooldown(a, now):
                 await self._fire(a, ctx, now)
+                fired[aid] = now.isoformat()
                 fires += 1
                 pending = False
             else:
                 pending = wants_fire
             new_entry = {"last_ok": bool(ok), "pending": pending}
+            observed = ctx.get("value")
+            if isinstance(observed, (int, float)) and not isinstance(observed, bool):
+                # The last observed value is the "previous" for the next pass's crossing.
+                new_entry["last_value"] = float(observed)
+            elif last_value is not None:
+                new_entry["last_value"] = last_value
             if entry != new_entry:
                 state[aid] = new_entry
                 dirty = True
         if fires:
-            self.save_alerts(alerts)
+            self._persist_fires(fired)
         if dirty:
             self.save_state(state)
         if self._news_scan:

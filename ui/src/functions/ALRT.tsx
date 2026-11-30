@@ -13,14 +13,21 @@
  * ONCE on a genuine new trigger — the not-triggered→triggered edge for
  * above/below, or an actual crossing between the previous and current
  * observed value for cross_up / cross_down.
- * A per-alert cooldown (`FIRE_COOLDOWN_MS`, derived from `last_fired_at`)
- * blocks an immediate refire.
+ * Each rule's own cooldown (`cooldown_minutes`, see lib/alerts.ts) blocks an
+ * immediate refire.
  *
- * Monitors: indicator rules (BTC.RSI(1h) < 30) are synced to the backend
- * (lib/alert-monitors.ts). The server checks them on each rule's own interval
- * while showMe runs, also with this pane closed. Price levels and cross alerts
- * are checked only by the pane while it is open, so a price alert never fires
- * from both sides.
+ * Server copies (one per rule, see lib/alert-sync-policy.ts):
+ * - Indicator monitors (BTC.RSI(1h) < 30) are synced through lib/alert-monitors.ts
+ *   and checked by the backend on each rule's own interval while showMe runs,
+ *   also with this pane closed. The pane never evaluates them (it has no bars).
+ * - Price level and cross rules are written to the sidecar through `/api/fn/ALRT`
+ *   (lib/alerts-server.ts); the sidecar's background evaluator checks them while
+ *   showMe runs, also with this pane closed. The status badge shows whether that
+ *   evaluator is running.
+ * The pane keeps evaluating level and cross rules on screen. It fires a rule only
+ * when no running evaluator checks that rule's enabled server copy, so a trigger
+ * is notified once, by the server or by the pane. The Last fired column shows the
+ * newest fire from either side.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -68,6 +75,17 @@ import {
   syncAlertMonitors,
   type MonitorRule,
 } from "@/lib/alert-monitors";
+import { isClientOnlyRule, serverFiresRule, syncsToAlertServer } from "@/lib/alert-sync-policy";
+import {
+  fetchServerAlerts,
+  removeServerAlert,
+  setServerAlertEnabled,
+  syncRuleOnce,
+  testFireServerAlert,
+  type EvaluatorStatus,
+  type ServerAlertList,
+  type SyncResult,
+} from "@/lib/alerts-server";
 import { fetchQuote, type QuoteSnapshot } from "@/lib/quotes";
 import { normalizeSymbol, useLiveQuote, type QuoteView } from "@/lib/market-data";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
@@ -89,9 +107,6 @@ type AlertKind = "level" | "indicator";
 
 /** Client-side evaluation cadence. Paused while the tab is hidden. */
 const POLL_MS = 45_000;
-/** Default refire window when a row has no cooldown_minutes (uses last_fired_at).
- *  Rows carry their own cooldown_minutes (1-1440, see lib/alerts.ts). */
-const FIRE_COOLDOWN_MS = 5 * 60_000;
 
 type AlertStatus = "triggered" | "armed" | "none";
 
@@ -201,7 +216,7 @@ export function observeAlertEdge(
 }
 
 /**
- * ALRT#5 — cooldown gate. True when the alert fired within FIRE_COOLDOWN_MS,
+ * ALRT#5 — cooldown gate. True when the alert fired within its own cooldown,
  * either per its persisted `last_fired_at` or per `inFlight`, the time this pane
  * started firing it (recorded before the async fire is awaited, so a second
  * evaluation cannot pass while `rows` still shows the old value).
@@ -210,7 +225,7 @@ export function isInFireCooldown(
   lastFiredAt: string | null | undefined,
   inFlight: number | undefined,
   now: number,
-  cooldownMs: number = FIRE_COOLDOWN_MS,
+  cooldownMs: number = DEFAULT_ALERT_COOLDOWN_MINUTES * 60_000,
 ): boolean {
   const persisted = lastFiredAt ? Date.parse(lastFiredAt) : NaN;
   const latest = Math.max(
@@ -218,6 +233,57 @@ export function isInFireCooldown(
     inFlight ?? -Infinity,
   );
   return Number.isFinite(latest) && now - latest < cooldownMs;
+}
+
+/** Header badge and note for the sidecar evaluator. Never claims "running"
+ *  unless the server reported it. */
+export function evaluatorBadge(
+  status: EvaluatorStatus | null,
+  error: string | null,
+): { tone: "positive" | "warn" | "muted"; label: string; note: string } {
+  if (status === "running") {
+    return {
+      tone: "positive",
+      label: "Server evaluator running",
+      note: "Rules fire while showMe runs, even with this pane closed. A rule waits out its cooldown after each fire.",
+    };
+  }
+  if (status === "not_running") {
+    return {
+      tone: "warn",
+      label: "Server evaluator off",
+      note: "The server evaluator is not running, so saved rules will not fire until it starts. Rules stay saved.",
+    };
+  }
+  if (error) {
+    return {
+      tone: "warn",
+      label: "Server status unavailable",
+      note: `Server status could not be read (${error}). Rules still show here.`,
+    };
+  }
+  return { tone: "muted", label: "Server status pending", note: "Reading the server evaluator state." };
+}
+
+/** What a save reports: whether the server armed the rule, and why not if it did not. */
+export function describeSave(
+  sync: SyncResult,
+  evaluator: EvaluatorStatus | null,
+): { tone: "positive" | "warn"; text: string } {
+  if (sync.status === "armed") {
+    const state = sync.evaluatorStatus !== "unknown" ? sync.evaluatorStatus : evaluator;
+    if (state === "not_running") {
+      return {
+        tone: "warn",
+        text: "Saved on the server, but the background evaluator is not running, so it will not fire until it starts.",
+      };
+    }
+    return { tone: "positive", text: "Armed on the server. It fires while showMe runs, even with this pane closed." };
+  }
+  if (sync.status === "client_only") {
+    return { tone: "warn", text: `Not armed on the server (${sync.reason}). Keep this pane open to watch it.` };
+  }
+  return { tone: "warn", text: `Saved in this pane only: ${sync.reason}.` };
 }
 
 export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
@@ -268,6 +334,12 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
     () => (kind === "indicator" ? parseAlertCondition(condition) : null),
     [kind, condition],
   );
+  // Sidecar copy of the rules: evaluator state + each rule's last server fire.
+  // `null` until the first read; `serverError` names why a read failed.
+  const [serverList, setServerList] = useState<ServerAlertList | null>(null);
+  const [serverError, setServerError] = useState<string | null>(null);
+  // Outcome of the last save, so the pane can say what the server did.
+  const [saveNote, setSaveNote] = useState<{ tone: "positive" | "warn"; text: string } | null>(null);
   // Round 24 HIGH 9 — re-render trigger for per-row toggle pills. We
   // can't subscribe to the global Set from React directly without zustand,
   // but the toggle handler awaits, then we setRows — so the pill state
@@ -310,6 +382,52 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
   useEffect(() => {
     loadAlerts().then(setRows);
   }, []);
+
+  // Server state is read on the same visibility-aware tick as the quote poll,
+  // so the evaluator badge and each rule's last server fire stay current.
+  useEffect(() => {
+    let cancelled = false;
+    fetchServerAlerts()
+      .then((list) => {
+        if (cancelled) return;
+        setServerList(list);
+        setServerError(null);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setServerError(err instanceof Error ? err.message : String(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [evalTick]);
+
+  // Last fire the server recorded per server rule id (from the ALRT list).
+  const serverFiredById = useMemo<Record<string, string>>(() => {
+    const out: Record<string, string> = {};
+    for (const s of serverList?.rows ?? []) if (s.last_fired) out[s.id] = s.last_fired;
+    return out;
+  }, [serverList]);
+
+  // Rules saved before the server copy existed are written once, so each one
+  // the server can evaluate is armed. A row is tried at most once per mount.
+  const backfillRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!rows || !serverList) return;
+    const pending = rows.filter(
+      (r) => !r.server_id && syncsToAlertServer(r) && !backfillRef.current.has(r.id),
+    );
+    if (pending.length === 0) return;
+    for (const r of pending) backfillRef.current.add(r.id);
+    void (async () => {
+      for (const r of pending) {
+        const sync = await syncRuleOnce(r);
+        if (!sync || sync.status !== "armed") continue;
+        if (!r.active) await setServerAlertEnabled(sync.serverId, false);
+      }
+      setRows(await loadAlerts());
+    })();
+  }, [rows, serverList]);
 
   // B1b — (re)prefill when the route hands a symbol to this pane. Workspace
   // reuses the mounted component across symbol switches, so this is an
@@ -389,6 +507,16 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
     }
   };
 
+  // Writes a freshly saved rule to the sidecar and reports what the server did.
+  const syncCreatedRule = async (created: AlertRow): Promise<void> => {
+    const sync = (await syncRuleOnce(created)) ?? {
+      status: "error" as const,
+      reason: "a server write for this rule is already in progress",
+    };
+    setSaveNote(describeSave(sync, null));
+    setRows(await loadAlerts());
+  };
+
   const onAdd = async () => {
     // Round 24 HIGH 10 — local + store guards. Prevents Enter-spam from
     // queuing duplicate addAlert calls before the store flag flips.
@@ -418,7 +546,7 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
     if (cooldownInvalid) return;
     setAdding(true);
     try {
-      await addAlert({
+      const created = await addAlert({
         symbol: sym,
         field,
         direction,
@@ -427,6 +555,10 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
         cooldown_minutes: cooldownNumber,
         interval_seconds: checkEvery,
       });
+      // The server write runs behind the form: a slow or down sidecar must not
+      // hold the Add button. The note reports the outcome when it lands.
+      setSaveNote({ tone: "warn", text: "Saving the rule on the server…" });
+      void syncCreatedRule(created);
       setSymbol(routeSym || "");
       setThreshold("");
       setNote("");
@@ -458,11 +590,26 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
     }
   };
 
+  // Test fire also goes through the sidecar: a rule not yet on the server is
+  // written first (so the server's history and notifiers see it), then the
+  // server logs a fire flagged `test`. Neither step touches the live edge state.
+  const testFireOnServer = async (row: AlertRow): Promise<void> => {
+    if (!row.server_id && !syncsToAlertServer(row)) return;
+    let serverId = row.server_id;
+    if (!serverId) {
+      const sync = await syncRuleOnce(row);
+      if (!sync || sync.status !== "armed") return;
+      serverId = sync.serverId;
+    }
+    await testFireServerAlert(serverId);
+  };
+
   // Shared fire path — recordFire (persist) + toast + native notify. Used by
   // both the manual "test fire" button and the real evaluation loop. `test`
   // tags the notification copy so a manual fire reads distinctly.
   const fireAlert = async (row: AlertRow, opts?: { test?: boolean }) => {
     noteClientAlertFire(row.id);
+    if (opts?.test) await testFireOnServer(row);
     setRows(await recordFire(row.id));
     const tag = opts?.test ? " (test)" : "";
     if (isInTauri()) {
@@ -519,6 +666,9 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
       // A reading older than one already observed for this alert (e.g. a REST
       // snapshot fetched before a live tick) never moves the edge state.
       if (stale || !newTrigger) continue;
+      // The running sidecar evaluator checks this rule's server copy and notifies;
+      // the pane keeps the live status but does not fire it a second time.
+      if (serverFiresRule(row, serverList)) continue;
       if (
         isInFireCooldown(
           row.last_fired_at,
@@ -708,7 +858,16 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
     // race guard; this re-checks for cheap short-circuit + lets the row
     // pill render its busy state on the next setRows.
     if (isAlertToggling(id)) return;
+    const row = rowsRef.current?.find((r) => r.id === id);
     setRows(await toggleAlert(id, active));
+    if (!row) return;
+    if (row.server_id) {
+      await setServerAlertEnabled(row.server_id, active);
+    } else if (active && syncsToAlertServer(row)) {
+      // Re-enabling a rule that never reached the server writes it now.
+      await syncRuleOnce({ ...row, active });
+      setRows(await loadAlerts());
+    }
   };
 
   const onDelete = async (row: AlertRow) => {
@@ -720,6 +879,7 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
     });
     if (!ok) return;
     setRows(await deleteAlert(row.id));
+    if (row.server_id) void removeServerAlert(row.server_id);
     alertToast.warn("Alert deleted", row.symbol);
   };
 
@@ -905,10 +1065,14 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
         key: "last_fired_at",
         header: "Last fire",
         width: 100,
-        render: (r) =>
-          r.last_fired_at
-            ? new Date(r.last_fired_at).toISOString().slice(11, 16) + " UTC"
-            : "—",
+        render: (r) => {
+          // The newer of this pane's fire and the server's fire for the same rule.
+          const serverFired = r.server_id ? serverFiredById[r.server_id] : undefined;
+          const latest = [r.last_fired_at, serverFired]
+            .filter((v): v is string => Boolean(v) && Number.isFinite(Date.parse(v as string)))
+            .sort((a, b) => Date.parse(b) - Date.parse(a))[0];
+          return latest ? new Date(latest).toISOString().slice(11, 16) + " UTC" : "—";
+        },
       },
       { key: "note", header: "Note" },
       {
@@ -943,9 +1107,12 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
     // drives the per-row "last evaluated" age; the handler closures recreated
     // each render ride along.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [quotes, evalStamps, liveObs],
+    [quotes, evalStamps, liveObs, serverFiredById],
   );
 
+  const evaluator = evaluatorBadge(serverList?.evaluatorStatus ?? null, serverError);
+  // Rules that could not be written as a server condition (for example a non-finite threshold).
+  const clientOnlyCount = rows?.filter((r) => isClientOnlyRule(r)).length ?? 0;
   const activeCount = rows?.filter((r) => r.active).length ?? 0;
   const firedCount = rows?.filter((r) => r.fired_count > 0).length ?? 0;
 
@@ -966,6 +1133,9 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
                   {firedCount} fired
                 </Pill>
               )}
+              <Pill tone={evaluator.tone} variant="soft" withDot aria-label={evaluator.note}>
+                {evaluator.label}
+              </Pill>
               <Pill tone={isInTauri() ? "accent" : "muted"} variant="soft" withDot={false}>
                 {isInTauri() ? "native" : "browser"}
               </Pill>
@@ -975,6 +1145,28 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
           }
         />
         <PaneBody>
+          <p
+            data-testid="alrt-server-note"
+            style={{ margin: "0 0 var(--space-3, 12px)", fontSize: 12, color: "var(--text-mute)" }}
+          >
+            {evaluator.note}
+            {clientOnlyCount > 0
+              ? ` ${clientOnlyCount} ${clientOnlyCount === 1 ? "rule is" : "rules are"} not stored on the server and watch only while this pane is open.`
+              : ""}
+          </p>
+          {saveNote ? (
+            <p
+              role="status"
+              data-testid="alrt-save-note"
+              style={{
+                margin: "0 0 var(--space-3, 12px)",
+                fontSize: 12,
+                color: saveNote.tone === "warn" ? "var(--warn)" : "var(--positive)",
+              }}
+            >
+              {saveNote.text}
+            </p>
+          ) : null}
           <form
             onSubmit={(e) => {
               e.preventDefault();

@@ -101,6 +101,52 @@ def _empty_stream_stats_envelope() -> dict[str, Any]:
     }
 
 
+_ALPACA_TASK: "asyncio.Task[Any] | None" = None
+
+
+def _ensure_alpaca_stream() -> dict[str, Any]:
+    """Start the Alpaca trade_updates reader once, only when the user has a key.
+
+    Returns the stream status for the ``hello`` frame. Without a key the status is
+    ``not_configured`` and no socket is opened.
+    """
+    global _ALPACA_TASK
+    from showme.brokers.alpaca import AlpacaTradeUpdates
+    from showme.trading_safety.order_events import publish_order_event
+
+    stream = AlpacaTradeUpdates()
+    status = stream.status()
+    if not stream.configured:
+        return status
+    if _ALPACA_TASK is None or _ALPACA_TASK.done():
+        _ALPACA_TASK = asyncio.create_task(stream.run(publish_order_event), name="alpaca-trade-updates")
+        status = {**status, "state": "connecting"}
+    return status
+
+
+_BINANCE_TASK: "asyncio.Task[Any] | None" = None
+
+
+def _ensure_binance_stream() -> dict[str, Any]:
+    """Start the Binance user-data reader once, only when the user has a key.
+
+    Same contract as ``_ensure_alpaca_stream``: ``not_configured`` and no socket
+    without a key; the status is returned for the ``hello`` frame.
+    """
+    global _BINANCE_TASK
+    from showme.brokers.binance_user_stream import BinanceUserDataStream
+    from showme.trading_safety.order_events import publish_order_event
+
+    stream = BinanceUserDataStream()
+    status = stream.status()
+    if not stream.configured:
+        return status
+    if _BINANCE_TASK is None or _BINANCE_TASK.done():
+        _BINANCE_TASK = asyncio.create_task(stream.run(publish_order_event), name="binance-user-stream")
+        status = {**status, "state": "connecting"}
+    return status
+
+
 def _authenticated_subprotocol(websocket: WebSocket) -> str | None:
     """Echo an offered, authenticated protocol so browser negotiation succeeds.
 
@@ -410,5 +456,56 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                 task.cancel()
             await asyncio.gather(*pumps, flusher, watcher, return_exceptions=True)
             WS_TOPICS.disconnect(TOPIC_CRYPTO_TICKER)
+
+    @router.websocket("/ws/trading/orders")
+    async def ws_trading_orders(websocket: WebSocket) -> None:
+        """Order state pushes: accepted, filled, cancelled (paper broker) and
+        queued, rejected, failed (order guard).
+
+        Same origin and token gate as the quote stream. The first frame is a
+        ``hello`` with the recent events, so a client that reconnects does not
+        miss a state change from while it was away. The REST order list stays the
+        source of truth; the pane falls back to polling when this socket is down.
+        """
+        from showme.trading_safety.order_events import ORDER_EVENTS
+
+        origin = websocket.headers.get("origin")
+        require_origin = os.environ.get("SHOWME_WS_REQUIRE_ORIGIN", "1").lower().strip() not in {"0", "false", "off", "no"}
+        if (require_origin and not origin) or (origin is not None and origin not in deps.ws_allowed_origins):
+            await websocket.close(code=1008)
+            return
+        token = os.environ.get("SHOWME_AUTH_TOKEN")
+        require_token = os.environ.get("SHOWME_WS_REQUIRE_TOKEN", "1").lower().strip() not in {"0", "false", "off", "no"}
+        if token and require_token and not hmac.compare_digest(_extract_ws_token(websocket) or "", token):
+            await websocket.close(code=4401)
+            return
+        await websocket.accept(subprotocol=_authenticated_subprotocol(websocket))
+        alpaca_status = _ensure_alpaca_stream()
+        binance_status = _ensure_binance_stream()
+        sub = ORDER_EVENTS.subscribe()
+        watcher = asyncio.create_task(websocket.receive())
+        incoming = None
+        try:
+            await websocket.send_json({
+                "type": "hello",
+                "channel": "trading_orders",
+                "recent": ORDER_EVENTS.recent(50),
+                "alpaca": alpaca_status,
+                "binance": binance_status,
+            })
+            while True:
+                incoming = asyncio.create_task(sub.queue.get())
+                done, _ = await asyncio.wait({watcher, incoming}, return_when=asyncio.FIRST_COMPLETED)
+                if watcher in done:
+                    return
+                await websocket.send_json(incoming.result())
+        except (WebSocketDisconnect, RuntimeError):
+            return
+        finally:
+            ORDER_EVENTS.unsubscribe(sub)
+            watcher.cancel()
+            if incoming is not None:
+                incoming.cancel()
+            await asyncio.gather(watcher, *([incoming] if incoming is not None else []), return_exceptions=True)
 
     app.include_router(router)

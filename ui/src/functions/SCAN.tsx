@@ -34,6 +34,7 @@ import {
   Pill,
   Skeleton,
   StatCard,
+  Tabs,
 } from "@/design-system";
 import {
   listUniverses,
@@ -46,6 +47,7 @@ import { useAbortableFetch } from "@/lib/useAbortableFetch";
 import { navigate } from "@/lib/router";
 import { useDailyTrends } from "@/lib/useDailyTrend";
 import { ScreenerTrendCell } from "./ScreenerTrendCell";
+import { ScanRulePanel } from "./SCAN.rules";
 import { addSymbol, useIsWatched } from "@/lib/watchlist";
 import { useWorkspace } from "@/lib/workspace";
 import {
@@ -79,6 +81,7 @@ const PRESET_SCREENS: Array<{
 ];
 
 type SortKey = "score" | "confidence" | "change_pct";
+type ScanMode = "intent" | "rules";
 
 function sortableHeader(
   label: string,
@@ -360,6 +363,8 @@ export function SCANPane({ code }: FunctionPaneProps) {
   const [error, setError] = useState<string | null>(null);
   const [openSymbol, setOpenSymbol] = useState<string | null>(null);
   const [sortKey, setSortKey] = useState<SortKey>("score");
+  // "intent" is the ZAK phrase scan; "rules" is the editable rule scan over a universe.
+  const [mode, setMode] = useState<ScanMode>("intent");
   const setFocusedTarget = useWorkspace((s) => s.setFocusedTarget);
   // Bundle D / ABORT-01. Outer guard so a navigation away mid-scan aborts
   // the in-flight `runScan()` instead of resolving into a setState-after-
@@ -580,20 +585,35 @@ export function SCANPane({ code }: FunctionPaneProps) {
                 disabled={running}
               />
               <LoadStatePill state={running ? "loading" : error ? "error" : result ? "ok" : "idle"} />
-              <button
-                type="button"
-                className="btn btn--accent u-btn-24"
-                onClick={() => run()}
-                disabled={running || !intent.trim()}
-                aria-label="Run scan with current filters"
-              >
-                {running ? "Scanning..." : "Run scan"}
-              </button>
+              {mode === "intent" && (
+                <button
+                  type="button"
+                  className="btn btn--accent u-btn-24"
+                  onClick={() => run()}
+                  disabled={running || !intent.trim()}
+                  aria-label="Run scan with current filters"
+                >
+                  {running ? "Scanning..." : "Run scan"}
+                </button>
+              )}
             </FunctionControlGroup>
           }
         />
         <PaneBody>
           <div className="u-flex u-flex-col u-gap-14">
+            <Tabs
+              variant="segmented"
+              ariaLabel="Scanner mode"
+              active={mode}
+              onChange={(id) => setMode(id as ScanMode)}
+              items={[
+                { id: "intent", label: "Intent scan" },
+                { id: "rules", label: "Rule scan" },
+              ]}
+            />
+            {mode === "rules" && <ScanRulePanel universes={universes} />}
+            {mode === "intent" && (
+            <>
             <Card variant="elev-2">
               <CardHeader
                 trailing={
@@ -896,6 +916,8 @@ export function SCANPane({ code }: FunctionPaneProps) {
                   />
                 )}
               </>
+            )}
+            </>
             )}
           </div>
         </PaneBody>

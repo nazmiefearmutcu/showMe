@@ -1,0 +1,242 @@
+/**
+ * SCAN rule panel: request building, run / stop, the match table with its
+ * provenance and failures, and "Save as watch" (watchlist + saved definition).
+ */
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/lib/scanner-rules", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/scanner-rules")>();
+  return { ...actual, runScanRules: vi.fn() };
+});
+vi.mock("@/lib/watchlist", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/watchlist")>();
+  return { ...actual, addSymbol: vi.fn(async () => []), isWatched: vi.fn(() => false) };
+});
+vi.mock("@/lib/tauri", () => ({
+  invoke: vi.fn(async () => undefined),
+  isInTauri: vi.fn(() => false),
+}));
+
+import { ScanRulePanel, buildScanRulesRequest } from "./SCAN.rules";
+import { runScanRules, type ScanRulesResult } from "@/lib/scanner-rules";
+import { addSymbol, isWatched } from "@/lib/watchlist";
+
+const mockedRun = vi.mocked(runScanRules);
+const mockedAdd = vi.mocked(addSymbol);
+const mockedWatched = vi.mocked(isWatched);
+
+const UNIVERSES = [{ key: "EQUITY:US:LARGE", asset_class: "EQUITY", size: 20 }];
+
+function result(extra: Partial<ScanRulesResult> = {}): ScanRulesResult {
+  return {
+    status: "partial",
+    universe: "EQUITY:US:LARGE",
+    interval: "1d",
+    logic: "all",
+    rules: ["rsi14 crosses below 30"],
+    requested: 3,
+    scanned: 2,
+    matched: 2,
+    matches: [
+      {
+        symbol: "AAPL",
+        matched_rules: ["rsi14 crosses below 30"],
+        values: { rsi14: 28.4, close: 190.5 },
+        as_of: "2026-11-27T00:00:00+00:00",
+        source: "yahoo",
+        interval: "1d",
+        last_fetched_at: "2026-11-30T00:00:00+00:00",
+      },
+      {
+        symbol: "MSFT",
+        matched_rules: ["rsi14 crosses below 30"],
+        values: { rsi14: null, close: 410 },
+        as_of: "2026-11-27T00:00:00+00:00",
+        source: "yahoo",
+        interval: "1d",
+        last_fetched_at: "2026-11-30T00:00:00+00:00",
+      },
+    ],
+    failures: [{ symbol: "BOOM", reason: "yahoo fetch failed" }],
+    sources: ["yahoo"],
+    as_of: "2026-11-30T00:00:00+00:00",
+    source_note: "Values are from the last complete bar of each symbol.",
+    ...extra,
+  };
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  mockedRun.mockReset();
+  mockedAdd.mockReset();
+  mockedAdd.mockResolvedValue([]);
+  mockedWatched.mockReset();
+  mockedWatched.mockReturnValue(false);
+});
+
+describe("buildScanRulesRequest", () => {
+  const base = {
+    universe: "EQUITY:US:LARGE",
+    customSymbols: "",
+    interval: "1d",
+    indicators: [{ alias: "rsi14", id: "rsi", period: "14" }],
+    rules: [{ kind: "crosses_below" as const, left: "rsi14", right: "literal:30" }],
+    logic: "all" as const,
+  };
+
+  it("sends the universe when no symbols are listed", () => {
+    const out = buildScanRulesRequest(base);
+    expect(out).toEqual({
+      ok: true,
+      body: {
+        interval: "1d",
+        indicators: [{ alias: "rsi14", id: "rsi", params: { period: 14 } }],
+        rules: base.rules,
+        logic: "all",
+        universe: "EQUITY:US:LARGE",
+      },
+    });
+  });
+
+  it("uses listed symbols instead of the universe, de-duplicated and upper-cased", () => {
+    const out = buildScanRulesRequest({
+      ...base,
+      customSymbols: "aapl, msft aapl;btcusdt",
+    });
+    expect(out.ok).toBe(true);
+    if (out.ok) {
+      expect(out.body.symbols).toEqual(["AAPL", "MSFT", "BTCUSDT"]);
+      expect(out.body.universe).toBeUndefined();
+    }
+  });
+
+  it("refuses an operand that is not an indicator or price field", () => {
+    const out = buildScanRulesRequest({
+      ...base,
+      rules: [{ kind: "greater_than", left: "nope", right: "literal:1" }],
+    });
+    expect(out).toEqual({ ok: false, reason: 'Rule left side "nope" is not defined.' });
+  });
+
+  it("refuses duplicate indicator names", () => {
+    const out = buildScanRulesRequest({
+      ...base,
+      indicators: [
+        { alias: "x", id: "rsi", period: "14" },
+        { alias: "x", id: "ema", period: "20" },
+      ],
+    });
+    expect(out.ok).toBe(false);
+  });
+
+  it("drops the period for indicators that take none (macd)", () => {
+    const out = buildScanRulesRequest({
+      ...base,
+      indicators: [{ alias: "m", id: "macd", period: "12" }],
+      rules: [{ kind: "greater_than", left: "m", right: "literal:0" }],
+    });
+    expect(out.ok && out.body.indicators[0].params).toEqual({});
+  });
+
+  it("caps the symbol list at 40", () => {
+    const many = Array.from({ length: 41 }, (_, i) => `S${i}`).join(",");
+    const out = buildScanRulesRequest({ ...base, customSymbols: many });
+    expect(out.ok).toBe(false);
+  });
+});
+
+describe("ScanRulePanel", () => {
+  it("builds rules with the STRA condition builder and runs over the universe", async () => {
+    mockedRun.mockResolvedValue(result());
+    render(<ScanRulePanel universes={UNIVERSES} />);
+    expect(screen.getByLabelText("rule-0-left")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Run rule scan" }));
+    await waitFor(() => expect(mockedRun).toHaveBeenCalledTimes(1));
+    const [body] = mockedRun.mock.calls[0];
+    expect(body.universe).toBe("EQUITY:US:LARGE");
+    expect(body.rules[0]).toMatchObject({
+      kind: "crosses_below",
+      left: "rsi14",
+      right: "literal:30",
+    });
+  });
+
+  it("shows matched rule text, indicator values and provenance, and names failed symbols", async () => {
+    mockedRun.mockResolvedValue(result());
+    render(<ScanRulePanel universes={UNIVERSES} />);
+    fireEvent.click(screen.getByRole("button", { name: "Run rule scan" }));
+    await waitFor(() => expect(screen.getByText("AAPL")).toBeTruthy());
+    expect(screen.getAllByText("rsi14 crosses below 30").length).toBeGreaterThan(0);
+    expect(screen.getByText("28.40")).toBeTruthy();
+    // A null indicator value is shown as a gap, never as zero.
+    expect(screen.queryByText("0.00")).toBeNull();
+    const provenance = screen.getByTestId("scan-rules-provenance").textContent ?? "";
+    expect(provenance).toContain("Source: yahoo");
+    expect(provenance).toContain("2026-11-30 00:00 UTC");
+    expect(screen.getByText("1 symbol could not be loaded")).toBeTruthy();
+  });
+
+  it("says when nothing matched, without implying the failed symbols were checked", async () => {
+    mockedRun.mockResolvedValue(result({ matches: [], matched: 0, status: "partial" }));
+    render(<ScanRulePanel universes={UNIVERSES} />);
+    fireEvent.click(screen.getByRole("button", { name: "Run rule scan" }));
+    await waitFor(() =>
+      expect(screen.getByText("No symbol matched these conditions")).toBeTruthy(),
+    );
+  });
+
+  it("aborts the request when Stop is pressed", async () => {
+    let captured: AbortSignal | undefined;
+    mockedRun.mockImplementation(
+      (_body, signal) =>
+        new Promise((_resolve, reject) => {
+          captured = signal;
+          signal?.addEventListener("abort", () =>
+            reject(new DOMException("aborted", "AbortError")),
+          );
+        }),
+    );
+    render(<ScanRulePanel universes={UNIVERSES} />);
+    fireEvent.click(screen.getByRole("button", { name: "Run rule scan" }));
+    const stop = await screen.findByRole("button", { name: "Stop rule scan" });
+    fireEvent.click(stop);
+    expect(captured?.aborted).toBe(true);
+    await waitFor(() => expect(screen.getByText(/Scan stopped/)).toBeTruthy());
+  });
+
+  it("writes matched symbols to the watchlist and stores the scan definition", async () => {
+    mockedRun.mockResolvedValue(result());
+    mockedWatched.mockImplementation((sym) => sym === "MSFT");
+    render(<ScanRulePanel universes={UNIVERSES} />);
+    fireEvent.click(screen.getByRole("button", { name: "Run rule scan" }));
+    await waitFor(() => expect(screen.getByText("AAPL")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Save as watch" }));
+    await waitFor(() => expect(mockedAdd).toHaveBeenCalledTimes(1));
+    expect(mockedAdd).toHaveBeenCalledWith("AAPL");
+    expect(await screen.findByText(/1 added, 1 already watched/)).toBeTruthy();
+
+    const stored = JSON.parse(localStorage.getItem("showme.scan-rules.saved") ?? "[]");
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).toMatchObject({
+      universe: "EQUITY:US:LARGE",
+      interval: "1d",
+      logic: "all",
+      matched: ["AAPL", "MSFT"],
+    });
+    expect(await screen.findByText(/EQUITY:US:LARGE · 1 rule · all/)).toBeTruthy();
+  });
+
+  it("disables Save as watch when nothing matched", async () => {
+    mockedRun.mockResolvedValue(result({ matches: [], matched: 0 }));
+    render(<ScanRulePanel universes={UNIVERSES} />);
+    fireEvent.click(screen.getByRole("button", { name: "Run rule scan" }));
+    await waitFor(() =>
+      expect(screen.getByText("No symbol matched these conditions")).toBeTruthy(),
+    );
+    expect(
+      (screen.queryByRole("button", { name: "Save as watch" }) as HTMLButtonElement | null)
+        ?.disabled ?? true,
+    ).toBe(true);
+  });
+});

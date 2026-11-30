@@ -24,6 +24,15 @@ vi.mock("@/lib/alert-monitors", () => ({
   isPaneOnly: () => true,
   monitorCondition: () => null,
 }));
+// The ALRT server copy is a sidecar call; this spec drives the pane only.
+vi.mock("@/lib/alerts-server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/alerts-server")>()),
+  fetchServerAlerts: vi.fn(async () => ({ evaluatorStatus: "not_running", evaluatorNote: null, rows: [] })),
+  syncRuleOnce: vi.fn(async () => ({ status: "client_only", reason: "test" })),
+  setServerAlertEnabled: vi.fn(async () => true),
+  removeServerAlert: vi.fn(async () => true),
+  testFireServerAlert: vi.fn(async () => true),
+}));
 vi.mock("@/lib/confirm", () => ({ confirmAction: vi.fn(async () => true) }));
 vi.mock("@/lib/market-data", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/market-data")>();

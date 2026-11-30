@@ -38,6 +38,21 @@
         "ui/src/functions/ALLQ.tsx"
       ]
     },
+    "ALRT": {
+      "keys": [
+        "action",
+        "condition",
+        "cooldown",
+        "enabled",
+        "id",
+        "note"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/lib/alerts-server.ts"
+      ]
+    },
     "APPL": {
       "keys": [
         "live"

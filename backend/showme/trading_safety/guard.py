@@ -24,6 +24,7 @@ from . import events, queue as approval_queue
 from .gate import OrderIntent, RiskRejected, evaluate
 from .latency import TRACKER, Stopwatch
 from .limits import RiskLimits, load_limits
+from .order_events import publish_guard_outcome
 from .store import SafetyStoreCorrupt, read_json, write_json
 
 LOG = logging.getLogger("showme.trading_safety.guard")
@@ -207,6 +208,9 @@ async def guarded_submit(
         _record_safely("risk_rejected", broker=broker_name, symbol=sym, origin=origin,
                             rule=exc.rule, reason=exc.reason)
         _outcome("rejected")
+        publish_guard_outcome(broker=broker_name, symbol=sym, side=side_text,
+                              quantity=float(quantity), origin=origin, state="rejected",
+                              reason=str(exc.rule))
         raise
     watch.mark("risk_checked")
 
@@ -219,6 +223,9 @@ async def guarded_submit(
         )
         if created:
             _record_safely("queued", broker=broker_name, symbol=sym, origin=origin, queue_id=item["id"])
+            publish_guard_outcome(broker=broker_name, symbol=sym, side=side_text,
+                                  quantity=float(quantity), origin=origin, state="queued",
+                                  reason="awaiting approval", order_id=str(item.get("id") or ""))
         _outcome("queued")
         raise OrderQueued(item, created=created)
 
@@ -235,8 +242,11 @@ async def guarded_submit(
             notes=notes,
             **(broker_kwargs or {}),
         )
-    except Exception:
+    except Exception as exc:
         _outcome("failed")
+        publish_guard_outcome(broker=broker_name, symbol=sym, side=side_text,
+                              quantity=float(quantity), origin=origin, state="failed",
+                              reason=str(exc) or type(exc).__name__)
         raise
     watch.mark("acknowledged")
     # The broker has accepted the order. Bookkeeping must not turn that into an

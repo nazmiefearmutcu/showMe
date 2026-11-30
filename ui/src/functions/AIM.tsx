@@ -15,7 +15,7 @@
  * `next_actions` — the pane renders an empty-but-honest blotter and never
  * fakes fills.
  */
-import { useEffect, useMemo, type CSSProperties } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import {
   DataGrid,
   type DataGridColumn,
@@ -34,6 +34,7 @@ import {
 import { useFunction } from "@/lib/useFunction";
 import { useUtcStamp } from "@/lib/useUtcStamp";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
+import { useOrderStream, type OrderPush } from "@/lib/order-stream";
 import { navigate } from "@/lib/router";
 import { useWorkspace } from "@/lib/workspace";
 import { formatMissing, formatNumber } from "@/lib/format";
@@ -56,6 +57,68 @@ interface AimOrder {
   confirmed_open?: boolean | null;
   filled_qty?: number | null;
   avg_fill_px?: number | null;
+  /** True when this row's latest state came from a pushed order event. */
+  pushed?: boolean;
+}
+
+/** Push states that describe a broker order (the guard's queued / rejected /
+ *  failed states have no broker order row and only refresh the pane). */
+const BROKER_PUSH_STATES = new Set(["accepted", "partially_filled", "filled", "cancelled", "expired"]);
+const PUSH_OPEN_STATES = new Set(["accepted", "partially_filled"]);
+
+/**
+ * Folds pushed order events into the polled order list. A push newer than the
+ * poll wins over that poll's row for the same order id. A push that is OLDER
+ * than the poll (for example a replayed `hello` event, or one whose later update
+ * was dropped) is superseded by the poll and is skipped for a row the poll
+ * already lists, so a stale "accepted" can never hide a poll-confirmed fill. An
+ * order the poll has not listed yet is added at the top, so a fill is shown as
+ * soon as it is pushed, not at the next poll. `polledAtMs` is when the poll
+ * response arrived; omitted, every push is treated as newer.
+ */
+export function applyOrderPushes(
+  rows: AimOrder[],
+  events: OrderPush[],
+  polledAtMs?: number,
+): AimOrder[] {
+  if (events.length === 0) return rows;
+  const out: AimOrder[] = rows.map((r) => ({ ...r }));
+  const byId = new Map<string, AimOrder>();
+  for (const r of out) if (r.order_id) byId.set(String(r.order_id), r);
+  for (const ev of events) {
+    if (!ev.order_id || !BROKER_PUSH_STATES.has(ev.state)) continue;
+    const existing = byId.get(ev.order_id);
+    if (existing && polledAtMs !== undefined) {
+      const pushedAt = ev.ts ? Date.parse(ev.ts) : NaN;
+      if (Number.isFinite(pushedAt) && pushedAt <= polledAtMs) continue;
+    }
+    const patch: Partial<AimOrder> = {
+      status: ev.state,
+      confirmed_open: PUSH_OPEN_STATES.has(ev.state),
+      filled_qty: ev.filled_quantity ?? existing?.filled_qty ?? null,
+      avg_fill_px: ev.avg_fill_price ?? existing?.avg_fill_px ?? null,
+      pushed: true,
+    };
+    if (existing) {
+      Object.assign(existing, patch);
+    } else {
+      const row: AimOrder = {
+        order_id: ev.order_id,
+        broker: ev.broker ?? null,
+        symbol: ev.symbol ?? null,
+        side: ev.side ?? null,
+        quantity: ev.quantity ?? null,
+        price: null,
+        type: null,
+        tif: null,
+        created_at: ev.ts ?? null,
+        ...patch,
+      };
+      out.unshift(row);
+      byId.set(ev.order_id, row);
+    }
+  }
+  return out;
 }
 
 // Backend returns `cards` as a flat dict keyed by slot name.
@@ -136,6 +199,20 @@ export function AIMPane({ code, symbol }: FunctionPaneProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- tick is the trigger
   }, [tick]);
 
+  // Order state pushes. Polling stays on as the fallback; the badge says which
+  // one is feeding the blotter right now.
+  const stream = useOrderStream(true);
+  const pushLive = stream.status === "live";
+  useEffect(() => {
+    // A push can change the KPI cards too (fills today, open count), so the
+    // snapshot is re-read shortly after each push. Debounced: a burst of
+    // pushes costs one fetch.
+    if (stream.events.length === 0) return undefined;
+    const t = setTimeout(() => refetch(), 750);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- one re-read per push burst
+  }, [stream.events.length]);
+
   const payload = useMemo<AimPayload>(
     () =>
       data?.data && typeof data.data === "object" && !Array.isArray(data.data)
@@ -144,14 +221,21 @@ export function AIMPane({ code, symbol }: FunctionPaneProps) {
     [data?.data],
   );
 
+  // When the current poll answer arrived. A push older than it is superseded.
+  const [pollAt, setPollAt] = useState<number | undefined>(undefined);
+  useEffect(() => {
+    if (data !== undefined) setPollAt(Date.now());
+  }, [data]);
+
   // Handler returns one combined `orders[]`; scope to the focused symbol when
   // the pane has one so a per-symbol blotter is honest.
   const allOrders = useMemo<AimOrder[]>(() => {
-    const list = Array.isArray(payload.orders) ? payload.orders : [];
+    const polled = Array.isArray(payload.orders) ? payload.orders : [];
+    const list = applyOrderPushes(polled, stream.events, pollAt);
     if (!symbol) return list;
     const want = symbol.toUpperCase();
     return list.filter((o) => (o.symbol ?? "").toUpperCase() === want);
-  }, [payload.orders, symbol]);
+  }, [payload.orders, stream.events, symbol, pollAt]);
 
   const openOrders = useMemo(
     () => allOrders.filter(isOpenOrder),
@@ -337,11 +421,24 @@ export function AIMPane({ code, symbol }: FunctionPaneProps) {
         <PaneHeader
           code={code}
           title="Order management"
-          subtitle={`${symbol ? `${symbol} · ` : ""}${openOrders.length} open · ${historyOrders.length} history · ${brokersOnline} broker${brokersOnline === 1 ? "" : "s"} · poll ${REFRESH_MS / 1000}s`}
+          subtitle={`${symbol ? `${symbol} · ` : ""}${openOrders.length} open · ${historyOrders.length} history · ${brokersOnline} broker${brokersOnline === 1 ? "" : "s"} · ${pushLive ? "live push" : `polled ${REFRESH_MS / 1000}s`}`}
           trailing={
             <FunctionControlGroup>
               <Pill tone="muted" variant="soft" withDot={false}>
                 {openOrders.length} open
+              </Pill>
+              {/* Which feed is updating the blotter: pushed by the sidecar, or polled. */}
+              <Pill
+                tone={pushLive ? "positive" : "muted"}
+                variant="soft"
+                withDot={pushLive}
+                aria-label={
+                  pushLive
+                    ? "Order updates are pushed live from the sidecar"
+                    : `Order updates are polled every ${REFRESH_MS / 1000} seconds`
+                }
+              >
+                {pushLive ? "Live · pushed" : `Polled · ${REFRESH_MS / 1000}s`}
               </Pill>
               {/* H3 — freshness derived from server as_of (falls back to client). */}
               <Pill tone="accent" variant="soft" withDot={false}>
@@ -370,6 +467,20 @@ export function AIMPane({ code, symbol }: FunctionPaneProps) {
             onChange={(id) => setTab(id as TabId)}
           />
         </div>
+        {pushLive && (stream.alpaca?.state === "not_configured" || stream.binance?.state === "not_configured") && (
+          <p
+            data-testid="aim-alpaca-note"
+            style={{ margin: "0 14px 6px", fontSize: 12, color: "var(--text-mute)" }}
+          >
+            {stream.alpaca?.state === "not_configured"
+              ? "Alpaca trade updates are off: set ALPACA_PAPER_KEY and ALPACA_PAPER_SECRET to receive fills as they happen. "
+              : ""}
+            {stream.binance?.state === "not_configured"
+              ? "Binance user-data updates are off: set BINANCE_API_KEY and BINANCE_API_SECRET to receive fills as they happen. "
+              : ""}
+            Paper fills and guard decisions already push.
+          </p>
+        )}
         <PaneBody>
           {/* A1 — async transitions (loading / error) are announced to screen
               readers via a SCOPED polite live region; aria-busy flips while the

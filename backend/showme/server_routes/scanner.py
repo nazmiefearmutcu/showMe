@@ -2,13 +2,28 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, FastAPI, HTTPException
+from pydantic import BaseModel, Field
+
+from showme.strategies.spec import IndicatorRef, Rule
 
 from . import AppDeps
 
 LOG = logging.getLogger("showme.server.scanner")
+
+
+class ScanRulesBody(BaseModel):
+    """Body of POST /api/scanner/rules: a universe (or explicit symbols) plus the
+    STRA indicator refs and rules, combined with all/any over the last bar."""
+
+    universe: str | None = Field(None, max_length=64)
+    symbols: list[str] | None = Field(None, max_length=200)
+    interval: str = Field("1d", max_length=8)
+    indicators: list[IndicatorRef] = Field(..., min_length=1, max_length=12)
+    rules: list[Rule] = Field(..., min_length=1, max_length=12)
+    logic: Literal["all", "any"] = "all"
 
 
 def register(app: FastAPI, deps: AppDeps) -> None:
@@ -35,6 +50,56 @@ def register(app: FastAPI, deps: AppDeps) -> None:
     async def scanner_universes() -> list[dict[str, Any]]:
         from showme.scanner import list_universes
         return list_universes()
+
+    @router.post("/api/scanner/rules")
+    async def scanner_rules(body: ScanRulesBody) -> dict[str, Any]:
+        """Rule scan over a universe: bars per symbol through the keyless providers,
+        STRA indicators and rule semantics, one row per matching symbol."""
+        from showme.scanner import UNIVERSES
+        from showme.server_routes import bars as bars_route
+        from showme.strategies.compute import computable_indicator_ids
+        from showme.strategies.scan_rules import (
+            MAX_SYMBOLS,
+            normalize_symbols,
+            scan_envelope,
+            scan_symbols,
+        )
+
+        if body.symbols:
+            symbols = normalize_symbols(body.symbols)
+        elif body.universe and body.universe in UNIVERSES:
+            symbols = normalize_symbols(UNIVERSES[body.universe])
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail=f"unknown universe {body.universe!r}; pass one of {sorted(UNIVERSES)} or symbols",
+            )
+        if not symbols:
+            raise HTTPException(status_code=400, detail="the universe has no symbols")
+        if len(symbols) > MAX_SYMBOLS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"{len(symbols)} symbols requested; the rule scan takes at most {MAX_SYMBOLS}",
+            )
+        known = computable_indicator_ids()
+        unknown = sorted({ref.id for ref in body.indicators if ref.id not in known})
+        if unknown:
+            raise HTTPException(status_code=400, detail="unknown indicator id(s): " + ", ".join(unknown))
+        interval = bars_route.normalize_interval(body.interval)
+        summary = await scan_symbols(
+            symbols,
+            interval=interval,
+            indicators=body.indicators,
+            rules=body.rules,
+            logic=body.logic,
+        )
+        return scan_envelope(
+            universe=body.universe,
+            interval=interval,
+            logic=body.logic,
+            rules=body.rules,
+            summary=summary,
+        )
 
     @router.post("/api/scanner/run")
     async def scanner_run(payload: dict[str, Any] | None = None) -> dict[str, Any]:

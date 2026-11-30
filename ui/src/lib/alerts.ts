@@ -2,13 +2,11 @@
  * Local alerts store — symbol + threshold + direction. Persists via
  * the preset filesystem on Tauri, localStorage on browser dev.
  *
- * Round 23 keeps it client-side only — the sidecar's ShowMe alert engine
- * stays untouched. Round 24+ may duplex against `/api/fn/ALRT` so a
- * single alert lives in both worlds.
- *
- * Current state (ALRT#1): these rows are NOT sent to `/api/fn/ALRT`. The
- * sidecar keeps its own `alerts.json` store, which no evaluator reads in
- * this build, so a rule saved here is never armed on the backend.
+ * The browser/Tauri store is the pane's working copy. Each rule is also written
+ * to the sidecar's `alerts.json` through `/api/fn/ALRT` (see
+ * `lib/alerts-server.ts`); the sidecar's background AlertEngine evaluates that
+ * copy while showMe runs. `server_id` links the two. Rules whose direction the
+ * server cannot evaluate (cross_up / cross_down on a quote) stay client-only.
  */
 import { invoke, isInTauri } from "./tauri";
 import { safeReadLocal, safeWriteLocal } from "./safe-storage";
@@ -26,6 +24,9 @@ export interface AlertRow {
   fired_count: number;
   last_fired_at?: string;
   active: boolean;
+  /** Id of the same rule in the sidecar's alerts.json (set after the server
+   *  accepted it). Absent for client-only rows. */
+  server_id?: string;
   /** Minimum minutes between two fires of this alert. Absent on rows saved
    *  before the setting existed; those keep the 5 minute default. */
   cooldown_minutes?: number;
@@ -199,6 +200,16 @@ export async function toggleAlert(id: string, active: boolean): Promise<AlertRow
   } finally {
     _togglingAlerts.delete(id);
   }
+}
+
+/** Stores the sidecar id of a rule after the server accepted it. */
+export async function setAlertServerId(id: string, serverId: string): Promise<AlertRow[]> {
+  return enqueue(async () => {
+    const rows = await loadAlerts();
+    const next = rows.map((r) => (r.id === id ? { ...r, server_id: serverId } : r));
+    await saveAlerts(next);
+    return next;
+  });
 }
 
 export async function recordFire(id: string): Promise<AlertRow[]> {
