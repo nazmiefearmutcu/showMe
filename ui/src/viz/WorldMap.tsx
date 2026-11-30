@@ -7,7 +7,7 @@
  * bubbles at low zoom. Wheel zooms at the cursor, drag pans, double-click
  * resets. Countries without a value stay neutral — never shaded as zero.
  */
-import { useCallback, useMemo, useRef, useState, type PointerEvent, type ReactNode, type WheelEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode, type WheelEvent } from "react";
 import {
   countryKey,
   fitWorld,
@@ -24,6 +24,14 @@ import { VizEmpty, VizFrame, VizTooltip, type LegendItem, type TooltipRow } from
 import { downloadCanvasPng, downloadCsv } from "./export";
 import { formatCompact } from "./format";
 import { setFont } from "./axes";
+import {
+  areaRing,
+  haversineKm,
+  rectFromCorners,
+  unwrapTrail,
+  type MapArea,
+  type TrailPoint,
+} from "./map-shapes";
 
 export interface MapMarker {
   id: string;
@@ -37,6 +45,8 @@ export interface MapMarker {
   /** Extra tooltip lines. */
   detail?: string[];
 }
+
+export type { MapArea, TrailPoint } from "./map-shapes";
 
 export interface WorldMapProps {
   /** Country values keyed per `keyBy`. Missing / null → neutral, never zero. */
@@ -53,6 +63,18 @@ export interface WorldMapProps {
   highlight?: string | null;
   onSelectCountry?: (key: string, country: Country) => void;
   onSelectMarker?: (id: string) => void;
+  /** Ordered positions drawn as one polyline (for example a vessel track). Null or empty draws none. */
+  trail?: TrailPoint[] | null;
+  trailColor?: string;
+  /**
+   * When set, a drag draws a rectangle or a circle (centre at the press, radius to the pointer)
+   * instead of panning. Keyboard users enter the same shape through numeric inputs beside the map.
+   */
+  drawMode?: "rect" | "circle" | null;
+  /** Called with the finished shape when a drawing drag is released. */
+  onAreaDrawn?: (area: MapArea) => void;
+  /** A shape already chosen (for example from numeric inputs), drawn as an overlay. */
+  areaShape?: MapArea | null;
   title?: ReactNode;
   subtitle?: ReactNode;
   controls?: ReactNode;
@@ -128,6 +150,11 @@ export function WorldMap({
   highlight = null,
   onSelectCountry,
   onSelectMarker,
+  trail,
+  trailColor,
+  drawMode = null,
+  onAreaDrawn,
+  areaShape,
   title,
   subtitle,
   controls,
@@ -145,6 +172,14 @@ export function WorldMap({
   const [hover, setHover] = useState<{ x: number; y: number; rows: TooltipRow[]; title: string } | null>(null);
   const [hoverKey, setHoverKey] = useState<string | null>(null);
   const dragRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
+  const [sketch, setSketch] = useState<MapArea | null>(null);
+  const drawStartRef = useRef<{ x: number; y: number; lat: number; lon: number } | null>(null);
+  useEffect(() => {
+    if (!drawMode) {
+      drawStartRef.current = null;
+      setSketch(null);
+    }
+  }, [drawMode]);
   const pathsRef = useRef<{ key: string | null; country: Country; path: Path2D | null }[]>([]);
   const markerHitsRef = useRef<{ x: number; y: number; r: number; items: MapMarker[] }[]>([]);
 
@@ -227,6 +262,57 @@ export function WorldMap({
       }
       pathsRef.current = paths;
 
+      /* drawn areas: a chosen shape, and the sketch while a drag is in progress */
+      for (const area of [areaShape, sketch]) {
+        if (!area) continue;
+        const ring = unwrapTrail(areaRing(area).map(([lon, lat]) => ({ lat, lon })));
+        if (ring.length < 3) continue;
+        const dashed = area === sketch;
+        ctx.save();
+        ctx.setLineDash(dashed ? [4, 3] : []);
+        for (const off of [-360, 0, 360]) {
+          ctx.beginPath();
+          ring.forEach(([lon, lat], i) => {
+            const [x, y] = proj.project(lon + off, lat);
+            if (i === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          });
+          ctx.closePath();
+          ctx.fillStyle = withAlpha(theme.accent, 0.14);
+          ctx.fill();
+          ctx.strokeStyle = theme.accent;
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      /* trail: one polyline, unwrapped across the antimeridian and drawn at the three wraps */
+      const trailPts = unwrapTrail(trail ?? []);
+      if (trailPts.length >= 2) {
+        ctx.save();
+        ctx.lineJoin = "round";
+        ctx.lineCap = "round";
+        ctx.strokeStyle = withAlpha(trailColor ?? theme.accent, 0.85);
+        ctx.lineWidth = 1.6;
+        for (const off of [-360, 0, 360]) {
+          ctx.beginPath();
+          trailPts.forEach(([lon, lat], i) => {
+            const [x, y] = proj.project(lon + off, lat);
+            if (i === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          });
+          ctx.stroke();
+        }
+        const [lastLon, lastLat] = trailPts[trailPts.length - 1];
+        const [lx, ly] = proj.project(lastLon, lastLat);
+        ctx.fillStyle = trailColor ?? theme.accent;
+        ctx.beginPath();
+        ctx.arc(lx, ly, 3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
       /* markers, clustered when dense at the current zoom */
       const projected = validMarkers.map((m) => {
         const [x, y] = proj.project(m.lon, m.lat);
@@ -262,7 +348,7 @@ export function WorldMap({
       }
       markerHitsRef.current = hits;
     },
-    [antarctica, colorFor, countries, highlight, hoverKey, keyBy, maxMarkerValue, normValues, projection, scale, theme, validMarkers, valueDomain, view],
+    [antarctica, areaShape, colorFor, countries, highlight, hoverKey, keyBy, maxMarkerValue, normValues, projection, scale, sketch, theme, trail, trailColor, validMarkers, valueDomain, view],
   );
 
   const { hostRef, canvasRef, size } = useCanvas(paint, [paint]);
@@ -289,6 +375,15 @@ export function WorldMap({
     const host = hostRef.current;
     if (!host) return;
     const { x, y } = localPoint(e, host);
+    const start = drawStartRef.current;
+    if (drawMode && start) {
+      if (Math.abs(x - start.x) + Math.abs(y - start.y) > 2) {
+        const [lon, lat] = projectionNow().unproject(x, y);
+        setSketch(shapeFromDrag(drawMode, start, lat, lon));
+      }
+      setHover(null);
+      return;
+    }
     const drag = dragRef.current;
     if (drag) {
       const dx = x - drag.x;
@@ -336,16 +431,36 @@ export function WorldMap({
     setHover(null);
   };
 
+  const projectionNow = () => fitWorld(size.width, size.height, projection, { antarctica, ...view });
+
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     const host = hostRef.current;
     if (!host) return;
     const { x, y } = localPoint(e, host);
+    if (drawMode) {
+      const [lon, lat] = projectionNow().unproject(x, y);
+      drawStartRef.current = { x, y, lat, lon };
+      setHover(null);
+      host.setPointerCapture?.(e.pointerId);
+      return;
+    }
     dragRef.current = { x, y, moved: false };
     host.setPointerCapture?.(e.pointerId);
   };
 
   const onPointerUp = (e: PointerEvent<HTMLDivElement>) => {
     const host = hostRef.current;
+    const start = drawStartRef.current;
+    if (start) {
+      drawStartRef.current = null;
+      setSketch(null);
+      if (!host) return;
+      const { x, y } = localPoint(e, host);
+      if (Math.abs(x - start.x) + Math.abs(y - start.y) <= 2) return;
+      const [lon, lat] = projectionNow().unproject(x, y);
+      onAreaDrawn?.(shapeFromDrag(drawMode ?? "rect", start, lat, lon));
+      return;
+    }
     const drag = dragRef.current;
     dragRef.current = null;
     if (!host || !drag || drag.moved) return;
@@ -419,11 +534,13 @@ export function WorldMap({
         onPointerUp={onPointerUp}
         onPointerLeave={() => {
           dragRef.current = null;
+          if (!drawStartRef.current) setSketch(null);
           setHover(null);
           setHoverKey(null);
         }}
         onWheel={onWheel}
         onDoubleClick={() => setView(RESET)}
+        style={drawMode ? { cursor: "crosshair" } : undefined}
       >
         <canvas ref={canvasRef} className="viz-canvas" />
         {!hasData && <VizEmpty>{emptyText ?? "No country values or locations to plot."}</VizEmpty>}
@@ -436,6 +553,22 @@ export function WorldMap({
       )}
     </VizFrame>
   );
+}
+
+/**
+ * The shape a drag from `start` to (lat, lon) describes: a rectangle between the two corners, or a
+ * circle centred on the press with its radius to the release point (exported for tests).
+ */
+export function shapeFromDrag(
+  mode: "rect" | "circle",
+  start: { lat: number; lon: number },
+  lat: number,
+  lon: number,
+): MapArea {
+  if (mode === "circle") {
+    return { kind: "circle", lat: start.lat, lon: start.lon, radiusKm: haversineKm(start.lat, start.lon, lat, lon) };
+  }
+  return rectFromCorners(start.lat, start.lon, lat, lon);
 }
 
 /** Zoom by `factor` keeping the point (x, y) fixed (exported for tests). */

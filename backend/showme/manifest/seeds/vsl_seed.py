@@ -66,6 +66,16 @@ def vsl() -> FunctionManifest:
                 description="lat_min,lon_min,lat_max,lon_max (fleet region count and area view).",
             ),
             InputSpec(
+                name="circle",
+                label="Circle",
+                control=ControlKind.TEXT,
+                required=False,
+                description=(
+                    "lat,lon,radius_km for the area view: keeps vessels within the exact great-circle radius "
+                    "(up to 1000 km). Used instead of the box when both are given."
+                ),
+            ),
+            InputSpec(
                 name="query",
                 label="Port or place",
                 control=ControlKind.TEXT,

@@ -409,6 +409,49 @@ def test_routes_group_by_self_reported_destination_with_null_progress(_isolate):
     assert routes["ROTTERDAM"]["progress"] is None
 
 
+def test_parse_circle_accepts_three_numbers_and_rejects_bad_input():
+    assert mm.parse_circle(None) is None
+    assert mm.parse_circle("51.9, 4.1, 8.5") == (51.9, 4.1, 8.5)
+    for bad in ("51.9,4.1", "91,0,5", "0,181,5", "0,0,0", "0,0,1001", "a,b,c"):
+        with pytest.raises(ValueError):
+            mm.parse_circle(bad)
+
+
+def test_circle_bbox_contains_the_circle_and_wraps_at_the_antimeridian():
+    lat_min, lon_min, lat_max, lon_max = mm.circle_bbox(51.9, 4.1, 8.5)
+    assert lat_min < 51.9 < lat_max and lon_min < 4.1 < lon_max
+    # A circle over the Pacific date line wraps: the box is written with lon_min > lon_max.
+    wrap = mm.circle_bbox(0.0, 179.9, 50.0)
+    assert wrap[1] > wrap[3]
+
+
+def test_area_circle_keeps_exact_distance_not_the_containing_box(_isolate):
+    _seed_store(_isolate)
+    # The box around this circle contains the Rotterdam fix (51.95, 4.2), but the fix is
+    # about 8.8 km from the centre, outside an 8.5 km circle. Only the exact rule excludes it.
+    assert mm.haversine_nm(51.9, 4.1, 51.95, 4.2) * mm.KM_PER_NM > 8.5
+    box = _run(vsl.VSLFunction().execute(view="area", bbox=",".join(str(x) for x in mm.circle_bbox(51.9, 4.1, 8.5))))
+    assert box.data["total"] == 1
+    circ = _run(vsl.VSLFunction().execute(view="area", circle="51.9,4.1,8.5"))
+    assert circ.data["total"] == 0
+    assert circ.data["shape"] == "circle" and circ.data["containment"] == "exact_distance"
+    assert circ.data["circle"] == {"lat": 51.9, "lon": 4.1, "radius_km": 8.5}
+    assert any("great-circle" in note for note in circ.data["notes"])
+    wide = _run(vsl.VSLFunction().execute(view="area", circle="51.9,4.1,20"))
+    assert [v["mmsi"] for v in wide.data["vessels"]] == [211000001]
+
+
+def test_area_box_reports_box_containment(_isolate):
+    _seed_store(_isolate)
+    res = _run(vsl.VSLFunction().execute(view="area", bbox="50,0,60,10"))
+    assert res.data["shape"] == "box" and res.data["containment"] == "box" and res.data["circle"] is None
+
+
+def test_area_invalid_circle_is_an_input_error(_isolate):
+    res = _run(vsl.VSLFunction().execute(view="area", circle="51.9,4.1,5000"))
+    assert res.data["status"] == "input_error"
+
+
 def test_invalid_view_and_bbox_are_input_errors(_isolate):
     assert _run(vsl.VSLFunction().execute(view="radar")).data["status"] == "input_error"
     assert _run(vsl.VSLFunction().execute(view="area", bbox="1,2,3")).data["status"] == "input_error"

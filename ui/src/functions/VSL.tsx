@@ -22,7 +22,7 @@ import {
   StatCard,
   StatusSection,
 } from "@/design-system";
-import { WorldMap } from "@/viz";
+import { WorldMap, type MapArea } from "@/viz";
 import { useFunction } from "@/lib/useFunction";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
@@ -51,6 +51,9 @@ import {
   type CircleInput,
   circleToBbox,
   destinationPortLabel,
+  drawnBbox,
+  drawnCircleInput,
+  exactCircleParam,
   firstVesselOfRoute,
   formatCacheAge,
   formatStoreWindow,
@@ -58,6 +61,7 @@ import {
   portKey,
   routeMapMarkers,
   routeProgressLabel,
+  searchShape,
   splitBbox,
 } from "./vsl-area";
 
@@ -65,10 +69,12 @@ interface Submitted {
   imo: string;
   mmsi: string;
   bbox: string;
+  /** Exact circle as lat,lon,radius_km; empty when the area is a box. */
+  circle?: string;
   query: string;
 }
 
-const EMPTY_SUBMITTED: Submitted = { imo: "", mmsi: "", bbox: "", query: "" };
+const EMPTY_SUBMITTED: Submitted = { imo: "", mmsi: "", bbox: "", circle: "", query: "" };
 
 /** Port search applies while typing once the text is this long and has paused for the delay. */
 const PORT_QUERY_MIN = 3;
@@ -82,7 +88,9 @@ export function buildVslParams(view: VslView, s: Submitted): Record<string, unkn
     case "lookup":
       return { view, imo: s.imo.trim(), mmsi: s.mmsi.trim() };
     case "area":
-      return { view, bbox: s.bbox.trim() };
+      return s.circle
+        ? { view, bbox: s.bbox.trim(), circle: s.circle }
+        : { view, bbox: s.bbox.trim() };
     case "track":
       return { view, mmsi: s.mmsi.trim() };
     case "ports":
@@ -151,6 +159,10 @@ export function VSLPane({ code }: FunctionPaneProps) {
   const [selectedPort, setSelectedPort] = useState<string | null>(null);
   const [circle, setCircle] = useState<CircleInput>({ lat: "", lon: "", radiusKm: "" });
   const [circleProblem, setCircleProblem] = useState<string | null>(null);
+  /** Area view: which shape a drag on the map draws (null = panning). Not stored: drawing is a mode. */
+  const [drawing, setDrawing] = useState<"rect" | "circle" | null>(null);
+  /** Routes view: the destination whose vessels the map shows; null shows every route. */
+  const [routeFilter, setRouteFilter] = useState<string | null>(null);
 
   /* Ports: the query is applied after a short pause in typing (debounced), so the geocoder is
      not called on every keystroke. The Apply button still applies at once. */
@@ -188,6 +200,10 @@ export function VSLPane({ code }: FunctionPaneProps) {
   const notice = statusNotice(payload, view);
   const selectedPortRow = ports.find((p) => portKey(p) === selectedPort) ?? null;
   const areaFields = splitBbox(draft.bbox);
+  const routeScope =
+    view === "routes" && routeFilter ? routes.filter((r) => r.destination === routeFilter) : routes;
+  const routeScopeVessels =
+    view === "routes" && routeFilter ? vessels.filter((v) => v.destination === routeFilter) : vessels;
   const markers =
     view === "ports"
       ? ports.map((p, i) => ({
@@ -202,7 +218,7 @@ export function VSLPane({ code }: FunctionPaneProps) {
           ].filter(Boolean),
         }))
       : view === "routes"
-        ? routeMapMarkers(vessels, routes)
+        ? routeMapMarkers(routeScopeVessels, routeScope)
       : view === "track"
         ? points.map((p) => ({
             id: `pt-${p.ts}`,
@@ -217,6 +233,53 @@ export function VSLPane({ code }: FunctionPaneProps) {
           }))
         : vesselMarkers(vessels);
   const selectedVessel = vessels.find((v) => v.mmsi === selected) ?? null;
+  /** The positions drawn as a polyline: the whole recorded track, or the selected vessel's in the fleet view. */
+  const trailPoints: VslTrackPoint[] | null =
+    view === "track"
+      ? points
+      : view === "fleet" && selectedTrack.length > 0
+        ? selectedTrack
+        : null;
+
+  /** A shape drawn on the map runs the area search at once, the same as the Apply button would. */
+  const onAreaDrawn = (area: MapArea) => {
+    setSelected(null);
+    if (area.kind === "rect") {
+      const next: Submitted = { ...draft, bbox: drawnBbox(area), circle: "" };
+      setFormError(null);
+      setCircleProblem(null);
+      setDraft(next);
+      setApplied(next);
+      return;
+    }
+    const input = drawnCircleInput(area.lat, area.lon, area.radiusKm);
+    setCircle(input);
+    const exact = exactCircleParam(input);
+    if (exact.circle === null) {
+      setFormError(exact.problem);
+      return;
+    }
+    const box = circleToBbox(input);
+    setFormError(null);
+    setCircleProblem(null);
+    const next: Submitted = { ...draft, bbox: box.bbox ?? draft.bbox, circle: exact.circle };
+    setDraft(next);
+    setApplied(next);
+  };
+
+  const searchExactCircle = () => {
+    const exact = exactCircleParam(circle);
+    if (exact.circle === null) {
+      setCircleProblem(exact.problem);
+      return;
+    }
+    const box = circleToBbox(circle);
+    setCircleProblem(null);
+    const next: Submitted = { ...draft, bbox: box.bbox ?? draft.bbox, circle: exact.circle };
+    setDraft(next);
+    setApplied(next);
+    setSelected(null);
+  };
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -368,7 +431,8 @@ export function VSLPane({ code }: FunctionPaneProps) {
             type="button"
             className="btn vsl-row-action"
             aria-label={`Select a vessel bound for ${r.destination}`}
-            onClick={() => {
+            onClick={(e) => {
+              e.stopPropagation();
               setSelected(v.mmsi);
             }}
           >
@@ -519,6 +583,31 @@ export function VSLPane({ code }: FunctionPaneProps) {
               </>
             )}
             {view === "area" && (
+              <div className="vsl-draw" role="group" aria-label="Draw an area on the map">
+                <button
+                  type="button"
+                  className="btn"
+                  aria-pressed={drawing === "rect"}
+                  onClick={() => setDrawing(drawing === "rect" ? null : "rect")}
+                >
+                  Draw rectangle
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  aria-pressed={drawing === "circle"}
+                  onClick={() => setDrawing(drawing === "circle" ? null : "circle")}
+                >
+                  Draw circle
+                </button>
+                <span className="vsl-note">
+                  {drawing
+                    ? "Drag on the map. Releasing the pointer searches the stored positions in that shape."
+                    : "Choose a shape, then drag on the map. Typed numbers below work the same way."}
+                </span>
+              </div>
+            )}
+            {view === "area" && (
               <div className="vsl-bbox-corners" role="group" aria-label="Bounding box corners">
                 {(["Lat min", "Lon min", "Lat max", "Lon max"] as const).map((label, i) => (
                   <label className="vsl-field" key={label}>
@@ -532,7 +621,7 @@ export function VSLPane({ code }: FunctionPaneProps) {
                       onChange={(e) => {
                         const next = [...areaFields];
                         next[i] = e.target.value;
-                        setDraft({ ...draft, bbox: joinBbox(next) });
+                        setDraft({ ...draft, bbox: joinBbox(next), circle: "" });
                       }}
                     />
                   </label>
@@ -546,7 +635,7 @@ export function VSLPane({ code }: FunctionPaneProps) {
                 </span>
                 <input
                   value={draft.bbox}
-                  onChange={(e) => setDraft({ ...draft, bbox: e.target.value })}
+                  onChange={(e) => setDraft({ ...draft, bbox: e.target.value, circle: "" })}
                   placeholder="lat_min,lon_min,lat_max,lon_max"
                   aria-label="Bounding box"
                 />
@@ -597,10 +686,13 @@ export function VSLPane({ code }: FunctionPaneProps) {
                         return;
                       }
                       setCircleProblem(null);
-                      setDraft({ ...draft, bbox: result.bbox });
+                      setDraft({ ...draft, bbox: result.bbox, circle: "" });
                     }}
                   >
                     Use circle as box
+                  </button>
+                  <button type="button" className="btn" onClick={searchExactCircle}>
+                    Search exact circle
                   </button>
                 </div>
                 {circleProblem && (
@@ -686,6 +778,10 @@ export function VSLPane({ code }: FunctionPaneProps) {
             <WorldMap
               title={mapTitle}
               subtitle="Pins are coloured by speed band. Heading and speed are in the pin detail."
+              drawMode={view === "area" ? drawing : null}
+              onAreaDrawn={onAreaDrawn}
+              areaShape={view === "area" ? searchShape(applied.bbox, applied.circle ?? "") : null}
+              trail={trailPoints}
               markers={markers}
               onSelectMarker={(id) => {
                 // A port pin selects its row; a vessel pin selects the vessel. Destination and track
@@ -784,6 +880,16 @@ export function VSLPane({ code }: FunctionPaneProps) {
           )}
           {view === "routes" &&
             (routes.length > 0 ? (
+              <>
+              {routeFilter && (
+                <div className="vsl-notice vsl-notice--muted" role="status">
+                  The map shows the {routeScopeVessels.length} vessel(s) self-reported as bound for{" "}
+                  {routeFilter}.{" "}
+                  <button type="button" className="btn" onClick={() => setRouteFilter(null)}>
+                    Show all routes
+                  </button>
+                </div>
+              )}
               <DataGrid
                 columns={routeColumns}
                 rows={routes}
@@ -792,7 +898,9 @@ export function VSLPane({ code }: FunctionPaneProps) {
                 ariaLabel="Routes by destination"
                 defaultSortKey="vessels"
                 defaultSortDir="descending"
+                onRowClick={(r) => setRouteFilter((cur) => (cur === r.destination ? null : r.destination))}
               />
+              </>
             ) : (
               <Empty
                 title="No routes yet"

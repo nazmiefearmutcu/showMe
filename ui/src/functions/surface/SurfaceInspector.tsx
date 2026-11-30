@@ -63,6 +63,54 @@ export interface SurfaceInspectorProps {
   testId?: string;
 }
 
+/** Inputs a pane holds from its envelope; `lineageFromEnvelope` turns them into the lineage block. */
+export interface EnvelopeLineageInput {
+  /** The provider chain the backend reports (the envelope's sources, in order). */
+  sources?: readonly string[] | null;
+  /** The source line the pane shows in its footer. */
+  sourceLabel: string;
+  asOf?: string | null;
+  /** True when the envelope status is ok. */
+  ok: boolean;
+  /** The provider reason: why a fallback was taken or why the request failed. */
+  reason?: string | null;
+  elapsedMs?: number | null;
+  grid?: InspectorGrid | null;
+}
+
+/**
+ * Lineage for a surface pane. One log row describes the request: the provider chain joined in
+ * order, the result, the finite cells the chart drew and the elapsed time. A fallback reason
+ * the envelope carries becomes its own row, so the reason for a fallback is never dropped. A
+ * missing number stays null (an em dash), never zero.
+ */
+export function lineageFromEnvelope(input: EnvelopeLineageInput): SurfaceInspectorLineage {
+  const chain = (input.sources ?? []).filter((s) => typeof s === "string" && s.trim() !== "");
+  const cells = input.grid
+    ? input.grid.z.reduce(
+        (n, row) => n + row.filter((v) => typeof v === "number" && Number.isFinite(v)).length,
+        0,
+      )
+    : null;
+  const target = input.grid
+    ? `${input.grid.x_labels.length} x ${input.grid.y_labels.length} grid`
+    : "surface";
+  const log: SurfaceFetchLogRow[] = [
+    {
+      source: chain.length ? chain.join(" -> ") : input.sourceLabel,
+      target,
+      ok: input.ok,
+      rows: input.ok ? cells : null,
+      ms: input.elapsedMs ?? null,
+      error: input.ok ? null : (input.reason ?? "no reason reported"),
+    },
+  ];
+  if (input.ok && input.reason) {
+    log.push({ source: "fallback", target, ok: false, rows: null, ms: null, error: input.reason });
+  }
+  return { sources: [...chain], source_label: input.sourceLabel, as_of: input.asOf ?? null, fetch_log: log };
+}
+
 const MAX_SOURCE_ROWS = 500;
 
 export function SurfaceInspector({

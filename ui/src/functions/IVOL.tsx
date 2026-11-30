@@ -70,7 +70,7 @@ import {
   sourceCaption,
 } from "./surface/control-source";
 import { PersistentSurfaceView } from "./surface/PersistentSurfaceView";
-import { inspectorGridFromSurfaceData } from "./surface/SurfaceInspector";
+import { inspectorGridFromSurfaceData, lineageFromEnvelope } from "./surface/SurfaceInspector";
 import { CsvImportedSurface } from "./surface/CsvImportedSurface";
 import { SabrFitPanel } from "./surface/SabrFitPanel";
 import { SurfaceMetricsStrip } from "./surface/SurfaceMetricsStrip";
@@ -797,6 +797,15 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
                       grid: inspectorGridFromSurfaceData(built.data),
                       exportName: `ivol-${kind}-${payload.symbol ?? symbol ?? "surface"}`,
                       testId: "ivol",
+                      lineage: lineageFromEnvelope({
+                        sources: data?.sources,
+                        sourceLabel: sources,
+                        asOf: payload.as_of ?? null,
+                        ok: envelopeStatus === "ok",
+                        reason: providerReason ?? null,
+                        elapsedMs: data?.elapsed_ms ?? null,
+                        grid: inspectorGridFromSurfaceData(built.data),
+                      }),
                       summary: [
                         { label: "Surface", value: surfaceCaption },
                         { label: "Source", value: sources },

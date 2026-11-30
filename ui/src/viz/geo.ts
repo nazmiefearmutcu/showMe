@@ -190,6 +190,42 @@ export interface Projection {
   tx: number;
   ty: number;
   project: (lon: number, lat: number) => [number, number];
+  /** Canvas pixel → [lon, lat] in degrees (inverse of `project`; latitude clamped to ±89.9). */
+  unproject: (x: number, y: number) => [number, number];
+}
+
+/**
+ * Numerical inverse of a projection: Gauss–Newton on the pixel error with a finite-difference
+ * Jacobian. Converges in a few steps for the smooth projections used here; a degenerate
+ * Jacobian returns the last estimate.
+ */
+export function invertProjection(
+  project: (lon: number, lat: number) => [number, number],
+  x: number,
+  y: number,
+): [number, number] {
+  let lon = 0;
+  let lat = 0;
+  const h = 1e-4;
+  for (let i = 0; i < 60; i++) {
+    const [px, py] = project(lon, lat);
+    const fx = px - x;
+    const fy = py - y;
+    if (Math.abs(fx) + Math.abs(fy) < 1e-7) break;
+    const [ax, ay] = project(lon + h, lat);
+    const [bx, by] = project(lon, lat + h);
+    const j11 = (ax - px) / h;
+    const j21 = (ay - py) / h;
+    const j12 = (bx - px) / h;
+    const j22 = (by - py) / h;
+    const det = j11 * j22 - j12 * j21;
+    if (!Number.isFinite(det) || Math.abs(det) < 1e-12) break;
+    lon += (-fx * j22 + fy * j12) / det;
+    lat += (j21 * fx - j11 * fy) / det;
+    lat = Math.max(-89.9, Math.min(89.9, lat));
+  }
+  const wrapped = ((((lon + 180) % 360) + 360) % 360) - 180;
+  return [wrapped, lat];
 }
 
 /**
@@ -226,6 +262,13 @@ export function fitWorld(
     project: (lon, lat) => {
       const [px, py] = projectRaw(lon, lat, kind);
       return [tx + px * scale, ty + py * scale];
+    },
+    unproject: (x, y) => {
+      const project = (lo: number, la: number): [number, number] => {
+        const [px, py] = projectRaw(lo, la, kind);
+        return [tx + px * scale, ty + py * scale];
+      };
+      return invertProjection(project, x, y);
     },
   };
 }

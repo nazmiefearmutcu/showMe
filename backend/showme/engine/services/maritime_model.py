@@ -77,6 +77,54 @@ def parse_bbox(raw: str | None) -> tuple[float, float, float, float] | None:
     return lat_min, lon_min, lat_max, lon_max
 
 
+MAX_CIRCLE_RADIUS_KM = 1000.0
+KM_PER_NM = 1.852
+_KM_PER_DEG_LAT = 111.32
+
+
+def parse_circle(raw: str | None) -> tuple[float, float, float] | None:
+    """Parse ``lat,lon,radius_km`` for a circle search. Raises ValueError on bad input."""
+    if raw is None or not str(raw).strip():
+        return None
+    parts = [p.strip() for p in str(raw).split(",")]
+    if len(parts) != 3:
+        raise ValueError("circle needs three numbers: lat,lon,radius_km")
+    lat, lon, radius = (float(p) for p in parts)
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        raise ValueError("circle centre must be within -90..90 latitude and -180..180 longitude")
+    if not (0 < radius <= MAX_CIRCLE_RADIUS_KM):
+        raise ValueError(f"circle radius must be above 0 and at most {MAX_CIRCLE_RADIUS_KM:g} km")
+    return lat, lon, radius
+
+
+def circle_bbox(lat: float, lon: float, radius_km: float) -> tuple[float, float, float, float]:
+    """Bounding box that contains the circle; a box crossing the antimeridian has lon_min > lon_max."""
+    d_lat = radius_km / _KM_PER_DEG_LAT
+    lat_min = max(-90.0, lat - d_lat)
+    lat_max = min(90.0, lat + d_lat)
+    cos_lat = max(math.cos(math.radians(lat)), 1e-6)
+    d_lon = radius_km / (_KM_PER_DEG_LAT * cos_lat)
+    if d_lon >= 180:
+        return lat_min, -180.0, lat_max, 180.0
+    lon_min = lon - d_lon
+    lon_max = lon + d_lon
+    if lon_min < -180:
+        lon_min += 360
+    if lon_max > 180:
+        lon_max -= 360
+    return lat_min, lon_min, lat_max, lon_max
+
+
+def in_circle(lat: float | None, lon: float | None, circle: tuple[float, float, float] | None) -> bool:
+    """True when the point lies within the great-circle radius of the centre (exact, not the box)."""
+    if circle is None:
+        return True
+    if lat is None or lon is None:
+        return False
+    c_lat, c_lon, radius_km = circle
+    return haversine_nm(c_lat, c_lon, lat, lon) * KM_PER_NM <= radius_km
+
+
 def parse_id_list(raw: str | None, *, kind: str, limit: int = MAX_IMO_LOOKUP) -> tuple[list[str], list[str]]:
     """Split a comma list of 7-digit IMO or 9-digit MMSI numbers into (valid, rejected)."""
     pattern = _IMO_RE if kind == "imo" else _MMSI_RE

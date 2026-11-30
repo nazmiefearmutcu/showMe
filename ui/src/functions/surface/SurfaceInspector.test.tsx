@@ -4,7 +4,7 @@
  */
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { SurfaceInspector, inspectorGridFromSurfaceData } from "./SurfaceInspector";
+import { SurfaceInspector, inspectorGridFromSurfaceData, lineageFromEnvelope } from "./SurfaceInspector";
 
 const payload = {
   status: "ok",
@@ -122,5 +122,64 @@ describe("SurfaceInspector", () => {
       z: [[0.3, null]],
     });
     expect(inspectorGridFromSurfaceData(null)).toBeNull();
+  });
+});
+
+describe("lineageFromEnvelope", () => {
+  const grid = {
+    x_labels: ["90", "100"],
+    y_labels: ["1M"],
+    z: [[10, null]],
+  };
+
+  it("joins the provider chain, counts only finite cells and keeps timing", () => {
+    const lineage = lineageFromEnvelope({
+      sources: ["yfinance", "fred"],
+      sourceLabel: "yfinance, fred",
+      asOf: "2026-11-29",
+      ok: true,
+      elapsedMs: 412.4,
+      grid,
+    });
+    expect(lineage.sources).toEqual(["yfinance", "fred"]);
+    expect(lineage.as_of).toBe("2026-11-29");
+    expect(lineage.fetch_log?.[0]).toMatchObject({
+      source: "yfinance -> fred",
+      target: "2 x 1 grid",
+      ok: true,
+      rows: 1,
+      ms: 412.4,
+      error: null,
+    });
+  });
+
+  it("states the provider reason on a failed request and leaves unknown timing null", () => {
+    const lineage = lineageFromEnvelope({
+      sources: [],
+      sourceLabel: "none",
+      ok: false,
+      reason: "no vol source configured",
+      grid: null,
+    });
+    expect(lineage.fetch_log).toEqual([
+      {
+        source: "none",
+        target: "surface",
+        ok: false,
+        rows: null,
+        ms: null,
+        error: "no vol source configured",
+      },
+    ]);
+  });
+
+  it("keeps a fallback reason as its own row when the request still succeeded", () => {
+    const lineage = lineageFromEnvelope({
+      sources: ["fred"],
+      sourceLabel: "fred",
+      ok: true,
+      reason: "yfinance timed out, used FRED",
+    });
+    expect(lineage.fetch_log?.[1]).toMatchObject({ source: "fallback", error: "yfinance timed out, used FRED" });
   });
 });

@@ -6,6 +6,7 @@
  * vessels just outside the circle. The caller states that. A missing value stays missing: the
  * formatters return an em dash, never zero.
  */
+import type { MapArea } from "@/viz";
 import {
   formatPct,
   hasPosition,
@@ -181,4 +182,50 @@ export function portKey(p: {
   lon: number;
 }): string {
   return p.locode ?? `${p.name ?? "place"}@${p.lat},${p.lon}`;
+}
+
+/** Bounding box string for a rectangle drawn on the map (four decimals, about 10 m). */
+export function drawnBbox(area: { latMin: number; lonMin: number; latMax: number; lonMax: number }): string {
+  return joinBbox([round4(area.latMin), round4(area.lonMin), round4(area.latMax), round4(area.lonMax)]);
+}
+
+/** Circle fields for a circle drawn on the map: centre to four decimals, radius to 0.01 km. */
+export function drawnCircleInput(lat: number, lon: number, radiusKm: number): CircleInput {
+  return {
+    lat: round4(lat),
+    lon: round4(lon),
+    radiusKm: (Math.round(radiusKm * 100) / 100).toString(),
+  };
+}
+
+/**
+ * The circle as the backend reads it (lat,lon,radius_km), so only vessels within the radius are
+ * kept. A circle that is not valid returns the problem to show instead.
+ */
+export function exactCircleParam(
+  input: CircleInput,
+): { circle: string; problem: null } | { circle: null; problem: string } {
+  const box = circleToBbox(input);
+  if (box.bbox === null) return { circle: null, problem: box.problem };
+  return {
+    circle: `${round4(Number(input.lat))},${round4(Number(input.lon))},${round4(Number(input.radiusKm))}`,
+    problem: null,
+  };
+}
+
+/**
+ * The shape a search was run with, for the map overlay. An exact circle wins over the box. A box
+ * that wraps the antimeridian or has blank corners has no single rectangle to draw, so it is null.
+ */
+export function searchShape(bbox: string, circle: string): MapArea | null {
+  const c = circle.split(",").map((p) => p.trim());
+  if (c.length === 3 && c.every((p) => p !== "" && Number.isFinite(Number(p)))) {
+    return { kind: "circle", lat: Number(c[0]), lon: Number(c[1]), radiusKm: Number(c[2]) };
+  }
+  const parts = splitBbox(bbox).map((p) => p.trim());
+  if (parts.some((p) => p === "")) return null;
+  const [latMin, lonMin, latMax, lonMax] = parts.map(Number);
+  if ([latMin, lonMin, latMax, lonMax].some((n) => !Number.isFinite(n))) return null;
+  if (latMin > latMax || lonMin > lonMax) return null;
+  return { kind: "rect", latMin, lonMin, latMax, lonMax };
 }

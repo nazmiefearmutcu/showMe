@@ -42,7 +42,7 @@ import { basketNotice, parseBasket } from "./surface/basket";
 import type { FunctionPaneProps } from "./registry-types";
 import { PersistentSurfaceView } from "./surface/PersistentSurfaceView";
 import { SurfaceMetricsStrip } from "./surface/SurfaceMetricsStrip";
-import { inspectorGridFromSurfaceData } from "./surface/SurfaceInspector";
+import { inspectorGridFromSurfaceData, lineageFromEnvelope } from "./surface/SurfaceInspector";
 import { CsvImportedSurface } from "./surface/CsvImportedSurface";
 import { ovdvSurfaceData } from "./surface/ovdv-surface";
 
@@ -522,6 +522,15 @@ export function OVDVPane({ code }: FunctionPaneProps) {
                     grid: inspectorGridFromSurfaceData(surfaceData),
                     exportName: `ovdv-${payload.pair ?? pair}`,
                     testId: "ovdv",
+                    lineage: lineageFromEnvelope({
+                      sources: data?.sources,
+                      sourceLabel: sources,
+                      asOf: payload.as_of ?? null,
+                      ok: !statusOverride,
+                      reason: providerReason,
+                      elapsedMs: data?.elapsed_ms ?? null,
+                      grid: inspectorGridFromSurfaceData(surfaceData),
+                    }),
                     summary: [
                       { label: "Pair", value: payload.pair ?? pair },
                       { label: "Source", value: sources },
