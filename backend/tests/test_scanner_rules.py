@@ -192,3 +192,34 @@ def test_route_caps_the_symbol_count(client):
 def test_route_rejects_an_empty_rule_set(client):
     res = client.post("/api/scanner/rules", json=_body(rules=[]))
     assert res.status_code == 422
+
+
+def test_named_universe_route_runs_under_the_time_budget(client, monkeypatch):
+    """A full named roster is scanned under the watch pass budget: symbols not loaded in
+    time are listed as unreached (not as no match), and the first chunk always completes."""
+    from showme import scanner as universe_mod
+    from showme.engine.services import scan_watches
+    from showme.strategies import scan_rules
+
+    roster = [f"R{i}" for i in range(scan_rules.SCAN_CHUNK_SIZE * 2 + 10)]
+    monkeypatch.setitem(universe_mod.UNIVERSES, "TEST:ROSTER", roster)
+    monkeypatch.setattr(scan_watches, "WATCH_PASS_BUDGET_S", 0.0)
+    res = client.post("/api/scanner/rules", json=_body(universe="TEST:ROSTER", symbols=None))
+    assert res.status_code == 200, res.text
+    out = res.json()
+    assert out["reached"] == scan_rules.SCAN_CHUNK_SIZE
+    assert out["unreached"] == roster[scan_rules.SCAN_CHUNK_SIZE:]
+    assert out["resume_from"] == roster[scan_rules.SCAN_CHUNK_SIZE]
+    assert out["status"] == "partial"
+    assert out["matched"] == 0
+
+
+def test_hand_typed_list_is_not_budgeted(client, monkeypatch):
+    from showme.engine.services import scan_watches
+
+    monkeypatch.setattr(scan_watches, "WATCH_PASS_BUDGET_S", 0.0)
+    res = client.post("/api/scanner/rules", json=_body(symbols=["UP", "DOWN", "BOOM"]))
+    assert res.status_code == 200, res.text
+    out = res.json()
+    assert out["unreached"] == []
+    assert out["reached"] == 3

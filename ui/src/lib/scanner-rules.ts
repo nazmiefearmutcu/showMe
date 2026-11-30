@@ -46,6 +46,8 @@ export interface ScanRulesResult {
   matched: number;
   matches: ScanRuleMatch[];
   failures: ScanRuleFailure[];
+  /** Symbols a named universe run did not reach inside its time budget. Not evaluated, never "no match". */
+  unreached?: string[];
   sources: string[];
   as_of: string;
   source_note: string;

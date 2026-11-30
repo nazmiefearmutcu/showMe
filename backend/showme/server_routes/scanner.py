@@ -93,12 +93,19 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         if unknown:
             raise HTTPException(status_code=400, detail="unknown indicator id(s): " + ", ".join(unknown))
         interval = bars_route.normalize_interval(body.interval)
+        # A named universe runs under the same time budget as a background watch pass:
+        # a full roster returns what it loaded in time, and the rest is listed as
+        # unreached (never as no match). A hand-typed list has no budget.
+        from showme.engine.services import scan_watches
+
+        universe_scan = members is not None and not body.symbols
         summary = await scan_symbols(
             symbols,
             interval=interval,
             indicators=body.indicators,
             rules=body.rules,
             logic=body.logic,
+            budget_s=scan_watches.WATCH_PASS_BUDGET_S if universe_scan else None,
         )
         return scan_envelope(
             universe=body.universe,
@@ -152,7 +159,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         from showme.engine.services import scan_watches
 
         status = alert_engine.engine_status()
-        from showme.strategies.scan_rules import MAX_UNIVERSE_SYMBOLS
+        from showme.strategies.scan_rules import MAX_SYMBOLS, MAX_UNIVERSE_SYMBOLS
 
         rows = scan_watches.list_watches()
         return {
@@ -164,7 +171,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                 "min_interval_minutes": scan_watches.MIN_INTERVAL_MINUTES,
                 "max_interval_minutes": scan_watches.MAX_INTERVAL_MINUTES,
                 "max_watches": scan_watches.MAX_WATCHES,
-                "max_symbols": 40,
+                "max_symbols": MAX_SYMBOLS,
                 "max_universe_symbols": MAX_UNIVERSE_SYMBOLS,
             },
         }

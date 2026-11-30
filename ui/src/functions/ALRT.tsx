@@ -265,7 +265,6 @@ export function evaluatorBadge(
   return { tone: "muted", label: "Server status pending", note: "Reading the server evaluator state." };
 }
 
-/** What a save reports: whether the server armed the rule, and why not if it did not. */
 /**
  * One line on delivery and the last evaluation pass. Lists the channels that are
  * configured, names the setting that a missing channel needs, and shows the
@@ -289,6 +288,7 @@ export function deliveryLine(
   return [`${activeText}; ${passText}.`, ...missing].join(" ");
 }
 
+/** What a save reports: whether the server armed the rule, and why not if it did not. */
 export function describeSave(
   sync: SyncResult,
   evaluator: EvaluatorStatus | null,

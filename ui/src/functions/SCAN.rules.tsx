@@ -621,6 +621,13 @@ export function ScanRulePanel({ universes }: { universes: UniverseSummary[] }) {
             Matches
           </CardHeader>
           <CardBody>
+            {result.unreached && result.unreached.length > 0 && (
+              <p role="status" style={{ margin: "0 0 8px", fontSize: 12, color: "var(--text-mute)" }}>
+                {result.unreached.length} of {result.requested} symbols were not reached inside this
+                run&apos;s time budget. They are not counted as no match. Save the scan as a watch to
+                cover the full roster across passes.
+              </p>
+            )}
             <div style={panelStyle}>
               {result.matches.length === 0 ? (
                 <Empty

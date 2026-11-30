@@ -240,6 +240,26 @@ describe("ScanRulePanel", () => {
     );
   });
 
+  it("says how many symbols a budgeted universe run did not reach, never as no match", async () => {
+    mockedRun.mockResolvedValue(
+      result({ matches: [], matched: 0, requested: 130, scanned: 60, unreached: ["R60", "R61"] }),
+    );
+    render(<ScanRulePanel universes={UNIVERSES} />);
+    fireEvent.click(screen.getByRole("button", { name: "Run rule scan" }));
+    await waitFor(() =>
+      expect(screen.getByText(/2 of 130 symbols were not reached/)).toBeTruthy(),
+    );
+    expect(screen.getByText(/They are not counted as no match/)).toBeTruthy();
+  });
+
+  it("shows no unreached note when every symbol was reached", async () => {
+    mockedRun.mockResolvedValue(result({ unreached: [] }));
+    render(<ScanRulePanel universes={UNIVERSES} />);
+    fireEvent.click(screen.getByRole("button", { name: "Run rule scan" }));
+    await waitFor(() => expect(screen.getByText("AAPL")).toBeTruthy());
+    expect(screen.queryByText(/were not reached/)).toBeNull();
+  });
+
   it("aborts the request when Stop is pressed", async () => {
     let captured: AbortSignal | undefined;
     mockedRun.mockImplementation(
