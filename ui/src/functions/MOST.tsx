@@ -47,6 +47,7 @@ import {
 } from "@/lib/grid-layout";
 import { ColumnOrderMenu, type ColumnMenuItem } from "./column-order-menu";
 import { SymbolRowMenu } from "./symbol-row-menu";
+import { mostSortWriter, queueMostSort, readMostSort } from "./most-sort";
 import {
   currentMostHiddenColumns,
   MOST_HIDEABLE_COLUMNS,
@@ -183,11 +184,13 @@ export function MOSTPane({ code }: FunctionPaneProps) {
     ASSET_TAB_IDS,
     "all",
   );
-  const [sort, setSort] = usePersistentOption<SortKey>(
-    "showme.most-sort",
-    SORT_IDS,
-    "volume",
-  );
+  // Sort is persisted through the debounced writer (most-sort.ts), not an effect per change.
+  const [sort, setSortState] = useState<SortKey>(() => readMostSort(SORT_IDS, "volume"));
+  const setSort = useCallback((next: SortKey) => {
+    setSortState(next);
+    queueMostSort(next);
+  }, []);
+  useEffect(() => () => mostSortWriter.flush(), []);
   const [limit, setLimit] = usePersistentOption<RowLimit>(
     "showme.most-limit",
     ROW_LIMITS,
