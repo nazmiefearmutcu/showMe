@@ -130,8 +130,9 @@ describe("CsvImportedSurface", () => {
 });
 
 describe("CsvImportedSurface preview", () => {
-  it("lists the first cells the backend parsed, labelled with the file name", async () => {
+  it("lists the first 20 parsed rows with their line numbers, labelled with the file name", async () => {
     const preview = Array.from({ length: 20 }, (_, i) => ({
+      line: i + 2,
       x: String(100 + i),
       y: "30",
       z: 0.2,
@@ -145,6 +146,7 @@ describe("CsvImportedSurface preview", () => {
           lineage: { fetch_log: [{ source: "user_csv", ok: true, rows: 20 }] },
           errors: [],
           preview,
+          rows_parsed: 25,
         },
       },
     };
@@ -155,8 +157,9 @@ describe("CsvImportedSurface preview", () => {
       chooseFile("strike,dte,iv\n100,30,0.2\n", "chain.csv");
     });
     const block = await screen.findByTestId("ivol-csv-preview");
-    expect(block.textContent).toContain("first 20 cell(s) of chain.csv");
+    expect(block.textContent).toContain("first 20 of 25 parsed row(s) of chain.csv");
     expect(within(block).getAllByRole("row")).toHaveLength(21);
+    expect(within(block).getAllByRole("row")[1].textContent).toContain("2");
   });
   it("shows the metrics strip for the imported grid, counting gaps as excluded", async () => {
     state.current = {

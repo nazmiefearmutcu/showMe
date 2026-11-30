@@ -110,6 +110,8 @@ EXPECTED_SCHEMA_IDS = {
     "realised_vol_roots", "policy_path", "fx_forward_points", "basket_var", "rolling_beta",
     "rolling_drawdown", "pca", "stress_pnl", "ois_basis", "country_yields", "xccy_basis",
     "gc3d", "crvf",
+    "vol_cube_equity", "cds_curve", "swaption_vol", "capfloor_vol", "credit_transition",
+    "recovery_rates",
 }
 
 
@@ -142,6 +144,63 @@ def test_new_schema_reads_its_own_columns_on_the_axes_the_surface_draws(
     assert out["surface"]["x_labels"] == [x_label]
     assert out["surface"]["y_labels"] == [y_label]
     assert out["surface"]["z"][0][0] == pytest.approx(z_value)
+
+
+@pytest.mark.parametrize(
+    ("schema", "header", "row", "x_label", "y_label", "z_value"),
+    [
+        ("vol_cube_equity", "expiry,strike,iv", "3M,100,0.21", "3M", "100", 0.21),
+        ("cds_curve", "tenor,issuer,spread_bp", "5Y,ACME,85", "5Y", "ACME", 85.0),
+        ("swaption_vol", "tenor,expiry,vol_bp", "10Y,1Y,95", "10Y", "1Y", 95.0),
+        ("capfloor_vol", "strike,maturity,vol", "0.03,2Y,0.4", "0.03", "2Y", 0.4),
+        ("credit_transition", "to_rating,from_rating,probability", "BBB,A,0.05", "BBB", "A", 0.05),
+        ("recovery_rates", "year,seniority,recovery_rate", "2025,senior secured,0.62", "2025", "senior secured", 0.62),
+    ],
+)
+def test_licensed_feed_surface_reads_its_own_columns_from_a_user_file(
+    schema, header, row, x_label, y_label, z_value
+):
+    out = m.parse_surface_csv(f"{header}\n{row}\n", schema=schema)
+    assert out["status"] == "ok", out["errors"]
+    assert out["surface"]["x_labels"] == [x_label]
+    assert out["surface"]["y_labels"] == [y_label]
+    assert out["surface"]["z"][0][0] == pytest.approx(z_value)
+
+
+def test_licensed_feed_surface_missing_column_is_named():
+    out = m.parse_surface_csv("tenor,issuer,level\n5Y,ACME,85\n", schema="cds_curve")
+    assert out["status"] == "input_error"
+    assert out["errors"][0]["message"].startswith("Missing column(s): spread_bp (z)")
+
+
+def test_preview_lists_the_first_twenty_parsed_rows_with_their_file_lines():
+    # A blank line above the header and a rejected row at line 4 shift the numbering; the
+    # preview counts parsed data rows (not cells) and keeps each row's physical line number.
+    lines = ["", "strike,dte,iv", "100,30,0.20", "100,60,abc"]
+    for i in range(25):
+        lines.append(f"{110 + i},30,0.{20 + i:02d}")
+    out = m.parse_surface_csv("\n".join(lines) + "\n", schema="ivol")
+    assert out["status"] == "ok"
+    assert out["rows"] == 26
+    assert len(out["preview"]) == m.PREVIEW_ROWS == 20
+    assert out["preview"][0] == {"line": 3, "x": "100", "y": "30", "z": pytest.approx(0.20)}
+    assert out["preview"][1]["line"] == 5  # the rejected line 4 is skipped, not previewed
+
+
+def test_preview_is_rows_not_grid_cells():
+    # Two x values and two y values make four grid cells; the preview still lists rows.
+    text = "strike,dte,iv\n100,30,0.2\n110,30,0.2\n100,60,0.3\n110,60,0.3\n"
+    out = m.parse_surface_csv(text, schema="ivol")
+    assert len(out["preview"]) == 4
+    assert [row["line"] for row in out["preview"]] == [2, 3, 4, 5]
+
+
+def test_handler_reports_rows_parsed_beside_the_preview():
+    rows = "strike,dte,iv\n" + "".join(f"{100 + i},30,0.2\n" for i in range(30))
+    res = _run(surface="custom_csv", csv_text=rows, schema="ivol")
+    assert res.data["status"] == "ok"
+    assert res.data["rows_parsed"] == 30
+    assert len(res.data["preview"]) == 20
 
 
 def test_policy_path_header_aliases_and_semicolon_are_accepted():

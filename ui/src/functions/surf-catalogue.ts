@@ -54,6 +54,19 @@ export const SURF_COMPUTED_IDS = [
   "xccy_basis",
 ] as const;
 
+/**
+ * Licensed-feed surfaces (NO FEED tier) that a user's own CSV can still draw. The live
+ * feed is never invented; the pane offers the import, badged USER CSV.
+ */
+export const SURF_CSV_ONLY_IDS = [
+  "vol_cube_equity",
+  "cds_curve",
+  "swaption_vol",
+  "capfloor_vol",
+  "credit_transition",
+  "recovery_rates",
+] as const;
+
 export const SURF_ROOTS = ["CL", "NG", "GC", "ZC", "ZS", "RB", "HO"] as const;
 export const SURF_SPREADS = ["crack321", "crush"] as const;
 export const SURF_METHODS = ["historical", "parametric"] as const;
@@ -235,6 +248,12 @@ export const SURF_AXES: Record<string, SurfGridLabels> = {
   pca: { xLabel: "Component", yLabel: "Asset", zLabel: "Loading" },
   stress_pnl: { xLabel: "Position", yLabel: "Scenario", zLabel: "P&L", unit: "$" },
   custom_csv: { xLabel: "x", yLabel: "y", zLabel: "z" },
+  vol_cube_equity: { xLabel: "Expiry", yLabel: "Strike", zLabel: "Implied vol" },
+  cds_curve: { xLabel: "Tenor", yLabel: "Issuer", zLabel: "CDS spread" },
+  swaption_vol: { xLabel: "Swap tenor", yLabel: "Option expiry", zLabel: "Normal vol" },
+  capfloor_vol: { xLabel: "Strike", yLabel: "Maturity", zLabel: "Vol" },
+  credit_transition: { xLabel: "To rating", yLabel: "From rating", zLabel: "Probability" },
+  recovery_rates: { xLabel: "Study year", yLabel: "Seniority", zLabel: "Recovery rate" },
   ois_basis: { xLabel: "Date", yLabel: "Tenor", zLabel: "Bill minus SOFR", unit: "bp" },
   country_yields: { xLabel: "Month", yLabel: "Country", zLabel: "10Y yield", unit: "%" },
   xccy_basis: { xLabel: "As of", yLabel: "Tenor", zLabel: "Implied basis", unit: "bp" },

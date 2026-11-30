@@ -148,12 +148,43 @@ describe("SURF catalogue", () => {
     expect(within(cds).getByText(/Needs: Licensed CDS quote feed/)).toBeTruthy();
   });
 
-  it("disables the action for a surface with no keyless feed", () => {
+  it("offers the user's CSV, not a feed, for a licensed-only surface", () => {
+    // cds_curve has no keyless feed, but its columns can be imported from a user file (USER CSV).
     render(<SURFPane code="SURF" />);
     const cds = screen.getByTestId("surf-card-cds_curve");
     const button = within(cds).getByRole("button", {
-      name: "No feed",
+      name: "Import your CSV",
     }) as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    expect(within(cds).queryByRole("button", { name: "No feed" })).toBeNull();
+  });
+
+  it("disables the action for an unavailable surface that has no CSV schema", () => {
+    byKey.catalogue = {
+      state: "ok",
+      data: {
+        data: {
+          ...CATALOGUE,
+          surfaces: [
+            {
+              id: "pca_extra",
+              title: "Unschemed licensed surface",
+              category: "Risk",
+              description: "No CSV columns.",
+              views: [],
+              tier: "unavailable",
+              source: null,
+              function: null,
+              needs: "Licensed feed",
+            },
+          ],
+        },
+      },
+      error: null,
+    };
+    render(<SURFPane code="SURF" />);
+    const card = screen.getByTestId("surf-card-pca_extra");
+    const button = within(card).getByRole("button", { name: "No feed" }) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
   });
 
@@ -312,8 +343,8 @@ describe("user CSV", () => {
     expect(screen.getByText(/smile\.csv/)).toBeTruthy();
   });
 
-  it("previews the first 20 parsed points as USER CSV, not market data", async () => {
-    const preview = Array.from({ length: 25 }, (_, i) => ({ x: "100", y: String(30 + i), z: 0.2 + i / 1000 }));
+  it("previews the first 20 parsed rows, numbered by file line, as USER CSV", async () => {
+    const preview = Array.from({ length: 20 }, (_, i) => ({ line: i + 2, x: "100", y: String(30 + i), z: 0.2 + i / 1000 }));
     byKey.custom_csv = {
       state: "ok",
       data: {
@@ -328,6 +359,7 @@ describe("user CSV", () => {
           summary: { source_mode: "computed", as_of: null, points: 25, cells: 25 },
           errors: [],
           preview,
+          rows_parsed: 25,
         },
       },
     };
@@ -338,7 +370,7 @@ describe("user CSV", () => {
       target: { files: [new File(["x,y,z\n100,30,0.2\n"], "pts.csv", { type: "text/csv" })] },
     });
     const section = await screen.findByRole("region", { name: "Imported CSV preview" });
-    expect(within(section).getByText(/First 20 imported points · USER CSV \(not market data\)/)).toBeTruthy();
+    expect(within(section).getByText(/First 20 of 25 parsed rows · USER CSV \(not market data\)/)).toBeTruthy();
     expect(within(section).getAllByRole("row")).toHaveLength(21); // header + 20 rows
   });
 });
@@ -472,5 +504,49 @@ describe("SURF finish pass (surface-csv-import, surface-metrics-strip, policy pa
     render(<SURFPane code="SURF" />);
     expect(screen.getByTestId("surf-policy-overlay")).toBeTruthy();
     expect(screen.getByText(/BIS CBPOL overlay not drawn: BIS down/)).toBeTruthy();
+  });
+});
+
+describe("SURF licensed-feed surfaces take the user's own CSV", () => {
+  it("opens the import from the card, never a live feed", () => {
+    render(<SURFPane code="SURF" />);
+    const cds = screen.getByTestId("surf-card-cds_curve");
+    fireEvent.click(within(cds).getByRole("button", { name: "Import your CSV" }));
+    expect(screen.getByTestId("surf-csv-only-panel")).toBeTruthy();
+    expect(localStorage.getItem("showme.surf.surface")).toContain("cds_curve");
+  });
+
+  it("says there is no live feed, names what it needs, and draws only the imported file", async () => {
+    localStorage.setItem("showme.surf.surface", "cds_curve");
+    byKey.cds_curve = { state: "idle", data: undefined, error: null };
+    render(<SURFPane code="SURF" />);
+    const panel = screen.getByTestId("surf-csv-only-panel");
+    expect(panel.textContent).toContain("No live feed for this surface");
+    expect(panel.textContent).toContain("Needs: Licensed CDS quote feed");
+    // The request is the SURF custom_csv call with this surface's schema, never a cds_curve grid.
+    byKey.custom_csv = {
+      state: "ok",
+      data: {
+        data: {
+          status: "ok",
+          surface: "custom_csv",
+          title: "Your CSV surface (USER CSV)",
+          unit: "",
+          surface_grid: { x: [0], y: [0], x_labels: ["1Y"], y_labels: ["ACME"], z: [[85]] },
+          missing: [],
+          lineage: { sources: ["user_csv"], source_label: "USER CSV", as_of: null, rows: 1, cells: 1, fetch_log: [] },
+          errors: [],
+          preview: [{ line: 2, x: "1Y", y: "ACME", z: 85 }],
+          rows_parsed: 1,
+        },
+      },
+    };
+    const input = panel.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, {
+      target: { files: [new File(["tenor,issuer,spread_bp\n1Y,ACME,85\n"], "cds.csv", { type: "text/csv" })] } });
+    const badge = await screen.findByTestId("surf-csv-only-badge");
+    expect(badge.textContent).toContain("USER CSV");
+    expect(badge.textContent).toContain("not market data");
+    expect(calls.some((c) => c?.surface === "custom_csv" && c?.schema === "cds_curve")).toBe(true);
   });
 });

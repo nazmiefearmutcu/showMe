@@ -29,6 +29,12 @@ const BACKEND_SCHEMA_IDS = [
   "xccy_basis",
   "gc3d",
   "crvf",
+  "vol_cube_equity",
+  "cds_curve",
+  "swaption_vol",
+  "capfloor_vol",
+  "credit_transition",
+  "recovery_rates",
 ];
 
 describe("SURF_CSV_SCHEMAS", () => {
@@ -57,6 +63,15 @@ describe("SURF_CSV_SCHEMAS", () => {
     expect(csvSchemaHint("policy_path")).toBe(
       "Columns: date (x), contract (y), implied_rate (z). Header aliases, comma, semicolon or tab delimiters accepted.",
     );
+  });
+
+  it("gives the licensed-feed surfaces their own columns", () => {
+    expect(SURF_CSV_SCHEMAS.cds_curve.columns).toEqual({ x: "tenor", y: "issuer", z: "spread_bp" });
+    expect(SURF_CSV_SCHEMAS.recovery_rates.columns).toEqual({
+      x: "year",
+      y: "seniority",
+      z: "recovery_rate",
+    });
   });
 
   it("recognises only known schema ids", () => {

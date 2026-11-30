@@ -500,6 +500,9 @@ _ALIASES: dict[str, tuple[str, ...]] = {
 MAX_IMPORT_ROWS = 5000
 MAX_IMPORT_AXIS = 200
 MAX_ERRORS = 50
+# The preview lists the first parsed data rows of the file (x, y, z and the line they came
+# from), not the first grid cells, so the user can check the file against what was read.
+PREVIEW_ROWS = 20
 
 
 def _detect_delimiter(header: str) -> str:
@@ -619,6 +622,38 @@ SURFACE_SCHEMAS: dict[str, dict[str, tuple[str, ...]]] = {
         "y": ("date", "as_of"),
         "z": ("yield", "rate", "value"),
     },
+    # Licensed-feed surfaces with no keyless source. The live feed is not needed to read a
+    # user's own file, so each one takes a CSV in its own columns (badged USER CSV).
+    "vol_cube_equity": {
+        "x": ("expiry", "dte", "tenor"),
+        "y": ("strike", "moneyness"),
+        "z": ("iv", "vol", "implied_vol"),
+    },
+    "cds_curve": {
+        "x": ("tenor", "maturity"),
+        "y": ("issuer", "name", "entity"),
+        "z": ("spread_bp", "spread", "value"),
+    },
+    "swaption_vol": {
+        "x": ("tenor", "swap_tenor"),
+        "y": ("expiry", "option_expiry"),
+        "z": ("vol_bp", "normal_vol", "vol", "value"),
+    },
+    "capfloor_vol": {
+        "x": ("strike", "rate"),
+        "y": ("maturity", "tenor", "expiry"),
+        "z": ("vol", "iv", "value"),
+    },
+    "credit_transition": {
+        "x": ("to_rating", "to", "to_grade"),
+        "y": ("from_rating", "from", "from_grade"),
+        "z": ("probability", "prob", "value"),
+    },
+    "recovery_rates": {
+        "x": ("year", "study_year", "date"),
+        "y": ("seniority", "rank"),
+        "z": ("recovery_rate", "recovery", "value"),
+    },
 }
 
 SCHEMA_TITLES: dict[str, str] = {
@@ -642,6 +677,12 @@ SCHEMA_TITLES: dict[str, str] = {
     "xccy_basis": "Cross-currency basis (as_of, tenor, basis_bp)",
     "gc3d": "Yield curve, GC3D (date, tenor, yield)",
     "crvf": "Yield curve, CRVF (date, maturity, yield)",
+    "vol_cube_equity": "Equity vol term structure (expiry, strike, iv)",
+    "cds_curve": "CDS spread curve (tenor, issuer, spread_bp)",
+    "swaption_vol": "Swaption volatility (tenor, expiry, vol_bp)",
+    "capfloor_vol": "Cap and floor volatility (strike, maturity, vol)",
+    "credit_transition": "Rating transition matrix (to_rating, from_rating, probability)",
+    "recovery_rates": "Recovery rate by seniority (year, seniority, recovery_rate)",
 }
 
 
@@ -727,6 +768,7 @@ def parse_surface_csv(text: str, schema: str | None = None) -> dict[str, Any]:
         result.update(status="input_error", errors=[{"line": header_no, "message": message}])
         return result
     cells: dict[tuple[str, str], float] = {}
+    parsed_rows: list[dict[str, Any]] = []
     x_order: list[str] = []
     y_order: list[str] = []
     errors: list[dict[str, Any]] = []
@@ -764,6 +806,7 @@ def parse_surface_csv(text: str, schema: str | None = None) -> dict[str, Any]:
         if new_y:
             y_order.append(y_raw)
         cells[key] = z_val
+        parsed_rows.append({"line": line_no, "x": x_raw, "y": y_raw, "z": z_val})
     result["rows"] = len(cells)
     result["errors"] = errors[:MAX_ERRORS]
     if not cells:
@@ -773,5 +816,5 @@ def parse_surface_csv(text: str, schema: str | None = None) -> dict[str, Any]:
         y: {x: cells.get((x, y)) for x in x_order} for y in y_order
     }
     result["surface"] = grid(x_order, y_order, values)
-    result["preview"] = [{"x": x, "y": y, "z": z} for (x, y), z in list(cells.items())[:20]]
+    result["preview"] = parsed_rows[:PREVIEW_ROWS]
     return result

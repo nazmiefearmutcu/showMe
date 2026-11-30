@@ -26,6 +26,8 @@ import {
 } from "./SurfaceInspector";
 
 const VIEWS: SurfaceViewId[] = ["3d", "heat", "lines", "table"];
+/** The preview lists the first 20 parsed rows of the file. */
+const PREVIEW_ROWS = 20;
 
 interface ImportedPayload {
   status?: string;
@@ -33,7 +35,10 @@ interface ImportedPayload {
   errors?: Array<{ line: number; message: string }>;
   surface_grid?: SurfGrid | null;
   lineage?: SurfaceInspectorLineage;
-  preview?: Array<{ x: string; y: string; z: number }>;
+  /** The first parsed data rows of the file, in file order, each with its line number. */
+  preview?: Array<{ line?: number; x: string; y: string; z: number }>;
+  /** Every data row the parser accepted (the preview lists the first few). */
+  rows_parsed?: number;
   schema?: string | null;
 }
 
@@ -190,11 +195,15 @@ function ImportedResult({ csv, schema, axes, title, testId }: ImportedResultProp
       {payload?.preview?.length ? (
         <details className="csv-imported-surface__skipped" data-testid={`${testId}-preview`}>
           <summary>
-            Preview: first {payload.preview.length} cell(s) of {csv.name}
+            Preview: first {Math.min(PREVIEW_ROWS, payload.preview.length)} of{" "}
+            {payload.rows_parsed ?? payload.preview.length} parsed row(s) of {csv.name}
           </summary>
           <table style={{ width: "100%", fontSize: 12, fontVariantNumeric: "tabular-nums" }}>
             <thead>
               <tr>
+                <th scope="col" style={{ textAlign: "right" }}>
+                  Line
+                </th>
                 <th scope="col" style={{ textAlign: "left" }}>
                   {axes.xLabel}
                 </th>
@@ -207,8 +216,9 @@ function ImportedResult({ csv, schema, axes, title, testId }: ImportedResultProp
               </tr>
             </thead>
             <tbody>
-              {payload.preview.map((cell) => (
+              {payload.preview.slice(0, PREVIEW_ROWS).map((cell) => (
                 <tr key={`${cell.x}|${cell.y}`}>
+                  <td style={{ textAlign: "right" }}>{cell.line ?? "—"}</td>
                   <td>{cell.x}</td>
                   <td>{cell.y}</td>
                   <td style={{ textAlign: "right" }}>{cell.z}</td>
