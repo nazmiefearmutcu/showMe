@@ -82,6 +82,13 @@ interface Position {
   unrealized_pnl?: number | null;
   weight?: number;
   currency?: string;
+  /**
+   * The unit of market_value and unrealized_pnl when it is not the row's own currency: the local
+   * book's rows keep their native currency but are valued in the book's base currency (fx_rate).
+   */
+  value_ccy?: string | null;
+  /** Units of value_ccy per one unit of currency (the backend FX rate); null when unknown. */
+  fx_rate?: number | null;
   /** Previous-close based day change in percent; absent when no previous close. */
   day_change_pct?: number | null;
   /** Sector from the instrument profile; absent or null means unclassified. */
@@ -180,6 +187,29 @@ const fmtTotalMoney = (n: number | null | undefined, ccy: string | null) =>
  */
 const fmtPositionMoney = (n: number | undefined, ccy: string | null | undefined) =>
   formatDeclaredAmount(n, ccy, { compact: true });
+
+/**
+ * The currency a row's market_value and unrealized_pnl are expressed in: the backend's value_ccy
+ * when it sends one (a local-book row is valued in the base currency), else the row's own
+ * currency. Null when neither is declared, so the amount shows as a plain number.
+ */
+function valueCurrencyOf(p: { currency?: string | null; value_ccy?: string | null }): string | null {
+  const value = (p.value_ccy ?? "").trim();
+  if (value !== "") return value;
+  const own = (p.currency ?? "").trim();
+  return own === "" ? null : own;
+}
+
+/**
+ * Units of the value currency per one unit of the row's own currency: 1 when they are the same
+ * code, the backend's fx_rate when they differ, and null when the rate is unknown.
+ */
+function valueFxOf(p: { currency?: string | null; value_ccy?: string | null; fx_rate?: number | null }): number | null {
+  const value = valueCurrencyOf(p);
+  const own = (p.currency ?? "").trim();
+  if (value == null || own === "" || value.toUpperCase() === own.toUpperCase()) return 1;
+  return typeof p.fx_rate === "number" && Number.isFinite(p.fx_rate) && p.fx_rate > 0 ? p.fx_rate : null;
+}
 
 /** The local book's base currency (the function's ccy; USD when the payload omits it). */
 function localBookCurrency(ccy: string | undefined): string {
@@ -666,11 +696,15 @@ export function overlayLivePositions(
   const overlaid = positions.map((p) => {
     const tick = live[p.symbol];
     if (!tick) return p;
+    // The live price is in the row's own currency; the row's value is in value_ccy. Convert it
+    // with the row's FX rate, and keep the snapshot when no rate is known (never mix units).
+    const fx = valueFxOf(p);
+    if (fx == null) return p;
     const last = tick.price;
     const qty = Number(p.quantity) || 0;
     const cost = positionEntryPrice(p) ?? 0;
-    const market_value = qty * last;
-    const unrealized_pnl = market_value - qty * cost;
+    const market_value = qty * last * fx;
+    const unrealized_pnl = market_value - qty * cost * fx;
     return {
       ...p,
       last,
@@ -1561,7 +1595,7 @@ function positionColumns({
           key={liveMotionKey(p, "market_value")}
           className={`${liveCellClass("neutral")} terminal-grid-numeric`}
         >
-          {fmtPositionMoney(p.market_value, p.currency)}
+          {fmtPositionMoney(p.market_value, valueCurrencyOf(p))}
         </span>
       ),
     },
@@ -1577,7 +1611,7 @@ function positionColumns({
           return <span className="u-text-mute terminal-grid-numeric">—</span>;
         return (
           <span key={liveMotionKey(p, "unrealized_pnl")} className="terminal-grid-numeric">
-            <DeltaChip value={v} format="currency" fractionDigits={0} currency={p.currency ?? null} />
+            <DeltaChip value={v} format="currency" fractionDigits={0} currency={valueCurrencyOf(p)} />
           </span>
         );
       },

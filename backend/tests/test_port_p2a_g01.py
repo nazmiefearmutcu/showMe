@@ -258,6 +258,20 @@ def test_ccy_converts_non_base_positions_with_fx_rate(tmp_path: Path) -> None:
     assert result.data["ccy"] == "USD"
     assert result.data["fx_rates"]["EUR"] == 1.10
     assert "yfinance" in result.sources
+    # The row keeps its own currency, but its market value is in the base ccy: the value unit is
+    # declared separately so the UI never labels a USD amount as EUR.
+    assert row["currency"] == "EUR"
+    assert row["value_ccy"] == "USD"
+
+
+def test_row_value_unit_is_the_base_currency_for_an_unconverted_row(tmp_path: Path) -> None:
+    book = _book(tmp_path, _eq("AAPL", 1, 100.0))
+    fn = PORTFunction(deps=FunctionDeps(yfinance=_Quotes({"AAPL": (110.0, 105.0)})))
+
+    row = _run(fn, _portfolio_override=book, ccy="USD").data["positions"][0]
+
+    assert row["currency"] == "USD"
+    assert row["value_ccy"] == "USD"
 
 
 def test_ccy_without_fx_rate_excludes_position_and_warns(tmp_path: Path) -> None:
