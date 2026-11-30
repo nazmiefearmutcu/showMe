@@ -280,6 +280,7 @@ DAPI_CURATED_ROUTES: list[dict[str, str]] = [
     {"method": "GET/POST", "path": "/api/scanner/watches", "purpose": "Saved scan watches (a rule scan re-run on a schedule) with last and next run and whether the background evaluator runs, or save a new watch.", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/scanner/watches"},
     {"method": "DELETE", "path": "/api/scanner/watches/{watch_id}", "purpose": "Delete one saved scan watch.", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/scanner/watches/<watch_id>"},
     {"method": "POST", "path": "/api/scanner/watches/{watch_id}/enabled", "purpose": "Pause or resume one saved scan watch (body: enabled true or false).", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/scanner/watches/<watch_id>/enabled"},
+    {"method": "GET", "path": "/api/providers", "purpose": "Sources listing of the provider adapter registry: each adapter with its data mode, keyed or keyless state and last successful call. Makes no provider request.", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "no", "example": "/api/providers"},
 ]
 
 
