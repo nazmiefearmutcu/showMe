@@ -15,6 +15,8 @@ vi.mock("@/lib/tauri", () => ({
 vi.mock("@/lib/toast", () => ({
   toast: { info: vi.fn(), success: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn(async () => null) }));
+import { save } from "@tauri-apps/plugin-dialog";
 
 const ROWS = [
   {
@@ -319,5 +321,116 @@ describe("FILES pane review fixes", () => {
     });
     const aside = screen.getByLabelText("File preview");
     expect(await within(aside).findByText(/source NOTE/)).toBeInTheDocument();
+  });
+});
+
+describe("FILES desktop file actions", () => {
+  it("disables Open and Show in folder outside the desktop app and says why", async () => {
+    wire({ preview: previewPayload() });
+    render(<FILESPane code="FILES" />);
+    fireEvent.click(screen.getByText("aapl-thesis.md"));
+    const open = await screen.findByRole("button", { name: "Open" });
+    expect(open).toBeDisabled();
+    expect(open).toHaveAttribute("title", "Available in the desktop app");
+    expect(screen.getByRole("button", { name: "Show in folder" })).toBeDisabled();
+  });
+
+  it("lets the upload control take several files at once", () => {
+    wire();
+    render(<FILESPane code="FILES" />);
+    expect(screen.getByLabelText("Upload file")).toHaveAttribute("multiple");
+  });
+
+  it("uses the native save dialog in the desktop app and records the save as SAVE_AS", async () => {
+    vi.mocked(isInTauri).mockReturnValue(true);
+    wire();
+    vi.mocked(save).mockResolvedValue("C:\\Users\\me\\Desktop\\out.txt");
+    vi.mocked(invoke).mockResolvedValue({ path: "C:\\Users\\me\\Desktop\\out.txt", size_bytes: 3 } as never);
+    vi.mocked(runFunction).mockResolvedValue({
+      data: { status: "saved", row: { ...ROWS[0], name: "out.txt", source: "SAVE_AS" } },
+    } as never);
+    render(<FILESPane code="FILES" />);
+    fireEvent.click(screen.getByRole("button", { name: "Save as" }));
+    fireEvent.change(screen.getByLabelText("File content"), { target: { value: "abc" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith(
+        "write_file_to_path",
+        expect.objectContaining({ path: "C:\\Users\\me\\Desktop\\out.txt", bytes: [97, 98, 99] }),
+      ),
+    );
+    await waitFor(() =>
+      expect(runFunction).toHaveBeenCalledWith(
+        "FILES",
+        expect.objectContaining({
+          params: { action: "save_as", name: "out.txt", content: "abc", encoding: "text" },
+        }),
+      ),
+    );
+    expect(toast.success).toHaveBeenCalledWith("Saved out.txt");
+  });
+
+  it("maps a locked-file failure from the native save to its own message", async () => {
+    vi.mocked(isInTauri).mockReturnValue(true);
+    wire();
+    vi.mocked(save).mockResolvedValue("C:\\Users\\me\\Desktop\\out.txt");
+    vi.mocked(invoke).mockRejectedValue({
+      category: "file_locked",
+      reason: "replace: The process cannot access the file",
+    });
+    render(<FILESPane code="FILES" />);
+    fireEvent.click(screen.getByRole("button", { name: "Save as" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/Close it there, then save again/)),
+    );
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it("changes nothing when the save dialog is cancelled", async () => {
+    vi.mocked(isInTauri).mockReturnValue(true);
+    wire();
+    vi.mocked(save).mockResolvedValue(null);
+    render(<FILESPane code="FILES" />);
+    fireEvent.click(screen.getByRole("button", { name: "Save as" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(save).toHaveBeenCalled());
+    expect(invoke).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("opens the previewed file through the backend-resolved path", async () => {
+    vi.mocked(isInTauri).mockReturnValue(true);
+    wire({ preview: previewPayload() });
+    vi.mocked(runFunction).mockResolvedValue({
+      data: { status: "ok", path: "C:\\data\\state\\files\\aapl-thesis.md" },
+    } as never);
+    render(<FILESPane code="FILES" />);
+    fireEvent.click(screen.getByText("aapl-thesis.md"));
+    fireEvent.click(await screen.findByRole("button", { name: "Open" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("open_path", {
+        path: "C:\\data\\state\\files\\aapl-thesis.md",
+      }),
+    );
+    expect(runFunction).toHaveBeenCalledWith(
+      "FILES",
+      expect.objectContaining({ params: { action: "resolve", name: "aapl-thesis.md" } }),
+    );
+  });
+
+  it("reports a file that is gone from disk instead of opening anything", async () => {
+    vi.mocked(isInTauri).mockReturnValue(true);
+    wire({ preview: previewPayload() });
+    vi.mocked(runFunction).mockResolvedValue({
+      data: { status: "input_error", reason: "aapl-thesis.md is not in the managed store (it may have been moved)." },
+    } as never);
+    render(<FILESPane code="FILES" />);
+    fireEvent.click(screen.getByText("aapl-thesis.md"));
+    fireEvent.click(await screen.findByRole("button", { name: "Show in folder" }));
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/may have been moved/)),
+    );
+    expect(invoke).not.toHaveBeenCalled();
   });
 });

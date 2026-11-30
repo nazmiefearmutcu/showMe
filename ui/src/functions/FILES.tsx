@@ -7,8 +7,9 @@
  * moves files through that handler.
  *
  * Keyboard: F2 renames the single selected file; Delete asks to move the selected
- * files to the trash; Enter previews the focused row. Open-folder works only in
- * the desktop app, and the pane says so when it is unavailable.
+ * files to the trash; Enter previews the focused row. In the desktop app, O opens the
+ * previewed file with its default application, L shows it in its folder and C saves a
+ * copy of it. Desktop-only actions are disabled elsewhere, and the pane says why.
  */
 import { useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
 import {
@@ -28,6 +29,10 @@ import { runFunction } from "@/lib/functions";
 import { useFunction } from "@/lib/useFunction";
 import { invoke, isInTauri } from "@/lib/tauri";
 import { toast } from "@/lib/toast";
+import {
+  copyManagedFileWithNativeDialog,
+  saveTextWithNativeDialog,
+} from "@/lib/file-pickers";
 import { usePersistentString } from "./function-control-state";
 import { Markdown } from "./notesfiles/markdown";
 import {
@@ -119,6 +124,11 @@ function isEditableTarget(target: EventTarget | null): boolean {
   );
 }
 
+/** The last part of a path, for either Windows or POSIX separators. */
+function baseName(path: string): string {
+  return path.split(/[\\/]/).pop() || path;
+}
+
 function formatWhen(iso: string | null | undefined): string {
   if (!iso) return "—";
   const d = new Date(iso);
@@ -201,42 +211,141 @@ export function FILESPane(_props: FunctionPaneProps) {
     }
   }
 
+  /** Uploads every chosen file in turn; each one is refused on its own if it has a problem. */
   async function onUpload(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
+    const files = Array.from(event.target.files ?? []);
     event.target.value = "";
-    if (!file) return;
-    const problem = fileNameProblem(file.name);
-    if (problem) {
-      toast.error(problem);
-      return;
-    }
-    if (file.size > FILES_MAX_UPLOAD_BYTES) {
-      toast.error(
-        `File is larger than the ${FILES_MAX_UPLOAD_BYTES / (1024 * 1024)} MB upload limit.`,
-      );
-      return;
-    }
-    try {
-      const content = await readFileAsBase64(file);
-      const row = await call({
-        action: "upload",
-        name: file.name,
-        content,
-        encoding: "base64",
-      });
-      if (row && row !== "failed") {
-        toast.success(`Stored ${row.name} (source UPLOAD)`);
-        setPreviewName(row.name);
+    let stored = 0;
+    let last: string | null = null;
+    for (const file of files) {
+      const problem = fileNameProblem(file.name);
+      if (problem) {
+        toast.error(`${file.name}: ${problem}`);
+        continue;
       }
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "The file could not be uploaded.");
+      if (file.size > FILES_MAX_UPLOAD_BYTES) {
+        toast.error(
+          `${file.name} is larger than the ${FILES_MAX_UPLOAD_BYTES / (1024 * 1024)} MB upload limit.`,
+        );
+        continue;
+      }
+      try {
+        const content = await readFileAsBase64(file);
+        const row = await call({
+          action: "upload",
+          name: file.name,
+          content,
+          encoding: "base64",
+        });
+        if (row && row !== "failed") {
+          stored += 1;
+          last = row.name;
+        }
+      } catch (err) {
+        toast.error(
+          err instanceof Error ? `${file.name}: ${err.message}` : `${file.name} could not be uploaded.`,
+        );
+      }
     }
+    if (last && stored > 0) {
+      toast.success(
+        stored === 1 ? `Stored ${last} (source UPLOAD)` : `Stored ${stored} files (source UPLOAD)`,
+      );
+      setPreviewName(last);
+    }
+  }
+
+  /**
+   * Save As in the desktop app: the native save dialog picks the place and the Rust side writes
+   * the bytes atomically. The saved text is also recorded in the managed store (source SAVE_AS),
+   * so the file is listed here too; a failure to record it is reported without undoing the save.
+   */
+  async function saveAsNative() {
+    setBusy(true);
+    try {
+      const outcome = await saveTextWithNativeDialog(saveName, saveContent);
+      if (outcome.status === "cancelled") return;
+      if (outcome.status !== "saved") {
+        toast.error(outcome.status === "failed" ? outcome.message : outcome.reason);
+        return;
+      }
+      const savedName = baseName(outcome.path);
+      const content = saveContent;
+      setSaveOpen(false);
+      setSaveName("");
+      setSaveContent("");
+      toast.success(`Saved ${savedName}`);
+      try {
+        const recorded = await runFunction<{ status?: string; row?: FileRow; reason?: string }>(
+          "FILES",
+          { params: { action: "save_as", name: savedName, content, encoding: "text" }, timeoutMs: 30_000 },
+        );
+        if (recorded.data?.row) {
+          setPreviewName(recorded.data.row.name);
+          list.refetch();
+        } else {
+          toast.warn(
+            `Saved ${savedName}, but its copy could not be listed in FILES: ${recorded.data?.reason ?? "unknown reason"}`,
+          );
+        }
+      } catch (err) {
+        toast.warn(
+          `Saved ${savedName}, but its copy could not be listed in FILES: ${err instanceof Error ? err.message : "unknown reason"}`,
+        );
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** Opens or reveals a managed file on disk. The path comes from the backend, which checks the name. */
+  async function resolveOnDisk(name: string): Promise<string | null> {
+    try {
+      const result = await runFunction<{ status?: string; path?: string; reason?: string }>(
+        "FILES",
+        { params: { action: "resolve", name }, timeoutMs: 30_000 },
+      );
+      const data = result.data;
+      if (!data || data.status !== "ok" || !data.path) {
+        toast.error(data?.reason ?? `${name} could not be found on disk.`);
+        return null;
+      }
+      return data.path;
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : `${name} could not be found on disk.`);
+      return null;
+    }
+  }
+
+  async function openOnDisk(name: string, mode: "open" | "reveal") {
+    const path = await resolveOnDisk(name);
+    if (!path) return;
+    try {
+      await invoke(mode === "open" ? "open_path" : "reveal_path", { path });
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+      const what = mode === "open" ? "could not be opened" : "could not be shown in its folder";
+      toast.error(`${name} ${what}${detail ? ` (${detail})` : "."}`);
+    }
+  }
+
+  async function saveCopyOnDisk(name: string) {
+    const path = await resolveOnDisk(name);
+    if (!path) return;
+    const outcome = await copyManagedFileWithNativeDialog(path, `copy-of-${name}`);
+    if (outcome.status === "saved") toast.success(`Copied ${name} to ${baseName(outcome.path)}`);
+    else if (outcome.status === "failed") toast.error(outcome.message);
+    else if (outcome.status === "unavailable") toast.error(outcome.reason);
   }
 
   async function submitSaveAs() {
     const problem = fileNameProblem(saveName);
     if (problem) {
       toast.error(problem);
+      return;
+    }
+    if (isInTauri()) {
+      await saveAsNative();
       return;
     }
     const row = await call({
@@ -341,6 +450,20 @@ export function FILESPane(_props: FunctionPaneProps) {
     } else if (event.key === "Delete" && selectedRows.length > 0) {
       event.preventDefault();
       setConfirmDeleteNames(selectedRows.map((r) => r.name));
+    } else if (
+      previewName != null &&
+      isInTauri() &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      /^[olc]$/i.test(event.key)
+    ) {
+      // Desktop-only file actions on the previewed file: O opens, L shows in folder, C saves a copy.
+      event.preventDefault();
+      const key = event.key.toLowerCase();
+      if (key === "o") void openOnDisk(previewName, "open");
+      else if (key === "l") void openOnDisk(previewName, "reveal");
+      else void saveCopyOnDisk(previewName);
     }
   }
 
@@ -441,7 +564,8 @@ export function FILESPane(_props: FunctionPaneProps) {
   const pct = storage?.used_pct ?? null;
   const tone = budgetTone(pct);
   const trashCount = payload?.trash.count ?? 0;
-  const openFolderAvailable = isInTauri();
+  const desktop = isInTauri();
+  const openFolderAvailable = desktop;
 
   return (
     <Pane>
@@ -491,6 +615,7 @@ export function FILESPane(_props: FunctionPaneProps) {
               ref={fileInput}
               type="file"
               aria-label="Upload file"
+              multiple
               onChange={(e) => void onUpload(e)}
               style={{ display: "none" }}
             />
@@ -786,18 +911,42 @@ export function FILESPane(_props: FunctionPaneProps) {
                   <button
                     type="button"
                     style={CHIP}
+                    disabled={!desktop}
+                    title={desktop ? "Open with the default application (O)" : "Available in the desktop app"}
+                    onClick={() => void openOnDisk(previewData.row!.name, "open")}
+                  >
+                    Open
+                  </button>
+                  <button
+                    type="button"
+                    style={CHIP}
+                    disabled={!desktop}
+                    title={desktop ? "Show the file in its folder (L)" : "Available in the desktop app"}
+                    onClick={() => void openOnDisk(previewData.row!.name, "reveal")}
+                  >
+                    Show in folder
+                  </button>
+                  <button
+                    type="button"
+                    style={CHIP}
                     onClick={() => {
+                      if (desktop) {
+                        void saveCopyOnDisk(previewData.row!.name);
+                        return;
+                      }
                       setSaveOpen(true);
                       setSaveName(`copy-of-${previewData.row!.name}`);
                       setSaveContent(previewData.text ?? "");
                     }}
                     disabled={
-                      previewData.binary || previewData.empty || previewData.truncated
+                      !desktop && (previewData.binary || previewData.empty || previewData.truncated)
                     }
                     title={
-                      previewData.truncated
-                        ? "Copies are not made from a capped preview"
-                        : undefined
+                      desktop
+                        ? "Save a byte-for-byte copy with the native save dialog (C)"
+                        : previewData.truncated
+                          ? "Copies are not made from a capped preview"
+                          : undefined
                     }
                   >
                     Save a copy

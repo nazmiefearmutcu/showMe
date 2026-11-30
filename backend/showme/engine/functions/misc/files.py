@@ -298,7 +298,17 @@ class FILESFunction(BaseFunction):
         "recoverable delete and storage use."
     )
 
-    _ACTIONS = ("list", "preview", "upload", "save_as", "sheet_export", "rename", "delete", "restore")
+    _ACTIONS = (
+        "list",
+        "preview",
+        "upload",
+        "save_as",
+        "sheet_export",
+        "rename",
+        "delete",
+        "restore",
+        "resolve",
+    )
 
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
         # A local store on this machine, never a market feed.
@@ -323,6 +333,8 @@ class FILESFunction(BaseFunction):
                 return self._rename(params)
             if action == "delete":
                 return self._delete(params)
+            if action == "resolve":
+                return self._resolve(params)
             return self._restore(params)
         except ValueError as exc:
             return _input_error(self.code, str(exc), "Correct the input and retry.")
@@ -421,6 +433,35 @@ class FILESFunction(BaseFunction):
             },
             sources=["managed_file_store"],
             warnings=warnings,
+        )
+
+    # --------------------------------------------------------------- resolve
+    def _resolve(self, params: dict[str, Any]) -> FunctionResult:
+        """Return the on-disk path of one managed file, for Open, Show in folder and copy in the desktop app.
+
+        The name goes through the same validation as every other action, so no path can leave the
+        managed folder: a name cannot hold a separator or start with a dot.
+        """
+        name = safe_name(params.get("name"))
+        path = managed_root() / name
+        if not path.is_file():
+            return _input_error(
+                self.code,
+                f"{name} is not in the managed store (it may have been moved).",
+                "Refresh the list and pick another file.",
+            )
+        return FunctionResult(
+            code=self.code,
+            instrument=None,
+            data={
+                "status": "ok",
+                "name": name,
+                "path": str(path.resolve()),
+                "size_bytes": path.stat().st_size,
+                "as_of": _now_iso(),
+                "next_actions": ["Open the file with its default application, or show it in the folder."],
+            },
+            sources=["managed_file_store"],
         )
 
     # --------------------------------------------------------------- preview
