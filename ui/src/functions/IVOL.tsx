@@ -74,7 +74,7 @@ import { inspectorGridFromSurfaceData } from "./surface/SurfaceInspector";
 import { CsvImportedSurface } from "./surface/CsvImportedSurface";
 import { SabrFitPanel } from "./surface/SabrFitPanel";
 import { SurfaceMetricsStrip } from "./surface/SurfaceMetricsStrip";
-import { localVolCoverageNote } from "./surface/surface-capabilities";
+import { localVolCoverageNote, sabrLocalVolCoverageNote } from "./surface/surface-capabilities";
 import {
   buildSurface,
   DTE_RANGE_IDS,
@@ -471,7 +471,11 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
     data?.sources?.join(", ") || sourceMode || "showMe option-chain reference";
   const isGridKind = kind !== "skew" && kind !== "dividend";
   const localVolNote =
-    kind === "local_vol" && built.data ? localVolCoverageNote(built.data.z) : null;
+    kind === "local_vol" && built.data
+      ? localVolCoverageNote(built.data.z)
+      : kind === "sabr_local_vol" && built.data
+        ? sabrLocalVolCoverageNote(built.data.z)
+        : null;
 
   // ---- table columns -----------------------------------------------------
   const smileCols = useMemo<DataGridColumn<SmileRow>[]>(

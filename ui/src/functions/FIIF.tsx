@@ -32,8 +32,8 @@ import {
   DEFAULT_LOOKBACK,
   flowChartModel,
   formatCrore,
+  cumulativeSeries,
   hasIndexOverlay,
-  indexReturnPoints,
   LOOKBACK_OPTIONS,
   netTone,
   newestFirst,
@@ -127,7 +127,7 @@ export function FIIFPane({ code }: FunctionPaneProps) {
   const rows = useMemo(() => payload.history ?? [], [payload.history]);
   const tableRows = useMemo(() => newestFirst(rows), [rows]);
   const chart = useMemo(() => flowChartModel(rows), [rows]);
-  const indexPoints = useMemo(() => indexReturnPoints(rows), [rows]);
+  const cumulative = useMemo(() => cumulativeSeries(rows), [rows]);
   const overlayOn = hasIndexOverlay(rows);
   // The overlay's reason is shown whenever the overlay draws nothing, including an ok fetch with no paired returns.
   const indexReason = payload.index?.reason ?? null;
@@ -255,10 +255,14 @@ export function FIIFPane({ code }: FunctionPaneProps) {
             {view === "flows" && (
               <section aria-label="Daily net flows" className="fiif-panel">
                 <BarChart
-                  title="Daily net flows"
-                  subtitle={`${UNIT_LABEL} · bars: FII/FPI and DII net · line: FII/FPI cumulative since ${payload.collecting_since ?? "—"}`}
+                  title="Daily net flows and NIFTY 50"
+                  subtitle={
+                    overlayOn
+                      ? `${UNIT_LABEL} · bars: FII/FPI and DII net (left) · line: NIFTY 50 daily return, % (right axis)`
+                      : `${UNIT_LABEL} · bars: FII/FPI and DII net`
+                  }
                   categories={chart.categories}
-                  series={chart.series}
+                  series={overlayOn ? chart.series : chart.series.filter((s) => s.id !== "index_return")}
                   mode="grouped"
                   valueFormat={{ decimals: 0 }}
                   showValues="never"
@@ -269,29 +273,20 @@ export function FIIFPane({ code }: FunctionPaneProps) {
                   exportName={`fiif-net-${lookback}`}
                   testId="fiif-net-chart"
                 />
-                {overlayOn && (
-                  <TimeSeriesChart
-                    title="NIFTY 50 daily return"
-                    subtitle="Percent, close to close, on its own axis (not the crore scale)"
-                    series={[
-                      {
-                        id: "index_return",
-                        label: "NIFTY 50 daily return (%)",
-                        points: indexPoints,
-                        kind: "bar",
-                      },
-                    ]}
-                    height={150}
-                    valueFormat={{ suffix: "%", decimals: 2 }}
-                    refLines={[{ value: 0 }]}
-                    hidePresets
-                    hideValueModes
-                    source="Yahoo Finance daily close, ^NSEI"
-                    asOf={payload.index?.as_of ?? null}
-                    exportName={`fiif-nifty-return-${lookback}`}
-                    testId="fiif-index-chart"
-                  />
-                )}
+                <TimeSeriesChart
+                  title="Cumulative net"
+                  subtitle={`${UNIT_LABEL} · running sum of stored sessions since ${payload.collecting_since ?? "—"}`}
+                  series={cumulative}
+                  height={170}
+                  valueFormat={{ decimals: 0 }}
+                  refLines={[{ value: 0 }]}
+                  hidePresets
+                  hideValueModes
+                  source={source}
+                  asOf={asOf}
+                  exportName={`fiif-cumulative-${lookback}`}
+                  testId="fiif-cumulative-chart"
+                />
                 {!overlayOn && indexReason && (
                   <p className="fiif-note" role="note">
                     NIFTY 50 overlay: {indexReason}

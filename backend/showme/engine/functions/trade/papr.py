@@ -15,6 +15,7 @@ from typing import Any
 
 from showme.brokers import get_broker
 from showme.brokers.base import BrokerError
+from showme.brokers.option_risk import option_order_risk
 from showme.brokers.paper_book import (
     PAPER_LABEL,
     create_book,
@@ -360,8 +361,92 @@ async def _target(params: dict[str, Any]) -> FunctionResult:
     return _result(result)
 
 
+async def _option_risk(params: dict[str, Any]) -> FunctionResult:
+    """Pre-trade risk for one option order: what it closes, what it opens and the margin estimate.
+
+    Reads only the PAPER book's own holdings (no order is placed, nothing is recorded).
+    ``held`` is read from the contract's position and the underlier's long shares, so a
+    sell that closes a long is not over-stated as a naked short.
+    """
+    pid = _resolve_portfolio(params.get("portfolio"))
+    symbol = str(params.get("symbol") or "").strip().upper()
+    if not symbol:
+        raise _Invalid("symbol is required")
+    side = str(params.get("side") or "").strip().lower()
+    if side not in ("buy", "sell"):
+        raise _Invalid("side must be buy or sell")
+    quantity = _number(params.get("quantity"), "quantity")
+    if quantity is None or quantity <= 0:
+        raise _Invalid("quantity must be positive")
+    option_type = str(params.get("option_type") or "").strip().upper()
+    if option_type not in ("CALL", "PUT"):
+        raise _Invalid("option_type must be CALL or PUT")
+    underlier = str(params.get("underlier") or "").strip().upper()
+    shares_per_contract = int(_number(params.get("lot_size"), "lot_size", 100.0) or 100)
+    book = load_book(pid)
+    held = _signed_units(book, symbol)
+    under_units = _signed_units(book, underlier) if underlier else 0.0
+    # Shares already promised to short calls on this underlier cannot cover a second call.
+    committed = _committed_call_units(book, underlier) if underlier else 0.0
+    available = max(under_units - committed, 0.0)
+    risk = option_order_risk(
+        side=side,
+        quantity=quantity,
+        option_type=option_type,
+        strike=_number(params.get("strike"), "strike"),
+        spot=_number(params.get("spot"), "spot"),
+        premium=_number(params.get("premium"), "premium"),
+        held_units=held,
+        underlier_units=available,
+        underlier=underlier,
+        shares_per_contract=shares_per_contract,
+    )
+    risk["shares_held_units"] = under_units
+    risk["shares_committed_units"] = committed
+    return _result({
+        "status": "ok",
+        "action": "option_risk",
+        "portfolio_id": pid,
+        "symbol": symbol,
+        "risk": risk,
+    })
+
+
+_LISTED_OPTION = re.compile(r"^(.+)(\d{6})([CP])(\d{8})$")
+
+
+def _signed_units(book: Any, symbol: str) -> float:
+    """Signed units the book holds in one symbol: long positive, short negative, 0 when none."""
+    total = 0.0
+    for pos in book.state["positions"].values():
+        if str(pos.get("symbol", "")).upper() != symbol:
+            continue
+        units = float(pos["quantity"])
+        # A PAPER position is stored with the side that opened it: "buy" is long, "sell" is short.
+        total += units if str(pos.get("side", "")).lower() == "buy" else -units
+    return total
+
+
+def _committed_call_units(book: Any, underlier: str) -> float:
+    """Units the book has sold short as calls on one underlier, summed over every such contract.
+
+    Each short call unit needs one share of cover, so this is the share count already spoken
+    for. The contract symbol carries the underlier, the C or P and the strike, so the book's
+    own position symbols are read without any extra stored field.
+    """
+    total = 0.0
+    for pos in book.state["positions"].values():
+        match = _LISTED_OPTION.match(str(pos.get("symbol", "")).upper())
+        if match is None or match.group(1) != underlier or match.group(3) != "C":
+            continue
+        if str(pos.get("side", "")).lower() == "sell":
+            total += float(pos["quantity"])
+    return total
+
+
 _ACTIONS: dict[str, Any] = {
     "overview": _overview,
+    "option_risk": _option_risk,
     "create": _create,
     "top_up": _top_up,
     "reset": _reset,
