@@ -693,6 +693,7 @@
         "confirm_cost",
         "days",
         "horizon",
+        "rounds",
         "top_k",
         "universe"
       ],
@@ -1266,7 +1267,7 @@
         "live_ml"
       ],
       "conditional": [],
-      "dynamic": false,
+      "dynamic": true,
       "files": [
         "ui/src/functions/PortfolioAnalytics.tsx"
       ]
@@ -2356,7 +2357,7 @@
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/QLAB.tsx:1272",
+      "where": "ui/src/functions/QLAB.tsx:1283",
       "why": "params expression not resolvable (Identifier)"
     },
     {
