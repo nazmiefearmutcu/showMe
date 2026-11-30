@@ -513,6 +513,12 @@ export function firstLeafId(node: WorkspaceNode): string {
   return first ? firstLeafId(first) : node.id;
 }
 
+/** Number of panes (leaves and grid tiles) in a tree. */
+export function leafCount(node: WorkspaceNode): number {
+  if (node.kind === "leaf") return 1;
+  return childrenOf(node).reduce((sum, c) => sum + leafCount(c), 0);
+}
+
 export function findLeaf(node: WorkspaceNode, id: string): LeafNode | null {
   if (node.kind === "leaf") return node.id === id ? node : null;
   for (const c of childrenOf(node)) {

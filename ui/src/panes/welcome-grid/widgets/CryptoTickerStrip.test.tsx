@@ -149,6 +149,30 @@ describe("CryptoTickerStrip tile", () => {
     expect(screen.getByTestId("crypto-row-binance:BTCUSDT")).not.toHaveAttribute("data-stale");
   });
 
+  it("hides the buy share of a held price from a venue that stopped refreshing", async () => {
+    render(<>{renderHomeWidget("crypto-ticker")}</>);
+    await settle();
+    act(() => latest().onopen?.());
+    const flowTick = {
+      venue: "binance",
+      symbol: "BTCUSDT",
+      last: 100,
+      change_pct_24h: 1,
+      buy_flow: 3,
+      sell_flow: 1,
+      state: "live",
+      ts_ms: Date.UTC(2026, 10, 28, 12, 0, 0),
+    };
+    act(() =>
+      latest().emit({ type: "ticks", ticks: [flowTick], venues: { binance: "live" } }),
+    );
+    const row = screen.getByTestId("crypto-row-binance:BTCUSDT");
+    expect(within(row).getByText("75% buy")).toBeInTheDocument();
+    act(() => latest().emit({ type: "ticks", ticks: [], venues: { binance: "reconnecting" } }));
+    expect(screen.getByTestId("crypto-row-binance:BTCUSDT")).toHaveAttribute("data-stale", "true");
+    expect(screen.queryByText("75% buy")).toBeNull();
+  });
+
   it("does not label a row stale when no price is held yet", async () => {
     render(<>{renderHomeWidget("crypto-ticker")}</>);
     await settle();

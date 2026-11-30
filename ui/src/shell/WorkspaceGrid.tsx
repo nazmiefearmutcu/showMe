@@ -31,6 +31,13 @@ import "./WorkspaceGrid.css";
 /** Row height and gap in CSS pixels. Keep in step with WorkspaceGrid.css. */
 export const GRID_ROW_PX = 56;
 export const GRID_GAP_PX = 8;
+/** Padding on each side of the grid (WorkspaceGrid.css `.ws-grid { padding }`). */
+export const GRID_PAD_PX = 8;
+
+/** Width of the cell area for a grid whose box is `clientWidth` wide (padding removed). */
+export function gridContentWidth(clientWidth: number): number {
+  return Math.max(0, clientWidth - 2 * GRID_PAD_PX);
+}
 
 type Mode = "move" | "resize";
 
@@ -108,7 +115,7 @@ export function WorkspaceGrid({
       tileId: tile.id,
       startX: event.clientX,
       startY: event.clientY,
-      width: rootRef.current?.clientWidth ?? 0,
+      width: gridContentWidth(rootRef.current?.clientWidth ?? 0),
       origin: {
         x: tile.x,
         y: tile.y,

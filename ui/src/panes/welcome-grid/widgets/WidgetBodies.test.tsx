@@ -561,6 +561,23 @@ describe("widget tiles", () => {
     expect(screen.getByText(/10:15:07 UTC/)).toBeInTheDocument();
   });
 
+  it("quick ask never shows the receive time as as-of when the answer has no timestamp", async () => {
+    vi.mocked(askStream).mockResolvedValueOnce({
+      query: "no stamp",
+      answer: "Unstamped.",
+      model_used: "claude-haiku-4-5",
+      warnings: [],
+    } as never);
+    render(<>{renderHomeWidget("ai-quick-ask")}</>);
+    fireEvent.change(screen.getByPlaceholderText("Ask one question"), {
+      target: { value: "no stamp" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+    expect(await screen.findByTestId("quick-ask-answer")).toHaveTextContent("Unstamped.");
+    expect(screen.getByText(/As of time not reported/)).toBeInTheDocument();
+    expect(screen.queryByText(/UTC/)).toBeNull();
+  });
+
   it("quick ask shows partial text while the answer is still streaming", async () => {
     let emit!: (chunk: { type: "delta"; text: string } | { type: "reset" }) => void;
     let finish!: (value: unknown) => void;

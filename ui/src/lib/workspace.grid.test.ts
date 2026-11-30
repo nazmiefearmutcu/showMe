@@ -9,6 +9,7 @@ import {
   gridTile,
   gridTilesAfter,
   leaf,
+  leafCount,
   moveGridTileInTree,
   removeLeaf,
   resizeGridTileInTree,
@@ -260,5 +261,26 @@ describe("persistence and validation", () => {
     const tiles = tilesOf(tree);
     expect(tiles.map((t) => t.code)).toEqual(["WEI", "WCRS", "GLCO", "TOP", "ECO"]);
     for (const t of tiles) expect(t.symbol).toBeUndefined();
+  });
+});
+
+describe("pane count for the close button", () => {
+  beforeEach(() => {
+    useWorkspace.setState({ tree: leaf("HOME"), focusedId: "" });
+  });
+
+  it("counts a single grid tile as the only pane", () => {
+    const tree = gridNode([gridTile("WEI", { x: 0, y: 0, w: 6, h: 4 })]);
+    expect(leafCount(tree)).toBe(1);
+    expect(leafCount(gridNode([
+      gridTile("WEI", { x: 0, y: 0, w: 6, h: 4 }),
+      gridTile("ECO", { x: 6, y: 0, w: 6, h: 4 }),
+    ]))).toBe(2);
+  });
+
+  it("closing the last tile of a grid leaves the tree to the caller, never empty", () => {
+    const tile = gridTile("WEI", { x: 0, y: 0, w: 6, h: 4 });
+    const tree = gridNode([tile]);
+    expect(removeLeaf(tree, tile.id)).toBeNull();
   });
 });

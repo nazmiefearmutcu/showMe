@@ -7,7 +7,7 @@
  */
 import { foldSearchText } from "@/lib/search-fold";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from "react";
-import { LINK_GROUP_IDS as LINK_GROUPS, useWorkspace } from "@/lib/workspace";
+import { LINK_GROUP_IDS as LINK_GROUPS, leafCount, useWorkspace } from "@/lib/workspace";
 import { useAppStore } from "@/lib/store";
 import { t, useLocale } from "@/i18n";
 import { useFocusTrap } from "@/lib/a11y";
@@ -73,7 +73,8 @@ export function PaneChrome({ leafId, code, symbol, linkGroup }: PaneChromeProps)
   const tree = useWorkspace((s) => s.tree);
   const focusedId = useWorkspace((s) => s.focusedId);
   const isFocused = leafId === focusedId;
-  const isOnlyLeaf = tree.kind === "leaf";
+  // A single grid tile is also the only pane: closing it would empty the tree.
+  const isOnlyLeaf = leafCount(tree) <= 1;
   const idx = useAppStore((s) => s.functionIndex);
   const pinnedItems = usePinnedItems();
   const [picker, setPicker] = useState(false);

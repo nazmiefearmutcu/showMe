@@ -8,7 +8,7 @@ import {
   type GridNode,
   type GridTile,
 } from "@/lib/workspace";
-import { WorkspaceGrid, gestureGeometry } from "./WorkspaceGrid";
+import { WorkspaceGrid, gestureGeometry, gridContentWidth } from "./WorkspaceGrid";
 
 function sampleGrid(): GridNode {
   return gridNode([
@@ -127,7 +127,7 @@ describe("WorkspaceGrid", () => {
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1200);
     renderGrid();
     const bar = screen.getByRole("button", { name: /^Move GP tile/ });
-    // Column step is (1200 - 11*8)/12 + 8 = 91.33 px; drag 2 columns right.
+    // Cell area is 1200 - 2*8 padding = 1184 px; column step is (1184 - 11*8)/12 + 8 = 99.33 px; drag 2 columns right.
     fireEvent.pointerDown(bar, { button: 0, clientX: 0, clientY: 0, pointerId: 1 });
     fireEvent.pointerMove(bar, { clientX: 190, clientY: 0, pointerId: 1 });
     // Preview only: the store is not changed until release.
@@ -135,6 +135,23 @@ describe("WorkspaceGrid", () => {
     expect(tileEl("GP").getAttribute("data-x")).toBe("2");
     fireEvent.pointerUp(bar, { clientX: 190, clientY: 0, pointerId: 1 });
     expect(currentTile(grid.tiles[0].id).x).toBe(2);
+  });
+
+  it("converts pointer px to cells on the padding-free cell area", () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1200);
+    renderGrid();
+    const bar = screen.getByRole("button", { name: /^Move GP tile/ });
+    // 150 px is 1.51 columns on the 1184 px cell area (rounds to 2) but 1.49 columns on the
+    // padded 1200 px box (would round to 1). The move must follow the cell area.
+    fireEvent.pointerDown(bar, { button: 0, clientX: 0, clientY: 0, pointerId: 1 });
+    fireEvent.pointerMove(bar, { clientX: 150, clientY: 0, pointerId: 1 });
+    expect(tileEl("GP").getAttribute("data-x")).toBe("2");
+    fireEvent.pointerCancel(bar, { clientX: 150, clientY: 0, pointerId: 1 });
+  });
+
+  it("gridContentWidth removes the grid padding on both sides", () => {
+    expect(gridContentWidth(1200)).toBe(1184);
+    expect(gridContentWidth(4)).toBe(0);
   });
 
   it("cancels a pointer drag without changing the store", () => {
