@@ -124,11 +124,14 @@ async def fetch_fred_csv_series(
         start = (datetime.now(UTC) - timedelta(days=int(lookback_days) + 7)).date().isoformat()
         url = f"{url}&cosd={start}"
     try:
+        from showme.providers._http import FRED_USER_AGENT
+
         async with _get_semaphore():
             try:
-                resp = await client.get(url, timeout=timeout)
+                # FRED stalls custom agents; see providers._http.FRED_USER_AGENT.
+                resp = await client.get(url, timeout=timeout, headers={"User-Agent": FRED_USER_AGENT})
             except TypeError:
-                # Minimal test fakes may not accept a per-request timeout.
+                # Minimal test fakes may not accept a per-request timeout or headers.
                 resp = await client.get(url)
         resp.raise_for_status()
         frame = _parse_csv_frame(resp.text)

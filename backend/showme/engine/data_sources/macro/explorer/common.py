@@ -210,7 +210,10 @@ async def _request(
 ) -> httpx.Response:
     host = httpx.URL(url).host
     await _pace(host, min_gap_s)
-    merged = {"User-Agent": USER_AGENT, **(headers or {})}
+    from showme.providers._http import FRED_USER_AGENT, user_agent_for
+
+    agent = FRED_USER_AGENT if user_agent_for(url) == FRED_USER_AGENT else USER_AGENT
+    merged = {"User-Agent": agent, **(headers or {})}
     try:
         async with httpx.AsyncClient(
             timeout=TIMEOUT_S,
