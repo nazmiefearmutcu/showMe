@@ -700,12 +700,19 @@ def parse_surface_csv(text: str, schema: str | None = None) -> dict[str, Any]:
         sch = SURFACE_SCHEMAS[schema]
     # Excel writes a UTF-8 byte-order mark; without stripping it the first
     # header name is "﻿x" and the x column is reported as missing.
-    lines = [line for line in (text or "").lstrip("﻿").splitlines() if line.strip()]
-    if not lines:
+    # Each kept line carries its physical 1-based line number, so a message names the line
+    # the user sees in their editor even when the file has blank lines above it.
+    numbered = [
+        (number, line)
+        for number, line in enumerate((text or "").lstrip("﻿").splitlines(), start=1)
+        if line.strip()
+    ]
+    if not numbered:
         result.update(status="input_error", errors=[{"line": 0, "message": "The file is empty."}])
         return result
-    delim = _detect_delimiter(lines[0])
-    cols, missing = _resolve_header(_split(lines[0], delim), sch)
+    header_no, header_line = numbered[0]
+    delim = _detect_delimiter(header_line)
+    cols, missing = _resolve_header(_split(header_line, delim), sch)
     if missing:
         if sch is not None:
             wanted = ", ".join(f"{sch[axis][0]} ({axis})" for axis in ("x", "y", "z"))
@@ -717,14 +724,13 @@ def parse_surface_csv(text: str, schema: str | None = None) -> dict[str, Any]:
         else:
             accepted = "; ".join(f"{axis}: {', '.join(names[:4])}" for axis, names in _ALIASES.items())
             message = f"Missing column(s): {', '.join(missing)}. Accepted names: {accepted}."
-        result.update(status="input_error", errors=[{"line": 1, "message": message}])
+        result.update(status="input_error", errors=[{"line": header_no, "message": message}])
         return result
     cells: dict[tuple[str, str], float] = {}
     x_order: list[str] = []
     y_order: list[str] = []
     errors: list[dict[str, Any]] = []
-    for data_no, raw in enumerate(lines[1:], start=1):
-        line_no = data_no + 1
+    for data_no, (line_no, raw) in enumerate(numbered[1:], start=1):
         if data_no > MAX_IMPORT_ROWS:
             errors.append({"line": line_no, "message": f"More than {MAX_IMPORT_ROWS} data rows; the rest are ignored."})
             break
@@ -746,13 +752,17 @@ def parse_surface_csv(text: str, schema: str | None = None) -> dict[str, Any]:
         if key in cells:
             errors.append({"line": line_no, "message": f"Duplicate cell for x={x_raw}, y={y_raw}."})
             continue
-        if x_raw not in x_order:
-            x_order.append(x_raw)
-        if y_raw not in y_order:
-            y_order.append(y_raw)
-        if len(x_order) > MAX_IMPORT_AXIS or len(y_order) > MAX_IMPORT_AXIS:
+        # Check the cap before a new axis value is added, so the 201st value is never drawn
+        # as an empty column.
+        new_x = x_raw not in x_order
+        new_y = y_raw not in y_order
+        if (new_x and len(x_order) >= MAX_IMPORT_AXIS) or (new_y and len(y_order) >= MAX_IMPORT_AXIS):
             errors.append({"line": line_no, "message": f"Grid axes are capped at {MAX_IMPORT_AXIS} values."})
             break
+        if new_x:
+            x_order.append(x_raw)
+        if new_y:
+            y_order.append(y_raw)
         cells[key] = z_val
     result["rows"] = len(cells)
     result["errors"] = errors[:MAX_ERRORS]

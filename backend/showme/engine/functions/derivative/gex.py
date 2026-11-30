@@ -351,8 +351,10 @@ class GEXFunction(BaseFunction):
 
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
         # A user-supplied strike ladder (the pane's CSV import) never touches the market.
+        # The router's default symbol is not the user's file's underlying, so the result is
+        # not attached to any instrument.
         if "user_csv_text" in params:
-            return self._user_csv(instrument, params.get("user_csv_text"))
+            return self._user_csv(None, params.get("user_csv_text"))
         # The underlying must be a user choice. The router injects a default
         # symbol and flags it __explicit_symbol=False (it drops that default
         # ``symbol`` key). The manifest's primary input is ``underlying``, which

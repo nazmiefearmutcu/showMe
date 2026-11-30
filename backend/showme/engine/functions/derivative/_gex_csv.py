@@ -69,12 +69,19 @@ def parse_gex_csv(text: str) -> dict[str, Any]:
         "preview": [],
         "errors": [],
     }
-    lines = [line for line in (text or "").lstrip("﻿").splitlines() if line.strip()]
-    if not lines:
+    # Kept lines carry their physical 1-based line number (blank lines are skipped but still
+    # counted), so every message names the line the user sees in their editor.
+    numbered = [
+        (number, line)
+        for number, line in enumerate((text or "").lstrip("﻿").splitlines(), start=1)
+        if line.strip()
+    ]
+    if not numbered:
         return _input_error(result, "The file is empty.", line=0)
 
-    delim = _detect_delimiter(lines[0])
-    header = [field.strip().lower().replace(" ", "_") for field in _split(lines[0], delim)]
+    header_no, header_line = numbered[0]
+    delim = _detect_delimiter(header_line)
+    header = [field.strip().lower().replace(" ", "_") for field in _split(header_line, delim)]
     strike_idx = _find(header, STRIKE_ALIASES)
     gex_idx = _find(header, GEX_ALIASES)
     missing = [
@@ -87,7 +94,7 @@ def parse_gex_csv(text: str) -> dict[str, Any]:
             result,
             f"Missing column(s): {', '.join(missing)}. The GEX ladder needs: strike, gex "
             f"(accepted: strike, strike_price, k; gex, net_gex, gamma_exposure, gamma, value).",
-            line=1,
+            line=header_no,
         )
 
     assert strike_idx is not None and gex_idx is not None
@@ -95,7 +102,7 @@ def parse_gex_csv(text: str) -> dict[str, Any]:
     errors: list[dict[str, Any]] = []
     cells: dict[float, float] = {}
     data_rows = 0
-    for line_no, raw in enumerate(lines[1:], start=2):
+    for line_no, raw in numbered[1:]:
         data_rows += 1
         if data_rows > MAX_ROWS:
             errors.append({"line": line_no, "message": f"More than {MAX_ROWS} data rows; the rest are ignored."})

@@ -146,7 +146,7 @@ export function buildStressShockPayload(draft: StressShockDraft): StressShockBui
           ? payload.sector_shocks
           : payload.symbol_shocks;
     if (Object.prototype.hasOwnProperty.call(bucket, key)) {
-      issues.push(`${label}: ${key} is already set; the first row is used.`);
+      issues.push(`${label}: ${key} is already set in an earlier row. Remove one of them to run.`);
       return;
     }
     bucket[key] = percent / 100;

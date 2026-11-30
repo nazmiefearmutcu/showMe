@@ -119,3 +119,27 @@ def test_handler_input_error_for_bad_file():
 def test_user_csv_never_reports_nan_as_a_value():
     result = _run(user_csv_text="strike,gex\n100,1\n")
     assert math.isfinite(result.data["summary"]["net_gex"])
+
+
+def test_error_line_numbers_count_blank_lines_as_the_editor_shows_them():
+    # Line 1 header, line 2 blank, line 3 a good row, line 4 blank, line 5 a bad GEX.
+    out = g.parse_gex_csv("strike,gex\n\n100,10\n\n110,abc\n")
+    assert out["status"] == "ok"
+    assert out["n_strikes"] == 1
+    assert out["errors"] == [
+        {
+            "line": 5,
+            "message": "gex is not a finite number: 'abc'. The strike is left out, not read as zero.",
+        }
+    ]
+
+
+def test_user_csv_result_is_not_attached_to_the_router_default_instrument():
+    from showme.engine.core.instrument import AssetClass, Instrument
+
+    default = Instrument(symbol="SPY", asset_class=AssetClass.ETF)
+    result = asyncio.run(
+        GEXFunction().execute(default, user_csv_text="strike,gex\n100,10\n", __explicit_symbol=False)
+    )
+    assert result.instrument is None
+    assert result.data["data_label"] == "USER CSV"

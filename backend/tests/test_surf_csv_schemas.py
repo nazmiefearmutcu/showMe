@@ -177,3 +177,27 @@ def test_handler_passes_a_new_schema_and_labels_user_csv():
     assert res.data["status"] == "ok"
     assert res.data["schema"] == "policy_path"
     assert res.data["data_label"] == "USER CSV"
+
+
+def test_surface_csv_error_lines_count_blank_lines_as_the_editor_shows_them():
+    # Line 1 header, line 2 blank, line 3 good, line 4 blank, line 5 non-numeric z.
+    out = m.parse_surface_csv("strike,dte,iv\n\n100,30,0.20\n\n110,30,n/a\n", schema="ivol")
+    assert out["status"] == "ok"
+    assert out["errors"] == [
+        {"line": 5, "message": "z is not a finite number: 'n/a'."}
+    ]
+
+
+def test_missing_schema_column_is_reported_on_the_header_line_after_blank_lines():
+    out = m.parse_surface_csv("\n\nstrike,iv\n100,0.2\n", schema="ivol")
+    assert out["status"] == "input_error"
+    assert out["errors"][0]["line"] == 3
+
+
+def test_axis_cap_never_draws_the_rejected_201st_value_as_an_empty_column():
+    rows = "\n".join(f"{k},30,0.2" for k in range(201))
+    out = m.parse_surface_csv("strike,dte,iv\n" + rows + "\n", schema="ivol")
+    assert out["status"] == "ok"
+    assert len(out["surface"]["x_labels"]) == m.MAX_IMPORT_AXIS
+    assert out["surface"]["x_labels"][-1] == str(m.MAX_IMPORT_AXIS - 1)
+    assert any("capped" in e["message"] for e in out["errors"])

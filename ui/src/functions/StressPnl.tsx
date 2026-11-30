@@ -55,8 +55,12 @@ function finiteOrNull(value: unknown): number | null {
 /** Signed percent for a hand-set shock, or an em dash when the bucket has no row. */
 export function formatShock(value: number | null): string {
   if (value === null) return EM_DASH;
-  const pct = Math.round(value * 100);
-  return `${pct > 0 ? "+" : ""}${pct}%`;
+  // One decimal place: a hand-set 12.5% must not read as 13%, and a tiny negative must not
+  // read as "-0%".
+  const pct = Math.round(value * 1000) / 10;
+  if (pct === 0) return "0%";
+  const text = Number.isInteger(pct) ? String(pct) : pct.toFixed(1);
+  return `${pct > 0 ? "+" : ""}${text}%`;
 }
 
 function shockValue(shocks: unknown, bucket: string): number | null {
@@ -145,7 +149,7 @@ export function StressPnlPanel({ payload }: { payload: StressPnlPayload | undefi
         subtitle={
           unpriced > 0
             ? `${unpriced} position(s) had no price and are not shocked; their P&L is left out`
-            : "Dollar change in portfolio value per scenario, worst first"
+            : "Change in portfolio value per scenario (base currency), worst first"
         }
         categories={rows.map((row) => String(row.name ?? row.key ?? "scenario"))}
         series={[
