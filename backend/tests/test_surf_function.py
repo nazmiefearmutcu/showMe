@@ -376,3 +376,80 @@ def test_payload_mirrors_as_of_and_points_at_top_level(fake_download):
     payload = _run(surface="pca", symbols="A,B,C").data
     assert payload["as_of"] == payload["lineage"]["as_of"]
     assert payload["points"] == payload["lineage"]["rows"]
+
+
+# ----------------------------------------------------------- realised vol by root
+
+
+def test_realised_vol_roots_is_registered_in_catalogue_as_computed_heat_and_table():
+    entry = {s["id"]: s for s in CATALOGUE}["realised_vol_roots"]
+    assert entry["tier"] == "computed"
+    assert entry["function"] == "SURF"
+    assert entry["views"] == ["heat", "table"]
+    assert entry["source"].startswith("Yahoo")
+    assert surf_mod.REALISED_ROOTS == ("CL", "NG", "GC", "ZC", "ZS", "RB", "HO")
+
+
+def test_realised_vol_roots_builds_root_by_window_grid_with_missing_root_as_gap(fake_download):
+    roots = {root: _closes(300, seed=20 + i) for i, root in enumerate(surf_mod.REALISED_ROOTS) if root != "HO"}
+    downloader = fake_download({f"{root}=F": series for root, series in roots.items()})
+    result = _run(surface="realised_vol_roots")
+    payload = result.data
+    assert payload["status"] == "ok"
+    grid = payload["surface_grid"]
+    assert grid["x_labels"] == ["21D", "63D", "126D"]
+    assert grid["y_labels"] == list(surf_mod.REALISED_ROOTS)
+    assert payload["missing"] == ["HO"]
+    ho_row = grid["y_labels"].index("HO")
+    assert grid["z"][ho_row] == [None, None, None]  # a gap row, never zeros
+    cl_row = grid["y_labels"].index("CL")
+    assert all(v is not None and v > 0 for v in grid["z"][cl_row])
+    assert payload["unit"] == "%"
+    assert payload["lineage"]["sources"] == ["yfinance"]
+    assert "HO" in " ".join(result.warnings)
+    assert sorted(call[0] for call in downloader.calls) == sorted(f"{r}=F" for r in surf_mod.REALISED_ROOTS)
+
+
+def test_realised_vol_roots_two_roots_others_missing_are_named(fake_download):
+    cl = _closes(300, seed=31)
+    ng = _closes(300, seed=32)
+    fake_download({"CL=F": cl, "NG=F": ng})
+    payload = _run(surface="realised_vol_roots").data
+    assert payload["status"] == "ok"
+    grid = payload["surface_grid"]
+    expected_missing = [r for r in surf_mod.REALISED_ROOTS if r not in {"CL", "NG"}]
+    assert payload["missing"] == expected_missing
+    for root in expected_missing:
+        assert grid["z"][grid["y_labels"].index(root)] == [None, None, None]
+    # The two present roots carry the same latest values as the single-root surface.
+    expected_cl = surf_mod.m.realised_vol_grid(cl, surf_mod.VOL_WINDOWS, last_n=252)["latest"]
+    cl_row = grid["z"][grid["y_labels"].index("CL")]
+    assert cl_row == pytest.approx([expected_cl["21D"], expected_cl["63D"], expected_cl["126D"]])
+    assert payload["latest_by_root"]["NG"]["21D"] is not None
+
+
+def test_realised_vol_roots_as_of_is_latest_root_date(fake_download):
+    early = _closes(300, seed=41)
+    late = _closes(300, seed=42)
+    late.index = late.index + pd.Timedelta(days=7)
+    fake_download({"CL=F": early, "NG=F": late})
+    payload = _run(surface="realised_vol_roots").data
+    assert payload["as_of_by_root"]["CL"] == str(early.index[-1].date())
+    assert payload["as_of_by_root"]["NG"] == str(late.index[-1].date())
+    assert payload["as_of"] == payload["as_of_by_root"]["NG"]
+
+
+def test_realised_vol_roots_too_short_history_is_a_gap_not_a_value(fake_download):
+    fake_download({"CL=F": _closes(300, seed=51), "NG=F": _closes(5, seed=52)})
+    payload = _run(surface="realised_vol_roots").data
+    assert "NG" in payload["missing"]
+    assert payload["surface_grid"]["z"][payload["surface_grid"]["y_labels"].index("NG")] == [None, None, None]
+
+
+def test_realised_vol_roots_no_history_is_provider_unavailable(fake_download):
+    fake_download({})
+    payload = _run(surface="realised_vol_roots").data
+    assert payload["status"] == "provider_unavailable"
+    assert payload["surface_grid"] is None
+    assert payload["reason"]
+    assert payload["missing"] == list(surf_mod.REALISED_ROOTS)

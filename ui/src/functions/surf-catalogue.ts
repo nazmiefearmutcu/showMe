@@ -39,6 +39,7 @@ export const SURF_COMPUTED_IDS = [
   "policy_path",
   "oas",
   "realised_vol",
+  "realised_vol_roots",
   "forward_curve",
   "crack_crush",
   "fx_forward_points",
@@ -186,6 +187,7 @@ export const SURF_AXES: Record<string, SurfGridLabels> = {
   },
   crack_crush: { xLabel: "Date", yLabel: "Series", zLabel: "Spread", unit: "$" },
   realised_vol: { xLabel: "Date", yLabel: "Window", zLabel: "Realised vol", unit: "%" },
+  realised_vol_roots: { xLabel: "Window", yLabel: "Root", zLabel: "Realised vol", unit: "%" },
   policy_path: { xLabel: "Date", yLabel: "Contract", zLabel: "Implied rate", unit: "%" },
   fx_forward_points: {
     xLabel: "Date",

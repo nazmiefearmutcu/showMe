@@ -7,6 +7,7 @@ One function serves every surface that the Surfaces pane can draw:
   forward_curve   futures settlement by contract month x date (yfinance)
   crack_crush     3-2-1 refining crack and soybean board crush, with 21D average
   realised_vol    annualised realised vol by window x date (yfinance)
+  realised_vol_roots  latest realised vol by root x window across every commodity root
   policy_path     implied policy rate (100 minus price) by contract x date
   fx_forward_points  CIP forward points by pair x date (FRED spot and rates)
   basket_var      historical and parametric VaR by confidence x horizon
@@ -133,6 +134,7 @@ CATALOGUE: list[dict[str, Any]] = [
     {"id": "ovdv", "title": "FX option vol (delta x tenor)", "category": "Volatility", "description": "FX vol by delta and tenor, reference or user inputs.", "views": ["heat", "table"], "tier": "reference", "source": "Reference model or user inputs", "function": "OVDV", "needs": "A vendor OTC vol feed for live quotes"},
     {"id": "gex", "title": "Greeks and gamma exposure by strike", "category": "Volatility", "description": "Gamma exposure across strikes for one underlying.", "views": ["lines", "table"], "tier": "live", "source": "Option chains (keyless)", "function": "GEX", "needs": None},
     {"id": "realised_vol", "title": "Realised vol (window x date)", "category": "Volatility", "description": "Annualised realised vol of futures roots by window.", "views": ["3d", "heat", "lines", "table"], "tier": "computed", "source": "Yahoo futures (keyless)", "function": "SURF", "needs": None},
+    {"id": "realised_vol_roots", "title": "Realised vol (root x window)", "category": "Volatility", "description": "Latest annualised realised vol of every commodity root by trailing window. Roots without history are gaps.", "views": ["heat", "table"], "tier": "computed", "source": "Yahoo front-month futures (keyless)", "function": "SURF", "needs": None},
     {"id": "forward_curve", "title": "Commodity forward curve (contract x date)", "category": "Commodities", "description": "Settlement by contract month. Missing months are gaps.", "views": ["3d", "heat", "lines", "table"], "tier": "computed", "source": "Yahoo futures (keyless, coverage varies)", "function": "SURF", "needs": None},
     {"id": "crack_crush", "title": "Crack and crush spreads", "category": "Commodities", "description": "3-2-1 refining crack and soybean board crush with 21D average.", "views": ["lines", "table"], "tier": "computed", "source": "Yahoo continuous futures (keyless)", "function": "SURF", "needs": None},
     {"id": "fx_forward_points", "title": "FX forward points (pair x date)", "category": "FX", "description": "Covered-interest-parity 3M forward points, rate source per leg.", "views": ["heat", "lines", "table"], "tier": "computed", "source": "FRED spot and 3M rates (keyless, rates monthly)", "function": "SURF", "needs": None},
@@ -158,6 +160,7 @@ _METHOD = {
     "forward_curve": "Daily settlement for each listed contract month (Yahoo symbol root + month code + year + exchange). Missing contracts are gaps and listed.",
     "crack_crush": "3-2-1 crack = (2 x RBOB + heating oil) x 42 / 3 - WTI ($/bbl). Board crush = 0.022 x meal + 0.11 x oil - beans ($/bu). Continuous front-month series; roll dates are not adjusted.",
     "realised_vol": "Annualised standard deviation of daily log returns over each trailing window, times sqrt(252).",
+    "realised_vol_roots": "Each commodity root's front-month continuous series (Yahoo ROOT=F), fetched on its own. Per root: annualised standard deviation of daily log returns over each trailing window, times sqrt(252), latest value only. Roots with no usable history are gap rows named in missing, never zeros. Rolls are not adjusted, so a root's window can straddle a contract roll.",
     "policy_path": "Implied rate = 100 minus the settlement price of each listed contract. A risk-neutral read, not a forecast. implied_move_bp is each contract's latest implied rate minus the front contract's, in basis points.",
     "ois_basis": "Proxy only. Each row is a constant-maturity Treasury yield (1M DGS1MO, 3M DGS3MO, 6M DGS6MO, 1Y DGS1, bond-equivalent) minus SOFR, in basis points, on each date where SOFR is published; a Treasury value is used only if it is at most 4 days old. SOFR is an overnight act/360 rate, so this is not a tenor-matched OIS basis.",
     "country_yields": "Long-term government bond yields. US is the 10Y Treasury (DGS10), the last daily value of each month. Other countries are OECD monthly values (IRLTLT01 series). Each cell is a month; months with no value are gaps.",
@@ -267,6 +270,7 @@ class SURFFunction(BaseFunction):
             "forward_curve": self._forward_curve,
             "crack_crush": self._crack_crush,
             "realised_vol": self._realised_vol,
+            "realised_vol_roots": self._realised_vol_roots,
             "policy_path": self._policy_path,
             "fx_forward_points": self._fx_forward_points,
             "basket_var": self._basket_var,
@@ -547,6 +551,44 @@ class SURFFunction(BaseFunction):
                         warnings=[], extra={"latest": result["latest"], "root": root,
                                             "observations": result["observations"]},
                         source_label=f"Yahoo {sym} daily (keyless)")
+
+    async def _realised_vol_roots(self, params: dict[str, Any], timeout: float) -> FunctionResult:
+        """Latest realised vol for every commodity root, by trailing window (root x window).
+
+        Each root is fetched on its own and reduced with the same realised-vol math
+        as the single-root surface. A root with no usable history is a gap row and is
+        named in ``missing``; it is never shown as zero.
+        """
+        labels = [f"{w}D" for w in VOL_WINDOWS]
+        log: list[dict[str, Any]] = []
+        closes = await self._fetch_closes([f"{root}=F" for root in REALISED_ROOTS], 520, timeout, log)
+        values: dict[str, dict[str, float | None]] = {}
+        as_of_by_root: dict[str, str] = {}
+        missing: list[str] = []
+        for root in REALISED_ROOTS:
+            series = closes.get(f"{root}=F")
+            if series is None:
+                missing.append(root)
+                continue
+            result = m.realised_vol_grid(series, VOL_WINDOWS, last_n=252)
+            dates = result["surface"]["x_labels"]
+            latest = result["latest"]
+            if not dates or all(latest.get(label) is None for label in labels):
+                missing.append(root)  # too short for even the shortest window
+                continue
+            values[root] = {label: latest.get(label) for label in labels}
+            as_of_by_root[root] = dates[-1]
+        surface = m.grid(labels, list(REALISED_ROOTS), values)
+        finite, _total = m.cell_count(surface)
+        if not finite:
+            return self._unavailable("realised_vol_roots", "No commodity root returned enough history for realised vol.", missing, log)
+        as_of = max(as_of_by_root.values())
+        warn = [f"No usable history for {', '.join(missing)}; those rows are gaps, not zeros."] if missing else []
+        return self._ok("realised_vol_roots", "Realised vol by root (%, root x window, latest)", "%", surface,
+                        sources=["yfinance"], as_of=as_of, missing=missing, fetch_log=log, warnings=warn,
+                        extra={"roots": list(REALISED_ROOTS), "windows": labels, "as_of_by_root": as_of_by_root,
+                               "latest_by_root": values},
+                        source_label="Yahoo front-month futures ROOT=F daily (keyless)")
 
     async def _policy_path(self, params: dict[str, Any], timeout: float) -> FunctionResult:
         log: list[dict[str, Any]] = []

@@ -35,6 +35,7 @@ SURFACE_OPTIONS = [
     "forward_curve",
     "crack_crush",
     "realised_vol",
+    "realised_vol_roots",
     "policy_path",
     "fx_forward_points",
     "basket_var",
