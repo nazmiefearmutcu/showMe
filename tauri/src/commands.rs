@@ -175,7 +175,38 @@ fn managed_file(state: &AppState, raw: &str) -> Result<PathBuf, String> {
     if !file.starts_with(&store) || !file.is_file() {
         return Err("file is not in the managed store".into());
     }
-    Ok(file)
+    Ok(plain_path(&file))
+}
+
+/// Canonical paths on Windows carry a `\\?\` (or `\\?\UNC\`) prefix, which explorer does not accept
+/// in its arguments. The prefix is removed once the path has been checked against the store.
+fn plain_path(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) => PathBuf::from(rest),
+        None => path.to_path_buf(),
+    }
+}
+
+/// Extensions that run code when opened. A file uploaded into the store can carry any name, so
+/// these are shown in their folder instead of being launched.
+const EXECUTABLE_EXTENSIONS: &[&str] = &[
+    "exe", "com", "bat", "cmd", "msi", "msp", "ps1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "scr", "lnk",
+    "reg", "hta", "cpl", "msc", "jar", "app", "command", "sh", "pkg",
+];
+
+/// True when the file name ends in a code-running extension. Trailing dots and spaces are ignored
+/// because Windows strips them when it resolves a name.
+fn is_executable_like(file: &Path) -> bool {
+    let Some(name) = file.file_name() else { return false };
+    let name = name.to_string_lossy().trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    match name.rsplit_once('.') {
+        Some((_, ext)) => EXECUTABLE_EXTENSIONS.contains(&ext),
+        None => false,
+    }
 }
 
 /// Save bytes to a path the user chose in the native save dialog. Writes through a temp file and a rename.
@@ -214,6 +245,9 @@ pub fn copy_managed_file_to_path(
 pub fn open_path(state: State<'_, AppState>, path: String) -> Result<(), String> {
     ipc::check("open_path")?;
     let file = managed_file(&state, &path)?;
+    if is_executable_like(&file) {
+        return Err("programs and scripts are not opened from the store; use Show in folder instead".into());
+    }
     open_with_default_app(&file)
 }
 
@@ -1363,4 +1397,47 @@ pub async fn apply_update<R: Runtime>(
         .await
         .map_err(|e| e.to_string())?;
     app.restart();
+}
+
+#[cfg(test)]
+mod managed_file_tests {
+    use super::{is_executable_like, plain_path, write_failure, classify_save_error};
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn strips_the_verbatim_prefix_that_explorer_rejects() {
+        assert_eq!(
+            plain_path(Path::new(r"\\?\C:\data\state\files\a.txt")),
+            PathBuf::from(r"C:\data\state\files\a.txt")
+        );
+        assert_eq!(
+            plain_path(Path::new(r"\\?\UNC\server\share\a.txt")),
+            PathBuf::from(r"\\server\share\a.txt")
+        );
+        assert_eq!(plain_path(Path::new("/home/u/a.txt")), PathBuf::from("/home/u/a.txt"));
+    }
+
+    #[test]
+    fn refuses_code_running_extensions_in_any_case_and_with_trailing_dots() {
+        assert!(is_executable_like(Path::new("setup.EXE")));
+        assert!(is_executable_like(Path::new("report.pdf.bat")));
+        assert!(is_executable_like(Path::new("tool.ps1 ")));
+        assert!(is_executable_like(Path::new("evil.exe.")));
+        assert!(!is_executable_like(Path::new("report.pdf")));
+        assert!(!is_executable_like(Path::new("exe")));
+        assert!(!is_executable_like(Path::new("notes")));
+    }
+
+    #[test]
+    fn names_each_save_failure_cause() {
+        assert_eq!(write_failure("folder_missing", "open").category, "folder_missing");
+        assert!(write_failure("file_locked", "replace").reason.contains("open in another program"));
+        let not_found = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert_eq!(classify_save_error(&not_found, "open"), "folder_missing");
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert_eq!(classify_save_error(&denied, "open"), "permission_denied");
+        assert_eq!(classify_save_error(&denied, "replace"), "file_locked");
+        let torn = std::io::Error::other("short write");
+        assert_eq!(classify_save_error(&torn, "write"), "incomplete_write");
+    }
 }

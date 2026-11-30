@@ -62,7 +62,9 @@ describe("WACC pane sheet links", () => {
     const rf = screen.getByRole("spinbutton", { name: "Risk-free rate (rf) %" });
     expect(rf).toBeDisabled();
     expect(rf).toHaveValue(5);
-    expect(screen.getByText("Linked to Sheet1!B3 = 5.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Linked to Sheet1!B3 = 5 (SHEET, as of 2026-11-30 09:00 UTC)."),
+    ).toBeInTheDocument();
   });
 
   it("keeps the typed value and names the missing sheet when the link cannot resolve", () => {

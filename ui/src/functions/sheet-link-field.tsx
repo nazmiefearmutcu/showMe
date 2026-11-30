@@ -41,6 +41,15 @@ export function isLinked(reading: SheetCellReading): boolean {
   return reading.status === "linked";
 }
 
+/**
+ * The as-of time SHEET recorded for a publish, in the form the panes show: "2026-11-30 09:00 UTC".
+ * A publish without a time says so instead of showing none.
+ */
+export function formatSheetAsOf(asOf: string | null): string {
+  if (!asOf) return "as of time not recorded";
+  return `as of ${asOf.replace("T", " ").slice(0, 16)} UTC`;
+}
+
 /** The plain-language state of a link, for the row caption. */
 export function describeSheetReading(
   reading: SheetCellReading,
@@ -50,7 +59,7 @@ export function describeSheetReading(
     case "unlinked":
       return `Typed value used (${fallbackText}).`;
     case "linked":
-      return `Linked to ${reading.sheet}!${reading.address} = ${reading.value}.`;
+      return `Linked to ${reading.sheet}!${reading.address} = ${reading.value} (SHEET, ${formatSheetAsOf(reading.asOf)}).`;
     case "no_workbook":
       return `Open SHEET to read ${reading.ref}. Typed value used (${fallbackText}).`;
     case "missing_sheet":
