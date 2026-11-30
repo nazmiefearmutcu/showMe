@@ -1660,6 +1660,11 @@ def build_app(engine_root: Path | None) -> FastAPI:
                     notifiers=outbound_notifiers.all_configured_notifiers(),
                     news_scan=True,
                 )
+                # Optional channels (email, webhook) are attached only when configured;
+                # the ALRT history is always written, so this adds delivery, never replaces it.
+                from showme.engine.services.alert_engine import attach_configured_notifiers
+
+                attach_configured_notifiers(alert_engine)
                 alert_engine.start(interval_seconds=30)
             except Exception as exc:  # noqa: BLE001 — non-fatal
                 LOG.warning("alert evaluator startup skipped: %s", exc)

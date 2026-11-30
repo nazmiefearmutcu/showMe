@@ -166,6 +166,14 @@ def _last_bar_time(frame: Any) -> str | None:
         return None
 
 
+def _quote_as_of(q: Any) -> str | None:
+    """ISO time of a quote's own timestamp, or None when the producer gave none."""
+    ts = getattr(q, "timestamp", None)
+    if isinstance(ts, datetime):
+        return ts.isoformat()
+    return str(ts) if ts else None
+
+
 def _utc_today_prefix() -> str:
     return datetime.now(timezone.utc).date().isoformat()
 
@@ -242,6 +250,11 @@ class AlertEngine:
         # News scanning hits the awareness service, so it is opt-in (the server enables it).
         self._news_scan = bool(news_scan)
         self._last_news_scan: datetime | None = None
+        # ISO time of the last completed evaluation pass (honest "as of" for the pane).
+        self._last_tick_at: str | None = None
+        # Scan watches run as their own task: a slow 40-symbol scan must not hold
+        # up the price and news checks that share this loop.
+        self._scan_task: asyncio.Task | None = None
 
     def add_notifier(self, fn: Callable[[dict], Any]) -> None:
         self.notifiers.append(fn)
@@ -454,7 +467,9 @@ class AlertEngine:
             return (False, {"error": f"field {field} missing"})
         ok = _compare(v, op, val, prev=prev)
         return (ok, {"value": v, "threshold": val, "op": op,
-                     "symbol": sym, "field": field, "prev_value": prev})
+                     "symbol": sym, "field": field, "prev_value": prev,
+                     "as_of": _quote_as_of(q),
+                     "as_of_source": getattr(q, "timestamp_source", None) or "unknown"})
 
     async def _evaluate_indicator_alert(
         self, sym: str, indicator: str, period: int | None, op: str, threshold: float
@@ -594,7 +609,43 @@ class AlertEngine:
             self.save_state(state)
         if self._news_scan:
             fires += await self._news_monitor_pass(now)
+        # Scan watches run in the background; a pass still in flight is not doubled up.
+        if self._scan_task is None or self._scan_task.done():
+            self._scan_task = asyncio.create_task(self._scan_watch_pass(now))
         self._tick += 1
+        self._last_tick_at = datetime.now(timezone.utc).isoformat()
+        return fires
+
+    async def _scan_watch_pass(self, now: datetime) -> int:
+        """Run every enabled scan watch that is due and log its NEW matches.
+
+        Each watch keeps its own interval and the symbols it matched last time, so
+        a symbol that stays matched is not logged again on every run. Failures are
+        recorded on the watch and never fire anything.
+        """
+        from showme.engine.services import scan_watches
+
+        fires = 0
+        for watch in scan_watches.due_watches(now):
+            try:
+                outcome = await asyncio.wait_for(
+                    scan_watches.run_watch(watch, now=now), timeout=_SCAN_WATCH_TIMEOUT_S
+                )
+            except Exception as exc:  # noqa: BLE001 - recorded on the watch, retried on its next interval
+                scan_watches.record_failure(watch["id"], now, f"{type(exc).__name__}: {exc}"[:240])
+                continue
+            for event in scan_watches.fire_events(watch, outcome, now):
+                _fires_log().parent.mkdir(parents=True, exist_ok=True)
+                with _fires_log().open("a", encoding="utf-8") as f:
+                    f.write(json.dumps(event) + "\n")
+                for n in self.notifiers:
+                    try:
+                        res = await asyncio.to_thread(n, event)
+                        if asyncio.iscoroutine(res):
+                            await res
+                    except Exception:  # noqa: BLE001
+                        continue
+                fires += 1
         return fires
 
     def _due(self, alert: dict[str, Any], aid: str) -> bool:
@@ -772,6 +823,9 @@ class AlertEngine:
         if self._task and not self._task.done():
             self._task.cancel()
             self._task = None
+        if self._scan_task and not self._scan_task.done():
+            self._scan_task.cancel()
+        self._scan_task = None
         if _ACTIVE is self:
             _ACTIVE = None
 
@@ -788,8 +842,13 @@ def engine_status() -> dict[str, Any]:
     """Running state of the background evaluator, for the ALRT status fields."""
     eng = _ACTIVE
     if eng is None or not eng.is_running():
-        return {"running": False, "interval_seconds": None, "ticks": 0}
-    return {"running": True, "interval_seconds": getattr(eng, "_interval", None), "ticks": eng._tick}
+        return {"running": False, "interval_seconds": None, "ticks": 0, "last_tick_at": None}
+    return {
+        "running": True,
+        "interval_seconds": getattr(eng, "_interval", None),
+        "ticks": eng._tick,
+        "last_tick_at": eng._last_tick_at,
+    }
 
 
 # ── Built-in notifiers ──
@@ -811,3 +870,85 @@ def email_notifier(event: dict[str, Any]) -> bool:
 
 def stdout_notifier(event: dict[str, Any]) -> None:
     print(f"[ALERT] {event.get('condition')} — {event.get('context')}")
+
+
+# Optional outbound channel: a JSON POST to the URL in ALERT_WEBHOOK_URL (http or
+# https only). The app's own history feed always records fires, so this channel
+# is an addition, never the only record.
+_WEBHOOK_TIMEOUT_S = 5.0
+_SCAN_WATCH_TIMEOUT_S = 150.0
+
+
+def webhook_url() -> str | None:
+    raw = (os.environ.get("ALERT_WEBHOOK_URL") or "").strip()
+    if not raw:
+        return None
+    return raw if raw.lower().startswith(("http://", "https://")) else None
+
+
+def webhook_notifier(event: dict[str, Any]) -> bool:
+    """POST one fire event as JSON. True on a 2xx answer, False otherwise (never raises)."""
+    url = webhook_url()
+    if url is None:
+        return False
+    import urllib.request
+
+    body = json.dumps(event, default=str).encode("utf-8")
+    req = urllib.request.Request(  # noqa: S310 - scheme checked by webhook_url()
+        url, data=body, method="POST",
+        headers={"Content-Type": "application/json", "User-Agent": "showme-alerts"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=_WEBHOOK_TIMEOUT_S) as resp:  # noqa: S310
+            return 200 <= int(resp.status) < 300
+    except Exception:  # noqa: BLE001 - a failed webhook is reported by the channel status, not raised
+        return False
+
+
+def notification_channels() -> list[dict[str, Any]]:
+    """Which optional channels are configured. Reads the environment only.
+
+    Every row says what is missing when it is not configured, so the pane can
+    name the setting instead of implying a channel that does not exist.
+    """
+    from showme.engine.services.email_service import _smtp_configured
+
+    email_ready = bool(_smtp_configured() and os.environ.get("ALERT_EMAIL_TO"))
+    hook = webhook_url()
+    return [
+        {
+            "id": "history",
+            "label": "App history",
+            "configured": True,
+            "note": "Every fire is written to the ALRT history.",
+        },
+        {
+            "id": "email",
+            "label": "Email",
+            "configured": email_ready,
+            "note": "Sends to ALERT_EMAIL_TO through the SMTP settings."
+            if email_ready
+            else "Not configured: set SMTP_HOST, SMTP_USER, SMTP_PASSWORD and ALERT_EMAIL_TO.",
+        },
+        {
+            "id": "webhook",
+            "label": "Webhook",
+            "configured": hook is not None,
+            "note": "POSTs each fire as JSON to ALERT_WEBHOOK_URL."
+            if hook is not None
+            else "Not configured: set ALERT_WEBHOOK_URL to an http or https address.",
+        },
+    ]
+
+
+def attach_configured_notifiers(engine: "AlertEngine") -> list[str]:
+    """Register the optional channels that are configured. Returns the attached ids."""
+    attached: list[str] = []
+    channels = {c["id"]: c for c in notification_channels()}
+    if channels["email"]["configured"]:
+        engine.add_notifier(email_notifier)
+        attached.append("email")
+    if channels["webhook"]["configured"]:
+        engine.add_notifier(webhook_notifier)
+        attached.append("webhook")
+    return attached

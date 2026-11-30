@@ -265,6 +265,29 @@ export function evaluatorBadge(
   return { tone: "muted", label: "Server status pending", note: "Reading the server evaluator state." };
 }
 
+/**
+ * One line on delivery and the last evaluation pass. Lists the channels that are
+ * configured, names the setting that a missing channel needs, and shows the
+ * server's own time of the last pass. Never claims a channel the server did not report.
+ */
+export function deliveryLine(
+  channels: ServerAlertList["channels"] | undefined,
+  lastTickAt: string | null | undefined,
+): string {
+  const tick = lastTickAt ? new Date(lastTickAt) : null;
+  const passText =
+    tick && !Number.isNaN(tick.getTime())
+      ? `last evaluation pass ${tick.toISOString().slice(11, 16)} UTC`
+      : "no evaluation pass has completed yet";
+  if (!channels || channels.length === 0) {
+    return `Delivery channels were not reported by the server; ${passText}.`;
+  }
+  const active = channels.filter((c) => c.configured).map((c) => c.label);
+  const missing = channels.filter((c) => !c.configured).map((c) => c.note);
+  const activeText = active.length > 0 ? `Delivery: ${active.join(", ")}` : "Delivery: none configured";
+  return [`${activeText}; ${passText}.`, ...missing].join(" ");
+}
+
 /** What a save reports: whether the server armed the rule, and why not if it did not. */
 export function describeSave(
   sync: SyncResult,
@@ -1153,6 +1176,11 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
             {clientOnlyCount > 0
               ? ` ${clientOnlyCount} ${clientOnlyCount === 1 ? "rule is" : "rules are"} not stored on the server and watch only while this pane is open.`
               : ""}
+            {serverList ? (
+              <span data-testid="alrt-delivery-line" style={{ display: "block", marginTop: 4 }}>
+                {deliveryLine(serverList.channels, serverList.lastTickAt)}
+              </span>
+            ) : null}
           </p>
           {saveNote ? (
             <p

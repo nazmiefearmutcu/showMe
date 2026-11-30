@@ -5,8 +5,9 @@
  * The browser/Tauri store is the pane's working copy. Each rule is also written
  * to the sidecar's `alerts.json` through `/api/fn/ALRT` (see
  * `lib/alerts-server.ts`); the sidecar's background AlertEngine evaluates that
- * copy while showMe runs. `server_id` links the two. Rules whose direction the
- * server cannot evaluate (cross_up / cross_down on a quote) stay client-only.
+ * copy while showMe runs. `server_id` links the two. Every direction is sent to the
+ * server: cross_up / cross_down become the server's stateful cross_above / cross_below.
+ * A rule the server cannot store is reported as client-only with its reason.
  */
 import { invoke, isInTauri } from "./tauri";
 import { safeReadLocal, safeWriteLocal } from "./safe-storage";

@@ -241,6 +241,21 @@ class AlpacaPaperBroker(BaseBroker):
         )
         return [_to_order(r) for r in rows or []]
 
+    async def get_order(self, order_id: str) -> Order | None:
+        """One order by id (``GET /v2/orders/{id}``). ``None`` when Alpaca answers 404."""
+        wanted = str(order_id or "").strip()
+        if not wanted:
+            raise BrokerError("alpaca order lookup needs an order id")
+        try:
+            data = await self._call("GET", f"/v2/orders/{wanted}")
+        except BrokerError as exc:
+            if ": 404 " in str(exc):
+                return None
+            raise
+        if not isinstance(data, dict) or not data.get("id"):
+            return None
+        return _to_order(data)
+
     async def submit_order(
         self,
         *,

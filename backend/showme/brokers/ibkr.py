@@ -151,6 +151,20 @@ class IBKRBroker(RestBroker):
         orders = [self._to_order(row) for row in rows]
         return filter_status(orders, status)[: max(0, int(limit))]
 
+    async def get_order(self, order_id: str) -> Order | None:
+        """One order by its IBKR id, read from the account's order list (today's orders,
+        including filled ones). ``None`` when the gateway does not list that id."""
+        wanted = str(order_id or "").strip()
+        if not wanted:
+            raise BrokerError("ibkr order lookup needs an order id")
+        await self._session()
+        data = await self._request("GET", "/iserver/account/orders")
+        rows = expect_rows(data.get("orders", []) if isinstance(data, dict) else data, "ibkr orders")
+        for row in rows:
+            if str(row.get("orderId") or "") == wanted:
+                return self._to_order(row)
+        return None
+
     async def submit_order(
         self,
         *,

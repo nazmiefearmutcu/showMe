@@ -137,6 +137,8 @@ export interface LastResult {
   orderId?: string;
   symbol?: string;
   error?: string;
+  /** Where the server kept the equity product type: "paper_book", "local_order_meta" or null (echoed only). */
+  productTypeStore?: string | null;
 }
 
 interface TradingStoreShape {
@@ -199,9 +201,13 @@ function _ticketToBody(t: TicketState): Record<string, unknown> {
   if (t.product) body.product = t.product;
   if (t.lotSize != null) body.lot_size = t.lotSize;
   if (t.orderType === "market" && t.referencePrice != null) body.limit_price = t.referencePrice;
-  // Every equity submit states its product type; the server checks it against
-  // the account and refuses one the account does not offer.
-  if (t.productType && isAlpacaBrokerName(t.brokerName)) body.product_type = t.productType;
+  // Alpaca tickets always state their product type. Other venues state it only when it
+  // is not the default: the server reads an absent product type as delivery and checks
+  // every type against the venue (the adapter's declared product types), so a delivery
+  // order keeps the exact body it always had and an intraday one is never sent unlabelled.
+  if (t.productType && (isAlpacaBrokerName(t.brokerName) || t.productType !== "delivery")) {
+    body.product_type = t.productType;
+  }
   return body;
 }
 
@@ -415,7 +421,11 @@ export const useTradingStore = create<TradingStoreShape>((set, get) => ({
       // expects.
       const headers: Record<string, string> = { "Content-Type": "application/json" };
       if (idemKey) headers["Idempotency-Key"] = idemKey;
-      const resp = await sidecarFetch<{ broker: string; order: { id: string; status: string } }>(
+      const resp = await sidecarFetch<{
+        broker: string;
+        order: { id: string; status: string };
+        product_type_store?: string | null;
+      }>(
         "/api/broker/orders",
         {
           method: "POST",
@@ -426,7 +436,13 @@ export const useTradingStore = create<TradingStoreShape>((set, get) => ({
       set({
         submitting: false,
         pendingConfirm: null,
-        lastResult: { ok: true, kind: pc.kind, orderId: resp.order?.id, symbol: pc.symbol },
+        lastResult: {
+          ok: true,
+          kind: pc.kind,
+          orderId: resp.order?.id,
+          symbol: pc.symbol,
+          productTypeStore: pc.kind === "submit" ? (resp.product_type_store ?? null) : undefined,
+        },
         ticket: pc.kind === "submit" ? null : get().ticket,
       });
       await usePortfolioStore.getState().loadPortfolio();
@@ -448,3 +464,11 @@ export const useTradingStore = create<TradingStoreShape>((set, get) => ({
   dismissConfirm: () => set({ pendingConfirm: null }),
   clearLastResult: () => set({ lastResult: null }),
 }));
+
+/** One plain sentence on where the product type went; a missing store is said, not hidden. */
+export function productStoreNote(store: string | null | undefined): string {
+  if (store === "paper_book") return " · product type stored on the PAPER order";
+  if (store === "local_order_meta") return " · product type stored in showMe's local order record";
+  if (store === null) return " · product type echoed only (not stored)";
+  return "";
+}

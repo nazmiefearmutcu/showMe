@@ -69,6 +69,35 @@ def _first_present(raw: dict[str, Any], *keys: str) -> Any:
     return None
 
 
+def _margin_model_preview(*, asset_class: str, quantity: float, price: float | None, side: str) -> dict[str, Any]:
+    """Labelled margin figure for an EMSX preview.
+
+    Equity tickets get the Reg-T initial margin estimate from ``margin_engine``. It
+    is a model, not a broker figure, and the label says so. Other asset classes
+    have no margin model here, so the field says that instead of showing a number.
+    """
+    model = "Reg-T initial margin (margin_engine, 50%)"
+    if asset_class != "EQUITY":
+        return {
+            "model": None,
+            "initial_margin": None,
+            "note": f"no margin model for {asset_class}; margin is not estimated for this ticket",
+        }
+    try:
+        from showme.brokers.equity_order import reg_t_initial_margin
+
+        initial = reg_t_initial_margin(quantity, price, side)
+    except Exception as exc:  # noqa: BLE001 - a failed model is a gap with its reason, not a zero
+        return {"model": model, "initial_margin": None, "note": f"margin model unavailable: {type(exc).__name__}"}
+    if initial is None:
+        return {"model": model, "initial_margin": None, "note": "no price was given, so no margin estimate is shown"}
+    return {
+        "model": model,
+        "initial_margin": round(float(initial), 2),
+        "note": "model estimate from margin_engine, not a broker figure",
+    }
+
+
 @FunctionRegistry.register
 class EMSXFunction(BaseFunction):
     """EMSX — Execution Management."""
@@ -243,6 +272,12 @@ class EMSXFunction(BaseFunction):
                     "Use the broker order endpoint or Advanced submit=true only after confirming the trade.",
                 ],
             }
+            preview["margin_model"] = _margin_model_preview(
+                asset_class=instrument.asset_class.value,
+                quantity=float(quantity),
+                price=float(price_param) if isinstance(price_param, (int, float)) and price_param > 0 else None,
+                side=str(side),
+            )
             if submit and not live_armed:
                 # Honest signal: the caller asked for submit but the safe
                 # paper_mode guard blocked it. Say so instead of silently

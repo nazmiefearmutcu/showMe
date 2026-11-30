@@ -75,7 +75,7 @@ describe("equity submit gate", () => {
     );
   });
 
-  it("leaves a non-Alpaca ticket ungated and without a product_type", () => {
+  it("leaves a non-Alpaca delivery ticket ungated and without a product_type", () => {
     useTradingStore.getState().openTicket("paper", "paper", "paper");
     useTradingStore.getState().setTicketField("symbol", "AAPL");
     useTradingStore.getState().setTicketField("quantity", 5);
