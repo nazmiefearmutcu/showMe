@@ -434,7 +434,8 @@ def test_lookup_reports_when_the_static_data_was_stored(_isolate):
 
 def test_lookup_static_age_grows_for_an_older_static_message(_isolate):
     conn = store.connect(_isolate)
-    old = NOW - timedelta(minutes=30)
+    # Relative to the clock at run time: the module-level NOW can be minutes old in a long suite.
+    old = datetime.now(timezone.utc) - timedelta(minutes=30)
     store.write_snapshot(
         conn, [],
         [{"mmsi": 477000009, "imo": 9555555, "name": "OLD STATIC", "destination": None, "ship_type": 70}],
