@@ -633,7 +633,7 @@ async def stream_answer(
             user_prompt += f"\n\n{_memory_block(memory)}"
             memory_sent = list(memory)
         narration_est = estimate_call_usd(
-            prov.name, prov.model, len(NARRATION_SYSTEM_PROMPT) + len(user_prompt), 700, base_url=prov.base_url)
+            prov.name, prov.model, len(NARRATION_SYSTEM_PROMPT) + len(user_prompt), 700, base_url=getattr(prov, "base_url", ""))
         try:
             with reserve_call(narration_est):
                 async for kind, value in factory(
@@ -658,11 +658,11 @@ async def stream_answer(
             # keep the reserved estimate (the request was sent), so a cancelled run is not free.
             if usage["input_tokens"] or usage["output_tokens"]:
                 _record_cost(ledger, prov.name, prov.model,
-                             usage["input_tokens"], usage["output_tokens"], "ask_narration", prov.base_url)
+                             usage["input_tokens"], usage["output_tokens"], "ask_narration", getattr(prov, "base_url", ""))
             else:
                 _record_cost(ledger, prov.name, prov.model,
                              max(0, len(NARRATION_SYSTEM_PROMPT) + len(user_prompt)) // 2 + 64, 700,
-                             "ask_narration", prov.base_url)
+                             "ask_narration", getattr(prov, "base_url", ""))
             raise
         except BudgetExhausted:
             # The reservation did not fit the task ceiling: the answer stays deterministic, with no model call.
@@ -678,7 +678,7 @@ async def stream_answer(
         if usage["input_tokens"] or usage["output_tokens"]:
             total_cost += _record_cost(ledger, prov.name, prov.model,
                                        usage["input_tokens"], usage["output_tokens"], "ask_narration",
-                                       prov.base_url)
+                                       getattr(prov, "base_url", ""))
             usage_in += usage["input_tokens"]
             usage_out += usage["output_tokens"]
         if candidate is not None:
