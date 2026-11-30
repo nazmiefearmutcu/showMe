@@ -14,6 +14,7 @@ import { cellText, tableColumns, type Row } from "./series";
 import { blockHealth } from "./blockHealth";
 import { type ChartImageMap, type ChartImageSkip, chartSkipNote, isPngDataUrl } from "./chartImages";
 import { printTheme, themeFor, type ReportTheme } from "./themes";
+import { isEmbeddableImageDataUrl } from "./remoteImages";
 import { headingsOf, type Block, type OutlineEntry, type ReportDocument } from "./model";
 
 export type SnapshotStatus = "ok" | "empty" | "error" | "unbound" | "loading";
@@ -42,12 +43,20 @@ export interface ExportOptions {
   chartImages?: ChartImageMap;
   /** Why a chart has no picture, keyed by block id; its table and a plain note are shown instead. */
   chartSkipped?: Record<string, ChartImageSkip>;
+  /**
+   * Data URL of each remote https image the report uses, keyed by its https source (see
+   * remoteImages). The export never writes a remote address into an image source; an image
+   * with no data URL here is left out with a note.
+   */
+  embeddedImages?: Record<string, string>;
   theme?: ReportTheme;
   /** Print layout: paper theme forced, @page running header, footer and page numbers. */
   print?: boolean;
 }
 
 const MAX_TABLE_ROWS = 200;
+const IMAGE_LEFT_OUT_NOTE =
+  "This image is not in the file. Remote images are embedded only when they can be fetched at export time, so the file opens with no network access.";
 const MAX_CHART_POINTS = 500;
 
 /** Per-export facts a block needs: the moment of export and its chart image, if any. */
@@ -56,6 +65,8 @@ interface BlockContext {
   image?: string;
   /** Shown in place of a missing picture. */
   imageNote?: string;
+  /** Image block: the raster data URL to write, or undefined when the picture is left out. */
+  blockSrc?: string;
 }
 
 /** The export moment as epoch ms; falls back to the wall clock when the stamp is unreadable. */
@@ -190,7 +201,11 @@ function blockHtml(
     case "image": {
       if (!block.src) return "";
       const alt = escapeHtml(block.alt);
-      return `<figure><img src="${escapeHtml(block.src)}" alt="${alt}">${block.alt ? `<figcaption>${alt}</figcaption>` : ""}</figure>`;
+      const caption = block.alt ? `<figcaption>${alt}</figcaption>` : "";
+      if (!ctx.blockSrc) {
+        return `<figure><p class="chart-note">${escapeHtml(IMAGE_LEFT_OUT_NOTE)}</p>${caption}</figure>`;
+      }
+      return `<figure><img src="${ctx.blockSrc}" alt="${alt}">${caption}</figure>`;
     }
     case "divider":
       return "<hr>";
@@ -260,12 +275,21 @@ export function buildReportHtml(doc: ReportDocument, options: ExportOptions): st
   const now = parseGeneratedAt(options.generatedAt);
   const images = options.chartImages ?? {};
   const skipped = options.chartSkipped ?? {};
+  const embedded = options.embeddedImages ?? {};
+  // An image source is written only as a raster data URL: one the block already holds, or the
+  // embedded copy of a remote https image. Anything else is left out with a note.
+  const resolveImage = (src: string): string | undefined => {
+    if (isEmbeddableImageDataUrl(src)) return src;
+    const mapped = embedded[src];
+    return isEmbeddableImageDataUrl(mapped) ? mapped : undefined;
+  };
   const body = doc.blocks
     .map((b) =>
       blockHtml(b, snapshots[b.id], outline, {
         now,
         image: images[b.id],
         imageNote: skipped[b.id] ? chartSkipNote(skipped[b.id]) : undefined,
+        blockSrc: b.type === "image" ? resolveImage(b.src) : undefined,
       }),
     )
     .join("\n");

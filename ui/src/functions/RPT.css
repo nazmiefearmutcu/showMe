@@ -218,6 +218,13 @@
   background: #ffffff;
 }
 
+.rpt-preview-status {
+  min-height: 120px;
+  padding: 16px;
+  color: var(--text-mute);
+  font-size: 13px;
+}
+
 .rpt-side {
   display: flex;
   flex-direction: column;

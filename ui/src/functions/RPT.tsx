@@ -81,6 +81,12 @@ import {
 } from "@/report/templates";
 import { themeFor, themeVariables, THEMES } from "@/report/themes";
 import { buildReportHtml, type BlockSnapshot, type SnapshotMap } from "@/report/exportHtml";
+import {
+  createEmbedCache,
+  embedRemoteImages,
+  MAX_REMOTE_IMAGES,
+  remoteImageSources,
+} from "@/report/remoteImages";
 import { captureChartCapture, countTooLarge, type ChartCapture } from "@/report/chartImages";
 import { BlockView } from "@/report/BlockView";
 import { PropsEditor } from "@/report/PropsEditor";
@@ -151,19 +157,34 @@ export function RPTPane({ code }: FunctionPaneProps) {
     savedFingerprint === null ? doc.blocks.length > 0 : fingerprint !== savedFingerprint;
   const selected = selectedId ? (findBlock(doc, selectedId) ?? null) : null;
   const theme = themeFor(doc.theme);
-  const previewHtml = useMemo(
-    () =>
-      mode === "preview"
-        ? buildReportHtml(doc, {
-            generatedAt: new Date().toISOString(),
-            snapshots,
-            chartImages: chartCapture.images,
-            chartSkipped: chartCapture.skipped,
-            print: true,
-          })
-        : "",
-    [mode, doc, snapshots, chartCapture],
-  );
+  // The preview is the file as it will be written: remote images are embedded first, so the
+  // frame makes no image request. Until they are ready the frame shows a plain status line.
+  const [embedImages] = useState(() => createEmbedCache());
+  const [previewHtml, setPreviewHtml] = useState<string | null>(null);
+  useEffect(() => {
+    if (mode !== "preview") {
+      setPreviewHtml(null);
+      return;
+    }
+    let cancelled = false;
+    setPreviewHtml(null);
+    void embedImages(remoteImageSources(doc)).then((embeddedImages) => {
+      if (cancelled) return;
+      setPreviewHtml(
+        buildReportHtml(doc, {
+          generatedAt: new Date().toISOString(),
+          snapshots,
+          chartImages: chartCapture.images,
+          chartSkipped: chartCapture.skipped,
+          embeddedImages,
+          print: true,
+        }),
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, doc, snapshots, chartCapture, embedImages]);
   const bound = boundCodes(doc);
   const outline = useMemo(() => headingsOf(doc), [doc]);
 
@@ -386,9 +407,43 @@ export function RPTPane({ code }: FunctionPaneProps) {
     setMode("preview");
   };
 
-  const exportHtml = () => {
+  /**
+   * The file-ready HTML: remote https images are fetched once and embedded as data URLs, so
+   * the file opens with no network request. Images that cannot be embedded are left out and
+   * counted in the returned note.
+   */
+  const buildFileHtml = async (
+    options: Omit<Parameters<typeof buildReportHtml>[1], "embeddedImages">,
+  ) => {
+    const sources = remoteImageSources(doc);
+    const embeddedImages = await embedRemoteImages(sources);
+    const tried = sources.slice(0, MAX_REMOTE_IMAGES);
+    const failed = tried.filter((s) => !embeddedImages[s]).length;
+    const overLimit = sources.length - tried.length;
+    const leftOut = failed + overLimit;
+    const parts: string[] = [];
+    if (failed > 0) {
+      parts.push(
+        `${failed} of ${sources.length} remote image${sources.length === 1 ? " is" : "s are"} left out: ${failed === 1 ? "it" : "they"} could not be fetched as an image at export time.`,
+      );
+    }
+    if (overLimit > 0) {
+      parts.push(
+        `${overLimit} remote image${overLimit === 1 ? " is" : "s are"} left out: a file embeds at most ${MAX_REMOTE_IMAGES}.`,
+      );
+    }
+    const note =
+      sources.length === 0
+        ? ""
+        : leftOut === 0
+          ? ` ${sources.length === 1 ? "The remote image is" : `${sources.length} remote images are`} embedded.`
+          : ` ${parts.join(" ")}`;
+    return { html: buildReportHtml(doc, { ...options, embeddedImages }), note, leftOut };
+  };
+
+  const exportHtml = async () => {
     const capture = currentChartCapture();
-    const html = buildReportHtml(doc, {
+    const { html, note: imageNote, leftOut } = await buildFileHtml({
       generatedAt: new Date().toISOString(),
       snapshots,
       chartImages: capture.images,
@@ -399,8 +454,8 @@ export function RPTPane({ code }: FunctionPaneProps) {
     setNotice(
       ok
         ? {
-            tone: skippedNote(capture) ? "warn" : "ok",
-            text: `HTML exported. It opens offline and carries each block's source and as-of time.${skippedNote(capture)}`,
+            tone: skippedNote(capture) || leftOut > 0 ? "warn" : "ok",
+            text: `HTML exported. It opens offline and carries each block's source and as-of time.${skippedNote(capture)}${imageNote}`,
           }
         : {
             tone: "error",
@@ -409,9 +464,9 @@ export function RPTPane({ code }: FunctionPaneProps) {
     );
   };
 
-  const print = () => {
+  const print = async () => {
     const capture = currentChartCapture();
-    const html = buildReportHtml(doc, {
+    const { html, note: imageNote } = await buildFileHtml({
       generatedAt: new Date().toISOString(),
       snapshots,
       chartImages: capture.images,
@@ -429,7 +484,7 @@ export function RPTPane({ code }: FunctionPaneProps) {
       ok
         ? {
             tone: skippedNote(capture) ? "warn" : "ok",
-            text: `Sent to the print dialog. Choose Save as PDF to write a PDF with page numbers.${skippedNote(capture)}`,
+            text: `Sent to the print dialog. Choose Save as PDF to write a PDF with page numbers.${skippedNote(capture)}${imageNote}`,
           }
         : { tone: "error", text: "Printing is not available in this environment." },
     );
@@ -618,10 +673,10 @@ export function RPTPane({ code }: FunctionPaneProps) {
               </select>
             </label>
             <span className="rpt-spacer" />
-            <button type="button" className="btn" onClick={exportHtml}>
+            <button type="button" className="btn" onClick={() => void exportHtml()}>
               Export HTML
             </button>
-            <button type="button" className="btn" onClick={print}>
+            <button type="button" className="btn" onClick={() => void print()}>
               Print or PDF
             </button>
           </div>
@@ -662,13 +717,20 @@ export function RPTPane({ code }: FunctionPaneProps) {
               }}
             >
               {mode === "preview" ? (
-                <iframe
-                  className="rpt-preview"
-                  title="Print preview"
-                  srcDoc={previewHtml}
-                  // Empty sandbox: the preview runs no script and cannot reach the app origin.
-                  sandbox=""
-                />
+                previewHtml === null ? (
+                  <p className="rpt-preview-status" role="status">
+                    Preparing the preview. Remote images are fetched first so the preview matches
+                    the file.
+                  </p>
+                ) : (
+                  <iframe
+                    className="rpt-preview"
+                    title="Print preview"
+                    srcDoc={previewHtml}
+                    // Empty sandbox: the preview runs no script and cannot reach the app origin.
+                    sandbox=""
+                  />
+                )
               ) : (
                 <div className="rpt-page" aria-label="Report page">
                   <input

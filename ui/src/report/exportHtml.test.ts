@@ -156,17 +156,68 @@ describe("self-contained HTML export", () => {
     expect(html).toContain("&lt;i&gt;not italic&lt;/i&gt;");
   });
 
-  it("drops an image whose source was refused and keeps an https image", () => {
+  it("drops an image whose source was refused", () => {
     const refused = { ...makeBlock("image", next), src: "", alt: "gone" } as Block;
     expect(buildReportHtml(docWith([refused]), { generatedAt: GEN })).not.toContain("<img");
-    const ok = {
+  });
+
+  it("never writes a remote https address into an image source", () => {
+    const remote = {
       ...makeBlock("image", next),
       src: "https://example.com/a.png",
       alt: "Chart",
     } as Block;
-    expect(buildReportHtml(docWith([ok]), { generatedAt: GEN })).toContain(
-      '<img src="https://example.com/a.png" alt="Chart">',
-    );
+    const html = buildReportHtml(docWith([remote]), { generatedAt: GEN });
+    expect(html).not.toMatch(/src="https?:/i);
+    expect(html).not.toContain("<img");
+    expect(html).toContain("This image is not in the file.");
+    expect(html).toContain("<figcaption>Chart</figcaption>");
+  });
+
+  it("embeds a remote image only through its data URL", () => {
+    const PNG_DATA = "data:image/png;base64,iVBORw0KGgo=";
+    const remote = {
+      ...makeBlock("image", next),
+      src: "https://example.com/a.png",
+      alt: "Chart",
+    } as Block;
+    const html = buildReportHtml(docWith([remote]), {
+      generatedAt: GEN,
+      embeddedImages: { "https://example.com/a.png": PNG_DATA },
+    });
+    expect(html).toContain(`<img src="${PNG_DATA}" alt="Chart">`);
+    expect(html).not.toMatch(/src="https?:/i);
+  });
+
+  it("refuses an embedded copy that is not a raster data URL", () => {
+    const remote = {
+      ...makeBlock("image", next),
+      src: "https://example.com/a.svg",
+      alt: "",
+    } as Block;
+    const html = buildReportHtml(docWith([remote]), {
+      generatedAt: GEN,
+      embeddedImages: { "https://example.com/a.svg": "data:image/svg+xml;base64,PHN2Zz4=" },
+    });
+    expect(html).not.toContain("<img");
+    expect(html).not.toContain("svg+xml");
+  });
+
+  it("writes no http(s) image source for a report that mixes sources", () => {
+    const PNG_DATA = "data:image/png;base64,iVBORw0KGgo=";
+    const blocks = [
+      { ...makeBlock("image", next), src: "https://a.example/1.png", alt: "one" } as Block,
+      { ...makeBlock("image", next), src: "https://b.example/2.png", alt: "two" } as Block,
+      { ...makeBlock("image", next), src: PNG_DATA, alt: "inline" } as Block,
+    ];
+    const html = buildReportHtml(docWith(blocks), {
+      generatedAt: GEN,
+      embeddedImages: { "https://a.example/1.png": PNG_DATA },
+    });
+    expect(html).not.toMatch(/src\s*=\s*["']?https?:/i);
+    expect(html).not.toMatch(/url\(\s*["']?https?:/i);
+    expect(html).not.toMatch(/@import/);
+    expect((html.match(/<img /g) ?? []).length).toBe(2);
   });
 
   it("uses the document's theme colours", () => {
