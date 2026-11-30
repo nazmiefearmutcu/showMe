@@ -607,6 +607,7 @@
         "limit",
         "live_screen",
         "query",
+        "sort_by",
         "universe"
       ],
       "conditional": [],
