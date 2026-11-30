@@ -41,7 +41,8 @@ describe("CRVF pane — country and live controls", () => {
     render(<CRVFPane code="CRVF" symbol="US10Y" />);
     const select = screen.getByRole("combobox", { name: "Country" }) as HTMLSelectElement;
     const values = Array.from(select.options).map((o) => o.value);
-    expect(values).toEqual(["US", "DE", "JP", "GB", "FR", "IT", "ES", "AU", "CA", "TR"]);
+    // EA joined the list with the keyless ECB AAA curve (backend crvf_seed.py); the old expectation had no official non-US curve.
+    expect(values).toEqual(["US", "EA", "DE", "JP", "GB", "FR", "IT", "ES", "AU", "CA", "TR"]);
   });
 
   it("requests the chosen non-US country and shows the honest unavailable state", () => {

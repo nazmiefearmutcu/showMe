@@ -4,8 +4,8 @@ Renders the maturity curve for a chosen sovereign with tenor on the
 x-axis and yield on the y-axis. The chart_grammar pins
 ``ChartKind.TENOR_CURVE`` so the renderer cannot regress to a row-index
 line (a real bug in the 2026-05 redesign). FRED is the primary live
-source for US; non-US sovereigns currently route through the curve_model
-fallback with an explicit label.
+source for US; EA (ECB AAA), JP (MoF JGB) and CA (Bank of Canada) are keyless
+official curves served live; other non-US sovereigns are reported unavailable.
 """
 from __future__ import annotations
 
@@ -57,7 +57,18 @@ def crvf() -> FunctionManifest:
                 control=ControlKind.SELECT,
                 required=True,
                 description="Sovereign issuer whose curve is rendered.",
-                options=["US", "DE", "JP", "GB", "FR", "IT", "ES", "AU", "CA", "TR"],
+                options=["US", "EA", "DE", "JP", "GB", "FR", "IT", "ES", "AU", "CA", "TR"],
+            ),
+            InputSpec(
+                name="compare",
+                label="Compare",
+                control=ControlKind.MULTISELECT,
+                required=False,
+                description=(
+                    "Other curves to overlay on the same tenor axis: US (FRED), EA (ECB AAA),"
+                    " JP (MoF JGB) and CA (Bank of Canada). The primary country is ignored here."
+                ),
+                options=["US", "EA", "JP", "CA"],
             ),
             InputSpec(
                 name="tenors",
@@ -148,8 +159,10 @@ def crvf() -> FunctionManifest:
         methodology=(
             "CRVF fans out FRED DGS* series for the requested tenors when ``live_curve=true`` and"
             " ``country=US``; with live off the engine returns a labelled ``computed_model`` template."
-            " Non-US countries return ``status=provider_unavailable`` with no rows, because no curve is"
-            " wired for them and the US levels are never shown under another country's label. A failed or empty"
+            " Keyless official curves serve EA (ECB AAA), JP (MoF JGB) and CA (Bank of Canada) live, each"
+            " tenor with its own observation date. Other non-US countries return ``status=provider_unavailable``"
+            " with no rows, because no curve is wired for them and the US levels are never shown under another"
+            " country's label. ``compare`` overlays other curves on the same tenor axis. A failed or empty"
             " live US request also returns status=provider_unavailable; computed_model is served only with"
             " live_curve=false or reference=true. Each row's"
             " ``as_of`` is its FRED observation date (null when the provider does not report one)."

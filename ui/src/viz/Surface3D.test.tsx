@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { Surface3D } from "./Surface3D.tsx";
-import type { SurfaceData } from "./surface-math";
+import { Surface3D, cellOfVertex, selectedVertex } from "./Surface3D.tsx";
+import { prepareSurface, type SurfaceData } from "./surface-math";
 
 class FakeResizeObserver {
   observe(): void {}
@@ -141,5 +141,35 @@ describe("Surface3D controls", () => {
   it("hides the export buttons when nothing can be drawn", () => {
     render(<Surface3D data={{ ...GOOD, z: [] }} exportName="SPX vol" />);
     expect(screen.queryByRole("button", { name: "CSV" })).toBeNull();
+  });
+});
+
+describe("Surface3D shared cell selection", () => {
+  it("maps a picked grid cell to its vertex and ignores gaps and out-of-range cells", () => {
+    const data: SurfaceData = {
+      ...GOOD,
+      z: [
+        [0.21, null, 0.22],
+        [0.25, 0.23, 0.27],
+      ],
+    };
+    const model = prepareSurface(data);
+    expect(selectedVertex(data, model, { iy: 1, ix: 2 })).toBe(1 * 3 + 2);
+    expect(selectedVertex(data, model, { iy: 0, ix: 1 })).toBe(-1);
+    expect(selectedVertex(data, model, { iy: 2, ix: 0 })).toBe(-1);
+    expect(selectedVertex(data, model, { iy: 0, ix: -1 })).toBe(-1);
+    expect(selectedVertex(data, model, { iy: 0.5, ix: 0 })).toBe(-1);
+    expect(selectedVertex(data, model, null)).toBe(-1);
+    expect(selectedVertex(data, null, { iy: 0, ix: 0 })).toBe(-1);
+  });
+
+  it("inverts the vertex numbering back to a grid cell", () => {
+    expect(cellOfVertex(5, 3)).toEqual({ iy: 1, ix: 2 });
+    expect(cellOfVertex(0, 3)).toEqual({ iy: 0, ix: 0 });
+  });
+
+  it("renders with a selected cell and a select handler without a paint context", () => {
+    render(<Surface3D data={GOOD} selected={{ iy: 0, ix: 1 }} onSelect={() => {}} testId="sel-3d" />);
+    expect(screen.getByTestId("sel-3d")).toBeInTheDocument();
   });
 });

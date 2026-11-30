@@ -10,13 +10,16 @@
  *
  * Data honesty: when the live FRED curve is not used, the backend returns its
  * labelled computed-model curve and the pane shows a MODEL FIXTURE pill plus
- * an inline notice with the backend's reason. A non-US country returns an
- * explicit unavailable state, never the US levels under another label.
- * A snapshot tenor with no observation inside the tolerance is a gap (—),
- * never a carried-forward value. The tenor chips send the `tenors` filter; with
- * none picked the full curve comes back. The country select sends `country`
- * for non-US choices, and the Live FRED switch sends `live_curve=false` to
- * request the labelled model curve.
+ * an inline notice with the backend's reason. Keyless official curves (EA, JP,
+ * CA) are shown live with their own source label, never as the model. A country
+ * with no wired curve returns an explicit unavailable state, never the US levels
+ * under another label. The Compare chips overlay other official curves on the
+ * same tenor axis; a curve that cannot be fetched is listed as unavailable and
+ * left off the chart. A snapshot tenor with no observation inside the tolerance
+ * is a gap (—), never a carried-forward value. The tenor chips send the `tenors`
+ * filter; with none picked the full curve comes back. The country select sends
+ * `country` for non-US choices, and the Live FRED switch sends `live_curve=false`
+ * to request the labelled model curve.
  */
 import { useMemo, useState, type CSSProperties } from "react";
 import {
@@ -60,6 +63,8 @@ interface CRVFSnapshotPoint {
 interface CRVFCurve {
   id: string;
   label: string;
+  /** Publisher of this curve's yields (FRED, or the official source of a non-US curve). */
+  source?: string;
   target_date?: string;
   available_tenors?: number;
   points: CRVFSnapshotPoint[];
@@ -75,19 +80,37 @@ interface CRVFData {
     country?: string;
     tenors?: number;
     source_mode?: string;
+    source_label?: string;
     latest_10y?: number;
     as_of?: string | null;
     snapshot_anchor?: string | null;
   };
+  compare_status?: CRVFCompareStatus[];
   methodology?: string;
   field_dictionary?: Record<string, unknown>;
 }
 
+interface CRVFCompareStatus {
+  id: string;
+  status: string;
+  reason?: string;
+  tenors?: number;
+  as_of?: string | null;
+}
+
 // Mirrors the CRVF manifest `tenors` options (backend crvf_seed.py).
 const TENOR_OPTIONS = ["1M", "3M", "6M", "1Y", "2Y", "3Y", "5Y", "7Y", "10Y", "20Y", "30Y"];
-// Mirrors the CRVF manifest `country` options (backend crvf_seed.py). Only US has a
-// curve; other countries return the backend's explicit unavailable state.
-const COUNTRY_OPTIONS = ["US", "DE", "JP", "GB", "FR", "IT", "ES", "AU", "CA", "TR"];
+// Mirrors the CRVF manifest `country` options (backend crvf_seed.py). US (FRED),
+// EA, JP and CA are live official curves; the others return the backend's
+// explicit unavailable state.
+const COUNTRY_OPTIONS = ["US", "EA", "DE", "JP", "GB", "FR", "IT", "ES", "AU", "CA", "TR"];
+// Mirrors the CRVF manifest `compare` options: curves that can be overlaid.
+const COMPARE_OPTIONS: ReadonlyArray<{ code: string; name: string }> = [
+  { code: "US", name: "United States (FRED)" },
+  { code: "EA", name: "Euro area AAA (ECB)" },
+  { code: "JP", name: "Japan (MoF JGB)" },
+  { code: "CA", name: "Canada (Bank of Canada)" },
+];
 
 export function CRVFPane({ code, symbol }: FunctionPaneProps) {
   const effectiveSymbol =
@@ -95,6 +118,7 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
   const [tenorPick, setTenorPick] = useState<string[]>([]);
   const [country, setCountry] = useState("US");
   const [live, setLive] = useState(true);
+  const [comparePick, setComparePick] = useState<string[]>([]);
   // Defaults send no params: the backend serves the US live curve. Only the
   // non-default choices are sent.
   const requestParams = useMemo(() => {
@@ -102,8 +126,15 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
     if (country !== "US") params.country = country;
     if (!live) params.live_curve = false;
     if (tenorPick.length) params.tenors = tenorPick;
+    const overlay = comparePick.filter((c) => c !== country);
+    if (overlay.length) params.compare = overlay;
     return Object.keys(params).length ? params : undefined;
-  }, [country, live, tenorPick]);
+  }, [country, live, tenorPick, comparePick]);
+  const toggleCompare = (code: string) => {
+    setComparePick((prev) =>
+      prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code],
+    );
+  };
   const toggleTenor = (tenor: string) => {
     setTenorPick((prev) => {
       const next = new Set(prev);
@@ -132,11 +163,13 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
   const isUnavailable = payload?.status === "provider_unavailable";
   // A model fixture is only a payload that says so: while loading there is no
   // payload yet, so the header must not claim a model before the data exists.
-  const isModelFixture = !!payload && sourceMode !== "fred";
-  // Provenance follows the data actually drawn: the labelled model never carries the FRED label.
+  const isModelFixture = !!payload && sourceMode === "computed_model";
+  // Provenance follows the data actually drawn: the labelled model never carries the FRED label,
+  // and an official non-US curve carries its own publisher label.
   const curveSource = isModelFixture
     ? "Computed model (labelled, not live)"
-    : "FRED DGS* Treasury curve";
+    : summary?.source_label ?? "FRED DGS* Treasury curve";
+  const compareFailures = (payload?.compare_status ?? []).filter((s) => s.status !== "ok");
   const asOf = summary?.as_of ?? rows[rows.length - 1]?.as_of?.slice(0, 10) ?? null;
   // The backend reason for the fallback (a FRED failure, or reference mode
   // requested). Never a guessed cause such as a missing key.
@@ -164,6 +197,14 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
   const overlay = useMemo(() => overlayGrid(curves), [curves]);
   const changes = useMemo(() => changeTrack(curves), [curves]);
   const spread = useMemo(() => spreadTrack(curves), [curves]);
+  // Every drawn curve names its own publisher, so an overlay of FRED and an
+  // official curve never carries only the primary's label.
+  const chartSource = useMemo(() => {
+    const drawn = Array.from(
+      new Set(curves.map((c) => c.source).filter((s): s is string => !!s)),
+    );
+    return drawn.length ? drawn.join(" · ") : curveSource;
+  }, [curves, curveSource]);
 
   const COLS: DataGridColumn<CRVFRow>[] = useMemo(
     () => [
@@ -321,15 +362,10 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
               storageKey="showme.crvf.overlay-view"
               initialView="lines"
               data={overlay}
-              views={["lines", "table"]}
               height={230}
-              source={curveSource}
+              source={chartSource}
               asOf={asOf}
-              note={
-                curves.length > 1
-                  ? `Overlay: ${curves.map((c) => c.label).join(", ")}. Each curve is the FRED observation on or before its date (7-day tolerance); a gap means no observation in that window.`
-                  : "Single curve: the overlay needs FRED history to draw earlier curves."
-              }
+              note={overlayNote(curves, sourceMode, compareFailures)}
               exportName="crvf-curves"
               testId="crvf-overlay"
             />
@@ -340,7 +376,7 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
                 exportName: "crvf-curves",
                 testId: "crvf",
                 summary: [
-                  { label: "Source", value: curveSource },
+                  { label: "Source", value: chartSource },
                   { label: "As of", value: asOf ?? "—" },
                   { label: "Curves", value: curves.length },
                 ],
@@ -354,7 +390,7 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
             views={["lines", "table"]}
             defaultView="lines"
             height={180}
-            source={curveSource}
+            source={chartSource}
             asOf={asOf}
             note="Each line is a curve minus the reference curve (today), in bp. A gap means one leg has no observation on that tenor."
             exportName="crvf-spread-track"
@@ -369,7 +405,7 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
             mode="grouped"
             valueFormat={{ suffix: " bp", decimals: 0 }}
             height={180}
-            source={curveSource}
+            source={chartSource}
             asOf={asOf}
             exportName="crvf-change-vs-today"
             testId="crvf-change-track"
@@ -407,7 +443,9 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
                   : isModelFixture
                     ? "model fixture"
                     : payload
-                      ? "FRED live"
+                      ? sourceMode === "sovereign_official"
+                        ? "official live"
+                        : "FRED live"
                       : "FRED"}
               </Pill>
               <LoadStatePill state={state} status={sourceMode} />
@@ -439,6 +477,24 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
           >
             Live FRED
           </button>
+        </div>
+        <div role="group" aria-label="Compare curves" style={tenorBarStyle}>
+          <span style={monoMutedStyle}>Compare</span>
+          {COMPARE_OPTIONS.filter((o) => o.code !== country).map((o) => {
+            const on = comparePick.includes(o.code);
+            return (
+              <button
+                key={o.code}
+                type="button"
+                aria-pressed={on}
+                title={`Overlay ${o.name} on the same tenor axis`}
+                onClick={() => toggleCompare(o.code)}
+                style={on ? tenorChipOnStyle : tenorChipStyle}
+              >
+                {o.code}
+              </button>
+            );
+          })}
         </div>
         <div role="group" aria-label="Tenor filter" style={tenorBarStyle}>
           {TENOR_OPTIONS.map((t) => {
@@ -497,6 +553,36 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
 /* ── overlay ───────────────────────────────────────────────────────── */
 
 /** Curves as a shared grid: rows = curves (one line each), columns = tenors by maturity. */
+/** Caption for the overlay: what is drawn, how each curve is dated, and what was not drawn. */
+function overlayNote(
+  curves: CRVFCurve[],
+  sourceMode: string,
+  failures: CRVFCompareStatus[],
+): string {
+  const official = sourceMode === "sovereign_official";
+  const parts: string[] = [];
+  if (curves.length > 1) {
+    parts.push(`Overlay: ${curves.map((c) => c.label).join(", ")}.`);
+  } else {
+    parts.push(
+      official
+        ? "Single curve: pick Compare to overlay another official curve."
+        : "Single curve: the overlay needs FRED history to draw earlier curves.",
+    );
+  }
+  parts.push(
+    official
+      ? "Each curve is the latest published yield per tenor from its official publisher; a gap means the publisher has no such tenor."
+      : "FRED snapshots use the observation on or before each date (7-day tolerance); official overlays use their latest published yield per tenor. A gap means no observation.",
+  );
+  if (failures.length) {
+    parts.push(
+      `Not drawn: ${failures.map((s) => `${s.id} (${s.reason ?? s.status})`).join("; ")}.`,
+    );
+  }
+  return parts.join(" ");
+}
+
 function overlayGrid(curves: CRVFCurve[]): SurfaceData | null {
   const years = new Map<string, number>();
   for (const curve of curves) {
@@ -523,7 +609,8 @@ function overlayGrid(curves: CRVFCurve[]): SurfaceData | null {
 function changeTrack(
   curves: CRVFCurve[],
 ): { categories: string[]; series: BarSeries[] } | null {
-  const reference = curves.find((c) => c.id === "today") ?? curves[0];
+  // Only the real today curve is a reference: without it the track has no "vs today" meaning.
+  const reference = curves.find((c) => c.id === "today");
   if (!reference || curves.length < 2) return null;
   const tenors = overlayGrid(curves)?.xTickLabels ?? [];
   if (!tenors.length) return null;
@@ -545,7 +632,7 @@ function changeTrack(
 
 /** Each non-reference curve minus the reference (today) per tenor, in bp; a missing leg is a gap. */
 export function spreadTrack(curves: CRVFCurve[]): SurfaceData | null {
-  const reference = curves.find((c) => c.id === "today") ?? curves[0];
+  const reference = curves.find((c) => c.id === "today");
   const grid = overlayGrid(curves);
   if (!reference || curves.length < 2 || !grid?.xTickLabels) return null;
   const others = curves.filter((c) => c !== reference);

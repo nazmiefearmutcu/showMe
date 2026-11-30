@@ -38,7 +38,11 @@ import { defaultSymbolForFunction } from "@/lib/symbols";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption, usePersistentString } from "./function-control-state";
 import { PersistentSurfaceView } from "./surface/PersistentSurfaceView";
-import { surfaceCapabilities, unsupportedViewsNote } from "./surface/surface-capabilities";
+import {
+  ALL_SURFACE_VIEWS,
+  surfaceCapabilities,
+  unsupportedViewsNote,
+} from "./surface/surface-capabilities";
 import { SurfaceInspectorToggle } from "./surface/SurfaceInspectorToggle";
 import { inspectorGridFromSurfaceData } from "./surface/SurfaceInspector";
 import type { FunctionPaneProps } from "./registry-types";
@@ -340,7 +344,8 @@ export function GC3DPane({ code, symbol }: FunctionPaneProps) {
               storageKey="showme.gc3d.surface-view"
               initialView="3d"
               data={grid}
-              views={surfaceCap.views}
+              views={[...ALL_SURFACE_VIEWS]}
+              unsupported={surfaceCap.unsupportedReason}
               height={320}
               source={sourceLine || "FRED"}
               asOf={asOf}

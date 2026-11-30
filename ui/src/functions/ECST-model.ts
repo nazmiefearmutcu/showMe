@@ -214,6 +214,7 @@ export function buildChartSeries(input: ChartInput): TsSeries[] {
       points: toPoints(input.main.rows),
       kind: "line",
       axis: "left",
+      unit: input.main.unit || undefined,
     },
   ];
   if (input.compareWith) {
@@ -226,6 +227,7 @@ export function buildChartSeries(input: ChartInput): TsSeries[] {
       kind: "line",
       axis: axisFor(input.compareWith.unit),
       dashed: true,
+      unit: input.compareWith.unit || undefined,
     });
   }
   for (const o of input.overlays) {
@@ -235,6 +237,7 @@ export function buildChartSeries(input: ChartInput): TsSeries[] {
       points: toPoints(o.rows),
       kind: "line",
       axis: axisFor(o.unit),
+      unit: o.unit || undefined,
     });
   }
   return out;

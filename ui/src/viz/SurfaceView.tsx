@@ -16,15 +16,19 @@ import {
 } from "react";
 import { drawBandAxis, drawValueAxis, plotRect, setFont, type Rect } from "./axes";
 import { downloadCanvasPng, downloadCsv, fileSlug } from "./export";
+import { isFiniteNumber } from "./format";
 /* Explicit extension: on case-insensitive file systems "./Surface3D" would resolve to surface3d.ts. */
 import { ColorBar, Surface3D } from "./Surface3D.tsx";
 import {
+  LINES_GUTTERS,
   axisTicks,
   colorBarLabels,
+  crosshairRows,
   formatAxisValue,
   formatSurfaceValue,
   lineSeries,
   nearestPoint,
+  nearestXIndex,
   prepareSurface,
   rampCss,
   surfaceCsv,
@@ -44,11 +48,22 @@ import "./Surface3D.css";
 
 export type SurfaceViewId = "3d" | "heat" | "lines" | "table";
 
+/** A grid cell picked in any view; it stays selected when the view changes. */
+export interface SurfaceSelection {
+  iy: number;
+  ix: number;
+}
+
 export interface SurfaceViewProps {
   data: SurfaceData;
   /** Views offered in the switch, in order (default: all four). */
   views?: SurfaceViewId[];
   defaultView?: SurfaceViewId;
+  /**
+   * Views the data cannot carry, each with the reason a reader sees. They stay in
+   * the switch, disabled and titled with the reason, instead of disappearing.
+   */
+  unsupported?: Partial<Record<SurfaceViewId, string>>;
   title?: ReactNode;
   subtitle?: ReactNode;
   height?: number;
@@ -83,6 +98,10 @@ interface ViewProps {
   emptyText?: string;
   testId?: string;
   controls: ReactNode;
+  /** The cell picked in any view (kept across view switches). */
+  selected: SurfaceSelection | null;
+  /** Picks a cell; picking the selected cell again clears it. */
+  onSelect: (cell: SurfaceSelection) => void;
 }
 
 function csvExporter(p: ViewProps): (() => void) | undefined {
@@ -135,6 +154,7 @@ function drawHeat(
   model: SurfaceModel,
   theme: VizTheme,
   hover: HeatHover | null,
+  selected: SurfaceSelection | null,
 ): void {
   const rect = heatRect(size);
   const { rows, cols } = model;
@@ -148,6 +168,16 @@ function drawHeat(
         model.valid[v] === 1 ? rampCss(zRampIndex(model.zv[v], model.colorZ)) : withAlpha(theme.text, 0.05);
       ctx.fillRect(xb.x(ix), top, xb.step + 0.5, yb.step + 0.5);
     }
+  }
+  if (selected && selected.iy < rows && selected.ix < cols) {
+    ctx.strokeStyle = theme.accent;
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(
+      xb.x(selected.ix) + 1.25,
+      yb.x(rows - 1 - selected.iy) + 1.25,
+      xb.step - 2.5,
+      yb.step - 2.5,
+    );
   }
   if (hover) {
     ctx.strokeStyle = theme.text;
@@ -176,13 +206,16 @@ function HeatView(props: ViewProps) {
   }, [props.data]);
   const hoverIy = hover?.iy ?? -1;
   const hoverIx = hover?.ix ?? -1;
+  const selIy = props.selected?.iy ?? -1;
+  const selIx = props.selected?.ix ?? -1;
   const { hostRef, canvasRef, size } = useCanvas(
     (ctx: CanvasRenderingContext2D, s: CanvasSize) => {
       if (!model) return;
       const current = hoverIy >= 0 && hoverIx >= 0 ? { iy: hoverIy, ix: hoverIx, px: 0, py: 0 } : null;
-      drawHeat(ctx, s, props.data, model, theme, current);
+      const sel = selIy >= 0 && selIx >= 0 ? { iy: selIy, ix: selIx } : null;
+      drawHeat(ctx, s, props.data, model, theme, current, sel);
     },
-    [model, props.data, theme, hoverIy, hoverIx],
+    [model, props.data, theme, hoverIy, hoverIx, selIy, selIx],
   );
   const showEmpty = problem != null || model == null;
   const message = props.emptyText ?? problem ?? "No finite values to draw.";
@@ -244,6 +277,9 @@ function HeatView(props: ViewProps) {
         tabIndex={showEmpty ? -1 : 0}
         onPointerMove={onMove}
         onPointerLeave={() => setHover(null)}
+        onClick={() => {
+          if (hover && model) props.onSelect({ iy: hover.iy, ix: hover.ix });
+        }}
       >
         <canvas ref={canvasRef} className="viz-canvas" style={showEmpty ? { display: "none" } : undefined} />
         {showEmpty && <VizEmpty>{message}</VizEmpty>}
@@ -270,10 +306,24 @@ function pointText(data: SurfaceData, mode: LineMode, index: number): string {
   return data.yTickLabels?.[index] ?? formatAxisValue(data.y[index]);
 }
 
+/**
+ * The line view's crosshair: the nearest shared x index, plus the nearest plotted
+ * point (for the ring and for a click). The crosshair lists every visible series.
+ */
 interface LinesHover {
-  hit: PointHit;
+  xIndex: number;
   px: number;
   py: number;
+  nearest: PointHit | null;
+}
+
+/** Rows listed in the crosshair tooltip before the rest are summarised. */
+const CROSSHAIR_ROWS = 14;
+
+/** Rotated title for the line view's value axis: the z label with its unit suffix. */
+function valueTitle(data: SurfaceData): string {
+  const suffix = data.zFormat?.suffix?.trim();
+  return suffix ? `${data.zLabel} (${suffix})` : data.zLabel;
 }
 
 function drawLines(
@@ -286,8 +336,9 @@ function drawLines(
   mode: LineMode,
   theme: VizTheme,
   hover: LinesHover | null,
+  selected: SurfaceSelection | null,
 ): void {
-  const rect = plotRect(size, { left: 8, right: 64, top: 8, bottom: 40 });
+  const rect = plotRect(size, LINES_GUTTERS);
   const doms = lineDomains(model, mode);
   const xScale = valueScale(doms.x, [rect.x, rect.x + rect.w]);
   const yScale = valueScale(doms.y, [rect.y + rect.h, rect.y]);
@@ -297,6 +348,17 @@ function drawLines(
     multiplier: fmt?.multiplier,
     suffix: fmt?.suffix,
   });
+
+  /* Rotated value title down the left gutter, read bottom to top. */
+  setFont(ctx, theme, 10);
+  ctx.save();
+  ctx.fillStyle = theme.textMute;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.translate(10, rect.y + rect.h / 2);
+  ctx.rotate(-Math.PI / 2);
+  ctx.fillText(valueTitle(data), 0, 0);
+  ctx.restore();
 
   setFont(ctx, theme, 10);
   ctx.fillStyle = theme.textMute;
@@ -352,19 +414,55 @@ function drawLines(
     ctx.restore();
   });
 
-  if (hover) {
-    /* The hit can outlive the series it named (data or mode changed): skip, never throw. */
-    const s: LineSeries | undefined = series[hover.hit.series];
-    const xv = s?.xs[hover.hit.index];
-    const yv = s?.ys[hover.hit.index];
-    if (xv != null && yv != null && Number.isFinite(xv) && Number.isFinite(yv)) {
-      ctx.strokeStyle = theme.text;
-      ctx.lineWidth = 1.5;
+  /* Selected cell: a ring on its point, so the pick survives the switch to this view. */
+  if (selected) {
+    const { s: si, i: pi } = selectedPoint(selected, mode);
+    const s: LineSeries | undefined = series[si];
+    const xv = s?.xs[pi];
+    const yv = s?.ys[pi];
+    if (s && !hidden.has(s.id) && isFiniteNumber(xv) && isFiniteNumber(yv)) {
+      ctx.strokeStyle = theme.accent;
+      ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(xScale.toPx(xv), yScale.toPx(yv), 4.5, 0, Math.PI * 2);
+      ctx.arc(xScale.toPx(xv), yScale.toPx(yv), 6, 0, Math.PI * 2);
       ctx.stroke();
     }
   }
+
+  /* Crosshair: one vertical rule at the hovered x, a dot on every visible series there. */
+  if (hover) {
+    const xs = series[0]?.xs ?? [];
+    const xv = xs[hover.xIndex];
+    if (isFiniteNumber(xv)) {
+      const cx = xScale.toPx(xv);
+      ctx.save();
+      ctx.strokeStyle = theme.textMute;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(cx + 0.5, rect.y);
+      ctx.lineTo(cx + 0.5, rect.y + rect.h);
+      ctx.stroke();
+      ctx.restore();
+      series.forEach((s, si) => {
+        if (hidden.has(s.id)) return;
+        const yv = s.ys[hover.xIndex];
+        if (!isFiniteNumber(yv)) return;
+        ctx.beginPath();
+        ctx.fillStyle = theme.bg;
+        ctx.arc(cx, yScale.toPx(yv), 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = seriesColor(theme, si);
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      });
+    }
+  }
+}
+
+/** Series index and point index of a grid cell in the line view (rows are series in row mode). */
+function selectedPoint(sel: SurfaceSelection, mode: LineMode): { s: number; i: number } {
+  return mode === "row" ? { s: sel.iy, i: sel.ix } : { s: sel.ix, i: sel.iy };
 }
 
 function LinesView(props: ViewProps) {
@@ -380,16 +478,19 @@ function LinesView(props: ViewProps) {
   useEffect(() => {
     setHover(null);
   }, [props.data]);
-  const hoverKey = hover ? `${hover.hit.series}:${hover.hit.index}` : "";
+  const hoverKey = hover ? `${hover.xIndex}:${hover.nearest?.series ?? -1}:${hover.nearest?.index ?? -1}` : "";
+  const selIy = props.selected?.iy ?? -1;
+  const selIx = props.selected?.ix ?? -1;
   const axisName = mode === "row" ? props.data.xLabel : props.data.yLabel;
   const unitName = mode === "row" ? "rows" : "columns";
 
   const { hostRef, canvasRef, size } = useCanvas(
     (ctx: CanvasRenderingContext2D, s: CanvasSize) => {
       if (!model) return;
-      drawLines(ctx, s, props.data, model, series, hidden, mode, theme, hover);
+      const sel = selIy >= 0 && selIx >= 0 ? { iy: selIy, ix: selIx } : null;
+      drawLines(ctx, s, props.data, model, series, hidden, mode, theme, hover, sel);
     },
-    [model, series, hidden, mode, theme, hoverKey],
+    [model, series, hidden, mode, theme, hoverKey, selIy, selIx],
   );
 
   const showEmpty = problem != null || model == null;
@@ -418,30 +519,40 @@ function LinesView(props: ViewProps) {
   const onMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!model) return;
     const p = localPoint(e, e.currentTarget);
-    const rect = plotRect(size, { left: 8, right: 64, top: 8, bottom: 40 });
+    const rect = plotRect(size, LINES_GUTTERS);
     const doms = lineDomains(model, mode);
     const xScale = valueScale(doms.x, [rect.x, rect.x + rect.w]);
     const yScale = valueScale(doms.y, [rect.y + rect.h, rect.y]);
-    const hit = nearestPoint(series, hidden, xScale, yScale, p.x, p.y, LINE_HIT_RADIUS);
-    setHover(hit ? { hit, px: p.x, py: p.y } : null);
+    if (p.x < rect.x - LINE_HIT_RADIUS || p.x > rect.x + rect.w + LINE_HIT_RADIUS) {
+      setHover(null);
+      return;
+    }
+    const xIndex = nearestXIndex(series[0]?.xs ?? [], xScale, p.x);
+    if (xIndex < 0) {
+      setHover(null);
+      return;
+    }
+    const nearest = nearestPoint(series, hidden, xScale, yScale, p.x, p.y, LINE_HIT_RADIUS);
+    setHover({ xIndex, px: p.x, py: p.y, nearest });
   };
 
-  /* A hover can name a series that a data or mode change has removed: show nothing then. */
-  const hovered: LineSeries | undefined = hover && model ? series[hover.hit.series] : undefined;
+  /* One row per visible series at the hovered x; a hover can outlive the data it read, so bounds are checked. */
+  const crossRows = hover && model ? crosshairRows(series, hidden, hover.xIndex) : [];
+  const crossTitle =
+    hover && series[0] && hover.xIndex < series[0].xs.length
+      ? `${mode === "row" ? props.data.xLabel : props.data.yLabel}: ${pointText(props.data, mode, hover.xIndex)}`
+      : undefined;
   const hoverRows: TooltipRow[] | null =
-    hover && hovered
-      ? [
-          {
-            label: mode === "row" ? props.data.xLabel : props.data.yLabel,
-            value: pointText(props.data, mode, hover.hit.index),
-          },
-          {
-            label: props.data.zLabel,
-            value: formatSurfaceValue(hovered.ys[hover.hit.index] ?? null, props.data.zFormat),
-            color: seriesColor(theme, hover.hit.series),
-          },
-        ]
+    hover && crossRows.length > 0
+      ? crossRows.slice(0, CROSSHAIR_ROWS).map((r) => ({
+          label: r.label,
+          value: formatSurfaceValue(r.value, props.data.zFormat),
+          color: seriesColor(theme, r.series),
+        }))
       : null;
+  if (hoverRows && crossRows.length > CROSSHAIR_ROWS) {
+    hoverRows.push({ label: "More", value: `${crossRows.length - CROSSHAIR_ROWS} more series` });
+  }
 
   const modeControl = (
     <Segmented<LineMode>
@@ -491,6 +602,13 @@ function LinesView(props: ViewProps) {
         tabIndex={showEmpty ? -1 : 0}
         onPointerMove={onMove}
         onPointerLeave={() => setHover(null)}
+        onClick={() => {
+          const hit = hover?.nearest;
+          if (!hit) return;
+          props.onSelect(
+            mode === "row" ? { iy: hit.series, ix: hit.index } : { iy: hit.index, ix: hit.series },
+          );
+        }}
       >
         <canvas ref={canvasRef} className="viz-canvas" style={showEmpty ? { display: "none" } : undefined} />
         {showEmpty && <VizEmpty>{message}</VizEmpty>}
@@ -500,7 +618,7 @@ function LinesView(props: ViewProps) {
             y={hover.py}
             hostWidth={size.width}
             hostHeight={size.height}
-            title={hovered?.label}
+            title={crossTitle}
             rows={hoverRows}
           />
         )}
@@ -573,16 +691,30 @@ function TableView(props: ViewProps) {
                     {data.x.map((_, ix) => {
                       const v =
                         model.valid[iy * model.cols + ix] === 1 ? model.zv[iy * model.cols + ix] : null;
+                      const picked = props.selected?.iy === iy && props.selected?.ix === ix;
+                      const onPick = () => props.onSelect({ iy, ix });
                       if (v == null) {
                         return (
-                          <td key={`c-${ix}`} className="is-gap" aria-label="no value">
+                          <td
+                            key={`c-${ix}`}
+                            className={`is-gap${picked ? " is-selected" : ""}`}
+                            aria-label="no value"
+                            aria-current={picked ? "true" : undefined}
+                            onClick={onPick}
+                          >
                             —
                           </td>
                         );
                       }
                       const fill = rampCss(zRampIndex(v, model.colorZ));
                       return (
-                        <td key={`c-${ix}`} style={{ background: fill, color: inkOn(fill, theme) }}>
+                        <td
+                          key={`c-${ix}`}
+                          className={picked ? "is-selected" : undefined}
+                          style={{ background: fill, color: inkOn(fill, theme) }}
+                          aria-current={picked ? "true" : undefined}
+                          onClick={onPick}
+                        >
                           {cellText(v, data)}
                         </td>
                       );
@@ -600,10 +732,41 @@ function TableView(props: ViewProps) {
 
 /* ------------------------------------------------------------- switch */
 
+/** Why a view cannot be drawn for this grid: the caller's reason first, then the grid's own shape. */
+function reasonsFor(
+  data: SurfaceData,
+  views: readonly SurfaceViewId[],
+  unsupported: Partial<Record<SurfaceViewId, string>> | undefined,
+): Partial<Record<SurfaceViewId, string>> {
+  const out: Partial<Record<SurfaceViewId, string>> = {};
+  /* A grid with a single row or column is a curve, not a surface: 3D and heat would only paint stripes. */
+  const degenerate = data.x.length < 2 || data.y.length < 2;
+  for (const v of views) {
+    const given = unsupported?.[v];
+    if (given) out[v] = given;
+    else if (degenerate && (v === "3d" || v === "heat")) {
+      out[v] = "Needs at least 2 rows and 2 columns; this grid is a single curve.";
+    }
+  }
+  return out;
+}
+
+/** Selection readout for the note: which cell is picked and what it reads. */
+function selectionText(data: SurfaceData, sel: SurfaceSelection): string | null {
+  const row = data.y[sel.iy];
+  const col = data.x[sel.ix];
+  if (row === undefined || col === undefined) return null;
+  const value = formatSurfaceValue(data.z[sel.iy]?.[sel.ix] ?? null, data.zFormat);
+  const rowText = data.yTickLabels?.[sel.iy] ?? formatAxisValue(row);
+  const colText = data.xTickLabels?.[sel.ix] ?? formatAxisValue(col);
+  return `Selected: ${data.yLabel} ${rowText}, ${data.xLabel} ${colText} = ${value}. Select the cell again to clear.`;
+}
+
 export function SurfaceView({
   data,
   views = ALL_VIEWS,
   defaultView,
+  unsupported,
   title,
   subtitle,
   height = 320,
@@ -614,27 +777,67 @@ export function SurfaceView({
   emptyText,
   testId,
 }: SurfaceViewProps) {
-  /* A grid with a single row or column is a curve, not a surface: 3D and
-     heat would only paint stripes, so they are not offered. */
-  const degenerate = data.x.length < 2 || data.y.length < 2;
-  const available = useMemo<SurfaceViewId[]>(() => {
+  const offered = useMemo<SurfaceViewId[]>(() => {
     const unique = views.filter((v, i) => ALL_VIEWS.includes(v) && views.indexOf(v) === i);
-    const base = unique.length > 0 ? unique : ALL_VIEWS;
-    const curveViews = base.filter((v) => v === "lines" || v === "table");
-    return degenerate && curveViews.length > 0 ? curveViews : base;
-  }, [views, degenerate]);
+    return unique.length > 0 ? unique : ALL_VIEWS;
+  }, [views]);
+  const reasons = useMemo(() => reasonsFor(data, offered, unsupported), [data, offered, unsupported]);
+  /* Every offered view stays in the switch; the ones the grid cannot carry are disabled and titled with why. */
+  const enabled = offered.filter((v) => !reasons[v]);
   const [picked, setPicked] = useState<SurfaceViewId | null>(null);
-  const fallback = defaultView && available.includes(defaultView) ? defaultView : available[0];
-  const active: SurfaceViewId = picked && available.includes(picked) ? picked : fallback;
+  const [selected, setSelected] = useState<SurfaceSelection | null>(null);
+  useEffect(() => {
+    setSelected(null);
+  }, [data]);
+  const fallback = defaultView && enabled.includes(defaultView) ? defaultView : enabled[0];
+  const active: SurfaceViewId | undefined = picked && enabled.includes(picked) ? picked : fallback;
+
+  const onSelect = (cell: SurfaceSelection) => {
+    setSelected((prev) => (prev && prev.iy === cell.iy && prev.ix === cell.ix ? null : cell));
+  };
+  const selectionNote = selected ? selectionText(data, selected) : null;
+  const shownNote =
+    selectionNote == null ? note : (
+      <>
+        {note}
+        {note != null ? " " : null}
+        <span className="viz-selection">{selectionNote}</span>
+      </>
+    );
 
   const switcher = (
     <Segmented<SurfaceViewId>
-      options={available.map((id) => ({ id, label: VIEW_LABELS[id] }))}
-      value={active}
+      options={offered.map((id) => ({
+        id,
+        label: VIEW_LABELS[id],
+        disabled: reasons[id] != null,
+        title: reasons[id] ?? undefined,
+      }))}
+      value={active ?? offered[0]}
       onChange={setPicked}
       ariaLabel="Surface view"
     />
   );
+
+  if (active === undefined) {
+    const why = offered.map((v) => `${VIEW_LABELS[v]}: ${reasons[v] ?? "unavailable"}`).join(" ");
+    return (
+      <VizFrame
+        title={title}
+        subtitle={subtitle}
+        controls={switcher}
+        source={source}
+        asOf={asOf}
+        note={note}
+        height={height}
+        testId={testId}
+      >
+        <div className="viz-host">
+          <VizEmpty>{emptyText ?? `No view can draw this grid. ${why}`}</VizEmpty>
+        </div>
+      </VizFrame>
+    );
+  }
 
   const shared = {
     data,
@@ -643,11 +846,13 @@ export function SurfaceView({
     height,
     source,
     asOf,
-    note,
+    note: shownNote,
     exportName,
     emptyText,
     testId,
     controls: switcher,
+    selected,
+    onSelect,
   };
   if (active === "3d") {
     return (
@@ -659,10 +864,12 @@ export function SurfaceView({
         height={height}
         source={source}
         asOf={asOf}
-        note={note}
+        note={shownNote}
         exportName={exportName}
         emptyText={emptyText}
         testId={testId}
+        selected={selected}
+        onSelect={onSelect}
       />
     );
   }
