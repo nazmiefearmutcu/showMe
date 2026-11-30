@@ -192,16 +192,21 @@ async def _cached_curve(name: str, load: Any) -> tuple[CurveObs | None, str | No
     return curve, None
 
 
-async def fetch_ecb_aaa_curve() -> tuple[CurveObs | None, str | None]:
+async def fetch_ecb_aaa_curve(start: str | None = None) -> tuple[CurveObs | None, str | None]:
+    """Latest five observations per tenor, or every observation from ``start`` (YYYY-MM-DD) for history."""
+
     async def load() -> tuple[CurveObs | None, str | None]:
-        text, error = await _get_text(
-            ECB_CURVE_BASE + "+".join(_ECB_TENORS), {"format": "csvdata", "lastNObservations": 5}
-        )
+        params: dict[str, Any] = {"format": "csvdata"}
+        if start:
+            params["startPeriod"] = start
+        else:
+            params["lastNObservations"] = 5
+        text, error = await _get_text(ECB_CURVE_BASE + "+".join(_ECB_TENORS), params)
         if text is None:
             return None, f"ECB {error}"
         return parse_ecb_multi(text), None
 
-    return await _cached_curve("ecb_aaa", load)
+    return await _cached_curve(f"ecb_aaa:{start}" if start else "ecb_aaa", load)
 
 
 async def fetch_jgb_curve() -> tuple[CurveObs | None, str | None]:
@@ -214,9 +219,12 @@ async def fetch_jgb_curve() -> tuple[CurveObs | None, str | None]:
     return await _cached_curve("mof_jgb", load)
 
 
-async def fetch_boc_curve() -> tuple[CurveObs | None, str | None]:
+async def fetch_boc_curve(start: str | None = None) -> tuple[CurveObs | None, str | None]:
+    """Latest ten observations, or every observation from ``start`` (YYYY-MM-DD) for history."""
+
     async def load() -> tuple[CurveObs | None, str | None]:
-        text, error = await _get_text(BOC_URL, {"recent": 10})
+        params: dict[str, Any] = {"start_date": start} if start else {"recent": 10}
+        text, error = await _get_text(BOC_URL, params)
         if text is None:
             return None, f"Bank of Canada {error}"
         try:
@@ -225,7 +233,7 @@ async def fetch_boc_curve() -> tuple[CurveObs | None, str | None]:
             return None, "Bank of Canada answer was not JSON"
         return parse_boc_valet(payload), None
 
-    return await _cached_curve("boc_benchmark", load)
+    return await _cached_curve(f"boc_benchmark:{start}" if start else "boc_benchmark", load)
 
 
 async def fetch_us_curve() -> tuple[CurveObs | None, str | None]:
