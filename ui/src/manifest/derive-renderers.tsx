@@ -729,7 +729,7 @@ function resolveRows(payload: ManifestPayload, schema: TableSchema): RowRecord[]
   return [];
 }
 
-function formatCardValue(slot: CardSlot, raw: unknown): ReactNode {
+export function formatCardValue(slot: CardSlot, raw: unknown): ReactNode {
   if (raw == null || raw === "") return formatMissing;
   if (slot.kind === "trend_pill") {
     const n = toFiniteNumber(raw);
@@ -752,10 +752,10 @@ function formatCardValue(slot: CardSlot, raw: unknown): ReactNode {
   const n = toFiniteNumber(raw);
   if (typeof raw === "number" || n != null) {
     if (slot.unit === "%" && n != null) return formatPercent(n);
-    if (slot.unit === "quote_ccy" && n != null) {
-      return formatCurrency(n, { compact: true, fractionDigits: 2, currency: "USD" });
-    }
-    if (slot.unit === "USD" && n != null) return formatCurrency(n, { compact: true, fractionDigits: 2, currency: "USD" });
+    // quote_ccy: the slot does not name the quote currency, so no symbol is drawn and
+    // the amount is never converted. USD is a declared USD amount and follows the display currency.
+    if (slot.unit === "quote_ccy" && n != null) return formatNumber(n, 2);
+    if (slot.unit === "USD" && n != null) return formatCurrency(n, { compact: true, fractionDigits: 2 });
     if (n != null) return formatCompactNumber(n);
   }
   const text = typeof raw === "string" ? raw : String(raw);

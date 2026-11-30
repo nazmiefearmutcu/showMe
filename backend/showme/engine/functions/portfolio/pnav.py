@@ -27,6 +27,7 @@ from showme.engine.functions.portfolio import pnav_math as m
 
 DEFAULT_BENCHMARK = "SPY"
 _SYMBOL_RE = re.compile(r"^[A-Z0-9.^=\-]{1,16}$")
+_ISO_CODE = re.compile(r"^[A-Z]{3}$")
 LEDGER_SOURCE = "local_tax_lot_ledger"
 PRICE_SOURCE = "yfinance"
 
@@ -178,6 +179,24 @@ class PNAVFunction(BaseFunction):
         report["providers"] = {
             "yfinance": {"requested": wanted, "errors": errors},
         }
+        # The ledger records no currency, so NAV is only in one currency when every priced
+        # holding trades in the same ISO code (yfinance reference data). Otherwise NAV has no
+        # single currency and the UI must not convert or label it as one.
+        by_symbol = dict(zip(priced, await asyncio.gather(*(self._symbol_currency(s, timeout) for s in priced))))
+        known = set(by_symbol.values())
+        base = next(iter(known)) if len(known) == 1 and None not in known else None
+        report["currency"] = {
+            "base": base,
+            "by_symbol": by_symbol,
+            "note": (
+                f"NAV and cost are in {base}, the listing currency of every priced holding. Prices are not converted."
+                if base
+                else "Priced holdings are in more than one currency, or a currency is unknown, so NAV and cost "
+                "have no single currency and are not converted."
+            ),
+        }
+        if "kpis" in report:
+            report["kpis"]["nav_currency"] = base
         warnings = list(report.get("warnings", []))
         if benchmark in errors:
             warnings.append(f"Benchmark {benchmark} has no price history; benchmark columns are null.")
@@ -197,6 +216,22 @@ class PNAVFunction(BaseFunction):
             sources=sources,
             warnings=warnings,
         )
+
+    async def _symbol_currency(self, symbol: str, timeout: float) -> str | None:
+        """ISO 4217 listing currency from yfinance reference data, or None when unknown.
+
+        Pence quotes (yfinance "GBp") are not ISO codes and count as unknown, never as GBP.
+        """
+        inst = Instrument(symbol=symbol, asset_class=AssetClass.EQUITY)
+        try:
+            ref = await asyncio.wait_for(
+                self.deps.yfinance.fetch(DataRequest(kind=DataKind.REFDATA, instrument=inst, extra={"timeout": timeout})),
+                timeout=timeout + 1,
+            )
+        except Exception:  # noqa: BLE001 - an unknown currency is a status, not a failure
+            return None
+        code = getattr(ref, "currency", None)
+        return code if isinstance(code, str) and _ISO_CODE.match(code) else None
 
     async def _fetch_close(self, symbol: str, start: datetime, timeout: float) -> pd.Series:
         inst = Instrument(symbol=symbol, asset_class=AssetClass.EQUITY)

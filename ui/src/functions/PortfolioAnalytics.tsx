@@ -44,6 +44,7 @@ import {
   type PnavDrawdown,
   type PnavPeriod,
   type PnavPoint,
+  formatPnavAmount,
   type PnavReport,
 } from "./pnav-model";
 import type { FunctionPaneProps } from "./registry-types";
@@ -2426,8 +2427,8 @@ function HubTabBody({ tab, report, points, asOf, benchmark, opt, universe }: Hub
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 8 }}>
           <StatCard
             label="NAV"
-            value={kpis?.nav_last == null ? formatMissing : formatCurrency(kpis.nav_last)}
-            caption={`Cost ${kpis?.cost_basis_last == null ? formatMissing : formatCurrency(kpis.cost_basis_last)}`}
+            value={formatPnavAmount(kpis?.nav_last, kpis?.nav_currency)}
+            caption={`Cost ${formatPnavAmount(kpis?.cost_basis_last, kpis?.nav_currency)}${kpis?.nav_currency === null ? " · no single currency" : ""}`}
           />
           <StatCard
             label="TWR since first trade"

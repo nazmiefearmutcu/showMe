@@ -310,3 +310,71 @@ def test_handler_names_the_ledger_symbols_when_none_could_be_priced(
     res = _run_handler(ledger, yf, monkeypatch)
     assert res.data["status"] == "provider_unavailable"
     assert "AAA" in res.data["reason"]
+
+
+class _FakeYFCurrency(_FakeYF):
+    """Prices as in _FakeYF; REFDATA answers with a listing currency (or fails) per symbol."""
+
+    def __init__(self, closes: dict[str, pd.Series], currencies: dict[str, Any]) -> None:
+        super().__init__(closes)
+        self.currencies = currencies
+
+    async def fetch(self, request: Any) -> Any:
+        from showme.engine.core.base_data_source import DataKind
+
+        if request.kind == DataKind.REFDATA:
+            sym = request.instrument.symbol
+            value = self.currencies.get(sym)
+            if isinstance(value, BaseException):
+                raise value
+            return type("Ref", (), {"currency": value})()
+        return await super().fetch(request)
+
+
+def test_nav_currency_is_the_single_listing_currency_of_every_priced_holding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    days = _bdays("2024-01-02", 120)
+    ledger = _make_ledger(
+        tmp_path / "t.sqlite",
+        lots=[("a", "AAA", 10, 100.0, "2024-01-02", "main"), ("b", "BBB", 5, 50.0, "2024-01-02", "main")],
+    )
+    closes = {"AAA": pd.Series(np.linspace(100, 120, len(days)), index=days),
+              "BBB": pd.Series(np.linspace(50, 60, len(days)), index=days),
+              "SPY": pd.Series(np.linspace(300, 330, len(days)), index=days)}
+    yf = _FakeYFCurrency(closes, {"AAA": "USD", "BBB": "USD"})
+    res = _run_handler(ledger, yf, monkeypatch)
+    assert res.data["status"] == "ok"
+    assert res.data["currency"]["base"] == "USD"
+    assert res.data["currency"]["by_symbol"] == {"AAA": "USD", "BBB": "USD"}
+    assert res.data["kpis"]["nav_currency"] == "USD"
+
+
+def test_mixed_or_unknown_listing_currency_leaves_nav_without_a_currency(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    days = _bdays("2024-01-02", 120)
+    ledger = _make_ledger(
+        tmp_path / "t.sqlite",
+        lots=[("a", "AAA", 10, 100.0, "2024-01-02", "main"), ("b", "BBB", 5, 50.0, "2024-01-02", "main"),
+              ("c", "CCC", 5, 50.0, "2024-01-02", "main")],
+    )
+    closes = {s: pd.Series(np.linspace(100, 110, len(days)), index=days) for s in ("AAA", "BBB", "CCC", "SPY")}
+    # AAA trades in EUR, BBB in GBp (pence, not an ISO code), CCC has no reference data at all.
+    yf = _FakeYFCurrency(closes, {"AAA": "EUR", "BBB": "GBp", "CCC": RuntimeError("no refdata")})
+    res = _run_handler(ledger, yf, monkeypatch)
+    assert res.data["status"] == "ok"
+    assert res.data["currency"]["base"] is None
+    assert res.data["currency"]["by_symbol"] == {"AAA": "EUR", "BBB": None, "CCC": None}
+    assert res.data["kpis"]["nav_currency"] is None
+    assert "not converted" in res.data["currency"]["note"]
+
+
+def test_single_non_usd_listing_currency_is_the_nav_currency(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    days = _bdays("2024-01-02", 120)
+    ledger = _make_ledger(tmp_path / "t.sqlite", lots=[("a", "AAA", 10, 100.0, "2024-01-02", "main")])
+    closes = {"AAA": pd.Series(np.linspace(100, 120, len(days)), index=days),
+              "SPY": pd.Series(np.linspace(300, 330, len(days)), index=days)}
+    res = _run_handler(ledger, _FakeYFCurrency(closes, {"AAA": "EUR"}), monkeypatch)
+    assert res.data["kpis"]["nav_currency"] == "EUR"
+    assert res.data["currency"]["base"] == "EUR"
