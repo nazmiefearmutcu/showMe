@@ -756,8 +756,15 @@ class StudioStore:
         return self._ranked_memory(query, enabled_only=False)
 
     def injected_memory(self, query: str | None, limit: int = MAX_MEMORY_INJECTED) -> list[dict[str, Any]]:
-        """Enabled entries a run may use: the ``limit`` most relevant to ``query``."""
-        return self._ranked_memory(query, enabled_only=True)[:limit]
+        """Enabled entries a run may use: the ``limit`` most relevant to ``query``.
+
+        When the query has words, only entries sharing a word with it are injected, so an
+        unrelated private note never reaches a prompt just because a slot is free.
+        """
+        ranked = self._ranked_memory(query, enabled_only=True)
+        if _tokens(query or ""):
+            ranked = [row for row in ranked if row.get("score", 0) > 0]
+        return ranked[:limit]
 
     def set_schedule_conversation(self, schedule_id: str, conversation_id: str | None) -> None:
         """Remember the saved conversation that holds this schedule's run history."""

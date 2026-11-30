@@ -74,6 +74,7 @@ import {
   runPlanSteps,
   storedTurnNumber,
   sidecarPlanRunner,
+  unsavedPlanNotice,
   stepsFromCalls,
   type PlanRun,
   type PlanStep,
@@ -919,7 +920,12 @@ export function ASKPane({ code }: FunctionPaneProps) {
     const nextRuns = appendPlanRun(planRunsRef.current[turnId] ?? [], run);
     planRunsRef.current = { ...planRunsRef.current, [turnId]: nextRuns };
     if (mountedRef.current) setPlanRunsByTurn((prev) => ({ ...prev, [turnId]: nextRuns }));
-    if (sessionId) savePlanNow(sessionId, turnId, finalSteps, nextRuns);
+    const unsaved = unsavedPlanNotice(sessionId, turnId);
+    if (unsaved) {
+      if (mountedRef.current) setNotice(unsaved);
+    } else if (sessionId) {
+      savePlanNow(sessionId, turnId, finalSteps, nextRuns);
+    }
   };
 
   // U2 — cancel the in-flight ask (Esc or the Stop button). The abortable
@@ -1223,12 +1229,10 @@ export function ASKPane({ code }: FunctionPaneProps) {
                       running: planRunningTurn === turn.id,
                       onChange: (next) => {
                         setPlanByTurn((prev) => ({ ...prev, [turn.id]: next }));
-                        if (activeSessionId) {
-                          schedulePlanSave(activeSessionId, turn.id);
-                        } else {
-                          // No conversation holds this answer, so the edit lives only in this pane.
-                          setNotice("Plan changes are not saved: this answer is not in a conversation. Ask again to keep them.");
-                        }
+                        // An edit that cannot reach the store says so; it is never dropped silently.
+                        const unsaved = unsavedPlanNotice(activeSessionId, turn.id);
+                        if (unsaved) setNotice(unsaved);
+                        else if (activeSessionId) schedulePlanSave(activeSessionId, turn.id);
                       },
                       onRun: () => void runPlan(turn.id, steps),
                     }}

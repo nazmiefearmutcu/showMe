@@ -88,3 +88,16 @@ def test_clear_empties_table_and_index(store, conv):
     assert store.clear_memory() == 2
     assert conv.memory_rows() == []
     assert store.search_memory("one") == []
+
+
+def test_unrelated_entries_are_not_injected_when_the_query_has_words(store):
+    store.add_memory({"type": "fact", "text": "private note about a divorce"})
+    store.add_memory({"type": "preference", "text": "prefers EU banks"})
+    assert [m["text"] for m in store.injected_memory("bank rates")] == ["prefers EU banks"]
+    assert store.injected_memory("tokyo weather") == []
+
+
+def test_empty_query_still_injects_enabled_entries_in_stored_order(store):
+    store.add_memory({"type": "note", "text": "first note"})
+    store.add_memory({"type": "note", "text": "second note"})
+    assert [m["text"] for m in store.injected_memory("")] == ["first note", "second note"]

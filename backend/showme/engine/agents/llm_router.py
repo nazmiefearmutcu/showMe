@@ -26,6 +26,7 @@ import asyncio
 import json
 import logging
 import time
+from urllib.parse import urlparse
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -43,6 +44,21 @@ ANTHROPIC_MODEL_IDS: dict[str, str] = {
 }
 # Routing token for the OpenAI-compatible endpoint (its model comes from Preferences).
 COMPATIBLE_TOKEN = "openai_compatible"
+
+
+def _is_local_endpoint(base_url: str) -> bool:
+    host = (urlparse(base_url or "").hostname or "").lower()
+    return host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".localhost")
+
+
+def _call_cost(provider: str, wire: str, base_url: str, in_tokens: int, out_tokens: int) -> float:
+    """USD for one call. A compatible endpoint on this machine (Ollama, LM Studio) has no per-token
+    price, so it is not charged against the daily cap; a remote one keeps the conservative estimate."""
+    from showme.llm import cost_for
+
+    if provider == "openai_compatible" and _is_local_endpoint(base_url):
+        return 0.0
+    return cost_for(provider, wire, in_tokens, out_tokens)
 
 
 def _router_budget() -> float:
@@ -363,10 +379,9 @@ class LLMRouter:
         except Exception as e:
             return LLMResult(text="", model=model, error=str(e),
                              elapsed_ms=(time.monotonic() - t0) * 1000)
-        from showme.llm import cost_for
 
-        provider, wire, _ = self._wire_model(model)
-        cost = cost_for(provider, wire, in_t, out_t)
+        provider, wire, base_url = self._wire_model(model)
+        cost = _call_cost(provider, wire, base_url, in_t, out_t)
         self.spent_today += cost
         result = LLMResult(text=text, model=model, tokens_in=in_t, tokens_out=out_t,
                             cost_usd=cost, elapsed_ms=(time.monotonic() - t0) * 1000)
@@ -398,10 +413,9 @@ class LLMRouter:
         except Exception as e:
             return LLMToolResult(text="", model=model, tool_calls=[], error=str(e) or type(e).__name__,
                                  elapsed_ms=(time.monotonic() - t0) * 1000)
-        from showme.llm import cost_for
 
-        provider, wire, _ = self._wire_model(model)
-        cost = cost_for(provider, wire, in_t, out_t)
+        provider, wire, base_url = self._wire_model(model)
+        cost = _call_cost(provider, wire, base_url, in_t, out_t)
         self.spent_today += cost
         result = LLMToolResult(text=text, model=model, tool_calls=calls, tokens_in=in_t, tokens_out=out_t,
                                cost_usd=cost, elapsed_ms=(time.monotonic() - t0) * 1000)
