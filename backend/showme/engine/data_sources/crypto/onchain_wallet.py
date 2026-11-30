@@ -23,12 +23,14 @@ EVM_CHAINS: dict[str, dict[str, str]] = {
         "explorer": "https://etherscan.io/tx/",
         "native": "ETH",
         "native_name": "Ether",
+        "coingecko_platform": "ethereum",
     },
     "base": {
         "api": "https://base.blockscout.com/api/v2",
         "explorer": "https://basescan.org/tx/",
         "native": "ETH",
         "native_name": "Ether",
+        "coingecko_platform": "base",
     },
 }
 SOLANA: dict[str, str] = {
@@ -452,8 +454,47 @@ async def solana_prices(client: httpx.AsyncClient, contracts: list[str]) -> tupl
     return prices, sol
 
 
+async def evm_prices_coingecko(client: httpx.AsyncClient, chain: str,
+                               contracts: list[str]) -> tuple[dict[str, float], float | None]:
+    """Keyless CoinGecko fallback for EVM holdings Blockscout left unpriced.
+
+    Returns (contract -> USD, native coin USD). Token keys are the contracts as requested;
+    CoinGecko's lowercase echo is matched back to them. Any failure is a gap, never a failed read.
+    """
+    platform = EVM_CHAINS[chain]["coingecko_platform"]
+    native: float | None = None
+    prices: dict[str, float] = {}
+    try:
+        r = await client.get(f"{COINGECKO}/simple/price", params={"ids": "ethereum", "vs_currencies": "usd"})
+        if r.status_code == 200:
+            body = r.json()
+            eth = body.get("ethereum") if isinstance(body, dict) else None
+            native = _num(eth.get("usd")) if isinstance(eth, dict) else None
+    except Exception:  # noqa: BLE001 - a price feed failure is a gap
+        native = None
+    wanted = [c for c in dict.fromkeys(contracts) if c and c != "native" and _EVM_ADDR.match(c)][:30]
+    if wanted:
+        try:
+            r = await client.get(f"{COINGECKO}/simple/token_price/{platform}",
+                                 params={"contract_addresses": ",".join(wanted), "vs_currencies": "usd"})
+            if r.status_code == 200:
+                body = r.json()
+                if isinstance(body, dict):
+                    for key, entry in body.items():
+                        price = _num(entry.get("usd")) if isinstance(entry, dict) else None
+                        if price is None:
+                            continue
+                        for contract in wanted:
+                            if contract.lower() == str(key).lower():
+                                prices[contract] = price
+        except Exception:  # noqa: BLE001 - token prices are optional; unpriced rows stay gaps
+            pass
+    return prices, native
+
+
 __all__ = [
     "CHAINS", "EVM_CHAINS", "SOLANA", "SOLANA_TX_SAMPLE", "apply_prices", "evm_address",
+    "evm_prices_coingecko",
     "evm_token_balances", "evm_token_transfers", "evm_transactions", "parse_evm_activity",
     "parse_evm_holdings", "parse_sol_activity", "parse_sol_holdings", "share_of_priced",
     "sol_balance", "sol_signatures", "sol_token_accounts", "sol_transaction", "solana_prices",
