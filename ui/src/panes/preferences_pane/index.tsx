@@ -30,6 +30,7 @@ import { KeysSection } from "./keys";
 import { StorageSection } from "./storage";
 import { GeneralSection } from "./general";
 import { VoiceSection } from "./voice";
+import { McpSection } from "./mcp";
 
 export function Preferences({ section }: { section?: string }) {
   const route = useRoute();
@@ -133,6 +134,7 @@ export function Preferences({ section }: { section?: string }) {
         {active === "migration" && <MigrationSection />}
 
         {active === "llm" && <LlmSection />}
+        {active === "mcp" && <McpSection />}
         {active === "keys" && <KeysSection />}
         {active === "logging" && <LoggingSection />}
         {active === "storage" && <StorageSection />}

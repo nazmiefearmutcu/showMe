@@ -11,6 +11,7 @@ export const SECTIONS = [
   "secrets",
   "migration",
   "llm",
+  "mcp",
   "keys",
   "logging",
   "storage",

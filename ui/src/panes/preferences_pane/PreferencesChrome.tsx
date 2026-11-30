@@ -19,6 +19,7 @@ const SECTION_LABELS: Record<SectionId, string> = {
   secrets: "Secrets",
   migration: "Migration",
   llm: "LLM",
+  mcp: "MCP servers",
   keys: "Keys",
   logging: "Logging",
   storage: "Storage",
