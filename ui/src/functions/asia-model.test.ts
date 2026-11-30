@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   asOfLabel,
   basketStats,
+  boardsWithoutCount,
   boardTiles,
   cellText,
   dateCategories,
@@ -151,28 +152,38 @@ describe("dates and series", () => {
 });
 
 describe("boardTiles", () => {
-  it("sizes a board by constituents with a direction and colours by change ratio", () => {
+  it("sizes a board by its member count and colours by change ratio", () => {
     const tiles = boardTiles([
-      { board_code: "BK1326", name: "Semis", up_count: 25, down_count: 5, change_pct: 2.5 },
-      {
-        board_code: "BK0001",
-        name: "Empty",
-        up_count: null,
-        down_count: null,
-        change_pct: 1,
-      },
-      {
-        board_code: "BK0002",
-        name: "Unpriced",
-        up_count: 3,
-        down_count: 1,
-        change_pct: null,
-      },
+      { board_code: "BK1326", name: "Semis", constituents: 80, up_count: 25, down_count: 5, change_pct: 2.5 },
+      { board_code: "BK0002", name: "Unpriced", constituents: 30, up_count: 3, down_count: 1, change_pct: null },
     ]);
     expect(tiles.map((t) => t.id)).toEqual(["BK1326", "BK0002"]);
-    expect(tiles[0].value).toBe(30);
+    expect(tiles[0].value).toBe(80);
     expect(tiles[0].change).toBeCloseTo(0.025);
     expect(tiles[1].change).toBeNull();
+  });
+
+  it("never sizes a tile by moving stocks: a board without a member count is not drawn", () => {
+    const tiles = boardTiles([
+      { board_code: "BK0001", name: "Moving only", constituents: null, up_count: 25, down_count: 5, change_pct: 1 },
+      { board_code: "BK0003", name: "Zero", constituents: 0, up_count: 1, down_count: 1, change_pct: 1 },
+      { board_code: "BK0004", name: "Sized", constituents: 12, up_count: 1, down_count: 0, change_pct: 0.5 },
+    ]);
+    expect(tiles.map((t) => t.id)).toEqual(["BK0004"]);
+    expect(tiles[0].value).toBe(12);
+  });
+});
+
+describe("boardsWithoutCount", () => {
+  it("counts coded boards whose member count is not known, and ignores rows without a code", () => {
+    expect(
+      boardsWithoutCount([
+        { board_code: "BK1", constituents: 4 },
+        { board_code: "BK2", constituents: null },
+        { board_code: "BK3" },
+        { name: "No code" },
+      ]),
+    ).toBe(2);
   });
 });
 

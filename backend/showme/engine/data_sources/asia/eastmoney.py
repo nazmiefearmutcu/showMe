@@ -45,6 +45,9 @@ TTL_FLOW_S = 3600
 TTL_BOARD_S = 300
 TTL_COMPANY_S = 6 * 3600
 TTL_HOT_S = 300
+# A board's member total changes slowly, so it is kept for a day in the local cache: each board is
+# asked once per day, and a sweep of ~100 boards fills in over a few page loads, then stays complete.
+TTL_BOARD_SIZE_S = 24 * 3600
 # Seconds one page load may spend on board member counts (push2 is paced at MIN_GAP_S per call).
 BOARD_SIZE_BUDGET_S = 12.0
 
@@ -564,7 +567,7 @@ class EastmoneyAsiaAdapter:
             return [{"board": code, "count": int(total)}]
 
         try:
-            rows = await self._cached("board-size", key, TTL_BOARD_S, fetch)
+            rows = await self._cached("board-size", key, TTL_BOARD_SIZE_S, fetch)
         except common.ProviderError:
             return None
         return int(rows[0]["count"]) if rows else None

@@ -216,6 +216,17 @@ export function heatStyle(change: number | null, range = 3): { background: strin
   const mix = [0, 12, 21, 30, 39, 47][Math.abs(level)];
   return { background: level === 0 ? "var(--surface-3-hex)" : `color-mix(in srgb, var(--${level > 0 ? "positive" : "negative"}) ${mix}%, var(--surface))`, color: "var(--text-display)" };
 }
+/** Median percentage change of the rows that report one; null when none does (a missing change is never zero). */
+export function medianChange(rows: readonly MarketMapRow[]): number | null {
+  const values = rows
+    .map(r => finite(r.change_pct))
+    .filter((v): v is number => v != null)
+    .sort((a, b) => a - b);
+  if (values.length === 0) return null;
+  const mid = values.length >> 1;
+  return values.length % 2 === 1 ? values[mid] : (values[mid - 1] + values[mid]) / 2;
+}
+
 export function pct(value: number | null, digits = 2): string {
   if (value == null || !Number.isFinite(value)) return "—";
   const factor = 10 ** digits;

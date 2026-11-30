@@ -9,7 +9,7 @@ import type { FunctionPaneProps } from "./registry-types";
 import { MarketMapHistory } from "./MarketMapHistory";
 import { useMarketMapLive } from "./useMarketMapLive";
 import {
-  availableWeights, basketsToMapPayload, boardRowsToMap, compact, groupHeaderHeight, heatStyle, layoutMap, marketName, normalizeMapRows, pct, rowWeight,
+  availableWeights, basketsToMapPayload, boardRowsToMap, compact, groupHeaderHeight, heatStyle, layoutMap, marketName, medianChange, normalizeMapRows, pct, rowWeight,
   type MapGrouping, type MapMarket, type MapPayload, type MapView, type MapWeight, type MarketMapRow, type Positioned,
 } from "./market-map-model";
 import type { AsiaPayload } from "./asia-model";
@@ -53,6 +53,11 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
   const [hovered, setHovered] = useState<MarketMapRow | null>(null);
   const [historyRow, setHistoryRow] = useState<MarketMapRow | null>(null);
   const closeHistory = useCallback(() => setHistoryRow(null), []);
+  // The constituent list sits below a tall map, so opening a board brings it into view.
+  const drillRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (boardDrill) drillRef.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+  }, [boardDrill]);
   useEffect(() => {
     setView(code.toUpperCase() === "SECT" ? "sectors" : "world");
     setSector(""); setQuery(""); setHovered(null); setHistoryRow(null);
@@ -123,7 +128,8 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
   const weights: MapWeight[] = isBoards ? (boardSized ? ["constituents", "equal"] : ["equal"])
     : view === "world" || view === "indices" || view === "sectors" ? ["equal"] : availableWeights(filtered);
   const effectiveWeight = weights.includes(weight) ? weight : weights[0];
-  const effectiveGrouping = view === "equities" ? grouping : "none";
+  // Baskets are always grouped by basket, so a header or the basket filter shows one regional list at a time.
+  const effectiveGrouping = view === "equities" ? grouping : view === "baskets" ? "sector" : "none";
   const excluded = filtered.filter(r => rowWeight(r, effectiveWeight) <= 0).length;
   const deliveredPeriod = payload?.change_pct_period || rows[0]?.change_pct_period || payload?.period || (view === "crypto" ? "24h" : "1D");
   const requestedPeriod = view === "sectors" ? period : "1D";
@@ -208,7 +214,7 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
           {view === "equities" && <label>Group<select aria-label="Group tiles" value={grouping} onChange={e => { setGrouping(e.target.value as MapGrouping); setSector(""); }}>
             <option value="sector">Sector</option><option value="country">Country</option><option value="none">No groups</option>
           </select></label>}
-          {view === "equities" && sectors.length > 0 && <label>Sector<select aria-label="Sector filter" value={sector} onChange={e => setSector(e.target.value)}><option value="">All sectors</option>{sectors.map(s => <option key={s}>{s}</option>)}</select></label>}
+          {(view === "equities" || view === "baskets") && sectors.length > 0 && <label>{view === "baskets" ? "Basket" : "Sector"}<select aria-label={view === "baskets" ? "Basket filter" : "Sector filter"} value={sector} onChange={e => setSector(e.target.value)}><option value="">{view === "baskets" ? "All baskets" : "All sectors"}</option>{sectors.map(s => <option key={s}>{s}</option>)}</select></label>}
           {isBoards && <label>Board type<select aria-label="Board type" value={boardKind} onChange={e => setBoardKind(e.target.value === "concept" ? "concept" : "industry")}>
             <option value="industry">Industry</option><option value="concept">Concept</option>
           </select></label>}
@@ -234,6 +240,7 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
               <div className="mm-breadth"><span>Market breadth</span><div className="mm-breadth-track"><div className="mh-breadth-fill" style={{ "--u-pct": `${up + down ? up / (up + down) * 100 : 0}%` } as CSSProperties} /></div><b className="mm-delta--up">▲ {up}</b><b className="mm-delta--down">▼ {down}</b><small>{flat} flat{missing ? ` / ${missing} unavailable` : ""}</small></div>
               <div><span>Best</span><strong>{(view === "world" ? ranked[0]?.country : isBoards ? ranked[0]?.name : ranked[0]?.symbol) || "—"}</strong><b className={deltaClass(ranked[0]?.change_pct)}>{pct(ranked[0]?.change_pct ?? null)}</b></div>
               <div><span>Worst</span><strong>{(view === "world" ? ranked.at(-1)?.country : isBoards ? ranked.at(-1)?.name : ranked.at(-1)?.symbol) || "—"}</strong><b className={deltaClass(ranked.at(-1)?.change_pct)}>{pct(ranked.at(-1)?.change_pct ?? null)}</b></div>
+              {isBaskets && <div data-testid="basket-median"><span>Median change</span><strong className={deltaClass(medianChange(filtered))}>{pct(medianChange(filtered))}</strong><small>{filtered.filter(r => r.change_pct != null).length} of {filtered.length} names priced</small></div>}
               <div className="mm-coverage"><span>Coverage</span><strong>{filtered.length} {view === "world" ? "markets" : isBoards ? "boards" : "instruments"}</strong><small>{isBoards ? `${rows.filter(r => r.change_pct != null).length} with a change` : payload?.coverage?.expected ? `${payload.coverage.listed ?? rows.length} / ${payload.coverage.expected} roster` : `${rows.filter(r => r.last != null).length} prices available`}{payload?.coverage?.complete === false ? " / partial" : ""}</small></div>
             </div>
             <div className="mm-map-heading"><h3>{view === "world" ? "World markets" : view === "equities" ? `${marketName(market)} equities` : view === "crypto" ? "Crypto markets" : view === "cn_boards" ? "China boards" : view === "sectors" ? "US sectors" : view === "baskets" ? "Regional equity baskets" : "World indices"}</h3><span>{view === "crypto" ? "Rolling 24h returns" : view === "world" ? "Country ETFs: 1D / Crypto: 24h" : `${deliveredPeriod} returns`}</span><label>Color range<select aria-label="Color scale range" value={scale} onChange={e => setScale(Number(e.target.value))}><option value={3}>±3%</option><option value={5}>±5%</option><option value={10}>±10%</option><option value={20}>±20%</option></select></label></div>
@@ -253,7 +260,7 @@ export function MarketHeatmapPane({ code }: FunctionPaneProps) {
                 <MoverList title="Laggards" rows={ranked.filter(r => r.change_pct! < 0).slice(-4).reverse()} onPick={pick} />
               </aside>
             </div>
-            {isBoards && boardDrill && <section className="mm-board-drill" aria-label={`${boardDrill.name} constituents`}>
+            {isBoards && boardDrill && <section ref={drillRef} className="mm-board-drill" aria-label={`${boardDrill.name} constituents`}>
               <div className="mm-map-heading"><h3>{boardDrill.name} stocks</h3><span>{drillFetch.data?.data?.source ? `${drillFetch.data.data.source}${drillFetch.data.data.as_of ? ` · ${timeLabel(drillFetch.data.data.as_of)}` : ""}` : "Awaiting board members"}</span><button onClick={() => setBoardDrill(null)}>All boards</button></div>
               {drillFetch.state === "error" ? <div className="mm-notice" role="status">{drillFetch.error?.message || "Unable to load the board members."}</div> : null}
               {drillRows.length > 0

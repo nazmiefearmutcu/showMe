@@ -187,6 +187,14 @@ describe("MarketHeatmap - CN boards view", () => {
     expect(screen.queryByRole("region", { name: "Banks constituents" })).toBeNull();
   });
 
+  it("opens a board's stocks when its map tile is clicked, not only its table row", () => {
+    render(<MarketHeatmapPane code="MAP" />);
+    fireEvent.click(screen.getByRole("button", { name: "CN boards" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Banks \(/ }));
+    expect(lastCall("ASIA")?.params).toMatchObject({ view: "boards", board: "BK0475" });
+    expect(screen.getByRole("region", { name: "Banks constituents" })).toBeTruthy();
+  });
+
   it("says why a board has no stocks when the provider returns none", () => {
     drillReturn.current = asiaReturn({
       status: "provider_unavailable",

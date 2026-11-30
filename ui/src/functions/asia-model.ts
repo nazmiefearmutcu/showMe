@@ -329,13 +329,17 @@ export function marginPoints(
   return points;
 }
 
-/** Board ranking as treemap tiles: size is the count of constituents with a direction, colour is the change ratio. */
+/**
+ * Board ranking as treemap tiles. A tile is sized by the provider's member count of the
+ * board (`constituents`) and coloured by its change ratio. A board without a count is not
+ * drawn: its size is unknown, so it is never estimated from moving stocks or zero.
+ */
 export function boardTiles(rows: readonly AsiaRow[]): TreemapNode[] {
   const tiles: TreemapNode[] = [];
   for (const row of rows) {
     const code = textOrNull(row.board_code);
-    const size = (numberOrNull(row.up_count) ?? 0) + (numberOrNull(row.down_count) ?? 0);
-    if (code === null || size <= 0) continue;
+    const size = numberOrNull(row.constituents);
+    if (code === null || size === null || size <= 0) continue;
     const change = numberOrNull(row.change_pct);
     tiles.push({
       id: code,
@@ -346,6 +350,11 @@ export function boardTiles(rows: readonly AsiaRow[]): TreemapNode[] {
     });
   }
   return tiles;
+}
+
+/** Boards in the ranking whose member count is not known yet (they are not drawn as tiles). */
+export function boardsWithoutCount(rows: readonly AsiaRow[]): number {
+  return rows.filter((row) => textOrNull(row.board_code) !== null && numberOrNull(row.constituents) === null).length;
 }
 
 /** Column keys for a generic explorer table: the union of row keys, capped. */

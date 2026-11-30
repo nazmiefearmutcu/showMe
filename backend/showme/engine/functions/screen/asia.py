@@ -489,16 +489,18 @@ class ASIAFunction(BaseFunction):
         except ProviderError as exc:
             return self._provider_failure(instrument, "boards", EASTMONEY_SOURCE, exc, extra={"board_kind": kind})
         warnings: list[str] = []
+        sized_summary: dict[str, Any] = {}
         if rows and _flag(params, "with_totals"):
             # Member counts cost one request per board, so they are asked for only when a caller sizes by them.
             sizes = await provider.board_sizes([str(row.get("board_code") or "") for row in rows])
             for row in rows:
                 row["constituents"] = sizes.get(str(row.get("board_code") or ""))
             missing = sum(1 for row in rows if row["constituents"] is None)
+            sized_summary = {"sized": len(rows) - missing, "unsized": missing}
             if missing:
                 warnings.append(
                     f"{missing} of {len(rows)} boards have no member count yet (the provider is paced or returned none "
-                    "within the time budget); they are shown as gaps and fill in on a later refresh."
+                    "within the time budget); they are left out of the size map and fill in on a later refresh."
                 )
         return self._envelope(
             instrument,
@@ -506,7 +508,7 @@ class ASIAFunction(BaseFunction):
             status="ok" if rows else "empty",
             rows=rows,
             source=EASTMONEY_SOURCE,
-            summary={"board_kind": kind, "count": len(rows), "order": "change_pct desc"},
+            summary={"board_kind": kind, "count": len(rows), "order": "change_pct desc", **sized_summary},
             warnings=warnings,
             extra={"board_kind": kind},
             next_actions=["Open a board to see its constituents"],
