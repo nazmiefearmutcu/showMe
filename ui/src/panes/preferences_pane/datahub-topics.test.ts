@@ -417,4 +417,32 @@ describe("backend poll time and recent-error window", () => {
     );
     expect(byId(rows, "websocket:/ws/market-map").stateLabel).toBe("IDLE");
   });
+  it("lists the order-state socket and the flowmap sidecar as websocket rows with gaps before traffic", () => {
+    const rows = buildDataHubRows(
+      [],
+      {
+        channels: [],
+        websocket: [
+          ws({
+            topic: "/ws/trading/orders",
+            subscribers: 1,
+            publish_count: 4,
+            last_publish_age_ms: 900,
+            last_refresh_age_ms: 5_000,
+          }),
+          ws({ topic: "/ws/flowmap", subscribers: 0, publish_count: 0 }),
+        ],
+      },
+      NOW,
+    );
+    const orders = byId(rows, "websocket:/ws/trading/orders");
+    expect(orders.origin).toBe("websocket");
+    expect(orders.stateLabel).toBe("LIVE");
+    expect(orders.publishes).toBe(4);
+    expect(orders.lastPublishAgeMs).toBe(900);
+    const flowmap = byId(rows, "websocket:/ws/flowmap");
+    expect(flowmap.stateLabel).toBe("IDLE");
+    expect(flowmap.lastPublishAgeMs).toBeNull();
+    expect(flowmap.lastRefreshAgeMs).toBeNull();
+  });
 });

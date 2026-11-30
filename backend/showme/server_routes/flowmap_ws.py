@@ -37,6 +37,7 @@ import time
 
 from fastapi import APIRouter, FastAPI, WebSocket, WebSocketDisconnect
 
+from ..ws_topics import TOPIC_FLOWMAP, WS_TOPICS
 from . import AppDeps
 
 LOG = logging.getLogger("showme.server.flowmap_ws")
@@ -117,9 +118,11 @@ def register(app: FastAPI, deps: AppDeps, *, hub=None) -> None:
             "SHOWME_WS_REQUIRE_ORIGIN", "1"
         ).strip().lower() not in {"0", "false", "no", "off"}
         if require_origin and not origin:
+            WS_TOPICS.error(TOPIC_FLOWMAP, "rejected: missing Origin header")
             await websocket.close(code=1008)
             return
         if origin is not None and origin not in deps.ws_allowed_origins:
+            WS_TOPICS.error(TOPIC_FLOWMAP, "rejected: Origin not in allowlist")
             await websocket.close(code=1008)
             return
         expected_token = os.environ.get("SHOWME_AUTH_TOKEN")
@@ -129,12 +132,17 @@ def register(app: FastAPI, deps: AppDeps, *, hub=None) -> None:
         if expected_token and require_token:
             provided = _extract_ws_token(websocket) or ""
             if not hmac.compare_digest(provided, expected_token):
+                WS_TOPICS.error(TOPIC_FLOWMAP, "rejected: missing or invalid token")
                 await websocket.close(code=4401)
                 return
         await websocket.accept()
         hub = websocket.app.state.flowmap_hub
         connection = _FlowConnection(websocket, hub)
-        await connection.run()
+        WS_TOPICS.connect(TOPIC_FLOWMAP)
+        try:
+            await connection.run()
+        finally:
+            WS_TOPICS.disconnect(TOPIC_FLOWMAP)
 
     app.include_router(router)
 
@@ -167,10 +175,12 @@ class _FlowConnection:
             while True:
                 for frame in self._client.drain(FLUSH_MAX_BYTES):
                     await self._send(frame)
+                    WS_TOPICS.publish(TOPIC_FLOWMAP)
                 await asyncio.sleep(FLUSH_INTERVAL_S)
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001 — dead peer: abort, receive loop unwinds
+        except Exception as exc:  # noqa: BLE001 — dead peer: abort, receive loop unwinds
+            WS_TOPICS.error(TOPIC_FLOWMAP, str(exc) or exc.__class__.__name__)
             await self._abort()
 
     async def _ping_loop(self) -> None:
@@ -330,6 +340,7 @@ class _FlowConnection:
     async def _refuse(self, feed_state: str, code: int) -> None:
         from ..flowmap import events, wire
 
+        WS_TOPICS.error(TOPIC_FLOWMAP, f"refused subscribe: feed {feed_state}, close {code}")
         status = events.Status(
             feed_state=feed_state,  # type: ignore[arg-type]
             capability={},
