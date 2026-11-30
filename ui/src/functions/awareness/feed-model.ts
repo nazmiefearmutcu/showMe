@@ -178,7 +178,7 @@ export interface EntitySummary {
  * negative label flips it, a neutral label is zero. A missing score or an unknown label gives
  * null, which is a gap: the row is counted but not toned.
  */
-export function signedTone(row: NewsRow): number | null {
+export function signedTone(row: ToneRow): number | null {
   const v = row.sentiment_score;
   if (typeof v !== "number" || !Number.isFinite(v)) return null;
   if (row.sentiment === "positive") return Math.abs(v);
@@ -187,14 +187,20 @@ export function signedTone(row: NewsRow): number | null {
   return null;
 }
 
+/** The two fields the tone rule reads. Feed rows and compact NSIG stories both satisfy it. */
+export interface ToneRow {
+  sentiment?: string | null;
+  sentiment_score?: number | null;
+}
+
 /**
  * Shared tag aggregator: counts rows per tag key and keeps the mean tone of the scored rows.
  * Each row counts once per key. The feed summary ranks organisations, people, countries and
- * tickers with it; any board that ranks tags across the visible rows can share it.
+ * tickers with it, and the NSIG trending board ranks tickers with it too.
  */
-export function aggregateTags(
-  rows: readonly NewsRow[],
-  tagsOf: (row: NewsRow) => { key: string; name: string }[],
+export function aggregateTags<T extends ToneRow>(
+  rows: readonly T[],
+  tagsOf: (row: T) => { key: string; name: string }[],
   limit = 8,
 ): EntityCount[] {
   const map = new Map<

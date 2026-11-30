@@ -31,6 +31,7 @@ import {
 import { AwarenessUnavailable } from "./awareness/AwarenessUnavailable";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
+import { BOARD_LIMIT, trendingBoard, type NSIGTrendRow, type NSIGWindowStory } from "./nsig-board";
 import type { FunctionPaneProps } from "./registry-types";
 import "./NSIG.css";
 
@@ -46,25 +47,7 @@ const TAB_LABEL: Record<TabId, string> = {
   markets: "Markets",
 };
 
-export interface NSIGHeadline {
-  id?: string | null;
-  title?: string | null;
-  url?: string | null;
-  publisher?: string | null;
-  published_at?: string | null;
-}
-
-export interface NSIGTrendRow {
-  symbol: string;
-  mentions: number;
-  previous_mentions: number;
-  change: number;
-  bullish: number;
-  bearish: number;
-  mean_tone: number | null;
-  score: number;
-  latest_headline: NSIGHeadline | null;
-}
+export type { NSIGHeadline, NSIGTrendRow, NSIGWindowStory } from "./nsig-board";
 
 export interface NSIGSpikeRow {
   topic: string;
@@ -122,6 +105,10 @@ export interface NSIGPayload {
   coverage_truncated: boolean;
   coverage_note: string | null;
   trending: { rows: NSIGTrendRow[]; previous_window: boolean; note: string | null };
+  /** Compact stories in the window; the trending board is aggregated from these in the UI. */
+  window_stories?: NSIGWindowStory[];
+  /** Previous-window mentions per ticker (all tickers), absent on older payloads. */
+  previous_counts?: Record<string, number>;
   spikes: {
     status: "ok" | "warming";
     samples: number;
@@ -196,6 +183,15 @@ function fmtDate(iso: string | null | undefined): string {
 }
 
 function TrendingView({ payload }: { payload: NSIGPayload }) {
+  // The board is aggregated in the UI from the window stories with the shared feed aggregator.
+  // Older payloads without window stories keep the backend ranking.
+  const board = useMemo(
+    () =>
+      payload.window_stories
+        ? trendingBoard(payload.window_stories, payload.previous_counts ?? null, BOARD_LIMIT)
+        : payload.trending.rows,
+    [payload],
+  );
   const columns: DataGridColumn<NSIGTrendRow>[] = [
     {
       key: "symbol",
@@ -244,14 +240,19 @@ function TrendingView({ payload }: { payload: NSIGPayload }) {
     },
   ];
   const trend = payload.trending;
+  const changeNote = payload.window_stories
+    ? payload.previous_counts
+      ? `Change compares with the previous ${payload.window_hours}h.`
+      : "Change is not reported for this window."
+    : `Change compares with the previous ${payload.window_hours}h.`;
   return (
     <>
       <p className="nsig-note">
-        Tickers ranked by stories in the last {payload.window_hours}h, weighted by absolute
-        mean tone.{" "}
-        {trend.note ?? `Change compares with the previous ${payload.window_hours}h.`}
+        Tickers ranked by stories in the last {payload.window_hours}h, with the mean signed tone
+        of each ticker's scored stories. A missing score is left out, never counted as zero.{" "}
+        {trend.note ?? changeNote}
       </p>
-      {trend.rows.length === 0 ? (
+      {board.length === 0 ? (
         <Empty
           title="No tickers in this window"
           body="No sourced story in the window names a ticker."
@@ -260,7 +261,7 @@ function TrendingView({ payload }: { payload: NSIGPayload }) {
         <DataGrid
           ariaLabel="Trending tickers from news mentions"
           columns={columns}
-          rows={trend.rows}
+          rows={board}
           rowKey={(r) => r.symbol}
           defaultSortKey="mentions"
           defaultSortDir="descending"
