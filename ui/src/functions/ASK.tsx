@@ -88,6 +88,7 @@ import { LlmStatusPill } from "./ask-extras/LlmStatusPill";
 import { RunHistory } from "./ask-extras/RunHistory";
 import { AskTasks } from "./ask-extras/AskTasks";
 import { WorkflowsView } from "./agent-studio/WorkflowsView";
+import { ScheduledQueriesPanel } from "./agent-studio/SchedulesView";
 import { createAskTask } from "@/lib/ask-tasks";
 import { ToolCatalog } from "./ask-extras/ToolCatalog";
 import { guardText } from "@/lib/ai-extras-api";
@@ -114,7 +115,7 @@ import { addStudioMemory } from "@/lib/agent-studio";
 import type { FunctionPaneProps } from "./registry-types";
 
 /** Views under the status strip: the chat, the tool catalogue, background tasks, workflows and the run history. */
-type AskView = "chat" | "tools" | "tasks" | "workflows" | "history";
+type AskView = "chat" | "tools" | "tasks" | "workflows" | "schedules" | "history";
 
 const SUGGESTION_CHIPS = [
   "What's driving NVDA today?",
@@ -1142,6 +1143,7 @@ export function ASKPane({ code }: FunctionPaneProps) {
               { id: "tools", label: "Tools" },
               { id: "tasks", label: "Tasks" },
               { id: "workflows", label: "Workflows" },
+              { id: "schedules", label: "Schedules" },
               { id: "history", label: "History" },
             ]}
             active={view}
@@ -1485,6 +1487,8 @@ export function ASKPane({ code }: FunctionPaneProps) {
           <AskTasks sessionId={activeSessionId} />
         ) : view === "workflows" ? (
           <WorkflowsView onNotice={setNotice} />
+        ) : view === "schedules" ? (
+          <ScheduledQueriesPanel onNotice={setNotice} />
         ) : (
           <RunHistory
             onOpenSession={(id) => {

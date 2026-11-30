@@ -39,7 +39,15 @@ export function freshOkRuns(
   return fresh;
 }
 
+/**
+ * Run ids already announced in this app session. The notice can be watched from
+ * more than one mounted view (AGENT and ASK), so one run is announced once.
+ */
+const announcedRunIds = new Set<string>();
+
 function announce(schedule: StudioSchedule, run: StudioRun): void {
+  if (announcedRunIds.has(run.id)) return;
+  announcedRunIds.add(run.id);
   const title = `Scheduled query finished · ${schedule.agent_name}`;
   const body = run.summary || `${run.answered} answered, ${run.failed} failed`;
   sendDesktopNotification({ title, body, category: "system", tone: "info" });

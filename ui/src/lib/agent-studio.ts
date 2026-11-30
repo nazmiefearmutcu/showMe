@@ -69,14 +69,41 @@ export interface StudioSchedule {
   notify_on_done?: boolean;
   /** The saved ASK conversation that holds this schedule's run history. */
   conversation_id?: string | null;
+  /** "deterministic": functions only, no model. "llm": a cited model summary behind the key and the daily cap. */
+  mode?: ScheduleMode;
+  /** Status of the most recent attempt ("blocked" when an LLM schedule was held back). */
+  last_status?: StudioRun["status"] | null;
+  last_block_reason?: string | null;
 }
+
+/** How a schedule produces its answer. Missing on older schedules, which are deterministic. */
+export type ScheduleMode = "deterministic" | "llm";
+
+export const SCHEDULE_MODE_LABELS: Record<ScheduleMode, string> = {
+  deterministic: "Functions only (no model)",
+  llm: "LLM summary (your key, daily cap)",
+};
 
 export interface StudioRun {
   id: string;
   schedule_id: string;
   agent_id: string;
   agent_name: string;
-  status: "ok" | "error";
+  /** "blocked": an LLM schedule held back before any function ran (no key, or the daily cap). */
+  status: "ok" | "error" | "blocked";
+  /** Why a blocked run did not run: "no_llm_key", "cost_cap" or "llm_unavailable". */
+  block_reason?: string | null;
+  /** "llm" when the text is model output; "deterministic" for the function trace; "none" when blocked. */
+  method?: "llm" | "deterministic" | "none";
+  model?: string | null;
+  provider?: string | null;
+  /** Model cost of this run in USD; 0 for a deterministic run. */
+  cost_usd?: number;
+  /** The cited model text, when the model wrote one. */
+  narrative?: string | null;
+  /** Why the model text was not used or the model step failed, when it did not succeed. */
+  narration_reason?: string | null;
+  mode?: ScheduleMode;
   answered: number;
   failed: number;
   summary: string;
@@ -395,6 +422,7 @@ export async function createStudioSchedule(input: {
   query: string;
   interval_minutes?: number;
   cron?: string;
+  mode?: ScheduleMode;
 }): Promise<StudioSchedule> {
   const res = await sidecarFetch<{ schedule: StudioSchedule }>(
     `${BASE}/schedules`,

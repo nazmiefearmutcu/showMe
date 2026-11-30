@@ -71,6 +71,25 @@ describe("useScheduleDoneNotices", () => {
     center.useNotificationCenter.setState({ items: [] });
   });
 
+  it("announces a run once when two views watch the same schedule (AGENT and ASK)", async () => {
+    runs = [run("r1")];
+    const agent = renderHook(({ list }) => useScheduleDoneNotices(list), { initialProps: { list: [SCHEDULE] } });
+    const ask = renderHook(({ list }) => useScheduleDoneNotices(list), { initialProps: { list: [SCHEDULE] } });
+    await waitFor(() => expect(studio.listStudioScheduleRuns).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    runs = [run("r9"), run("r1")];
+    agent.rerender({ list: [{ ...SCHEDULE }] });
+    ask.rerender({ list: [{ ...SCHEDULE }] });
+    await waitFor(() => expect(desktop).toHaveBeenCalled());
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(desktop).toHaveBeenCalledTimes(1);
+  });
+
   it("records the first run as the baseline without announcing it", async () => {
     const { rerender } = renderHook(({ list }) => useScheduleDoneNotices(list), {
       initialProps: { list: [SCHEDULE] },
