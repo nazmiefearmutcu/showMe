@@ -3,7 +3,7 @@
  * useFunction is mocked, so no sidecar or network is involved.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { EVALRPTPane } from "./EVALRPT";
 
 let mockPayload: Record<string, unknown> | undefined;
@@ -103,6 +103,25 @@ describe("EVALRPTPane", () => {
     expect(within(list).getAllByRole("listitem")).toHaveLength(4);
     expect(within(list).getByText("Holdout IC:")).toBeTruthy();
     expect(screen.queryByRole("table", { name: /metrics/i })).toBeNull();
+  });
+
+  it("waits for the universe to settle before it requests data (no request per keystroke)", () => {
+    vi.useFakeTimers();
+    try {
+      mockPayload = computed;
+      render(<EVALRPTPane code="EVALRPT" />);
+      const input = screen.getByLabelText("Universe");
+      fireEvent.change(input, { target: { value: "A" } });
+      fireEvent.change(input, { target: { value: "AA" } });
+      fireEvent.change(input, { target: { value: "AAPL" } });
+      expect((lastArgs.params as Record<string, unknown>).universe).toBe("");
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect((lastArgs.params as Record<string, unknown>).universe).toBe("AAPL");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps the cover (source, range, sample size) on the page even when nothing computed", () => {

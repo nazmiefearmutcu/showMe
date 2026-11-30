@@ -24,6 +24,7 @@ import {
 } from "@/design-system";
 import { BarChart, TimeSeriesChart, type TsSeries } from "@/viz";
 import { useFunction } from "@/lib/useFunction";
+import { useDebouncedValue } from "@/lib/useDebouncedValue";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 import { downloadEvalCsv, downloadEvalHtml } from "./EVALRPT-export";
@@ -355,7 +356,10 @@ export function EVALRPTPane({ symbol }: FunctionPaneProps) {
     universe: symbol ? symbol.toUpperCase() : "",
   });
   const [chosen, setChosen] = useState<string | null>(null);
-  const params = useMemo(() => buildEvalrptParams(form), [form]);
+  // Typing in the universe or a parameter box only moves the request once the value settles,
+  // so each keystroke does not start a provider fetch for the whole universe.
+  const settledForm = useDebouncedValue(form, 400);
+  const params = useMemo(() => buildEvalrptParams(settledForm), [settledForm]);
   const { state, data } = useFunction<EvalPayload>({
     code: "EVALRPT",
     params,

@@ -64,6 +64,14 @@ async def _load_frame(deps: Any, symbol: str, days: int, interval: str) -> pd.Da
     return qlab._normalise_ohlcv(df)
 
 
+def _priced_span(frames: dict[str, pd.DataFrame]) -> tuple[Any, Any, int]:
+    """First and last date with a close on any priced symbol, and how many such dates there are."""
+    dates = sorted({ts for f in frames.values() for ts in f.index[f["close"].notna()]})
+    if not dates:
+        return None, None, 0
+    return dates[0], dates[-1], len(dates)
+
+
 @FunctionRegistry.register
 class EVALRPTFunction(BaseFunction):
     code = "EVALRPT"
@@ -110,7 +118,8 @@ class EVALRPTFunction(BaseFunction):
                 {"id": sid, "title": eval_report.SECTION_TITLES[sid], "status": "skipped", "reason": reason}
                 for sid in eval_report.SECTION_ORDER
             ]
-            cover = _cover(None, None, 0, [], missing, expression, forward_bars, quantiles, cost_bps, oos_fraction, interval, 0)
+            start, end, bars = _priced_span(frames)
+            cover = _cover(start, end, bars, list(frames), missing, expression, forward_bars, quantiles, cost_bps, oos_fraction, interval, 0)
             if not frames:
                 # Nothing was priced, so the cover must not claim a data source that returned no bars.
                 cover["data_source"] = "No prices returned by the keyless daily OHLCV provider (yfinance)"

@@ -312,3 +312,18 @@ def test_handler_provider_down_does_not_claim_a_data_source():
     assert data["source"] is None
     assert data["cover"]["data_source"].startswith("No prices returned")
     assert data["cover"]["sample_size"]["scored_pairs"] == 0
+
+
+def test_handler_one_priced_symbol_reports_it_in_the_cover_sample_size():
+    async def _fetch(symbol, days, interval):
+        return _ohlcv(seed=sum(map(ord, symbol))) if symbol == "AAA" else None
+
+    qlab.RUNTIME.ohlcv = _fetch
+    data = _run(universe="AAA,BBB", expression="close / delay(close, 20) - 1")
+    assert data["status"] == "insufficient_universe"
+    assert data["source"] == "yfinance"
+    assert data["cover"]["sample_size"]["symbols"] == 1
+    assert data["cover"]["sample_size"]["symbols_missing"] == ["BBB"]
+    assert data["cover"]["date_range"]["bars"] == 120
+    assert data["cover"]["date_range"]["start"] == "2024-01-01"
+    assert data["cover"]["date_range"]["end"] == "2024-04-29"
