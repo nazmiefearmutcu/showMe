@@ -581,7 +581,7 @@ def _sabr_calibrate_run(inp: dict[str, Any]) -> dict[str, Any]:
     vols = list(inp["vols"])
     if len(strikes) != len(vols):
         return _result(status=ERROR_STATUS, warnings=["Strikes and vols must have the same count."])
-    out = sabr.calibrate_sabr(inp["forward"], inp["expiry"], strikes, vols, beta=inp["beta"])
+    out = sabr.calibrate_sabr(inp["forward"], inp["expiry"], strikes, vols, beta=inp["beta"], fit_beta=False)
     ok = out.get("status") == "ok"
     outputs = _scalars({k: v for k, v in out.items() if k not in {"status", "reason"}})
     warnings = [] if ok else [str(out.get("reason") or "SABR calibration did not converge.")]
@@ -877,7 +877,7 @@ ENDPOINTS: tuple[Endpoint, ...] = (
          Param("strikes", "Strikes (comma-separated)", "list", minimum=1e-6, unit="price"),
          Param("vols", "Implied vols (comma-separated)", "list", minimum=1e-6, maximum=5, unit="decimal"),
          Param("beta", "Beta (fixed)", "number", default=0.5, minimum=0, maximum=1)),
-        (*_SABR_ASSUMP, "Levenberg-Marquardt on implied-vol residuals; needs at least three strikes."),
+        (*_SABR_ASSUMP, "Levenberg-Marquardt on implied-vol residuals; needs at least four strikes."),
         _sabr_calibrate_run),
     # rates (8)
     _mk("vasicek_zero", "rates", "Vasicek zero-coupon bond", "Price and continuously compounded yield of a zero-coupon bond.",

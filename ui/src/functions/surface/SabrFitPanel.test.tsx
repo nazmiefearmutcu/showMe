@@ -96,7 +96,7 @@ describe("SabrFitPanel", () => {
 
   it("shows a gap with the reason for an expiry that was not fitted", () => {
     render(<SabrFitPanel fits={[failed]} asOf={null} />);
-    expect(screen.getByText(/fewer than 4 usable strikes/)).toBeTruthy();
+    expect(screen.getByText(/fewer than 5 usable strikes/)).toBeTruthy();
     expect(screen.getAllByText("—").length).toBeGreaterThanOrEqual(3);
     expect(screen.queryByText("0")).toBeNull();
   });

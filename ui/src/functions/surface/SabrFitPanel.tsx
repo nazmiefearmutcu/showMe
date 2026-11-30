@@ -15,7 +15,7 @@ import type { SabrFit } from "./surface-grid";
 const STATUS_TEXT: Record<string, string> = {
   ok: "Fitted",
   poor_fit: "Poor fit: RMSE above the threshold, so the parameters are not drawn on the SABR surface",
-  insufficient_points: "Not fitted: fewer than 4 usable strikes after the liquidity filter",
+  insufficient_points: "Not fitted: fewer than 5 usable strikes after the liquidity filter",
   fit_failed: "Not fitted: the optimiser did not converge to a valid smile",
 };
 

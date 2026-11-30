@@ -109,3 +109,28 @@ def test_surface_analytics_reports_the_fitted_beta_per_expiry() -> None:
         assert fit["beta_fitted"] is True
         assert fit["beta"] is not None and 0.0 <= fit["beta"] <= 1.0
     assert "beta fitted" in out["methods"]["sabr"]
+
+
+def test_four_points_are_not_enough_to_fit_beta() -> None:
+    # Four parameters on four points leave no spare point: the fit would be exact and beta unidentified.
+    vols = _smile(0.22, 0.3, -0.35, 0.55)
+    fit = calibrate_sabr(100.0, 0.25, STRIKES[:4], vols[:4])
+    assert fit["status"] == "insufficient_points"
+    assert fit["beta"] is None
+
+
+def test_four_points_still_fit_with_beta_held_fixed() -> None:
+    vols = _smile(0.22, 0.3, -0.35, 0.55)
+    fit = calibrate_sabr(100.0, 0.25, STRIKES[:4], vols[:4], fit_beta=False, beta=0.3)
+    assert fit["status"] == "ok"
+    assert fit["beta"] == 0.3
+    assert fit["beta_fitted"] is False
+
+
+def test_entered_beta_is_a_start_and_the_fit_is_no_worse_than_it() -> None:
+    vols = _smile(0.22, 0.3, -0.35, 0.55)
+    from_start = calibrate_sabr(100.0, 0.25, STRIKES, vols, beta=0.3)
+    default = calibrate_sabr(100.0, 0.25, STRIKES, vols)
+    assert from_start["status"] == "ok"
+    assert from_start["beta"] == pytest.approx(0.3, abs=1e-3)
+    assert from_start["rmse"] <= default["rmse"] + 1e-12

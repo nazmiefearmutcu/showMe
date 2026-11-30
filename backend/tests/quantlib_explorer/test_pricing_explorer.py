@@ -269,3 +269,12 @@ def test_monte_carlo_work_cap_refuses_an_oversized_heston_sweep_by_name() -> Non
     assert out["errors"][0]["param"] == "paths"
     assert "limit" in out["errors"][0]["message"]
     assert out["series"] == []
+
+
+def test_sabr_calibrate_holds_the_entered_beta_fixed() -> None:
+    # The runner's beta input is labelled "Beta (fixed)": the smile is fitted with it held, not refitted.
+    strikes = [80.0, 90.0, 100.0, 110.0, 120.0]
+    vols = [pe.sabr.sabr_vol(100.0, k, 1.0, 0.2, 0.3, -0.3, 0.4) for k in strikes]
+    res = pe._sabr_calibrate_run({"forward": 100.0, "expiry": 1.0, "strikes": strikes, "vols": vols, "beta": 0.7})
+    assert res["outputs"]["beta"] == pytest.approx(0.7)
+    assert res["outputs"]["beta_fitted"] is False

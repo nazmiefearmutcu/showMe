@@ -23,6 +23,8 @@ import math
 from typing import Any, Sequence
 
 MIN_FIT_POINTS = 4
+# Fitting beta as well makes four free parameters; a fourth point would leave no spare point to test them.
+MIN_FIT_POINTS_WITH_BETA = 5
 MONEYNESS_BAND = 0.5  # |ln(K/F)| limit for the points used in a fit
 MIN_OI = 10  # open-interest floor (contracts) for a strike to enter a fit when OI is supplied
 MAX_FIT_RMSE = 0.02  # 2 vol points: a converged fit above this RMSE is reported as poor_fit
@@ -290,13 +292,14 @@ def calibrate_sabr(
         "max_rmse": max_rmse,
         "quality": None,
     }
-    if len(pts) < MIN_FIT_POINTS or forward <= 0 or t <= 0:
+    min_points = MIN_FIT_POINTS_WITH_BETA if fit_beta else MIN_FIT_POINTS
+    if len(pts) < min_points or forward <= 0 or t <= 0:
         return _failed(base, "insufficient_points")
     ks = [k for k, _ in pts]
     vs = [v for _, v in pts]
     atm = min(pts, key=lambda kv: abs(math.log(kv[0] / forward)))[1]
     free = [0, 1, 2, 3] if fit_beta else [0, 1, 2]
-    starts = BETA_STARTS if fit_beta else (beta,)
+    starts = tuple(dict.fromkeys((beta, *BETA_STARTS))) if fit_beta else (beta,)
     best: tuple[list[float], list[float], float, bool] | None = None
     for b0 in starts:
         alpha0 = max(atm * forward ** (1.0 - b0), 1e-4)
