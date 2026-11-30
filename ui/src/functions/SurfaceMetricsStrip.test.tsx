@@ -34,4 +34,16 @@ describe("SurfaceMetricsStrip", () => {
     expect(text).toContain("—");
     expect(text).not.toMatch(/\b0\.000\b/);
   });
+
+  it("applies the surface multiplier to value statistics but not to skew or kurtosis", () => {
+    const { getByTestId } = render(
+      <SurfaceMetricsStrip z={[[0.3, null, 0.32]]} unit="%" multiplier={100} />,
+    );
+    const text = getByTestId("surface-metrics-strip").textContent ?? "";
+    expect(text).toContain("1 GAP EXCLUDED");
+    expect(text).toContain("30.000 – 32.000 %");
+    expect(text).toContain("MEAN 31.000 % · MEDIAN 31.000 %");
+    expect(text).toContain("1.414 %");
+    expect(text).toContain("EXCESS KURT -2.000");
+  });
 });

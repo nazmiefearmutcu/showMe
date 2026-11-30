@@ -10,15 +10,32 @@ import { gridMetrics } from "@/functions/surface-grid";
 
 export interface SurfaceMetricsStripProps {
   z: (number | null)[][];
+  /** Display suffix, e.g. "%". */
   unit: string;
+  /**
+   * Factor applied to the stored z values before display (the surface's zFormat
+   * multiplier, e.g. 100 when z holds decimal vols shown as percent). Skew and
+   * excess kurtosis are unitless and are never scaled.
+   */
+  multiplier?: number;
 }
 
 function fmt(v: number | null, digits = 3): string {
   return v == null || !Number.isFinite(v) ? "—" : v.toFixed(digits);
 }
 
-export function SurfaceMetricsStrip({ z, unit }: SurfaceMetricsStripProps) {
-  const m = useMemo(() => gridMetrics(z), [z]);
+export function SurfaceMetricsStrip({ z, unit, multiplier = 1 }: SurfaceMetricsStripProps) {
+  const raw = useMemo(() => gridMetrics(z), [z]);
+  const k = Number.isFinite(multiplier) && multiplier !== 0 ? multiplier : 1;
+  const scale = (v: number | null) => (v == null ? null : v * k);
+  const m = {
+    ...raw,
+    min: scale(raw.min),
+    max: scale(raw.max),
+    mean: scale(raw.mean),
+    median: scale(raw.median),
+    std: scale(raw.std),
+  };
   const gaps = m.excluded;
   const suffix = unit ? ` ${unit}` : "";
   return (
@@ -44,7 +61,7 @@ export function SurfaceMetricsStrip({ z, unit }: SurfaceMetricsStripProps) {
         value={
           m.min != null && m.max != null ? `${fmt(m.min)} – ${fmt(m.max)}${suffix}` : "—"
         }
-        caption={`MEAN ${fmt(m.mean)} · MEDIAN ${fmt(m.median)}`}
+        caption={`MEAN ${fmt(m.mean)}${suffix} · MEDIAN ${fmt(m.median)}${suffix}`}
         tone="neutral"
       />
       <StatCard

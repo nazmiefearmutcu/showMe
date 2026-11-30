@@ -6,9 +6,10 @@
  * appends it as one more row, so the lines view draws the official policy rate
  * beside the market-implied contract path.
  *
- * Honesty: a date with no overlay observation on or before it (within 31 days)
- * is a gap (null), never a carried constant. When the overlay is unavailable the
- * surface is returned unchanged and the reason is available to the pane.
+ * Honesty: a date takes the latest overlay observation on or before it, and only
+ * when that observation is at most 31 days old; otherwise it is a gap (null). No
+ * constant is ever filled in. When the overlay is unavailable the surface is
+ * returned unchanged and the reason is available to the pane.
  */
 import type { SurfaceData } from "@/viz";
 import type { SurfGrid } from "./surf-catalogue";
@@ -87,7 +88,7 @@ export function withCbpolOverlay(
 export function cbpolOverlayNote(overlay: CbpolOverlay | null | undefined): string | null {
   if (!overlay) return null;
   if (overlay.status === "ok") {
-    return `Overlay: BIS CBPOL US policy rate, as of ${overlay.as_of ?? "—"}. Dates without an observation are gaps.`;
+    return `Overlay: BIS CBPOL US policy rate, as of ${overlay.as_of ?? "—"}. Each date shows the latest observation up to ${MAX_CARRY_DAYS} days earlier; later dates are gaps.`;
   }
   return overlay.reason
     ? `BIS CBPOL overlay not drawn: ${overlay.reason}.`

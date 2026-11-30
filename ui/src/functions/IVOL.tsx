@@ -699,6 +699,7 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
                   <SurfaceMetricsStrip
                     z={built.data.z}
                     unit={built.data.zFormat?.suffix?.trim() ?? ""}
+                    multiplier={built.data.zFormat?.multiplier ?? 1}
                   />
                 ) : null}
               </section>
