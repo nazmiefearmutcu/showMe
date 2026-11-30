@@ -75,6 +75,28 @@ def _headline_tally(headlines: list[dict[str, Any]]) -> dict[str, int]:
     return tally
 
 
+HEADLINE_ROW_FIELDS = (
+    "id",
+    "title",
+    "publisher_name",
+    "url",
+    "published_at",
+    "sentiment",
+    "sentiment_score",
+    "scoring_tier",
+)
+
+
+def headline_row(item: dict[str, Any]) -> dict[str, Any]:
+    """One scored-headline row for the composite payload.
+
+    Every row carries the same keys. ``scoring_tier`` is the tier name from
+    ``services.sentiment`` (or the provider model) and is ``None`` when the
+    provider reported no model, so a missing tier is never shown as a tier.
+    """
+    return {key: item.get(key) for key in HEADLINE_ROW_FIELDS}
+
+
 def compose_sentiment(
     *,
     news_mean: Any,

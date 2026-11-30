@@ -222,3 +222,27 @@ def test_startup_required_exit_retention_must_be_a_fraction():
         alt.startup_consensus({**consensus_inputs,
                                "required_exit": {"exit_metric": 1.0, "target_return": 0.2,
                                                  "years_to_exit": 5, "retention": 1.5}})
+
+
+# ---- Hedge fund: shared statistics with PERF -------------------------------
+
+def test_hedge_fund_statistics_come_from_the_shared_return_stats_module():
+    from showme.analytical import return_stats
+
+    series = [0.012, 0.008, -0.015, 0.024, 0.011, 0.006, -0.007, 0.019, 0.009, 0.013, -0.004, 0.02]
+    r = alt.hedge_fund_fees({"monthly_returns": series, "management_fee": 0.02,
+                             "performance_fee": 0.20, "risk_free_rate": 0.01})
+    # the ALTV gross block is exactly the shared series_stats of the same gross series
+    shared = return_stats.series_stats(series, 0.01)
+    for key in ("cagr", "volatility", "sharpe", "max_drawdown"):
+        assert r["gross"][key] == pytest.approx(shared[key], rel=1e-12)
+    assert not hasattr(alt, "_stats")
+
+
+def test_hedge_fund_empty_or_single_series_gaps_are_not_zeros():
+    from showme.analytical import return_stats
+
+    single = return_stats.series_stats([0.05], 0.0)
+    assert single["volatility"] is None and single["sharpe"] is None
+    empty = return_stats.series_stats([], 0.0)
+    assert all(v is None for v in empty.values())

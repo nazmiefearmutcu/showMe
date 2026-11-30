@@ -63,6 +63,7 @@ import {
 } from "@/design-system";
 import { BotCompareChart, BotEquityChart, useBotDetails } from "./PERF-equity";
 import { botModeLabel } from "./perf-equity-math";
+import { PerfFeesPanel } from "./PERF-fees";
 
 /** Most bots the compare view overlays at once (keeps the legend readable). */
 const MAX_COMPARE = 8;
@@ -323,7 +324,36 @@ function RiskMetrics({ metrics }: { metrics: PerformanceMetrics }) {
   );
 }
 
+/**
+ * PERF pane: a Bots / Gross vs net tab switch. The bots view is the existing
+ * leaderboard (it owns the ecosystem polling); the fee view is user-driven.
+ */
 export function PERFPane() {
+  const [view, setView] = useState<PerfView>("bots");
+  return (
+    <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
+      <div style={{ padding: "6px 16px", borderBottom: "1px solid var(--border-card)" }}>
+        <Tabs
+          variant="segmented"
+          ariaLabel="Performance view"
+          items={[
+            { id: "bots", label: "Bots" },
+            { id: "fees", label: "Gross vs net of fees" },
+          ]}
+          active={view}
+          onChange={(id) => setView(id === "fees" ? "fees" : "bots")}
+        />
+      </div>
+      <div style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
+        {view === "fees" ? <PerfFeesPanel /> : <PERFBotsView />}
+      </div>
+    </div>
+  );
+}
+
+type PerfView = "bots" | "fees";
+
+function PERFBotsView() {
   const leaderboard = usePerformanceStore((s) => s.leaderboard);
   const selected = usePerformanceStore((s) => s.selected);
   const loading = usePerformanceStore((s) => s.loading);

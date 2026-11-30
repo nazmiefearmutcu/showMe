@@ -13,9 +13,8 @@ import statistics
 from datetime import date
 from typing import Any
 
-import numpy as np
-
 from showme.analytical.mna import InputError, annuity_payment, num, optional_num, xirr
+from showme.analytical.return_stats import gross_vs_net
 
 
 # --------------------------------------------------------------------------- #
@@ -278,28 +277,14 @@ def private_capital(p: dict[str, Any]) -> dict[str, Any]:
 # Hedge fund: gross vs net of fees
 # --------------------------------------------------------------------------- #
 
-def _stats(returns: list[float], rf_annual: float) -> dict[str, float | None]:
-    n = len(returns)
-    if n == 0:
-        return {"cagr": None, "volatility": None, "sharpe": None, "max_drawdown": None}
-    nav = np.cumprod(1.0 + np.asarray(returns))
-    cagr = float(nav[-1] ** (12.0 / n) - 1.0) if nav[-1] > 0 else -1.0
-    vol = float(np.std(returns, ddof=1) * math.sqrt(12)) if n > 1 else None
-    excess = float(np.mean(returns)) * 12.0 - rf_annual
-    sharpe = excess / vol if vol else None
-    peak = np.maximum.accumulate(np.concatenate([[1.0], nav]))
-    curve = np.concatenate([[1.0], nav])
-    mdd = float(np.min(curve / peak - 1.0))
-    return {"cagr": cagr, "volatility": vol, "sharpe": sharpe, "max_drawdown": mdd}
-
-
 def hedge_fund_fees(p: dict[str, Any]) -> dict[str, Any]:
     """Gross and net monthly returns after management and performance fees with a high-water mark.
 
     Management fee accrues monthly on opening NAV (annual rate / 12). The
     performance fee is charged monthly on NAV above the high-water mark, and the
     high-water mark then moves to the net NAV. This is an accrual model; an
-    annual crystallisation schedule would produce different numbers.
+    annual crystallisation schedule would produce different numbers. The
+    statistics come from ``showme.analytical.return_stats`` (shared with PERF).
     """
     raw = p.get("monthly_returns")
     if not isinstance(raw, list) or not raw:
@@ -316,33 +301,19 @@ def hedge_fund_fees(p: dict[str, Any]) -> dict[str, Any]:
     mgmt = num(p, "management_fee", lo=0.0, hi=0.2)
     perf = num(p, "performance_fee", lo=0.0, hi=1.0)
     rf = num(p, "risk_free_rate", lo=-0.1, hi=0.5)
-    nav = 1.0
-    hwm = 1.0
-    net = []
-    perf_paid = []
-    for g in gross:
-        pre_fee = nav * (1.0 + g)
-        after_mgmt = pre_fee - nav * mgmt / 12.0
-        fee = perf * max(0.0, after_mgmt - hwm)
-        new_nav = after_mgmt - fee
-        net.append(new_nav / nav - 1.0)
-        perf_paid.append(fee)
-        nav = new_nav
-        hwm = max(hwm, nav)
-    gross_stats = _stats(gross, rf)
-    net_stats = _stats(net, rf)
-    drag = {k: (gross_stats[k] - net_stats[k]) if gross_stats[k] is not None and net_stats[k] is not None else None
-            for k in gross_stats}
+    result = gross_vs_net(
+        gross, management_fee=mgmt, performance_fee=perf, risk_free_rate=rf, high_water_mark=True,
+    )
     return {
-        "observations": len(gross),
-        "gross": gross_stats,
-        "net": net_stats,
-        "fee_drag": drag,
-        "total_performance_fees": sum(perf_paid),
-        "ending_nav_gross": float(np.prod([1 + g for g in gross])),
-        "ending_nav_net": nav,
-        "short_history": len(gross) < 12,
-        "net_returns": net,
+        "observations": result["observations"],
+        "gross": result["gross"],
+        "net": result["net"],
+        "fee_drag": result["fee_drag"],
+        "total_performance_fees": result["total_performance_fees"],
+        "ending_nav_gross": result["ending_nav_gross"],
+        "ending_nav_net": result["ending_nav_net"],
+        "short_history": result["short_history"],
+        "net_returns": result["net_returns"],
     }
 
 

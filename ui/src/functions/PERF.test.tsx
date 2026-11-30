@@ -154,3 +154,19 @@ describe("PERF pane", () => {
     expect(disclaimer.textContent).toMatch(/not the real account balance/i);
   });
 });
+
+describe("PERF pane fee view switch", () => {
+  it("opens the gross versus net view from the tab and returns to the bots leaderboard", () => {
+    usePerformanceStore.setState({
+      leaderboard: [_entry({ bot_id: "a", symbol: "BTC/USDT", total_pnl: 5,
+                             win_rate: 1, trade_count: 1, avg_pnl: 5 })],
+    });
+    render(<PERFPane />);
+    expect(screen.getByText("BTC/USDT")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "Gross vs net of fees" }));
+    expect(screen.getByRole("region", { name: "Gross versus net of fees" })).toBeInTheDocument();
+    expect(screen.queryByText("BTC/USDT")).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Bots" }));
+    expect(screen.getByText("BTC/USDT")).toBeInTheDocument();
+  });
+});

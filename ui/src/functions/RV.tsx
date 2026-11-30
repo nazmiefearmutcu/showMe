@@ -79,6 +79,7 @@ interface SentimentHeadline {
   published_at?: string | null;
   sentiment?: string | null;
   sentiment_score?: number | null;
+  scoring_tier?: string | null;
 }
 
 interface SentimentBlock {
@@ -666,6 +667,12 @@ function SentimentPanel({ block }: { block: SentimentBlock | null }) {
             {r.sentiment ?? "neutral"}
           </Pill>
         ),
+      },
+      {
+        key: "tier",
+        header: "Tier",
+        width: 200,
+        render: (r) => <span className="u-text-mute">{r.scoring_tier ?? "not reported"}</span>,
       },
     ],
     [],
