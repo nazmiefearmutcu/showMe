@@ -35,6 +35,39 @@ def _state_path():
     return runtime_path("alert_state.json")
 
 
+# Indicator-crossing grammar: "<SYMBOL>.<indicator><period> <op> <number>".
+#   AAPL.rsi14 cross_above 30      AAPL.ema20 cross_below 150
+#   AAPL.rsi14 > 70                (current bar value, no crossing needed)
+# The indicator name maps onto the STRA compute ids; ``macd`` takes no period.
+INDICATOR_ALERT_IDS: dict[str, str] = {
+    "rsi": "rsi",
+    "ema": "ema",
+    "sma": "sma",
+    "atr": "atr",
+    "adx": "adx",
+    "cci": "cci",
+    "macd": "macd",
+}
+INDICATOR_CONDITION_RE = re.compile(
+    r"^\s*([A-Za-z0-9._\^]+)\.(rsi|ema|sma|atr|adx|cci|macd)(\d{0,3})\s+"
+    r"(cross_above|cross_below|>=|<=|==|!=|>|<)\s*(-?\d+(?:\.\d+)?)\s*$",
+    re.IGNORECASE,
+)
+INDICATOR_INTERVAL = "1d"
+_INDICATOR_BARS = 300
+
+
+def parse_indicator_condition(condition: str) -> tuple[str, str, int | None, str, float] | None:
+    """Return (symbol, indicator, period, op, threshold) or None when the text is not
+    an indicator condition. ``period`` is None for indicators that take none."""
+    m = INDICATOR_CONDITION_RE.match(condition or "")
+    if not m:
+        return None
+    sym, name, period_s, op, val_s = m.groups()
+    period = int(period_s) if period_s else None
+    return sym.upper(), INDICATOR_ALERT_IDS[name.lower()], period, op.lower(), float(val_s)
+
+
 def edge_should_fire(prev_ok: bool, now_ok: bool) -> bool:
     """Edge trigger: fire only on the false -> true transition of a condition.
 
@@ -66,8 +99,17 @@ def read_fire_history(limit: int = 100) -> list[dict[str, Any]]:
     return out
 
 
-def _compare(value: float, op: str, threshold: float) -> bool:
-    """Shared numeric comparison used by quote + news alerts."""
+def _compare(value: float, op: str, threshold: float, prev: float | None = None) -> bool:
+    """Shared numeric comparison used by quote, news and indicator alerts.
+
+    ``cross_above`` / ``cross_below`` need the previous observation ``prev``:
+    they are true only on the bar where the value moved through ``threshold``.
+    Without a previous value a crossing cannot be proven, so it is False.
+    """
+    if op == "cross_above":
+        return prev is not None and prev <= threshold and value > threshold
+    if op == "cross_below":
+        return prev is not None and prev >= threshold and value < threshold
     if op == ">":
         return value > threshold
     if op == ">=":
@@ -187,6 +229,10 @@ class AlertEngine:
         if news_match:
             return await self._evaluate_news_alert(*news_match.groups())
 
+        indicator = parse_indicator_condition(condition)
+        if indicator is not None:
+            return await self._evaluate_indicator_alert(*indicator)
+
         parsed = self._parse_quote_rule(condition)
         if parsed is None:
             return (False, {"error": "unparseable condition"})
@@ -276,6 +322,45 @@ class AlertEngine:
         ok = _compare(v, op, val)
         return (ok, {"value": v, "threshold": val, "op": op,
                      "symbol": sym, "field": field})
+
+    async def _evaluate_indicator_alert(
+        self, sym: str, indicator: str, period: int | None, op: str, threshold: float
+    ) -> tuple[bool, dict[str, Any]]:
+        """Evaluate an indicator condition on real daily bars.
+
+        Bars come from the same keyless provider chain the STRA backtests use
+        (``strategies.bars_loader``), and the value comes from the STRA compute
+        path, so an alert and a backtest read the same number. Missing bars
+        return an error context (never a value), so the edge memory is kept.
+        """
+        from showme.strategies import compute as strategy_compute
+        from showme.strategies.bars_loader import load_ohlcv
+        from showme.strategies.spec import IndicatorRef
+
+        load = await load_ohlcv(sym, INDICATOR_INTERVAL, limit=_INDICATOR_BARS)
+        if not load.ok:
+            return (False, {"error": load.reason or "no bars", "symbol": sym})
+        params = {"period": period} if period is not None else {}
+        series = strategy_compute.compute(
+            load.df, [IndicatorRef(alias="v", id=indicator, params=params)]
+        )["v"].dropna()
+        if len(series) < 2:
+            return (False, {"error": "indicator warm-up incomplete", "symbol": sym})
+        value = float(series.iloc[-1])
+        prev = float(series.iloc[-2])
+        ok = _compare(value, op, threshold, prev=prev)
+        label = f"{indicator}{period}" if period is not None else indicator
+        return (ok, {
+            "value": value,
+            "prev_value": prev,
+            "threshold": threshold,
+            "op": op,
+            "symbol": sym,
+            "field": label,
+            "interval": load.interval,
+            "source": load.source,
+            "as_of": load.as_of,
+        })
 
     async def _evaluate_news_alert(self, symbol: str, op: str, val_s: str) -> tuple[bool, dict[str, Any]]:
         if not self.deps:

@@ -17,6 +17,7 @@ from typing import Any
 from showme.app_paths import runtime_path
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import Instrument
+from showme.engine.services.alert_engine import parse_indicator_condition
 
 LOG = logging.getLogger("showme.alrt")
 
@@ -154,6 +155,10 @@ class ALRTFunction(BaseFunction):
         if instrument is not None and not params.get("symbol"):
             params["symbol"] = instrument.symbol
         action = params.get("action", "list")
+        if action == "test":
+            # Outside the store lock: test_fire awaits notifiers, and the lock must
+            # never be held across an await.
+            return await _test_fire(self.code, params)
         with _STORE_LOCK:
             alerts, load_warning = _load_alerts()
             warnings = [load_warning] if load_warning else []
@@ -182,6 +187,7 @@ class ALRTFunction(BaseFunction):
                             "BTCUSDT.price < 80000",
                             "NEWS(BTCUSDT).importance >= 70",
                             "NEWS(AAPL).importance >= 70",
+                            "AAPL.rsi14 cross_above 30",
                         ],
                     },
                     warnings=warnings,
@@ -240,9 +246,12 @@ class ALRTFunction(BaseFunction):
                         "Pass id=<alert-id> from a prior list/add call.",
                         warnings,
                     )
+                wanted = _parse_enabled(params.get("enabled"))
                 for a in alerts:
                     if a.id == alert_id:
-                        a.enabled = not a.enabled
+                        # An explicit enabled=true/false sets the state; without it the
+                        # legacy flip is kept so older callers behave as before.
+                        a.enabled = wanted if wanted is not None else not a.enabled
                 _save_alerts(alerts)
                 return FunctionResult(
                     code=self.code,
@@ -261,6 +270,43 @@ class ALRTFunction(BaseFunction):
                 },
                 warnings=warnings + [f"unknown action {action}"],
             )
+
+
+async def _test_fire(code: str, params: dict[str, Any]) -> FunctionResult:
+    """action=test: dispatch one stored rule's notifiers now and log a history row
+    flagged ``test``. It does not evaluate the condition and does not touch
+    ``last_fired`` or the edge memory, so it never suppresses a real fire."""
+    alert_id = params.get("id")
+    if not alert_id:
+        return _alrt_input_required(
+            code, "ALRT test requires an id.",
+            "Pass id=<alert-id> from a prior list/add call.",
+        )
+    with _STORE_LOCK:
+        alerts, load_warning = _load_alerts()
+    match = next((a for a in alerts if a.id == str(alert_id)), None)
+    if match is None:
+        return _alrt_input_error(
+            code, f"ALRT has no alert {alert_id!r}.",
+            "Pass id=<alert-id> from a prior list/add call.",
+        )
+    from showme.engine.services import alert_engine
+
+    engine = alert_engine._ACTIVE or alert_engine.AlertEngine()
+    result = await engine.test_fire(asdict(match))
+    return FunctionResult(
+        code=code,
+        instrument=None,
+        data={
+            "test_fired": True,
+            "id": match.id,
+            "delivered": result["delivered"],
+            "notifiers": result["notifiers"],
+            "event": result["event"],
+            **_evaluator_fields(),
+        },
+        warnings=[load_warning] if load_warning else [],
+    )
 
 
 _DEFAULT_COOLDOWN_S = 300
@@ -309,8 +355,22 @@ def _clean_note(value: Any) -> str | None:
 def _condition_is_parseable(condition: str) -> bool:
     if _NEWS_RE.match(condition):
         return True
+    if parse_indicator_condition(condition) is not None:
+        return True
     m = _QUOTE_RE.match(condition)
     return bool(m) and m.group(2).lower() in _QUOTE_FIELDS
+
+
+def _parse_enabled(raw: Any) -> bool | None:
+    """Tri-state: True/False for an explicit flag, None when absent or unreadable."""
+    if isinstance(raw, bool):
+        return raw
+    text = str(raw).strip().lower() if raw is not None else ""
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off"}:
+        return False
+    return None
 
 
 def _format_threshold(value: float) -> str:
@@ -336,7 +396,7 @@ def _resolve_add_condition(
             return None, _alrt_input_error(
                 code,
                 f"ALRT condition {condition!r} does not parse, so no evaluator could run it.",
-                "Use <SYMBOL>.<price|bid|ask|volume|change_pct> <op> <number>, "
+                "Use <SYMBOL>.<price|bid|ask|volume|change_pct> <op> <number>, <SYMBOL>.<rsi14|ema20|sma50|atr14> cross_above|cross_below <number>, "
                 "e.g. AAPL.price > 200, or NEWS(AAPL).importance >= 70.",
                 warnings,
             )

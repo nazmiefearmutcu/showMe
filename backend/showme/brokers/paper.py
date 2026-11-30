@@ -16,6 +16,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
+from showme.trading_safety.order_events import publish_paper_order
+
 from .base import (
     BaseBroker,
     BrokerError,
@@ -137,6 +139,8 @@ class PaperBroker(BaseBroker):
         else:
             order.status = OrderStatus.ACCEPTED
         self._orders[order.id] = order
+        if order.status == OrderStatus.ACCEPTED:
+            publish_paper_order(order, "accepted", self.name)
         return order
 
     async def cancel_order(self, order_id: str) -> bool:
@@ -146,6 +150,7 @@ class PaperBroker(BaseBroker):
         if order.status not in (OrderStatus.NEW, OrderStatus.ACCEPTED, OrderStatus.PARTIALLY_FILLED):
             return False
         order.status = OrderStatus.CANCELLED
+        publish_paper_order(order, "cancelled", self.name)
         return True
 
     async def close_position(
@@ -267,3 +272,4 @@ class PaperBroker(BaseBroker):
                 entry_price=float(price),
                 current_price=float(price),
             )
+        publish_paper_order(order, "filled", self.name)

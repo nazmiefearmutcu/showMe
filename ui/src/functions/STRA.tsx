@@ -976,7 +976,9 @@ function formatPydanticError(raw: string): string {
   return raw;
 }
 
-function RulesEditor({
+/** Condition builder: a list of rules (operand, operator, operand). Shared with the
+ *  SCAN rule panel so both read and write the same STRA rule model. */
+export function RulesEditor({
   rules, onChange, operandOptions, testIdPrefix,
 }: {
   rules: Rule[];
