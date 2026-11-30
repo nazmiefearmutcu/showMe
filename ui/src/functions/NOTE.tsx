@@ -41,6 +41,7 @@ import {
   noteSymbols,
   priorityLabel,
   sentimentLabel,
+  sentimentRollupByTicker,
   sentimentTagView,
   type NoteDraft,
   type NotePriority,
@@ -70,6 +71,27 @@ interface NoteDigestPayload {
   as_of?: string;
 }
 
+/** Result of a pull from a meeting-notes source (action "pull"). */
+interface NotePullPayload {
+  status: string;
+  reason?: string | null;
+  imported?: number;
+  updated?: number;
+  found?: number;
+  as_of?: string;
+  sources?: Record<string, { status: string; reason?: string | null; found?: number }>;
+}
+interface PullState {
+  source: "granola" | "notion";
+  status: string;
+  reason: string | null;
+  imported: number;
+  updated: number;
+  found: number;
+  asOf: string | null;
+  sources: Record<string, { status: string; reason?: string | null; found?: number }>;
+}
+const PULL_LABEL: Record<"granola" | "notion", string> = { granola: "Granola", notion: "Notion" };
 interface DigestState {
   status: string;
   reason?: string;
@@ -158,6 +180,9 @@ export function NOTEPane(_props: FunctionPaneProps) {
   const [current, setCurrent] = useState<NoteRow | null>(null);
   const [digest, setDigest] = useState<DigestState | null>(null);
   const [digestBusy, setDigestBusy] = useState(false);
+  const [pullBusy, setPullBusy] = useState<"granola" | "notion" | null>(null);
+  const [pullResult, setPullResult] = useState<PullState | null>(null);
+  const [rollupOpen, setRollupOpen] = useState(false);
   const savingRef = useRef(false);
   // Bumped whenever the editor moves to another note, so a save that finishes late
   // cannot write its result into the note that is on screen now.
@@ -208,6 +233,40 @@ export function NOTEPane(_props: FunctionPaneProps) {
       });
     } finally {
       setDigestBusy(false);
+    }
+  }
+
+  /** Imports meeting notes from one source. Runs only when pressed; a source that is not set up says so. */
+  async function runPull(source: "granola" | "notion"): Promise<void> {
+    if (pullBusy) return;
+    setPullBusy(source);
+    try {
+      const result = await runFunction<NotePullPayload>("NOTE", { params: { action: "pull", source } });
+      const data = result?.data;
+      setPullResult({
+        source,
+        status: data?.status ?? "error",
+        reason: data?.reason ?? null,
+        imported: data?.imported ?? 0,
+        updated: data?.updated ?? 0,
+        found: data?.found ?? 0,
+        asOf: data?.as_of ?? null,
+        sources: data?.sources ?? {},
+      });
+      if (data?.status === "ok") list.refetch();
+    } catch (err) {
+      setPullResult({
+        source,
+        status: "error",
+        reason: err instanceof Error ? err.message : "The pull could not run.",
+        imported: 0,
+        updated: 0,
+        found: 0,
+        asOf: null,
+        sources: {},
+      });
+    } finally {
+      setPullBusy(null);
     }
   }
 
@@ -457,6 +516,34 @@ export function NOTEPane(_props: FunctionPaneProps) {
             >
               {digestBusy ? "Digesting…" : "AI digest"}
             </button>
+            <button
+              type="button"
+              onClick={() => setRollupOpen((open) => !open)}
+              style={CHIP_BUTTON}
+              aria-pressed={rollupOpen}
+              disabled={rows.length === 0}
+              title="Sentiment counts per ticker across the notes in this view"
+            >
+              By ticker
+            </button>
+            <button
+              type="button"
+              onClick={() => void runPull("granola")}
+              style={CHIP_BUTTON}
+              disabled={pullBusy !== null}
+              title="Import meeting notes from the Granola database on this computer. Reads only; nothing is sent."
+            >
+              {pullBusy === "granola" ? "Pulling…" : "Pull from Granola"}
+            </button>
+            <button
+              type="button"
+              onClick={() => void runPull("notion")}
+              style={CHIP_BUTTON}
+              disabled={pullBusy !== null}
+              title="Import meeting pages from Notion. Needs NOTION_API_TOKEN; without it nothing is read."
+            >
+              {pullBusy === "notion" ? "Pulling…" : "Pull from Notion"}
+            </button>
             <button type="button" onClick={() => void newNote()} style={CHIP_BUTTON}>
               New note
             </button>
@@ -504,6 +591,37 @@ export function NOTEPane(_props: FunctionPaneProps) {
               </div>
             )}
           </section>
+        ) : null}
+        {pullResult ? (
+          <section aria-label="Pull result" style={PANEL_STYLE}>
+            <div style={{ display: "flex", gap: 8, alignItems: "baseline", marginBottom: 4 }}>
+              <strong>Pull from {PULL_LABEL[pullResult.source]}</strong>
+              <span style={{ marginLeft: "auto" }}>
+                <button type="button" onClick={() => setPullResult(null)} style={CHIP_BUTTON}>
+                  Close
+                </button>
+              </span>
+            </div>
+            {pullResult.status === "ok" ? (
+              <div role="status">
+                {pullResult.imported + pullResult.updated === 0
+                  ? `Already up to date: ${pullResult.found} meeting notes read.`
+                  : `Imported ${pullResult.imported} and updated ${pullResult.updated} of ${pullResult.found} meeting notes read.`}{" "}
+                As of {formatSavedAt(pullResult.asOf)}. Pulled notes are copies that keep their source.
+                {pullResult.reason ? (
+                  <div style={{ color: "var(--text-mute)", marginTop: 4 }}>{pullResult.reason}</div>
+                ) : null}
+              </div>
+            ) : (
+              <div role="status" style={{ color: "var(--text-mute)" }}>
+                {pullResult.status === "not_configured" ? "Nothing was read. " : "The pull did not finish. "}
+                {pullResult.reason ?? "No reason was returned."}
+              </div>
+            )}
+          </section>
+        ) : null}
+        {rollupOpen ? (
+          <TickerRollup notes={rows} onTicker={openDescription} onClose={() => setRollupOpen(false)} />
         ) : null}
         <div
           style={{
@@ -890,6 +1008,104 @@ export function NOTEPane(_props: FunctionPaneProps) {
         onCancel={() => setConfirmDeleteOpen(false)}
       />
     </Pane>
+  );
+}
+
+const PANEL_STYLE = {
+  margin: "8px 10px 0",
+  padding: "8px 10px",
+  maxHeight: 260,
+  overflow: "auto",
+  border: "1px solid var(--border-subtle)",
+  borderRadius: 4,
+  background: "var(--surface-1)",
+  fontSize: "var(--font-size-sm, 13px)",
+} as const;
+
+const ROLLUP_TH = {
+  textAlign: "left",
+  fontWeight: 600,
+  fontSize: "var(--font-size-xs, 12px)",
+  color: "var(--text-mute)",
+  padding: "4px 6px",
+  borderBottom: "1px solid var(--border-subtle)",
+} as const;
+
+const ROLLUP_TD = {
+  padding: "4px 6px",
+  borderBottom: "1px solid var(--border-subtle)",
+} as const;
+
+/** Notes in this view grouped by ticker, with the user's and the machine's sentiment counts. */
+function TickerRollup({
+  notes,
+  onTicker,
+  onClose,
+}: {
+  notes: NoteRow[];
+  onTicker: (symbol: string) => void;
+  onClose: () => void;
+}) {
+  const rollup = useMemo(() => sentimentRollupByTicker(notes), [notes]);
+  return (
+    <section aria-label="Sentiment by ticker" style={PANEL_STYLE}>
+      <div style={{ display: "flex", gap: 8, alignItems: "baseline", marginBottom: 6 }}>
+        <strong>Sentiment by ticker</strong>
+        <span style={{ color: "var(--text-mute)", fontSize: "var(--font-size-xs, 12px)" }}>
+          {notes.length} notes in this view. Counts only; a note with no machine tag is unscored, not neutral.
+        </span>
+        <span style={{ marginLeft: "auto" }}>
+          <button type="button" onClick={onClose} style={CHIP_BUTTON}>
+            Close
+          </button>
+        </span>
+      </div>
+      {rollup.length === 0 ? (
+        <div role="status" style={{ color: "var(--text-mute)" }}>
+          No note in this view names a ticker. Add tickers in the field or as $TICKER in the body.
+        </div>
+      ) : (
+        <table style={{ width: "100%", borderCollapse: "collapse", fontVariantNumeric: "tabular-nums" }}>
+          <thead>
+            <tr>
+              <th scope="col" style={ROLLUP_TH}>Ticker</th>
+              <th scope="col" style={{ ...ROLLUP_TH, textAlign: "right" }}>Notes</th>
+              <th scope="col" style={{ ...ROLLUP_TH, textAlign: "right" }}>You: bull / neutral / bear / unset</th>
+              <th scope="col" style={{ ...ROLLUP_TH, textAlign: "right" }}>Machine: pos / neutral / neg / unscored</th>
+              <th scope="col" style={{ ...ROLLUP_TH, textAlign: "right" }}>Mean score</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rollup.map((row) => (
+              <tr key={row.ticker}>
+                <td style={ROLLUP_TD}>
+                  <button
+                    type="button"
+                    onClick={() => onTicker(row.ticker)}
+                    style={{ ...CHIP_BUTTON, fontWeight: 600 }}
+                    title={`Open the description for ${row.ticker}`}
+                  >
+                    {row.ticker}
+                  </button>
+                </td>
+                <td style={{ ...ROLLUP_TD, textAlign: "right" }}>{row.notes}</td>
+                <td style={{ ...ROLLUP_TD, textAlign: "right" }}>
+                  {`${row.userBullish} / ${row.userNeutral} / ${row.userBearish} / ${row.userUnset}`}
+                </td>
+                <td style={{ ...ROLLUP_TD, textAlign: "right" }}>
+                  {`${row.machinePositive} / ${row.machineNeutral} / ${row.machineNegative} / ${row.machineUnscored}`}
+                </td>
+                <td style={{ ...ROLLUP_TD, textAlign: "right" }}>
+                  {row.machineScore === null
+                    ? "not scored"
+                    : `${row.machineScore >= 0 ? "+" : "−"}${Math.abs(row.machineScore).toFixed(2)}`}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </section>
   );
 }
 

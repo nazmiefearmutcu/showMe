@@ -33,3 +33,28 @@ describe("template field names match the function payloads", () => {
     expect(template?.math).toMatch(/modeled/);
   });
 });
+
+describe("field names of the added templates", () => {
+  it("RSI scanner filters the per-bar rsi field that TECH returns in its rows", () => {
+    expect(paramsOf("research-multi-indicator-scanner", "transform.filter").field).toBe("rsi");
+    expect(paramsOf("research-multi-indicator-scanner", "transform.filter").value).toBe(30);
+  });
+
+  it("ML signal template compares the signal label the classifier returns", () => {
+    expect(paramsOf("trading-signal-automation", "logic.condition").field).toBe("signal");
+    expect(paramsOf("trading-signal-automation", "logic.condition").threshold).toBe(
+      "long_bias",
+    );
+  });
+
+  it("daily risk monitor tests the fractional expected shortfall PVAR returns at top level", () => {
+    expect(paramsOf("risk-daily-monitor", "logic.condition").field).toBe("expected_shortfall_pct");
+    expect(paramsOf("risk-daily-monitor", "logic.condition").threshold).toBe(0.075);
+  });
+
+  it("sector correlation filters the same average-correlation field CORR returns", () => {
+    expect(paramsOf("research-sector-correlation", "transform.filter").field).toBe(
+      "avg_pearson_correlation",
+    );
+  });
+});

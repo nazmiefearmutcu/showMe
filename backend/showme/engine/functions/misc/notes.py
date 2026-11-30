@@ -23,6 +23,8 @@ from typing import Any
 from showme.app_paths import state_path
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import Instrument
+from showme.engine.data_sources.alt.granola_adapter import GranolaAdapter, to_meeting_note
+from showme.engine.data_sources.alt.notion_adapter import NotionAdapter
 from showme.engine.functions.misc.files import write_managed_file
 from showme.engine.functions.misc._local_store import mark_local
 
@@ -46,6 +48,16 @@ _SENTIMENT_CACHE: dict[tuple[str, str, int], dict[str, Any] | None] = {}
 DIGEST_MAX_NOTES = 20
 DIGEST_NOTE_CHARS = 3000
 DIGEST_TIMEOUT_S = 45.0
+PULL_SOURCES = ("all", "granola", "notion")
+PULL_DEFAULT_LIMIT = 25
+PULL_MAX_LIMIT = 100
+PULL_CATEGORY = "Meetings"
+NOTION_MAX_PAGES = 10
+NOTION_BLOCKS_PER_PAGE = 50
+_NOTION_TEXT_BLOCKS = (
+    "paragraph", "heading_1", "heading_2", "heading_3", "bulleted_list_item",
+    "numbered_list_item", "to_do", "quote", "callout", "toggle",
+)
 
 
 def _now_iso() -> str:
@@ -275,14 +287,123 @@ class NOTEFunction(BaseFunction):
     category = "misc"
     description = "Local Markdown notes with categories, tags, tickers, favourites, archive and .md export."
 
-    _ACTIONS = ("list", "get", "save", "delete", "flag", "export", "digest")
+    _ACTIONS = ("list", "get", "save", "delete", "flag", "export", "digest", "pull")
 
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
+        action = str(params.get("action") or "").strip().lower()
         # A local store on this machine, never a market feed.
-        if str(params.get("action") or "").strip().lower() == "digest":
+        if action == "digest":
             # The LLM call runs outside the store lock so saves are not blocked by it.
             return mark_local(await self._digest(params))
+        if action == "pull":
+            # Reads the meeting-notes sources (local Granola database; Notion only with a token) outside the store lock.
+            return mark_local(await self._pull(params))
         return mark_local(await self._run(instrument, **params))
+
+    async def _pull(self, params: dict[str, Any]) -> FunctionResult:
+        source = str(params.get("source") or "all").strip().lower()
+        if source not in PULL_SOURCES:
+            return _input_error(self.code, f"source must be one of {', '.join(PULL_SOURCES)}", "Choose a source and pull again.")
+        try:
+            limit = int(params.get("limit") or PULL_DEFAULT_LIMIT)
+        except (TypeError, ValueError):
+            return _input_error(self.code, "limit must be a whole number", "Use a limit between 1 and 100.")
+        limit = min(PULL_MAX_LIMIT, max(1, limit))
+
+        sources: dict[str, dict[str, Any]] = {}
+        meetings: list[dict[str, Any]] = []
+        if source in ("all", "granola"):
+            granola = await asyncio.to_thread(GranolaAdapter().read_meetings, limit)
+            sources["granola"] = {"status": granola["status"], "reason": granola.get("reason"), "found": len(granola["rows"]), "table": granola.get("table")}
+            meetings.extend({**to_meeting_note(row), "source": "granola"} for row in granola["rows"])
+        if source in ("all", "notion"):
+            notion = await _fetch_notion(limit)
+            sources["notion"] = {"status": notion["status"], "reason": notion.get("reason"), "found": len(notion["rows"])}
+            meetings.extend({**row, "source": "notion"} for row in notion["rows"])
+
+        now = _now_iso()
+        imported = updated = 0
+        with _STORE_LOCK:
+            notes, load_warning = _load_notes()
+            if load_warning:
+                return _input_error(
+                    self.code,
+                    "notes.json is unreadable, so the pull was refused to avoid overwriting it.",
+                    f"Inspect or restore {_store()}, then retry.",
+                )
+            for meeting in meetings:
+                title = (meeting.get("title") or "").strip()[:MAX_TITLE_CHARS] or "Untitled meeting"
+                body = (meeting.get("body") or "")[:MAX_BODY_CHARS]
+                existing = next(
+                    (n for n in notes if n.get("source") == meeting["source"] and n.get("source_ref") == meeting["source_ref"]),
+                    None,
+                )
+                if existing is None:
+                    notes.append({
+                        "id": uuid.uuid4().hex[:12],
+                        "title": title,
+                        "body": body,
+                        "category": PULL_CATEGORY,
+                        "priority": "normal",
+                        "sentiment": "",
+                        "tags": [meeting["source"]],
+                        "tickers": [],
+                        "favourite": False,
+                        "archived": False,
+                        "created_at": meeting.get("created_at") or now,
+                        "updated_at": now,
+                        "source": meeting["source"],
+                        "source_ref": meeting["source_ref"],
+                        "source_updated_at": meeting.get("updated_at"),
+                    })
+                    imported += 1
+                elif existing.get("title") != title or existing.get("body") != body:
+                    # The source changed: its text replaces the title and body. Tags, tickers and sentiment are kept.
+                    existing.update({"title": title, "body": body, "updated_at": now, "source_updated_at": meeting.get("updated_at")})
+                    updated += 1
+            if imported or updated:
+                try:
+                    _save_notes(notes)
+                except OSError as exc:
+                    reason = f"notes operation failed: {exc.strerror or exc}"
+                    return FunctionResult(
+                        code=self.code,
+                        instrument=None,
+                        data={"status": "write_error", "reason": reason, "rows": [], "next_actions": ["Check that the app data folder is writable, then retry."]},
+                        warnings=[reason],
+                    )
+
+        found = sum(s["found"] for s in sources.values())
+        statuses = [s["status"] for s in sources.values()]
+        reasons = [s["reason"] for s in sources.values() if s.get("reason")]
+        if all(s == "not_configured" for s in statuses):
+            status = "not_configured"
+        elif found or imported or updated:
+            status = "ok"
+        else:
+            status = next((s for s in statuses if s not in ("ok", "empty", "not_configured")), "empty")
+        read_sources = [f"{name}_local_db" if name == "granola" else "notion_api" for name, s in sources.items() if s["status"] != "not_configured"]
+        return FunctionResult(
+            code=self.code,
+            instrument=None,
+            data={
+                "status": status,
+                "action": "pull",
+                "imported": imported,
+                "updated": updated,
+                "found": found,
+                "sources": sources,
+                # Every source's reason is kept, so a failing source is not hidden behind an ok status.
+                "reason": " ".join(reasons) or None,
+                "label": "Imported from the source with its name on each note. Pulled notes are copies; the source is not changed.",
+                "as_of": now,
+                "next_actions": [] if status == "ok" else [
+                    "Set GRANOLA_DB_PATH or check the Granola install, or set NOTION_API_TOKEN for Notion, then pull again."
+                ],
+            },
+            sources=["local_notes_store", *read_sources],
+            warnings=reasons,
+        )
 
     async def _digest(self, params: dict[str, Any]) -> FunctionResult:
         notes, load_warning = _load_notes()
@@ -621,6 +742,70 @@ def _ts(value: Any) -> float:
         return datetime.fromisoformat(str(value)).timestamp()
     except (TypeError, ValueError):
         return 0.0
+
+
+def _rich_text(parts: Any) -> str:
+    if not isinstance(parts, list):
+        return ""
+    return "".join(str(part.get("plain_text") or "") for part in parts if isinstance(part, dict)).strip()
+
+
+def _notion_title(page: dict[str, Any]) -> str:
+    for prop in (page.get("properties") or {}).values():
+        if isinstance(prop, dict) and prop.get("type") == "title":
+            return _rich_text(prop.get("title"))
+    return ""
+
+
+def _notion_block_text(block: dict[str, Any]) -> str:
+    kind = block.get("type")
+    if kind not in _NOTION_TEXT_BLOCKS:
+        return ""
+    payload = block.get(kind) or {}
+    return _rich_text(payload.get("rich_text")) if isinstance(payload, dict) else ""
+
+
+async def _fetch_notion(limit: int) -> dict[str, Any]:
+    """Meeting-notes pages from Notion. Keyless local mode is unavailable here, so this needs the token.
+
+    Only pages whose title mentions "meeting" or "note" are taken; each page's text is its first
+    text blocks. Without a token nothing is requested from the network.
+    """
+    adapter = NotionAdapter()
+    if not adapter.api_key:
+        return {
+            "status": "not_configured",
+            "reason": "No Notion token is set (NOTION_API_TOKEN), so Notion was not read.",
+            "rows": [],
+        }
+    try:
+        pages = await adapter.search("", page_size=min(100, max(limit, NOTION_MAX_PAGES)))
+        rows: list[dict[str, Any]] = []
+        for page in pages:
+            if not isinstance(page, dict) or page.get("object") != "page":
+                continue
+            title = _notion_title(page)
+            lowered = title.lower()
+            if not title or ("meeting" not in lowered and "note" not in lowered):
+                continue
+            blocks = await adapter.page_blocks(str(page.get("id")), page_size=NOTION_BLOCKS_PER_PAGE)
+            body = "\n".join(text for text in (_notion_block_text(b) for b in blocks if isinstance(b, dict)) if text)
+            rows.append({
+                "source_ref": str(page.get("id")),
+                "title": title,
+                "body": body,
+                "created_at": page.get("created_time"),
+                "updated_at": page.get("last_edited_time"),
+            })
+            if len(rows) >= min(limit, NOTION_MAX_PAGES):
+                break
+    except Exception as exc:  # network or auth failure: report it, never as an empty list
+        return {
+            "status": "unreachable",
+            "reason": f"Notion did not answer ({type(exc).__name__}), so Notion pages were not imported.",
+            "rows": [],
+        }
+    return {"status": "ok" if rows else "empty", "reason": None if rows else "No Notion page titled as a meeting or note was found.", "rows": rows}
 
 
 __all__ = ["NOTEFunction", "body_mentions"]

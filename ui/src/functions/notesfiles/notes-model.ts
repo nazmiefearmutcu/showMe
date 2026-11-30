@@ -192,3 +192,97 @@ export function sentimentTagView(
 export function sentimentLabel(value: NoteSentiment): string {
   return value === "" ? "None" : value.charAt(0).toUpperCase() + value.slice(1);
 }
+
+/** Machine scores inside this band count as neutral, the same band sentimentTagView shows. */
+export const ROLLUP_NEUTRAL_BAND = 0.15;
+
+/** Sentiment counts for one ticker over the notes that mention it. Counts, not a blended verdict. */
+export interface TickerSentimentRollup {
+  ticker: string;
+  notes: number;
+  userBullish: number;
+  userNeutral: number;
+  userBearish: number;
+  userUnset: number;
+  machinePositive: number;
+  machineNeutral: number;
+  machineNegative: number;
+  /** Notes with no machine tag or with a tag that cannot be classified. Never counted as neutral. */
+  machineUnscored: number;
+  /** Mean machine score of the scored notes; null when no note has a score. */
+  machineScore: number | null;
+  scoredNotes: number;
+}
+
+type MachineClass = "positive" | "neutral" | "negative";
+
+/** Machine label to a direction. Unknown labels fall back to the score sign; no score means no class. */
+export function classifyMachineTag(tag: NoteSentimentTag | null | undefined): MachineClass | null {
+  if (!tag) return null;
+  const label = (tag.label ?? "").trim().toLowerCase();
+  if (["positive", "bullish", "up"].includes(label)) return "positive";
+  if (["negative", "bearish", "down"].includes(label)) return "negative";
+  if (["neutral", "flat", "mixed"].includes(label)) return "neutral";
+  if (tag.score === null || !Number.isFinite(tag.score)) return null;
+  if (tag.score >= ROLLUP_NEUTRAL_BAND) return "positive";
+  if (tag.score <= -ROLLUP_NEUTRAL_BAND) return "negative";
+  return "neutral";
+}
+
+/**
+ * Roll the notes up by ticker: how many notes mention each symbol, the user's own sentiment
+ * counts, and the machine tag counts. A note without a tag is counted as unscored, never as
+ * neutral. Sorted by note count (most first), then ticker.
+ */
+export function sentimentRollupByTicker(notes: readonly NoteRow[]): TickerSentimentRollup[] {
+  const byTicker = new Map<string, TickerSentimentRollup & { scoreSum: number }>();
+  for (const note of notes) {
+    const symbols = Array.from(new Set((note.symbols ?? []).map((s) => s.trim().toUpperCase()).filter(Boolean)));
+    if (symbols.length === 0) continue;
+    const machine = classifyMachineTag(note.sentiment_tag);
+    const score =
+      note.sentiment_tag && note.sentiment_tag.score !== null && Number.isFinite(note.sentiment_tag.score)
+        ? note.sentiment_tag.score
+        : null;
+    for (const ticker of symbols) {
+      let row = byTicker.get(ticker);
+      if (!row) {
+        row = {
+          ticker,
+          notes: 0,
+          userBullish: 0,
+          userNeutral: 0,
+          userBearish: 0,
+          userUnset: 0,
+          machinePositive: 0,
+          machineNeutral: 0,
+          machineNegative: 0,
+          machineUnscored: 0,
+          machineScore: null,
+          scoredNotes: 0,
+          scoreSum: 0,
+        };
+        byTicker.set(ticker, row);
+      }
+      row.notes += 1;
+      if (note.sentiment === "bullish") row.userBullish += 1;
+      else if (note.sentiment === "neutral") row.userNeutral += 1;
+      else if (note.sentiment === "bearish") row.userBearish += 1;
+      else row.userUnset += 1;
+      if (machine === "positive") row.machinePositive += 1;
+      else if (machine === "neutral") row.machineNeutral += 1;
+      else if (machine === "negative") row.machineNegative += 1;
+      else row.machineUnscored += 1;
+      if (score !== null) {
+        row.scoredNotes += 1;
+        row.scoreSum += score;
+      }
+    }
+  }
+  return [...byTicker.values()]
+    .map(({ scoreSum, ...row }) => ({
+      ...row,
+      machineScore: row.scoredNotes > 0 ? Math.round((scoreSum / row.scoredNotes) * 1000) / 1000 : null,
+    }))
+    .sort((a, b) => b.notes - a.notes || a.ticker.localeCompare(b.ticker));
+}

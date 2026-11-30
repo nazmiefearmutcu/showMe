@@ -83,13 +83,25 @@ def bquant() -> FunctionManifest:
                     "kernel_poll",
                     "kernel_interrupt",
                     "kernel_stop",
+                    "interpreters",
                     "examples",
                     "example",
                 ],
                 description=(
                     "status (default) reports the Jupyter bridge readiness. The kernel_* actions run cells "
-                    "in a local Python subprocess that starts only on kernel_start; examples and example "
+                    "in a local Python subprocess that starts only on kernel_start; interpreters lists the "
+                    "Python environments that can run cells (probed, nothing installed); examples and example "
                     "list and read the bundled notebooks."
+                ),
+            ),
+            InputSpec(
+                name="interpreter",
+                label="Python environment",
+                control=ControlKind.TEXT,
+                required=False,
+                description=(
+                    "Interpreter path for kernel_start, chosen from the interpreters action. A path that is not "
+                    "in the detected list is refused; empty uses the default interpreter."
                 ),
             ),
             InputSpec(

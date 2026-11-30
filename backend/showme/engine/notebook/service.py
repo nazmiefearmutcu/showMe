@@ -7,18 +7,38 @@ pane can tell a failed request from a cell that ran and failed (``run.status``).
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any
 
+from showme.engine.notebook import interpreters as interpreters_mod
 from showme.engine.notebook import kernel as kernel_mod
 
-ACTIONS = ("kernel_start", "kernel_status", "kernel_run", "kernel_poll", "kernel_interrupt", "kernel_stop", "examples", "example")
+ACTIONS = (
+    "kernel_start",
+    "kernel_status",
+    "kernel_run",
+    "kernel_poll",
+    "kernel_interrupt",
+    "kernel_stop",
+    "interpreters",
+    "examples",
+    "example",
+)
 EXAMPLE_TIERS = ("Beginner", "Intermediate", "Hard")
 _EXAMPLE_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,120}\.ipynb$")
 SOURCE_KERNEL = "local_python_kernel"
 SOURCE_EXAMPLES = "local_notebook_examples"
+SOURCE_INTERPRETERS = "local_interpreter_probe"
+
+
+def _same_interpreter(a: str | None, b: str | None) -> bool:
+    if not a or not b:
+        return False
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
 
 
 def _error(reason: str, **extra: Any) -> dict[str, Any]:
@@ -106,8 +126,21 @@ async def run_action(action: str, params: dict[str, Any], examples_root: Path) -
             return _error(f"No example named {name!r} is bundled.")
         return {"request": "ok", "name": name, "notebook": nb}
 
+    if action == "interpreters":
+        # Probing runs child processes, so it leaves the event loop; results are cached for a few minutes.
+        listing = await asyncio.to_thread(interpreters_mod.list_interpreters)
+        return {"request": "ok", **listing}
+
     if action == "kernel_start":
         session_id = str(params.get("session_id") or "")
+        requested = str(params.get("interpreter") or "").strip()
+        chosen: str | None = None
+        if requested:
+            try:
+                row = await asyncio.to_thread(interpreters_mod.resolve_interpreter, requested)
+            except kernel_mod.KernelError as exc:
+                return _error(str(exc))
+            chosen = row["path"]
         session = kernel_mod.get_session(session_id)
         if session is None:
             try:
@@ -117,8 +150,13 @@ async def run_action(action: str, params: dict[str, Any], examples_root: Path) -
         if session.state == "stopped":
             kernel_mod.drop_session(session.session_id)
             return _error("That kernel session was stopped. Start a new one.")
+        if chosen and session.alive and not _same_interpreter(session.info.get("interpreter"), chosen):
+            return _error(
+                "This kernel is already running under another Python environment. Stop it before choosing a different one.",
+                kernel=session.describe(),
+            )
         try:
-            await session.start()
+            await session.start(chosen)
         except kernel_mod.KernelError as exc:
             kernel_mod.drop_session(session.session_id)
             return _error(str(exc))
@@ -172,4 +210,6 @@ async def run_action(action: str, params: dict[str, Any], examples_root: Path) -
 def sources_for(action: str) -> list[str]:
     if action in ("examples", "example"):
         return [SOURCE_EXAMPLES]
+    if action == "interpreters":
+        return [SOURCE_INTERPRETERS]
     return [SOURCE_KERNEL]
