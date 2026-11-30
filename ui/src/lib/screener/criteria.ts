@@ -124,8 +124,14 @@ const SUFFIX: Record<string, number> = { K: 1e3, M: 1e6, B: 1e9, T: 1e12 };
  * anything else so the caller can name the bad criterion.
  */
 export function parseCriterionNumber(input: string, allowSuffix: boolean): number | null {
-  const text = input.trim().replace(/,/g, "");
-  if (!text) return null;
+  const raw = input.trim();
+  if (!raw) return null;
+  // A comma is accepted only as thousands grouping ("1,000", "12,345.5"). Read as
+  // a separator everywhere, a decimal comma ("1,5") would silently become 15.
+  if (raw.includes(",") && !/^-?\d{1,3}(,\d{3})+(\.\d+)?$/.test(raw.replace(/[KMBTkmbt]$/, ""))) {
+    return null;
+  }
+  const text = raw.replace(/,/g, "");
   const m = /^(-?\d+(?:\.\d+)?|-?\.\d+)([KMBTkmbt])?$/.exec(text);
   if (!m) return null;
   if (m[2] && !allowSuffix) return null;

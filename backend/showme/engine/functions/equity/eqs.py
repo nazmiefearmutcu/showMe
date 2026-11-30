@@ -881,6 +881,10 @@ def _apply_sort(df: pd.DataFrame, sort_by: Any) -> tuple[pd.DataFrame, str | Non
     if df.empty:
         return df, key, None
     numeric = pd.to_numeric(df[column], errors="coerce")
+    if column == "pe":
+        # A loss-making company has no meaningful P/E. A negative value must not
+        # rank as the "lowest P/E", so non-positive values sort with the missing ones.
+        numeric = numeric.where(numeric > 0)
     ordered = (
         df.assign(_eqs_sort=numeric)
         .sort_values("_eqs_sort", ascending=ascending, na_position="last", kind="mergesort")
