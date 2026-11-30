@@ -85,6 +85,18 @@ PRESETS: tuple[dict[str, Any], ...] = (
      "series_id": "DGS10", "label": "10-year Treasury constant maturity", "unit": "%"},
     {"key": "fred-dgs30", "group": "Fed H.15", "provider": "fred",
      "series_id": "DGS30", "label": "30-year Treasury constant maturity", "unit": "%"},
+    # Central-bank rates behind the BTMM currency strip (FRED, keyless fredgraph CSV).
+    # Each is the closest keyless series to the bank's policy rate, and its label says so.
+    # Series ids verified live against fredgraph.csv; the as-of date shown is the provider's.
+    {"key": "fred-cb-gbp-sonia", "group": "Central bank rates", "provider": "fred",
+     "series_id": "IUDSOIA", "label": "SONIA overnight rate, sterling (market rate that tracks the Bank of England Bank Rate, daily)",
+     "unit": "%"},
+    {"key": "fred-cb-jpy-policy", "group": "Central bank rates", "provider": "fred",
+     "series_id": "IRSTCB01JPM156N", "label": "Bank of Japan policy rate (OECD via FRED, monthly; FRED may lag, check the as-of date)",
+     "unit": "%"},
+    {"key": "fred-cb-try-discount", "group": "Central bank rates", "provider": "fred",
+     "series_id": "INTDSRTRM193N", "label": "Turkey central bank discount rate (IMF via FRED, monthly)",
+     "unit": "%"},
     # UK ONS (keyless)
     {"key": "ons-gdp", "group": "ONS", "provider": "ons",
      "series_id": "ABMI/UKEA", "label": "UK GDP, chained volume measure (index)", "unit": "index"},
