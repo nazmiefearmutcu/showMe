@@ -27,7 +27,6 @@ import { Sparkline, type DataGridColumn } from "@/design-system";
 import { formatMissing } from "@/lib/format";
 import { Segmented, TimeSeriesChart, downloadCsv } from "@/viz";
 import { runFunction } from "@/lib/functions";
-import { formatMissing } from "@/lib/format";
 import { useFunction } from "@/lib/useFunction";
 import { LoadStatePill, FunctionControlGroup } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";

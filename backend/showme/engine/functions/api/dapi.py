@@ -266,6 +266,7 @@ DAPI_CURATED_ROUTES: list[dict[str, str]] = [
     {"method": "GET", "path": "/api/btfw/schedules/{schedule_id}/history", "purpose": "Past runs of one scheduled backtest with their metrics and timestamps.", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "no", "example": "/api/btfw/schedules/<schedule_id>/history"},
     {"method": "POST", "path": "/api/btfw/schedules/{schedule_id}/run", "purpose": "Run one scheduled walk-forward backtest now.", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/btfw/schedules/<schedule_id>/run"},
     {"method": "GET", "path": "/api/btfw/windows/preview", "purpose": "Preview the train and test windows a walk-forward configuration would produce, without running it.", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "no", "example": "/api/btfw/windows/preview"},
+    {"method": "GET", "path": "/api/trading/kill-switch/preview", "purpose": "What the kill switch would do now: positions to close, bots to stop, queued orders.", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "no", "example": "/api/trading/kill-switch/preview"},
 ]
 
 

@@ -655,6 +655,7 @@
     "FACM": {
       "keys": [
         "candidates",
+        "confirm_cost",
         "days",
         "horizon",
         "top_k",
@@ -1198,7 +1199,9 @@
     },
     "MICRO": {
       "keys": [
-        "depth_levels"
+        "depth_levels",
+        "walk_side",
+        "walk_size"
       ],
       "conditional": [],
       "dynamic": false,
