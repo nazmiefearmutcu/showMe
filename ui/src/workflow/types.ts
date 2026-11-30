@@ -33,6 +33,14 @@ export interface ParamSpec {
   required?: boolean;
   options?: readonly string[];
   defaultValue?: JsonValue;
+  /** Optional help text (function manifests carry one per input). */
+  description?: string;
+  /** Numeric bounds and step for number params (from the manifest). */
+  min?: number;
+  max?: number;
+  step?: number;
+  /** Unit shown after the label, e.g. "%". */
+  unit?: string;
 }
 
 export interface NodeDef {
@@ -45,7 +53,10 @@ export interface NodeDef {
   inputs: readonly PortSpec[];
   outputs: readonly PortSpec[];
   params: readonly ParamSpec[];
-  /** True for function nodes: params are free-form JSON (the function index has no parameter schema). */
+  /**
+   * True for function nodes without a manifest: params are free-form JSON.
+   * Manifest-backed function nodes get typed params and set this to false.
+   */
   freeParams: boolean;
   /** True when the node can send a real order. Drives the PAPER/LIVE gate. */
   moneyMoving: boolean;

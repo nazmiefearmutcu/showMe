@@ -6,7 +6,8 @@
  * and historical rows render in their own sections; summary values render.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { __resetSheetBridgeForTests, takeQueuedSheetImports } from "@/sheet/bridge";
 import { DVDPane } from "./DVD";
 
 interface MockFnState {
@@ -37,6 +38,7 @@ function setMockFn(next: MockFnState) {
 }
 
 beforeEach(() => {
+  __resetSheetBridgeForTests();
   calls.length = 0;
   setMockFn({ state: "idle" });
 });
@@ -104,5 +106,26 @@ describe("DVDPane", () => {
     expect(screen.getByLabelText("Dividend history")).toBeTruthy();
     expect(screen.getByText("quarterly")).toBeTruthy();
     expect(screen.getAllByText("$1.04").length).toBeGreaterThan(0);
+  });
+
+  it("offers one Send to SHEET action for the history table, stamped with the as-of", () => {
+    setMockFn({
+      state: "ok",
+      data: {
+        data: {
+          status: "ok",
+          as_of: "2026-11-28T10:00:00Z",
+          upcoming: [],
+          history: [{ ex_date: "2026-08-08", amount: 0.25, source: "yfinance" }],
+        },
+      },
+    });
+    render(<DVDPane code="DVD" symbol="AAPL" />);
+    const buttons = screen.getAllByRole("button", { name: "Send DVD table to SHEET" });
+    expect(buttons).toHaveLength(1);
+    fireEvent.click(buttons[0] as HTMLElement);
+    const [sent] = takeQueuedSheetImports();
+    expect(sent?.asOf).toBe("2026-11-28T10:00:00.000Z");
+    expect(sent?.rows[2]).toEqual(["Title", "Dividends — AAPL history"]);
   });
 });

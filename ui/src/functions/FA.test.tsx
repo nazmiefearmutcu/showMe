@@ -180,6 +180,12 @@ describe("FA pane — display quality", () => {
 });
 
 describe("FA pane — accessibility", () => {
+  it("offers one Send to SHEET action for the statement table", () => {
+    setMockFn({ state: "ok", ...okPayload() });
+    render(<FAPane code="FA" symbol="AAPL" />);
+    expect(screen.getAllByRole("button", { name: "Send FA table to SHEET" })).toHaveLength(1);
+  });
+
   it("gives the statement DataGrid an aria-label", () => {
     setMockFn({ state: "ok", ...okPayload() });
     render(<FAPane code="FA" symbol="AAPL" />);

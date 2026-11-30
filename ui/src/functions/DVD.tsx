@@ -25,6 +25,7 @@ import {
   StatusSection,
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
+import { envelopeAsOf } from "@/sheet/stamp";
 import { defaultSymbolForFunction } from "@/lib/symbols";
 import { formatMissing } from "@/lib/format";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
@@ -86,6 +87,14 @@ export function DVDPane({ code, symbol }: FunctionPaneProps) {
   const currency = history[0]?.currency ?? upcoming[0]?.currency ?? null;
   const lastAmount = summary.last_amount ?? divAmount(history[0]);
   const empty = upcoming.length === 0 && history.length === 0;
+  const sheetSource = useMemo(
+    () => ({
+      sourceCode: "DVD",
+      title: `Dividends — ${effectiveSymbol || "—"} history`,
+      asOf: envelopeAsOf(data) ?? null,
+    }),
+    [effectiveSymbol, data],
+  );
 
   const COLS: DataGridColumn<DivRow>[] = useMemo(
     () => [
@@ -214,6 +223,7 @@ export function DVDPane({ code, symbol }: FunctionPaneProps) {
             rowKey={(r, i) => `u-${divDate(r) ?? ""}-${i}`}
             density="compact"
             ariaLabel="Upcoming dividend rows"
+            sheetSource={history.length === 0 ? sheetSource : undefined}
           />
         </section>
       ) : null}
@@ -226,6 +236,7 @@ export function DVDPane({ code, symbol }: FunctionPaneProps) {
             rowKey={(r, i) => `h-${divDate(r) ?? ""}-${i}`}
             density="compact"
             ariaLabel="Dividend history rows"
+            sheetSource={sheetSource}
           />
         </section>
       ) : null}

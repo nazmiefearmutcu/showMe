@@ -17,7 +17,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { TransportState } from "@/lib/market-data";
 import { HPPane } from "./HP";
 
@@ -29,6 +29,8 @@ const hpSourceRaw = readFileSync(resolve(__dirname, "HP.tsx"), "utf-8");
 const engineProbe = vi.hoisted(() => ({
   lastProps: null as Record<string, unknown> | null,
 }));
+
+import { __resetSheetBridgeForTests, takeQueuedSheetImports } from "@/sheet/bridge";
 
 vi.mock("@/chart/Chart", () => ({
   Chart: (props: Record<string, unknown>) => {
@@ -94,6 +96,7 @@ function hpPayload() {
 }
 
 beforeEach(() => {
+  __resetSheetBridgeForTests();
   engineProbe.lastProps = null;
   mockState.payload = hpPayload();
   if (typeof localStorage !== "undefined") localStorage.clear();
@@ -139,6 +142,19 @@ describe("HP — in-house chart engine mount", () => {
     expect(container.querySelector('[data-testid="hp-compare-toggle"]')).toBeNull();
     expect(screen.queryByText(/Compare/)).toBeNull();
     expect(screen.getByRole("button", { name: "CSV" })).toBeInTheDocument();
+  });
+
+  it("sends the bars to SHEET stamped HP with the newest bar when the envelope has no as-of", () => {
+    render(<HPPane code="HP" symbol="AAPL" />);
+    fireEvent.click(screen.getByRole("button", { name: "Send HP table to SHEET" }));
+    expect(screen.getByText("Sent to SHEET")).toBeInTheDocument();
+    const [sent] = takeQueuedSheetImports();
+    expect(sent?.sourceCode).toBe("HP");
+    expect(sent?.asOf).toBe("2026-05-20T00:00:00.000Z");
+    expect(sent?.rows[4]).toEqual(["date", "open", "high", "low", "close", "adj_close", "volume"]);
+    const body = sent?.rows.slice(5) ?? [];
+    expect(body).toHaveLength(3);
+    expect(body).toContainEqual(["2026-05-18", 100, 102, 99, 101, null, 100000]);
   });
 });
 

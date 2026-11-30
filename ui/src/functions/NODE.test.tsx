@@ -4,6 +4,13 @@ import { NODEPane } from "./NODE";
 import { useAppStore } from "@/lib/store";
 import { runFunction } from "@/lib/functions";
 import { DRAFT_STORAGE_KEY } from "@/workflow/draft";
+import { manifestStore } from "@/manifest/registry";
+import type { FunctionManifest, InputSpec } from "@/manifest/types";
+
+vi.mock("@/manifest/registry", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/manifest/registry")>()),
+  fetchManifests: vi.fn(async () => undefined),
+}));
 
 vi.mock("@/lib/functions", () => ({
   runFunction: vi.fn(async () => ({ data: [{ symbol: "AAPL", target: 210 }] })),
@@ -31,6 +38,7 @@ function canvas(): HTMLElement {
 }
 
 beforeEach(() => {
+  manifestStore.clear();
   runFunctionMock.mockClear();
   useAppStore.setState({ functionIndex: [] });
   try {
@@ -243,6 +251,80 @@ describe("NODE Workflow Editor", () => {
     expect(await screen.findByText(/PAPER run: error/)).toBeInTheDocument();
     expect(
       screen.getByText("provider_unavailable: no analyst feed configured"),
+    ).toBeInTheDocument();
+  });
+});
+
+function manifestFor(code: string, inputs: InputSpec[]): FunctionManifest {
+  return {
+    code,
+    name: code,
+    category: "equities",
+    intent: "",
+    asset_classes: [],
+    inputs,
+    defaults: { window: "1Y" },
+    output_contract: { must_have: [], rows: false, series: false, cards: false, warnings: true, next_actions: false },
+  } as unknown as FunctionManifest;
+}
+
+describe("NODE function nodes with manifests", () => {
+  it("renders typed controls from the manifest inputs", () => {
+    manifestStore.replaceAll([
+      manifestFor("ANR", [
+        {
+          name: "window",
+          label: "Window",
+          control: "select",
+          required: true,
+          description: "Lookback window.",
+          options: ["1M", "1Y"],
+          depends_on: [],
+        },
+        {
+          name: "bars",
+          label: "Bars",
+          control: "number",
+          required: false,
+          description: "",
+          min: 10,
+          max: 500,
+          step: 5,
+          unit: "bars",
+          depends_on: [],
+        },
+      ] as InputSpec[]),
+    ]);
+    useAppStore.setState({
+      functionIndex: [{ code: "ANR", name: "Analyst", category: "equity", description: "" }],
+    });
+    render(<NODEPane />);
+    fireEvent.click(screen.getByRole("button", { name: "Add Analyst" }));
+
+    const select = screen.getByLabelText(/Window/) as HTMLSelectElement;
+    expect(select.tagName).toBe("SELECT");
+    expect([...select.options].map((o) => o.value)).toEqual(["1M", "1Y"]);
+    expect(select.value).toBe("1Y");
+
+    const bars = screen.getByLabelText(/Bars/) as HTMLInputElement;
+    expect(bars.type).toBe("number");
+    expect(bars.min).toBe("10");
+    expect(bars.max).toBe("500");
+    expect(bars.step).toBe("5");
+
+    expect(
+      screen.queryByText(/Parameters \(JSON object passed to the function\)/),
+    ).toBeNull();
+  });
+
+  it("a function without a manifest keeps the JSON parameter editor", () => {
+    useAppStore.setState({
+      functionIndex: [{ code: "ANR", name: "Analyst", category: "equity", description: "" }],
+    });
+    render(<NODEPane />);
+    fireEvent.click(screen.getByRole("button", { name: "Add Analyst" }));
+    expect(
+      screen.getByText(/Parameters \(JSON object passed to the function\)/),
     ).toBeInTheDocument();
   });
 });

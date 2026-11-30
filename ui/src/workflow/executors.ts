@@ -358,12 +358,39 @@ export const runFunctionNode: Executor = async (def, node, _inputs, ctx) => {
   void _inputs;
   if (!ctx.runFunction) throw new Error("function runner is not configured");
   const code = def.functionCode ?? "";
-  const payload = await ctx.runFunction(code, node.params);
+  const params = def.freeParams ? node.params : typedFunctionParams(def, node.params);
+  const payload = await ctx.runFunction(code, params);
   if (isRecord(payload) && typeof payload.error === "string" && payload.error !== "") {
     throw new Error(payload.error);
   }
   return { outputs: { result: payload ?? null } };
 };
+
+/**
+ * Params for a manifest-backed function node. Unset optional inputs (null or
+ * empty text) are left out so the function applies its own default; a missing
+ * required input fails the node before any request is sent.
+ */
+export function typedFunctionParams(
+  def: NodeDef,
+  params: Record<string, JsonValue>,
+): Record<string, JsonValue> {
+  const out: Record<string, JsonValue> = {};
+  const missing: string[] = [];
+  for (const spec of def.params) {
+    const value = params[spec.key];
+    const unset = value === undefined || value === null || value === "";
+    if (unset) {
+      if (spec.required) missing.push(spec.label);
+      continue;
+    }
+    out[spec.key] = value;
+  }
+  if (missing.length > 0) {
+    throw new Error(`Missing required input: ${missing.join(", ")}`);
+  }
+  return out;
+}
 
 export function executorFor(def: NodeDef): Executor | undefined {
   if (def.functionCode) return runFunctionNode;
