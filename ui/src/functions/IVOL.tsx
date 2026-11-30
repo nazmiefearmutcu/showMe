@@ -55,12 +55,14 @@ import { useFunction } from "@/lib/useFunction";
 import { SymbolBar } from "@/shell/SymbolBar";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { usePersistentOption } from "@/functions/function-control-state";
+import { useManifest } from "@/manifest/registry";
 import { Segmented } from "@/viz";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 import { basketNotice, parseBasket } from "./surface/basket";
 import {
   dteRequestParams,
+  ivMethodsFromSeed,
   IV_METHOD_DEFAULT,
   IV_METHOD_IDS,
   IV_METHOD_LABELS,
@@ -300,6 +302,13 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
   const tick = useVisibilityTick(REFRESH_MS);
 
   const [dteRange, setDteRange] = usePersistentOption<DteRange>(DTE_STORAGE_KEY, DTE_RANGE_IDS, "all");
+  // The IV method choices in the strip come from the IVOL seed manifest's
+  // iv_method options. Until it loads, the local list stands in (same values).
+  const manifest = useManifest(code);
+  const seedIvMethods = useMemo(
+    () => ivMethodsFromSeed(manifest?.inputs.find((i) => i.name === "iv_method")?.options?.map(String)),
+    [manifest],
+  );
   const [windowPct, setWindowPct] = usePersistentOption<WindowPct>(WINDOW_STORAGE_KEY, WINDOW_OPTIONS, 30);
   const [ivMethod, setIvMethod] = usePersistentOption<IvMethod>(
     IV_METHOD_STORAGE_KEY,
@@ -759,7 +768,7 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
                       onChange={(e) => setIvMethod(e.target.value as IvMethod)}
                       style={selectStyle}
                     >
-                      {IV_METHOD_IDS.map((m) => (
+                      {seedIvMethods.map((m) => (
                         <option key={m} value={m}>
                           {IV_METHOD_LABELS[m]}
                         </option>

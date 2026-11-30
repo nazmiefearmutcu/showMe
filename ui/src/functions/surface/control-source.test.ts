@@ -4,6 +4,7 @@ import {
   dteRequestParams,
   IV_METHOD_IDS,
   ivMethodRequestParams,
+  ivMethodsFromSeed,
   sourceCaption,
 } from "./control-source";
 
@@ -65,5 +66,18 @@ describe("basket input", () => {
     expect(notice).toContain("Basket surfaces are not supported for IVOL");
     expect(notice).toContain("shows SPY only");
     expect(notice).toContain("not used: AAPL, MSFT");
+  });
+});
+
+describe("IVOL strip values from the seed", () => {
+  it("keeps only the IV methods the pane can label, in seed order", () => {
+    expect(ivMethodsFromSeed(["newton", "provider"])).toEqual(["newton", "provider"]);
+    expect(ivMethodsFromSeed(["provider", "secant", "brent"])).toEqual(["provider", "brent"]);
+  });
+
+  it("falls back to the local IV method list when the seed offers none usable", () => {
+    expect(ivMethodsFromSeed(undefined)).toEqual(IV_METHOD_IDS);
+    expect(ivMethodsFromSeed([])).toEqual(IV_METHOD_IDS);
+    expect(ivMethodsFromSeed(["secant"])).toEqual(IV_METHOD_IDS);
   });
 });

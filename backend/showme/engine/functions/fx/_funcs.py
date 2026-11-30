@@ -12,6 +12,16 @@ from showme.engine.core.base_function import BaseFunction, FunctionRegistry, Fun
 from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.functions._fred_csv import fetch_fred_csv_series
 from showme.engine.functions.fx._frankfurter import fetch_frankfurter_rate, fetch_frankfurter_rates_dated
+from showme.engine.functions.fx._ovdv_controls import (
+    DEFAULT_IV_METHOD,
+    DEFAULT_STRIKE_WINDOW_PCT,
+    describe_dte_window,
+    ewma_annualized_vol,
+    inside_strike_window,
+    parse_controls,
+    parse_smile_quotes,
+    split_tenors_by_dte,
+)
 from showme.engine.services.fx_hedge import decimal_rate_error
 
 
@@ -955,36 +965,82 @@ class OVDVFunction(BaseFunction):
         if parts is None:
             return _fx_pair_missing_result(self.code, instrument, params)
         base, quote, pair = parts
-        tenors = _parse_tenors(params.get("tenors"), default=("1W", "1M", "3M", "6M", "1Y"))
+        requested = _parse_tenors(params.get("tenors"), default=("1W", "1M", "3M", "6M", "1Y"))
         deltas =["10P", "25P", "ATM", "25C", "10C"]
 
-        # --- anchor the ATM curve to live realized vol ------------------
-        atm_curve, vol_source, data_mode, rv_source, rv_warning = await _atm_term_structure(
-            self, pair, tenors, params
+        # --- control strip: DTE window, strike window, ATM vol estimator ----
+        controls, control_error = parse_controls(
+            dte_min=params.get("dte_min"),
+            dte_max=params.get("dte_max"),
+            strike_window_pct=params.get("strike_window_pct"),
+            iv_method=params.get("iv_method"),
         )
-        if atm_curve is None:
-            # No usable history and no user ATM: say so explicitly, emit no vols.
-            return _vol_unavailable(self, instrument, pair, tenors, rv_warning or "no vol source")
+        if controls is None:
+            return _ovdv_state_result(
+                self, instrument, pair, requested, "input_error", control_error or "invalid control",
+                ["Correct the OVDV control value and run again."], None,
+            )
+        tenors, dte_dropped = split_tenors_by_dte(requested, controls["dte_min"], controls["dte_max"])
+        if not tenors:
+            window_text = describe_dte_window(controls["dte_min"], controls["dte_max"])
+            return _ovdv_state_result(
+                self, instrument, pair, requested, "no_tenors_in_range",
+                f"No requested tenor ({', '.join(t['label'] for t in requested)}) falls inside the DTE "
+                f"window of {window_text}; no surface is drawn.",
+                ["Widen dte_min / dte_max, or request tenors that fall inside the window."],
+                controls, dte_dropped,
+            )
+        window_pct = controls["strike_window_pct"]
+        explicit_atm_given = params.get("atm_vol", params.get("vol")) not in (None, "")
 
         # Smile: there is no keyless market option-quote source, so the 25d
         # risk reversal / butterfly are shown ONLY when the caller supplies
         # both quotes. Without them the wings are not emitted at all: a
         # model-invented smile must never be presented as implied vol.
-        rr_25_override = params.get("risk_reversal_25d", params.get("rr_25d"))
-        bf_25_override = params.get("butterfly_25d", params.get("bf_25d"))
-        smile_quoted = rr_25_override not in (None, "") and bf_25_override not in (None, "")
+        rr_25, bf_25, quote_error = parse_smile_quotes(
+            params.get("risk_reversal_25d", params.get("rr_25d")),
+            params.get("butterfly_25d", params.get("bf_25d")),
+        )
+        if quote_error is not None:
+            return _ovdv_state_result(
+                self, instrument, pair, requested, "input_error", quote_error,
+                ["Correct the 25Δ quote and run again, or leave both blank for no smile."],
+                controls, dte_dropped,
+            )
+        smile_quoted = rr_25 is not None and bf_25 is not None
+        one_sided_quote = (rr_25 is None) != (bf_25 is None)
+        if not smile_quoted:
+            # A lone quote is not a smile: it is reported, never echoed as a headline.
+            rr_25 = None
+            bf_25 = None
         smile_deltas = deltas if smile_quoted else ["ATM"]
-        rr_25 = float(rr_25_override) if smile_quoted else None
-        bf_25 = float(bf_25_override) if smile_quoted else None
+
+        # --- anchor the ATM curve to live realized vol ------------------
+        atm_curve, vol_source, data_mode, rv_source, rv_warning = await _atm_term_structure(
+            self, pair, tenors, params, vol_method=controls["iv_method"]
+        )
+        if atm_curve is None:
+            # No usable history and no user ATM: say so explicitly, emit no vols.
+            unavailable = _vol_unavailable(self, instrument, pair, tenors, rv_warning or "no vol source")
+            unavailable.data["controls"] = _ovdv_controls_payload(controls)
+            unavailable.data["excluded_tenors"] = dte_dropped
+            unavailable.data["tenors_requested"] = [t["label"] for t in requested]
+            return unavailable
+
 
         surface = []
         series = []
         atm_1m: float | None = None
         wing_floor_cells: list[str] = []
+        removed_cells: list[str] = []
         for i, tenor in enumerate(tenors):
             label = tenor["label"]
             term = atm_curve[i]
             for delta in smile_deltas:
+                if not inside_strike_window(delta, term, tenor["years"], window_pct):
+                    # Strike window: this wing lies further from the forward than allowed.
+                    removed_cells.append(f"{label} {delta}")
+                    continue
                 wing = 0.0
                 if smile_quoted and rr_25 is not None and bf_25 is not None:
                     wing = {
@@ -1013,11 +1069,10 @@ class OVDVFunction(BaseFunction):
             if label.upper() in {"1M", "30D"}:
                 atm_1m = term
 
-        if atm_1m is None and atm_curve:
-            atm_1m = atm_curve[min(1, len(atm_curve) - 1)]
-
+        # The headline ATM is the 1M anchor. When the requested or DTE-filtered tenors leave
+        # out 1M it is a gap (None), never a neighbouring tenor relabelled as 1M, and never 0.
+        head_term = atm_1m
         # Headline RR/BF echo the caller's quotes; None when not quoted.
-        head_term = atm_1m if atm_1m is not None else (atm_curve[0] if atm_curve else 0.0)
         head_rr = rr_25
         head_bf = bf_25
 
@@ -1025,6 +1080,31 @@ class OVDVFunction(BaseFunction):
         warnings: list[str] = []
         if rv_warning:
             warnings.append(rv_warning)
+        if dte_dropped:
+            warnings.append(
+                f"DTE window {describe_dte_window(controls['dte_min'], controls['dte_max'])} leaves out "
+                f"tenor(s) {', '.join(dte_dropped)}; they are not computed"
+            )
+        if window_pct > 0 and not smile_quoted:
+            warnings.append(
+                f"strike window +/-{window_pct:g}% has no effect: no 25Δ risk reversal and butterfly "
+                "pair was supplied, so only the ATM point is computed"
+            )
+        if one_sided_quote:
+            warnings.append(
+                "25Δ risk reversal and 25Δ butterfly must both be supplied to quote the smile; "
+                "the one given is not used"
+            )
+        if removed_cells:
+            warnings.append(
+                f"strike window +/-{window_pct:g}% of the forward left out {len(removed_cells)} "
+                f"wing cell(s): {', '.join(removed_cells)}"
+            )
+        if explicit_atm_given and controls["iv_method"] != DEFAULT_IV_METHOD:
+            warnings.append(
+                f"iv_method {controls['iv_method']} is not used: an explicit atm_vol was supplied, "
+                "so the ATM curve is that flat quote"
+            )
         if wing_floor_cells:
             # OVDV#2 residual: the 0.01 vol floor hides a quoted wing that is
             # non-positive, so the surface 25C-25P no longer equals the headline RR.
@@ -1054,14 +1134,14 @@ class OVDVFunction(BaseFunction):
             "series": series,
             "tenors": [t["label"] for t in tenors],
             "deltas": smile_deltas,
-            "atm_vol_pct": round(head_term * 100, 4),
-            "atm_1m_vol_pct": round((atm_1m or 0.0) * 100, 4),
+            "atm_vol_pct": round(head_term * 100, 4) if head_term is not None else None,
+            "atm_1m_vol_pct": round(atm_1m * 100, 4) if atm_1m is not None else None,
             "smile_source": "user_quotes" if smile_quoted else "not_quoted",
             "risk_reversal_25d_pct": round(head_rr * 100, 4) if head_rr is not None else None,
             "butterfly_25d_pct": round(head_bf * 100, 4) if head_bf is not None else None,
             "cards": {
                 "pair": pair,
-                "atm_vol_pct": round(head_term * 100, 4),
+                "atm_vol_pct": round(head_term * 100, 4) if head_term is not None else None,
                 "risk_reversal_25d_pct": round(head_rr * 100, 4) if head_rr is not None else None,
                 "butterfly_25d_pct": round(head_bf * 100, 4) if head_bf is not None else None,
                 "vol_source": vol_source,
@@ -1098,6 +1178,17 @@ class OVDVFunction(BaseFunction):
                 "Switch the pair to inspect another currency's realized-vol term structure.",
             ],
         }
+        data["controls"] = _ovdv_controls_payload(controls)
+        data["tenors_requested"] = [t["label"] for t in requested]
+        data["excluded_tenors"] = dte_dropped
+        data["removed_cells"] = removed_cells
+        data["methodology"] += (
+            " Control strip: the DTE window keeps only the tenors whose calendar days fall inside it; "
+            "the strike window keeps a delta wing only when its strike (Black-76 forward-delta offset at "
+            "that tenor's ATM vol) lies within +/- strike_window_pct of the forward (0 keeps every bucket); "
+            "iv_method selects the ATM estimator, realized_stdev (close-to-close sample stdev, default) or "
+            "realized_ewma (RiskMetrics EWMA, lambda 0.94). No FX option quotes exist here, so no solver runs."
+        )
         sources: list[str] = []
         if rv_source:
             sources.append(rv_source)
@@ -1319,6 +1410,7 @@ async def _atm_term_structure(
     pair: str,
     tenors: list[dict[str, Any]],
     params: dict[str, Any],
+    vol_method: str = DEFAULT_IV_METHOD,
 ) -> tuple[list[float] | None, str, str, str | None, str | None]:
     """Build a per-tenor ATM-vol curve anchored to live FX realized vol.
 
@@ -1362,7 +1454,10 @@ async def _atm_term_structure(
                     f"{tenor['label']} realized vol rests on only {len(win)} daily returns; "
                     "the estimate is statistically weak"
                 )
-            atm = _annualized_vol(win)
+            if vol_method == "realized_ewma":
+                atm = ewma_annualized_vol(win)
+            else:
+                atm = _annualized_vol(win)
             if atm is None or atm <= 0:
                 # Never swap a single tenor for a constant: the whole curve is unavailable.
                 return (
@@ -1383,6 +1478,75 @@ async def _atm_term_structure(
         None,
         "live realized-vol history unavailable (yfinance returned no usable daily closes); "
         "no reference vol is substituted",
+    )
+
+
+def _ovdv_controls_payload(controls: dict[str, Any]) -> dict[str, Any]:
+    """Applied OVDV controls, each with its source (user, seed_default or unbounded)."""
+    return {
+        "dte_min": controls["dte_min"],
+        "dte_max": controls["dte_max"],
+        "strike_window_pct": controls["strike_window_pct"],
+        "iv_method": controls["iv_method"],
+        "source": dict(controls["source"]),
+        "seed_defaults": {
+            "strike_window_pct": DEFAULT_STRIKE_WINDOW_PCT,
+            "iv_method": DEFAULT_IV_METHOD,
+        },
+    }
+
+
+def _ovdv_state_result(
+    fn: BaseFunction,
+    instrument: Instrument | None,
+    pair: str,
+    requested: list[dict[str, Any]],
+    status: str,
+    reason: str,
+    next_actions: list[str],
+    controls: dict[str, Any] | None,
+    dte_dropped: list[str] | tuple[str, ...] = (),
+) -> FunctionResult:
+    """Explicit OVDV state with no surface: input error or no tenor in the DTE window."""
+    as_of = datetime.now(timezone.utc).isoformat()
+    data: dict[str, Any] = {
+        "status": status,
+        "reason": reason,
+        "next_actions": next_actions,
+        "pair": pair,
+        "as_of": as_of,
+        "data_mode": status,
+        "vol_source": "none",
+        "surface": [],
+        "rows": [],
+        "series": [],
+        "tenors": [],
+        "tenors_requested": [t["label"] for t in requested],
+        "excluded_tenors": list(dte_dropped),
+        "removed_cells": [],
+        "deltas": [],
+        "atm_vol_pct": None,
+        "atm_1m_vol_pct": None,
+        "smile_source": "not_quoted",
+        "risk_reversal_25d_pct": None,
+        "butterfly_25d_pct": None,
+        "controls": _ovdv_controls_payload(controls) if controls is not None else None,
+        "cards": {
+            "pair": pair,
+            "atm_vol_pct": None,
+            "risk_reversal_25d_pct": None,
+            "butterfly_25d_pct": None,
+            "vol_source": "none",
+            "data_mode": status,
+            "as_of": as_of,
+        },
+    }
+    return FunctionResult(
+        code=fn.code,
+        instrument=instrument or Instrument(symbol=pair, asset_class=AssetClass.FX),
+        data=data,
+        sources=[],
+        warnings=[reason],
     )
 
 

@@ -55,3 +55,17 @@ export function sourceCaption(args: {
     ? `default ${args.defaultLabel} (seed)`
     : `${args.current} (you); seed default ${args.defaultLabel}`;
 }
+
+/**
+ * IV method choices as the IVOL seed declares them. Only options this pane can
+ * label are kept; with no manifest yet (or none usable) the local list is used.
+ */
+export function ivMethodsFromSeed(
+  options: readonly string[] | null | undefined,
+): readonly IvMethod[] {
+  if (!options || options.length === 0) return IV_METHOD_IDS;
+  const known = options.filter((o): o is IvMethod =>
+    (IV_METHOD_IDS as readonly string[]).includes(o),
+  );
+  return known.length > 0 ? known : IV_METHOD_IDS;
+}

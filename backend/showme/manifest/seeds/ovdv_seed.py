@@ -87,8 +87,11 @@ def ovdv() -> FunctionManifest:
                 name="risk_reversal_25d",
                 label="25Δ RR",
                 control=ControlKind.NUMBER,
-                required=True,
-                description="25-delta risk reversal (decimal vol pts).",
+                required=False,
+                description=(
+                    "Optional 25-delta risk reversal, decimal vol (0.002 = 0.2 vol points). "
+                    "Blank means not quoted; the smile is drawn only when both 25Δ RR and BF are given."
+                ),
                 min=-0.10,
                 max=0.10,
                 step=0.0001,
@@ -98,8 +101,11 @@ def ovdv() -> FunctionManifest:
                 name="butterfly_25d",
                 label="25Δ BF",
                 control=ControlKind.NUMBER,
-                required=True,
-                description="25-delta butterfly (decimal vol pts).",
+                required=False,
+                description=(
+                    "Optional 25-delta butterfly, decimal vol (0.0015 = 0.15 vol points). "
+                    "Blank means not quoted; the smile is drawn only when both 25Δ RR and BF are given."
+                ),
                 min=0.0,
                 max=0.10,
                 step=0.0001,
@@ -112,6 +118,61 @@ def ovdv() -> FunctionManifest:
                 required=True,
                 description="Where the vol triplet comes from.",
                 options=["user_inputs", "reference_model", "vendor_otc"],
+            ),
+            InputSpec(
+                name="dte_min",
+                label="DTE min",
+                control=ControlKind.NUMBER,
+                required=False,
+                description=(
+                    "Shortest days-to-expiry included, in calendar days (1M = 30.4). "
+                    "Empty means no lower bound."
+                ),
+                min=0.0,
+                max=3650.0,
+                step=1.0,
+                unit="days",
+            ),
+            InputSpec(
+                name="dte_max",
+                label="DTE max",
+                control=ControlKind.NUMBER,
+                required=False,
+                description=(
+                    "Longest days-to-expiry included, in calendar days. Empty means no upper bound. "
+                    "Tenors outside the window are not computed and are named in the warnings."
+                ),
+                min=0.0,
+                max=3650.0,
+                step=1.0,
+                unit="days",
+            ),
+            InputSpec(
+                name="strike_window_pct",
+                label="Strike window",
+                control=ControlKind.NUMBER,
+                required=False,
+                description=(
+                    "Keep a delta wing only when its strike lies within this percent of the forward. "
+                    "The strike is the Black-76 forward-delta offset at that tenor's ATM vol. "
+                    "0 keeps every delta bucket (seed default). The ATM point is always kept."
+                ),
+                min=0.0,
+                max=100.0,
+                step=5.0,
+                unit="%",
+            ),
+            InputSpec(
+                name="iv_method",
+                label="IV method",
+                control=ControlKind.SELECT,
+                required=False,
+                description=(
+                    "Estimator behind the ATM vol. FX option quotes are not available, so there is no "
+                    "solver to choose: realized_stdev (close-to-close sample stdev, default) or "
+                    "realized_ewma (RiskMetrics EWMA, lambda 0.94). Ignored when atm_vol is supplied."
+                ),
+                options=["realized_stdev", "realized_ewma"],
             ),
             InputSpec(
                 name="provider_mode",
@@ -132,9 +193,9 @@ def ovdv() -> FunctionManifest:
             "tenors": ["1W", "1M", "3M", "6M", "1Y"],
             "delta_buckets": ["10P", "25P", "ATM", "25C", "10C"],
             "atm_vol": 0.085,
-            "risk_reversal_25d": 0.002,
-            "butterfly_25d": 0.0015,
             "vol_source": "user_inputs",
+            "strike_window_pct": 0.0,
+            "iv_method": "realized_stdev",
             "provider_mode": DataMode.MODELED.value,
         },
         provider_chain=ProviderChain(
@@ -235,6 +296,9 @@ def ovdv() -> FunctionManifest:
             "atm_vol_pct": FieldDef(unit="%", description="Input ATM vol echoed back as percent.", source="input"),
             "risk_reversal_25d_pct": FieldDef(unit="%", description="Input 25Δ RR echoed back as percent.", source="input"),
             "butterfly_25d_pct": FieldDef(unit="%", description="Input 25Δ BF echoed back as percent.", source="input"),
+            "controls": FieldDef(description="Applied DTE window, strike window and IV method, each with its source (user, seed_default or unbounded).", source="input|seed"),
+            "excluded_tenors": FieldDef(description="Tenors left out by the DTE window.", source="derived"),
+            "removed_cells": FieldDef(description="Delta wings left out by the strike window.", source="derived"),
         },
         provenance=ProvenanceSpec(
             require_source_list=True,
