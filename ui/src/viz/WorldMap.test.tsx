@@ -128,6 +128,13 @@ describe("WorldMap heading arrows", () => {
     expect(south?.[1]).toBeCloseTo(1, 6);
   });
 
+  it("draws no north arrow at the pole, where north has no screen direction", () => {
+    // Before the origin clamp, a pin at 89.95 degrees pointed south for heading 0.
+    expect(headingVector(89.95, 0, 0, project)).toBeNull();
+    const east = headingVector(89.95, 0, 90, project);
+    expect(east?.[0]).toBeGreaterThan(0);
+  });
+
   it("returns a unit vector for every heading", () => {
     for (const h of [15, 77, 200, 333]) {
       const v = headingVector(40, 10, h, project);

@@ -142,9 +142,11 @@ export function headingVector(
 ): [number, number] | null {
   const rad = (heading * Math.PI) / 180;
   const step = 0.5;
-  const toLat = Math.max(-89.9, Math.min(89.9, lat + Math.cos(rad) * step));
-  const toLon = lon + (Math.sin(rad) * step) / Math.max(Math.cos((lat * Math.PI) / 180), 0.05);
-  const [x0, y0] = project(lon, lat);
+  /* Clamp the origin too: a pin past 89.9 degrees would otherwise step "north" toward the pole and point south. */
+  const fromLat = Math.max(-89.9, Math.min(89.9, lat));
+  const toLat = Math.max(-89.9, Math.min(89.9, fromLat + Math.cos(rad) * step));
+  const toLon = lon + (Math.sin(rad) * step) / Math.max(Math.cos((fromLat * Math.PI) / 180), 0.05);
+  const [x0, y0] = project(lon, fromLat);
   const [x1, y1] = project(toLon, toLat);
   const dx = x1 - x0;
   const dy = y1 - y0;

@@ -119,6 +119,7 @@ describe("trailMarkers", () => {
     expect(markers[0].detail).toContain("Heading: not reported");
   });
 
+
   it("skips a fix without coordinates instead of placing it at zero", () => {
     const markers = trailMarkers([fix("2026-11-29T10:00:00Z", null, null), fix("2026-11-29T10:05:00Z", 51.5, 3.2)], 1);
     expect(markers).toHaveLength(1);
