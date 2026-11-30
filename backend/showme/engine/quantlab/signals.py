@@ -127,7 +127,9 @@ def build_row(
     if len(df) < MIN_BARS:
         return _empty_row(symbol, "insufficient_history", f"Needs at least {MIN_BARS} bars; got {len(df)}.")
     features = make_features(df, horizon=horizon)
-    report = fit_predict(features)
+    # The purge must cover the label horizon, so the signal horizon is passed through: fit_predict's
+    # default (1 bar) would let labels for a longer horizon reach into the test block.
+    report = fit_predict(features, horizon=horizon)
     if report.get("error"):
         return _empty_row(symbol, "insufficient_history", str(report["error"]))
     score = report.get("latest_score")

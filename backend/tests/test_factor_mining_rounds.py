@@ -157,3 +157,13 @@ def test_round_count_matches_request_when_nothing_passes(rounds: int, expected: 
     out = _run_rounds(close, llm, rounds=rounds, n=1, top_k=1)
     assert len(calls) <= expected
     assert out["rounds_requested"] == expected
+
+
+
+def test_holdout_warning_only_when_a_later_round_ran() -> None:
+    from showme.engine.functions.portfolio import factm
+
+    assert factm.holdout_reuse_warning({"rounds_requested": 1, "rounds": [{"round": 1}]}) is None
+    assert factm.holdout_reuse_warning({"rounds_requested": 3, "rounds": [{"round": 1}]}) is None
+    text = factm.holdout_reuse_warning({"rounds_requested": 2, "rounds": [{"round": 1}, {"round": 2}]})
+    assert text and "held-out" in text and "optimistic" in text

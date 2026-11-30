@@ -150,15 +150,20 @@ def test_execute_reports_label_purge_and_class_balance(no_ml_backends: None, lab
 
     from showme.engine.core.base_function import FunctionDeps
 
+    # Sigma bands are set so each label has both up and down classes on this series. At 2 sigma the
+    # mean-reversion and Bollinger labels are zero on every bar here, and the run now reports that.
+    k_sigma = {"mean_reversion": 0.8, "bollinger": 1.0}.get(label_type, 2.0)
     deps = FunctionDeps(yfinance=_FakeYfinance(_ohlcv(600)))
     out = asyncio.run(mlsig.MLSIGFunction(deps).execute(
         symbol="AAPL", asset_class="EQUITY", live=True, label_type=label_type,
-        label_horizon=5, model_family="ridge", label_threshold=0.0, label_k_sigma=2.0,
+        label_horizon=5, model_family="ridge", label_threshold=0.0, label_k_sigma=k_sigma,
     ))
     assert out.data["status"] == "ok", out.data.get("reason")
     assert out.data["label"]["label_type"] == label_type
     assert out.data["label"]["purge_bars"] == 5
-    assert out.data["class_balance"]["rows"] == out.data["labelled_samples"]
+    # Zero labels are neither class: they are counted apart and never shown as "down".
+    balance = out.data["class_balance"]
+    assert balance["rows"] + balance["neutral_rows"] == out.data["labelled_samples"]
     assert out.data["latest_bar"]
 
 

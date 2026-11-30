@@ -53,6 +53,10 @@ REQUESTABLE_FAMILIES: tuple[str, ...] = (
     "random_forest", "lightgbm", "xgboost",
 )
 # Requested family -> zoo member. lightgbm and xgboost are preferred backends of the gbm member.
+# The backend a request names. A different backend that runs instead is a substitution.
+_REQUESTED_BACKEND: dict[str, str] = {
+    "lightgbm": "lightgbm", "xgboost": "xgboost", "random_forest": "random_forest_sklearn",
+}
 _FAMILY_TO_ZOO: dict[str, str] = {
     "logistic_l2": "logistic", "logistic": "logistic", "ridge": "ridge", "lasso": "lasso",
     "knn": "knn", "random_forest": "random_forest", "lightgbm": "gbm", "xgboost": "gbm",
@@ -185,6 +189,12 @@ def label_series(
     else:
         raise ValueError(f"unsupported label_type '{label_type}'")
     target = pd.Series([np.nan if v is None else float(v) for v in res.labels], index=close.index)
+    if label_type == "bollinger":
+        # The Bollinger generator labels the band position of bar t from bars up to t. Used as a
+        # target for the next move it would be the current state, so the classifier would score
+        # its own inputs. The target is moved to the band position `horizon` bars ahead, which is
+        # the event the model forecasts and the event the purge of `horizon` rows covers.
+        target = target.shift(-int(res.horizon))
     info = {
         "label_type": label_type,
         "method": res.method,
@@ -726,20 +736,26 @@ def _tune(family: str, X, y01, train0: int, horizon: int, names, preferred, *,
     if not grid:
         return base, 0, False
     v0 = int(train0 * 0.75)
-    tr_idx = np.flatnonzero(purged_train_mask(len(X), v0, horizon))
-    if len(tr_idx) < MIN_TRAIN_ROWS or train0 - v0 < MIN_BLOCK_ROWS:
+    tr_idx = _known_rows(purged_train_mask(len(X), v0, horizon), y01)
+    val_mask = np.isfinite(y01[v0:train0])
+    if len(tr_idx) < MIN_TRAIN_ROWS or train0 - v0 < MIN_BLOCK_ROWS or not val_mask.any():
         return base, 0, False
     configs = _configs(grid, search_mode, n_samples)
     best: tuple[float, dict[str, Any]] | None = None
     for cfg in configs:
         hp = {**base, **cfg}
         fit = _fit(family, X[tr_idx], y01[tr_idx], names, hp, preferred)
-        ll = float(_logloss_rows(fit.proba(X[v0:train0]), y01[v0:train0]).mean())
+        ll = float(_logloss_rows(fit.proba(X[v0:train0]), y01[v0:train0])[val_mask].mean())
         if math.isfinite(ll) and (best is None or ll < best[0]):
             best = (ll, hp)
     if best is None:
         return base, len(configs), False
     return best[1], len(configs), True
+
+
+def _known_rows(mask: np.ndarray, y01: np.ndarray) -> np.ndarray:
+    """Indices where ``mask`` is set and the label is a real up/down class (not a zero label)."""
+    return np.flatnonzero(mask & np.isfinite(y01))
 
 
 def _walk_forward(family: str, X, y01, blocks, horizon: int, names, hp, preferred) -> tuple[np.ndarray, list[float], list[float]]:
@@ -749,7 +765,7 @@ def _walk_forward(family: str, X, y01, blocks, horizon: int, names, hp, preferre
     train_ll: list[float] = []
     train_acc: list[float] = []
     for train_end, test_end in blocks:
-        tr = np.flatnonzero(purged_train_mask(n, train_end, horizon))
+        tr = _known_rows(purged_train_mask(n, train_end, horizon), y01)
         fit = _fit(family, X[tr], y01[tr], names, hp, preferred)
         oos[train_end:test_end] = fit.proba(X[train_end:test_end])
         p_tr = fit.proba(X[tr])
@@ -762,14 +778,16 @@ def _walk_forward(family: str, X, y01, blocks, horizon: int, names, hp, preferre
 def _score(prob: np.ndarray, idx: np.ndarray, y: np.ndarray, y01: np.ndarray, fwd: np.ndarray) -> dict[str, Any]:
     p = prob[idx]
     yy = y[idx]
-    ll_rows = _logloss_rows(p, y01[idx])
+    # Log-loss only over rows with a real up/down label (zero labels have no class to score).
+    labelled_mask = np.isfinite(y01[idx])
+    ll_rows = _logloss_rows(p, np.nan_to_num(y01[idx]))[labelled_mask]
     positions = np.where(p > 0.5, 1.0, -1.0)
     scored_mask = yy != 0
     scored = int(scored_mask.sum())
     correct = int((positions[scored_mask] == yy[scored_mask]).sum())
     strat_rows = positions * fwd[idx]
     return {
-        "oos_logloss": float(ll_rows.mean()),
+        "oos_logloss": float(ll_rows.mean()) if ll_rows.size else None,
         "oos_accuracy": float(correct / scored) if scored else None,
         "oos_sharpe": _finite(_oos_sharpe(positions, pd.Series(fwd[idx]))),
         "oos_samples": int(len(idx)),
@@ -849,7 +867,8 @@ def _run_candidate(family: str, X, y, y01, fwd, names, blocks, horizon, X_latest
                 search_mode=search_mode, n_samples=n_samples,
             )
         oos, train_ll, train_acc = _walk_forward(family, X, y01, blocks, horizon, names, cand.hp, preferred)
-        full = _fit(family, X, y01, names, cand.hp, preferred)
+        all_known = np.flatnonzero(np.isfinite(y01))
+        full = _fit(family, X[all_known], y01[all_known], names, cand.hp, preferred)
         latest = float(np.asarray(full.proba(X_latest), dtype=float).reshape(-1)[0])
     except _Unavailable as exc:
         cand.reason = str(exc)
@@ -958,7 +977,15 @@ def fit_predict(
     names = [str(c) for c in X_df.columns]
     X = X_df.to_numpy(dtype=float)
     y = labelled["target"].to_numpy(dtype=float)
-    y01 = (y > 0).astype(float)
+    # A zero label is "no move" or "no setup" (threshold, band or trend labels), not a down move.
+    # Such rows are NaN in y01: they are never trained on and never enter the OOS log-loss.
+    y01 = np.where(y == 0, np.nan, (y > 0).astype(float))
+    known_rows = int(np.isfinite(y01).sum())
+    if known_rows < MIN_LABELLED_ROWS:
+        return {"error": (
+            f"need at least {MIN_LABELLED_ROWS} labelled rows with an up or down class; got {known_rows} "
+            f"of {n} labelled rows (zero labels are no move or no setup and are not trained on)"
+        )}
     fwd = np.nan_to_num(labelled["fwd_ret_1"].to_numpy(dtype=float), nan=0.0)
     X_latest = features.drop(columns=list(_NON_FEATURE_COLUMNS)).iloc[[-1]].to_numpy(dtype=float)
     train0 = blocks[0][0]
@@ -977,7 +1004,10 @@ def fit_predict(
         cands.append(first)
         if first.status == "ok":
             families = []
-            substituted = family in ("lightgbm", "xgboost") and first.backend != family
+            # A request names one package. When that package is absent the member runs on the next
+            # backend in its chain, and the report says which one ran and why.
+            wanted = _REQUESTED_BACKEND.get(family)
+            substituted = wanted is not None and first.backend != wanted
             requested_row = {
                 "requested": family, "ran": not substituted, "backend": first.backend,
                 "reason": (f"{family} is not installed; {first.backend} ran in its place") if substituted else None,
@@ -1092,7 +1122,10 @@ def fit_predict(
         "latest_bar": _iso(features.index[-1]),
         "signal": _SIGNAL_BY_DIRECTION[direction],
         "labelled_samples": n,
-        "class_balance": class_balance(y01),
+        "class_balance": {
+            **class_balance(y01[np.isfinite(y01)]),
+            "neutral_rows": int(n - known_rows),
+        },
         "predictions": predictions,
         "latest_score": _finite(2.0 * float(selected.latest_prob) - 1.0),
     }

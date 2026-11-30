@@ -173,6 +173,23 @@ def _as_int(value: Any, default: int) -> int | None:
         return None
 
 
+
+def holdout_reuse_warning(result: dict[str, Any]) -> str | None:
+    """Warning when a later round was shown held-out results, which makes the gates optimistic.
+
+    Round two onward is prompted with the held-out IC and gate outcomes of earlier rounds, so the
+    held-out folds have shaped the proposals and are no longer untouched. None for a single round.
+    """
+    rounds = result.get("rounds") or []
+    if int(result.get("rounds_requested") or 1) <= 1 or len(rounds) <= 1:
+        return None
+    return (
+        "Rounds after the first were shown held-out results from earlier rounds, so the held-out folds "
+        "guided the search and the passing candidates are optimistic. Confirm any selected expression "
+        "on data that no round has seen."
+    )
+
+
 @FunctionRegistry.register
 class FactorMiningFunction(BaseFunction):
     code = "FACM"
@@ -336,6 +353,9 @@ class FactorMiningFunction(BaseFunction):
         gate_rejected = [c for c in result["rejected"] if c["parse_status"] == "ok" and c["failed_gates"]]
         if gate_rejected:
             warnings.append(f"{len(gate_rejected)} candidate(s) failed a held-out gate and were rejected.")
+        holdout_warning = holdout_reuse_warning(result)
+        if holdout_warning:
+            warnings.append(holdout_warning)
 
         if status == "ok":
             next_actions = ["Compare the held-out IC with the train IC before relying on any selected expression."]
