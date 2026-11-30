@@ -29,6 +29,7 @@ RETRY_S = 60.0           # back-off after a failed pass before the next attempt
 PAGE_SIZE = 100          # Gamma's largest page
 MAX_PAGES = 100          # 10,000 markets at most; a capped pass is a lower bound
 PAGE_GAP_S = 0.6         # the keyless adapter allows about two requests per second
+MAX_CONCURRENT_PASSES = 1  # one pass at a time: every tag key shares the same keyless rate budget
 
 PageFetch = Callable[[int], Awaitable[list[dict[str, Any]]]]
 
@@ -52,6 +53,15 @@ class _Entry:
 
 
 _entries: dict[tuple[bool | None, bool | None, int | None], _Entry] = {}
+_pass_gate: asyncio.Semaphore | None = None
+
+
+def _gate() -> asyncio.Semaphore:
+    """Global limit on concurrent passes (created lazily on the running loop)."""
+    global _pass_gate
+    if _pass_gate is None:
+        _pass_gate = asyncio.Semaphore(MAX_CONCURRENT_PASSES)
+    return _pass_gate
 
 
 def _now_iso() -> str:
@@ -60,26 +70,28 @@ def _now_iso() -> str:
 
 def reset() -> None:
     """Forget every snapshot and pending pass (tests and process reset)."""
+    global _pass_gate
     for entry in _entries.values():
         if entry.task is not None and not entry.task.done():
             entry.task.cancel()
     _entries.clear()
+    _pass_gate = None
 
 
 async def scan_universe(
     page_fetch: PageFetch,
     *,
-    page_size: int | None = None,
     max_pages: int | None = None,
     gap_s: float | None = None,
 ) -> tuple[list[dict[str, Any]], bool, int]:
     """Read the feed window by window. Returns (rows, complete, pages).
 
-    ``page_fetch(offset)`` returns one window of Gamma market rows. A short or
-    empty window ends the feed. Rows are de-duplicated by id, then slug, then
-    question, so a market repeated across windows is counted once.
+    ``page_fetch(offset)`` returns one window of Gamma market rows. Only an empty
+    window proves the feed has ended: a short window can come from de-duplication
+    inside the adapter (or a provider returning fewer rows), and treating it as the
+    end would present a truncated universe as complete. Rows are de-duplicated by
+    id, then slug, then question, so a market repeated across windows is counted once.
     """
-    size = PAGE_SIZE if page_size is None else page_size
     cap = MAX_PAGES if max_pages is None else max_pages
     gap = PAGE_GAP_S if gap_s is None else gap_s
     rows: list[dict[str, Any]] = []
@@ -102,27 +114,25 @@ async def scan_universe(
             seen.add(key)
             rows.append(row)
         offset += len(window)
-        if len(window) < size:
-            complete = True
-            break
         if gap > 0:
             await asyncio.sleep(gap)
     return rows, complete, pages
 
 
 async def _run_pass(entry: _Entry, page_fetch: PageFetch, retry_s: float, ttl_s: float) -> None:
-    try:
-        rows, complete, pages = await scan_universe(page_fetch)
-    except Exception as e:  # noqa: BLE001 - a failed pass keeps the previous snapshot
-        entry.last_error = str(e) or type(e).__name__
-        entry.last_error_at = _now_iso()
-        entry.next_due_mono = time.monotonic() + retry_s
-        return
-    entry.snapshot = Snapshot(rows=rows, as_of=_now_iso(), complete=complete, pages=pages,
-                              finished_mono=time.monotonic())
-    entry.last_error = None
-    entry.last_error_at = None
-    entry.next_due_mono = time.monotonic() + ttl_s
+    async with _gate():  # queued passes wait here and report "scanning" until they start
+        try:
+            rows, complete, pages = await scan_universe(page_fetch)
+        except Exception as e:  # noqa: BLE001 - a failed pass keeps the previous snapshot
+            entry.last_error = str(e) or type(e).__name__
+            entry.last_error_at = _now_iso()
+            entry.next_due_mono = time.monotonic() + retry_s
+            return
+        entry.snapshot = Snapshot(rows=rows, as_of=_now_iso(), complete=complete, pages=pages,
+                                  finished_mono=time.monotonic())
+        entry.last_error = None
+        entry.last_error_at = None
+        entry.next_due_mono = time.monotonic() + ttl_s
 
 
 def request_universe(

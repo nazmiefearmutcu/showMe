@@ -5,6 +5,7 @@ Every network call is an httpx MockTransport. No test touches the network.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import httpx
@@ -91,7 +92,39 @@ async def test_scan_reads_every_window_and_marks_the_feed_complete() -> None:
     got, complete, pages = await pu.scan_universe(await _page_source(rows), gap_s=0)
     assert len(got) == 250
     assert complete is True
-    assert pages == 3
+    # 100 + 100 + 50, then the empty window that proves the feed ended.
+    assert pages == 4
+
+
+async def test_a_short_window_mid_feed_does_not_end_the_pass() -> None:
+    # Windows of 60 rows: a short window is not the end of the feed. Only the
+    # empty window after the last row may mark the universe complete.
+    rows = [_market(i) for i in range(250)]
+
+    async def page(offset: int) -> list[dict[str, Any]]:
+        return rows[offset:offset + 60]
+
+    got, complete, pages = await pu.scan_universe(page, gap_s=0)
+    assert len(got) == 250
+    assert complete is True
+    assert pages == 6
+
+
+async def test_a_deduplicated_short_window_does_not_truncate_the_universe() -> None:
+    # A window whose rows were all seen before comes back short; the scan must keep going.
+    rows = [_market(i) for i in range(150)]
+
+    async def page(offset: int) -> list[dict[str, Any]]:
+        if offset == 0:
+            return rows[:100]
+        if offset == 100:
+            return rows[:20]  # repeat of earlier rows, deduplicated to nothing new
+        return rows[100:150] if offset == 120 else []
+
+    got, complete, _ = await pu.scan_universe(page, gap_s=0)
+    assert complete is True
+    assert len(got) == 150
+    assert [r["id"] for r in got] == [str(i) for i in range(150)]
 
 
 async def test_scan_counts_a_repeated_market_once() -> None:
@@ -202,3 +235,23 @@ async def test_a_tag_filter_gets_its_own_full_pass(install) -> None:
     tagged = await _browse(tag_id=2)
     assert tagged.data["universe"]["state"] == "ready"
     assert any(r.url.params.get("tag_id") == "2" for r in feed.requests)
+
+
+async def test_passes_for_different_tags_never_run_at_the_same_time() -> None:
+    # Each tag key is its own pass; the keyless Gamma budget is shared, so only one runs at a time.
+    running = 0
+    peak = 0
+
+    async def page(offset: int) -> list[dict[str, Any]]:
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0)  # let the other pass try to start
+        running -= 1
+        return [_market(i) for i in range(3)] if offset == 0 else []
+
+    for tag in (1, 2, 3):
+        pu.request_universe(True, False, page, tag_id=tag, ttl_s=900.0)
+    await pu.wait_for_passes()
+    assert peak == 1
+    assert all(e.snapshot is not None and e.snapshot.complete for e in pu._entries.values())
