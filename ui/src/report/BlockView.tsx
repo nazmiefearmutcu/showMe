@@ -7,12 +7,20 @@
  * the as-of time and either the rows it showed or the reason it showed nothing.
  * The export and the print view read those snapshots, so the printed number is the
  * number on screen.
+ *
+ * Every live block also shows a freshness chip (LIVE, DEGRADED or STALE) with the
+ * age of its as-of stamp, using the pane health rules. A value older than the
+ * freshness window is marked "not current" and dimmed; it is never presented as the
+ * current number. "Refresh all" on the toolbar bumps refreshKey, and each live block
+ * re-runs its own bound call when the key changes.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import "@/styles/pane-health.css";
 import { DataGrid, Sparkline, type DataGridColumn } from "@/design-system";
 import { TimeSeriesChart, type TsPoint } from "@/viz";
 import { useFunction } from "@/lib/useFunction";
 import { fetchQuote, type QuoteSnapshot } from "@/lib/quotes";
+import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { type Block, type OutlineEntry } from "./model";
 import { parseMarkdown, type Span } from "./markdown";
 import {
@@ -26,9 +34,12 @@ import {
   type Row,
 } from "./series";
 import type { BlockSnapshot } from "./exportHtml";
+import { BLOCK_TIER_LABEL, blockHealth, type BlockHealth } from "./blockHealth";
 import "./BlockView.css";
 
 export const QUOTE_REFRESH_MS = 15_000;
+/** How often a block re-reads its as-of age, so a value visibly ages while on screen. */
+export const AGE_TICK_MS = 5_000;
 
 export interface BlockViewProps {
   block: Block;
@@ -37,6 +48,11 @@ export interface BlockViewProps {
   onSnapshot: (id: string, snapshot: BlockSnapshot) => void;
   /** Editing mode shows the block type and the binding; preview shows the content only. */
   preview?: boolean;
+  /**
+   * Changes each time the author asks to refresh every block. A live block re-runs its
+   * own bound call when this value changes, and does nothing on first render.
+   */
+  refreshKey?: number;
 }
 
 /** "CODE · SYMBOL" for a bound block, or an empty label when unbound. */
@@ -106,6 +122,7 @@ export function BlockView({
   onSnapshot,
   outline = [],
   preview = false,
+  refreshKey = 0,
 }: BlockViewProps) {
   switch (block.type) {
     case "heading": {
@@ -123,11 +140,17 @@ export function BlockView({
         </div>
       );
     case "table":
-      return <LiveTable block={block} onSnapshot={onSnapshot} />;
+      return (
+        <LiveTable block={block} onSnapshot={onSnapshot} refreshKey={refreshKey} />
+      );
     case "chart":
-      return <LiveChart block={block} onSnapshot={onSnapshot} />;
+      return (
+        <LiveChart block={block} onSnapshot={onSnapshot} refreshKey={refreshKey} />
+      );
     case "sparkline":
-      return <LiveSparkline block={block} onSnapshot={onSnapshot} />;
+      return (
+        <LiveSparkline block={block} onSnapshot={onSnapshot} refreshKey={refreshKey} />
+      );
     case "stat":
       return (
         <div className="rpt-stat">
@@ -142,9 +165,13 @@ export function BlockView({
         </div>
       );
     case "market":
-      return <LiveMarket block={block} onSnapshot={onSnapshot} />;
+      return (
+        <LiveMarket block={block} onSnapshot={onSnapshot} refreshKey={refreshKey} />
+      );
     case "fundamental":
-      return <LiveFundamental block={block} onSnapshot={onSnapshot} />;
+      return (
+        <LiveFundamental block={block} onSnapshot={onSnapshot} refreshKey={refreshKey} />
+      );
     case "callout":
       return (
         <aside className={`rpt-callout rpt-callout--${block.tone}`}>
@@ -294,20 +321,43 @@ function Spans({ spans }: { spans: Span[] }) {
   );
 }
 
+/** The freshness chip: the pane health tier, its age, and the same colours as the pane chip. */
+function HealthChip({ health }: { health: BlockHealth }) {
+  return (
+    <span className="pane-health rpt-health" data-testid="rpt-health">
+      <span
+        className={`pane-health__chip pane-health__chip--${health.tier}`}
+        data-tier={health.tier}
+        title={health.summary}
+      >
+        <span aria-hidden className={`pane-health__dot pane-health__dot--${health.tier}`} />
+        <span className="pane-health__age">
+          {BLOCK_TIER_LABEL[health.tier]}
+          {health.age ? ` · ${health.age}` : ""}
+        </span>
+      </span>
+    </span>
+  );
+}
+
 function SourceFooter({
   source,
   asOf,
   state,
+  health,
 }: {
   source: string;
   asOf: string | null | undefined;
   state?: string;
+  health?: BlockHealth | null;
 }) {
+  const notes = [state, health?.stale ? "not current" : null].filter(Boolean).join(" · ");
   return (
     <div className="rpt-source rpt-muted">
       <span>Source: {source}</span>
       <span> · As of {asOf ? formatAsOf(asOf) : "not reported"}</span>
-      {state ? <span> · {state}</span> : null}
+      {health ? <HealthChip health={health} /> : null}
+      {notes ? <span> · {notes}</span> : null}
     </div>
   );
 }
@@ -318,6 +368,33 @@ function StateNote({ text }: { text: string }) {
       {text}
     </p>
   );
+}
+
+/** Shown above a value that is older than the freshness window. */
+function NotCurrentNote({ health }: { health: BlockHealth | null }) {
+  if (!health?.stale) return null;
+  return (
+    <StateNote text="Not current: this value is older than the freshness window. It is kept for reference, not as the current number." />
+  );
+}
+
+/** Current time, re-read every `intervalMs` so the as-of ages of visible blocks advance. */
+function useNow(intervalMs: number): number {
+  useVisibilityTick(intervalMs);
+  return Date.now();
+}
+
+/**
+ * Re-runs a block's own call when the report's refresh key changes. The first render
+ * records the key and does nothing, so a block that mounts later does not fetch twice.
+ */
+function useRefreshOnKey(refreshKey: number, refetch: () => void) {
+  const seen = useRef(refreshKey);
+  useEffect(() => {
+    if (seen.current === refreshKey) return;
+    seen.current = refreshKey;
+    refetch();
+  }, [refreshKey, refetch]);
 }
 
 function useSnapshotReporter(
@@ -334,9 +411,11 @@ function useSnapshotReporter(
 function LiveTable({
   block,
   onSnapshot,
+  refreshKey,
 }: {
   block: Extract<Block, { type: "table" }>;
   onSnapshot: BlockViewProps["onSnapshot"];
+  refreshKey: number;
 }) {
   const bound = block.code.length > 0;
   const source = sourceLabel(block.code, block.symbol);
@@ -345,6 +424,8 @@ function LiveTable({
     symbol: block.symbol || undefined,
     enabled: bound,
   });
+  useRefreshOnKey(refreshKey, live.refetch);
+  const now = useNow(AGE_TICK_MS);
   const data = live.data as
     (ResultLike & { fetched_at?: string; asOf?: string }) | undefined;
   const snap = liveSnapshot({
@@ -355,6 +436,10 @@ function LiveTable({
     error: live.error ?? null,
   });
   useSnapshotReporter(block.id, snap, onSnapshot);
+  const health =
+    bound && snap.status !== "loading"
+      ? blockHealth(snap.asOf, snap.status === "ok", now)
+      : null;
   const rows = snap.rows ?? [];
   const shown = rows.slice(0, block.maxRows);
   const columns: DataGridColumn<Row>[] = tableColumns(rows).map((key) => ({
@@ -377,19 +462,23 @@ function LiveTable({
       {bound && snap.status === "empty" ? (
         <StateNote text={snap.reason ?? "No rows."} />
       ) : null}
+      <NotCurrentNote health={health} />
       {snap.status === "ok" ? (
-        <DataGrid<Row>
-          columns={columns}
-          rows={shown}
-          rowKey={(_, i) => i}
-          density="compact"
-          ariaLabel={block.title || "Report table"}
-        />
+        <div className={health?.stale ? "rpt-stale" : undefined}>
+          <DataGrid<Row>
+            columns={columns}
+            rows={shown}
+            rowKey={(_, i) => i}
+            density="compact"
+            ariaLabel={block.title || "Report table"}
+          />
+        </div>
       ) : null}
       {bound ? (
         <SourceFooter
           source={source}
           asOf={snap.asOf}
+          health={health}
           state={
             shown.length < rows.length
               ? `${shown.length} of ${rows.length} rows`
@@ -404,9 +493,11 @@ function LiveTable({
 function LiveChart({
   block,
   onSnapshot,
+  refreshKey,
 }: {
   block: Extract<Block, { type: "chart" }>;
   onSnapshot: BlockViewProps["onSnapshot"];
+  refreshKey: number;
 }) {
   const bound = block.code.length > 0;
   const source = sourceLabel(block.code, block.symbol);
@@ -415,6 +506,8 @@ function LiveChart({
     symbol: block.symbol || undefined,
     enabled: bound,
   });
+  useRefreshOnKey(refreshKey, live.refetch);
+  const now = useNow(AGE_TICK_MS);
   const data = live.data as
     (ResultLike & { fetched_at?: string; asOf?: string }) | undefined;
   const snap = liveSnapshot({
@@ -427,6 +520,10 @@ function LiveChart({
     wantSeries: true,
   });
   useSnapshotReporter(block.id, snap, onSnapshot);
+  const health =
+    bound && snap.status !== "loading"
+      ? blockHealth(snap.asOf, snap.status === "ok", now)
+      : null;
   const points = snap.points ?? [];
   return (
     <div className="rpt-data">
@@ -440,6 +537,7 @@ function LiveChart({
       {bound && snap.status === "empty" ? (
         <StateNote text={snap.reason ?? "No points."} />
       ) : null}
+      <NotCurrentNote health={health} />
       {snap.status === "ok" ? (
         <TimeSeriesChart
           series={[{ id: block.id, label: block.title || source, points }]}
@@ -451,7 +549,7 @@ function LiveChart({
           testId={`rpt-chart-${block.id}`}
         />
       ) : null}
-      {bound ? <SourceFooter source={source} asOf={snap.asOf} /> : null}
+      {bound ? <SourceFooter source={source} asOf={snap.asOf} health={health} /> : null}
     </div>
   );
 }
@@ -459,9 +557,11 @@ function LiveChart({
 function LiveSparkline({
   block,
   onSnapshot,
+  refreshKey,
 }: {
   block: Extract<Block, { type: "sparkline" }>;
   onSnapshot: BlockViewProps["onSnapshot"];
+  refreshKey: number;
 }) {
   const bound = block.code.length > 0;
   const source = sourceLabel(block.code, block.symbol);
@@ -470,6 +570,8 @@ function LiveSparkline({
     symbol: block.symbol || undefined,
     enabled: bound,
   });
+  useRefreshOnKey(refreshKey, live.refetch);
+  const now = useNow(AGE_TICK_MS);
   const data = live.data as
     (ResultLike & { fetched_at?: string; asOf?: string }) | undefined;
   const snap = liveSnapshot({
@@ -482,6 +584,10 @@ function LiveSparkline({
     wantSeries: true,
   });
   useSnapshotReporter(block.id, snap, onSnapshot);
+  const health =
+    bound && snap.status !== "loading"
+      ? blockHealth(snap.asOf, snap.status === "ok", now)
+      : null;
   const values = (snap.values ?? []).filter((v): v is number => v !== null);
   const gaps = (snap.values ?? []).length - values.length;
   return (
@@ -491,13 +597,16 @@ function LiveSparkline({
       {bound && snap.status !== "ok" && snap.status !== "unbound" ? (
         <StateNote text={snap.reason ?? "Loading…"} />
       ) : null}
+      <NotCurrentNote health={health} />
       {snap.status === "ok" && values.length >= 2 ? (
-        <Sparkline
-          values={values}
-          ariaLabel={`${block.label || "Trend"} sparkline`}
-          width={240}
-          height={40}
-        />
+        <div className={health?.stale ? "rpt-stale" : undefined}>
+          <Sparkline
+            values={values}
+            ariaLabel={`${block.label || "Trend"} sparkline`}
+            width={240}
+            height={40}
+          />
+        </div>
       ) : null}
       {snap.status === "ok" && values.length < 2 ? (
         <StateNote text="Not enough points to draw a trend." />
@@ -506,6 +615,7 @@ function LiveSparkline({
         <SourceFooter
           source={source}
           asOf={snap.asOf}
+          health={health}
           state={gaps > 0 ? `${gaps} gap(s) not drawn` : undefined}
         />
       ) : null}
@@ -516,14 +626,18 @@ function LiveSparkline({
 function LiveMarket({
   block,
   onSnapshot,
+  refreshKey,
 }: {
   block: Extract<Block, { type: "market" }>;
   onSnapshot: BlockViewProps["onSnapshot"];
+  refreshKey: number;
 }) {
   const [quote, setQuote] = useState<QuoteSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const symbol = block.symbol;
+  const runRef = useRef<(() => void) | null>(null);
+  const now = useNow(AGE_TICK_MS);
 
   useEffect(() => {
     // A new symbol starts empty: the previous symbol's price must not stay on the
@@ -548,17 +662,32 @@ function LiveMarket({
           if (!cancelled) setLoading(false);
         });
     };
+    runRef.current = run;
     run();
     const timer = window.setInterval(run, QUOTE_REFRESH_MS);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+      runRef.current = null;
     };
   }, [symbol]);
+
+  // Refresh all asks the quote feed again without clearing the price on screen.
+  const seenRefresh = useRef(refreshKey);
+  useEffect(() => {
+    if (seenRefresh.current === refreshKey) return;
+    seenRefresh.current = refreshKey;
+    runRef.current?.();
+  }, [refreshKey]);
 
   const bound = symbol.length > 0;
   const price = quote ? numericValue(quote.last ?? quote.price) : null;
   const change = quote ? numericValue(quote.change_pct) : null;
+  const usable = quote !== null && price !== null && error === null;
+  const health =
+    bound && quote && price !== null
+      ? blockHealth(quote.fetched_at ?? null, usable, now)
+      : null;
   const snap: BlockSnapshot = !bound
     ? {
         source: "QUOTE",
@@ -598,8 +727,12 @@ function LiveMarket({
         <StateNote text={loading ? "Loading…" : "Waiting for the first quote…"} />
       ) : null}
       {bound && error && !quote ? <StateNote text={`Unavailable: ${error}`} /> : null}
+      <NotCurrentNote health={health} />
       {quote && price !== null ? (
-        <div className="rpt-stat__value" aria-label={`${symbol} last price`}>
+        <div
+          className={`rpt-stat__value${health?.stale ? " rpt-stale" : ""}`}
+          aria-label={`${symbol} last price`}
+        >
           {formatNumber(price)}
         </div>
       ) : null}
@@ -613,6 +746,7 @@ function LiveMarket({
         <SourceFooter
           source={snap.source}
           asOf={snap.asOf}
+          health={health}
           state={error && quote ? `refresh failed: ${error}` : undefined}
         />
       ) : null}
@@ -620,12 +754,18 @@ function LiveMarket({
   );
 }
 
+/**
+ * Fundamentals come from FA, which reads filings and carries no price, so a price-based
+ * ratio such as price to book is not in its output. The field picker offers FA's own keys.
+ */
 function LiveFundamental({
   block,
   onSnapshot,
+  refreshKey,
 }: {
   block: Extract<Block, { type: "fundamental" }>;
   onSnapshot: BlockViewProps["onSnapshot"];
+  refreshKey: number;
 }) {
   const bound = block.symbol.length > 0;
   const source = `FA · ${block.symbol}`;
@@ -634,6 +774,8 @@ function LiveFundamental({
     symbol: block.symbol || undefined,
     enabled: bound,
   });
+  useRefreshOnKey(refreshKey, live.refetch);
+  const now = useNow(AGE_TICK_MS);
   const data = live.data as
     (ResultLike & { fetched_at?: string; asOf?: string }) | undefined;
   const asOf = data?.fetched_at ?? data?.asOf ?? null;
@@ -672,16 +814,23 @@ function LiveFundamental({
     };
   else snap = { source, asOf, status: "ok", value: text };
   useSnapshotReporter(block.id, snap, onSnapshot);
+  const health =
+    bound && snap.status !== "loading" ? blockHealth(asOf, snap.status === "ok", now) : null;
   return (
     <div className="rpt-data">
       <div className="rpt-data__title">{block.label || block.field || "Fundamental"}</div>
       {!bound ? <StateNote text="Set a symbol in the properties panel." /> : null}
       {snap.status === "loading" ? <StateNote text="Loading…" /> : null}
-      {snap.status === "ok" ? <div className="rpt-stat__value">{snap.value}</div> : null}
+      <NotCurrentNote health={health} />
+      {snap.status === "ok" ? (
+        <div className={`rpt-stat__value${health?.stale ? " rpt-stale" : ""}`}>
+          {snap.value}
+        </div>
+      ) : null}
       {snap.status === "error" || snap.status === "empty" ? (
         <StateNote text={snap.reason ?? "No value."} />
       ) : null}
-      {bound ? <SourceFooter source={source} asOf={asOf} /> : null}
+      {bound ? <SourceFooter source={source} asOf={asOf} health={health} /> : null}
     </div>
   );
 }

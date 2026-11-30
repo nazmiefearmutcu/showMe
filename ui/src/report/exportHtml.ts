@@ -3,13 +3,16 @@
  *
  * The export is one file with inline CSS and no external request, so it opens
  * offline. Every data block carries the source and as-of stamp the pane captured
- * when the report was exported; a block without a captured value says why. Charts
- * export as their data table, since the on-screen chart is interactive and is not
- * rasterised here.
+ * when the report was exported; a block without a captured value says why, and a value
+ * older than the freshness window is marked stale. A chart block embeds the PNG the
+ * pane read from its canvas (chartImages) beside the chart's data table; a chart with
+ * no captured image keeps the table alone. Nothing in the file makes a network request.
  */
 import type { TsPoint } from "@/viz";
 import { markdownToHtml, escapeHtml } from "./markdown";
 import { cellText, tableColumns, type Row } from "./series";
+import { blockHealth } from "./blockHealth";
+import { type ChartImageMap, isPngDataUrl } from "./chartImages";
 import { printTheme, themeFor, type ReportTheme } from "./themes";
 import { headingsOf, type Block, type OutlineEntry, type ReportDocument } from "./model";
 
@@ -35,6 +38,8 @@ export type SnapshotMap = Record<string, BlockSnapshot>;
 export interface ExportOptions {
   generatedAt: string;
   snapshots?: SnapshotMap;
+  /** PNG data URL of each chart block, keyed by block id. Only PNG data URLs are embedded. */
+  chartImages?: ChartImageMap;
   theme?: ReportTheme;
   /** Print layout: paper theme forced, @page running header, footer and page numbers. */
   print?: boolean;
@@ -43,10 +48,24 @@ export interface ExportOptions {
 const MAX_TABLE_ROWS = 200;
 const MAX_CHART_POINTS = 500;
 
-function sourceLine(snap: BlockSnapshot | undefined): string {
+/** Per-export facts a block needs: the moment of export and its chart image, if any. */
+interface BlockContext {
+  now: number;
+  image?: string;
+}
+
+/** The export moment as epoch ms; falls back to the wall clock when the stamp is unreadable. */
+function parseGeneratedAt(generatedAt: string): number {
+  const parsed = Date.parse(generatedAt);
+  return Number.isFinite(parsed) ? parsed : Date.now();
+}
+
+function sourceLine(snap: BlockSnapshot | undefined, now: number): string {
   if (!snap) return `<p class="meta">No data captured for this block.</p>`;
   const asOf = snap.asOf ? escapeHtml(snap.asOf) : "not reported";
-  return `<p class="meta">Source: ${escapeHtml(snap.source)} · As of ${asOf}</p>`;
+  const stale = blockHealth(snap.asOf, snap.status === "ok", now).stale;
+  const note = stale ? " · STALE: older than the freshness window when exported" : "";
+  return `<p class="meta">Source: ${escapeHtml(snap.source)} · As of ${asOf}${note}</p>`;
 }
 
 function stateLine(snap: BlockSnapshot | undefined): string {
@@ -104,6 +123,7 @@ function blockHtml(
   block: Block,
   snap: BlockSnapshot | undefined,
   outline: OutlineEntry[],
+  ctx: BlockContext,
 ): string {
   switch (block.type) {
     case "toc": {
@@ -119,18 +139,25 @@ function blockHtml(
     case "table":
       return `<section class="block"><h3>${escapeHtml(block.title || "Table")}</h3>${stateLine(snap)}${
         snap?.rows && snap.status === "ok" ? tableHtml(snap.rows, block.maxRows) : ""
-      }${sourceLine(snap)}</section>`;
-    case "chart":
-      return `<section class="block"><h3>${escapeHtml(block.title || "Chart")}</h3>${stateLine(snap)}${
+      }${sourceLine(snap, ctx.now)}</section>`;
+    case "chart": {
+      const title = escapeHtml(block.title || "Chart");
+      // The picture is the canvas as the author saw it; the table beneath is the same data as text.
+      const picture =
+        ctx.image && isPngDataUrl(ctx.image)
+          ? `<figure class="chart-image"><img src="${ctx.image}" alt="${title}"></figure>`
+          : "";
+      return `<section class="block"><h3>${title}</h3>${stateLine(snap)}${picture}${
         snap?.points && snap.status === "ok" ? pointsHtml(snap.points) : ""
-      }${sourceLine(snap)}</section>`;
+      }${sourceLine(snap, ctx.now)}</section>`;
+    }
     case "sparkline": {
       const values = (snap?.values ?? []).filter((v): v is number => v !== null);
       const summary =
         values.length >= 2
           ? `first ${escapeHtml(String(values[0]))}, last ${escapeHtml(String(values[values.length - 1]))}, min ${escapeHtml(String(Math.min(...values)))}, max ${escapeHtml(String(Math.max(...values)))}`
           : "not enough points";
-      return `<section class="block"><h3>${escapeHtml(block.label || "Trend")}</h3>${stateLine(snap)}<p>${summary}</p>${sourceLine(snap)}</section>`;
+      return `<section class="block"><h3>${escapeHtml(block.label || "Trend")}</h3>${stateLine(snap)}<p>${summary}</p>${sourceLine(snap, ctx.now)}</section>`;
     }
     case "stat":
       return `<section class="block stat"><div class="label">${escapeHtml(block.label)}</div><div class="value">${escapeHtml(block.value)}${block.unit ? ` <span class="unit">${escapeHtml(block.unit)}</span>` : ""}</div><p class="meta">Entered by the author, not from a data source.</p></section>`;
@@ -144,7 +171,7 @@ function blockHtml(
         )
         .join("");
       const value = snap?.value ? `<div class="value">${escapeHtml(snap.value)}</div>` : "";
-      return `<section class="block stat"><div class="label">${escapeHtml(title)}</div>${stateLine(snap)}${value}${pairs}${sourceLine(snap)}</section>`;
+      return `<section class="block stat"><div class="label">${escapeHtml(title)}</div>${stateLine(snap)}${value}${pairs}${sourceLine(snap, ctx.now)}</section>`;
     }
     case "callout":
       return `<aside class="callout tone-${block.tone}">${markdownToHtml(block.text)}</aside>`;
@@ -199,6 +226,7 @@ pre { background: var(--surface); padding: 10px 12px; border-radius: 4px; overfl
 blockquote { margin: 16px 0; padding-left: 14px; border-left: 3px solid var(--accent); font-style: italic; }
 blockquote footer { font-style: normal; color: var(--muted); font-size: 12px; margin-top: 4px; }
 figure { margin: 16px 0; } figure img { max-width: 100%; height: auto; } figcaption { color: var(--muted); font-size: 12px; }
+.chart-image { margin: 6px 0 10px; } .chart-image img { display: block; width: 100%; }
 hr { border: 0; border-top: 1px solid var(--rule); margin: 20px 0; }
 .report > footer { margin-top: 36px; border-top: 1px solid var(--rule); padding-top: 10px; color: var(--muted); font-size: 12px; }
 .pagebreak { break-after: page; page-break-after: always; height: 0; }
@@ -225,7 +253,11 @@ export function buildReportHtml(doc: ReportDocument, options: ExportOptions): st
     : "";
   const snapshots = options.snapshots ?? {};
   const outline = headingsOf(doc);
-  const body = doc.blocks.map((b) => blockHtml(b, snapshots[b.id], outline)).join("\n");
+  const now = parseGeneratedAt(options.generatedAt);
+  const images = options.chartImages ?? {};
+  const body = doc.blocks
+    .map((b) => blockHtml(b, snapshots[b.id], outline, { now, image: images[b.id] }))
+    .join("\n");
   // Only blocks still in the report contribute to the sources footer, so a deleted
   // block's stale snapshot never lists a source the report no longer shows.
   const liveIds = new Set(doc.blocks.map((b) => b.id));

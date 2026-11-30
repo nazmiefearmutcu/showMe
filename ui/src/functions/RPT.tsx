@@ -81,6 +81,7 @@ import {
 } from "@/report/templates";
 import { themeFor, themeVariables, THEMES } from "@/report/themes";
 import { buildReportHtml, type BlockSnapshot, type SnapshotMap } from "@/report/exportHtml";
+import { captureChartImages, type ChartImageMap } from "@/report/chartImages";
 import { BlockView } from "@/report/BlockView";
 import { PropsEditor } from "@/report/PropsEditor";
 import {
@@ -130,6 +131,12 @@ export function RPTPane({ code }: FunctionPaneProps) {
   const [reportId, setReportId] = useState<string | null>(null);
   const [savedFingerprint, setSavedFingerprint] = useState<string | null>(null);
   const [snapshots, setSnapshots] = useState<SnapshotMap>({});
+  // Chart PNGs read from the canvas when the author switches to preview; export and print read
+  // the canvas again while it is on screen, so they carry what the author sees.
+  const [chartImages, setChartImages] = useState<ChartImageMap>({});
+  // Bumped by Refresh all; each live block re-runs its bound call when it changes.
+  const [refreshKey, setRefreshKey] = useState(0);
+  const canvasRef = useRef<HTMLElement | null>(null);
   const [mode, setMode] = useState<Mode>("edit");
   const [tab, setTab] = useState<SideTab>("properties");
   const [notice, setNotice] = useState<Notice>(null);
@@ -152,10 +159,11 @@ export function RPTPane({ code }: FunctionPaneProps) {
         ? buildReportHtml(doc, {
             generatedAt: new Date().toISOString(),
             snapshots,
+            chartImages,
             print: true,
           })
         : "",
-    [mode, doc, snapshots],
+    [mode, doc, snapshots, chartImages],
   );
   const bound = boundCodes(doc);
   const outline = useMemo(() => headingsOf(doc), [doc]);
@@ -348,10 +356,23 @@ export function RPTPane({ code }: FunctionPaneProps) {
     );
   };
 
+  /**
+   * Chart PNGs for an export or print. On the canvas the charts are read now; in preview they
+   * were read when the author switched to preview, and the preview shows that same set.
+   */
+  const currentChartImages = (): ChartImageMap =>
+    mode === "edit" ? captureChartImages(canvasRef.current ?? document) : chartImages;
+
+  const showPreview = () => {
+    setChartImages(captureChartImages(canvasRef.current ?? document));
+    setMode("preview");
+  };
+
   const exportHtml = () => {
     const html = buildReportHtml(doc, {
       generatedAt: new Date().toISOString(),
       snapshots,
+      chartImages: currentChartImages(),
       theme,
     });
     const ok = downloadText(reportFilename(doc.title, "html"), html);
@@ -372,6 +393,7 @@ export function RPTPane({ code }: FunctionPaneProps) {
     const html = buildReportHtml(doc, {
       generatedAt: new Date().toISOString(),
       snapshots,
+      chartImages: currentChartImages(),
       print: true,
     });
     const ok = printHtml(html);
@@ -495,6 +517,7 @@ export function RPTPane({ code }: FunctionPaneProps) {
             <input
               ref={fileInputRef}
               type="file"
+              aria-label="Open report file"
               accept=".fincept,.json,application/json"
               hidden
               onChange={(e) => void openFile(e)}
@@ -535,11 +558,21 @@ export function RPTPane({ code }: FunctionPaneProps) {
                 type="button"
                 className="btn"
                 aria-pressed={mode === "preview"}
-                onClick={() => setMode("preview")}
+                onClick={showPreview}
               >
                 Preview
               </button>
             </div>
+            <span className="rpt-sep" aria-hidden="true" />
+            <button
+              type="button"
+              className="btn"
+              onClick={() => setRefreshKey((k) => k + 1)}
+              disabled={bound.length === 0}
+              title="Re-run every bound data source now. Each block shows its own as-of time."
+            >
+              Refresh all
+            </button>
             <span className="rpt-sep" aria-hidden="true" />
             <label className="rpt-inline">
               <span>Theme</span>
@@ -592,7 +625,13 @@ export function RPTPane({ code }: FunctionPaneProps) {
               ))}
             </nav>
 
-            <section className="rpt-canvas" aria-label="Report canvas">
+            <section
+              className="rpt-canvas"
+              aria-label="Report canvas"
+              ref={(el) => {
+                canvasRef.current = el;
+              }}
+            >
               {mode === "preview" ? (
                 <iframe
                   className="rpt-preview"
@@ -632,6 +671,7 @@ export function RPTPane({ code }: FunctionPaneProps) {
                           onDelete={() => deleteBlock(block.id)}
                           onSnapshot={onSnapshot}
                           outline={outline}
+                          refreshKey={refreshKey}
                         />
                       ))}
                     </ol>
@@ -756,6 +796,7 @@ function BlockFrame({
   onDelete,
   onSnapshot,
   outline,
+  refreshKey,
 }: {
   block: Block;
   index: number;
@@ -767,6 +808,7 @@ function BlockFrame({
   onDelete: () => void;
   onSnapshot: (id: string, snap: BlockSnapshot) => void;
   outline: OutlineEntry[];
+  refreshKey: number;
 }) {
   const label = blockLabel(block.type);
   return (
@@ -823,7 +865,12 @@ function BlockFrame({
         </span>
       </div>
       <div className="rpt-block__body">
-        <BlockView block={block} onSnapshot={onSnapshot} outline={outline} />
+        <BlockView
+          block={block}
+          onSnapshot={onSnapshot}
+          outline={outline}
+          refreshKey={refreshKey}
+        />
       </div>
     </li>
   );
