@@ -283,3 +283,138 @@ describe("sortDataHubRows", () => {
     ]);
   });
 });
+
+describe("backend poll time and recent-error window", () => {
+  it("advances every backend age by the time elapsed since the poll that measured it", () => {
+    const rows = buildDataHubRows(
+      [],
+      {
+        channels: [
+          channel({
+            symbol: "BTCUSDT",
+            status: "live",
+            last_tick_age_ms: 800,
+            last_refresh_age_ms: 500,
+          }),
+        ],
+        websocket: [ws({ topic: "/ws/quote", subscribers: 1, last_publish_age_ms: 2_000 })],
+        fetchedAtMs: NOW - 10_000,
+      },
+      NOW,
+    );
+    const stream = byId(rows, "stream:BTCUSDT");
+    expect(stream.lastPublishAgeMs).toBe(10_800);
+    expect(stream.lastRefreshAgeMs).toBe(10_500);
+    expect(byId(rows, "websocket:/ws/quote").lastPublishAgeMs).toBe(12_000);
+  });
+
+  it("keeps gaps as gaps when the poll time moves the other ages", () => {
+    const rows = buildDataHubRows(
+      [],
+      {
+        channels: [channel({ symbol: "ETHUSDT", status: "live", last_tick_age_ms: null })],
+        websocket: undefined,
+        fetchedAtMs: NOW - 10_000,
+      },
+      NOW,
+    );
+    const row = byId(rows, "stream:ETHUSDT");
+    expect(row.lastPublishAgeMs).toBeNull();
+    expect(row.lastRefreshAgeMs).toBeNull();
+    expect(row.stateLabel).toBe("DEGRADED");
+  });
+
+  it("uses the reported ages as they are when no poll time is given", () => {
+    const rows = buildDataHubRows(
+      [],
+      { channels: [channel({ symbol: "SOLUSDT", status: "live", last_tick_age_ms: 800 })], websocket: undefined },
+      NOW,
+    );
+    expect(byId(rows, "stream:SOLUSDT").lastPublishAgeMs).toBe(800);
+  });
+
+  it("keeps a live channel live when its only error is older than the recent window", () => {
+    const rows = buildDataHubRows(
+      [],
+      {
+        channels: [
+          channel({
+            symbol: "XRPUSDT",
+            status: "live",
+            last_tick_age_ms: 800,
+            last_error: "slow consumer",
+            last_error_age_ms: 6 * 60 * 1000,
+          }),
+        ],
+        websocket: undefined,
+        fetchedAtMs: NOW,
+      },
+      NOW,
+    );
+    expect(byId(rows, "stream:XRPUSDT").stateLabel).toBe("LIVE");
+    expect(byId(rows, "stream:XRPUSDT").lastErrorAgeMs).toBe(360_000);
+  });
+
+  it("marks a live channel degraded when its error happened inside the window at poll time", () => {
+    const rows = buildDataHubRows(
+      [],
+      {
+        channels: [
+          channel({
+            symbol: "XRPUSDT",
+            status: "live",
+            last_tick_age_ms: 800,
+            last_error: "slow consumer",
+            last_error_age_ms: 60_000,
+          }),
+        ],
+        websocket: undefined,
+        fetchedAtMs: NOW - 30_000,
+      },
+      NOW,
+    );
+    expect(byId(rows, "stream:XRPUSDT").stateLabel).toBe("DEGRADED");
+    expect(byId(rows, "stream:XRPUSDT").lastErrorAgeMs).toBe(90_000);
+  });
+
+  it("does not keep an unused websocket endpoint STALE after its error went quiet", () => {
+    const rows = buildDataHubRows(
+      [],
+      {
+        channels: [],
+        websocket: [
+          ws({
+            topic: "/ws/market-map",
+            subscribers: 0,
+            error_count: 2,
+            last_error: "rejected",
+            last_error_age_ms: 10 * 60 * 1000,
+          }),
+        ],
+      },
+      NOW,
+    );
+    expect(byId(rows, "websocket:/ws/market-map").stateLabel).toBe("IDLE");
+  });
+
+  it("moves a websocket error out of the recent window while the poll ages", () => {
+    const rows = buildDataHubRows(
+      [],
+      {
+        channels: [],
+        websocket: [
+          ws({
+            topic: "/ws/market-map",
+            subscribers: 0,
+            error_count: 1,
+            last_error: "rejected",
+            last_error_age_ms: 240_000,
+          }),
+        ],
+        fetchedAtMs: NOW - 120_000,
+      },
+      NOW,
+    );
+    expect(byId(rows, "websocket:/ws/market-map").stateLabel).toBe("IDLE");
+  });
+});

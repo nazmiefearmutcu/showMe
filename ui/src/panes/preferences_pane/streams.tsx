@@ -17,6 +17,8 @@ import { DataHubInspector } from "./datahub-inspector";
 export function StreamsSection() {
   const port = useAppStore((s) => s.sidecarPort);
   const [stats, setStats] = useState<Awaited<ReturnType<typeof fetchStreamStats>> | null>(null);
+  // Wall-clock time of the poll that produced `stats`; the table advances each age from it.
+  const [statsAt, setStatsAt] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const visible = usePaneIsVisible();
@@ -29,7 +31,7 @@ export function StreamsSection() {
       setLoading(true);
       try {
         const result = await fetchStreamStats();
-        if (!cancelled) { setStats(result); setError(null); }
+        if (!cancelled) { setStats(result); setStatsAt(Date.now()); setError(null); }
       } catch (err) {
         if (!cancelled) setError(String(err));
       } finally {
@@ -46,7 +48,14 @@ export function StreamsSection() {
   const rows = stats?.channels ?? [];
   const subscribers = rows.reduce((sum, row) => sum + row.subscribers, 0);
   const backend =
-    stats == null ? null : { channels: rows, websocket: stats.websocket_topics };
+    stats == null
+      ? null
+      : {
+          channels: rows,
+          websocket: stats.websocket_topics,
+          fetchedAtMs: statsAt,
+          error,
+        };
 
   return (
     <Card>

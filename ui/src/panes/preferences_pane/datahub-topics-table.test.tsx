@@ -111,3 +111,22 @@ describe("DataHubInspector unified topic table", () => {
     expect(screen.getByText(/As of \d\d:\d\d:\d\d UTC/)).toBeInTheDocument();
   });
 });
+
+describe("DataHubInspector backend poll state", () => {
+  it("says the backend rows come from the last good poll when a poll failed", () => {
+    render(
+      <DataHubInspector
+        backend={{ ...backend, fetchedAtMs: Date.now() - 4_000, error: "HTTP 503" }}
+      />,
+    );
+    const alert = screen.getByTestId("backend-poll-error");
+    expect(alert.textContent).toContain("HTTP 503");
+    expect(alert.textContent).toContain("last good poll");
+  });
+
+  it("states when the backend ages were measured", () => {
+    render(<DataHubInspector backend={{ ...backend, fetchedAtMs: Date.now() }} />);
+    expect(screen.queryByTestId("backend-poll-error")).toBeNull();
+    expect(screen.getByText(/Backend ages are measured from its poll at \d\d:\d\d:\d\d UTC/)).toBeInTheDocument();
+  });
+});

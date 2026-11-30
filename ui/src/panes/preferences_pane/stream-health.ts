@@ -71,20 +71,24 @@ export type WebSocketTopicState = PaneHealthTier | "idle";
 export interface WebSocketTopicHealthInput {
   subscribers?: number | null;
   error_count?: number | null;
+  last_error_age_ms?: number | null;
 }
 
 /**
- * - subscribers unknown                        -> degraded (cannot prove the endpoint is serving)
- * - errors on record and nobody connected       -> stale (last attempts failed)
- * - errors on record with connections open      -> degraded
- * - connections open and no errors              -> live
- * - no connections and no errors                -> idle (normal for an unused endpoint)
+ * - subscribers unknown                                        -> degraded (cannot prove the endpoint is serving)
+ * - a recent error (inside the 5 minute window, or age unknown) with nobody connected -> stale
+ * - a recent error with connections open                       -> degraded
+ * - connections open and no recent error                       -> live
+ * - no connections and no recent error                         -> idle (an old error that has
+ *   been quiet for the window no longer marks an unused endpoint as failed)
  */
 export function webSocketTopicState(input: WebSocketTopicHealthInput): WebSocketTopicState {
   if (input.subscribers == null) return "degraded";
   const subs = input.subscribers;
   const errors = input.error_count ?? 0;
-  if (errors > 0) return subs > 0 ? "degraded" : "stale";
+  const errorAge = input.last_error_age_ms;
+  const recentError = errors > 0 && (errorAge == null || errorAge <= STREAM_RECENT_ERROR_MS);
+  if (recentError) return subs > 0 ? "degraded" : "stale";
   return subs > 0 ? "live" : "idle";
 }
 

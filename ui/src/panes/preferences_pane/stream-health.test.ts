@@ -89,3 +89,21 @@ describe("webSocketTopicState", () => {
     expect(webSocketTopicState({ subscribers: null })).toBe("degraded");
   });
 });
+
+describe("webSocketTopicState recent-error window", () => {
+  it("is idle when the only error is older than the recent window and nobody is connected", () => {
+    expect(
+      webSocketTopicState({ subscribers: 0, error_count: 2, last_error_age_ms: 10 * 60 * 1000 }),
+    ).toBe("idle");
+  });
+  it("is stale when the error is inside the window and nobody is connected", () => {
+    expect(
+      webSocketTopicState({ subscribers: 0, error_count: 2, last_error_age_ms: 60_000 }),
+    ).toBe("stale");
+  });
+  it("is live with connections open when the error is older than the window", () => {
+    expect(
+      webSocketTopicState({ subscribers: 2, error_count: 2, last_error_age_ms: 10 * 60 * 1000 }),
+    ).toBe("live");
+  });
+});

@@ -52,10 +52,24 @@ export interface BackendTopicInput {
   channels: StreamChannelStats[];
   /** Undefined when the backend build does not report websocket endpoints. */
   websocket: WebSocketTopicStats[] | undefined;
+  /**
+   * Wall-clock ms of the poll that produced `channels` and `websocket`. Backend ages were
+   * measured at that moment, so each one is advanced by the time elapsed since then. Omit
+   * only when no poll time is known; the ages are then used as reported.
+   */
+  fetchedAtMs?: number | null;
+  /** Message of the latest failed poll. The rows shown are then the last good poll. */
+  error?: string | null;
 }
 
 function nonNegative(value: number | null | undefined): number | null {
   return value == null || !Number.isFinite(value) ? null : Math.max(0, value);
+}
+
+/** A backend age advanced by the time since its poll; null stays a gap. */
+function aged(value: number | null | undefined, elapsedMs: number): number | null {
+  const base = nonNegative(value);
+  return base === null ? null : base + elapsedMs;
 }
 
 function clientRow(row: TopicRow, nowMs: number): DataHubTopicRow {
@@ -90,8 +104,10 @@ function clientRow(row: TopicRow, nowMs: number): DataHubTopicRow {
   };
 }
 
-function streamRow(channel: StreamChannelStats): DataHubTopicRow {
+function streamRow(channel: StreamChannelStats, elapsedMs: number): DataHubTopicRow {
   const status = channel.status ?? "";
+  const lastTickAge = aged(channel.last_tick_age_ms, elapsedMs);
+  const lastErrorAge = aged(channel.last_error_age_ms, elapsedMs);
   let stateLabel: string;
   let stateTone: TopicTone;
   if (status === "error") {
@@ -101,7 +117,12 @@ function streamRow(channel: StreamChannelStats): DataHubTopicRow {
     stateLabel = "IDLE";
     stateTone = "muted";
   } else {
-    const tier = streamTopicTier(channel);
+    const tier = streamTopicTier({
+      status: channel.status,
+      last_tick_age_ms: lastTickAge,
+      last_error: channel.last_error,
+      last_error_age_ms: lastErrorAge,
+    });
     stateLabel = { live: "LIVE", degraded: "DEGRADED", stale: "STALE" }[tier];
     stateTone = { live: "positive", degraded: "warn", stale: "negative" }[
       tier
@@ -118,18 +139,23 @@ function streamRow(channel: StreamChannelStats): DataHubTopicRow {
     detail: detailParts.filter((p): p is string => p !== null).join(" · ") || null,
     subscribers: nonNegative(channel.subscribers),
     publishes: nonNegative(channel.publish_count),
-    lastPublishAgeMs: nonNegative(channel.last_tick_age_ms),
-    lastRefreshAgeMs: nonNegative(channel.last_refresh_age_ms),
+    lastPublishAgeMs: lastTickAge,
+    lastRefreshAgeMs: aged(channel.last_refresh_age_ms, elapsedMs),
     errors: nonNegative(channel.error_count),
     lastError: channel.last_error ?? null,
-    lastErrorAgeMs: nonNegative(channel.last_error_age_ms),
+    lastErrorAgeMs: lastErrorAge,
     stateLabel,
     stateTone,
   };
 }
 
-function websocketRow(endpoint: WebSocketTopicStats): DataHubTopicRow {
-  const state = webSocketTopicState(endpoint);
+function websocketRow(endpoint: WebSocketTopicStats, elapsedMs: number): DataHubTopicRow {
+  const lastErrorAge = aged(endpoint.last_error_age_ms, elapsedMs);
+  const state = webSocketTopicState({
+    subscribers: endpoint.subscribers,
+    error_count: endpoint.error_count,
+    last_error_age_ms: lastErrorAge,
+  });
   return {
     id: `websocket:${endpoint.topic}`,
     origin: "websocket",
@@ -137,11 +163,11 @@ function websocketRow(endpoint: WebSocketTopicStats): DataHubTopicRow {
     detail: null,
     subscribers: nonNegative(endpoint.subscribers),
     publishes: nonNegative(endpoint.publish_count),
-    lastPublishAgeMs: nonNegative(endpoint.last_publish_age_ms),
-    lastRefreshAgeMs: nonNegative(endpoint.last_refresh_age_ms),
+    lastPublishAgeMs: aged(endpoint.last_publish_age_ms, elapsedMs),
+    lastRefreshAgeMs: aged(endpoint.last_refresh_age_ms, elapsedMs),
     errors: nonNegative(endpoint.error_count),
     lastError: endpoint.last_error ?? null,
-    lastErrorAgeMs: nonNegative(endpoint.last_error_age_ms),
+    lastErrorAgeMs: lastErrorAge,
     stateLabel: { live: "LIVE", degraded: "DEGRADED", stale: "STALE", idle: "IDLE" }[state],
     stateTone: { live: "positive", degraded: "warn", stale: "negative", idle: "muted" }[
       state
@@ -157,8 +183,10 @@ export function buildDataHubRows(
 ): DataHubTopicRow[] {
   const rows = client.map((r) => clientRow(r, nowMs));
   if (backend) {
-    rows.push(...backend.channels.map(streamRow));
-    rows.push(...(backend.websocket ?? []).map(websocketRow));
+    const elapsedMs =
+      backend.fetchedAtMs == null ? 0 : Math.max(0, nowMs - backend.fetchedAtMs);
+    rows.push(...backend.channels.map((c) => streamRow(c, elapsedMs)));
+    rows.push(...(backend.websocket ?? []).map((w) => websocketRow(w, elapsedMs)));
   }
   return rows;
 }

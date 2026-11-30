@@ -229,8 +229,17 @@ export function DataHubInspector({ backend = null }: DataHubInspectorProps) {
         </div>
       )}
 
+      {backend?.error ? (
+        <p role="alert" className="u-text-negative u-text-12" data-testid="backend-poll-error">
+          Backend poll failed: {backend.error}. Backend rows are from the last good poll
+          {backend.fetchedAtMs != null ? ` (${utcClock(backend.fetchedAtMs)} UTC)` : ""}.
+        </p>
+      ) : null}
       <p className="u-text-mute u-text-12">
         Source: {sources.join("; ")}. Counters restart with the app.
+        {backend?.fetchedAtMs != null
+          ? ` Backend ages are measured from its poll at ${utcClock(backend.fetchedAtMs)} UTC and advance with the clock.`
+          : ""}
         {all.length > 0 ? ` As of ${utcClock(nowMs)} UTC.` : ""}
       </p>
     </section>
