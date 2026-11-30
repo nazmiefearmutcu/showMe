@@ -6,7 +6,9 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import {
   SLOW_CALL_THRESHOLD_MS,
+  backgroundCallRecords,
   isRunningCall,
+  isSlowCompletedCall,
   runningElapsedMs,
   slowRunningCalls,
   type AskTraceCall,
@@ -72,8 +74,16 @@ export function ASKActivityTrace({ calls, live = false, nowMs, onMoveToBackgroun
   }
   const now = nowMs ?? Date.now();
   const slow = slowRunningCalls(calls, now);
+  const finishedSlow = backgroundCallRecords(calls, now).filter((r) => r.state === "completed");
   return (
     <div style={wrap} data-testid="ask-activity-trace">
+      {finishedSlow.length > 0 ? (
+        <p style={backgroundNote} data-testid="ask-background-records">
+          {finishedSlow.length === 1 ? "1 call" : `${finishedSlow.length} calls`} took{" "}
+          {SLOW_CALL_THRESHOLD_MS / 1000} s or more and are recorded as background calls:{" "}
+          {finishedSlow.map((r) => r.code ?? "call").join(", ")}.
+        </p>
+      ) : null}
       {slow.length > 0 ? (
         <div style={slowRow}>
           <p role="status" style={slowNote} data-testid="ask-slow-call">
@@ -129,7 +139,9 @@ export function ASKActivityTrace({ calls, live = false, nowMs, onMoveToBackgroun
                     ? liveMs !== null && liveMs >= SLOW_CALL_THRESHOLD_MS
                       ? "running · slow"
                       : "running"
-                    : (c.status ?? "—")}
+                    : isSlowCompletedCall(c)
+                      ? `${c.status ?? "—"} · background`
+                      : (c.status ?? "—")}
                 </td>
                 <td style={tdNum}>
                   {typeof c.rows === "number" ? c.rows.toLocaleString() : "—"}
@@ -166,6 +178,8 @@ const wrap: CSSProperties = { overflowX: "auto", maxWidth: "100%" };
 const note: CSSProperties = { margin: 0, color: "var(--text-mute)", fontSize: 12 };
 
 const slowNote: CSSProperties = { margin: "0 0 6px", color: "var(--warn)", fontSize: 12 };
+
+const backgroundNote: CSSProperties = { margin: "0 0 6px", color: "var(--text-mute)", fontSize: 12 };
 
 const slowRow: CSSProperties = {
   display: "flex",

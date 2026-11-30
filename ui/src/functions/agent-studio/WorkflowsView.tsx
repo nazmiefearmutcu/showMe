@@ -55,8 +55,8 @@ const ROW_COLUMNS: DataGridColumn<WorkflowRow>[] = [
   { key: "symbol", header: "Holding", width: "90px" },
   {
     key: "weight_pct",
-    header: "Weight",
-    width: "80px",
+    header: "Weight (cost)",
+    width: "110px",
     numeric: true,
     align: "right",
     render: (row) => (
@@ -116,6 +116,7 @@ function RunSummary({ result }: { result: WorkflowRunResult }) {
       </div>
       <span className="u-text-11 u-text-mute">
         Source: {portfolio.source ?? portfolio.name}
+        {" · weights are on cost basis, approximate relative to market value"}
         {portfolio.as_of ? ` · as of ${new Date(portfolio.as_of).toLocaleString()}` : ""}
         {` · run ${new Date(result.generated_at).toLocaleString()}`}
         {result.truncated ? " · only the first 25 holdings were run" : ""}

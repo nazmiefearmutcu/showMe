@@ -63,6 +63,54 @@ describe("ASKActivityTrace", () => {
   });
 });
 
+describe("ASKActivityTrace background records", () => {
+  const NOW = Date.parse("2026-11-29T10:00:30.000Z");
+
+  it("marks a finished slow call as background and names it in the summary", () => {
+    render(
+      <ASKActivityTrace
+        nowMs={NOW}
+        calls={[
+          { n: 1, code: "SCAN", status: "ok", rows: 4, elapsed_ms: 7200, sources: ["s"], as_of: "t", data_mode: "live" },
+          { n: 2, code: "QUOT", status: "ok", rows: 1, elapsed_ms: 40, sources: ["s"], as_of: "t", data_mode: "live" },
+        ]}
+      />,
+    );
+    const slowCells = within(screen.getByRole("row", { name: /SCAN/ })).getAllByRole("cell");
+    expect(slowCells[2]).toHaveTextContent("ok · background");
+    const fastCells = within(screen.getByRole("row", { name: /QUOT/ })).getAllByRole("cell");
+    expect(fastCells[2]).toHaveTextContent(/^ok$/);
+    const summary = screen.getByTestId("ask-background-records");
+    expect(summary).toHaveTextContent("1 call took 5 s or more");
+    expect(summary).toHaveTextContent("SCAN");
+    expect(summary).not.toHaveTextContent("QUOT");
+  });
+
+  it("does not mark a finished call with an unknown elapsed time as background", () => {
+    render(
+      <ASKActivityTrace
+        nowMs={NOW}
+        calls={[{ n: 1, code: "NEWS", status: "ok", rows: 2, elapsed_ms: null, sources: [], as_of: null }]}
+      />,
+    );
+    const cells = within(screen.getByRole("row", { name: /NEWS/ })).getAllByRole("cell");
+    expect(cells[2]).toHaveTextContent(/^ok$/);
+    expect(screen.queryByTestId("ask-background-records")).toBeNull();
+  });
+
+  it("keeps a slow running call's status line and adds no completed-call summary for it", () => {
+    render(
+      <ASKActivityTrace
+        live
+        nowMs={NOW}
+        calls={[{ n: 1, code: "SCAN", status: "running", started_at: "2026-11-29T10:00:10.000Z" }]}
+      />,
+    );
+    expect(screen.getByTestId("ask-slow-call")).toHaveTextContent("Still running after 5 s: SCAN");
+    expect(screen.queryByTestId("ask-background-records")).toBeNull();
+  });
+});
+
 describe("paramsPreview", () => {
   it("shows 'default' for empty params and truncates long ones", () => {
     expect(paramsPreview(undefined)).toBe("default");
