@@ -139,15 +139,24 @@ function formatPrice(value: number | null): string {
   });
 }
 
-function formatChange(value: number | null): string {
-  if (value == null) return "—";
-  const sign = value > 0 ? "+" : value < 0 ? "−" : "";
-  return `${sign}${Math.abs(value).toFixed(2)}%`;
+/** A change that rounds to 0.00 is shown flat: never "+0.00%" or "−0.00%". */
+function roundedChange(value: number): number {
+  const rounded = Math.round(value * 100) / 100;
+  return rounded === 0 ? 0 : rounded;
 }
 
-function changeTone(value: number | null): string {
-  if (value == null || value === 0) return "mkt-flat";
-  return value > 0 ? "mkt-up" : "mkt-down";
+export function formatChange(value: number | null): string {
+  if (value == null) return "—";
+  const shown = roundedChange(value);
+  const sign = shown > 0 ? "+" : shown < 0 ? "−" : "";
+  return `${sign}${Math.abs(shown).toFixed(2)}%`;
+}
+
+export function changeTone(value: number | null): string {
+  if (value == null) return "mkt-flat";
+  const shown = roundedChange(value);
+  if (shown === 0) return "mkt-flat";
+  return shown > 0 ? "mkt-up" : "mkt-down";
 }
 
 function moveToColumn(board: MarketBoard, id: string, column: number): MarketBoard {

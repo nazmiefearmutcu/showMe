@@ -265,3 +265,17 @@ describe("MKT board", () => {
     expect(screen.getByText("Default panels unavailable")).toBeTruthy();
   });
 });
+
+
+describe("MKT change formatting", () => {
+  it("shows a change that rounds to zero as flat, without a sign", async () => {
+    const { formatChange, changeTone } = await import("./MKT");
+    expect(formatChange(-0.001)).toBe("0.00%");
+    expect(formatChange(0.004)).toBe("0.00%");
+    expect(changeTone(-0.001)).toBe("mkt-flat");
+    expect(formatChange(-0.006)).toBe("−0.01%");
+    expect(changeTone(-0.006)).toBe("mkt-down");
+    expect(formatChange(1.234)).toBe("+1.23%");
+    expect(formatChange(null)).toBe("—");
+  });
+});
