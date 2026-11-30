@@ -283,6 +283,46 @@ pub async fn pick_notebook_file<R: Runtime>(app: AppHandle<R>) -> Result<Option<
     Ok(Some(PickedTextFile { name, text }))
 }
 
+/// Largest surface or GEX CSV the native open dialog reads, in bytes (matches SURF_CSV_MAX_BYTES in the UI).
+const MAX_CSV_IMPORT_BYTES: u64 = 2 * 1024 * 1024;
+
+/// Show the native open dialog (filtered to delimited text) and return the chosen file's text for a
+/// surface or GEX CSV import. Same contract as `pick_notebook_file`: the read happens here on the file
+/// the user picked, so the renderer never names a path and the fs scope stays unchanged (SEC-03).
+/// The 2 MB cap is checked before the file is read. Returns None when the dialog is cancelled.
+#[tauri::command]
+pub async fn pick_csv_file<R: Runtime>(app: AppHandle<R>) -> Result<Option<PickedTextFile>, String> {
+    ipc::check("pick_csv_file")?;
+    let Some(picked) = app
+        .dialog()
+        .file()
+        .add_filter("Delimited text", &["csv", "tsv", "txt"])
+        .blocking_pick_file()
+    else {
+        return Ok(None);
+    };
+    let path = picked
+        .into_path()
+        .map_err(|e| format!("the chosen file has no local path: {e}"))?;
+    let size = fs::metadata(&path)
+        .map_err(|e| format!("could not read the file: {e}"))?
+        .len();
+    if size > MAX_CSV_IMPORT_BYTES {
+        return Err(format!(
+            "the file is {:.1} MB; the import limit is 2 MB",
+            size as f64 / 1024.0 / 1024.0
+        ));
+    }
+    let bytes = fs::read(&path).map_err(|e| format!("could not read the file: {e}"))?;
+    // A UTF-8 BOM is kept here; the shared CSV parser strips it, as it does for webview imports.
+    let text = String::from_utf8(bytes).map_err(|_| "the file is not UTF-8 text".to_string())?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "import.csv".to_string());
+    Ok(Some(PickedTextFile { name, text }))
+}
+
 /// Open a managed file with its default application.
 #[tauri::command]
 pub fn open_path(state: State<'_, AppState>, path: String) -> Result<(), String> {

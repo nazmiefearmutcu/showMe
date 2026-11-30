@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { save } from "@tauri-apps/plugin-dialog";
 import {
   describeSaveFailure,
+  pickCsvWithNativeDialog,
   pickNotebookWithNativeDialog,
   pickSavePath,
   saveFailureFromError,
@@ -147,6 +148,39 @@ describe("pickNotebookWithNativeDialog", () => {
     expect(await pickNotebookWithNativeDialog()).toEqual({
       status: "failed",
       message: "The notebook could not be opened: the file is not UTF-8 text",
+    });
+  });
+});
+
+describe("pickCsvWithNativeDialog", () => {
+  it("is unavailable outside the desktop app and never calls the native command", async () => {
+    expect((await pickCsvWithNativeDialog()).status).toBe("unavailable");
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("returns the name and text of the delimited file the native command read", async () => {
+    vi.mocked(isInTauri).mockReturnValue(true);
+    vi.mocked(invoke).mockResolvedValue({ name: "chain.tsv", text: "strike\tdte\tiv\n" });
+    expect(await pickCsvWithNativeDialog()).toEqual({
+      status: "opened",
+      name: "chain.tsv",
+      text: "strike\tdte\tiv\n",
+    });
+    expect(invoke).toHaveBeenCalledWith("pick_csv_file");
+  });
+
+  it("reports cancelled when the dialog closes without a file", async () => {
+    vi.mocked(isInTauri).mockReturnValue(true);
+    vi.mocked(invoke).mockResolvedValue(null);
+    expect(await pickCsvWithNativeDialog()).toEqual({ status: "cancelled" });
+  });
+
+  it("names the reason the native command refused the file, with the 2 MB limit", async () => {
+    vi.mocked(isInTauri).mockReturnValue(true);
+    vi.mocked(invoke).mockRejectedValue("the file is 3.0 MB; the import limit is 2 MB");
+    expect(await pickCsvWithNativeDialog()).toEqual({
+      status: "failed",
+      message: "The file could not be imported: the file is 3.0 MB; the import limit is 2 MB",
     });
   });
 });

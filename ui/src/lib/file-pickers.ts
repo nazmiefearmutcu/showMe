@@ -116,6 +116,27 @@ export async function pickNotebookWithNativeDialog(): Promise<NativeOpenOutcome>
 }
 
 /**
+ * Opens the native open dialog for a surface or GEX CSV and reads the chosen file in Rust (2 MB
+ * cap, checked before the read). Same contract as the notebook picker: the renderer never names a
+ * path, so the fs scope is unchanged. Outside the desktop app it reports unavailable, and the
+ * caller keeps the webview file input.
+ */
+export async function pickCsvWithNativeDialog(): Promise<NativeOpenOutcome> {
+  if (!isInTauri()) return { status: "unavailable", reason: UNAVAILABLE };
+  try {
+    const picked = await invoke<{ name: string; text: string } | null>("pick_csv_file");
+    if (!picked) return { status: "cancelled" };
+    return { status: "opened", name: picked.name, text: picked.text };
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+    return {
+      status: "failed",
+      message: reason ? `The file could not be imported: ${reason}` : "The file could not be imported.",
+    };
+  }
+}
+
+/**
  * Copies a managed file, byte for byte, to a path the user picks in the native dialog. The copy
  * is made in Rust from the stored file, so the bytes never pass through the page.
  */

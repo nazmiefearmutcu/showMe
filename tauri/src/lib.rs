@@ -220,6 +220,7 @@ pub fn run() {
             commands::write_file_to_path,
             commands::copy_managed_file_to_path,
             commands::pick_notebook_file,
+            commands::pick_csv_file,
             commands::open_path,
             commands::reveal_path,
             commands::install_to_applications,
