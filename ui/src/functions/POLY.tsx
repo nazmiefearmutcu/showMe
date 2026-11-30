@@ -7,8 +7,10 @@
  * Search runs as you type (debounced) and on submit.
  *
  * The backend (engine/functions/misc/poly.py) applies every filter, the sort
- * and the page over one scan window, so the total is the size of the filtered
- * window (a lower bound when the scan cap is reached). Rows that the liquidity
+ * and the page over a full-universe snapshot of the feed (refreshed in the
+ * background every 15 minutes, never per poll). Until the first pass completes,
+ * or on a topic search and events mode, the total is the size of the scan window
+ * (a lower bound when the scan cap is reached) and the notice says so. Rows that the liquidity
  * floor or end-date window hid are disclosed, never silently dropped. A market
  * with no published liquidity shows a dash, not zero.
  *
@@ -77,6 +79,19 @@ interface PolyApiMarket {
   best_price?: number | null;
 }
 
+/** Full-universe snapshot state (backend `universe`); null for topic, events and Kalshi. */
+interface PolyUniverse {
+  state?: "scanning" | "refreshing" | "ready" | "stale" | "failed";
+  as_of?: string | null;
+  complete?: boolean;
+  pages?: number;
+  rows?: number;
+  error?: string | null;
+  ttl_s?: number;
+  max_pages?: number;
+  page_size?: number;
+}
+
 interface PolyCard {
   key?: string;
   label?: string;
@@ -106,6 +121,7 @@ interface PolyPayload {
   min_liquidity_usd?: number;
   total?: number;
   total_is_lower_bound?: boolean;
+  universe?: PolyUniverse | null;
   has_more?: boolean;
   offset?: number;
   limit?: number;
@@ -146,6 +162,36 @@ const EXCHANGES = [
 ] as const;
 type ExchangeId = (typeof EXCHANGES)[number]["id"];
 const EXCHANGE_IDS = EXCHANGES.map((e) => e.id);
+
+function asOfLabel(iso: string | null | undefined): string {
+  if (!iso) return "not yet";
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : `${d.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+
+/** The honest one-line state of the full-universe pass; null when no pass applies. */
+function universeNotice(u: PolyUniverse | null | undefined): string | null {
+  if (!u || !u.state) return null;
+  const asOf = asOfLabel(u.as_of);
+  const rows = typeof u.rows === "number" ? u.rows.toLocaleString("en-US") : "—";
+  const minutes = typeof u.ttl_s === "number" ? Math.round(u.ttl_s / 60) : 15;
+  switch (u.state) {
+    case "scanning":
+      return "Full-universe scan in progress. Totals and sorts read the scan window until the first full pass completes; Gamma publishes no market count.";
+    case "failed":
+      return `Full-universe scan failed (${u.error ?? "unknown error"}). Totals and sorts read the scan window, so the total is a lower bound.`;
+    case "stale":
+      return `Refresh failed (${u.error ?? "unknown error"}). Showing the full universe as of ${asOf}.`;
+    case "refreshing":
+      return `Full universe as of ${asOf}; a background refresh is running.`;
+    case "ready":
+      return u.complete
+        ? `Full universe: ${rows} markets as of ${asOf}. Totals and sorts cover every listed market; refreshed every ${minutes} minutes.`
+        : `Full universe capped at ${rows} markets (as of ${asOf}). The total is a lower bound and markets beyond the cap are not listed.`;
+    default:
+      return null;
+  }
+}
 
 function sourceLabel(source: string | null | undefined): string {
   if (source === "kalshi_trade_api") return "Kalshi";
@@ -678,6 +724,12 @@ export function POLYPane({ code }: FunctionPaneProps) {
                       </li>
                     ))}
                   </ul>
+                </section>
+              ) : null}
+
+              {universeNotice(payload.universe) ? (
+                <section style={noticeStyle} data-testid="poly-universe">
+                  <span className="u-text-secondary">{universeNotice(payload.universe)}</span>
                 </section>
               ) : null}
 
