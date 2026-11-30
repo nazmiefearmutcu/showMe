@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from showme.app_paths import runtime_path
-from showme.engine.data_sources.news.rss_adapter import _CRYPTO_FEEDS, _MARKET_FEEDS
+from showme.engine.data_sources.news.rss_adapter import _CRYPTO_FEEDS, _MARKET_FEEDS, SourcePlan
 from showme.persistence_helpers import open_sqlite
 
 # Serialises the connection open. The WAL switch in open_sqlite can fail with "database is locked"
@@ -233,3 +233,26 @@ class NewsSourceStore:
         finally:
             con.close()
         return self.get(source_id) if changed else None
+
+
+def enabled_source_plan(path: Any | None = None) -> SourcePlan:
+    """The registry as the RSS adapter reads it: built-in URLs switched off, and enabled user feeds with
+    their provenance block (``kind``, ``label``, ``source_id``, ``source_name``, ``url``).
+
+    Read on every adapter request, so an enable toggle applies to the next fetch. An unreadable registry
+    raises here; the adapter catches it and falls back to its configured lists.
+    """
+    rows = NewsSourceStore(path).list()
+    disabled = frozenset(r["url"] for r in rows if r["kind"] == BUILTIN and not r["enabled"])
+    users = {
+        r["url"]: {
+            "kind": "user",
+            "label": "USR",
+            "source_id": r["source_id"],
+            "source_name": r["name"],
+            "url": r["url"],
+        }
+        for r in rows
+        if r["kind"] == USER and r["enabled"]
+    }
+    return SourcePlan(disabled_builtin=disabled, user_feeds=users)

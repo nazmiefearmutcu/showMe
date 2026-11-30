@@ -102,20 +102,32 @@ export function rowPlace(row: NewsRow): string | null {
   return null;
 }
 
+/** The NINF request a story maps to: its coordinates, else its first geocodable place, else none. */
+export interface NinfRequest {
+  enabled: boolean;
+  loc: { lat: number; lon: number } | null;
+  params: Record<string, unknown>;
+}
+
+export function ninfRequestFor(row: NewsRow): NinfRequest {
+  const loc = rowLocation(row);
+  const place = loc ? null : rowPlace(row);
+  const enabled = loc !== null || place !== null;
+  const params: Record<string, unknown> = loc
+    ? { lat: loc.lat, lon: loc.lon, radius_km: NEARBY_RADIUS_KM }
+    : place
+      ? { place, radius_km: NEARBY_RADIUS_KM }
+      : {};
+  return { enabled, loc, params };
+}
+
 /**
  * Nearby infrastructure for a story: airports, military sites, power plants and ports within the
  * radius, nearest first, from OpenStreetMap through the NINF lookup. A story with coordinates is
  * looked up by them; otherwise its first named place is geocoded by the backend. Every state is named.
  */
 export function NearbyInfra({ row, code = "NINF" }: { row: NewsRow; code?: string }) {
-  const loc = rowLocation(row);
-  const place = loc ? null : rowPlace(row);
-  const enabled = loc !== null || place !== null;
-  const params = loc
-    ? { lat: loc.lat, lon: loc.lon, radius_km: NEARBY_RADIUS_KM }
-    : place
-      ? { place, radius_km: NEARBY_RADIUS_KM }
-      : {};
+  const { enabled, loc, params } = ninfRequestFor(row);
   const result = useFunction<NinfPayload>({ code, params, enabled });
 
   return (

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from collections.abc import Awaitable, Callable
@@ -163,13 +164,35 @@ def _world_wire_score(title: str) -> tuple[int, list[str]]:
     return score, reasons
 
 
+@dataclass(frozen=True)
+class SourcePlan:
+    """The source registry as the adapter reads it on each request.
+
+    ``disabled_builtin`` holds built-in feed URLs the user switched off; they are left out of every
+    request. ``user_feeds`` maps each enabled user feed URL to its provenance block; those feeds join
+    every request, and their articles carry the block as ``provenance``. The world-wire gate applies
+    to built-in articles only: a feed the user added is not second-guessed.
+    """
+
+    disabled_builtin: frozenset[str] = frozenset()
+    user_feeds: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+
 class RSSAdapter(BaseDataSource):
     name = "rss"
     supported_kinds = (DataKind.NEWS,)
     rate_limit_rps = 5.0
     requires_api_key = False
 
-    def __init__(self, config: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        config: dict[str, Any] | None = None,
+        *,
+        registry: Callable[[], SourcePlan] | None = None,
+    ) -> None:
+        """``registry`` (optional) returns the current :class:`SourcePlan`; it is read on every request so
+        an enable toggle takes effect at the next fetch. Without it the adapter uses its configured lists.
+        """
         super().__init__(config)
         config = config or {}
         self.per_feed_timeout_seconds = float(config.get("per_feed_timeout_seconds", 2.5))
@@ -180,7 +203,20 @@ class RSSAdapter(BaseDataSource):
         self.feeds: list[str] = list(
             config.get("feeds", [*self.market_feeds, *self.crypto_feeds])
         )
+        self._registry = registry
         self._client: httpx.AsyncClient | None = None
+
+    def _registry_plan(self) -> SourcePlan | None:
+        """The current registry plan, or None when no registry is wired or it cannot be read.
+
+        A registry that fails to read falls back to the configured lists rather than dropping every feed.
+        """
+        if self._registry is None:
+            return None
+        try:
+            return self._registry()
+        except Exception:  # noqa: BLE001 - an unreadable registry must not silence all news
+            return None
 
     async def _client_(self) -> httpx.AsyncClient:
         if self._client is None:
@@ -326,7 +362,16 @@ class RSSAdapter(BaseDataSource):
             "feed": entries[0].get("feed") or url, "error": None, "entries": entries,
         }
 
-    def _feeds_for(self, request: DataRequest) -> list[str]:
+    def _feeds_for(self, request: DataRequest, plan: SourcePlan | None = None) -> list[str]:
+        """Built-in feeds for the request, minus any the registry has switched off."""
+        if plan is None:
+            plan = self._registry_plan()
+        feeds = self._builtin_feeds_for(request)
+        if plan is not None and plan.disabled_builtin:
+            feeds = [url for url in feeds if url not in plan.disabled_builtin]
+        return feeds
+
+    def _builtin_feeds_for(self, request: DataRequest) -> list[str]:
         group = str((request.extra or {}).get("feed_group") or "").lower()
         asset_class = str((request.extra or {}).get("asset_class") or "").upper()
         symbol = _request_symbol(request)
@@ -339,7 +384,10 @@ class RSSAdapter(BaseDataSource):
         return self.feeds
 
     async def fetch(self, request: DataRequest) -> list[dict[str, Any]]:
-        feeds = self._feeds_for(request)
+        plan = await asyncio.to_thread(self._registry_plan)
+        feeds = self._feeds_for(request, plan)
+        user_feeds: dict[str, dict[str, Any]] = dict(plan.user_feeds) if plan is not None else {}
+        user_urls = [u for u in user_feeds if u not in feeds]
         symbol_feeds = [u for u in feeds if "rssoutbound?symbol=" in u]
         extra = request.extra or {}
         collection_timeout = _float_extra(
@@ -364,7 +412,19 @@ class RSSAdapter(BaseDataSource):
                 for url in feeds
             },
         )
+        if user_urls:
+            # The user's enabled feeds ride the same adapter in every request; their articles are tagged.
+            user_results = await self._collect_feeds(
+                user_urls,
+                timeout_for={url: per_feed_timeout for url in user_urls},
+            )
+            results = [*results, *user_results]
         articles: list[dict[str, Any]] = [a for batch in results for a in batch]
+        if user_feeds:
+            for article in articles:
+                tag = user_feeds.get(str(article.get("feed_url") or ""))
+                if tag is not None:
+                    article["provenance"] = dict(tag)
         terms = _request_terms(request)
         optional_terms = _request_terms(request, "optional_terms")
         if (
@@ -372,7 +432,8 @@ class RSSAdapter(BaseDataSource):
             and not terms
             and not _request_symbol(request)
         ):
-            articles = [a for a in articles if _world_wire_relevant(a)]
+            # The world-wire gate screens built-in market copy; a feed the user added is kept as it is.
+            articles = [a for a in articles if a.get("provenance") is not None or _world_wire_relevant(a)]
         if terms:
             scored = [
                 (_score_article(a, terms, optional_terms), a)
@@ -391,6 +452,8 @@ class RSSAdapter(BaseDataSource):
         return articles
 
     async def _collect_feeds(self, feeds: list[str], timeout_for: dict[str, float]) -> list[list[dict[str, Any]]]:
+        if not feeds:  # asyncio.wait rejects an empty set; every built-in feed may be switched off
+            return []
         tasks = [
             asyncio.create_task(self._fetch_feed(url, timeout_for.get(url)))
             for url in feeds
