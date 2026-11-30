@@ -186,7 +186,7 @@ export function WBDAPane({ code }: FunctionPaneProps) {
   );
   const [startYear, setStartYear] = usePersistentString(
     "showme.wbda.start",
-    String(CURRENT_YEAR - 10),
+    String(CURRENT_YEAR - 9),
   );
   const [endYear, setEndYear] = usePersistentString(
     "showme.wbda.end",

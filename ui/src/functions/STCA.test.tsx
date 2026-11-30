@@ -491,3 +491,53 @@ describe("STCA table filters", () => {
     expect(screen.queryByTestId("stca-chart")).toBeNull();
   });
 });
+
+describe("STCA honesty on long tables and the footer", () => {
+  it("says when the observations table shows only the latest periods", () => {
+    const rows = Array.from({ length: 130 }, (_, i) => ({
+      date: `${2014 + Math.floor(i / 12)}-${String((i % 12) + 1).padStart(2, "0")}-01`,
+      value: 100 + i,
+    }));
+    setSeries({ state: "ok", ...okSeries({ rows: [...rows].reverse() }) });
+    render(<STCAPane code="STCA" />);
+    expect(screen.getByRole("note").textContent).toContain("Showing the latest 120 of 130 periods");
+    const table = screen.getByRole("table", { name: "Statistics Canada observations" });
+    expect(table.querySelectorAll("tbody tr").length).toBe(120);
+  });
+
+  it("does not claim a note when every period is shown", () => {
+    setSeries({ state: "ok", ...okSeries() });
+    render(<STCAPane code="STCA" />);
+    expect(screen.queryByText(/Showing the latest/)).toBeNull();
+  });
+
+  it("the footer does not show the last series while the finder tab is open", () => {
+    setSeries({ state: "ok", ...okSeries() });
+    render(<STCAPane code="STCA" />);
+    expect(screen.getAllByText("v41690973").length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("tab", { name: "Vector finder" }));
+    expect(screen.queryByText("v41690973")).toBeNull();
+  });
+
+  it("a truncated cube says each dimension lists only its first members", () => {
+    setCube({ state: "ok", data: { data: { ...LFS_CUBE, truncated: true } } });
+    render(<STCAPane code="STCA" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Table filters" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Statistics Canada table number" }), {
+      target: { value: "14100287" },
+    });
+    fireEvent.submit(screen.getByRole("form", { name: "Open a table" }));
+    expect(screen.getByText(/first 300 members/)).toBeTruthy();
+  });
+
+  it("a complete cube shows no member cap note", () => {
+    setCube({ state: "ok", data: { data: LFS_CUBE } });
+    render(<STCAPane code="STCA" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Table filters" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Statistics Canada table number" }), {
+      target: { value: "14100287" },
+    });
+    fireEvent.submit(screen.getByRole("form", { name: "Open a table" }));
+    expect(screen.queryByText(/first 300 members/)).toBeNull();
+  });
+});

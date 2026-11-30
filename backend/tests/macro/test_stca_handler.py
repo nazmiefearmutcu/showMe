@@ -445,3 +445,48 @@ def test_cube_mode_and_table_inputs_are_declared():
     assert "cube" in stca_module.MODES
     names = {spec.name for spec in stca_manifest.inputs}
     assert {"table", "filters"} <= names
+
+
+def test_find_says_when_more_members_match_than_it_resolves(monkeypatch):
+    """Matches beyond the resolve cap are named in the note, never dropped silently."""
+    from showme.engine.data_sources.macro.explorer import statcan_finder
+
+    members = [{"id": 100 + i, "name": f"Region {i}"} for i in range(12)]
+    cube = {"title": "Synthetic table", "dimensions": [
+        {"position": 1, "name": "Geography", "members": members},
+    ]}
+
+    async def fake_cube(product_id):
+        return cube
+
+    resolved: list[str] = []
+
+    async def fake_vector(product_id, coordinate):
+        resolved.append(coordinate)
+        return 900000 + len(resolved)
+
+    monkeypatch.setattr(statcan_finder, "fetch_cube", fake_cube)
+    monkeypatch.setattr(statcan_finder, "resolve_vector", fake_vector)
+    rows, notes = asyncio.run(statcan_finder.find_vectors("36-10-0104 Region", limit=30))
+    assert len(rows) == statcan_finder.MAX_RESOLVE
+    assert len(resolved) == statcan_finder.MAX_RESOLVE
+    assert any("12 members match" in note and "best 8" in note for note in notes)
+
+
+def test_find_adds_no_cap_note_when_every_match_is_resolved(monkeypatch):
+    from showme.engine.data_sources.macro.explorer import statcan_finder
+
+    cube = {"title": "Synthetic table", "dimensions": [
+        {"position": 1, "name": "Geography", "members": [{"id": 1, "name": "Ontario"}, {"id": 2, "name": "Quebec"}]},
+    ]}
+
+    async def fake_cube(product_id):
+        return cube
+
+    async def fake_vector(product_id, coordinate):
+        return 5
+
+    monkeypatch.setattr(statcan_finder, "fetch_cube", fake_cube)
+    monkeypatch.setattr(statcan_finder, "resolve_vector", fake_vector)
+    _rows, notes = asyncio.run(statcan_finder.find_vectors("36-10-0104 Ontario", limit=30))
+    assert not any("members match" in note for note in notes)

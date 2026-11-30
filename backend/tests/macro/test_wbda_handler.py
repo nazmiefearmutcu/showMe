@@ -184,9 +184,10 @@ def test_parse_countries_normalises_dedupes_and_limits():
 
 def test_preset_windows_end_this_year_and_reach_back_n_years():
     today = dt.date(2026, 11, 30)
-    assert wbda_module.year_window("5", None, None, today) == (2021, 2026)
-    assert wbda_module.year_window("10", None, None, today) == (2016, 2026)
-    assert wbda_module.year_window("50", None, None, today) == (1976, 2026)
+    # N calendar years ending this year: 5Y is 2022-2026 (five years), not six.
+    assert wbda_module.year_window("5", None, None, today) == (2022, 2026)
+    assert wbda_module.year_window("10", None, None, today) == (2017, 2026)
+    assert wbda_module.year_window("50", None, None, today) == (1977, 2026)
 
 
 def test_custom_window_is_checked_not_guessed():
@@ -227,7 +228,7 @@ def test_series_compares_countries_with_gaps_latest_and_rank(monkeypatch):
     assert data["rows"][0]["date"] == "2023-01-01"  # newest first
     assert data["as_of"] == "2023-01-01"
     assert data["source"] == "World Bank Indicators API"
-    assert data["window_start"] == f"{dt.date.today().year - 10}-01-01"
+    assert data["window_start"] == f"{dt.date.today().year - 9}-01-01"  # 10 calendar years, this one included
 
 
 def test_cards_show_the_focus_country_latest_value_and_rank(monkeypatch):

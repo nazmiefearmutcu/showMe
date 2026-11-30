@@ -63,7 +63,7 @@ def parse_countries(raw: Any) -> list[str]:
 
 
 def year_window(years: Any, start_year: Any, end_year: Any, today: _dt.date) -> tuple[int, int]:
-    """``(start, end)`` years. A preset N gives the current year back to N years earlier (the DEXP window).
+    """``(start, end)`` years. A preset N gives N calendar years ending this year (the current year and the N-1 before it).
 
     A custom window needs both years, ``FIRST_YEAR <= start <= end <= today.year`` and at most
     ``MAX_SPAN_YEARS`` years. Anything else raises ``ValueError`` so no window is chosen silently.
@@ -71,7 +71,7 @@ def year_window(years: Any, start_year: Any, end_year: Any, today: _dt.date) -> 
     text = str(years if years is not None else "10").strip().lower()
     if text in ("5", "10", "20", "50"):
         end = today.year
-        return end - int(text), end
+        return end - int(text) + 1, end
     if text != "custom":
         raise ValueError(f"unsupported year preset {years!r}: use 5, 10, 20, 50 or custom")
     try:

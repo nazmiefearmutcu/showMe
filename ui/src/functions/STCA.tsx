@@ -247,8 +247,19 @@ export function STCAPane({ code }: FunctionPaneProps) {
     ];
   }, [payload]);
   const tableRows = useMemo(() => (payload?.rows ?? []).slice(0, TABLE_ROWS), [payload]);
+  const periodCount = payload?.rows?.length ?? 0;
   const asOf = payload?.as_of ?? null;
   const source = payload?.source ?? "Statistics Canada (WDS)";
+  // The footer describes what is on screen: on the finder tab it names the finder, not the last series.
+  const onFinderTab = tab === "finder";
+  const finderPayload = finder.data?.data;
+  const footerSource = onFinderTab
+    ? (finderPayload?.source ?? "Statistics Canada (WDS table metadata)")
+    : source;
+  const footerAsOf = onFinderTab ? null : asOf;
+  const footerState = onFinderTab ? (finderPayload?.data_state ?? "—") : dataState;
+  const footerTable = onFinderTab ? "—" : tableLabel(payload?.table);
+  const footerVector = onFinderTab ? "—" : (payload?.vector ?? "—");
 
   const onTopic = (next: StcaTopic) => {
     const first = STCA_TOPICS.find((t) => t.id === next)?.presets[0];
@@ -406,6 +417,11 @@ export function STCAPane({ code }: FunctionPaneProps) {
               ))}
             </tbody>
           </table>
+          {periodCount > TABLE_ROWS ? (
+            <p style={muteStyle} role="note">
+              Showing the latest {TABLE_ROWS} of {periodCount} periods. The chart shows the whole window.
+            </p>
+          ) : null}
         </div>
       </div>
     );
@@ -507,6 +523,7 @@ export function STCAPane({ code }: FunctionPaneProps) {
               onInput={setTableInput}
               onSubmit={onTable}
               dimensions={cubeDimensions}
+              truncated={cube.data?.data?.truncated === true}
               selections={selections}
               onSelect={onSelect}
             />
@@ -515,15 +532,15 @@ export function STCAPane({ code }: FunctionPaneProps) {
         </div>
       </PaneBody>
       <PaneFooter>
-        <StatusSection label="source" value={source} />
+        <StatusSection label="source" value={footerSource} />
         <StatusDivider />
-        <StatusSection label="as of" value={asOf ?? "—"} />
+        <StatusSection label="as of" value={footerAsOf ?? "—"} />
         <StatusDivider />
-        <StatusSection label="state" value={dataState} />
+        <StatusSection label="state" value={footerState} />
         <StatusDivider />
-        <StatusSection label="table" value={tableLabel(payload?.table)} />
+        <StatusSection label="table" value={footerTable} />
         <StatusDivider />
-        <StatusSection label="vector" value={payload?.vector ?? "—"} />
+        <StatusSection label="vector" value={footerVector} />
       </PaneFooter>
     </Pane>
   );
@@ -596,6 +613,7 @@ interface TableControlsProps {
   onInput: (value: string) => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
   dimensions: StcaCubeDim[];
+  truncated: boolean;
   selections: Readonly<Record<string, string>>;
   onSelect: (dimension: string, member: string) => void;
 }
@@ -607,6 +625,7 @@ function TableControls({
   onInput,
   onSubmit,
   dimensions,
+  truncated,
   selections,
   onSelect,
 }: TableControlsProps) {
@@ -632,6 +651,11 @@ function TableControls({
       {invalid ? (
         <span role="alert" style={muteStyle}>
           Enter an 8-digit table number, for example 14-10-0287.
+        </span>
+      ) : null}
+      {truncated ? (
+        <span role="note" style={muteStyle}>
+          Each dimension lists its first 300 members.
         </span>
       ) : null}
       {dimensions.map((dim) => (

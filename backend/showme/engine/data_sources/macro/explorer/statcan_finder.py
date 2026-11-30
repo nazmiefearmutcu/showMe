@@ -149,10 +149,17 @@ async def find_vectors(query: str, *, limit: int = 30) -> tuple[list[dict[str, A
             "For example 'Ontario' or 'Gross domestic product'.",
         )
     cube = await fetch_cube(product_id)
-    candidates = match_members(cube["dimensions"], words, min(limit, MAX_RESOLVE))
+    matches = match_members(cube["dimensions"], words, 10_000)
+    cap = min(limit, MAX_RESOLVE)
+    candidates = matches[:cap]
     notes = [
         "Each row sets one matching member and uses the first member of every other dimension.",
     ]
+    if len(matches) > cap:
+        notes.append(
+            f"{len(matches)} members match {words!r}; the best {cap} are resolved to vectors. "
+            "Add a word to narrow the search."
+        )
     if not candidates:
         return [], notes + [f"No member of {cube['title']} matches {words!r}."]
     rows: list[dict[str, Any]] = []
