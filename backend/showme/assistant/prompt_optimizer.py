@@ -154,7 +154,7 @@ async def optimize_with_llm(
     envelope and returns ``{"plan_json": text, "input_tokens", "output_tokens"}``.
     The cap is checked before the call and the cost is recorded in the ledger.
     """
-    from showme.llm import cost_for
+    from showme.llm import call_cost_usd
 
     spent = ledger.today_spend()
     if spent >= cap_usd:
@@ -178,7 +178,7 @@ async def optimize_with_llm(
         # to another paid provider because of a bookkeeping error.
         in_tokens = _as_tokens(res.get("input_tokens"))
         out_tokens = _as_tokens(res.get("output_tokens"))
-        usd = cost_for(prov.name, prov.model, in_tokens, out_tokens)
+        usd = call_cost_usd(prov.name, prov.model, getattr(prov, "base_url", ""), in_tokens, out_tokens)
         _record_spend(ledger, prov, in_tokens, out_tokens, usd)
         return rewrite, usd
     if last_error is not None:

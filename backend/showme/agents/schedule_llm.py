@@ -167,9 +167,9 @@ def _as_tokens(value: Any) -> int:
 
 def _record_cost(ledger: Any, provider: Any, in_tokens: int, out_tokens: int) -> float:
     """Charge the call to the ledger. Bookkeeping failures are logged, never raised."""
-    from showme.llm import CostEntry, cost_for
+    from showme.llm import CostEntry, call_cost_usd
 
-    usd = cost_for(provider.name, provider.model, in_tokens, out_tokens)
+    usd = call_cost_usd(provider.name, provider.model, getattr(provider, "base_url", ""), in_tokens, out_tokens)
     try:
         ledger.append(CostEntry(
             ts=datetime.now(tz=timezone.utc).isoformat(),

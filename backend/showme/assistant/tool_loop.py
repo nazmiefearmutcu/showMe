@@ -190,6 +190,7 @@ async def run_tool_loop(
     on_event: EventFn | None = None,
     estimate_step: Callable[[list[dict[str, Any]], list[dict[str, Any]]], float] | None = None,
     on_usage: Callable[[int, int], None] | None = None,
+    on_unbilled: Callable[[float], None] | None = None,
 ) -> ToolLoopResult:
     """Run the model/tool loop until a final answer, a limit, or an error.
 
@@ -203,7 +204,8 @@ async def run_tool_loop(
     runs under that reservation of the bound run budget, and a turn that does not
     fit ends the loop with ``stop_reason="budget"`` and no model call. ``on_usage``
     receives each completed turn's input and output tokens so the caller can record
-    its cost as the loop goes.
+    its cost as the loop goes. ``on_unbilled`` receives the reserved estimate (USD) of a model
+    turn that timed out: it was sent, so it may have been billed, and its real usage never arrived.
     """
     started = clock()
     messages: list[dict[str, Any]] = [{"role": "user", "content": query}]
@@ -235,6 +237,12 @@ async def run_tool_loop(
         except BudgetExhausted as exc:
             return ToolLoopResult(None, calls, step_no - 1, "budget", in_tok, out_tok, error=str(exc))
         except asyncio.TimeoutError:
+            # The turn was sent and may have been billed before the deadline: keep its reservation as the cost.
+            if on_unbilled is not None and estimate > 0:
+                try:
+                    on_unbilled(estimate)
+                except Exception:  # noqa: BLE001 - bookkeeping must not change the loop's answer
+                    pass
             return ToolLoopResult(None, calls, step_no - 1, "time_budget", in_tok, out_tok)
         except Exception as exc:  # noqa: BLE001 - model faults end the loop, never the request
             return ToolLoopResult(None, calls, step_no - 1, "step_error", in_tok, out_tok,
