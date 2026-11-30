@@ -638,6 +638,17 @@ async def stream_answer(
             candidate = "".join(parts).strip() or None
             if candidate is None:
                 reason = "llm_error"
+        except (asyncio.CancelledError, GeneratorExit):
+            # The stream was stopped after the provider may have billed it. Keep what arrived; when nothing did,
+            # keep the reserved estimate (the request was sent), so a cancelled run is not free.
+            if usage["input_tokens"] or usage["output_tokens"]:
+                _record_cost(ledger, prov.name, prov.model,
+                             usage["input_tokens"], usage["output_tokens"], "ask_narration")
+            else:
+                _record_cost(ledger, prov.name, prov.model,
+                             max(0, len(NARRATION_SYSTEM_PROMPT) + len(user_prompt)) // 2 + 64, 700,
+                             "ask_narration")
+            raise
         except BudgetExhausted:
             # The reservation did not fit the task ceiling: the answer stays deterministic, with no model call.
             LOG.info("narration skipped: task LLM ceiling")

@@ -402,3 +402,89 @@ def test_a_failing_spend_writer_never_breaks_a_model_call():
     budget = RunBudget(0.25, on_change=broken)
     budget.add(0.05)
     assert budget.spent == pytest.approx(0.05)
+
+
+@pytest.mark.asyncio
+async def test_planner_reservation_is_priced_from_the_configured_output_limit(tmp_path, monkeypatch):
+    """A planner whose transport may emit 8192 output tokens must reserve for 8192, not the 1024 default."""
+    import showme.llm as llm_mod
+    from showme.llm import CostLedger, LlmPlannerError, Provider, llm_plan_for
+
+    monkeypatch.setattr(llm_mod, "daily_cap_usd", lambda: 100.0)
+    calls: list[dict] = []
+
+    async def call(envelope):
+        calls.append(envelope)
+        return {"plan_json": "{}", "input_tokens": 1, "output_tokens": 1}
+
+    # Headroom 0.02 USD: a 1024-token reservation fits (about 0.006), an 8192-token one does not (about 0.042).
+    spent = tk.TASK_LLM_CAP_USD - 0.02
+    wide = Provider(name="anthropic", model="claude-haiku-4-5", call=call, max_output_tokens=8192)
+    with bound_budget(RunBudget(tk.TASK_LLM_CAP_USD, spent=spent)):
+        with pytest.raises(LlmPlannerError):
+            await llm_plan_for("price of AAPL", providers=[wide],
+                               ledger=CostLedger(path=tmp_path / "wide.json"))
+    assert calls == []
+
+    narrow = Provider(name="anthropic", model="claude-haiku-4-5", call=call)
+    with bound_budget(RunBudget(tk.TASK_LLM_CAP_USD, spent=spent)):
+        with pytest.raises(LlmPlannerError):  # the stub returns an unparseable plan; the call itself was sent
+            await llm_plan_for("price of AAPL", providers=[narrow],
+                               ledger=CostLedger(path=tmp_path / "narrow.json"))
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_cancelled_narration_keeps_the_tokens_it_received(tmp_path):
+    from showme.llm import cost_for
+
+    ledger = CostLedger(path=tmp_path / "ledger.json")
+    started = asyncio.Event()
+
+    async def fake_openai(**kwargs):
+        yield ("usage", {"input_tokens": 100, "output_tokens": 5})
+        started.set()
+        await asyncio.Event().wait()  # the stream stays open until the run is cancelled
+        yield ("delta", "never")
+
+    async def ask_fn(req, deps, *, use_llm_planner=True):
+        return _ask_response(search=_des_search())
+
+    prov = Provider(name="openai", model="gpt-test", call=None)
+    sdeps = _sdeps(ask_fn, tmp_path, providers=lambda: [prov], stream_openai=fake_openai, ledger_factory=lambda: ledger)
+    budget = RunBudget(tk.TASK_LLM_CAP_USD)
+    with bound_budget(budget):
+        task = asyncio.create_task(_collect(stream_answer("q", engine_deps=None, sdeps=sdeps, mode="deep")))
+        await asyncio.wait_for(started.wait(), timeout=5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    expected = cost_for("openai", "gpt-test", 100, 5)
+    assert budget.spent == pytest.approx(expected)
+    assert ledger.entries[-1].purpose == "ask_narration"
+
+
+@pytest.mark.asyncio
+async def test_cancelled_narration_before_any_usage_keeps_the_reserved_estimate(tmp_path):
+    ledger = CostLedger(path=tmp_path / "ledger.json")
+    started = asyncio.Event()
+
+    async def fake_openai(**kwargs):
+        started.set()
+        await asyncio.Event().wait()
+        yield ("delta", "never")
+
+    async def ask_fn(req, deps, *, use_llm_planner=True):
+        return _ask_response(search=_des_search())
+
+    prov = Provider(name="openai", model="gpt-test", call=None)
+    sdeps = _sdeps(ask_fn, tmp_path, providers=lambda: [prov], stream_openai=fake_openai, ledger_factory=lambda: ledger)
+    budget = RunBudget(tk.TASK_LLM_CAP_USD)
+    with bound_budget(budget):
+        task = asyncio.create_task(_collect(stream_answer("q", engine_deps=None, sdeps=sdeps, mode="deep")))
+        await asyncio.wait_for(started.wait(), timeout=5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert budget.spent > 0.0
+    assert ledger.entries[-1].purpose == "ask_narration"

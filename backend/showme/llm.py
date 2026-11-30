@@ -239,6 +239,8 @@ class Provider:
     call: ProviderCall   # coroutine implementation
     # Extra instructions appended to the planner system prompt (from Preferences).
     system_suffix: str = ""
+    # The output-token limit the transport sends; the run-budget reservation is priced from it.
+    max_output_tokens: int = 0
 
 
 # ── Planner contract ──────────────────────────────────────────────────────
@@ -327,7 +329,8 @@ async def llm_plan_for(
                 "user": text,
                 "model": prov.model,
             }
-            est = estimate_call_usd(prov.name, prov.model, len(json.dumps(envelope, ensure_ascii=False)))
+            est = estimate_call_usd(prov.name, prov.model, len(json.dumps(envelope, ensure_ascii=False)),
+                                    prov.max_output_tokens or EST_OUTPUT_TOKENS)
             with reserve_call(est):
                 res = await prov.call(envelope)
             plan_dict = parse_plan_response(res["plan_json"])
@@ -432,6 +435,7 @@ def build_default_providers() -> list[Provider]:
             call=partial(_anthropic_call, api_key=key, temperature=settings.temperature,
                          max_tokens=settings.max_tokens),
             system_suffix=system_suffix,
+            max_output_tokens=settings.max_tokens,
         )
 
     def _openai() -> Provider | None:
@@ -447,6 +451,7 @@ def build_default_providers() -> list[Provider]:
             call=partial(_openai_call, api_key=key, base_url=_OPENAI_URL, json_mode=True,
                          temperature=settings.temperature, max_tokens=settings.max_tokens),
             system_suffix=system_suffix,
+            max_output_tokens=settings.max_tokens,
         )
 
     def _compatible() -> Provider | None:
@@ -460,6 +465,7 @@ def build_default_providers() -> list[Provider]:
                          base_url=f"{root}/chat/completions", json_mode=False,
                          temperature=settings.temperature, max_tokens=settings.max_tokens),
             system_suffix=system_suffix,
+            max_output_tokens=settings.max_tokens,
         )
 
     builders = {"anthropic": _anthropic, "openai": _openai, "openai_compatible": _compatible}
