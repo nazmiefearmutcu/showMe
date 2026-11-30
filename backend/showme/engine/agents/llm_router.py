@@ -1,8 +1,12 @@
 """LLM Router — cheapest model that meets the reliability bar.
 
-Provider chain (chosen per request by ``pick_model``; skip if no API key):
-    Anthropic Haiku → Sonnet → Opus
-    OpenAI    GPT-4o-mini → GPT-4o
+Provider list: the same one the planner uses, ``showme.llm.provider_choices``
+(the Preferences provider first, then the other keyed providers). Each routing
+tier maps onto that provider:
+    Anthropic Haiku -> Sonnet -> Opus (by complexity)
+    OpenAI    GPT-4o-mini -> GPT-4o (by complexity)
+    openai_compatible (Ollama, LM Studio) with its saved model
+When the user named a model in Preferences, every tier uses that model.
 Mistral is not offered: no client is implemented.
 
 Keys come from the environment or the OS vault (``showme.secret_store``), the
@@ -37,6 +41,8 @@ ANTHROPIC_MODEL_IDS: dict[str, str] = {
     "claude-sonnet": "claude-sonnet-4-6",
     "claude-opus": "claude-opus-4-7",
 }
+# Routing token for the OpenAI-compatible endpoint (its model comes from Preferences).
+COMPATIBLE_TOKEN = "openai_compatible"
 
 
 def _router_budget() -> float:
@@ -85,12 +91,16 @@ def _get_anthropic_client(anthropic_module: Any, api_key: str | None) -> Any:
     return _ANTHROPIC_CLIENT[1]
 
 
-def _get_openai_client(openai_module: Any, api_key: str | None) -> Any:
+def _get_openai_client(openai_module: Any, api_key: str | None, base_url: str | None = None) -> Any:
     global _OPENAI_CLIENT
-    if _OPENAI_CLIENT is None or _OPENAI_CLIENT[0] != api_key:
-        new_client = openai_module.AsyncOpenAI(api_key=api_key)
+    identity = (api_key, base_url or "")
+    if _OPENAI_CLIENT is None or _OPENAI_CLIENT[0] != identity:
+        kwargs: dict[str, Any] = {"api_key": api_key}
+        if base_url:
+            kwargs["base_url"] = base_url
+        new_client = openai_module.AsyncOpenAI(**kwargs)
         _retire_client(_OPENAI_CLIENT)
-        _OPENAI_CLIENT = (api_key, new_client)
+        _OPENAI_CLIENT = (identity, new_client)
     return _OPENAI_CLIENT[1]
 
 
@@ -271,23 +281,69 @@ class LLMRouter:
         # Today's spend recorded in the shared ledger counts too: one total for the cap.
         return _with_shared_ledger(total, self)
 
-    def pick_model(self, req: LLMRequest) -> str:
-        """Cheapest-first heuristic."""
-        if req.risk_critical:
-            if self.anthropic_key:
+    def _choices(self) -> list[Any]:
+        """The shared provider list (``showme.llm.provider_choices``) with this router's key overrides."""
+        from showme import llm
+
+        def key_for(name: str) -> str | None:
+            if name == "anthropic":
+                return self.anthropic_key
+            if name == "openai":
+                return self.openai_key
+            return llm._env_or_vault(name)
+
+        return llm.provider_choices(key_for=key_for)
+
+    def _choice_named(self, name: str) -> Any | None:
+        return next((choice for choice in self._choices() if choice.name == name), None)
+
+    @staticmethod
+    def _token_for(choice: Any, req: LLMRequest) -> str:
+        """Routing tier for one provider: cheapest by default, stronger for risky or complex requests."""
+        if choice.name == "anthropic":
+            if req.risk_critical:
                 return "claude-opus"
-            if self.openai_key:
-                return "gpt-4o"
-        if req.expected_complexity == "high":
-            if self.anthropic_key:
+            if req.expected_complexity == "high":
                 return "claude-sonnet"
-            if self.openai_key:
-                return "gpt-4o"
-        if self.anthropic_key:
             return "claude-haiku"
-        if self.openai_key:
-            return "gpt-4o-mini"
-        return "no-llm"
+        if choice.name == "openai":
+            strong = req.risk_critical or req.expected_complexity == "high"
+            return "gpt-4o" if strong else "gpt-4o-mini"
+        return COMPATIBLE_TOKEN
+
+    def _wire_model(self, token: str) -> tuple[str, str, str]:
+        """(provider, model id sent on the wire, base URL) for a routing token.
+
+        A model the user named in Preferences (or via env) is used for every tier; otherwise the
+        tier's built-in model id is used.
+        """
+        if token == COMPATIBLE_TOKEN:
+            choice = self._choice_named("openai_compatible")
+            if choice is None:
+                return "openai_compatible", "", ""
+            return "openai_compatible", choice.model, choice.base_url
+        provider = "anthropic" if token.startswith("claude") else "openai"
+        choice = self._choice_named(provider)
+        if choice is not None and choice.explicit:
+            return provider, choice.model, ""
+        if provider == "anthropic":
+            return provider, ANTHROPIC_MODEL_IDS[token], ""
+        return provider, token, ""
+
+    def _openai_target(self, token: str) -> tuple[str, str | None, str | None]:
+        """(wire model, base URL or None, API key) for an OpenAI or compatible-endpoint call."""
+        provider, wire, base_url = self._wire_model(token)
+        if provider == "openai_compatible":
+            choice = self._choice_named("openai_compatible")
+            return wire, base_url, (choice.key if choice else None) or ""
+        return wire, None, self.openai_key
+
+    def pick_model(self, req: LLMRequest) -> str:
+        """Routing token for the first usable provider in the shared list (``no-llm`` when none)."""
+        choices = self._choices()
+        if not choices:
+            return "no-llm"
+        return self._token_for(choices[0], req)
 
     async def complete(self, req: LLMRequest) -> LLMResult:
         if self.spent_today >= self.daily_budget:
@@ -300,7 +356,7 @@ class LLMRouter:
         try:
             if model.startswith("claude"):
                 text, in_t, out_t = await self._call_anthropic(model, req)
-            elif model.startswith("gpt"):
+            elif model.startswith("gpt") or model == COMPATIBLE_TOKEN:
                 text, in_t, out_t = await self._call_openai(model, req)
             else:
                 return LLMResult(text="", model=model, error="unknown model")
@@ -309,10 +365,8 @@ class LLMRouter:
                              elapsed_ms=(time.monotonic() - t0) * 1000)
         from showme.llm import cost_for
 
-        if model.startswith("claude"):
-            cost = cost_for("anthropic", ANTHROPIC_MODEL_IDS[model], in_t, out_t)
-        else:
-            cost = cost_for("openai", model, in_t, out_t)
+        provider, wire, _ = self._wire_model(model)
+        cost = cost_for(provider, wire, in_t, out_t)
         self.spent_today += cost
         result = LLMResult(text=text, model=model, tokens_in=in_t, tokens_out=out_t,
                             cost_usd=cost, elapsed_ms=(time.monotonic() - t0) * 1000)
@@ -337,7 +391,7 @@ class LLMRouter:
         try:
             if model.startswith("claude"):
                 text, calls, in_t, out_t = await self._call_anthropic_tools(model, req, tools)
-            elif model.startswith("gpt"):
+            elif model.startswith("gpt") or model == COMPATIBLE_TOKEN:
                 text, calls, in_t, out_t = await self._call_openai_tools(model, req, tools)
             else:
                 return LLMToolResult(text="", model=model, tool_calls=[], error="unknown model")
@@ -346,10 +400,8 @@ class LLMRouter:
                                  elapsed_ms=(time.monotonic() - t0) * 1000)
         from showme.llm import cost_for
 
-        if model.startswith("claude"):
-            cost = cost_for("anthropic", ANTHROPIC_MODEL_IDS[model], in_t, out_t)
-        else:
-            cost = cost_for("openai", model, in_t, out_t)
+        provider, wire, _ = self._wire_model(model)
+        cost = cost_for(provider, wire, in_t, out_t)
         self.spent_today += cost
         result = LLMToolResult(text=text, model=model, tool_calls=calls, tokens_in=in_t, tokens_out=out_t,
                                cost_usd=cost, elapsed_ms=(time.monotonic() - t0) * 1000)
@@ -368,7 +420,7 @@ class LLMRouter:
 
         client = _get_anthropic_client(anthropic, self.anthropic_key)
         msg = await client.messages.create(
-            model=ANTHROPIC_MODEL_IDS[model], max_tokens=req.max_tokens,
+            model=self._wire_model(model)[1], max_tokens=req.max_tokens,
             system=req.system or "You are a precise financial assistant.",
             messages=[{"role": "user", "content": req.user}],
             tools=[to_anthropic(t) for t in tools],
@@ -393,9 +445,10 @@ class LLMRouter:
             raise RuntimeError(f"openai SDK missing: {str(e) or type(e).__name__}")
         from showme.mcp.provider_tools import to_openai
 
-        client = _get_openai_client(openai, self.openai_key)
+        wire, base_url, key = self._openai_target(model)
+        client = _get_openai_client(openai, key, base_url)
         r = await client.chat.completions.create(
-            model=model, max_tokens=req.max_tokens, temperature=req.temperature,
+            model=wire, max_tokens=req.max_tokens, temperature=req.temperature,
             tools=[to_openai(t) for t in tools],
             messages=[
                 {"role": "system", "content": req.system or "You are a precise financial assistant."},
@@ -418,10 +471,9 @@ class LLMRouter:
             import anthropic  # type: ignore
         except Exception as e:
             raise RuntimeError(f"anthropic SDK missing: {str(e) or type(e).__name__}")
-        model_map = ANTHROPIC_MODEL_IDS
         client = _get_anthropic_client(anthropic, self.anthropic_key)
         msg = await client.messages.create(
-            model=model_map[model], max_tokens=req.max_tokens,
+            model=self._wire_model(model)[1], max_tokens=req.max_tokens,
             system=req.system or "You are a precise financial assistant.",
             messages=[{"role": "user", "content": req.user}],
             temperature=req.temperature,
@@ -434,9 +486,10 @@ class LLMRouter:
             import openai  # type: ignore
         except Exception as e:
             raise RuntimeError(f"openai SDK missing: {str(e) or type(e).__name__}")
-        client = _get_openai_client(openai, self.openai_key)
+        wire, base_url, key = self._openai_target(model)
+        client = _get_openai_client(openai, key, base_url)
         r = await client.chat.completions.create(
-            model=model, max_tokens=req.max_tokens, temperature=req.temperature,
+            model=wire, max_tokens=req.max_tokens, temperature=req.temperature,
             messages=[
                 {"role": "system", "content": req.system or "You are a precise financial assistant."},
                 {"role": "user", "content": req.user},
@@ -451,8 +504,7 @@ class LLMRouter:
 
         if res.cost_usd <= 0 and res.tokens_in == 0 and res.tokens_out == 0:
             return
-        provider = "anthropic" if res.model.startswith("claude") else "openai"
-        model_id = ANTHROPIC_MODEL_IDS.get(res.model, res.model) if provider == "anthropic" else res.model
+        provider, model_id, _ = self._wire_model(res.model)
         try:
             ledger = llm.CostLedger.load(llm.default_ledger_path())
             ledger.append(llm.CostEntry(

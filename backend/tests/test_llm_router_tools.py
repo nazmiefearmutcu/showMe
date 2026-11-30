@@ -66,7 +66,7 @@ def _openai(monkeypatch, response) -> dict:
 
     monkeypatch.setitem(sys.modules, "openai", types.ModuleType("openai"))
     monkeypatch.setattr(router_mod, "_get_openai_client",
-                        lambda module, key: NS(chat=NS(completions=NS(create=create))))
+                        lambda module, key, base_url=None: NS(chat=NS(completions=NS(create=create))))
     return captured
 
 

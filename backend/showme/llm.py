@@ -383,8 +383,66 @@ def _env_or_vault(provider: str) -> str | None:
     return key
 
 
+@dataclass(frozen=True)
+class ProviderChoice:
+    """One usable provider in the single list the planner and the engine router both read.
+
+    ``explicit`` means the user named a model (Preferences, or an env override), so every
+    routing tier uses that model. Otherwise the router keeps its built-in cheap/strong tiers.
+    """
+
+    name: str  # anthropic | openai | openai_compatible
+    model: str
+    key: str | None = None
+    base_url: str = ""
+    active: bool = False  # the provider chosen in Preferences
+    explicit: bool = False
+
+
+def provider_choices(
+    settings: Any = None, key_for: Callable[[str], str | None] | None = None
+) -> list[ProviderChoice]:
+    """The one ordered provider list: the Preferences choice first, then the other keyed providers.
+
+    Keys come from ``key_for`` (the engine router passes its own resolver) or the env/OS vault.
+    ``openai_compatible`` is listed only when it is the chosen provider with a base URL and
+    model; it needs no key (Ollama, LM Studio). An empty list means no provider is usable.
+    """
+    from . import llm_settings
+
+    current = settings or llm_settings.load()
+    lookup = key_for or _env_or_vault
+    out: list[ProviderChoice] = []
+    if current.provider == "openai_compatible":
+        if current.base_url and current.model:
+            out.append(
+                ProviderChoice(
+                    name="openai_compatible",
+                    model=current.model,
+                    key=lookup("openai_compatible") or "",
+                    base_url=current.base_url.rstrip("/"),
+                    active=True,
+                    explicit=True,
+                )
+            )
+    order = [current.provider] + [p for p in ("anthropic", "openai") if p != current.provider]
+    for name in order:
+        if name == "openai_compatible":
+            continue
+        key = lookup(name)
+        if not key:
+            continue
+        env_name = "SHOWME_LLM_HAIKU_MODEL" if name == "anthropic" else "SHOWME_LLM_OPENAI_MODEL"
+        env_model = os.environ.get(env_name)
+        active = current.provider == name
+        model = env_model or (current.model if active else llm_settings.DEFAULT_MODELS[name])
+        explicit = bool(env_model) or (active and model != llm_settings.DEFAULT_MODELS[name])
+        out.append(ProviderChoice(name=name, model=model, key=key, active=active, explicit=explicit))
+    return out
+
+
 def build_default_providers() -> list[Provider]:
-    """Build providers from the saved Preferences choice, env vars and the OS vault.
+    """Planner providers, built from ``provider_choices`` (the same list the engine router uses).
 
     Keys: the environment variable (``ANTHROPIC_API_KEY`` / ``OPENAI_API_KEY``)
     wins, then the key saved from Preferences (``secret_store``).
@@ -399,56 +457,32 @@ def build_default_providers() -> list[Provider]:
     settings = llm_settings.load()
     system_suffix = settings.system_prompt.strip()
     out: list[Provider] = []
-
-    def _anthropic() -> Provider | None:
-        key = _env_or_vault("anthropic")
-        if not key:
-            return None
-        model = os.environ.get("SHOWME_LLM_HAIKU_MODEL") or (
-            settings.model if settings.provider == "anthropic" else llm_settings.DEFAULT_MODELS["anthropic"]
-        )
-        return Provider(
-            name="anthropic",
-            model=model,
-            call=partial(_anthropic_call, api_key=key, temperature=settings.temperature,
-                         max_tokens=settings.max_tokens),
-            system_suffix=system_suffix,
-        )
-
-    def _openai() -> Provider | None:
-        key = _env_or_vault("openai")
-        if not key:
-            return None
-        model = os.environ.get("SHOWME_LLM_OPENAI_MODEL") or (
-            settings.model if settings.provider == "openai" else llm_settings.DEFAULT_MODELS["openai"]
-        )
-        return Provider(
-            name="openai",
-            model=model,
-            call=partial(_openai_call, api_key=key, base_url=_OPENAI_URL, json_mode=True,
-                         temperature=settings.temperature, max_tokens=settings.max_tokens),
-            system_suffix=system_suffix,
-        )
-
-    def _compatible() -> Provider | None:
-        if not settings.base_url or not settings.model:
-            return None
-        root = settings.base_url.rstrip("/")
-        return Provider(
-            name="openai_compatible",
-            model=settings.model,
-            call=partial(_openai_call, api_key=_env_or_vault("openai_compatible") or "",
-                         base_url=f"{root}/chat/completions", json_mode=False,
-                         temperature=settings.temperature, max_tokens=settings.max_tokens),
-            system_suffix=system_suffix,
-        )
-
-    builders = {"anthropic": _anthropic, "openai": _openai, "openai_compatible": _compatible}
-    order = [settings.provider] + [p for p in ("anthropic", "openai") if p != settings.provider]
-    for name in order:
-        prov = builders[name]()
-        if prov is not None:
-            out.append(prov)
+    for choice in provider_choices(settings):
+        if choice.name == "anthropic":
+            prov = Provider(
+                name="anthropic",
+                model=choice.model,
+                call=partial(_anthropic_call, api_key=choice.key, temperature=settings.temperature,
+                             max_tokens=settings.max_tokens),
+                system_suffix=system_suffix,
+            )
+        elif choice.name == "openai":
+            prov = Provider(
+                name="openai",
+                model=choice.model,
+                call=partial(_openai_call, api_key=choice.key, base_url=_OPENAI_URL, json_mode=True,
+                             temperature=settings.temperature, max_tokens=settings.max_tokens),
+                system_suffix=system_suffix,
+            )
+        else:
+            prov = Provider(
+                name="openai_compatible",
+                model=choice.model,
+                call=partial(_openai_call, api_key=choice.key or "", base_url=f"{choice.base_url}/chat/completions",
+                             json_mode=False, temperature=settings.temperature, max_tokens=settings.max_tokens),
+                system_suffix=system_suffix,
+            )
+        out.append(prov)
     return out
 
 

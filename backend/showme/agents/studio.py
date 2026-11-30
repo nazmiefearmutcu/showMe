@@ -1,7 +1,8 @@
 """Agent studio: user-authored agents, memory entries and scheduled queries.
 
-Everything is stored locally in ``$SHOWME_HOME/agents/studio.json`` (no
-account, no login). A schedule runs on an interval or on a five-field cron
+Agents, schedules and runs are stored locally in ``$SHOWME_HOME/agents/studio.json``;
+memory entries live in the conversation store's ``memory`` table (SQLite FTS5 retrieval)
+(no account, no login). A schedule runs on an interval or on a five-field cron
 expression; the backend scheduler (``showme.agents.scheduler``) runs due
 schedules while the app is open, whether or not the Agents pane is visible. Writes are atomic (tmp file + ``os.replace``) and
 guarded by a lock so the UI timer and route handlers cannot interleave.
@@ -24,6 +25,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+
+from showme.assistant.conversations import ConversationStore, default_store, memory_terms
 
 from .cron import CronError, next_run_after, parse_cron
 
@@ -194,13 +197,7 @@ def validate_team(payload: Any) -> dict[str, Any]:
     }
 
 
-_WORD_RE = re.compile(r"[a-z0-9]{3,}")
 MAX_MEMORY_INJECTED = 8
-
-
-def _stem(word: str) -> str:
-    # Light plural folding ("dividends" matches "dividend"); no full stemmer, no model.
-    return word[:-1] if len(word) > 4 and word.endswith("s") and not word.endswith("ss") else word
 
 
 def template_placeholders(text: str) -> list[str]:
@@ -254,7 +251,7 @@ def validate_workflow(payload: Any) -> dict[str, Any]:
 
 
 def _tokens(text: str) -> set[str]:
-    return {_stem(word) for word in _WORD_RE.findall(text.lower())}
+    return memory_terms(text)
 
 
 def rank_memory(entries: list[dict[str, Any]], query: str | None) -> list[dict[str, Any]]:
@@ -317,16 +314,50 @@ def is_due(row: dict[str, Any], now: datetime) -> bool:
 class StudioStore:
     """JSON-backed store for agents, memory, schedules and schedule runs."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, memory_store: ConversationStore | None = None) -> None:
         self._path = path
         self._lock = threading.RLock()
         self._path.parent.mkdir(parents=True, exist_ok=True)
+        # Memory lives in the conversation store (memory table + FTS5 index).
+        self._memory = memory_store or ConversationStore(path.with_name("assistant_conversations.sqlite"))
+        self._migrate_json_memory()
+
+    def _migrate_json_memory(self) -> None:
+        """Move memory rows written by the earlier JSON-only build into the memory table, once."""
+        with self._lock:
+            if not self._path.exists():
+                return
+            data = self._load()
+            legacy = [row for row in data.get("memory", []) if isinstance(row, dict)]
+            if not legacy:
+                return
+            stamp = now_iso()
+            for row in legacy:
+                entry_id = str(row.get("id") or "")
+                text = str(row.get("text") or "").strip()
+                if not entry_id or not text or self._memory.memory_get(entry_id) is not None:
+                    continue
+                mtype = str(row.get("type") or "note").lower()
+                source = str(row.get("source") or "manual")
+                self._memory.memory_insert(
+                    {
+                        "id": entry_id,
+                        "type": mtype if mtype in MEMORY_TYPES else "note",
+                        "source": source if source in MEMORY_SOURCES else "manual",
+                        "text": text[:MAX_MEMORY_TEXT_CHARS],
+                        "enabled": bool(row.get("enabled", True)),
+                        "created_at": str(row.get("created_at") or stamp),
+                        "updated_at": str(row.get("updated_at") or stamp),
+                    }
+                )
+            data["memory"] = []
+            self._save(data)
 
     @classmethod
     def fresh(cls) -> "StudioStore":
         from showme.app_paths import app_home
 
-        return cls(app_home() / "agents" / "studio.json")
+        return cls(app_home() / "agents" / "studio.json", memory_store=default_store())
 
     # -- persistence -------------------------------------------------------
     def _load(self) -> dict[str, Any]:
@@ -574,9 +605,7 @@ class StudioStore:
     # -- memory ------------------------------------------------------------
     def list_memory(self) -> list[dict[str, Any]]:
         with self._lock:
-            rows = list(self._load()["memory"])
-        # Rows written before the source field existed read as typed by the user.
-        return [{**row, "source": row.get("source") or "manual"} for row in rows]
+            return self._memory.memory_rows()
 
     @staticmethod
     def _clean_memory_fields(payload: dict[str, Any], *, partial: bool) -> dict[str, str]:
@@ -604,8 +633,7 @@ class StudioStore:
         if source not in MEMORY_SOURCES:
             raise StudioError(f"memory source must be one of: {', '.join(MEMORY_SOURCES)}")
         with self._lock:
-            data = self._load()
-            if len(data["memory"]) >= MAX_MEMORY_ENTRIES:
+            if self._memory.memory_count() >= MAX_MEMORY_ENTRIES:
                 raise StudioError(f"memory is full ({MAX_MEMORY_ENTRIES} entries)")
             stamp = now_iso()
             row = {
@@ -616,9 +644,7 @@ class StudioStore:
                 "created_at": stamp,
                 "updated_at": stamp,
             }
-            data["memory"].append(row)
-            self._save(data)
-        return row
+            return self._memory.memory_insert(row)
 
     def update_memory(self, entry_id: str, payload: Any) -> dict[str, Any]:
         """Edit an entry's type and/or text in place. The source and creation time never change."""
@@ -629,44 +655,28 @@ class StudioStore:
         if not clean:
             raise StudioError("nothing to change: send type and/or text")
         with self._lock:
-            data = self._load()
-            for row in data["memory"]:
-                if row["id"] == entry_id:
-                    row.update(clean)
-                    row["source"] = row.get("source") or "manual"
-                    row["updated_at"] = now_iso()
-                    self._save(data)
-                    return dict(row)
-        raise NotFound(entry_id)
+            row = self._memory.memory_update(entry_id, {**clean, "updated_at": now_iso()})
+        if row is None:
+            raise NotFound(entry_id)
+        return row
 
     def delete_memory(self, entry_id: str) -> None:
         _check_id(entry_id)
         with self._lock:
-            data = self._load()
-            before = len(data["memory"])
-            data["memory"] = [m for m in data["memory"] if m["id"] != entry_id]
-            if len(data["memory"]) == before:
+            if not self._memory.memory_delete(entry_id):
                 raise NotFound(entry_id)
-            self._save(data)
 
     def set_memory_enabled(self, entry_id: str, enabled: bool) -> dict[str, Any]:
         _check_id(entry_id)
         with self._lock:
-            data = self._load()
-            for row in data["memory"]:
-                if row["id"] == entry_id:
-                    row["enabled"] = bool(enabled)
-                    self._save(data)
-                    return row
-        raise NotFound(entry_id)
+            row = self._memory.memory_update(entry_id, {"enabled": bool(enabled), "updated_at": now_iso()})
+        if row is None:
+            raise NotFound(entry_id)
+        return row
 
     def clear_memory(self) -> int:
         with self._lock:
-            data = self._load()
-            count = len(data["memory"])
-            data["memory"] = []
-            self._save(data)
-        return count
+            return self._memory.memory_clear()
 
     # -- workflows ---------------------------------------------------------
     def list_workflows(self) -> list[dict[str, Any]]:
@@ -728,14 +738,26 @@ class StudioStore:
         moment = now or datetime.now(timezone.utc)
         return [row for row in self.list_schedules() if is_due(row, moment)]
 
+    def _ranked_memory(self, query: str | None, *, enabled_only: bool) -> list[dict[str, Any]]:
+        """Memory rows ranked by word overlap. The FTS5 index picks the candidates first, so only
+        entries sharing a word with the query are scored; the rest follow in stored order with score 0."""
+        rows = self._memory.memory_rows(enabled_only=enabled_only)
+        if not _tokens(query or ""):
+            return rank_memory(rows, query)
+        candidates = self._memory.memory_candidate_ids(query or "", enabled_only=enabled_only)
+        if candidates is None:
+            return rank_memory(rows, query)
+        hits = [row for row in rows if row["id"] in candidates]
+        misses = [{**row, "score": 0} for row in rows if row["id"] not in candidates]
+        return rank_memory(hits, query) + misses
+
     def search_memory(self, query: str | None) -> list[dict[str, Any]]:
         """All memory entries, most relevant to ``query`` first."""
-        return rank_memory(self.list_memory(), query)
+        return self._ranked_memory(query, enabled_only=False)
 
     def injected_memory(self, query: str | None, limit: int = MAX_MEMORY_INJECTED) -> list[dict[str, Any]]:
         """Enabled entries a run may use: the ``limit`` most relevant to ``query``."""
-        enabled = [m for m in self.list_memory() if m.get("enabled")]
-        return rank_memory(enabled, query)[:limit]
+        return self._ranked_memory(query, enabled_only=True)[:limit]
 
     def set_schedule_conversation(self, schedule_id: str, conversation_id: str | None) -> None:
         """Remember the saved conversation that holds this schedule's run history."""

@@ -318,9 +318,12 @@ def test_memory_and_schedule_routes(client):
 
 
 def test_store_file_is_valid_json_after_writes(store):
+    # Memory is kept in the conversation store's memory table, not in studio.json.
     store.add_memory({"type": "note", "text": "persist me"})
-    raw = json.loads(store._path.read_text(encoding="utf-8"))
-    assert raw["memory"][0]["text"] == "persist me"
+    if store._path.exists():
+        raw = json.loads(store._path.read_text(encoding="utf-8"))
+        assert raw.get("memory", []) == []
+    assert store.list_memory()[0]["text"] == "persist me"
 
 
 def test_function_result_envelopes_are_classified_by_their_labels():
@@ -434,15 +437,28 @@ def test_memory_entry_stores_source_and_defaults_to_manual(store):
         store.add_memory({"type": "note", "text": "x", "source": "web"})
 
 
-def test_legacy_rows_without_source_read_as_manual(store, tmp_path):
-    # Rows saved before the source field existed must still list, with source manual.
+def test_legacy_rows_without_source_read_as_manual(tmp_path):
+    # Rows from the JSON-only build (no source field) migrate into the memory table as manual entries.
     path = tmp_path / "agents" / "studio.json"
-    store.add_memory({"type": "note", "text": "old"})
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    for row in raw["memory"]:
-        row.pop("source", None)
-    path.write_text(json.dumps(raw), encoding="utf-8")
-    assert store.list_memory()[0]["source"] == "manual"
+    path.parent.mkdir(parents=True)
+    legacy = {
+        "agents": {},
+        "memory": [
+            {
+                "id": "abc123",
+                "type": "note",
+                "text": "old",
+                "enabled": True,
+                "created_at": "2026-01-01T00:00:00+00:00",
+                "updated_at": "2026-01-01T00:00:00+00:00",
+            }
+        ],
+    }
+    path.write_text(json.dumps(legacy), encoding="utf-8")
+    migrated = studio.StudioStore(path)
+    assert migrated.list_memory()[0]["source"] == "manual"
+    assert migrated.list_memory()[0]["text"] == "old"
+    assert json.loads(path.read_text(encoding="utf-8"))["memory"] == []
 
 
 def test_update_memory_rewrites_type_and_text_in_place(store):

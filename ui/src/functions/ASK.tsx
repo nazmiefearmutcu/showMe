@@ -669,6 +669,25 @@ export function ASKPane({ code }: FunctionPaneProps) {
     return turns.slice(-MAX_HISTORY_TURNS);
   }, [thread]);
 
+  /**
+   * Creates the conversation an ask runs in when none is open, so the answer, its plan and
+   * the run history reach the conversation store. Returns null when that fails; the ask then
+   * runs unsaved and the pane says so.
+   */
+  const openConversationFor = async (q: string): Promise<string | null> => {
+    try {
+      const created = await createAskSession(q);
+      if (!mountedRef.current) return null;
+      setActiveSessionId(created.id);
+      return created.id;
+    } catch (err) {
+      if (mountedRef.current) {
+        setNotice(`This answer is not saved to a conversation: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      return null;
+    }
+  };
+
   /** Starts the streaming question as a background task and opens the Tasks tab; the foreground answer keeps running. */
   const moveLiveToBackground = async () => {
     const q = liveQuery.trim();
@@ -688,8 +707,9 @@ export function ASKPane({ code }: FunctionPaneProps) {
     q: string,
     signal: AbortSignal,
     history: AskHistoryTurn[],
+    sid: string | null,
   ): Promise<{ response: AskResponse; calls?: AskTraceCall[]; turnId?: number | null }> => {
-    if (!activeSessionId) {
+    if (!sid) {
       return { response: await ask(q, signal, history) };
     }
     setStreamingText("");
@@ -698,7 +718,7 @@ export function ASKPane({ code }: FunctionPaneProps) {
     const env = await streamAsk({
       query: q,
       mode: streamMode,
-      sessionId: activeSessionId,
+      sessionId: sid,
       history,
       compliance: compliance === "on",
       signal,
@@ -757,7 +777,9 @@ export function ASKPane({ code }: FunctionPaneProps) {
           }
         }
       }
-      const outcome = await askFetch.run((signal) => runAskOnce(q, signal, history));
+      // Every ask belongs to a conversation (a new one when none is open) so plan edits and runs are stored.
+      const sid = activeSessionId ?? (regenerate ? null : await openConversationFor(q));
+      const outcome = await askFetch.run((signal) => runAskOnce(q, signal, history, sid));
       const r = outcome.response;
       if (!askFetch.isMounted()) return;
       const agentTurn: ChatTurn = {
@@ -777,7 +799,7 @@ export function ASKPane({ code }: FunctionPaneProps) {
       setCostSpentUsd((prev) => prev + Math.max(0, incr));
       // Refresh the real ledger after every completed ask.
       void reloadLlmCost();
-      if (activeSessionId) void refreshSessions();
+      if (sid) void refreshSessions();
     } catch (err) {
       if (!askFetch.isMounted()) return;
       // Don't surface AbortError as a chat-bubble error — the user already
@@ -1203,9 +1225,9 @@ export function ASKPane({ code }: FunctionPaneProps) {
                         setPlanByTurn((prev) => ({ ...prev, [turn.id]: next }));
                         if (activeSessionId) {
                           schedulePlanSave(activeSessionId, turn.id);
-                        } else if (storedTurnNumber(turn.id) !== null) {
-                          // Restored pane: the answer comes back without its conversation, so the edit cannot be saved yet.
-                          setNotice("Plan changes for a saved answer are kept only until you reopen its conversation from the sidebar.");
+                        } else {
+                          // No conversation holds this answer, so the edit lives only in this pane.
+                          setNotice("Plan changes are not saved: this answer is not in a conversation. Ask again to keep them.");
                         }
                       },
                       onRun: () => void runPlan(turn.id, steps),
