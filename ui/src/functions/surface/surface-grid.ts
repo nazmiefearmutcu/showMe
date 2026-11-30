@@ -136,7 +136,12 @@ export interface SabrFit {
   status: string;
   n_points: number;
   alpha: number | null;
-  beta: number;
+  /** Fitted beta in [0, 1]; null when no fit ran. */
+  beta: number | null;
+  /** True when beta was fitted; false when it was held at a given value. */
+  beta_fitted: boolean;
+  /** True when the fitted beta sits at 0 or 1 (within tolerance): the smile does not pin it. */
+  beta_at_bound: boolean | null;
   rho: number | null;
   nu: number | null;
   rmse: number | null;
@@ -300,7 +305,9 @@ function parseSabr(raw: unknown): SabrFit[] {
         status: typeof r.status === "string" ? r.status : "unknown",
         n_points: finiteOrNull(r.n_points) ?? 0,
         alpha: finiteOrNull(r.alpha),
-        beta: finiteOrNull(r.beta) ?? 0.5,
+        beta: finiteOrNull(r.beta),
+        beta_fitted: r.beta_fitted !== false,
+        beta_at_bound: typeof r.beta_at_bound === "boolean" ? r.beta_at_bound : null,
         rho: finiteOrNull(r.rho),
         nu: finiteOrNull(r.nu),
         rmse: finiteOrNull(r.rmse),

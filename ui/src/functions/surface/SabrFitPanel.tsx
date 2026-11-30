@@ -22,6 +22,14 @@ const STATUS_TEXT: Record<string, string> = {
 const num = (v: number | null, digits: number): string =>
   v == null ? "—" : v.toFixed(digits);
 
+/** Beta as shown in the table: the fitted value, with a marker at a bound; a dash when no fit ran. */
+export function betaCell(fit: SabrFit): string {
+  if (fit.beta == null) return "—";
+  const text = fit.beta.toFixed(3);
+  if (!fit.beta_fitted) return `${text} (fixed)`;
+  return fit.beta_at_bound ? `${text} (at bound)` : text;
+}
+
 /** Largest absolute residual in vol points (x100), or null when no residuals. */
 export function maxResidualVolPts(fit: SabrFit): number | null {
   if (fit.residuals.length === 0) return null;
@@ -79,6 +87,7 @@ export function SabrFitPanel({ fits, asOf }: SabrFitPanelProps) {
   const threshold = fits.find((f) => f.max_rmse != null)?.max_rmse;
   const plot = selected ? residualPlotModel(selected) : null;
   const floor = fits[0]?.min_open_interest;
+  const atBound = fits.filter((f) => f.beta_at_bound === true).length;
   return (
     <section
       aria-label="SABR fit per expiry"
@@ -86,12 +95,13 @@ export function SabrFitPanel({ fits, asOf }: SabrFitPanelProps) {
       style={wrapStyle}
     >
       <p style={noteStyle}>
-        Hagan (2002) SABR, beta fixed at {fits[0]?.beta ?? 0.5}, calibrated by
+        Hagan (2002) SABR with beta fitted in [0, 1] alongside alpha, rho and nu, calibrated by
         Levenberg-Marquardt on the OTM implied vols within |ln(K/F)| ≤ 0.5
         {floor != null ? `, leaving out strikes with open interest below ${floor}` : ""}.
         A fit is poor when its RMSE exceeds{" "}
         {threshold != null ? `${(threshold * 100).toFixed(1)} vol points` : "the threshold"}.{" "}
         {fitted} of {fits.length} expiries fitted
+        {atBound > 0 ? `, ${atBound} with beta at a bound (0 or 1), where the smile does not pin it down` : ""}
         {asOf ? ` · provider chain as of ${asOf}` : ""}. Model output, not a quote.
       </p>
       <div style={{ overflowX: "auto" }}>
@@ -113,6 +123,9 @@ export function SabrFitPanel({ fits, asOf }: SabrFitPanelProps) {
               </th>
               <th scope="col" style={thNumStyle}>
                 Alpha
+              </th>
+              <th scope="col" style={thNumStyle}>
+                Beta
               </th>
               <th scope="col" style={thNumStyle}>
                 Rho
@@ -143,6 +156,7 @@ export function SabrFitPanel({ fits, asOf }: SabrFitPanelProps) {
                   <td style={tdNumStyle}>{f.n_points}</td>
                   <td style={tdNumStyle}>{excluded == null ? "—" : excluded}</td>
                   <td style={tdNumStyle}>{num(f.alpha, 4)}</td>
+                  <td style={tdNumStyle} data-testid="sabr-beta">{betaCell(f)}</td>
                   <td style={tdNumStyle}>{num(f.rho, 3)}</td>
                   <td style={tdNumStyle}>{num(f.nu, 3)}</td>
                   <td style={tdNumStyle}>{num(rmse, 2)}</td>

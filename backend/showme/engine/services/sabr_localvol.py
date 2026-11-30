@@ -12,8 +12,9 @@ snapshot (see ``vol_surface.build_surface_analytics``). Honesty rules:
   result is an approximation from a sparse, noisy grid.
 
 Model: Hagan, Kumar, Lesniewski and Woodward (2002) lognormal implied-vol
-approximation, with beta fixed (default 0.5) and (alpha, rho, nu) calibrated by
-Levenberg-Marquardt on the implied-vol residuals.
+approximation. (alpha, beta, rho, nu) are calibrated by Levenberg-Marquardt on the
+implied-vol residuals, with beta bounded to [0, 1] and restarted from several
+initial betas. A fit that pins beta to a bound is flagged (beta_at_bound).
 """
 
 from __future__ import annotations
@@ -74,20 +75,34 @@ def sabr_vol(
     return (alpha / denom) * ratio * (1.0 + corr * t)
 
 
-def _unpack(p: Sequence[float]) -> tuple[float, float, float]:
-    # alpha and nu live in log space, rho in atanh space: the fit stays in bounds.
-    return math.exp(p[0]), math.tanh(p[1]), math.exp(p[2])
+# Parameter vector for the calibration: p = [log alpha, atanh rho, log nu, u], with
+# beta = (1 + tanh u) / 2. Every transform keeps its parameter in bounds for any real
+# optimiser step, so the fit never leaves the SABR domain.
+BETA_STARTS = (0.5, 0.2, 0.8)  # Levenberg-Marquardt restarts when beta is fitted
+BETA_BOUND_TOL = 1e-2  # a fitted beta this close to 0 or 1 is flagged: the data does not pin it down
+
+
+def _beta_from_u(u: float) -> float:
+    return 0.5 * (1.0 + math.tanh(u))
+
+
+def _u_from_beta(beta: float) -> float:
+    clipped = min(max(beta, 1e-6), 1.0 - 1e-6)
+    return math.atanh(2.0 * clipped - 1.0)
+
+
+def _unpack(p: Sequence[float]) -> tuple[float, float, float, float]:
+    return math.exp(p[0]), math.tanh(p[1]), math.exp(p[2]), _beta_from_u(p[3])
 
 
 def _residuals(
     p: Sequence[float],
     forward: float,
     t: float,
-    beta: float,
     strikes: Sequence[float],
     vols: Sequence[float],
 ) -> list[float] | None:
-    alpha, rho, nu = _unpack(p)
+    alpha, rho, nu, beta = _unpack(p)
     out: list[float] = []
     for k, v in zip(strikes, vols):
         try:
@@ -101,9 +116,9 @@ def _residuals(
     return out
 
 
-def _solve3(a: list[list[float]], b: list[float]) -> list[float] | None:
-    """Gaussian elimination with partial pivoting for a 3x3 system."""
-    n = 3
+def _solve_linear(a: list[list[float]], b: list[float]) -> list[float] | None:
+    """Gaussian elimination with partial pivoting for a small dense system."""
+    n = len(b)
     m = [a[i][:] + [b[i]] for i in range(n)]
     for col in range(n):
         piv = max(range(col, n), key=lambda r: abs(m[r][col]))
@@ -127,6 +142,7 @@ def _failed(base: dict[str, Any], status: str) -> dict[str, Any]:
         "status": status,
         "quality": None,
         "alpha": None,
+        "beta": None,
         "rho": None,
         "nu": None,
         "rmse": None,
@@ -143,6 +159,67 @@ def _finite_or_none(value: Any) -> float | None:
     return number if math.isfinite(number) else None
 
 
+def _levenberg_marquardt(
+    p0: Sequence[float],
+    free: Sequence[int],
+    forward: float,
+    t: float,
+    ks: Sequence[float],
+    vs: Sequence[float],
+    max_iter: int,
+) -> tuple[list[float], list[float], float, bool] | None:
+    """Minimise the IV residuals over the ``free`` parameter indices. None when a model step fails."""
+    p = list(p0)
+    res = _residuals(p, forward, t, ks, vs)
+    if res is None:
+        return None
+    n = len(free)
+
+    def cost(r: list[float]) -> float:
+        return sum(x * x for x in r)
+
+    lam = 1e-3
+    c = cost(res)
+    converged = False
+    for _ in range(max_iter):
+        jac: list[list[float]] = [[0.0] * n for _ in ks]
+        for col, j in enumerate(free):
+            h = 1e-6 * max(1.0, abs(p[j]))
+            q = p[:]
+            q[j] += h
+            rq = _residuals(q, forward, t, ks, vs)
+            if rq is None:
+                return None
+            for i in range(len(ks)):
+                jac[i][col] = (rq[i] - res[i]) / h
+        jtj = [[sum(jac[i][a] * jac[i][b] for i in range(len(ks))) for b in range(n)] for a in range(n)]
+        jtr = [sum(jac[i][a] * res[i] for i in range(len(ks))) for a in range(n)]
+        improved = False
+        for _ in range(20):
+            damped = [
+                [jtj[a][b] + (lam * (1.0 + jtj[a][a]) if a == b else 0.0) for b in range(n)]
+                for a in range(n)
+            ]
+            step = _solve_linear(damped, [-g for g in jtr])
+            if step is None:
+                lam *= 10.0
+                continue
+            cand = p[:]
+            for col, j in enumerate(free):
+                cand[j] += step[col]
+            rc = _residuals(cand, forward, t, ks, vs)
+            if rc is not None and cost(rc) < c:
+                p, res, c = cand, rc, cost(rc)
+                lam = max(lam / 10.0, 1e-12)
+                improved = True
+                break
+            lam *= 10.0
+        if not improved or math.sqrt(c / len(ks)) < 1e-10:
+            converged = True
+            break
+    return p, res, c, converged
+
+
 def calibrate_sabr(
     forward: float,
     t: float,
@@ -150,11 +227,18 @@ def calibrate_sabr(
     vols: Sequence[float],
     *,
     beta: float = DEFAULT_BETA,
+    fit_beta: bool = True,
     max_iter: int = 200,
     open_interest: Sequence[float | None] | None = None,
     max_rmse: float = MAX_FIT_RMSE,
 ) -> dict[str, Any]:
-    """Fit (alpha, rho, nu) with beta fixed, by Levenberg-Marquardt on IV residuals.
+    """Fit (alpha, beta, rho, nu) by Levenberg-Marquardt on IV residuals.
+
+    beta is bounded to [0, 1] and fitted with the other three parameters; the fit is
+    restarted from ``BETA_STARTS`` and the lowest-RMSE result is kept. ``beta`` is the
+    starting guess when it is fitted, and the fixed value when ``fit_beta`` is False.
+    ``beta_at_bound`` is True when the fitted beta sits within ``BETA_BOUND_TOL`` of
+    0 or 1: the smile does not pin beta down there.
 
     ``open_interest``, when given, aligns with ``strikes``: a strike whose open
     interest is missing or below ``MIN_OI`` is excluded from the fit and listed in
@@ -167,6 +251,8 @@ def calibrate_sabr(
     are not drawn on the SABR grid. ``quality`` is ``good`` or ``poor`` for a fit
     that ran. A failed or under-determined fit never reports parameters.
     """
+    if not 0.0 <= beta <= 1.0:
+        raise ValueError("SABR beta must lie in [0, 1]")
     strike_list = [float(k) for k in strikes]
     vol_list = [float(v) for v in vols]
     use_oi = open_interest is not None
@@ -193,7 +279,10 @@ def calibrate_sabr(
                 continue
         pts.append((k, v))
     base: dict[str, Any] = {
-        "beta": beta,
+        "beta": None,
+        "beta_fitted": fit_beta,
+        "beta_at_bound": None,
+        "beta_bounds": [0.0, 1.0],
         "n_points": len(pts),
         "n_observed": observed,
         "min_open_interest": MIN_OI if use_oi else None,
@@ -206,55 +295,25 @@ def calibrate_sabr(
     ks = [k for k, _ in pts]
     vs = [v for _, v in pts]
     atm = min(pts, key=lambda kv: abs(math.log(kv[0] / forward)))[1]
-    alpha0 = max(atm * forward ** (1.0 - beta), 1e-4)
-    p = [math.log(alpha0), math.atanh(-0.3), math.log(0.5)]
-    res = _residuals(p, forward, t, beta, ks, vs)
-    if res is None:
+    free = [0, 1, 2, 3] if fit_beta else [0, 1, 2]
+    starts = BETA_STARTS if fit_beta else (beta,)
+    best: tuple[list[float], list[float], float, bool] | None = None
+    for b0 in starts:
+        alpha0 = max(atm * forward ** (1.0 - b0), 1e-4)
+        p0 = [math.log(alpha0), math.atanh(-0.3), math.log(0.5), _u_from_beta(b0)]
+        run = _levenberg_marquardt(p0, free, forward, t, ks, vs, max_iter)
+        if run is None:
+            continue
+        if best is None or run[2] < best[2]:
+            best = run
+    if best is None:
         return _failed(base, "fit_failed")
-
-    def cost(r: list[float]) -> float:
-        return sum(x * x for x in r)
-
-    lam = 1e-3
-    c = cost(res)
-    converged = False
-    for _ in range(max_iter):
-        jac: list[list[float]] = [[0.0] * 3 for _ in ks]
-        for j in range(3):
-            h = 1e-6 * max(1.0, abs(p[j]))
-            q = p[:]
-            q[j] += h
-            rq = _residuals(q, forward, t, beta, ks, vs)
-            if rq is None:
-                return _failed(base, "fit_failed")
-            for i in range(len(ks)):
-                jac[i][j] = (rq[i] - res[i]) / h
-        jtj = [[sum(jac[i][a] * jac[i][b] for i in range(len(ks))) for b in range(3)] for a in range(3)]
-        jtr = [sum(jac[i][a] * res[i] for i in range(len(ks))) for a in range(3)]
-        improved = False
-        for _ in range(20):
-            damped = [
-                [jtj[a][b] + (lam * (1.0 + jtj[a][a]) if a == b else 0.0) for b in range(3)]
-                for a in range(3)
-            ]
-            step = _solve3(damped, [-g for g in jtr])
-            if step is None:
-                lam *= 10.0
-                continue
-            cand = [p[i] + step[i] for i in range(3)]
-            rc = _residuals(cand, forward, t, beta, ks, vs)
-            if rc is not None and cost(rc) < c:
-                p, res, c = cand, rc, cost(rc)
-                lam = max(lam / 10.0, 1e-12)
-                improved = True
-                break
-            lam *= 10.0
-        if not improved or math.sqrt(c / len(ks)) < 1e-10:
-            converged = True
-            break
-    alpha, rho, nu = _unpack(p)
+    p, res, c, converged = best
+    alpha, rho, nu, fitted_beta = _unpack(p)
+    if not fit_beta:
+        fitted_beta = beta
     rmse = math.sqrt(c / len(ks))
-    if not all(math.isfinite(x) for x in (alpha, rho, nu, rmse)):
+    if not all(math.isfinite(x) for x in (alpha, rho, nu, fitted_beta, rmse)):
         return _failed(base, "fit_failed")
     good = rmse <= max_rmse
     return {
@@ -262,6 +321,8 @@ def calibrate_sabr(
         "status": "ok" if good else "poor_fit",
         "quality": "good" if good else "poor",
         "converged": converged,
+        "beta": round(fitted_beta, 8),
+        "beta_at_bound": fitted_beta <= BETA_BOUND_TOL or fitted_beta >= 1.0 - BETA_BOUND_TOL,
         "alpha": round(alpha, 8),
         "rho": round(rho, 8),
         "nu": round(nu, 8),

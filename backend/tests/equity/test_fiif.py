@@ -161,7 +161,7 @@ def test_a_missing_side_is_reported_as_gaps_not_zeros() -> None:
 # --------------------------------------------------------------------- adapter
 
 
-def test_adapter_fetches_the_feed_and_caches_it_for_six_hours() -> None:
+def test_adapter_fetches_the_feed_and_caches_a_published_session_until_the_next_publication_window() -> None:
     calls: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -169,17 +169,71 @@ def test_adapter_fetches_the_feed_and_caches_it_for_six_hours() -> None:
         assert request.headers["User-Agent"] == adapter_mod.USER_AGENT
         return httpx.Response(200, json=_fixture_payload())
 
+    # Saturday 28 Nov 2026, 17:30 IST: the newest due session is Friday 27 Nov, already published.
     now = dt.datetime(2026, 11, 28, 12, 0, tzinfo=dt.UTC)
     adapter = NseFiiDiiAdapter(http_client=_client(handler), clock=lambda: now)
     record, state, _ = _run(adapter.fetch_latest())
     assert state == "fresh"
     assert record is not None and record["date"] == "2026-11-27"
 
-    later = NseFiiDiiAdapter(http_client=_client(handler), clock=lambda: now + dt.timedelta(hours=2))
+    # Served from disk all weekend: the next window is Monday 30 Nov 18:00 IST (12:30 UTC).
+    later = NseFiiDiiAdapter(http_client=_client(handler), clock=lambda: now + dt.timedelta(hours=26))
     record2, state2, _ = _run(later.fetch_latest())
     assert state2 == "cached"
     assert record2 == record
     assert len(calls) == 1  # the second call never reached the network
+
+    cache = json.loads(adapter_mod._cache_file().read_text(encoding="utf-8"))
+    assert cache["expires"] == dt.datetime(2026, 11, 30, 12, 30, tzinfo=dt.UTC).timestamp()
+
+
+def test_published_session_is_refetched_once_the_evening_window_of_the_next_trading_day_opens() -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return httpx.Response(200, json=_fixture_payload())
+
+    seed_time = dt.datetime(2026, 11, 28, 12, 0, tzinfo=dt.UTC)
+    _run(NseFiiDiiAdapter(http_client=_client(handler), clock=lambda: seed_time).fetch_latest())
+    # Monday 30 Nov 18:15 IST: Monday's session is due, and the cached Friday session is not it.
+    monday_evening = dt.datetime(2026, 11, 30, 12, 45, tzinfo=dt.UTC)
+    _, state, _ = _run(
+        NseFiiDiiAdapter(http_client=_client(handler), clock=lambda: monday_evening).fetch_latest()
+    )
+    assert state == "fresh"
+    assert len(calls) == 2
+
+
+def test_a_session_older_than_the_one_due_is_retried_soon_not_cached_for_a_day() -> None:
+    now = dt.datetime(2026, 11, 30, 12, 45, tzinfo=dt.UTC)  # Monday 18:15 IST
+    record = {"date": "2026-11-27"}
+    expires = adapter_mod.cache_expiry(now, record)
+    assert expires == pytest.approx(now.timestamp() + adapter_mod.NOT_PUBLISHED_RETRY_S)
+
+
+def test_todays_session_after_the_window_is_cached_until_the_next_window() -> None:
+    now = dt.datetime(2026, 11, 30, 12, 45, tzinfo=dt.UTC)  # Monday 18:15 IST
+    expires = adapter_mod.cache_expiry(now, {"date": "2026-11-30"})
+    assert expires == dt.datetime(2026, 12, 1, 12, 30, tzinfo=dt.UTC).timestamp()  # Tuesday 18:00 IST
+
+
+@pytest.mark.parametrize(
+    ("ist_now", "expected_session", "next_window"),
+    [
+        (dt.datetime(2026, 11, 30, 10, 0), dt.date(2026, 11, 27), dt.datetime(2026, 11, 30, 18, 0)),
+        (dt.datetime(2026, 11, 30, 19, 0), dt.date(2026, 11, 30), dt.datetime(2026, 12, 1, 18, 0)),
+        (dt.datetime(2026, 11, 27, 19, 0), dt.date(2026, 11, 27), dt.datetime(2026, 11, 30, 18, 0)),
+        (dt.datetime(2026, 11, 28, 9, 0), dt.date(2026, 11, 27), dt.datetime(2026, 11, 30, 18, 0)),
+        (dt.datetime(2026, 11, 30, 17, 59), dt.date(2026, 11, 27), dt.datetime(2026, 11, 30, 18, 0)),
+    ],
+)
+def test_trading_day_and_publication_window_follow_indian_time(
+    ist_now: dt.datetime, expected_session: dt.date, next_window: dt.datetime
+) -> None:
+    now = ist_now.replace(tzinfo=adapter_mod.IST).astimezone(dt.UTC)
+    assert adapter_mod.expected_session_date(now) == expected_session
+    assert adapter_mod.next_publication_window(now) == next_window.replace(tzinfo=adapter_mod.IST).astimezone(dt.UTC)
 
 
 def test_non_json_answer_is_reported_as_blocked_access_not_as_data() -> None:
@@ -208,7 +262,8 @@ def test_network_outage_serves_the_last_cached_session_as_stale() -> None:
     def down(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("no route")
 
-    later = NseFiiDiiAdapter(http_client=_client(down), clock=lambda: now + dt.timedelta(days=2))
+    # Tuesday 1 Dec: the Friday session's cache expired at Monday's 18:00 IST window, so NSE is asked.
+    later = NseFiiDiiAdapter(http_client=_client(down), clock=lambda: now + dt.timedelta(days=3))
     record, state, _ = _run(later.fetch_latest())
     assert state == "stale"
     assert record is not None and record["date"] == "2026-11-27"
