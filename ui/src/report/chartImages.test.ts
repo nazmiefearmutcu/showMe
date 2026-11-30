@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { captureChartImages, isPngDataUrl } from "./chartImages";
+import {
+  CHART_OMITTED,
+  captureChartCapture,
+  captureChartImages,
+  isPngDataUrl,
+} from "./chartImages";
 
 const PNG = "data:image/png;base64,iVBORw0KGgo=";
 
@@ -72,5 +77,67 @@ describe("captureChartImages", () => {
     canvas.toDataURL = vi.fn(() => PNG);
     expect(captureChartImages()).toEqual({ d1: PNG });
     el.remove();
+  });
+});
+
+describe("captureChartCapture", () => {
+  const BIG = `data:image/png;base64,${"A".repeat(8_000_000)}`;
+  const SMALL = "data:image/png;base64,iVBORw0KGgo=";
+
+  function chartRoot(id: string, canvas: HTMLCanvasElement | null): HTMLElement {
+    const root = document.createElement("main");
+    const el = document.createElement("div");
+    el.setAttribute("data-testid", `rpt-chart-${id}`);
+    if (canvas) el.appendChild(canvas);
+    root.appendChild(el);
+    return root;
+  }
+
+  it("keeps a picture over 8 MB by drawing it again at a reduced size", () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 300;
+    canvas.height = 200;
+    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockImplementation(function (this: HTMLCanvasElement) {
+      return this.width < 300 ? SMALL : BIG;
+    });
+    const drawImage = vi.fn();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
+
+    const capture = captureChartCapture(chartRoot("big", canvas));
+    expect(capture.images).toEqual({ big: SMALL });
+    expect(capture.omitted).toEqual({});
+    expect(drawImage).toHaveBeenCalledWith(canvas, 0, 0, 225, 150);
+    vi.restoreAllMocks();
+  });
+
+  it("gives up with a reason when even the smallest picture is over the limit", () => {
+    const canvas = document.createElement("canvas");
+    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue(BIG);
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      drawImage: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+
+    const capture = captureChartCapture(chartRoot("huge", canvas));
+    expect(capture.images).toEqual({});
+    expect(capture.omitted).toEqual({ huge: CHART_OMITTED.tooLarge });
+    vi.restoreAllMocks();
+  });
+
+  it("names a chart that is not drawn and a canvas the browser will not read", () => {
+    const blank = document.createElement("canvas");
+    blank.toDataURL = vi.fn(() => {
+      throw new Error("tainted");
+    });
+    const notDrawn = captureChartCapture(chartRoot("pending", null));
+    expect(notDrawn.omitted).toEqual({ pending: CHART_OMITTED.notDrawn });
+    const tainted = captureChartCapture(chartRoot("tainted", blank));
+    expect(tainted.omitted).toEqual({ tainted: CHART_OMITTED.unreadable });
+  });
+
+  it("keeps a normal picture and reports nothing for it", () => {
+    const canvas = document.createElement("canvas");
+    canvas.toDataURL = vi.fn(() => SMALL);
+    const capture = captureChartCapture(chartRoot("ok", canvas));
+    expect(capture).toEqual({ images: { ok: SMALL }, omitted: {} });
   });
 });

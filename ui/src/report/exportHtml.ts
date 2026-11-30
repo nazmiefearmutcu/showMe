@@ -40,6 +40,8 @@ export interface ExportOptions {
   snapshots?: SnapshotMap;
   /** PNG data URL of each chart block, keyed by block id. Only PNG data URLs are embedded. */
   chartImages?: ChartImageMap;
+  /** Block id to the reason a chart has no picture (see CHART_OMITTED). Printed beside its table. */
+  chartNotes?: Record<string, string>;
   theme?: ReportTheme;
   /** Print layout: paper theme forced, @page running header, footer and page numbers. */
   print?: boolean;
@@ -52,6 +54,8 @@ const MAX_CHART_POINTS = 500;
 interface BlockContext {
   now: number;
   image?: string;
+  /** Why a chart has no picture; written into the file so the gap is never silent. */
+  note?: string;
 }
 
 /** The export moment as epoch ms; falls back to the wall clock when the stamp is unreadable. */
@@ -146,7 +150,9 @@ function blockHtml(
       const picture =
         ctx.image && isPngDataUrl(ctx.image)
           ? `<figure class="chart-image"><img src="${ctx.image}" alt="${title}"></figure>`
-          : "";
+          : ctx.note
+            ? `<p class="meta picture-note">Picture left out: ${escapeHtml(ctx.note)}. The data table below is the same data.</p>`
+            : "";
       return `<section class="block"><h3>${title}</h3>${stateLine(snap)}${picture}${
         snap?.points && snap.status === "ok" ? pointsHtml(snap.points) : ""
       }${sourceLine(snap, ctx.now)}</section>`;
@@ -255,8 +261,11 @@ export function buildReportHtml(doc: ReportDocument, options: ExportOptions): st
   const outline = headingsOf(doc);
   const now = parseGeneratedAt(options.generatedAt);
   const images = options.chartImages ?? {};
+  const notes = options.chartNotes ?? {};
   const body = doc.blocks
-    .map((b) => blockHtml(b, snapshots[b.id], outline, { now, image: images[b.id] }))
+    .map((b) =>
+      blockHtml(b, snapshots[b.id], outline, { now, image: images[b.id], note: notes[b.id] }),
+    )
     .join("\n");
   // Only blocks still in the report contribute to the sources footer, so a deleted
   // block's stale snapshot never lists a source the report no longer shows.
