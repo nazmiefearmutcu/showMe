@@ -83,7 +83,11 @@ def test_every_probe_is_registered_for_a_declared_connector(name):
 def test_successful_call_reports_ok_through_the_driver(name, monkeypatch, tmp_path):
     module_name = drv.driver_module(name)
     _install_fakes(monkeypatch, [module_name])
-    values = {"SHOWME_DUCKDB_PATH": _duckdb_file(tmp_path)}
+    values = {
+        "SHOWME_DUCKDB_PATH": _duckdb_file(tmp_path),
+        # pyodbc needs an ODBC string; the mssql probe converts an mssql:// URL to one.
+        "SHOWME_MSSQL_URL": "mssql://user:hunter2secret@db.example.test:1433/app",
+    }
     # Every settings name gets a usable value; the Couchbase/Snowflake/Oracle parsers accept it.
     result = asyncio.run(drv.run(name, _getter(values)))
     assert result is not None

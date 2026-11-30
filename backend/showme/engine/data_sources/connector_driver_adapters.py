@@ -114,12 +114,48 @@ def _mysql_probe(env: str, source: str) -> SyncProbe:
     return probe
 
 
+def _braced(value: str) -> str:
+    """An ODBC attribute value in braces; a closing brace inside it is doubled, as ODBC requires."""
+    return "{" + value.replace("}", "}}") + "}"
+
+
+def _mssql_odbc_string(raw: str) -> str | None:
+    """The pyodbc connection string for SHOWME_MSSQL_URL.
+
+    pyodbc expects an ODBC string (``DRIVER=...;SERVER=...;UID=...;PWD=...``), not a URL. A
+    ``mssql://`` or ``sqlserver://`` URL is converted to one; text that already holds ``key=value``
+    pairs passes through unchanged. None when a URL has no host or an invalid port.
+    """
+    text = raw.strip()
+    if "://" not in text:
+        return text
+    try:
+        parts = urlsplit(text)
+        port = parts.port
+    except ValueError:
+        return None
+    if parts.scheme.lower() not in ("mssql", "sqlserver") or not parts.hostname:
+        return None
+    database = unquote(parts.path.lstrip("/"))
+    pairs = ["DRIVER={ODBC Driver 18 for SQL Server}", f"SERVER={parts.hostname},{port or 1433}"]
+    if database:
+        pairs.append(f"DATABASE={_braced(database)}")
+    if parts.username:
+        pairs.append(f"UID={_braced(unquote(parts.username))}")
+    if parts.password is not None:
+        pairs.append(f"PWD={_braced(unquote(parts.password))}")
+    return ";".join(pairs) + ";"
+
+
 def _mssql_probe(get: Getter, mod: ModuleType) -> dict[str, Any]:
     t0 = time.perf_counter()
     missing = _need(get, "SHOWME_MSSQL_URL")
     if missing:
         return missing
-    conn = mod.connect(get("SHOWME_MSSQL_URL"), timeout=10)
+    odbc = _mssql_odbc_string(get("SHOWME_MSSQL_URL"))
+    if odbc is None:
+        return _input("SHOWME_MSSQL_URL must be a mssql:// or sqlserver:// URL with a host, or an ODBC connection string.")
+    conn = mod.connect(odbc, timeout=10)
     try:
         cur = conn.cursor()
         cur.execute("SELECT @@VERSION")
@@ -539,6 +575,9 @@ def _smb_probe(get: Getter, mod: ModuleType) -> dict[str, Any]:
 
 # --------------------------------------------------------------------------- registry
 
+# Upper bound on one driver-backed probe call (seconds). Past it the test reports a status, never hangs.
+PROBE_TIMEOUT_S = 25.0
+
 # name -> (module to import, env names that must be set, probe)
 PROBES: dict[str, tuple[str, tuple[str, ...], SyncProbe]] = {
     "postgres": ("psycopg", ("SHOWME_POSTGRES_URL",), _pg_probe("SHOWME_POSTGRES_URL", "PostgreSQL")),
@@ -611,7 +650,11 @@ async def run(name: str, get: Getter) -> dict[str, Any] | None:
         return _down(f"The {module_name} driver is installed but failed to load ({type(exc).__name__}).")
     secrets = tuple(get(env) for env in env_names)
     try:
-        return await asyncio.to_thread(_call, probe, get, module, secrets)
+        # Some drivers have no connect timeout of their own; the probe thread is abandoned past this bound.
+        return await asyncio.wait_for(asyncio.to_thread(_call, probe, get, module, secrets),
+                                      timeout=PROBE_TIMEOUT_S)
+    except TimeoutError:
+        return _down(f"The {name} probe did not answer within {PROBE_TIMEOUT_S:.0f} seconds.")
     except Exception as exc:  # noqa: BLE001 - never escape the catalogue
         return _down(_reason(exc, *secrets))
 

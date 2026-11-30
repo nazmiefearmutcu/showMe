@@ -65,6 +65,7 @@ def conx() -> FunctionManifest:
                     "set_enabled",
                     "clone",
                     "feed_fetch",
+                    "sources",
                 ],
             ),
             InputSpec(

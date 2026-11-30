@@ -584,3 +584,80 @@ describe("CONX declared connectors", () => {
     expect(screen.queryByLabelText("Clone redis")).toBeNull();
   });
 });
+
+describe("CONX sources (provider AdapterRegistry)", () => {
+  const sourceRows = [
+    {
+      name: "binance",
+      class_name: "BinanceAdapter",
+      data_mode: "live_exchange",
+      keyed: false,
+      keyless: true,
+      key_present: null,
+      rate_limit: "10 req/s",
+      status: "ready",
+      last_success_at: "2026-11-29T09:00:00+00:00",
+      last_error: null,
+      enabled: true,
+      catalogue_id: "providers/binance",
+    },
+    {
+      name: "fred",
+      class_name: "FredAdapter",
+      data_mode: "not_configured",
+      keyed: true,
+      keyless: false,
+      key_present: false,
+      rate_limit: null,
+      status: "no_key",
+      last_success_at: null,
+      last_error: null,
+      enabled: false,
+      catalogue_id: "macro/fred",
+    },
+  ];
+
+  beforeEach(() => {
+    byAction.sources = {
+      state: "ok",
+      data: {
+        status: "ok",
+        source: "AdapterRegistry (showme.providers)",
+        as_of: "2026-11-30T10:00:00+00:00",
+        counts: { total: 2, keyed: 1, keyless: 1, ready: 1, no_key: 1, disabled: 1 },
+        sources: sourceRows,
+      },
+    };
+  });
+
+  it("asks for the registry only when the Sources tab is open and never shows a manual refresh", () => {
+    render(<CONXPane code="CONX" />);
+    expect(calls.filter((c) => c.params.action === "sources").at(-1)?.enabled).toBe(false);
+    fireEvent.click(screen.getByRole("tab", { name: "Sources" }));
+    const call = calls.filter((c) => c.params.action === "sources").at(-1);
+    expect(call?.enabled).toBe(true);
+    expect(call?.autoRefreshMs).toBe(30_000);
+    expect(screen.queryByRole("button", { name: /refresh/i })).toBeNull();
+  });
+
+  it("lists each adapter with its own data mode, key state and last success", () => {
+    render(<CONXPane code="CONX" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Sources" }));
+    const grid = screen.getByLabelText("Provider sources");
+    expect(grid.textContent).toContain("binance");
+    expect(grid.textContent).toContain("Live, exchange");
+    expect(grid.textContent).toContain("Keyless");
+    expect(grid.textContent).toContain("Key missing");
+    expect(grid.textContent).toContain("Not configured");
+    expect(grid.textContent).toContain("Switched off");
+    expect(screen.getByText("Keyed")).toBeTruthy();
+  });
+
+  it("shows the registry as a named state when it fails to load", () => {
+    byAction.sources = { state: "error", error: new Error("registry offline") };
+    render(<CONXPane code="CONX" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Sources" }));
+    expect(screen.getByText("Sources unavailable")).toBeTruthy();
+    expect(screen.getByText("registry offline")).toBeTruthy();
+  });
+});

@@ -191,20 +191,41 @@ def _failed(url: str, reason: str, status: str = "input_error") -> dict[str, Any
             "source": url, "kind": "url", "data_mode": None, "as_of": _now()}
 
 
+async def _read_capped(response: httpx.Response) -> bytes | None:
+    """The whole body, or None once it passes MAX_FEED_BYTES (reading stops at the cap)."""
+    body = bytearray()
+    async for chunk in response.aiter_bytes():
+        body.extend(chunk)
+        if len(body) > MAX_FEED_BYTES:
+            return None
+    return bytes(body)
+
+
+def _decode(body: bytes, encoding: str | None) -> str:
+    try:
+        return body.decode(encoding or "utf-8", errors="replace")
+    except LookupError:  # an unknown charset name in the header reads as UTF-8
+        return body.decode("utf-8", errors="replace")
+
+
 async def _load_url(url: str, *, client: httpx.AsyncClient | None) -> dict[str, Any]:
     """Fetch a feed. Redirects are followed by hand so every hop is checked before it is requested."""
     owned = client is None
     http = client or httpx.AsyncClient(follow_redirects=False, timeout=_TIMEOUT_S,
                                        headers={"User-Agent": "showMe-connectors/1.0"})
+    response: httpx.Response | None = None
     try:
         current = url
-        response: httpx.Response | None = None
         for _hop in range(MAX_REDIRECTS + 1):
             refusal = await check_url(current)
             if refusal is not None:
                 return _failed(url, refusal if current == url else f"Redirected to a refused address. {refusal}")
+            if response is not None:
+                await response.aclose()  # the previous hop is a redirect; its body is not read
+                response = None
             try:
-                response = await http.get(current)
+                # Streamed, so the size cap below stops the download instead of buffering it whole.
+                response = await http.send(http.build_request("GET", current), stream=True)
             except httpx.HTTPError as exc:
                 message = f"The feed is unreachable: {type(exc).__name__}."
                 connector_state.record_failure(NAME, message)
@@ -216,19 +237,23 @@ async def _load_url(url: str, *, client: httpx.AsyncClient | None) -> dict[str, 
             break
         else:
             return _failed(url, f"More than {MAX_REDIRECTS} redirects; the feed was not read.")
+        assert response is not None  # the loop sends at least once
+        if response.status_code >= 400:
+            message = f"HTTP {response.status_code} from the feed."
+            connector_state.record_failure(NAME, message)
+            return {**_failed(url, message, status="provider_unavailable"), "http_status": response.status_code}
+        body = await _read_capped(response)
+        if body is None:
+            message = f"The feed is larger than {MAX_FEED_BYTES:,} bytes."
+            connector_state.record_failure(NAME, message)
+            return _failed(url, message)
+        text = _decode(body, response.encoding)
     finally:
+        if response is not None:
+            await response.aclose()
         if owned:
             await http.aclose()
-    assert response is not None  # the loop runs at least once
-    if response.status_code >= 400:
-        message = f"HTTP {response.status_code} from the feed."
-        connector_state.record_failure(NAME, message)
-        return {**_failed(url, message, status="provider_unavailable"), "http_status": response.status_code}
-    if len(response.content) > MAX_FEED_BYTES:
-        message = f"The feed is larger than {MAX_FEED_BYTES:,} bytes."
-        connector_state.record_failure(NAME, message)
-        return _failed(url, message)
-    result = parse_feed_text(response.text, source=url, kind="url", data_mode="live")
+    result = parse_feed_text(text, source=url, kind="url", data_mode="live")
     if result["status"] == "ok":
         connector_state.record_success(NAME)
     else:
