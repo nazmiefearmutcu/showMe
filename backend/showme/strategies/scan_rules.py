@@ -28,6 +28,8 @@ from showme.strategies.evaluate import _PRICE_FIELDS, _eval_rule
 from showme.strategies.spec import IndicatorRef, Rule
 
 MAX_SYMBOLS = 40
+# A named universe (index roster) may be scanned in full; a hand-typed list keeps MAX_SYMBOLS.
+MAX_UNIVERSE_SYMBOLS = 520
 MAX_CONCURRENCY = 6
 
 _KIND_TEXT = {

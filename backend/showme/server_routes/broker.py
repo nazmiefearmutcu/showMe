@@ -297,7 +297,12 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         try:
             rows = await broker.list_orders(status=status, limit=limit)
-            return {"broker": broker.name, "rows": [r.to_dict() for r in rows]}
+            from showme.brokers.order_meta import enrich_rows
+
+            return {
+                "broker": broker.name,
+                "rows": enrich_rows(broker.name, [r.to_dict() for r in rows]),
+            }
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
@@ -430,10 +435,33 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         order_row = order.to_dict()
         order_row["product_type"] = product_type
+        # PAPER books keep product_type on the order record. Live venues do not, so
+        # it goes to the local order-metadata sidecar keyed by the broker's order id.
+        stored_locally = False
+        if not is_portfolio:
+            from showme.brokers.order_meta import record_order_meta
+
+            stored_locally = record_order_meta(
+                broker.name,
+                str(order_row.get("id") or ""),
+                {
+                    "product_type": product_type,
+                    "symbol": order_row.get("symbol"),
+                    "side": order_row.get("side"),
+                },
+            )
+        if is_portfolio:
+            product_store: str | None = "paper_book"
+        elif stored_locally:
+            product_store = "local_order_meta"
+        else:
+            product_store = None
+        order_row["product_type_source"] = product_store
         return {
             "broker": broker.name,
             "product_type": product_type,
-            "product_type_persisted": bool(is_portfolio),
+            "product_type_persisted": product_store is not None,
+            "product_type_store": product_store,
             "order": order_row,
         }
 

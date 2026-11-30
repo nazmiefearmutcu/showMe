@@ -271,8 +271,8 @@ def test_icx_presets_are_listed_and_labelled(monkeypatch):
     assert listed["ICX:DJIA"]["asset_class"] == "EQUITY"
     assert len(scanner.resolve_universe("ICX:DJIA")) == 30
     assert scanner.resolve_universe("NOPE") is None
-    # Every preset must fit the scan limit, or a watch on it could never be saved.
-    assert all(row["size"] <= 40 for row in listed.values())
+    # Every preset must fit the universe cap (520), or a watch on it could never be saved.
+    assert all(row["size"] <= 520 for row in listed.values())
 
 
 # ── alert channels and quote as-of ─────────────────────────────────────────

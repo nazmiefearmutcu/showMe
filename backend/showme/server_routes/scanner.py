@@ -79,10 +79,14 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             )
         if not symbols:
             raise HTTPException(status_code=400, detail="the universe has no symbols")
-        if len(symbols) > MAX_SYMBOLS:
+        from showme.strategies.scan_rules import MAX_UNIVERSE_SYMBOLS
+
+        # A named universe may be scanned in full; a hand-typed symbol list keeps the 40 cap.
+        cap = MAX_UNIVERSE_SYMBOLS if (members is not None and not body.symbols) else MAX_SYMBOLS
+        if len(symbols) > cap:
             raise HTTPException(
                 status_code=400,
-                detail=f"{len(symbols)} symbols requested; the rule scan takes at most {MAX_SYMBOLS}",
+                detail=f"{len(symbols)} symbols requested; the rule scan takes at most {cap}",
             )
         known = computable_indicator_ids()
         unknown = sorted({ref.id for ref in body.indicators if ref.id not in known})
@@ -148,6 +152,8 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         from showme.engine.services import scan_watches
 
         status = alert_engine.engine_status()
+        from showme.strategies.scan_rules import MAX_UNIVERSE_SYMBOLS
+
         rows = scan_watches.list_watches()
         return {
             "rows": rows,
@@ -159,6 +165,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                 "max_interval_minutes": scan_watches.MAX_INTERVAL_MINUTES,
                 "max_watches": scan_watches.MAX_WATCHES,
                 "max_symbols": 40,
+                "max_universe_symbols": MAX_UNIVERSE_SYMBOLS,
             },
         }
 

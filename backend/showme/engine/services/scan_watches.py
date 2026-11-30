@@ -139,9 +139,13 @@ def _universe_symbols(universe: str | None, symbols: list[str] | None) -> tuple[
     members = resolve_universe(universe)
     if members is None:
         raise ScanWatchError(f"unknown universe {universe!r}")
+    from showme.strategies.scan_rules import MAX_UNIVERSE_SYMBOLS
+
     clean = normalize_symbols(members)
-    if len(clean) > MAX_SYMBOLS:
-        raise ScanWatchError(f"universe {universe} has {len(clean)} symbols; a watch scans at most {MAX_SYMBOLS}")
+    if len(clean) > MAX_UNIVERSE_SYMBOLS:
+        raise ScanWatchError(
+            f"universe {universe} has {len(clean)} symbols; a watch scans at most {MAX_UNIVERSE_SYMBOLS}"
+        )
     return universe, clean
 
 

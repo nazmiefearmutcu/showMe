@@ -85,7 +85,7 @@ def _icx_presets() -> dict[str, dict[str, Any]]:
 
     A preset with fewer names than its index's official count is labelled partial,
     so a subset is never presented as the full index. The S&P 500 preset takes the
-    first 40 names of the bundled 503-name file: the scan takes at most 40 symbols.
+    full bundled 503-name roster; a universe scan takes up to 520 symbols.
     """
     try:
         from showme.engine.functions.screen import icx
@@ -113,10 +113,10 @@ def _icx_presets() -> dict[str, dict[str, Any]]:
     except Exception:  # noqa: BLE001
         sp500 = []
     if sp500:
-        out["ICX:SPX40"] = {
-            "symbols": sp500[:40],
-            "label": "S&P 500, first 40 of 503 (partial, scan limit)",
-            "coverage": "partial",
+        out["ICX:SPX500"] = {
+            "symbols": sp500,
+            "label": f"S&P 500 (ICX roster, {len(sp500)} of 503 listed names)",
+            "coverage": "full" if len(sp500) >= 503 else "partial",
         }
     return out
 

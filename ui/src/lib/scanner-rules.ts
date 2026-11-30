@@ -97,6 +97,8 @@ export interface ScanWatchList {
     max_interval_minutes: number;
     max_watches: number;
     max_symbols: number;
+    /** Largest named universe a watch or scan may take (the index rosters); optional for older servers. */
+    max_universe_symbols?: number;
   };
 }
 

@@ -28,6 +28,7 @@ import {
   type TimeInForce,
   type MarginMode,
   type TicketState,
+  productStoreNote,
 } from "@/lib/trading-store";
 import { useQuote } from "@/lib/market-data";
 import { formatPrice } from "@/lib/format";
@@ -429,7 +430,7 @@ export function OrderTicket({ credentialId, brokerName, accountLabel }: Props) {
           className={`order-ticket__result${lastResult.ok ? " order-ticket__result--ok" : " order-ticket__result--err"}`}
         >
           {lastResult.ok
-            ? `Order submitted (id ${lastResult.orderId ?? "?"})`
+            ? `Order submitted (id ${lastResult.orderId ?? "?"})${productStoreNote(lastResult.productTypeStore)}`
             : `Error: ${lastResult.error ?? "unknown"}`}
         </div>
       )}
