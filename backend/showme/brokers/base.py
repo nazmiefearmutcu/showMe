@@ -174,6 +174,15 @@ class BaseBroker(abc.ABC):
         when no such position exists.
         """
 
+    async def instrument_meta(self, symbol: str) -> dict[str, Any]:
+        """Instrument record for lot-size checks: ``lot_size`` and ``min_order_size``.
+
+        The default raises ``NotSupported``: the venue publishes no increment for the
+        symbol, so the order gate cannot check a lot size and says so instead of
+        guessing one. An adapter that reads an instrument record overrides this.
+        """
+        raise NotSupported(f"{self.name} does not publish lot sizes for {symbol}")
+
     async def get_order(self, order_id: str) -> Order | None:
         """Current state of one order: the broker's own record for ``order_id``, or
         ``None`` when neither the open nor the closed listing has that id.

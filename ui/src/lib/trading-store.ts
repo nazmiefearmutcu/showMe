@@ -139,6 +139,8 @@ export interface LastResult {
   error?: string;
   /** Where the server kept the equity product type: "paper_book", "local_order_meta" or null (echoed only). */
   productTypeStore?: string | null;
+  /** Set when the venue published no lot size, so the quantity went out unchecked. */
+  lotSizeNote?: string | null;
 }
 
 interface TradingStoreShape {
@@ -425,6 +427,7 @@ export const useTradingStore = create<TradingStoreShape>((set, get) => ({
         broker: string;
         order: { id: string; status: string };
         product_type_store?: string | null;
+        lot_size_note?: string | null;
       }>(
         "/api/broker/orders",
         {
@@ -442,6 +445,7 @@ export const useTradingStore = create<TradingStoreShape>((set, get) => ({
           orderId: resp.order?.id,
           symbol: pc.symbol,
           productTypeStore: pc.kind === "submit" ? (resp.product_type_store ?? null) : undefined,
+          lotSizeNote: pc.kind === "submit" ? (resp.lot_size_note ?? null) : undefined,
         },
         ticket: pc.kind === "submit" ? null : get().ticket,
       });

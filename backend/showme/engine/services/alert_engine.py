@@ -629,7 +629,7 @@ class AlertEngine:
         for watch in scan_watches.due_watches(now):
             try:
                 outcome = await asyncio.wait_for(
-                    scan_watches.run_watch(watch, now=now), timeout=_SCAN_WATCH_TIMEOUT_S
+                    scan_watches.run_watch(watch, now=now), timeout=scan_watch_timeout_s()
                 )
             except Exception as exc:  # noqa: BLE001 - recorded on the watch, retried on its next interval
                 scan_watches.record_failure(watch["id"], now, f"{type(exc).__name__}: {exc}"[:240])
@@ -876,7 +876,17 @@ def stdout_notifier(event: dict[str, Any]) -> None:
 # https only). The app's own history feed always records fires, so this channel
 # is an addition, never the only record.
 _WEBHOOK_TIMEOUT_S = 5.0
-_SCAN_WATCH_TIMEOUT_S = 150.0
+# Safety net only: the pass budget and the first-chunk grace end a roster scan on their own
+# (a budgeted pass returns the symbols it reached, so the cursor advances). The outer timeout
+# sits above the whole budget, so a slow roster is never cut off at the same symbols.
+_SCAN_WATCH_MARGIN_S = 30.0
+
+
+def scan_watch_timeout_s() -> float:
+    from showme.engine.services import scan_watches
+    from showme.strategies.scan_rules import FIRST_CHUNK_GRACE_S
+
+    return float(scan_watches.WATCH_PASS_BUDGET_S) + FIRST_CHUNK_GRACE_S + _SCAN_WATCH_MARGIN_S
 
 
 def webhook_url() -> str | None:
