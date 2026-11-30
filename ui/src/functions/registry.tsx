@@ -373,7 +373,7 @@ const WBDAPane = lazy(() => import("./WBDA").then((m) => ({ default: m.WBDAPane 
 const PortfolioAnalyticsHubPane = lazy(() => import("./PortfolioAnalytics").then((m) => ({ default: m.PortfolioAnalyticsHubPane })));
 
 // Fincept parity
-const PmeReportPane = lazy(() => import("./PMEX").then((m) => ({ default: m.PmeReportPane })));
+const PmeReportPane = lazy(() => import("./portfolio/PmeReport").then((m) => ({ default: m.PmeReportPane })));
 
 const PANES: Record<string, PaneComponent> = {
   AGENT: AGENTPane,
