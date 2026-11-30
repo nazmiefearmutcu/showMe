@@ -386,6 +386,30 @@ describe("OVDV Period row: lookback presets and a start/end date range", () => {
     expect((screen.getByLabelText("Start date") as HTMLInputElement).value).toBe("");
   });
 
+  it("states the window the backend applied, not the typed dates it ignored", () => {
+    const base = okPayload();
+    mockFn.data = {
+      ...base,
+      data: {
+        ...base.data,
+        history: {
+          source: "lookback",
+          lookback: "1Y",
+          lookback_source: "seed_default",
+          start_date: null,
+          end_date: null,
+          warnings: ["start_date is after end_date, so the date range is ignored."],
+        },
+      },
+    } as typeof mockFn.data;
+    render(<OVDVPane code="OVDV" />);
+    fireEvent.change(screen.getByLabelText("Start date"), { target: { value: "2026-09-01" } });
+    fireEvent.change(screen.getByLabelText("End date"), { target: { value: "2026-06-01" } });
+    const caption = screen.getByTestId("ovdv-period-caption").textContent ?? "";
+    expect(caption).toBe("1 year of history (seed default)");
+    expect(caption).not.toContain("dates override");
+  });
+
   it("keeps the stored lookback in place when the seed does not offer it", () => {
     localStorage.setItem("showme.ovdv.lookback", "10Y");
     render(<OVDVPane code="OVDV" />);

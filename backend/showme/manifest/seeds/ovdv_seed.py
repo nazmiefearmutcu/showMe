@@ -182,8 +182,9 @@ def ovdv() -> FunctionManifest:
                 description=(
                     "Trailing daily-close history the realized-vol anchor is drawn from: 1D, 5D (7 calendar "
                     "days), 1M, 3M or 1Y (400 calendar days, the seed default). A tenor whose window is longer "
-                    "than the history is computed over the returns available and says so. Free yfinance history; "
-                    "option-chain history is not available."
+                    "than the history is computed over the returns available and says so. 1D holds one or two "
+                    "daily closes, too few for a realized-vol estimate, so it reports the vol as unavailable. "
+                    "Free yfinance history; option-chain history is not available."
                 ),
                 options=["1D", "5D", "1M", "3M", "1Y"],
             ),

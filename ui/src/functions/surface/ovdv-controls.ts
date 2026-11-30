@@ -219,3 +219,30 @@ export function ovdvPeriodCaption(values: OvdvPeriodValues, seedLookback: string
     isDefault: values.lookback === seedLookback,
   });
 }
+
+/** The history window the backend applied, from the OVDV payload's `history` block. */
+export interface OvdvAppliedHistory {
+  source?: string | null;
+  lookback?: string | null;
+  lookback_source?: string | null;
+  start_date?: string | null;
+  end_date?: string | null;
+}
+
+/**
+ * Caption for the Period row from what the backend actually applied. The row shows this
+ * once a response arrives, so an inverted or malformed range (ignored by the backend) is
+ * never described as applied; its warning is listed beside the controls.
+ */
+export function ovdvAppliedPeriodCaption(history: OvdvAppliedHistory): string {
+  const start = history.start_date ?? null;
+  const end = history.end_date ?? null;
+  if (history.source === "date_range" && start) {
+    return `From ${start} to ${end ?? "the latest close"} (dates override the lookback)`;
+  }
+  if (!history.lookback) return "History window not reported";
+  const lookbackText = ovdvLookbackLabel(history.lookback);
+  const seedNote = history.lookback_source === "seed_default" ? " (seed default)" : "";
+  if (end) return `${lookbackText} of history back from ${end}${seedNote}`;
+  return `${lookbackText} of history${seedNote}`;
+}

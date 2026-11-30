@@ -46,6 +46,8 @@ import {
   dteCaption,
   isIsoDay,
   ivCaption,
+  ovdvAppliedPeriodCaption,
+  type OvdvAppliedHistory,
   ovdvLookbackFromSeed,
   ovdvLookbackLabel,
   ovdvOptionLabel,
@@ -114,6 +116,8 @@ interface OVDVPayload {
   atm_1m_vol_pct?: number | null;
   risk_reversal_25d_pct?: number;
   butterfly_25d_pct?: number;
+  /** The realized-vol history window the backend applied (see ovdv_history_request). */
+  history?: OvdvAppliedHistory;
 }
 
 const PAIRS = [
@@ -491,6 +495,7 @@ export function OVDVPane({ code }: FunctionPaneProps) {
               options={lookbackSpec.options}
               values={periodValues}
               seedLookback={lookbackSpec.seedDefault}
+              appliedCaption={payload.history ? ovdvAppliedPeriodCaption(payload.history) : null}
               onLookback={setStoredLookback}
               onStart={setPeriodStart}
               onEnd={setPeriodEnd}
@@ -778,6 +783,8 @@ interface OvdvPeriodRowProps {
   options: string[];
   values: OvdvPeriodValues;
   seedLookback: string | null;
+  /** The window the last response applied (backend payload); null until a response arrives. */
+  appliedCaption: string | null;
   onLookback: (value: string) => void;
   onStart: (value: string) => void;
   onEnd: (value: string) => void;
@@ -786,16 +793,25 @@ interface OvdvPeriodRowProps {
 /**
  * The Period row: lookback presets from the seed plus an optional start and end date.
  * A date range overrides the lookback (the caption says so). Clearing returns to the lookback.
+ * The caption states the applied window from the response; before one arrives it describes the request.
  */
-function OvdvPeriodRow({ options, values, seedLookback, onLookback, onStart, onEnd }: OvdvPeriodRowProps) {
+function OvdvPeriodRow({
+  options,
+  values,
+  seedLookback,
+  appliedCaption,
+  onLookback,
+  onStart,
+  onEnd,
+}: OvdvPeriodRowProps) {
   const datesSet = values.start !== "" || values.end !== "";
   return (
     <div role="group" aria-label="Period" data-testid="ovdv-period-row" style={stripWrap}>
       <div style={stripRow}>
         <div style={fieldStyle}>
           <span style={sectionLabel}>Period</span>
-          <span className="u-text-mute" style={captionStyle}>
-            {ovdvPeriodCaption(values, seedLookback)}
+          <span className="u-text-mute" style={captionStyle} data-testid="ovdv-period-caption">
+            {appliedCaption ?? ovdvPeriodCaption(values, seedLookback)}
           </span>
           {options.length > 0 ? (
             <SegmentedControl<string>

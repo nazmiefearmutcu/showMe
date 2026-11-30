@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { FunctionManifest } from "@/manifest/types";
 import {
   isIsoDay,
+  ovdvAppliedPeriodCaption,
   ovdvLookbackFromSeed,
   ovdvPeriodCaption,
   ovdvPeriodRequestParams,
@@ -119,6 +120,45 @@ describe("ovdvPeriodCaption", () => {
   it("says the lookback counts back from an end date alone", () => {
     expect(ovdvPeriodCaption({ lookback: "1M", start: "", end: "2026-09-30" }, "1Y")).toBe(
       "1 month of history back from 2026-09-30",
+    );
+  });
+});
+
+describe("ovdvAppliedPeriodCaption", () => {
+  it("states an applied date range and says it overrides the lookback", () => {
+    expect(
+      ovdvAppliedPeriodCaption({
+        source: "date_range",
+        lookback: null,
+        start_date: "2026-06-01",
+        end_date: "2026-06-30",
+      }),
+    ).toBe("From 2026-06-01 to 2026-06-30 (dates override the lookback)");
+    expect(
+      ovdvAppliedPeriodCaption({ source: "date_range", start_date: "2026-06-01", end_date: null }),
+    ).toBe("From 2026-06-01 to the latest close (dates override the lookback)");
+  });
+
+  it("names the seed default lookback when nothing was requested", () => {
+    expect(
+      ovdvAppliedPeriodCaption({ source: "default", lookback: "1Y", lookback_source: "seed_default" }),
+    ).toBe("1 year of history (seed default)");
+  });
+
+  it("names a user lookback and the end date it counts back from", () => {
+    expect(
+      ovdvAppliedPeriodCaption({
+        source: "lookback",
+        lookback: "1M",
+        lookback_source: "user",
+        end_date: "2026-09-30",
+      }),
+    ).toBe("1 month of history back from 2026-09-30");
+  });
+
+  it("does not claim a window when the backend reports none", () => {
+    expect(ovdvAppliedPeriodCaption({ source: "lookback", lookback: null })).toBe(
+      "History window not reported",
     );
   });
 });
