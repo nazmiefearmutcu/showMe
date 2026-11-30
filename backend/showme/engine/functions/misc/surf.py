@@ -960,7 +960,7 @@ class SURFFunction(BaseFunction):
         warnings = [f"Line {e['line']}: {e['message']}" for e in parsed["errors"][:10]]
         return self._ok("custom_csv", "Your CSV surface (USER CSV)", "", parsed["surface"],
                         sources=["user_csv"], as_of=None, missing=[], fetch_log=[{"source": "user_csv", "ok": True, "rows": parsed["rows"]}],
-                        warnings=warnings, extra={"errors": parsed["errors"], "preview": parsed["preview"], "data_label": "USER CSV",
+                        warnings=warnings, extra={"errors": parsed["errors"], "error_count": parsed.get("error_count") or len(parsed["errors"]), "preview": parsed["preview"], "rows_parsed": parsed["rows"], "data_label": "USER CSV",
                                                   "schema": schema},
                         source_label="USER CSV (imported, not market data)")
 

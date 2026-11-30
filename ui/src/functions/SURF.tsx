@@ -40,7 +40,7 @@ import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./functio
 import { SurfaceInspector } from "./surface/SurfaceInspector";
 import { CsvImportedSurface } from "./surface/CsvImportedSurface";
 import { SurfaceMetricsStrip } from "./surface/SurfaceMetricsStrip";
-import { isCsvSchemaId } from "./surf-csv-schemas";
+import { isCsvSchemaId, type CsvSchemaId } from "./surf-csv-schemas";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 import {
@@ -57,6 +57,7 @@ import {
   SURF_AXES,
   SURF_COMPUTED_IDS,
   SURF_CSV_MAX_BYTES,
+  SURF_CSV_ONLY_IDS,
   SURF_METHODS,
   SURF_ROOTS,
   SURF_SPREADS,
@@ -119,7 +120,10 @@ interface SurfPayload {
   cumulative?: number[];
   components?: string[];
   errors?: Array<{ line: number; message: string }>;
-  preview?: Array<{ x: string; y: string; z: number }>;
+  preview?: CsvPreviewRow[];
+  rows_parsed?: number;
+  /** Every rejected line, not only the first MAX_ERRORS kept in errors. */
+  error_count?: number;
   methodology?: string;
   next_actions?: string[];
 }
@@ -154,7 +158,7 @@ const METHOD_OPTIONS = [
 export function SURFPane({ code }: FunctionPaneProps) {
   const [surface, setSurface] = usePersistentOption<string>(
     "showme.surf.surface",
-    ["catalogue", ...COMPUTED_IDS],
+    ["catalogue", ...COMPUTED_IDS, ...SURF_CSV_ONLY_IDS],
     "catalogue",
   );
   const [category, setCategory] = usePersistentOption<string>(
@@ -194,6 +198,7 @@ export function SURFPane({ code }: FunctionPaneProps) {
 
   const isComputed =
     surface !== "catalogue" && (COMPUTED_IDS as readonly string[]).includes(surface);
+  const csvOnly = (SURF_CSV_ONLY_IDS as readonly string[]).includes(surface);
   const catalogue = useFunction<SurfPayload>({
     code,
     params: { surface: "catalogue" },
@@ -328,6 +333,8 @@ export function SURFPane({ code }: FunctionPaneProps) {
                       entry.function === "SURF" &&
                       (COMPUTED_IDS as readonly string[]).includes(entry.id)
                     ) {
+                      setSurface(entry.id);
+                    } else if ((SURF_CSV_ONLY_IDS as readonly string[]).includes(entry.id)) {
                       setSurface(entry.id);
                     } else if (entry.function && entry.function !== "SURF") {
                       openSelectedPane(entry.function);
@@ -592,7 +599,7 @@ export function SURFPane({ code }: FunctionPaneProps) {
                     selected.tier}
                 </Pill>
               ) : null}
-              {selected && isComputed ? (
+              {selected && (isComputed || csvOnly) ? (
                 <button
                   type="button"
                   className="btn"
@@ -687,10 +694,10 @@ export function SURFPane({ code }: FunctionPaneProps) {
                 csvError={csvError}
               />
               {userCsv && payload?.errors?.length ? (
-                <CsvErrorList errors={payload.errors} />
+                <CsvErrorList errors={payload.errors} total={payload.error_count ?? payload.errors.length} />
               ) : null}
               {userCsv && payload?.preview?.length ? (
-                <CsvPreview preview={payload.preview} />
+                <CsvPreview preview={payload.preview} parsed={payload.rows_parsed ?? null} />
               ) : null}
               {surfaceBody}
               {isCsvSchemaId(surface) ? (
@@ -716,6 +723,8 @@ export function SURFPane({ code }: FunctionPaneProps) {
               </div>
               {inspect ? inspector : null}
             </div>
+          ) : selected && csvOnly && isCsvSchemaId(surface) ? (
+            <CsvOnlyPanel entry={selected} schema={surface} />
           ) : selected && !isComputed ? (
             <Empty
               title={`Owned by the ${selected.function ?? "other"} pane`}
@@ -764,8 +773,9 @@ function SurfaceCard({
   const tierLabel =
     SURF_TIER_LABEL[entry.tier as keyof typeof SURF_TIER_LABEL] ?? entry.tier;
   const computed = (COMPUTED_IDS as readonly string[]).includes(entry.id);
+  const csvOnly = (SURF_CSV_ONLY_IDS as readonly string[]).includes(entry.id);
   const pane = entry.function && entry.function !== "SURF";
-  const actionable = computed || !!pane;
+  const actionable = computed || !!pane || csvOnly;
   const viewText = entry.views.length
     ? entry.views.map((v) => SURF_VIEW_LABEL[v as SurfaceViewId] ?? v).join(" · ")
     : "No surface view";
@@ -799,7 +809,7 @@ function SurfaceCard({
       <div>
         {actionable ? (
           <button type="button" className="btn" onClick={onSelect}>
-            {computed ? "Draw" : `Open ${entry.function}`}
+            {computed ? "Draw" : csvOnly ? "Import your CSV" : `Open ${entry.function}`}
           </button>
         ) : (
           <button type="button" className="btn" disabled aria-disabled="true">
@@ -979,16 +989,49 @@ function SurfaceControls({
  * The first 20 imported points, as the backend parsed them (after alias and delimiter
  * resolution), so the user can check the mapping before reading the surface.
  */
-function CsvPreview({ preview }: { preview: Array<{ x: string; y: string; z: number }> }) {
-  const shown = preview.slice(0, 20);
+/** The first parsed rows of an imported file, each with the line it came from. */
+interface CsvPreviewRow {
+  line?: number;
+  x: string;
+  y: string;
+  z: number;
+}
+
+const PREVIEW_ROWS = 20;
+
+/**
+ * A licensed-feed surface (NO FEED). No live feed is drawn; only the user's own CSV in this
+ * surface's columns is shown, badged USER CSV by the import panel.
+ */
+function CsvOnlyPanel({ entry, schema }: { entry: SurfCatalogueEntry; schema: CsvSchemaId }) {
+  return (
+    <div className="u-grid-gap-14" data-testid="surf-csv-only-panel">
+      <Empty
+        title="No live feed for this surface"
+        body={`${entry.needs ? `Needs: ${entry.needs}. ` : ""}Import a CSV in the columns shown to draw it. The chart is USER CSV, never market data.`}
+        icon="∅"
+      />
+      <CsvImportedSurface
+        schema={schema}
+        axes={SURF_AXES[schema] ?? FALLBACK_AXES}
+        title={`${entry.title} (your CSV)`}
+        testId="surf-csv-only"
+      />
+    </div>
+  );
+}
+
+function CsvPreview({ preview, parsed }: { preview: CsvPreviewRow[]; parsed: number | null }) {
+  const shown = preview.slice(0, PREVIEW_ROWS);
   return (
     <section aria-label="Imported CSV preview" style={noteStyle}>
       <strong>
-        First {shown.length} imported point{shown.length === 1 ? "" : "s"} · USER CSV (not market data)
+        First {shown.length} of {parsed ?? shown.length} parsed row{(parsed ?? shown.length) === 1 ? "" : "s"} · USER CSV (not market data)
       </strong>
       <table style={previewTableStyle}>
         <thead>
           <tr>
+            <th scope="col" style={previewHeadStyle}>Line</th>
             <th scope="col" style={previewHeadStyle}>x</th>
             <th scope="col" style={previewHeadStyle}>y</th>
             <th scope="col" style={{ ...previewHeadStyle, textAlign: "right" }}>z</th>
@@ -997,6 +1040,7 @@ function CsvPreview({ preview }: { preview: Array<{ x: string; y: string; z: num
         <tbody>
           {shown.map((point, i) => (
             <tr key={`${point.x}-${point.y}-${i}`}>
+              <td style={{ ...previewCellStyle, fontVariantNumeric: "tabular-nums" }}>{point.line ?? "—"}</td>
               <td style={previewCellStyle}>{point.x}</td>
               <td style={previewCellStyle}>{point.y}</td>
               <td style={{ ...previewCellStyle, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
@@ -1029,10 +1073,16 @@ const previewCellStyle: CSSProperties = {
   borderBottom: "1px solid var(--border-subtle)",
 };
 
-function CsvErrorList({ errors }: { errors: Array<{ line: number; message: string }> }) {
+function CsvErrorList({
+  errors,
+  total,
+}: {
+  errors: Array<{ line: number; message: string }>;
+  total: number;
+}) {
   return (
     <section role="note" aria-label="CSV lines not imported" style={noteStyle}>
-      <strong>Lines not imported ({errors.length})</strong>
+      <strong>Lines not imported ({total})</strong>
       <ul style={errorListStyle}>
         {errors.slice(0, 10).map((e, i) => (
           <li key={`${e.line}-${i}`}>
@@ -1040,7 +1090,7 @@ function CsvErrorList({ errors }: { errors: Array<{ line: number; message: strin
           </li>
         ))}
       </ul>
-      {errors.length > 10 ? <span>and {errors.length - 10} more</span> : null}
+      {total > 10 ? <span>and {total - 10} more</span> : null}
     </section>
   );
 }

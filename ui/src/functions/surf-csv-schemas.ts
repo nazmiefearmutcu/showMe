@@ -104,6 +104,31 @@ export const SURF_CSV_SCHEMAS = {
     title: "Yield curve (CRVF)",
     columns: { x: "maturity", y: "date", z: "yield" },
   },
+  // Licensed-feed surfaces: no live feed, but a user's own file in these columns draws.
+  vol_cube_equity: {
+    title: "Equity vol term structure",
+    columns: { x: "expiry", y: "strike", z: "iv" },
+  },
+  cds_curve: {
+    title: "CDS spread curve",
+    columns: { x: "tenor", y: "issuer", z: "spread_bp" },
+  },
+  swaption_vol: {
+    title: "Swaption volatility",
+    columns: { x: "tenor", y: "expiry", z: "vol_bp" },
+  },
+  capfloor_vol: {
+    title: "Cap and floor volatility",
+    columns: { x: "strike", y: "maturity", z: "vol" },
+  },
+  credit_transition: {
+    title: "Rating transition matrix",
+    columns: { x: "to_rating", y: "from_rating", z: "probability" },
+  },
+  recovery_rates: {
+    title: "Recovery rate by seniority",
+    columns: { x: "year", y: "seniority", z: "recovery_rate" },
+  },
 } as const satisfies Record<string, CsvSchemaDef>;
 
 export type CsvSchemaId = keyof typeof SURF_CSV_SCHEMAS;
