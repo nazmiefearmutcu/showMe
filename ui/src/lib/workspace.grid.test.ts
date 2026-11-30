@@ -10,6 +10,7 @@ import {
   gridTilesAfter,
   leaf,
   leafCount,
+  MAX_GRID_TILES,
   moveGridTileInTree,
   removeLeaf,
   resizeGridTileInTree,
@@ -40,6 +41,34 @@ function threeTileGrid(): GridNode {
     gridTile("NI", { x: 0, y: 4, w: 4, h: 3 }),
   ]);
 }
+
+describe("grid tile cap", () => {
+  it("refuses a tile past MAX_GRID_TILES and returns the grid unchanged", () => {
+    const tiles = Array.from({ length: MAX_GRID_TILES }, (_, i) =>
+      gridTile("GP", { x: i % 12, y: Math.floor(i / 12) * 1, w: 1, h: 1, minW: 1, minH: 1 }),
+    );
+    const full = gridNode(tiles);
+    expect(tilesOf(full)).toHaveLength(MAX_GRID_TILES);
+    const tree = split("h", [leaf("WATCH"), full]);
+    const next = addGridTileInTree(tree, full.id, "TOP");
+    expect(next.tileId).toBe("");
+    expect(next.tree).toEqual(tree);
+  });
+
+  it("a nine-tile grid survives the workspace file round-trip", () => {
+    const tiles = Array.from({ length: 9 }, (_, i) =>
+      gridTile("GP", { x: (i % 3) * 4, y: Math.floor(i / 3) * 3, w: 4, h: 3 }),
+    );
+    const grid = gridNode(tiles);
+    const layout = { tree: grid, focusedId: grid.tiles[0].id, savedAt: "2026-11-30T00:00:00.000Z" };
+    const parsed = parseWorkspaceFile(
+      JSON.stringify(buildWorkspaceFile("Nine", layout, new Date("2026-11-30T00:00:00.000Z"))),
+    );
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(tilesOf(parsed.layout.tree)).toHaveLength(9);
+  });
+});
 
 describe("grid tiles as leaves", () => {
   beforeEach(() => {

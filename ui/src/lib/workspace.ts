@@ -182,6 +182,13 @@ export function normalize(sizes: number[]): number[] {
   return sizes.map((v) => Math.max(v, 0) / sum);
 }
 
+/**
+ * Upper bound on tiles in one grid. Persistence (workspace-persist) and the
+ * workspace file (workspace-file) both reject larger grids, so the add path
+ * must stop at the same cap or a layout would save but never load again.
+ */
+export const MAX_GRID_TILES = 64;
+
 /** Default tile geometry used when a tile is added without a size. */
 export const DEFAULT_TILE_SIZE = { w: 6, h: 8, minW: 3, minH: 3 } as const;
 
@@ -322,7 +329,8 @@ export function resizeGridTileInTree(
 
 /**
  * Add a tile for a pane code in the first free slot of a grid. Returns the
- * tree and the new tile's id. Pure.
+ * tree and the new tile's id; a grid already at MAX_GRID_TILES is returned
+ * unchanged with an empty id. Pure.
  */
 export function addGridTileInTree(
   tree: WorkspaceNode,
@@ -332,6 +340,7 @@ export function addGridTileInTree(
 ): { tree: WorkspaceNode; tileId: string } {
   let tileId = "";
   const next = mapGrid(tree, gridId, (grid) => {
+    if (grid.tiles.length >= MAX_GRID_TILES) return grid;
     const size = DEFAULT_TILE_SIZE;
     const items = tilesToItems(grid.tiles);
     const slot = findFreeSlot(items, size.w, size.h);

@@ -106,9 +106,18 @@ export function WorkspaceGrid({
   // While a gesture runs, show the layout it would commit (pushed tiles included).
   const shown = preview ? gridTilesAfter(node.tiles, preview) : node.tiles;
 
+  // Escape drops the gesture itself, so the pointer release that follows
+  // commits nothing (clearing only the preview would still commit on release).
+  const cancelGesture = (): void => {
+    gestureRef.current = null;
+    setPreview(null);
+  };
+
   const begin = (event: PointerEvent<HTMLElement>, tile: GridTile, mode: Mode): void => {
     if (event.button !== 0) return;
     event.preventDefault();
+    // Keep keyboard focus on the grabbed control so Escape reaches it mid-drag.
+    event.currentTarget.focus?.();
     event.currentTarget.setPointerCapture?.(event.pointerId);
     gestureRef.current = {
       mode,
@@ -232,7 +241,7 @@ export function WorkspaceGrid({
               onPointerUp={(e) => finish(e, true)}
               onPointerCancel={(e) => finish(e, false)}
               onKeyDown={(e) => {
-                if (e.key === "Escape") setPreview(null);
+                if (e.key === "Escape") cancelGesture();
                 else keyboard(e, tile, "move");
               }}
             >
@@ -248,7 +257,10 @@ export function WorkspaceGrid({
               onPointerMove={track}
               onPointerUp={(e) => finish(e, true)}
               onPointerCancel={(e) => finish(e, false)}
-              onKeyDown={(e) => keyboard(e, tile, "resize")}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") cancelGesture();
+                else keyboard(e, tile, "resize");
+              }}
             />
           </div>
         );

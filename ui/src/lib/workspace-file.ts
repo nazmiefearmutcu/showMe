@@ -6,7 +6,7 @@
  * these is refused with a reason, and unknown extra fields are dropped.
  */
 import type { GridTile, LeafNode, SerializedWorkspace, SplitNode, WorkspaceNode } from "./workspace";
-import { isLinkGroupId, sanitizeGridTiles, sanitizeRestoreKey } from "./workspace";
+import { MAX_GRID_TILES, isLinkGroupId, sanitizeGridTiles, sanitizeRestoreKey } from "./workspace";
 
 export const WORKSPACE_FILE_FORMAT = "showme.workspace";
 export const WORKSPACE_FILE_VERSION = 1;
@@ -77,8 +77,8 @@ function checkTree(node: unknown, depth: number, budget: { nodes: number }): Che
     return { ok: true };
   }
   if (n.kind === "grid") {
-    if (!Array.isArray(n.tiles) || n.tiles.length === 0 || n.tiles.length > MAX_CHILDREN) {
-      return { ok: false, error: `A grid must hold between 1 and ${MAX_CHILDREN} tiles.` };
+    if (!Array.isArray(n.tiles) || n.tiles.length === 0 || n.tiles.length > MAX_GRID_TILES) {
+      return { ok: false, error: `A grid must hold between 1 and ${MAX_GRID_TILES} tiles.` };
     }
     for (const tile of n.tiles) {
       const t = tile as unknown as Record<string, unknown>;

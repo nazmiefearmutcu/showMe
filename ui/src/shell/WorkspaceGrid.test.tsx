@@ -154,6 +154,18 @@ describe("WorkspaceGrid", () => {
     expect(gridContentWidth(4)).toBe(0);
   });
 
+  it("Escape cancels a pointer drag in progress, so the release commits nothing", () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1200);
+    renderGrid();
+    const bar = screen.getByRole("button", { name: /^Move GP tile/ });
+    fireEvent.pointerDown(bar, { button: 0, clientX: 0, clientY: 0, pointerId: 1 });
+    fireEvent.pointerMove(bar, { clientX: 400, clientY: 0, pointerId: 1 });
+    fireEvent.keyDown(bar, { key: "Escape" });
+    fireEvent.pointerUp(bar, { clientX: 400, clientY: 0, pointerId: 1 });
+    expect(currentTile(grid.tiles[0].id).x).toBe(0);
+    expect(currentTile(grid.tiles[0].id).y).toBe(0);
+  });
+
   it("cancels a pointer drag without changing the store", () => {
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1200);
     renderGrid();
