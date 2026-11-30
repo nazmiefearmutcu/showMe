@@ -22,6 +22,7 @@ from showme.engine.core.broker import (
     BaseBroker, BrokerOrder, OrderSide, OrderType, TimeInForce
 )
 from showme.engine.core.instrument import Instrument
+from showme.engine.services import order_touch
 
 
 def _audit_path():
@@ -92,8 +93,11 @@ class AlgoEngine:
                 leverage=parent.leverage,
                 metadata={"parent_id": parent.parent_id, "algo": parent.algo},
             )
+            # Book touch at submit, before the child goes out, for touch-basis TCA.
+            touch_price = await order_touch.touch_at_submit(parent.instrument.symbol, parent.side)
             try:
                 child_id = await self.broker.place_order(order)
+                self._record_child(parent, order, child_id, touch_price)
                 self._audit({
                     "parent_id": parent.parent_id, "child_id": child_id,
                     "ts": datetime.now(timezone.utc).isoformat(),
@@ -106,6 +110,36 @@ class AlgoEngine:
                     "ts": datetime.now(timezone.utc).isoformat(),
                     "error": str(e),
                 })
+
+    def _record_child(self, parent: ParentOrder, order: BrokerOrder, child_id: str,
+                      touch_price: float | None) -> None:
+        """Write the placed child to the order history with its submit-time touch.
+
+        A failed row write is noted in the algo audit trail; it does not undo or hide the
+        child that the broker already accepted.
+        """
+        try:
+            order_touch.record_submitted_order(
+                broker_name=str(getattr(self.broker, "name", "") or "broker"),
+                order_id=str(child_id),
+                symbol=parent.instrument.symbol,
+                asset_class=parent.instrument.asset_class.value,
+                side=parent.side.value,
+                quantity=order.quantity,
+                price=order.price,
+                order_type=order.order_type.value,
+                tif=order.time_in_force.value,
+                leverage=order.leverage,
+                touch_price=touch_price,
+                metadata={"client_order_id": order.client_order_id,
+                          "parent_id": parent.parent_id, "algo": parent.algo},
+            )
+        except Exception as exc:  # noqa: BLE001 - the child is live; the audit records the gap
+            self._audit({
+                "parent_id": parent.parent_id, "child_id": child_id,
+                "ts": datetime.now(timezone.utc).isoformat(),
+                "record_error": str(exc),
+            })
 
     async def cancel(self, parent_id: str) -> bool:
         task = self._running.pop(parent_id, None)

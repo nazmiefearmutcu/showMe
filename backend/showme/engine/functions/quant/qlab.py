@@ -630,6 +630,7 @@ class QLABFunction(BaseFunction):
             n_drop = _int_param(params, "n_drop", 1, 0, k)
             every = _int_param(params, "rebalance_every", 5, 1, 250)
             cost = _float_param(params, "cost_bps", 10.0, 0.0, 500.0)
+            wf_windows = _int_param(params, "wf_windows", 4, 1, 12)
         except ValueError as exc:
             return _envelope("topk", "invalid_input", reason=str(exc), equity=None), []
         frames, missing, sources = await self._panel(symbols, params)
@@ -648,11 +649,28 @@ class QLABFunction(BaseFunction):
             return _envelope("topk", "invalid_input", reason=str(exc), equity=None), sources
         result = topk.topk_dropout(scores, panel["close"], k=k, n_drop=n_drop, rebalance_every=every, cost_bps=cost)
         summary = topk.summarise_rotation(result)
+        # Daily bars: one rebalance every `every` sessions, so 252 / every periods a year.
+        walk_forward = {
+            "method": topk.WALK_FORWARD_METHOD,
+            "fitted_parameters": [],
+            "n_windows": 0,
+            "windows": [],
+            "note": topk.WALK_FORWARD_NOTE,
+        }
+        windows = topk.walk_forward_windows(
+            result, n_windows=wf_windows, periods_per_year=252.0 / every
+        )
+        walk_forward.update({"n_windows": len(windows), "windows": windows})
         universe_fields: dict[str, Any] = {"universe_source": "user"}
         if index_meta:
             universe_fields = {
                 "universe_source": f"index:{index_meta['index']}",
                 "index": index_meta["index"],
+                "index_ranking_cap": universe_size,
+                "index_ranking_cap_reason": (
+                    "Each ranked name costs one price fetch, so the rotation uses at most "
+                    f"{universe_size} names (universe_size, max 30)."
+                ),
                 "index_members_total": index_meta["members_total"],
                 "index_members_used": len(symbols),
                 "index_source": index_meta["source"],
@@ -676,6 +694,7 @@ class QLABFunction(BaseFunction):
             universe_size=len(frames),
             missing_symbols=missing,
             summary=summary,
+            walk_forward=walk_forward,
             **universe_fields,
             **result.as_dict(),
         ), sources

@@ -16,6 +16,8 @@ import {
   isComputed,
   labelName,
   statusText,
+  topkTurnoverSeries,
+  topkWindowRows,
 } from "./QLAB-model";
 
 describe("QLAB-model formatting never invents numbers", () => {
@@ -241,5 +243,107 @@ describe("QLAB toxicity and CFA params", () => {
       expect(CFA_NOTES[key]?.nullHypothesis).toBeTruthy();
       expect(CFA_NOTES[key]?.reading).toBeTruthy();
     }
+  });
+});
+
+describe("TopK walk-forward rows", () => {
+  it("keeps an unmeasured window as nulls with its reason, never zeros", () => {
+    const rows = topkWindowRows([
+      {
+        window: 1,
+        start: "2024-01-01",
+        end: "2024-03-01",
+        rebalances: 4,
+        measured: true,
+        oos_return: 0.02,
+        max_drawdown: -0.01,
+        sharpe: 1.2,
+        avg_turnover: 0.4,
+        reason: null,
+      },
+      {
+        window: 2,
+        start: "2024-03-01",
+        end: "2024-04-01",
+        rebalances: 2,
+        measured: false,
+        oos_return: null,
+        max_drawdown: null,
+        sharpe: null,
+        avg_turnover: null,
+        reason: "fewer than two priced points in this window",
+      },
+    ]);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({ window: 1, oosReturn: 0.02, sharpe: 1.2, measured: true, reason: null });
+    expect(rows[0].period).toBe("2024-01-01 to 2024-03-01");
+    expect(rows[1]).toMatchObject({
+      oosReturn: null,
+      maxDrawdown: null,
+      sharpe: null,
+      avgTurnover: null,
+      measured: false,
+      reason: "fewer than two priced points in this window",
+    });
+  });
+
+  it("returns no rows when the payload has no windows", () => {
+    expect(topkWindowRows(undefined)).toEqual([]);
+    expect(topkWindowRows([])).toEqual([]);
+  });
+
+  it("shows the calendar day of a timestamped window boundary", () => {
+    const [row] = topkWindowRows([
+      {
+        window: 1,
+        start: "2024-01-01 00:00:00",
+        end: "2024-03-01 00:00:00",
+        rebalances: 2,
+        measured: true,
+        oos_return: 0.02,
+        max_drawdown: -0.01,
+        sharpe: null,
+        avg_turnover: 0.2,
+        reason: null,
+      },
+    ]);
+    expect(row.period).toBe("2024-01-01 to 2024-03-01");
+  });
+
+  it("states a dash period when a window has no dates", () => {
+    const [row] = topkWindowRows([
+      {
+        window: 1,
+        start: null,
+        end: null,
+        rebalances: 1,
+        measured: false,
+        oos_return: null,
+        max_drawdown: null,
+        sharpe: null,
+        avg_turnover: null,
+        reason: "fewer than two priced points in this window",
+      },
+    ]);
+    expect(row.period).toBe("— to —");
+  });
+
+  it("turns turnover into percent per rebalance and keeps gaps as null", () => {
+    const series = topkTurnoverSeries(["d1", "d2", "d3"], [1, null, 0.4]);
+    expect(series.categories).toEqual(["d1", "d2", "d3"]);
+    expect(series.values).toEqual([100, null, expect.closeTo(40, 9)]);
+  });
+
+  it("returns an empty series when dates or turnover are missing", () => {
+    expect(topkTurnoverSeries(undefined, [0.5])).toEqual({ categories: [], values: [] });
+    expect(topkTurnoverSeries(["d1"], undefined)).toEqual({ categories: [], values: [] });
+  });
+
+  it("sends the walk-forward window count with the rotation params", () => {
+    expect(buildQlabParams("topk", { ...DEFAULT_QLAB_FORM, wfWindows: 6 })).toMatchObject({
+      mode: "topk",
+      wf_windows: 6,
+    });
+    expect(DEFAULT_QLAB_FORM.wfWindows).toBe(4);
   });
 });

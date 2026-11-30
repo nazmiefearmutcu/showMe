@@ -59,6 +59,7 @@ export interface QlabForm {
   k: number;
   nDrop: number;
   rebalanceEvery: number;
+  wfWindows: number;
   analysis: CfaAnalysis;
   statistic: "mean" | "median";
   minN: number;
@@ -98,6 +99,7 @@ export const DEFAULT_QLAB_FORM: QlabForm = {
   k: 5,
   nDrop: 1,
   rebalanceEvery: 5,
+  wfWindows: 4,
   analysis: "trend",
   statistic: "mean",
   minN: 30,
@@ -178,6 +180,7 @@ export function buildQlabParams(tool: QlabTool, form: QlabForm): Record<string, 
         k: form.k,
         n_drop: form.nDrop,
         rebalance_every: form.rebalanceEvery,
+        wf_windows: form.wfWindows,
       };
     case "cfa":
       return {
@@ -405,3 +408,89 @@ export function fmtAge(seconds: unknown): string {
   return `${Math.max(1, Math.floor(seconds / 60))}m`;
 }
 
+
+/** One sequential out-of-sample window of the TopK rotation (backend walk_forward.windows). */
+export interface TopkWindow {
+  window: number;
+  start: string | null;
+  end: string | null;
+  rebalances: number;
+  measured: boolean;
+  oos_return: number | null;
+  max_drawdown: number | null;
+  sharpe: number | null;
+  avg_turnover: number | null;
+  reason: string | null;
+}
+
+export interface TopkWalkForward {
+  method?: string;
+  fitted_parameters?: string[];
+  n_windows?: number;
+  windows?: TopkWindow[];
+  note?: string;
+}
+
+export interface TopkWindowRow {
+  key: string;
+  window: number;
+  period: string;
+  oosReturn: number | null;
+  maxDrawdown: number | null;
+  sharpe: number | null;
+  avgTurnover: number | null;
+  reason: string | null;
+  measured: boolean;
+}
+
+/**
+ * Display rows for the walk-forward table. A window that could not be measured keeps its
+ * null values and carries its reason; nothing is zero-filled.
+ */
+export function topkWindowRows(windows: TopkWindow[] | undefined): TopkWindowRow[] {
+  if (!Array.isArray(windows)) return [];
+  return windows.map((w) => {
+    const measured = w.measured === true;
+    const from = dayPart(w.start) ?? "—";
+    const to = dayPart(w.end) ?? "—";
+    return {
+      key: `w-${w.window}`,
+      window: w.window,
+      period: `${from} to ${to}`,
+      oosReturn: measured ? finiteOrNull(w.oos_return) : null,
+      maxDrawdown: measured ? finiteOrNull(w.max_drawdown) : null,
+      sharpe: measured ? finiteOrNull(w.sharpe) : null,
+      avgTurnover: finiteOrNull(w.avg_turnover),
+      reason: measured ? null : (w.reason ?? "not measured"),
+      measured,
+    };
+  });
+}
+
+/** Turnover per rebalance as percent, for the turnover bar chart; null stays null. */
+export function topkTurnoverSeries(
+  dates: string[] | undefined,
+  turnover: (number | null)[] | undefined,
+): { categories: string[]; values: (number | null)[] } {
+  const d = Array.isArray(dates) ? dates : [];
+  const t = Array.isArray(turnover) ? turnover : [];
+  const n = Math.min(d.length, t.length);
+  const categories: string[] = [];
+  const values: (number | null)[] = [];
+  for (let i = 0; i < n; i += 1) {
+    categories.push(d[i]);
+    values.push(finiteOrNull(t[i]) === null ? null : (t[i] as number) * 100);
+  }
+  return { categories, values };
+}
+
+/** The calendar day of a stamp such as "2024-01-01 00:00:00"; other text is kept whole. */
+function dayPart(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const match = /^\d{4}-\d{2}-\d{2}/.exec(value);
+  return match ? match[0] : value;
+}
+
+function finiteOrNull(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
