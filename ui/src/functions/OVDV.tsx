@@ -40,6 +40,7 @@ import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./functio
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 import { PersistentSurfaceView } from "./surface/PersistentSurfaceView";
+import { SurfaceMetricsStrip } from "./surface/SurfaceMetricsStrip";
 import { ovdvSurfaceData } from "./surface/ovdv-surface";
 
 interface SurfaceRow {
@@ -475,6 +476,7 @@ export function OVDVPane({ code }: FunctionPaneProps) {
               ) : (
                 <span style={emptyCellStyle}>—</span>
               )}
+              {surfaceData ? <SurfaceMetricsStrip z={surfaceData.z} unit="%" /> : null}
             </section>
 
             <section aria-label="ATM term structure" style={termSection}>

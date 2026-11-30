@@ -600,3 +600,28 @@ describe("IVOL pane — WC1 IVOL#4 snapshot basis and short-expiry warning", () 
     );
   });
 });
+
+describe("IVOL pane — local vol coverage (surface-local-vol)", () => {
+  it("states how many local-vol cells are n/a on a sparse grid, and never extrapolates", () => {
+    const base = livePayloadWithDelta();
+    const analytics = (base.data as Record<string, unknown>).analytics as Record<string, unknown>;
+    analytics.grids = { local_vol: [[0.3, null, 0.32]] };
+    analytics.methods = { local_vol: "Dupire local vol note" };
+    mockFn.state = "ok";
+    mockFn.data = base;
+    render(<IVOLPane code="IVOL" symbol="AAPL" />);
+    fireEvent.click(screen.getByRole("radio", { name: "Local vol" }));
+    expect(screen.getByText(/1 of 3 cells n\/a: sparse IV grid, derived not extrapolated\./)).toBeTruthy();
+  });
+});
+
+describe("IVOL pane — surface metrics strip", () => {
+  it("renders the metrics strip beside a grid surface, excluding gaps", () => {
+    mockFn.state = "ok";
+    mockFn.data = livePayload();
+    render(<IVOLPane code="IVOL" symbol="AAPL" />);
+    const strip = screen.getByTestId("surface-metrics-strip");
+    expect(strip.textContent).toMatch(/GAP/);
+    expect(strip.textContent).toMatch(/Std dev/);
+  });
+});

@@ -226,3 +226,14 @@ def test_policy_path_reports_implied_move_against_the_front_contract(monkeypatch
     assert payload["implied_move_base"] == f"ZQ {lbl0}"
     assert moves[f"ZQ {lbl0}"] == pytest.approx(0.0, abs=1e-6)
     assert moves[f"ZQ {lbl1}"] == pytest.approx(25.0, abs=0.5)  # price 95.25 vs 95.50 is 25 bp higher in rate
+
+
+@pytest.fixture(autouse=True)
+def _offline_bis(monkeypatch):
+    """The BIS CBPOL overlay never touches the network in tests."""
+    from showme.engine.functions.macro import btmm
+
+    def offline(timeout, force_refresh=False):
+        raise OSError("BIS CBPOL offline in tests")
+
+    monkeypatch.setattr(btmm, "_fetch_rows", offline)

@@ -364,7 +364,9 @@ describe("OVDV pane — honesty notices + KPI budget", () => {
 
   it("keeps the KPI strip at four cards and states provenance once", () => {
     const { container } = render(<OVDVPane code="OVDV" />);
-    expect(container.querySelectorAll(".stat-card").length).toBe(4);
+    // The surface metrics strip is a separate block beside the grid; it is not KPI.
+    const metricsCards = container.querySelectorAll('[data-testid="surface-metrics-strip"] .stat-card');
+    expect(container.querySelectorAll(".stat-card").length - metricsCards.length).toBe(4);
     const footer = container.querySelector(".ds-pane-footer");
     expect(footer?.textContent).toMatch(/yfinance/);
     expect(footer?.textContent).toMatch(/delayed_reference/);
@@ -412,5 +414,21 @@ describe("OVDV pane — honesty notices + KPI budget", () => {
       name: /download 10 surface cells as csv/i,
     });
     expect(csv).toBeEnabled();
+  });
+});
+
+describe("OVDV pane — FX vol surface metrics strip", () => {
+  it("excludes a gap cell from the statistics and names it, with a std value", () => {
+    const payload = okPayload();
+    const data = payload.data.data as Record<string, unknown>;
+    data.surface = (data.surface as Array<Record<string, unknown>>).map((c, i) =>
+      i === 0 ? { ...c, vol: null, vol_decimal: null } : c,
+    );
+    mockFn.data = payload.data;
+    render(<OVDVPane code="OVDV" />);
+    const strip = screen.getByTestId("surface-metrics-strip");
+    expect(strip.textContent).toMatch(/1 GAP EXCLUDED/);
+    expect(strip.textContent).toMatch(/Std dev/);
+    expect(strip.textContent).toMatch(/\d+\.\d{3}/);
   });
 });
