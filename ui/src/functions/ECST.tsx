@@ -396,7 +396,7 @@ export function ECSTPane({ code }: FunctionPaneProps) {
   if (!recessionsOn) {
     noteParts.push("recession shading off");
   } else if (recession?.status === "ok") {
-    noteParts.push(`recessions: FRED USREC through ${recession.as_of ?? "—"}`);
+    noteParts.push(`US recessions (NBER dates, FRED USREC) through ${recession.as_of ?? "—"}`);
     if (lastRecessionLabel) {
       noteParts.push("peak and trough are the first and last USREC months, not NBER turning-point dates");
     }

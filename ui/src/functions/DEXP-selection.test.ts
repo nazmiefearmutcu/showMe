@@ -104,6 +104,12 @@ describe("recessionNote", () => {
     expect(note).toContain("not NBER turning-point dates");
   });
 
+  it("names the series as US recessions, shaded as a reference for any series", () => {
+    const note = recessionNote({ status: "ok", as_of: "2026-09-01", periods: [] }, true);
+    expect(note).toContain("US recessions (NBER dates, FRED USREC)");
+    expect(note).toContain("shaded as a reference for any series");
+  });
+
   it("flags a recession that has no trough yet as ongoing", () => {
     const note = recessionNote(
       {

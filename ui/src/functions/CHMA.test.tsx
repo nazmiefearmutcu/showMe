@@ -254,4 +254,25 @@ describe("CHMA table export and cell sources", () => {
     expect(writeText).toHaveBeenCalledTimes(1);
     expect(String(writeText.mock.calls[0][0])).toContain("2026-10");
   });
+
+  it("copies every row with its basis, unit, source and an empty release date", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    render(<CHMAPane code="CHMA" />);
+    fireEvent.click(screen.getByRole("button", { name: "Copy table" }));
+    await Promise.resolve();
+    const lines = String(writeText.mock.calls[0][0]).split("\n");
+    expect(lines[0].split("\t")).toEqual([
+      "Period",
+      "Reference date (first day of period)",
+      "Value",
+      "Unit",
+      "Basis",
+      "Release date",
+      "Source",
+    ]);
+    expect(lines[1]).toContain("YoY");
+    expect(lines[1]).toContain("National Bureau of Statistics");
+    expect(lines[1].split("\t")[5]).toBe("");
+  });
 });

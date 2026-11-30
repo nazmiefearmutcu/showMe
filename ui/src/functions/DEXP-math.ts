@@ -1,4 +1,3 @@
-import { lastRecession } from "./ECST-model";
 /**
  * DEXP pure helpers: selection rules, series shaping, axis assignment,
  * change columns and saved-set parsing. No DOM, no network.
@@ -7,6 +6,7 @@ import { lastRecession } from "./ECST-model";
  * change and year-earlier values are only shown when both observations
  * exist; stored selections are re-validated before use.
  */
+import { lastRecession } from "./ECST-model";
 import type { TsPoint } from "@/viz/timeseries";
 import { formatCompact } from "@/viz/format";
 
@@ -545,7 +545,7 @@ export function recessionNote(recessions: DexpRecessions | null | undefined, sho
   if (recessions.status !== "ok") {
     return `Recession dates unavailable${recessions.reason ? `: ${recessions.reason}` : ""}.`;
   }
-  const base = `Recessions: FRED USREC through ${recessions.as_of ?? "unknown"}.`;
+  const base = `US recessions (NBER dates, FRED USREC) through ${recessions.as_of ?? "unknown"}, shaded as a reference for any series.`;
   const last = lastRecession(recessions.periods ?? [], recessions.as_of ?? null);
   if (!last) return `${base} No recession period in the window.`;
   const span = last.trough
