@@ -128,13 +128,23 @@ async def _call_function(
     timeout: float,
     *,
     use_cache: bool,
+    deadline: float | None = None,
 ) -> _CallOutcome:
-    """Run one function for one candidate, or serve its real output from the cache."""
+    """Run one function for one candidate, or serve its real output from the cache.
+
+    Past ``deadline`` (a ``time.monotonic`` instant) a fresh call is not started: the row is
+    ``skipped``. Cached real outputs are still served, since they cost nothing.
+    """
     key = cache_key(code, params)
     if use_cache:
         hit = cache_get(key)
         if hit is not None:
             return _CallOutcome("pass", hit.payload, "cached", hit.fetched_at, True)
+    if deadline is not None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return _CallOutcome("skipped", {}, None, None, False, "route time budget reached")
+        timeout = min(timeout, max(0.5, remaining))
     try:
         result = await asyncio.wait_for(rt._execute_showme_function(code, params), timeout=timeout)
         if hasattr(result, "to_dict"):
@@ -166,6 +176,9 @@ async def run_live_best_symbol(request: dict[str, Any]) -> dict[str, Any]:
     ]
     per_function_timeout = rt._clamp(float(request.get("per_function_timeout") or 12), 2, 30)
     use_cache = request.get("use_cache") is not False
+    # ``budget_s`` is set by the route (never by the caller): calls past it are skipped, not run.
+    budget_s = request.get("budget_s")
+    deadline = time.monotonic() + float(budget_s) if budget_s is not None else None
     started_at = datetime.now(timezone.utc)
     candidate_reports: list[dict[str, Any]] = []
 
@@ -175,6 +188,7 @@ async def run_live_best_symbol(request: dict[str, Any]) -> dict[str, Any]:
         total_weight = 0.0
         pass_count = 0
         fail_count = 0
+        skipped_count = 0
         fallback_count = 0
         for entry in entries:
             params = rt._agent_function_params(entry, candidate)
@@ -190,7 +204,9 @@ async def run_live_best_symbol(request: dict[str, Any]) -> dict[str, Any]:
                 reason = rt.AGENT_PORT_OPT_NOT_APPLICABLE_REASON
                 payload = rt._port_opt_agent_payload(entry, candidate)
             else:
-                outcome = await _call_function(entry.code, params, per_function_timeout, use_cache=use_cache)
+                outcome = await _call_function(
+                    entry.code, params, per_function_timeout, use_cache=use_cache, deadline=deadline,
+                )
                 status, payload = outcome.status, outcome.payload
                 mode, as_of, from_cache, reason = outcome.data_mode, outcome.as_of, outcome.from_cache, outcome.reason
             elapsed_ms = int((time.perf_counter() - start) * 1000)
@@ -203,6 +219,8 @@ async def run_live_best_symbol(request: dict[str, Any]) -> dict[str, Any]:
                 pass_count += 1
             elif status == "fail":
                 fail_count += 1
+            elif status == "skipped":
+                skipped_count += 1
             if score["signal_count"] > 0:
                 weight = 0.2 + min(int(score["signal_count"]), 8) * 0.1
                 weight *= max(float(score["confidence"]), 0.05)
@@ -240,6 +258,7 @@ async def run_live_best_symbol(request: dict[str, Any]) -> dict[str, Any]:
             "score": round(rt._clamp(final_score, -1.0, 1.0), 4),
             "pass": pass_count,
             "fail": fail_count,
+            "skipped": skipped_count,
             "fallback": fallback_count,
             "signal_functions": sum(1 for row in function_rows if row["signal_count"] > 0),
             "function_count": len(function_rows),
@@ -248,9 +267,13 @@ async def run_live_best_symbol(request: dict[str, Any]) -> dict[str, Any]:
         })
 
     ranked = sorted(candidate_reports, key=lambda row: row["score"], reverse=True)
+    # A winner needs evidence: when no candidate produced a single signal (every call failed or was
+    # skipped), no symbol is named best. The ranked rows still show what was attempted.
+    evidenced = [row for row in ranked if row["signal_functions"] > 0]
+    skipped_total = sum(row["skipped"] for row in ranked)
     completed_at = datetime.now(timezone.utc)
     return {
-        "best": ranked[0] if ranked else None,
+        "best": evidenced[0] if evidenced else None,
         "ranked": ranked,
         "function_count": len(entries),
         "catalog_count": len(entries) + len(rt.AGENT_EXCLUDED_FUNCTIONS),
@@ -259,6 +282,8 @@ async def run_live_best_symbol(request: dict[str, Any]) -> dict[str, Any]:
         "started_at": started_at.isoformat(),
         "completed_at": completed_at.isoformat(),
         "elapsed_ms": int((completed_at - started_at).total_seconds() * 1000),
+        "incomplete": skipped_total > 0,
+        "skipped_count": skipped_total,
         "method": LIVE_METHOD,
         "methodology": LIVE_METHODOLOGY,
         "cache": {

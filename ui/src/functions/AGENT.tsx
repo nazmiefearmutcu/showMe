@@ -338,6 +338,12 @@ export function AGENTPane(_props: FunctionPaneProps) {
                   {` · ${resultIsLive ? "live execution" : "fast probe"}`}
                 </div>
               )}
+              {result?.incomplete ? (
+                <div className="agent-summary" role="status" aria-live="polite" data-testid="agent-incomplete">
+                  Time budget reached: {result.skipped_count ?? "some"} function calls were not started, so
+                  those rows are not scored. Run again to fill them (real outputs are cached for 5 minutes).
+                </div>
+              ) : null}
               {result && result.ranked.length > 0 ? (
                 <EvidenceModeSummary ranked={result.ranked} />
               ) : null}
@@ -528,9 +534,16 @@ function EvidenceModeSummary({ ranked }: { ranked: AgentCandidateResult[] }) {
   );
 }
 
+/** A stamp converted to UTC ("2026-11-30 07:00 UTC"), or null when it does not parse. */
+function utcStamp(iso: string): string | null {
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return null;
+  return `${new Date(t).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+
 /** "live · 2026-11-30 10:00 UTC", "cached · as of …", "synthetic probe", or "no mode reported" (never a guess). */
 function evidenceDataText(row: AgentFunctionEvidence): string {
-  const when = row.as_of ? `${row.as_of.slice(0, 16).replace("T", " ")} UTC` : null;
+  const when = row.as_of ? utcStamp(row.as_of) : null;
   if (row.data_mode === "live") return when ? `live · ${when}` : "live";
   if (row.data_mode === "cached") return when ? `cached · as of ${when}` : "cached";
   if (row.data_mode === "synthetic") return "synthetic probe";

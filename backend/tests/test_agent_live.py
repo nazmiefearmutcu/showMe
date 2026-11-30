@@ -185,3 +185,70 @@ def test_a_fallback_payload_gets_no_mode_even_when_it_names_one(monkeypatch):
     assert row["data_mode"] is None
     assert row["fallback"] is True
     assert agent_live.live_cache_size() == 0
+
+
+def test_no_symbol_is_named_best_when_every_call_failed(monkeypatch):
+    # A winner with no evidence is a false answer: every call failed, so best is None and rows still show.
+    calls: list[str] = []
+    _install(monkeypatch, _entries("AAA", "BBB"), {
+        "AAA": RuntimeError("down"),
+        "BBB": RuntimeError("down"),
+    }, calls)
+    report = agent_live.run_live_best_symbol_blocking({"candidates": ["AAPL", "MSFT"], "use_cache": False})
+    assert report["best"] is None
+    assert len(report["ranked"]) == 2
+    assert all(row["signal_functions"] == 0 and row["fail"] == 2 for row in report["ranked"])
+
+
+def test_past_the_budget_fresh_calls_are_skipped_not_failed(monkeypatch):
+    calls: list[str] = []
+    _install(monkeypatch, _entries("AAA", "BBB"), {"AAA": _payload("AAA", "live"), "BBB": _payload("BBB", "live")}, calls)
+    report = agent_live.run_live_best_symbol_blocking({"candidates": ["AAPL"], "use_cache": False, "budget_s": -1})
+    assert calls == []  # no provider call once the budget is gone
+    row = _row(report, "AAPL", "AAA")
+    assert row["status"] == "skipped"
+    assert row["data_mode"] is None
+    assert report["incomplete"] is True
+    assert report["skipped_count"] == 2
+    assert report["ranked"][0]["fail"] == 0
+    assert report["best"] is None  # nothing ran, so nothing is named
+    counts = candidate_mode_counts(report["ranked"][0]["functions"])
+    assert counts["skipped"] == 2 and counts["failed"] == 0 and counts["unreported"] == 0
+
+
+def test_past_the_budget_cached_real_outputs_are_still_served(monkeypatch):
+    calls: list[str] = []
+    # Run 1 caches AAA only; run 2 (budget already gone) has AAA cached and BBB never fetched.
+    _install(monkeypatch, _entries("AAA"), {"AAA": _payload("AAA", "live")}, calls)
+    agent_live.run_live_best_symbol_blocking({"candidates": ["AAPL"], "use_cache": True})
+    calls.clear()
+    _install(monkeypatch, _entries("AAA", "BBB"), {"AAA": _payload("AAA", "live"), "BBB": _payload("BBB", "live")}, calls)
+    report = agent_live.run_live_best_symbol_blocking({"candidates": ["AAPL"], "budget_s": -1})
+    assert calls == []  # the cached AAA is served and BBB is not started
+    assert _row(report, "AAPL", "AAA")["data_mode"] == "cached"
+    assert _row(report, "AAPL", "BBB")["status"] == "skipped"
+    assert report["incomplete"] is True
+    assert report["ranked"][0]["pass"] == 1 and report["ranked"][0]["skipped"] == 1
+    assert report["best"] is not None  # AAA's cached real output is evidence
+
+
+def test_route_sets_the_budget_for_live_runs_and_ignores_a_caller_value(monkeypatch):
+    from showme.server_routes import agent
+
+    seen: dict[str, Any] = {}
+
+    def fake_live(body):
+        seen["body"] = body
+        return {"best": None, "ranked": []}
+
+    monkeypatch.setattr(agent, "run_live_best_symbol_blocking", fake_live)
+
+    class _Deps:
+        boot_state = {"engine_attached": True}
+
+    app = FastAPI()
+    agent.register(app, _Deps())
+    client = TestClient(app)
+    resp = client.post("/api/agent/best-symbol", json={"candidates": ["AAPL"], "budget_s": 9999})
+    assert resp.status_code == 200
+    assert seen["body"]["budget_s"] == agent._AGENT_ROUTE_BUDGET_S - 15.0

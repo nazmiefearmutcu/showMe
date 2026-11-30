@@ -46,6 +46,8 @@ export interface AgentEvidenceModes {
   data_mode_reported: boolean;
   /** Oldest "as of" stamp among the cached rows, or null. */
   cached_as_of: string | null;
+  /** Live run only: rows not started because the time budget ended. Not counted in any other figure. */
+  skipped?: number;
 }
 
 export interface AgentCandidateResult {
@@ -79,6 +81,9 @@ export interface BestSymbolAgentResult {
   elapsed_ms: number;
   method: string;
   methodology?: string;
+  /** Live run only: true when the time budget ended before every call started (partial result). */
+  incomplete?: boolean;
+  skipped_count?: number;
 }
 
 export interface RunBestSymbolAgentRequest {

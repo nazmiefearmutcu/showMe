@@ -79,6 +79,10 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         # normalised here and passed on, so the runtime never reads a different reading of it.
         live = _live_requested(body)
         run_body = {**body, "include_functions": True, "execute_functions": live, "live_functions": live}
+        if live:
+            # Live calls stop starting new functions a little before the route budget, so the caller gets a
+            # partial, labelled result (``incomplete``) instead of a 504. Set here, never taken from the body.
+            run_body["budget_s"] = _AGENT_ROUTE_BUDGET_S - 15.0
         runner = run_live_best_symbol_blocking if live else _run_best_symbol_agent_blocking
         try:
             report = await asyncio.wait_for(
