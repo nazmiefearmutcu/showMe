@@ -18,7 +18,7 @@
  * library (factors), ranking/selected/unknown_factors (select), processor_stats.
  * Every panel names its source and as-of. Null is a gap.
  */
-import { Fragment, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   DataGrid,
   Empty,
@@ -35,6 +35,7 @@ import {
 import { BarChart, Heatmap, Segmented, TimeSeriesChart, type TsSeries } from "@/viz";
 import { useFunction } from "@/lib/useFunction";
 import { openFunctionTarget } from "@/lib/palette-actions";
+import { FUNCTION_MODE_HANDOFF_EVENT, takeFunctionMode } from "@/lib/function-mode-handoff";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 import {
@@ -1280,7 +1281,7 @@ function SignalsView({ payload }: { payload: QlabPayload }) {
                   <button
                     key={`${link.code}-${link.mode ?? ""}`}
                     type="button"
-                    onClick={() => openFunctionTarget(link.code, row.symbol)}
+                    onClick={() => openFunctionTarget(link.code, row.symbol, link.mode)}
                     style={{
                       background: "none",
                       border: "none",
@@ -1404,6 +1405,19 @@ export function QLABPane({ symbol }: FunctionPaneProps) {
     ...DEFAULT_QLAB_FORM,
     symbol: symbol ?? "",
   });
+  // A signal-table link (for example "Factor IC") opens this pane on a specific tool and symbol.
+  // The hand-off is taken on mount and whenever one is queued while the pane is already open.
+  useEffect(() => {
+    const apply = () => {
+      const pending = takeFunctionMode("QLAB");
+      if (!pending || !QLAB_TOOLS.some((t) => t.id === pending.mode)) return;
+      setTool(pending.mode as QlabTool);
+      if (pending.symbol) setForm((current) => ({ ...current, symbol: pending.symbol ?? current.symbol }));
+    };
+    apply();
+    window.addEventListener(FUNCTION_MODE_HANDOFF_EVENT, apply);
+    return () => window.removeEventListener(FUNCTION_MODE_HANDOFF_EVENT, apply);
+  }, []);
   const params = useMemo(() => {
     if (tool !== "factor") return buildQlabParams(tool, form);
     if (factorView === "library") return buildQlabLibraryParams();

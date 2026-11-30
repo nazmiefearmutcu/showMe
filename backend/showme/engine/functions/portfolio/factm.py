@@ -92,18 +92,19 @@ def make_llm_call(target: LlmTarget) -> fm.LlmCall:
 _METHODOLOGY = (
     "A model proposes candidate factors as single expressions in a fixed grammar (fields open, high, "
     "low, close, volume, returns; arithmetic; rank, zscore, delay, delta, ts_mean, ts_std, ts_min, "
-    "ts_max, ts_rank, corr, log, abs, sign). Each candidate that parses is evaluated on daily bars for "
-    "the universe. Its per-date cross-sectional Pearson IC against the forward return over the horizon "
-    "is measured on an in-sample window (the first 30% of dates, used for ranking only) and on purged, "
-    "embargoed held-out folds over the rest: each block's label horizon before it and its embargo after it "
-    "are purged. A candidate is "
-    "accepted only if it passes every gate on the held-out folds: enough held-out dates; a held-out mean "
-    "IC whose size exceeds the 95th percentile of the same statistic after shuffling the signal's dates "
-    "(the null baseline); a majority of held-out folds with the same IC sign; and the same sign for train "
-    "and held-out IC. Accepted candidates are listed; the top ones by absolute train IC are carried "
-    "forward. Rejected candidates are listed separately with the gate each one failed. Expressions that "
-    "fail to parse are listed with the error and are not evaluated. Results are modeled estimates on "
-    "one universe and date range, not a backtest and not a recommendation."
+    "ts_max, ts_rank, corr, log, abs, sign). The last 20% of dates are reserved as an untouched holdout "
+    "before any proposal, with a purge of one horizon before it. Each candidate that parses is evaluated "
+    "on the development dates: its per-date cross-sectional Pearson IC against the forward return over the "
+    "horizon is measured on an in-sample window (the first 30% of the development dates, used for ranking "
+    "only) and on purged, embargoed validation folds over the rest. Validation results of earlier rounds are "
+    "the only feedback the model sees. After the rounds, each development-accepted candidate is scored once on "
+    "the holdout with the same four gates: enough holdout dates; a holdout mean IC whose size exceeds the 95th "
+    "percentile of the same statistic after shuffling the signal's dates (the null baseline); a majority of "
+    "holdout folds with the same IC sign; and the same sign for train and holdout IC. Only candidates that pass "
+    "every gate on the holdout are accepted; the top ones by absolute train IC are carried forward. Rejected "
+    "candidates are listed separately with the gate each one failed. Expressions that fail to parse are listed "
+    "with the error and are not evaluated. Results are modeled estimates on one universe and date range, not a "
+    "backtest and not a recommendation."
 )
 
 _FIELD_DICTIONARY = {
@@ -115,6 +116,7 @@ _FIELD_DICTIONARY = {
     "decay": "Held-out mean IC minus train mean IC. A large negative value means the signal faded out of sample.",
     "null_baseline": "The shuffled-date null: quantile, draws requested and draws used.",
     "selected": "Top accepted candidates by absolute train IC, the only ones carried forward.",
+    "holdout": "The untouched holdout window, its purge and folds. The model never sees holdout numbers.",
     "cost_estimate": "Estimated tokens and USD cost of the one model request, before any request is sent.",
     "tokens_in": "Input tokens the provider reported for this one proposal request.",
 }
@@ -175,11 +177,15 @@ def _as_int(value: Any, default: int) -> int | None:
 
 
 def holdout_reuse_warning(result: dict[str, Any]) -> str | None:
-    """Warning when a later round was shown held-out results, which makes the gates optimistic.
+    """Warning only when the final gates were not on a holdout that the feedback never sees.
 
-    Round two onward is prompted with the held-out IC and gate outcomes of earlier rounds, so the
-    held-out folds have shaped the proposals and are no longer untouched. None for a single round.
+    Since the untouched holdout is reserved before any round and feedback is built from the
+    development folds only, the final gates are not optimistic from feedback and no warning is
+    raised. The warning remains for a result that does not declare that split.
     """
+    holdout = result.get("holdout") or {}
+    if holdout.get("feedback_sees_holdout") is False:
+        return None
     rounds = result.get("rounds") or []
     if int(result.get("rounds_requested") or 1) <= 1 or len(rounds) <= 1:
         return None
@@ -389,6 +395,7 @@ class FactorMiningFunction(BaseFunction):
             "rounds": result["rounds"],
             "rounds_requested": result["rounds_requested"],
             "duplicates_dropped": result["duplicates_dropped"],
+            "holdout": result.get("holdout"),
             "summary": {
                 "universe": len(usable),
                 "proposed": len(all_rows),

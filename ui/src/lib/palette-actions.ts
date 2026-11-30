@@ -24,6 +24,7 @@ import { findLeaf, firstLeafId, useWorkspace } from "./workspace";
 import { safeReadLocal, safeWriteLocal } from "./safe-storage";
 import { navigate } from "./router";
 import { recordRecentCode } from "./palette-recents";
+import { queueFunctionMode } from "./function-mode-handoff";
 import { pushRecentSymbol } from "./symbols";
 import { requestTickerEditorFocus } from "./ticker-focus";
 import { fuzzyRankDetailed } from "./fuzzy";
@@ -324,10 +325,12 @@ export function navigateToFunction(code: string, symbol?: string): void {
  * Canonical "open with recents" path for the command line: records the
  * function code (and the symbol, when present) then navigates.
  */
-export function openFunctionTarget(code: string, symbol?: string): void {
+export function openFunctionTarget(code: string, symbol?: string, mode?: string): void {
   const upper = code.toUpperCase();
   recordRecentCode(upper);
   if (symbol) pushRecentSymbol(symbol);
+  // A sub-mode (for example QLAB's factor view) travels as a one-shot hand-off the target pane takes on mount.
+  if (mode) queueFunctionMode(upper, mode, symbol ?? null);
   navigateToFunction(upper, symbol);
 }
 

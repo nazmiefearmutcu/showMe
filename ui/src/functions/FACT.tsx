@@ -509,6 +509,10 @@ const GATE_LABEL_BY_NAME: Record<string, string> = {
   null_baseline: "does not beat the shuffled-date null",
   fold_consistency: "held-out folds disagree on sign",
   train_oos_sign: "train and held-out IC differ in sign",
+  holdout_sample_size: "holdout: too few dates",
+  holdout_null_baseline: "holdout: does not beat the shuffled-date null",
+  holdout_fold_consistency: "holdout: folds disagree on sign",
+  holdout_train_oos_sign: "holdout: train and holdout IC differ in sign",
 };
 
 /** Accepted and rejected candidates carry the gate results the backend computed. */
@@ -538,6 +542,24 @@ export function formatCostEstimate(estimate: MiningCostEstimate | null | undefin
   const usd = estimate.estimated_usd;
   const text = usd < 0.01 ? usd.toFixed(4) : usd.toFixed(3);
   return `up to about $${text} (${estimate.input_tokens_est} input tokens, up to ${estimate.output_tokens_max} output)`;
+}
+
+/** The untouched holdout the model never sees: its window, folds and purge, or a dash when no run reported one. */
+export function describeHoldout(holdout: unknown): string {
+  if (!holdout || typeof holdout !== "object") return DASH;
+  const h = holdout as {
+    start?: string | null;
+    end?: string | null;
+    folds?: number | null;
+    purge_days?: number | null;
+    samples?: number | null;
+    feedback_sees_holdout?: boolean | null;
+  };
+  if (!h.start || !h.end) return DASH;
+  const folds = typeof h.folds === "number" ? `${h.folds} purged folds` : "purged folds";
+  const purge = typeof h.purge_days === "number" ? `, ${h.purge_days}-day purge` : "";
+  const never = h.feedback_sees_holdout === false ? "; never shown to the model" : "";
+  return `${h.start} to ${h.end}, ${folds}${purge}${never}`;
 }
 
 /** The failed gates of a rejected candidate, as one readable line. */
@@ -749,8 +771,8 @@ function FactMiningPanel({ symbols, horizon }: { symbols: string[]; horizon: Hor
         <p style={{ color: "var(--text-mute)", fontSize: 12, margin: 0, maxWidth: 680 }}>
           Each run sends one request to the LLM provider set in Preferences. The first step only prices that request;
           nothing is sent until you confirm the estimated cost. The model proposes {MINING_CANDIDATES} candidate
-          expressions; they are scored on purged, embargoed folds, and a candidate is listed only if it passes every
-          held-out gate. Nothing runs on a timer.
+          expressions; they are scored on purged, embargoed folds, and a candidate is listed only if it also passes
+          every gate on an untouched holdout that the model never sees. Nothing runs on a timer.
         </p>
       </div>
 
@@ -884,9 +906,10 @@ function FactMiningPanel({ symbols, horizon }: { symbols: string[]; horizon: Hor
             expressions proposed by the model and scored on this universe. Rounds run{" "}
             {roundLog.length || DASH} of {payload?.rounds_requested ?? DASH}. Tokens in{" "}
             {payload?.llm?.tokens_in ?? DASH}, out {payload?.llm?.tokens_out ?? DASH}. Carried forward:{" "}
-            {selected.join("; ") || DASH}. Accepted only if the held-out IC beats the shuffled-date null
-            (95th percentile over {nullDraws ?? DASH} draws). This is an estimate for research, not a trading
-            recommendation.
+            {selected.join("; ") || DASH}. Accepted only if it passes the development gates and then the same
+            gates on the untouched holdout ({describeHoldout(payload?.holdout)}); the holdout IC must beat the
+            shuffled-date null (95th percentile over {nullDraws ?? DASH} draws). This is an estimate for research,
+            not a trading recommendation.
           </p>
         </>
       ) : null}
