@@ -15,7 +15,13 @@ from typing import Any
 
 from fastapi import APIRouter, FastAPI, WebSocket, WebSocketDisconnect
 
-from ..ws_topics import TOPIC_CRYPTO_TICKER, TOPIC_MARKET_MAP, TOPIC_QUOTE, WS_TOPICS
+from ..ws_topics import (
+    TOPIC_CRYPTO_TICKER,
+    TOPIC_MARKET_MAP,
+    TOPIC_QUOTE,
+    TOPIC_TRADING_ORDERS,
+    WS_TOPICS,
+)
 from . import AppDeps
 
 LOG = logging.getLogger("showme.server.websocket")
@@ -471,41 +477,57 @@ def register(app: FastAPI, deps: AppDeps) -> None:
 
         origin = websocket.headers.get("origin")
         require_origin = os.environ.get("SHOWME_WS_REQUIRE_ORIGIN", "1").lower().strip() not in {"0", "false", "off", "no"}
-        if (require_origin and not origin) or (origin is not None and origin not in deps.ws_allowed_origins):
+        if require_origin and not origin:
+            WS_TOPICS.error(TOPIC_TRADING_ORDERS, "rejected: missing Origin header")
+            await websocket.close(code=1008)
+            return
+        if origin is not None and origin not in deps.ws_allowed_origins:
+            WS_TOPICS.error(TOPIC_TRADING_ORDERS, "rejected: Origin not in allowlist")
             await websocket.close(code=1008)
             return
         token = os.environ.get("SHOWME_AUTH_TOKEN")
         require_token = os.environ.get("SHOWME_WS_REQUIRE_TOKEN", "1").lower().strip() not in {"0", "false", "off", "no"}
         if token and require_token and not hmac.compare_digest(_extract_ws_token(websocket) or "", token):
+            WS_TOPICS.error(TOPIC_TRADING_ORDERS, "rejected: missing or invalid token")
             await websocket.close(code=4401)
             return
         await websocket.accept(subprotocol=_authenticated_subprotocol(websocket))
-        alpaca_status = _ensure_alpaca_stream()
-        binance_status = _ensure_binance_stream()
-        sub = ORDER_EVENTS.subscribe()
-        watcher = asyncio.create_task(websocket.receive())
-        incoming = None
+        WS_TOPICS.connect(TOPIC_TRADING_ORDERS)
         try:
-            await websocket.send_json({
-                "type": "hello",
-                "channel": "trading_orders",
-                "recent": ORDER_EVENTS.recent(50),
-                "alpaca": alpaca_status,
-                "binance": binance_status,
-            })
-            while True:
-                incoming = asyncio.create_task(sub.queue.get())
-                done, _ = await asyncio.wait({watcher, incoming}, return_when=asyncio.FIRST_COMPLETED)
-                if watcher in done:
-                    return
-                await websocket.send_json(incoming.result())
-        except (WebSocketDisconnect, RuntimeError):
-            return
+            alpaca_status = _ensure_alpaca_stream()
+            binance_status = _ensure_binance_stream()
+            sub = ORDER_EVENTS.subscribe()
+            watcher = asyncio.create_task(websocket.receive())
+            incoming = None
+            try:
+                await websocket.send_json({
+                    "type": "hello",
+                    "channel": "trading_orders",
+                    "recent": ORDER_EVENTS.recent(50),
+                    "alpaca": alpaca_status,
+                    "binance": binance_status,
+                })
+                WS_TOPICS.publish(TOPIC_TRADING_ORDERS)
+                while True:
+                    incoming = asyncio.create_task(sub.queue.get())
+                    done, _ = await asyncio.wait({watcher, incoming}, return_when=asyncio.FIRST_COMPLETED)
+                    if watcher in done:
+                        return
+                    await websocket.send_json(incoming.result())
+                    WS_TOPICS.publish(TOPIC_TRADING_ORDERS)
+            except (WebSocketDisconnect, RuntimeError):
+                return
+            except Exception as exc:  # noqa: BLE001
+                LOG.warning("ws_trading_orders: %s", exc)
+                WS_TOPICS.error(TOPIC_TRADING_ORDERS, str(exc) or exc.__class__.__name__)
+                raise
+            finally:
+                ORDER_EVENTS.unsubscribe(sub)
+                watcher.cancel()
+                if incoming is not None:
+                    incoming.cancel()
+                await asyncio.gather(watcher, *([incoming] if incoming is not None else []), return_exceptions=True)
         finally:
-            ORDER_EVENTS.unsubscribe(sub)
-            watcher.cancel()
-            if incoming is not None:
-                incoming.cancel()
-            await asyncio.gather(watcher, *([incoming] if incoming is not None else []), return_exceptions=True)
+            WS_TOPICS.disconnect(TOPIC_TRADING_ORDERS)
 
     app.include_router(router)

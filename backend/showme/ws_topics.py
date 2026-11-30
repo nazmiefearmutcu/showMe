@@ -1,7 +1,8 @@
 """Connection and message counters for the websocket routes in ``server_routes/websocket.py``.
 
 The stream hub already counts per-symbol channels. This registry covers the
-websocket endpoints themselves (``/ws/quote``, ``/ws/market-map`` and ``/ws/crypto-ticker``) so the
+websocket endpoints themselves (``/ws/quote``, ``/ws/market-map``, ``/ws/crypto-ticker``,
+``/ws/trading/orders`` and the ``/ws/flowmap`` sidecar) so the
 developer diagnostics table can show open connections, messages sent, the
 last send and the last error for each endpoint. Everything is measured by the
 backend clock; an endpoint that has never sent a message reports a null
@@ -17,6 +18,8 @@ from typing import Any
 TOPIC_QUOTE = "/ws/quote"
 TOPIC_MARKET_MAP = "/ws/market-map"
 TOPIC_CRYPTO_TICKER = "/ws/crypto-ticker"
+TOPIC_TRADING_ORDERS = "/ws/trading/orders"
+TOPIC_FLOWMAP = "/ws/flowmap"
 
 _MAX_ERROR_CHARS = 240
 
@@ -129,4 +132,12 @@ class WebSocketTopics:
             return rows
 
 
-WS_TOPICS = WebSocketTopics(topics=(TOPIC_QUOTE, TOPIC_MARKET_MAP, TOPIC_CRYPTO_TICKER))
+WS_TOPICS = WebSocketTopics(
+    topics=(
+        TOPIC_QUOTE,
+        TOPIC_MARKET_MAP,
+        TOPIC_CRYPTO_TICKER,
+        TOPIC_TRADING_ORDERS,
+        TOPIC_FLOWMAP,
+    )
+)
