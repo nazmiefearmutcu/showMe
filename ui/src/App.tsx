@@ -40,10 +40,15 @@ function staticFunctionIndex() {
 async function refreshFunctionIndex() {
   try {
     const idx = await fetchFunctionIndex();
-    useAppStore.getState().setFunctionIndex(mergeNativeFunctionIndex(idx));
+    useAppStore.getState().setFunctionIndex(mergeNativeFunctionIndex(idx), {
+      source: "engine",
+      asOf: new Date().toISOString(),
+    });
   } catch (err) {
     console.warn("function-index fetch failed", err);
-    useAppStore.getState().setFunctionIndex(staticFunctionIndex());
+    useAppStore
+      .getState()
+      .setFunctionIndex(staticFunctionIndex(), { source: "bundled", asOf: null });
   }
 }
 
@@ -336,7 +341,9 @@ export default function App() {
 
     const boot = async () => {
       setBackendIndexReady(false);
-      useAppStore.getState().setFunctionIndex(staticFunctionIndex());
+      useAppStore
+        .getState()
+        .setFunctionIndex(staticFunctionIndex(), { source: "bundled", asOf: null });
       await bootstrapSidecarPort();
       if (unmount) return;
       await refreshHealth();

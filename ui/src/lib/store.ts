@@ -26,11 +26,23 @@ function writeSidebarVisible(value: boolean): void {
   localStorage.setItem(SIDEBAR_VISIBLE_KEY, String(value));
 }
 
+/**
+ * Where the function index in the store came from. `engine` is the answer of
+ * /api/function-index and `asOf` the moment it was received; `bundled` is the
+ * offline fallback compiled into the app, which has no fetch time.
+ */
+export interface FunctionIndexMeta {
+  source: "engine" | "bundled";
+  asOf: string | null;
+}
+
 interface AppStateShape {
   sidecarStatus: SidecarStatus;
   sidecarPort: number | null;
   engineRoot: string | null;
   functionIndex: FunctionEntry[];
+  /** Source and as-of time of `functionIndex`; null until a load has recorded it. */
+  functionIndexMeta: FunctionIndexMeta | null;
   paletteOpen: boolean;
   /** Shortcuts cheat-sheet overlay (ShortcutsHelp) — single source of truth so the palette can open it too. */
   shortcutsOpen: boolean;
@@ -38,7 +50,7 @@ interface AppStateShape {
   setSidecarStatus: (s: SidecarStatus) => void;
   setSidecarPort: (p: number | null) => void;
   setEngineRoot: (r: string | null) => void;
-  setFunctionIndex: (idx: FunctionEntry[]) => void;
+  setFunctionIndex: (idx: FunctionEntry[], meta?: FunctionIndexMeta) => void;
   togglePalette: (force?: boolean) => void;
   toggleSidebar: (force?: boolean) => void;
   showShortcuts: () => void;
@@ -50,13 +62,15 @@ export const useAppStore = create<AppStateShape>((set) => ({
   sidecarPort: null,
   engineRoot: null,
   functionIndex: [],
+  functionIndexMeta: null,
   paletteOpen: false,
   shortcutsOpen: false,
   sidebarVisible: readSidebarVisible(),
   setSidecarStatus: (sidecarStatus) => set({ sidecarStatus }),
   setSidecarPort: (sidecarPort) => set({ sidecarPort }),
   setEngineRoot: (engineRoot) => set({ engineRoot }),
-  setFunctionIndex: (functionIndex) => set({ functionIndex }),
+  setFunctionIndex: (functionIndex, meta) =>
+    set({ functionIndex, functionIndexMeta: meta ?? null }),
   togglePalette: (force) =>
     set((state) => ({
       paletteOpen: typeof force === "boolean" ? force : !state.paletteOpen,
