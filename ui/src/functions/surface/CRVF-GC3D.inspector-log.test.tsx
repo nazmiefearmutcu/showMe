@@ -163,3 +163,41 @@ describe("unavailable surfaces keep a Log", () => {
     expect(log).toHaveTextContent("No curve wired for this country");
   });
 });
+
+describe("empty answers keep a Log", () => {
+  it("GC3D with no surface still opens the inspector and its Log names the provider and timing", () => {
+    mockFn.state = "ok";
+    mockFn.data = {
+      data: { status: "ok", surface: [], rows: [], tenors: [], dates: [], dataset: "nominal", summary: { as_of: null } },
+      sources: ["fred"],
+      elapsed_ms: 7,
+    };
+    render(<GC3DPane code="GC3D" symbol="US10Y" />);
+    expect(screen.getByText("No surface returned")).toBeInTheDocument();
+    openLog();
+    const log = screen.getByTestId("gc3d-empty-log");
+    expect(log).toHaveTextContent("fred");
+    expect(within(log).getAllByText("7").length).toBeGreaterThan(0);
+  });
+
+  it("CRVF with no curve points still opens the inspector and its Log names the backend reason", () => {
+    mockFn.state = "ok";
+    mockFn.data = {
+      data: {
+        status: "empty",
+        reason: "No curve point matches the tenor filter",
+        rows: [],
+        summary: { source_mode: "fred", as_of: null },
+      },
+      sources: ["fred"],
+      elapsed_ms: 5,
+    };
+    render(<CRVFPane code="CRVF" symbol="US10Y" />);
+    expect(screen.getByText("No curve points for this selection")).toBeInTheDocument();
+    openLog();
+    const log = screen.getByTestId("crvf-empty-log");
+    expect(log).toHaveTextContent("fred");
+    expect(log).toHaveTextContent("No curve point matches the tenor filter");
+    expect(within(log).getAllByText("5").length).toBeGreaterThan(0);
+  });
+});

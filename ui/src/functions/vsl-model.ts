@@ -280,7 +280,7 @@ export function capNotice(payload: VslPayload | undefined): string | null {
   if (!payload || payload.truncated !== true) return null;
   const cap = payload.cap ?? null;
   return cap != null
-    ? `The local store holds more than ${cap} vessels. Counts and the routes table cover only the newest ${cap}.`
+    ? `The local store holds more than ${cap} vessels. Counts and listings cover only the newest ${cap}.`
     : "The local store holds more vessels than this view counts. Counts cover only the newest vessels.";
 }
 

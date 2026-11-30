@@ -320,16 +320,40 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
         />
       </>
     ) : payload?.status === "empty" ? (
-      <Empty
-        title="No curve points for this selection"
-        body={payload.reason ?? "The tenor filter matches no curve point."}
-        icon="∅"
-        action={
-          <button type="button" onClick={() => setTenorPick([])} className="btn">
-            Clear tenor filter
-          </button>
-        }
-      />
+      <>
+        <Empty
+          title="No curve points for this selection"
+          body={payload.reason ?? "The tenor filter matches no curve point."}
+          icon="∅"
+          action={
+            <button type="button" onClick={() => setTenorPick([])} className="btn">
+              Clear tenor filter
+            </button>
+          }
+        />
+        {/* An empty answer stays inspectable: the Log shows the provider chain and the fetch timing. */}
+        <SurfaceInspectorToggle
+          inspector={{
+            payload,
+            grid: null,
+            exportName: "crvf-curves",
+            testId: "crvf-empty",
+            lineage: lineageFromEnvelope({
+              sources: data?.sources,
+              sourceLabel: curveSource,
+              asOf,
+              ok: true,
+              reason: payload.reason ?? null,
+              elapsedMs: data?.elapsed_ms ?? null,
+              grid: null,
+            }),
+            summary: [
+              { label: "Source", value: curveSource },
+              { label: "As of", value: asOf ?? "—" },
+            ],
+          }}
+        />
+      </>
     ) : rows.length === 0 ? (
       <Empty
         title="No curve returned"

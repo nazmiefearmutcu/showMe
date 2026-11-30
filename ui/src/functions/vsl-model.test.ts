@@ -201,7 +201,7 @@ describe("sourceHealthLine", () => {
 describe("capNotice", () => {
   it("names the cap when the store held more vessels", () => {
     expect(capNotice({ status: "ok", truncated: true, cap: 2000 })).toBe(
-      "The local store holds more than 2000 vessels. Counts and the routes table cover only the newest 2000.",
+      "The local store holds more than 2000 vessels. Counts and listings cover only the newest 2000.",
     );
   });
 

@@ -626,7 +626,7 @@ describe("VSL truncation notice on the routes and fleet views", () => {
     render(<VSLPane code="VSL" />);
     fireEvent.click(screen.getByRole("button", { name: "Routes" }));
     expect(screen.getByTestId("vsl-cap-notice")).toHaveTextContent(
-      "The local store holds more than 2000 vessels. Counts and the routes table cover only the newest 2000.",
+      "The local store holds more than 2000 vessels. Counts and listings cover only the newest 2000.",
     );
   });
 

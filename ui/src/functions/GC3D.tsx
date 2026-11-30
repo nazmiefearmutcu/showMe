@@ -293,16 +293,41 @@ export function GC3DPane({ code, symbol }: FunctionPaneProps) {
         />
       </>
     ) : !grid ? (
-      <Empty
-        title="No surface returned"
-        body="FRED returned no date-by-tenor observations for this selection — retry or widen the look-back window."
-        icon="∅"
-        action={
-          <button onClick={refetch} className="btn">
-            Retry
-          </button>
-        }
-      />
+      <>
+        <Empty
+          title="No surface returned"
+          body="FRED returned no date-by-tenor observations for this selection — retry or widen the look-back window."
+          icon="∅"
+          action={
+            <button onClick={refetch} className="btn">
+              Retry
+            </button>
+          }
+        />
+        {/* An empty answer stays inspectable too: the Log shows whether the provider was asked and how long it took. */}
+        <SurfaceInspectorToggle
+          inspector={{
+            payload,
+            grid: null,
+            exportName: exportBase,
+            testId: "gc3d-empty",
+            lineage: lineageFromEnvelope({
+              sources: data?.sources,
+              sourceLabel: sourceLine || "FRED",
+              asOf,
+              ok: true,
+              reason: payload?.reason ?? null,
+              elapsedMs: data?.elapsed_ms ?? null,
+              grid: null,
+            }),
+            summary: [
+              { label: "Dataset", value: activeDataset },
+              { label: "Source", value: sourceLine || "FRED" },
+              { label: "As of", value: asOf ?? "—" },
+            ],
+          }}
+        />
+      </>
     ) : (
       <div className="u-grid-gap-14">
         <SurfaceMetricsStrip
