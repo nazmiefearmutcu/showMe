@@ -38,9 +38,14 @@ vi.mock("@/lib/useFunction", () => ({
 
 vi.mock("@/viz", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/viz")>();
-  const Stub = (props: { title?: unknown; series?: { id: string; hidden?: boolean }[] }) => {
+  const Stub = (props: { title?: unknown; note?: unknown; series?: { id: string; hidden?: boolean }[] }) => {
     if (props.series) chartSeries.push(props.series);
-    return <div data-testid="viz-stub">{String(props.title ?? "")}</div>;
+    return (
+      <div data-testid="viz-stub">
+        {String(props.title ?? "")}
+        <span data-testid="viz-note">{typeof props.note === "string" ? props.note : ""}</span>
+      </div>
+    );
   };
   return { ...actual, TimeSeriesChart: Stub, BarChart: Stub };
 });
@@ -127,6 +132,8 @@ function forecastPayload(overrides: Record<string, unknown> = {}) {
       lo95: [196, 197],
       hi95: [206, 207],
       fan: { p10: [198, 199], p25: [199, 200], p50: [201, 202], p75: [203, 204], p90: [204, 205] },
+    fan_seed: 42,
+    fan_paths: 2000,
     },
     fit: {
       order: [1, 1, 0],
@@ -208,6 +215,21 @@ describe("FCST pane", () => {
     expect(hidden("lo95")).toBe(true);
     expect(hidden("hi95")).toBe(true);
     expect(hidden("lo80")).toBe(false);
+  });
+
+  it("shades the 10 to 90 and 25 to 75 bands between their edges and keeps the median line", () => {
+    responses.forecast = forecastPayload();
+    render(<FCSTPane code="FCST" symbol="AAPL" />);
+    const latest = chartSeries[chartSeries.length - 1] ?? [];
+    const byId = (id: string) => latest.find((x) => x.id === id) as { id: string; fillTo?: string } | undefined;
+    // Each band is drawn from the upper edge (carrying fillTo) down to its partner edge.
+    expect(byId("p90")?.fillTo).toBe("p10");
+    expect(byId("p75")?.fillTo).toBe("p25");
+    expect(byId("p10")?.fillTo).toBeUndefined();
+    expect(byId("p50")).toBeDefined();
+    // The caption names the seed and the number of bootstrap paths from the payload.
+    const notes = screen.getAllByTestId("viz-note").map((n) => n.textContent ?? "");
+    expect(notes.some((t) => t.includes("seed 42") && t.includes("2000 paths"))).toBe(true);
   });
 
   it("renders the forecast tab with scorecard, source and as-of", () => {
@@ -481,5 +503,82 @@ describe("FCST cmpquant completion", () => {
     render(<FCSTPane code="FCST" symbol="AAPL" />);
     openTab("Tests");
     expect(screen.getAllByText("Daily return distribution").length).toBeGreaterThan(0);
+  });
+});
+
+describe("FCST return distribution overlays", () => {
+  it("evaluates the Student-t density and log-gamma against known values", async () => {
+    const { logGamma, studentTPdf } = await import("./FCST");
+    // Gamma(5) = 24 and Gamma(0.5) = sqrt(pi).
+    expect(Math.exp(logGamma(5))).toBeCloseTo(24, 4);
+    expect(Math.exp(logGamma(0.5))).toBeCloseTo(Math.sqrt(Math.PI), 4);
+    // Standard Cauchy (nu = 1) at zero is 1 / pi.
+    expect(studentTPdf(0, 0, 1, 1)).toBeCloseTo(1 / Math.PI, 5);
+    // The density integrates to one (trapezoid over a wide grid).
+    let area = 0;
+    const step = 0.01;
+    for (let x = -40; x < 40; x += step) area += studentTPdf(x, 0.5, 2, 4) * step;
+    expect(area).toBeCloseTo(1, 3);
+    // Invalid parameters are gaps, not zeros.
+    expect(Number.isNaN(studentTPdf(0, 0, 0, 4))).toBe(true);
+  });
+
+  it("asks for the 1-day risk basis on the Tests tab, whatever horizon the risk tab uses", () => {
+    responses.forecast = forecastPayload();
+    responses.tests = { status: "ok", view: "tests", series: SERIES, tests: {} };
+    responses.risk = riskPayload();
+    render(<FCSTPane code="FCST" symbol="AAPL" />);
+    openTab("Tests");
+    const riskCalls = calls.filter((c) => c.params?.view === "risk");
+    expect(riskCalls.some((c) => c.enabled !== false && c.params?.horizon_days === 1)).toBe(true);
+    expect(riskCalls.filter((c) => c.enabled !== false).every((c) => c.params?.horizon_days === 1)).toBe(true);
+  });
+
+  it("draws the Student-t fit and the VaR and ES lines from the risk payload on the Tests tab", () => {
+    responses.forecast = forecastPayload();
+    responses.tests = {
+      status: "ok",
+      view: "tests",
+      series: SERIES,
+      tests: {
+        return_sample: [0.01, -0.02, 0.005, 0.0, 0.013, -0.007, 0.002, 0.004],
+        return_sample_n: 8,
+        return_sample_percentiles: { p5: -0.015, p25: -0.004, p75: 0.007, p95: 0.013 },
+        distribution: {
+          n: 250,
+          fits: [
+            { name: "normal", aic: 10, bic: 12, ks_statistic: 0.1, ks_p_value: 0.5, rank_aic: 2, rank_bic: 2, params: { mu: 0, sigma: 0.01 } },
+            { name: "student_t", aic: 8, bic: 9, ks_statistic: 0.05, ks_p_value: 0.8, rank_aic: 1, rank_bic: 1, params: { mu: 0, scale: 0.008, nu: 4 } },
+          ],
+        },
+      },
+    };
+    responses.risk = {
+      status: "ok",
+      view: "risk",
+      series: SERIES,
+      var: {
+        confidence: 0.95,
+        horizon: 1,
+        n: 250,
+        n_sims: 20000,
+        seed: 42,
+        mc_model: "student_t",
+        mc_nu: 4,
+        parametric_var: 0.025,
+        historical_var: 0.021,
+        monte_carlo_var: 0.024,
+        historical_cvar: 0.03,
+        disagreement_ratio: 1.1,
+        disagreement: false,
+        disagreement_threshold: 1.5,
+      },
+    };
+    render(<FCSTPane code="FCST" symbol="AAPL" />);
+    openTab("Tests");
+    expect(screen.getByText("Student-t fit")).toBeTruthy();
+    expect(screen.getAllByText(/VaR 95%/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/ES 95%/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/1-day VaR and ES lines use full history/)).toBeTruthy();
   });
 });

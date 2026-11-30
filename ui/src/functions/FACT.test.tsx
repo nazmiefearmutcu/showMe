@@ -26,8 +26,16 @@ vi.mock("@/viz", async (importOriginal) => {
     TimeSeriesChart: (props: { series: Array<{ id: string }> }) => (
       <div data-testid="ts-chart">{props.series.map((s) => s.id).join(",")}</div>
     ),
-    BarChart: (props: { categories: string[]; series: Array<{ id: string }> }) => (
-      <div data-testid="bar-chart">{props.categories.join("|")}</div>
+    BarChart: (props: {
+      categories: string[];
+      series: Array<{ id: string; interval?: { low: unknown[]; high: unknown[] } }>;
+    }) => (
+      <div
+        data-testid="bar-chart"
+        data-intervals={JSON.stringify(props.series.map((s) => s.interval ?? null))}
+      >
+        {props.categories.join("|")}
+      </div>
     ),
   };
 });
@@ -330,6 +338,19 @@ describe("FactorLabPane results", () => {
     expect(within(table).getByText("SPY")).toBeTruthy();
     expect(within(table).getByText("1.080")).toBeTruthy();
     expect(screen.getByText(/Newey-West, 5 lags/)).toBeTruthy();
+  });
+
+  it("passes the coefficient confidence limits to the bar chart as whiskers", () => {
+    ok(OK_PAYLOAD);
+    render(<FactorLabPane code="FACT" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Exposure" }));
+    const intervals = JSON.parse(screen.getByTestId("bar-chart").getAttribute("data-intervals") ?? "[]") as Array<{
+      low: unknown[];
+      high: unknown[];
+    } | null>;
+    // The intercept is not charted, so the single SPY whisker runs from its ci_low to its ci_high.
+    expect(intervals).toHaveLength(1);
+    expect(intervals[0]).toEqual({ low: [1.0], high: [1.16] });
   });
 
   it("shows the IC chart on the IC tab with the Pearson and rank series", () => {

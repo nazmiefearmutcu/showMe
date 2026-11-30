@@ -421,3 +421,92 @@ def test_balance_warning_flags_a_class_that_never_occurs():
     assert any("class -1" in w and "under 10" in w for w in summary.warnings), summary.warnings
     balanced = lab._summarise("mean_reversion", [1] * 40 + [0] * 40 + [-1] * 40, 5)
     assert balanced.warnings == []
+
+
+# --- Data validation and bootstrap statistic choice -------------------------
+
+def test_data_validation_counts_missing_infinite_and_dates():
+    from showme.engine.quantlab import cfa as cfa_mod
+
+    values = [1.0, None, float("nan"), float("inf"), 2.0, 3.0]
+    dates = ["2026-01-01", "2026-01-02", "2026-01-02", "2026-01-03", "2026-01-05", "2026-01-04"]
+    res = cfa_mod.data_validation(values, dates=dates, min_n=10)
+    assert res["n_total"] == 6
+    assert res["n_missing"] == 2
+    assert res["n_non_finite"] == 1
+    assert res["n_finite"] == 3
+    assert res["n_duplicate_dates"] == 1
+    assert res["dates_sorted"] is False
+    assert res["short_sample"] is True
+    assert res["passed"] is False
+    joined = " ".join(res["warnings"])
+    assert "missing" in joined and "duplicate" in joined and "ascending" in joined and "Only 3" in joined
+
+
+def test_data_validation_passes_a_clean_long_series():
+    from showme.engine.quantlab import cfa as cfa_mod
+
+    values = [float(i) for i in range(40)]
+    dates = [f"2026-01-{i + 1:02d}" if i < 31 else f"2026-02-{i - 30:02d}" for i in range(40)]
+    res = cfa_mod.data_validation(values, dates=dates, min_n=30)
+    assert res["n_missing"] == 0 and res["n_non_finite"] == 0
+    assert res["n_duplicate_dates"] == 0
+    assert res["dates_sorted"] is True
+    assert res["short_sample"] is False
+    assert res["passed"] is True
+    assert res["warnings"] == []
+
+
+def test_data_validation_rejects_mismatched_dates():
+    from showme.engine.quantlab import cfa as cfa_mod
+
+    with pytest.raises(cfa_mod.CFAError):
+        cfa_mod.data_validation([1.0, 2.0, 3.0], dates=["2026-01-01"], min_n=3)
+
+
+def test_bootstrap_statistic_choice_mean_or_median_and_refuses_others():
+    from showme.engine.quantlab import cfa as cfa_mod
+
+    rng = np.random.default_rng(5)
+    x = list(rng.standard_t(df=3, size=300))
+    mean_res = cfa_mod.bootstrap_interval(x, stat=cfa_mod.statistic_fn("mean"), n_boot=400)
+    median_res = cfa_mod.bootstrap_interval(x, stat=cfa_mod.statistic_fn("median"), n_boot=400)
+    assert mean_res["estimate"] == pytest.approx(float(np.mean(x)))
+    assert median_res["estimate"] == pytest.approx(float(np.median(x)))
+    assert median_res["lower"] <= median_res["estimate"] <= median_res["upper"]
+    assert cfa_mod.statistic_fn(None)(np.array([1.0, 2.0, 9.0])) == pytest.approx(4.0)
+    with pytest.raises(cfa_mod.CFAError):
+        cfa_mod.statistic_fn("mode")
+
+
+def test_qlab_routes_data_validation_and_bootstrap_statistic():
+    import asyncio
+    from datetime import datetime, timezone
+
+    import pandas as pd
+
+    from showme.engine.core.base_function import FunctionRegistry
+    from showme.engine.functions.quant import qlab
+
+    idx = pd.bdate_range(end=datetime(2026, 10, 30, tzinfo=timezone.utc).date(), periods=120)
+    close = pd.Series(100.0 + np.cumsum(np.full(120, 0.1)), index=idx)
+    close.iloc[5] = np.nan
+
+    async def _ohlcv(symbol, days, interval):
+        return pd.DataFrame({"close": close.to_numpy()}, index=idx)
+
+    qlab.RUNTIME.ohlcv = _ohlcv
+    try:
+        cls = FunctionRegistry.get("QLAB")
+        validation = asyncio.run(cls().execute(mode="cfa", symbol="AAA", analysis="data_validation", min_n=30)).data
+        assert validation["status"] == "ok"
+        assert validation["result"]["n_missing"] == 1
+        assert any("missing" in w for w in validation["result"]["warnings"])
+        median = asyncio.run(cls().execute(mode="cfa", symbol="AAA", analysis="bootstrap", statistic="median")).data
+        assert median["result"]["statistic"] == "median"
+        legacy = asyncio.run(cls().execute(mode="cfa", symbol="AAA", analysis="bootstrap_mean")).data
+        assert legacy["result"]["statistic"] == "mean"
+        bad = asyncio.run(cls().execute(mode="cfa", symbol="AAA", analysis="bootstrap", statistic="mode")).data
+        assert bad["status"] == "invalid_input"
+    finally:
+        qlab.RUNTIME.ohlcv = None

@@ -1,19 +1,22 @@
 /**
  * QLAB - Quant lab pane.
  *
- * Six tools behind one segmented switch: Labels (triple barrier, fixed horizon,
+ * Seven tools behind one segmented switch: Labels (triple barrier, fixed horizon,
  * trend scanning, with the purge length), Factors (safe expression over a
  * universe, processors with before and after statistics, latest ranked scores;
  * a documented factor library to browse and fill; and feature selection by rank
  * IC over an IC horizon with a top-K pick), Rotation (TopK-Dropout equity and
- * turnover), Statistics (trend, bootstrap, tests, sample size), Book walk
- * (slippage on the live Binance L2 ladder) and Quotes (Avellaneda-Stoikov).
+ * turnover), Statistics (trend, bootstrap, tests, data checks, sample size), Book
+ * walk (slippage on the live Binance L2 ladder), Quotes (Avellaneda-Stoikov),
+ * Signals (ranked universe scores) and Toxicity (VPIN and PIN flow estimates on the
+ * latest Binance trades).
  *
  * Payload keys consumed (data.data): status, mode, as_of, source, reason,
  * labels/dates/class_counts/class_share/warnings/purge_bars, scores/before/after/ic,
- * equity/dates/turnover/summary, result (cfa), walk (book), quotes (avs),
- * missing_symbols, library (factors), ranking/selected/unknown_factors (select),
- * processor_stats. Every panel names its source and as-of. Null is a gap.
+ * equity/dates/turnover/summary, analysis and result (cfa), walk (book), quotes (avs),
+ * vpin/pin/sample/notes (toxicity), rows/scored/backends (signals), missing_symbols,
+ * library (factors), ranking/selected/unknown_factors (select), processor_stats.
+ * Every panel names its source and as-of. Null is a gap.
  */
 import { Fragment, useMemo, useState, type ReactNode } from "react";
 import {
@@ -33,6 +36,7 @@ import { openFunctionTarget } from "@/lib/palette-actions";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 import {
+  CFA_NOTES,
   DEFAULT_QLAB_FORM,
   FACTOR_VIEWS,
   QLAB_TOOLS,
@@ -54,6 +58,7 @@ import {
   statusText,
   type HoldingsSnapshot,
   type FactorViewKey,
+  type CfaAnalysis,
   type QlabForm,
   type QlabTool,
 } from "./QLAB-model";
@@ -136,7 +141,39 @@ interface QlabPayload {
     missing_name_periods: number;
   };
   // cfa
+  analysis?: string;
   result?: unknown;
+  // toxicity
+  sample?: {
+    trades: number;
+    trade_limit: number;
+    window_start: string | null;
+    window_end: string | null;
+    window_seconds: number | null;
+    periods_requested: number;
+    buckets_requested: number;
+  } | null;
+  vpin?: {
+    value: number;
+    buckets_completed: number;
+    buckets_requested: number;
+    bucket_volume: number;
+    trades: number;
+    formula: string;
+  } | null;
+  pin?: {
+    value: number;
+    alpha: number;
+    delta: number;
+    epsilon: number;
+    mu: number;
+    periods: number;
+    trades: number;
+    formula: string;
+    estimator: string;
+  } | null;
+  notes?: string[];
+  disclaimer?: string;
   // book
   walk?: {
     status: string;
@@ -486,9 +523,21 @@ function ToolForm({
           {selectField(
             "Analysis",
             form.analysis,
-            ["trend", "bootstrap_mean", "t_test", "permutation", "sample_size"] as const,
+            ["trend", "bootstrap", "t_test", "permutation", "data_validation", "sample_size"] as CfaAnalysis[],
             (v) => patch({ analysis: v }),
           )}
+          {form.analysis === "bootstrap"
+            ? selectField("Statistic", form.statistic, ["mean", "median"] as const, (v) =>
+                patch({ statistic: v }),
+              )
+            : null}
+          {form.analysis === "data_validation"
+            ? numberField("Minimum sample", form.minN, (v) => patch({ minN: v }), {
+                min: 3,
+                max: 100000,
+                step: 1,
+              })
+            : null}
           {numberField("Sigma (sample size)", form.sigma, (v) => patch({ sigma: v }), {
             min: 0,
             step: "any",
@@ -501,6 +550,27 @@ function ToolForm({
             min: 0.5,
             max: 0.999,
             step: 0.005,
+          })}
+        </div>
+      );
+    case "toxicity":
+      return (
+        <div style={GRID_STYLE}>
+          {textField("Symbol", form.symbol, (v) => patch({ symbol: v }), "BTCUSDT")}
+          {numberField("Trades", form.tradeLimit, (v) => patch({ tradeLimit: v }), {
+            min: 50,
+            max: 1000,
+            step: 1,
+          })}
+          {numberField("PIN periods", form.periods, (v) => patch({ periods: v }), {
+            min: 5,
+            max: 100,
+            step: 1,
+          })}
+          {numberField("VPIN buckets", form.buckets, (v) => patch({ buckets: v }), {
+            min: 2,
+            max: 200,
+            step: 1,
           })}
         </div>
       );
@@ -881,7 +951,22 @@ function TopkHoldings({ payload }: { payload: QlabPayload }) {
   );
 }
 
-const COUNT_KEYS = new Set(["n", "dof", "n_boot", "n_perm", "dates"]);
+const COUNT_KEYS = new Set([
+  "n",
+  "dof",
+  "n_boot",
+  "n_perm",
+  "dates",
+  "n_total",
+  "n_finite",
+  "n_missing",
+  "n_non_finite",
+  "n_duplicate_dates",
+  "min_n",
+  "trades",
+  "buckets_completed",
+  "buckets_requested",
+]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -915,15 +1000,42 @@ function StatsTable({ caption, rows }: { caption: string; rows: [string, unknown
   );
 }
 
+function AnalysisNote({ analysis }: { analysis: string | undefined }) {
+  const note = analysis ? CFA_NOTES[analysis] : undefined;
+  if (!note) return null;
+  return (
+    <div style={{ fontSize: 12, color: "var(--text-mute)", lineHeight: 1.5 }} aria-label="How to read this analysis">
+      <p style={{ margin: "0 0 4px" }}>{note.nullHypothesis}</p>
+      <p style={{ margin: "0 0 4px" }}>Test: {note.test}</p>
+      <p style={{ margin: 0 }}>Reading: {note.reading}</p>
+    </div>
+  );
+}
+
 /** Flat results (t-test, bootstrap, permutation, sample size) form one table; the trend
  *  result nests a model per section (linear, quadratic), each rendered as its own table. */
 function StatsView({ payload }: { payload: QlabPayload }) {
   const result = payload.result;
   if (!isRecord(result)) return <Unavailable payload={payload} />;
-  const flat = Object.entries(result).filter(([, v]) => !isRecord(v)) as [string, unknown][];
+  const flat = Object.entries(result).filter(
+    ([k, v]) => !isRecord(v) && !Array.isArray(v) && k !== "statistic",
+  ) as [string, unknown][];
   const nested = Object.entries(result).filter(([, v]) => isRecord(v)) as [string, Record<string, unknown>][];
+  const warnings = Array.isArray(result.warnings) ? (result.warnings as unknown[]).map(String) : [];
+  const statistic = typeof result.statistic === "string" ? result.statistic : null;
   return (
     <>
+      <AnalysisNote analysis={payload.analysis} />
+      {statistic ? (
+        <p style={{ fontSize: 12, color: "var(--text-mute)", margin: 0 }}>Resampled statistic: {statistic}</p>
+      ) : null}
+      {warnings.length > 0 ? (
+        <ul aria-label="Data warnings" style={{ margin: 0, paddingLeft: 18, color: "var(--warn)", fontSize: 12 }}>
+          {warnings.map((w) => (
+            <li key={w}>{w}</li>
+          ))}
+        </ul>
+      ) : null}
       {flat.length > 0 ? <StatsTable caption="Statistics" rows={flat} /> : null}
       {nested.map(([name, model]) => (
         <StatsTable
@@ -1060,6 +1172,68 @@ function SignalsView({ payload }: { payload: QlabPayload }) {
   );
 }
 
+function ToxicityView({ payload }: { payload: QlabPayload }) {
+  const v = payload.vpin;
+  const p = payload.pin;
+  const sample = payload.sample;
+  return (
+    <>
+      <div style={GRID_STYLE}>
+        <StatCard
+          label="VPIN"
+          value={fmtNum(v?.value, 3)}
+          caption={v ? `${v.buckets_completed} of ${v.buckets_requested} volume buckets` : "Not estimated for this window"}
+        />
+        <StatCard
+          label="PIN"
+          value={fmtPct(p?.value, 1)}
+          caption={p ? `${p.periods} periods, ${p.trades} trades` : "Not estimated for this window"}
+        />
+        <StatCard
+          label="Trades in window"
+          value={sample ? sample.trades : "—"}
+          caption={
+            sample?.window_seconds != null
+              ? `${fmtNum(sample.window_seconds / 60, 1)} minutes of the latest prints`
+              : undefined
+          }
+        />
+      </div>
+      <table style={TABLE_STYLE} aria-label="Toxicity estimates">
+        <tbody>
+          <tr>
+            <td style={CELL_LEFT}>VPIN formula</td>
+            <td style={CELL_LEFT}>{v?.formula ?? "—"}</td>
+          </tr>
+          <tr>
+            <td style={CELL_LEFT}>PIN formula</td>
+            <td style={CELL_LEFT}>{p?.formula ?? "—"}</td>
+          </tr>
+          <tr>
+            <td style={CELL_LEFT}>PIN estimate</td>
+            <td style={CELL_LEFT}>{p ? p.estimator : "—"}</td>
+          </tr>
+          <tr>
+            <td style={CELL_LEFT}>Window</td>
+            <td style={CELL_LEFT}>
+              {sample?.window_start && sample.window_end ? `${sample.window_start} to ${sample.window_end}` : "—"}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      {payload.notes?.map((n) => (
+        <p key={n} style={{ color: "var(--warn)", fontSize: 12, margin: "4px 0" }}>
+          {n}
+        </p>
+      ))}
+      <p style={{ fontSize: 12, color: "var(--text-mute)", marginTop: 8 }}>
+        Model of flow, not trading advice. VPIN and PIN describe the recent trade tape under the model; they are
+        not a signal to trade. Source: Binance public aggregate trades.
+      </p>
+    </>
+  );
+}
+
 function QuotesView({ payload }: { payload: QlabPayload }) {
   const q = payload.quotes;
   return (
@@ -1140,6 +1314,8 @@ export function QLABPane({ symbol }: FunctionPaneProps) {
     body = <BookView payload={payload} />;
   } else if (tool === "signals") {
     body = <SignalsView payload={payload} />;
+  } else if (tool === "toxicity") {
+    body = <ToxicityView payload={payload} />;
   } else {
     body = <QuotesView payload={payload} />;
   }

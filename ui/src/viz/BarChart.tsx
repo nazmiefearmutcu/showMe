@@ -19,6 +19,7 @@ import {
   barGeometry,
   barRects,
   barSegments,
+  type BarRect,
   firstFreeBox,
   fitLabel,
   finiteOrNull,
@@ -40,7 +41,7 @@ import {
   type BarSeries,
   type ValueFormat,
 } from "./bars";
-import type { Domain, ValueScale } from "./ticks";
+import { extent, type Domain, type ValueScale } from "./ticks";
 import { useCanvas, localPoint, type CanvasSize } from "./useCanvas";
 import { useVizTheme, withAlpha, seriesColor, type VizTheme } from "./theme";
 import { VizEmpty, VizFrame, VizTooltip, type LegendItem, type TooltipRow } from "./VizFrame";
@@ -143,11 +144,16 @@ function buildModel(
   }
 
   const primaryLineDomain = lineDomain(primaryLines.map((x) => x.series.values));
+  // Whiskers extend the value domain so the interval ends stay inside the plot.
+  const whiskerDomain = extent(
+    bars.flatMap((x) => (x.series.interval ? [...x.series.interval.low, ...x.series.interval.high] : [])),
+  );
   // Bars need the zero baseline; a lines-only chart is scaled to its lines alone.
-  const rawPrimary =
-    segments.length > 0
-      ? mergeDomain(segmentDomain(segments), primaryLineDomain)
-      : (primaryLineDomain ?? { min: 0, max: 1 });
+  const parts: Domain[] = [];
+  if (segments.length > 0) parts.push(segmentDomain(segments));
+  if (primaryLineDomain) parts.push(primaryLineDomain);
+  if (whiskerDomain) parts.push(whiskerDomain);
+  const rawPrimary = parts.length === 0 ? { min: 0, max: 1 } : parts.reduce((a, b) => mergeDomain(a, b));
   /* Back-to-back bars are compared by length, so both sides share one
      symmetric extent (an asymmetric axis makes equal values look unequal). */
   const mirrorExtent = Math.max(Math.abs(rawPrimary.min), Math.abs(rawPrimary.max));
@@ -387,6 +393,40 @@ function markerSlots(vertical: boolean, rect: Rect, p: number, textPx: number): 
   return slots;
 }
 
+/** One whisker: a stem from the low to the high end with a cap at each end, centred on the bar. */
+function paintWhisker(
+  ctx: CanvasRenderingContext2D,
+  vertical: boolean,
+  r: BarRect,
+  lowPx: number,
+  highPx: number,
+  theme: VizTheme,
+): void {
+  const c = Math.round(r.band0 + r.bandSize / 2) + 0.5;
+  const cap = Math.min(4, r.bandSize / 2);
+  ctx.save();
+  ctx.strokeStyle = theme.text;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  if (vertical) {
+    ctx.moveTo(c, lowPx);
+    ctx.lineTo(c, highPx);
+    ctx.moveTo(c - cap, lowPx);
+    ctx.lineTo(c + cap, lowPx);
+    ctx.moveTo(c - cap, highPx);
+    ctx.lineTo(c + cap, highPx);
+  } else {
+    ctx.moveTo(lowPx, c);
+    ctx.lineTo(highPx, c);
+    ctx.moveTo(lowPx, c - cap);
+    ctx.lineTo(lowPx, c + cap);
+    ctx.moveTo(highPx, c - cap);
+    ctx.lineTo(highPx, c + cap);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
 function paintBars(ctx: CanvasRenderingContext2D, size: CanvasSize, scene: Scene, theme: VizTheme): void {
   const { model, categories, orientation, fmt, showValues, markers, refLines, activeIdx } = scene;
   if (model.reason) return;
@@ -430,6 +470,16 @@ function paintBars(ctx: CanvasRenderingContext2D, size: CanvasSize, scene: Scene
     const len = Math.max(1, Math.abs(r.val1 - r.val0));
     if (vertical) ctx.fillRect(r.band0, lo, r.bandSize, len);
     else ctx.fillRect(lo, r.band0, len, r.bandSize);
+  }
+
+  // Confidence whiskers, placed in value space at the centre of each bar.
+  for (const r of rects) {
+    const interval = model.bars[r.series]?.series.interval;
+    if (!interval) continue;
+    const low = finiteOrNull(interval.low[r.category]);
+    const high = finiteOrNull(interval.high[r.category]);
+    if (low == null || high == null) continue;
+    paintWhisker(ctx, vertical, r, value.toPx(low), value.toPx(high), theme);
   }
 
   // Value labels at the bar end, only where they fit (or always / never).

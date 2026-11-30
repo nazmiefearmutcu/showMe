@@ -180,6 +180,11 @@ def test_fact_computes_ic_quantiles_and_exposure_from_live_style_data():
     names = [c["name"] for c in data["exposure"]["coefficients"]]
     assert names[0] == "const" and set(_REGRESSORS) <= set(names)
     assert data["exposure"]["cov_type"] == "newey_west"
+    # Every coefficient carries a 95 percent interval: coef plus or minus 1.96 times the HAC se.
+    for row in data["exposure"]["coefficients"]:
+        assert row["ci_low"] is not None and row["ci_high"] is not None
+        assert row["ci_low"] < row["coef"] < row["ci_high"]
+        assert row["ci_high"] - row["coef"] == pytest.approx(1.96 * row["se"], rel=1e-6)
     assert data["snapshot"] and data["snapshot"][0]["symbol"] == "AAA"
     assert "yfinance" in result.sources
 

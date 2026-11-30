@@ -121,6 +121,8 @@ interface Entry {
   spacingMs: number;
   /** How far a point may sit from the crosshair time and still count as "at" it. */
   tolMs: number;
+  /** Id of the series this one shades down to or up to (a fan band). */
+  fillTo?: string;
 }
 
 interface Sides {
@@ -332,6 +334,39 @@ function spacingPx(e: Entry, xs: ValueScale, fallback: number): number {
   return Math.abs(xs.toPx(t0 + e.spacingMs) - xs.toPx(t0)) * 0.8;
 }
 
+/**
+ * Shade the area between an upper and a lower series over their shared time stamps.
+ * Only points finite in both series contribute, so a gap in either ends the shading
+ * instead of bridging it.
+ */
+function drawBand(ctx: CanvasRenderingContext2D, upper: Entry, lower: Entry, xs: ValueScale, ys: ValueScale): void {
+  const lowerAt = new Map<number, number>();
+  for (const p of lower.points) if (isPlottable(p.v)) lowerAt.set(p.t, p.v);
+  const pairs: { t: number; hi: number; lo: number }[] = [];
+  for (const p of upper.points) {
+    if (!isPlottable(p.v)) continue;
+    const lo = lowerAt.get(p.t);
+    if (lo === undefined) continue;
+    pairs.push({ t: p.t, hi: p.v, lo });
+  }
+  if (pairs.length < 2) return;
+  ctx.save();
+  ctx.fillStyle = withAlpha(upper.color, 0.14);
+  ctx.beginPath();
+  pairs.forEach((q, i) => {
+    const x = xs.toPx(q.t);
+    const y = ys.toPx(q.hi);
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  });
+  for (let i = pairs.length - 1; i >= 0; i--) {
+    ctx.lineTo(xs.toPx(pairs[i].t), ys.toPx(pairs[i].lo));
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
 function drawEntry(
   ctx: CanvasRenderingContext2D,
   e: Entry,
@@ -495,6 +530,14 @@ function paintPane(
 
   const slots = barSlots(spec.entries);
   clipTo(ctx, rect);
+  // Fan bands sit beneath every line; a band needs both of its series visible on the same axis.
+  for (const e of spec.entries) {
+    if (!e.fillTo) continue;
+    const lower = spec.entries.find((x) => x.id === e.fillTo && x.axis === e.axis && x.pane === e.pane);
+    const ys = e.axis === "left" ? left : right;
+    if (!lower || !ys) continue;
+    drawBand(ctx, e, lower, xs, ys);
+  }
   for (const e of spec.entries) {
     const pd = e.axis === "left" ? spec.domains.left : spec.domains.right;
     const ys = e.axis === "left" ? left : right;
@@ -688,6 +731,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
         points,
         spacingMs,
         tolMs: spacingMs > 0 ? spacingMs * 0.75 : 0,
+        fillTo: s.fillTo,
       });
     };
     series.forEach((s) => add(s, "main"));

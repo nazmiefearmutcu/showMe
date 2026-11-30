@@ -86,6 +86,8 @@ interface ForecastBlock {
   lo95?: (number | null)[];
   hi95?: (number | null)[];
   fan?: Record<string, (number | null)[]>;
+  fan_seed?: number;
+  fan_paths?: number;
 }
 
 interface ForecastData {
@@ -487,6 +489,21 @@ export function FCSTPane({ code, symbol }: FunctionPaneProps) {
     },
     enabled: tab === "risk" && hasTarget,
   });
+  // The Tests tab draws VaR and ES on the daily-return histogram, so it always asks for the
+  // 1-day basis, whatever horizon the risk tab shows.
+  const dailyRiskReq = useFunction<RiskData>({
+    code,
+    symbol: effectiveSymbol,
+    params: {
+      view: "risk",
+      scope,
+      confidence,
+      horizon_days: 1,
+      n_sims: 20000,
+      seed: 42,
+    },
+    enabled: tab === "tests" && hasTarget,
+  });
 
   const activeReq =
     tab === "forecast"
@@ -551,6 +568,7 @@ export function FCSTPane({ code, symbol }: FunctionPaneProps) {
         ) : tab === "tests" ? (
           <TestsTab
             req={testsReq}
+            risk={dailyRiskReq}
             draft={grangerDraft}
             setDraft={setGrangerDraft}
             onApply={() => setGranger(grangerDraft.trim().toUpperCase())}
@@ -727,25 +745,16 @@ function ForecastTab({
       series.push({ id: "hi95", label: "95% high", dashed: true, width: 1, hidden: true, points: at(fc.hi95) });
     }
     if (fc.fan?.p10 && fc.fan?.p90) {
-      // Seeded bootstrap fan: the 10/90 pair is on by default so the spread is visible.
-      series.push({
-        id: "p10",
-        label: "Fan 10%",
-        dashed: true,
-        width: 1,
-        points: at(fc.fan.p10),
-      });
-      series.push({
-        id: "p90",
-        label: "Fan 90%",
-        dashed: true,
-        width: 1,
-        points: at(fc.fan.p90),
-      });
+      // Seeded bootstrap fan: the 10 to 90 and 25 to 75 percent bands are shaded (on by default),
+      // with the median line. Each band is the upper edge shaded down to its partner edge.
+      series.push({ id: "p10", label: "Fan 10%", dashed: true, width: 1, points: at(fc.fan.p10) });
+      series.push({ id: "p90", label: "Fan 90%", dashed: true, width: 1, fillTo: "p10", points: at(fc.fan.p90) });
       if (fc.fan.p25 && fc.fan.p75) {
-        // The inner 25/75 pair is on by default with the 10/90 pair, so the fan reads as a fan.
         series.push({ id: "p25", label: "Fan 25%", dashed: true, width: 1, points: at(fc.fan.p25) });
-        series.push({ id: "p75", label: "Fan 75%", dashed: true, width: 1, points: at(fc.fan.p75) });
+        series.push({ id: "p75", label: "Fan 75%", dashed: true, width: 1, fillTo: "p25", points: at(fc.fan.p75) });
+      }
+      if (fc.fan.p50) {
+        series.push({ id: "p50", label: "Fan median", width: 1.5, points: at(fc.fan.p50) });
       }
     }
   }
@@ -831,6 +840,13 @@ function ForecastTab({
       <TimeSeriesChart
         series={series}
         height={300}
+        note={
+          fc.fan
+            ? `Fan bands: seeded residual bootstrap, seed ${String(fc.fan_seed ?? formatMissing)}, ${String(
+                fc.fan_paths ?? formatMissing,
+              )} paths. Bands are the 10 to 90 and 25 to 75 percent quantiles.`
+            : undefined
+        }
         title={`${meta?.label ?? ""} · ${MODEL_LABEL[chosen] ?? chosen}`}
         subtitle={
           payload.model
@@ -1115,8 +1131,38 @@ function DecomposeTab({
 
 /* ── tests ─────────────────────────────────────────────────────────── */
 
+const LANCZOS_G = [
+  0.99999999999980993, 676.5203681218851, -1259.1392167224028, 771.32342877765313,
+  -176.61503916999285, 12.507343278686905, -0.13857109526572012, 9.9843695780195716e-6,
+  1.5056327351493116e-7,
+];
+
+/** log Gamma(z) by the Lanczos approximation (g = 7), accurate to about 1e-13 for z > 0. */
+export function logGamma(z: number): number {
+  if (z < 0.5) return Math.log(Math.PI / Math.abs(Math.sin(Math.PI * z))) - logGamma(1 - z);
+  const x = z - 1;
+  let a = LANCZOS_G[0];
+  const t = x + 7.5;
+  for (let i = 1; i < 9; i++) a += LANCZOS_G[i] / (x + i);
+  return 0.5 * Math.log(2 * Math.PI) + (x + 0.5) * Math.log(t) - t + Math.log(a);
+}
+
+/** Student-t density with location mu, scale and nu degrees of freedom; NaN for invalid parameters. */
+export function studentTPdf(x: number, mu: number, scale: number, nu: number): number {
+  if (!(scale > 0) || !(nu > 0) || !Number.isFinite(x)) return Number.NaN;
+  const z = (x - mu) / scale;
+  const logp =
+    logGamma((nu + 1) / 2) -
+    logGamma(nu / 2) -
+    0.5 * Math.log(nu * Math.PI) -
+    Math.log(scale) -
+    ((nu + 1) / 2) * Math.log1p((z * z) / nu);
+  return Math.exp(logp);
+}
+
 function TestsTab({
   req,
+  risk,
   draft,
   setDraft,
   onApply,
@@ -1125,6 +1171,7 @@ function TestsTab({
   granger,
 }: {
   req: Req<TestsData>;
+  risk: Req<RiskData>;
   draft: string;
   setDraft: (v: string) => void;
   onApply: () => void;
@@ -1255,6 +1302,32 @@ function TestsTab({
     const v = t.return_sample_percentiles?.[k];
     return typeof v === "number" && Number.isFinite(v) ? [{ value: v, label: k }] : [];
   });
+  // VaR and ES from the risk panel's payload (same confidence and full-history basis). Both are
+  // losses there, so they sit on the return axis at the negative of the loss.
+  const riskPayload = risk.data?.data as RiskData | undefined;
+  const riskVar = riskPayload?.status === "ok" ? riskPayload.var : undefined;
+  const confPct = `${Math.round((riskVar?.confidence ?? 0.95) * 100)}%`;
+  const varLines = [
+    ...(riskVar && Number.isFinite(riskVar.historical_var)
+      ? [{ value: -riskVar.historical_var, label: `VaR ${confPct}`, color: "var(--negative)" }]
+      : []),
+    ...(riskVar && Number.isFinite(riskVar.historical_cvar)
+      ? [{ value: -riskVar.historical_cvar, label: `ES ${confPct}`, color: "var(--warn)" }]
+      : []),
+  ];
+  // Student-t fit from the distribution tests, drawn over the bars at the fitted parameters.
+  const tFit = fits.find((f) => f.name === "student_t");
+  const densities =
+    tFit && tFit.params
+      ? [
+          {
+            id: "student_t",
+            label: "Student-t fit",
+            pdf: (x: number) =>
+              studentTPdf(x, tFit.params.mu, tFit.params.scale, tFit.params.nu),
+          },
+        ]
+      : [];
   return (
     <div className="u-grid-gap-8">
       {controls}
@@ -1323,10 +1396,11 @@ function TestsTab({
         {returnValues.length > 0 ? (
           <Histogram
             title="Daily return distribution"
-            subtitle={`Last ${t.return_sample_n ?? returnValues.length} daily returns; fitted normal density; markers at p5, p25, p75 and p95 of this sample`}
+            subtitle={`Last ${t.return_sample_n ?? returnValues.length} daily returns: bars, normal overlay and p5 to p95 markers of this sample. Student-t fit and 1-day VaR and ES lines use full history.`}
             values={returnValues}
             normalOverlay
-            refLines={pctLines}
+            densities={densities}
+            refLines={[...pctLines, ...varLines]}
             height={220}
             source={payload.series?.source ?? undefined}
             asOf={payload.series?.as_of ?? undefined}

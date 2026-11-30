@@ -45,6 +45,11 @@ export interface BarSeries {
    * points are still not drawn and read as gaps in tooltips and exports.
    */
   connectGaps?: boolean;
+  /**
+   * Bar series only: a per-category interval (e.g. a 95 percent confidence band)
+   * drawn as a whisker on each bar. A missing or non-finite end draws no whisker.
+   */
+  interval?: { low: (number | null)[]; high: (number | null)[] };
 }
 
 export interface BarMarker {

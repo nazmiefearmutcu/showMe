@@ -25,6 +25,11 @@ export interface TsSeries {
   dashed?: boolean;
   width?: number;
   hidden?: boolean;
+  /**
+   * Shade the area between this series and the visible series with this id, over the
+   * time stamps both share (a fan band). The pair's own lines are still drawn.
+   */
+  fillTo?: string;
 }
 
 /** Shaded span behind the data (recessions, stress periods). */

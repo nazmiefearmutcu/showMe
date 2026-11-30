@@ -2265,7 +2265,7 @@
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/QLAB.tsx:1098",
+      "where": "ui/src/functions/QLAB.tsx:1272",
       "why": "params expression not resolvable (Identifier)"
     },
     {

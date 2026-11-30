@@ -911,6 +911,11 @@ export function FactorLabPane({ code }: FunctionPaneProps) {
         id: "coef",
         label: "OLS coefficient",
         values: exposureRows.map((c) => num(c.coef)),
+        // 95 percent confidence whiskers from the HAC standard errors (coef plus or minus 1.96 se).
+        interval: {
+          low: exposureRows.map((c) => num(c.ci_low)),
+          high: exposureRows.map((c) => num(c.ci_high)),
+        },
       },
     ],
     [exposureRows],

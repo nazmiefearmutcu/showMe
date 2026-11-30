@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  CFA_NOTES,
   DEFAULT_QLAB_FORM,
   LABEL_METHODS,
   LABEL_METHODS_WITH_SIGMA,
@@ -208,3 +209,26 @@ describe("QLAB signals formatting", () => {
   });
 });
 
+describe("QLAB toxicity and CFA params", () => {
+  it("sends the toxicity inputs and the bootstrap statistic and data checks", () => {
+    expect(
+      buildQlabParams("toxicity", { ...DEFAULT_QLAB_FORM, symbol: " btcusdt ", tradeLimit: 500, periods: 10, buckets: 15 }),
+    ).toEqual({ mode: "toxicity", symbol: "BTCUSDT", trade_limit: 500, periods: 10, buckets: 15 });
+    expect(buildQlabParams("cfa", { ...DEFAULT_QLAB_FORM, analysis: "bootstrap", statistic: "median" })).toMatchObject({
+      mode: "cfa",
+      analysis: "bootstrap",
+      statistic: "median",
+    });
+    expect(buildQlabParams("cfa", { ...DEFAULT_QLAB_FORM, analysis: "data_validation", minN: 50 })).toMatchObject({
+      analysis: "data_validation",
+      min_n: 50,
+    });
+  });
+
+  it("documents every CFA analysis the form offers", () => {
+    for (const key of ["trend", "bootstrap", "t_test", "permutation", "data_validation", "sample_size"]) {
+      expect(CFA_NOTES[key]?.nullHypothesis).toBeTruthy();
+      expect(CFA_NOTES[key]?.reading).toBeTruthy();
+    }
+  });
+});

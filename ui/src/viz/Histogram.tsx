@@ -48,6 +48,16 @@ export interface HistogramRefLine {
   color?: string;
 }
 
+/** A fitted density drawn over the bars, scaled to counts like the normal overlay. */
+export interface HistogramDensity {
+  /** Stable id; also the legend toggle id. */
+  id: string;
+  label: string;
+  /** Probability density at x. Non-finite values are skipped, so a gap never draws as zero. */
+  pdf: (x: number) => number;
+  color?: string;
+}
+
 export interface HistogramProps {
   values: number[];
   /** Bin count, or "auto" (Freedman–Diaconis clamped to 5..80). */
@@ -55,6 +65,8 @@ export interface HistogramProps {
   refLines?: HistogramRefLine[];
   /** Overlay the normal density implied by the sample mean and std, scaled to counts. */
   normalOverlay?: boolean;
+  /** Extra fitted densities (for example a Student-t fit) drawn over the bars. */
+  densities?: HistogramDensity[];
   valueFormat?: ValueFormat;
   title?: ReactNode;
   subtitle?: ReactNode;
@@ -83,6 +95,7 @@ interface HistModel {
   hidden: ReadonlySet<string>;
   refs: RefLineResolved[];
   normalFit: { mean: number; std: number } | null;
+  densities: HistogramDensity[];
   hover: number | null;
 }
 
@@ -124,6 +137,33 @@ function paintHistogram(ctx: CanvasRenderingContext2D, size: CanvasSize, m: Hist
       const py = ys.toPx(scale * normalPdf(x, fit.mean, fit.std));
       if (s === 0) ctx.moveTo(px, py);
       else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  for (const d of m.densities) {
+    if (m.hidden.has(d.id)) continue;
+    const scale = hist.n * hist.width;
+    const steps = 160;
+    ctx.save();
+    ctx.setLineDash([]);
+    ctx.strokeStyle = d.color ?? theme.accent;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    let started = false;
+    for (let s = 0; s <= steps; s++) {
+      const x = domain.min + ((domain.max - domain.min) * s) / steps;
+      const v = d.pdf(x);
+      if (!Number.isFinite(v)) {
+        started = false;
+        continue;
+      }
+      const px = xs.toPx(x);
+      const py = ys.toPx(scale * v);
+      if (!started) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+      started = true;
     }
     ctx.stroke();
     ctx.restore();
@@ -191,6 +231,7 @@ export function Histogram(props: HistogramProps) {
     bins = "auto",
     refLines = [],
     normalOverlay = false,
+    densities = [],
     valueFormat,
     title,
     subtitle,
@@ -230,7 +271,17 @@ export function Histogram(props: HistogramProps) {
   const fitPeak = normalFit
     ? hist.n * hist.width * normalPdf(normalFit.mean, normalFit.mean, normalFit.std)
     : 0;
-  const yMax = niceDomain({ min: 0, max: Math.max(maxCount, fitPeak, 1) }).max;
+  // Peak of each extra density over the plotted range, so its curve is never clipped.
+  const densityPeak = xDomain ? densities.reduce((mx, d) => {
+    let peak = 0;
+    for (let s = 0; s <= 160; s++) {
+      const x = xDomain.min + ((xDomain.max - xDomain.min) * s) / 160;
+      const v = d.pdf(x);
+      if (Number.isFinite(v) && v > peak) peak = v;
+    }
+    return Math.max(mx, hist.n * hist.width * peak);
+  }, 0) : 0;
+  const yMax = niceDomain({ min: 0, max: Math.max(maxCount, fitPeak, densityPeak, 1) }).max;
 
   const model: HistModel = {
     hist,
@@ -241,6 +292,7 @@ export function Histogram(props: HistogramProps) {
     hidden,
     refs,
     normalFit,
+    densities,
     hover: hover?.bin ?? null,
   };
   const { hostRef, canvasRef, size } = useCanvas((ctx, sz) => paintHistogram(ctx, sz, model), [model]);
@@ -272,6 +324,15 @@ export function Histogram(props: HistogramProps) {
       color: theme.warn,
       dashed: true,
       hidden: hidden.has("normal"),
+    });
+  }
+  for (const d of densities) {
+    legend.push({
+      id: d.id,
+      label: d.label,
+      color: d.color ?? theme.accent,
+      dashed: false,
+      hidden: hidden.has(d.id),
     });
   }
   for (const ref of refs) {

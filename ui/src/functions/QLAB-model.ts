@@ -5,7 +5,7 @@
  * and a status that is not "ok" is shown as its named state, never as zero.
  */
 
-export type QlabTool = "labels" | "factor" | "topk" | "cfa" | "book" | "avs" | "signals";
+export type QlabTool = "labels" | "factor" | "topk" | "cfa" | "book" | "avs" | "signals" | "toxicity";
 
 export type LabelMethod =
   | "triple_barrier"
@@ -26,6 +26,14 @@ export const LABEL_METHODS: ReadonlyArray<LabelMethod> = [
 /** Families whose label reads a sigma threshold (k_sigma). */
 export const LABEL_METHODS_WITH_SIGMA: ReadonlyArray<LabelMethod> = ["mean_reversion", "bollinger"];
 
+export type CfaAnalysis =
+  | "trend"
+  | "bootstrap"
+  | "t_test"
+  | "permutation"
+  | "data_validation"
+  | "sample_size";
+
 export const QLAB_TOOLS: ReadonlyArray<{ id: QlabTool; label: string; note: string }> = [
   { id: "labels", label: "Labels", note: "Supervised targets with purge length" },
   { id: "factor", label: "Factors", note: "Expression scores over a universe" },
@@ -34,6 +42,7 @@ export const QLAB_TOOLS: ReadonlyArray<{ id: QlabTool; label: string; note: stri
   { id: "book", label: "Book walk", note: "Slippage on the live Binance ladder" },
   { id: "avs", label: "Quotes", note: "Avellaneda-Stoikov market-making model" },
   { id: "signals", label: "Signals", note: "Ranked universe: model score, hit rate, freshness" },
+  { id: "toxicity", label: "Toxicity", note: "VPIN and PIN flow estimates (crypto)" },
 ];
 
 export interface QlabForm {
@@ -50,7 +59,12 @@ export interface QlabForm {
   k: number;
   nDrop: number;
   rebalanceEvery: number;
-  analysis: "trend" | "bootstrap_mean" | "t_test" | "permutation" | "sample_size";
+  analysis: CfaAnalysis;
+  statistic: "mean" | "median";
+  minN: number;
+  tradeLimit: number;
+  periods: number;
+  buckets: number;
   side: "buy" | "sell";
   size: number;
   mid: number;
@@ -85,6 +99,11 @@ export const DEFAULT_QLAB_FORM: QlabForm = {
   nDrop: 1,
   rebalanceEvery: 5,
   analysis: "trend",
+  statistic: "mean",
+  minN: 30,
+  tradeLimit: 1000,
+  periods: 12,
+  buckets: 20,
   side: "buy",
   size: 1,
   mid: 100,
@@ -165,9 +184,19 @@ export function buildQlabParams(tool: QlabTool, form: QlabForm): Record<string, 
         mode: "cfa",
         symbol: form.symbol.trim().toUpperCase(),
         analysis: form.analysis,
+        statistic: form.statistic,
+        min_n: form.minN,
         sigma: form.sigma,
         margin: form.margin,
         confidence: form.confidence,
+      };
+    case "toxicity":
+      return {
+        mode: "toxicity",
+        symbol: form.symbol.trim().toUpperCase(),
+        trade_limit: form.tradeLimit,
+        periods: form.periods,
+        buckets: form.buckets,
       };
     case "book":
       return {
@@ -297,6 +326,49 @@ export function holdingsMatrix(snapshots: HoldingsSnapshot[] | undefined): Holdi
 export function isComputed(status: unknown): boolean {
   return status === "ok" || status === "full";
 }
+
+/**
+ * Plain-language reading of each Statistics analysis: the null hypothesis it tests (or
+ * "none" for estimates), the test used, and how to read the p-value or interval.
+ */
+export interface CfaNote {
+  nullHypothesis: string;
+  test: string;
+  reading: string;
+}
+
+export const CFA_NOTES: Record<string, CfaNote> = {
+  trend: {
+    nullHypothesis: "H0: the log price has no linear trend (slope = 0). The quadratic model tests a zero curvature term.",
+    test: "OLS of log price on time with a two-sided t-test on the slope (n - 2 degrees of freedom).",
+    reading: "p below 0.05 rejects a zero slope at the 5 percent level; the sign of the slope gives its direction.",
+  },
+  bootstrap: {
+    nullHypothesis: "No hypothesis is tested. This is an interval estimate of the chosen statistic of returns.",
+    test: "Percentile bootstrap: resample the returns with replacement 2000 times (fixed seed) and take the 2.5th and 97.5th percentiles.",
+    reading: "The 95 percent interval is the range of the statistic across resamples. If it excludes zero, the return is unlikely to be zero under resampling.",
+  },
+  t_test: {
+    nullHypothesis: "H0: the mean daily return is zero.",
+    test: "Two-sided one-sample t-test on simple daily returns (n - 1 degrees of freedom).",
+    reading: "p below 0.05 rejects a zero mean return at the 5 percent level. It assumes independent returns.",
+  },
+  permutation: {
+    nullHypothesis: "H0: the returns are symmetric about zero, so each sign is equally likely.",
+    test: "Sign-flip permutation of the mean with 2000 random sign patterns (fixed seed), two-sided.",
+    reading: "p is the share of sign patterns whose mean is at least as extreme as the observed mean. No distribution is assumed.",
+  },
+  data_validation: {
+    nullHypothesis: "No hypothesis is tested. The checks come before any inference.",
+    test: "Counts of missing and infinite values, duplicate and unsorted dates, and a short-sample check.",
+    reading: "Any warning means a statistic above may rest on fewer or irregular observations. Nothing is imputed.",
+  },
+  sample_size: {
+    nullHypothesis: "No hypothesis is tested. This sizes a study.",
+    test: "Closed form n = (z * sigma / margin)^2, rounded up, for estimating a mean within the margin of error.",
+    reading: "sigma is the standard deviation you supply; a larger sigma or a tighter margin needs more observations.",
+  },
+};
 
 /** Map label values to readable names for the class-share table. */
 export function labelName(value: string): string {
