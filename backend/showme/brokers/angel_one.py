@@ -25,9 +25,36 @@ from .base import (
     Position,
     TimeInForce,
 )
+from .public_master import MasterSymbolError, decode_json, load_master
 from .rest_base import RestBroker, as_float, check_prices, expect_rows, filter_status, position_from, side_of
 
 DEFAULT_BASE_URL = "https://apiconnect.angelone.in"
+
+# Angel One's public SmartAPI scrip master (no login): one JSON array of every
+# instrument with its exchange, symbol token, trading symbol and lot size.
+SCRIP_MASTER_URL = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
+_SCRIP_MASTER_KEY = "angel_one:scrip"
+_REQUIRED_FIELDS = frozenset({"token", "symbol", "exch_seg", "lotsize"})
+
+
+def _index_scrip_master(body: bytes) -> dict[tuple[str, str, str], dict[str, Any]]:
+    rows = decode_json(body, "angel_one")
+    if not isinstance(rows, list) or (rows and not (isinstance(rows[0], dict) and _REQUIRED_FIELDS <= set(rows[0]))):
+        raise BrokerError("angel_one: instrument master has an unexpected layout")
+    index: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        exch = str(row.get("exch_seg") or "").strip().upper()
+        token = str(row.get("token") or "").strip()
+        symbol = str(row.get("symbol") or "").strip()
+        if not (exch and token and symbol):
+            continue
+        # Order symbols are upper-cased before they reach the adapter, so the index is too.
+        key = (exch, token, symbol.upper())
+        if key not in index:
+            index[key] = {"lot_size": as_float(row.get("lotsize"))}
+    return index
 
 _STATUS: dict[str, OrderStatus] = {
     "complete": OrderStatus.FILLED,
@@ -92,6 +119,36 @@ class AngelOneBroker(RestBroker):
             "equity": as_float(data.get("net")),
             "buying_power": cash,
             "currency": "INR",
+        }
+
+    async def instrument_meta(self, symbol: str) -> dict[str, Any]:
+        """Lot size for ``EXCHANGE|SYMBOLTOKEN|TRADINGSYMBOL`` from Angel One's public scrip master.
+
+        A key the master does not list, or a row with no lot size, raises ``BrokerError``:
+        the order gate then refuses the quantity instead of passing it unchecked.
+        """
+        parts = str(symbol or "").split("|")
+        if len(parts) != 3 or not all(part.strip() for part in parts):
+            raise MasterSymbolError("angel_one: symbol must be EXCHANGE|SYMBOLTOKEN|TRADINGSYMBOL, e.g. NSE|3045|SBIN-EQ")
+        exchange, token, tradingsymbol = (part.strip() for part in parts)
+        index = await load_master(
+            _SCRIP_MASTER_KEY, SCRIP_MASTER_URL, _index_scrip_master,
+            label="angel_one", transport=self._transport,
+        )
+        record = index.get((exchange.upper(), token, tradingsymbol.upper()))
+        if record is None:
+            raise BrokerError(f"angel_one: {symbol} is not in the instrument master")
+        lot = record.get("lot_size")
+        if lot is None or lot <= 0:
+            raise BrokerError(f"angel_one: the instrument master has no lot size for {symbol}")
+        return {
+            "symbol": "|".join([exchange.upper(), token, tradingsymbol]),
+            "tradable": None,
+            "fractionable": None,
+            "lot_size": lot,
+            "min_order_size": None,
+            "trading_symbol": tradingsymbol,
+            "source": "angel one public scrip master (lotsize)",
         }
 
     async def list_positions(self) -> list[Position]:

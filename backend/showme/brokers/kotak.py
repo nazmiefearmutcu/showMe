@@ -164,6 +164,20 @@ class KotakBroker(RestBroker):
             "currency": "INR",
         }
 
+    async def instrument_meta(self, symbol: str) -> dict[str, Any]:
+        """Kotak publishes no lot size this adapter can read.
+
+        Kotak's scrip master is served inside the signed Kotak Neo session, and this adapter
+        does not load it (its symbols are numeric pSymbols with no trading-symbol lookup).
+        Raising ``NotSupported`` keeps the order gate honest: the submit reports
+        ``lot_size_check: not_published`` with this reason, and the quantity is not passed off
+        as checked.
+        """
+        raise NotSupported(
+            f"kotak publishes no lot size for {str(symbol or '').strip().upper()} to this adapter: "
+            "the scrip master is served only inside the signed Kotak Neo session and is not loaded here"
+        )
+
     async def list_positions(self) -> list[Position]:
         rows = (
             await self._call("GET", "/quick/user/positions", action="positions", allow_no_data=True)

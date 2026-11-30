@@ -188,7 +188,9 @@ def _asset_classes_for(broker: Any) -> tuple[str, ...]:
     return _catalog_asset_classes().get(str(getattr(broker, "name", "") or ""), ())
 
 
-async def _enforce_venue_lot_size(broker: Any, symbol: str, quantity: float) -> bool:
+async def _enforce_venue_lot_size(
+    broker: Any, symbol: str, quantity: float, reason_out: dict[str, str] | None = None,
+) -> bool:
     """Lot-size rule for a non-Alpaca venue. Fails closed when the venue has an instrument
     record that cannot be read. Returns True when the increment was checked, False when the
     venue publishes no increment for the symbol (nothing to check against, not a pass claim).
@@ -201,7 +203,9 @@ async def _enforce_venue_lot_size(broker: Any, symbol: str, quantity: float) -> 
         return False
     try:
         meta = await fetch(symbol)
-    except NotSupported:
+    except NotSupported as exc:
+        if reason_out is not None:
+            reason_out["lot_size_reason"] = str(exc)
         return False
     except ValueError as exc:
         # A symbol the venue cannot address (for example a bad Dhan security id) is the caller's error.
@@ -270,9 +274,12 @@ async def _equity_order_gate(
                 ),
             )
         # The lot rule runs on every venue that publishes an instrument record, not only Alpaca.
-        checked = await _enforce_venue_lot_size(broker, symbol, quantity)
+        reason: dict[str, str] = {}
+        checked = await _enforce_venue_lot_size(broker, symbol, quantity, reason)
         if lot_check is not None:
             lot_check["lot_size_check"] = "verified" if checked else "not_published"
+            if not checked and reason.get("lot_size_reason"):
+                lot_check["lot_size_reason"] = reason["lot_size_reason"]
         return product_type
     account: dict[str, Any] | None = None
     try:
@@ -651,7 +658,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             "product_type_store": product_store,
             "lot_size_check": lot_state,
             "lot_size_note": (
-                f"{broker.name} publishes no lot size for {payload.symbol.strip().upper()}; "
+                f"{lot_check.get('lot_size_reason') or f'{broker.name} publishes no lot size for {payload.symbol.strip().upper()}'}; "
                 "the quantity was submitted without a lot-size check"
                 if lot_state == "not_published"
                 else None

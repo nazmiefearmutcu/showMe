@@ -157,7 +157,8 @@ def test_gate_reports_not_published_when_the_venue_has_no_increment():
     # The submit response must say the quantity was not checked, never imply a pass.
     lot_check: dict[str, str] = {}
     asyncio.run(_equity_order_gate(LotVenue(meta=None), "TEST", 2.5, "delivery", lot_check))
-    assert lot_check == {"lot_size_check": "not_published"}
+    # The reason the venue gave rides along (the old exact-equality expectation predates it).
+    assert lot_check == {"lot_size_check": "not_published", "lot_size_reason": "no instrument record"}
 
 
 def test_gate_reports_verified_when_the_increment_was_checked():

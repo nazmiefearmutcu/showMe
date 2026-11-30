@@ -23,9 +23,36 @@ from .base import (
     Position,
     TimeInForce,
 )
+from .public_master import MasterSymbolError, decode_json, load_master
 from .rest_base import RestBroker, as_float, check_prices, filter_status, position_from
 
 DEFAULT_BASE_URL = "https://api-t1.fyers.in/api/v3"
+
+# Fyers' public symbol masters (no login), one JSON object per segment file, keyed by
+# the Fyers symbol (``NSE:SBIN-EQ``). ``minLotSize`` is the lot size for the instrument.
+SYMBOL_MASTER_BASE = "https://public.fyers.in/sym_details/"
+_MASTER_FILES: dict[str, tuple[str, ...]] = {
+    "NSE": ("NSE_CM", "NSE_FO"),
+    "BSE": ("BSE_CM", "BSE_FO"),
+    "MCX": ("MCX_COM",),
+}
+
+
+def _index_symbol_master(body: bytes) -> dict[str, dict[str, Any]]:
+    data = decode_json(body, "fyers")
+    if not isinstance(data, dict):
+        raise BrokerError("fyers: instrument master has an unexpected layout")
+    first = next((row for row in data.values() if isinstance(row, dict)), None)
+    if first is not None and "minLotSize" not in first:
+        raise BrokerError("fyers: instrument master has an unexpected layout")
+    index: dict[str, dict[str, Any]] = {}
+    for key, row in data.items():
+        if isinstance(row, dict):
+            index[str(key)] = {
+                "lot_size": as_float(row.get("minLotSize")),
+                "trading_symbol": str(row.get("exSymbol") or "").strip() or None,
+            }
+    return index
 
 # Fyers numeric codes (order status, order type, side).
 _STATUS: dict[int, OrderStatus] = {
@@ -87,6 +114,42 @@ class FyersBroker(RestBroker):
             "equity": amount("Total Balance"),
             "buying_power": amount("Available"),
             "currency": "INR",
+        }
+
+    async def instrument_meta(self, symbol: str) -> dict[str, Any]:
+        """Lot size for ``EXCHANGE:SYMBOL`` from Fyers' public symbol master for that segment.
+
+        The NSE, BSE and MCX segment files are read in turn until the symbol is found. A
+        symbol no file lists, or a row with no lot size, raises ``BrokerError`` so the
+        order gate refuses the quantity.
+        """
+        text = str(symbol or "").strip().upper()
+        exchange, sep, _rest = text.partition(":")
+        files = _MASTER_FILES.get(exchange)
+        if not sep or files is None:
+            raise MasterSymbolError("fyers: symbol must be EXCHANGE:SYMBOL on NSE, BSE or MCX, e.g. NSE:SBIN-EQ")
+        record: dict[str, Any] | None = None
+        for name in files:
+            index = await load_master(
+                f"fyers:{name}", f"{SYMBOL_MASTER_BASE}{name}_sym_master.json", _index_symbol_master,
+                label="fyers", transport=self._transport,
+            )
+            record = index.get(text)
+            if record is not None:
+                break
+        if record is None:
+            raise BrokerError(f"fyers: {text} is not in the instrument master")
+        lot = record.get("lot_size")
+        if lot is None or lot <= 0:
+            raise BrokerError(f"fyers: the instrument master has no lot size for {text}")
+        return {
+            "symbol": text,
+            "tradable": None,
+            "fractionable": None,
+            "lot_size": lot,
+            "min_order_size": None,
+            "trading_symbol": record.get("trading_symbol"),
+            "source": "fyers public symbol master (minLotSize)",
         }
 
     async def list_positions(self) -> list[Position]:
