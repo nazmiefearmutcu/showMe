@@ -39,7 +39,9 @@ import { defaultSymbolForFunction } from "@/lib/symbols";
 import { useLiveQuote, type TransportState } from "@/lib/market-data";
 import { maxOf, minOf } from "@/lib/maxOf";
 import { SymbolBar } from "@/shell/SymbolBar";
-import { buildCsv, type HPRow } from "./HP.csv";
+import { buildCsv, buildSheetTable, type HPRow } from "./HP.csv";
+import { SendToSheetButton } from "@/sheet/SendToSheetButton";
+import { envelopeAsOf } from "@/sheet/stamp";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
@@ -274,6 +276,18 @@ export function HPPane({ code, symbol }: FunctionPaneProps) {
         .join(", ")})`
     : `provider=${provider}`;
 
+  const sheetTable = useMemo(
+    () =>
+      effectiveSymbol && rows.length > 0
+        ? buildSheetTable(rows, {
+            symbol: effectiveSymbol,
+            range: rangeLabel,
+            asOf: envelopeAsOf(data),
+          })
+        : null,
+    [effectiveSymbol, rows, rangeLabel, data],
+  );
+
   return (
     <div className="u-pane-host">
       <Pane>
@@ -291,6 +305,7 @@ export function HPPane({ code, symbol }: FunctionPaneProps) {
               <button type="button" className="btn btn--ghost" onClick={refetch} disabled={state === "loading" || !effectiveSymbol} title="Run historical price">
                 {state === "loading" ? "Running…" : "Run"}
               </button>
+              {sheetTable ? <SendToSheetButton {...sheetTable} /> : null}
               <button
                 type="button"
                 className="btn btn--accent u-btn-24 u-pad-x-10"

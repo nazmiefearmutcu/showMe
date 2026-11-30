@@ -27,6 +27,7 @@ import {
 } from "@/design-system";
 import { DividendIncomePanel } from "./DVD.income";
 import { useFunction } from "@/lib/useFunction";
+import { envelopeAsOf } from "@/sheet/stamp";
 import { defaultSymbolForFunction } from "@/lib/symbols";
 import { formatMissing } from "@/lib/format";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
@@ -91,17 +92,27 @@ export function DVDPane({ code, symbol }: FunctionPaneProps) {
   const currency = history[0]?.currency ?? upcoming[0]?.currency ?? null;
   const lastAmount = summary.last_amount ?? divAmount(history[0]);
   const empty = upcoming.length === 0 && history.length === 0;
+  const sheetSource = useMemo(
+    () => ({
+      sourceCode: "DVD",
+      title: `Dividends — ${effectiveSymbol || "—"} history`,
+      asOf: envelopeAsOf(data) ?? null,
+    }),
+    [effectiveSymbol, data],
+  );
 
   const COLS: DataGridColumn<DivRow>[] = useMemo(
     () => [
       {
         key: "ex",
+        sortValue: (r) => divDate(r),
         header: "Ex-date",
         width: 116,
         render: (r) => <span style={monoPrimaryStyle}>{fmtDay(divDate(r))}</span>,
       },
       {
         key: "record",
+        sortValue: (r) => r.record_date ?? r.fields?.record_date,
         header: "Record",
         width: 116,
         render: (r) => (
@@ -112,6 +123,7 @@ export function DVDPane({ code, symbol }: FunctionPaneProps) {
       },
       {
         key: "pay",
+        sortValue: (r) => r.pay_date ?? r.fields?.pay_date,
         header: "Pay",
         width: 116,
         render: (r) => (
@@ -120,6 +132,7 @@ export function DVDPane({ code, symbol }: FunctionPaneProps) {
       },
       {
         key: "amount",
+        sortValue: (r) => divAmount(r),
         header: "Amount",
         numeric: true,
         width: 112,
@@ -219,6 +232,7 @@ export function DVDPane({ code, symbol }: FunctionPaneProps) {
             rowKey={(r, i) => `u-${divDate(r) ?? ""}-${i}`}
             density="compact"
             ariaLabel="Upcoming dividend rows"
+            sheetSource={history.length === 0 ? sheetSource : undefined}
           />
         </section>
       ) : null}
@@ -231,6 +245,7 @@ export function DVDPane({ code, symbol }: FunctionPaneProps) {
             rowKey={(r, i) => `h-${divDate(r) ?? ""}-${i}`}
             density="compact"
             ariaLabel="Dividend history rows"
+            sheetSource={sheetSource}
           />
         </section>
       ) : null}

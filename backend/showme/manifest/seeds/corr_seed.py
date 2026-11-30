@@ -147,7 +147,7 @@ def corr() -> FunctionManifest:
         caching=CachingPolicy(ttl_seconds=900, scope="per_input", persist=True),
         output_contract=OutputContract(
             must_have=["as_of", "symbols", "matrix", "method", "frequency", "window", "data_mode"],
-            rows=False,
+            rows=True,
             series=False,
             cards=True,
             warnings=True,

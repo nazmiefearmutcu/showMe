@@ -44,6 +44,8 @@ import {
 } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { copyTextToClipboard, scalarToText } from "./clipboard";
+import { SendToSheetButton } from "@/sheet/SendToSheetButton";
+import { gridSheetTable, type DataGridSheetSource } from "./grid-sheet";
 
 export type DataGridSortDir = "ascending" | "descending" | "none";
 
@@ -165,6 +167,12 @@ export interface DataGridProps<T> {
    * position, so the same menu opens from either input.
    */
   onRowContextMenu?: (row: T, idx: number, anchor: { x: number; y: number }) => void;
+  /**
+   * Adds one "Send to SHEET" action to the grid toolbar. It sends the visible
+   * columns and the filtered rows, stamped with this source code and as-of.
+   * Pass it on one grid per pane only.
+   */
+  sheetSource?: DataGridSheetSource;
 }
 
 const DEFAULT_PAGE_SIZES: readonly number[] = [25, 50, 100];
@@ -290,6 +298,7 @@ function DataGridImpl<T>({
   columnWidths,
   onColumnWidthChange,
   onRowContextMenu,
+  sheetSource,
 }: DataGridProps<T>) {
   const rowHeight = ROW_HEIGHT[density];
   const persistEnabled = Boolean(columnsMenu && persistKey);
@@ -387,6 +396,15 @@ function DataGridImpl<T>({
       ),
     );
   }, [rows, filterable, filterQuery, filterColumns, dataColumns, getCellText]);
+
+  // The table "Send to SHEET" sends: what the grid shows, stamped by its source.
+  const sheetTable = useMemo(
+    () =>
+      sheetSource
+        ? gridSheetTable(sheetSource, dataColumns, filteredRows, rows.length)
+        : null,
+    [sheetSource, dataColumns, filteredRows, rows.length],
+  );
 
   const hiddenSet = useMemo(() => new Set(hiddenKeys), [hiddenKeys]);
   const toggleColumn = useCallback(
@@ -832,7 +850,7 @@ function DataGridImpl<T>({
   // Quick filter and column menu. Rendered only when opted in, so the default
   // grid keeps its exact markup.
   const toolbar =
-    filterable || columnsMenu ? (
+    filterable || columnsMenu || sheetTable ? (
       <div
         className="ds-datagrid__toolbar"
         style={{
@@ -897,6 +915,7 @@ function DataGridImpl<T>({
                 : "Columns"}
             </button>
           ) : null}
+          {sheetTable ? <SendToSheetButton {...sheetTable} /> : null}
         </div>
         {columnsMenu && columnsOpen ? (
           <fieldset

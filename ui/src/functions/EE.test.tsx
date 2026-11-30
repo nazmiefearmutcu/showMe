@@ -7,7 +7,8 @@
  * && status==="ok"` and lit a green "live" pill over the placeholder. These
  * tests pin the folded availability contract across the 4 states.
  */
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { __resetSheetBridgeForTests, takeQueuedSheetImports } from "@/sheet/bridge";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 interface MockFnState {
@@ -84,6 +85,7 @@ function placeholderData() {
 }
 
 beforeEach(() => {
+  __resetSheetBridgeForTests();
   localStorage.clear();
   mockFn.state = "idle";
   mockFn.data = undefined;
@@ -116,6 +118,20 @@ describe("EE pane — availability honesty", () => {
     expect(screen.getByText("live")).toBeInTheDocument();
     // The period appears both as the KPI caption and in the grid.
     expect(screen.getAllByText("2026-Q2").length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("sends the earnings table to SHEET once, stamped EE with the envelope as-of", () => {
+    mockFn.state = "ok";
+    const live = liveData();
+    mockFn.data = { ...live, data: { ...live.data, as_of: "2026-08-01T20:00:00Z" } };
+    render(<EEPane code="EE" symbol="AAPL" />);
+    const buttons = screen.getAllByRole("button", { name: "Send EE table to SHEET" });
+    expect(buttons).toHaveLength(1);
+    fireEvent.click(buttons[0] as HTMLElement);
+    const [sent] = takeQueuedSheetImports();
+    expect(sent?.sourceCode).toBe("EE");
+    expect(sent?.asOf).toBe("2026-08-01T20:00:00.000Z");
+    expect(sent?.rows[2]).toEqual(["Title", "Earnings & Estimates — AAPL"]);
   });
 
   it("shows 'unavailable' (never 'live') over the provider placeholder", () => {

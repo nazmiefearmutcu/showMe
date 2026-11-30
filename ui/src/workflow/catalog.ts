@@ -2,10 +2,22 @@
  * Node catalog: built-in workflow nodes plus one node per showMe data function.
  *
  * Function nodes are generated from the function index at runtime, so every
- * registered function code becomes a node. The index carries no parameter
- * schema, so function nodes take free-form JSON params (freeParams = true).
+ * registered function code becomes a node. When the function has a loaded
+ * manifest, its declared inputs become typed params (freeParams = false) and
+ * its output contract types the result port. Functions without a manifest
+ * keep the free-form JSON params fallback (freeParams = true) and an "any"
+ * result port.
  */
-import type { JsonValue, NodeCatalog, NodeDef, PortSpec } from "./types";
+import type { FunctionManifest, InputSpec } from "../manifest/types";
+import type {
+  JsonValue,
+  NodeCatalog,
+  NodeDef,
+  ParamSpec,
+  ParamType,
+  PortSpec,
+  PortType,
+} from "./types";
 
 export const FUNCTION_KIND_PREFIX = "fn:";
 
@@ -205,10 +217,101 @@ function sanitizeCode(code: string): string {
   return code.trim().toUpperCase();
 }
 
+/** Keep only values that can be stored as a JSON param default. */
+function jsonDefault(value: unknown): JsonValue | undefined {
+  if (value === null || typeof value === "string" || typeof value === "boolean") {
+    return value;
+  }
+  if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
+  if (Array.isArray(value)) {
+    const items = value.filter(
+      (v) => typeof v === "string" || typeof v === "number" || typeof v === "boolean",
+    );
+    return items.length === value.length ? (items as JsonValue[]) : undefined;
+  }
+  return undefined;
+}
+
+function finiteOrUndefined(value: number | null | undefined): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+/**
+ * Map one manifest input to a workflow param. Controls the workflow editor
+ * cannot draw natively (symbol pickers, date ranges, multi-select lists and
+ * the like) become text params, so the value is still typed in by the user
+ * and sent to the function as-is.
+ */
+export function paramSpecFromInput(
+  input: InputSpec,
+  defaults: Readonly<Record<string, unknown>> = {},
+): ParamSpec {
+  let type: ParamType = "text";
+  let options: string[] | undefined;
+  let optionValues: (string | number | boolean)[] | undefined;
+  switch (input.control) {
+    case "boolean":
+      type = "boolean";
+      break;
+    case "number":
+      type = "number";
+      break;
+    case "select": {
+      const typed = (input.options ?? []).filter(
+        (o): o is string | number | boolean =>
+          typeof o === "string" || typeof o === "number" || typeof o === "boolean",
+      );
+      if (typed.length > 0) {
+        type = "select";
+        options = typed.map((o) => String(o));
+        optionValues = typed;
+      }
+      break;
+    }
+    default:
+      type = "text";
+  }
+  const spec: ParamSpec = {
+    key: input.name,
+    label: input.label || input.name,
+    type,
+    required: input.required,
+  };
+  if (options) spec.options = options;
+  if (optionValues) spec.optionValues = optionValues;
+  const fallback = jsonDefault(defaults[input.name]);
+  if (fallback !== undefined) spec.defaultValue = fallback;
+  if (input.description) spec.description = input.description;
+  if (type === "number") {
+    const min = finiteOrUndefined(input.min);
+    const max = finiteOrUndefined(input.max);
+    const step = finiteOrUndefined(input.step);
+    if (min !== undefined) spec.min = min;
+    if (max !== undefined) spec.max = max;
+    if (step !== undefined) spec.step = step;
+  }
+  if (input.unit) spec.unit = input.unit;
+  return spec;
+}
+
+/**
+ * Port type of a function result. A manifest's output contract with rows
+ * types the result as a table (any record carrying a rows array, which the
+ * table executors accept); other structured payloads are records; a function
+ * without a manifest stays "any".
+ */
+export function resultPortType(manifest: FunctionManifest | undefined): PortType {
+  if (!manifest?.output_contract) return "any";
+  return manifest.output_contract.rows ? "table" : "record";
+}
+
 /** Build the catalog: built-ins first, then one "fn:CODE" node per function (deduplicated by code). */
 export function buildNodeCatalog(
   functions: readonly FunctionCatalogEntry[] = [],
+  manifests: readonly FunctionManifest[] = [],
 ): NodeCatalog {
+  const byCode = new Map<string, FunctionManifest>();
+  for (const manifest of manifests) byCode.set(sanitizeCode(manifest.code), manifest);
   const catalog = new Map<string, NodeDef>();
   for (const def of BUILTIN_NODE_DEFS) catalog.set(def.kind, def);
   for (const entry of functions) {
@@ -219,17 +322,28 @@ export function buildNodeCatalog(
     const hints = (entry.usage?.inputs ?? []).filter(
       (s) => typeof s === "string" && s.trim() !== "",
     );
+    const manifest = byCode.get(code);
+    const typed = manifest !== undefined && manifest.inputs.length > 0;
     catalog.set(kind, {
       kind,
       label: entry.name?.trim() || code,
       group: entry.category?.trim() || "function",
       description:
         entry.description?.trim() ||
-        `Runs showMe function ${code}. Params are passed to the function as JSON.${hints.length ? ` Inputs: ${hints.join(", ")}.` : ""}`,
+        (typed
+          ? `Runs showMe function ${code} with its declared inputs.`
+          : `Runs showMe function ${code}. Params are passed to the function as JSON.${hints.length ? ` Inputs: ${hints.join(", ")}.` : ""}`),
       inputs: [],
-      outputs: [{ id: "result", label: "result", type: "any", required: true }],
-      params: [],
-      freeParams: true,
+      outputs: [
+        {
+          id: "result",
+          label: "result",
+          type: resultPortType(manifest),
+          required: true,
+        },
+      ],
+      params: typed ? manifest.inputs.map((input) => paramSpecFromInput(input, manifest.defaults)) : [],
+      freeParams: !typed,
       moneyMoving: false,
       functionCode: code,
     });

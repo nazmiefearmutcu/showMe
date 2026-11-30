@@ -21,6 +21,7 @@ export { Pill } from "./Pill";
 export { ChangeText } from "./ChangeText";
 export { DataGrid } from "./DataGrid";
 export type { DataGridColumn } from "./DataGrid";
+export type { DataGridSheetSource } from "./grid-sheet";
 
 // v2 components (redesign)
 export { StatCard } from "./StatCard";

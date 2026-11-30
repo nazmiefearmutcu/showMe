@@ -30,6 +30,7 @@ import {
   downloadGridCsv,
   gridCsvFilename,
   type DataGridColumn,
+  type DataGridSheetSource,
 } from "@/design-system";
 import { SymbolBar } from "@/shell/SymbolBar";
 import { useFunction } from "@/lib/useFunction";
@@ -355,7 +356,15 @@ function FAView({
         </button>
       </div>
       {rows.length ? (
-        <FinancialGrid rows={rows} ariaLabel={active.title} />
+        <FinancialGrid
+          rows={rows}
+          ariaLabel={active.title}
+          sheetSource={{
+            sourceCode: "FA",
+            title: `${active.title} — ${symbol}`,
+            asOf,
+          }}
+        />
       ) : (
         <Empty
           title="Section empty"
@@ -452,9 +461,11 @@ function toRows(value: unknown): Record<string, unknown>[] {
 function FinancialGrid({
   rows,
   ariaLabel,
+  sheetSource,
 }: {
   rows: Record<string, unknown>[];
   ariaLabel: string;
+  sheetSource?: DataGridSheetSource;
 }) {
   const cols = useMemo(() => buildColumns(rows), [rows]);
   return (
@@ -463,6 +474,7 @@ function FinancialGrid({
       rows={rows}
       density="compact"
       ariaLabel={ariaLabel}
+      sheetSource={sheetSource}
     />
   );
 }

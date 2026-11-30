@@ -52,6 +52,7 @@ import {
   type Viewport,
 } from "@/workflow/canvas-geom";
 import { buildNodeCatalog, FUNCTION_KIND_PREFIX } from "@/workflow/catalog";
+import { fetchManifests, manifestStore, useManifestStore } from "@/manifest/registry";
 import {
   addNode,
   connect,
@@ -217,9 +218,22 @@ function svgSize(svg: SVGSVGElement | null): { w: number; h: number } {
 
 export function NODEPane() {
   const functionIndex = useAppStore((s) => s.functionIndex);
+  // Manifests give function nodes typed params and result types. They load
+  // in the background; until then function nodes keep the JSON params fallback.
+  const manifestVersion = useManifestStore((s) => s.version);
+  const manifests = useMemo(() => {
+    // The store version is the cache key: a load or clear produces a new list.
+    void manifestVersion;
+    return manifestStore.all();
+  }, [manifestVersion]);
+  useEffect(() => {
+    if (manifestStore.all().length === 0) {
+      void fetchManifests().catch(() => undefined);
+    }
+  }, []);
   const catalog: NodeCatalog = useMemo(
-    () => buildNodeCatalog(functionIndex),
-    [functionIndex],
+    () => buildNodeCatalog(functionIndex, manifests),
+    [functionIndex, manifests],
   );
   const defs = useMemo<ReadonlyMap<string, NodeDef>>(() => catalog, [catalog]);
   const functionCount = useMemo(
@@ -1569,17 +1583,29 @@ function ParamInput({
     );
   }
   if (spec.type === "select") {
+    // Options are shown as text; the chosen option's typed value is stored, so a
+    // numeric option (25, 50) reaches the function as a number.
+    const labels = spec.options ?? [];
+    const values: readonly JsonValue[] = spec.optionValues ?? labels;
+    const selected = values.findIndex((v) => v === value);
     return (
       <label style={{ display: "block", fontSize: 12, marginBottom: 6 }}>
         {spec.label}
         {spec.required ? " *" : ""}
         <select
-          value={typeof value === "string" ? value : ""}
-          onChange={(e) => onCommit(e.target.value)}
+          value={selected >= 0 ? String(selected) : ""}
+          title={spec.description}
+          onChange={(e) => {
+            const index = Number(e.target.value);
+            if (Number.isInteger(index) && index >= 0 && index < values.length) {
+              onCommit(values[index] as JsonValue);
+            }
+          }}
           style={input}
         >
-          {(spec.options ?? []).map((option) => (
-            <option key={option} value={option}>
+          {selected < 0 ? <option value="">Choose…</option> : null}
+          {labels.map((option, index) => (
+            <option key={`${option}-${index}`} value={String(index)}>
               {option}
             </option>
           ))}
@@ -1591,10 +1617,15 @@ function ParamInput({
     return (
       <label style={{ display: "block", fontSize: 12, marginBottom: 6 }}>
         {spec.label}
+        {spec.unit ? ` (${spec.unit})` : ""}
         {spec.required ? " *" : ""}
         <input
           key={String(value)}
           type="number"
+          min={spec.min}
+          max={spec.max}
+          step={spec.step ?? "any"}
+          title={spec.description}
           defaultValue={typeof value === "number" ? value : ""}
           onBlur={(e) => {
             const raw = e.currentTarget.value.trim();
@@ -1613,6 +1644,7 @@ function ParamInput({
       {spec.required ? " *" : ""}
       <input
         key={String(value)}
+        title={spec.description}
         defaultValue={
           typeof value === "string" || typeof value === "number" ? String(value) : ""
         }

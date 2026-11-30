@@ -1,3 +1,6 @@
+import type { ImportCell } from "@/sheet/io";
+import type { SheetTableInput } from "@/sheet/bridge";
+
 export interface HPRow {
   date?: string;
   ts?: string;
@@ -47,4 +50,50 @@ function csvCell(v: unknown): string {
     return `"${s.replace(/"/g, '""')}"`;
   }
   return s;
+}
+
+/**
+ * The bars as a SHEET table: the same columns and values as the CSV download.
+ * The as-of stamp is the envelope's observation time, or, when the envelope has
+ * none, the time of the newest bar in the table (whatever order it is sorted in).
+ */
+export function buildSheetTable(
+  rows: HPRow[],
+  meta: { symbol: string; range: string; asOf: string | undefined },
+): SheetTableInput {
+  const headers = ["date", "open", "high", "low", "close", "adj_close", "volume"];
+  const body: ImportCell[][] = rows.map((r) => [
+    (r.date ?? r.ts) ? fmtDate(r.date ?? r.ts) : null,
+    finiteCell(r.open),
+    finiteCell(r.high),
+    finiteCell(r.low),
+    finiteCell(r.close),
+    finiteCell(r.adj_close ?? r.adjClose),
+    finiteCell(r.volume),
+  ]);
+  const asOf = meta.asOf ?? newestBarTime(rows);
+  return {
+    sourceCode: "HP",
+    title: `Historical price — ${meta.symbol} ${meta.range}`,
+    asOf,
+    headers,
+    rows: body,
+  };
+}
+
+/** The latest parseable bar time, or "" when no bar carries a date. */
+function newestBarTime(rows: HPRow[]): string {
+  let best: { time: number; text: string } | null = null;
+  for (const r of rows) {
+    const text = r.date ?? r.ts ?? "";
+    const time = Date.parse(text);
+    if (!Number.isNaN(time) && (best === null || time > best.time)) {
+      best = { time, text };
+    }
+  }
+  return best?.text ?? "";
+}
+
+function finiteCell(v: number | undefined): ImportCell {
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
