@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timedelta, timezone
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
@@ -293,13 +294,113 @@ _SNAPSHOT_TOLERANCE_DAYS = 7
 _FRED_SOURCE = "FRED DGS* Treasury curve"
 _HISTORY_LOOKBACK_DAYS = 400
 _HISTORY_TIMEOUT_S = 8.0
+# User lookback presets, in calendar days back from the anchor date. 5D is
+# 7 calendar days, which is about five trading days.
+_LOOKBACK_DAYS: dict[str, int] = {"1D": 1, "5D": 7, "1M": 30, "3M": 91, "1Y": 365}
+_HISTORY_MARGIN_DAYS = 30
+_RANGE_NON_US_REASON = (
+    "Dates and lookback presets are wired only for the US FRED curve; the {label} curve has no "
+    "history here, so no curve is substituted. Clear the date range and lookback to see its latest "
+    "official curve."
+)
+_RANGE_MODEL_REASON = (
+    "The labelled computed model is a static snapshot with no history, so a date or lookback needs "
+    "Live FRED (live_curve on). No model curve is substituted."
+)
+_RANGE_MODEL_NEXT = [
+    "Turn Live FRED on to draw the dated US curve.",
+    "Clear the date range and lookback to view the labelled computed model.",
+]
 
 
-async def _history_by_tenor(fred: Any) -> dict[str, dict[str, float]]:
+@dataclass(frozen=True)
+class _DateRequest:
+    """Validated lookback and date-range inputs; ``warnings`` name each ignored input."""
+
+    lookback: str | None
+    start: str | None
+    end: str | None
+    warnings: tuple[str, ...]
+
+    @property
+    def active(self) -> bool:
+        return bool(self.lookback or self.start or self.end)
+
+
+def _iso_day(raw: Any, name: str) -> tuple[str | None, str | None]:
+    text = str(raw or "").strip()
+    if not text:
+        return None, None
+    try:
+        return date.fromisoformat(text).isoformat(), None
+    except ValueError:
+        return None, f"{name}={text} is not a YYYY-MM-DD date, so it is ignored."
+
+
+def _date_request(params: dict[str, Any]) -> _DateRequest:
+    """Parse ``lookback``, ``start_date`` and ``end_date``; invalid values are reported, never guessed."""
+    warnings: list[str] = []
+    raw_lookback = str(params.get("lookback") or "").strip().upper()
+    lookback: str | None = None
+    if raw_lookback:
+        if raw_lookback in _LOOKBACK_DAYS:
+            lookback = raw_lookback
+        else:
+            warnings.append(
+                f"lookback={raw_lookback} is not a preset (use {', '.join(_LOOKBACK_DAYS)}), so it is ignored."
+            )
+    start, start_error = _iso_day(params.get("start_date"), "start_date")
+    end, end_error = _iso_day(params.get("end_date"), "end_date")
+    warnings.extend(error for error in (start_error, end_error) if error)
+    if start and end and start > end:
+        warnings.append(f"start_date {start} is after end_date {end}, so the date range is ignored.")
+        start = None
+    if start and lookback:
+        warnings.append("start_date overrides the lookback, so the lookback is ignored.")
+        lookback = None
+    return _DateRequest(lookback=lookback, start=start, end=end, warnings=tuple(warnings))
+
+
+def _history_days(req: _DateRequest) -> int:
+    """FRED history window: the default 400 days, widened to reach a requested start or lookback."""
+    if not req.active:
+        return _HISTORY_LOOKBACK_DAYS
+    today = datetime.now(timezone.utc).date()
+    earliest = min([today, *(date.fromisoformat(d) for d in (req.start, req.end) if d)])
+    span = (today - earliest).days
+    if req.lookback:
+        span += _LOOKBACK_DAYS[req.lookback]
+    return max(_HISTORY_LOOKBACK_DAYS, span + _HISTORY_MARGIN_DAYS)
+
+
+def _comparison(req: _DateRequest, anchor: str | None) -> tuple[str | None, str]:
+    """The comparison date and its label: an explicit start date, else anchor minus the lookback."""
+    if req.start:
+        return req.start, f"From {req.start}"
+    if req.lookback and anchor:
+        target = (date.fromisoformat(anchor) - timedelta(days=_LOOKBACK_DAYS[req.lookback])).isoformat()
+        return target, f"Lookback {req.lookback} ({target})"
+    return None, ""
+
+
+def _date_range_payload(req: _DateRequest, anchor: str | None, comparison: str | None) -> dict[str, Any]:
+    return {
+        "applied": req.active,
+        "lookback": req.lookback,
+        "lookback_days": _LOOKBACK_DAYS[req.lookback] if req.lookback else None,
+        "start_date": req.start,
+        "end_date": req.end,
+        "anchor_date": anchor,
+        "comparison_date": comparison,
+        "warnings": list(req.warnings),
+    }
+
+
+async def _history_by_tenor(fred: Any, lookback_days: int = _HISTORY_LOOKBACK_DAYS) -> dict[str, dict[str, float]]:
     """Dated FRED history per tenor for the snapshot overlay; failures are left out."""
     if not hasattr(fred, "series"):
         return {}
-    start = (datetime.now(timezone.utc) - timedelta(days=_HISTORY_LOOKBACK_DAYS)).strftime("%Y-%m-%d")
+    start = (datetime.now(timezone.utc) - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
     history: dict[str, dict[str, float]] = {}
     for series_id in _KeylessFredCSV._CURVE_IDS:
         tenor = _SERIES_TO_TENOR.get(series_id, series_id)
@@ -323,38 +424,55 @@ def _history_from_frames(frames: dict[str, Any]) -> dict[str, dict[str, float]]:
     return history
 
 
-def _snapshot_curves(
-    history: dict[str, dict[str, float]], tenor_filter: list[str] | None,
-) -> list[dict[str, Any]]:
-    """Curves on the anchor date and on each look-back date, all from one history."""
-    anchor = latest_date(history.values())
-    if anchor is None:
-        return []
+def _snapshot_curve(
+    history: dict[str, dict[str, float]],
+    tenor_filter: list[str] | None,
+    target: str,
+    curve_id: str,
+    label: str,
+) -> dict[str, Any]:
+    """One FRED curve as published on ``target``: the last observation within tolerance per tenor."""
     tenors = sorted(
         (t for t in history if tenor_filter is None or t in tenor_filter),
         key=lambda t: _TENOR_YEARS.get(t, 0),
     )
+    points: list[dict[str, Any]] = []
+    for tenor in tenors:
+        hit = snapshot_value(history[tenor], target, _SNAPSHOT_TOLERANCE_DAYS)
+        points.append({
+            "tenor": tenor,
+            "tenor_years": _TENOR_YEARS.get(tenor, 0),
+            "yield": hit[0] if hit else None,
+            "as_of": hit[1] if hit else None,
+        })
+    return {
+        "id": curve_id,
+        "label": label,
+        "source": _FRED_SOURCE,
+        "target_date": target,
+        "available_tenors": sum(1 for p in points if p["yield"] is not None),
+        "points": points,
+    }
+
+
+def _snapshot_curves(
+    history: dict[str, dict[str, float]],
+    tenor_filter: list[str] | None,
+    anchor: str | None = None,
+    anchor_label: str = "Today",
+) -> list[dict[str, Any]]:
+    """Curves on the anchor date and on each look-back date, all from one history."""
+    if anchor is None:
+        anchor = latest_date(history.values())
+    if anchor is None:
+        return []
     anchor_day = datetime.fromisoformat(anchor).date()
     curves: list[dict[str, Any]] = []
     for curve_id, label, back in _SNAPSHOTS:
         target = (anchor_day - timedelta(days=back)).isoformat()
-        points: list[dict[str, Any]] = []
-        for tenor in tenors:
-            hit = snapshot_value(history[tenor], target, _SNAPSHOT_TOLERANCE_DAYS)
-            points.append({
-                "tenor": tenor,
-                "tenor_years": _TENOR_YEARS.get(tenor, 0),
-                "yield": hit[0] if hit else None,
-                "as_of": hit[1] if hit else None,
-            })
-        curves.append({
-            "id": curve_id,
-            "label": label,
-            "source": _FRED_SOURCE,
-            "target_date": target,
-            "available_tenors": sum(1 for p in points if p["yield"] is not None),
-            "points": points,
-        })
+        curves.append(
+            _snapshot_curve(history, tenor_filter, target, curve_id, anchor_label if back == 0 else label)
+        )
     return curves
 
 
@@ -586,10 +704,35 @@ class CRVFFunction(BaseFunction):
                       "live": True, "data_mode": "live_official"},
         )
 
+    def _no_observation(
+        self, country: str, tenor_filter: list[str] | None, req: _DateRequest,
+    ) -> FunctionResult:
+        """Dated request with no FRED observation on or before the end date: an explicit empty state."""
+        reason = (
+            f"No FRED {country} observation on or before {req.end} within {_SNAPSHOT_TOLERANCE_DAYS} "
+            "days for any tenor, so no curve is drawn for that date."
+        )
+        data = _curve_payload(country, {}, "fred", tenor_filter=tenor_filter)
+        data.update({
+            "status": "empty",
+            "reason": reason,
+            "next_actions": ["Choose an end date with FRED Treasury observations, or clear the end date."],
+            "date_range": _date_range_payload(req, req.end, None),
+        })
+        return FunctionResult(
+            code=self.code,
+            instrument=None,
+            data=data,
+            sources=["fred"],
+            warnings=[reason, *req.warnings],
+            metadata={"country": country, "mode": "fred", "live": False, "data_mode": "live_official"},
+        )
+
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
         country = (params.get("country") or "US").upper()
         tenor_filter = _requested_tenors(params.get("tenors"))
         compare = _requested_compare(params.get("compare"))
+        req = _date_request(params)
         # Keyless official curves (EA, JP, CA). The computed model is US-only, so
         # a request for the model (reference / live_curve=false) is unavailable here.
         if country in _SOVEREIGN_CURVES:
@@ -600,7 +743,15 @@ class CRVFFunction(BaseFunction):
                     "and is not replaced by a model."
                 )
                 return self._unavailable(country, tenor_filter, reason, next_actions=_SOVEREIGN_NEXT_ACTIONS)
-            return await self._sovereign_result(country, tenor_filter, compare)
+            if req.active:
+                label = _SOVEREIGN_CURVES[country][0]
+                return self._unavailable(
+                    country, tenor_filter, _RANGE_NON_US_REASON.format(label=label),
+                    next_actions=_SOVEREIGN_NEXT_ACTIONS,
+                )
+            result = await self._sovereign_result(country, tenor_filter, compare)
+            result.warnings = [*result.warnings, *req.warnings]
+            return result
         # Only the US Treasury curve is wired for the rest. A request for any
         # other country gets an explicit unavailable state, never the US levels
         # under its label.
@@ -608,6 +759,8 @@ class CRVFFunction(BaseFunction):
             return self._unavailable(country, tenor_filter, _NON_US_REASON.format(country=country))
 
         if not _live_requested(params):
+            if req.active:
+                return self._unavailable(country, tenor_filter, _RANGE_MODEL_REASON, next_actions=_RANGE_MODEL_NEXT)
             # Explicit opt-out (live_curve=false or reference=true): the
             # static model, labelled computed_model and never called live.
             curve = _filter_curve(_curve_model(), tenor_filter)
@@ -632,6 +785,23 @@ class CRVFFunction(BaseFunction):
         if not curve:
             reason = _LIVE_UNAVAILABLE_REASON.format(detail=detail or "no usable yields")
             return self._unavailable(country, tenor_filter, reason, next_actions=_LIVE_UNAVAILABLE_NEXT)
+        # The FRED history feeds the overlay and, for a dated request, the anchor curve.
+        # A history failure only drops the overlay; the live curve is unaffected.
+        if isinstance(fred, _KeylessFredCSV):
+            history = _history_from_frames(frames)
+        else:
+            history = await _history_by_tenor(fred, _history_days(req))
+        anchor = req.end or latest_date(history.values())
+        comparison_date, comparison_label = _comparison(req, anchor)
+        if req.end:
+            # A dated request draws the curve as published on the end date (latest
+            # observation on or before it), so the rows match the chosen date.
+            dated = _snapshot_curve(history, None, req.end, "anchor", "")["points"]
+            picked = [p for p in dated if p["yield"] is not None]
+            if not picked:
+                return self._no_observation(country, tenor_filter, req)
+            curve = {p["tenor"]: p["yield"] for p in picked}
+            as_of_by_tenor = {p["tenor"]: p["as_of"] for p in picked}
         curve = _filter_curve(curve, tenor_filter)
         warnings = _no_match_warnings(tenor_filter, curve)
         live_data = _curve_payload(
@@ -642,24 +812,57 @@ class CRVFFunction(BaseFunction):
             tenor_filter=tenor_filter,
         )
         live_data.update(_empty_selection(tenor_filter, curve))
-        # Overlay: the same FRED history gives today, 1W, 1M, 3M and 1Y curves.
-        # A history failure only drops the overlay; the live curve is unaffected.
-        if isinstance(fred, _KeylessFredCSV):
-            history = _history_from_frames(frames)
+        anchor_label = f"As of {anchor}" if req.end else "Today"
+        range_warnings: list[str] = []
+        if req.lookback or req.start:
+            # Lookback or start date: the anchor curve next to one comparison curve.
+            overlay: list[dict[str, Any]] = []
+            if anchor:
+                overlay.append(_snapshot_curve(history, tenor_filter, anchor, "today", anchor_label))
+            if comparison_date:
+                comparison = _snapshot_curve(
+                    history, tenor_filter, comparison_date,
+                    "lookback" if req.lookback else "range-start", comparison_label,
+                )
+                overlay.append(comparison)
+                if not comparison["available_tenors"]:
+                    range_warnings.append(
+                        f"No FRED observation within {_SNAPSHOT_TOLERANCE_DAYS} days of {comparison_date}, "
+                        "so the comparison curve is left off the chart."
+                    )
+            else:
+                range_warnings.append(
+                    "No FRED history is available to place the lookback, so no comparison curve is drawn."
+                )
+            live_data["curves"] = overlay
         else:
-            history = await _history_by_tenor(fred)
-        live_data["curves"] = _snapshot_curves(history, tenor_filter)
-        live_data["summary"]["snapshot_anchor"] = latest_date(history.values())
+            # Default (or an end date alone): the same five snapshots, anchored on the end date.
+            live_data["curves"] = _snapshot_curves(history, tenor_filter, anchor, anchor_label)
         # Overlay of other official curves (compare=EA,JP,CA) next to the US snapshots.
-        compare_curves, compare_status = await _compare_curves(compare, country, tenor_filter, fred, client)
+        # Compare curves are latest-only, so a dated request does not overlay them.
+        if req.active:
+            compare_curves: list[dict[str, Any]] = []
+            compare_status = [
+                {
+                    "id": code,
+                    "status": "not_in_range",
+                    "reason": "Compare overlays show the latest curve only; clear the date range or lookback to overlay them.",
+                }
+                for code in compare
+                if code != country
+            ]
+        else:
+            compare_curves, compare_status = await _compare_curves(compare, country, tenor_filter, fred, client)
         live_data["curves"] = [*live_data["curves"], *compare_curves]
         live_data["compare_status"] = compare_status
+        live_data["summary"]["snapshot_anchor"] = anchor
+        live_data["date_range"] = _date_range_payload(req, anchor, comparison_date)
         return FunctionResult(
             code=self.code,
             instrument=None,
             data=live_data,
             sources=["fred"],
-            warnings=warnings,
+            warnings=[*warnings, *req.warnings, *range_warnings],
             metadata={"country": country, "mode": "fred",
                       "live": not warnings, "data_mode": "live_official"},
         )

@@ -90,6 +90,38 @@ def crvf() -> FunctionManifest:
                 ),
             ),
             InputSpec(
+                name="lookback",
+                label="Lookback",
+                control=ControlKind.SELECT,
+                required=False,
+                description=(
+                    "Compare the curve with the level one lookback ago: 1D, 5D (7 calendar days),"
+                    " 1M, 3M or 1Y. Unset keeps the 1W, 1M, 3M and 1Y snapshot overlay. US curve only;"
+                    " needs Live FRED."
+                ),
+                options=["1D", "5D", "1M", "3M", "1Y"],
+            ),
+            InputSpec(
+                name="start_date",
+                label="Start date",
+                control=ControlKind.TEXT,
+                required=False,
+                description=(
+                    "Compare against the US curve on this date (YYYY-MM-DD). Overrides the lookback."
+                    " US curve only; needs Live FRED."
+                ),
+            ),
+            InputSpec(
+                name="end_date",
+                label="End date",
+                control=ControlKind.TEXT,
+                required=False,
+                description=(
+                    "Show the US curve as published on this date (YYYY-MM-DD): the latest FRED"
+                    " observation on or before it. Unset means the latest curve. Needs Live FRED."
+                ),
+            ),
+            InputSpec(
                 name="provider_mode",
                 label="Data mode",
                 control=ControlKind.PROVIDER_MODE,
@@ -162,7 +194,10 @@ def crvf() -> FunctionManifest:
             " Keyless official curves serve EA (ECB AAA), JP (MoF JGB) and CA (Bank of Canada) live, each"
             " tenor with its own observation date. Other non-US countries return ``status=provider_unavailable``"
             " with no rows, because no curve is wired for them and the US levels are never shown under another"
-            " country's label. ``compare`` overlays other curves on the same tenor axis. A failed or empty"
+            " country's label. ``lookback`` (1D, 5D, 1M, 3M, 1Y) compares the curve with the level one lookback"
+            " ago, and ``start_date``/``end_date`` (YYYY-MM-DD) draw the curve as published on a date from the"
+            " FRED history; both are US-only and need the live FRED path, and compare overlays stay latest-only"
+            " while a dated request is shown. ``compare`` overlays other curves on the same tenor axis. A failed or empty"
             " live US request also returns status=provider_unavailable; computed_model is served only with"
             " live_curve=false or reference=true. Each row's"
             " ``as_of`` is its FRED observation date (null when the provider does not report one)."

@@ -20,6 +20,13 @@
  * filter; with none picked the full curve comes back. The country select sends
  * `country` for non-US choices, and the Live FRED switch sends `live_curve=false`
  * to request the labelled model curve.
+ *
+ * The Period row sends `lookback` (1D, 5D, 1M, 3M, 1Y) to compare the curve with
+ * the level one lookback ago, and `start_date` / `end_date` to draw the curve as
+ * published on a date from the FRED history. Both are US Live FRED only; other
+ * countries and the labelled model return the backend's explicit unavailable
+ * state. Compare overlays stay latest-only, so they are not drawn for a dated
+ * request. Invalid or ignored dates are shown in the pane, never guessed.
  */
 import { useMemo, useState, type CSSProperties } from "react";
 import {
@@ -88,8 +95,20 @@ interface CRVFData {
     snapshot_anchor?: string | null;
   };
   compare_status?: CRVFCompareStatus[];
+  date_range?: CRVFDateRange;
   methodology?: string;
   field_dictionary?: Record<string, unknown>;
+}
+
+interface CRVFDateRange {
+  applied?: boolean;
+  lookback?: string | null;
+  lookback_days?: number | null;
+  start_date?: string | null;
+  end_date?: string | null;
+  anchor_date?: string | null;
+  comparison_date?: string | null;
+  warnings?: string[];
 }
 
 interface CRVFCompareStatus {
@@ -107,6 +126,15 @@ const TENOR_OPTIONS = ["1M", "3M", "6M", "1Y", "2Y", "3Y", "5Y", "7Y", "10Y", "2
 // explicit unavailable state.
 const COUNTRY_OPTIONS = ["US", "EA", "DE", "JP", "GB", "FR", "IT", "ES", "AU", "CA", "TR"];
 // Mirrors the CRVF manifest `compare` options: curves that can be overlaid.
+// Mirrors the CRVF manifest `lookback` options (backend crvf_seed.py).
+const LOOKBACK_OPTIONS = ["1D", "5D", "1M", "3M", "1Y"] as const;
+const LOOKBACK_TEXT: Record<string, string> = {
+  "1D": "one day ago",
+  "5D": "seven calendar days ago (about five trading days)",
+  "1M": "one month ago",
+  "3M": "three months ago",
+  "1Y": "one year ago",
+};
 const COMPARE_OPTIONS: ReadonlyArray<{ code: string; name: string }> = [
   { code: "US", name: "United States (FRED)" },
   { code: "EA", name: "Euro area AAA (ECB)" },
@@ -121,6 +149,9 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
   const [country, setCountry] = useState("US");
   const [live, setLive] = useState(true);
   const [comparePick, setComparePick] = useState<string[]>([]);
+  const [lookback, setLookback] = useState("");
+  const [startDate, setStartDate] = useState("");
+  const [endDate, setEndDate] = useState("");
   // Defaults send no params: the backend serves the US live curve. Only the
   // non-default choices are sent.
   const requestParams = useMemo(() => {
@@ -130,8 +161,17 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
     if (tenorPick.length) params.tenors = tenorPick;
     const overlay = comparePick.filter((c) => c !== country);
     if (overlay.length) params.compare = overlay;
+    if (lookback) params.lookback = lookback;
+    if (startDate) params.start_date = startDate;
+    if (endDate) params.end_date = endDate;
     return Object.keys(params).length ? params : undefined;
-  }, [country, live, tenorPick, comparePick]);
+  }, [country, live, tenorPick, comparePick, lookback, startDate, endDate]);
+  const dateActive = !!(lookback || startDate || endDate);
+  const clearDates = () => {
+    setLookback("");
+    setStartDate("");
+    setEndDate("");
+  };
   const toggleCompare = (code: string) => {
     setComparePick((prev) =>
       prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code],
@@ -176,6 +216,17 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
   // The backend reason for the fallback (a FRED failure, or reference mode
   // requested). Never a guessed cause such as a missing key.
   const fixtureCause = data?.warnings?.[0] ?? "reference curve requested";
+  // Dated view: name the anchor and comparison dates, then any lookback or date input the backend ignored.
+  const dateRange = payload?.date_range;
+  const dateNotes: string[] = [];
+  if (dateRange?.applied) {
+    const anchor = dateRange.anchor_date ?? "the latest observation";
+    const compared = dateRange.comparison_date ? `, compared with ${dateRange.comparison_date}` : "";
+    dateNotes.push(
+      `Dated view: the curve as published on ${anchor}${compared}. Each tenor shows its own FRED observation date; a tenor with no observation inside the tolerance is a gap.`,
+    );
+  }
+  dateNotes.push(...(dateRange?.warnings ?? []));
 
   const ref = useMemo(() => deriveReference(rows, summary?.latest_10y), [rows, summary?.latest_10y]);
   const stats = useMemo(() => deriveCurveStats(rows), [rows]);
@@ -301,9 +352,15 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
         body={payload.reason ?? "The tenor filter matches no curve point."}
         icon="∅"
         action={
-          <button type="button" onClick={() => setTenorPick([])} className="btn">
-            Clear tenor filter
-          </button>
+          dateActive ? (
+            <button type="button" onClick={clearDates} className="btn">
+              Clear dates
+            </button>
+          ) : (
+            <button type="button" onClick={() => setTenorPick([])} className="btn">
+              Clear tenor filter
+            </button>
+          )
         }
       />
     ) : rows.length === 0 ? (
@@ -358,6 +415,13 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
             tone="neutral"
           />
         </section>
+        {dateNotes.length ? (
+          <div role="note" data-testid="crvf-date-note" style={noticeStyle}>
+            {dateNotes.map((line) => (
+              <div key={line}>{line}</div>
+            ))}
+          </div>
+        ) : null}
         {overlay ? (
           <>
             <SurfaceMetricsStrip z={overlay.z} unit="%" />
@@ -507,6 +571,49 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
               </button>
             );
           })}
+        </div>
+        <div role="group" aria-label="Period" style={tenorBarStyle}>
+          <span style={monoMutedStyle}>Lookback</span>
+          {LOOKBACK_OPTIONS.map((option) => {
+            const on = lookback === option;
+            return (
+              <button
+                key={option}
+                type="button"
+                aria-pressed={on}
+                title={`Compare the curve with the level ${LOOKBACK_TEXT[option]} (US, Live FRED)`}
+                onClick={() => setLookback(on ? "" : option)}
+                style={on ? tenorChipOnStyle : tenorChipStyle}
+              >
+                {option}
+              </button>
+            );
+          })}
+          <label style={tenorChipStyle}>
+            From{" "}
+            <input
+              type="date"
+              aria-label="Start date"
+              value={startDate}
+              onChange={(e) => setStartDate(e.target.value)}
+              style={selectStyle}
+            />
+          </label>
+          <label style={tenorChipStyle}>
+            To{" "}
+            <input
+              type="date"
+              aria-label="End date"
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+              style={selectStyle}
+            />
+          </label>
+          {dateActive ? (
+            <button type="button" onClick={clearDates} style={tenorChipStyle}>
+              Clear dates
+            </button>
+          ) : null}
         </div>
         <div role="group" aria-label="Tenor filter" style={tenorBarStyle}>
           {TENOR_OPTIONS.map((t) => {
