@@ -61,6 +61,9 @@ const SERIES = [
 ] as const;
 const SERIES_IDS = SERIES.map((s) => s.value);
 const POLICY_RATE_SERIES = "DFF";
+// H.15 series whose level the Fed's meeting path drives: the policy rate and the 2-year yield.
+// Longer tenors carry term premium that WIRP does not price, so they get no WIRP link.
+const WIRP_LINKED_SERIES: ReadonlySet<string> = new Set([POLICY_RATE_SERIES, "DGS2"]);
 
 // `compare_with` is the backend's exact param (ecst.py:33). "off" = no
 // compare series sent; every other value is a FRED series id.
@@ -645,13 +648,17 @@ export function ECSTPane({ code }: FunctionPaneProps) {
                   {sortedRows.length} observations · sort any column · as of {provenance.asOf ?? "—"}
                 </span>
                 <span style={toolbarActionsStyle}>
-                  {seriesId === POLICY_RATE_SERIES ? (
+                  {WIRP_LINKED_SERIES.has(seriesId) ? (
                     <button
                       type="button"
                       className="btn"
                       data-testid="ecst-wirp-link"
                       onClick={() => openFunctionTarget("WIRP")}
-                      title="Open the WIRP pane: FedWatch meeting probabilities for the policy rate"
+                      title={
+                        seriesId === POLICY_RATE_SERIES
+                          ? "Open the WIRP pane: FedWatch meeting probabilities for the policy rate"
+                          : "Open the WIRP pane: FedWatch meeting probabilities that price this yield's policy path"
+                      }
                     >
                       Meeting probabilities (WIRP)
                     </button>

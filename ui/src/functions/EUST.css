@@ -1,0 +1,132 @@
+/* EUST pane: theme tokens only, numbers right-aligned in tabular figures. */
+.eust-root {
+  height: 100%;
+}
+
+.eust-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 18px;
+  margin-bottom: 10px;
+}
+
+.eust-label {
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  color: var(--text-mute);
+  margin-right: 4px;
+}
+
+.eust-countries {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.eust-chip {
+  font: inherit;
+  font-size: 12px;
+  padding: 3px 9px;
+  border-radius: var(--radius-sm, 4px);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-1);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.eust-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.eust-chip--active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.eust-hint {
+  margin: 6px 0;
+  font-size: 12px;
+  color: var(--text-mute);
+}
+
+.eust-chart {
+  margin: 8px 0 12px;
+}
+
+.eust-table-wrap {
+  overflow-x: auto;
+}
+
+.eust-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.eust-table th,
+.eust-table td {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  text-align: left;
+  vertical-align: top;
+}
+
+.eust-num {
+  text-align: right !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.eust-details {
+  margin-top: 12px;
+  font-size: 12px;
+}
+
+.eust-details summary {
+  cursor: pointer;
+  color: var(--text-primary);
+}
+
+.eust-filters {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0;
+}
+
+.eust-filters li {
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+
+.eust-filters code {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  color: var(--text-secondary, var(--text-primary));
+}
+
+.eust-geo-code {
+  font-weight: 600;
+  margin-right: 4px;
+}
+
+.eust-state {
+  color: var(--warn);
+}
+
+.eust-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+@media (max-width: 520px) {
+  .eust-controls {
+    gap: 8px;
+  }
+}

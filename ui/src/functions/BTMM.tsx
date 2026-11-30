@@ -138,6 +138,8 @@ const CURRENCY_CENTRAL_BANK: Record<
 };
 // WIRP (FedWatch meeting probabilities) covers the Federal Reserve only.
 const WIRP_CURRENCY: CurrencyId = "USD";
+// The euro area's central bank opens the ECB Data Portal pane (ECBS) for its policy rates.
+const ECB_CURRENCY: CurrencyId = "EUR";
 
 const COLS: DataGridColumn<BTMMRow>[] = withCellSource<BTMMRow>([
   {
@@ -974,6 +976,17 @@ function CentralBankStrip({ currency, row }: { currency: CurrencyId; row?: BTMMR
             title={`Open FRED ${explorer} (Fed H.15) in the Data Explorer`}
           >
             Open FRED {explorer} in Data Explorer
+          </button>
+        ) : null}
+        {currency === ECB_CURRENCY ? (
+          <button
+            type="button"
+            className="btn"
+            data-testid="btmm-ecbs-link"
+            onClick={() => openFunctionTarget("ECBS")}
+            title="Open the ECB Data Portal pane (ECBS): deposit facility rate and rate changes"
+          >
+            ECB rates in ECBS
           </button>
         ) : null}
         {currency === WIRP_CURRENCY ? (
