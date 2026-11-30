@@ -80,7 +80,7 @@ export function ASKActivityTrace({ calls, live = false, nowMs, onMoveToBackgroun
       {finishedSlow.length > 0 ? (
         <p style={backgroundNote} data-testid="ask-background-records">
           {finishedSlow.length === 1 ? "1 call" : `${finishedSlow.length} calls`} took{" "}
-          {SLOW_CALL_THRESHOLD_MS / 1000} s or more and are recorded as background calls:{" "}
+          {SLOW_CALL_THRESHOLD_MS / 1000} s or more and are logged as slow calls (they ran in the foreground):{" "}
           {finishedSlow.map((r) => r.code ?? "call").join(", ")}.
         </p>
       ) : null}
@@ -140,7 +140,7 @@ export function ASKActivityTrace({ calls, live = false, nowMs, onMoveToBackgroun
                       ? "running · slow"
                       : "running"
                     : isSlowCompletedCall(c)
-                      ? `${c.status ?? "—"} · background`
+                      ? `${c.status ?? "—"} · slow`
                       : (c.status ?? "—")}
                 </td>
                 <td style={tdNum}>

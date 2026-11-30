@@ -53,8 +53,19 @@ class Holding:
 
 
 def has_llm_key() -> bool:
-    """True when an LLM provider key is set. Without one every run is rule-based (lite)."""
-    return bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("OPENAI_API_KEY"))
+    """True when an LLM provider key is available: the environment, or a key saved in Preferences (OS vault).
+
+    Without one every run is rule-based (lite). The vault check matters: the LLM router resolves keys
+    from the vault too, so an environment-only check would label a model-capable run as rule-based.
+    """
+    if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("OPENAI_API_KEY"):
+        return True
+    try:
+        from showme.secret_store import resolve_key
+
+        return bool(resolve_key("anthropic")[0] or resolve_key("openai")[0])
+    except Exception:  # noqa: BLE001 - an unreadable vault means no key here, never a failed run
+        return False
 
 
 def holdings_from_positions(positions: list[Any]) -> list[Holding]:

@@ -66,7 +66,7 @@ describe("ASKActivityTrace", () => {
 describe("ASKActivityTrace background records", () => {
   const NOW = Date.parse("2026-11-29T10:00:30.000Z");
 
-  it("marks a finished slow call as background and names it in the summary", () => {
+  it("marks a finished slow call as slow (foreground) and names it in the summary", () => {
     render(
       <ASKActivityTrace
         nowMs={NOW}
@@ -77,11 +77,13 @@ describe("ASKActivityTrace background records", () => {
       />,
     );
     const slowCells = within(screen.getByRole("row", { name: /SCAN/ })).getAllByRole("cell");
-    expect(slowCells[2]).toHaveTextContent("ok · background");
+    expect(slowCells[2]).toHaveTextContent("ok · slow");
+    expect(slowCells[2]).not.toHaveTextContent("background");
     const fastCells = within(screen.getByRole("row", { name: /QUOT/ })).getAllByRole("cell");
     expect(fastCells[2]).toHaveTextContent(/^ok$/);
     const summary = screen.getByTestId("ask-background-records");
     expect(summary).toHaveTextContent("1 call took 5 s or more");
+    expect(summary).toHaveTextContent("ran in the foreground");
     expect(summary).toHaveTextContent("SCAN");
     expect(summary).not.toHaveTextContent("QUOT");
   });

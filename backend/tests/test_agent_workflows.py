@@ -208,12 +208,46 @@ def test_run_budget_stops_starting_new_rows():
     assert rows[0]["status"] == "error" and "budget" in rows[0]["error"]
 
 
+def _no_vault_key(monkeypatch):
+    import showme.secret_store as secret_store
+
+    monkeypatch.setattr(secret_store, "resolve_key", lambda provider_id: (None, None))
+
+
 def test_has_llm_key_follows_the_environment(monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    _no_vault_key(monkeypatch)
     assert workflows.has_llm_key() is False
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
     assert workflows.has_llm_key() is True
+
+
+def test_has_llm_key_counts_a_key_saved_in_preferences(monkeypatch):
+    # A key saved from Preferences lives in the OS vault, not the environment; the run must
+    # not be labelled rule-based when the model is reachable through that key.
+    import showme.secret_store as secret_store
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(
+        secret_store, "resolve_key",
+        lambda provider_id: ("vault-key", "keychain") if provider_id == "anthropic" else (None, None),
+    )
+    assert workflows.has_llm_key() is True
+
+
+def test_has_llm_key_treats_an_unreadable_vault_as_no_key(monkeypatch):
+    import showme.secret_store as secret_store
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    def broken(provider_id):
+        raise OSError("vault locked")
+
+    monkeypatch.setattr(secret_store, "resolve_key", broken)
+    assert workflows.has_llm_key() is False
 
 
 # -- routes --------------------------------------------------------------------

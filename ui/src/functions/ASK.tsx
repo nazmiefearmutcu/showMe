@@ -594,9 +594,6 @@ export function ASKPane({ code }: FunctionPaneProps) {
     return turns.slice(-MAX_HISTORY_TURNS);
   }, [thread]);
 
-  // One answer. With an active saved session the answer streams over
-  // /api/ask/stream (the backend stores the turn); otherwise the existing
-  // one-shot /api/ask call runs, unchanged.
   /** Starts the streaming question as a background task and opens the Tasks tab; the foreground answer keeps running. */
   const moveLiveToBackground = async () => {
     const q = liveQuery.trim();
@@ -609,6 +606,9 @@ export function ASKPane({ code }: FunctionPaneProps) {
     }
   };
 
+  // One answer. With an active saved session the answer streams over
+  // /api/ask/stream (the backend stores the turn); otherwise the existing
+  // one-shot /api/ask call runs, unchanged.
   const runAskOnce = async (
     q: string,
     signal: AbortSignal,
