@@ -8,8 +8,9 @@
  */
 import { useId, useRef, type ChangeEvent } from "react";
 import { SURF_CSV_MAX_BYTES } from "@/functions/surf-catalogue";
+import type { CsvSchemaId } from "@/functions/surf-csv-schemas";
 
-export type CsvSchemaId = "ivol" | "ovdv" | "matrix";
+export type { CsvSchemaId } from "@/functions/surf-csv-schemas";
 
 export interface ImportedCsv {
   name: string;

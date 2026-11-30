@@ -176,6 +176,29 @@ export function toSurfaceData(
   };
 }
 
+/**
+ * Scenario P&L bars, worst first. A scenario with no priced position is a gap: it is
+ * listed last with a null value, never drawn as zero.
+ */
+export function sortedPnlBars(totals: Record<string, number | null | undefined>): {
+  categories: string[];
+  values: (number | null)[];
+} {
+  const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+  const rows = Object.entries(totals);
+  const priced = rows
+    .filter((r): r is [string, number] => finite(r[1]))
+    .sort((a, b) => a[1] - b[1]);
+  const gaps: Array<[string, null]> = rows
+    .filter(([, v]) => !finite(v))
+    .map(([k]) => [k, null]);
+  const all: Array<[string, number | null]> = [...priced, ...gaps];
+  return {
+    categories: all.map(([k]) => k),
+    values: all.map(([, v]) => v),
+  };
+}
+
 /** Per-surface axis and value labels for the viz kit (keyed by surface id). */
 export const SURF_AXES: Record<string, SurfGridLabels> = {
   oas: { xLabel: "Date", yLabel: "Rating", zLabel: "OAS", unit: "bp" },

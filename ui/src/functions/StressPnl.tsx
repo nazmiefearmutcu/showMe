@@ -113,9 +113,24 @@ export function StressShockTable({ rows }: { rows: StressComparison[] }) {
   );
 }
 
+/**
+ * Scenarios worst first (most negative total P&L). A scenario whose P&L the engine could
+ * not compute is a gap and is listed last; the sort never turns a gap into zero.
+ */
+export function orderScenarioRows(rows: StressComparison[]): StressComparison[] {
+  return [...rows].sort((a, b) => {
+    const va = finiteOrNull(a.total_pnl);
+    const vb = finiteOrNull(b.total_pnl);
+    if (va === null && vb === null) return 0;
+    if (va === null) return 1;
+    if (vb === null) return -1;
+    return va - vb;
+  });
+}
+
 export function StressPnlPanel({ payload }: { payload: StressPnlPayload | undefined }) {
   if (!payload) return null;
-  const rows = comparisonRows(payload.comparisons);
+  const rows = orderScenarioRows(comparisonRows(payload.comparisons));
   if (rows.length === 0) return null;
   const asOf = typeof payload.as_of === "string" ? payload.as_of : undefined;
   const unpriced = Math.max(

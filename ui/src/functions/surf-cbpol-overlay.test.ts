@@ -1,25 +1,16 @@
 import { describe, expect, it } from "vitest";
-import type { SurfaceData } from "@/viz";
 import type { SurfGrid } from "./surf-catalogue";
-import { cbpolOverlayNote, cbpolRowFor, withCbpolOverlay } from "./surf-cbpol-overlay";
+import { cbpolOverlayNote, cbpolPoints, contractPathPoints } from "./surf-cbpol-overlay";
 
 const grid: SurfGrid = {
   x: [0, 1, 2],
-  y: [0],
+  y: [0, 1],
   x_labels: ["2026-10-01", "2026-10-02", "2026-12-01"],
-  y_labels: ["ZQ Oct"],
-  z: [[4.3, 4.4, 4.2]],
-};
-
-const data: SurfaceData = {
-  x: [0, 1, 2],
-  y: [0],
-  z: grid.z,
-  xLabel: "Date",
-  yLabel: "Contract",
-  zLabel: "Implied rate",
-  xTickLabels: grid.x_labels,
-  yTickLabels: grid.y_labels,
+  y_labels: ["ZQ Oct", "ZQ Dec"],
+  z: [
+    [4.3, 4.4, 4.2],
+    [null, 4.1, 4.0],
+  ],
 };
 
 const overlay = {
@@ -27,43 +18,48 @@ const overlay = {
   label: "BIS CBPOL US policy rate (%)",
   as_of: "2026-10-02",
   series: [
-    { date: "2026-10-01", rate: 4.25 },
     { date: "2026-10-02", rate: 4.5 },
+    { date: "2026-10-01", rate: 4.25 },
+    { date: "2026-10-03", rate: Number.NaN },
   ],
 };
 
-describe("cbpolRowFor", () => {
-  it("carries the latest observation on or before each date, and leaves a gap beyond 31 days", () => {
-    expect(cbpolRowFor(grid.x_labels, overlay)).toEqual([4.25, 4.5, null]);
+const DAY = 86_400_000;
+const t0 = Date.parse("2026-10-01T00:00:00Z");
+
+describe("cbpolPoints", () => {
+  it("returns the published observations oldest first and drops non-finite rates", () => {
+    expect(cbpolPoints(overlay)).toEqual([
+      { t: t0, v: 4.25 },
+      { t: t0 + DAY, v: 4.5 },
+    ]);
   });
 
-  it("is all gaps when there is no overlay series", () => {
-    expect(cbpolRowFor(grid.x_labels, { status: "unavailable", series: [] })).toEqual([
-      null,
-      null,
-      null,
-    ]);
+  it("is empty when the overlay is unavailable, never a constant", () => {
+    expect(cbpolPoints({ status: "unavailable", reason: "BIS down", series: [] })).toEqual([]);
+    expect(cbpolPoints(null)).toEqual([]);
   });
 });
 
-describe("withCbpolOverlay", () => {
-  it("appends the CBPOL row as a second line on the policy surface", () => {
-    const out = withCbpolOverlay(data, grid, overlay);
-    expect(out?.y).toEqual([0, 1]);
-    expect(out?.z[1]).toEqual([4.25, 4.5, null]);
-    expect(out?.yTickLabels).toEqual(["ZQ Oct", "BIS CBPOL US policy rate (%)"]);
+describe("contractPathPoints", () => {
+  it("returns one contract's implied path with gaps as null, not zero", () => {
+    expect(contractPathPoints(grid, "ZQ Dec")).toEqual([
+      { t: t0, v: null },
+      { t: t0 + DAY, v: 4.1 },
+      { t: Date.parse("2026-12-01T00:00:00Z"), v: 4.0 },
+    ]);
   });
 
-  it("returns the surface unchanged when the overlay is unavailable", () => {
-    expect(
-      withCbpolOverlay(data, grid, { status: "unavailable", reason: "BIS down" }),
-    ).toBe(data);
+  it("is empty for a label the surface does not list", () => {
+    expect(contractPathPoints(grid, "ZQ Feb")).toEqual([]);
+    expect(contractPathPoints(grid, null)).toEqual([]);
   });
+});
 
+describe("cbpolOverlayNote", () => {
   it("names the source and as-of, or the reason the overlay is not drawn", () => {
     expect(cbpolOverlayNote(overlay)).toMatch(/BIS CBPOL US policy rate, as of 2026-10-02/);
-    expect(cbpolOverlayNote({ status: "unavailable", reason: "BIS down" })).toMatch(
-      /BIS down/,
-    );
+    expect(cbpolOverlayNote({ status: "unavailable", reason: "BIS down" })).toMatch(/BIS down/);
+    expect(cbpolOverlayNote(null)).toBeNull();
   });
 });

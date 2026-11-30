@@ -531,12 +531,104 @@ SURFACE_SCHEMAS: dict[str, dict[str, tuple[str, ...]]] = {
         "y": ("row_key", "row", "series"),
         "z": ("value", "val"),
     },
+    # The remaining catalogue surfaces. x, y and z follow the axis labels the surface draws
+    # (SURF_AXES in the UI), so a user file reads exactly like the live grid it replaces.
+    "oas": {
+        "x": ("date",),
+        "y": ("rating",),
+        "z": ("oas", "oas_bp", "spread"),
+    },
+    "forward_curve": {
+        "x": ("contract", "contract_month", "month"),
+        "y": ("date", "settlement_date", "settle_date"),
+        "z": ("settlement", "settle", "price", "close"),
+    },
+    "crack_crush": {
+        "x": ("date",),
+        "y": ("series",),
+        "z": ("spread", "value"),
+    },
+    "realised_vol": {
+        "x": ("date",),
+        "y": ("window", "lookback"),
+        "z": ("realised_vol", "realized_vol", "rv", "vol"),
+    },
+    "realised_vol_roots": {
+        "x": ("window", "lookback"),
+        "y": ("root", "symbol"),
+        "z": ("realised_vol", "realized_vol", "rv", "vol"),
+    },
+    "policy_path": {
+        "x": ("date",),
+        "y": ("contract", "contract_month"),
+        "z": ("implied_rate", "implied", "rate", "value"),
+    },
+    "fx_forward_points": {
+        "x": ("tenor",),
+        "y": ("pair",),
+        "z": ("points", "forward_points", "pips"),
+    },
+    "basket_var": {
+        "x": ("horizon", "horizon_days"),
+        "y": ("confidence",),
+        "z": ("var", "value"),
+    },
+    "rolling_beta": {
+        "x": ("end_date", "date"),
+        "y": ("window",),
+        "z": ("beta",),
+    },
+    "rolling_drawdown": {
+        "x": ("end_date", "date"),
+        "y": ("window",),
+        "z": ("drawdown", "worst_drawdown", "value"),
+    },
+    "pca": {
+        "x": ("component",),
+        "y": ("asset",),
+        "z": ("loading",),
+    },
+    "stress_pnl": {
+        "x": ("position",),
+        "y": ("scenario",),
+        "z": ("pnl", "value"),
+    },
+    "ois_basis": {
+        "x": ("date",),
+        "y": ("tenor",),
+        "z": ("basis_bp", "basis", "value"),
+    },
+    "country_yields": {
+        "x": ("month",),
+        "y": ("country",),
+        "z": ("yield", "yield_pct", "value"),
+    },
+    "xccy_basis": {
+        "x": ("as_of", "date"),
+        "y": ("tenor",),
+        "z": ("basis_bp", "basis", "value"),
+    },
 }
 
 SCHEMA_TITLES: dict[str, str] = {
     "ivol": "Implied vol surface (strike, dte, iv)",
     "ovdv": "Option vol delta surface (delta, dte, skew)",
     "matrix": "Matrix (row_key, col_key, value)",
+    "oas": "OAS by rating (date, rating, oas)",
+    "forward_curve": "Forward curve (contract, date, settlement)",
+    "crack_crush": "Crack and crush spreads (date, series, spread)",
+    "realised_vol": "Realised vol (date, window, vol)",
+    "realised_vol_roots": "Realised vol by root (window, root, vol)",
+    "policy_path": "Policy path (date, contract, implied_rate)",
+    "fx_forward_points": "FX forward points (tenor, pair, points)",
+    "basket_var": "Basket VaR (horizon, confidence, var)",
+    "rolling_beta": "Rolling beta (end_date, window, beta)",
+    "rolling_drawdown": "Rolling drawdown (end_date, window, drawdown)",
+    "pca": "Basket PCA loadings (component, asset, loading)",
+    "stress_pnl": "Stress P&L (position, scenario, pnl)",
+    "ois_basis": "OIS basis proxy (date, tenor, basis_bp)",
+    "country_yields": "Sovereign yields (month, country, yield)",
+    "xccy_basis": "Cross-currency basis (as_of, tenor, basis_bp)",
 }
 
 
