@@ -37,3 +37,13 @@ describe("spreadTrack", () => {
     expect(spreadTrack([curves[0]])).toBeNull();
   });
 });
+
+describe("reference for the vs-today tracks", () => {
+  it("is never a curve that is not today: no today curve means no spread track", () => {
+    const withoutToday = [
+      { id: "us-latest", label: "United States latest", points: curves[0].points },
+      { id: "ea-latest", label: "Euro area AAA (ECB) latest", points: curves[1].points },
+    ];
+    expect(spreadTrack(withoutToday)).toBeNull();
+  });
+});

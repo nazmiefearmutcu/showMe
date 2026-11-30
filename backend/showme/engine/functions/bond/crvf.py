@@ -288,6 +288,9 @@ _SNAPSHOTS: tuple[tuple[str, str, int], ...] = (
     ("1y", "1 year ago", 365),
 )
 _SNAPSHOT_TOLERANCE_DAYS = 7
+# Publisher label of the FRED curve, carried on every US curve so the pane can
+# name the source of each drawn curve.
+_FRED_SOURCE = "FRED DGS* Treasury curve"
 _HISTORY_LOOKBACK_DAYS = 400
 _HISTORY_TIMEOUT_S = 8.0
 
@@ -347,6 +350,7 @@ def _snapshot_curves(
         curves.append({
             "id": curve_id,
             "label": label,
+            "source": _FRED_SOURCE,
             "target_date": target,
             "available_tenors": sum(1 for p in points if p["yield"] is not None),
             "points": points,
@@ -405,11 +409,12 @@ def _points_as_of(points: list[dict[str, Any]]) -> str | None:
     return max(dates) if dates else None
 
 
-def _curve_entry(curve_id: str, label: str, points: list[dict[str, Any]]) -> dict[str, Any]:
-    """One overlay curve in the same shape the snapshot overlay uses."""
+def _curve_entry(curve_id: str, label: str, points: list[dict[str, Any]], source: str) -> dict[str, Any]:
+    """One overlay curve in the same shape the snapshot overlay uses, with its own publisher label."""
     return {
         "id": curve_id,
         "label": label,
+        "source": source,
         "target_date": _points_as_of(points),
         "available_tenors": sum(1 for p in points if p["yield"] is not None),
         "points": points,
@@ -475,9 +480,12 @@ async def _compare_curves(
             continue
         if code == "US":
             label = "United States latest"
+            source = _FRED_SOURCE
             all_points, error = await _us_today_points(fred, client)
         else:
-            label = f"{_SOVEREIGN_CURVES[code][0]} latest"
+            name, publisher, _key = _SOVEREIGN_CURVES[code]
+            label = f"{name} latest"
+            source = f"{name}: {publisher}"
             all_points, error = await _sovereign_all(code)
         if error:
             status.append({"id": code, "status": "provider_unavailable", "reason": f"{label} unavailable ({error})"})
@@ -486,7 +494,7 @@ async def _compare_curves(
         if not points:
             status.append({"id": code, "status": "empty", "reason": "no tenor in the selection"})
             continue
-        curves.append(_curve_entry(f"{code.lower()}-latest", label, points))
+        curves.append(_curve_entry(f"{code.lower()}-latest", label, points, source))
         status.append({"id": code, "status": "ok", "tenors": len(points), "as_of": _points_as_of(points)})
     return curves, status
 
@@ -557,7 +565,7 @@ class CRVFFunction(BaseFunction):
                 "latest_10y": next((p["yield"] for p in points if p["tenor"] == "10Y"), None),
                 "snapshot_anchor": None,
             },
-            "curves": [_curve_entry("today", f"{label} latest", points), *compare_curves],
+            "curves": [_curve_entry("today", f"{label} latest", points, f"{label}: {source_label}"), *compare_curves],
             "compare_status": compare_status,
             "methodology": _SOVEREIGN_METHODOLOGY,
             "field_dictionary": {

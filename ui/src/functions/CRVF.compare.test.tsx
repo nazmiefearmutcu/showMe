@@ -55,6 +55,7 @@ function officialPayload() {
         {
           id: "today",
           label: "Japan latest",
+          source: "Japan: Ministry of Finance JGB yields",
           target_date: "2026-11-28",
           available_tenors: 4,
           points: JP_ROWS.map((r) => ({
@@ -67,6 +68,7 @@ function officialPayload() {
         {
           id: "ea-latest",
           label: "Euro area AAA (ECB) latest",
+          source: "Euro area AAA (ECB): ECB AAA government spot curve (Svensson)",
           target_date: "2026-11-28",
           available_tenors: 1,
           points: [{ tenor: "10Y", tenor_years: 10, yield: 2.72, as_of: "2026-11-28" }],
@@ -152,5 +154,20 @@ describe("CRVF pane — compare overlay", () => {
     expect(
       screen.getByText(/Not drawn: CA \(Canada latest unavailable \(HTTP 503\)\)/),
     ).toBeInTheDocument();
+  });
+});
+
+describe("CRVF pane — drawn curves name their publishers", () => {
+  it("labels the overlay with the source of every curve it draws, not only the primary's", () => {
+    mockFn.state = "ok";
+    mockFn.data = officialPayload();
+    render(<CRVFPane code="CRVF" symbol="JP10Y" />);
+    const sourced = screen.getAllByText(
+      (_, el) =>
+        !!el?.textContent?.startsWith("Source:") &&
+        el.textContent.includes("Japan: Ministry of Finance JGB yields") &&
+        el.textContent.includes("Euro area AAA (ECB)"),
+    );
+    expect(sourced.length).toBeGreaterThan(0);
   });
 });

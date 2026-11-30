@@ -206,3 +206,26 @@ def test_jp_primary_can_compare_against_us_fred(monkeypatch):
     assert labels == ["Japan latest", "United States latest"]
     us_points = res.data["curves"][1]["points"]
     assert {p["tenor"]: p["as_of"] for p in us_points}["10Y"] == "2026-11-27"
+
+
+def test_each_drawn_curve_names_its_own_publisher(monkeypatch):
+    """The overlay must not carry only the primary's label when it draws another publisher's curve."""
+    monkeypatch.setattr(cv, "fetch_jgb_curve", lambda: _ok(JGB))
+    monkeypatch.setattr(cv, "fetch_ecb_aaa_curve", lambda: _ok(ECB))
+    res = _run(_fn().execute(country="JP", compare=["EA"]))
+    sources = {c["id"]: c["source"] for c in res.data["curves"]}
+    assert sources["today"] == "Japan: Ministry of Finance JGB yields"
+    assert sources["ea-latest"] == "Euro area AAA (ECB): ECB AAA government spot curve (Svensson)"
+
+
+def test_us_snapshot_and_compare_curves_are_labelled_as_fred(monkeypatch):
+    """FRED-drawn curves (the compare leg for US, and the snapshot overlay) carry the FRED label."""
+    _us_fetch(monkeypatch)
+    monkeypatch.setattr(cv, "fetch_jgb_curve", lambda: _ok(JGB))
+    res = _run(_fn().execute(country="JP", compare=["US"]))
+    by_id = {c["id"]: c for c in res.data["curves"]}
+    assert by_id["today"]["source"] == "Japan: Ministry of Finance JGB yields"
+    assert by_id["us-latest"]["source"] == "FRED DGS* Treasury curve"
+    history = {"10Y": {"2026-11-27": 4.4, "2026-11-28": 4.45}}
+    snapshots = crvf_mod._snapshot_curves(history, None)
+    assert snapshots and all(c["source"] == "FRED DGS* Treasury curve" for c in snapshots)

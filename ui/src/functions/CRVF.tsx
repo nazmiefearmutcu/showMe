@@ -63,6 +63,8 @@ interface CRVFSnapshotPoint {
 interface CRVFCurve {
   id: string;
   label: string;
+  /** Publisher of this curve's yields (FRED, or the official source of a non-US curve). */
+  source?: string;
   target_date?: string;
   available_tenors?: number;
   points: CRVFSnapshotPoint[];
@@ -195,6 +197,14 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
   const overlay = useMemo(() => overlayGrid(curves), [curves]);
   const changes = useMemo(() => changeTrack(curves), [curves]);
   const spread = useMemo(() => spreadTrack(curves), [curves]);
+  // Every drawn curve names its own publisher, so an overlay of FRED and an
+  // official curve never carries only the primary's label.
+  const chartSource = useMemo(() => {
+    const drawn = Array.from(
+      new Set(curves.map((c) => c.source).filter((s): s is string => !!s)),
+    );
+    return drawn.length ? drawn.join(" · ") : curveSource;
+  }, [curves, curveSource]);
 
   const COLS: DataGridColumn<CRVFRow>[] = useMemo(
     () => [
@@ -353,7 +363,7 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
               initialView="lines"
               data={overlay}
               height={230}
-              source={curveSource}
+              source={chartSource}
               asOf={asOf}
               note={overlayNote(curves, sourceMode, compareFailures)}
               exportName="crvf-curves"
@@ -366,7 +376,7 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
                 exportName: "crvf-curves",
                 testId: "crvf",
                 summary: [
-                  { label: "Source", value: curveSource },
+                  { label: "Source", value: chartSource },
                   { label: "As of", value: asOf ?? "—" },
                   { label: "Curves", value: curves.length },
                 ],
@@ -380,7 +390,7 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
             views={["lines", "table"]}
             defaultView="lines"
             height={180}
-            source={curveSource}
+            source={chartSource}
             asOf={asOf}
             note="Each line is a curve minus the reference curve (today), in bp. A gap means one leg has no observation on that tenor."
             exportName="crvf-spread-track"
@@ -395,7 +405,7 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
             mode="grouped"
             valueFormat={{ suffix: " bp", decimals: 0 }}
             height={180}
-            source={curveSource}
+            source={chartSource}
             asOf={asOf}
             exportName="crvf-change-vs-today"
             testId="crvf-change-track"
@@ -599,7 +609,8 @@ function overlayGrid(curves: CRVFCurve[]): SurfaceData | null {
 function changeTrack(
   curves: CRVFCurve[],
 ): { categories: string[]; series: BarSeries[] } | null {
-  const reference = curves.find((c) => c.id === "today") ?? curves[0];
+  // Only the real today curve is a reference: without it the track has no "vs today" meaning.
+  const reference = curves.find((c) => c.id === "today");
   if (!reference || curves.length < 2) return null;
   const tenors = overlayGrid(curves)?.xTickLabels ?? [];
   if (!tenors.length) return null;
@@ -621,7 +632,7 @@ function changeTrack(
 
 /** Each non-reference curve minus the reference (today) per tenor, in bp; a missing leg is a gap. */
 export function spreadTrack(curves: CRVFCurve[]): SurfaceData | null {
-  const reference = curves.find((c) => c.id === "today") ?? curves[0];
+  const reference = curves.find((c) => c.id === "today");
   const grid = overlayGrid(curves);
   if (!reference || curves.length < 2 || !grid?.xTickLabels) return null;
   const others = curves.filter((c) => c !== reference);
