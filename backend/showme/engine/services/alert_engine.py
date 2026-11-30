@@ -14,11 +14,24 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
+import threading
+import time
 from datetime import datetime, timezone
 from typing import Any, Callable
 
 from showme.app_paths import runtime_path
+
+# Serialises every read-modify-write of alerts.json: the evaluator's fire
+# bookkeeping here and the ALRT route's add / remove / toggle (alrt.py imports
+# this lock). Without it a fire could write back a stale rule list.
+ALERT_STORE_LOCK = threading.Lock()
+
+# Indicator conditions read daily bars; the evaluator runs every 30 s, so bars
+# are reused for this long instead of being refetched on every pass.
+_BARS_TTL_S = 240.0
+_BARS_CACHE: dict[tuple[str, str], tuple[float, Any]] = {}
 
 
 def _alerts_path():
@@ -207,8 +220,30 @@ class AlertEngine:
             return []
 
     def save_alerts(self, alerts: list[dict[str, Any]]) -> None:
-        _alerts_path().parent.mkdir(parents=True, exist_ok=True)
-        _alerts_path().write_text(json.dumps(alerts, indent=2))
+        path = _alerts_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(alerts, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+
+    def _persist_fires(self, fired: dict[str, str]) -> None:
+        """Record ``last_fired`` on the CURRENT store, not on the snapshot ``tick``
+        loaded. A rule added, removed or toggled while this pass awaited providers
+        must survive. An unreadable store is left alone rather than overwritten."""
+        path = _alerts_path()
+        with ALERT_STORE_LOCK:
+            try:
+                current = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+            except (OSError, ValueError):
+                return
+            if not isinstance(current, list):
+                return
+            for row in current:
+                if isinstance(row, dict):
+                    ts = fired.get(str(row.get("id")))
+                    if ts:
+                        row["last_fired"] = ts
+            self.save_alerts(current)
 
     async def evaluate(
         self, condition: str, prev_value: float | None = None
@@ -345,7 +380,14 @@ class AlertEngine:
         from showme.strategies.bars_loader import load_ohlcv
         from showme.strategies.spec import IndicatorRef
 
-        load = await load_ohlcv(sym, INDICATOR_INTERVAL, limit=_INDICATOR_BARS)
+        key = (sym, INDICATOR_INTERVAL)
+        cached = _BARS_CACHE.get(key)
+        if cached is not None and time.monotonic() - cached[0] < _BARS_TTL_S:
+            load = cached[1]
+        else:
+            load = await load_ohlcv(sym, INDICATOR_INTERVAL, limit=_INDICATOR_BARS)
+            if load.ok:
+                _BARS_CACHE[key] = (time.monotonic(), load)
         if not load.ok:
             return (False, {"error": load.reason or "no bars", "symbol": sym})
         params = {"period": period} if period is not None else {}
@@ -414,6 +456,7 @@ class AlertEngine:
         alerts = self.load_alerts()
         state = self.load_state()
         fires = 0
+        fired: dict[str, str] = {}
         now = datetime.now(timezone.utc)
         dirty = False
         for a in alerts:
@@ -438,6 +481,7 @@ class AlertEngine:
             wants_fire = bool(ok) and (edge_should_fire(prev_ok, ok) or pending)
             if wants_fire and not self._in_cooldown(a, now):
                 await self._fire(a, ctx, now)
+                fired[aid] = now.isoformat()
                 fires += 1
                 pending = False
             else:
@@ -453,7 +497,7 @@ class AlertEngine:
                 state[aid] = new_entry
                 dirty = True
         if fires:
-            self.save_alerts(alerts)
+            self._persist_fires(fired)
         if dirty:
             self.save_state(state)
         self._tick += 1

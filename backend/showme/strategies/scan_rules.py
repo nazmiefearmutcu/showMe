@@ -213,7 +213,7 @@ def scan_envelope(
         "as_of": datetime.now(UTC).isoformat(),
         "source_note": (
             "Bars from the keyless provider chain (" + ", ".join(summary.sources) + "). "
-            "Values are from the last complete bar of each symbol."
+            "Values are from the last bar the provider returned for each symbol; a daily bar may still be forming."
             if summary.sources else "No bars were loaded, so no symbol was evaluated."
         ),
     }

@@ -595,7 +595,7 @@ export function ScanRulePanel({ universes }: { universes: UniverseSummary[] }) {
                 data-testid="scan-rules-provenance"
               >
                 Source: {result.sources.length > 0 ? result.sources.join(", ") : "none"} ·
-                as of {result.as_of.replace("T", " ").slice(0, 16)} UTC ·{" "}
+                run at {result.as_of.replace("T", " ").slice(0, 16)} UTC · each row shows its own bar date ·{" "}
                 {result.source_note}
               </p>
               <div

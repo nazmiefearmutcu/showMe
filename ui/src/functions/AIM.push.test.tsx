@@ -193,6 +193,33 @@ describe("applyOrderPushes", () => {
     expect(out).toEqual(baseRows);
   });
 
+  it("does not let a push older than the poll override a poll-confirmed state", () => {
+    const polledFilled = [{ ...baseRows[0], status: "filled", confirmed_open: false }];
+    const pollAt = Date.parse("2026-06-09T12:00:05.000Z");
+    // A replayed or late "accepted" event must not reopen an order the poll shows filled.
+    const stale: OrderPush = {
+      ...fillPush,
+      state: "accepted",
+      filled_quantity: 0,
+      avg_fill_price: null,
+      ts: "2026-06-09T12:00:02.000Z",
+    };
+    const [row] = applyOrderPushes(polledFilled, [stale], pollAt);
+    expect(row.status).toBe("filled");
+    expect(row.confirmed_open).toBe(false);
+  });
+
+  it("applies a push that is newer than the poll", () => {
+    const pollAt = Date.parse("2026-06-09T12:00:05.000Z");
+    const [row] = applyOrderPushes(
+      baseRows,
+      [{ ...fillPush, ts: "2026-06-09T12:00:06.000Z" }],
+      pollAt,
+    );
+    expect(row.status).toBe("filled");
+    expect(row.pushed).toBe(true);
+  });
+
   it("returns the rows unchanged when nothing was pushed", () => {
     expect(applyOrderPushes(baseRows, [])).toBe(baseRows);
   });

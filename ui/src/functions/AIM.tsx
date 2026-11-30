@@ -15,7 +15,7 @@
  * `next_actions` — the pane renders an empty-but-honest blotter and never
  * fakes fills.
  */
-import { useEffect, useMemo, type CSSProperties } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import {
   DataGrid,
   type DataGridColumn,
@@ -67,12 +67,20 @@ const BROKER_PUSH_STATES = new Set(["accepted", "partially_filled", "filled", "c
 const PUSH_OPEN_STATES = new Set(["accepted", "partially_filled"]);
 
 /**
- * Folds pushed order events into the polled order list. A pushed state wins over
- * the last poll for the same order id (the push is newer by construction). An
+ * Folds pushed order events into the polled order list. A push newer than the
+ * poll wins over that poll's row for the same order id. A push that is OLDER
+ * than the poll (for example a replayed `hello` event, or one whose later update
+ * was dropped) is superseded by the poll and is skipped for a row the poll
+ * already lists, so a stale "accepted" can never hide a poll-confirmed fill. An
  * order the poll has not listed yet is added at the top, so a fill is shown as
- * soon as it is pushed, not at the next poll.
+ * soon as it is pushed, not at the next poll. `polledAtMs` is when the poll
+ * response arrived; omitted, every push is treated as newer.
  */
-export function applyOrderPushes(rows: AimOrder[], events: OrderPush[]): AimOrder[] {
+export function applyOrderPushes(
+  rows: AimOrder[],
+  events: OrderPush[],
+  polledAtMs?: number,
+): AimOrder[] {
   if (events.length === 0) return rows;
   const out: AimOrder[] = rows.map((r) => ({ ...r }));
   const byId = new Map<string, AimOrder>();
@@ -80,6 +88,10 @@ export function applyOrderPushes(rows: AimOrder[], events: OrderPush[]): AimOrde
   for (const ev of events) {
     if (!ev.order_id || !BROKER_PUSH_STATES.has(ev.state)) continue;
     const existing = byId.get(ev.order_id);
+    if (existing && polledAtMs !== undefined) {
+      const pushedAt = ev.ts ? Date.parse(ev.ts) : NaN;
+      if (Number.isFinite(pushedAt) && pushedAt <= polledAtMs) continue;
+    }
     const patch: Partial<AimOrder> = {
       status: ev.state,
       confirmed_open: PUSH_OPEN_STATES.has(ev.state),
@@ -209,15 +221,21 @@ export function AIMPane({ code, symbol }: FunctionPaneProps) {
     [data?.data],
   );
 
+  // When the current poll answer arrived. A push older than it is superseded.
+  const [pollAt, setPollAt] = useState<number | undefined>(undefined);
+  useEffect(() => {
+    if (data !== undefined) setPollAt(Date.now());
+  }, [data]);
+
   // Handler returns one combined `orders[]`; scope to the focused symbol when
   // the pane has one so a per-symbol blotter is honest.
   const allOrders = useMemo<AimOrder[]>(() => {
     const polled = Array.isArray(payload.orders) ? payload.orders : [];
-    const list = applyOrderPushes(polled, stream.events);
+    const list = applyOrderPushes(polled, stream.events, pollAt);
     if (!symbol) return list;
     const want = symbol.toUpperCase();
     return list.filter((o) => (o.symbol ?? "").toUpperCase() === want);
-  }, [payload.orders, stream.events, symbol]);
+  }, [payload.orders, stream.events, symbol, pollAt]);
 
   const openOrders = useMemo(
     () => allOrders.filter(isOpenOrder),

@@ -7,7 +7,6 @@ import logging
 import math
 import os
 import re
-import threading
 import uuid
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
@@ -17,13 +16,15 @@ from typing import Any
 from showme.app_paths import runtime_path
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import Instrument
-from showme.engine.services.alert_engine import parse_indicator_condition
+from showme.engine.services.alert_engine import ALERT_STORE_LOCK, parse_indicator_condition
 
 LOG = logging.getLogger("showme.alrt")
 
 # Serializes the load→mutate→save cycle across concurrent FastAPI requests
 # so two simultaneous `add`s on the same `/api/fn/ALRT` cannot drop one alert.
-_STORE_LOCK = threading.Lock()
+# Shared with the evaluator's fire bookkeeping, so add / remove / toggle and a
+# fire cannot overwrite each other's writes to alerts.json.
+_STORE_LOCK = ALERT_STORE_LOCK
 
 _MUTATING_ACTIONS = frozenset({"add", "remove", "toggle"})
 

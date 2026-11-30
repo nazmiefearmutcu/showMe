@@ -302,3 +302,91 @@ def test_cooldown_window_is_per_row(paths, monkeypatch):
     stored = {a["id"]: a for a in json.loads(paths["alerts"].read_text())}
     assert stored["short"]["last_fired"] != recent
     assert stored["long"]["last_fired"] == recent
+
+
+@pytest.fixture(autouse=True)
+def _clear_indicator_bars_cache():
+    ae._BARS_CACHE.clear()
+    yield
+    ae._BARS_CACHE.clear()
+
+
+def test_fire_keeps_rule_added_while_the_pass_was_awaiting(paths, monkeypatch):
+    # The ALRT route adds a rule while this pass awaits its provider. The fire
+    # bookkeeping must write last_fired onto the current store, not the snapshot
+    # the pass loaded, so the new rule survives.
+    _write_alerts(paths, [_alert(aid="a1", condition="AAPL.price > 10")])
+
+    async def fake_evaluate(self, condition, prev_value=None):
+        _write_alerts(paths, [
+            _alert(aid="a1", condition="AAPL.price > 10"),
+            _alert(aid="a2", condition="MSFT.price > 1"),
+        ])
+        return True, {"value": 11.0}
+
+    monkeypatch.setattr(AlertEngine, "evaluate", fake_evaluate)
+    assert asyncio.run(AlertEngine(notifiers=[]).tick()) == 1
+    stored = {a["id"]: a for a in json.loads(paths["alerts"].read_text(encoding="utf-8"))}
+    assert set(stored) == {"a1", "a2"}
+    assert stored["a1"]["last_fired"]
+    assert "last_fired" not in stored["a2"]
+
+
+def test_fire_does_not_resurrect_rule_removed_while_the_pass_was_awaiting(paths, monkeypatch):
+    _write_alerts(paths, [_alert(aid="a1", condition="AAPL.price > 10")])
+
+    async def fake_evaluate(self, condition, prev_value=None):
+        _write_alerts(paths, [])  # the user deleted the rule during the pass
+        return True, {"value": 11.0}
+
+    monkeypatch.setattr(AlertEngine, "evaluate", fake_evaluate)
+    assert asyncio.run(AlertEngine(notifiers=[]).tick()) == 1
+    assert json.loads(paths["alerts"].read_text(encoding="utf-8")) == []
+
+
+def test_fire_leaves_an_unreadable_store_untouched(paths, monkeypatch):
+    _write_alerts(paths, [_alert(aid="a1", condition="AAPL.price > 10")])
+
+    async def fake_evaluate(self, condition, prev_value=None):
+        paths["alerts"].write_text("{not json", encoding="utf-8")
+        return True, {"value": 11.0}
+
+    monkeypatch.setattr(AlertEngine, "evaluate", fake_evaluate)
+    asyncio.run(AlertEngine(notifiers=[]).tick())
+    assert paths["alerts"].read_text(encoding="utf-8") == "{not json"
+
+
+def test_indicator_bars_are_reused_within_the_ttl(monkeypatch):
+    from showme.strategies import bars_loader
+
+    calls: list[str] = []
+
+    async def fake_load(symbol, interval, limit=500):
+        calls.append(symbol)
+        return bars_loader.OhlcvLoad(_bars([10.0, 10.0, 20.0, 30.0]), symbol, interval, "yahoo", "t")
+
+    monkeypatch.setattr(bars_loader, "load_ohlcv", fake_load)
+    engine = AlertEngine(notifiers=[])
+    for _ in range(3):
+        ok, _ctx = asyncio.run(engine.evaluate("AAPL.sma2 cross_above 20"))
+    assert ok is True
+    assert calls == ["AAPL"]  # one provider fetch for three evaluation passes
+
+
+def test_indicator_bars_are_refetched_after_the_ttl(monkeypatch):
+    from showme.strategies import bars_loader
+
+    calls: list[str] = []
+
+    async def fake_load(symbol, interval, limit=500):
+        calls.append(symbol)
+        return bars_loader.OhlcvLoad(_bars([10.0, 10.0, 20.0, 30.0]), symbol, interval, "yahoo", "t")
+
+    monkeypatch.setattr(bars_loader, "load_ohlcv", fake_load)
+    engine = AlertEngine(notifiers=[])
+    asyncio.run(engine.evaluate("AAPL.sma2 cross_above 20"))
+    key = ("AAPL", "1d")
+    ts, load = ae._BARS_CACHE[key]
+    ae._BARS_CACHE[key] = (ts - ae._BARS_TTL_S - 1, load)  # age the entry past the TTL
+    asyncio.run(engine.evaluate("AAPL.sma2 cross_above 20"))
+    assert calls == ["AAPL", "AAPL"]
