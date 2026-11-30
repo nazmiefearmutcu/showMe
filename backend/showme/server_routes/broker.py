@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+from functools import lru_cache
 from typing import Any
 
 from fastapi import APIRouter, FastAPI, HTTPException
@@ -163,6 +164,56 @@ def _venue_product_types(broker: Any) -> tuple[str, ...]:
     return tuple(str(item) for item in declared) or ("delivery",)
 
 
+@lru_cache(maxsize=1)
+def _catalog_asset_classes() -> dict[str, tuple[str, ...]]:
+    """Exchange id -> asset classes from the bundled catalog (empty when it cannot load)."""
+    from showme.brokers.catalog.loader import load_catalog
+    from showme.brokers.factory import _default_catalog_path
+
+    try:
+        catalog = load_catalog(_default_catalog_path())
+    except Exception:  # noqa: BLE001 - no catalog means no asset-class metadata, not a guess
+        return {}
+    return {entry.id: tuple(entry.asset_classes) for entry in catalog.entries}
+
+
+def _all_product_types() -> tuple[str, ...]:
+    from showme.brokers.equity_order import PRODUCT_TYPES
+
+    return PRODUCT_TYPES
+
+
+def _asset_classes_for(broker: Any) -> tuple[str, ...]:
+    """Asset classes the catalog lists for this venue (empty when the venue is not catalogued)."""
+    return _catalog_asset_classes().get(str(getattr(broker, "name", "") or ""), ())
+
+
+async def _enforce_venue_lot_size(broker: Any, symbol: str, quantity: float) -> bool:
+    """Lot-size rule for a non-Alpaca venue. Fails closed when the venue has an instrument
+    record that cannot be read. Returns True when the increment was checked, False when the
+    venue publishes no increment for the symbol (nothing to check against, not a pass claim).
+    """
+    from showme.brokers.base import NotSupported
+    from showme.brokers.equity_order import lot_size_error
+
+    fetch = getattr(broker, "instrument_meta", None)
+    if fetch is None:
+        return False
+    try:
+        meta = await fetch(symbol)
+    except NotSupported:
+        return False
+    except Exception as exc:  # noqa: BLE001 - an unverified lot size is a refusal, not a pass
+        raise HTTPException(
+            status_code=503,
+            detail=f"instrument record unavailable; lot size cannot be verified: {exc}",
+        ) from exc
+    reason = lot_size_error(quantity, meta.get("lot_size"), meta.get("min_order_size"))
+    if reason:
+        raise HTTPException(status_code=400, detail=reason)
+    return True
+
+
 async def _equity_order_gate(
     broker: Any,
     symbol: str,
@@ -201,6 +252,8 @@ async def _equity_order_gate(
                     f"this venue places: {', '.join(offered_here)}"
                 ),
             )
+        # The lot rule runs on every venue that publishes an instrument record, not only Alpaca.
+        await _enforce_venue_lot_size(broker, symbol, quantity)
         return product_type
     account: dict[str, Any] | None = None
     try:
@@ -358,7 +411,28 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             source = "PAPER book: every product type is simulated"
         else:
             source = f"declared by the {broker.name} adapter from the product code it sends"
-        return {"broker": broker.name, "product_types": list(_venue_product_types(broker)), "source": source}
+        placed = _venue_product_types(broker)
+        asset_classes = _asset_classes_for(broker)
+        paper = _is_paper_broker(broker)
+        # The selector follows asset-class metadata: equity venues (and PAPER books) show the
+        # product choice even when only one type is placed, with the other types disabled.
+        selector = bool(paper or "equity" in asset_classes or len(placed) > 1)
+        options = [
+            {
+                "value": name,
+                "placed": name in placed,
+                "reason": None if name in placed else f"{broker.name} does not place {name} orders",
+            }
+            for name in _all_product_types()
+        ]
+        return {
+            "broker": broker.name,
+            "product_types": list(placed),
+            "source": source,
+            "asset_classes": list(asset_classes),
+            "selector": selector,
+            "options": options,
+        }
 
     @router.get("/api/broker/orders/{order_id}")
     async def broker_order_status(order_id: str, name: str | None = None) -> dict[str, Any]:

@@ -33,7 +33,11 @@ import {
 import { useQuote } from "@/lib/market-data";
 import { formatPrice } from "@/lib/format";
 import { isAlpacaBrokerName } from "@/lib/equity-order-preview";
-import { useVenueProductTypes, type VenueProductType } from "@/lib/venue-product-types";
+import {
+  useVenueProductTypes,
+  type VenueProductOption,
+  type VenueProductType,
+} from "@/lib/venue-product-types";
 import { EquityOrderPreview } from "./EquityOrderPreview";
 
 interface Props {
@@ -169,6 +173,9 @@ export function OrderTicket({ credentialId, brokerName, accountLabel }: Props) {
     isMyTicket && ticket != null && !isAlpacaBrokerName(brokerName) ? brokerName : null,
   );
   const venueTypesKey = venueTypes.types.join(",");
+  // Older payloads and test doubles carry only the placed types; every placed type is then enabled.
+  const productOptions: VenueProductOption[] =
+    venueTypes.options ?? venueTypes.types.map((value) => ({ value, placed: true, reason: null }));
   useEffect(() => {
     if (!isMyTicket || !ticket || venueTypes.status !== "ready") return;
     if (venueTypes.types.includes(ticket.productType ?? "delivery")) return;
@@ -415,7 +422,8 @@ export function OrderTicket({ credentialId, brokerName, accountLabel }: Props) {
         </div>
       )}
 
-      {!isAlpacaBrokerName(brokerName) && venueTypes.status === "ready" && venueTypes.types.length > 1 && (
+      {!isAlpacaBrokerName(brokerName) && venueTypes.status === "ready" &&
+        (venueTypes.selector || venueTypes.types.length > 1) && (
         <label className="order-ticket__field">
           <span>Product</span>
           <select
@@ -424,12 +432,22 @@ export function OrderTicket({ credentialId, brokerName, accountLabel }: Props) {
             data-testid="venue-product-type"
             title={venueTypes.source ?? undefined}
           >
-            {venueTypes.types.map((name) => (
-              <option key={name} value={name}>
-                {name}
+            {productOptions.map((option) => (
+              <option
+                key={option.value}
+                value={option.value}
+                disabled={!option.placed}
+                title={option.reason ?? undefined}
+              >
+                {option.placed ? option.value : `${option.value} (not placed here)`}
               </option>
             ))}
           </select>
+          {(venueTypes.assetClasses ?? []).length > 0 && (
+            <small className="order-ticket__hint" data-testid="venue-product-asset-classes">
+              Asset classes: {venueTypes.assetClasses.join(", ")}
+            </small>
+          )}
         </label>
       )}
 

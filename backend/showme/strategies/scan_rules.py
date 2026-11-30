@@ -33,6 +33,10 @@ MAX_UNIVERSE_SYMBOLS = 520
 MAX_CONCURRENCY = 6
 # Symbols loaded per chunk; a budgeted scan stops between chunks.
 SCAN_CHUNK_SIZE = 60
+# Even the first chunk of a budgeted pass is bounded: it gets its share of the budget
+# plus this grace window, so a slow provider returns the symbols it reached (the rest are
+# unreached and resumed next pass) instead of holding the pass past the outer timeout.
+FIRST_CHUNK_GRACE_S = 20.0
 
 _KIND_TEXT = {
     "crosses_above": "crosses above",
@@ -170,23 +174,36 @@ async def scan_symbols(
 
     loaded: dict[str, Any] = {}
     size = max(1, int(chunk_size if chunk_size is not None else SCAN_CHUNK_SIZE))
-    for offset in range(0, len(symbols), size):
-        if budget_s is not None and loaded and loop.time() - started >= budget_s:
-            break
-        chunk = symbols[offset:offset + size]
-        tasks = [asyncio.ensure_future(one(sym)) for sym in chunk]
-        # The first chunk always runs to completion, so every pass makes progress.
-        timeout = None if (budget_s is None or not loaded) else max(0.0, budget_s - (loop.time() - started))
-        done, pending = await asyncio.wait(tasks, timeout=timeout)
-        for task in pending:
-            task.cancel()
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
-        for task in done:
-            sym, load = task.result()
-            loaded[sym] = load
-        if pending:
-            break
+    all_tasks: list[asyncio.Future[Any]] = []
+    try:
+        for offset in range(0, len(symbols), size):
+            if budget_s is not None and loaded and loop.time() - started >= budget_s:
+                break
+            chunk = symbols[offset:offset + size]
+            tasks = [asyncio.ensure_future(one(sym)) for sym in chunk]
+            all_tasks.extend(tasks)
+            if budget_s is None:
+                timeout = None
+            else:
+                remaining = max(0.0, budget_s - (loop.time() - started))
+                # Before anything is loaded the window is never shorter than the grace, so a
+                # pass always reaches at least part of the roster and the cursor moves.
+                timeout = remaining if loaded else max(remaining, FIRST_CHUNK_GRACE_S)
+            done, pending = await asyncio.wait(tasks, timeout=timeout)
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            for task in done:
+                sym, load = task.result()
+                loaded[sym] = load
+            if pending:
+                break
+    finally:
+        # An outer cancellation (a watch pass timing out) must not leave chunk loads running.
+        for task in all_tasks:
+            if not task.done():
+                task.cancel()
 
     summary.unreached = [sym for sym in symbols if sym not in loaded]
     sources: dict[str, None] = {}
