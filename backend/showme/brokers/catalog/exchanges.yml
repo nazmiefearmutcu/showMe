@@ -2343,3 +2343,99 @@
     create_order: false
     cancel_order: false
   notes: "Blocked: Kite Connect requires a paid developer subscription. Not connectable until that access is available."
+
+- id: kotak
+  display_name: Kotak Neo
+  aliases: [kotak, kotak-neo]
+  asset_classes: [equity, futures, options]
+  regions: [in]
+  adapter: kotak
+  requires: [auth_token, sid, base_url]
+  optional: [server_id]
+  capabilities:
+    fetch_balance: true
+    fetch_positions: true
+    fetch_open_orders: true
+    create_order: true
+    cancel_order: true
+  notes: "Paste the trading session from your own Kotak Neo login: auth token, sid and the base URL the login returned (server id optional). Orders are delivery (CNC) and take the numeric pSymbol as the symbol, for example NSE:11536."
+
+- id: icici-direct
+  display_name: ICICI Direct (Breeze)
+  aliases: [icici, breeze, icicidirect]
+  asset_classes: [equity]
+  regions: [in]
+  adapter: icici_breeze
+  requires: [api_key, api_secret, session_token]
+  optional: []
+  capabilities:
+    fetch_balance: true
+    fetch_positions: true
+    fetch_open_orders: true
+    create_order: true
+    cancel_order: true
+  notes: "Use the app key, secret key and the session token from your own Breeze login. Cash segment only. Cancels need an order seen in the current session."
+
+- id: iifl
+  display_name: IIFL (XTS)
+  aliases: [iifl, xts, ttblaze]
+  asset_classes: [equity, futures, options]
+  regions: [in]
+  adapter: iifl_xts
+  requires: [api_key, api_secret]
+  optional: []
+  capabilities:
+    fetch_balance: true
+    fetch_positions: true
+    fetch_open_orders: true
+    create_order: true
+    cancel_order: true
+  notes: "Use the interactive app key and secret key from your own XTS developer app. The adapter logs in with them. Symbols are SEGMENT:INSTRUMENTID, for example NSECM:2885."
+
+- id: motilal-oswal
+  display_name: Motilal Oswal
+  aliases: [motilal, mosl, motilal-oswal]
+  asset_classes: [equity, futures, options]
+  regions: [in]
+  adapter: motilal
+  requires: [api_key, api_secret, access_token, user_id]
+  optional: []
+  capabilities:
+    fetch_balance: true
+    fetch_positions: true
+    fetch_open_orders: true
+    create_order: true
+    cancel_order: true
+  notes: "Use the API key, API secret, client code and the access token from your own Motilal Oswal login. Market and limit orders only. Funds rows are read from the margin report and the row mapping is not yet confirmed against the vendor documentation."
+
+- id: groww
+  display_name: Groww
+  aliases: [groww]
+  asset_classes: [equity]
+  regions: [in]
+  adapter: groww
+  requires: [api_key, api_secret]
+  optional: []
+  capabilities:
+    fetch_balance: true
+    fetch_positions: true
+    fetch_open_orders: true
+    create_order: true
+    cancel_order: true
+  notes: "Use the API key and secret from your own Groww developer account. The adapter exchanges them for a session token. Cash segment, delivery product, symbols as NSE:RELIANCE."
+
+- id: saxo
+  display_name: Saxo Bank
+  aliases: [saxo, saxobank]
+  asset_classes: [equity, futures, options, fx, cfd]
+  regions: [global]
+  adapter: saxo
+  requires: [access_token]
+  optional: [environment, account_key]
+  capabilities:
+    fetch_balance: true
+    fetch_positions: true
+    fetch_open_orders: true
+    create_order: true
+    cancel_order: true
+  notes: "Paste the OAuth access token from your own Saxo app (valid about 20 minutes). Set environment to sim for the simulation gateway. Symbols are DISPLAY:UIC:ASSETTYPE, for example ITC:xnse:211:Stock. Closed order history is not read."

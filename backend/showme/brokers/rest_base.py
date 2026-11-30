@@ -112,15 +112,25 @@ class RestBroker(BaseBroker):
         params: dict[str, Any] | None = None,
         json: Any | None = None,
         data: dict[str, Any] | None = None,
+        content: bytes | None = None,
+        headers: dict[str, str] | None = None,
     ) -> Any:
+        """Send one request. ``content`` is sent byte-for-byte, so an adapter that
+        signs its body (ICICI Breeze) signs exactly what leaves the process.
+        ``headers`` are merged over the adapter's default headers for this call."""
         import httpx  # lazy: importing this module never touches the network stack
 
         # Headers are built from the secrets, so a missing secret is reported
         # before any request leaves the process.
         self._check_required()
         try:
-            async with httpx.AsyncClient(**self._client_kwargs()) as client:
-                res = await client.request(method, path, params=params, json=json, data=data)
+            kwargs = self._client_kwargs()
+            if headers:
+                kwargs["headers"] = {**kwargs["headers"], **headers}
+            async with httpx.AsyncClient(**kwargs) as client:
+                res = await client.request(
+                    method, path, params=params, json=json, data=data, content=content,
+                )
         except httpx.TransportError as exc:
             raise self._unreachable(exc) from exc
         if res.status_code >= 400:

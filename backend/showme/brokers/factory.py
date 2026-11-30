@@ -22,8 +22,14 @@ from .base import BaseBroker, BrokerBlocked
 from .catalog.loader import Catalog, load_catalog
 from .dhan import DhanBroker
 from .fyers import FyersBroker
+from .groww import GrowwBroker
 from .ibkr import IBKRBroker
+from .icici_breeze import ICICIBreezeBroker
+from .iifl_xts import IIFLXTSBroker
+from .kotak import KotakBroker
+from .motilal import MotilalBroker
 from .paper import PaperBroker
+from .saxo import SaxoBroker
 from .samco import SamcoBroker
 from .shoonya import ShoonyaBroker
 from .tradier import TradierBroker
@@ -75,6 +81,12 @@ NATIVE_ADAPTERS: dict[str, type[BaseBroker]] = {
     "shoonya": ShoonyaBroker,
     "tradier": TradierBroker,
     "samco": SamcoBroker,
+    "kotak": KotakBroker,
+    "icici_breeze": ICICIBreezeBroker,
+    "iifl_xts": IIFLXTSBroker,
+    "motilal": MotilalBroker,
+    "groww": GrowwBroker,
+    "saxo": SaxoBroker,
 }
 
 # Catalog adapters that exist in the product but cannot be built here, with the
