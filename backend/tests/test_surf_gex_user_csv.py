@@ -11,6 +11,7 @@ import asyncio
 import math
 
 from showme.engine.core.base_function import FunctionRegistry
+from showme.engine.core.data_mode import apply_data_mode
 from showme.engine.functions.derivative import _gex_csv as g
 from showme.engine.functions.derivative.gex import GEXFunction
 
@@ -107,11 +108,15 @@ def test_handler_returns_user_csv_result_without_market_fetch():
     assert data["summary"]["put_wall"] is None
     assert result.sources == ["user_csv"]
     assert result.metadata["live"] is False
+    assert result.metadata["data_mode"] == "user_supplied"
 
 
 def test_handler_input_error_for_bad_file():
     result = _run(user_csv_text="strike,volume\n100,5\n")
     assert result.data["status"] == "input_error"
+    # The handler sets no mode on a failure; the engine stamps the honest one.
+    assert "data_mode" not in result.metadata
+    assert apply_data_mode(result, GEXFunction.DATA_MODE).metadata["data_mode"] == "unavailable"
     assert result.data["rows"] == []
     assert result.data["summary"]["net_gex"] is None
 

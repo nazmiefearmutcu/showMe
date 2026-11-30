@@ -301,7 +301,6 @@ class GEXFunction(BaseFunction):
                 "status": "input_error",
                 "reason": parsed["reason"],
                 "data_label": "USER CSV",
-                "data_mode": "user_csv",
                 "rows": [],
                 "summary": {"net_gex": None, "n_strikes": 0, "source_mode": "user_csv", "gamma_flip": None,
                             "call_wall": None, "put_wall": None},
@@ -310,13 +309,13 @@ class GEXFunction(BaseFunction):
                 "notes": common_notes,
                 "next_actions": ["Fix the listed lines and import again."],
             }
-            return self._result(instrument, data, sources=["user_csv"],
-                                metadata={"live": False, "data_mode": "user_csv"})
+            # input_error: the engine stamps the honest failure mode.
+            return self._result(instrument, data, sources=["user_csv"], metadata={"live": False})
         warnings = [f"Line {e['line']}: {e['message']}" for e in parsed["errors"][:10]]
         data = {
             "status": "ok",
             "data_label": "USER CSV",
-            "data_mode": "user_csv",
+            "data_mode": "user_supplied",
             "as_of": None,
             "rows": parsed["rows"],
             "summary": {
@@ -334,7 +333,7 @@ class GEXFunction(BaseFunction):
             "next_actions": ["Your file is shown as USER CSV, not market data."],
         }
         return self._result(instrument, data, sources=["user_csv"],
-                            metadata={"live": False, "data_mode": "user_csv"})
+                            metadata={"live": False, "data_mode": "user_supplied"})
 
     async def _live_spot(self, inst: Instrument, timeout: float) -> float | None:
         try:
