@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import {
   TRDFPane,
+  balanceTone,
   buildChordModel,
   buildTrdfPartnerCsv,
   fetchedAtLabel,
@@ -196,6 +197,15 @@ describe("TRDF helpers", () => {
   it("caps the chord at the requested partner count", () => {
     const model = buildChordModel("USA", PARTNERS, "both", 2);
     expect(model.labels).toHaveLength(3);
+  });
+
+  it("reads the balance tone from the two reported directions and leaves a missing side as a gap", () => {
+    expect(balanceTone({ exports_usd: 30, imports_usd: 10 })).toBe("exports");
+    expect(balanceTone({ exports_usd: 10, imports_usd: 30 })).toBe("imports");
+    expect(balanceTone({ exports_usd: 20, imports_usd: 20 })).toBe("balanced");
+    expect(balanceTone({ exports_usd: null, imports_usd: 20 })).toBeNull();
+    expect(balanceTone({ exports_usd: 20, imports_usd: undefined })).toBeNull();
+    expect(balanceTone({ exports_usd: Number.NaN, imports_usd: 1 })).toBeNull();
   });
 });
 

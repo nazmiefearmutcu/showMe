@@ -208,6 +208,27 @@ export function buildChordModel(
   return { labels, codes, matrix };
 }
 
+/**
+ * Which way the reporter's trade with one partner leans, from the two reported directions:
+ * "exports" when exports are above imports, "imports" when imports are above exports, "balanced" when
+ * equal, and null when either direction is missing (a gap, never a guessed sign). The chord ribbon for
+ * the reporter-to-partner pair takes its colour from this tone (--positive / --negative).
+ */
+export type BalanceTone = "exports" | "imports" | "balanced";
+
+export function balanceTone(
+  row: Pick<TrdfPartner, "exports_usd" | "imports_usd">,
+): BalanceTone | null {
+  const exports = row.exports_usd;
+  const imports = row.imports_usd;
+  if (exports == null || imports == null || !Number.isFinite(exports) || !Number.isFinite(imports)) {
+    return null;
+  }
+  if (exports > imports) return "exports";
+  if (imports > exports) return "imports";
+  return "balanced";
+}
+
 /** The value a partner row is ordered by; null sorts last whichever way the order runs. */
 export function orderValue(
   row: TrdfPartner,
