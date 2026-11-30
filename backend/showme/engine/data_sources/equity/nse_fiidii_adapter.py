@@ -32,9 +32,13 @@ NSE_URL = "https://www.nseindia.com/api/fiidiiTradeReact"
 SOURCE_LABEL = "NSE India FII/FPI and DII trading activity (api/fiidiiTradeReact)"
 USER_AGENT = "showMe-flows-client/1.0"
 REQUEST_TIMEOUT_S = 15.0
-# The feed changes once per evening after the market closes; six hours is the cache life.
-CACHE_TTL_S = 6 * 3600
-# A session is not published yet; retry sooner than the full cache life.
+# NSE publishes each session in the evening after the close. Indian Standard Time is a
+# fixed UTC+05:30 (no daylight saving). A published session is cached until the next
+# publication window (18:00 IST on a weekday), so each trading day is fetched at most once
+# after it is published.
+IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
+PUBLICATION_TIME_IST = dt.time(18, 0)
+# A session not published yet (or an older one while the latest is due) is retried this often.
 NOT_PUBLISHED_RETRY_S = 1800
 HISTORY_FILE = "fiidii_daily.json"
 CACHE_FILE = "fiidii_latest.json"
@@ -70,6 +74,52 @@ def parse_trade_date(text: Any) -> dt.date | None:
         return dt.datetime.strptime(str(text or "").strip(), "%d-%b-%Y").date()
     except ValueError:
         return None
+
+
+def expected_session_date(now: dt.datetime) -> dt.date:
+    """The newest NSE trade date that should be published at ``now``.
+
+    Before the evening window the newest session is the previous weekday, and weekends
+    never carry a session. Exchange holidays are not modelled: on a holiday the feed keeps
+    the retry cadence until the next window.
+    """
+    local = now.astimezone(IST)
+    day = local.date()
+    if local.time() < PUBLICATION_TIME_IST:
+        day -= dt.timedelta(days=1)
+    while day.weekday() >= 5:
+        day -= dt.timedelta(days=1)
+    return day
+
+
+def next_publication_window(now: dt.datetime) -> dt.datetime:
+    """The next 18:00 IST weekday publication window strictly after ``now``, in UTC."""
+    local = now.astimezone(IST)
+    candidate = dt.datetime.combine(local.date(), PUBLICATION_TIME_IST, tzinfo=IST)
+    if candidate <= local:
+        candidate += dt.timedelta(days=1)
+    while candidate.weekday() >= 5:
+        candidate += dt.timedelta(days=1)
+    return candidate.astimezone(dt.UTC)
+
+
+def cache_expiry(now: dt.datetime, record: dict[str, Any] | None) -> float:
+    """Epoch seconds until which a fetched answer may be served from the disk cache.
+
+    A published session that is the newest one due is valid until the next publication
+    window: the trading day's figures cannot change before then. A session older than the
+    one due (NSE has not released today's yet), and a 'not published' answer, expire after
+    ``NOT_PUBLISHED_RETRY_S`` so that the evening release is picked up promptly.
+    """
+    if record is None:
+        return now.timestamp() + NOT_PUBLISHED_RETRY_S
+    try:
+        session = dt.date.fromisoformat(str(record.get("date")))
+    except ValueError:
+        return now.timestamp() + NOT_PUBLISHED_RETRY_S
+    if session >= expected_session_date(now):
+        return next_publication_window(now).timestamp()
+    return now.timestamp() + NOT_PUBLISHED_RETRY_S
 
 
 def _side(item: dict[str, Any]) -> dict[str, float | None]:
@@ -191,7 +241,7 @@ def _cache_file() -> Path:
 
 
 class NseFiiDiiAdapter:
-    """Reads the latest NSE session with a six-hour disk cache and a stale fallback."""
+    """Reads the latest NSE session with a per-trading-day disk cache and a stale fallback."""
 
     def __init__(
         self,
@@ -226,10 +276,7 @@ class NseFiiDiiAdapter:
                 return cached["record"], "stale", cached["fetched_at"]
             raise
         fetched_at = now.isoformat()
-        if record is not None:
-            self._write_cache(record, fetched_at, now.timestamp() + CACHE_TTL_S)
-        else:
-            self._write_cache(None, fetched_at, now.timestamp() + NOT_PUBLISHED_RETRY_S)
+        self._write_cache(record, fetched_at, cache_expiry(now, record))
         return record, "fresh", fetched_at
 
     async def _fetch(self) -> Any:
@@ -280,12 +327,16 @@ class NseFiiDiiAdapter:
 
 
 __all__ = [
-    "CACHE_TTL_S",
     "FiiDiiProviderError",
+    "IST",
+    "PUBLICATION_TIME_IST",
     "NSE_URL",
     "NseFiiDiiAdapter",
     "SOURCE_LABEL",
+    "cache_expiry",
+    "expected_session_date",
     "load_history",
+    "next_publication_window",
     "parse_payload",
     "parse_trade_date",
     "record_session",

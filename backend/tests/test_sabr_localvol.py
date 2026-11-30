@@ -286,7 +286,7 @@ def test_calibration_never_raises_on_noisy_smiles() -> None:
     for amplitude in (0.01, 0.03, 0.05, 0.1, 0.2, 0.29):
         for centre in (0.18, 0.25, 0.4):
             fit = calibrate_sabr(100.0, 0.25, strikes, _zigzag(len(strikes), centre, amplitude))
-            assert fit["status"] in {"ok", "poor_fit", "fit_failed"}
+            assert fit["status"] in {"ok", "poor_fit", "fit_failed", "insufficient_points"}  # four usable points are below the five a beta fit needs
 
 
 # ------------------------------------------------- Dupire recomputed on the SABR grid
