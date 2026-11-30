@@ -183,7 +183,7 @@ describe("ECST recession shading", () => {
           as_of: "2026-04-01",
           periods: [
             { start: "2001-04-01", end: "2001-11-30" },
-            { start: "2020-02-01", end: "2020-04-30" },
+            { start: "2020-03-01", end: "2020-04-30" },
           ],
         },
       }),
@@ -203,7 +203,7 @@ describe("ECST recession shading", () => {
         recessions: {
           status: "ok",
           as_of: "2026-04-01",
-          periods: [{ start: "2026-02-01", end: "2026-04-01" }],
+          periods: [{ start: "2026-03-01", end: "2026-04-01" }],
         },
       }),
     });
@@ -338,5 +338,17 @@ describe("ECST review fixes", () => {
     setMockFn({ state: "ok", ...payload({ comparisons: comparisons(["billions", "%"]) }) });
     render(<ECSTPane code="ECST" />);
     expect(screen.getByText(/index 100 = first value of each series in view/)).toBeInTheDocument();
+  });
+});
+
+describe("ECST recession shading sent to the backend", () => {
+  it("sends recessions=off with the request when shading is turned off, and drops it when on", () => {
+    setMockFn({ state: "ok", ...payload() });
+    render(<ECSTPane code="ECST" />);
+    const group = screen.getByLabelText("Recession shading");
+    fireEvent.click(within(group).getByRole("button", { name: "Off" }));
+    expect(lastFnArgs?.params).toEqual({ series_id: "CPIAUCSL", recessions: "off" });
+    fireEvent.click(within(group).getByRole("button", { name: "On" }));
+    expect(lastFnArgs?.params).toEqual({ series_id: "CPIAUCSL" });
   });
 });

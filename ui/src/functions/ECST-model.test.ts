@@ -151,12 +151,12 @@ describe("recessionBands", () => {
 });
 
 describe("lastRecession", () => {
-  it("returns the latest period's first and last USREC months", () => {
+  it("returns the NBER peak (month before the first USREC month) and the last USREC month as trough", () => {
     expect(
       lastRecession([
         { start: "2001-04-01", end: "2001-11-30" },
         { start: "2007-12-01", end: "2009-06-30" },
-        { start: "2020-02-01", end: "2020-04-30" },
+        { start: "2020-03-01", end: "2020-04-30" },
       ]),
     ).toEqual({ peak: "2020-02", trough: "2020-04" });
   });
@@ -164,7 +164,7 @@ describe("lastRecession", () => {
   it("picks the latest start even when the list is not in date order", () => {
     expect(
       lastRecession([
-        { start: "2020-02-01", end: "2020-04-30" },
+        { start: "2020-03-01", end: "2020-04-30" },
         { start: "2001-04-01", end: "2001-11-30" },
       ]),
     ).toEqual({ peak: "2020-02", trough: "2020-04" });
@@ -175,14 +175,21 @@ describe("lastRecession", () => {
       lastRecession(
         [
           { start: "2001-04-01", end: "2001-11-30" },
-          { start: "2020-02-01", end: "2020-04-30" },
+          { start: "2020-03-01", end: "2020-04-30" },
         ],
         "2026-04-01",
       ),
     ).toEqual({ peak: "2020-02", trough: "2020-04" });
     expect(
-      lastRecession([{ start: "2026-02-01", end: "2026-04-01" }], "2026-04-01"),
+      lastRecession([{ start: "2026-03-01", end: "2026-04-01" }], "2026-04-01"),
     ).toEqual({ peak: "2026-02", trough: null });
+  });
+
+  it("takes the peak from the previous calendar year when the recession starts in January", () => {
+    expect(lastRecession([{ start: "2001-01-01", end: "2001-11-30" }])).toEqual({
+      peak: "2000-12",
+      trough: "2001-11",
+    });
   });
 
   it("returns null when there is no readable period", () => {

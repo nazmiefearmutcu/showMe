@@ -259,8 +259,10 @@ export function ECSTPane({ code }: FunctionPaneProps) {
       ...(dateRange !== RANGE_DEFAULT ? { date_range: dateRange } : {}),
       ...(transform !== TRANSFORM_LEVEL ? { transform } : {}),
       ...(requestFrequency !== FREQUENCY_NATIVE ? { frequency: requestFrequency } : {}),
+      // Shading off is sent so the backend skips the USREC read; on is the backend default.
+      ...(recessionChoice !== RECESSION_ON ? { recessions: "off" } : {}),
     }),
-    [seriesId, compareSel, overlayKey, dateRange, transform, requestFrequency],
+    [seriesId, compareSel, overlayKey, dateRange, transform, requestFrequency, recessionChoice],
   );
 
   const { state, data, error, refetch } = useFunction<EcstPayload>({
@@ -401,7 +403,7 @@ export function ECSTPane({ code }: FunctionPaneProps) {
   } else if (recession?.status === "ok") {
     noteParts.push(`US recessions (NBER dates, FRED USREC) through ${recession.as_of ?? "—"}`);
     if (lastRecessionLabel) {
-      noteParts.push("peak and trough are the first and last USREC months, not NBER turning-point dates");
+      noteParts.push("peak is the month before the first recession month, trough is the last recession month");
     }
   } else {
     noteParts.push(`recession dates unavailable${recession?.reason ? `: ${recession.reason}` : ""}`);

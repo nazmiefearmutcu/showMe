@@ -551,5 +551,5 @@ export function recessionNote(recessions: DexpRecessions | null | undefined, sho
   const span = last.trough
     ? `Last peak ${last.peak}, last trough ${last.trough}`
     : `Recession since ${last.peak}, ongoing (no trough yet)`;
-  return `${base} ${span}. Peak and trough are the first and last USREC months, not NBER turning-point dates.`;
+  return `${base} ${span}. Peak is the month before the first recession month; trough is the last recession month.`;
 }

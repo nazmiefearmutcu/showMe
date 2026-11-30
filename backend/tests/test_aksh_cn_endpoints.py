@@ -17,6 +17,7 @@ import pytest
 from showme.engine.core.base_function import FunctionRegistry
 from showme.engine.data_sources.macro import cn_endpoint_adapter as cn
 from showme.engine.data_sources.macro import govdata_adapter as gd
+from showme.engine.data_sources.macro import nbs_release_calendar as nbs
 from showme.engine.functions.macro.aksh import AKSHFunction
 
 FIX = Path(__file__).parent / "fixtures" / "macro_w3" / "cn"
@@ -465,7 +466,20 @@ def _chma_fake_fetch(monkeypatch: pytest.MonkeyPatch, failing: dict[str, str] | 
         return _json(fixtures[endpoint.id]), None
 
     monkeypatch.setattr(cn, "_fetch", fake)
+    _nbs_fake_pages(monkeypatch)
     return called
+
+
+def _nbs_fake_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The NBS release list answers from the recorded one-page excerpt; any other page is a 404."""
+    sample = (FIX / "nbs_zxfb_index_sample.html").read_text(encoding="utf-8")
+
+    async def fake_page(index: int, *_client: Any) -> tuple[str | None, str | None]:
+        if index == 0:
+            return sample, None
+        return None, "HTTP 404"
+
+    monkeypatch.setattr(nbs, "_get_page", fake_page)
 
 
 def _chma(**params: Any) -> dict[str, Any]:
@@ -521,14 +535,18 @@ def test_chma_states_the_basis_of_each_series() -> None:
     assert "diffusion" in basis["pmi_manufacturing"]
 
 
-def test_chma_returns_all_five_series_with_source_and_no_invented_release_date(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_chma_returns_all_five_series_with_source_and_release_dates_from_the_nbs_list(monkeypatch: pytest.MonkeyPatch) -> None:
     called = _chma_fake_fetch(monkeypatch)
     data = _chma()
     assert data["status"] == "ok"
     assert [s["key"] for s in data["series"]] == ["cpi", "ppi", "gdp", "pmi_manufacturing", "pmi_non_manufacturing"]
     assert sorted(called) == sorted(["em_rpt_cn_cpi", "em_rpt_cn_ppi", "em_rpt_cn_gdp", "em_rpt_cn_pmi"])
     assert "National Bureau of Statistics" in data["source"]
-    assert data["rows"] and all(row["release_date"] is None for row in data["rows"])
+    dated = {(r["series"], r["date"][:7]): r["release_date"] for r in data["rows"] if r["release_date"]}
+    assert dated[("cpi", "2026-10")] == "2026-11-09"
+    assert dated[("ppi", "2026-10")] == "2026-11-09"
+    assert dated[("cpi", "2026-09")] == "2026-10-14"
+    assert data["release_calendar"]["status"] == "ok"
     assert data["as_of"] is not None
     pmi = next(s for s in data["series"] if s["key"] == "pmi_manufacturing")
     assert pmi["pmi_expansion_level"] == 50.0

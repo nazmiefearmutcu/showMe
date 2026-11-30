@@ -1009,3 +1009,27 @@ describe("DEXP Statistics Canada table search", () => {
     );
   });
 });
+
+describe("DEXP recession shading reaches the backend", () => {
+  async function drawTreasury() {
+    render(<DEXP code="DEXP" />);
+    openTab("Presets");
+    fireEvent.click(screen.getByRole("button", { name: "Add 10-year Treasury yield" }));
+    await waitFor(() => expect(screen.getByTestId("dexp-chart")).toBeInTheDocument());
+  }
+
+  it("sends recessions=off with the series fetch when shading is turned off", async () => {
+    localStorage.setItem("showme.dexp-recessions", "off");
+    await drawTreasury();
+    const dgs = fetchCalls().filter((p) => p.series_id === "DGS10");
+    expect(dgs.length).toBeGreaterThan(0);
+    expect(dgs.every((p) => p.recessions === "off")).toBe(true);
+  });
+
+  it("leaves recessions out of the fetch while shading is on, so the backend default applies", async () => {
+    await drawTreasury();
+    const dgs = fetchCalls().filter((p) => p.series_id === "DGS10");
+    expect(dgs.length).toBeGreaterThan(0);
+    expect(dgs.every((p) => !("recessions" in p))).toBe(true);
+  });
+});

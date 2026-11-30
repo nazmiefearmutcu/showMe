@@ -251,7 +251,15 @@ function sameLoad(a: SlotLoad | undefined, b: SlotLoad): boolean {
   );
 }
 
-function fetchParams(ref: DexpSeriesRef, range: DexpRange): Record<string, unknown> {
+/**
+ * Request params for one series. Shading off is sent as `recessions: "off"`, so the backend
+ * skips the USREC read; shading on is the backend default and is not sent.
+ */
+function fetchParams(
+  ref: DexpSeriesRef,
+  range: DexpRange,
+  recessionsOn: boolean,
+): Record<string, unknown> {
   const params: Record<string, unknown> = {
     mode: "fetch",
     provider: ref.provider,
@@ -260,6 +268,7 @@ function fetchParams(ref: DexpSeriesRef, range: DexpRange): Record<string, unkno
   };
   if (ref.country) params.country = ref.country;
   if (ref.filters) params.filters = ref.filters;
+  if (!recessionsOn) params.recessions = "off";
   return params;
 }
 
@@ -268,14 +277,19 @@ function SeriesLoader({
   code,
   reference,
   range,
+  recessionsOn,
   onResult,
 }: {
   code: string;
   reference: DexpSeriesRef;
   range: DexpRange;
+  recessionsOn: boolean;
   onResult: (key: string, load: SlotLoad) => void;
 }) {
-  const params = useMemo(() => fetchParams(reference, range), [reference, range]);
+  const params = useMemo(
+    () => fetchParams(reference, range, recessionsOn),
+    [reference, range, recessionsOn],
+  );
   const { state, data, error } = useFunction<FetchPayload>({ code, params });
   const payload = data?.data as FetchPayload | undefined;
   useEffect(() => {
@@ -1568,6 +1582,7 @@ export function DEXP({ code }: FunctionPaneProps) {
             code={code}
             reference={s}
             range={range}
+            recessionsOn={recessionChoice === "on"}
             onResult={onResult}
           />
         ))}

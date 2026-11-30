@@ -343,3 +343,19 @@ def test_unavailable_recession_dates_are_named_and_never_invented(monkeypatch):
     assert result.data["recessions"]["periods"] == []
     assert any("recession dates unavailable" in w for w in result.warnings)
 
+
+
+def test_recessions_off_skips_the_usrec_read_and_raises_no_warning(monkeypatch):
+    reads: list[str] = []
+
+    async def counting(fred, *, start_date, timeout):  # noqa: ARG001
+        reads.append(start_date)
+        return dict(RECESSIONS_OK)
+
+    monkeypatch.setattr(wbda_module, "fetch_recessions", counting)
+    _route(monkeypatch, _responder())
+    result = _execute(mode="series", indicator=GDP, countries="USA", recessions="off")
+    assert reads == [], "shading off must not read USREC"
+    assert result.data["recessions"]["status"] == "off"
+    assert result.data["recessions"]["periods"] == []
+    assert not any("recession dates unavailable" in w for w in result.warnings)

@@ -428,7 +428,7 @@ describe("WBDA recession shading", () => {
     expect(screen.getByTestId("wbda-chart").getAttribute("data-bands")).toBe("2");
     const note = screen.getByRole("note").textContent ?? "";
     expect(note).toContain("FRED USREC through 2026-06-01");
-    expect(note).toContain("peak 2020-03, trough 2020-04");
+    expect(note).toContain("peak 2020-02, trough 2020-04");
   });
 
   it("hides the shading when the user turns it off", () => {
@@ -454,5 +454,19 @@ describe("WBDA recession shading", () => {
     render(<WBDAPane code="WBDA" />);
     expect(screen.getByTestId("wbda-chart").getAttribute("data-bands")).toBe("0");
     expect(screen.getByRole("note").textContent).toContain("USREC unavailable: timeout");
+  });
+});
+
+describe("WBDA recession shading sent to the backend", () => {
+  it("sends recessions=off with the series request when shading is turned off", () => {
+    localStorage.setItem("showme.wbda.recessions", "off");
+    render(<WBDAPane code="WBDA" />);
+    expect(lastCall("series")?.params.recessions).toBe("off");
+  });
+
+  it("leaves recessions out of the series request while shading is on", () => {
+    render(<WBDAPane code="WBDA" />);
+    expect(lastCall("series")).toBeDefined();
+    expect("recessions" in (lastCall("series")?.params ?? {})).toBe(false);
   });
 });

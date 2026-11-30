@@ -67,12 +67,16 @@ def chma() -> FunctionManifest:
             "CHMA reads NBS reports through the keyless Eastmoney datacenter. Each series is laid on a full calendar "
             "axis; a period without a figure is null, never zero. CPI and PPI are year-on-year rates, GDP is the "
             "cumulative year-to-date rate at each quarter end, and PMI is an index level (50 separates expansion "
-            "from contraction). The datacenter does not carry the NBS release date, so release_date is null."
+            "from contraction). The release date of each month is the date the NBS release list names by title; a month "
+            "the list does not name keeps release_date null and release_date_state says why (not listed, before the "
+            "list window, list incomplete or unavailable)."
         ),
         field_dict={
             "series[].observations[].value": FieldDef(description="Reported figure; null marks a period with no figure.", source="eastmoney_datacenter_nbs"),
             "series[].basis": FieldDef(description="YoY, cumulative YoY or index level, as the NBS series is published.", source="derived"),
-            "rows[].release_date": FieldDef(description="NBS release date; null because the datacenter does not carry it.", source="eastmoney_datacenter_nbs"),
+            "rows[].release_date": FieldDef(description="NBS release date named by the NBS release list title match; null where not named.", source="nbs_release_list"),
+            "rows[].release_date_state": FieldDef(description="dated, not_listed, before_list_window, list_incomplete or list_unavailable.", source="nbs_release_list"),
+            "release_calendar": FieldDef(description="The NBS release list read: status, pages read out of total, oldest and newest list dates.", source="nbs_release_list"),
             "as_of": FieldDef(description="Latest period with a figure across the returned series.", source="eastmoney_datacenter_nbs"),
         },
         provenance=ProvenanceSpec(require_source_list=True, require_as_of=True, require_latency_ms=True),

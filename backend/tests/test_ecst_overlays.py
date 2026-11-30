@@ -326,3 +326,20 @@ def test_overlays_are_fetched_concurrently_not_one_after_another():
     assert [c["series_id"] for c in res.data["comparisons"]] == ["GDPC1", "UNRATE", "DGS10", "DGS2"]
     assert all(c["status"] == "ok" for c in res.data["comparisons"])
     assert elapsed < 0.7, f"four 0.2 s overlays took {elapsed:.2f}s: fetched one after another"
+
+
+# --- recessions=off reaches the backend ---------------------------------------
+
+
+def test_recessions_off_skips_the_usrec_read_and_names_the_state():
+    fred = _macro_fred()
+    res = _run(fred, series_id="CPIAUCSL", date_range="5Y", recessions="off")
+    assert "USREC" not in fred.calls, "shading off must not read USREC"
+    assert res.data["recessions"]["status"] == "off"
+    assert res.data["recessions"]["periods"] == []
+
+
+def test_recessions_on_by_default_still_reads_usrec():
+    fred = _macro_fred()
+    _run(fred, series_id="CPIAUCSL", date_range="5Y")
+    assert "USREC" in fred.calls

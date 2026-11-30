@@ -113,6 +113,26 @@ def _unavailable(reason: str) -> dict[str, Any]:
     }
 
 
+def recessions_wanted(params: dict[str, Any]) -> bool:
+    """Recession shading is on unless the caller sends ``recessions=off``."""
+    raw = params.get("recessions", "on")
+    if isinstance(raw, bool):
+        return raw
+    return str(raw if raw is not None else "on").strip().lower() not in {"0", "false", "no", "off"}
+
+
+def recessions_skipped() -> dict[str, Any]:
+    """The state for a request that turned shading off: USREC is not read, and nothing is shaded."""
+    return {
+        "status": "off",
+        "source": RECESSION_SOURCE,
+        "reason": "recession shading is off, so USREC was not read",
+        "as_of": None,
+        "periods": [],
+        "last_period": None,
+    }
+
+
 async def fetch_recessions(fred: Any, *, start_date: str | None, timeout: float) -> dict[str, Any]:
     """Recession periods overlapping the window, or an explicit unavailable state.
 
