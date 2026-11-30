@@ -44,6 +44,7 @@ import { defaultSymbolForFunction } from "@/lib/symbols";
 import { SymbolBar } from "@/shell/SymbolBar";
 import { formatCurrency, formatPrice } from "@/lib/format";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
+import { GexUserCsvImport } from "./surface/GexUserCsvImport";
 import type { FunctionPaneProps } from "./registry-types";
 
 interface GEXSummary {
@@ -684,6 +685,10 @@ export function GEXPane({ code, symbol }: FunctionPaneProps) {
               symbol={effectiveSymbol}
             />
           </PaneState>
+        <details className="surf-csv-import" data-testid="gex-csv-import">
+          <summary>Your CSV for this strike ladder</summary>
+          <GexUserCsvImport testId="gex-csv" />
+        </details>
         </PaneBody>
         <PaneFooter>
           <StatusSection

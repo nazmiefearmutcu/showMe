@@ -158,4 +158,32 @@ describe("CsvImportedSurface preview", () => {
     expect(block.textContent).toContain("first 20 cell(s) of chain.csv");
     expect(within(block).getAllByRole("row")).toHaveLength(21);
   });
+  it("shows the metrics strip for the imported grid, counting gaps as excluded", async () => {
+    state.current = {
+      state: "ok",
+      data: {
+        data: {
+          status: "ok",
+          surface_grid: {
+            x: [0, 1],
+            y: [0],
+            x_labels: ["100", "110"],
+            y_labels: ["30"],
+            z: [[0.2, null]],
+          },
+          lineage: { fetch_log: [{ source: "user_csv", ok: true, rows: 1 }] },
+          errors: [],
+        },
+      },
+    };
+    render(
+      <CsvImportedSurface schema="ivol" axes={axes} title="Imported" testId="ivol-csv" />,
+    );
+    await act(async () => {
+      chooseFile("strike,dte,iv\n100,30,0.2\n");
+    });
+    const strip = await screen.findByTestId("surface-metrics-strip");
+    expect(strip).toHaveTextContent("1 / 2");
+    expect(strip).toHaveTextContent("1 GAP EXCLUDED");
+  });
 });

@@ -9,6 +9,7 @@
  */
 import { useState } from "react";
 import { SurfaceView, type SurfaceViewId } from "@/viz";
+import { SurfaceMetricsStrip } from "./SurfaceMetricsStrip";
 import { useFunction } from "@/lib/useFunction";
 import {
   gridCounts,
@@ -172,6 +173,7 @@ function ImportedResult({ csv, schema, axes, title, testId }: ImportedResultProp
           </ul>
         </details>
       ) : null}
+      <SurfaceMetricsStrip z={surfaceData.z} unit={axes.unit ?? ""} />
       <SurfaceView
         data={surfaceData}
         views={VIEWS}
