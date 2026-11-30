@@ -106,4 +106,5 @@ export * from "./ChordDiagram";
 
 /* geography */
 export * from "./geo";
+export * from "./map-shapes";
 export * from "./WorldMap";

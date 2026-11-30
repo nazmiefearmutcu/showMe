@@ -77,6 +77,67 @@ def parse_bbox(raw: str | None) -> tuple[float, float, float, float] | None:
     return lat_min, lon_min, lat_max, lon_max
 
 
+MAX_CIRCLE_RADIUS_KM = 1000.0
+KM_PER_NM = 1.852
+# Same sphere as haversine_nm, so the box and the exact distance test agree.
+EARTH_RADIUS_KM = EARTH_RADIUS_NM * KM_PER_NM
+_BOX_MARGIN_DEG = 1e-6
+
+
+def parse_circle(raw: str | None) -> tuple[float, float, float] | None:
+    """Parse ``lat,lon,radius_km`` for a circle search. Raises ValueError on bad input."""
+    if raw is None or not str(raw).strip():
+        return None
+    parts = [p.strip() for p in str(raw).split(",")]
+    if len(parts) != 3:
+        raise ValueError("circle needs three numbers: lat,lon,radius_km")
+    lat, lon, radius = (float(p) for p in parts)
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        raise ValueError("circle centre must be within -90..90 latitude and -180..180 longitude")
+    if not (0 < radius <= MAX_CIRCLE_RADIUS_KM):
+        raise ValueError(f"circle radius must be above 0 and at most {MAX_CIRCLE_RADIUS_KM:g} km")
+    return lat, lon, radius
+
+
+def circle_bbox(lat: float, lon: float, radius_km: float) -> tuple[float, float, float, float]:
+    """Bounding box that contains every point of the circle (spherical, same radius as haversine_nm).
+
+    The latitude span is the exact angular radius; the longitude half-width is asin(sin d / cos lat),
+    the exact extreme on a sphere, not the flat approximation (which is too narrow at high latitude).
+    A circle that reaches a pole gets the full longitude range. A box crossing the antimeridian has
+    lon_min > lon_max.
+    """
+    delta = radius_km / EARTH_RADIUS_KM
+    d_lat = math.degrees(delta) + _BOX_MARGIN_DEG
+    lat_min = lat - d_lat
+    lat_max = lat + d_lat
+    if lat_min <= -90.0 or lat_max >= 90.0:
+        return max(-90.0, lat_min), -180.0, min(90.0, lat_max), 180.0
+    ratio = math.sin(delta) / math.cos(math.radians(lat))
+    if ratio >= 1.0:
+        return lat_min, -180.0, lat_max, 180.0
+    d_lon = math.degrees(math.asin(ratio)) + _BOX_MARGIN_DEG
+    if d_lon >= 180:
+        return lat_min, -180.0, lat_max, 180.0
+    lon_min = lon - d_lon
+    lon_max = lon + d_lon
+    if lon_min < -180:
+        lon_min += 360
+    if lon_max > 180:
+        lon_max -= 360
+    return lat_min, lon_min, lat_max, lon_max
+
+
+def in_circle(lat: float | None, lon: float | None, circle: tuple[float, float, float] | None) -> bool:
+    """True when the point lies within the great-circle radius of the centre (exact, not the box)."""
+    if circle is None:
+        return True
+    if lat is None or lon is None:
+        return False
+    c_lat, c_lon, radius_km = circle
+    return haversine_nm(c_lat, c_lon, lat, lon) * KM_PER_NM <= radius_km
+
+
 def parse_id_list(raw: str | None, *, kind: str, limit: int = MAX_IMO_LOOKUP) -> tuple[list[str], list[str]]:
     """Split a comma list of 7-digit IMO or 9-digit MMSI numbers into (valid, rejected)."""
     pattern = _IMO_RE if kind == "imo" else _MMSI_RE

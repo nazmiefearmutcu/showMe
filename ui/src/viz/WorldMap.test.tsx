@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { render, screen } from "@testing-library/react";
-import { WorldMap } from "./WorldMap";
+import { describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { WorldMap, shapeFromDrag } from "./WorldMap";
 
 describe("WorldMap", () => {
   it("says why the map is empty instead of painting zeros", () => {
@@ -27,5 +27,78 @@ describe("WorldMap", () => {
     expect(screen.getByLabelText("Value colour scale")).toHaveTextContent("3");
     expect(screen.getByText("CSV")).toBeInTheDocument();
     expect(screen.getByText("Source: ACLED")).toBeInTheDocument();
+  });
+});
+
+describe("WorldMap drawn areas and trails", () => {
+  it("draws a rectangle from a drag in draw mode and reports it", () => {
+    const onAreaDrawn = vi.fn();
+    render(<WorldMap title="Area" drawMode="rect" onAreaDrawn={onAreaDrawn} />);
+    const host = screen.getByRole("img", { name: "Area — world map" });
+    fireEvent.pointerDown(host, { clientX: 100, clientY: 100, pointerId: 1 });
+    fireEvent.pointerMove(host, { clientX: 150, clientY: 140, pointerId: 1 });
+    fireEvent.pointerUp(host, { clientX: 150, clientY: 140, pointerId: 1 });
+    expect(onAreaDrawn).toHaveBeenCalledTimes(1);
+    expect(onAreaDrawn.mock.calls[0][0].kind).toBe("rect");
+  });
+
+  it("draws a circle centred on the press in circle mode", () => {
+    const onAreaDrawn = vi.fn();
+    render(<WorldMap title="Circle" drawMode="circle" onAreaDrawn={onAreaDrawn} />);
+    const host = screen.getByRole("img", { name: "Circle — world map" });
+    fireEvent.pointerDown(host, { clientX: 100, clientY: 100, pointerId: 1 });
+    fireEvent.pointerMove(host, { clientX: 180, clientY: 100, pointerId: 1 });
+    fireEvent.pointerUp(host, { clientX: 180, clientY: 100, pointerId: 1 });
+    expect(onAreaDrawn).toHaveBeenCalledTimes(1);
+    const area = onAreaDrawn.mock.calls[0][0];
+    expect(area.kind).toBe("circle");
+    expect(area.radiusKm).toBeGreaterThan(0);
+  });
+
+  it("does not report a press without movement, so a click never draws an empty shape", () => {
+    const onAreaDrawn = vi.fn();
+    render(<WorldMap title="Still" drawMode="rect" onAreaDrawn={onAreaDrawn} />);
+    const host = screen.getByRole("img", { name: "Still — world map" });
+    fireEvent.pointerDown(host, { clientX: 50, clientY: 50, pointerId: 1 });
+    fireEvent.pointerUp(host, { clientX: 50, clientY: 50, pointerId: 1 });
+    expect(onAreaDrawn).not.toHaveBeenCalled();
+  });
+
+  it("reports nothing when draw mode is off", () => {
+    const onAreaDrawn = vi.fn();
+    render(<WorldMap title="Pan" onAreaDrawn={onAreaDrawn} />);
+    const host = screen.getByRole("img", { name: "Pan — world map" });
+    fireEvent.pointerDown(host, { clientX: 100, clientY: 100, pointerId: 1 });
+    fireEvent.pointerMove(host, { clientX: 160, clientY: 140, pointerId: 1 });
+    fireEvent.pointerUp(host, { clientX: 160, clientY: 140, pointerId: 1 });
+    expect(onAreaDrawn).not.toHaveBeenCalled();
+  });
+
+  it("shapeFromDrag builds a rectangle between two corners and a circle from the press", () => {
+    expect(shapeFromDrag("rect", { lat: 60, lon: 10 }, 50, 0)).toEqual({
+      kind: "rect",
+      latMin: 50,
+      lonMin: 0,
+      latMax: 60,
+      lonMax: 10,
+    });
+    const circle = shapeFromDrag("circle", { lat: 0, lon: 0 }, 1, 0);
+    expect(circle).toMatchObject({ kind: "circle", lat: 0, lon: 0 });
+    expect((circle as { radiusKm: number }).radiusKm).toBeCloseTo(111.2, 0);
+  });
+
+  it("accepts a trail and an overlay shape without changing the empty state", () => {
+    render(
+      <WorldMap
+        title="Track"
+        trail={[
+          { lat: 1, lon: 2 },
+          { lat: 3, lon: 4 },
+        ]}
+        areaShape={{ kind: "circle", lat: 1, lon: 1, radiusKm: 5 }}
+        trailColor="#abc"
+      />,
+    );
+    expect(screen.getByRole("img", { name: "Track — world map" })).toBeInTheDocument();
   });
 });

@@ -101,22 +101,40 @@ def _recent_cutoff(now: datetime | None, hours: float) -> str:
 
 
 def latest_positions(conn: sqlite3.Connection, *, now: datetime | None = None, hours: float = RECENT_HOURS,
-                     limit: int = 5000) -> list[dict[str, Any]]:
-    """Latest position per vessel seen in the recent window, joined with static data."""
+                     limit: int = 5000,
+                     box: tuple[float, float, float, float] | None = None) -> list[dict[str, Any]]:
+    """Latest position per vessel seen in the recent window, joined with static data.
+
+    ``box`` (lat_min, lon_min, lat_max, lon_max) keeps vessels whose latest position is inside it.
+    The filter runs in SQL before ``limit`` is applied, so a busy store cannot push area vessels
+    out of the result. A box with lon_min greater than lon_max wraps the antimeridian.
+    """
+    box_sql, box_params = _box_clause(box)
     rows = conn.execute(
-        """
+        f"""
         SELECT p.mmsi, p.ts, p.lat, p.lon, p.sog, p.cog, p.heading,
                v.imo, v.name, v.destination, v.ship_type
         FROM positions p
         JOIN (SELECT mmsi, MAX(ts) AS ts FROM positions WHERE ts >= ? GROUP BY mmsi) m
           ON p.mmsi = m.mmsi AND p.ts = m.ts
         LEFT JOIN vessels v ON v.mmsi = p.mmsi
+        WHERE 1 = 1{box_sql}
         ORDER BY p.ts DESC
         LIMIT ?
         """,
-        (_recent_cutoff(now, hours), int(limit)),
+        (_recent_cutoff(now, hours), *box_params, int(limit)),
     ).fetchall()
     return [dict(r) for r in rows]
+
+
+def _box_clause(box: tuple[float, float, float, float] | None) -> tuple[str, list[float]]:
+    """SQL fragment and parameters for a lat/lon box (constant SQL text; values are bound)."""
+    if box is None:
+        return "", []
+    lat_min, lon_min, lat_max, lon_max = box
+    if lon_min <= lon_max:
+        return " AND p.lat BETWEEN ? AND ? AND p.lon BETWEEN ? AND ?", [lat_min, lat_max, lon_min, lon_max]
+    return " AND p.lat BETWEEN ? AND ? AND (p.lon >= ? OR p.lon <= ?)", [lat_min, lat_max, lon_min, lon_max]
 
 
 def find_vessels(conn: sqlite3.Connection, *, imos: list[str], mmsis: list[str]) -> list[dict[str, Any]]:

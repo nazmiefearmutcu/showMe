@@ -6,6 +6,7 @@
  * vessels just outside the circle. The caller states that. A missing value stays missing: the
  * formatters return an em dash, never zero.
  */
+import type { MapArea } from "@/viz";
 import {
   formatPct,
   hasPosition,
@@ -15,9 +16,12 @@ import {
   type VslVessel,
 } from "./vsl-model";
 
-/** Kilometres per degree of latitude (mean Earth radius). */
-const KM_PER_DEG_LAT = 111.32;
+/** Mean Earth radius in km: the same sphere the backend uses for the exact circle test. */
+const EARTH_RADIUS_KM = 6371.0088;
+const BOX_MARGIN_DEG = 1e-6;
 const MAX_RADIUS_KM = 1000;
+
+const toDeg = (rad: number): number => (rad * 180) / Math.PI;
 
 export interface CircleInput {
   lat: string;
@@ -39,6 +43,16 @@ export function joinBbox(parts: readonly string[]): string {
 
 function round4(x: number): string {
   return (Math.round(x * 10000) / 10000).toString();
+}
+
+/** Four decimals rounded down (for a minimum bound), so the written box never shrinks. */
+function floor4(x: number): string {
+  return (Math.floor(x * 10000) / 10000).toString();
+}
+
+/** Four decimals rounded up (for a maximum bound), so the written box never shrinks. */
+function ceil4(x: number): string {
+  return (Math.ceil(x * 10000) / 10000).toString();
 }
 
 /**
@@ -77,20 +91,36 @@ export function circleToBbox(
       problem: `The radius must be above 0 and at most ${MAX_RADIUS_KM} km.`,
     };
   }
-  const dLat = radius / KM_PER_DEG_LAT;
-  const latMin = Math.max(-90, lat - dLat);
-  const latMax = Math.min(90, lat + dLat);
-  const cosLat = Math.max(Math.cos((lat * Math.PI) / 180), 1e-6);
-  const dLon = radius / (KM_PER_DEG_LAT * cosLat);
+  // Spherical extent, the same as the backend: the latitude span is the angular radius and the
+  // longitude half-width is asin(sin d / cos lat). Bounds round outwards so the 4-decimal box
+  // never shrinks inside the circle.
+  const delta = radius / EARTH_RADIUS_KM;
+  const dLat = toDeg(delta) + BOX_MARGIN_DEG;
+  const latMin = lat - dLat;
+  const latMax = lat + dLat;
+  if (latMin <= -90 || latMax >= 90) {
+    return {
+      bbox: `${floor4(Math.max(-90, latMin))},-180,${ceil4(Math.min(90, latMax))},180`,
+      problem: null,
+    };
+  }
+  const ratio = Math.sin(delta) / Math.cos((lat * Math.PI) / 180);
+  if (!(ratio < 1)) {
+    return {
+      bbox: `${floor4(latMin)},-180,${ceil4(latMax)},180`,
+      problem: null,
+    };
+  }
+  const dLon = toDeg(Math.asin(ratio)) + BOX_MARGIN_DEG;
   if (dLon >= 180) {
-    return { bbox: `${round4(latMin)},-180,${round4(latMax)},180`, problem: null };
+    return { bbox: `${floor4(latMin)},-180,${ceil4(latMax)},180`, problem: null };
   }
   let lonMin = lon - dLon;
   let lonMax = lon + dLon;
   if (lonMin < -180) lonMin += 360;
   if (lonMax > 180) lonMax -= 360;
   return {
-    bbox: `${round4(latMin)},${round4(lonMin)},${round4(latMax)},${round4(lonMax)}`,
+    bbox: `${floor4(latMin)},${floor4(lonMin)},${ceil4(latMax)},${ceil4(lonMax)}`,
     problem: null,
   };
 }
@@ -181,4 +211,50 @@ export function portKey(p: {
   lon: number;
 }): string {
   return p.locode ?? `${p.name ?? "place"}@${p.lat},${p.lon}`;
+}
+
+/** Bounding box string for a rectangle drawn on the map (four decimals, about 10 m). */
+export function drawnBbox(area: { latMin: number; lonMin: number; latMax: number; lonMax: number }): string {
+  return joinBbox([round4(area.latMin), round4(area.lonMin), round4(area.latMax), round4(area.lonMax)]);
+}
+
+/** Circle fields for a circle drawn on the map: centre to four decimals, radius to 0.01 km. */
+export function drawnCircleInput(lat: number, lon: number, radiusKm: number): CircleInput {
+  return {
+    lat: round4(lat),
+    lon: round4(lon),
+    radiusKm: (Math.round(radiusKm * 100) / 100).toString(),
+  };
+}
+
+/**
+ * The circle as the backend reads it (lat,lon,radius_km), so only vessels within the radius are
+ * kept. A circle that is not valid returns the problem to show instead.
+ */
+export function exactCircleParam(
+  input: CircleInput,
+): { circle: string; problem: null } | { circle: null; problem: string } {
+  const box = circleToBbox(input);
+  if (box.bbox === null) return { circle: null, problem: box.problem };
+  return {
+    circle: `${round4(Number(input.lat))},${round4(Number(input.lon))},${round4(Number(input.radiusKm))}`,
+    problem: null,
+  };
+}
+
+/**
+ * The shape a search was run with, for the map overlay. An exact circle wins over the box. A box
+ * that wraps the antimeridian or has blank corners has no single rectangle to draw, so it is null.
+ */
+export function searchShape(bbox: string, circle: string): MapArea | null {
+  const c = circle.split(",").map((p) => p.trim());
+  if (c.length === 3 && c.every((p) => p !== "" && Number.isFinite(Number(p)))) {
+    return { kind: "circle", lat: Number(c[0]), lon: Number(c[1]), radiusKm: Number(c[2]) };
+  }
+  const parts = splitBbox(bbox).map((p) => p.trim());
+  if (parts.some((p) => p === "")) return null;
+  const [latMin, lonMin, latMax, lonMax] = parts.map(Number);
+  if ([latMin, lonMin, latMax, lonMax].some((n) => !Number.isFinite(n))) return null;
+  if (latMin > latMax || lonMin > lonMax) return null;
+  return { kind: "rect", latMin, lonMin, latMax, lonMax };
 }

@@ -39,9 +39,39 @@ vi.mock("@/viz", async (importOriginal) => {
       markers?: { id: string }[];
       testId?: string;
       onSelectMarker?: (id: string) => void;
+      trail?: { lat: number; lon: number }[] | null;
+      drawMode?: "rect" | "circle" | null;
+      areaShape?: { kind: string } | null;
+      onAreaDrawn?: (area: unknown) => void;
     }) => (
       <>
         <div data-testid={props.testId ?? "map"}>markers:{props.markers?.length ?? 0}</div>
+        <span data-testid="map-trail">trail:{props.trail?.length ?? 0}</span>
+        <span data-testid="map-draw">draw:{props.drawMode ?? "off"}</span>
+        <span data-testid="map-shape">shape:{props.areaShape?.kind ?? "none"}</span>
+        <button
+          type="button"
+          data-testid="emit-rect"
+          onClick={() =>
+            props.onAreaDrawn?.({ kind: "rect", latMin: 50, lonMin: 0, latMax: 60, lonMax: 10 })
+          }
+        >
+          emit rect
+        </button>
+        <button
+          type="button"
+          data-testid="emit-circle"
+          onClick={() => props.onAreaDrawn?.({ kind: "circle", lat: 51.9, lon: 4.1, radiusKm: 8.5 })}
+        >
+          emit circle
+        </button>
+        <button
+          type="button"
+          data-testid="emit-big-circle"
+          onClick={() => props.onAreaDrawn?.({ kind: "circle", lat: 0, lon: 0, radiusKm: 2000 })}
+        >
+          emit big circle
+        </button>
         <button
           type="button"
           data-testid="pick-last-marker"
@@ -253,7 +283,10 @@ describe("VSLPane", () => {
     fireEvent.change(screen.getByLabelText("Circle centre longitude"), { target: { value: "0" } });
     fireEvent.change(screen.getByLabelText("Circle radius in km"), { target: { value: "111.32" } });
     fireEvent.click(screen.getByRole("button", { name: "Use circle as box" }));
-    expect((screen.getByLabelText("Bounding box") as HTMLInputElement).value).toBe("-1,-1,1,1");
+    // 111.32 km is about 1.00112 degrees of arc; the box is rounded outwards to 4 decimals so it contains the circle.
+    expect((screen.getByLabelText("Bounding box") as HTMLInputElement).value).toBe(
+      "-1.0012,-1.0012,1.0012,1.0012",
+    );
     expect(screen.getByText(/vessels just outside the circle can be/)).toBeInTheDocument();
   });
 
@@ -438,5 +471,133 @@ describe("VSL selected vessel static data", () => {
     render(<VSLPane code="VSL" />);
     fireEvent.click(screen.getByText("EXAMPLE TANKER"));
     expect(screen.getByLabelText("Selected vessel").textContent).toContain("Reported destination —.");
+  });
+});
+
+const ROUTE_VESSEL = (mmsi: number, destination: string, lat: number, lon: number) => ({
+  mmsi,
+  imo: null,
+  name: `SHIP ${mmsi}`,
+  lat,
+  lon,
+  sog: 10,
+  cog: null,
+  heading: null,
+  speed_band: "cruise" as const,
+  moving: true,
+  destination,
+  ship_type: null,
+  last_ais_utc: "2026-11-29T11:55:00Z",
+  age_min: 3,
+});
+
+describe("VSL drawn areas, exact circles, track and routes on the map", () => {
+  it("a rectangle drawn on the map is searched at once", () => {
+    setPayload(undefined);
+    render(<VSLPane code="VSL" />);
+    fireEvent.click(screen.getByRole("button", { name: "Area" }));
+    fireEvent.click(screen.getByRole("button", { name: "Draw rectangle" }));
+    expect(screen.getByRole("button", { name: "Draw rectangle" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("map-draw")).toHaveTextContent("draw:rect");
+    fireEvent.click(screen.getByTestId("emit-rect"));
+    expect(lastParams).toEqual({ view: "area", bbox: "50,0,60,10" });
+    expect((screen.getByLabelText("Bounding box") as HTMLInputElement).value).toBe("50,0,60,10");
+    expect(screen.getByTestId("map-shape")).toHaveTextContent("shape:rect");
+  });
+
+  it("a circle drawn on the map is searched exactly, not as its containing box", () => {
+    setPayload(undefined);
+    render(<VSLPane code="VSL" />);
+    fireEvent.click(screen.getByRole("button", { name: "Area" }));
+    fireEvent.click(screen.getByRole("button", { name: "Draw circle" }));
+    fireEvent.click(screen.getByTestId("emit-circle"));
+    expect(lastParams).toMatchObject({ view: "area", circle: "51.9,4.1,8.5" });
+    expect(String(lastParams?.bbox)).toMatch(/^51\./);
+    expect(screen.getByTestId("map-shape")).toHaveTextContent("shape:circle");
+  });
+
+  it("a drawn circle over 1000 km names the limit and searches nothing", () => {
+    setPayload(undefined);
+    render(<VSLPane code="VSL" />);
+    fireEvent.click(screen.getByRole("button", { name: "Area" }));
+    fireEvent.click(screen.getByRole("button", { name: "Draw circle" }));
+    fireEvent.click(screen.getByTestId("emit-big-circle"));
+    expect(screen.getByRole("alert").textContent).toMatch(/at most 1000 km/);
+    expect(lastParams).toEqual({ view: "area", bbox: "" });
+  });
+
+  it("the exact circle button searches the typed circle with the circle parameter", () => {
+    setPayload(undefined);
+    render(<VSLPane code="VSL" />);
+    fireEvent.click(screen.getByRole("button", { name: "Area" }));
+    fireEvent.click(screen.getByText("Use a circle instead"));
+    fireEvent.change(screen.getByLabelText("Circle centre latitude"), { target: { value: "51.9" } });
+    fireEvent.change(screen.getByLabelText("Circle centre longitude"), { target: { value: "4.1" } });
+    fireEvent.change(screen.getByLabelText("Circle radius in km"), { target: { value: "8.5" } });
+    fireEvent.click(screen.getByRole("button", { name: "Search exact circle" }));
+    expect(lastParams).toMatchObject({ view: "area", circle: "51.9,4.1,8.5" });
+  });
+
+  it("editing the box afterwards drops the exact circle", () => {
+    setPayload(undefined);
+    render(<VSLPane code="VSL" />);
+    fireEvent.click(screen.getByRole("button", { name: "Area" }));
+    fireEvent.click(screen.getByRole("button", { name: "Draw circle" }));
+    fireEvent.click(screen.getByTestId("emit-circle"));
+    fireEvent.change(screen.getByLabelText("Bounding box"), { target: { value: "50,0,60,10" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(lastParams).toEqual({ view: "area", bbox: "50,0,60,10" });
+  });
+
+  it("the selected track is drawn as one polyline in the track view", () => {
+    setPayload({
+      status: "ok",
+      as_of: "2026-11-29T11:58:00Z",
+      points: [
+        { ts: "2026-11-29T11:00:00Z", lat: 51.9, lon: 4.1, sog: 1, cog: null, heading: null, speed_band: "slow" as const },
+        { ts: "2026-11-29T11:10:00Z", lat: 51.95, lon: 4.2, sog: 2, cog: null, heading: null, speed_band: "slow" as const },
+      ],
+      sources: [{ id: "local_store", status: "ok", count: 2 }],
+    });
+    render(<VSLPane code="VSL" />);
+    fireEvent.click(screen.getByRole("button", { name: "Track" }));
+    expect(screen.getByTestId("map-trail")).toHaveTextContent("trail:2");
+  });
+
+  it("clicking a route row limits the map to that destination and clicking again shows all", () => {
+    setPayload({
+      status: "ok",
+      as_of: "2026-11-29T11:58:00Z",
+      vessels: [ROUTE_VESSEL(211000001, "ROTTERDAM", 51.95, 4.2), ROUTE_VESSEL(538000002, "SINGAPORE", 1.2, 103.8)],
+      routes: [
+        {
+          destination: "ROTTERDAM",
+          vessels: 1,
+          moving: 1,
+          avg_speed_kn: 10,
+          progress: null,
+          destination_port: { name: "Rotterdam", locode: "NLRTM", lat: 51.9, lon: 4.5 },
+          first_mmsi: 211000001,
+        },
+        {
+          destination: "SINGAPORE",
+          vessels: 1,
+          moving: 1,
+          avg_speed_kn: 10,
+          progress: null,
+          destination_port: { name: "Singapore", locode: "SGSIN", lat: 1.26, lon: 103.8 },
+          first_mmsi: 538000002,
+        },
+      ],
+      sources: [{ id: "local_store", status: "ok", count: 2 }],
+    });
+    render(<VSLPane code="VSL" />);
+    fireEvent.click(screen.getByRole("button", { name: "Routes" }));
+    expect(screen.getByTestId("vsl-map")).toHaveTextContent("markers:4");
+    fireEvent.click(screen.getByText("ROTTERDAM"));
+    expect(screen.getByTestId("vsl-map")).toHaveTextContent("markers:2");
+    expect(screen.getByRole("status")).toHaveTextContent("The map shows the 1 vessel(s) self-reported as bound for ROTTERDAM.");
+    fireEvent.click(screen.getByRole("button", { name: "Show all routes" }));
+    expect(screen.getByTestId("vsl-map")).toHaveTextContent("markers:4");
   });
 });

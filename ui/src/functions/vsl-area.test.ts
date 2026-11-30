@@ -64,27 +64,73 @@ describe("splitBbox and joinBbox", () => {
   });
 });
 
+/** Points on a circle by the spherical destination formula (written here, independent of the module). */
+function circlePoints(lat: number, lon: number, radiusKm: number, n = 360): [number, number][] {
+  const R = 6371.0088;
+  const d = radiusKm / R;
+  const p1 = (lat * Math.PI) / 180;
+  const l1 = (lon * Math.PI) / 180;
+  const out: [number, number][] = [];
+  for (let i = 0; i < n; i++) {
+    const b = (2 * Math.PI * i) / n;
+    const p2 = Math.asin(Math.sin(p1) * Math.cos(d) + Math.cos(p1) * Math.sin(d) * Math.cos(b));
+    const l2 =
+      l1 + Math.atan2(Math.sin(b) * Math.sin(d) * Math.cos(p1), Math.cos(d) - Math.sin(p1) * Math.sin(p2));
+    out.push([(p2 * 180) / Math.PI, ((((l2 * 180) / Math.PI + 540) % 360) + 360) % 360 - 180]);
+  }
+  return out;
+}
+
+/** Whether a point lies in the written box; lon_min greater than lon_max wraps the antimeridian. */
+function inBox(lat: number, lon: number, bbox: string): boolean {
+  const [latMin, lonMin, latMax, lonMax] = bbox.split(",").map(Number);
+  if (lat < latMin || lat > latMax) return false;
+  return lonMin <= lonMax ? lon >= lonMin && lon <= lonMax : lon >= lonMin || lon <= lonMax;
+}
+
 describe("circleToBbox", () => {
-  it("returns the box that contains a circle at the equator", () => {
+  it("returns a box that contains a circle at the equator", () => {
     const r = circleToBbox({ lat: "0", lon: "0", radiusKm: "111.32" });
     expect(r.problem).toBeNull();
-    expect(r.bbox).toBe("-1,-1,1,1");
+    const [latMin, , latMax] = (r.bbox as string).split(",").map(Number);
+    // The angular radius of 111.32 km is about 1.001 degrees (not 1 degree).
+    expect(latMax).toBeGreaterThan(1.0009);
+    expect(latMin).toBeLessThan(-1.0009);
+    expect(latMax).toBeLessThanOrEqual(1.0012);
   });
 
-  it("widens the longitude span away from the equator", () => {
+  it("contains every point of the circle (the box is only a pre-filter)", () => {
+    for (const [lat, lon, radius] of [
+      [0, 0, 1000],
+      [60, 10, 1000],
+      [70, 30, 1000],
+      [35, -120, 500],
+      [51.9, 4.1, 8.5],
+      [0, 179.9, 50],
+      [-45, -179.5, 300],
+    ] as const) {
+      const r = circleToBbox({ lat: String(lat), lon: String(lon), radiusKm: String(radius) });
+      expect(r.bbox).not.toBeNull();
+      for (const [pl, po] of circlePoints(lat, lon, radius)) {
+        expect(inBox(pl, po, r.bbox as string)).toBe(true);
+      }
+    }
+  });
+
+  it("widens the longitude span away from the equator, with the exact spherical extent", () => {
     const r = circleToBbox({ lat: "60", lon: "10", radiusKm: "111.32" });
     expect(r.bbox).not.toBeNull();
     const [latMin, lonMin, latMax, lonMax] = (r.bbox as string).split(",").map(Number);
-    expect(latMax - latMin).toBeCloseTo(2, 3);
-    expect(lonMax - lonMin).toBeCloseTo(4, 2); // cos(60) = 0.5 doubles the longitude span
+    expect(latMax - latMin).toBeCloseTo(2, 2);
+    expect(lonMax - lonMin).toBeCloseTo(4, 1); // cos(60) = 0.5 doubles the longitude span
   });
 
   it("writes a box crossing the antimeridian as a wrapping box", () => {
     const r = circleToBbox({ lat: "0", lon: "179.5", radiusKm: "111.32" });
     const [, lonMin, , lonMax] = (r.bbox as string).split(",").map(Number);
     expect(lonMin).toBeGreaterThan(lonMax); // backend reads lon_min > lon_max as a wrap
-    expect(lonMin).toBeCloseTo(178.5, 3);
-    expect(lonMax).toBeCloseTo(-179.5, 3); // 180.5 wrapped back into the -180..180 range
+    expect(lonMin).toBeCloseTo(178.5, 2);
+    expect(lonMax).toBeCloseTo(-179.5, 2); // 180.5 wrapped back into the -180..180 range
   });
 
   it("covers every longitude when the circle reaches a pole", () => {

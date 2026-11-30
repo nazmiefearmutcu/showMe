@@ -5,8 +5,10 @@ One handler, six views selected by ``view``:
 * ``fleet``: one bounded AISStream session (cached 60 s) writes positions to the local store;
   the fleet is the latest position per vessel seen in the last two hours.
 * ``lookup``: IMO and/or MMSI lookup against the store (repeat lookups cost nothing).
-* ``area``: bounding-box search against the store; no extra connection. The result states the
-  store window and the cache age (age of the newest stored position).
+* ``area``: bounding-box or circle search against the store; no extra connection. A circle
+  (``circle=lat,lon,radius_km``) keeps only vessels within the exact great-circle radius; a box
+  keeps vessels inside the box. The result states the store window, the cache age (age of the
+  newest stored position) and which containment rule applied.
 * ``track``: locally recorded positions for one MMSI; history starts at the first fix kept.
 * ``ports``: a UN/LOCODE catalogue the user installed (see ``data_sources/maritime/unlocode.py``),
   then OpenStreetMap Nominatim place search when the catalogue has no match.
@@ -218,6 +220,7 @@ class VSLFunction(BaseFunction):
             }, now=now)
         try:
             bbox = mm.parse_bbox(params.get("bbox"))
+            circle = mm.parse_circle(params.get("circle"))
         except ValueError as exc:
             return self._envelope(instrument, view, {"status": "input_error", "reason": str(exc)}, now=now)
         listen = max(5, min(_as_int(params.get("listen_seconds"), DEFAULT_LISTEN_S), MAX_LISTEN_S))
@@ -232,7 +235,7 @@ class VSLFunction(BaseFunction):
             elif view == "lookup":
                 data = await self._lookup_live(conn, params, now, listen)
             elif view == "area":
-                data = self._area(conn, bbox, now)
+                data = self._area(conn, bbox, circle, now)
             elif view == "track":
                 data = self._track(conn, params)
             else:
@@ -352,18 +355,49 @@ class VSLFunction(BaseFunction):
             "next_actions": [],
         }
 
-    def _area(self, conn: Any, bbox: tuple[float, float, float, float] | None, now: datetime) -> dict[str, Any]:
-        if bbox is None:
-            return {"status": "needs_input", "reason": "Enter a bounding box: lat_min,lon_min,lat_max,lon_max."}
-        rows = [r for r in store.latest_positions(conn, now=now, limit=FLEET_LIMIT)
-                if mm.in_bbox(r["lat"], r["lon"], bbox)]
+    def _area(
+        self,
+        conn: Any,
+        bbox: tuple[float, float, float, float] | None,
+        circle: tuple[float, float, float] | None,
+        now: datetime,
+    ) -> dict[str, Any]:
+        if bbox is None and circle is None:
+            return {"status": "needs_input",
+                    "reason": "Enter a bounding box (lat_min,lon_min,lat_max,lon_max) or a circle (lat,lon,radius_km)."}
+        search_box = mm.circle_bbox(*circle) if circle is not None else bbox
+        # The box is applied in SQL before the cap, so the cap only limits vessels that are inside the area.
+        # One extra row tells a full area (more than the cap) from an area that is exactly at the cap.
+        raw = store.latest_positions(conn, now=now, limit=FLEET_LIMIT + 1, box=search_box)
+        truncated = len(raw) > FLEET_LIMIT
+        raw = raw[:FLEET_LIMIT]
+        rows = [r for r in raw
+                if mm.in_bbox(r["lat"], r["lon"], search_box) and mm.in_circle(r["lat"], r["lon"], circle)]
         status = "ok" if rows else "empty"
         newest = store.newest_position_ts(conn)
+        shape_note = (
+            f"Circle search: vessels are kept when their distance from the centre is within "
+            f"{circle[2]:g} km (great-circle distance)."
+            if circle is not None
+            else f"Box search: vessels inside lat {search_box[0]:g}..{search_box[2]:g}, lon {search_box[1]:g}..{search_box[3]:g}."
+        )
+        cap_note = (
+            f"The area holds more than {FLEET_LIMIT} stored vessels; only the newest {FLEET_LIMIT} are listed. "
+            "Narrow the area to see the rest."
+            if truncated
+            else None
+        )
         return {
             "status": status,
             "vessels": [_vessel_public(r, now) for r in rows],
             "total": len(rows),
-            "bbox": list(bbox),
+            "truncated": truncated,
+            "bbox": list(search_box),
+            "shape": "circle" if circle is not None else "box",
+            "circle": (
+                {"lat": circle[0], "lon": circle[1], "radius_km": circle[2]} if circle is not None else None
+            ),
+            "containment": "exact_distance" if circle is not None else "box",
             "window_hours": store.RECENT_HOURS,
             "store_window": {
                 "hours": store.RECENT_HOURS,
@@ -376,6 +410,8 @@ class VSLFunction(BaseFunction):
             "notes": [
                 f"Searches the local AIS store (last {store.RECENT_HOURS} hours). Run the fleet view to "
                 "receive a fresh snapshot for this area.",
+                shape_note,
+                *([cap_note] if cap_note else []),
             ],
             "next_actions": [],
         }
