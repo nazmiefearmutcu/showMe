@@ -217,3 +217,31 @@ describe("SURF extra surfaces", () => {
     expect([...XCCY_PAIR_OPTIONS]).toEqual(["EURUSD", "GBPUSD", "AUDUSD", "USDJPY", "USDCAD", "USDCHF"]);
   });
 });
+
+describe("realised_vol_roots", () => {
+  it("is a computed surface with axis labels and sends only its surface id", () => {
+    expect(SURF_COMPUTED_IDS).toContain("realised_vol_roots");
+    expect(SURF_AXES.realised_vol_roots?.yLabel).toBe("Root");
+    expect(SURF_AXES.realised_vol_roots?.unit).toBe("%");
+    expect(surfaceParams("realised_vol_roots", controls)).toEqual({
+      surface: "realised_vol_roots",
+    });
+  });
+
+  it("keeps a root with no history as gap cells, never zeros", () => {
+    const grid: SurfGrid = {
+      x: [0, 1, 2],
+      y: [0, 1],
+      x_labels: ["21D", "63D", "126D"],
+      y_labels: ["CL", "HO"],
+      z: [
+        [18.2, 17.9, 16.4],
+        [null, null, null],
+      ],
+    };
+    expect(gridCounts(grid)).toEqual({ finite: 3, total: 6 });
+    const data = toSurfaceData(grid, SURF_AXES.realised_vol_roots!);
+    expect(data?.yTickLabels).toEqual(["CL", "HO"]);
+    expect(data?.z[1]).toEqual([null, null, null]);
+  });
+});
