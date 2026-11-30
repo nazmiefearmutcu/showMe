@@ -2296,6 +2296,38 @@
     cancel_order: true
   notes: "Use the session token from your own Shoonya login. Symbols are EXCHANGE:TRADINGSYMBOL."
 
+- id: tradier
+  display_name: Tradier
+  aliases: [tradier]
+  asset_classes: [equity, options]
+  regions: [us]
+  adapter: tradier
+  requires: [access_token, account_id]
+  optional: []
+  capabilities:
+    fetch_balance: true
+    fetch_positions: true
+    fetch_open_orders: true
+    create_order: true
+    cancel_order: true
+  notes: "Use the access token and account number from your own Tradier developer dashboard. US equities; positions show cost basis without a live price."
+
+- id: samco
+  display_name: Samco
+  aliases: [samco]
+  asset_classes: [equity, futures, options]
+  regions: [in]
+  adapter: samco
+  requires: [session_token]
+  optional: []
+  capabilities:
+    fetch_balance: true
+    fetch_positions: true
+    fetch_open_orders: true
+    create_order: true
+    cancel_order: true
+  notes: "Paste the session token from your own Samco login. Orders are placed as intraday (MIS). Positions are delivery holdings only."
+
 - id: kite
   display_name: Zerodha Kite Connect
   aliases: [zerodha, kite, kiteconnect]

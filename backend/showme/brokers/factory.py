@@ -24,7 +24,9 @@ from .dhan import DhanBroker
 from .fyers import FyersBroker
 from .ibkr import IBKRBroker
 from .paper import PaperBroker
+from .samco import SamcoBroker
 from .shoonya import ShoonyaBroker
+from .tradier import TradierBroker
 from .upstox import UpstoxBroker
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -71,6 +73,8 @@ NATIVE_ADAPTERS: dict[str, type[BaseBroker]] = {
     "dhan": DhanBroker,
     "fyers": FyersBroker,
     "shoonya": ShoonyaBroker,
+    "tradier": TradierBroker,
+    "samco": SamcoBroker,
 }
 
 # Catalog adapters that exist in the product but cannot be built here, with the
