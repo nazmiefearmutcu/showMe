@@ -28,13 +28,11 @@ import { sidecarFetch } from "@/lib/sidecar";
 import { confirmAction } from "@/lib/confirm";
 import {
   formatCompactNumber,
-  formatCurrency,
   formatDeclaredAmount,
   formatMissing,
   formatNumber,
   formatPercent,
   formatPrice,
-  formatRowCurrency,
 } from "@/lib/format";
 import { formatTime } from "@/lib/timezone";
 import { usePortfolioStore, type PortfolioGroup } from "@/lib/portfolio-store";
@@ -176,9 +174,12 @@ interface PortData {
 const fmtTotalMoney = (n: number | null | undefined, ccy: string | null) =>
   formatDeclaredAmount(n, ccy, { compact: true });
 
-/** A position's amount in the row's own ISO code (never converted). A row with no code is USD. */
+/**
+ * A position's amount in the row's own currency (never converted). A row with no declared code
+ * is an unverified unit: it is shown as a plain number, never assumed to be dollars.
+ */
 const fmtPositionMoney = (n: number | undefined, ccy: string | null | undefined) =>
-  formatRowCurrency(n, ccy, { compact: true });
+  formatDeclaredAmount(n, ccy, { compact: true });
 
 /** The local book's base currency (the function's ccy; USD when the payload omits it). */
 function localBookCurrency(ccy: string | undefined): string {
@@ -196,10 +197,15 @@ function currencyAffixes(ccy: string | null | undefined): { prefix: string; suff
   return code.toUpperCase() === "USD" ? { prefix: "$", suffix: "" } : { prefix: "", suffix: ` ${code}` };
 }
 
-/** The one currency every row is in, or null when the rows mix currencies. A row with no code is USD. */
+/**
+ * The one declared currency every row is in, or null when the rows mix currencies or any row has
+ * no declared code (an unverified unit is never assumed to be USD).
+ */
 function singleCurrencyOf(rows: Position[]): string | null {
-  const codes = new Set(rows.map((r) => (r.currency ?? "").trim() || "USD"));
-  return codes.size === 1 ? [...codes][0] : null;
+  const codes = new Set(rows.map((r) => (r.currency ?? "").trim()));
+  if (codes.size !== 1) return null;
+  const [only] = [...codes];
+  return only === "" ? null : only;
 }
 
 function PortfolioExchangeDeck({ hasAnyCredential }: { hasAnyCredential: boolean }) {
@@ -287,7 +293,7 @@ function PortfolioCommandBar() {
         <strong>
           {totals.stable_usd_equivalent == null
             ? formatMissing
-            : formatCurrency(totals.stable_usd_equivalent, { compact: true })}
+            : formatDeclaredAmount(totals.stable_usd_equivalent, "USD", { compact: true })}
         </strong>
         <span className="port-subtle">
           {currencies.length ? currencies.join(" / ") : "USD stable eq."}
