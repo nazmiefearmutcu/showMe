@@ -956,6 +956,7 @@
         "base_url",
         "country",
         "dataset",
+        "group",
         "limit",
         "metric",
         "months",
