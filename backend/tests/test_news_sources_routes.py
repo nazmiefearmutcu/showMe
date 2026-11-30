@@ -6,6 +6,8 @@ The registry lives in a temporary SQLite file.
 
 from __future__ import annotations
 
+import ipaddress
+
 import httpx
 import pytest
 from fastapi import FastAPI
@@ -13,8 +15,25 @@ from fastapi.testclient import TestClient
 
 from showme.engine.data_sources.news import rss_adapter
 from showme.engine.data_sources.news.rss_adapter import RSSAdapter, feed_xml_problem
+from showme.engine.services import feed_url_guard
 from showme.engine.services.news_sources_store import NewsSourceStore, builtin_feed_urls, source_id_for
 from showme.server_routes import news_sources
+
+# Hosts the mocked resolver answers with a non-public address. Every other hostname resolves to a public one.
+PRIVATE_HOSTS: dict[str, list[str]] = {}
+PUBLIC_ADDRESS = "93.184.216.34"
+REDIRECT_TO_PRIVATE_URL = "https://hop.example/rss.xml"
+REDIRECT_TO_PUBLIC_URL = "https://hop-ok.example/rss.xml"
+# Every URL that reached the mock transport; a probe refused by the guard must never appear here.
+REQUESTED: list[str] = []
+
+
+async def _resolve_for_tests(host: str, port: int) -> list[str]:  # noqa: ARG001 - port unused by the fake
+    try:
+        ipaddress.ip_address(host)
+        return [host]  # an IP literal resolves to itself
+    except ValueError:
+        return PRIVATE_HOSTS.get(host, [PUBLIC_ADDRESS])
 
 GOOD_URL = "https://good.example/rss.xml"
 OTHER_URL = "https://other.example/feed.xml"
@@ -56,6 +75,11 @@ FEEDS: dict[str, tuple[int, str, str]] = {
 
 def _handler(request: httpx.Request) -> httpx.Response:
     url = str(request.url)
+    REQUESTED.append(url)
+    if url == REDIRECT_TO_PRIVATE_URL:
+        return httpx.Response(302, headers={"location": "https://intranet.example/feed.xml"})
+    if url == REDIRECT_TO_PUBLIC_URL:
+        return httpx.Response(301, headers={"location": GOOD_URL})
     if url not in FEEDS:
         raise httpx.ConnectError("no route for " + url, request=request)
     status, body, ctype = FEEDS[url]
@@ -66,6 +90,10 @@ def _handler(request: httpx.Request) -> httpx.Response:
 def client(tmp_path, monkeypatch):
     store_path = tmp_path / "news_sources.sqlite"
     monkeypatch.setattr(news_sources, "_store", lambda: NewsSourceStore(store_path))
+    # No real DNS: hostnames resolve to a public address unless a test lists them in PRIVATE_HOSTS.
+    monkeypatch.setattr(feed_url_guard, "resolve_host", _resolve_for_tests)
+    PRIVATE_HOSTS.clear()
+    REQUESTED.clear()
     adapter = RSSAdapter()
     adapter._client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
     news_sources.set_adapter_for_tests(adapter)
@@ -272,3 +300,64 @@ def test_items_drop_non_http_links_so_the_drawer_never_renders_a_script_href(cli
         FEEDS.pop(SCRIPT_LINK_URL, None)
     assert items["Looks normal"]["link"] is None
     assert items["Real link"]["link"] == "https://scripted.example/ok"
+
+
+PRIVATE_URL = "https://intranet.example/rss.xml"
+
+
+def test_probe_refuses_a_private_host_before_any_request(client):
+    PRIVATE_HOSTS["intranet.example"] = ["10.0.0.7"]
+    probe = client.post("/api/news/sources/probe", json={"url": PRIVATE_URL}).json()["probe"]
+    assert probe["ok"] is False
+    assert "non-public" in probe["error"]
+    assert PRIVATE_URL not in REQUESTED
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://localhost:8080/feed.xml",
+        "http://127.0.0.1/feed.xml",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://[::1]/feed.xml",
+        "http://192.168.1.10/rss",
+    ],
+)
+def test_probe_refuses_loopback_link_local_and_lan_targets(client, url):
+    probe = client.post("/api/news/sources/probe", json={"url": url}).json()["probe"]
+    assert probe["ok"] is False
+    assert probe["error"]
+    assert url not in REQUESTED
+
+
+def test_add_refuses_a_private_host_and_stores_nothing(client):
+    PRIVATE_HOSTS["intranet.example"] = ["10.0.0.7"]
+    res = client.post("/api/news/sources", json={"url": PRIVATE_URL, "name": "Intranet"})
+    assert res.status_code == 422
+    assert "non-public" in res.json()["detail"]
+    assert client.get("/api/news/sources").json()["counts"]["user"] == 0
+
+
+def test_redirect_into_a_private_host_is_refused_at_the_hop(client):
+    PRIVATE_HOSTS["intranet.example"] = ["10.0.0.7"]
+    probe = client.post("/api/news/sources/probe", json={"url": REDIRECT_TO_PRIVATE_URL}).json()["probe"]
+    assert probe["ok"] is False
+    assert "non-public" in probe["error"]
+    assert "https://intranet.example/feed.xml" not in REQUESTED
+
+
+def test_a_public_redirect_is_followed_and_each_hop_is_checked(client):
+    probe = client.post("/api/news/sources/probe", json={"url": REDIRECT_TO_PUBLIC_URL}).json()["probe"]
+    assert probe["ok"] is True
+    assert probe["items"] == 2
+    assert REQUESTED == [REDIRECT_TO_PUBLIC_URL, GOOD_URL]
+
+
+def test_store_opens_safely_from_parallel_threads(tmp_path):
+    """Regression: parallel first opens of one registry file raised 'database is locked' (WAL switch)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    store = NewsSourceStore(tmp_path / "parallel.sqlite")
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda _: len(store.list()), range(16)))
+    assert set(results) == {len(builtin_feed_urls())}

@@ -26,6 +26,7 @@ from fastapi import APIRouter, FastAPI, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from showme.engine.data_sources.news.rss_adapter import RSSAdapter
+from showme.engine.services.feed_url_guard import assert_public_feed_url
 from showme.engine.services.news_sources_store import (
     BUILTIN,
     MAX_URL_LEN,
@@ -113,7 +114,8 @@ async def _probe(url: str, *, use_cache: bool = False) -> dict[str, Any]:
         hit = _items_cache.get(url)
         if hit and now - hit[0] < ITEMS_TTL_S:
             return {**hit[1], "cached": True}
-    probe = await _adapter().probe_url(url)
+    # Every probe, redirect hops included, first checks that the host is a public address (SSRF guard).
+    probe = await _adapter().probe_url(url, guard=assert_public_feed_url)
     _items_cache[url] = (now, probe)
     return {**probe, "cached": False}
 

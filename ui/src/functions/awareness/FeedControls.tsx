@@ -62,6 +62,53 @@ export function refreshStatusText(refresh: string, providers: AwarenessProvider[
   return `Polling every ${REFRESH_LABEL[refresh] ?? refresh}${health}`;
 }
 
+export interface FeedRefreshControlsProps {
+  /** The persisted auto-refresh option ("0" is off). */
+  refresh: string;
+  onRefresh: (value: string) => void;
+  /** Provider health from the same payload the health strip reads. */
+  providers?: AwarenessProvider[];
+}
+
+/**
+ * Auto-refresh interval selector and the feed status line, shared by every news list (NI, TOP,
+ * CN). Auto-refresh is the only refresh: there is no manual button.
+ */
+export function FeedRefreshControls({ refresh, onRefresh, providers = [] }: FeedRefreshControlsProps) {
+  return (
+    <>
+      <SegmentedControl
+        label="Auto-refresh"
+        value={refresh}
+        options={REFRESH_OPTIONS.map((v) => ({ value: v, label: REFRESH_LABEL[v] ?? v }))}
+        onChange={onRefresh}
+      />
+      <span className="aw-feed-status" aria-live="polite">
+        {refreshStatusText(refresh, providers)}
+      </span>
+    </>
+  );
+}
+
+export interface NewStoriesChipProps {
+  newCount: number;
+  onShowNew: (anchor: HTMLElement) => void;
+}
+
+/** "N new" chip: stories newer than the last look. Renders nothing when there are none. */
+export function NewStoriesChip({ newCount, onShowNew }: NewStoriesChipProps) {
+  if (newCount <= 0) return null;
+  return (
+    <button
+      type="button"
+      className="aw-chip aw-chip--filter"
+      onClick={(e) => onShowNew(e.currentTarget)}
+    >
+      {newCount} new
+    </button>
+  );
+}
+
 export function FeedToolbarRow(p: FeedToolbarRowProps) {
   return (
     <div className="aw-toolbar__row aw-feed-row" role="group" aria-label="Feed controls">
@@ -71,27 +118,11 @@ export function FeedToolbarRow(p: FeedToolbarRowProps) {
         options={FEED_SORTS.map((v) => ({ value: v, label: FEED_SORT_LABEL[v] }))}
         onChange={p.onSort}
       />
-      <SegmentedControl
-        label="Auto-refresh"
-        value={p.refresh}
-        options={REFRESH_OPTIONS.map((v) => ({ value: v, label: REFRESH_LABEL[v] ?? v }))}
-        onChange={p.onRefresh}
-      />
-      <span className="aw-feed-status" aria-live="polite">
-        {refreshStatusText(p.refresh, p.providers ?? [])}
-      </span>
+      <FeedRefreshControls refresh={p.refresh} onRefresh={p.onRefresh} providers={p.providers} />
       {p.savedCount > 0 ? (
         <span className="aw-feed-status">{p.savedCount} saved</span>
       ) : null}
-      {p.newCount > 0 ? (
-        <button
-          type="button"
-          className="aw-chip aw-chip--filter"
-          onClick={(e) => p.onShowNew(e.currentTarget)}
-        >
-          {p.newCount} new
-        </button>
-      ) : null}
+      <NewStoriesChip newCount={p.newCount} onShowNew={p.onShowNew} />
       {p.heldAvailable ? (
         <button
           type="button"
