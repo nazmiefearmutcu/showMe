@@ -257,16 +257,41 @@ export function GC3DPane({ code, symbol }: FunctionPaneProps) {
         }
       />
     ) : unavailable ? (
-      <Empty
-        title={`${datasetTitle.split(" (")[0] || "Surface"} unavailable`}
-        body={payload?.reason ?? "The backend returned no surface for this selection."}
-        icon="!"
-        action={
-          <button onClick={refetch} className="btn">
-            Retry
-          </button>
-        }
-      />
+      <>
+        <Empty
+          title={`${datasetTitle.split(" (")[0] || "Surface"} unavailable`}
+          body={payload?.reason ?? "The backend returned no surface for this selection."}
+          icon="!"
+          action={
+            <button onClick={refetch} className="btn">
+              Retry
+            </button>
+          }
+        />
+        {/* The failed request stays inspectable: its provider chain, timing and reason. */}
+        <SurfaceInspectorToggle
+          inspector={{
+            payload,
+            grid: null,
+            exportName: exportBase,
+            testId: "gc3d-unavailable",
+            lineage: lineageFromEnvelope({
+              sources: data?.sources,
+              sourceLabel: sourceLine || "FRED",
+              asOf,
+              ok: false,
+              reason: payload?.reason ?? null,
+              elapsedMs: data?.elapsed_ms ?? null,
+              grid: null,
+            }),
+            summary: [
+              { label: "Dataset", value: activeDataset },
+              { label: "Source", value: sourceLine || "FRED" },
+              { label: "As of", value: asOf ?? "—" },
+            ],
+          }}
+        />
+      </>
     ) : !grid ? (
       <Empty
         title="No surface returned"

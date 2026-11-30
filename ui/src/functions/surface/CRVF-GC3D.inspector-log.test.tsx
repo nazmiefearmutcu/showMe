@@ -129,3 +129,37 @@ describe("crvfFallbackReason", () => {
     ).toBe("computed model used: reference curve requested; JP: empty");
   });
 });
+
+describe("unavailable surfaces keep a Log", () => {
+  it("GC3D opens the inspector on a failed request and its Log names the backend reason", () => {
+    mockFn.state = "ok";
+    mockFn.data = {
+      data: { status: "provider_unavailable", reason: "FRED key missing" },
+      sources: ["fred"],
+      elapsed_ms: 31,
+    };
+    render(<GC3DPane code="GC3D" symbol="US10Y" />);
+    openLog();
+    const log = screen.getByTestId("gc3d-unavailable-log");
+    expect(log).toHaveTextContent("fred");
+    expect(log).toHaveTextContent("FRED key missing");
+    expect(within(log).getAllByText("31").length).toBeGreaterThan(0);
+  });
+
+  it("CRVF opens the inspector on an unavailable curve and its Log names the backend reason", () => {
+    mockFn.state = "ok";
+    mockFn.data = {
+      data: {
+        status: "provider_unavailable",
+        reason: "No curve wired for this country",
+        summary: { country: "XX", as_of: null },
+      },
+      sources: [],
+      elapsed_ms: 4,
+    };
+    render(<CRVFPane code="CRVF" symbol="XX" />);
+    openLog();
+    const log = screen.getByTestId("crvf-unavailable-log");
+    expect(log).toHaveTextContent("No curve wired for this country");
+  });
+});

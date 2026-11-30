@@ -285,16 +285,40 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
         }
       />
     ) : payload?.status === "provider_unavailable" ? (
-      <Empty
-        title={`Curve unavailable — ${summary?.country ?? "country"}`}
-        body={payload.reason ?? "The backend has no curve for this country."}
-        icon="!"
-        action={
-          <button onClick={refetch} className="btn">
-            Retry
-          </button>
-        }
-      />
+      <>
+        <Empty
+          title={`Curve unavailable — ${summary?.country ?? "country"}`}
+          body={payload.reason ?? "The backend has no curve for this country."}
+          icon="!"
+          action={
+            <button onClick={refetch} className="btn">
+              Retry
+            </button>
+          }
+        />
+        {/* The failed request stays inspectable: its provider chain, timing and reason. */}
+        <SurfaceInspectorToggle
+          inspector={{
+            payload,
+            grid: null,
+            exportName: "crvf-curves",
+            testId: "crvf-unavailable",
+            lineage: lineageFromEnvelope({
+              sources: data?.sources,
+              sourceLabel: curveSource,
+              asOf,
+              ok: false,
+              reason: payload.reason ?? null,
+              elapsedMs: data?.elapsed_ms ?? null,
+              grid: null,
+            }),
+            summary: [
+              { label: "Source", value: curveSource },
+              { label: "As of", value: asOf ?? "—" },
+            ],
+          }}
+        />
+      </>
     ) : payload?.status === "empty" ? (
       <Empty
         title="No curve points for this selection"

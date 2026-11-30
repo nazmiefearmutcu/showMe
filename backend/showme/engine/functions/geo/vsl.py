@@ -290,6 +290,7 @@ class VSLFunction(BaseFunction):
             },
             "bbox": list(bbox) if bbox else None,
             "truncated": truncated,
+            "cap": FLEET_LIMIT,
             "records": _records(conn, now, len(vessels)),
             "sources": [
                 _aisstream_source(snap, now),

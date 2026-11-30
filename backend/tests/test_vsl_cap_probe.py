@@ -85,6 +85,7 @@ def test_fleet_over_the_cap_is_flagged_and_lists_only_the_cap(monkeypatch: pytes
     assert d["truncated"] is True
     assert len(d["vessels"]) == 2
     assert d["kpis"]["loaded"] == 2
+    assert d["cap"] == 2
     assert any("more than 2 stored vessels" in n for n in d["notes"])
 
 
