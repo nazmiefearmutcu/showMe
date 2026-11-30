@@ -41,6 +41,7 @@ import { PersistentSurfaceView } from "./surface/PersistentSurfaceView";
 import { surfaceCapabilities, unsupportedViewsNote } from "./surface/surface-capabilities";
 import { SurfaceInspectorToggle } from "./surface/SurfaceInspectorToggle";
 import { SurfaceMetricsStrip } from "./surface/SurfaceMetricsStrip";
+import { CsvImportedSurface } from "./surface/CsvImportedSurface";
 import { inspectorGridFromSurfaceData } from "./surface/SurfaceInspector";
 import type { FunctionPaneProps } from "./registry-types";
 import {
@@ -342,6 +343,15 @@ export function GC3DPane({ code, symbol }: FunctionPaneProps) {
                 ],
               }}
             />
+            <details className="surf-csv-import" data-testid="gc3d-csv-import">
+              <summary>Your CSV for this surface</summary>
+              <CsvImportedSurface
+                schema="gc3d"
+                axes={{ xLabel: "Tenor", yLabel: "Date", zLabel: "Yield", unit: "%" }}
+                title="Yield curve (your CSV)"
+                testId="gc3d-csv"
+              />
+            </details>
           </>
         ) : tracks.length ? (
           <TimeSeriesChart

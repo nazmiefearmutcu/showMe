@@ -96,6 +96,14 @@ export const SURF_CSV_SCHEMAS = {
     title: "Cross-currency basis",
     columns: { x: "as_of", y: "tenor", z: "basis_bp" },
   },
+  gc3d: {
+    title: "Yield curve (GC3D)",
+    columns: { x: "tenor", y: "date", z: "yield" },
+  },
+  crvf: {
+    title: "Yield curve (CRVF)",
+    columns: { x: "maturity", y: "date", z: "yield" },
+  },
 } as const satisfies Record<string, CsvSchemaDef>;
 
 export type CsvSchemaId = keyof typeof SURF_CSV_SCHEMAS;

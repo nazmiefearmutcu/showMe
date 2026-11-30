@@ -27,6 +27,8 @@ const BACKEND_SCHEMA_IDS = [
   "ois_basis",
   "country_yields",
   "xccy_basis",
+  "gc3d",
+  "crvf",
 ];
 
 describe("SURF_CSV_SCHEMAS", () => {

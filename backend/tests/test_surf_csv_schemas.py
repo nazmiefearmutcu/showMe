@@ -109,6 +109,7 @@ EXPECTED_SCHEMA_IDS = {
     "ivol", "ovdv", "matrix", "oas", "forward_curve", "crack_crush", "realised_vol",
     "realised_vol_roots", "policy_path", "fx_forward_points", "basket_var", "rolling_beta",
     "rolling_drawdown", "pca", "stress_pnl", "ois_basis", "country_yields", "xccy_basis",
+    "gc3d", "crvf",
 }
 
 
@@ -128,6 +129,8 @@ def test_every_grid_surface_has_a_schema_and_no_extras():
         ("pca", "component,asset,loading", "PC1,SPY,0.6", "PC1", "SPY", 0.6),
         ("stress_pnl", "position,scenario,pnl", "SPY,GFC,-1200", "SPY", "GFC", -1200.0),
         ("country_yields", "month,country,yield", "2026-10,US,4.1", "2026-10", "US", 4.1),
+        ("gc3d", "date;tenor;rate", "2026-10-01;10Y;4.12", "10Y", "2026-10-01", 4.12),
+        ("crvf", "maturity,date,yield", "2Y,2026-10-01,3.9", "2Y", "2026-10-01", 3.9),
     ],
 )
 def test_new_schema_reads_its_own_columns_on_the_axes_the_surface_draws(

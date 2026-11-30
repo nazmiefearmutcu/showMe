@@ -608,6 +608,17 @@ SURFACE_SCHEMAS: dict[str, dict[str, tuple[str, ...]]] = {
         "y": ("tenor",),
         "z": ("basis_bp", "basis", "value"),
     },
+    # Yield curve surfaces (GC3D: tenor across, date down; CRVF: maturity across, date down).
+    "gc3d": {
+        "x": ("tenor", "maturity"),
+        "y": ("date", "as_of"),
+        "z": ("yield", "rate", "value"),
+    },
+    "crvf": {
+        "x": ("maturity", "tenor"),
+        "y": ("date", "as_of"),
+        "z": ("yield", "rate", "value"),
+    },
 }
 
 SCHEMA_TITLES: dict[str, str] = {
@@ -629,6 +640,8 @@ SCHEMA_TITLES: dict[str, str] = {
     "ois_basis": "OIS basis proxy (date, tenor, basis_bp)",
     "country_yields": "Sovereign yields (month, country, yield)",
     "xccy_basis": "Cross-currency basis (as_of, tenor, basis_bp)",
+    "gc3d": "Yield curve, GC3D (date, tenor, yield)",
+    "crvf": "Yield curve, CRVF (date, maturity, yield)",
 }
 
 

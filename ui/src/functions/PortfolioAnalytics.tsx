@@ -53,6 +53,7 @@ import { StressPnlPanel } from "./StressPnl";
 import {
   StressExecutedEcho,
   StressShockEditor,
+  buildStressShockPayload,
   emptyShockDraft,
   strsCustomParams,
   type StressShockDraft,
@@ -368,6 +369,12 @@ export function PortfolioAnalyticsPane({ code, symbol }: FunctionPaneProps) {
   const missingInput = config.usesSymbol
     ? !effectiveSymbol
     : Boolean(config.requiresUniverse) && splitSymbols(symbols).length === 0;
+  // STRS custom: the run waits until every typed shock row is valid. A partial vector
+  // would report a P&L that silently leaves out the rows the user meant to shock. The check
+  // reads the draft as typed (not the debounced copy), so no stale result is shown meanwhile.
+  const shockIssues =
+    upper === "STRS" && mode === "custom" ? buildStressShockPayload(shockDraft).issues : [];
+  const shockBlocked = shockIssues.length > 0;
   const params = useMemo(
     () =>
       buildParams(upper, {
@@ -396,7 +403,7 @@ export function PortfolioAnalyticsPane({ code, symbol }: FunctionPaneProps) {
     code: upper,
     symbol: effectiveSymbol,
     params,
-    enabled: !missingInput,
+    enabled: !missingInput && !shockBlocked,
   });
 
   const payload = data?.data;
@@ -422,6 +429,14 @@ export function PortfolioAnalyticsPane({ code, symbol }: FunctionPaneProps) {
         title="Input Required"
         body={config.usesSymbol ? "Enter a symbol to run this analysis." : "Enter at least one symbol in the universe."}
         icon="⌖"
+      />
+    </div>
+  ) : shockBlocked ? (
+    <div role="status" data-testid="strs-shock-blocked">
+      <Empty
+        title="Shock vector incomplete"
+        body={`Fix ${shockIssues.length} shock row${shockIssues.length === 1 ? "" : "s"} to run. The run is paused, so no partial result is shown.`}
+        icon="!"
       />
     </div>
   ) : state === "loading" || state === "idle" ? (
