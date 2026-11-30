@@ -484,6 +484,7 @@
         "preset",
         "provider",
         "query",
+        "recessions",
         "series_id"
       ],
       "conditional": [],
@@ -577,6 +578,7 @@
         "compare_with",
         "date_range",
         "frequency",
+        "recessions",
         "series_id",
         "source",
         "transform"
@@ -2154,6 +2156,16 @@
         "ui/src/functions/WB.tsx"
       ]
     },
+    "WBDA": {
+      "keys": [
+        "recessions"
+      ],
+      "conditional": [],
+      "dynamic": true,
+      "files": [
+        "ui/src/functions/WBDA.tsx"
+      ]
+    },
     "WCRS": {
       "keys": [
         "bases",
@@ -2407,15 +2419,11 @@
       "why": "params expression not resolvable (ConditionalExpression)"
     },
     {
-      "where": "ui/src/functions/WBDA.tsx:222",
+      "where": "ui/src/functions/WBDA.tsx:235",
       "why": "params expression not resolvable (Identifier)"
     },
     {
-      "where": "ui/src/functions/WBDA.tsx:232",
-      "why": "params expression not resolvable (Identifier)"
-    },
-    {
-      "where": "ui/src/functions/WBDA.tsx:242",
+      "where": "ui/src/functions/WBDA.tsx:245",
       "why": "params expression not resolvable (Identifier)"
     },
     {
