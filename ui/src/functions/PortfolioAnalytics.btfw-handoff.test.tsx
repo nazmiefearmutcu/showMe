@@ -57,6 +57,12 @@ describe("BTFW — staged symbol handoff", () => {
     expect(screen.getByRole("group", { name: "Staged symbols" })).toBeInTheDocument();
   });
 
+  it("offers a batch run over the whole staged list", () => {
+    useBacktestHandoffStore.getState().stage(["AAPL", "MSFT"], "watchlist");
+    render(<PortfolioAnalyticsPane code="BTFW" symbol="SPY" />);
+    expect(screen.getByRole("button", { name: "Run batch on 2" })).toBeInTheDocument();
+  });
+
   it("keeps the route symbol and shows no picker when nothing is staged", () => {
     render(<PortfolioAnalyticsPane code="BTFW" symbol="SPY" />);
     expect(screen.getByDisplayValue("SPY")).toBeInTheDocument();

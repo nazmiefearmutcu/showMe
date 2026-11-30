@@ -106,3 +106,89 @@ def test_hot_rank_ignores_quote_rows_with_a_dash_for_name(monkeypatch) -> None:
     rows = _run(EastmoneyAsiaAdapter(use_cache=False).hot_rank(limit=1))
     assert rows[0]["symbol"] == "600519.SS"
     assert rows[0]["name"] is None
+
+
+def _tencent_body(*lines: tuple[str, str]) -> httpx.Response:
+    """A Tencent quote body (GBK) with one ``v_<id>="51~<name>~..."`` line per listing."""
+    text = "".join(f'v_{tid}="51~{name}~{tid[-6:]}~16.8~15.2~16.8~";\n' for tid, name in lines)
+    return httpx.Response(200, content=text.encode("gbk"))
+
+
+def test_hot_rank_falls_back_to_tencent_names_when_push2_is_down(monkeypatch) -> None:
+    ranking = {"status": 0, "code": 0, "data": [{"sc": "SZ000158", "rk": 1}, {"sc": "SH600410", "rk": 2}]}
+    seen = _serve(
+        monkeypatch,
+        [
+            ("stockrank/getAllCurrentList", _ok(ranking)),
+            ("ulist.np/get", lambda _r: httpx.Response(502)),
+            ("qt.gtimg.cn", lambda _r: _tencent_body(("sz000158", "常山北明"), ("sh600410", "华胜天成"))),
+        ],
+    )
+    rows = _run(EastmoneyAsiaAdapter(use_cache=False).hot_rank(limit=2))
+    assert [r["name"] for r in rows] == ["常山北明", "华胜天成"]
+    assert [r["name_source"] for r in rows] == ["tencent", "tencent"]
+    tencent_calls = [url for url in seen if "qt.gtimg.cn" in url]
+    assert len(tencent_calls) == 1
+    assert "sz000158" in tencent_calls[0] and "sh600410" in tencent_calls[0]
+
+
+def test_hot_rank_prefers_push2_names_and_skips_tencent_when_all_named(monkeypatch) -> None:
+    ranking = {"status": 0, "code": 0, "data": [{"sc": "SZ000158", "rk": 1}]}
+    quotes = {"data": {"diff": [{"f12": "000158", "f13": 0, "f14": "Changshan Resource"}]}}
+    seen = _serve(
+        monkeypatch,
+        [("stockrank/getAllCurrentList", _ok(ranking)), ("ulist.np/get", _ok(quotes))],
+    )
+    rows = _run(EastmoneyAsiaAdapter(use_cache=False).hot_rank(limit=1))
+    assert rows[0]["name"] == "Changshan Resource"
+    assert rows[0]["name_source"] == "eastmoney"
+    assert not [url for url in seen if "qt.gtimg.cn" in url]
+
+
+def test_hot_rank_leaves_name_none_when_tencent_has_no_usable_name(monkeypatch) -> None:
+    ranking = {"status": 0, "code": 0, "data": [{"sc": "SZ000158", "rk": 1}, {"sc": "SH600519", "rk": 2}]}
+    body = "v_sz000158=\"51~-~000158~\";\nv_sh600519=\"100~pv_none_match~600519~\";\n"
+    _serve(
+        monkeypatch,
+        [
+            ("stockrank/getAllCurrentList", _ok(ranking)),
+            ("ulist.np/get", lambda _r: httpx.Response(502)),
+            ("qt.gtimg.cn", lambda _r: httpx.Response(200, content=body.encode("gbk"))),
+        ],
+    )
+    rows = _run(EastmoneyAsiaAdapter(use_cache=False).hot_rank(limit=2))
+    assert [r["name"] for r in rows] == [None, None]
+    assert [r["name_source"] for r in rows] == [None, None]
+
+
+def test_hot_rank_keeps_names_none_when_tencent_is_unreachable(monkeypatch) -> None:
+    ranking = {"status": 0, "code": 0, "data": [{"sc": "SH600519", "rk": 1}]}
+    _serve(
+        monkeypatch,
+        [
+            ("stockrank/getAllCurrentList", _ok(ranking)),
+            ("ulist.np/get", lambda _r: httpx.Response(502)),
+            ("qt.gtimg.cn", lambda _r: httpx.Response(503)),
+        ],
+    )
+    rows = _run(EastmoneyAsiaAdapter(use_cache=False).hot_rank(limit=1))
+    assert rows[0]["symbol"] == "600519.SS"
+    assert rows[0]["name"] is None
+    assert rows[0]["name_source"] is None
+
+
+def test_tencent_ids_follow_exchange_and_hk_padding() -> None:
+    from showme.engine.data_sources.asia.symbols import normalise_symbol as norm
+
+    assert eastmoney._tencent_id(norm("600519")) == "sh600519"
+    assert eastmoney._tencent_id(norm("000158")) == "sz000158"
+    assert eastmoney._tencent_id(norm("0700")) == "hk00700"
+    assert eastmoney._tencent_id(norm("430047")) == "bj430047"
+
+
+def test_hot_source_names_the_tencent_feed_only_when_it_named_a_row() -> None:
+    from showme.engine.functions.screen import asia as asia_fn
+
+    assert asia_fn._hot_source([{"name_source": "eastmoney"}, {"name_source": None}]) == asia_fn.EASTMONEY_SOURCE
+    label = asia_fn._hot_source([{"name_source": "eastmoney"}, {"name_source": "tencent"}])
+    assert asia_fn.TENCENT_NAME_SOURCE in label and label.startswith(asia_fn.EASTMONEY_SOURCE)

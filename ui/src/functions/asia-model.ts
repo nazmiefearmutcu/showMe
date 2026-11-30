@@ -417,3 +417,68 @@ export function asOfLabel(iso: unknown): string {
   if (Number.isNaN(date.getTime())) return DASH;
   return `${date.toISOString().slice(11, 19)} UTC`;
 }
+
+/**
+ * True when every present value in the column is a number (a gap does not
+ * count against it) and at least one row carries a number. Such columns sort
+ * as numbers and align right; everything else sorts as text.
+ */
+export function isNumericColumn(rows: readonly AsiaRow[], key: string): boolean {
+  let numeric = 0;
+  for (const row of rows) {
+    const value = row[key];
+    if (value === null || value === undefined || value === "") continue;
+    if (typeof value === "number") {
+      // A non-finite number is a gap, like numberOrNull treats it: it neither counts nor disqualifies.
+      if (Number.isFinite(value)) numeric += 1;
+      continue;
+    }
+    return false;
+  }
+  return numeric > 0;
+}
+
+/** Record count line for an explorer result, e.g. "1 record" or "12 records". */
+export function recordCountLabel(count: number): string {
+  return `${count.toLocaleString("en-US")} ${count === 1 ? "record" : "records"}`;
+}
+
+export type AsiaSortDir = "ascending" | "descending" | "none";
+export interface AsiaSort {
+  key: string | null;
+  dir: AsiaSortDir;
+}
+
+/**
+ * Header click on an explorer column: a new column sorts ascending, then the
+ * same column flips to descending, then clears. Mirrors the grid's own cycle.
+ */
+export function nextAsiaSort(current: AsiaSort, key: string): AsiaSort {
+  if (current.key !== key) return { key, dir: "ascending" };
+  if (current.dir === "ascending") return { key, dir: "descending" };
+  if (current.dir === "descending") return { key: null, dir: "none" };
+  return { key, dir: "ascending" };
+}
+
+/**
+ * Rows ordered by one column. Numbers compare as numbers and text as text;
+ * a gap sorts last in either direction so a missing value never reads as the top.
+ */
+export function sortAsiaRows(
+  rows: readonly AsiaRow[],
+  key: string | null,
+  dir: AsiaSortDir,
+): AsiaRow[] {
+  if (key === null || dir === "none") return [...rows];
+  const sign = dir === "ascending" ? 1 : -1;
+  const numeric = isNumericColumn(rows, key);
+  return [...rows].sort((a, b) => {
+    const va = a[key];
+    const vb = b[key];
+    const gapA = numeric ? numberOrNull(va) === null : textOrNull(va) === null;
+    const gapB = numeric ? numberOrNull(vb) === null : textOrNull(vb) === null;
+    if (gapA || gapB) return gapA === gapB ? 0 : gapA ? 1 : -1;
+    if (numeric) return ((numberOrNull(va) as number) - (numberOrNull(vb) as number)) * sign;
+    return String(textOrNull(va)).localeCompare(String(textOrNull(vb))) * sign;
+  });
+}

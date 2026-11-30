@@ -45,6 +45,7 @@ EXPLORER_REGIONS = ("ALL", *REGIONS)
 SORTS = ("turnover", "change", "volume")
 FLOWS = ("hsgt", "margin", "fund_flow")
 BOARD_KINDS = ("industry", "concept")
+TENCENT_NAME_SOURCE = "Tencent quote feed (keyless) for names the Eastmoney lookup did not return"
 BASKET_SOURCE = "Quote service (keyless: Yahoo chart and fallbacks via showme.quotes)"
 BASKET_CATALOG_SOURCE = "Curated basket catalogue in showme (static list, no quotes)"
 BASKET_COUNTRY = {"india": "IN", "china_adr": "CN", "japan": "JP", "korea": "KR", "hong_kong": "HK", "us_megacaps": "US"}
@@ -313,6 +314,13 @@ async def _one_quote(symbol: str, semaphore: asyncio.Semaphore) -> dict[str, Any
     }
 
 
+def _hot_source(rows: list[dict[str, Any]]) -> str:
+    """Eastmoney label, plus the Tencent feed when any row's name came from it."""
+    if any(row.get("name_source") == "tencent" for row in rows):
+        return f"{EASTMONEY_SOURCE}; {TENCENT_NAME_SOURCE}"
+    return EASTMONEY_SOURCE
+
+
 @FunctionRegistry.register
 class ASIAFunction(BaseFunction):
     code = "ASIA"
@@ -562,8 +570,12 @@ class ASIAFunction(BaseFunction):
             "hot",
             status="ok" if rows else "empty",
             rows=rows,
-            source=EASTMONEY_SOURCE,
-            summary={"count": len(rows), "order": "rank asc"},
+            source=_hot_source(rows),
+            summary={
+                "count": len(rows),
+                "order": "rank asc",
+                "names_from_tencent": sum(1 for row in rows if row.get("name_source") == "tencent"),
+            },
             next_actions=["Open a ranked stock in DES"],
         )
 
@@ -695,7 +707,7 @@ class ASIAFunction(BaseFunction):
             "explorer",
             status="ok" if rows else "empty",
             rows=rows,
-            source=EASTMONEY_SOURCE,
+            source=_hot_source(rows),
             summary={"endpoint": endpoint, "count": len(rows), "region": region},
             warnings=warnings,
             extra={"endpoint": endpoint, "endpoint_title": entry["title"], "endpoint_params": used},
