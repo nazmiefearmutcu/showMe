@@ -372,6 +372,9 @@ const WBDAPane = lazy(() => import("./WBDA").then((m) => ({ default: m.WBDAPane 
 // Fincept parity
 const PortfolioAnalyticsHubPane = lazy(() => import("./PortfolioAnalytics").then((m) => ({ default: m.PortfolioAnalyticsHubPane })));
 
+// Fincept parity
+const PmeReportPane = lazy(() => import("./PMEX").then((m) => ({ default: m.PmeReportPane })));
+
 const PANES: Record<string, PaneComponent> = {
   AGENT: AGENTPane,
   ANR: ANRPane,
@@ -598,6 +601,7 @@ const PANES: Record<string, PaneComponent> = {
   STCA: STCAPane,
   WBDA: WBDAPane,
   PHUB: PortfolioAnalyticsHubPane,
+  PMEX: PmeReportPane,
 };
 
 const NATIVE_FUNCTION_ENTRIES: FunctionEntry[] = [

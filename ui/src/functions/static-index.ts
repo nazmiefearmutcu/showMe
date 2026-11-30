@@ -842,6 +842,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": "Regresses the book's monthly return on monthly changes in CPI, unemployment, the 10-year Treasury yield and the high-yield spread (FRED, keyless). Historical association only."
   },
   {
+    "code": "PMEX",
+    "name": "Public Market Equivalent",
+    "category": "portfolio",
+    "description": "Kaplan-Schoar PME and direct alpha of the tax-lot ledger's dated cash flows against a benchmark index."
+  },
+  {
     "code": "PNAV",
     "name": "Portfolio NAV & Returns",
     "category": "portfolio",
