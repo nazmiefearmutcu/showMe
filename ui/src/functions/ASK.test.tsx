@@ -126,6 +126,9 @@ async function submitQuery(text = "find crypto opportunities") {
 
 beforeEach(() => {
   vi.spyOn(router, "navigate").mockImplementation(() => undefined);
+  // No sidecar in tests: an ask made outside a conversation fails to open one at once and
+  // runs unsaved (the one-shot ask path these tests exercise).
+  vi.spyOn(askLib, "createAskSession").mockRejectedValue(new Error("no sidecar in tests"));
   // The pane persists its thread per session (sessionStorage); isolate tests.
   sessionStorage.clear();
   // Pending forever by default: no state update fires outside act() for the
@@ -539,5 +542,24 @@ describe("ASK pane — agent memory used in an answer", () => {
     await submitQuery();
     await screen.findByTestId("ask-plan-method");
     expect(screen.queryByRole("list", { name: "Memory entries sent with this answer" })).toBeNull();
+  });
+});
+
+describe("ASK pane — every ask is stored in a conversation (ai01f)", () => {
+  it("opens a conversation for the first ask when none is open", async () => {
+    const create = vi
+      .spyOn(askLib, "createAskSession")
+      .mockResolvedValue({ id: "sess-new", title: "find crypto opportunities" } as never);
+    vi.spyOn(askLib, "ask").mockResolvedValue(makeResponse());
+    render(<ASKPane code="ASK" />);
+    await submitQuery();
+    await waitFor(() => expect(create).toHaveBeenCalledWith("find crypto opportunities"));
+  });
+
+  it("says so when the ask runs unsaved because no conversation could be opened", async () => {
+    vi.spyOn(askLib, "ask").mockResolvedValue(makeResponse());
+    render(<ASKPane code="ASK" />);
+    await submitQuery();
+    expect(await screen.findByText(/not saved to a conversation/)).toBeTruthy();
   });
 });

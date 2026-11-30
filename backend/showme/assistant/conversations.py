@@ -6,6 +6,8 @@ storage, and need no login. Tables:
 * ``sessions``  - id, title, created_at, updated_at
 * ``messages``  - id, session_id, role (user|assistant), content, trace_json,
   meta_json, created_at
+* ``memory``    - editable agent memory: id, type, source, text, enabled, created_at,
+  updated_at (+ an optional embedding BLOB, unused); ``memory_fts`` is its FTS5 index
 
 Search is a case-insensitive LIKE over titles and message text. Each
 operation opens its own short-lived connection, so the store is safe to use
@@ -14,6 +16,7 @@ from FastAPI worker threads.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 import uuid
@@ -46,7 +49,41 @@ CREATE TABLE IF NOT EXISTS messages (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS messages_session_idx ON messages(session_id, id);
+CREATE TABLE IF NOT EXISTS memory (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    type TEXT NOT NULL,
+    source TEXT NOT NULL,
+    text TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    embedding BLOB,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
+
+# FTS5 index over memory text (retrieval). Kept in sync by triggers. Created
+# separately because some SQLite builds ship without FTS5; without it the
+# store falls back to scanning every memory row.
+_MEMORY_FTS_STATEMENTS: tuple[str, ...] = (
+    "CREATE VIRTUAL TABLE memory_fts USING fts5(text, content='memory', content_rowid='seq')",
+    (
+        "CREATE TRIGGER memory_ai AFTER INSERT ON memory BEGIN "
+        "INSERT INTO memory_fts(rowid, text) VALUES (new.seq, new.text); END"
+    ),
+    (
+        "CREATE TRIGGER memory_ad AFTER DELETE ON memory BEGIN "
+        "INSERT INTO memory_fts(memory_fts, rowid, text) VALUES ('delete', old.seq, old.text); END"
+    ),
+    (
+        "CREATE TRIGGER memory_au AFTER UPDATE OF text ON memory BEGIN "
+        "INSERT INTO memory_fts(memory_fts, rowid, text) VALUES ('delete', old.seq, old.text); "
+        "INSERT INTO memory_fts(rowid, text) VALUES (new.seq, new.text); END"
+    ),
+)
+_MEMORY_WORD_RE = re.compile(r"[a-z0-9]{3,}")
+MEMORY_ROW_FIELDS = ("id", "type", "source", "text", "enabled", "created_at", "updated_at")
+_MEMORY_UPDATABLE = ("type", "source", "text", "enabled", "updated_at")
 
 # Columns added after the first release. Each is applied only when missing, so
 # opening an older database upgrades it in place and a second open is a no-op.
@@ -115,7 +152,136 @@ def _scan_usage(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     return sorted(totals.values(), key=lambda r: (-r["calls"], r["code"]))
 
 
-class ConversationStore:
+def memory_terms(text: str) -> set[str]:
+    """Lower-cased words of 3+ letters/digits with light plural folding ("dividends" -> "dividend").
+
+    Shared by the FTS candidate query and the overlap ranking so both agree on what a word is.
+    """
+
+    def stem(word: str) -> str:
+        return word[:-1] if len(word) > 4 and word.endswith("s") and not word.endswith("ss") else word
+
+    return {stem(word) for word in _MEMORY_WORD_RE.findall((text or "").lower())}
+
+
+def _ensure_memory_fts(conn: sqlite3.Connection) -> bool:
+    """Create the FTS5 index and its triggers once. Returns False when this SQLite build has no FTS5."""
+    exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_fts'").fetchone()
+    if exists:
+        return True
+    try:
+        for statement in _MEMORY_FTS_STATEMENTS:
+            conn.execute(statement)
+    except sqlite3.OperationalError:
+        return False
+    # Index rows that existed before the FTS table was created.
+    conn.execute("INSERT INTO memory_fts(memory_fts) VALUES ('rebuild')")
+    return True
+
+
+def _memory_row(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "type": row["type"],
+        "source": row["source"],
+        "text": row["text"],
+        "enabled": bool(row["enabled"]),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+class _MemoryMixin:
+    """Editable archival memory rows in the conversation store (``memory`` table + FTS5 index)."""
+
+    path: Path
+    _memory_fts: bool
+
+    @property
+    def memory_fts_enabled(self) -> bool:
+        return bool(self._memory_fts)
+
+    def memory_rows(self, enabled_only: bool = False) -> list[dict[str, Any]]:
+        where = " WHERE enabled = 1" if enabled_only else ""
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT id, type, source, text, enabled, created_at, updated_at FROM memory{where} ORDER BY seq"
+            ).fetchall()
+        return [_memory_row(row) for row in rows]
+
+    def memory_get(self, entry_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, type, source, text, enabled, created_at, updated_at FROM memory WHERE id = ?",
+                (entry_id,),
+            ).fetchone()
+        return _memory_row(row) if row else None
+
+    def memory_count(self) -> int:
+        with self._connect() as conn:
+            return int(conn.execute("SELECT COUNT(*) FROM memory").fetchone()[0])
+
+    def memory_insert(self, row: dict[str, Any]) -> dict[str, Any]:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO memory (id, type, source, text, enabled, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    row["id"],
+                    row["type"],
+                    row["source"],
+                    row["text"],
+                    1 if row.get("enabled", True) else 0,
+                    row["created_at"],
+                    row["updated_at"],
+                ),
+            )
+        return self.memory_get(row["id"]) or {}
+
+    def memory_update(self, entry_id: str, fields: dict[str, Any]) -> dict[str, Any] | None:
+        changes = {k: v for k, v in fields.items() if k in _MEMORY_UPDATABLE}
+        if "enabled" in changes:
+            changes["enabled"] = 1 if changes["enabled"] else 0
+        if not changes:
+            return self.memory_get(entry_id)
+        assignments = ", ".join(f"{column} = ?" for column in changes)
+        with self._connect() as conn:
+            cursor = conn.execute(
+                f"UPDATE memory SET {assignments} WHERE id = ?", (*changes.values(), entry_id)
+            )
+            if cursor.rowcount == 0:
+                return None
+        return self.memory_get(entry_id)
+
+    def memory_delete(self, entry_id: str) -> bool:
+        with self._connect() as conn:
+            return conn.execute("DELETE FROM memory WHERE id = ?", (entry_id,)).rowcount > 0
+
+    def memory_clear(self) -> int:
+        with self._connect() as conn:
+            return conn.execute("DELETE FROM memory").rowcount
+
+    def memory_candidate_ids(self, query: str, enabled_only: bool = False) -> set[str] | None:
+        """Ids of entries whose text starts with a query word (FTS5 prefix match, OR across words).
+
+        Returns None when FTS5 is unavailable, so the caller ranks every row instead. The
+        prefix match is a superset of the stemmed word overlap used for scoring.
+        """
+        terms = memory_terms(query)
+        if not terms or not self._memory_fts:
+            return None
+        match = " OR ".join(f'"{term}"*' for term in sorted(terms))
+        where = " AND m.enabled = 1" if enabled_only else ""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT m.id FROM memory_fts AS f JOIN memory AS m ON m.seq = f.rowid "
+                f"WHERE memory_fts MATCH ?{where} ORDER BY bm25(memory_fts) LIMIT 1000",
+                (match,),
+            ).fetchall()
+        return {row["id"] for row in rows}
+
+
+class ConversationStore(_MemoryMixin):
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -124,6 +290,7 @@ class ConversationStore:
         with self._connect() as conn:
             conn.executescript(_SCHEMA)
             _apply_migrations(conn)
+            self._memory_fts = _ensure_memory_fts(conn)
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -531,6 +698,7 @@ def default_store() -> ConversationStore:
 __all__ = [
     "PLAN_META_KEY",
     "ConversationStore",
+    "memory_terms",
     "CONTENT_MAX",
     "QUERY_MAX",
     "TITLE_MAX",

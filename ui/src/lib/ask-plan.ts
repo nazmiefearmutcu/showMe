@@ -462,6 +462,18 @@ export function storedTurnNumber(turnId: string): number | null {
   return match ? Number(match[1]) : null;
 }
 
+/**
+ * Why a plan edit or run for this answer cannot reach the conversation store, or null when it can.
+ * The pane shows the reason as a notice so no edit or run is dropped silently.
+ */
+export function unsavedPlanNotice(sessionId: string | null, turnId: string): string | null {
+  const stored = storedTurnNumber(turnId) !== null;
+  if (sessionId && stored) return null;
+  if (stored) return "Plan edits and runs are kept only until you reopen this answer's conversation from the sidebar.";
+  if (sessionId) return "Plan edits and runs are not saved: this answer has no stored turn yet. Ask again to keep them.";
+  return "Plan edits and runs are not saved: this answer is not in a conversation. Ask again to keep them.";
+}
+
 /** Plan steps and run history saved with each answer of a conversation, keyed by turn id. */
 export function planStateFromMessages(
   messages: readonly AskStoredMessage[],
