@@ -360,6 +360,52 @@ describe("POLYD review fixes", () => {
     expect(screen.getByRole("button", { name: "Export CSV" })).toBeTruthy();
   });
 
+  it("prints the HHI as a whole number, not a compact unit", () => {
+    fixtures.current = {
+      overview: OVERVIEW,
+      holders: {
+        status: "ok",
+        holders: {
+          "0": [
+            { trader: "alpha", amount: 300, avg_price: 0.4, outcome_index: 0 },
+            { trader: "beta", amount: 100, avg_price: 0.6, outcome_index: 0 },
+          ],
+        },
+        concentration: { "0": { top10_share_pct: 100, hhi: 6250, listed_holders: 2 } },
+        as_of: AS_OF,
+      },
+    };
+    render(<POLYMarketDetail slug="fed-cut" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Holders" }));
+    expect(screen.getByText("6,250")).toBeTruthy();
+    expect(screen.queryByText("6.25K")).toBeNull();
+  });
+
+  it("shows the YES and NO listed size side by side with each share", () => {
+    fixtures.current = {
+      overview: OVERVIEW,
+      holders: {
+        status: "ok",
+        holders: {
+          "0": [{ trader: "alpha", amount: 300, avg_price: 0.4, outcome_index: 0 }],
+          "1": [{ trader: "beta", amount: 100, avg_price: 0.6, outcome_index: 1 }],
+        },
+        concentration: {
+          "0": { top10_share_pct: 100, hhi: 10000, listed_holders: 1 },
+          "1": { top10_share_pct: 100, hhi: 10000, listed_holders: 1 },
+        },
+        as_of: AS_OF,
+      },
+    };
+    render(<POLYMarketDetail slug="fed-cut" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Holders" }));
+    const split = screen.getByTestId("holders-side-split");
+    expect(split.textContent).toContain("Yes size");
+    expect(split.textContent).toContain("No size");
+    expect(split.textContent).toContain("75.0% of listed size");
+    expect(split.textContent).toContain("25.0% of listed size");
+  });
+
   it("shows an empty holders state instead of a zero concentration", () => {
     fixtures.current = {
       overview: OVERVIEW,

@@ -207,9 +207,14 @@ def parse_holders(payload: Any) -> dict[str, list[dict[str, Any]]]:
     else:
         blocks = payload if isinstance(payload, list) else []
     result: dict[str, list[dict[str, Any]]] = {}
-    for block in blocks:
+    for block_pos, block in enumerate(blocks):
         if not isinstance(block, dict):
             continue
+        # A row without its own outcome index takes the block's, then the block's
+        # position. Defaulting every such row to outcome 0 would file NO holders
+        # under YES and corrupt the split.
+        block_idx = _f(block.get("outcome_index", block.get("outcomeIndex")))
+        fallback_idx = block_idx if block_idx is not None else float(block_pos)
         for holder in block.get("holders") or []:
             if not isinstance(holder, dict):
                 continue
@@ -217,7 +222,7 @@ def parse_holders(payload: Any) -> dict[str, list[dict[str, Any]]]:
             if amount is None or amount <= 0:
                 continue
             idx = _f(holder.get("outcome_index", holder.get("outcomeIndex")))
-            outcome_index = int(idx) if idx is not None else 0
+            outcome_index = int(idx if idx is not None else fallback_idx)
             result.setdefault(str(outcome_index), []).append({
                 "trader": _trader(holder) or "anonymous",
                 "amount": amount,

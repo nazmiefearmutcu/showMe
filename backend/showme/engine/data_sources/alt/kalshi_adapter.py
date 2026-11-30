@@ -180,9 +180,15 @@ def _levels(raw: Any, *, cents: bool) -> list[tuple[float, float]]:
             continue
         price = _f(level[0])
         size = _f(level[1])
+        # A $0.00 or $1.00 level cannot rest on a binary contract: it is a gap, not a
+        # price (a 0 NO bid would otherwise become a fabricated 100c YES ask).
         if price is None or size is None or size <= 0:
             continue
-        out.append((price / 100.0 if cents else price, size))
+        if cents:
+            price = price / 100.0
+        if not 0.0 < price < 1.0:
+            continue
+        out.append((price, size))
     return out
 
 
