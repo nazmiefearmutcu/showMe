@@ -190,3 +190,38 @@ describe("CsvImportedSurface preview", () => {
     expect(strip).toHaveTextContent("1 GAP EXCLUDED");
   });
 });
+
+describe("CsvImportedSurface rejected-line count", () => {
+  it("states the full number of rejected lines, not only the listed ones", async () => {
+    state.current = {
+      state: "ok",
+      data: {
+        data: {
+          status: "ok",
+          surface_grid: {
+            x: [0],
+            y: [0],
+            x_labels: ["100"],
+            y_labels: ["30"],
+            z: [[0.2]],
+          },
+          lineage: { fetch_log: [{ source: "user_csv", ok: true, rows: 1 }] },
+          errors: [
+            { line: 3, message: "z is not a finite number: 'abc'." },
+            { line: 4, message: "z is not a finite number: 'abc'." },
+          ],
+          error_count: 75,
+        },
+      },
+    };
+    render(
+      <CsvImportedSurface schema="ivol" axes={axes} title="Imported" testId="ivol-csv" />,
+    );
+    await act(async () => {
+      chooseFile("strike,dte,iv\n100,30,0.2\n");
+    });
+    const summary = await screen.findByText(/line\(s\) not imported/);
+    expect(summary.textContent).toContain("75 line(s) not imported");
+    expect(summary.textContent).toContain("first 2 listed");
+  });
+});

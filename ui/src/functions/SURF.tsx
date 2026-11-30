@@ -122,6 +122,8 @@ interface SurfPayload {
   errors?: Array<{ line: number; message: string }>;
   preview?: CsvPreviewRow[];
   rows_parsed?: number;
+  /** Every rejected line, not only the first MAX_ERRORS kept in errors. */
+  error_count?: number;
   methodology?: string;
   next_actions?: string[];
 }
@@ -692,7 +694,7 @@ export function SURFPane({ code }: FunctionPaneProps) {
                 csvError={csvError}
               />
               {userCsv && payload?.errors?.length ? (
-                <CsvErrorList errors={payload.errors} />
+                <CsvErrorList errors={payload.errors} total={payload.error_count ?? payload.errors.length} />
               ) : null}
               {userCsv && payload?.preview?.length ? (
                 <CsvPreview preview={payload.preview} parsed={payload.rows_parsed ?? null} />
@@ -1071,10 +1073,16 @@ const previewCellStyle: CSSProperties = {
   borderBottom: "1px solid var(--border-subtle)",
 };
 
-function CsvErrorList({ errors }: { errors: Array<{ line: number; message: string }> }) {
+function CsvErrorList({
+  errors,
+  total,
+}: {
+  errors: Array<{ line: number; message: string }>;
+  total: number;
+}) {
   return (
     <section role="note" aria-label="CSV lines not imported" style={noteStyle}>
-      <strong>Lines not imported ({errors.length})</strong>
+      <strong>Lines not imported ({total})</strong>
       <ul style={errorListStyle}>
         {errors.slice(0, 10).map((e, i) => (
           <li key={`${e.line}-${i}`}>
@@ -1082,7 +1090,7 @@ function CsvErrorList({ errors }: { errors: Array<{ line: number; message: strin
           </li>
         ))}
       </ul>
-      {errors.length > 10 ? <span>and {errors.length - 10} more</span> : null}
+      {total > 10 ? <span>and {total - 10} more</span> : null}
     </section>
   );
 }

@@ -292,3 +292,20 @@ def test_tab_row_with_too_few_cells_is_reported_by_physical_line():
     out = m.parse_surface_csv("strike\tdte\tiv\n100\t30\t0.2\n110\t30\n", schema="ivol")
     lines = [e["line"] for e in out.get("errors", [])]
     assert 3 in lines
+
+
+def test_rejected_line_count_is_not_capped_at_the_listed_errors():
+    # More rejected lines than the listed errors (MAX_ERRORS): the true count is still reported.
+    lines = ["strike,dte,iv", "100,30,0.20"] + [f"{110 + i},30,abc" for i in range(60)]
+    out = m.parse_surface_csv("\n".join(lines) + "\n", schema="ivol")
+    assert out["status"] == "ok"
+    assert out["error_count"] == 60
+    assert len(out["errors"]) == m.MAX_ERRORS == 50
+
+
+def test_handler_reports_the_true_rejected_line_count():
+    lines = ["strike,dte,iv", "100,30,0.20"] + [f"{110 + i},30,abc" for i in range(60)]
+    res = _run(surface="custom_csv", csv_text="\n".join(lines) + "\n", schema="ivol")
+    assert res.data["status"] == "ok"
+    assert res.data["error_count"] == 60
+    assert len(res.data["errors"]) == 50

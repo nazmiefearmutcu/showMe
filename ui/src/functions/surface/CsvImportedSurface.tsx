@@ -39,6 +39,8 @@ interface ImportedPayload {
   preview?: Array<{ line?: number; x: string; y: string; z: number }>;
   /** Every data row the parser accepted (the preview lists the first few). */
   rows_parsed?: number;
+  /** Every rejected line; errors keeps only the first 50. */
+  error_count?: number;
   schema?: string | null;
 }
 
@@ -133,6 +135,7 @@ function ImportedResult({ csv, schema, axes, title, testId }: ImportedResultProp
   const surfaceData = toSurfaceData(ok, axes);
   const counts = gridCounts(ok);
   const skipped = payload?.errors ?? [];
+  const skippedTotal = payload?.error_count ?? skipped.length;
 
   if (query.state === "loading" || query.state === "idle") {
     return (
@@ -168,7 +171,10 @@ function ImportedResult({ csv, schema, axes, title, testId }: ImportedResultProp
     <>
       {skipped.length ? (
         <details className="csv-imported-surface__skipped">
-          <summary>{skipped.length} line(s) not imported</summary>
+          <summary>
+            {skippedTotal} line(s) not imported
+            {skippedTotal > skipped.length ? ` (first ${skipped.length} listed)` : ""}
+          </summary>
           <ul>
             {skipped.slice(0, 50).map((err) => (
               <li key={`${err.line}-${err.message}`}>

@@ -727,6 +727,7 @@ def parse_surface_csv(text: str, schema: str | None = None) -> dict[str, Any]:
         "surface": None,
         "preview": [],
         "rows": 0,
+        "error_count": 0,
         "schema": schema,
     }
     sch: dict[str, tuple[str, ...]] | None = None
@@ -808,6 +809,8 @@ def parse_surface_csv(text: str, schema: str | None = None) -> dict[str, Any]:
         cells[key] = z_val
         parsed_rows.append({"line": line_no, "x": x_raw, "y": y_raw, "z": z_val})
     result["rows"] = len(cells)
+    # The true number of rejected lines; "errors" keeps only the first MAX_ERRORS for display.
+    result["error_count"] = len(errors)
     result["errors"] = errors[:MAX_ERRORS]
     if not cells:
         result["status"] = "input_error"
