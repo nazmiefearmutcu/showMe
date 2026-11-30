@@ -127,6 +127,7 @@ export function EEPane({ code, symbol }: FunctionPaneProps) {
     () => [
       {
         key: "period",
+        sortValue: (r) => r.period ?? r.date ?? null,
         header: "Period",
         width: 124,
         render: (r) => (

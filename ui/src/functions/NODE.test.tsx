@@ -303,8 +303,8 @@ describe("NODE function nodes with manifests", () => {
 
     const select = screen.getByLabelText(/Window/) as HTMLSelectElement;
     expect(select.tagName).toBe("SELECT");
-    expect([...select.options].map((o) => o.value)).toEqual(["1M", "1Y"]);
-    expect(select.value).toBe("1Y");
+    expect([...select.options].map((o) => o.text)).toEqual(["1M", "1Y"]);
+    expect(select.selectedOptions[0]?.text).toBe("1Y");
 
     const bars = screen.getByLabelText(/Bars/) as HTMLInputElement;
     expect(bars.type).toBe("number");
@@ -315,6 +315,34 @@ describe("NODE function nodes with manifests", () => {
     expect(
       screen.queryByText(/Parameters \(JSON object passed to the function\)/),
     ).toBeNull();
+  });
+
+  it("a numeric select shows its numeric default as the selected option", () => {
+    manifestStore.replaceAll([
+      {
+        ...manifestFor("CSRC", [
+          {
+            name: "limit",
+            label: "Limit",
+            control: "select",
+            required: false,
+            description: "",
+            options: [25, 50, 100],
+            depends_on: [],
+          },
+        ] as InputSpec[]),
+        defaults: { limit: 50 },
+      } as unknown as FunctionManifest,
+    ]);
+    useAppStore.setState({
+      functionIndex: [{ code: "CSRC", name: "Search", category: "equity", description: "" }],
+    });
+    render(<NODEPane />);
+    fireEvent.click(screen.getByRole("button", { name: "Add Search" }));
+
+    const select = screen.getByLabelText(/Limit/) as HTMLSelectElement;
+    expect([...select.options].map((o) => o.text)).toEqual(["25", "50", "100"]);
+    expect(select.selectedOptions[0]?.text).toBe("50");
   });
 
   it("a function without a manifest keeps the JSON parameter editor", () => {

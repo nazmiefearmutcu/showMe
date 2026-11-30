@@ -1583,18 +1583,29 @@ function ParamInput({
     );
   }
   if (spec.type === "select") {
+    // Options are shown as text; the chosen option's typed value is stored, so a
+    // numeric option (25, 50) reaches the function as a number.
+    const labels = spec.options ?? [];
+    const values: readonly JsonValue[] = spec.optionValues ?? labels;
+    const selected = values.findIndex((v) => v === value);
     return (
       <label style={{ display: "block", fontSize: 12, marginBottom: 6 }}>
         {spec.label}
         {spec.required ? " *" : ""}
         <select
-          value={typeof value === "string" ? value : ""}
+          value={selected >= 0 ? String(selected) : ""}
           title={spec.description}
-          onChange={(e) => onCommit(e.target.value)}
+          onChange={(e) => {
+            const index = Number(e.target.value);
+            if (Number.isInteger(index) && index >= 0 && index < values.length) {
+              onCommit(values[index] as JsonValue);
+            }
+          }}
           style={input}
         >
-          {(spec.options ?? []).map((option) => (
-            <option key={option} value={option}>
+          {selected < 0 ? <option value="">Choose…</option> : null}
+          {labels.map((option, index) => (
+            <option key={`${option}-${index}`} value={String(index)}>
               {option}
             </option>
           ))}

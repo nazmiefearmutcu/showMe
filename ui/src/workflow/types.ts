@@ -32,6 +32,8 @@ export interface ParamSpec {
   type: ParamType;
   required?: boolean;
   options?: readonly string[];
+  /** Typed value for each option (same order as options), when the manifest's options are numbers or booleans. */
+  optionValues?: readonly JsonValue[];
   defaultValue?: JsonValue;
   /** Optional help text (function manifests carry one per input). */
   description?: string;

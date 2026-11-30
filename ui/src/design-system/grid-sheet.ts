@@ -26,6 +26,15 @@ export function gridCellValue(value: unknown): ImportCell {
   return String(value);
 }
 
+/**
+ * The raw value a column shows: its sortValue accessor when it has one (a
+ * column whose cell is derived from several fields), otherwise row[key].
+ */
+function columnRawValue<T>(column: DataGridColumn<T>, row: T): unknown {
+  if (column.sortValue) return column.sortValue(row);
+  return (row as unknown as Record<string, unknown>)[column.key];
+}
+
 function headerText<T>(column: DataGridColumn<T>): string {
   return typeof column.header === "string" && column.header.trim() !== ""
     ? column.header
@@ -52,9 +61,7 @@ export function gridSheetTable<T>(
     asOf: source.asOf ?? "",
     headers: columns.map(headerText),
     rows: rows.map((row) =>
-      columns.map((column) =>
-        gridCellValue((row as unknown as Record<string, unknown>)[column.key]),
-      ),
+      columns.map((column) => gridCellValue(columnRawValue(column, row))),
     ),
   };
 }

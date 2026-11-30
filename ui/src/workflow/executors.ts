@@ -367,9 +367,11 @@ export const runFunctionNode: Executor = async (def, node, _inputs, ctx) => {
 };
 
 /**
- * Params for a manifest-backed function node. Unset optional inputs (null or
- * empty text) are left out so the function applies its own default; a missing
- * required input fails the node before any request is sent.
+ * Params for a manifest-backed function node. Unset inputs (null or empty text)
+ * are left out so the function applies its own default. A required input with
+ * no default fails the node before any request is sent; a required input that
+ * the manifest defaults (template nodes carry no params) is left out and the
+ * function's own default applies.
  */
 export function typedFunctionParams(
   def: NodeDef,
@@ -381,7 +383,7 @@ export function typedFunctionParams(
     const value = params[spec.key];
     const unset = value === undefined || value === null || value === "";
     if (unset) {
-      if (spec.required) missing.push(spec.label);
+      if (spec.required && spec.defaultValue === undefined) missing.push(spec.label);
       continue;
     }
     out[spec.key] = value;

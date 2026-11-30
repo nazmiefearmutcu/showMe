@@ -127,5 +127,8 @@ describe("DVDPane", () => {
     const [sent] = takeQueuedSheetImports();
     expect(sent?.asOf).toBe("2026-11-28T10:00:00.000Z");
     expect(sent?.rows[2]).toEqual(["Title", "Dividends — AAPL history"]);
+    // Derived columns send their real values (ex-date from ex_date, a gap stays null).
+    expect(sent?.rows[4]).toEqual(["Ex-date", "Record", "Pay", "Amount", "Source"]);
+    expect(sent?.rows[5]).toEqual(["2026-08-08", null, null, 0.25, "yfinance"]);
   });
 });

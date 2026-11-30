@@ -66,6 +66,14 @@ describe("gridSheetTable", () => {
     expect(table.headers).toEqual(["Name", "Value", "nested", "missing"]);
   });
 
+  it("reads a derived column through its sortValue, not a row key it does not have", () => {
+    const derived: DataGridColumn<Row>[] = [
+      { key: "label", header: "Label", sortValue: (r) => r.name.toUpperCase() },
+    ];
+    const table = gridSheetTable(source, derived, [{ name: "a", value: 1 }], 1);
+    expect(table.rows).toEqual([["A"]]);
+  });
+
   it("passes a missing as-of through as an empty string so the send is refused", () => {
     const table = gridSheetTable({ ...source, asOf: null }, columns.slice(0, 1), [], 0);
     expect(table.asOf).toBe("");

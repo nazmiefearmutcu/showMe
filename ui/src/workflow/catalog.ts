@@ -248,6 +248,7 @@ export function paramSpecFromInput(
 ): ParamSpec {
   let type: ParamType = "text";
   let options: string[] | undefined;
+  let optionValues: (string | number | boolean)[] | undefined;
   switch (input.control) {
     case "boolean":
       type = "boolean";
@@ -256,10 +257,14 @@ export function paramSpecFromInput(
       type = "number";
       break;
     case "select": {
-      const list = (input.options ?? []).map((o) => String(o));
-      if (list.length > 0) {
+      const typed = (input.options ?? []).filter(
+        (o): o is string | number | boolean =>
+          typeof o === "string" || typeof o === "number" || typeof o === "boolean",
+      );
+      if (typed.length > 0) {
         type = "select";
-        options = list;
+        options = typed.map((o) => String(o));
+        optionValues = typed;
       }
       break;
     }
@@ -273,6 +278,7 @@ export function paramSpecFromInput(
     required: input.required,
   };
   if (options) spec.options = options;
+  if (optionValues) spec.optionValues = optionValues;
   const fallback = jsonDefault(defaults[input.name]);
   if (fallback !== undefined) spec.defaultValue = fallback;
   if (input.description) spec.description = input.description;

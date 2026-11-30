@@ -100,12 +100,14 @@ export function DVDPane({ code, symbol }: FunctionPaneProps) {
     () => [
       {
         key: "ex",
+        sortValue: (r) => divDate(r),
         header: "Ex-date",
         width: 116,
         render: (r) => <span style={monoPrimaryStyle}>{fmtDay(divDate(r))}</span>,
       },
       {
         key: "record",
+        sortValue: (r) => r.record_date ?? r.fields?.record_date,
         header: "Record",
         width: 116,
         render: (r) => (
@@ -116,6 +118,7 @@ export function DVDPane({ code, symbol }: FunctionPaneProps) {
       },
       {
         key: "pay",
+        sortValue: (r) => r.pay_date ?? r.fields?.pay_date,
         header: "Pay",
         width: 116,
         render: (r) => (
@@ -124,6 +127,7 @@ export function DVDPane({ code, symbol }: FunctionPaneProps) {
       },
       {
         key: "amount",
+        sortValue: (r) => divAmount(r),
         header: "Amount",
         numeric: true,
         width: 112,

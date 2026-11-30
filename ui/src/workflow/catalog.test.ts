@@ -187,6 +187,17 @@ describe("paramSpecFromInput", () => {
     expect(spec).not.toHaveProperty("min");
   });
 
+  it("keeps numeric select options as typed values so the function gets a number", () => {
+    const spec = paramSpecFromInput(
+      input({ name: "n", label: "N", control: "select", options: [25, 50, 100] }),
+      { n: 50 },
+    );
+    expect(spec.type).toBe("select");
+    expect(spec.options).toEqual(["25", "50", "100"]);
+    expect(spec.optionValues).toEqual([25, 50, 100]);
+    expect(spec.defaultValue).toBe(50);
+  });
+
   it("falls back to a text param when a select declares no options", () => {
     const spec = paramSpecFromInput(
       input({ name: "mode", control: "select", options: [] }),

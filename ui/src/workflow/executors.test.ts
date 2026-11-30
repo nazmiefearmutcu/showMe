@@ -79,6 +79,16 @@ describe("typedFunctionParams", () => {
     ).toEqual({ symbol: "AAPL" });
   });
 
+  it("leaves out a required input the manifest defaults so the function applies it", () => {
+    const withDefault: NodeDef = {
+      ...typedDef,
+      params: [
+        { key: "symbol", label: "Symbol", type: "text", required: true, defaultValue: "SPY" },
+      ],
+    };
+    expect(typedFunctionParams(withDefault, {})).toEqual({});
+  });
+
   it("names every missing required input", () => {
     expect(() => typedFunctionParams(typedDef, { symbol: "" })).toThrow(
       "Missing required input: Symbol",
