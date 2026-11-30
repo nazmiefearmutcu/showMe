@@ -33,6 +33,7 @@ import {
   asOfLabel,
   BASKET_OPTIONS,
   BOARD_KIND_OPTIONS,
+  basketPartialNote,
   basketStats,
   boardsWithoutCount,
   boardTiles,
@@ -607,6 +608,7 @@ function BasketsView({
   const rows = useMemo(() => payload.rows ?? [], [payload.rows]);
   const stats = useMemo(() => basketStats(rows), [rows]);
   const label = BASKET_OPTIONS.find((b) => b.id === basket)?.label ?? basket;
+  const partialNote = basketPartialNote(payload.summary);
   return (
     <div className="u-grid-gap-14">
       <Toolbar>
@@ -637,6 +639,11 @@ function BasketsView({
           median {fmtChangePct(stats.medianChangePct)}
         </Pill>
       </div>
+      {partialNote ? (
+        <p role="note" style={{ color: "var(--text-mute)", fontSize: 12, margin: 0 }}>
+          {partialNote}
+        </p>
+      ) : null}
       <BarChart
         categories={rows.map((r) => textOrNull(r.symbol) ?? DASH)}
         series={[

@@ -47,7 +47,10 @@ FLOWS = ("hsgt", "margin", "fund_flow")
 BOARD_KINDS = ("industry", "concept")
 BASKET_SOURCE = "Quote service (keyless: Yahoo chart and fallbacks via showme.quotes)"
 BASKET_CATALOG_SOURCE = "Curated basket catalogue in showme (static list, no quotes)"
-BASKET_COUNTRY = {"india": "IN", "china_adr": "CN", "japan": "JP", "korea": "KR", "hong_kong": "HK", "us_megacaps": "US"}
+BASKET_COUNTRY = {
+    "india": "IN", "china_adr": "CN", "japan": "JP", "korea": "KR", "hong_kong": "HK", "us_megacaps": "US",
+    "djia": "US", "ndx": "US",
+}
 QUOTE_TEMPLATE_SOURCE = "showme_quote_template"
 QUOTE_CONCURRENCY = 4
 
@@ -146,6 +149,47 @@ BASKETS: dict[str, tuple[str, list[tuple[str, str]]]] = {
     ),
 }
 
+# Index-based baskets. Their members are the bundled index tables of ICX (index_roster), so a
+# basket and ICX agree on who sits in the index. Dow 30 is the full roster; Nasdaq-100 is a
+# curated subset of its 100 names. The official count travels with each basket so a subset is
+# labelled as one (summary.partial, a warning), never presented as the whole index.
+INDEX_BASKET_CODES: dict[str, tuple[str, str]] = {
+    "djia": ("DJIA", "Dow Jones Industrial Average"),
+    "ndx": ("NDX", "Nasdaq-100"),
+}
+
+
+def _build_index_baskets() -> dict[str, tuple[str, list[tuple[str, str]], int | None]]:
+    from showme.engine.functions.screen.icx import index_roster
+
+    built: dict[str, tuple[str, list[tuple[str, str]], int | None]] = {}
+    for key, (code, name) in INDEX_BASKET_CODES.items():
+        members, official = index_roster(code)
+        if not members:
+            continue
+        count = f"{len(members)} of {official}" if official and len(members) < official else f"{len(members)}"
+        built[key] = (f"{name} ({count} names)", members, official)
+    return built
+
+
+INDEX_BASKETS: dict[str, tuple[str, list[tuple[str, str]], int | None]] = _build_index_baskets()
+
+
+def _basket_label(key: str) -> str:
+    if key in BASKETS:
+        return BASKETS[key][0]
+    if key in INDEX_BASKETS:
+        return INDEX_BASKETS[key][0]
+    return key
+
+
+def _basket_members(key: str) -> list[tuple[str, str]]:
+    return BASKETS[key][1] if key in BASKETS else INDEX_BASKETS[key][1]
+
+
+def _basket_official(key: str) -> int | None:
+    return INDEX_BASKETS[key][2] if key in INDEX_BASKETS else None
+
 # Explorer catalogue: every entry maps to one adapter call. ``params`` lists the
 # inputs the entry reads, so the explorer shows only controls that take effect.
 CATALOG: list[dict[str, Any]] = [
@@ -184,8 +228,9 @@ METHODOLOGY = (
     "The explorer region filter reads the same suffixes: CN A, CN B (B-shares), HK or US (plain letters). Turnover and volume "
     "are in the listing currency. HSGT turnover is the provider's DEAL_AMT field; a net figure is shown only "
     "where the provider publishes it. Margin balances are CNY. Missing values are null, never zero. "
-    "Regional baskets are short, curated lists of large names, not full indices; their median and breadth "
-    "use only names that returned a quote."
+    "Regional baskets are short, curated lists of large names, not full indices. Index baskets take their members "
+    "from the bundled ICX index tables: Dow 30 is the full roster, Nasdaq-100 is a curated subset of its 100 names "
+    "and is labelled partial. Their median and breadth use only names that returned a quote."
 )
 
 FIELD_DICTIONARY = {
@@ -271,10 +316,13 @@ def _basket_rows(
 
 def _basket_summary(key: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
     changes = [r["change_pct"] for r in rows if r["change_pct"] is not None]
+    official = _basket_official(key)
     return {
         "basket": key,
-        "label": BASKETS[key][0] if key in BASKETS else key,
+        "label": _basket_label(key),
         "listed": len(rows),
+        "official_count": official,
+        "partial": official is not None and len(rows) < official,
         "priced": sum(1 for r in rows if r["last"] is not None),
         "advancers": sum(1 for c in changes if c > 0),
         "decliners": sum(1 for c in changes if c < 0),
@@ -572,28 +620,30 @@ class ASIAFunction(BaseFunction):
     async def _view_baskets(self, instrument: Instrument | None, params: dict[str, Any]) -> FunctionResult:
         # ``all`` quotes every basket in one answer (MAP baskets view); ``catalog``
         # lists member symbols without any quote call (WATCH preset menu seeds).
-        key = _choice(params, "basket", (*tuple(BASKETS), "all", "catalog"), "india")
+        all_keys = (*BASKETS, *INDEX_BASKETS)
+        key = _choice(params, "basket", (*all_keys, "all", "catalog"), "india")
+        basket_options = {k: _basket_label(k) for k in all_keys}
         if key == "catalog":
             rows = [
-                {"basket": bkey, "basket_label": blabel, "country": BASKET_COUNTRY.get(bkey, ""),
+                {"basket": bkey, "basket_label": _basket_label(bkey), "country": BASKET_COUNTRY.get(bkey, ""),
                  "symbol": symbol, "name": name, "last": None, "change_pct": None, "volume": None,
                  "currency": None, "source": None, "fetched_at": None, "error": None}
-                for bkey, (blabel, members) in BASKETS.items() for symbol, name in members
+                for bkey in all_keys for symbol, name in _basket_members(bkey)
             ]
             return self._envelope(
                 instrument, "baskets", status="ok", rows=rows, source=BASKET_CATALOG_SOURCE,
                 summary={"basket": "catalog", "label": "Regional baskets", "listed": len(rows)},
-                warnings=[], extra={"basket": "catalog", "basket_options": {k: v[0] for k, v in BASKETS.items()}},
+                warnings=[], extra={"basket": "catalog", "basket_options": basket_options},
                 next_actions=["Seed a WATCH list from a basket"],
             )
-        keys = list(BASKETS) if key == "all" else [key]
-        members_all = [(bkey, symbol, name) for bkey in keys for symbol, name in BASKETS[bkey][1]]
+        keys = list(all_keys) if key == "all" else [key]
+        members_all = [(bkey, symbol, name) for bkey in keys for symbol, name in _basket_members(bkey)]
         semaphore = asyncio.Semaphore(QUOTE_CONCURRENCY)
         snapshots = await asyncio.gather(*(_one_quote(symbol, semaphore) for _b, symbol, _n in members_all))
         rows: list[dict[str, Any]] = []
         for (bkey, symbol, name), snap in zip(members_all, snapshots, strict=True):
             row = _basket_rows([(symbol, name)], [snap])[0]
-            row.update({"basket": bkey, "basket_label": BASKETS[bkey][0], "country": BASKET_COUNTRY.get(bkey, "")})
+            row.update({"basket": bkey, "basket_label": _basket_label(bkey), "country": BASKET_COUNTRY.get(bkey, "")})
             rows.append(row)
         summaries = [_basket_summary(bkey, [r for r in rows if r["basket"] == bkey]) for bkey in keys]
         if key == "all":
@@ -602,6 +652,12 @@ class ASIAFunction(BaseFunction):
             summary = summaries[0]
         missing = len(rows) - summary["priced"]
         warnings = [f"{missing} of {len(rows)} names returned no quote; they are shown as gaps."] if missing else []
+        # An index basket built from a subset table is named as one, never as the whole index.
+        warnings += [
+            f"{item['label']}: {item['listed']} of {item['official_count']} index members are bundled, "
+            "so this basket is a curated subset of the index, not the index itself."
+            for item in summaries if item["partial"]
+        ]
         return self._envelope(
             instrument,
             "baskets",
@@ -610,7 +666,7 @@ class ASIAFunction(BaseFunction):
             source=BASKET_SOURCE,
             summary=summary,
             warnings=warnings if summary["priced"] else [*warnings, "No quote is available for this basket right now."],
-            extra={"basket": key, "basket_options": {k: v[0] for k, v in BASKETS.items()}},
+            extra={"basket": key, "basket_options": basket_options},
             next_actions=["Open a name in DES", "Switch basket"],
         )
 

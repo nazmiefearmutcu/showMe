@@ -419,3 +419,43 @@ describe("ASIA pane", () => {
     expect(screen.getByText(/No board has a member count yet/)).toBeTruthy();
   });
 });
+
+describe("ASIA index baskets (market03)", () => {
+  it("offers the Dow 30 and Nasdaq-100 baskets beside the regional ones", () => {
+    setState("ok", okPayload({ view: "baskets", basket: "djia", rows: [], summary: {} }));
+    window.localStorage.setItem("asia.view", "baskets");
+    render(<ASIAPane code="ASIA" />);
+    expect(screen.getByText("Dow 30 (ICX roster)")).toBeTruthy();
+    expect(screen.getByText("Nasdaq-100 (subset)")).toBeTruthy();
+  });
+
+  it("states that a partial index basket is a curated subset", () => {
+    setState(
+      "ok",
+      okPayload({
+        view: "baskets",
+        basket: "ndx",
+        rows: [{ symbol: "AAPL", name: "Apple", last: 190, change_pct: 1 }],
+        summary: { partial: true, listed: 29, official_count: 100 },
+      }),
+    );
+    window.localStorage.setItem("asia.view", "baskets");
+    render(<ASIAPane code="ASIA" />);
+    expect(screen.getByRole("note").textContent).toContain("Curated subset: 29 of 100");
+  });
+
+  it("states no subset note for a full basket", () => {
+    setState(
+      "ok",
+      okPayload({
+        view: "baskets",
+        basket: "djia",
+        rows: [{ symbol: "AAPL", name: "Apple", last: 190, change_pct: 1 }],
+        summary: { partial: false, listed: 30, official_count: 30 },
+      }),
+    );
+    window.localStorage.setItem("asia.view", "baskets");
+    render(<ASIAPane code="ASIA" />);
+    expect(screen.queryByRole("note")).toBeNull();
+  });
+});

@@ -21,7 +21,7 @@ const VIEWS: { id: MapView; label: string; description: string }[] = [
   { id: "crypto", label: "Crypto", description: "Cryptocurrencies by market capitalization" },
   { id: "sectors", label: "Sectors", description: "US sector ETF performance" },
   { id: "indices", label: "Indices", description: "Major world equity indices" },
-  { id: "baskets", label: "Baskets", description: "Regional equity baskets: India, China ADRs, Japan, Korea, Hong Kong, US megacaps" },
+  { id: "baskets", label: "Baskets", description: "Regional equity baskets: India, China ADRs, Japan, Korea, Hong Kong, US megacaps, Dow 30 and a Nasdaq-100 subset" },
   { id: "cn_boards", label: "CN boards", description: "China industry or concept boards, from the ASIA board snapshot" },
 ];
 const DEFAULT_MARKETS: MapMarket[] = [

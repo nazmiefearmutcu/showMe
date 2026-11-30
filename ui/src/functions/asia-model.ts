@@ -44,7 +44,18 @@ export const BASKET_OPTIONS: ReadonlyArray<{ id: string; label: string }> = [
   { id: "korea", label: "Korea" },
   { id: "hong_kong", label: "Hong Kong" },
   { id: "us_megacaps", label: "US megacaps" },
+  { id: "djia", label: "Dow 30 (ICX roster)" },
+  { id: "ndx", label: "Nasdaq-100 (subset)" },
 ];
+
+/** Whether a basket answer is a curated subset of its index (the backend says so in summary.partial). */
+export function basketPartialNote(summary: Record<string, unknown> | null | undefined): string | null {
+  if (!summary || summary.partial !== true) return null;
+  const listed = numberOrNull(summary.listed);
+  const official = numberOrNull(summary.official_count);
+  if (listed === null || official === null) return null;
+  return `Curated subset: ${listed} of ${official} index members are bundled. This is not the full index.`;
+}
 
 /** Endpoint catalogue shown by the explorer. Mirrors backend asia.py CATALOG (ids and params). */
 export const ENDPOINT_CATALOG: ReadonlyArray<{
