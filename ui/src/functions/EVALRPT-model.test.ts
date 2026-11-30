@@ -55,6 +55,11 @@ describe("EVALRPT-model", () => {
     expect(skippedSections(undefined)).toEqual([]);
   });
 
+  it("shows the bucket monotonicity as a rank correlation, not a percentage", () => {
+    expect(fmtMetricValue({ name: "monotonicity", value: 0.9 })).toBe("0.9000");
+    expect(fmtMetricValue({ name: "monotonicity", value: null })).toBe("—");
+  });
+
   it("names the state of an unusable run", () => {
     expect(evalStatusText("insufficient_universe")).toMatch(/two priced symbols/);
     expect(evalStatusText("weird_state")).toBe("weird state");
