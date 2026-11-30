@@ -169,6 +169,15 @@ describe("GC3D pane — surface", () => {
     expect(screen.getByTestId("gc3d-surface")).toBeInTheDocument();
   });
 
+  it("offers Your CSV import for the yield surface with its tenor, date and yield columns", () => {
+    setMockFn({ state: "ok", ...fredPayload() });
+    render(<GC3DPane code="GC3D" symbol="US10Y" />);
+    expect(screen.getByTestId("gc3d-csv")).toBeInTheDocument();
+    expect(screen.getByText(/Columns: tenor \(x\), date \(y\), yield \(z\)/)).toBeInTheDocument();
+    // An import is only badged after a file is chosen; the FRED surface is never relabelled.
+    expect(screen.queryByTestId("gc3d-csv-badge")).toBeNull();
+  });
+
   it("states why 3D and heat are not offered for a single date instead of hiding them", () => {
     const payload = fredPayload();
     (payload.data.data as Record<string, unknown>).surface = SURFACE.filter(

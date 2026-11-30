@@ -61,10 +61,16 @@ describe("StressPnlPanel shock table", () => {
     expect(recession.textContent).toContain("Source not stated");
   });
 
-  it("formats shocks as signed whole percentages and dashes for missing values", () => {
+  it("formats shocks as signed percentages and dashes for missing values", () => {
     expect(formatShock(0.5)).toBe("+50%");
     expect(formatShock(-0.55)).toBe("-55%");
     expect(formatShock(0)).toBe("0%");
     expect(formatShock(null)).toBe("—");
+  });
+
+  it("keeps one decimal so a hand-set 12.5% never reads as 13%, and never prints -0%", () => {
+    expect(formatShock(0.125)).toBe("+12.5%");
+    expect(formatShock(-0.025)).toBe("-2.5%");
+    expect(formatShock(-0.0004)).toBe("0%");
   });
 });

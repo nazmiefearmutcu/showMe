@@ -39,6 +39,8 @@ import {
 import { BarChart, SurfaceView, type BarSeries, type SurfaceData } from "@/viz";
 import { useFunction } from "@/lib/useFunction";
 import { PersistentSurfaceView } from "./surface/PersistentSurfaceView";
+import { CsvImportedSurface } from "./surface/CsvImportedSurface";
+import { SurfaceMetricsStrip } from "./surface/SurfaceMetricsStrip";
 import { SurfaceInspectorToggle } from "./surface/SurfaceInspectorToggle";
 import { inspectorGridFromSurfaceData } from "./surface/SurfaceInspector";
 import { defaultSymbolForFunction } from "@/lib/symbols";
@@ -358,6 +360,7 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
         </section>
         {overlay ? (
           <>
+            <SurfaceMetricsStrip z={overlay.z} unit="%" />
             <PersistentSurfaceView
               storageKey="showme.crvf.overlay-view"
               initialView="lines"
@@ -418,6 +421,15 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
           density="compact"
           ariaLabel="CRVF tenor table"
         />
+        <details className="surf-csv-import" data-testid="crvf-csv-import">
+          <summary>Your CSV for this curve</summary>
+          <CsvImportedSurface
+            schema="crvf"
+            axes={{ xLabel: "Maturity", yLabel: "Date", zLabel: "Yield", unit: "%" }}
+            title="Yield curve (your CSV)"
+            testId="crvf-csv"
+          />
+        </details>
       </div>
     );
 

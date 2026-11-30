@@ -26,18 +26,34 @@ import {
   StatusSection,
   Tabs,
 } from "@/design-system";
-import { BarChart, downloadCsv, fileSlug, SurfaceView, type SurfaceViewId } from "@/viz";
+import {
+  BarChart,
+  downloadCsv,
+  fileSlug,
+  SurfaceView,
+  TimeSeriesChart,
+  type SurfaceViewId,
+} from "@/viz";
 import { useFunction } from "@/lib/useFunction";
 import { openFunctionTarget } from "@/lib/palette-actions";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { SurfaceInspector } from "./surface/SurfaceInspector";
+import { CsvImportedSurface } from "./surface/CsvImportedSurface";
+import { SurfaceMetricsStrip } from "./surface/SurfaceMetricsStrip";
+import { isCsvSchemaId } from "./surf-csv-schemas";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
-import { cbpolOverlayNote, withCbpolOverlay, type CbpolOverlay } from "./surf-cbpol-overlay";
+import {
+  cbpolOverlayNote,
+  cbpolPoints,
+  contractPathPoints,
+  type CbpolOverlay,
+} from "./surf-cbpol-overlay";
 import {
   gridCounts,
   groupSurfaces,
   resolveView,
+  sortedPnlBars,
   SURF_AXES,
   SURF_COMPUTED_IDS,
   SURF_CSV_MAX_BYTES,
@@ -95,6 +111,7 @@ interface SurfPayload {
   front_spread?: number | null;
   latest?: Record<string, number | null>;
   latest_implied?: Record<string, number | null>;
+  implied_move_base?: string | null;
   cbpol_overlay?: CbpolOverlay;
   totals?: Record<string, number | null>;
   betas?: Record<string, number | null>;
@@ -214,13 +231,6 @@ export function SURFPane({ code }: FunctionPaneProps) {
   const surfaceData = useMemo(
     () => toSurfaceData(grid, { ...axes, unit: payload?.unit }),
     [grid, axes, payload?.unit],
-  );
-  const policyOverlay = useMemo(
-    () =>
-      surface === "policy_path"
-        ? withCbpolOverlay(surfaceData, grid, payload?.cbpol_overlay)
-        : surfaceData,
-    [surface, surfaceData, grid, payload?.cbpol_overlay],
   );
   const lineage = payload?.lineage;
   const asOf = lineage?.as_of ?? payload?.summary?.as_of ?? null;
@@ -434,12 +444,12 @@ export function SURFPane({ code }: FunctionPaneProps) {
         ) : null}
         {surface === "stress_pnl" && payload?.totals ? (
           <BarChart
-            categories={Object.keys(payload.totals)}
+            categories={sortedPnlBars(payload.totals).categories}
             series={[
               {
                 id: "pnl",
                 label: "Scenario P&L",
-                values: Object.values(payload.totals),
+                values: sortedPnlBars(payload.totals).values,
               },
             ]}
             colorBySign
@@ -455,18 +465,56 @@ export function SURFPane({ code }: FunctionPaneProps) {
         ) : null}
         {activeView ? (
           <SurfaceView
-            data={policyOverlay ?? surfaceData}
+            data={surfaceData}
             views={views}
             defaultView={activeView}
             title={payload?.title ?? selected.title}
             height={320}
             source={sourceLabel}
             asOf={asOf}
-            note={[payload?.methodology, cbpolOverlayNote(payload?.cbpol_overlay)].filter(Boolean).join(" ")}
+            note={payload?.methodology}
             exportName={exportName}
             emptyText="No finite cells in this surface."
             testId="surf-view"
           />
+        ) : null}
+        {surface === "policy_path" && grid ? (
+          <TimeSeriesChart
+            series={[
+              {
+                id: "front",
+                label: `${payload?.implied_move_base ?? "Front contract"} implied`,
+                points: contractPathPoints(grid, payload?.implied_move_base ?? null),
+                kind: "line",
+              },
+              {
+                id: "cbpol",
+                label: payload?.cbpol_overlay?.label ?? "BIS CBPOL US policy rate (%)",
+                points: cbpolPoints(payload?.cbpol_overlay),
+                kind: "step",
+                dashed: true,
+              },
+            ]}
+            valueFormat={{ suffix: "%", decimals: 2 }}
+            height={220}
+            title="Implied path vs BIS policy rate"
+            subtitle={
+              payload?.implied_move_base && payload.latest_implied
+                ? `Latest ${payload.implied_move_base}: ${fmtPct(payload.latest_implied[payload.implied_move_base])}`
+                : undefined
+            }
+            source={sourceLabel}
+            asOf={asOf}
+            note={[
+              "Implied = 100 minus the settlement price of the front contract. A risk-neutral read, not a forecast.",
+              cbpolOverlayNote(payload?.cbpol_overlay),
+            ].filter(Boolean).join(" ")}
+            exportName={fileSlug("surf-policy-path")}
+            testId="surf-policy-overlay"
+          />
+        ) : null}
+        {surfaceData ? (
+          <SurfaceMetricsStrip z={surfaceData.z} unit={axes.unit ?? ""} />
         ) : null}
         {payload?.missing?.length || payload?.missing_contracts?.length ? (
           <p style={noteStyle} role="note">
@@ -645,6 +693,17 @@ export function SURFPane({ code }: FunctionPaneProps) {
                 <CsvPreview preview={payload.preview} />
               ) : null}
               {surfaceBody}
+              {isCsvSchemaId(surface) ? (
+                <details className="surf-csv-import" data-testid="surf-csv-import">
+                  <summary>Your CSV for this surface</summary>
+                  <CsvImportedSurface
+                    schema={surface}
+                    axes={axes}
+                    title={`${selected.title} (your CSV)`}
+                    testId="surf-csv"
+                  />
+                </details>
+              ) : null}
               <div>
                 <button
                   type="button"
@@ -750,6 +809,10 @@ function SurfaceCard({
       </div>
     </article>
   );
+}
+
+function fmtPct(v: number | null | undefined): string {
+  return typeof v === "number" && Number.isFinite(v) ? `${v.toFixed(2)}%` : "—";
 }
 
 function SurfaceControls({

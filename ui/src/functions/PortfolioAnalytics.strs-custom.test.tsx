@@ -8,7 +8,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mockReturn: { current: unknown } = { current: null };
 const mockArgs: {
-  current: { code?: string; symbol?: string; params?: Record<string, unknown> } | null;
+  current: {
+    code?: string;
+    symbol?: string;
+    params?: Record<string, unknown>;
+    enabled?: boolean;
+  } | null;
 } = { current: null };
 vi.mock("@/lib/useFunction", () => ({
   useFunction: (args: unknown) => {
@@ -76,6 +81,31 @@ describe("PortfolioAnalytics STRS custom shock vector", () => {
       name: "Desk shock",
       horizon_days: 7,
     });
+  });
+
+  it("pauses the run while a typed shock row is invalid, and resumes once it is fixed", () => {
+    vi.useFakeTimers();
+    mockIdle();
+    render(<PortfolioAnalyticsPane code="STRS" symbol="" />);
+    fireEvent.click(
+      within(screen.getByLabelText("MODE")).getByRole("button", { name: "custom" }),
+    );
+    fireEvent.change(screen.getByLabelText("Row 1 asset class"), {
+      target: { value: "equity" },
+    });
+    fireEvent.change(screen.getByLabelText("Row 1 shock percent"), {
+      target: { value: "minus twenty" },
+    });
+    expect(mockArgs.current?.enabled).toBe(false);
+    expect(screen.getByTestId("strs-shock-blocked").textContent).toContain(
+      "Fix 1 shock row to run",
+    );
+
+    fireEvent.change(screen.getByLabelText("Row 1 shock percent"), {
+      target: { value: "-20" },
+    });
+    expect(mockArgs.current?.enabled).toBe(true);
+    expect(screen.queryByTestId("strs-shock-blocked")).toBeNull();
   });
 
   it("the live toggle still applies in custom mode", () => {

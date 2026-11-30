@@ -8,6 +8,7 @@ import {
   groupSurfaces,
   rawJson,
   resolveView,
+  sortedPnlBars,
   supportedViews,
   surfaceParams,
   toSurfaceData,
@@ -243,5 +244,19 @@ describe("realised_vol_roots", () => {
     const data = toSurfaceData(grid, SURF_AXES.realised_vol_roots!);
     expect(data?.yTickLabels).toEqual(["CL", "HO"]);
     expect(data?.z[1]).toEqual([null, null, null]);
+  });
+});
+
+describe("sortedPnlBars", () => {
+  it("sorts scenario P&L worst first and keeps gaps last as null, never zero", () => {
+    const bars = sortedPnlBars({ Calm: 300, Crash: -5000, Gap: null, Rally: 1200 });
+    expect(bars.categories).toEqual(["Crash", "Calm", "Rally", "Gap"]);
+    expect(bars.values).toEqual([-5000, 300, 1200, null]);
+  });
+
+  it("treats a non-finite total as a gap", () => {
+    const bars = sortedPnlBars({ A: Number.NaN, B: -1 });
+    expect(bars.categories).toEqual(["B", "A"]);
+    expect(bars.values).toEqual([-1, null]);
   });
 });

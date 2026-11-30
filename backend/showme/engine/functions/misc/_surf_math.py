@@ -531,12 +531,117 @@ SURFACE_SCHEMAS: dict[str, dict[str, tuple[str, ...]]] = {
         "y": ("row_key", "row", "series"),
         "z": ("value", "val"),
     },
+    # The remaining catalogue surfaces. x, y and z follow the axis labels the surface draws
+    # (SURF_AXES in the UI), so a user file reads exactly like the live grid it replaces.
+    "oas": {
+        "x": ("date",),
+        "y": ("rating",),
+        "z": ("oas", "oas_bp", "spread"),
+    },
+    "forward_curve": {
+        "x": ("contract", "contract_month", "month"),
+        "y": ("date", "settlement_date", "settle_date"),
+        "z": ("settlement", "settle", "price", "close"),
+    },
+    "crack_crush": {
+        "x": ("date",),
+        "y": ("series",),
+        "z": ("spread", "value"),
+    },
+    "realised_vol": {
+        "x": ("date",),
+        "y": ("window", "lookback"),
+        "z": ("realised_vol", "realized_vol", "rv", "vol"),
+    },
+    "realised_vol_roots": {
+        "x": ("window", "lookback"),
+        "y": ("root", "symbol"),
+        "z": ("realised_vol", "realized_vol", "rv", "vol"),
+    },
+    "policy_path": {
+        "x": ("date",),
+        "y": ("contract", "contract_month"),
+        "z": ("implied_rate", "implied", "rate", "value"),
+    },
+    "fx_forward_points": {
+        "x": ("tenor",),
+        "y": ("pair",),
+        "z": ("points", "forward_points", "pips"),
+    },
+    "basket_var": {
+        "x": ("horizon", "horizon_days"),
+        "y": ("confidence",),
+        "z": ("var", "value"),
+    },
+    "rolling_beta": {
+        "x": ("end_date", "date"),
+        "y": ("window",),
+        "z": ("beta",),
+    },
+    "rolling_drawdown": {
+        "x": ("end_date", "date"),
+        "y": ("window",),
+        "z": ("drawdown", "worst_drawdown", "value"),
+    },
+    "pca": {
+        "x": ("component",),
+        "y": ("asset",),
+        "z": ("loading",),
+    },
+    "stress_pnl": {
+        "x": ("position",),
+        "y": ("scenario",),
+        "z": ("pnl", "value"),
+    },
+    "ois_basis": {
+        "x": ("date",),
+        "y": ("tenor",),
+        "z": ("basis_bp", "basis", "value"),
+    },
+    "country_yields": {
+        "x": ("month",),
+        "y": ("country",),
+        "z": ("yield", "yield_pct", "value"),
+    },
+    "xccy_basis": {
+        "x": ("as_of", "date"),
+        "y": ("tenor",),
+        "z": ("basis_bp", "basis", "value"),
+    },
+    # Yield curve surfaces (GC3D: tenor across, date down; CRVF: maturity across, date down).
+    "gc3d": {
+        "x": ("tenor", "maturity"),
+        "y": ("date", "as_of"),
+        "z": ("yield", "rate", "value"),
+    },
+    "crvf": {
+        "x": ("maturity", "tenor"),
+        "y": ("date", "as_of"),
+        "z": ("yield", "rate", "value"),
+    },
 }
 
 SCHEMA_TITLES: dict[str, str] = {
     "ivol": "Implied vol surface (strike, dte, iv)",
     "ovdv": "Option vol delta surface (delta, dte, skew)",
     "matrix": "Matrix (row_key, col_key, value)",
+    "oas": "OAS by rating (date, rating, oas)",
+    "forward_curve": "Forward curve (contract, date, settlement)",
+    "crack_crush": "Crack and crush spreads (date, series, spread)",
+    "realised_vol": "Realised vol (date, window, vol)",
+    "realised_vol_roots": "Realised vol by root (window, root, vol)",
+    "policy_path": "Policy path (date, contract, implied_rate)",
+    "fx_forward_points": "FX forward points (tenor, pair, points)",
+    "basket_var": "Basket VaR (horizon, confidence, var)",
+    "rolling_beta": "Rolling beta (end_date, window, beta)",
+    "rolling_drawdown": "Rolling drawdown (end_date, window, drawdown)",
+    "pca": "Basket PCA loadings (component, asset, loading)",
+    "stress_pnl": "Stress P&L (position, scenario, pnl)",
+    "ois_basis": "OIS basis proxy (date, tenor, basis_bp)",
+    "country_yields": "Sovereign yields (month, country, yield)",
+    "xccy_basis": "Cross-currency basis (as_of, tenor, basis_bp)",
+    "gc3d": "Yield curve, GC3D (date, tenor, yield)",
+    "crvf": "Yield curve, CRVF (date, maturity, yield)",
 }
 
 
@@ -595,12 +700,19 @@ def parse_surface_csv(text: str, schema: str | None = None) -> dict[str, Any]:
         sch = SURFACE_SCHEMAS[schema]
     # Excel writes a UTF-8 byte-order mark; without stripping it the first
     # header name is "﻿x" and the x column is reported as missing.
-    lines = [line for line in (text or "").lstrip("﻿").splitlines() if line.strip()]
-    if not lines:
+    # Each kept line carries its physical 1-based line number, so a message names the line
+    # the user sees in their editor even when the file has blank lines above it.
+    numbered = [
+        (number, line)
+        for number, line in enumerate((text or "").lstrip("﻿").splitlines(), start=1)
+        if line.strip()
+    ]
+    if not numbered:
         result.update(status="input_error", errors=[{"line": 0, "message": "The file is empty."}])
         return result
-    delim = _detect_delimiter(lines[0])
-    cols, missing = _resolve_header(_split(lines[0], delim), sch)
+    header_no, header_line = numbered[0]
+    delim = _detect_delimiter(header_line)
+    cols, missing = _resolve_header(_split(header_line, delim), sch)
     if missing:
         if sch is not None:
             wanted = ", ".join(f"{sch[axis][0]} ({axis})" for axis in ("x", "y", "z"))
@@ -612,14 +724,13 @@ def parse_surface_csv(text: str, schema: str | None = None) -> dict[str, Any]:
         else:
             accepted = "; ".join(f"{axis}: {', '.join(names[:4])}" for axis, names in _ALIASES.items())
             message = f"Missing column(s): {', '.join(missing)}. Accepted names: {accepted}."
-        result.update(status="input_error", errors=[{"line": 1, "message": message}])
+        result.update(status="input_error", errors=[{"line": header_no, "message": message}])
         return result
     cells: dict[tuple[str, str], float] = {}
     x_order: list[str] = []
     y_order: list[str] = []
     errors: list[dict[str, Any]] = []
-    for data_no, raw in enumerate(lines[1:], start=1):
-        line_no = data_no + 1
+    for data_no, (line_no, raw) in enumerate(numbered[1:], start=1):
         if data_no > MAX_IMPORT_ROWS:
             errors.append({"line": line_no, "message": f"More than {MAX_IMPORT_ROWS} data rows; the rest are ignored."})
             break
@@ -641,13 +752,17 @@ def parse_surface_csv(text: str, schema: str | None = None) -> dict[str, Any]:
         if key in cells:
             errors.append({"line": line_no, "message": f"Duplicate cell for x={x_raw}, y={y_raw}."})
             continue
-        if x_raw not in x_order:
-            x_order.append(x_raw)
-        if y_raw not in y_order:
-            y_order.append(y_raw)
-        if len(x_order) > MAX_IMPORT_AXIS or len(y_order) > MAX_IMPORT_AXIS:
+        # Check the cap before a new axis value is added, so the 201st value is never drawn
+        # as an empty column.
+        new_x = x_raw not in x_order
+        new_y = y_raw not in y_order
+        if (new_x and len(x_order) >= MAX_IMPORT_AXIS) or (new_y and len(y_order) >= MAX_IMPORT_AXIS):
             errors.append({"line": line_no, "message": f"Grid axes are capped at {MAX_IMPORT_AXIS} values."})
             break
+        if new_x:
+            x_order.append(x_raw)
+        if new_y:
+            y_order.append(y_raw)
         cells[key] = z_val
     result["rows"] = len(cells)
     result["errors"] = errors[:MAX_ERRORS]

@@ -4,7 +4,9 @@
  * The user types one shock per factor row: an asset class, a GICS-style sector or a
  * symbol, with a percent move. The pane sends the vector as fractions (percent / 100)
  * to the STRS engine custom action. A blank percent is not sent (it is never read as
- * 0%); a malformed row is named and left out. Nothing here invents a shock.
+ * 0%). A malformed row is named in the alert and the STRS pane does not run the custom
+ * vector until every row is valid (see PortfolioAnalytics: shockBlocked). Nothing here
+ * invents a shock.
  */
 import { useId } from "react";
 
@@ -144,7 +146,7 @@ export function buildStressShockPayload(draft: StressShockDraft): StressShockBui
           ? payload.sector_shocks
           : payload.symbol_shocks;
     if (Object.prototype.hasOwnProperty.call(bucket, key)) {
-      issues.push(`${label}: ${key} is already set; the first row is used.`);
+      issues.push(`${label}: ${key} is already set in an earlier row. Remove one of them to run.`);
       return;
     }
     bucket[key] = percent / 100;

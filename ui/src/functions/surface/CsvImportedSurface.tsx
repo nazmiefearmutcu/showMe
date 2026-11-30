@@ -9,6 +9,7 @@
  */
 import { useState } from "react";
 import { SurfaceView, type SurfaceViewId } from "@/viz";
+import { SurfaceMetricsStrip } from "./SurfaceMetricsStrip";
 import { useFunction } from "@/lib/useFunction";
 import {
   gridCounts,
@@ -16,18 +17,13 @@ import {
   type SurfGrid,
   type SurfGridLabels,
 } from "@/functions/surf-catalogue";
-import { CsvImportButton, type CsvSchemaId, type ImportedCsv } from "./CsvImportButton";
+import { CsvImportButton, type ImportedCsv } from "./CsvImportButton";
+import { csvSchemaHint, type CsvSchemaId } from "@/functions/surf-csv-schemas";
 import { SurfaceInspectorToggle } from "./SurfaceInspectorToggle";
 import {
   inspectorGridFromSurfaceData,
   type SurfaceInspectorLineage,
 } from "./SurfaceInspector";
-
-const SCHEMA_HINT: Record<CsvSchemaId, string> = {
-  ivol: "Columns: strike, dte, iv (synonyms: tenor, expiry, vol)",
-  ovdv: "Columns: delta, dte, skew (synonyms: tenor, expiry)",
-  matrix: "Columns: row_key, col_key, value",
-};
 
 const VIEWS: SurfaceViewId[] = ["3d", "heat", "lines", "table"];
 
@@ -66,7 +62,7 @@ export function CsvImportedSurface({
       <div className="csv-imported-surface__head">
         <CsvImportButton
           schema={schema}
-          schemaHint={SCHEMA_HINT[schema]}
+          schemaHint={csvSchemaHint(schema)}
           onImport={(csv) => {
             setPickError(null);
             setImported(csv);
@@ -177,6 +173,7 @@ function ImportedResult({ csv, schema, axes, title, testId }: ImportedResultProp
           </ul>
         </details>
       ) : null}
+      <SurfaceMetricsStrip z={surfaceData.z} unit={axes.unit ?? ""} />
       <SurfaceView
         data={surfaceData}
         views={VIEWS}

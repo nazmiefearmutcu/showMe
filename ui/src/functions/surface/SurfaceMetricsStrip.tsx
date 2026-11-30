@@ -1,15 +1,15 @@
 /**
  * Metrics strip for a displayed surface grid (count, min-max, mean/median,
- * std, skew and excess kurtosis). Gaps (null cells) are excluded from every
- * statistic and counted in the caption; a statistic with no finite support
- * renders as an em dash, never as zero.
+ * std, skew and excess kurtosis). Gaps (null or non-finite cells) are excluded from every
+ * statistic and counted in the caption; a statistic with no finite support renders as an
+ * em dash, never as zero.
  */
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import { StatCard } from "@/design-system";
 import { gridMetrics } from "@/functions/surface-grid";
 
 export interface SurfaceMetricsStripProps {
-  z: (number | null)[][];
+  z: readonly (readonly (number | null)[])[];
   /** Display suffix, e.g. "%". */
   unit: string;
   /**
@@ -18,14 +18,16 @@ export interface SurfaceMetricsStripProps {
    * excess kurtosis are unitless and are never scaled.
    */
   multiplier?: number;
+  /** A card placed before the statistics, for a pane's own headline (for example a snapshot count). */
+  leading?: ReactNode;
 }
 
 function fmt(v: number | null, digits = 3): string {
   return v == null || !Number.isFinite(v) ? "—" : v.toFixed(digits);
 }
 
-export function SurfaceMetricsStrip({ z, unit, multiplier = 1 }: SurfaceMetricsStripProps) {
-  const raw = useMemo(() => gridMetrics(z), [z]);
+export function SurfaceMetricsStrip({ z, unit, multiplier = 1, leading }: SurfaceMetricsStripProps) {
+  const raw = useMemo(() => gridMetrics(z as (number | null)[][]), [z]);
   const k = Number.isFinite(multiplier) && multiplier !== 0 ? multiplier : 1;
   const scale = (v: number | null) => (v == null ? null : v * k);
   const m = {
@@ -50,6 +52,7 @@ export function SurfaceMetricsStrip({ z, unit, multiplier = 1 }: SurfaceMetricsS
         fontVariantNumeric: "tabular-nums",
       }}
     >
+      {leading}
       <StatCard
         label="Cells"
         value={`${m.count} / ${m.total}`}

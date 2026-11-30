@@ -393,3 +393,84 @@ describe("xccy basis controls", () => {
     expect(screen.getByText(/Enter the 3M market forward for EURUSD/)).toBeTruthy();
   });
 });
+
+describe("SURF finish pass (surface-csv-import, surface-metrics-strip, policy path)", () => {
+  beforeEach(() => {
+    byKey.catalogue = {
+      state: "ok",
+      data: {
+        data: {
+          ...CATALOGUE,
+          surfaces: [
+            ...CATALOGUE.surfaces,
+            {
+              id: "policy_path",
+              title: "Policy path (contract x date)",
+              category: "Rates",
+              description: "Implied policy path.",
+              views: ["3d", "heat", "lines", "table"],
+              tier: "computed",
+              source: "yfinance",
+              function: "SURF",
+              needs: null,
+            },
+          ],
+        },
+      },
+    };
+  });
+
+  it("offers a your-CSV import with its own columns on every grid surface", () => {
+    byKey.oas = { state: "ok", data: { data: OAS_OK } };
+    localStorage.setItem("showme.surf.surface", "oas");
+    render(<SURFPane code="SURF" />);
+    const panel = screen.getByTestId("surf-csv-import");
+    expect(panel.textContent).toContain("Your CSV for this surface");
+  });
+
+  it("shows no CSV import for the catalogue or a surface with no grid schema", () => {
+    localStorage.setItem("showme.surf.surface", "catalogue");
+    render(<SURFPane code="SURF" />);
+    expect(screen.queryByTestId("surf-csv-import")).toBeNull();
+  });
+
+  it("shows the shared metrics strip with gaps excluded and counted", () => {
+    byKey.oas = { state: "ok", data: { data: OAS_OK } };
+    localStorage.setItem("showme.surf.surface", "oas");
+    render(<SURFPane code="SURF" />);
+    const strip = screen.getByTestId("surface-metrics-strip");
+    expect(strip.textContent).toContain("2 / 4");
+    expect(strip.textContent).toContain("2 GAPS EXCLUDED");
+  });
+
+  it("names why the BIS CBPOL overlay is not drawn, and draws no policy constant", () => {
+    byKey.policy_path = {
+      state: "ok",
+      data: {
+        data: {
+          status: "ok",
+          surface: "policy_path",
+          title: "Implied policy rate by contract (%)",
+          unit: "%",
+          surface_grid: {
+            x: [0, 1],
+            y: [0],
+            x_labels: ["2026-10-01", "2026-10-02"],
+            y_labels: ["ZQ Oct 2026"],
+            z: [[4.3, 4.4]],
+          },
+          missing: [],
+          implied_move_base: "ZQ Oct 2026",
+          latest_implied: { "ZQ Oct 2026": 4.4 },
+          cbpol_overlay: { status: "unavailable", reason: "BIS down", series: [] },
+          lineage: { sources: ["yfinance"], source_label: "Yahoo ZQ and SR1 futures", as_of: "2026-10-02", fetch_log: [] },
+          summary: { source_mode: "yfinance", as_of: "2026-10-02", points: 2, cells: 2 },
+        },
+      },
+    };
+    localStorage.setItem("showme.surf.surface", "policy_path");
+    render(<SURFPane code="SURF" />);
+    expect(screen.getByTestId("surf-policy-overlay")).toBeTruthy();
+    expect(screen.getByText(/BIS CBPOL overlay not drawn: BIS down/)).toBeTruthy();
+  });
+});

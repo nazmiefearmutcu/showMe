@@ -8,8 +8,9 @@
  */
 import { useId, useRef, type ChangeEvent } from "react";
 import { SURF_CSV_MAX_BYTES } from "@/functions/surf-catalogue";
+import type { CsvSchemaId } from "@/functions/surf-csv-schemas";
 
-export type CsvSchemaId = "ivol" | "ovdv" | "matrix";
+export type { CsvSchemaId } from "@/functions/surf-csv-schemas";
 
 export interface ImportedCsv {
   name: string;
@@ -38,8 +39,11 @@ export function readCsvFile(
 }
 
 export interface CsvImportButtonProps {
-  /** The surface's column schema, named in the hint so the user knows what to supply. */
-  schema: CsvSchemaId;
+  /**
+   * The surface's column schema id (a SURF_CSV_SCHEMAS key, or "gex" for the GEX ladder),
+   * shown as a data attribute only.
+   */
+  schema: CsvSchemaId | "gex";
   schemaHint: string;
   onImport: (csv: ImportedCsv) => void;
   onError: (message: string) => void;

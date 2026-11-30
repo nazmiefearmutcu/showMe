@@ -100,3 +100,104 @@ def test_handler_blank_schema_uses_generic_aliases():
     res = _run(surface="custom_csv", csv_text="strike,dte,iv\n100,30,0.2\n", schema="")
     assert res.data["status"] == "ok"
     assert res.data["schema"] is None
+
+
+# ----------------------------------------------------------- every grid surface
+
+
+EXPECTED_SCHEMA_IDS = {
+    "ivol", "ovdv", "matrix", "oas", "forward_curve", "crack_crush", "realised_vol",
+    "realised_vol_roots", "policy_path", "fx_forward_points", "basket_var", "rolling_beta",
+    "rolling_drawdown", "pca", "stress_pnl", "ois_basis", "country_yields", "xccy_basis",
+    "gc3d", "crvf",
+}
+
+
+def test_every_grid_surface_has_a_schema_and_no_extras():
+    # Mirrors ui/src/functions/surf-csv-schemas.test.ts; change both together.
+    assert set(m.SURFACE_SCHEMAS) == EXPECTED_SCHEMA_IDS
+    assert set(m.SCHEMA_TITLES) == EXPECTED_SCHEMA_IDS
+
+
+@pytest.mark.parametrize(
+    ("schema", "header", "row", "x_label", "y_label", "z_value"),
+    [
+        ("oas", "date,rating,oas", "2026-01-02,AAA,80", "2026-01-02", "AAA", 80.0),
+        ("forward_curve", "contract,date,settlement", "Dec 2026,2026-11-30,72.5", "Dec 2026", "2026-11-30", 72.5),
+        ("policy_path", "date,contract,implied_rate", "2026-10-01,ZQ Oct 2026,4.3", "2026-10-01", "ZQ Oct 2026", 4.3),
+        ("realised_vol", "date,window,vol", "2026-10-01,21D,0.18", "2026-10-01", "21D", 0.18),
+        ("pca", "component,asset,loading", "PC1,SPY,0.6", "PC1", "SPY", 0.6),
+        ("stress_pnl", "position,scenario,pnl", "SPY,GFC,-1200", "SPY", "GFC", -1200.0),
+        ("country_yields", "month,country,yield", "2026-10,US,4.1", "2026-10", "US", 4.1),
+        ("gc3d", "date;tenor;rate", "2026-10-01;10Y;4.12", "10Y", "2026-10-01", 4.12),
+        ("crvf", "maturity,date,yield", "2Y,2026-10-01,3.9", "2Y", "2026-10-01", 3.9),
+    ],
+)
+def test_new_schema_reads_its_own_columns_on_the_axes_the_surface_draws(
+    schema, header, row, x_label, y_label, z_value
+):
+    out = m.parse_surface_csv(f"{header}\n{row}\n", schema=schema)
+    assert out["status"] == "ok", out["errors"]
+    assert out["schema"] == schema
+    assert out["surface"]["x_labels"] == [x_label]
+    assert out["surface"]["y_labels"] == [y_label]
+    assert out["surface"]["z"][0][0] == pytest.approx(z_value)
+
+
+def test_policy_path_header_aliases_and_semicolon_are_accepted():
+    out = m.parse_surface_csv("Date;Contract;Rate\n2026-10-01;ZQ Oct 2026;4.3\n", schema="policy_path")
+    assert out["status"] == "ok"
+    assert out["surface"]["z"][0][0] == pytest.approx(4.3)
+
+
+def test_missing_column_on_a_new_schema_names_the_column_and_axis():
+    out = m.parse_surface_csv("date,contract,rate_x\n2026-10-01,ZQ Oct,4.3\n", schema="policy_path")
+    assert out["status"] == "input_error"
+    message = out["errors"][0]["message"]
+    assert message.startswith("Missing column(s): implied_rate (z)")
+    assert "needs: date (x), contract (y), implied_rate (z)" in message
+
+
+def test_new_schema_gap_cells_stay_null_not_zero():
+    out = m.parse_surface_csv(
+        "contract,date,settlement\nDec 2026,2026-11-30,72.5\nJan 2027,2026-11-30,\n"
+        "Jan 2027,2026-12-01,71\n",
+        schema="forward_curve",
+    )
+    # The empty settlement line is reported and the (Jan 2027, 2026-11-30) cell is a gap.
+    assert out["status"] == "ok"
+    assert out["surface"]["z"][0][1] is None  # Jan 2027 on 2026-11-30 is a gap
+    assert out["surface"]["z"][1][1] == pytest.approx(71.0)
+    assert out["errors"] and out["errors"][0]["line"] == 3
+
+
+def test_handler_passes_a_new_schema_and_labels_user_csv():
+    res = _run(surface="custom_csv", csv_text="date,contract,implied_rate\n2026-10-01,ZQ Oct,4.3\n",
+               schema="policy_path")
+    assert res.data["status"] == "ok"
+    assert res.data["schema"] == "policy_path"
+    assert res.data["data_label"] == "USER CSV"
+
+
+def test_surface_csv_error_lines_count_blank_lines_as_the_editor_shows_them():
+    # Line 1 header, line 2 blank, line 3 good, line 4 blank, line 5 non-numeric z.
+    out = m.parse_surface_csv("strike,dte,iv\n\n100,30,0.20\n\n110,30,n/a\n", schema="ivol")
+    assert out["status"] == "ok"
+    assert out["errors"] == [
+        {"line": 5, "message": "z is not a finite number: 'n/a'."}
+    ]
+
+
+def test_missing_schema_column_is_reported_on_the_header_line_after_blank_lines():
+    out = m.parse_surface_csv("\n\nstrike,iv\n100,0.2\n", schema="ivol")
+    assert out["status"] == "input_error"
+    assert out["errors"][0]["line"] == 3
+
+
+def test_axis_cap_never_draws_the_rejected_201st_value_as_an_empty_column():
+    rows = "\n".join(f"{k},30,0.2" for k in range(201))
+    out = m.parse_surface_csv("strike,dte,iv\n" + rows + "\n", schema="ivol")
+    assert out["status"] == "ok"
+    assert len(out["surface"]["x_labels"]) == m.MAX_IMPORT_AXIS
+    assert out["surface"]["x_labels"][-1] == str(m.MAX_IMPORT_AXIS - 1)
+    assert any("capped" in e["message"] for e in out["errors"])

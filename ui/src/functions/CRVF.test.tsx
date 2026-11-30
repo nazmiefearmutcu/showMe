@@ -131,6 +131,14 @@ describe("CRVF pane — curve overlay + table", () => {
     expect(screen.getByTestId("crvf-overlay")).toBeInTheDocument();
   });
 
+  it("offers Your CSV import for the curve with its maturity, date and yield columns", () => {
+    setMockFn({ state: "ok", ...modelPayload() });
+    render(<CRVFPane code="CRVF" symbol="US10Y" />);
+    expect(screen.getByTestId("crvf-csv")).toBeInTheDocument();
+    expect(screen.getByText(/Columns: maturity \(x\), date \(y\), yield \(z\)/)).toBeInTheDocument();
+    expect(screen.queryByTestId("crvf-csv-badge")).toBeNull();
+  });
+
   it("falls back to a single labelled curve when the backend sends no history", () => {
     setMockFn({ state: "ok", ...modelPayload() });
     render(<CRVFPane code="CRVF" symbol="US10Y" />);

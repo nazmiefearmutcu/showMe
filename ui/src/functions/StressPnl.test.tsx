@@ -57,6 +57,23 @@ describe("StressPnlPanel", () => {
     expect(String(probe.bar?.subtitle)).toContain("1 position(s) had no price");
   });
 
+  it("orders scenarios worst first even when the engine sends them unsorted, gaps last", () => {
+    render(
+      <StressPnlPanel
+        payload={{
+          comparisons: [
+            { key: "CRYPTO_WINTER", name: "Crypto winter", total_pnl: null, unpriced_positions: 1 },
+            { key: "OIL_SPIKE", name: "Oil spike", total_pnl: 800, unpriced_positions: 0 },
+            { key: "GFC_2008", name: "GFC 2008", total_pnl: -12000, unpriced_positions: 0 },
+          ],
+        }}
+      />,
+    );
+    expect(probe.bar?.categories).toEqual(["GFC 2008", "Oil spike", "Crypto winter"]);
+    const series = probe.bar?.series as Array<{ values: (number | null)[] }>;
+    expect(series[0]?.values).toEqual([-12000, 800, null]);
+  });
+
   it("the shock editor builds the custom payload as fractions, skipping blank rows", () => {
     const draft: StressShockDraft = {
       name: " Desk shock ",

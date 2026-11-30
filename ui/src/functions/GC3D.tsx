@@ -44,13 +44,14 @@ import {
   unsupportedViewsNote,
 } from "./surface/surface-capabilities";
 import { SurfaceInspectorToggle } from "./surface/SurfaceInspectorToggle";
+import { SurfaceMetricsStrip } from "./surface/SurfaceMetricsStrip";
+import { CsvImportedSurface } from "./surface/CsvImportedSurface";
 import { inspectorGridFromSurfaceData } from "./surface/SurfaceInspector";
 import type { FunctionPaneProps } from "./registry-types";
 import {
   buildSurfaceData,
   datasetUnit,
   GC3D_DATASETS,
-  gridMetrics,
   longCsv,
   spreadTrack,
   tenorTrack,
@@ -197,7 +198,6 @@ export function GC3DPane({ code, symbol }: FunctionPaneProps) {
   const unavailable = payload?.status === "provider_unavailable" || payload?.status === "input_error";
   const grid = useMemo(() => buildSurfaceData(surface, activeDataset), [surface, activeDataset]);
   const surfaceCap = useMemo(() => surfaceCapabilities(grid), [grid]);
-  const metrics = useMemo(() => (grid ? gridMetrics(grid.z) : null), [grid]);
   const summary = payload?.summary;
   const asOf = summary?.as_of ?? null;
   const seriesLabel = Object.values(payload?.series_ids ?? {}).join(", ");
@@ -267,7 +267,7 @@ export function GC3DPane({ code, symbol }: FunctionPaneProps) {
           </button>
         }
       />
-    ) : !grid || !metrics ? (
+    ) : !grid ? (
       <Empty
         title="No surface returned"
         body="FRED returned no date-by-tenor observations for this selection — retry or widen the look-back window."
@@ -280,40 +280,22 @@ export function GC3DPane({ code, symbol }: FunctionPaneProps) {
       />
     ) : (
       <div className="u-grid-gap-14">
-        <section style={kpiGridStyle} aria-label="GC3D surface metrics">
-          <StatCard
-            label="Snapshots"
-            value={String(grid.y.length)}
-            caption={
-              payload?.window?.mode === "custom"
-                ? `RANGE ${payload.window.start ?? ""} → ${payload.window.end ?? ""}`
-                : `LOOK-BACK ${summary?.days ?? days}D`
-            }
-            tone="neutral"
-          />
-          <StatCard
-            label="Observed cells"
-            value={`${metrics.count} / ${metrics.total}`}
-            caption={`${metrics.excluded} GAP${metrics.excluded === 1 ? "" : "S"} EXCLUDED`}
-            tone="neutral"
-          />
-          <StatCard
-            label="Range"
-            value={
-              metrics.min != null && metrics.max != null
-                ? `${metrics.min.toFixed(3)} – ${metrics.max.toFixed(3)} ${unit}`
-                : "—"
-            }
-            caption={`MEAN ${fmt(metrics.mean)} · MEDIAN ${fmt(metrics.median)}`}
-            tone="neutral"
-          />
-          <StatCard
-            label="Std dev"
-            value={metrics.std != null ? `${metrics.std.toFixed(3)} ${unit}` : "—"}
-            caption={`SKEW ${fmt(metrics.skew)} · EXCESS KURT ${fmt(metrics.kurtosis)}`}
-            tone="neutral"
-          />
-        </section>
+        <SurfaceMetricsStrip
+          z={grid.z}
+          unit={unit}
+          leading={
+            <StatCard
+              label="Snapshots"
+              value={String(grid.y.length)}
+              caption={
+                payload?.window?.mode === "custom"
+                  ? `RANGE ${payload.window.start ?? ""} → ${payload.window.end ?? ""}`
+                  : `LOOK-BACK ${summary?.days ?? days}D`
+              }
+              tone="neutral"
+            />
+          }
+        />
         {crosscheck && activeDataset === "breakeven" ? (
           <p style={noteStyle} role="note">
             Cross-check against FRED published breakeven{crosscheckIds ? ` ${crosscheckIds}` : ""}:{" "}
@@ -366,6 +348,15 @@ export function GC3DPane({ code, symbol }: FunctionPaneProps) {
                 ],
               }}
             />
+            <details className="surf-csv-import" data-testid="gc3d-csv-import">
+              <summary>Your CSV for this surface</summary>
+              <CsvImportedSurface
+                schema="gc3d"
+                axes={{ xLabel: "Tenor", yLabel: "Date", zLabel: "Yield", unit: "%" }}
+                title="Yield curve (your CSV)"
+                testId="gc3d-csv"
+              />
+            </details>
           </>
         ) : tracks.length ? (
           <TimeSeriesChart
@@ -490,12 +481,6 @@ function fmt(v: number | null | undefined): string {
 }
 
 /* ── styles ────────────────────────────────────────────────────────── */
-
-const kpiGridStyle: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
-  gap: 10,
-};
 
 const noteStyle: CSSProperties = {
   margin: 0,
