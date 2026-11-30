@@ -392,3 +392,100 @@ def test_analyze_changed_headline_is_a_cache_miss(client, monkeypatch) -> None:
     second = client.post("/api/news/analyze", json=edited).json()
     assert second["cached"] is False
     assert calls["n"] == 2
+
+
+# ------------------------------------------- paged wire (cursor) and route/notifier wiring
+
+
+def _wire_now(story_id: str, minutes_ago: float, prefix: str = "w") -> dict[str, Any]:
+    """Wire item stamped relative to the real clock, which fetch_wire reads itself."""
+    stamp = datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)
+    return {
+        "id": f"{prefix}-{story_id}-{minutes_ago}",
+        "story_id": story_id,
+        "published_at": stamp.isoformat().replace("+00:00", "Z"),
+    }
+
+
+class _PagedWireClient:
+    """Fake awareness client: ``pages`` maps the cursor sent (None for the first page) to a page."""
+
+    def __init__(self, pages: dict[str | None, tuple[list[dict[str, Any]], str | None]]) -> None:
+        self.pages = pages
+        self.calls: list[dict[str, Any]] = []
+
+    async def get(self, path: str, params: dict[str, Any] | None = None):  # noqa: ARG002
+        from showme.engine.data_sources.awareness.client import AwarenessResponse
+
+        query = dict(params or {})
+        self.calls.append(query)
+        items, next_cursor = self.pages[query.get("cursor")]
+        return AwarenessResponse(data=items, meta={"next_cursor": next_cursor})
+
+
+def test_fetch_wire_follows_cursor_until_prior_hour_is_covered() -> None:
+    from showme.engine.functions.news.awareness_news import fetch_wire
+
+    first = [_wire_now("s1", 1 + i * 0.5, "a") for i in range(200)]  # 1 to 100.5 minutes old
+    second = [_wire_now("s1", 101 + i * 0.5, "b") for i in range(50)]  # reaches 125.5 minutes
+    client = _PagedWireClient({None: (first, "c1"), "c1": (second, None)})
+    responses, items = asyncio.run(fetch_wire(client))
+    assert len(responses) == 2 and len(items) == 250
+    assert client.calls[1]["cursor"] == "c1"
+    rows = [_row("r1", "Fed holds rates", 5, story_id="s1")]
+    _, block = apply_velocity(rows, {"responses": responses, "items": items, "reason": None})
+    assert block["velocity_available"] is True
+    assert rows[0]["velocity"] is not None
+
+
+def test_fetch_wire_stops_when_provider_ignores_the_cursor() -> None:
+    from showme.engine.functions.news.awareness_news import fetch_wire
+
+    same = [_wire_now("s1", 1 + i * 0.5, "a") for i in range(200)]
+    client = _PagedWireClient({None: (same, "c1"), "c1": (same, "c1")})
+    responses, items = asyncio.run(fetch_wire(client))
+    assert len(client.calls) == 2  # the second page added nothing new, so the walk stops
+    assert len(items) == 200
+    rows = [_row("r1", "Fed holds rates", 5, story_id="s1")]
+    _, block = apply_velocity(rows, {"responses": responses, "items": items, "reason": None})
+    assert block["velocity_available"] is False
+    assert "limit" in block["velocity_reason"]
+
+
+def test_fetch_wire_page_budget_is_bounded() -> None:
+    from showme.engine.functions.news import awareness_news
+
+    # Every page is full, fresh and still short of the prior hour, so only the page budget stops the walk.
+    cursors: list[str | None] = [None, *[f"c{i}" for i in range(1, awareness_news.WIRE_MAX_PAGES + 2)]]
+    pages: dict[str | None, tuple[list[dict[str, Any]], str | None]] = {}
+    for idx, cur in enumerate(cursors):
+        nxt = cursors[idx + 1] if idx + 1 < len(cursors) else None
+        page = [_wire_now("s1", 1 + idx * 0.5 + j * 0.001, f"p{idx}-{j}") for j in range(awareness_news.WIRE_LIMIT)]
+        pages[cur] = (page, nxt)
+    client = _PagedWireClient(pages)
+    asyncio.run(awareness_news.fetch_wire(client))
+    assert len(client.calls) == awareness_news.WIRE_MAX_PAGES
+
+
+def test_analyze_router_exception_is_a_status_not_a_server_error(client, monkeypatch) -> None:
+    async def boom(self, req):  # noqa: ARG001
+        raise RuntimeError("provider exploded with a key sk-secret")
+
+    monkeypatch.setattr(llm_router.LLMRouter, "complete", boom)
+    response = client.post("/api/news/analyze", json=ANALYZE)
+    assert response.status_code == 200
+    res = response.json()
+    assert res["status"] == "error"
+    assert "RuntimeError" in res["reason"]
+    assert "sk-secret" not in res["reason"]
+    assert "analysis" not in res
+
+
+def test_outbound_notifiers_only_when_their_environment_is_set(monkeypatch) -> None:
+    from showme.engine.services import notifiers
+
+    for var in ("SLACK_WEBHOOK_URL", "DISCORD_WEBHOOK_URL", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "PAGERDUTY_ROUTING_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    assert notifiers.all_configured_notifiers() == []
+    monkeypatch.setenv("SLACK_WEBHOOK_URL", "https://hooks.example.invalid/x")
+    assert notifiers.slack_notifier in notifiers.all_configured_notifiers()

@@ -70,6 +70,12 @@ async def _analyze(body: AnalyzeBody) -> dict[str, Any]:
         result = await asyncio.wait_for(LLMRouter().complete(request), timeout=news_ai.LLM_ANALYSIS_TIMEOUT_S)
     except asyncio.TimeoutError:
         return {"status": "error", "reason": "The LLM did not answer in time.", "cached": False}
+    except Exception as exc:  # noqa: BLE001 - a router failure is a status the panel can show, not a 500
+        return {
+            "status": "error",
+            "reason": f"Analysis failed: the LLM call raised {type(exc).__name__}.",
+            "cached": False,
+        }
     if result.error:
         status = _llm_status(result.error)
         message = news_ai.NO_LLM_MESSAGE if status == "llm_required" else f"Analysis failed: {result.error}"
