@@ -151,3 +151,58 @@ def test_paper_book_always_shows_the_selector(client: TestClient):
 def test_catalog_asset_classes_read_the_bundled_catalog():
     classes = broker_routes._catalog_asset_classes()
     assert "equity" in classes.get("samco", ())
+
+
+def test_gate_reports_not_published_when_the_venue_has_no_increment():
+    # The submit response must say the quantity was not checked, never imply a pass.
+    lot_check: dict[str, str] = {}
+    asyncio.run(_equity_order_gate(LotVenue(meta=None), "TEST", 2.5, "delivery", lot_check))
+    assert lot_check == {"lot_size_check": "not_published"}
+
+
+def test_gate_reports_verified_when_the_increment_was_checked():
+    lot_check: dict[str, str] = {}
+    asyncio.run(
+        _equity_order_gate(LotVenue(meta={"lot_size": 1.0}), "TEST", 3, "delivery", lot_check)
+    )
+    assert lot_check == {"lot_size_check": "verified"}
+
+
+def test_gate_reports_not_applicable_for_paper_books():
+    from showme.brokers.paper import PaperBroker
+
+    lot_check: dict[str, str] = {}
+    asyncio.run(_equity_order_gate(PaperBroker(), "TEST", 3, "delivery", lot_check))
+    assert lot_check == {"lot_size_check": "not_applicable"}
+
+
+def test_submit_response_carries_the_lot_check_state(client: TestClient, monkeypatch):
+    class _Filled:
+        def to_dict(self):
+            return {"id": "o-1", "symbol": "TEST", "side": "buy", "quantity": 2.5, "status": "open"}
+
+    class NoLotSubmit(LotVenue):
+        name = "nolotsubmit:test"
+        PRODUCT_TYPES = ("delivery",)
+
+        async def submit_order(self, **kwargs):
+            return _Filled()
+
+    venue = NoLotSubmit(meta=None)
+    name = _register(venue)
+    monkeypatch.setattr(broker_routes, "_require_typed_confirmation", lambda *a, **k: None)
+    body = {
+        "broker": name,
+        "symbol": "TEST",
+        "side": "buy",
+        "quantity": 2.5,
+        "order_type": "limit",
+        "limit_price": 10,
+        "origin": "manual",
+        "confirmation_token": name,
+    }
+    response = client.post("/api/broker/orders", json=body)
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["lot_size_check"] == "not_published"
+    assert "without a lot-size check" in payload["lot_size_note"]

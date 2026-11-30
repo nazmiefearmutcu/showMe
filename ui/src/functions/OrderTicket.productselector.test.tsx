@@ -78,3 +78,23 @@ describe("OrderTicket product selector from asset-class metadata", () => {
     expect(useTradingStore.getState().ticket?.productType).toBe("delivery");
   });
 });
+
+describe("OrderTicket submit result states the lot-size check", () => {
+  it("says the quantity went out unchecked when the venue published no lot size", () => {
+    useTradingStore.getState().openTicket("cred-7", "samco:cred-7", "main");
+    useTradingStore.setState({
+      lastResult: {
+        ok: true,
+        kind: "submit",
+        orderId: "o-9",
+        symbol: "RELIANCE",
+        productTypeStore: "local_order_meta",
+        lotSizeNote: "samco publishes no lot size for RELIANCE; the quantity was submitted without a lot-size check",
+      },
+    });
+    render(<OrderTicket {...PROPS} />);
+    expect(screen.getByTestId("order-ticket-last-result").textContent).toContain(
+      "submitted without a lot-size check",
+    );
+  });
+});

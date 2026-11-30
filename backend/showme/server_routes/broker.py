@@ -219,13 +219,21 @@ async def _equity_order_gate(
     symbol: str,
     quantity: float,
     raw_product_type: str | None,
+    lot_check: dict[str, str] | None = None,
 ) -> str:
     """Product-type and lot-size gate for equity submits. Fails closed.
 
     Returns the normalised product type. Every venue gets the format check;
-    only Alpaca accounts also get the offered-by-account and lot-size checks,
-    because only the Alpaca adapter reads a margin multiplier and an
-    instrument record. Paper portfolios are unaffected by the lot rule.
+    only Alpaca accounts also get the offered-by-account check, because only the
+    Alpaca adapter reads a margin multiplier. Every non-Alpaca venue that publishes
+    an instrument record gets the lot-size rule too. Paper portfolios are unaffected
+    by the lot rule.
+
+    When ``lot_check`` is given, it receives ``lot_size_check``: ``verified`` (the
+    quantity was checked against the venue's increment), ``not_published`` (the venue
+    publishes no increment for the symbol, so nothing was checked) or
+    ``not_applicable`` (paper books). The submit response reports it so the caller
+    never reads an unchecked quantity as a checked one.
     """
     from showme.brokers.alpaca import AlpacaPaperBroker
     from showme.brokers.equity_order import (
@@ -239,6 +247,8 @@ async def _equity_order_gate(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if _is_paper_broker(broker):
+        if lot_check is not None:
+            lot_check["lot_size_check"] = "not_applicable"
         return product_type
     if not isinstance(broker, AlpacaPaperBroker):
         # Every other venue: the adapter must place this product type, or the order
@@ -253,7 +263,9 @@ async def _equity_order_gate(
                 ),
             )
         # The lot rule runs on every venue that publishes an instrument record, not only Alpaca.
-        await _enforce_venue_lot_size(broker, symbol, quantity)
+        checked = await _enforce_venue_lot_size(broker, symbol, quantity)
+        if lot_check is not None:
+            lot_check["lot_size_check"] = "verified" if checked else "not_published"
         return product_type
     account: dict[str, Any] | None = None
     try:
@@ -276,6 +288,8 @@ async def _equity_order_gate(
     reason = lot_size_error(quantity, meta.get("lot_size"), meta.get("min_order_size"))
     if reason:
         raise HTTPException(status_code=400, detail=reason)
+    if lot_check is not None:
+        lot_check["lot_size_check"] = "verified"
     return product_type
 
 
@@ -492,11 +506,13 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             origin = normalize_origin(payload.origin)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        lot_check: dict[str, str] = {}
         product_type = await _equity_order_gate(
             broker,
             payload.symbol.strip().upper(),
             payload.quantity,
             payload.product_type,
+            lot_check,
         )
         if product_type != "delivery" and origin != "manual":
             # The approval queue stores plain orders and would drop the product type.
@@ -620,11 +636,19 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         else:
             product_store = None
         order_row["product_type_source"] = product_store
+        lot_state = lot_check.get("lot_size_check", "not_applicable")
         return {
             "broker": broker.name,
             "product_type": product_type,
             "product_type_persisted": product_store is not None,
             "product_type_store": product_store,
+            "lot_size_check": lot_state,
+            "lot_size_note": (
+                f"{broker.name} publishes no lot size for {payload.symbol.strip().upper()}; "
+                "the quantity was submitted without a lot-size check"
+                if lot_state == "not_published"
+                else None
+            ),
             "order": order_row,
         }
 

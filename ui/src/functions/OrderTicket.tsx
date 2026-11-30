@@ -481,7 +481,7 @@ export function OrderTicket({ credentialId, brokerName, accountLabel }: Props) {
           className={`order-ticket__result${lastResult.ok ? " order-ticket__result--ok" : " order-ticket__result--err"}`}
         >
           {lastResult.ok
-            ? `Order submitted (id ${lastResult.orderId ?? "?"})${productStoreNote(lastResult.productTypeStore)}`
+            ? `Order submitted (id ${lastResult.orderId ?? "?"})${productStoreNote(lastResult.productTypeStore)}${lastResult.lotSizeNote ? ` ${lastResult.lotSizeNote}.` : ""}`
             : `Error: ${lastResult.error ?? "unknown"}`}
         </div>
       )}
