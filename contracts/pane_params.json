@@ -2257,7 +2257,11 @@
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/awareness/NearbyInfra.tsx:119",
+      "where": "ui/src/functions/awareness/FeedGeoMap.tsx:97",
+      "why": "params expression not resolvable (BinaryExpression)"
+    },
+    {
+      "where": "ui/src/functions/awareness/NearbyInfra.tsx:131",
       "why": "code not resolvable to a registry entry"
     },
     {
