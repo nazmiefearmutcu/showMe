@@ -10,6 +10,7 @@ import { downloadText } from "./backtest/report-export";
 import {
   computedSections,
   fmtCosts,
+  sectionMetricRows,
   fmtInterval95,
   fmtMetricValue,
   fmtRange,
@@ -51,7 +52,7 @@ function stampOf(payload: EvalPayload): {
 export function evalCsvRows(payload: EvalPayload): (string | number | null)[][] {
   const rows: (string | number | null)[][] = [];
   for (const section of computedSections(payload)) {
-    for (const metric of section.metrics) {
+    for (const metric of sectionMetricRows(section)) {
       rows.push([
         section.title,
         metric.label,
@@ -63,6 +64,9 @@ export function evalCsvRows(payload: EvalPayload): (string | number | null)[][] 
         metric.ci95 ? metric.ci95[0] : null,
         metric.ci95 ? metric.ci95[1] : null,
       ]);
+    }
+    if (section.note) {
+      rows.push([section.title, "note", null, null, section.note, null, null]);
     }
   }
   for (const skipped of skippedSections(payload)) {
@@ -115,7 +119,7 @@ export function evalHtml(payload: EvalPayload): string {
     : [];
   const sectionsHtml = computedSections(payload)
     .map((section) => {
-      const rows = section.metrics
+      const rows = sectionMetricRows(section)
         .map(
           (m) =>
             `<tr>${cell(m.label)}<td class="num">${escapeHtml(fmtMetricValue(m))}</td><td class="num">${m.n}</td><td class="num">${escapeHtml(fmtInterval95(m.ci95))}</td>${cell(m.method)}</tr>`,
@@ -124,7 +128,11 @@ export function evalHtml(payload: EvalPayload): string {
       const split = section.split_date
         ? `<p>Holdout starts ${escapeHtml(section.split_date)}.</p>`
         : "";
-      return `<section><h2>${escapeHtml(section.title)}</h2>${split}<table><thead><tr><th>Metric</th><th class="num">Value</th><th class="num">n</th><th class="num">95% interval</th><th>Method</th></tr></thead><tbody>${rows}</tbody></table></section>`;
+      const measure = section.measure
+        ? `<p>Measure: ${escapeHtml(section.measure)}</p>`
+        : "";
+      const note = section.note ? `<p class="meta">${escapeHtml(section.note)}</p>` : "";
+      return `<section><h2>${escapeHtml(section.title)}</h2>${measure}${split}${note}<table><thead><tr><th>Metric</th><th class="num">Value</th><th class="num">n</th><th class="num">95% interval</th><th>Method</th></tr></thead><tbody>${rows}</tbody></table></section>`;
     })
     .join("");
   const skippedHtml = skippedSections(payload).length

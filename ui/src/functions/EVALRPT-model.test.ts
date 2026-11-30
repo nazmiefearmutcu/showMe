@@ -7,6 +7,7 @@ import {
   fmtCount,
   fmtInterval95,
   fmtMetricValue,
+  sectionMetricRows,
   skippedSections,
 } from "./EVALRPT-model";
 
@@ -63,5 +64,27 @@ describe("EVALRPT-model", () => {
   it("names the state of an unusable run", () => {
     expect(evalStatusText("insufficient_universe")).toMatch(/two priced symbols/);
     expect(evalStatusText("weird_state")).toBe("weird state");
+  });
+});
+
+describe("sectionMetricRows", () => {
+  it("adds a t-statistic row only when the backend computed one", () => {
+    const rows = sectionMetricRows({
+      id: "quantiles",
+      title: "Factor quantiles",
+      status: "ok",
+      metrics: [
+        { name: "quantile_spread", label: "Spread", value: 0.01, n: 30, method: "m", t_stat: 1.9 },
+        { name: "monotonicity", label: "Mono", value: 0.8, n: 5, method: "m", t_stat: null },
+      ],
+    });
+    expect(rows.map((r) => r.name)).toEqual([
+      "quantile_spread",
+      "quantile_spread_t_stat",
+      "monotonicity",
+    ]);
+    expect(rows[1].value).toBe(1.9);
+    expect(rows[1].label).toBe("Spread, t-statistic");
+    expect(rows[1].n).toBe(30);
   });
 });

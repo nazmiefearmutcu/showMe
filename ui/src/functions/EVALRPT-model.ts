@@ -33,6 +33,8 @@ export interface EvalMetric {
   method: string;
   ci95?: [number | null, number | null] | null;
   trough?: string;
+  /** Present on quantile_spread: t-statistic of the per-date spread mean. */
+  t_stat?: number | null;
 }
 
 export interface EvalSeriesPoint {
@@ -56,6 +58,9 @@ export interface EvalSection {
   metrics: EvalMetric[];
   series?: EvalSeriesPoint[] | EvalQuantileRow[];
   split_date?: string;
+  /** Holdout section only: what the measure is, and that it is not the walk-forward backtest. */
+  measure?: string;
+  note?: string;
 }
 
 export interface EvalSkipped {
@@ -163,6 +168,29 @@ export function skippedSections(payload: EvalPayload | undefined): EvalSkipped[]
 export function computedSections(payload: EvalPayload | undefined): EvalSection[] {
   const sections = payload?.sections;
   return Array.isArray(sections) ? sections : [];
+}
+
+/**
+ * The metric rows a section shows: each metric, followed by its t-statistic as its own row when
+ * the backend computed one. A null t-statistic adds no row; it is never shown as zero.
+ */
+export function sectionMetricRows(section: EvalSection): EvalMetric[] {
+  const rows: EvalMetric[] = [];
+  for (const metric of section.metrics) {
+    rows.push(metric);
+    if (typeof metric.t_stat === "number" && Number.isFinite(metric.t_stat)) {
+      rows.push({
+        name: `${metric.name}_t_stat`,
+        label: `${metric.label}, t-statistic`,
+        value: metric.t_stat,
+        n: metric.n,
+        method:
+          "t-statistic of the mean over its sample: mean divided by its standard error across the n per-date values.",
+        ci95: null,
+      });
+    }
+  }
+  return rows;
 }
 
 export function evalStatusText(status: unknown): string {

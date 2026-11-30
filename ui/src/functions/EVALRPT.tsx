@@ -38,6 +38,7 @@ import {
   fmtMetricValue,
   fmtRange,
   fmtSampleSize,
+  sectionMetricRows,
   isEvalComputed,
   skippedSections,
   type EvalPayload,
@@ -264,7 +265,7 @@ function MetricsTable({ section }: { section: EvalSection }) {
         </tr>
       </thead>
       <tbody>
-        {section.metrics.map((m) => (
+        {sectionMetricRows(section).map((m) => (
           <tr key={m.name}>
             <td style={CELL_LEFT}>{m.label}</td>
             <td style={CELL_RIGHT}>{fmtMetricValue(m)}</td>
@@ -283,10 +284,18 @@ function MetricsTable({ section }: { section: EvalSection }) {
 function SectionView({ section, payload }: { section: EvalSection; payload: EvalPayload }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+      {section.measure ? (
+        <p style={{ fontSize: 12, color: "var(--text-mute)", margin: 0 }}>
+          Measure: {section.measure}
+        </p>
+      ) : null}
       {section.split_date ? (
         <p style={{ fontSize: 12, color: "var(--text-mute)", margin: 0 }}>
           Holdout starts on {section.split_date}.
         </p>
+      ) : null}
+      {section.note ? (
+        <p style={{ fontSize: 12, color: "var(--text-mute)", margin: 0 }}>{section.note}</p>
       ) : null}
       {sectionChart(section, payload)}
       <MetricsTable section={section} />
