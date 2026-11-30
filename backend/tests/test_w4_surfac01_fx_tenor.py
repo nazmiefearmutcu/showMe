@@ -143,3 +143,33 @@ def test_catalogue_describes_the_tenor_view():
     entry = next(e for e in CATALOGUE if e["id"] == "fx_forward_points")
     assert "tenor" in entry["description"].lower()
     assert "CIP" in entry["description"]
+
+
+def test_surf_seed_declares_the_grid_control_the_pane_sends():
+    """The pane sends grid for fx_forward_points; the manifest must declare it (no undeclared control)."""
+    from showme.manifest.seeds.surf_seed import surf
+
+    spec = next(s for s in surf.inputs if s.name == "grid")
+    assert list(spec.options) == ["tenor", "date"]
+    assert surf.defaults["grid"] == "date"  # the API default: the existing 3M pair x date view
+
+
+def test_stale_non_usd_rate_is_a_gap_not_a_stale_number(fred):
+    """A 3M EUR rate older than 45 days at the grid date must not be used: the cell is a gap."""
+    keys = _days()
+    early = keys[:20]  # the EUR rate stops about three months before the last spot date
+    fred({
+        "DEXUSEU": _flat(keys, 1.10),
+        "DGS1MO": _flat(keys, 4.0), "DGS3MO": _flat(keys, 4.0),
+        "DGS6MO": _flat(keys, 4.0), "DGS1": _flat(keys, 4.0),
+        "IR3TIB01EZM156N": _flat(early, 2.0),
+        "DEXUSUK": _flat(keys, 1.30),
+        "IR3TIB01GBM156N": _flat(keys, 2.0),
+    })
+    payload = _run(surface="fx_forward_points", grid="tenor")
+    grid = payload["surface_grid"]
+    z_eur = grid["z"][grid["y_labels"].index("EURUSD")]
+    z_gbp = grid["z"][grid["y_labels"].index("GBPUSD")]
+    assert z_eur[1] is None  # stale EUR rate: a gap
+    assert z_gbp[1] is not None  # the fresh GBP leg still gives a value
+    assert any(g.startswith("EURUSD 3M") and "within 45 days" in g for g in payload["gaps"])

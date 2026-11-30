@@ -1155,6 +1155,12 @@ def _ivol_resolve_rows(
             dropped.append({"label": label, "reason": "no_time_to_expiry"})
             continue
         mid = row.get("mid")
+        bid, ask = row.get("bid"), row.get("ask")
+        if bid is None or ask is None:
+            # _surface_rows falls back to the last trade when a quote side is missing. That is
+            # not a market mid, so it is never re-solved under the "chain mid" label.
+            dropped.append({"label": label, "reason": "no_bid_ask_mid"})
+            continue
         if mid is None or mid <= 0:
             dropped.append({"label": label, "reason": "no_mid"})
             continue

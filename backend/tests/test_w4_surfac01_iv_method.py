@@ -270,3 +270,24 @@ def test_strike_window_is_declared_on_the_ivol_seed_with_a_30_default() -> None:
     spec = next(s for s in manifest.inputs if s.name == "strike_window_pct")
     assert spec.min == 0.0 and spec.max == 100.0
     assert manifest.defaults["strike_window_pct"] == 30
+
+
+# ------------------------------------------------- review: no last-trade re-solve
+
+def test_resolve_drops_a_cell_without_bid_and_ask_instead_of_solving_the_last_trade() -> None:
+    """A row with only a last trade has no market mid; re-solving it would mislabel a stale print."""
+    from showme.engine.functions.derivative._stubs import _ivol_resolve_rows
+
+    now = datetime.now(timezone.utc)
+    expiry = _future(30)
+    price = _bs_price_local(SPOT, 100.0, _years(expiry), RATE, TRUE_VOL, DIVIDEND, True)
+    base = {"label": f"{expiry} C 100", "expiry": expiry, "strike": 100.0, "option_type": "CALL",
+            "vol": 0.99, "mid": price, "last": price}
+    dropped: list[dict[str, Any]] = []
+    out = _ivol_resolve_rows(
+        [{**base, "bid": None, "ask": None}, {**base, "label": "quoted", "bid": price, "ask": price}],
+        spot=SPOT, risk_free=RATE, dividend_yield=DIVIDEND, method="newton", now=now, dropped=dropped,
+    )
+    assert [r["label"] for r in out] == ["quoted"]
+    assert dropped == [{"label": f"{expiry} C 100", "reason": "no_bid_ask_mid"}]
+    assert out[0]["vol"] == pytest.approx(TRUE_VOL, abs=1e-5)

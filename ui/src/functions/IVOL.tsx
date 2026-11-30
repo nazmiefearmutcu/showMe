@@ -728,7 +728,7 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
                   <label style={controlLabelStyle}>
                     <span style={sectionLabel}>Basket</span>
                     <span style={sourceStyle}>
-                      {basketDraft.trim() ? "typed by you; not used by this surface" : "none (seed default)"}
+                      {basketDraft.trim() ? "typed by you; not used by this surface" : "none; no basket is sent"}
                     </span>
                     <input
                       aria-label="Basket symbols"

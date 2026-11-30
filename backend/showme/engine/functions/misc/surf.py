@@ -649,7 +649,9 @@ class SURFFunction(BaseFunction):
                         source_label="FRED spot (DEX*) and 3M rates (DGS3MO, IR3TIB01*)")
 
     async def _fx_forward_points_tenor(self, params: dict[str, Any], timeout: float) -> FunctionResult:
-        """Pair x tenor grid at the latest common date. Every cell is CIP derived.
+        """Pair x tenor grid at the latest date on which any pair has a spot print. Every cell is CIP derived.
+
+        Each pair's spot and each leg's rate are taken as of that date (spot within 7 days, rates within 45).
 
         A leg with no keyless rate at a tenor (non-USD 1M, 6M, 1Y) makes that cell null and
         names the leg in ``gaps``; it is never filled with zero or with another tenor's rate.
@@ -686,14 +688,15 @@ class SURFFunction(BaseFunction):
                 rq = leg_rate(tenor, pair["quote"])
                 if rb is None or rq is None:
                     dead = [ccy for ccy, r in ((pair["base"], rb), (pair["quote"], rq)) if r is None]
-                    gaps.append(f"{name} {tenor}: no keyless rate for {', '.join(dead)}")
+                    gaps.append(f"{name} {tenor}: no usable rate for {', '.join(dead)} (no keyless FRED series at this tenor, or none within 45 days)")
                     row[tenor] = None
                     continue
                 row[tenor] = m.cip_forward_points(spot, rb, rq, FX_TENORS[tenor], pair["pip"])["points"]
             values[name] = row
         if not any(v is not None for row in values.values() for v in row.values()):
             return self._unavailable("fx_forward_points", "No pair has spot and rate data at any requested tenor.", missing, log)
-        listed = [name for name in values if any(v is not None for v in values[name].values())]
+        # Every pair with a spot keeps its row: a pair whose legs are all gaps shows as gaps, not as absent.
+        listed = list(values)
         surface = m.grid(tenors, listed, values)
         leg_rates = {
             ccy: {tenor: {"series": FX_TENOR_RATE_SERIES[tenor].get(ccy),

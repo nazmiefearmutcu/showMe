@@ -141,6 +141,18 @@ def surf() -> FunctionManifest:
                 options=XCCY_PAIR_OPTIONS,
             ),
             InputSpec(
+                name="grid",
+                label="FX forward grid",
+                control=ControlKind.SELECT,
+                required=False,
+                description=(
+                    "fx_forward_points: tenor = pair x tenor at the latest date (1M, 3M, 6M, 1Y; "
+                    "non-USD legs have 3M only, other tenors are gaps); date = pair x date at 3M history "
+                    "(the API default when grid is not sent)."
+                ),
+                options=["tenor", "date"],
+            ),
+            InputSpec(
                 name="forward",
                 label="3M market forward",
                 control=ControlKind.NUMBER,
@@ -166,6 +178,7 @@ def surf() -> FunctionManifest:
             "days": 756,
             "custom_shock": None,
             "csv_text": "",
+            "grid": "date",
         },
         provider_chain=ProviderChain(
             primary="yfinance",
