@@ -1,14 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
+  TRAIL_CATEGORY,
   bboxProblem,
   formatAge,
   formatCount,
   formatKn,
   formatPct,
+  sourceHealthLine,
   speedBandLabel,
   splitIds,
+  trailMarkers,
   vesselKey,
   vesselMarkers,
+  type VslPayload,
   type VslVessel,
 } from "./vsl-model";
 
@@ -89,5 +93,106 @@ describe("vesselMarkers", () => {
   it("uses the speed band label as the category", () => {
     const [m] = vesselMarkers([vessel({ speed_band: "unknown" })]);
     expect(m.category).toBe(speedBandLabel("unknown"));
+  });
+});
+
+describe("trailMarkers", () => {
+  const fix = (ts: string, lat: number | null, lon: number | null, heading: number | null = null) => ({
+    ts,
+    lat: lat as number,
+    lon: lon as number,
+    sog: 10,
+    cog: null,
+    heading,
+    speed_band: "cruise" as const,
+  });
+
+  it("draws one marker per recorded fix, in the tracked-vessel category, with the fix time as label", () => {
+    const markers = trailMarkers(
+      [fix("2026-11-29T10:00:00Z", 51.4, 3.1), fix("2026-11-29T10:05:00Z", 51.5, 3.2, 90)],
+      211000001,
+    );
+    expect(markers).toHaveLength(2);
+    expect(markers.every((m) => m.category === TRAIL_CATEGORY)).toBe(true);
+    expect(markers[1].label).toContain("Fix");
+    expect(markers[1].detail).toContain("Heading: 90°");
+    expect(markers[0].detail).toContain("Heading: not reported");
+  });
+
+  it("skips a fix without coordinates instead of placing it at zero", () => {
+    const markers = trailMarkers([fix("2026-11-29T10:00:00Z", null, null), fix("2026-11-29T10:05:00Z", 51.5, 3.2)], 1);
+    expect(markers).toHaveLength(1);
+    expect(markers[0].lat).toBe(51.5);
+  });
+
+  it("gives each fix an id unique to the vessel and the fix time", () => {
+    const [a, b] = trailMarkers([fix("2026-11-29T10:00:00Z", 1, 2), fix("2026-11-29T10:05:00Z", 1, 2)], 7);
+    expect(a.id).not.toBe(b.id);
+    expect(a.id).toContain("7");
+  });
+});
+
+describe("sourceHealthLine", () => {
+  const base: VslPayload = { status: "ok", sources: [], records: null };
+
+  it("says the feed is not queried when there is no payload yet", () => {
+    const line = sourceHealthLine(undefined);
+    expect(line.feed).toBe("AISStream not queried");
+    expect(line.lastPosition).toBe("no position yet");
+    expect(line.records).toBe("—");
+  });
+
+  it("falls back to the newest stored fix, labelled as stored, when this read received none", () => {
+    const line = sourceHealthLine({
+      ...base,
+      sources: [{ id: "aisstream", status: "ok", last_position_utc: null, position_age_min: null }],
+      records: {
+        positions_stored: 3,
+        vessels_stored: 1,
+        shown: 1,
+        window_hours: 2,
+        newest_position_utc: "2026-11-29T10:05:00Z",
+        newest_position_age_min: 4,
+      },
+    });
+    expect(line.lastPosition).toContain("4 min ago");
+    expect(line.lastPosition).toContain("stored");
+  });
+
+  it("names a missing key and never shows a position time for it", () => {
+    const line = sourceHealthLine({
+      ...base,
+      sources: [{ id: "aisstream", status: "key_missing", last_position_utc: null, position_age_min: null }],
+    });
+    expect(line.feed).toBe("AISStream key missing");
+    expect(line.lastPosition).toBe("no position yet");
+  });
+
+  it("shows the last position stamp with its age and the stored counts", () => {
+    const line = sourceHealthLine({
+      ...base,
+      sources: [
+        {
+          id: "aisstream",
+          status: "ok",
+          last_position_utc: "2026-11-29T10:05:00Z",
+          position_age_min: 3,
+          credits: "not_metered",
+        },
+      ],
+      records: { positions_stored: 1204, vessels_stored: 88, shown: 40, window_hours: 2 },
+    });
+    expect(line.feed).toBe("AISStream live");
+    expect(line.lastPosition).toContain("3 min ago");
+    expect(line.records).toBe("1,204 positions · 88 vessels with static data stored");
+    expect(line.credits).toBe("not metered (free key)");
+  });
+
+  it("renders null store counts as an em dash, never zero", () => {
+    const line = sourceHealthLine({
+      ...base,
+      records: { positions_stored: null, vessels_stored: null, shown: null, window_hours: 2 },
+    });
+    expect(line.records).toBe("— positions · — vessels with static data stored");
   });
 });

@@ -44,6 +44,8 @@ import {
   type VslTrackPoint,
   type VslView,
   type VslVessel,
+  sourceHealthLine,
+  trailMarkers,
   vesselKey,
   vesselLabel,
   vesselMarkers,
@@ -176,7 +178,10 @@ export function VSLPane({ code }: FunctionPaneProps) {
     params: { view: "track", mmsi: trackMmsi ?? "" },
     enabled: trackMmsi != null,
   });
-  const selectedTrack: VslTrackPoint[] = trackCall.data?.data?.points ?? [];
+  // A track belongs to the vessel it names: while the newly selected vessel's track loads, the previous
+  // vessel's payload must not be shown under the new selection.
+  const trackOwned = trackCall.data?.data?.mmsi === selected ? trackCall.data?.data : undefined;
+  const selectedTrack: VslTrackPoint[] = trackOwned?.points ?? [];
 
   const params = buildVslParams(view, applied);
   const { state, data, error } = useFunction<VslPayload>({ code, params });
@@ -216,7 +221,13 @@ export function VSLPane({ code }: FunctionPaneProps) {
               `Heading: ${p.heading == null ? "not reported" : `${Math.round(p.heading)}°`}`,
             ],
           }))
-        : vesselMarkers(vessels);
+        : [
+            ...vesselMarkers(vessels),
+            // The tracked vessel's recorded fixes, drawn only when the track on screen belongs to it.
+            ...(view === "fleet" && selected != null && trackOwned
+              ? trailMarkers(selectedTrack, selected)
+              : []),
+          ];
   const selectedVessel = vessels.find((v) => v.mmsi === selected) ?? null;
 
   const submit = (e: FormEvent) => {
@@ -464,6 +475,7 @@ export function VSLPane({ code }: FunctionPaneProps) {
       ? ` · store window ${formatStoreWindow(payload?.store_window)} · cache age ${formatCacheAge(payload?.cache?.age_min)}`
       : "";
   const showLoading = state === "loading" && !payload;
+  const health = sourceHealthLine(payload);
 
   return (
     <div className="u-pane-host">
@@ -749,7 +761,7 @@ export function VSLPane({ code }: FunctionPaneProps) {
                 <>
                   <div className="vsl-notice vsl-notice--muted" role="note">
                     Recorded fixes for this vessel, latest last. History starts{" "}
-                    {formatAsOf(trackCall.data?.data?.history_starts ?? null)}; archived AIS history
+                    {formatAsOf(trackOwned?.history_starts ?? null)}; archived AIS history
                     is not free, so older positions are not shown.
                   </div>
                   <DataGrid
@@ -762,9 +774,11 @@ export function VSLPane({ code }: FunctionPaneProps) {
                 </>
               ) : (
                 <div className="vsl-notice vsl-notice--muted" role="note">
-                  {trackCall.state === "loading" || trackCall.state === "idle"
+                  {!trackOwned && trackCall.state !== "error"
                     ? "Loading the recorded track for this vessel."
-                    : "No fixes recorded for this vessel yet. The track fills as AIS positions arrive."}
+                    : !trackOwned
+                      ? "The recorded track could not be loaded for this vessel."
+                      : "No fixes recorded for this vessel yet. The track fills as AIS positions arrive."}
                 </div>
               )}
             </div>
@@ -847,6 +861,14 @@ export function VSLPane({ code }: FunctionPaneProps) {
         </PaneBody>
         <PaneFooter>
           <StatusSection label="as of" value={formatAsOf(asOf)} />
+          {view === "fleet" && (
+            <>
+              <StatusSection label="source" value={health.feed} />
+              <StatusSection label="last position" value={health.lastPosition} />
+              <StatusSection label="records" value={health.records} />
+              <StatusSection label="credits" value={health.credits} />
+            </>
+          )}
           {view === "area" && (
             <>
               <StatusSection label="store window" value={formatStoreWindow(payload?.store_window)} />
