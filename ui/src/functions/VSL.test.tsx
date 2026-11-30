@@ -259,7 +259,10 @@ describe("VSLPane", () => {
     fireEvent.change(screen.getByLabelText("Circle centre longitude"), { target: { value: "0" } });
     fireEvent.change(screen.getByLabelText("Circle radius in km"), { target: { value: "111.32" } });
     fireEvent.click(screen.getByRole("button", { name: "Use circle as box" }));
-    expect((screen.getByLabelText("Bounding box") as HTMLInputElement).value).toBe("-1,-1,1,1");
+    // 111.32 km is about 1.00112 degrees of arc; the box is rounded outwards to 4 decimals so it contains the circle.
+    expect((screen.getByLabelText("Bounding box") as HTMLInputElement).value).toBe(
+      "-1.0012,-1.0012,1.0012,1.0012",
+    );
     expect(screen.getByText(/vessels just outside the circle can be/)).toBeInTheDocument();
   });
 

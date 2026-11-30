@@ -25,7 +25,7 @@ import { downloadCanvasPng, downloadCsv } from "./export";
 import { formatCompact } from "./format";
 import { setFont } from "./axes";
 import {
-  areaRing,
+  drawableAreaRing,
   haversineKm,
   rectFromCorners,
   unwrapTrail,
@@ -265,7 +265,7 @@ export function WorldMap({
       /* drawn areas: a chosen shape, and the sketch while a drag is in progress */
       for (const area of [areaShape, sketch]) {
         if (!area) continue;
-        const ring = unwrapTrail(areaRing(area).map(([lon, lat]) => ({ lat, lon })));
+        const ring = drawableAreaRing(area);
         if (ring.length < 3) continue;
         const dashed = area === sketch;
         ctx.save();

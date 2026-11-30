@@ -325,7 +325,12 @@ class VSLFunction(BaseFunction):
             return {"status": "needs_input",
                     "reason": "Enter a bounding box (lat_min,lon_min,lat_max,lon_max) or a circle (lat,lon,radius_km)."}
         search_box = mm.circle_bbox(*circle) if circle is not None else bbox
-        rows = [r for r in store.latest_positions(conn, now=now, limit=FLEET_LIMIT)
+        # The box is applied in SQL before the cap, so the cap only limits vessels that are inside the area.
+        # One extra row tells a full area (more than the cap) from an area that is exactly at the cap.
+        raw = store.latest_positions(conn, now=now, limit=FLEET_LIMIT + 1, box=search_box)
+        truncated = len(raw) > FLEET_LIMIT
+        raw = raw[:FLEET_LIMIT]
+        rows = [r for r in raw
                 if mm.in_bbox(r["lat"], r["lon"], search_box) and mm.in_circle(r["lat"], r["lon"], circle)]
         status = "ok" if rows else "empty"
         newest = store.newest_position_ts(conn)
@@ -335,10 +340,17 @@ class VSLFunction(BaseFunction):
             if circle is not None
             else f"Box search: vessels inside lat {search_box[0]:g}..{search_box[2]:g}, lon {search_box[1]:g}..{search_box[3]:g}."
         )
+        cap_note = (
+            f"The area holds more than {FLEET_LIMIT} stored vessels; only the newest {FLEET_LIMIT} are listed. "
+            "Narrow the area to see the rest."
+            if truncated
+            else None
+        )
         return {
             "status": status,
             "vessels": [_vessel_public(r, now) for r in rows],
             "total": len(rows),
+            "truncated": truncated,
             "bbox": list(search_box),
             "shape": "circle" if circle is not None else "box",
             "circle": (
@@ -358,6 +370,7 @@ class VSLFunction(BaseFunction):
                 f"Searches the local AIS store (last {store.RECENT_HOURS} hours). Run the fleet view to "
                 "receive a fresh snapshot for this area.",
                 shape_note,
+                *([cap_note] if cap_note else []),
             ],
             "next_actions": [],
         }

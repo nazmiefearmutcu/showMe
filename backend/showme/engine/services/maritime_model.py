@@ -79,7 +79,9 @@ def parse_bbox(raw: str | None) -> tuple[float, float, float, float] | None:
 
 MAX_CIRCLE_RADIUS_KM = 1000.0
 KM_PER_NM = 1.852
-_KM_PER_DEG_LAT = 111.32
+# Same sphere as haversine_nm, so the box and the exact distance test agree.
+EARTH_RADIUS_KM = EARTH_RADIUS_NM * KM_PER_NM
+_BOX_MARGIN_DEG = 1e-6
 
 
 def parse_circle(raw: str | None) -> tuple[float, float, float] | None:
@@ -98,12 +100,23 @@ def parse_circle(raw: str | None) -> tuple[float, float, float] | None:
 
 
 def circle_bbox(lat: float, lon: float, radius_km: float) -> tuple[float, float, float, float]:
-    """Bounding box that contains the circle; a box crossing the antimeridian has lon_min > lon_max."""
-    d_lat = radius_km / _KM_PER_DEG_LAT
-    lat_min = max(-90.0, lat - d_lat)
-    lat_max = min(90.0, lat + d_lat)
-    cos_lat = max(math.cos(math.radians(lat)), 1e-6)
-    d_lon = radius_km / (_KM_PER_DEG_LAT * cos_lat)
+    """Bounding box that contains every point of the circle (spherical, same radius as haversine_nm).
+
+    The latitude span is the exact angular radius; the longitude half-width is asin(sin d / cos lat),
+    the exact extreme on a sphere, not the flat approximation (which is too narrow at high latitude).
+    A circle that reaches a pole gets the full longitude range. A box crossing the antimeridian has
+    lon_min > lon_max.
+    """
+    delta = radius_km / EARTH_RADIUS_KM
+    d_lat = math.degrees(delta) + _BOX_MARGIN_DEG
+    lat_min = lat - d_lat
+    lat_max = lat + d_lat
+    if lat_min <= -90.0 or lat_max >= 90.0:
+        return max(-90.0, lat_min), -180.0, min(90.0, lat_max), 180.0
+    ratio = math.sin(delta) / math.cos(math.radians(lat))
+    if ratio >= 1.0:
+        return lat_min, -180.0, lat_max, 180.0
+    d_lon = math.degrees(math.asin(ratio)) + _BOX_MARGIN_DEG
     if d_lon >= 180:
         return lat_min, -180.0, lat_max, 180.0
     lon_min = lon - d_lon

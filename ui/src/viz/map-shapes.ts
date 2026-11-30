@@ -88,6 +88,17 @@ export function areaRing(area: MapArea): [number, number][] {
     : circleRing(area.lat, area.lon, area.radiusKm);
 }
 
+/**
+ * The ring to paint for a drawn area, in [lon, lat] order. A rectangle keeps the longitudes it
+ * was given, because the search box uses those exact bounds (a rectangle wider than 180 degrees
+ * must not be unwrapped into its complement). A circle is unwrapped so it does not jump across
+ * the antimeridian.
+ */
+export function drawableAreaRing(area: MapArea): [number, number][] {
+  if (area.kind === "rect") return rectRing(area);
+  return unwrapTrail(circleRing(area.lat, area.lon, area.radiusKm).map(([lon, lat]) => ({ lat, lon })));
+}
+
 /** Rectangle from two opposite corners, in any order; latitudes are kept within ±90. */
 export function rectFromCorners(
   lat1: number,

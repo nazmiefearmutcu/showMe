@@ -3,11 +3,31 @@ import {
   areaRing,
   circleRing,
   destinationPoint,
+  drawableAreaRing,
   haversineKm,
   rectFromCorners,
   rectRing,
   unwrapTrail,
 } from "./map-shapes";
+
+describe("drawableAreaRing", () => {
+  it("keeps a rectangle wider than 180 degrees at the bounds it was given", () => {
+    // A search box from -100 to 100 longitude is 200 degrees wide. Unwrapping it would draw the
+    // complementary region (about -260..-100), which is not the area that is searched.
+    const ring = drawableAreaRing({ kind: "rect", latMin: 0, lonMin: -100, latMax: 10, lonMax: 100 });
+    const lons = ring.map(([lon]) => lon);
+    expect(Math.min(...lons)).toBe(-100);
+    expect(Math.max(...lons)).toBe(100);
+  });
+
+  it("unwraps a circle that crosses the antimeridian so it does not jump across the map", () => {
+    const ring = drawableAreaRing({ kind: "circle", lat: 0, lon: 179.9, radiusKm: 200 });
+    const lons = ring.map(([lon]) => lon);
+    // Unwrapped values run past 180 (or below -180) rather than snapping back to the other side.
+    expect(Math.max(...lons) - Math.min(...lons)).toBeLessThan(10);
+    expect(lons.some((l) => l > 180)).toBe(true);
+  });
+});
 
 describe("haversineKm", () => {
   it("is about 111.2 km per degree of latitude and zero for the same point", () => {

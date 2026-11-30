@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -425,6 +426,44 @@ def test_circle_bbox_contains_the_circle_and_wraps_at_the_antimeridian():
     assert wrap[1] > wrap[3]
 
 
+def _circle_boundary(lat: float, lon: float, radius_km: float, n: int = 720) -> list[tuple[float, float]]:
+    """Points on the circle by the spherical destination formula (written here, not taken from the module)."""
+    d = radius_km / mm.EARTH_RADIUS_KM
+    p1, l1 = math.radians(lat), math.radians(lon)
+    pts = []
+    for i in range(n):
+        b = 2 * math.pi * i / n
+        p2 = math.asin(math.sin(p1) * math.cos(d) + math.cos(p1) * math.sin(d) * math.cos(b))
+        l2 = l1 + math.atan2(math.sin(b) * math.sin(d) * math.cos(p1), math.cos(d) - math.sin(p1) * math.sin(p2))
+        pts.append((math.degrees(p2), (math.degrees(l2) + 540) % 360 - 180))
+    return pts
+
+
+@pytest.mark.parametrize(
+    "lat,lon,radius",
+    [
+        (0.0, 0.0, 1000.0),
+        (60.0, 10.0, 1000.0),
+        (70.0, 30.0, 1000.0),
+        (35.0, -120.0, 500.0),
+        (51.9, 4.1, 8.5),
+        (0.0, 179.9, 50.0),
+        (-45.0, -179.5, 300.0),
+        (-85.0, 0.0, 300.0),
+    ],
+)
+def test_circle_bbox_contains_every_point_of_the_circle(lat, lon, radius):
+    # The box is only a pre-filter: a vessel on the circle's edge must never be dropped by it.
+    box = mm.circle_bbox(lat, lon, radius)
+    for plat, plon in _circle_boundary(lat, lon, radius):
+        assert mm.in_bbox(plat, plon, box), (plat, plon, box)
+
+
+def test_circle_reaching_a_pole_spans_all_longitudes():
+    lat_min, lon_min, lat_max, lon_max = mm.circle_bbox(89.0, 0.0, 300.0)
+    assert (lon_min, lon_max) == (-180.0, 180.0) and lat_max == 90.0
+
+
 def test_area_circle_keeps_exact_distance_not_the_containing_box(_isolate):
     _seed_store(_isolate)
     # The box around this circle contains the Rotterdam fix (51.95, 4.2), but the fix is
@@ -439,6 +478,47 @@ def test_area_circle_keeps_exact_distance_not_the_containing_box(_isolate):
     assert any("great-circle" in note for note in circ.data["notes"])
     wide = _run(vsl.VSLFunction().execute(view="area", circle="51.9,4.1,20"))
     assert [v["mmsi"] for v in wide.data["vessels"]] == [211000001]
+
+
+def _write_two_fixes(db: Path, rows: list[tuple[int, str, float, float]]) -> None:
+    conn = store.connect(db)
+    store.write_snapshot(conn, [_pos(m, ts, lat, lon, 0.0) for m, ts, lat, lon in rows], [], now=NOW)
+    conn.close()
+
+
+def test_area_box_is_applied_before_the_cap(_isolate, monkeypatch):
+    # A newer vessel outside the box must not use up the cap: the box runs in SQL first.
+    recent = (NOW - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    older = (NOW - timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    _write_two_fixes(_isolate, [(538000002, recent, 1.2, 103.8), (211000001, older, 51.9, 4.1)])
+    monkeypatch.setattr(vsl, "FLEET_LIMIT", 1)
+    res = _run(vsl.VSLFunction().execute(view="area", bbox="50,0,60,10"))
+    assert [v["mmsi"] for v in res.data["vessels"]] == [211000001]
+    assert res.data["truncated"] is False
+
+
+def test_area_states_when_the_cap_hides_vessels_inside_the_area(_isolate, monkeypatch):
+    ts = (NOW - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    _write_two_fixes(_isolate, [(211000001, ts, 51.9, 4.1), (211000002, ts, 51.8, 4.0)])
+    monkeypatch.setattr(vsl, "FLEET_LIMIT", 1)
+    res = _run(vsl.VSLFunction().execute(view="area", bbox="50,0,60,10"))
+    assert res.data["truncated"] is True and res.data["total"] == 1
+    assert any("more than 1 stored vessels" in note for note in res.data["notes"])
+
+
+def test_store_box_wraps_the_antimeridian_in_sql(_isolate):
+    ts = (NOW - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    _write_two_fixes(_isolate, [
+        (211000001, ts, 1.0, 179.5),
+        (211000002, ts, 1.0, -179.5),
+        (211000003, ts, 1.0, 0.0),
+    ])
+    conn = store.connect(_isolate)
+    try:
+        rows = store.latest_positions(conn, now=NOW, box=(-10.0, 170.0, 10.0, -170.0))
+    finally:
+        conn.close()
+    assert sorted(r["mmsi"] for r in rows) == [211000001, 211000002]
 
 
 def test_area_box_reports_box_containment(_isolate):
