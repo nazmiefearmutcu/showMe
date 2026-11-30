@@ -81,7 +81,12 @@ import {
 } from "@/report/templates";
 import { themeFor, themeVariables, THEMES } from "@/report/themes";
 import { buildReportHtml, type BlockSnapshot, type SnapshotMap } from "@/report/exportHtml";
-import { createEmbedCache, embedRemoteImages, remoteImageSources } from "@/report/remoteImages";
+import {
+  createEmbedCache,
+  embedRemoteImages,
+  MAX_REMOTE_IMAGES,
+  remoteImageSources,
+} from "@/report/remoteImages";
 import { captureChartCapture, countTooLarge, type ChartCapture } from "@/report/chartImages";
 import { BlockView } from "@/report/BlockView";
 import { PropsEditor } from "@/report/PropsEditor";
@@ -412,13 +417,27 @@ export function RPTPane({ code }: FunctionPaneProps) {
   ) => {
     const sources = remoteImageSources(doc);
     const embeddedImages = await embedRemoteImages(sources);
-    const leftOut = sources.filter((s) => !embeddedImages[s]).length;
+    const tried = sources.slice(0, MAX_REMOTE_IMAGES);
+    const failed = tried.filter((s) => !embeddedImages[s]).length;
+    const overLimit = sources.length - tried.length;
+    const leftOut = failed + overLimit;
+    const parts: string[] = [];
+    if (failed > 0) {
+      parts.push(
+        `${failed} of ${sources.length} remote image${sources.length === 1 ? " is" : "s are"} left out: ${failed === 1 ? "it" : "they"} could not be fetched as an image at export time.`,
+      );
+    }
+    if (overLimit > 0) {
+      parts.push(
+        `${overLimit} remote image${overLimit === 1 ? " is" : "s are"} left out: a file embeds at most ${MAX_REMOTE_IMAGES}.`,
+      );
+    }
     const note =
       sources.length === 0
         ? ""
         : leftOut === 0
           ? ` ${sources.length === 1 ? "The remote image is" : `${sources.length} remote images are`} embedded.`
-          : ` ${leftOut} of ${sources.length} remote image${sources.length === 1 ? " is" : "s are"} left out: ${leftOut === 1 ? "it" : "they"} could not be fetched as an image at export time.`;
+          : ` ${parts.join(" ")}`;
     return { html: buildReportHtml(doc, { ...options, embeddedImages }), note, leftOut };
   };
 

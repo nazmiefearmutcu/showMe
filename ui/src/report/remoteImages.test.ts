@@ -1,7 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   MAX_REMOTE_IMAGE_BYTES,
   MAX_REMOTE_IMAGES,
+  REMOTE_IMAGE_TIMEOUT_MS,
   embedRemoteImage,
   createEmbedCache,
   embedRemoteImages,
@@ -134,6 +135,55 @@ describe("embedRemoteImage", () => {
     expect(
       await embedRemoteImage("https://a.example/x.png", fetcher as unknown as typeof fetch),
     ).toBeNull();
+  });
+});
+
+describe("remote image timeout", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("gives up on a host that never answers and leaves the image out", async () => {
+    vi.useFakeTimers();
+    // A request that only settles when the embedder aborts it, as a real fetch does.
+    const hang = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new TypeError("aborted")));
+        }),
+    );
+    const pending = embedRemoteImage("https://slow.example/a.png", hang as unknown as typeof fetch);
+    await vi.advanceTimersByTimeAsync(REMOTE_IMAGE_TIMEOUT_MS);
+    expect(await pending).toBeNull();
+    expect(hang.mock.calls[0][1]?.signal?.aborted).toBe(true);
+  });
+
+  it("does not abort an image that answers in time", async () => {
+    vi.useFakeTimers();
+    const fetcher = vi.fn(async (_url: string, _init?: RequestInit) => response());
+    const out = await embedRemoteImage("https://ok.example/a.png", fetcher as unknown as typeof fetch);
+    expect(out).toMatch(/^data:image\/png;base64,/);
+    expect(fetcher.mock.calls[0][1]?.signal?.aborted).toBe(false);
+  });
+
+  it("bounds a multi-image export by the slowest image, not the sum", async () => {
+    vi.useFakeTimers();
+    const hang = (_url: string, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new TypeError("aborted")));
+      });
+    const fetcher = vi.fn((url: string, init?: RequestInit) =>
+      url.endsWith("slow.png") ? hang(url, init) : Promise.resolve(response()),
+    );
+    const pending = embedRemoteImages(
+      ["https://a.example/fast.png", "https://a.example/slow.png", "https://a.example/b.png"],
+      fetcher as unknown as typeof fetch,
+    );
+    await vi.advanceTimersByTimeAsync(REMOTE_IMAGE_TIMEOUT_MS);
+    expect(Object.keys(await pending)).toEqual([
+      "https://a.example/fast.png",
+      "https://a.example/b.png",
+    ]);
   });
 });
 

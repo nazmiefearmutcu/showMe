@@ -15,6 +15,11 @@ import type { ReportDocument } from "./model";
 export const MAX_REMOTE_IMAGE_BYTES = 2_000_000;
 /** Most remote images embedded in one export; the rest are left out with a note. */
 export const MAX_REMOTE_IMAGES = 20;
+/**
+ * Longest wait for one remote image, request and body together. A host that never answers
+ * must not hold the export or the preview open; the image is left out instead.
+ */
+export const REMOTE_IMAGE_TIMEOUT_MS = 10_000;
 
 const RASTER_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 const EMBEDDABLE_DATA_URL = /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+=*$/;
@@ -56,11 +61,14 @@ export async function embedRemoteImage(
   url: string,
   fetcher: typeof fetch = fetch,
 ): Promise<string | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REMOTE_IMAGE_TIMEOUT_MS);
   try {
     const res = await fetcher(url, {
       credentials: "omit",
       referrerPolicy: "no-referrer",
       cache: "no-store",
+      signal: controller.signal,
     });
     if (!res.ok) return null;
     const type = (res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
@@ -73,6 +81,8 @@ export async function embedRemoteImage(
     return isEmbeddableImageDataUrl(dataUrl) ? dataUrl : null;
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -84,11 +94,14 @@ export async function embedRemoteImages(
   urls: string[],
   fetcher: typeof fetch = fetch,
 ): Promise<Record<string, string>> {
+  const picked = urls.slice(0, MAX_REMOTE_IMAGES);
+  // In parallel: each fetch has its own timeout, so the wait is bounded by the slowest image.
+  const results = await Promise.all(picked.map((url) => embedRemoteImage(url, fetcher)));
   const out: Record<string, string> = {};
-  for (const url of urls.slice(0, MAX_REMOTE_IMAGES)) {
-    const dataUrl = await embedRemoteImage(url, fetcher);
+  picked.forEach((url, i) => {
+    const dataUrl = results[i];
     if (dataUrl) out[url] = dataUrl;
-  }
+  });
   return out;
 }
 
