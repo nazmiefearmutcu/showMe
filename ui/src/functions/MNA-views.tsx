@@ -1058,7 +1058,8 @@ type FieldName =
   | "consideration"
   | "advisors"
   | "breakup_fee"
-  | "expected_close";
+  | "expected_close"
+  | "ev_multiple";
 
 interface StoredField {
   status: "parsed" | "not_stated" | "not_fetched" | string;
@@ -1114,6 +1115,7 @@ const FIELD_FORMATS: Record<FieldName, (value: unknown) => string> = {
   advisors: advisorsLabel,
   breakup_fee: (v) => (num(v) != null ? usdMillions(num(v) as number) : "—"),
   expected_close: (v) => text(v),
+  ev_multiple: (v) => (num(v) != null ? `${(num(v) as number).toFixed(1)}x EBITDA` : "—"),
 };
 
 /** One term cell: the stated value (with its quoted sentence on hover), or Not stated / Not read. */
@@ -1242,6 +1244,13 @@ export function ScanResult({
           ariaLabel="Premium and consideration by industry"
         />
       )}
+      {isObjectWithStatus(data.regression) && (
+        <ScanRegression
+          regression={obj(data.regression)}
+          basis={text(data.regression_basis)}
+          asOf={asOf}
+        />
+      )}
       {industries.length > 0 && (
         <p style={noteStyle}>
           Medians use only premiums a filing states. Industry is the SIC description of the filing&apos;s
@@ -1283,6 +1292,8 @@ export function ScanResult({
           { key: "consideration", header: "Consideration", render: (r) => <TermCell row={r} name="consideration" /> },
           { key: "breakup_fee", header: "Break fee", align: "right", render: (r) => <TermCell row={r} name="breakup_fee" /> },
           { key: "advisors", header: "Advisors", render: (r) => <TermCell row={r} name="advisors" /> },
+          { key: "ev_multiple", header: "EV / EBITDA", align: "right",
+            render: (r) => <TermCell row={r} name="ev_multiple" /> },
           { key: "expected_close", header: "Expected close", render: (r) => <TermCell row={r} name="expected_close" /> },
         ]}
         rows={rows}
@@ -1296,6 +1307,68 @@ export function ScanResult({
         computed or filled from other fields.
       </p>
     </div>
+  );
+}
+
+function isObjectWithStatus(value: unknown): boolean {
+  return value != null && typeof value === "object" && typeof (value as { status?: unknown }).status === "string";
+}
+
+/** Premium regression over the stored deals: the fit, or the named reason there is none. */
+function ScanRegression({
+  regression,
+  basis,
+  asOf,
+}: {
+  regression: Record<string, unknown>;
+  basis: string;
+  asOf: string | null;
+}) {
+  const ok = regression.status === "ok";
+  const used = num(regression.rows_used) ?? 0;
+  const excluded = num(regression.rows_excluded) ?? 0;
+  const required = num(regression.required_rows);
+  const r2 = num(regression.r_squared);
+  const coefs = arr(regression.coefficients) as unknown as RegressionCoef[];
+  const columns: DataGridColumn<RegressionCoef>[] = [
+    { key: "term", header: "Term", render: (c) => c.term },
+    { key: "estimate", header: "Coefficient", align: "right", numeric: true,
+      render: (c) => (c.estimate == null ? NOT_COMPUTED : c.estimate.toFixed(4)) },
+    { key: "std_error", header: "Std error", align: "right", numeric: true,
+      render: (c) => (c.std_error == null ? NOT_COMPUTED : c.std_error.toFixed(4)) },
+    { key: "t_stat", header: "t statistic", align: "right", numeric: true,
+      render: (c) => (c.t_stat == null ? NOT_COMPUTED : c.t_stat.toFixed(2)) },
+  ];
+  return (
+    <section aria-label="Premium regression over stored deals" style={{ display: "grid", gap: 10, minWidth: 0 }}>
+      <StatRow>
+        <Stat
+          label="Deals in regression"
+          value={formatNumber(used)}
+          caption={`${formatNumber(excluded)} lacking a stated premium, EV/EBITDA or year${
+            required != null ? `; ${required} complete rows needed` : ""
+          }`}
+        />
+        <Stat
+          label="Premium regression"
+          value={ok ? "OLS fit" : "Not fitted"}
+          caption={ok ? "premium on EV/EBITDA and year" : text(regression.reason ?? NOT_COMPUTED)}
+        />
+        {ok && <Stat label="R squared" value={r2 == null ? NOT_COMPUTED : r2.toFixed(3)} />}
+      </StatRow>
+      <p style={noteStyle}>
+        {basis} Source: stored filing terms. As of {asOf ?? "—"}.
+      </p>
+      {ok && (
+        <DataGrid<RegressionCoef>
+          columns={columns}
+          rows={coefs}
+          rowKey={(c, i) => `${c.term}-${i}`}
+          density="compact"
+          ariaLabel="Scanned-deal regression coefficients"
+        />
+      )}
+    </section>
   );
 }
 

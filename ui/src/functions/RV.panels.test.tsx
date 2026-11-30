@@ -223,7 +223,7 @@ describe("RV sentiment panel", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Sentiment" }));
     const grid = screen.getByLabelText("RV scored headlines");
-    expect(grid.textContent).toContain("Tier");
+    expect(grid.textContent).toContain("Scoring model");
     expect(grid.textContent).toContain("Tier 1 · FinBERT");
     expect(grid.textContent).toContain("not reported");
   });
@@ -237,5 +237,35 @@ describe("RV sentiment panel", () => {
     const ribbon = screen.getByLabelText("RV sentiment ribbon");
     expect(ribbon.textContent).toContain("INSUFFICIENT COVERAGE");
     expect(screen.getByText(/Only 2 scored headline\(s\)/)).toBeTruthy();
+  });
+});
+
+describe("RV sentiment unscored headlines", () => {
+  it("shows an unlabelled headline as not scored and counts it apart from neutral", () => {
+    mockFn.state = "ok";
+    const base = sentiment("ok", 6);
+    mockFn.data = {
+      data: payload({
+        ...base,
+        unscored: 1,
+        headlines: [
+          {
+            id: "h9",
+            title: "Untagged headline",
+            publisher_name: "Wire",
+            published_at: "2026-11-28T07:00:00+00:00",
+            sentiment: null,
+            sentiment_score: null,
+            scoring_tier: null,
+          },
+        ],
+      }),
+    };
+    render(<RVPane code="RV" symbol="AAPL" />);
+    fireEvent.click(screen.getByRole("button", { name: "Sentiment" }));
+    const headlines = screen.getByLabelText("RV scored headlines");
+    expect(headlines.textContent).toContain("not scored");
+    expect(headlines.textContent).not.toContain("neutral");
+    expect(screen.getByLabelText("RV sentiment ribbon").textContent).toContain("1 UNSCORED");
   });
 });

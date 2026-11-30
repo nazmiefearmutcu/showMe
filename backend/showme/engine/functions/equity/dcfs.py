@@ -181,8 +181,12 @@ class DCFSensitivityFunction(BaseFunction):
             status = "needs_input"
         else:
             status = "ok"
+        bridge = await _net_debt_bridge(self.deps, instrument)
         # DCFS#5: echo the base assumptions the grid and tornado were computed from.
         assumptions = {
+            "net_debt_millions": bridge["net_debt"],
+            "net_debt_source": bridge["source"],
+            "net_debt_reason": bridge["reason"],
             "wacc": base_data.get("discount_rate"),
             "discount_rate": base_data.get("discount_rate"),
             "discount_rate_data_state": base_data.get("discount_rate_data_state"),
@@ -223,6 +227,58 @@ class DCFSensitivityFunction(BaseFunction):
             sources=base_res.sources,
             warnings=warnings,
         )
+
+
+_NET_DEBT_TIMEOUT_S = 4.0
+
+
+async def _net_debt_bridge(deps: Any, instrument: Instrument | None) -> dict[str, Any]:
+    """Total debt less total cash from the keyless reference-data provider, in millions.
+
+    Provider totals are in reporting currency; the football-field LBO band reads them as
+    millions beside its EBITDA. A missing provider or a missing total is a gap with its
+    reason, never a zero.
+    """
+    provider = getattr(deps, "yfinance", None)
+    if provider is None or instrument is None:
+        return {"net_debt": None, "source": None,
+                "reason": "no balance-sheet provider is configured for this instrument"}
+    try:
+        from showme.engine.core.base_data_source import DataKind, DataRequest
+
+        rd = await asyncio.wait_for(
+            provider.fetch(DataRequest(kind=DataKind.REFDATA, instrument=instrument)),
+            timeout=_NET_DEBT_TIMEOUT_S,
+        )
+        raw = (rd.extras or {}).get("raw", {}) if hasattr(rd, "extras") else {}
+    except Exception as exc:  # the provider failing is a gap, not a DCFS failure
+        return {"net_debt": None, "source": None,
+                "reason": f"balance-sheet provider did not answer ({str(exc) or type(exc).__name__})"}
+    info = raw if isinstance(raw, dict) else {}
+    debt = _finite_number(info.get("totalDebt"))
+    cash = _finite_number(info.get("totalCash"))
+    if debt is None or cash is None:
+        return {"net_debt": None, "source": "yfinance reference data",
+                "reason": "the provider did not return both total debt and total cash"}
+    price_ccy = str(info.get("currency") or "").strip().upper()
+    book_ccy = str(info.get("financialCurrency") or "").strip().upper()
+    if not price_ccy or not book_ccy:
+        return {"net_debt": None, "source": "yfinance reference data",
+                "reason": "the provider did not say which currency the balance sheet is in"}
+    if book_ccy != price_ccy:
+        # No FX conversion is made: a balance sheet in another currency would be read as the price currency.
+        return {"net_debt": None, "source": "yfinance reference data",
+                "reason": f"the balance sheet is in {book_ccy} and the price in {price_ccy}; "
+                          f"enter net debt in {price_ccy} millions on the football tab"}
+    return {"net_debt": round((debt - cash) / 1e6, 3),
+            "source": f"yfinance reference data: totalDebt less totalCash, {price_ccy} millions",
+            "reason": None}
+
+
+def _finite_number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if value == value and abs(float(value)) != float("inf") else None
 
 
 def _first_number(params: dict[str, Any], *keys: str) -> float | None:

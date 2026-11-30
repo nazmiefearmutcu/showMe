@@ -50,14 +50,29 @@ def fee_schedule(
     """Apply fees to a gross monthly series. Fee rates are decimals (0.02 = 2%)."""
     nav = 1.0
     hwm = 1.0
+    wiped_out = False
     net: list[float] = []
     perf_paid: list[float] = []
     mgmt_paid: list[float] = []
     for g in gross:
         opening = nav
+        if opening <= 0.0:
+            # Capital is gone: a fund cannot owe more than its NAV, so later months carry no return.
+            net.append(-1.0)
+            perf_paid.append(0.0)
+            mgmt_paid.append(0.0)
+            continue
         pre_fee = opening * (1.0 + g)
         mgmt = opening * management_fee / 12.0
         after_mgmt = pre_fee - mgmt
+        if after_mgmt <= 0.0:
+            # The management fee and the loss exhaust the NAV: the net NAV is floored at zero.
+            wiped_out = True
+            net.append(-1.0)
+            perf_paid.append(0.0)
+            mgmt_paid.append(mgmt)
+            nav = 0.0
+            continue
         base = hwm if high_water_mark else opening
         fee = performance_fee * max(0.0, after_mgmt - base)
         new_nav = after_mgmt - fee
@@ -71,6 +86,7 @@ def fee_schedule(
         "performance_fees": perf_paid,
         "management_fees": mgmt_paid,
         "ending_nav_net": nav,
+        "wiped_out": wiped_out,
     }
 
 
@@ -90,7 +106,11 @@ def gross_vs_net(
         high_water_mark=high_water_mark,
     )
     gross_stats = series_stats(gross, risk_free_rate)
-    net_stats = series_stats(fees["net_returns"], risk_free_rate)
+    if fees["wiped_out"]:
+        # Net statistics over a series that ends in a total loss are not meaningful: gaps, not numbers.
+        net_stats = {key: None for key in gross_stats}
+    else:
+        net_stats = series_stats(fees["net_returns"], risk_free_rate)
     drag = {
         key: (gross_stats[key] - net_stats[key])
         if gross_stats[key] is not None and net_stats[key] is not None
@@ -108,6 +128,7 @@ def gross_vs_net(
         "ending_nav_net": fees["ending_nav_net"],
         "net_returns": fees["net_returns"],
         "high_water_mark": bool(high_water_mark),
+        "net_wiped_out": bool(fees["wiped_out"]),
         "short_history": len(gross) < 12,
     }
 

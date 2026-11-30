@@ -92,6 +92,8 @@ interface SentimentBlock {
   min_headlines?: number;
   components?: SentimentComponent[];
   tally?: { bullish?: number; neutral?: number; bearish?: number };
+  /** Headlines the scorer gave no tone label; they are not counted as neutral. */
+  unscored?: number;
   headlines?: SentimentHeadline[];
   as_of?: string | null;
   notes?: string[];
@@ -658,19 +660,22 @@ function SentimentPanel({ block }: { block: SentimentBlock | null }) {
         key: "tone",
         header: "Tone",
         width: 110,
-        render: (r) => (
-          <Pill
-            tone={r.sentiment === "positive" ? "positive" : r.sentiment === "negative" ? "negative" : "muted"}
-            variant="soft"
-            withDot={false}
-          >
-            {r.sentiment ?? "neutral"}
-          </Pill>
-        ),
+        render: (r) =>
+          r.sentiment ? (
+            <Pill
+              tone={r.sentiment === "positive" ? "positive" : r.sentiment === "negative" ? "negative" : "muted"}
+              variant="soft"
+              withDot={false}
+            >
+              {r.sentiment}
+            </Pill>
+          ) : (
+            <span className="u-text-mute">not scored</span>
+          ),
       },
       {
         key: "tier",
-        header: "Tier",
+        header: "Scoring model",
         width: 200,
         render: (r) => <span className="u-text-mute">{r.scoring_tier ?? "not reported"}</span>,
       },
@@ -710,7 +715,7 @@ function SentimentPanel({ block }: { block: SentimentBlock | null }) {
         <StatCard
           label="Bullish / neutral / bearish"
           value={`${tally.bullish ?? 0} / ${tally.neutral ?? 0} / ${tally.bearish ?? 0}`}
-          caption="HEADLINE TONE TALLY"
+          caption={`HEADLINE TONE TALLY · ${block.unscored ?? 0} UNSCORED`}
           tone="neutral"
         />
       </section>

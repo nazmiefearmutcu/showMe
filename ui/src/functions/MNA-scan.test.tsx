@@ -213,3 +213,67 @@ describe("MNA deal scanner view", () => {
     expect(screen.getByText("filing text not opened")).toBeTruthy();
   });
 });
+
+describe("MNA deal scanner premium regression", () => {
+  const REG_OK = {
+    status: "ok",
+    target: "premium",
+    regressors: ["multiple", "year"],
+    rows_used: 10,
+    rows_excluded: 0,
+    required_rows: 8,
+    r_squared: 0.912,
+    coefficients: [
+      { term: "intercept", estimate: 0.1, std_error: 0.02, t_stat: 5 },
+      { term: "multiple", estimate: 0.015, std_error: 0.002, t_stat: 7.5 },
+    ],
+    method: "OLS with intercept, numpy.linalg.lstsq",
+  };
+
+  it("shows the regression fit over stored deals with its coefficients", () => {
+    render(
+      <ScanResult
+        data={scanData({ regression: REG_OK, regression_basis: "OLS of stated premium on EV/EBITDA and year." })}
+        asOf={AS_OF}
+      />,
+    );
+    const block = screen.getByRole("region", { name: "Premium regression over stored deals" });
+    expect(within(block).getByText("OLS fit")).toBeTruthy();
+    expect(within(block).getByText("0.912")).toBeTruthy();
+    expect(within(block).getByText("multiple")).toBeTruthy();
+  });
+
+  it("names the reason and shows no coefficients when there are too few complete deals", () => {
+    render(
+      <ScanResult
+        data={scanData({
+          regression: {
+            status: "insufficient_data",
+            rows_used: 3,
+            rows_excluded: 4,
+            required_rows: 8,
+            coefficients: null,
+            reason: "3 usable deal rows; at least 8 complete rows (premium, multiple and year) are needed for a fit.",
+          },
+        })}
+        asOf={AS_OF}
+      />,
+    );
+    const block = screen.getByRole("region", { name: "Premium regression over stored deals" });
+    expect(within(block).getByText("Not fitted")).toBeTruthy();
+    expect(within(block).getByText(/3 usable deal rows/)).toBeTruthy();
+    expect(screen.queryByRole("table", { name: "Scanned-deal regression coefficients" })).toBeNull();
+  });
+
+  it("adds an EV / EBITDA column that shows a stated multiple or Not read", () => {
+    render(
+      <ScanResult
+        data={scanData({
+          rows: [{ ...PARSED_ROW, fields: { ...PARSED_ROW.fields, ev_multiple: { status: "parsed", value: 12.5, quote: "12.5x EBITDA" } } }],
+        })}
+        asOf={AS_OF}
+      />,
+    );
+    expect(screen.getByText("12.5x EBITDA")).toBeTruthy();
+  });
+});

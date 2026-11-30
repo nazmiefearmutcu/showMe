@@ -180,6 +180,11 @@ class PERFFunction(BaseFunction):
             "source": "user_input",
         }
         warnings: list[str] = []
+        if result["net_wiped_out"]:
+            warnings.append(
+                "The fee schedule takes the NAV to zero within the series: net statistics are gaps, "
+                "not computed. Gross statistics are shown unchanged."
+            )
         if result["short_history"]:
             warnings.append(
                 f"Only {result['observations']} months entered; statistics under {SHORT_HISTORY_MONTHS} months "
