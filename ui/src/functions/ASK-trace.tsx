@@ -18,6 +18,11 @@ export interface ASKActivityTraceProps {
   live?: boolean;
   /** Fixed clock for tests; when omitted the live view reads the browser clock. */
   nowMs?: number;
+  /**
+   * Starts this question as a background task (Tasks tab) while the answer keeps
+   * running in the foreground. Offered only for a slow call, and only when given.
+   */
+  onMoveToBackground?: () => void;
 }
 
 const PARAM_PREVIEW_CHARS = 80;
@@ -52,7 +57,7 @@ export function liveElapsedLabel(ms: number | null): string {
   return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
 }
 
-export function ASKActivityTrace({ calls, live = false, nowMs }: ASKActivityTraceProps) {
+export function ASKActivityTrace({ calls, live = false, nowMs, onMoveToBackground }: ASKActivityTraceProps) {
   const hasRunning = calls.some(isRunningCall);
   // One clock tick a second, and only while a call is running in live mode.
   const [, setTick] = useState(0);
@@ -70,11 +75,20 @@ export function ASKActivityTrace({ calls, live = false, nowMs }: ASKActivityTrac
   return (
     <div style={wrap} data-testid="ask-activity-trace">
       {slow.length > 0 ? (
-        <p role="status" style={slowNote} data-testid="ask-slow-call">
-          Still running after {SLOW_CALL_THRESHOLD_MS / 1000} s:{" "}
-          {slow.map((c) => c.code ?? "call").join(", ")}. Background tasks are not available yet,
-          so the call keeps running in the foreground.
-        </p>
+        <div style={slowRow}>
+          <p role="status" style={slowNote} data-testid="ask-slow-call">
+            Still running after {SLOW_CALL_THRESHOLD_MS / 1000} s:{" "}
+            {slow.map((c) => c.code ?? "call").join(", ")}.{" "}
+            {onMoveToBackground
+              ? "The call keeps running here. You can also run this question as a background task."
+              : "The call keeps running in the foreground."}
+          </p>
+          {onMoveToBackground ? (
+            <button type="button" style={slowButton} onClick={onMoveToBackground}>
+              Run in background
+            </button>
+          ) : null}
+        </div>
       ) : null}
       <table style={table}>
         <caption style={caption}>Function calls behind this answer</caption>
@@ -152,6 +166,25 @@ const wrap: CSSProperties = { overflowX: "auto", maxWidth: "100%" };
 const note: CSSProperties = { margin: 0, color: "var(--text-mute)", fontSize: 12 };
 
 const slowNote: CSSProperties = { margin: "0 0 6px", color: "var(--warn)", fontSize: 12 };
+
+const slowRow: CSSProperties = {
+  display: "flex",
+  flexWrap: "wrap",
+  alignItems: "center",
+  gap: 8,
+  margin: "0 0 6px",
+};
+
+const slowButton: CSSProperties = {
+  font: "inherit",
+  fontSize: 12,
+  padding: "2px 8px",
+  borderRadius: 4,
+  border: "1px solid var(--border-strong)",
+  background: "var(--surface-2)",
+  color: "var(--text-primary)",
+  cursor: "pointer",
+};
 
 const table: CSSProperties = {
   width: "100%",

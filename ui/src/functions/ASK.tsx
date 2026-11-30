@@ -87,6 +87,8 @@ import { PromptOptimizer } from "./ask-extras/PromptOptimizer";
 import { LlmStatusPill } from "./ask-extras/LlmStatusPill";
 import { RunHistory } from "./ask-extras/RunHistory";
 import { AskTasks } from "./ask-extras/AskTasks";
+import { WorkflowsView } from "./agent-studio/WorkflowsView";
+import { createAskTask } from "@/lib/ask-tasks";
 import { ToolCatalog } from "./ask-extras/ToolCatalog";
 import { guardText } from "@/lib/ai-extras-api";
 import { composeQuery } from "@/lib/ask-attach";
@@ -110,8 +112,8 @@ import { formatCurrency } from "@/lib/format";
 import { sidecarFetch } from "@/lib/sidecar";
 import type { FunctionPaneProps } from "./registry-types";
 
-/** Views under the status strip: the chat, the tool catalogue and the run history. */
-type AskView = "chat" | "tools" | "tasks" | "history";
+/** Views under the status strip: the chat, the tool catalogue, background tasks, workflows and the run history. */
+type AskView = "chat" | "tools" | "tasks" | "workflows" | "history";
 
 const SUGGESTION_CHIPS = [
   "What's driving NVDA today?",
@@ -373,6 +375,8 @@ export function ASKPane({ code }: FunctionPaneProps) {
   const [streamingText, setStreamingText] = useState("");
   // Calls of the answer in progress (running and completed), shown live in the Activity card.
   const [liveCalls, setLiveCalls] = useState<AskTraceCall[]>([]);
+  // The question whose activity is streaming, so a slow call can be run as a background task.
+  const [liveQuery, setLiveQuery] = useState("");
   const [streamMode, setStreamMode] = useState<"lite" | "deep">("lite");
   const [planByTurn, setPlanByTurn] = useState<Record<string, PlanStep[]>>({});
   const [planRunsByTurn, setPlanRunsByTurn] = useState<Record<string, PlanRun[]>>({});
@@ -593,6 +597,18 @@ export function ASKPane({ code }: FunctionPaneProps) {
   // One answer. With an active saved session the answer streams over
   // /api/ask/stream (the backend stores the turn); otherwise the existing
   // one-shot /api/ask call runs, unchanged.
+  /** Starts the streaming question as a background task and opens the Tasks tab; the foreground answer keeps running. */
+  const moveLiveToBackground = async () => {
+    const q = liveQuery.trim();
+    if (!q) return;
+    try {
+      await createAskTask(q, streamMode, activeSessionId);
+      setView("tasks");
+    } catch (err) {
+      setNotice(`Could not start a background task: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
   const runAskOnce = async (
     q: string,
     signal: AbortSignal,
@@ -603,6 +619,7 @@ export function ASKPane({ code }: FunctionPaneProps) {
     }
     setStreamingText("");
     setLiveCalls([]);
+    setLiveQuery(q);
     const env = await streamAsk({
       query: q,
       mode: streamMode,
@@ -1048,6 +1065,7 @@ export function ASKPane({ code }: FunctionPaneProps) {
               { id: "chat", label: "Chat" },
               { id: "tools", label: "Tools" },
               { id: "tasks", label: "Tasks" },
+              { id: "workflows", label: "Workflows" },
               { id: "history", label: "History" },
             ]}
             active={view}
@@ -1134,7 +1152,11 @@ export function ASKPane({ code }: FunctionPaneProps) {
               <Card variant="elev-2" density="compact">
                 <CardHeader trailing={`${liveCalls.length} calls`}>Activity (live)</CardHeader>
                 <CardBody>
-                  <ASKActivityTrace calls={liveCalls} live />
+                  <ASKActivityTrace
+                    calls={liveCalls}
+                    live
+                    onMoveToBackground={() => void moveLiveToBackground()}
+                  />
                 </CardBody>
               </Card>
             ) : null}
@@ -1384,6 +1406,8 @@ export function ASKPane({ code }: FunctionPaneProps) {
           />
         ) : view === "tasks" ? (
           <AskTasks sessionId={activeSessionId} />
+        ) : view === "workflows" ? (
+          <WorkflowsView onNotice={setNotice} />
         ) : (
           <RunHistory
             onOpenSession={(id) => {

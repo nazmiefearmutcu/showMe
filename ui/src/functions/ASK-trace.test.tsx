@@ -2,8 +2,8 @@
  * ASK activity trace: one row per call with params, status, rows, elapsed and
  * source. Unknown values are dashes, and a params preview is truncated.
  */
-import { cleanup, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ASKActivityTrace, liveElapsedLabel, paramsPreview } from "./ASK-trace";
 
 afterEach(() => cleanup());
@@ -127,8 +127,24 @@ describe("ASKActivityTrace live status", () => {
     );
     const note = screen.getByTestId("ask-slow-call");
     expect(note).toHaveTextContent("Still running after 5 s: SCAN");
-    expect(note).toHaveTextContent("Background tasks are not available yet");
+    expect(note).toHaveTextContent("The call keeps running in the foreground");
+    expect(screen.queryByRole("button", { name: "Run in background" })).toBeNull();
     expect(screen.getByRole("row", { name: /SCAN/ })).toHaveTextContent("running · slow");
+  });
+
+  it("offers to run the question in the background for a slow call, and calls back once", async () => {
+    const onMove = vi.fn();
+    render(
+      <ASKActivityTrace
+        live
+        nowMs={NOW}
+        onMoveToBackground={onMove}
+        calls={[{ n: 1, code: "SCAN", status: "running", started_at: "2026-11-29T10:00:01.000Z" }]}
+      />,
+    );
+    expect(screen.getByTestId("ask-slow-call")).toHaveTextContent("run this question as a background task");
+    fireEvent.click(screen.getByRole("button", { name: "Run in background" }));
+    expect(onMove).toHaveBeenCalledTimes(1);
   });
 
   it("keeps a completed call's own status and elapsed time once it has finished", () => {
