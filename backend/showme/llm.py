@@ -28,6 +28,7 @@ from typing import Any
 from collections.abc import Awaitable, Callable, Iterable
 
 from .agents.planner import Plan, plan_for
+from .run_budget import note_spend
 
 LOG = logging.getLogger("showme.llm")
 
@@ -119,6 +120,8 @@ class CostLedger:
 
     def append(self, entry: CostEntry) -> None:
         self.entries.append(entry)
+        # A background task run counts its own spend here (see showme.run_budget).
+        note_spend(entry.usd)
 
     def today_spend(self) -> float:
         # ASOF-7: ts is written in UTC, so compare each entry's LOCAL calendar

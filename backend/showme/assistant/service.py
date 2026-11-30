@@ -31,6 +31,7 @@ from typing import Any
 
 from ..agents.orchestrator import set_event_sink
 from ..llm import CostEntry, CostLedger, Provider, build_default_providers, cost_for, daily_cap_usd
+from ..run_budget import run_allows_llm
 from .conversations import ConversationStore
 from .guardrails import (
     COMPLIANCE_MESSAGE,
@@ -54,6 +55,8 @@ LOG = logging.getLogger("showme.assistant.service")
 
 STREAM_BUDGET_S = 120.0
 NARRATION_TIMEOUT_S = 60.0
+# Shown when a background task reaches its own LLM ceiling in the middle of a run.
+TASK_CAP_MID_RUN_WARNING = "task LLM cap reached; the answer was built without a further model call"
 MODES = ("lite", "deep")
 
 TOOL_SYSTEM_PROMPT = (
@@ -374,7 +377,7 @@ async def stream_answer(
         reason_pre = "lite"
     elif not llm_available:
         reason_pre = "no_llm_key"
-    elif not cap_ok:
+    elif not cap_ok or not run_allows_llm():
         reason_pre = "cost_cap"
     else:
         reason_pre = ""
@@ -488,7 +491,9 @@ async def stream_answer(
     tool_text: str | None = None
     loop_result: ToolLoopResult | None = None
 
-    if mode == "deep" and llm_allowed and anth is not None:
+    if mode == "deep" and llm_allowed and anth is not None and not run_allows_llm():
+        warnings.append(TASK_CAP_MID_RUN_WARNING)
+    if mode == "deep" and llm_allowed and anth is not None and run_allows_llm():
         try:
             catalog = await asyncio.to_thread(sdeps.catalog or _default_catalog)
         except Exception as exc:  # noqa: BLE001
@@ -581,6 +586,11 @@ async def stream_answer(
     elif llm_allowed and not has_ok_evidence:
         # Never ask a model to narrate an empty evidence set.
         reason = "no_tool_evidence" if tools_ran else "no_evidence"
+    elif llm_allowed and not run_allows_llm():
+        # The task ceiling was reached during this run (a tool-loop or planner call spent it).
+        reason = "cost_cap"
+        if (anth or oai) and TASK_CAP_MID_RUN_WARNING not in warnings:
+            warnings.append(TASK_CAP_MID_RUN_WARNING)
     elif llm_allowed and (sdeps.clock() - started) < STREAM_BUDGET_S and (anth or oai):
         prov = anth or oai
         assert prov is not None

@@ -43,6 +43,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from ..run_budget import RunBudget, bound_budget
+
 LOG = logging.getLogger("showme.assistant.tasks")
 
 STATES: tuple[str, ...] = ("queued", "running", "paused", "needs_input", "done", "failed", "cancelled")
@@ -291,6 +293,14 @@ class TaskStore:
             conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
         return True
 
+    def raise_cost(self, task_id: str, total_usd: float) -> None:
+        """Record spend that a finished or stopped run incurred. Never lowers the stored total."""
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE tasks SET cost_usd = MAX(cost_usd, ?) WHERE id = ?",
+                (float(total_usd), task_id),
+            )
+
     def reconcile_interrupted(self) -> int:
         """Mark tasks that were queued or running when the process stopped as failed."""
         with self._connect() as conn:
@@ -391,8 +401,10 @@ class TaskRunner:
         pipeline: PipelineFn = default_pipeline,
         missing_input: MissingInputFn = default_missing_input,
         mode_for: ModeFn = llm_mode_for,
+        task_cap_usd: float = TASK_LLM_CAP_USD,
     ) -> None:
         self.store = store
+        self.task_cap_usd = float(task_cap_usd)
         self.pipeline = pipeline
         self.missing_input = missing_input
         self.mode_for = mode_for
@@ -485,10 +497,25 @@ class TaskRunner:
                 return str(rec["state"])
             await event.wait()
 
+    def _budget_for(self, task_id: str) -> RunBudget:
+        """The task ceiling, counting what it already spent in earlier runs (pause, reply, resume)."""
+        rec = self.store.get(task_id)
+        spent = float(rec["cost_usd"] or 0.0) if rec is not None else 0.0
+        return RunBudget(self.task_cap_usd, spent=spent)
+
+    def _settle(self, task_id: str, budget: RunBudget) -> None:
+        """Keep the spend of a run that ended by pause, cancel, failure or completion."""
+        try:
+            self.store.raise_cost(task_id, budget.spent)
+        except TaskNotFound:
+            pass
+
     async def _run(self, task_id: str, context: Any) -> None:
         me = asyncio.current_task()
+        budget = self._budget_for(task_id)
         try:
-            await self._execute(task_id, context)
+            with bound_budget(budget):
+                await self._execute(task_id, context, budget)
         except asyncio.CancelledError:
             LOG.info("task %s cancelled", task_id)
             raise
@@ -496,6 +523,7 @@ class TaskRunner:
             LOG.exception("task %s crashed", task_id)
             self._fail(task_id, str(exc) or type(exc).__name__)
         finally:
+            self._settle(task_id, budget)
             if self._runs.get(task_id) is me:
                 self._runs.pop(task_id, None)
 
@@ -506,7 +534,8 @@ class TaskRunner:
             LOG.warning("input check failed: %s", exc)
             return None
 
-    async def _execute(self, task_id: str, context: Any) -> None:
+    async def _execute(self, task_id: str, context: Any, budget: RunBudget | None = None) -> None:
+        budget = budget or self._budget_for(task_id)
         rec = self._require(task_id)
         if rec["state"] == "queued":
             rec = self.store.transition(task_id, "running")
@@ -560,7 +589,7 @@ class TaskRunner:
             return
         self.store.transition(
             task_id, "done", result=summary,
-            cost_usd=float(current["cost_usd"] or 0.0) + float(summary["cost_usd"]),
+            cost_usd=max(float(current["cost_usd"] or 0.0) + float(summary["cost_usd"]), budget.spent),
         )
 
 
