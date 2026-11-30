@@ -223,7 +223,7 @@ describe("RV sentiment panel", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Sentiment" }));
     const grid = screen.getByLabelText("RV scored headlines");
-    expect(grid.textContent).toContain("Tier");
+    expect(grid.textContent).toContain("Scoring model");
     expect(grid.textContent).toContain("Tier 1 · FinBERT");
     expect(grid.textContent).toContain("not reported");
   });

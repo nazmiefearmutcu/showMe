@@ -151,6 +151,35 @@ def _premium(deal: dict[str, Any]) -> float | None:
     return float(value) if field.get("status") == "parsed" and isinstance(value, (int, float)) else None
 
 
+def _stated_number(deal: dict[str, Any], name: str) -> float | None:
+    field = (deal.get("fields") or {}).get(name) or {}
+    value = field.get("value")
+    if field.get("status") == "parsed" and isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    return None
+
+
+def _deal_year(deal: dict[str, Any]) -> int | None:
+    """Year of the earliest filing that carries a date, else the year the deal was first seen."""
+    dates = sorted(str(f.get("filing_date") or "") for f in deal.get("filings") or [] if isinstance(f, dict))
+    stamp = next((d for d in dates if re.match(r"^\d{4}-\d{2}-\d{2}", d)), None) or str(deal.get("first_seen") or "")
+    match = re.match(r"^(\d{4})", stamp)
+    return int(match.group(1)) if match else None
+
+
+def _regression_row(deal: dict[str, Any]) -> dict[str, Any] | None:
+    """Premium, EV/EBITDA multiple and year of one stored deal, each only as the filing states it."""
+    premium = _premium(deal)
+    if premium is None:
+        return None
+    return {
+        "key": deal.get("key"),
+        "premium": premium,
+        "multiple": _stated_number(deal, "ev_multiple"),
+        "year": _deal_year(deal),
+    }
+
+
 def summarise(deals: Iterable[dict[str, Any]]) -> dict[str, Any]:
     """Premium median, consideration mix and industry medians over the stored deals."""
     rows = [d for d in deals if isinstance(d, dict)]
@@ -178,6 +207,7 @@ def summarise(deals: Iterable[dict[str, Any]]) -> dict[str, Any]:
         })
     by_industry.sort(key=lambda g: (-g["deal_count"], g["industry"]))
     return {
+        "regression_rows": [r for r in (_regression_row(d) for d in rows) if r is not None],
         "deal_count": len(rows),
         "premium": {
             "n": len(premiums),

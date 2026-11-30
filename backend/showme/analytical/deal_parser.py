@@ -34,6 +34,7 @@ FIELDS: tuple[str, ...] = (
     "advisors",
     "breakup_fee",
     "expected_close",
+    "ev_multiple",
 )
 
 _QUOTE_CHARS = 220
@@ -171,6 +172,33 @@ _PREMIUM_RE = re.compile(
     re.IGNORECASE,
 )
 _PREMIUM_CONTEXT = ("unaffected", "closing", "per share", "share price", "stock price", "trading price")
+
+
+# ---------------------------------------------------------------- EV / EBITDA multiple
+
+_EV_MULTIPLE_RE = re.compile(
+    r"(\d{1,3}(?:\.\d+)?)\s*(?:x|times)\s+(?:the\s+)?"
+    r"(?:(?:adjusted|forward|last|next|trailing|ltm|ntm|ttm|calendar|fiscal|twelve[-\s]months?|12[-\s]months?)\s+)*"
+    r"EBITDA\b",
+    re.IGNORECASE,
+)
+_EV_CONTEXT = ("enterprise value", "transaction value", "implied", "purchase price")
+
+
+def _ev_multiple(flat: str, url: str, label: str) -> dict[str, Any]:
+    """A stated EV/EBITDA multiple ("8.5x EBITDA", "8.5 times adjusted EBITDA") in deal language.
+
+    Only a multiple the text states is returned; it is never computed from prices or EBITDA.
+    """
+    for match in _EV_MULTIPLE_RE.finditer(flat):
+        context = flat[max(0, match.start() - 200):match.end() + 120].lower()
+        if not any(word in context for word in _EV_CONTEXT):
+            continue
+        value = float(match.group(1))
+        if not 0 < value < 100:
+            continue
+        return _parsed(round(value, 2), flat, match.start(), match.end(), url, label)
+    return _not_stated()
 
 
 def _premium(flat: str, url: str, label: str) -> dict[str, Any]:
@@ -352,6 +380,7 @@ def parse_deal_document(text: str, *, url: str, label: str) -> dict[str, dict[st
         "advisors": _advisors(flat, url, label),
         "breakup_fee": _breakup_fee(flat, url, label),
         "expected_close": _expected_close(flat, url, label),
+        "ev_multiple": _ev_multiple(flat, url, label),
     }
 
 

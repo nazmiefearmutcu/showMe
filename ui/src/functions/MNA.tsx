@@ -221,7 +221,7 @@ const SECTIONS: Record<MnaAnalysis, Section[]> = {
     { title: "Reference", fields: ["current_price"] },
     {
       title: "LBO band",
-      hint: "The LBO range uses the LBO tab's deal terms. Blank shares or net debt leave that row as a gap.",
+      hint: "The LBO range uses the LBO tab's deal terms, and shows a gap until you enter them. Blank shares or net debt fall back to the symbol's DCFS share count and provider net debt.",
       fields: [
         "lbo_shares_outstanding",
         "lbo_existing_net_debt",
@@ -477,6 +477,17 @@ function SectionForm({
   );
 }
 
+const LBO_DEFAULT_VALUES = initialValues("lbo", LBO_SPEC);
+const LBO_PLACEHOLDER_REASON =
+  "the LBO tab still holds its placeholder terms, so no LBO price is shown. Enter your deal terms on the LBO tab to get this band.";
+
+/** True while every LBO input and debt row still equals its placeholder default. */
+function lboTermsArePlaceholder(values: FormValues): boolean {
+  return Object.keys(LBO_DEFAULT_VALUES).every(
+    (key) => JSON.stringify(values[key]) === JSON.stringify(LBO_DEFAULT_VALUES[key]),
+  );
+}
+
 export function MNAPane({ code, symbol }: FunctionPaneProps) {
   const [tab, setTab] = useState<MnaTab>("lbo");
   const [view, setView] = useState<PremiumView>("premium");
@@ -498,10 +509,15 @@ export function MNAPane({ code, symbol }: FunctionPaneProps) {
       };
     const { payload, errors } = buildPayload(analysis, spec, values);
     if (analysis === "football_field") {
-      // The LBO band uses the LBO tab's deal terms, only when those terms are valid.
+      // The LBO band uses the LBO tab's deal terms only once the user has entered them.
+      // Placeholder terms are never priced: the band is a gap that says so.
       const lbo = buildPayload("lbo", LBO_SPEC, values);
       const lboBlock = payload.lbo as Record<string, unknown> | undefined;
-      if (lboBlock && lbo.errors.length === 0) lboBlock.payload = lbo.payload;
+      if (lboBlock) {
+        if (lboTermsArePlaceholder(values)) lboBlock.reason = LBO_PLACEHOLDER_REASON;
+        else if (lbo.errors.length === 0) lboBlock.payload = lbo.payload;
+        else lboBlock.reason = `The LBO deal terms are incomplete: ${lbo.errors[0]}`;
+      }
       if (reverse) payload.reverse_dcf = reverse;
     }
     return {

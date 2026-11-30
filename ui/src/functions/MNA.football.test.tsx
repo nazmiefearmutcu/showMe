@@ -192,7 +192,7 @@ describe("MNA football field prefill", () => {
     expect(screen.queryByDisplayValue("31.25")).toBeNull();
   });
 
-  it("sends the LBO band only with the LBO deal terms, and names a missing share count", async () => {
+  it("does not price the LBO band from placeholder terms; it names the reason instead", async () => {
     render(<MNAPane code="MNA" symbol="AAPL" />);
     openFootball();
     await waitFor(() => expect(lastMnaPayload().lbo).toBeTruthy());
@@ -200,7 +200,32 @@ describe("MNA football field prefill", () => {
     expect(lbo.target_irr_low).toBeCloseTo(0.2);
     expect(lbo.target_irr_high).toBeCloseTo(0.25);
     expect(lbo.shares_outstanding).toBeUndefined();
-    expect((lbo.payload as Record<string, unknown>).entry_ebitda).toBe(100);
+    expect(lbo.payload).toBeUndefined();
+    expect(String(lbo.reason)).toMatch(/placeholder terms/);
+  });
+
+  it("sends the LBO payload once the user has changed an LBO deal term", async () => {
+    render(<MNAPane code="MNA" symbol="AAPL" />);
+    fireEvent.click(screen.getByRole("tab", { name: "LBO" }));
+    fireEvent.change(screen.getByLabelText(/Entry EBITDA/), { target: { value: "120" } });
+    openFootball();
+    await waitFor(() =>
+      expect(((lastMnaPayload().lbo as Record<string, unknown>) ?? {}).payload).toBeTruthy(),
+    );
+    const lbo = lastMnaPayload().lbo as Record<string, unknown>;
+    expect((lbo.payload as Record<string, unknown>).entry_ebitda).toBe(120);
+    expect(lbo.reason).toBeUndefined();
+  });
+
+  it("forwards the provider net debt from DCFS as the reverse-DCF net debt in $m", async () => {
+    answers.DCFS = {
+      state: "ok",
+      data: { data: { ...DCFS_OK, assumptions: { ...DCFS_OK.assumptions, net_debt_millions: 250 } } },
+    };
+    render(<MNAPane code="MNA" symbol="AAPL" />);
+    openFootball();
+    await waitFor(() => expect(lastMnaPayload().reverse_dcf).toBeTruthy());
+    expect((lastMnaPayload().reverse_dcf as Record<string, unknown>).net_debt).toBe(250);
   });
 });
 

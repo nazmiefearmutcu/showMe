@@ -39,6 +39,8 @@ export interface ReverseDcfInputs {
   terminal_growth?: number;
   discount_rate?: number;
   shares_outstanding?: number;
+  /** Total debt less total cash in $m, from the provider (DCFS). Absent when the provider had none. */
+  net_debt?: number;
   fade?: boolean;
 }
 
@@ -98,6 +100,8 @@ export function buildFootballPrefill(
     if (g !== undefined) reverse.terminal_growth = g;
     if (rate !== undefined) reverse.discount_rate = rate;
     if (shares !== undefined) reverse.shares_outstanding = shares;
+    const netDebt = finite(a.net_debt_millions);
+    if (netDebt !== undefined) reverse.net_debt = netDebt;
     if (typeof a.growth_fade === "boolean") reverse.fade = a.growth_fade;
   }
   return { rows: [dcfsRow, rvRow], reverse };

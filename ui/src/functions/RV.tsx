@@ -670,7 +670,7 @@ function SentimentPanel({ block }: { block: SentimentBlock | null }) {
       },
       {
         key: "tier",
-        header: "Tier",
+        header: "Scoring model",
         width: 200,
         render: (r) => <span className="u-text-mute">{r.scoring_tier ?? "not reported"}</span>,
       },

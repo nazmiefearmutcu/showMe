@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import re
 from datetime import datetime, timezone
 from typing import Any
@@ -66,6 +67,10 @@ def _now() -> str:
 
 
 _INDUSTRY_BASIS = "SIC description of the filing's EDGAR filer (the filer may be the acquirer)"
+_SCAN_REGRESSION_BASIS = (
+    "OLS of stated premium on the stated EV/EBITDA multiple and the filing year, over every deal in the "
+    "local deal store. Each term is read from the filing text (never computed); a deal missing one is excluded and counted."
+)
 _BODY_CONCURRENCY = 3
 _BODY_TIMEOUT_S = 15.0
 _SCAN_BUDGET_S = 45.0
@@ -89,6 +94,7 @@ def _apply_terms(row: dict[str, Any]) -> None:
     row["target"] = _field_value(fields, "target")
     row["acquirer"] = _field_value(fields, "acquirer")
     row["offer_premium"] = _field_value(fields, "premium")
+    row["ev_ebitda_multiple"] = _field_value(fields, "ev_multiple")
     row["field_status"] = dp.field_summary(fields) if fields else "not_fetched"
 
 
@@ -166,24 +172,58 @@ def _reverse_bounds_block(raw: Any) -> dict[str, Any] | None:
     return {"low_value": bounds["low_value"], "high_value": bounds["high_value"]}
 
 
-def _lbo_range_block(raw: Any) -> dict[str, Any] | None:
-    """Football-field LBO band: per-share price for the target sponsor IRRs on the LBO inputs."""
+def _lbo_range_block(raw: Any, reverse_raw: Any = None) -> dict[str, Any] | None:
+    """Football-field LBO band: per-share price for the target sponsor IRRs on the LBO inputs.
+
+    The band needs the user's deal terms (``payload``). When the front end sends a
+    ``reason`` instead of a payload (the LBO tab still holds placeholder terms), the
+    band is a gap that names that reason. Shares and existing net debt fall back to
+    the reverse-DCF inputs when the user left them blank: DCFS shares are a raw count
+    and the provider net debt is in reporting currency, both converted to millions.
+    """
     if raw is None:
         return None
     if not isinstance(raw, dict):
         return {"status": "insufficient_input", "reason": "'lbo' must be an object with payload, shares_outstanding, existing_net_debt and the target IRRs."}
+    payload = raw.get("payload")
+    if not isinstance(payload, dict):
+        given = str(raw.get("reason") or "").strip()
+        return {"status": "insufficient_input",
+                "reason": f"LBO range: {given or 'enter the LBO deal terms on the LBO tab.'}"}
+    fallback = _lbo_fallbacks(reverse_raw)
+    merged = dict(raw)
+    sources: dict[str, str] = {"shares_outstanding": "user input", "existing_net_debt": "user input"}
+    if merged.get("shares_outstanding") in (None, "") and "shares_outstanding" in fallback:
+        merged["shares_outstanding"] = fallback["shares_outstanding"]
+        sources["shares_outstanding"] = "reverse DCF share count (DCFS raw count, in millions)"
+    if merged.get("existing_net_debt") in (None, "") and "existing_net_debt" in fallback:
+        merged["existing_net_debt"] = fallback["existing_net_debt"]
+        sources["existing_net_debt"] = "provider total debt less total cash (DCFS, in millions)"
     try:
-        payload = raw.get("payload")
-        if not isinstance(payload, dict):
-            raise m.InputError("'lbo.payload' must be the LBO deal terms object.")
-        shares = m.num(raw, "shares_outstanding", lo=0.0, allow_zero=False)
-        net_debt = m.num(raw, "existing_net_debt")
+        shares = m.num(merged, "shares_outstanding", lo=0.0, allow_zero=False)
+        net_debt = m.num(merged, "existing_net_debt")
         irr_low = m.num(raw, "target_irr_low", lo=0.0, hi=5.0, allow_zero=False)
         irr_high = m.num(raw, "target_irr_high", lo=0.0, hi=5.0, allow_zero=False)
-        return m.lbo_price_range(payload, shares=shares, net_debt=net_debt,
-                                 irr_low=irr_low, irr_high=irr_high)
+        out = m.lbo_price_range(payload, shares=shares, net_debt=net_debt,
+                                irr_low=irr_low, irr_high=irr_high)
     except m.InputError as exc:
         return {"status": "insufficient_input", "reason": f"LBO range: {exc}"}
+    return {**out, "inputs": {"shares_outstanding_m": shares, "existing_net_debt_m": net_debt,
+                              "sources": sources}}
+
+
+def _lbo_fallbacks(reverse_raw: Any) -> dict[str, float]:
+    """Shares (millions) and net debt (millions) that the reverse-DCF inputs supply, when finite."""
+    if not isinstance(reverse_raw, dict):
+        return {}
+    out: dict[str, float] = {}
+    shares = reverse_raw.get("shares_outstanding")
+    if isinstance(shares, (int, float)) and not isinstance(shares, bool) and shares > 0:
+        out["shares_outstanding"] = float(shares) / 1e6
+    net_debt = reverse_raw.get("net_debt")
+    if isinstance(net_debt, (int, float)) and not isinstance(net_debt, bool) and math.isfinite(net_debt):
+        out["existing_net_debt"] = float(net_debt)
+    return out
 
 
 @FunctionRegistry.register
@@ -266,7 +306,7 @@ class MNAFunction(BaseFunction):
             return m.football_field(
                 p,
                 reverse_bounds=_reverse_bounds_block(p.get("reverse_dcf")),
-                lbo_range=_lbo_range_block(p.get("lbo")),
+                lbo_range=_lbo_range_block(p.get("lbo"), p.get("reverse_dcf")),
             )
         if analysis == "regression":
             return m.deal_regression(p)
@@ -318,6 +358,7 @@ class MNAFunction(BaseFunction):
             _apply_terms(row)
 
         store_block, premium_summary = self._update_store(rows, as_of=base["as_of"])
+        regression = m.deal_regression({"rows": premium_summary["regression_rows"], "target": "premium"})
         scan_premiums = [r["offer_premium"] for r in rows if isinstance(r.get("offer_premium"), (int, float))]
         counts = {"parsed": 0, "not_stated": 0, "not_fetched": 0}
         for r in rows:
@@ -354,6 +395,8 @@ class MNAFunction(BaseFunction):
                 "premium_basis": "premium stated in filing text, across the deal store",
                 "consideration_mix": premium_summary["consideration_mix"],
                 "industry_medians": premium_summary["by_industry"],
+                "regression": regression,
+                "regression_basis": _SCAN_REGRESSION_BASIS,
                 "store": store_block,
                 "industry_basis": _INDUSTRY_BASIS,
             },

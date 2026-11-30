@@ -688,7 +688,7 @@ export const FOOTBALL_SPEC: FormSpec = {
       kind: "number",
       unit: "m shares",
       value: "",
-      hint: "For the LBO band: converts the LBO equity value to a per-share price. Blank leaves the LBO row a gap.",
+      hint: "For the LBO band: converts the LBO equity value to a per-share price. Blank uses the DCFS share count for the symbol.",
     },
     {
       id: "lbo_existing_net_debt",
@@ -697,7 +697,7 @@ export const FOOTBALL_SPEC: FormSpec = {
       kind: "number",
       unit: "$m",
       value: "",
-      hint: "Net debt the buyer takes over, in the same units as the LBO EBITDA.",
+      hint: "Net debt the buyer takes over, in $m. Blank uses the provider's total debt less total cash for the symbol; with neither, the LBO row is a gap.",
     },
     {
       id: "lbo_target_irr_low",
