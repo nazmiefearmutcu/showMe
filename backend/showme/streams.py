@@ -515,6 +515,8 @@ class _Channel:
     reconnect_count: int = 0
     error_count: int = 0
     dropped_tick_count: int = 0
+    # Ticks fanned out to subscribers (one per upstream tick, counted before queue drops).
+    publish_count: int = 0
     last_error: str | None = None
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
@@ -589,6 +591,7 @@ class StreamHub:
             "reconnecting_count": 0,
             "error_count": 0,
             "dropped_tick_count": 0,
+            "publish_count": 0,
         }
         channels_out: list[dict[str, Any]] = []
         # C11 fix: hold the snapshot lock around the WHOLE per-channel
@@ -625,6 +628,12 @@ class StreamHub:
                     "reconnect_count": channel.reconnect_count,
                     "error_count": channel.error_count,
                     "dropped_tick_count": channel.dropped_tick_count,
+                    "publish_count": channel.publish_count,
+                    "last_publish_at": (
+                        datetime.fromtimestamp(channel.last_tick_received_at, tz=timezone.utc).isoformat()
+                        if channel.last_tick_received_at is not None
+                        else None
+                    ),
                     "queue_depths": queue_depths,
                     "last_error": channel.last_error,
                     "created_at": channel.created_at,
@@ -634,6 +643,7 @@ class StreamHub:
                 totals["channel_count"] += 1
                 totals["subscriber_count"] += len(channel.queues)
                 totals["dropped_tick_count"] += channel.dropped_tick_count
+                totals["publish_count"] += channel.publish_count
                 if effective_status == "live":
                     totals["live_count"] += 1
                 elif effective_status == "stale":
@@ -704,6 +714,7 @@ class StreamHub:
                             channel.last_tick_received_at = self._now()
                             channel.updated_at = channel.last_tick_received_at
                             channel.status = "live"
+                            channel.publish_count += 1
                         any_dropped_this_tick = False
                         for q in list(channel.queues):
                             if q.full():

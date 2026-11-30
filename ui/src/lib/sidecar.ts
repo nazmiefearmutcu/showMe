@@ -433,6 +433,17 @@ export interface StreamChannelStats {
   subscribers: number;
   last_price: number | null;
   source: string | null;
+  /** Backend channel status: live, stale, reconnecting, error or idle (optional on older payloads). */
+  status?: string | null;
+  /** Ticks fanned out to subscribers since the channel started (null/absent on older payloads). */
+  publish_count?: number | null;
+  /** Milliseconds since the last tick, measured by the backend clock. */
+  last_tick_age_ms?: number | null;
+  last_publish_at?: string | null;
+  error_count?: number | null;
+  dropped_tick_count?: number | null;
+  reconnect_count?: number | null;
+  last_error?: string | null;
 }
 
 export interface StreamStats {

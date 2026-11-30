@@ -95,3 +95,15 @@ describe("Markdown", () => {
     expect(onTicker).toHaveBeenCalledWith("NVDA");
   });
 });
+
+describe("ticker chips in notes", () => {
+  it("reports each chip click once with the symbol, so the note can open its actions", () => {
+    const onTicker = vi.fn();
+    render(<Markdown source={"Watch $aapl and $msft"} onTicker={onTicker} />);
+    fireEvent.click(screen.getByRole("button", { name: "Open AAPL" }));
+    expect(onTicker).toHaveBeenCalledTimes(1);
+    expect(onTicker).toHaveBeenLastCalledWith("AAPL");
+    fireEvent.click(screen.getByRole("button", { name: "Open MSFT" }));
+    expect(onTicker).toHaveBeenLastCalledWith("MSFT");
+  });
+});

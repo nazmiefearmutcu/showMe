@@ -434,16 +434,26 @@ class FILESFunction(BaseFunction):
                 "Refresh the list and pick another file.",
             )
         size = path.stat().st_size
+        # `full` reads the whole file (used by BQUANT to open a saved .ipynb). It is
+        # bounded by the same write limit, so a larger file is refused, not cut.
+        full = _truthy(params.get("full"))
+        if full and size > MAX_WRITE_BYTES:
+            return _input_error(
+                self.code,
+                f"{name} is {size:,} bytes, above the {MAX_WRITE_BYTES // (1024 * 1024)} MB limit for a full read.",
+                "Open a smaller file, or open it from the file folder.",
+            )
         with open(path, "rb") as handle:
             head = handle.read(PREVIEW_SNIFF_BYTES)
         binary = _looks_binary(head)
         text: str | None = None
         truncated = False
         if not binary and size > 0:
+            read_limit = MAX_WRITE_BYTES if full else PREVIEW_CAP_CHARS * 4
             with open(path, "rb") as handle:
-                raw = handle.read(PREVIEW_CAP_CHARS * 4)
+                raw = handle.read(read_limit)
             text = raw.decode("utf-8", errors="replace")
-            if len(text) > PREVIEW_CAP_CHARS:
+            if not full and len(text) > PREVIEW_CAP_CHARS:
                 text = text[:PREVIEW_CAP_CHARS]
                 truncated = True
             elif size > len(raw):

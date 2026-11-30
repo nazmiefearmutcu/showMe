@@ -69,3 +69,24 @@ describe("draft persistence", () => {
     if (!malformed.ok) expect(malformed.reason).toContain("malformed");
   });
 });
+
+describe("readDraftSummary", () => {
+  it("returns the listing fields of a saved draft", async () => {
+    const { readDraftSummary } = await import("./draft");
+    const storage = memoryStorage();
+    const base = emptyGraph("w2", "Listing");
+    saveDraft(storage, addNode(base, catalog, "transform.filter", { x: 1, y: 1 }).graph, () => "2026-11-29T10:00:00.000Z");
+    const summary = readDraftSummary(storage);
+    expect(summary).toEqual({ savedAt: "2026-11-29T10:00:00.000Z", name: "Listing", nodeCount: 1 });
+  });
+
+  it("returns null for empty, blocked or malformed storage", async () => {
+    const { readDraftSummary } = await import("./draft");
+    expect(readDraftSummary(null)).toBeNull();
+    expect(readDraftSummary(memoryStorage())).toBeNull();
+    expect(readDraftSummary(throwingStorage())).toBeNull();
+    const bad = memoryStorage();
+    bad.setItem(DRAFT_STORAGE_KEY, "not json");
+    expect(readDraftSummary(bad)).toBeNull();
+  });
+});

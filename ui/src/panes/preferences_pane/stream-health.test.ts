@@ -1,0 +1,50 @@
+import { describe, expect, it } from "vitest";
+import { streamAgeText, streamTopicTier } from "./stream-health";
+
+describe("streamTopicTier (PaneHealth tiers)", () => {
+  it("is live only for a live channel with a fresh tick and no recorded error", () => {
+    expect(
+      streamTopicTier({ status: "live", last_tick_age_ms: 800, last_error: null }),
+    ).toBe("live");
+  });
+
+  it("is stale when the backend has marked the channel stale", () => {
+    expect(streamTopicTier({ status: "stale", last_tick_age_ms: 60_000 })).toBe("stale");
+  });
+
+  it("is degraded when reconnecting, in error, or of unknown status", () => {
+    expect(streamTopicTier({ status: "reconnecting", last_tick_age_ms: 90_000 })).toBe(
+      "degraded",
+    );
+    expect(streamTopicTier({ status: "error" })).toBe("degraded");
+    expect(streamTopicTier({ status: null })).toBe("degraded");
+  });
+
+  it("is degraded when live but the tick age is unknown, never assumed healthy", () => {
+    expect(streamTopicTier({ status: "live", last_tick_age_ms: null })).toBe("degraded");
+  });
+
+  it("is degraded when live with a last error on record (for example dropped ticks)", () => {
+    expect(
+      streamTopicTier({
+        status: "live",
+        last_tick_age_ms: 100,
+        last_error: "dropped_count=3",
+      }),
+    ).toBe("degraded");
+  });
+});
+
+describe("streamAgeText", () => {
+  it("says never when the backend has no tick yet", () => {
+    expect(streamAgeText(null)).toBe("never");
+    expect(streamAgeText(undefined)).toBe("never");
+  });
+
+  it("formats seconds, minutes and hours", () => {
+    expect(streamAgeText(400)).toBe("<1s ago");
+    expect(streamAgeText(12_000)).toBe("12s ago");
+    expect(streamAgeText(90_000)).toBe("1m ago");
+    expect(streamAgeText(7_200_000)).toBe("2h ago");
+  });
+});

@@ -33,11 +33,19 @@ import { PaneState } from "@/design-system/PaneState";
 import { copyTextToClipboard } from "@/design-system/clipboard";
 import { runFunction } from "@/lib/functions";
 import { useFunction } from "@/lib/useFunction";
+import { toast } from "@/lib/toast";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
+import {
+  listNotebookFiles,
+  readNotebookFromFiles,
+  saveNotebookToFiles,
+  type NotebookFileRow,
+} from "./bquant-files";
 import type { FunctionPaneProps } from "./registry-types";
 import {
   CELL_TIME_LIMITS_S,
   applyRunResult,
+  CELL_TITLE_MAX,
   cellIndex,
   clearAllOutputs,
   createCell,
@@ -47,9 +55,12 @@ import {
   ipynbToCells,
   markRunning,
   moveCell,
-  notebookToIpynb,
+  notebookDocumentText,
+  parseNotebookText,
   NOTEBOOK_STORAGE_KEY,
+  renameCell,
   renderMarkdown,
+  reorderCell,
   restoreSources,
   serializeSources,
   setCellSource,
@@ -182,6 +193,7 @@ export function BQUANTPane({ code }: FunctionPaneProps) {
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
   const [pendingReplace, setPendingReplace] = useState<{ cells: NotebookCell[]; label: string; name: string } | null>(null);
   const [notebookName, setNotebookName] = useState("bquant-notebook");
+  const [filesRows, setFilesRows] = useState<NotebookFileRow[] | null>(null);
   const mounted = useRef(true);
   const fileInput = useRef<HTMLInputElement | null>(null);
 
@@ -403,8 +415,8 @@ export function BQUANTPane({ code }: FunctionPaneProps) {
   };
 
   const saveNotebook = () => {
-    const doc = notebookToIpynb(cellsRef.current, { showme: { app: "BQUANT", saved_at: new Date().toISOString() } });
-    const blob = new Blob([JSON.stringify(doc, null, 1)], { type: "application/x-ipynb+json" });
+    const text = notebookDocumentText(cellsRef.current, new Date().toISOString());
+    const blob = new Blob([text], { type: "application/x-ipynb+json" });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
@@ -413,6 +425,58 @@ export function BQUANTPane({ code }: FunctionPaneProps) {
     anchor.click();
     anchor.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 0);
+  };
+
+  /** Save the notebook into the FILES store (the same nbformat 4 text as the download). */
+  const saveToFiles = async () => {
+    setNotice(null);
+    const name = `${notebookName.trim() || "bquant-notebook"}.ipynb`;
+    const result = await saveNotebookToFiles(name, notebookDocumentText(cellsRef.current, new Date().toISOString()));
+    if (!mounted.current) return;
+    if (!result.ok) {
+      setNotice(result.reason);
+      return;
+    }
+    toast.success(
+      result.value.renamed
+        ? `Saved to FILES as ${result.value.savedAs} (a file with that name already existed)`
+        : `Saved to FILES as ${result.value.savedAs}`,
+    );
+  };
+
+  /** List the notebooks in FILES so one can be opened. */
+  const toggleFilesPanel = async () => {
+    if (filesRows !== null) {
+      setFilesRows(null);
+      return;
+    }
+    setNotice(null);
+    const result = await listNotebookFiles();
+    if (!mounted.current) return;
+    if (!result.ok) {
+      setNotice(result.reason);
+      return;
+    }
+    setFilesRows(result.value);
+  };
+
+  /** Open a notebook from FILES: read in full, parse, then replace (after confirmation when work is on screen). */
+  const openFromFiles = async (name: string) => {
+    setNotice(null);
+    const read = await readNotebookFromFiles(name);
+    if (!mounted.current) return;
+    if (!read.ok) {
+      setNotice(read.reason);
+      return;
+    }
+    try {
+      const parsed = parseNotebookText(read.value);
+      setFilesRows(null);
+      requestReplace(parsed.cells, name, name.replace(/\.ipynb$/i, "") || "bquant-notebook");
+      setTab("notebook");
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : `${name} could not be read as a notebook.`);
+    }
   };
 
   const openExample = async (name: string, title: string) => {
@@ -504,6 +568,13 @@ export function BQUANTPane({ code }: FunctionPaneProps) {
                 onAddCell={addCell}
                 onMove={(id, delta) => setCells((prev) => moveCell(prev, id, delta))}
                 onDuplicate={(id) => setCells((prev) => duplicateCell(prev, id))}
+                onRename={(id, title) => setCells((prev) => renameCell(prev, id, title))}
+                onReorder={(fromId, toId) =>
+                  setCells((prev) => {
+                    const to = cellIndex(prev, toId);
+                    return to < 0 ? prev : reorderCell(prev, fromId, to);
+                  })
+                }
                 onAskDelete={(id) => setPendingDelete(id)}
                 onSource={(id, source) => setCells((prev) => setCellSource(prev, id, source))}
                 onFocusCell={(id) => setFocusId(id)}
@@ -514,6 +585,10 @@ export function BQUANTPane({ code }: FunctionPaneProps) {
                 onNameChange={setNotebookName}
                 onOpenFile={() => fileInput.current?.click()}
                 onSave={saveNotebook}
+                filesRows={filesRows}
+                onSaveFiles={() => void saveToFiles()}
+                onToggleFiles={() => void toggleFilesPanel()}
+                onOpenFromFile={(name) => void openFromFiles(name)}
                 onJumpTo={(id) => {
                   setFocusId(id);
                   setEditingId(null);
@@ -600,6 +675,8 @@ interface NotebookTabProps {
   onAddCell: (type: "code" | "markdown") => void;
   onMove: (id: string, delta: -1 | 1) => void;
   onDuplicate: (id: string) => void;
+  onRename: (id: string, title: string) => void;
+  onReorder: (fromId: string, toId: string) => void;
   onAskDelete: (id: string) => void;
   onSource: (id: string, source: string) => void;
   onFocusCell: (id: string) => void;
@@ -610,6 +687,10 @@ interface NotebookTabProps {
   onNameChange: (name: string) => void;
   onOpenFile: () => void;
   onSave: () => void;
+  filesRows: NotebookFileRow[] | null;
+  onSaveFiles: () => void;
+  onToggleFiles: () => void;
+  onOpenFromFile: (name: string) => void;
   onJumpTo: (id: string) => void;
 }
 
@@ -647,6 +728,12 @@ function NotebookTab(p: NotebookTabProps) {
         </button>
         <button type="button" className="btn" onClick={p.onSave}>
           Save .ipynb
+        </button>
+        <button type="button" className="btn" onClick={p.onSaveFiles}>
+          Save to FILES
+        </button>
+        <button type="button" className="btn" aria-expanded={p.filesRows !== null} onClick={p.onToggleFiles}>
+          Open from FILES
         </button>
         <button type="button" className="btn" aria-pressed={p.navOpen} onClick={p.onToggleNav}>
           Cells
@@ -688,6 +775,32 @@ function NotebookTab(p: NotebookTabProps) {
         <div role="alert" style={alertStyle}>
           {p.notice}
         </div>
+      ) : null}
+      {p.filesRows !== null ? (
+        <section aria-label="Notebooks in FILES" style={noteStyle}>
+          <strong>Notebooks in FILES</strong>
+          {p.filesRows.length === 0 ? (
+            <div style={mutedStyle}>No .ipynb files in FILES yet. Use Save to FILES first.</div>
+          ) : (
+            <ul style={{ listStyle: "none", padding: 0, margin: "6px 0 0", display: "grid", gap: 4 }}>
+              {p.filesRows.map((row) => (
+                <li key={row.name} style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <span style={monoStyle}>{row.name}</span>
+                  <span style={mutedStyle}>{row.size_bytes.toLocaleString()} bytes</span>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => p.onOpenFromFile(row.name)}
+                    aria-label={`Open ${row.name} from FILES`}
+                    style={{ marginLeft: "auto" }}
+                  >
+                    Open
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
       ) : null}
       {!started && p.kernelState === "not_started" ? (
         <div role="note" style={noteStyle}>
@@ -732,6 +845,8 @@ function NotebookTab(p: NotebookTabProps) {
               onRun={() => p.onRunCell(cell.id)}
               onMove={(d) => p.onMove(cell.id, d)}
               onDuplicate={() => p.onDuplicate(cell.id)}
+              onRename={(title) => p.onRename(cell.id, title)}
+              onDropFrom={(fromId) => p.onReorder(fromId, cell.id)}
               onDelete={() => p.onAskDelete(cell.id)}
               onSource={(s) => p.onSource(cell.id, s)}
               onFocus={() => p.onFocusCell(cell.id)}
@@ -768,6 +883,9 @@ function statusColor(cell: NotebookCell): string {
   return "var(--text-mute)";
 }
 
+/** Drag payload type for reordering cells inside the notebook. */
+const CELL_DRAG_TYPE = "application/x-bquant-cell";
+
 interface CellViewProps {
   cell: NotebookCell;
   index: number;
@@ -778,6 +896,8 @@ interface CellViewProps {
   onRun: () => void;
   onMove: (delta: -1 | 1) => void;
   onDuplicate: () => void;
+  onRename: (title: string) => void;
+  onDropFrom: (fromId: string) => void;
   onDelete: () => void;
   onSource: (source: string) => void;
   onFocus: () => void;
@@ -790,13 +910,79 @@ function CellView(p: CellViewProps) {
   const { cell } = p;
   const isMarkdown = cell.type === "markdown";
   const showEditor = !isMarkdown || p.editing || cell.source.trim() === "";
+  const [renaming, setRenaming] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
+  // Enter, Escape and blur can all end a rename. The flag stops the blur that
+  // follows an Escape from saving the draft.
+  const titleDone = useRef(false);
+  const startRename = () => {
+    titleDone.current = false;
+    setTitleDraft(cell.title ?? "");
+    setRenaming(true);
+  };
+  const finishRename = (save: boolean) => {
+    if (titleDone.current) return;
+    titleDone.current = true;
+    if (save) p.onRename(titleDraft);
+    setRenaming(false);
+  };
   return (
-    <section aria-label={`${isMarkdown ? "Text" : "Code"} cell ${p.index + 1}`} style={cellStyle}>
+    <section
+      aria-label={`${isMarkdown ? "Text" : "Code"} cell ${p.index + 1}`}
+      style={cellStyle}
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        const fromId = e.dataTransfer.getData(CELL_DRAG_TYPE);
+        if (!fromId) return;
+        e.preventDefault();
+        p.onDropFrom(fromId);
+      }}
+    >
       <header style={cellHeaderStyle}>
+        <button
+          type="button"
+          className="btn"
+          draggable
+          aria-label={`Drag to reorder cell ${p.index + 1}`}
+          title="Drag to reorder. The arrow buttons do the same from the keyboard."
+          onDragStart={(e) => {
+            e.dataTransfer.setData(CELL_DRAG_TYPE, cell.id);
+            e.dataTransfer.effectAllowed = "move";
+          }}
+          style={{ cursor: "grab", paddingInline: 6 }}
+        >
+          ⠿
+        </button>
         <span style={monoStyle}>
           [{isMarkdown ? "md" : cell.executionCount ?? " "}] {isMarkdown ? "Text" : "Code"} · {p.index + 1}/{p.total}
         </span>
+        {renaming ? (
+          <input
+            aria-label={`Title of cell ${p.index + 1}`}
+            value={titleDraft}
+            maxLength={CELL_TITLE_MAX}
+            autoFocus
+            placeholder="Cell title"
+            onChange={(e) => setTitleDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                finishRename(true);
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                finishRename(false);
+              }
+            }}
+            onBlur={() => finishRename(true)}
+            style={{ ...selectStyle, minWidth: 160 }}
+          />
+        ) : cell.title ? (
+          <strong style={{ fontSize: "var(--font-size-sm)" }}>{cell.title}</strong>
+        ) : null}
         <span style={{ display: "inline-flex", gap: 4, marginLeft: "auto", flexWrap: "wrap" }}>
+          <button type="button" className="btn" onClick={startRename} aria-label={`Rename cell ${p.index + 1}`}>
+            Rename
+          </button>
           {!isMarkdown ? (
             <button type="button" className="btn" onClick={p.onRun} disabled={!p.canRun} aria-label={`Run cell ${p.index + 1}`}>
               ▶ Run

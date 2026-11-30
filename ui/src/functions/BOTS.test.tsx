@@ -206,3 +206,32 @@ describe("BOTS pane", () => {
     expect(spy).toHaveBeenCalled();
   });
 });
+
+describe("BOTS workflow drafts", () => {
+  afterEach(() => {
+    window.localStorage.clear();
+  });
+
+  it("lists a saved NODE draft as not running with no start control", async () => {
+    const { DRAFT_STORAGE_KEY } = await import("@/workflow/draft");
+    window.localStorage.setItem(
+      DRAFT_STORAGE_KEY,
+      JSON.stringify({
+        savedAt: "2026-11-29T09:00:00.000Z",
+        json: JSON.stringify({ name: "Morning check", nodes: [{ id: "a" }, { id: "b" }], edges: [] }),
+      }),
+    );
+    render(<BOTSPane />);
+    const row = screen.getByTestId("bots-draft-row");
+    expect(row).toHaveTextContent("Morning check");
+    expect(row).toHaveTextContent("Draft (not running)");
+    expect(row).toHaveTextContent("2");
+    expect(row.querySelector("button")).toBeNull();
+  });
+
+  it("explains when there are no drafts", () => {
+    render(<BOTSPane />);
+    expect(screen.queryByTestId("bots-draft-row")).toBeNull();
+    expect(screen.getByText(/no workflow drafts/i)).toBeInTheDocument();
+  });
+});

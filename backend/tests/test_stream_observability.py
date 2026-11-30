@@ -91,6 +91,7 @@ def test_stats_empty_envelope_has_stable_keys() -> None:
         "reconnecting_count",
         "error_count",
         "dropped_tick_count",
+        "publish_count",
     }
     assert set(stats["totals"]) == expected_totals
     for v in stats["totals"].values():
@@ -289,5 +290,68 @@ def test_close_alias_resolves_to_aclose() -> None:
         result = hub.close()
         assert asyncio.iscoroutine(result)
         await result
+
+    asyncio.run(_run())
+
+
+# ── publish_count (Developer diagnostics) ────────────────────────────────────
+
+
+def test_publish_count_counts_each_fanned_out_tick_per_channel() -> None:
+    async def _run() -> None:
+        ticks = [
+            Tick(symbol="BTCUSDT", price=1.0, source="fake"),
+            Tick(symbol="BTCUSDT", price=2.0, source="fake"),
+            Tick(symbol="BTCUSDT", price=3.0, source="fake"),
+        ]
+        clock = {"t": 1_700_000_000.0}
+        hub = StreamHub(
+            crypto_factory=lambda s: _ScriptedSource(s, ticks),
+            now=lambda: clock["t"],
+        )
+        sub = await hub.subscribe("BTCUSDT")
+        async with sub as queue:
+            for _ in range(3):
+                await asyncio.wait_for(queue.get(), timeout=1.0)
+            stats = hub.stats()
+            ch = stats["channels"][0]
+            assert ch["publish_count"] == 3
+            assert stats["totals"]["publish_count"] == 3
+            assert ch["last_publish_at"] is not None
+            assert ch["last_publish_at"].startswith("2023-11-14T22:13:20")
+
+    asyncio.run(_run())
+
+
+def test_publish_count_is_zero_and_last_publish_null_before_any_tick() -> None:
+    async def _run() -> None:
+        hub = StreamHub(crypto_factory=lambda s: _ScriptedSource(s, []))
+        sub = await hub.subscribe("ETHUSDT")
+        async with sub:
+            stats = hub.stats()
+            ch = stats["channels"][0]
+            assert ch["publish_count"] == 0
+            assert ch["last_publish_at"] is None
+            assert stats["totals"]["publish_count"] == 0
+
+    asyncio.run(_run())
+
+
+def test_publish_count_keeps_counting_when_a_slow_subscriber_drops_ticks() -> None:
+    async def _run() -> None:
+        ticks = [Tick(symbol="BTCUSDT", price=float(n), source="fake") for n in range(6)]
+        hub = StreamHub(
+            crypto_factory=lambda s: _ScriptedSource(s, ticks),
+            queue_maxsize=1,
+        )
+        sub = await hub.subscribe("BTCUSDT")
+        async with sub:
+            for _ in range(50):
+                await asyncio.sleep(0)
+                if hub.stats()["channels"][0]["publish_count"] >= 6:
+                    break
+            ch = hub.stats()["channels"][0]
+            assert ch["publish_count"] == 6
+            assert ch["dropped_tick_count"] > 0
 
     asyncio.run(_run())

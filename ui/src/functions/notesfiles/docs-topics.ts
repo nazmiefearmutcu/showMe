@@ -88,7 +88,8 @@ as data.`,
 A note has a title, a Markdown body, a category, a priority, an optional sentiment, tags and tickers.
 
 - Type $AAPL in the body, or list AAPL in the tickers field. Either one links the note to that symbol.
-- Click a ticker chip to open its Description (DES) page for that symbol.
+- Click a ticker chip to open its actions: Description, equity research, equity trading, news, the watchlist or a backtest for that symbol. Link to group sets the note's link group and sends the symbol to the panes in it.
+- Under the body, the note's symbols show their last quote from the shared quote store, with the source and the time it was taken.
 - Changes save automatically a few seconds after you stop typing. The editor shows the last saved time in UTC.
 - Favourite a note to pin it to the Favourites view. Archive a note to hide it from the Active view without deleting it.
 - Export writes the note as a Markdown file into the managed file store, where the File Manager lists it.

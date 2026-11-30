@@ -16,6 +16,12 @@ import {
 } from "@/lib/sidecar";
 import { SummaryStat } from "./migration";
 import { DataHubInspector } from "./datahub-inspector";
+import {
+  STREAM_TIER_LABEL,
+  STREAM_TIER_TONE,
+  streamAgeText,
+  streamTopicTier,
+} from "./stream-health";
 
 export function StreamsSection() {
   const port = useAppStore((s) => s.sidecarPort);
@@ -56,6 +62,59 @@ export function StreamsSection() {
         header: "Subs",
         numeric: true,
         width: 80,
+      },
+      {
+        key: "publish_count",
+        header: "Publishes",
+        numeric: true,
+        width: 100,
+        // A missing counter is a gap, never a zero.
+        render: (row) => (row.publish_count == null ? "—" : row.publish_count.toLocaleString("en-US")),
+      },
+      {
+        key: "last_tick_age_ms",
+        header: "Last publish",
+        width: 110,
+        render: (row) => (
+          <span className="u-text-secondary" data-testid={`stream-last-publish-${row.symbol}`}>
+            {streamAgeText(row.last_tick_age_ms)}
+          </span>
+        ),
+      },
+      {
+        key: "error_count",
+        header: "Errors",
+        numeric: true,
+        width: 80,
+        render: (row) => (row.error_count == null ? "—" : row.error_count),
+      },
+      {
+        key: "last_error",
+        header: "Last error",
+        width: 200,
+        render: (row) =>
+          row.last_error ? (
+            <span className="u-text-negative" title={row.last_error} data-testid={`stream-last-error-${row.symbol}`}>
+              {row.last_error.length > 60 ? `${row.last_error.slice(0, 60)}…` : row.last_error}
+            </span>
+          ) : (
+            <span className="u-text-mute">none</span>
+          ),
+      },
+      {
+        key: "state",
+        header: "State",
+        width: 110,
+        render: (row) => {
+          const tier = streamTopicTier(row);
+          return (
+            <span data-testid={`stream-state-${row.symbol}`}>
+              <Pill tone={STREAM_TIER_TONE[tier]} withDot={false}>
+                {STREAM_TIER_LABEL[tier]}
+              </Pill>
+            </span>
+          );
+        },
       },
       {
         key: "last_price",

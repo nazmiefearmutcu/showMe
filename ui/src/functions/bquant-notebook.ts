@@ -24,6 +24,8 @@ export interface CellOutput {
 export interface NotebookCell {
   id: string;
   type: CellType;
+  /** Optional user label shown in the cell header; persisted and written to ipynb metadata. */
+  title: string | null;
   source: string;
   outputs: CellOutput[];
   status: CellStatus;
@@ -59,10 +61,14 @@ export function newCellId(): string {
   return `cell-${Date.now().toString(36)}-${idSeq}`;
 }
 
-export function createCell(type: CellType, source = ""): NotebookCell {
+/** Longest cell title kept; longer input is cut, never rejected. */
+export const CELL_TITLE_MAX = 120;
+
+export function createCell(type: CellType, source = "", title: string | null = null): NotebookCell {
   return {
     id: newCellId(),
     type,
+    title: normalizeCellTitle(title),
     source,
     outputs: [],
     status: "idle",
@@ -91,6 +97,36 @@ export function insertCell(
   return { cells: next, id: cell.id };
 }
 
+/** Trimmed, length-capped title, or null when blank. */
+export function normalizeCellTitle(title: string | null | undefined): string | null {
+  if (typeof title !== "string") return null;
+  const trimmed = title.trim().slice(0, CELL_TITLE_MAX);
+  return trimmed === "" ? null : trimmed;
+}
+
+/** Set (or clear, with a blank value) a cell's title. Unknown ids leave the list unchanged. */
+export function renameCell(cells: NotebookCell[], id: string, title: string): NotebookCell[] {
+  if (cellIndex(cells, id) < 0) return cells;
+  const next = normalizeCellTitle(title);
+  return cells.map((c) => (c.id === id ? { ...c, title: next } : c));
+}
+
+/**
+ * Move a cell to `toIndex` (clamped to the list). Used by drag reorder: the
+ * index is where the cell should end up in the resulting list. Returns the
+ * same array when nothing moves.
+ */
+export function reorderCell(cells: NotebookCell[], id: string, toIndex: number): NotebookCell[] {
+  const from = cellIndex(cells, id);
+  if (from < 0 || !Number.isFinite(toIndex)) return cells;
+  const to = Math.max(0, Math.min(cells.length - 1, Math.trunc(toIndex)));
+  if (to === from) return cells;
+  const next = [...cells];
+  const [moved] = next.splice(from, 1);
+  next.splice(to, 0, moved);
+  return next;
+}
+
 export function moveCell(cells: NotebookCell[], id: string, delta: -1 | 1): NotebookCell[] {
   const from = cellIndex(cells, id);
   const to = from + delta;
@@ -106,7 +142,7 @@ export function duplicateCell(cells: NotebookCell[], id: string): NotebookCell[]
   const at = cellIndex(cells, id);
   if (at < 0) return cells;
   const source = cells[at];
-  const copy = createCell(source.type, source.source);
+  const copy = createCell(source.type, source.source, source.title);
   const next = [...cells];
   next.splice(at + 1, 0, copy);
   return next;
@@ -249,6 +285,19 @@ function toIpynbOutput(out: CellOutput, executionCount: number | null): IpynbOut
   }
 }
 
+/** Cell metadata: the showme title lives under its own namespace, so Jupyter ignores it safely. */
+function cellMetadata(cell: NotebookCell): Record<string, unknown> {
+  return cell.title ? { showme: { title: cell.title } } : {};
+}
+
+function titleFromMetadata(metadata: unknown): string | null {
+  if (!metadata || typeof metadata !== "object") return null;
+  const showme = (metadata as { showme?: unknown }).showme;
+  if (!showme || typeof showme !== "object") return null;
+  const title = (showme as { title?: unknown }).title;
+  return normalizeCellTitle(typeof title === "string" ? title : null);
+}
+
 export function notebookToIpynb(
   cells: NotebookCell[],
   metadata: Record<string, unknown> = {},
@@ -259,7 +308,7 @@ export function notebookToIpynb(
         return {
           cell_type: "markdown",
           id: c.id,
-          metadata: {},
+          metadata: cellMetadata(c),
           source: splitSource(c.source),
         };
       }
@@ -269,7 +318,7 @@ export function notebookToIpynb(
       return {
         cell_type: "code",
         id: c.id,
-        metadata: {},
+        metadata: cellMetadata(c),
         execution_count: c.executionCount,
         outputs,
         source: splitSource(c.source),
@@ -350,6 +399,7 @@ export function ipynbToCells(raw: unknown): ParsedNotebook {
     return {
       id,
       type,
+      title: titleFromMetadata(c.metadata),
       source: joinSource(c.source),
       outputs,
       status: type === "code" && outputs.length > 0 ? (hasError ? "error" : "ok") : "idle",
@@ -362,12 +412,32 @@ export function ipynbToCells(raw: unknown): ParsedNotebook {
   return { cells, metadata: (nb.metadata as Record<string, unknown>) ?? {} };
 }
 
+/** Serialise a notebook exactly as the .ipynb download and the FILES save do. */
+export function notebookDocumentText(cells: NotebookCell[], savedAt: string): string {
+  return JSON.stringify(
+    notebookToIpynb(cells, { showme: { app: "BQUANT", saved_at: savedAt } }),
+    null,
+    1,
+  );
+}
+
+/** Parse .ipynb text. Unreadable text gets a plain reason instead of a raw JSON parser message. */
+export function parseNotebookText(text: string): ParsedNotebook {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text) as unknown;
+  } catch {
+    throw new Error("This file is not valid JSON, so it cannot be read as a notebook.");
+  }
+  return ipynbToCells(raw);
+}
+
 /* ── per-viewer persistence (sources only) ───────────────────────────── */
 
 export function serializeSources(cells: NotebookCell[]): string {
   return JSON.stringify({
     version: 1,
-    cells: cells.map((c) => ({ id: c.id, type: c.type, source: c.source })),
+    cells: cells.map((c) => ({ id: c.id, type: c.type, title: c.title, source: c.source })),
   });
 }
 
@@ -380,10 +450,10 @@ export function restoreSources(raw: string | null | undefined): NotebookCell[] |
     const cells: NotebookCell[] = [];
     for (const item of parsed.cells) {
       if (!item || typeof item !== "object") return null;
-      const { type, source } = item as { type?: unknown; source?: unknown };
+      const { type, source, title } = item as { type?: unknown; source?: unknown; title?: unknown };
       if ((type !== "code" && type !== "markdown") || typeof source !== "string")
         return null;
-      cells.push(createCell(type, source));
+      cells.push(createCell(type, source, typeof title === "string" ? title : null));
     }
     return cells.length > 0 ? cells : null;
   } catch {

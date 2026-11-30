@@ -5,6 +5,7 @@
 import { describe, expect, it } from "vitest";
 import {
   applyRunResult,
+  CELL_TITLE_MAX,
   clearAllOutputs,
   createCell,
   deleteCell,
@@ -14,8 +15,13 @@ import {
   ipynbToCells,
   markRunning,
   moveCell,
+  normalizeCellTitle,
+  notebookDocumentText,
   notebookToIpynb,
+  parseNotebookText,
+  renameCell,
   renderMarkdown,
+  reorderCell,
   restoreSources,
   serializeSources,
   setCellSource,
@@ -281,5 +287,67 @@ describe("time limits", () => {
     expect(timeLimitLabel(60)).toBe("1 min");
     expect(timeLimitLabel(1800)).toBe("30 min");
     expect(timeLimitLabel(45)).toBe("45 s");
+  });
+});
+
+describe("cell titles and reorder", () => {
+  it("renames a cell, trims the title and clears it when blank", () => {
+    const cells = cellsOf("x = 1", "# note");
+    const named = renameCell(cells, "c0", "  Load data  ");
+    expect(named[0].title).toBe("Load data");
+    expect(named[1].title).toBeNull();
+    expect(renameCell(named, "c0", "   ")[0].title).toBeNull();
+    expect(renameCell(cells, "missing", "x")).toBe(cells);
+  });
+
+  it("caps very long titles instead of rejecting them", () => {
+    expect(normalizeCellTitle("y".repeat(CELL_TITLE_MAX + 40))).toHaveLength(CELL_TITLE_MAX);
+    expect(normalizeCellTitle(null)).toBeNull();
+  });
+
+  it("moves a cell to a target index and clamps out-of-range targets", () => {
+    const cells = cellsOf("a", "b", "c", "d");
+    expect(reorderCell(cells, "c0", 2).map((c) => c.id)).toEqual(["c1", "c2", "c0", "c3"]);
+    expect(reorderCell(cells, "c3", 0).map((c) => c.id)).toEqual(["c3", "c0", "c1", "c2"]);
+    expect(reorderCell(cells, "c1", 99).map((c) => c.id)).toEqual(["c0", "c2", "c3", "c1"]);
+    expect(reorderCell(cells, "c1", 1)).toBe(cells);
+    expect(reorderCell(cells, "nope", 0)).toBe(cells);
+    expect(reorderCell(cells, "c0", Number.NaN)).toBe(cells);
+  });
+
+  it("duplicates a cell with its title", () => {
+    const named = renameCell(cellsOf("a"), "c0", "Setup");
+    const dup = duplicateCell(named, "c0");
+    expect(dup).toHaveLength(2);
+    expect(dup[1].title).toBe("Setup");
+  });
+});
+
+describe("cell titles survive ipynb and persistence", () => {
+  it("writes the title under the showme metadata namespace and reads it back", () => {
+    const cells = renameCell(cellsOf("x = 1", "# note"), "c0", "Load data");
+    const doc = notebookToIpynb(cells);
+    expect(doc.cells[0].metadata).toEqual({ showme: { title: "Load data" } });
+    expect(doc.cells[1].metadata).toEqual({});
+    const back = ipynbToCells(JSON.parse(JSON.stringify(doc)));
+    expect(back.cells[0].title).toBe("Load data");
+    expect(back.cells[1].title).toBeNull();
+  });
+
+  it("keeps a title through the saved .ipynb text", () => {
+    const cells = renameCell(cellsOf("x = 1"), "c0", "Quick check");
+    const parsed = parseNotebookText(notebookDocumentText(cells, "2026-11-29T09:00:00.000Z"));
+    expect(parsed.cells[0].title).toBe("Quick check");
+    expect(parsed.metadata.showme).toEqual({ app: "BQUANT", saved_at: "2026-11-29T09:00:00.000Z" });
+  });
+
+  it("persists titles per viewer and restores them", () => {
+    const restored = restoreSources(serializeSources(renameCell(cellsOf("x"), "c0", "Named")));
+    expect(restored?.[0].title).toBe("Named");
+  });
+
+  it("gives a readable reason for text that is not JSON", () => {
+    expect(() => parseNotebookText("{not json")).toThrow(/not valid JSON/);
+    expect(() => parseNotebookText("[1,2]")).toThrow(/nbformat 4/);
   });
 });

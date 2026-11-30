@@ -7,7 +7,9 @@
  *
  * Saving: autosaves about 2.5 s after typing stops, shows the last saved time in
  * UTC, and asks before discarding unsaved edits. Ticker chips (from the tickers
- * field or $TICKER in the body) open the Description page for that symbol.
+ * field or $TICKER in the body) open an actions panel: linked panes such as
+ * Description or Backtest, and a link-group action that makes the linked panes
+ * follow the symbol. Each symbol shows its last quote from the shared store.
  */
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import {
@@ -27,7 +29,15 @@ import { useFunction } from "@/lib/useFunction";
 import { confirmAction } from "@/lib/confirm";
 import { navigateToFunction } from "@/lib/palette-actions";
 import { toast } from "@/lib/toast";
+import { useWorkspace } from "@/lib/workspace";
 import { Markdown } from "./notesfiles/markdown";
+import { NoteSymbolQuotes } from "./notesfiles/NoteSymbolQuotes";
+import {
+  TICKER_TARGETS,
+  countGroupFollowers,
+  findNoteLeafId,
+  pickLinkGroup,
+} from "./notesfiles/ticker-links";
 import {
   NOTE_AUTOSAVE_MS,
   NOTE_PRIORITIES,
@@ -139,8 +149,80 @@ function useDebounced<T>(value: T, ms: number): T {
   return debounced;
 }
 
-function openDescription(symbol: string): void {
-  navigateToFunction("DES", symbol);
+/**
+ * Actions panel for one ticker chip: the linked panes to open, and the link-group
+ * action. Nothing navigates until the user picks a pane.
+ */
+function TickerActions({
+  symbol,
+  groupLabel,
+  followers,
+  canLink,
+  onLink,
+  onClose,
+}: {
+  symbol: string;
+  groupLabel: string | null;
+  followers: number;
+  canLink: boolean;
+  onLink: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <section
+      aria-label={`Actions for ${symbol}`}
+      style={{
+        margin: "8px 10px 0",
+        padding: "8px 10px",
+        border: "1px solid var(--border-subtle)",
+        borderRadius: 4,
+        background: "var(--surface-1)",
+        display: "grid",
+        gap: 8,
+      }}
+    >
+      <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+        <strong>${symbol}</strong>
+        {TICKER_TARGETS.map((target) => (
+          <button
+            key={target.code}
+            type="button"
+            onClick={() => navigateToFunction(target.code, symbol)}
+            style={CHIP_BUTTON}
+            aria-label={`Open ${symbol} in ${target.label} (${target.code})`}
+          >
+            {target.label}
+          </button>
+        ))}
+        <button
+          type="button"
+          onClick={onClose}
+          style={{ ...CHIP_BUTTON, marginLeft: "auto" }}
+          aria-label={`Close actions for ${symbol}`}
+        >
+          Close
+        </button>
+      </div>
+      <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+        <button
+          type="button"
+          onClick={onLink}
+          disabled={!canLink}
+          style={CHIP_BUTTON}
+          aria-label={`Link this note to group ${groupLabel ?? "A"} and set ${symbol}`}
+        >
+          Link to group {groupLabel ?? "A"}
+        </button>
+        <span style={{ color: "var(--text-mute)", fontSize: "var(--font-size-xs, 12px)" }}>
+          {!canLink
+            ? "Open a NOTE pane in the workspace to link it."
+            : followers > 0
+              ? `${followers} linked ${followers === 1 ? "pane follows" : "panes follow"} ${symbol} in group ${groupLabel}.`
+              : `No other pane is in group ${groupLabel ?? "A"} yet, so nothing follows ${symbol}. Set a link group on a pane to add it.`}
+        </span>
+      </div>
+    </section>
+  );
 }
 
 export function NOTEPane(_props: FunctionPaneProps) {
@@ -158,7 +240,43 @@ export function NOTEPane(_props: FunctionPaneProps) {
   const [current, setCurrent] = useState<NoteRow | null>(null);
   const [digest, setDigest] = useState<DigestState | null>(null);
   const [digestBusy, setDigestBusy] = useState(false);
+  // The ticker chip whose actions panel is open (null when closed).
+  const [tickerMenu, setTickerMenu] = useState<string | null>(null);
+  const workspaceTree = useWorkspace((s) => s.tree);
+  const workspaceFocusedId = useWorkspace((s) => s.focusedId);
   const savingRef = useRef(false);
+
+  /** Chip click: open the actions panel for that symbol, or close it when it is already open. */
+  const onTickerChip = (symbol: string) => {
+    setTickerMenu((current) => (current === symbol ? null : symbol));
+  };
+
+  /**
+   * Link this note to a workspace link group and broadcast the symbol to the
+   * panes in that group, through the same setLeafLinkGroup and setLeafTarget
+   * actions PaneChrome uses.
+   */
+  const linkTickerToGroup = (symbol: string) => {
+    const ws = useWorkspace.getState();
+    const noteId = findNoteLeafId(ws.tree, ws.focusedId);
+    if (!noteId) {
+      toast.warn("Open a NOTE pane in the workspace to link it.");
+      return;
+    }
+    const group = pickLinkGroup(ws.tree, noteId);
+    ws.setLeafLinkGroup(noteId, group);
+    ws.setLeafTarget(noteId, "NOTE", symbol);
+    const followers = countGroupFollowers(useWorkspace.getState().tree, noteId, group);
+    toast.success(
+      followers > 0
+        ? `Linked to group ${group}: ${followers} ${followers === 1 ? "pane" : "panes"} now follow ${symbol}`
+        : `This note is in group ${group}. No other pane follows yet.`,
+    );
+  };
+  const noteLinkId = findNoteLeafId(workspaceTree, workspaceFocusedId);
+  const noteLinkGroup = noteLinkId ? pickLinkGroup(workspaceTree, noteLinkId) : null;
+  const noteLinkFollowers =
+    noteLinkId && noteLinkGroup ? countGroupFollowers(workspaceTree, noteLinkId, noteLinkGroup) : 0;
   // Bumped whenever the editor moves to another note, so a save that finishes late
   // cannot write its result into the note that is on screen now.
   const sessionRef = useRef(0);
@@ -491,7 +609,7 @@ export function NOTEPane(_props: FunctionPaneProps) {
             </div>
             {digest.status === "ok" && digest.digest ? (
               <>
-                <Markdown source={digest.digest} onTicker={openDescription} />
+                <Markdown source={digest.digest} onTicker={onTickerChip} />
                 <div style={{ color: "var(--text-mute)", fontSize: "var(--font-size-xs, 12px)", marginTop: 6 }}>
                   {digest.label} Model: {digest.model}.
                 </div>
@@ -504,6 +622,16 @@ export function NOTEPane(_props: FunctionPaneProps) {
               </div>
             )}
           </section>
+        ) : null}
+        {tickerMenu !== null ? (
+          <TickerActions
+            symbol={tickerMenu}
+            groupLabel={noteLinkGroup}
+            followers={noteLinkFollowers}
+            canLink={noteLinkId !== null}
+            onLink={() => linkTickerToGroup(tickerMenu)}
+            onClose={() => setTickerMenu(null)}
+          />
         ) : null}
         <div
           style={{
@@ -838,15 +966,20 @@ export function NOTEPane(_props: FunctionPaneProps) {
                     <button
                       key={s}
                       type="button"
-                      onClick={() => openDescription(s)}
-                      style={CHIP_BUTTON}
-                      aria-label={`Open ${s} in Description`}
+                      onClick={() => onTickerChip(s)}
+                      style={{
+                        ...CHIP_BUTTON,
+                        ...(tickerMenu === s ? { borderColor: "var(--accent)" } : null),
+                      }}
+                      aria-label={`Actions for ${s}`}
+                      aria-expanded={tickerMenu === s}
                     >
                       ${s}
                     </button>
                   ))}
                 </div>
               ) : null}
+              {symbols.length > 0 ? <NoteSymbolQuotes symbols={symbols} /> : null}
               {draft.body.trim() ? (
                 <div
                   style={{
@@ -864,7 +997,7 @@ export function NOTEPane(_props: FunctionPaneProps) {
                   >
                     Preview
                   </div>
-                  <Markdown source={draft.body} onTicker={openDescription} />
+                  <Markdown source={draft.body} onTicker={onTickerChip} />
                 </div>
               ) : null}
             </div>
