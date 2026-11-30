@@ -12,7 +12,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { PresetMenu } from "./PresetMenu";
-import { useWorkspace, leaf, split } from "@/lib/workspace";
+import { useWorkspace, leaf, split, childrenOf } from "@/lib/workspace";
 
 // Tauri invoke is a no-op in jsdom; listPresets falls back to localStorage.
 vi.mock("@/lib/tauri", () => ({
@@ -27,7 +27,7 @@ function seedSplitDesk() {
 
 function leafCodes(node: ReturnType<typeof useWorkspace.getState>["tree"]): string[] {
   if (node.kind === "leaf") return [node.code];
-  return node.children.flatMap(leafCodes);
+  return childrenOf(node).flatMap(leafCodes);
 }
 
 beforeEach(() => {

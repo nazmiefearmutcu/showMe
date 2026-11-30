@@ -14,10 +14,15 @@ import {
   type LeafNode,
   type SerializedWorkspace,
   type WorkspaceNode,
+  sanitizeGridTiles,
+  type GridTile,
 } from "./workspace";
 import { normalizeSymbolInput } from "./symbols";
 import { invoke, isInTauri } from "./tauri";
 import { toast } from "./toast";
+
+/** Upper bound on tiles in one persisted grid (guards hand-edited files). */
+const MAX_GRID_TILES = 64;
 
 const KEY = "showme.workspace";
 const DEBOUNCE_MS = 400;
@@ -59,6 +64,23 @@ export function isValidWorkspaceNode(node: unknown, depth = 0): node is Workspac
   if (n.kind === "leaf") {
     return typeof n.code === "string" && n.code.length > 0;
   }
+  if (n.kind === "grid") {
+    // A grid holds 1..MAX_GRID_TILES tiles, each a leaf with finite cell geometry.
+    if (!Array.isArray(n.tiles) || n.tiles.length === 0 || n.tiles.length > MAX_GRID_TILES) {
+      return false;
+    }
+    for (const t of n.tiles) {
+      if (!isValidWorkspaceNode(t, depth + 1) || (t as { kind?: unknown }).kind !== "leaf") {
+        return false;
+      }
+      const g = t as unknown as Record<string, unknown>;
+      for (const key of ["x", "y", "w", "h", "minW", "minH"]) {
+        const v = g[key];
+        if (typeof v !== "number" || !Number.isFinite(v)) return false;
+      }
+    }
+    return true;
+  }
   if (n.kind === "split") {
     if (n.direction !== "h" && n.direction !== "v") return false;
     if (!Array.isArray(n.children) || n.children.length === 0) return false;
@@ -99,6 +121,9 @@ export function isValidPersistedWorkspace(
  *     legacy ids and arbitrary strings → dropped (unlinked).
  */
 export function sanitizeWorkspaceNode(node: WorkspaceNode): WorkspaceNode {
+  if (node.kind === "grid") {
+    return { ...node, tiles: sanitizeGridTiles(node.tiles.map((t) => sanitizeWorkspaceNode(t) as GridTile)) };
+  }
   if (node.kind === "leaf") {
     const next: LeafNode = { ...node };
     const rawSymbol = next.symbol;

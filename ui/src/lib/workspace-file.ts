@@ -5,8 +5,8 @@
  * pane codes, symbols, split sizes and link groups. A file that fails any of
  * these is refused with a reason, and unknown extra fields are dropped.
  */
-import type { LeafNode, SerializedWorkspace, SplitNode, WorkspaceNode } from "./workspace";
-import { isLinkGroupId, sanitizeRestoreKey } from "./workspace";
+import type { GridTile, LeafNode, SerializedWorkspace, SplitNode, WorkspaceNode } from "./workspace";
+import { isLinkGroupId, sanitizeGridTiles, sanitizeRestoreKey } from "./workspace";
 
 export const WORKSPACE_FILE_FORMAT = "showme.workspace";
 export const WORKSPACE_FILE_VERSION = 1;
@@ -76,6 +76,23 @@ function checkTree(node: unknown, depth: number, budget: { nodes: number }): Che
     }
     return { ok: true };
   }
+  if (n.kind === "grid") {
+    if (!Array.isArray(n.tiles) || n.tiles.length === 0 || n.tiles.length > MAX_CHILDREN) {
+      return { ok: false, error: `A grid must hold between 1 and ${MAX_CHILDREN} tiles.` };
+    }
+    for (const tile of n.tiles) {
+      const t = tile as unknown as Record<string, unknown>;
+      if (t.kind !== "leaf") return { ok: false, error: "A grid holds only tiles." };
+      const r = checkTree(tile, depth + 1, budget);
+      if (!r.ok) return r;
+      for (const key of ["x", "y", "w", "h", "minW", "minH"]) {
+        if (typeof t[key] !== "number" || !Number.isFinite(t[key] as number)) {
+          return { ok: false, error: "A grid tile has an invalid position or size." };
+        }
+      }
+    }
+    return { ok: true };
+  }
   if (n.kind === "split") {
     if (n.direction !== "h" && n.direction !== "v") {
       return { ok: false, error: "A split has no valid direction." };
@@ -99,17 +116,31 @@ function checkTree(node: unknown, depth: number, budget: { nodes: number }): Che
 }
 
 /** Keep only the fields the workspace understands. */
+function sanitizeLeaf(node: LeafNode): LeafNode {
+  const leafNode: LeafNode = {
+    id: node.id,
+    kind: "leaf",
+    code: node.code.toUpperCase(),
+    restoreKey: sanitizeRestoreKey(node.restoreKey),
+  };
+  if (typeof node.symbol === "string") leafNode.symbol = node.symbol;
+  if (isLinkGroupId(node.linkGroup)) leafNode.linkGroup = node.linkGroup;
+  return leafNode;
+}
+
 function sanitizeTree(node: WorkspaceNode): WorkspaceNode {
-  if (node.kind === "leaf") {
-    const leafNode: LeafNode = {
-      id: node.id,
-      kind: "leaf",
-      code: node.code.toUpperCase(),
-      restoreKey: sanitizeRestoreKey(node.restoreKey),
-    };
-    if (typeof node.symbol === "string") leafNode.symbol = node.symbol;
-    if (isLinkGroupId(node.linkGroup)) leafNode.linkGroup = node.linkGroup;
-    return leafNode;
+  if (node.kind === "leaf") return sanitizeLeaf(node);
+  if (node.kind === "grid") {
+    const tiles = node.tiles.map((t) => ({
+      ...sanitizeLeaf(t),
+      x: t.x,
+      y: t.y,
+      w: t.w,
+      h: t.h,
+      minW: t.minW,
+      minH: t.minH,
+    })) as GridTile[];
+    return { id: node.id, kind: "grid", tiles: sanitizeGridTiles(tiles) };
   }
   const split: SplitNode = {
     id: node.id,

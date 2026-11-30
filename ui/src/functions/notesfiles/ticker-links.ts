@@ -7,12 +7,7 @@
  * Nothing here copies that logic; it only chooses the group and counts the
  * panes that will follow.
  */
-import {
-  LINK_GROUP_IDS,
-  type LeafNode,
-  type LinkGroupId,
-  type WorkspaceNode,
-} from "@/lib/workspace";
+import { LINK_GROUP_IDS, type LeafNode, type LinkGroupId, type WorkspaceNode, childrenOf } from "@/lib/workspace";
 
 export interface TickerTarget {
   /** Function code in the registry. */
@@ -33,7 +28,7 @@ export const TICKER_TARGETS: readonly TickerTarget[] = [
 /** Every leaf in the tree, in layout order. */
 export function collectLeaves(node: WorkspaceNode): LeafNode[] {
   if (node.kind === "leaf") return [node];
-  return node.children.flatMap((child) => collectLeaves(child));
+  return childrenOf(node).flatMap((child) => collectLeaves(child));
 }
 
 /**

@@ -25,7 +25,7 @@
  * quiet resting treatment.
  */
 import { useEffect } from "react";
-import { useWorkspace, type WorkspaceNode } from "./workspace";
+import { useWorkspace, type WorkspaceNode, childrenOf } from "./workspace";
 import { useAppStore } from "./store";
 
 /** Depth-first leaf ids in visual (tree) order. `firstLeafId` fold pattern. */
@@ -34,7 +34,7 @@ export function listLeafIds(node: WorkspaceNode, out: string[] = []): string[] {
     out.push(node.id);
     return out;
   }
-  for (const child of node.children) listLeafIds(child, out);
+  for (const child of childrenOf(node)) listLeafIds(child, out);
   return out;
 }
 

@@ -16,6 +16,15 @@
 import { createContext, useContext, useEffect, useState } from "react";
 import { create } from "zustand";
 import { normalizeSymbolInput } from "./symbols";
+import {
+  compact,
+  findFreeSlot,
+  LAYOUT_VERSION,
+  moveItem,
+  normalize as normalizeGridItems,
+  resizeItem,
+  type GridItem,
+} from "../panes/welcome-grid/layout-math";
 
 export type Direction = "h" | "v";
 
@@ -72,7 +81,39 @@ export interface SplitNode {
   sizes: number[];
 }
 
-export type WorkspaceNode = LeafNode | SplitNode;
+/**
+ * A tile on a free-form grid. A tile is a leaf (same code, symbol, link group
+ * and restore key as any pane) with 12-column geometry in grid cells, so focus,
+ * symbol linking and pane state work on tiles exactly as on split leaves.
+ */
+export interface GridTile extends LeafNode {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  minW: number;
+  minH: number;
+}
+
+/**
+ * Free-form 12-column grid of tiles (drag, corner resize, collision swap and
+ * vertical compaction). The grid math is shared with the home widget grid
+ * (panes/welcome-grid/layout-math.ts); this node only stores the geometry.
+ */
+export interface GridNode {
+  id: string;
+  kind: "grid";
+  tiles: GridTile[];
+}
+
+export type WorkspaceNode = LeafNode | SplitNode | GridNode;
+
+/** Direct children of a node: split children, grid tiles, none for a leaf. */
+export function childrenOf(node: WorkspaceNode): WorkspaceNode[] {
+  if (node.kind === "leaf") return [];
+  if (node.kind === "grid") return node.tiles;
+  return node.children;
+}
 
 /**
  * CRITICAL #3 (UI-Shell-Bundle UB) — node-id generator.
@@ -141,6 +182,174 @@ export function normalize(sizes: number[]): number[] {
   return sizes.map((v) => Math.max(v, 0) / sum);
 }
 
+/** Default tile geometry used when a tile is added without a size. */
+export const DEFAULT_TILE_SIZE = { w: 6, h: 8, minW: 3, minH: 3 } as const;
+
+export interface TileGeometry {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  minW?: number;
+  minH?: number;
+}
+
+/** A grid tile for a pane code. Geometry is normalized when the grid is built. */
+export function gridTile(code: string, geometry: TileGeometry, symbol?: string): GridTile {
+  const base = leaf(code, symbol);
+  return {
+    ...base,
+    x: geometry.x,
+    y: geometry.y,
+    w: geometry.w,
+    h: geometry.h,
+    minW: geometry.minW ?? DEFAULT_TILE_SIZE.minW,
+    minH: geometry.minH ?? DEFAULT_TILE_SIZE.minH,
+  };
+}
+
+/** A grid node from tiles; geometry is clamped, de-collided and compacted. */
+export function gridNode(tiles: GridTile[]): GridNode {
+  return { id: nextId(), kind: "grid", tiles: sanitizeGridTiles(tiles) };
+}
+
+function tilesToItems(tiles: GridTile[]): GridItem[] {
+  return tiles.map((t) => ({
+    id: t.id,
+    kind: t.code,
+    x: t.x,
+    y: t.y,
+    w: t.w,
+    h: t.h,
+    minW: t.minW,
+    minH: t.minH,
+  }));
+}
+
+function applyItems(tiles: GridTile[], items: GridItem[]): GridTile[] {
+  const byId = new Map(items.map((it) => [it.id, it] as const));
+  return tiles.map((t) => {
+    const g = byId.get(t.id);
+    return g ? { ...t, x: g.x, y: g.y, w: g.w, h: g.h, minW: g.minW, minH: g.minH } : t;
+  });
+}
+
+/**
+ * Clamp geometry, resolve overlaps and compact. Untrusted or hand-edited
+ * tiles are made valid here, never rejected. Duplicate ids are dropped.
+ */
+export function sanitizeGridTiles(tiles: GridTile[]): GridTile[] {
+  const seen = new Set<string>();
+  const unique = tiles.filter((t) => {
+    if (seen.has(t.id)) return false;
+    seen.add(t.id);
+    return true;
+  });
+  return applyItems(unique, normalizeGridItems(tilesToItems(unique)));
+}
+
+/** Layout of one grid after a move/resize/add, as a tile list. */
+function gridWith(grid: GridNode, tiles: GridTile[]): GridNode {
+  return { ...grid, tiles };
+}
+
+/** The grid node that contains a tile id, or null. */
+export function gridContaining(node: WorkspaceNode, tileId: string): GridNode | null {
+  if (node.kind === "grid") return node.tiles.some((t) => t.id === tileId) ? node : null;
+  for (const c of childrenOf(node)) {
+    const hit = gridContaining(c, tileId);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function mapGrid(
+  node: WorkspaceNode,
+  gridId: string,
+  fn: (grid: GridNode) => GridNode,
+): WorkspaceNode {
+  if (node.kind === "grid") return node.id === gridId ? fn(node) : node;
+  if (node.kind === "split") {
+    return { ...node, children: node.children.map((c) => mapGrid(c, gridId, fn)) };
+  }
+  return node;
+}
+
+/** A pending change to one grid tile: a move to a cell, or a resize. */
+export type GridTileOp =
+  | { kind: "move"; tileId: string; x: number; y: number }
+  | { kind: "resize"; tileId: string; w: number; h: number };
+
+/**
+ * Tiles after one move or resize: other tiles are pushed aside and everything
+ * compacts upward. Pure; used for the live drag preview and the committed
+ * store action, so both show the same layout.
+ */
+export function gridTilesAfter(tiles: GridTile[], op: GridTileOp): GridTile[] {
+  const layout = { version: LAYOUT_VERSION, items: tilesToItems(tiles) };
+  const next =
+    op.kind === "move"
+      ? moveItem(layout, op.tileId, op.x, op.y)
+      : resizeItem(layout, op.tileId, op.w, op.h);
+  return applyItems(tiles, next.items);
+}
+
+/** Move a tile to a cell (other tiles are pushed aside, then compacted). Pure. */
+export function moveGridTileInTree(
+  tree: WorkspaceNode,
+  gridId: string,
+  tileId: string,
+  x: number,
+  y: number,
+): WorkspaceNode {
+  return mapGrid(tree, gridId, (grid) =>
+    gridWith(grid, gridTilesAfter(grid.tiles, { kind: "move", tileId, x, y })),
+  );
+}
+
+/** Resize a tile (respecting its minimum size). Pure. */
+export function resizeGridTileInTree(
+  tree: WorkspaceNode,
+  gridId: string,
+  tileId: string,
+  w: number,
+  h: number,
+): WorkspaceNode {
+  return mapGrid(tree, gridId, (grid) =>
+    gridWith(grid, gridTilesAfter(grid.tiles, { kind: "resize", tileId, w, h })),
+  );
+}
+
+/**
+ * Add a tile for a pane code in the first free slot of a grid. Returns the
+ * tree and the new tile's id. Pure.
+ */
+export function addGridTileInTree(
+  tree: WorkspaceNode,
+  gridId: string,
+  code: string,
+  symbol?: string,
+): { tree: WorkspaceNode; tileId: string } {
+  let tileId = "";
+  const next = mapGrid(tree, gridId, (grid) => {
+    const size = DEFAULT_TILE_SIZE;
+    const items = tilesToItems(grid.tiles);
+    const slot = findFreeSlot(items, size.w, size.h);
+    const tile = gridTile(code, { ...slot, w: size.w, h: size.h, minW: size.minW, minH: size.minH }, symbol);
+    tileId = tile.id;
+    return gridWith(grid, sanitizeGridTiles([...grid.tiles, tile]));
+  });
+  return { tree: next, tileId };
+}
+
+/** Remove one tile from a grid; the rest compact upward. Null when the grid empties. */
+function removeGridTile(grid: GridNode, id: string): GridNode | null {
+  if (!grid.tiles.some((t) => t.id === id)) return grid;
+  const remaining = grid.tiles.filter((t) => t.id !== id);
+  if (remaining.length === 0) return null;
+  return gridWith(grid, applyItems(remaining, compact(tilesToItems(remaining))));
+}
+
 // HIGH #9 (UI-Shell-Bundle UB) — `resetTo` subscribers.
 //
 // When the workspace tree is wholesale replaced (preset switch, S11
@@ -195,6 +404,12 @@ interface WorkspaceState {
   resetTo: (code: string, symbol?: string) => void;
   /** Update sizes on a split node (called from drag handles). */
   setSplitSizes: (splitId: string, sizes: number[]) => void;
+  /** Move a grid tile to a cell (drag or arrow keys). */
+  moveGridTile: (gridId: string, tileId: string, x: number, y: number) => void;
+  /** Resize a grid tile (corner handle or Shift+arrow). */
+  resizeGridTile: (gridId: string, tileId: string, w: number, h: number) => void;
+  /** Add a tile for a pane code to a grid, in the first free slot. */
+  addGridTile: (gridId: string, code: string, symbol?: string) => void;
 }
 
 // S10 dashboard-restore: cold boot lands on the single HOME leaf, which
@@ -244,6 +459,13 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     const { tree, focusedId } = get();
     const focused = findLeaf(tree, focusedId);
     if (!focused) return;
+    // A grid tile cannot be split in two (the grid has no split children), so
+    // splitting a tile adds a new tile for the same target to its grid.
+    const grid = gridContaining(tree, focusedId);
+    if (grid) {
+      get().addGridTile(grid.id, target?.code ?? focused.code, target?.symbol ?? focused.symbol);
+      return;
+    }
     const spawn = leaf(target?.code ?? focused.code, target?.symbol ?? focused.symbol);
     const next = replaceNode(tree, focusedId, () =>
       split(direction, [{ ...focused }, spawn]),
@@ -272,18 +494,28 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   },
   setSplitSizes: (splitId, sizes) =>
     set((s) => ({ tree: updateSplitSizes(s.tree, splitId, sizes) })),
+  moveGridTile: (gridId, tileId, x, y) =>
+    set((s) => ({ tree: moveGridTileInTree(s.tree, gridId, tileId, x, y) })),
+  resizeGridTile: (gridId, tileId, w, h) =>
+    set((s) => ({ tree: resizeGridTileInTree(s.tree, gridId, tileId, w, h) })),
+  addGridTile: (gridId, code, symbol) => {
+    const { tree } = get();
+    const next = addGridTileInTree(tree, gridId, code, symbol);
+    set({ tree: next.tree, focusedId: next.tileId || get().focusedId });
+  },
 }));
 
 // ── Pure helpers ─────────────────────────────────────────────────────────
 
 export function firstLeafId(node: WorkspaceNode): string {
   if (node.kind === "leaf") return node.id;
-  return firstLeafId(node.children[0]);
+  const [first] = childrenOf(node);
+  return first ? firstLeafId(first) : node.id;
 }
 
 export function findLeaf(node: WorkspaceNode, id: string): LeafNode | null {
   if (node.kind === "leaf") return node.id === id ? node : null;
-  for (const c of node.children) {
+  for (const c of childrenOf(node)) {
     const hit = findLeaf(c, id);
     if (hit) return hit;
   }
@@ -296,6 +528,8 @@ export function findParent(
   parent: SplitNode | null = null,
 ): SplitNode | null {
   if (node.kind === "leaf") return node.id === childId ? parent : null;
+  // Grid tiles have no split parent; a grid is a leaf container, not a split.
+  if (node.kind === "grid") return null;
   for (const c of node.children) {
     if (c.id === childId) return node;
     const hit = findParent(c, childId, node);
@@ -314,6 +548,17 @@ function replaceNode(
     return {
       ...node,
       children: node.children.map((c) => replaceNode(c, id, replacer)),
+    };
+  }
+  if (node.kind === "grid") {
+    return {
+      ...node,
+      tiles: node.tiles.map((t) => {
+        if (t.id !== id) return t;
+        const r = replacer(t);
+        // A tile keeps its geometry; only the leaf fields can change.
+        return r.kind === "leaf" ? { ...t, ...r } : t;
+      }),
     };
   }
   return node;
@@ -342,6 +587,9 @@ export function setAllLinkGroupsInTree(
   linkGroup?: string,
 ): WorkspaceNode {
   if (node.kind === "leaf") return { ...node, linkGroup: linkGroup || undefined };
+  if (node.kind === "grid") {
+    return { ...node, tiles: node.tiles.map((t) => ({ ...t, linkGroup: linkGroup || undefined })) };
+  }
   return { ...node, children: node.children.map((c) => setAllLinkGroupsInTree(c, linkGroup)) };
 }
 
@@ -378,6 +626,14 @@ export function broadcastSymbolToGroup(
     }
     return node;
   }
+  if (node.kind === "grid") {
+    return {
+      ...node,
+      tiles: node.tiles.map(
+        (t) => broadcastSymbolToGroup(t, group, symbol, originId, seen, ctr) as GridTile,
+      ),
+    };
+  }
   return {
     ...node,
     children: node.children.map((c) =>
@@ -407,6 +663,7 @@ export function removeLeaf(
   id: string,
 ): WorkspaceNode | null {
   if (node.kind === "leaf") return node.id === id ? null : node;
+  if (node.kind === "grid") return removeGridTile(node, id);
   // Recurse into children, carrying each survivor's pre-removal size so the
   // redistribution below can stay proportional.
   const newChildren: WorkspaceNode[] = [];
@@ -472,6 +729,11 @@ export function loadWorkspace(state: SerializedWorkspace): void {
 }
 
 function remapIds(node: WorkspaceNode, seenKeys: Set<string> = new Set()): WorkspaceNode {
+  if (node.kind === "grid") {
+    // Tiles keep their geometry; ids and restore keys are regenerated like any leaf.
+    const tiles = node.tiles.map((t) => remapIds(t, seenKeys) as GridTile);
+    return { ...node, id: nextId(), tiles: sanitizeGridTiles(tiles) };
+  }
   if (node.kind === "leaf") {
     const symbol = normalizeSymbolInput(node.symbol);
     // Persisted/imported trees can carry a malformed link group (legacy
