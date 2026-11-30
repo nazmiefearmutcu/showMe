@@ -58,6 +58,17 @@ import { usePersistentOption } from "@/functions/function-control-state";
 import { Segmented } from "@/viz";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
+import { basketNotice, parseBasket } from "./surface/basket";
+import {
+  dteRequestParams,
+  IV_METHOD_DEFAULT,
+  IV_METHOD_IDS,
+  IV_METHOD_LABELS,
+  IV_METHOD_NOTES,
+  type IvMethod,
+  ivMethodRequestParams,
+  sourceCaption,
+} from "./surface/control-source";
 import { PersistentSurfaceView } from "./surface/PersistentSurfaceView";
 import { inspectorGridFromSurfaceData } from "./surface/SurfaceInspector";
 import { CsvImportedSurface } from "./surface/CsvImportedSurface";
@@ -90,6 +101,7 @@ const AXIS_STORAGE_KEY = "showme.ivol.x-axis";
 const DTE_STORAGE_KEY = "showme.ivol.dte-range";
 const WINDOW_STORAGE_KEY = "showme.ivol.strike-window";
 const VIEW_STORAGE_KEY = "showme.ivol.surface-view";
+const IV_METHOD_STORAGE_KEY = "showme.ivol.iv-method";
 const REFRESH_MS = 60_000;
 const X_AXES: readonly XAxis[] = ["strike", "moneyness"];
 
@@ -145,6 +157,13 @@ interface IvolPayload {
   as_of?: string | null;
   as_of_basis?: string;
   iv_convention?: string;
+  iv_method?: {
+    requested?: string;
+    applied?: boolean;
+    solvers_used?: string[];
+    note?: string;
+  };
+  dte_window?: { min?: number | null; max?: number | null };
 }
 
 /* ── normalization ──────────────────────────────────────────────────── */
@@ -275,10 +294,30 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
   // Visibility-aware 60s poll (refetch trigger only — never a fetch param).
   const tick = useVisibilityTick(REFRESH_MS);
 
+  const [dteRange, setDteRange] = usePersistentOption<DteRange>(DTE_STORAGE_KEY, DTE_RANGE_IDS, "all");
+  const [windowPct, setWindowPct] = usePersistentOption<WindowPct>(WINDOW_STORAGE_KEY, WINDOW_OPTIONS, 30);
+  const [ivMethod, setIvMethod] = usePersistentOption<IvMethod>(
+    IV_METHOD_STORAGE_KEY,
+    IV_METHOD_IDS,
+    IV_METHOD_DEFAULT,
+  );
+  // A basket is typed, not persisted: it is a per-visit comparison, never a saved control.
+  const [basketDraft, setBasketDraft] = useState("");
+
+  // Only non-default controls are sent; the seed defaults are the backend defaults.
+  const requestParams = useMemo(
+    () => ({
+      underlying: symbol,
+      strike_window_pct: windowPct,
+      ...ivMethodRequestParams(ivMethod),
+      ...dteRequestParams(dteRange),
+    }),
+    [symbol, ivMethod, dteRange, windowPct],
+  );
   const { state, data, error, refetch } = useFunction<unknown>({
     code,
     symbol,
-    params: { underlying: symbol },
+    params: requestParams,
   });
 
   useEffect(() => {
@@ -294,9 +333,6 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
     "volume",
   );
   const [xAxis, setXAxis] = usePersistentOption<XAxis>(AXIS_STORAGE_KEY, X_AXES, "strike");
-  const [dteRange, setDteRange] = usePersistentOption<DteRange>(DTE_STORAGE_KEY, DTE_RANGE_IDS, "all");
-  const [windowPct, setWindowPct] = usePersistentOption<WindowPct>(WINDOW_STORAGE_KEY, WINDOW_OPTIONS, 30);
-
   const payload = useMemo<IvolPayload>(
     () =>
       data?.data && typeof data.data === "object" && !Array.isArray(data.data)
@@ -624,6 +660,13 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
                 <div style={controlStripStyle} role="group" aria-label="Surface controls">
                   <label style={controlLabelStyle}>
                     <span style={sectionLabel}>Expiries</span>
+                    <span style={sourceStyle}>
+                      {sourceCaption({
+                        current: DTE_RANGES[dteRange].label,
+                        defaultLabel: DTE_RANGES.all.label,
+                        isDefault: dteRange === "all",
+                      })}
+                    </span>
                     <Segmented<DteRange>
                       options={DTE_OPTIONS}
                       value={dteRange}
@@ -635,6 +678,13 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
                     <>
                       <label style={controlLabelStyle}>
                         <span style={sectionLabel}>Strikes</span>
+                        <span style={sourceStyle}>
+                          {sourceCaption({
+                            current: windowPct === 0 ? "All strikes" : `± ${windowPct}% of spot`,
+                            defaultLabel: "± 30% of spot",
+                            isDefault: windowPct === 30,
+                          })}
+                        </span>
                         <select
                           aria-label="Strike window"
                           value={windowPct}
@@ -659,6 +709,42 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
                       </label>
                     </>
                   ) : null}
+                  <label style={controlLabelStyle}>
+                    <span style={sectionLabel}>IV method</span>
+                    <span style={sourceStyle}>
+                      {sourceCaption({
+                        current: IV_METHOD_LABELS[ivMethod],
+                        defaultLabel: IV_METHOD_LABELS[IV_METHOD_DEFAULT],
+                        isDefault: ivMethod === IV_METHOD_DEFAULT,
+                      })}
+                    </span>
+                    <select
+                      aria-label="IV method"
+                      value={ivMethod}
+                      onChange={(e) => setIvMethod(e.target.value as IvMethod)}
+                      style={selectStyle}
+                    >
+                      {IV_METHOD_IDS.map((m) => (
+                        <option key={m} value={m}>
+                          {IV_METHOD_LABELS[m]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label style={controlLabelStyle}>
+                    <span style={sectionLabel}>Basket</span>
+                    <span style={sourceStyle}>
+                      {basketDraft.trim() ? "typed by you; not used by this surface" : "none; no basket is sent"}
+                    </span>
+                    <input
+                      aria-label="Basket symbols"
+                      type="text"
+                      placeholder="e.g. SPY, QQQ"
+                      value={basketDraft}
+                      onChange={(e) => setBasketDraft(e.target.value)}
+                      style={{ ...selectStyle, width: 150 }}
+                    />
+                  </label>
                   {kind === "liquidity" ? (
                     <label style={controlLabelStyle}>
                       <span style={sectionLabel}>Metric</span>
@@ -672,6 +758,22 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
                   ) : null}
                 </div>
 
+                {basketNotice(parseBasket(basketDraft), payload.symbol ?? symbol ?? "", "IVOL") ? (
+                  <div data-testid="ivol-basket-unsupported" role="status" style={noticeStyle}>
+                    <strong className="u-text-warn">Basket not supported for this surface</strong>
+                    <span className="u-text-secondary">
+                      {basketNotice(parseBasket(basketDraft), payload.symbol ?? symbol ?? "", "IVOL")}
+                    </span>
+                  </div>
+                ) : null}
+                <p data-testid="ivol-history-limit" className="u-text-mute" style={tinyMeta}>
+                  Historical start and end dates and lookback presets are not offered for this chain surface:
+                  they need licensed historical option chains. The GC3D pane takes a custom date range from FRED.
+                </p>
+                <p data-testid="ivol-iv-method-note" className="u-text-mute" style={tinyMeta}>
+                  {payload.iv_method?.note ?? IV_METHOD_NOTES[ivMethod]}
+                  {` Solver: ${IV_METHOD_LABELS[ivMethod]}.`}
+                </p>
                 {built.data ? (
                   <PersistentSurfaceView
                     storageKey={VIEW_STORAGE_KEY}
@@ -825,6 +927,12 @@ const controlStripStyle: CSSProperties = {
 const controlLabelStyle: CSSProperties = {
   display: "grid",
   gap: 4,
+};
+
+const sourceStyle: CSSProperties = {
+  fontSize: "var(--font-size-2xs)",
+  color: "var(--text-mute)",
+  fontVariantNumeric: "tabular-nums",
 };
 
 const selectStyle: CSSProperties = {

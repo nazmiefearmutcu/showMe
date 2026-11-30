@@ -61,11 +61,29 @@ def gc3d() -> FunctionManifest:
                 label="Look-back",
                 control=ControlKind.NUMBER,
                 required=False,
-                description="Look-back window in days. Clamped to [7, 3650].",
-                min=7,
+                description="Look-back window in days. Clamped to [1, 3650].",
+                min=1,
                 max=3650,
                 step=1,
                 unit="days",
+            ),
+            InputSpec(
+                name="start",
+                label="Start date",
+                control=ControlKind.TEXT,
+                required=False,
+                description=(
+                    "Custom range start, YYYY-MM-DD. Used only with end; empty means the look-back applies."
+                ),
+            ),
+            InputSpec(
+                name="end",
+                label="End date",
+                control=ControlKind.TEXT,
+                required=False,
+                description=(
+                    "Custom range end, YYYY-MM-DD (capped at today). Used only with start; empty means the look-back applies."
+                ),
             ),
             InputSpec(
                 name="tenors",

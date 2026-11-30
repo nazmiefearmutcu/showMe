@@ -1,0 +1,69 @@
+import { describe, expect, it } from "vitest";
+import { basketNotice, parseBasket } from "./basket";
+import {
+  dteRequestParams,
+  IV_METHOD_IDS,
+  ivMethodRequestParams,
+  sourceCaption,
+} from "./control-source";
+
+describe("IV method and DTE request parameters", () => {
+  it("sends nothing for the seed defaults so the backend default applies", () => {
+    expect(ivMethodRequestParams("provider")).toEqual({});
+    expect(dteRequestParams("all")).toEqual({});
+  });
+
+  it("maps each solver to iv_method", () => {
+    for (const method of IV_METHOD_IDS.filter((m) => m !== "provider")) {
+      expect(ivMethodRequestParams(method)).toEqual({ iv_method: method });
+    }
+  });
+
+  it("maps the DTE presets to dte_min and dte_max in days", () => {
+    expect(dteRequestParams("short")).toEqual({ dte_min: 1, dte_max: 30 });
+    expect(dteRequestParams("mid")).toEqual({ dte_min: 31, dte_max: 90 });
+    expect(dteRequestParams("long")).toEqual({ dte_min: 91, dte_max: 365 });
+  });
+});
+
+describe("source caption", () => {
+  it("names the seed default when the value is the default", () => {
+    expect(
+      sourceCaption({
+        current: "Provider IV",
+        defaultLabel: "Provider IV",
+        isDefault: true,
+      }),
+    ).toBe("default Provider IV (seed)");
+  });
+
+  it("names the user's value and the seed default it replaced", () => {
+    expect(
+      sourceCaption({ current: "Brent", defaultLabel: "Provider IV", isDefault: false }),
+    ).toBe("Brent (you); seed default Provider IV");
+  });
+});
+
+describe("basket input", () => {
+  it("parses commas, semicolons and spaces, upper-cases and removes repeats and junk", () => {
+    expect(parseBasket("spy, qqq; spy  brk.b ! ^VIX")).toEqual([
+      "SPY",
+      "QQQ",
+      "BRK.B",
+      "^VIX",
+    ]);
+    expect(parseBasket("   ")).toEqual([]);
+  });
+
+  it("is silent when the basket names only the surface underlying", () => {
+    expect(basketNotice(["SPY"], "SPY", "IVOL")).toBeNull();
+    expect(basketNotice([], "SPY", "IVOL")).toBeNull();
+  });
+
+  it("states the surface is not supported and names the symbols it did not use", () => {
+    const notice = basketNotice(["SPY", "AAPL", "MSFT"], "SPY", "IVOL");
+    expect(notice).toContain("Basket surfaces are not supported for IVOL");
+    expect(notice).toContain("shows SPY only");
+    expect(notice).toContain("not used: AAPL, MSFT");
+  });
+});

@@ -38,6 +38,7 @@ import { useFunction } from "@/lib/useFunction";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
+import { basketNotice, parseBasket } from "./surface/basket";
 import type { FunctionPaneProps } from "./registry-types";
 import { PersistentSurfaceView } from "./surface/PersistentSurfaceView";
 import { SurfaceMetricsStrip } from "./surface/SurfaceMetricsStrip";
@@ -116,6 +117,9 @@ export function OVDVPane({ code }: FunctionPaneProps) {
   // the effect below and is deliberately NOT part of the fetch params: a
   // changing param key would re-key useFunction and flash the skeleton.
   const tick = useVisibilityTick(REFRESH_MS);
+  // A basket is typed for this visit only. OVDV draws one pair at a time, so a
+  // multi-pair basket is named as not supported rather than averaged.
+  const [basketDraft, setBasketDraft] = useState("");
 
   const { state, data, error, refetch } = useFunction<unknown>({
     code,
@@ -332,6 +336,27 @@ export function OVDVPane({ code }: FunctionPaneProps) {
                 onChange={(next) => setPair(next as PairId)}
                 title="Currency pair"
               />
+              <label style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
+                <span className="u-text-mute">Basket</span>
+                <input
+                  aria-label="Basket symbols"
+                  type="text"
+                  placeholder="e.g. EURUSD, GBPUSD"
+                  value={basketDraft}
+                  onChange={(e) => setBasketDraft(e.target.value)}
+                  style={{
+                    width: 150,
+                    fontFamily: "var(--font-mono)",
+                    fontSize: "var(--font-size-2xs)",
+                    fontVariantNumeric: "tabular-nums",
+                    color: "var(--text-display)",
+                    background: "var(--surface-2)",
+                    border: "1px solid var(--border-card)",
+                    borderRadius: "var(--radius-sm)",
+                    padding: "4px 6px",
+                  }}
+                />
+              </label>
               <button
                 type="button"
                 className="btn btn--ghost"
@@ -454,6 +479,24 @@ export function OVDVPane({ code }: FunctionPaneProps) {
               />
             </section>
 
+            {basketNotice(parseBasket(basketDraft), payload.pair ?? pair, "OVDV") ? (
+              <div
+                data-testid="ovdv-basket-unsupported"
+                role="status"
+                style={{
+                  border: "1px solid color-mix(in srgb, var(--warn) 40%, transparent)",
+                  background: "var(--warn-soft)",
+                  borderRadius: "var(--radius-sm)",
+                  padding: "9px 10px",
+                  fontSize: "var(--font-size-md)",
+                }}
+              >
+                <strong className="u-text-warn">Basket not supported for this surface</strong>{" "}
+                <span className="u-text-secondary">
+                  {basketNotice(parseBasket(basketDraft), payload.pair ?? pair, "OVDV")}
+                </span>
+              </div>
+            ) : null}
             <section aria-label="FX vol surface grid" style={surfaceSection}>
               <div style={sectionHead}>
                 <span style={sectionLabel}>{surfaceHeadLabel}</span>
