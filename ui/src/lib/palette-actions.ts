@@ -20,7 +20,7 @@ import { useAppStore } from "./store";
 import { readState, setDensity, setPreset, toggleTheme, type Preset } from "./theme";
 import { toast } from "./toast";
 import { refreshAllPanes } from "./refresh-all";
-import { findLeaf, firstLeafId, useWorkspace } from "./workspace";
+import { canCloseFocusedPane, findLeaf, firstLeafId, useWorkspace } from "./workspace";
 import { safeReadLocal, safeWriteLocal } from "./safe-storage";
 import { navigate } from "./router";
 import { recordRecentCode } from "./palette-recents";
@@ -196,6 +196,10 @@ export function listPaletteActions(userPresetNames: string[] = []): PaletteActio
     name: "Close focused pane",
     group: "workspace",
     run: () => {
+      // Grid-aware guard: a lone leaf or a single-tile grid is the only pane,
+      // and closeFocused() would be a silent no-op there (see canCloseFocusedPane).
+      const { tree } = useWorkspace.getState();
+      if (!canCloseFocusedPane(tree)) return;
       useWorkspace.getState().closeFocused();
     },
   });

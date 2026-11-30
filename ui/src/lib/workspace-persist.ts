@@ -15,14 +15,12 @@ import {
   type SerializedWorkspace,
   type WorkspaceNode,
   sanitizeGridTiles,
+  MAX_GRID_TILES,
   type GridTile,
 } from "./workspace";
 import { normalizeSymbolInput } from "./symbols";
 import { invoke, isInTauri } from "./tauri";
 import { toast } from "./toast";
-
-/** Upper bound on tiles in one persisted grid (guards hand-edited files). */
-const MAX_GRID_TILES = 64;
 
 const KEY = "showme.workspace";
 const DEBOUNCE_MS = 400;
