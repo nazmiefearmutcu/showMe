@@ -278,3 +278,28 @@ def test_settings_that_cannot_be_read_hold_the_llm_run_visibly(store, conversati
     assert run["status"] == "blocked"
     assert run["block_reason"] == "llm_unavailable"
     assert "settings file is locked" in run["summary"]
+
+
+def test_a_provider_error_event_is_a_failed_model_call_not_an_empty_answer(monkeypatch, store, conversations):
+    """The default narrator must raise on a provider ``error`` event: silently dropping it
+    would fall back to the evidence summary and report an ok LLM run."""
+    from showme.assistant import streaming
+
+    async def failing_stream(**_kwargs):
+        yield ("error", "overloaded_error")
+
+    monkeypatch.setattr(streaming, "stream_anthropic_text", failing_stream)
+    monkeypatch.setattr(schedule_llm, "_key_for", lambda _name: "test-key")
+
+    with pytest.raises(RuntimeError, match="overloaded_error"):
+        asyncio.run(schedule_llm.default_narrator("system", "user", _provider()))
+
+    _llm_schedule(store)
+    executor, calls = _counting_executor()
+    scheduler = _scheduler(store, executor, conversations, providers=[_provider()])
+    run = asyncio.run(scheduler.run_due())[0]
+
+    assert calls == ["DES"]
+    assert run["status"] == "error"
+    assert run["method"] == "llm"
+    assert run["narration_reason"].startswith("LLM call failed: overloaded_error")

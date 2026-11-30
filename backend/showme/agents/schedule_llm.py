@@ -118,6 +118,9 @@ async def default_narrator(system: str, user: str, provider: Any) -> tuple[str, 
         elif kind == "usage" and isinstance(value, dict):
             tokens["input_tokens"] += int(value.get("input_tokens") or 0)
             tokens["output_tokens"] += int(value.get("output_tokens") or 0)
+        elif kind == "error":
+            # A provider error must surface as a failed run, never as an empty answer.
+            raise RuntimeError(str(value) or "provider error")
     return "".join(parts).strip(), tokens["input_tokens"], tokens["output_tokens"]
 
 
