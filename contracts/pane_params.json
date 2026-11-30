@@ -2346,12 +2346,40 @@
       "why": "params expression not resolvable (Identifier)"
     },
     {
+      "where": "ui/src/functions/STCA.tsx:201",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/functions/STCA.tsx:208",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/functions/STCA.tsx:215",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/functions/STCA.tsx:229",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
       "where": "ui/src/functions/SURF.tsx:184",
       "why": "params expression not resolvable (CallExpression)"
     },
     {
       "where": "ui/src/functions/TAXR.tsx:94",
       "why": "params expression not resolvable (ConditionalExpression)"
+    },
+    {
+      "where": "ui/src/functions/WBDA.tsx:222",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/functions/WBDA.tsx:232",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/functions/WBDA.tsx:242",
+      "why": "code not resolvable to a registry entry"
     },
     {
       "where": "ui/src/lib/market-data.ts:1202",
