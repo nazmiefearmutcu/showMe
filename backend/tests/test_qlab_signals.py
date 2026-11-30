@@ -217,3 +217,15 @@ def test_signals_mode_names_invalid_input_for_oversized_universe_or_horizon():
     data = _run(mode="signals", universe="AAA", signal_horizon=500)
     assert data["status"] == "invalid_input"
     assert "signal_horizon" in data["reason"]
+
+
+def test_factor_link_is_labelled_factor_ic_not_quant_lab():
+    # The row link text is what the user clicks; it must name the factor IC view the mode opens.
+    async def _fetch(symbol, days, interval):
+        return _ohlcv(seed=sum(map(ord, symbol)))
+
+    qlab.RUNTIME.ohlcv = _fetch
+    data = _run(mode="signals", universe="AAA,BBB")
+    labels = {(link["code"], link.get("mode")): link["label"] for link in data["rows"][0]["links"]}
+    assert labels[("QLAB", "factor")] == "Factor IC"
+    assert labels[("MLSIG", None)] == "Model detail"

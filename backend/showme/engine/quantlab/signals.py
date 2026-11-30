@@ -32,7 +32,7 @@ _UNIT_SECONDS = {"m": 60, "min": 60, "h": 3600, "d": 86400, "w": 604800}
 _SCORE_METHOD_TEMPLATE = "2 * P(up) - 1 from the walk-forward selected model ({backend})"
 _LINKS_TEMPLATE = (
     {"code": "MLSIG", "label": "Model detail", "symbol": None},
-    {"code": "QLAB", "label": "Quant lab", "symbol": None, "mode": "factor"},
+    {"code": "QLAB", "label": "Factor IC", "symbol": None, "mode": "factor"},
 )
 
 

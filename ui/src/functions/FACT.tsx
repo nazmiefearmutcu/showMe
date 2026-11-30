@@ -544,7 +544,6 @@ export function formatCostEstimate(estimate: MiningCostEstimate | null | undefin
   return `up to about $${text} (${estimate.input_tokens_est} input tokens, up to ${estimate.output_tokens_max} output)`;
 }
 
-/** The failed gates of a rejected candidate, as one readable line. */
 /** The untouched holdout the model never sees: its window, folds and purge, or a dash when no run reported one. */
 export function describeHoldout(holdout: unknown): string {
   if (!holdout || typeof holdout !== "object") return DASH;
@@ -563,6 +562,7 @@ export function describeHoldout(holdout: unknown): string {
   return `${h.start} to ${h.end}, ${folds}${purge}${never}`;
 }
 
+/** The failed gates of a rejected candidate, as one readable line. */
 export function describeFailedGates(names: string[] | undefined | null): string {
   const list = Array.isArray(names) ? names : [];
   if (list.length === 0) return DASH;

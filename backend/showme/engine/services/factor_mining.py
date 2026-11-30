@@ -474,7 +474,8 @@ def _holdout_stage(
     """Score each development-accepted row on the untouched holdout, once, with the same four gates.
 
     The row keeps its development gates and gains ``holdout``, ``holdout_gates`` and the holdout
-    gate names in ``failed_gates`` when one fails. Runs after every round, so it never shapes a proposal.
+    gate names in ``failed_gates`` when one fails. It runs once, after the last round, so its numbers
+    can never reach a proposal.
     """
     rng = np.random.default_rng(seed)
     for row in rows:
@@ -762,9 +763,13 @@ async def run_rounds(
     any_out = False
     model: str | None = None
     duplicates = 0
+    # The development stage sees only the development dates: its null draws shuffle signal rows
+    # across the whole panel, so holdout rows must not be in the panel at all. The prefix is unchanged
+    # (the factor grammar is backward-looking), so development values are identical to the full panel.
+    dev_panels = {name: panel.reindex(holdout.dev_index) for name, panel in field_panels.items()}
     for number in range(1, total_rounds + 1):
         res = await run_mining(
-            field_panels=field_panels, forward=forward, index=holdout.dev_index, horizon=horizon,
+            field_panels=dev_panels, forward=forward, index=holdout.dev_index, horizon=horizon,
             n_candidates=n_candidates, top_k=top_k, llm_call=llm_call, universe=universe,
             folds=folds, null_draws=null_draws, seed=seed, feedback=feedback,
         )
@@ -811,7 +816,9 @@ async def run_rounds(
         raise RuntimeError("run_rounds: no round ran")
     out: dict[str, Any] = dict(last)
     checked_on_holdout = len(accepted_all)
-    if last["status"] in ("insufficient_history", "llm_error"):
+    # A model error in a later round does not discard candidates that earlier rounds accepted: those were
+    # already scored on the development folds and are still checked on the holdout below.
+    if last["status"] == "insufficient_history" or (last["status"] == "llm_error" and not accepted_all):
         out["candidates"], out["rejected"], out["selected"] = [], [], []
     else:
         if accepted_all:
@@ -837,6 +844,11 @@ async def run_rounds(
         out["selected"] = [r["expression"] for r in chosen]
         if accepted_all:
             out["status"], out["reason"] = "ok", None
+            if last["status"] == "llm_error":
+                out["reason"] = (
+                    "A later round stopped with a model error, so the candidates listed are from the rounds "
+                    f"that completed: {last.get('reason') or 'model error'}"
+                )
         elif last["status"] == "no_valid_candidates" and not rejected_all:
             out["status"], out["reason"] = "no_valid_candidates", last["reason"]
         else:

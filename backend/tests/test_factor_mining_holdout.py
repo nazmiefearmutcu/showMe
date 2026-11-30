@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 
+import numpy as np
 import pandas as pd
 
 from showme.engine.functions.portfolio import factm
@@ -131,3 +132,60 @@ def test_short_history_stops_before_any_model_call() -> None:
     assert out["status"] == "insufficient_history"
     assert calls == []
     assert out["holdout"] is None
+
+
+def _dev_null_thresholds(close: pd.DataFrame, llm, *, perturb_holdout: bool, rounds: int = 1) -> dict[str, float | None]:
+    """Null thresholds of the development-stage rows, with the holdout stage switched off.
+
+    With ``perturb_holdout`` the signal values of the holdout dates are replaced by noise. Only the holdout
+    may change; the development gates must not, because a development null draw must not read holdout rows.
+    """
+    index = close.index
+    holdout, why = fm.build_holdout(index, 21, 4)
+    assert holdout is not None, why
+    returns = close.pct_change(fill_method=None)
+    if perturb_holdout:
+        late = index >= holdout.start
+        rng = np.random.default_rng(321)
+        returns = returns.copy()
+        returns.loc[late] = rng.normal(0.0, 5.0, size=(int(late.sum()), close.shape[1]))
+    fields = {"close": close, "returns": returns}
+    forward = fl.forward_returns(close, 21)
+    out = asyncio.run(fm.run_rounds(
+        field_panels=fields, forward=forward, index=index, horizon=21,
+        n_candidates=3, top_k=5, llm_call=llm, universe=list(close.columns), rounds=rounds,
+    ))
+    return {r["expression"]: r.get("null_threshold") for r in out["candidates"] + out["rejected"]}
+
+
+def test_development_null_draws_never_read_holdout_signal_values(monkeypatch) -> None:
+    close = _momentum_panel()
+    monkeypatch.setattr(fm, "_holdout_stage", lambda *args, **kwargs: None)
+    batch = [["rank(returns)", "ts_mean(returns, 5)", "rank(-returns)"]]
+    clean = _dev_null_thresholds(close, _scripted(batch, []), perturb_holdout=False)
+    perturbed = _dev_null_thresholds(close, _scripted(batch, []), perturb_holdout=True)
+    assert clean and all(value is not None for value in clean.values())
+    assert perturbed == clean
+
+
+def test_a_later_round_model_error_keeps_the_earlier_confirmed_candidates() -> None:
+    close = _momentum_panel()
+    batch = ["rank(returns)", "ts_mean(returns, 5)", "rank(-returns)"]
+    reference = _run(close, _scripted([batch], []), rounds=1, n=3, top_k=5)
+    confirmed = {r["expression"] for r in reference["candidates"]}
+    assert confirmed, "the first round must confirm at least one candidate for this test to mean anything"
+
+    scripted = _scripted([batch], [])
+    seen = {"calls": 0}
+
+    async def second_round_fails(system: str, user: str) -> fm.LlmOutput:
+        seen["calls"] += 1
+        if seen["calls"] == 1:
+            return await scripted(system, user)
+        raise RuntimeError("provider down")
+
+    out = _run(close, second_round_fails, rounds=2, n=3, top_k=5)
+    assert out["rounds"][-1]["status"] == "llm_error"
+    assert {r["expression"] for r in out["candidates"]} == confirmed
+    assert out["status"] == "ok"
+    assert "provider down" in (out["reason"] or "")
