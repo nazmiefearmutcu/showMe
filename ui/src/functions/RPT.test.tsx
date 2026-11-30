@@ -224,25 +224,72 @@ describe("Report Builder pane", () => {
     await waitFor(() => expect(screen.getByText(/No saved reports yet/)).toBeTruthy());
   });
 
-  it("exports a self-contained HTML file named after the report", () => {
+  it("exports a self-contained HTML file named after the report", async () => {
     renderPane();
     addComponent("Heading");
     fireEvent.click(screen.getByRole("button", { name: "Export HTML" }));
-    expect(store.downloadText).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(store.downloadText).toHaveBeenCalledTimes(1));
     const [name, html] = store.downloadText.mock.calls[0];
     expect(name).toMatch(/^untitled-report-\d{4}-\d{2}-\d{2}\.html$/);
     expect(html).toContain("<!doctype html>");
     expect(html).not.toMatch(/<script/);
-    expect(screen.getByText(/HTML exported/)).toBeTruthy();
+    await waitFor(() => expect(screen.getByText(/HTML exported/)).toBeTruthy());
   });
 
-  it("sends the print layout to the print dialog", () => {
+  it("embeds a remote image as a data URL so the exported file makes no request", async () => {
+    const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    const headers = new Map([["content-type", "image/png"]]);
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      headers: { get: (k: string) => headers.get(k.toLowerCase()) ?? null },
+      arrayBuffer: async () => bytes.slice().buffer,
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      renderPane();
+      addComponent("Image");
+      fireEvent.change(screen.getAllByLabelText(/^src/)[0], { target: { value: "https://img.example/chart.png" } });
+      fireEvent.click(screen.getByRole("button", { name: "Export HTML" }));
+      await waitFor(() => expect(store.downloadText).toHaveBeenCalledTimes(1));
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const html = String(store.downloadText.mock.calls[0][1]);
+      expect(html).toContain('<img src="data:image/png;base64,');
+      expect(html).not.toMatch(/src\s*=\s*["']?https?:/i);
+      expect(screen.getByText(/remote images? (is|are) embedded/)).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("leaves out a remote image that cannot be fetched and says so", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new TypeError("Failed to fetch");
+      }),
+    );
+    try {
+      renderPane();
+      addComponent("Image");
+      fireEvent.change(screen.getAllByLabelText(/^src/)[0], { target: { value: "https://img.example/gone.png" } });
+      fireEvent.click(screen.getByRole("button", { name: "Export HTML" }));
+      await waitFor(() => expect(store.downloadText).toHaveBeenCalledTimes(1));
+      const html = String(store.downloadText.mock.calls[0][1]);
+      expect(html).not.toMatch(/src\s*=\s*["']?https?:/i);
+      expect(html).toContain("This image is not in the file.");
+      expect(screen.getByText(/1 of 1 remote image is left out/)).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("sends the print layout to the print dialog", async () => {
     renderPane();
     addComponent("Heading");
     fireEvent.click(screen.getByRole("button", { name: "Print or PDF" }));
-    expect(store.printHtml).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(store.printHtml).toHaveBeenCalledTimes(1));
     expect(store.printHtml.mock.calls[0][0]).toContain("@page");
-    expect(screen.getByText(/Sent to the print dialog/)).toBeTruthy();
+    await waitFor(() => expect(screen.getByText(/Sent to the print dialog/)).toBeTruthy());
   });
 
   it("previews the same print layout in a frame and returns to the canvas", () => {
@@ -323,7 +370,7 @@ describe("Report Builder: refresh, chart images and files on disk", () => {
     expect(screen.queryByRole("button", { name: /refresh/i })).toBeNull();
   });
 
-  it("embeds each chart's canvas as a PNG in the HTML export beside its table", () => {
+  it("embeds each chart's canvas as a PNG in the HTML export beside its table", async () => {
     live.byCode.ECO = {
       state: "ok",
       data: {
@@ -342,6 +389,7 @@ describe("Report Builder: refresh, chart images and files on disk", () => {
       setField(/^field/, "close");
       expect(document.querySelector("[data-testid^='rpt-chart-']")).not.toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Export HTML" }));
+      await waitFor(() => expect(store.downloadText).toHaveBeenCalledTimes(1));
       const html = String(store.downloadText.mock.calls[0][1]);
       expect(html).toContain(`<img src="${ONE_PIXEL_PNG}"`);
       expect(html).toContain("<table>");
@@ -351,7 +399,7 @@ describe("Report Builder: refresh, chart images and files on disk", () => {
     }
   });
 
-  it("keeps the chart table and no image when the canvas cannot be read", () => {
+  it("keeps the chart table and no image when the canvas cannot be read", async () => {
     live.byCode.ECO = {
       state: "ok",
       data: { rows: [{ date: "2026-01-02", close: 10 }] },
@@ -366,6 +414,7 @@ describe("Report Builder: refresh, chart images and files on disk", () => {
       setField(/^code/, "ECO");
       setField(/^field/, "close");
       fireEvent.click(screen.getByRole("button", { name: "Export HTML" }));
+      await waitFor(() => expect(store.downloadText).toHaveBeenCalledTimes(1));
       const html = String(store.downloadText.mock.calls[0][1]);
       expect(html).not.toContain("data:image/png");
       expect(html).toContain("<table>");

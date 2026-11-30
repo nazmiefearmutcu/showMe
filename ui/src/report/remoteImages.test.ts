@@ -1,0 +1,163 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  MAX_REMOTE_IMAGE_BYTES,
+  MAX_REMOTE_IMAGES,
+  embedRemoteImage,
+  embedRemoteImages,
+  isEmbeddableImageDataUrl,
+  remoteImageSources,
+} from "./remoteImages";
+import { createDocument, insertBlock, makeBlock, sequentialIds, type Block } from "./model";
+
+const PNG_BYTES = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+
+/** A minimal stand-in for the fetch Response fields the embedder reads. */
+function response(
+  opts: {
+    ok?: boolean;
+    type?: string | null;
+    length?: string | null;
+    bytes?: Uint8Array;
+  } = {},
+): Response {
+  const headers = new Map<string, string>();
+  if (opts.type !== null) headers.set("content-type", opts.type ?? "image/png");
+  if (opts.length) headers.set("content-length", opts.length);
+  const bytes = opts.bytes ?? PNG_BYTES;
+  return {
+    ok: opts.ok ?? true,
+    headers: { get: (k: string) => headers.get(k.toLowerCase()) ?? null },
+    arrayBuffer: async () => bytes.slice().buffer,
+  } as unknown as Response;
+}
+
+function docWith(blocks: Block[]) {
+  let doc = createDocument("Notes");
+  for (const b of blocks) doc = insertBlock(doc, b);
+  return doc;
+}
+
+const next = sequentialIds("r");
+const image = (src: string, alt = "") =>
+  ({ ...makeBlock("image", next), src, alt }) as Block;
+
+describe("remote image sources", () => {
+  it("lists distinct https image sources in document order", () => {
+    const doc = docWith([
+      image("https://a.example/1.png"),
+      image("data:image/png;base64,AAAA"),
+      image("https://a.example/1.png"),
+      image("https://b.example/2.jpg"),
+      makeBlock("divider", next),
+    ]);
+    expect(remoteImageSources(doc)).toEqual([
+      "https://a.example/1.png",
+      "https://b.example/2.jpg",
+    ]);
+  });
+
+  it("is empty when the report has no remote image", () => {
+    expect(remoteImageSources(docWith([image("data:image/png;base64,AAAA")]))).toEqual([]);
+  });
+});
+
+describe("embeddable image data", () => {
+  it("accepts raster base64 data URLs only", () => {
+    expect(isEmbeddableImageDataUrl("data:image/png;base64,iVBORw0KCAo=")).toBe(true);
+    expect(isEmbeddableImageDataUrl("data:image/webp;base64,QUJD")).toBe(true);
+    expect(isEmbeddableImageDataUrl("data:image/svg+xml;base64,PHN2Zz4=")).toBe(false);
+    expect(isEmbeddableImageDataUrl("data:image/png;base64,<script>")).toBe(false);
+    expect(isEmbeddableImageDataUrl("https://a.example/1.png")).toBe(false);
+    expect(isEmbeddableImageDataUrl(undefined)).toBe(false);
+  });
+});
+
+describe("embedRemoteImage", () => {
+  it("fetches a raster image without credentials and returns it as a data URL", async () => {
+    const fetcher = vi.fn(async (_url: string, _init?: RequestInit) => response());
+    const out = await embedRemoteImage(
+      "https://a.example/1.png",
+      fetcher as unknown as typeof fetch,
+    );
+    expect(out).toBe("data:image/png;base64,iVBORw0KGgo=");
+    const init = fetcher.mock.calls[0][1] as RequestInit;
+    expect(init.credentials).toBe("omit");
+    expect(init.referrerPolicy).toBe("no-referrer");
+  });
+
+  it("returns null for a failed request", async () => {
+    const fetcher = vi.fn(async () => response({ ok: false }));
+    expect(
+      await embedRemoteImage("https://a.example/x.png", fetcher as unknown as typeof fetch),
+    ).toBeNull();
+  });
+
+  it("returns null for a type that is not a raster image", async () => {
+    const svg = vi.fn(async () => response({ type: "image/svg+xml" }));
+    expect(
+      await embedRemoteImage("https://a.example/x.svg", svg as unknown as typeof fetch),
+    ).toBeNull();
+    const html = vi.fn(async () => response({ type: "text/html; charset=utf-8" }));
+    expect(
+      await embedRemoteImage("https://a.example/x", html as unknown as typeof fetch),
+    ).toBeNull();
+    const none = vi.fn(async () => response({ type: null }));
+    expect(
+      await embedRemoteImage("https://a.example/x", none as unknown as typeof fetch),
+    ).toBeNull();
+  });
+
+  it("returns null when the declared length is over the limit", async () => {
+    const big = vi.fn(async () => response({ length: String(MAX_REMOTE_IMAGE_BYTES + 1) }));
+    expect(
+      await embedRemoteImage("https://a.example/big.png", big as unknown as typeof fetch),
+    ).toBeNull();
+  });
+
+  it("returns null for an empty body or a body over the limit", async () => {
+    const empty = vi.fn(async () => response({ bytes: new Uint8Array(0) }));
+    expect(
+      await embedRemoteImage("https://a.example/e.png", empty as unknown as typeof fetch),
+    ).toBeNull();
+    const over = new Uint8Array(MAX_REMOTE_IMAGE_BYTES + 1);
+    const big = vi.fn(async () => response({ bytes: over }));
+    expect(
+      await embedRemoteImage("https://a.example/o.png", big as unknown as typeof fetch),
+    ).toBeNull();
+  });
+
+  it("returns null when the network request throws", async () => {
+    const fetcher = vi.fn(async () => {
+      throw new TypeError("Failed to fetch");
+    });
+    expect(
+      await embedRemoteImage("https://a.example/x.png", fetcher as unknown as typeof fetch),
+    ).toBeNull();
+  });
+});
+
+describe("embedRemoteImages", () => {
+  it("maps each embeddable source to its data URL and leaves the rest out", async () => {
+    const fetcher = vi.fn(async (url: string) =>
+      url.endsWith("bad.png") ? response({ ok: false }) : response(),
+    );
+    const out = await embedRemoteImages(
+      ["https://a.example/good.png", "https://a.example/bad.png"],
+      fetcher as unknown as typeof fetch,
+    );
+    expect(out).toEqual({
+      "https://a.example/good.png": "data:image/png;base64,iVBORw0KGgo=",
+    });
+  });
+
+  it("embeds at most the first MAX_REMOTE_IMAGES sources", async () => {
+    const urls = Array.from(
+      { length: MAX_REMOTE_IMAGES + 5 },
+      (_, i) => `https://a.example/${i}.png`,
+    );
+    const fetcher = vi.fn(async () => response());
+    const out = await embedRemoteImages(urls, fetcher as unknown as typeof fetch);
+    expect(fetcher).toHaveBeenCalledTimes(MAX_REMOTE_IMAGES);
+    expect(Object.keys(out)).toHaveLength(MAX_REMOTE_IMAGES);
+  });
+});

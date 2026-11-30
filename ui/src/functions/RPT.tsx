@@ -81,6 +81,7 @@ import {
 } from "@/report/templates";
 import { themeFor, themeVariables, THEMES } from "@/report/themes";
 import { buildReportHtml, type BlockSnapshot, type SnapshotMap } from "@/report/exportHtml";
+import { embedRemoteImages, remoteImageSources } from "@/report/remoteImages";
 import { captureChartCapture, countTooLarge, type ChartCapture } from "@/report/chartImages";
 import { BlockView } from "@/report/BlockView";
 import { PropsEditor } from "@/report/PropsEditor";
@@ -386,9 +387,29 @@ export function RPTPane({ code }: FunctionPaneProps) {
     setMode("preview");
   };
 
-  const exportHtml = () => {
+  /**
+   * The file-ready HTML: remote https images are fetched once and embedded as data URLs, so
+   * the file opens with no network request. Images that cannot be embedded are left out and
+   * counted in the returned note.
+   */
+  const buildFileHtml = async (
+    options: Omit<Parameters<typeof buildReportHtml>[1], "embeddedImages">,
+  ) => {
+    const sources = remoteImageSources(doc);
+    const embeddedImages = await embedRemoteImages(sources);
+    const leftOut = sources.filter((s) => !embeddedImages[s]).length;
+    const note =
+      sources.length === 0
+        ? ""
+        : leftOut === 0
+          ? ` ${sources.length === 1 ? "The remote image is" : `${sources.length} remote images are`} embedded.`
+          : ` ${leftOut} of ${sources.length} remote image${sources.length === 1 ? " is" : "s are"} left out: ${leftOut === 1 ? "it" : "they"} could not be fetched as an image at export time.`;
+    return { html: buildReportHtml(doc, { ...options, embeddedImages }), note, leftOut };
+  };
+
+  const exportHtml = async () => {
     const capture = currentChartCapture();
-    const html = buildReportHtml(doc, {
+    const { html, note: imageNote, leftOut } = await buildFileHtml({
       generatedAt: new Date().toISOString(),
       snapshots,
       chartImages: capture.images,
@@ -399,8 +420,8 @@ export function RPTPane({ code }: FunctionPaneProps) {
     setNotice(
       ok
         ? {
-            tone: skippedNote(capture) ? "warn" : "ok",
-            text: `HTML exported. It opens offline and carries each block's source and as-of time.${skippedNote(capture)}`,
+            tone: skippedNote(capture) || leftOut > 0 ? "warn" : "ok",
+            text: `HTML exported. It opens offline and carries each block's source and as-of time.${skippedNote(capture)}${imageNote}`,
           }
         : {
             tone: "error",
@@ -409,9 +430,9 @@ export function RPTPane({ code }: FunctionPaneProps) {
     );
   };
 
-  const print = () => {
+  const print = async () => {
     const capture = currentChartCapture();
-    const html = buildReportHtml(doc, {
+    const { html, note: imageNote } = await buildFileHtml({
       generatedAt: new Date().toISOString(),
       snapshots,
       chartImages: capture.images,
@@ -429,7 +450,7 @@ export function RPTPane({ code }: FunctionPaneProps) {
       ok
         ? {
             tone: skippedNote(capture) ? "warn" : "ok",
-            text: `Sent to the print dialog. Choose Save as PDF to write a PDF with page numbers.${skippedNote(capture)}`,
+            text: `Sent to the print dialog. Choose Save as PDF to write a PDF with page numbers.${skippedNote(capture)}${imageNote}`,
           }
         : { tone: "error", text: "Printing is not available in this environment." },
     );
@@ -618,10 +639,10 @@ export function RPTPane({ code }: FunctionPaneProps) {
               </select>
             </label>
             <span className="rpt-spacer" />
-            <button type="button" className="btn" onClick={exportHtml}>
+            <button type="button" className="btn" onClick={() => void exportHtml()}>
               Export HTML
             </button>
-            <button type="button" className="btn" onClick={print}>
+            <button type="button" className="btn" onClick={() => void print()}>
               Print or PDF
             </button>
           </div>
