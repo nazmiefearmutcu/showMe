@@ -201,6 +201,19 @@ describe("OVDV pane — shared SurfaceView surface", () => {
   });
 });
 
+describe("OVDV pane — basket input (surfac01)", () => {
+  it("names a multi-pair basket as not supported and lists the pairs it did not use", () => {
+    render(<OVDVPane code="OVDV" />);
+    expect(screen.queryByTestId("ovdv-basket-unsupported")).toBeNull();
+    fireEvent.change(screen.getByRole("textbox", { name: "Basket symbols" }), {
+      target: { value: "EURUSD, GBPUSD" },
+    });
+    const notice = screen.getByTestId("ovdv-basket-unsupported");
+    expect(notice.textContent).toContain("Basket surfaces are not supported for OVDV");
+    expect(notice.textContent).toContain("not used: GBPUSD");
+  });
+});
+
 describe("OVDV pane — pair segmentation + poll hygiene", () => {
   it("re-issues the query with the chosen pair and persists it", () => {
     render(<OVDVPane code="OVDV" />);

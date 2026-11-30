@@ -220,9 +220,30 @@ describe("GC3D pane — controls", () => {
   it("switches look-back via the segmented control and persists it", () => {
     setMockFn({ state: "ok", ...fredPayload() });
     render(<GC3DPane code="GC3D" symbol="US10Y" />);
-    fireEvent.click(screen.getByText("2Y"));
-    expect(lastParams?.days).toBe(730);
-    expect(localStorage.getItem("showme.gc3d.days")).toBe("730");
+    fireEvent.click(screen.getByText("1M"));
+    expect(lastParams?.days).toBe(30);
+    expect(localStorage.getItem("showme.gc3d.days")).toBe("30");
+  });
+
+  it("offers the 1D, 5D, 1M, 3M and 1Y presets mapped to 1, 5, 30, 91 and 365 days", () => {
+    setMockFn({ state: "ok", ...fredPayload() });
+    render(<GC3DPane code="GC3D" symbol="US10Y" />);
+    for (const label of ["1D", "5D", "1M", "3M", "1Y"]) {
+      expect(screen.getByText(label)).toBeTruthy();
+    }
+    expect(screen.queryByText("2Y")).toBeNull();
+    const cases: Array<[string, number]> = [["1D", 1], ["5D", 5], ["3M", 91], ["1Y", 365]];
+    for (const [label, days] of cases) {
+      fireEvent.click(screen.getByText(label));
+      expect(lastParams?.days).toBe(days);
+    }
+  });
+
+  it("falls back to the 1Y default when a stored look-back is no longer a preset", () => {
+    localStorage.setItem("showme.gc3d.days", "730");
+    setMockFn({ state: "ok", ...fredPayload() });
+    render(<GC3DPane code="GC3D" symbol="US10Y" />);
+    expect(lastParams?.days).toBe(365);
   });
 
   it("switches the dataset and persists it", () => {
@@ -306,5 +327,28 @@ describe("GC3D pane — review fixes", () => {
     setMockFn({ state: "loading", data: undefined });
     render(<GC3DPane code="GC3D" symbol="US10Y" />);
     expect(screen.queryByText(/FRED live/i)).toBeNull();
+  });
+});
+
+describe("GC3D pane — custom date range (surfac01)", () => {
+  it("sends start and end only once both dates are set", () => {
+    setMockFn({ state: "ok", ...fredPayload() });
+    render(<GC3DPane code="GC3D" symbol="US10Y" />);
+    fireEvent.change(screen.getByLabelText("Custom range start"), { target: { value: "2026-01-02" } });
+    expect(lastParams).not.toHaveProperty("start");
+    fireEvent.change(screen.getByLabelText("Custom range end"), { target: { value: "2026-03-31" } });
+    expect(lastParams).toMatchObject({ start: "2026-01-02", end: "2026-03-31" });
+    expect(localStorage.getItem("showme.gc3d.start")).toBe("2026-01-02");
+  });
+
+  it("clears the custom range back to the look-back presets", () => {
+    localStorage.setItem("showme.gc3d.start", "2026-01-02");
+    localStorage.setItem("showme.gc3d.end", "2026-03-31");
+    setMockFn({ state: "ok", ...fredPayload() });
+    render(<GC3DPane code="GC3D" symbol="US10Y" />);
+    expect(lastParams).toMatchObject({ start: "2026-01-02", end: "2026-03-31" });
+    fireEvent.click(screen.getByRole("button", { name: "Clear range" }));
+    expect(lastParams).not.toHaveProperty("start");
+    expect(lastParams?.days).toBe(365);
   });
 });

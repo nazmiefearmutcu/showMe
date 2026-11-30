@@ -108,6 +108,54 @@ def ivol() -> FunctionManifest:
                 unit="rate",
             ),
             InputSpec(
+                name="iv_method",
+                label="IV method",
+                control=ControlKind.SELECT,
+                required=False,
+                description=(
+                    "How implied vol is obtained. provider (default) keeps the vol the option "
+                    "chain reports. newton, bisection or brent re-solves each chain mid with that "
+                    "solver (market_mid only); each point is labelled with the method that produced it."
+                ),
+                options=["provider", "newton", "bisection", "brent"],
+            ),
+            InputSpec(
+                name="strike_window_pct",
+                label="Strike window",
+                control=ControlKind.NUMBER,
+                required=False,
+                description=(
+                    "Keep strikes within this percent of spot (default 30). 0 keeps every strike. "
+                    "Wings outside the window are dropped before the IV solve."
+                ),
+                min=0.0,
+                max=100.0,
+                step=5.0,
+                unit="%",
+            ),
+            InputSpec(
+                name="dte_min",
+                label="DTE min",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Shortest days-to-expiry included. Empty means no lower bound.",
+                min=0.0,
+                max=3650.0,
+                step=1.0,
+                unit="days",
+            ),
+            InputSpec(
+                name="dte_max",
+                label="DTE max",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Longest days-to-expiry included. Empty means no upper bound.",
+                min=0.0,
+                max=3650.0,
+                step=1.0,
+                unit="days",
+            ),
+            InputSpec(
                 name="provider_mode",
                 label="Data mode",
                 control=ControlKind.PROVIDER_MODE,
@@ -127,6 +175,8 @@ def ivol() -> FunctionManifest:
             "iv_source": "market_mid",
             "risk_free": 0.045,
             "dividend_yield": 0.015,
+            "iv_method": "provider",
+            "strike_window_pct": 30,
             "provider_mode": DataMode.DELAYED_REFERENCE.value,
         },
         provider_chain=ProviderChain(

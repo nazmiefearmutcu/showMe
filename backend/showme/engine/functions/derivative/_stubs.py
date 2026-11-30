@@ -14,6 +14,7 @@ from showme.engine.core.base_function import BaseFunction, FunctionRegistry, Fun
 from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.functions.derivative import osa as osa_helpers
 from showme.engine.functions.derivative.ovme import _bs_price
+from showme.engine.services.iv_solver import implied_vol
 from showme.engine.services.vol_surface import build_surface_analytics
 
 
@@ -1058,6 +1059,118 @@ def _ivol_rates(params: dict[str, Any]) -> tuple[float, float, list[str]]:
     return rate, div, warnings
 
 
+IVOL_IV_METHODS = ("provider", "newton", "bisection", "brent")
+
+
+def _ivol_iv_method(params: dict[str, Any]) -> tuple[str, list[str]]:
+    """The IV method the caller chose. ``provider`` (default) keeps the chain's own IV."""
+    raw = str(params.get("iv_method") or "provider").strip().lower()
+    if raw not in IVOL_IV_METHODS:
+        return "provider", [f"iv_method {raw!r} is not one of {', '.join(IVOL_IV_METHODS)}; the provider IV was used."]
+    return raw, []
+
+
+def _ivol_dte_window(params: dict[str, Any]) -> tuple[float | None, float | None, list[str]]:
+    """Optional days-to-expiry bounds. Non-numeric or inverted bounds are ignored and named."""
+    warnings: list[str] = []
+    bounds: dict[str, float | None] = {}
+    for key in ("dte_min", "dte_max"):
+        raw = params.get(key)
+        if raw is None or raw == "":
+            bounds[key] = None
+            continue
+        value = _finite(raw)
+        if value is None or value < 0:
+            warnings.append(f"{key} must be a non-negative number of days; it was ignored.")
+            bounds[key] = None
+        else:
+            bounds[key] = value
+    lo, hi = bounds["dte_min"], bounds["dte_max"]
+    if lo is not None and hi is not None and lo > hi:
+        warnings.append(f"dte_min {lo:g} is above dte_max {hi:g}; the DTE window was ignored.")
+        return None, None, warnings
+    return lo, hi, warnings
+
+
+def _ivol_in_dte(expiry: str, now: datetime, lo: float | None, hi: float | None) -> bool:
+    if lo is None and hi is None:
+        return True
+    days = _ivol_front_days(str(expiry), now)
+    if days is None:
+        return False  # an expiry without a date cannot be placed in a DTE window
+    return (lo is None or days >= lo) and (hi is None or days <= hi)
+
+
+def _ivol_strike_window(params: dict[str, Any]) -> tuple[float | None, list[str]]:
+    """Strike window as a percent of spot (the seed default is 30). 0 means all strikes.
+
+    A non-numeric or negative value is ignored and named; the default window applies.
+    """
+    raw = params.get("strike_window_pct")
+    if raw is None or raw == "":
+        return 30.0, []
+    value = _finite(raw)
+    if value is None or value < 0:
+        return 30.0, [f"strike_window_pct {raw!r} must be a non-negative percent; the 30% default window was used."]
+    return (None if value == 0 else value), []
+
+
+def _ivol_apply_strike_window(
+    rows: list[dict[str, Any]], *, spot: float, window_pct: float | None,
+) -> tuple[list[dict[str, Any]], int]:
+    """Keep rows whose strike is within the window of spot. Returns (kept, dropped count).
+
+    Applied before the IV solver so a wing outside the window is never solved or shown.
+    """
+    if window_pct is None or not (spot > 0):
+        return rows, 0
+    limit = window_pct / 100.0
+    kept = [r for r in rows if r.get("strike") is not None and abs(float(r["strike"]) / spot - 1.0) <= limit + 1e-9]
+    return kept, len(rows) - len(kept)
+
+
+def _ivol_resolve_rows(
+    rows: list[dict[str, Any]],
+    *,
+    spot: float,
+    risk_free: float,
+    dividend_yield: float,
+    method: str,
+    now: datetime,
+    dropped: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Re-solve every chain mid with the chosen IV solver. The solver's own label is kept per cell.
+
+    T is calendar days to expiry / 365. A cell the solver does not converge on, or with no
+    usable mid or no time left, is dropped and named in ``dropped``; it is never filled in.
+    """
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        label = row["label"]
+        days = _ivol_front_days(str(row.get("expiry")), now)
+        if days is None:
+            dropped.append({"label": label, "reason": "expiry_not_a_date"})
+            continue
+        if days <= 0:
+            dropped.append({"label": label, "reason": "no_time_to_expiry"})
+            continue
+        mid = row.get("mid")
+        if mid is None or mid <= 0:
+            dropped.append({"label": label, "reason": "no_mid"})
+            continue
+        result = implied_vol(
+            market_price=float(mid), S=spot, K=float(row["strike"]), T=days / 365.0,
+            r=risk_free, q=dividend_yield, is_call=row["option_type"] == "CALL", method=method,
+        )
+        iv = _finite(result.get("iv"))
+        if not result.get("converged") or iv is None or iv < _IV_FLOOR:
+            dropped.append({"label": label, "reason": f"{method}_not_converged"})
+            continue
+        out.append({**row, "vol": iv, "vol_pct": iv * 100, "iv_method": result["method"],
+                    "iv_provider": row.get("iv_provider", row.get("vol"))})
+    return out
+
+
 @FunctionRegistry.register
 class IVOLFunction(BaseFunction):
     """IVOL — Implied Vol Surface."""
@@ -1147,6 +1260,19 @@ class IVOLFunction(BaseFunction):
                 next_actions=["Retry during market hours; the provider listed no option expirations."],
                 sources=["yfinance"], provider_errors=["yfinance options expiries empty"],
             )
+        dte_min, dte_max, dte_warnings = _ivol_dte_window(params)
+        if dte_min is not None or dte_max is not None:
+            listed = len(expiries)
+            expiries = [e for e in expiries if _ivol_in_dte(str(e), datetime.now(timezone.utc), dte_min, dte_max)]
+            if not expiries:
+                window = f"{dte_min:g}-{dte_max:g}" if dte_min is not None and dte_max is not None else (
+                    f">= {dte_min:g}" if dte_min is not None else f"<= {dte_max:g}")
+                return _ivol_unavailable(
+                    instrument, spot=spot, spot_state=spot_state,
+                    reason=f"None of the {listed} listed expiries falls inside the {window} day DTE window.",
+                    next_actions=["Widen the DTE range, or clear the DTE bounds to use every listed expiry."],
+                    sources=["yfinance"], provider_errors=["no expiry inside the DTE window"],
+                )
         max_expiries = max(1, min(int(params.get("max_expiries", 3)), 4))
         targets = expiries[:max_expiries]
         async def _one(exp):
@@ -1176,6 +1302,25 @@ class IVOLFunction(BaseFunction):
                     raw_puts.append({"expiry": exp, **r.to_dict()})
         dropped_cells: list[dict[str, Any]] = []
         surface_rows = _surface_rows(raw_calls, raw_puts, spot=spot, dropped=dropped_cells)
+        window_pct, window_warnings = _ivol_strike_window(params)
+        surface_rows, window_dropped = _ivol_apply_strike_window(surface_rows, spot=spot, window_pct=window_pct)
+        now = datetime.now(timezone.utc)
+        iv_method, method_warnings = _ivol_iv_method(params)
+        risk_free, dividend_yield, rate_warnings = _ivol_rates(params)
+        method_warnings = [*dte_warnings, *window_warnings, *method_warnings, *rate_warnings]
+        iv_source = str(params.get("iv_source") or "market_mid").strip().lower()
+        method_applied = iv_method != "provider" and iv_source == "market_mid"
+        if iv_method != "provider" and not method_applied:
+            method_warnings.append(
+                f"iv_method {iv_method} applies to iv_source market_mid only; the provider IV was shown for {iv_source}."
+            )
+        for row in surface_rows:
+            row.setdefault("iv_method", "provider")
+        if method_applied and surface_rows:
+            surface_rows = _ivol_resolve_rows(
+                surface_rows, spot=spot, risk_free=risk_free, dividend_yield=dividend_yield,
+                method=iv_method, now=now, dropped=dropped_cells,
+            )
         if not surface_rows and dropped_cells:
             # Every chain cell was a solver failure or below intrinsic. There is
             # no live IV to show, and the reference template would substitute
@@ -1243,7 +1388,6 @@ class IVOLFunction(BaseFunction):
                           "provider_errors": ["yfinance implied volatility rows empty"]},
             )
         stats, series = _ivol_atm_term_and_skew(surface_rows)
-        now = datetime.now(timezone.utc)
         front_expiry = str(series[0]["t"]) if series else None
         front_days = _ivol_front_days(front_expiry, now)
         warnings: list[str] = []
@@ -1259,8 +1403,7 @@ class IVOLFunction(BaseFunction):
                 f"two-sided strike (call and put) within {round(_ATM_MAX_DISTANCE * 100)}% of spot, so it is not used for them."
             )
         as_of = _ivol_as_of(raw_calls, raw_puts)
-        risk_free, dividend_yield, rate_warnings = _ivol_rates(params)
-        warnings.extend(rate_warnings)
+        warnings.extend(method_warnings)
         analytics = build_surface_analytics(
             surface_rows,
             spot=spot,
@@ -1286,6 +1429,28 @@ class IVOLFunction(BaseFunction):
                                         "provider's time-to-expiry and pricing model are not disclosed and are not recomputed here."
                                     ),
                                     "warnings": warnings,
+                                    "iv_method": {
+                                        "requested": iv_method,
+                                        "applied": method_applied,
+                                        "solvers_used": sorted({str(r.get("iv_method")) for r in surface_rows}),
+                                        "note": (
+                                            f"IV re-solved from each chain mid with the {iv_method} solver "
+                                            "(T = calendar days / 365; r and q as supplied). Each point carries "
+                                            "its solver label in iv_method."
+                                            if method_applied else
+                                            "IV is the provider's impliedVolatility (iv_method=provider)."
+                                        ),
+                                    },
+                                    "dte_window": {"min": dte_min, "max": dte_max},
+                                    "strike_window": {
+                                        "pct": window_pct,
+                                        "source": "request" if params.get("strike_window_pct") not in (None, "") else "seed_default",
+                                        "dropped_rows": window_dropped,
+                                        "note": (
+                                            "All strikes are kept (window 0)." if window_pct is None else
+                                            f"Strikes within {window_pct:g}% of spot; wings outside are dropped before the IV solve."
+                                        ),
+                                    },
                                     "expiries": targets,
                                     "rows": surface_rows,
                                     "surface": surface_rows,
@@ -1298,6 +1463,7 @@ class IVOLFunction(BaseFunction):
                                         "source_mode": "live_yfinance",
                                         "dropped_invalid_iv": len(dropped_cells),
                                         "front_days_to_expiry": front_days,
+                                        "iv_method": iv_method if method_applied else "provider",
                                         **stats,
                                     },
                                     "dropped_cells": dropped_cells,

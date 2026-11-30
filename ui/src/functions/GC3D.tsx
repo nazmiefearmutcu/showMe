@@ -37,15 +37,13 @@ import {
 import { useFunction } from "@/lib/useFunction";
 import { defaultSymbolForFunction } from "@/lib/symbols";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
-import { usePersistentOption } from "./function-control-state";
+import { usePersistentOption, usePersistentString } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 import {
   buildSurfaceData,
   datasetUnit,
   GC3D_DATASETS,
   gridMetrics,
-  LOOKBACK_IDS,
-  LOOKBACK_PRESETS,
   longCsv,
   spreadTrack,
   tenorTrack,
@@ -81,10 +79,23 @@ interface GC3DData {
   };
   methodology?: string;
   field_dictionary?: Record<string, unknown>;
+  window?: { mode?: string; start?: string; end?: string; days?: number };
 }
 
 const DATASET_IDS = GC3D_DATASETS.map((d) => d.value);
 const DATASET_OPTIONS = GC3D_DATASETS.map((d) => ({ value: d.value, label: d.label }));
+/**
+ * Look-back presets in calendar days. 1D and 5D are real windows on the FRED daily
+ * series (the backend clamps to at least 1 day); 1Y stays the default.
+ */
+const LOOKBACK_PRESETS = [
+  { value: 1, label: "1D" },
+  { value: 5, label: "5D" },
+  { value: 30, label: "1M" },
+  { value: 91, label: "3M" },
+  { value: 365, label: "1Y" },
+] as const;
+const LOOKBACK_IDS: number[] = LOOKBACK_PRESETS.map((o) => o.value);
 const LOOKBACK_OPTIONS = LOOKBACK_PRESETS.map((o) => ({ value: o.value, label: o.label }));
 const DEFAULT_LOOKBACK = 365;
 
@@ -154,12 +165,16 @@ export function GC3DPane({ code, symbol }: FunctionPaneProps) {
     DATASET_IDS,
     "nominal",
   );
+  // Optional custom range (FRED is keyless, so the date path is real). Both dates are needed.
+  const [rangeStart, setRangeStart] = usePersistentString("showme.gc3d.start", "");
+  const [rangeEnd, setRangeEnd] = usePersistentString("showme.gc3d.end", "");
   const [tab, setTab] = useState<"surface" | "tracks">("surface");
   const effectiveSymbol = symbol || defaultSymbolForFunction(code, ["EQUITY", "BOND"]);
+  const customRange = rangeStart && rangeEnd ? { start: rangeStart, end: rangeEnd } : {};
   const { state, data, error, refetch } = useFunction<GC3DData>({
     code,
     symbol: effectiveSymbol,
-    params: { dataset, days },
+    params: { dataset, days, ...customRange },
     enabled: !!effectiveSymbol,
   });
 
@@ -261,7 +276,11 @@ export function GC3DPane({ code, symbol }: FunctionPaneProps) {
           <StatCard
             label="Snapshots"
             value={String(grid.y.length)}
-            caption={`LOOK-BACK ${summary?.days ?? days}D`}
+            caption={
+              payload?.window?.mode === "custom"
+                ? `RANGE ${payload.window.start ?? ""} → ${payload.window.end ?? ""}`
+                : `LOOK-BACK ${summary?.days ?? days}D`
+            }
             tone="neutral"
           />
           <StatCard
@@ -388,6 +407,38 @@ export function GC3DPane({ code, symbol }: FunctionPaneProps) {
                 options={LOOKBACK_OPTIONS}
                 onChange={setDays}
               />
+              <label style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
+                <span className="u-text-mute">From</span>
+                <input
+                  type="date"
+                  aria-label="Custom range start"
+                  value={rangeStart}
+                  max={rangeEnd || undefined}
+                  onChange={(e) => setRangeStart(e.target.value)}
+                />
+              </label>
+              <label style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
+                <span className="u-text-mute">To</span>
+                <input
+                  type="date"
+                  aria-label="Custom range end"
+                  value={rangeEnd}
+                  min={rangeStart || undefined}
+                  onChange={(e) => setRangeEnd(e.target.value)}
+                />
+              </label>
+              {rangeStart || rangeEnd ? (
+                <button
+                  type="button"
+                  className="btn btn--ghost"
+                  onClick={() => {
+                    setRangeStart("");
+                    setRangeEnd("");
+                  }}
+                >
+                  Clear range
+                </button>
+              ) : null}
               <LoadStatePill state={state} status={payload?.summary?.source_mode ?? "fred"} />
             </FunctionControlGroup>
           }

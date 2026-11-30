@@ -288,7 +288,7 @@ describe("IVOL pane — poll pattern", () => {
     expect(recordedCalls.length).toBeGreaterThan(0);
     for (const call of recordedCalls) {
       expect(call.params ?? {}).not.toHaveProperty("tick");
-      expect(call.params).toEqual({ underlying: "AAPL" });
+      expect(call.params).toEqual({ underlying: "AAPL", strike_window_pct: 30 });
     }
   });
 });
@@ -598,5 +598,85 @@ describe("IVOL pane — WC1 IVOL#4 snapshot basis and short-expiry warning", () 
     expect(screen.getByTestId("ivol-snapshot").textContent).toContain(
       "Snapshot time not supplied by the provider.",
     );
+  });
+});
+
+describe("IVOL pane — surfac01 control strip (IV method, DTE, basket, defaults)", () => {
+  beforeEach(() => {
+    localStorage.removeItem("showme.ivol.iv-method");
+    localStorage.removeItem("showme.ivol.dte-range");
+    recordedCalls.length = 0;
+  });
+
+  it("sends iv_method only when a solver other than the provider IV is chosen", () => {
+    mockFn.state = "ok";
+    mockFn.data = livePayload();
+    render(<IVOLPane code="IVOL" symbol="AAPL" />);
+    fireEvent.change(screen.getByRole("combobox", { name: "IV method" }), { target: { value: "brent" } });
+    const last = recordedCalls[recordedCalls.length - 1];
+    expect(last.params).toEqual({ underlying: "AAPL", strike_window_pct: 30, iv_method: "brent" });
+    expect(localStorage.getItem("showme.ivol.iv-method")).toBe("brent");
+  });
+
+  it("sends the chosen strike window to the backend so wings are dropped before the solve", () => {
+    mockFn.state = "ok";
+    mockFn.data = livePayload();
+    localStorage.removeItem("showme.ivol.strike-window");
+    render(<IVOLPane code="IVOL" symbol="AAPL" />);
+    fireEvent.change(screen.getByRole("combobox", { name: "Strike window" }), { target: { value: "10" } });
+    const last = recordedCalls[recordedCalls.length - 1];
+    expect(last.params).toEqual({ underlying: "AAPL", strike_window_pct: 10 });
+  });
+
+  it("offers Provider IV, Newton, Bisection and Brent with Provider IV as the seed default", () => {
+    mockFn.state = "ok";
+    mockFn.data = livePayload();
+    render(<IVOLPane code="IVOL" symbol="AAPL" />);
+    const select = screen.getByRole("combobox", { name: "IV method" }) as HTMLSelectElement;
+    expect(Array.from(select.options).map((o) => o.textContent)).toEqual([
+      "Provider IV",
+      "Newton",
+      "Bisection",
+      "Brent",
+    ]);
+    expect(select.value).toBe("provider");
+    expect(screen.getByText("default Provider IV (seed)")).toBeInTheDocument();
+  });
+
+  it("shows the methodology note naming the solver the backend applied", () => {
+    mockFn.state = "ok";
+    const payload = livePayload();
+    (payload.data as Record<string, unknown>).iv_method = {
+      requested: "bisection",
+      applied: true,
+      note: "IV re-solved from each chain mid with the bisection solver.",
+    };
+    mockFn.data = payload;
+    render(<IVOLPane code="IVOL" symbol="AAPL" />);
+    expect(screen.getByTestId("ivol-iv-method-note").textContent).toContain("bisection solver");
+  });
+
+  it("sends the DTE preset bounds and says the choice is the user's", () => {
+    mockFn.state = "ok";
+    mockFn.data = livePayload();
+    localStorage.removeItem("showme.ivol.dte-range");
+    render(<IVOLPane code="IVOL" symbol="AAPL" />);
+    fireEvent.click(screen.getByRole("radio", { name: "1-30 days" }));
+    const last = recordedCalls[recordedCalls.length - 1];
+    expect(last.params).toEqual({ underlying: "AAPL", strike_window_pct: 30, dte_min: 1, dte_max: 30 });
+    expect(screen.getByText(/1-30 days \(you\); seed default All expiries/)).toBeInTheDocument();
+  });
+
+  it("says a multi-name basket is not supported and names the symbols it did not use", () => {
+    mockFn.state = "ok";
+    mockFn.data = livePayload();
+    render(<IVOLPane code="IVOL" symbol="AAPL" />);
+    expect(screen.queryByTestId("ivol-basket-unsupported")).toBeNull();
+    fireEvent.change(screen.getByRole("textbox", { name: "Basket symbols" }), {
+      target: { value: "AAPL, MSFT" },
+    });
+    const notice = screen.getByTestId("ivol-basket-unsupported");
+    expect(notice.textContent).toContain("Basket surfaces are not supported for IVOL");
+    expect(notice.textContent).toContain("not used: MSFT");
   });
 });

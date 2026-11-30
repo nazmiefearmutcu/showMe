@@ -84,6 +84,18 @@ FX_RATE_SERIES: dict[str, str] = {
     "CAD": "IR3TIB01CAM156N",
     "CHF": "IR3TIB01CHM156N",
 }
+# Tenor grid (pair x tenor). Tenor in days on the ACT/360 money-market basis.
+# Keyless FRED has US constant-maturity Treasury yields at 1M, 3M, 6M and 1Y. The only
+# non-US short rate on FRED here is the 3M OECD series above, so a non-USD leg has no
+# 1M, 6M or 1Y rate: those cells are gaps (null), never zeros.
+FX_TENORS: dict[str, int] = {"1M": 30, "3M": 91, "6M": 182, "1Y": 365}
+FX_TENOR_RATE_SERIES: dict[str, dict[str, str]] = {
+    "1M": {"USD": "DGS1MO"},
+    "3M": dict(FX_RATE_SERIES),
+    "6M": {"USD": "DGS6MO"},
+    "1Y": {"USD": "DGS1"},
+}
+FX_TENOR_DEFAULT_GRID = "date"
 
 # OIS basis proxy: constant-maturity Treasury yields (FRED DGS, bond-equivalent) minus SOFR.
 # DGS series are used, not DTB bill series, which FRED publishes on a discount basis.
@@ -135,7 +147,7 @@ CATALOGUE: list[dict[str, Any]] = [
     {"id": "realised_vol", "title": "Realised vol (window x date)", "category": "Volatility", "description": "Annualised realised vol of futures roots by window.", "views": ["3d", "heat", "lines", "table"], "tier": "computed", "source": "Yahoo futures (keyless)", "function": "SURF", "needs": None},
     {"id": "forward_curve", "title": "Commodity forward curve (contract x date)", "category": "Commodities", "description": "Settlement by contract month. Missing months are gaps.", "views": ["3d", "heat", "lines", "table"], "tier": "computed", "source": "Yahoo futures (keyless, coverage varies)", "function": "SURF", "needs": None},
     {"id": "crack_crush", "title": "Crack and crush spreads", "category": "Commodities", "description": "3-2-1 refining crack and soybean board crush with 21D average.", "views": ["lines", "table"], "tier": "computed", "source": "Yahoo continuous futures (keyless)", "function": "SURF", "needs": None},
-    {"id": "fx_forward_points", "title": "FX forward points (pair x date)", "category": "FX", "description": "Covered-interest-parity 3M forward points, rate source per leg.", "views": ["heat", "lines", "table"], "tier": "computed", "source": "FRED spot and 3M rates (keyless, rates monthly)", "function": "SURF", "needs": None},
+    {"id": "fx_forward_points", "title": "FX forward points (pair x tenor)", "category": "FX", "description": "CIP-derived forward points (covered interest parity) by pair and tenor (1M, 3M, 6M, 1Y) at the latest date; non-USD legs have 3M only, so other tenors are gaps. Pair x date at 3M is also available.", "views": ["heat", "lines", "table"], "tier": "computed", "source": "FRED spot and rates (keyless; US tenors, 3M for other legs)", "function": "SURF", "needs": None},
     {"id": "basket_var", "title": "Basket VaR (confidence x horizon)", "category": "Risk", "description": "Historical and parametric VaR of an equal-weight basket.", "views": ["3d", "heat", "table"], "tier": "computed", "source": "Yahoo daily history (keyless)", "function": "SURF", "needs": None},
     {"id": "rolling_beta", "title": "Rolling beta (window x date)", "category": "Risk", "description": "Rolling beta of a basket against a benchmark.", "views": ["3d", "heat", "lines", "table"], "tier": "computed", "source": "Yahoo daily history (keyless)", "function": "SURF", "needs": None},
     {"id": "rolling_drawdown", "title": "Rolling drawdown (window x date)", "category": "Risk", "description": "Worst peak-to-trough fall inside each window.", "views": ["heat", "lines", "table"], "tier": "computed", "source": "Yahoo daily history (keyless)", "function": "SURF", "needs": None},
@@ -162,7 +174,7 @@ _METHOD = {
     "ois_basis": "Proxy only. Each row is a constant-maturity Treasury yield (1M DGS1MO, 3M DGS3MO, 6M DGS6MO, 1Y DGS1, bond-equivalent) minus SOFR, in basis points, on each date where SOFR is published; a Treasury value is used only if it is at most 4 days old. SOFR is an overnight act/360 rate, so this is not a tenor-matched OIS basis.",
     "country_yields": "Long-term government bond yields. US is the 10Y Treasury (DGS10), the last daily value of each month. Other countries are OECD monthly values (IRLTLT01 series). Each cell is a month; months with no value are gaps.",
     "xccy_basis": "Implied cross-currency basis. Spot and 3M rates come from FRED. Your market 3M forward F gives b from F = S x (1 + r_quote x t) / (1 + (r_base + b) x t), t = 91/360. Rates quoted on ACT/365 (USD, GBP, JPY, AUD, CAD) are converted to ACT/360 first. Negative basis means the base leg's effective rate is below its FRED rate. Implied from your quote, not an observed basis.",
-    "fx_forward_points": "Covered interest parity with money-market ACT/360 for 3M: F = S x (1 + r_quote x t) / (1 + r_base x t); points = (F - S) / pip. Rates are the latest value no older than 45 days.",
+    "fx_forward_points": "Covered interest parity on the ACT/360 money-market basis: F = S x (1 + r_quote x t) / (1 + r_base x t); points = (F - S) / pip, t = tenor days / 360 (1M 30, 3M 91, 6M 182, 1Y 365). grid=tenor gives the latest date by tenor; grid=date gives the 3M pair x date history. Every cell is CIP derived, not a quoted forward. US Treasury rates are bond-equivalent (ACT/365) and are used as published, so points are about 1.4 percent larger than an exact ACT/360 rate would give. Rates are the latest value no older than 45 days.",
     "basket_var": "Equal-weight daily basket. Historical: quantile of overlapping h-day compounded returns. Parametric: normal approximation. Loss shown as a positive percent of value.",
     "rolling_beta": "OLS beta = cov(asset, benchmark) / var(benchmark) over each trailing window of daily returns.",
     "rolling_drawdown": "Worst peak-to-trough fall ending inside each trailing window, measured on the equal-weight daily-rebalanced basket index built from adjusted closes (dividends and splits applied).",
@@ -177,6 +189,17 @@ _FIELDS = {
     "missing": "Requested items with no data (gaps, not zeros).",
     "status": "ok, provider_unavailable or input_error.",
 }
+
+
+def _fx_tenors(raw: Any) -> list[str]:
+    """Requested tenors in canonical order; unknown names are ignored, empty means all."""
+    if isinstance(raw, (list, tuple)):
+        parts = [str(x) for x in raw]
+    else:
+        parts = str(raw or "").replace(";", ",").split(",")
+    wanted = {part.strip().upper() for part in parts if part.strip()}
+    chosen = [t for t in FX_TENORS if t in wanted]
+    return chosen or list(FX_TENORS)
 
 
 def _days(raw: Any, default: int) -> int:
@@ -584,6 +607,9 @@ class SURFFunction(BaseFunction):
                         source_label="Yahoo ZQ and SR1 futures (keyless); implied = 100 - price")
 
     async def _fx_forward_points(self, params: dict[str, Any], timeout: float) -> FunctionResult:
+        grid = str(params.get("grid") or FX_TENOR_DEFAULT_GRID).strip().lower()
+        if grid == "tenor":
+            return await self._fx_forward_points_tenor(params, timeout)
         days = _days(params.get("days"), 400)
         log: list[dict[str, Any]] = []
         ids: dict[str, str] = {}
@@ -619,8 +645,76 @@ class SURFFunction(BaseFunction):
         return self._ok("fx_forward_points", "CIP 3M forward points (pips, pair x date)", "pips", surface,
                         sources=["fred"], as_of=dates[-1] if dates else None, missing=missing, fetch_log=log,
                         warnings=[f"No spot or rate series for {', '.join(missing)}."] if missing else [],
-                        extra={"tenor_days": 91, "rate_series": FX_RATE_SERIES, "spot_series": {k: v["spot"] for k, v in FX_PAIRS.items()}},
+                        extra={"grid": "date", "tenor_days": 91, "rate_series": FX_RATE_SERIES, "spot_series": {k: v["spot"] for k, v in FX_PAIRS.items()}, "cell_basis": "CIP derived"},
                         source_label="FRED spot (DEX*) and 3M rates (DGS3MO, IR3TIB01*)")
+
+    async def _fx_forward_points_tenor(self, params: dict[str, Any], timeout: float) -> FunctionResult:
+        """Pair x tenor grid at the latest common date. Every cell is CIP derived.
+
+        A leg with no keyless rate at a tenor (non-USD 1M, 6M, 1Y) makes that cell null and
+        names the leg in ``gaps``; it is never filled with zero or with another tenor's rate.
+        """
+        tenors = _fx_tenors(params.get("tenors"))
+        days = _days(params.get("days"), 400)
+        log: list[dict[str, Any]] = []
+        ids: dict[str, str] = {pair["spot"]: pair["spot"] for pair in FX_PAIRS.values()}
+        for tenor in tenors:
+            for ccy, sid in FX_TENOR_RATE_SERIES[tenor].items():
+                ids[f"rate:{tenor}:{ccy}"] = sid
+        raw = await self._fetch_fred(ids, days, timeout, log)
+        spot_dates = sorted({d for p in FX_PAIRS.values() for d in raw.get(p["spot"], {})})
+        if not spot_dates:
+            return self._unavailable("fx_forward_points", "FRED returned no spot series for any pair.", list(FX_PAIRS), log)
+        day = spot_dates[-1]
+
+        def leg_rate(tenor: str, ccy: str) -> float | None:
+            series = raw.get(f"rate:{tenor}:{ccy}")
+            return m.asof_value(series, day, 45) if series else None
+
+        values: dict[str, dict[str, float | None]] = {}
+        gaps: list[str] = []
+        missing: list[str] = []
+        for name, pair in FX_PAIRS.items():
+            spot_series = raw.get(pair["spot"])
+            spot = m.asof_value(spot_series, day, 7) if spot_series else None
+            if spot is None:
+                missing.append(name)
+                continue
+            row: dict[str, float | None] = {}
+            for tenor in tenors:
+                rb = leg_rate(tenor, pair["base"])
+                rq = leg_rate(tenor, pair["quote"])
+                if rb is None or rq is None:
+                    dead = [ccy for ccy, r in ((pair["base"], rb), (pair["quote"], rq)) if r is None]
+                    gaps.append(f"{name} {tenor}: no keyless rate for {', '.join(dead)}")
+                    row[tenor] = None
+                    continue
+                row[tenor] = m.cip_forward_points(spot, rb, rq, FX_TENORS[tenor], pair["pip"])["points"]
+            values[name] = row
+        if not any(v is not None for row in values.values() for v in row.values()):
+            return self._unavailable("fx_forward_points", "No pair has spot and rate data at any requested tenor.", missing, log)
+        listed = [name for name in values if any(v is not None for v in values[name].values())]
+        surface = m.grid(tenors, listed, values)
+        leg_rates = {
+            ccy: {tenor: {"series": FX_TENOR_RATE_SERIES[tenor].get(ccy),
+                          "rate_pct": leg_rate(tenor, ccy)}
+                  for tenor in tenors}
+            for ccy in sorted({p["base"] for p in FX_PAIRS.values()} | {p["quote"] for p in FX_PAIRS.values()})
+        }
+        warn = [
+            "Gaps (null) are tenors with no keyless rate for a leg: only USD has 1M, 6M and 1Y on FRED here.",
+            "Cell basis: CIP derived from spot and both legs' rates; these are not quoted forwards.",
+        ]
+        if missing:
+            warn.append(f"No spot series for {', '.join(missing)}.")
+        return self._ok("fx_forward_points", "CIP forward points (pips, pair x tenor, latest date)", "pips", surface,
+                        sources=["fred"], as_of=day, missing=missing, fetch_log=log,
+                        warnings=warn,
+                        extra={"grid": "tenor", "tenors": tenors, "tenor_days": {t: FX_TENORS[t] for t in tenors},
+                               "cell_basis": "CIP derived", "gaps": gaps, "leg_rates": leg_rates,
+                               "rate_series": {t: FX_TENOR_RATE_SERIES[t] for t in tenors},
+                               "spot_series": {k: v["spot"] for k, v in FX_PAIRS.items()}},
+                        source_label="FRED spot (DEX*) and tenor rates (DGS1MO, DGS3MO, DGS6MO, DGS1, IR3TIB01*); CIP derived")
 
     async def _returns_for(self, symbols: list[str], days: int, timeout: float, log: list[dict[str, Any]]) -> tuple[pd.DataFrame, list[str]]:
         closes = await self._fetch_closes(symbols, days, timeout, log)

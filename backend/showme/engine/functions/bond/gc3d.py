@@ -13,7 +13,7 @@ response is an explicit ``provider_unavailable`` state with no surface.
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
@@ -72,17 +72,49 @@ def _parse_tenors(raw: Any) -> tuple[list[str], list[str]]:
     return chosen, unknown
 
 
+def _gc3d_custom_window(params: dict[str, Any]) -> tuple[str | None, str | None, str | None]:
+    """Optional custom date range ``start``/``end`` (YYYY-MM-DD, both required).
+
+    Returns (start, end, note). (None, None, None) means no custom range was asked for.
+    A malformed or inverted range is not used; the note says so and the look-back applies.
+    An end in the future is capped at today.
+    """
+    raw_start = str(params.get("start") or "").strip()
+    raw_end = str(params.get("end") or "").strip()
+    if not raw_start and not raw_end:
+        return None, None, None
+    if not raw_start or not raw_end:
+        return None, None, "A custom range needs both start and end; the look-back window was used."
+    try:
+        start = date.fromisoformat(raw_start)
+        end = date.fromisoformat(raw_end)
+    except ValueError:
+        return None, None, "start and end must be YYYY-MM-DD dates; the look-back window was used."
+    today = datetime.now(timezone.utc).date()
+    end = min(end, today)
+    if start > end:
+        return None, None, "start is after end; the look-back window was used."
+    return start.isoformat(), end.isoformat(), None
+
+
 async def _fetch_map(
     fred: Any, mapping: dict[str, str], start: str, timeout: float,
+    end: str | None = None,
 ) -> dict[str, dict[str, float]]:
-    """Fetch each tenor's series; a failed or empty series is left out."""
+    """Fetch each tenor's series; a failed or empty series is left out.
+
+    ``end`` (YYYY-MM-DD) drops observations after it, for a custom date range.
+    """
 
     async def _one(tenor: str, sid: str) -> tuple[str, dict[str, float]]:
         try:
             frame = await asyncio.wait_for(fred.series(sid, start=start), timeout=timeout)
         except Exception:  # noqa: BLE001 - a missing series is reported by absence
             return tenor, {}
-        return tenor, series_from_frame(frame)
+        values = series_from_frame(frame)
+        if end is not None:
+            values = {day: v for day, v in values.items() if day <= end}
+        return tenor, values
 
     results = await asyncio.gather(*(_one(t, s) for t, s in mapping.items()))
     return {tenor: values for tenor, values in results if values}
@@ -242,8 +274,13 @@ class GC3DFunctionLive(BaseFunction):
             requested_days = int(params.get("days", 365))
         except (TypeError, ValueError):
             requested_days = 365
-        days = max(7, min(requested_days, 3650))
+        days = max(1, min(requested_days, 3650))
         start = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d")
+        custom_start, custom_end, window_note = _gc3d_custom_window(params)
+        if custom_start and custom_end:
+            start = custom_start
+            days = max(1, (date.fromisoformat(custom_end) - date.fromisoformat(custom_start)).days)
+        window_end = custom_end
         timeout = float(params.get("fred_timeout", 8))
         fred = fred_with_keyless_fallback(
             self.deps.fred, client=getattr(self, "_http_client", None)
@@ -256,7 +293,7 @@ class GC3DFunctionLive(BaseFunction):
 
         if dataset == "nominal":
             series_ids = {t: _NOMINAL_IDS[t] for t in tenors}
-            fetched = await _fetch_map(fred, series_ids, start, timeout)
+            fetched = await _fetch_map(fred, series_ids, start, timeout, end=window_end)
             surface = _flatten(fetched)
             live_tenors = [t for t in tenors if t in fetched]
             missing_tenors = [t for t in tenors if t not in fetched]
@@ -268,7 +305,7 @@ class GC3DFunctionLive(BaseFunction):
                     f"No TIPS series for {', '.join(unsupported)}; TIPS exist for 5Y, 7Y, 10Y, 20Y and 30Y."
                 )
             series_ids = {t: TIPS_SERIES[t] for t in usable}
-            fetched = await _fetch_map(fred, series_ids, start, timeout)
+            fetched = await _fetch_map(fred, series_ids, start, timeout, end=window_end)
             surface = _flatten(fetched)
             live_tenors = [t for t in usable if t in fetched]
             missing_tenors = [t for t in usable if t not in fetched] + unsupported
@@ -279,14 +316,14 @@ class GC3DFunctionLive(BaseFunction):
                 warnings.append(
                     f"No breakeven for {', '.join(unsupported)}: no TIPS series at that maturity."
                 )
-            nominal = await _fetch_map(fred, {t: _NOMINAL_IDS[t] for t in usable}, start, timeout)
-            real = await _fetch_map(fred, {t: TIPS_SERIES[t] for t in usable}, start, timeout)
+            nominal = await _fetch_map(fred, {t: _NOMINAL_IDS[t] for t in usable}, start, timeout, end=window_end)
+            real = await _fetch_map(fred, {t: TIPS_SERIES[t] for t in usable}, start, timeout, end=window_end)
             series_ids = {t: f"{_NOMINAL_IDS[t]} - {TIPS_SERIES[t]}" for t in usable}
             surface = breakeven_points(nominal, real, _TENOR_YEARS)
             live_tenors = [t for t in usable if t in nominal and t in real]
             missing_tenors = [t for t in usable if t not in live_tenors] + unsupported
             xcheck_ids = {t: sid for t, sid in PUBLISHED_BREAKEVEN_SERIES.items() if t in live_tenors}
-            published = await _fetch_map(fred, xcheck_ids, start, timeout) if xcheck_ids else {}
+            published = await _fetch_map(fred, xcheck_ids, start, timeout, end=window_end) if xcheck_ids else {}
             model = {
                 t: {p["date"]: p["value"] for p in surface if p["tenor"] == t} for t in live_tenors
             }
@@ -297,7 +334,7 @@ class GC3DFunctionLive(BaseFunction):
             }
         else:  # forward
             series_ids = {t: _NOMINAL_IDS[t] for t in tenors}
-            fetched = await _fetch_map(fred, series_ids, start, timeout)
+            fetched = await _fetch_map(fred, series_ids, start, timeout, end=window_end)
             ordered = sorted((t for t in tenors if t in fetched), key=lambda t: _TENOR_YEARS[t])
             surface = forward_points(fetched, ordered, _TENOR_YEARS)
             live_tenors = sorted({p["tenor"] for p in surface}, key=lambda lbl: _TENOR_YEARS[lbl.split("→")[0]])
@@ -310,13 +347,22 @@ class GC3DFunctionLive(BaseFunction):
         if not surface:
             return _unavailable(
                 self.code, dataset, tenors,
-                f"FRED returned no usable observations for {dataset} over the last {days} days "
+                f"FRED returned no usable observations for {dataset} "
+                f"{f'from {custom_start} to {custom_end}' if custom_start and custom_end else f'over the last {days} days'} "
                 f"(series: {', '.join(sorted(set(series_ids.values()))) or 'none'}).",
                 warnings,
                 missing_tenors=missing_tenors,
             )
         payload = _payload(surface, live_tenors, dataset, days, series_ids, extra)
         payload["missing_tenors"] = missing_tenors
+        payload["window"] = {
+            "mode": "custom" if custom_start and custom_end else "lookback",
+            "start": start,
+            "end": window_end or datetime.now(timezone.utc).date().isoformat(),
+            "days": days,
+        }
+        if window_note:
+            warnings.append(window_note)
         return FunctionResult(
             code=self.code, instrument=None,
             data=payload,

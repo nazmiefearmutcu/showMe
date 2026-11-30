@@ -46,6 +46,9 @@ import {
   SURF_SPREADS,
   SURF_TIER_LABEL,
   SURF_VIEW_LABEL,
+  fxRateSourceLines,
+  FX_GRID_IDS,
+  type FxGrid,
   supportedViews,
   surfaceParams,
   toSurfaceData,
@@ -69,6 +72,9 @@ interface SurfPayload {
   surface?: string;
   title?: string;
   unit?: string;
+  grid?: string;
+  leg_rates?: Record<string, Record<string, { series: string | null }>>;
+  gaps?: string[];
   categories?: string[];
   surfaces?: SurfCatalogueEntry[];
   groups?: Array<{ category: string; surfaces: SurfCatalogueEntry[] }>;
@@ -118,6 +124,10 @@ const SPREAD_OPTIONS = [
   { value: "crack321" as const, label: "3-2-1 crack" },
   { value: "crush" as const, label: "Soy crush" },
 ];
+const FX_GRID_OPTIONS = [
+  { value: "tenor" as const, label: "Pair x tenor" },
+  { value: "date" as const, label: "Pair x date (3M)" },
+];
 const METHOD_OPTIONS = [
   { value: "historical" as const, label: "Historical" },
   { value: "parametric" as const, label: "Parametric" },
@@ -140,6 +150,7 @@ export function SURFPane({ code }: FunctionPaneProps) {
     SURF_SPREADS,
     "crack321",
   );
+  const [fxGrid, setFxGrid] = usePersistentOption<FxGrid>("showme.surf.fx-grid", FX_GRID_IDS, "tenor");
   const [method, setMethod] = usePersistentOption<"historical" | "parametric">(
     "showme.surf.method",
     SURF_METHODS,
@@ -183,6 +194,7 @@ export function SURFPane({ code }: FunctionPaneProps) {
       csvText,
       pair,
       forward,
+      fxGrid,
     }),
     enabled: isComputed && (surface !== "custom_csv" || csvText.trim().length > 0),
   });
@@ -199,7 +211,8 @@ export function SURFPane({ code }: FunctionPaneProps) {
   const activeView = resolveView(view, views);
   const grid = payload?.surface_grid ?? null;
   const counts = gridCounts(grid);
-  const axes = SURF_AXES[surface] ?? FALLBACK_AXES;
+  const axesKey = surface === "fx_forward_points" && fxGrid === "tenor" ? "fx_forward_points_tenor" : surface;
+  const axes = SURF_AXES[axesKey] ?? FALLBACK_AXES;
   const surfaceData = useMemo(
     () => toSurfaceData(grid, { ...axes, unit: payload?.unit }),
     [grid, axes, payload?.unit],
@@ -384,6 +397,14 @@ export function SURFPane({ code }: FunctionPaneProps) {
     }
     return (
       <div className="u-grid-gap-14">
+        {surface === "fx_forward_points" && payload?.leg_rates ? (
+          <div className="u-text-mute" style={{ fontSize: "var(--font-size-2xs)", display: "grid", gap: 2 }}>
+            <span>CIP derived on FRED rates. Rate source per leg:</span>
+            {fxRateSourceLines(payload.leg_rates).map((line) => (
+              <span key={line}>{line}</span>
+            ))}
+          </div>
+        ) : null}
         {surface === "pca" && payload?.explained?.length ? (
           <BarChart
             categories={payload.components ?? payload.explained.map((_, i) => `PC${i + 1}`)}
@@ -663,6 +684,14 @@ export function SURFPane({ code }: FunctionPaneProps) {
                   value={spread}
                   options={SPREAD_OPTIONS}
                   onChange={setSpread}
+                />
+              ) : null}
+              {selected && isComputed && surface === "fx_forward_points" ? (
+                <SegmentedControl
+                  label="GRID"
+                  value={fxGrid}
+                  options={FX_GRID_OPTIONS}
+                  onChange={setFxGrid}
                 />
               ) : null}
               {selected && isComputed && surface === "basket_var" ? (

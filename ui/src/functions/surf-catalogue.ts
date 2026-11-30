@@ -193,6 +193,12 @@ export const SURF_AXES: Record<string, SurfGridLabels> = {
     zLabel: "3M forward points",
     unit: "pips",
   },
+  fx_forward_points_tenor: {
+    xLabel: "Tenor",
+    yLabel: "Pair",
+    zLabel: "CIP forward points",
+    unit: "pips",
+  },
   basket_var: { xLabel: "Horizon (days)", yLabel: "Confidence", zLabel: "VaR", unit: "%" },
   rolling_beta: { xLabel: "End date", yLabel: "Window", zLabel: "Beta", unit: "β" },
   rolling_drawdown: {
@@ -221,9 +227,12 @@ export function surfaceParams(
     csvText: string;
     pair?: string;
     forward?: string;
+    fxGrid?: string;
   },
 ): Record<string, unknown> {
   switch (surface) {
+    case "fx_forward_points":
+      return { surface, grid: controls.fxGrid ?? "tenor" };
     case "xccy_basis":
       return { surface, pair: controls.pair ?? "EURUSD", forward: controls.forward ?? "" };
     case "forward_curve":
@@ -244,6 +253,24 @@ export function surfaceParams(
     default:
       return { surface };
   }
+}
+
+/** FX forward-points grid choices: the pair x tenor view (default) or the pair x date 3M history. */
+export const FX_GRID_IDS = ["tenor", "date"] as const;
+export type FxGrid = (typeof FX_GRID_IDS)[number];
+
+/**
+ * One line per leg naming the keyless FRED series behind each tenor, for the card.
+ * A tenor with no series for that leg reads "none", which is also why its cells are gaps.
+ */
+export function fxRateSourceLines(
+  legRates: Record<string, Record<string, { series: string | null }>> | undefined,
+): string[] {
+  if (!legRates) return [];
+  return Object.entries(legRates).map(([ccy, tenors]) => {
+    const parts = Object.entries(tenors).map(([tenor, v]) => `${tenor} ${v.series ?? "none"}`);
+    return `${ccy}: ${parts.join(", ")}`;
+  });
 }
 
 /** Serialise a payload for the Raw JSON tab (stable, indented, no NaN). */
