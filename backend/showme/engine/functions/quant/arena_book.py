@@ -21,6 +21,8 @@ MIN_TRADE_NOTIONAL = 1.0
 MAX_TRADE_LOG = 500
 MAX_DECISION_LOG = 300
 MAX_FUNDING_LOG = 500
+# Full prompt text is kept for the newest decisions only; older ones keep their hash and size.
+MAX_PROMPT_TEXT_LOG = 20
 
 
 def _signed(side: OrderSide, qty: float) -> float:
@@ -284,6 +286,9 @@ class AgentBook:
         self.decisions.append(entry)
         if len(self.decisions) > MAX_DECISION_LOG:
             del self.decisions[: len(self.decisions) - MAX_DECISION_LOG]
+        # Keep the full prompt for the newest decisions only; the hash and size stay for all of them.
+        if len(self.decisions) > MAX_PROMPT_TEXT_LOG:
+            self.decisions[-MAX_PROMPT_TEXT_LOG - 1].pop("prompt", None)
 
     def record_equity(self, when_ms: int, equity: float) -> None:
         self.equity_curve.append({"t": when_ms, "equity": round(equity, 6)})

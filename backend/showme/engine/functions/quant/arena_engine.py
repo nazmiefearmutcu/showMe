@@ -16,6 +16,7 @@ API keys come from the environment and are never written to the state file.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import math
 import os
@@ -497,11 +498,20 @@ async def run_round(
         "unpriced_symbols": sorted(snap.missing),
     }
 
+    prompts: dict[str, dict[str, Any]] = {}
+
     async def one_agent(agent: AgentConfig) -> dict[str, Any]:
         book = state.books[agent.name]
         if key_lookup(agent.provider) is None:
             return {"agent": agent.name, "status": "blocked", "reason": f"{llm_mod.PROVIDER_KEY_ENV[agent.provider]} is not set"}
         system, user = llm_mod.build_prompt(agent.prompt, snapshot_payload, _book_payload(book, snap.prices))
+        # The prompt is logged exactly as sent, so every decision can be audited later.
+        prompt_text = system + "\n\n" + user
+        prompts[agent.name] = {
+            "prompt_sha256": hashlib.sha256(prompt_text.encode("utf-8")).hexdigest(),
+            "prompt_chars": len(prompt_text),
+            "prompt": prompt_text,
+        }
         try:
             reply = await asyncio.wait_for(llm(agent.provider, agent.model, system, user), timeout=round_timeout)
         except asyncio.TimeoutError:
@@ -577,6 +587,7 @@ async def run_round(
             {"symbol": t["symbol"], "fill_price": t["fill_price"], "fee": t["fee"]}
             for t in stop_exits.get(entry["agent"], [])
         ]
+        entry.update(prompts.get(entry["agent"], {}))
         if entry.get("status") in ("ok", "invalid", "error"):
             book.record_decision(dict(entry))
     for name, exits in stop_exits.items():

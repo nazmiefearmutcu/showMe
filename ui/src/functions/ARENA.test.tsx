@@ -151,12 +151,17 @@ describe("ARENA pane", () => {
     setFn("ok", payload(), ["Yahoo Finance hourly closes via showMe"]);
     render(<ARENAPane code="ARENA" />);
     expect(screen.getByText("Paper only")).toBeTruthy();
+    // Live is named as unavailable with the reason; it is never offered as a control.
+    const live = screen.getByTestId("arena-live-state");
+    expect(live.textContent).toContain("Live unavailable");
+    expect(live.getAttribute("title")).toContain("signed broker or exchange account");
+    expect(screen.queryByRole("button", { name: /live/i })).toBeNull();
     const grid = screen.getByRole("table", { name: "Alpha Arena leaderboard" });
     const alphaRow = within(grid).getByText("Alpha").closest("tr") as HTMLElement;
     expect(within(alphaRow).getByText("10,120.50")).toBeTruthy();
-    expect(
-      within(alphaRow).getAllByText("—", { exact: false }).length,
-    ).toBeGreaterThanOrEqual(2);
+    // Win rate has no fill yet, so it is a dash; Sharpe is hidden until its minimum, with the count.
+    expect(within(alphaRow).getAllByText("—", { exact: false }).length).toBeGreaterThanOrEqual(1);
+    expect(within(alphaRow).getByText("2 of 10 returns")).toBeTruthy();
   });
 
   it("names the missing key for a blocked agent and never shows it as zero", () => {
@@ -524,5 +529,133 @@ describe("ARENA leaderboard trend column", () => {
     );
     render(<ARENAPane code="ARENA" />);
     expect(screen.getByRole("img", { name: "Alpha equity over 2 rounds" })).toBeTruthy();
+  });
+});
+
+describe("ARENA last round, audit and trend gaps", () => {
+  const sha = "f00dfacecafe".padEnd(64, "1");
+
+  function lastRoundPayload(): ArenaPayload {
+    return payload({
+      rounds: 3,
+      last_round: {
+        status: "ok",
+        round: 3,
+        as_of: "2026-11-29T10:00:00+00:00",
+        priced_symbols: ["BTC-USD", "ETH-USD"],
+        unpriced_symbols: ["SOL-USD"],
+        stop_exits: { Alpha: [{ symbol: "BTC-USD", fill_price: 58100 }] },
+        funding: {
+          status: "gap",
+          reason: "Binance funding history did not answer",
+          missing: { "BTC-USD": "timeout" },
+        },
+      },
+      last_round_agents: [
+        {
+          t: 1,
+          round: 3,
+          agent: "Alpha",
+          status: "ok",
+          reason: null,
+          targets: { "BTC-USD": 0.5 },
+          rationale: "trend",
+          equity: 10120,
+          actions: { "BTC-USD": { action: "buy", size: 0.5, stop: 57000 } },
+          stops: { "BTC-USD": 57000 },
+          stop_exits: [{ symbol: "BTC-USD", fill_price: 58100 }],
+          input_tokens: 1200,
+          output_tokens: 80,
+          prompt_sha256: sha,
+          prompt_chars: 4321,
+        },
+      ],
+      funding: {
+        source: "Binance USDT perpetual funding history",
+        last_round: {
+          status: "gap",
+          reason: "funding history unavailable",
+          missing: { "BTC-USD": "timeout" },
+        },
+        gaps: [],
+        gap_count: 1,
+      },
+    });
+  }
+
+  it("shows the last round's actions, stops, stop exits, funding and model call", () => {
+    setFn("ok", lastRoundPayload());
+    render(<ARENAPane code="ARENA" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Decisions & trades" }));
+    fireEvent.click(screen.getByText("Last round"));
+    const grid = screen.getByRole("table", { name: "Last round agent actions" });
+    expect(within(grid).getByText("BTC-USD buy 0.50 stop 57,000.00")).toBeTruthy();
+    expect(within(grid).getByText("BTC-USD at 57,000.00")).toBeTruthy();
+    expect(within(grid).getByText("1,200 in / 80 out tokens")).toBeTruthy();
+    expect(within(grid).getByText("prompt sha256 f00dfacecafe, 4,321 chars")).toBeTruthy();
+    const exits = screen.getByRole("list", { name: "Stop exits in the last round" });
+    expect(within(exits).getByText("Alpha: BTC-USD at 58,100.00")).toBeTruthy();
+    expect(screen.getByText(/no price this round: SOL-USD/)).toBeTruthy();
+    expect(screen.getByRole("note").textContent).toContain("Funding history unavailable this round");
+  });
+
+  it("says plainly when no stop was reached in the last round", () => {
+    setFn(
+      "ok",
+      payload({
+        rounds: 1,
+        last_round: { status: "ok", round: 1, as_of: null, priced_symbols: ["BTC-USD"] },
+        last_round_agents: [
+          {
+            t: 1,
+            round: 1,
+            agent: "Alpha",
+            status: "invalid",
+            reason: "targets must sum to one",
+            targets: {},
+            rationale: "",
+            equity: null,
+          },
+        ],
+      }),
+    );
+    render(<ARENAPane code="ARENA" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Decisions & trades" }));
+    fireEvent.click(screen.getByText("Last round"));
+    expect(screen.getByText("No protective stop was reached in the last round.")).toBeTruthy();
+    const grid = screen.getByRole("table", { name: "Last round agent actions" });
+    expect(within(grid).getByText("targets must sum to one")).toBeTruthy();
+  });
+
+  it("draws a break in the trend where a stretch of rounds is missing", () => {
+    const minute = 60_000;
+    setFn(
+      "ok",
+      payload({
+        round_seconds: 900,
+        equity: [
+          {
+            agent: "Alpha",
+            points: [
+              { t: 0, v: 10000 },
+              { t: 15 * minute, v: 10100 },
+              { t: 90 * minute, v: 10300 },
+              { t: 105 * minute, v: 10250 },
+            ],
+          },
+        ],
+      }),
+    );
+    render(<ARENAPane code="ARENA" />);
+    const svg = screen.getByRole("img", { name: "Alpha equity over 4 rounds" });
+    const linePath = svg.querySelectorAll("path")[1].getAttribute("d") ?? "";
+    expect((linePath.match(/M/g) ?? []).length).toBe(2);
+  });
+
+  it("hides Sharpe until the minimum number of returns, and shows the count", () => {
+    setFn("ok", payload());
+    render(<ARENAPane code="ARENA" />);
+    // Both agents in the default fixture have two returns, so the label appears on both rows.
+    expect(screen.getAllByText("2 of 10 returns").length).toBe(2);
   });
 });

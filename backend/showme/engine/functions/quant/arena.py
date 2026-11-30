@@ -303,7 +303,9 @@ class ARENAFunction(BaseFunction):
                 "gaps": list(state.funding_gaps[-FUNDING_GAPS_SHOWN:]),
                 "gap_count": len(state.funding_gaps),
             },
-            "last_round_agents": last.get("agents", []),
+            "last_round_agents": [
+                {k: v for k, v in agent.items() if k != "prompt"} for agent in last.get("agents", [])
+            ],
             "config": cfg.to_public(),
             "keys": keys,
             "leaderboard": rows,

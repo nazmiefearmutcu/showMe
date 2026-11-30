@@ -28,6 +28,62 @@ const FILL: Record<Tone, string> = {
   accent: "var(--accent-soft)",
 };
 
+/**
+ * Path geometry for a sparkline. `null` entries are gaps: the line and the area
+ * break there instead of joining the points on either side. Exported for tests.
+ */
+export function sparklinePaths(
+  values: ReadonlyArray<number | null>,
+  width: number,
+  height: number,
+): { line: string; area: string; summary: string } {
+  let min = Infinity;
+  let max = -Infinity;
+  let finite = 0;
+  for (const v of values) {
+    if (v === null || !Number.isFinite(v)) continue;
+    finite += 1;
+    if (v < min) min = v;
+    if (v > max) max = v;
+  }
+  if (finite === 0) return { line: "", area: "", summary: "" };
+  const span = max - min || 1;
+  const step = values.length > 1 ? width / (values.length - 1) : 0;
+  // Segments of consecutive finite points; a null ends the current segment.
+  const segments: Array<Array<readonly [number, number]>> = [];
+  let current: Array<readonly [number, number]> = [];
+  values.forEach((v, i) => {
+    if (v === null || !Number.isFinite(v)) {
+      if (current.length) segments.push(current);
+      current = [];
+      return;
+    }
+    const x = i * step;
+    const y = height - ((v - min) / span) * (height - 2) - 1;
+    current.push([x, y] as const);
+  });
+  if (current.length) segments.push(current);
+
+  const linePath = segments
+    .map((seg) =>
+      seg.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`).join(" "),
+    )
+    .join(" ");
+  const areaPath = segments
+    .map((seg) => {
+      const first = seg[0];
+      const last = seg[seg.length - 1];
+      const body = seg.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+      return `${body} L${last[0].toFixed(1)},${height} L${first[0].toFixed(1)},${height} Z`;
+    })
+    .join(" ");
+  const finiteValues = values.filter((v): v is number => v !== null && Number.isFinite(v));
+  const firstValue = finiteValues[0];
+  const lastValue = finiteValues[finiteValues.length - 1];
+  const summary = `${finiteValues.length} points, first ${firstValue.toFixed(2)}, last ${lastValue.toFixed(2)}`;
+  return { line: linePath, area: areaPath, summary };
+}
+
 function SparklineImpl({
   values,
   width = 80,
@@ -35,45 +91,19 @@ function SparklineImpl({
   tone = "neutral",
   ariaLabel,
 }: {
-  values: number[];
+  /** One value per slot; `null` marks a gap that is drawn as a break, never as zero. */
+  values: ReadonlyArray<number | null>;
   width?: number;
   height?: number;
   tone?: Tone;
   ariaLabel?: string;
 }) {
-  const { line, area, summary } = useMemo(() => {
-    if (!values.length) return { line: "", area: "", summary: "" };
-    // Single pass — avoids stack overflow on large arrays (PERF-09 P1).
-    let min = values[0];
-    let max = values[0];
-    for (let i = 1; i < values.length; i += 1) {
-      const v = values[i];
-      if (v < min) min = v;
-      if (v > max) max = v;
-    }
-    const span = max - min || 1;
-    const step = values.length > 1 ? width / (values.length - 1) : 0;
-    const points: Array<readonly [number, number]> = [];
-    for (let i = 0; i < values.length; i += 1) {
-      const x = i * step;
-      const y = height - ((values[i] - min) / span) * (height - 2) - 1;
-      points.push([x, y] as const);
-    }
-    const linePath = points
-      .map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`)
-      .join(" ");
-    const last = points[points.length - 1];
-    const first = points[0];
-    const areaPath =
-      `${linePath} L${last ? last[0].toFixed(1) : 0},${height} ` +
-      `L${first ? first[0].toFixed(1) : 0},${height} Z`;
-    const lastValue = values[values.length - 1];
-    const firstValue = values[0];
-    const summaryStr = `${values.length} points, first ${firstValue.toFixed(2)}, last ${lastValue.toFixed(2)}`;
-    return { line: linePath, area: areaPath, summary: summaryStr };
-  }, [values, width, height]);
+  const { line, area, summary } = useMemo(
+    () => sparklinePaths(values, width, height),
+    [values, width, height],
+  );
 
-  if (!values.length) {
+  if (!line && !area) {
     return <div style={{ width, height }} aria-hidden />;
   }
 

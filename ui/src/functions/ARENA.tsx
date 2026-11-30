@@ -43,20 +43,28 @@ import {
   defaultDraft,
   equityCsvRows,
   equitySeriesToTs,
+  finiteValueCount,
   fmtActions,
   fmtArena,
+  fmtPromptProof,
   fmtSigned,
+  fmtStopExits,
+  fmtStops,
   fmtTargets,
+  fmtTokens,
   fundingNote,
   parseSymbols,
   reportDownload,
   statusLabel,
   statusTone,
+  trendWithGaps,
   validateConfig,
+  ARENA_SHARPE_MIN_RETURNS,
   type ArenaAgentConfig,
   type ArenaConfig,
   type ArenaDecision,
   type ArenaEquitySeries,
+  type ArenaLastRound,
   type ArenaLeaderRow,
   type ArenaPayload,
   type ArenaProvider,
@@ -65,12 +73,15 @@ import {
 
 const TABS = ["board", "equity", "activity", "setup", "report"] as const;
 type TabId = (typeof TABS)[number];
-const ACTIVITY = ["decisions", "trades"] as const;
+const ACTIVITY = ["round", "decisions", "trades"] as const;
 type ActivityId = (typeof ACTIVITY)[number];
 
 const SOURCE_LINE =
   "Market: Yahoo Finance hourly closes via showMe (delayed, keyless). Fills: simulated paper books.";
 const DISCLAIMER = "Paper only. No order is sent to any broker or exchange.";
+/** Why live execution is not offered. Shown in the header and its tooltip, never as a gate. */
+const ARENA_LIVE_UNAVAILABLE =
+  "Live execution needs a signed broker or exchange account and an owner decision on per-bot permission. This build runs paper fills only.";
 
 function Metric({
   label,
@@ -94,18 +105,9 @@ function signedTone(value: number | null | undefined): CSSProperties {
   return { color: value > 0 ? "var(--positive)" : "var(--negative)" };
 }
 
-/** Finite equity values of one agent, in round order. Gaps are skipped, never zero. */
-function trendValues(series: ArenaEquitySeries | undefined): number[] {
-  if (!series) return [];
-  const values: number[] = [];
-  for (const p of series.points) {
-    if (typeof p.v === "number" && Number.isFinite(p.v)) values.push(p.v);
-  }
-  return values;
-}
-
-function TrendCell({ agent, values }: { agent: string; values: number[] }) {
-  if (values.length < 2) {
+function TrendCell({ agent, values }: { agent: string; values: Array<number | null> }) {
+  const points = finiteValueCount(values);
+  if (points < 2) {
     return (
       <span
         style={{ color: "var(--text-mute)", fontVariantNumeric: "tabular-nums" }}
@@ -116,8 +118,9 @@ function TrendCell({ agent, values }: { agent: string; values: number[] }) {
       </span>
     );
   }
-  const first = values[0];
-  const last = values[values.length - 1];
+  const finite = values.filter((v): v is number => v !== null);
+  const first = finite[0];
+  const last = finite[finite.length - 1];
   const tone = last > first ? "positive" : last < first ? "negative" : "neutral";
   return (
     <Sparkline
@@ -125,12 +128,15 @@ function TrendCell({ agent, values }: { agent: string; values: number[] }) {
       width={96}
       height={24}
       tone={tone}
-      ariaLabel={`${agent} equity over ${values.length} rounds`}
+      ariaLabel={`${agent} equity over ${points} rounds`}
     />
   );
 }
 
-function leaderColumns(seriesByAgent: ReadonlyMap<string, ArenaEquitySeries>): DataGridColumn<ArenaLeaderRow>[] {
+function leaderColumns(
+  seriesByAgent: ReadonlyMap<string, ArenaEquitySeries>,
+  roundSeconds: number | undefined,
+): DataGridColumn<ArenaLeaderRow>[] {
   return [
     {
       key: "agent",
@@ -159,7 +165,10 @@ function leaderColumns(seriesByAgent: ReadonlyMap<string, ArenaEquitySeries>): D
         </Metric>
       ),
       render: (r) => (
-        <TrendCell agent={r.agent} values={trendValues(seriesByAgent.get(r.agent))} />
+        <TrendCell
+          agent={r.agent}
+          values={trendWithGaps(seriesByAgent.get(r.agent), roundSeconds)}
+        />
       ),
     },
     {
@@ -214,12 +223,20 @@ function leaderColumns(seriesByAgent: ReadonlyMap<string, ArenaEquitySeries>): D
       ),
       numeric: true,
       align: "right",
-      render: (r) => (
-        <span style={{ fontVariantNumeric: "tabular-nums" }}>
-          {fmtArena(r.sharpe)}{" "}
-          <span style={{ color: "var(--text-mute)" }}>({r.sharpe_n})</span>
-        </span>
-      ),
+      render: (r) =>
+        r.sharpe === null || r.sharpe === undefined ? (
+          <span
+            style={{ color: "var(--text-mute)", fontVariantNumeric: "tabular-nums" }}
+            title={`Shown from ${ARENA_SHARPE_MIN_RETURNS} round returns; this agent has ${r.sharpe_n}.`}
+          >
+            {`${r.sharpe_n} of ${ARENA_SHARPE_MIN_RETURNS} returns`}
+          </span>
+        ) : (
+          <span style={{ fontVariantNumeric: "tabular-nums" }}>
+            {fmtArena(r.sharpe)}{" "}
+            <span style={{ color: "var(--text-mute)" }}>({r.sharpe_n})</span>
+          </span>
+        ),
     },
     {
       key: "turnover",
@@ -381,10 +398,151 @@ function decisionColumns(): DataGridColumn<ArenaDecision>[] {
               Not traded, no price this round: {d.unpriced_targets.join(", ")}
             </span>
           )}
+          <AuditLine decision={d} />
         </span>
       ),
     },
   ];
+}
+
+/** Audit proof of one model call: token use and the prompt's hash and size. */
+function AuditLine({ decision }: { decision: ArenaDecision }) {
+  const tokens = fmtTokens(decision);
+  const proof = fmtPromptProof(decision);
+  if (!tokens && !proof) return null;
+  return (
+    <span
+      style={{
+        display: "block",
+        color: "var(--text-mute)",
+        fontSize: 11,
+        fontVariantNumeric: "tabular-nums",
+      }}
+    >
+      {[tokens, proof].filter(Boolean).join(" · ")}
+    </span>
+  );
+}
+
+function lastRoundColumns(): DataGridColumn<ArenaDecision>[] {
+  return [
+    {
+      key: "agent",
+      header: "Agent",
+      render: (d) => (
+        <span style={{ display: "inline-flex", gap: 8, alignItems: "center" }}>
+          <strong>{d.agent}</strong>
+          <Pill
+            tone={d.status === "ok" ? "positive" : d.status === "invalid" ? "warn" : "negative"}
+            variant="soft"
+          >
+            {d.status}
+          </Pill>
+        </span>
+      ),
+    },
+    {
+      key: "actions",
+      header: "Actions (size of equity)",
+      render: (d) => (
+        <span style={{ fontVariantNumeric: "tabular-nums" }}>
+          {d.status !== "ok"
+            ? (d.reason ?? "No usable action.")
+            : d.actions && Object.keys(d.actions).length > 0
+              ? fmtActions(d.actions)
+              : fmtTargets(d.targets)}
+        </span>
+      ),
+    },
+    {
+      key: "stops",
+      header: "Stops set",
+      render: (d) => (
+        <span style={{ fontVariantNumeric: "tabular-nums" }}>{fmtStops(d.stops) || "none"}</span>
+      ),
+    },
+    {
+      key: "stop_exit",
+      header: "Stop exits",
+      render: (d) => (
+        <span style={{ fontVariantNumeric: "tabular-nums" }}>
+          {fmtStopExits(d.stop_exits) ?? "none"}
+        </span>
+      ),
+    },
+    {
+      key: "audit",
+      header: "Model call",
+      render: (d) => (
+        <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 12 }}>
+          {fmtTokens(d) ?? "usage not reported"}
+          {fmtPromptProof(d) && (
+            <span style={{ display: "block", color: "var(--text-mute)" }}>{fmtPromptProof(d)}</span>
+          )}
+        </span>
+      ),
+    },
+  ];
+}
+
+/** What the last completed round did: each agent's action, stops, stop exits and the funding summary. */
+function LastRoundPanel({ payload }: { payload: ArenaPayload }) {
+  const cols = useMemo(lastRoundColumns, []);
+  const last: ArenaLastRound = payload.last_round ?? {};
+  const agents = payload.last_round_agents ?? [];
+  const exits = last.stop_exits ?? {};
+  const exitLines = Object.entries(exits)
+    .map(([agent, list]) => ({ agent, text: fmtStopExits(list) }))
+    .filter((x): x is { agent: string; text: string } => x.text !== null);
+  const note = fundingNote(payload.funding);
+  const roundNo = last.round ?? payload.rounds ?? 0;
+  if (roundNo === 0 || agents.length === 0) {
+    return (
+      <PaneEmpty
+        title="No completed round yet"
+        body="The last round and its actions appear here once a round has run with a configured agent."
+      />
+    );
+  }
+  const priced = last.priced_symbols ?? [];
+  const unpriced = last.unpriced_symbols ?? [];
+  return (
+    <div style={{ display: "grid", gap: 10 }}>
+      <p style={{ margin: 0, fontSize: 12, color: "var(--text-mute)" }}>
+        Round {roundNo} · market as of {last.as_of ?? payload.as_of ?? "n/a"} · priced:{" "}
+        {priced.length > 0 ? priced.join(", ") : "none"}
+        {unpriced.length > 0 ? ` · no price this round: ${unpriced.join(", ")}` : ""}
+      </p>
+      <DataGrid
+        columns={cols}
+        rows={agents}
+        rowKey={(d) => d.agent}
+        ariaLabel="Last round agent actions"
+        empty={<span>No agent answered in the last round.</span>}
+      />
+      <div style={{ display: "grid", gap: 4, fontSize: 12 }}>
+        <span style={{ color: "var(--text-mute)" }}>
+          {exitLines.length === 0
+            ? "No protective stop was reached in the last round."
+            : "Stop exits in the last round:"}
+        </span>
+        {exitLines.length > 0 && (
+          <ul style={{ margin: 0, paddingLeft: 18 }} aria-label="Stop exits in the last round">
+            {exitLines.map((x) => (
+              <li key={x.agent}>
+                {x.agent}: {x.text}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      {note && (
+        <p role="note" style={{ margin: 0, color: "var(--text-mute)", fontSize: 12 }}>
+          {note}
+        </p>
+      )}
+    </div>
+  );
 }
 
 function tradeColumns(): DataGridColumn<ArenaTrade>[] {
@@ -741,7 +899,10 @@ export function ARENAPane({ code }: FunctionPaneProps) {
     for (const s of payload?.equity ?? []) map.set(s.agent, s);
     return map;
   }, [payload?.equity]);
-  const leaderColumnsMemo = useMemo(() => leaderColumns(equityByAgent), [equityByAgent]);
+  const leaderColumnsMemo = useMemo(
+    () => leaderColumns(equityByAgent, payload?.round_seconds),
+    [equityByAgent, payload?.round_seconds],
+  );
   const decisionCols = useMemo(decisionColumns, []);
   const tradeCols = useMemo(tradeColumns, []);
   const series = useMemo(() => equitySeriesToTs(payload?.equity ?? []), [payload?.equity]);
@@ -876,12 +1037,15 @@ export function ARENAPane({ code }: FunctionPaneProps) {
               value={activity}
               onChange={setActivity}
               options={[
+                { id: "round", label: "Last round" },
                 { id: "decisions", label: `Decisions (${payload.decisions.length})` },
                 { id: "trades", label: `Trades (${payload.trades.length})` },
               ]}
             />
           </div>
-          {activity === "decisions" ? (
+          {activity === "round" ? (
+            <LastRoundPanel payload={payload} />
+          ) : activity === "decisions" ? (
             <DataGrid
               columns={decisionCols}
               rows={payload.decisions}
@@ -987,6 +1151,15 @@ export function ARENAPane({ code }: FunctionPaneProps) {
               <Pill tone="neutral" variant="soft" withDot={false}>
                 Paper only
               </Pill>
+              <span
+                data-testid="arena-live-state"
+                title={ARENA_LIVE_UNAVAILABLE}
+                aria-label={`Live trading: unavailable. ${ARENA_LIVE_UNAVAILABLE}`}
+              >
+                <Pill tone="muted" variant="soft" withDot={false}>
+                  Live unavailable
+                </Pill>
+              </span>
               <Pill
                 tone={payload?.paused ? "warn" : hasCompetition ? "positive" : "muted"}
                 variant="soft"

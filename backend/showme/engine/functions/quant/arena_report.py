@@ -96,11 +96,15 @@ def equity_series(state: ArenaState) -> list[dict[str, Any]]:
     return out
 
 
-def recent_decisions(state: ArenaState, limit: int) -> list[dict[str, Any]]:
+def recent_decisions(state: ArenaState, limit: int, *, include_prompt: bool = False) -> list[dict[str, Any]]:
+    """Newest decisions first. The prompt text is left out of the pane payload unless asked for (audit bundle)."""
     rows: list[dict[str, Any]] = []
     for agent in state.config.agents:
         for entry in state.books[agent.name].decisions:
-            rows.append(dict(entry))
+            row = dict(entry)
+            if not include_prompt:
+                row.pop("prompt", None)
+            rows.append(row)
     rows.sort(key=lambda r: (int(r.get("t") or 0), str(r.get("agent"))), reverse=True)
     return rows[:limit]
 
@@ -170,7 +174,7 @@ def build_bundle(
             }
             for agent in cfg.agents
         ],
-        "decisions": recent_decisions(state, decision_limit),
+        "decisions": recent_decisions(state, decision_limit, include_prompt=True),
         "trades": recent_trades(state, trade_limit),
         "skipped": skipped,
     }

@@ -107,7 +107,10 @@ def _scenario_inputs(
     p = decay_scenario_weights(len(R), decay_half_life)
     mu = p @ R
     centred = R - mu
-    weighted_cov = (centred * p[:, None]).T @ centred
+    # Reliability-weighted covariance: the 1 - sum(p^2) factor is the unbiased correction, so a
+    # half-life long enough to make the weights uniform reproduces the ddof=1 sample covariance.
+    reliability = 1.0 - float(np.sum(np.square(p)))
+    weighted_cov = (centred * p[:, None]).T @ centred / reliability
     return mu * TRADING_DAYS, weighted_cov * TRADING_DAYS, p
 
 

@@ -88,6 +88,12 @@ export interface ArenaDecision {
   stops?: Record<string, number>;
   /** Stops reached on the new bar this round and closed at the stop level. */
   stop_exits?: ArenaStopExit[];
+  /** Provider token usage for this decision's call. */
+  input_tokens?: number;
+  output_tokens?: number;
+  /** SHA-256 of the exact prompt sent, and its length. The audit bundle also carries the text. */
+  prompt_sha256?: string;
+  prompt_chars?: number;
   provider?: string;
   model?: string;
 }
@@ -141,6 +147,16 @@ export interface ArenaLastRound {
   priced_symbols?: string[];
   unpriced_symbols?: string[];
   round?: number;
+  /** Funding summary of the last round (what was charged, or why an interval was not). */
+  funding?: ArenaFundingRound | null;
+  /** Stops reached in the last round, by agent name. */
+  stop_exits?: Record<string, ArenaStopExitFill[]>;
+}
+
+/** A stop exit as recorded in the round summary (symbol and fill price only). */
+export interface ArenaStopExitFill {
+  symbol: string;
+  fill_price: number | null;
 }
 
 export interface ArenaReport {
@@ -163,6 +179,8 @@ export interface ArenaPayload {
   next_round_at?: string | null;
   round_in_progress?: boolean;
   last_round?: ArenaLastRound;
+  /** One entry per agent from the last completed round, prompt text left out. */
+  last_round_agents?: ArenaDecision[];
   keys?: Record<string, ArenaKeyStatus>;
   funding?: ArenaFunding;
   config?: ArenaConfig;
@@ -219,6 +237,29 @@ export function equitySeriesToTs(series: ArenaEquitySeries[]): TsSeries[] {
       points: s.points.map((p) => ({ t: p.t, v: Number.isFinite(p.v) ? p.v : null })),
       kind: "line" as const,
     }));
+}
+
+/**
+ * One agent's equity per completed round, in round order, for a sparkline.
+ * A null marks a gap: a stretch with no completed round (for example the market was
+ * unavailable) longer than 1.5 round lengths. Gaps break the line; they are never zero.
+ */
+export function trendWithGaps(series: ArenaEquitySeries | undefined, roundSeconds: number | undefined): Array<number | null> {
+  if (!series) return [];
+  const cadenceMs = (roundSeconds && roundSeconds > 0 ? roundSeconds : 900) * 1000;
+  const out: Array<number | null> = [];
+  let prevT: number | null = null;
+  for (const p of series.points) {
+    if (prevT !== null && p.t - prevT > cadenceMs * 1.5) out.push(null);
+    out.push(Number.isFinite(p.v) ? p.v : null);
+    prevT = p.t;
+  }
+  return out;
+}
+
+/** Share of a trend that has a value, for the "not enough rounds" test. */
+export function finiteValueCount(values: ReadonlyArray<number | null>): number {
+  return values.reduce<number>((n, v) => (v === null ? n : n + 1), 0);
 }
 
 /** Percent or currency figure; null or non-finite renders as the em dash. */
@@ -283,6 +324,34 @@ export function fundingNote(funding: ArenaFunding | undefined): string | null {
     );
   }
   return parts.length === 0 ? null : `${parts.join(" ")} Source: ${funding.source}.`;
+}
+
+/** "BTC-USD 60,000.00, ETH-USD 2,950.00" from a stop map. Empty string when there are none. */
+export function fmtStops(stops: Record<string, number> | undefined): string {
+  return Object.entries(stops ?? {})
+    .map(([sym, px]) => `${sym} at ${fmtArena(px, 2)}`)
+    .join(", ");
+}
+
+/** "BTC-USD at 58,100.00" for each stop exit of one agent, or null when there were none. */
+export function fmtStopExits(exits: ReadonlyArray<ArenaStopExitFill> | undefined): string | null {
+  if (!exits || exits.length === 0) return null;
+  return exits.map((x) => `${x.symbol} at ${fmtArena(x.fill_price, 2)}`).join(", ");
+}
+
+/** Short proof of the prompt sent: the first 12 hex digits of its SHA-256 and its size. */
+export function fmtPromptProof(d: { prompt_sha256?: string; prompt_chars?: number }): string | null {
+  if (!d.prompt_sha256) return null;
+  const size = typeof d.prompt_chars === "number" ? `, ${d.prompt_chars.toLocaleString("en-US")} chars` : "";
+  return `prompt sha256 ${d.prompt_sha256.slice(0, 12)}${size}`;
+}
+
+/** Token line for one decision, or null when the provider did not report usage. */
+export function fmtTokens(d: { input_tokens?: number; output_tokens?: number }): string | null {
+  if (typeof d.input_tokens !== "number" && typeof d.output_tokens !== "number") return null;
+  const i = typeof d.input_tokens === "number" ? d.input_tokens.toLocaleString("en-US") : formatMissing;
+  const o = typeof d.output_tokens === "number" ? d.output_tokens.toLocaleString("en-US") : formatMissing;
+  return `${i} in / ${o} out tokens`;
 }
 
 export function fmtTargets(targets: Record<string, number> | undefined): string {
