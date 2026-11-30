@@ -224,6 +224,22 @@ describe("nbformat 4 round trip", () => {
     expect(ids[3]).not.toBe("bad id!");
   });
 
+  it("never loads a raw cell as an executable code cell", () => {
+    const parsed = ipynbToCells({
+      nbformat: 4,
+      nbformat_minor: 5,
+      metadata: {},
+      cells: [
+        { cell_type: "raw", id: "raw-1", metadata: {}, source: "print('x')" },
+        { cell_type: "code", id: "code-1", metadata: {}, source: "1 + 1", outputs: [] },
+      ],
+    });
+    expect(parsed.cells[0].type).toBe("markdown");
+    expect(parsed.cells[0].status).toBe("idle");
+    expect(parsed.cells[0].id).toBe("raw-1");
+    expect(parsed.cells[1].type).toBe("code");
+  });
+
   it("rejects files that are not nbformat 4 notebooks", () => {
     expect(() => ipynbToCells(null)).toThrow(/not a notebook/);
     expect(() => ipynbToCells({ nbformat: 3, cells: [] })).toThrow(/nbformat 4/);

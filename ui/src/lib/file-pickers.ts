@@ -89,6 +89,32 @@ export async function saveTextWithNativeDialog(
   return writeBytes("write_file_to_path", { path: picked.value, bytes });
 }
 
+export type NativeOpenOutcome =
+  | { status: "opened"; name: string; text: string }
+  | { status: "cancelled" }
+  | { status: "failed"; message: string }
+  | { status: "unavailable"; reason: string };
+
+/**
+ * Opens the native open dialog for a notebook and reads the chosen file in Rust. The renderer
+ * never names the path: only the file the user picked is read, and only as UTF-8 text.
+ * Outside the desktop app it reports unavailable, and the caller keeps its file input.
+ */
+export async function pickNotebookWithNativeDialog(): Promise<NativeOpenOutcome> {
+  if (!isInTauri()) return { status: "unavailable", reason: UNAVAILABLE };
+  try {
+    const picked = await invoke<{ name: string; text: string } | null>("pick_notebook_file");
+    if (!picked) return { status: "cancelled" };
+    return { status: "opened", name: picked.name, text: picked.text };
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+    return {
+      status: "failed",
+      message: reason ? `The notebook could not be opened: ${reason}` : "The notebook could not be opened.",
+    };
+  }
+}
+
 /**
  * Copies a managed file, byte for byte, to a path the user picks in the native dialog. The copy
  * is made in Rust from the stored file, so the bytes never pass through the page.

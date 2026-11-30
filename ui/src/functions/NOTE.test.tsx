@@ -8,6 +8,7 @@ import { navigateToFunction } from "@/lib/palette-actions";
 import { toast } from "@/lib/toast";
 import type { NoteRow } from "./notesfiles/notes-model";
 import { leaf, split, useWorkspace, type LeafNode } from "@/lib/workspace";
+import { PaneLeafContext } from "@/lib/pane-leaf";
 
 // One fixed quote for every symbol: the note test checks presentation, not the feed.
 vi.mock("@/lib/market-data", () => ({
@@ -218,6 +219,68 @@ describe("NOTE pane", () => {
       expect(noteAfter.linkGroup).toBe("B");
       expect(watchAfter.symbol).toBe("AAPL");
       expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("Linked to group B"));
+    } finally {
+      useWorkspace.setState({ tree: before.tree, focusedId: before.focusedId });
+    }
+  });
+
+  it("links the pane whose chip was clicked, not the focused NOTE pane", async () => {
+    const first: LeafNode = leaf("NOTE");
+    const second: LeafNode = leaf("NOTE");
+    const watch: LeafNode = { ...leaf("WATCH"), linkGroup: "B" };
+    const before = useWorkspace.getState();
+    useWorkspace.setState({ tree: split("h", [first, second, watch]), focusedId: second.id });
+    try {
+      mockList(listPayload([AAPL]));
+      render(
+        <PaneLeafContext.Provider value={first.id}>
+          <NOTEPane code="NOTE" />
+        </PaneLeafContext.Provider>,
+      );
+      fireEvent.click(screen.getByText("AAPL thesis"));
+      const linked = await screen.findByLabelText("Linked tickers");
+      fireEvent.click(within(linked).getByRole("button", { name: "Actions for AAPL" }));
+      fireEvent.click(screen.getByRole("button", { name: "Link this note to group B and set AAPL" }));
+
+      const tree = useWorkspace.getState().tree;
+      expect(tree.kind).toBe("split");
+      if (tree.kind !== "split") return;
+      const [firstAfter, secondAfter] = tree.children as LeafNode[];
+      expect(firstAfter.linkGroup).toBe("B");
+      expect(firstAfter.symbol).toBe("AAPL");
+      expect(secondAfter.linkGroup).toBeUndefined();
+      expect(secondAfter.symbol).toBeUndefined();
+    } finally {
+      useWorkspace.setState({ tree: before.tree, focusedId: before.focusedId });
+    }
+  });
+
+  it("opens a linked pane beside the note instead of rebinding the focused leaf", async () => {
+    const note: LeafNode = leaf("NOTE");
+    const before = useWorkspace.getState();
+    useWorkspace.setState({ tree: note, focusedId: note.id });
+    try {
+      mockList(listPayload([AAPL]));
+      render(
+        <PaneLeafContext.Provider value={note.id}>
+          <NOTEPane code="NOTE" />
+        </PaneLeafContext.Provider>,
+      );
+      fireEvent.click(screen.getByText("AAPL thesis"));
+      const linked = await screen.findByLabelText("Linked tickers");
+      fireEvent.click(within(linked).getByRole("button", { name: "Actions for AAPL" }));
+      fireEvent.click(screen.getByRole("button", { name: "Open AAPL in Description (DES)" }));
+
+      expect(navigateToFunction).not.toHaveBeenCalled();
+      const tree = useWorkspace.getState().tree;
+      expect(tree.kind).toBe("split");
+      if (tree.kind !== "split") return;
+      const [noteAfter, opened] = tree.children as LeafNode[];
+      expect(noteAfter.id).toBe(note.id);
+      expect(noteAfter.code).toBe("NOTE");
+      expect(opened.code).toBe("DES");
+      expect(opened.symbol).toBe("AAPL");
+      expect(useWorkspace.getState().focusedId).toBe(opened.id);
     } finally {
       useWorkspace.setState({ tree: before.tree, focusedId: before.focusedId });
     }

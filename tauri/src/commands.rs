@@ -11,6 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tauri::path::BaseDirectory;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State, Window, WindowEvent};
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_updater::UpdaterExt;
 
 /// Maximum size of a serialized workspace JSON, in bytes (FUNC-04 P0).
@@ -238,6 +239,48 @@ pub fn copy_managed_file_to_path(
     let target = validated_save_target(&path)?;
     write_file_atomically(&target, &bytes)?;
     Ok(FileWriteResult { path, size_bytes: bytes.len() })
+}
+
+/// Largest notebook the native open dialog reads, in bytes (matches the save limit).
+const MAX_OPEN_BYTES: u64 = 20 * 1024 * 1024;
+
+/// Text of a file the user picked in the native open dialog.
+#[derive(Serialize, Clone, Debug)]
+pub struct PickedTextFile {
+    pub name: String,
+    pub text: String,
+}
+
+/// Show the native open dialog (filtered to notebooks) and return the chosen file's text. The read
+/// happens here, on the file the user picked, so the renderer never names an arbitrary path. Async so
+/// the blocking dialog call never runs on the main thread. Returns None when the dialog is cancelled.
+#[tauri::command]
+pub async fn pick_notebook_file<R: Runtime>(app: AppHandle<R>) -> Result<Option<PickedTextFile>, String> {
+    ipc::check("pick_notebook_file")?;
+    let Some(picked) = app
+        .dialog()
+        .file()
+        .add_filter("Jupyter notebook", &["ipynb", "json"])
+        .blocking_pick_file()
+    else {
+        return Ok(None);
+    };
+    let path = picked
+        .into_path()
+        .map_err(|e| format!("the chosen file has no local path: {e}"))?;
+    let size = fs::metadata(&path)
+        .map_err(|e| format!("could not read the file: {e}"))?
+        .len();
+    if size > MAX_OPEN_BYTES {
+        return Err("the notebook is larger than the 20 MB open limit".into());
+    }
+    let bytes = fs::read(&path).map_err(|e| format!("could not read the file: {e}"))?;
+    let text = String::from_utf8(bytes).map_err(|_| "the file is not UTF-8 text".to_string())?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "notebook.ipynb".to_string());
+    Ok(Some(PickedTextFile { name, text }))
 }
 
 /// Open a managed file with its default application.

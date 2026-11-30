@@ -11,7 +11,7 @@
  * Description or Backtest, and a link-group action that makes the linked panes
  * follow the symbol. Each symbol shows its last quote from the shared store.
  */
-import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { useContext, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import {
   ConfirmDialog,
   DataGrid,
@@ -30,13 +30,14 @@ import { confirmAction } from "@/lib/confirm";
 import { navigateToFunction } from "@/lib/palette-actions";
 import { toast } from "@/lib/toast";
 import { useWorkspace } from "@/lib/workspace";
+import { PaneLeafContext } from "@/lib/pane-leaf";
 import { Markdown } from "./notesfiles/markdown";
 import { NoteSymbolQuotes } from "./notesfiles/NoteSymbolQuotes";
 import {
   TICKER_TARGETS,
   countGroupFollowers,
-  findNoteLeafId,
   pickLinkGroup,
+  resolveNoteLeafId,
 } from "./notesfiles/ticker-links";
 import {
   NOTE_AUTOSAVE_MS,
@@ -180,6 +181,7 @@ function TickerActions({
   groupLabel,
   followers,
   canLink,
+  onOpen,
   onLink,
   onClose,
 }: {
@@ -187,6 +189,7 @@ function TickerActions({
   groupLabel: string | null;
   followers: number;
   canLink: boolean;
+  onOpen: (code: string) => void;
   onLink: () => void;
   onClose: () => void;
 }) {
@@ -209,7 +212,7 @@ function TickerActions({
           <button
             key={target.code}
             type="button"
-            onClick={() => navigateToFunction(target.code, symbol)}
+            onClick={() => onOpen(target.code)}
             style={CHIP_BUTTON}
             aria-label={`Open ${symbol} in ${target.label} (${target.code})`}
           >
@@ -269,11 +272,29 @@ export function NOTEPane(_props: FunctionPaneProps) {
   const [tickerMenu, setTickerMenu] = useState<string | null>(null);
   const workspaceTree = useWorkspace((s) => s.tree);
   const workspaceFocusedId = useWorkspace((s) => s.focusedId);
+  // The leaf this pane is rendered in: the chip's link action targets this pane, not the focus.
+  const ownLeafId = useContext(PaneLeafContext);
   const savingRef = useRef(false);
 
   /** Chip click: open the actions panel for that symbol, or close it when it is already open. */
   const onTickerChip = (symbol: string) => {
     setTickerMenu((current) => (current === symbol ? null : symbol));
+  };
+
+  /**
+   * Open a linked pane for the chip's symbol beside this note. The symbol route would rebind the
+   * focused leaf, and that leaf is this note once the author clicks in it, so the note itself
+   * would be replaced. The note is focused first and the chosen pane is split off beside it.
+   */
+  const openTickerPane = (symbol: string, code: string) => {
+    const ws = useWorkspace.getState();
+    const noteId = resolveNoteLeafId(ws.tree, ownLeafId, ws.focusedId);
+    if (!noteId) {
+      navigateToFunction(code, symbol);
+      return;
+    }
+    ws.setFocused(noteId);
+    useWorkspace.getState().splitFocused("h", { code, symbol });
   };
 
   /**
@@ -283,7 +304,7 @@ export function NOTEPane(_props: FunctionPaneProps) {
    */
   const linkTickerToGroup = (symbol: string) => {
     const ws = useWorkspace.getState();
-    const noteId = findNoteLeafId(ws.tree, ws.focusedId);
+    const noteId = resolveNoteLeafId(ws.tree, ownLeafId, ws.focusedId);
     if (!noteId) {
       toast.warn("Open a NOTE pane in the workspace to link it.");
       return;
@@ -298,7 +319,7 @@ export function NOTEPane(_props: FunctionPaneProps) {
         : `This note is in group ${group}. No other pane follows yet.`,
     );
   };
-  const noteLinkId = findNoteLeafId(workspaceTree, workspaceFocusedId);
+  const noteLinkId = resolveNoteLeafId(workspaceTree, ownLeafId, workspaceFocusedId);
   const noteLinkGroup = noteLinkId ? pickLinkGroup(workspaceTree, noteLinkId) : null;
   const noteLinkFollowers =
     noteLinkId && noteLinkGroup ? countGroupFollowers(workspaceTree, noteLinkId, noteLinkGroup) : 0;
@@ -747,6 +768,7 @@ export function NOTEPane(_props: FunctionPaneProps) {
             groupLabel={noteLinkGroup}
             followers={noteLinkFollowers}
             canLink={noteLinkId !== null}
+            onOpen={(code) => openTickerPane(tickerMenu, code)}
             onLink={() => linkTickerToGroup(tickerMenu)}
             onClose={() => setTickerMenu(null)}
           />

@@ -385,7 +385,9 @@ export function ipynbToCells(raw: unknown): ParsedNotebook {
   }
   const seen = new Set<string>();
   const cells: NotebookCell[] = nb.cells.map((c) => {
-    const type: CellType = c.cell_type === "markdown" ? "markdown" : "code";
+    // Only a real code cell is executable. Raw and unknown cells load as non-executing Markdown,
+    // so opening a notebook never turns a raw cell into a cell that runs when the author presses Run.
+    const type: CellType = c.cell_type === "code" ? "code" : "markdown";
     const id =
       typeof c.id === "string" && VALID_ID.test(c.id) && !seen.has(c.id)
         ? c.id

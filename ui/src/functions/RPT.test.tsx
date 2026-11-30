@@ -242,7 +242,7 @@ describe("Report Builder pane", () => {
     fireEvent.click(screen.getByRole("button", { name: "Print or PDF" }));
     expect(store.printHtml).toHaveBeenCalledTimes(1);
     expect(store.printHtml.mock.calls[0][0]).toContain("@page");
-    expect(screen.getByText(/print dialog opened/)).toBeTruthy();
+    expect(screen.getByText(/Sent to the print dialog/)).toBeTruthy();
   });
 
   it("previews the same print layout in a frame and returns to the canvas", () => {
