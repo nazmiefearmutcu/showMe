@@ -21,7 +21,7 @@ from showme.engine.functions.screen import icx
 from showme.engine.quantlab import topk
 
 
-def _rotation(equity, turnover=None, dates=None) -> topk.RotationResult:
+def _rotation(equity, turnover=None, dates=None, ends=None) -> topk.RotationResult:
     n = len(equity)
     return topk.RotationResult(
         dates=dates or [f"2024-01-{i + 1:02d}" for i in range(n)],
@@ -30,6 +30,7 @@ def _rotation(equity, turnover=None, dates=None) -> topk.RotationResult:
         holdings=[],
         missing_name_periods=0,
         warnings=[],
+        period_ends=list(ends) if ends is not None else [],
     )
 
 
@@ -62,10 +63,42 @@ def test_windows_are_contiguous_slices_scored_from_the_prior_rebalance() -> None
 
 
 def test_window_dates_span_its_own_rebalances() -> None:
-    res = _rotation(equity=[1.01, 1.02, 1.03, 1.04], dates=["d1", "d2", "d3", "d4"])
+    # Entry j is held from rebalance dates[j] to the next rebalance ends[j], so window
+    # [a, b) runs from dates[a] to ends[b-1], the date its last holding is marked to.
+    res = _rotation(
+        equity=[1.01, 1.02, 1.03, 1.04],
+        dates=["d1", "d2", "d3", "d4"],
+        ends=["d2", "d3", "d4", "d5"],
+    )
     first, last = topk.walk_forward_windows(res, n_windows=2, periods_per_year=52)
-    assert (first["start"], first["end"]) == ("d1", "d2")
-    assert (last["start"], last["end"]) == ("d3", "d4")
+    assert (first["start"], first["end"]) == ("d1", "d3")
+    assert (last["start"], last["end"]) == ("d3", "d5")
+
+
+def test_window_end_is_unknown_when_no_period_end_was_recorded() -> None:
+    res = _rotation(equity=[1.01, 1.02], dates=["d1", "d2"])
+    window = topk.walk_forward_windows(res, n_windows=1, periods_per_year=52)[0]
+    assert window["start"] == "d1"
+    assert window["end"] is None
+
+
+def test_sharpe_is_withheld_without_an_annualisation_factor() -> None:
+    rng = np.random.default_rng(7)
+    eq = list(np.cumprod(1.0 + rng.normal(0.002, 0.01, 12)))
+    window = topk.walk_forward_windows(_rotation(eq), n_windows=1, periods_per_year=None)[0]
+    assert window["measured"] is True
+    assert window["sharpe"] is None
+    assert window["reason"] == "Sharpe needs an annualisation factor (periods per year)"
+
+
+def test_topk_records_each_entry_period_end_as_the_next_rebalance() -> None:
+    idx = pd.date_range("2024-01-01", periods=12, freq="D")
+    prices = pd.DataFrame({"A": np.linspace(10, 12, 12), "B": np.linspace(10, 9, 12),
+                           "C": np.linspace(10, 11, 12)}, index=idx)
+    scores = prices.copy()
+    res = topk.topk_dropout(scores, prices, k=2, n_drop=0, rebalance_every=4, cost_bps=0.0)
+    assert res.dates == [str(idx[0]), str(idx[4]), str(idx[8])]
+    assert res.period_ends == [str(idx[4]), str(idx[8]), str(idx[11])]
 
 
 def test_a_gap_stays_a_gap_and_the_window_is_not_zero_filled() -> None:

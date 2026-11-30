@@ -748,6 +748,23 @@ describe("QLAB rotation walk-forward and turnover view", () => {
     expect(screen.getAllByText("—").length).toBeGreaterThan(0);
   });
 
+  it("shows the reason for an unmeasured window as visible text, not only on hover", () => {
+    mockPayload = {
+      mode: "topk",
+      status: "ok",
+      source: "yfinance",
+      dates: ["2024-01-01", "2024-01-08"],
+      equity: [1, 1.02],
+      turnover: [1, 0.5],
+      holdings,
+      summary,
+      walk_forward: walkForward,
+    };
+    render(<QLABPane code="QLAB" symbol="" />);
+    openWindows();
+    expect(screen.getByText("fewer than two priced points in this window")).toBeTruthy();
+  });
+
   it("draws the turnover per rebalance chart", () => {
     mockPayload = {
       mode: "topk",

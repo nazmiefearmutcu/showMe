@@ -960,7 +960,14 @@ function TopkWindows({ payload }: { payload: QlabPayload }) {
         header: "OOS return",
         numeric: true,
         width: 110,
-        render: (r) => <span title={r.reason ?? undefined}>{fmtPct(r.oosReturn, 2)}</span>,
+        render: (r) => (
+          <span title={r.reason ?? undefined}>
+            {fmtPct(r.oosReturn, 2)}
+            {r.reason ? (
+              <span style={{ display: "block", fontSize: 11, color: "var(--text-mute)" }}>{r.reason}</span>
+            ) : null}
+          </span>
+        ),
       },
       {
         key: "maxDrawdown",

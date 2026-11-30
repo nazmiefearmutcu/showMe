@@ -449,8 +449,8 @@ export function topkWindowRows(windows: TopkWindow[] | undefined): TopkWindowRow
   if (!Array.isArray(windows)) return [];
   return windows.map((w) => {
     const measured = w.measured === true;
-    const from = w.start ?? "—";
-    const to = w.end ?? "—";
+    const from = dayPart(w.start) ?? "—";
+    const to = dayPart(w.end) ?? "—";
     return {
       key: `w-${w.window}`,
       window: w.window,
@@ -480,6 +480,13 @@ export function topkTurnoverSeries(
     values.push(finiteOrNull(t[i]) === null ? null : (t[i] as number) * 100);
   }
   return { categories, values };
+}
+
+/** The calendar day of a stamp such as "2024-01-01 00:00:00"; other text is kept whole. */
+function dayPart(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const match = /^\d{4}-\d{2}-\d{2}/.exec(value);
+  return match ? match[0] : value;
 }
 
 function finiteOrNull(value: unknown): number | null {

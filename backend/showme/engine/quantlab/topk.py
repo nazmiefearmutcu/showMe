@@ -14,7 +14,7 @@ are charged on the turnover at each rebalance.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
@@ -32,6 +32,9 @@ class RotationResult:
     holdings: list[dict]
     missing_name_periods: int
     warnings: list[str]
+    # Date each entry's holdings are marked to: the next rebalance, or the last price date
+    # for the final entry. A window's end label comes from here, not from its last rebalance.
+    period_ends: list[str | None] = field(default_factory=list)
 
     def as_dict(self) -> dict:
         return {
@@ -81,6 +84,7 @@ def topk_dropout(
     equity = 1.0
     eq_series: list[float | None] = []
     eq_dates: list[str] = []
+    eq_ends: list[str | None] = []
     turnovers: list[float] = []
     holding_log: list[dict] = []
     missing_total = 0
@@ -117,11 +121,12 @@ def topk_dropout(
         turnover = changed / k if k else 0.0
         turnovers.append(turnover)
         eq_dates.append(str(dates[i]))
+        end = rebalance_idx[pos + 1] if pos + 1 < len(rebalance_idx) else len(dates) - 1
+        eq_ends.append(str(dates[end]))
         cost = turnover * cost_bps / 10_000.0
         equity *= 1.0 - cost
         holding_log.append({"date": str(dates[i]), "holdings": list(holdings), "turnover": turnover})
 
-        end = rebalance_idx[pos + 1] if pos + 1 < len(rebalance_idx) else len(dates) - 1
         if end <= i:
             eq_series.append(equity)
             continue
@@ -150,6 +155,7 @@ def topk_dropout(
         holdings=holding_log,
         missing_name_periods=missing_total,
         warnings=warnings,
+        period_ends=eq_ends,
     )
 
 
@@ -215,6 +221,7 @@ def walk_forward_windows(
     bounds = rotation_fold_bounds(len(result.equity), n_windows)
     if not bounds:
         return []
+    ends = list(result.period_ends) + [None] * (len(result.equity) - len(result.period_ends))
     # Curve point 0 is the initial capital; point j+1 is the equity after rebalance j.
     curve = np.array(
         [1.0] + [math.nan if v is None else float(v) for v in result.equity], dtype=float
@@ -227,7 +234,7 @@ def walk_forward_windows(
                 train_start="",
                 train_end="",
                 test_start=str(result.dates[a]) if a < len(result.dates) else "",
-                test_end=str(result.dates[b - 1]) if b - 1 < len(result.dates) else "",
+                test_end=str(ends[b - 1]) if ends[b - 1] else "",
                 train_bars=0,
                 test_bars=b - a + 1,
                 params={},
@@ -248,11 +255,15 @@ def walk_forward_windows(
         rec.update(
             {
                 "start": result.dates[a] if a < len(result.dates) else None,
-                "end": result.dates[b - 1] if b - 1 < len(result.dates) else None,
+                "end": ends[b - 1],
                 "rebalances": b - a,
                 "avg_turnover": float(sum(turns) / len(turns)) if turns else None,
             }
         )
+        if not periods_per_year and rec.get("measured"):
+            # Without an annualisation factor a Sharpe would be a per-period ratio shown as
+            # if it were annual, so it is withheld instead of computed with a factor of 1.
+            rec["sharpe"] = None
         if rec.get("measured") and rec.get("sharpe") is None:
             rec["reason"] = (
                 "Sharpe needs an annualisation factor (periods per year)"

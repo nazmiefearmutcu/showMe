@@ -281,6 +281,24 @@ describe("TopK walk-forward rows", () => {
     expect(topkWindowRows([])).toEqual([]);
   });
 
+  it("shows the calendar day of a timestamped window boundary", () => {
+    const [row] = topkWindowRows([
+      {
+        window: 1,
+        start: "2024-01-01 00:00:00",
+        end: "2024-03-01 00:00:00",
+        rebalances: 2,
+        measured: true,
+        oos_return: 0.02,
+        max_drawdown: -0.01,
+        sharpe: null,
+        avg_turnover: 0.2,
+        reason: null,
+      },
+    ]);
+    expect(row.period).toBe("2024-01-01 to 2024-03-01");
+  });
+
   it("states a dash period when a window has no dates", () => {
     const [row] = topkWindowRows([
       {
