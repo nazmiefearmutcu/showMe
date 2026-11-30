@@ -168,3 +168,73 @@ def summarise_rotation(result: RotationResult) -> dict:
         "rebalances": len(result.dates),
         "missing_name_periods": result.missing_name_periods,
     }
+
+
+WALK_FORWARD_METHOD = "sequential_oos_windows"
+WALK_FORWARD_NOTE = (
+    "The rotation fits nothing: the score expression, K, n_drop and the rebalance cadence are "
+    "fixed inputs. Every window is therefore out of sample by construction. Windows are "
+    "contiguous slices of the rotation's own equity path, scored with the same metrics as the "
+    "walk-forward runs. WalkForwardBacktest is not used because it fits one bar series per "
+    "strategy and cannot take a cross-section of names."
+)
+
+
+def walk_forward_windows(
+    result: RotationResult,
+    n_windows: int = 4,
+    periods_per_year: float | None = None,
+) -> list[dict]:
+    """Split the rotation into sequential out-of-sample windows and score each one.
+
+    Window w covers rebalances [a, b). Its path starts at the equity left by the previous
+    rebalance (1.0 for the first window) and runs through the window's own rebalances.
+    A window with fewer than two priced points reports measured=false with the reason,
+    never a zero return. Turnover averages the window's rebalances and leaves out the
+    initial build, which is not a rebalance.
+    """
+    n_entries = len(result.equity)
+    if n_entries < 2 or n_windows < 1:
+        return []
+    n = min(int(n_windows), n_entries)
+    bounds = [round(i * n_entries / n) for i in range(n + 1)]
+    windows: list[dict] = []
+    for w in range(n):
+        a, b = bounds[w], bounds[w + 1]
+        base = 1.0 if a == 0 else result.equity[a - 1]
+        path = [v for v in ([base] + list(result.equity[a:b])) if v is not None]
+        turns = [t for j, t in enumerate(result.turnover) if a <= j < b and j > 0]
+        rec: dict = {
+            "window": w + 1,
+            "start": result.dates[a] if a < len(result.dates) else None,
+            "end": result.dates[b - 1] if b - 1 < len(result.dates) else None,
+            "rebalances": b - a,
+            "avg_turnover": float(sum(turns) / len(turns)) if turns else None,
+        }
+        if len(path) < 2 or base is None or base <= 0 or not all(math.isfinite(v) for v in path):
+            rec.update({
+                "measured": False,
+                "oos_return": None,
+                "max_drawdown": None,
+                "sharpe": None,
+                "reason": "fewer than two priced points in this window",
+            })
+            windows.append(rec)
+            continue
+        values = np.asarray(path, dtype=float)
+        rets = values[1:] / values[:-1] - 1.0
+        sharpe = None
+        if rets.size >= 5 and periods_per_year:
+            sd = float(np.std(rets, ddof=1))
+            if sd > 0 and math.isfinite(sd):
+                sharpe = float(np.mean(rets)) / sd * math.sqrt(periods_per_year)
+        drawdown = float(np.min(values / np.maximum.accumulate(values) - 1.0))
+        rec.update({
+            "measured": True,
+            "oos_return": float(values[-1] / values[0] - 1.0),
+            "max_drawdown": drawdown,
+            "sharpe": round(sharpe, 4) if sharpe is not None else None,
+            "reason": None if sharpe is not None else "Sharpe needs at least five periods with variance",
+        })
+        windows.append(rec)
+    return windows

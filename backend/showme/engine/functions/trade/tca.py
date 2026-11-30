@@ -78,6 +78,9 @@ _FIELD_DICTIONARY = {
         "the target order size, so unfilled quantity is unknowable.",
     "notional_usd": "avg_fill_px * quantity (quote-currency notional).",
     "cost_usd": "slippage_bps * notional / 10000 (execution cost).",
+    "touch_price": "Book touch recorded when the order was submitted: best ask for a buy, best bid for a sell. Null when no touch was recorded (the quote was unavailable at submit or the order predates the capture).",
+    "touch_slippage_bps": "Touch-basis slippage, the same formula as the MICRO walk: side_sign * (avg_fill - touch_price) / touch_price * 10000, positive = worse. Null when no touch was recorded; never inferred from the benchmark.",
+    "mean_touch_slippage_bps": "Mean touch-basis slippage over the fills that recorded a touch (summary.touch_n of summary.fill_count). Null when no fill recorded one.",
     "filled_at": "ISO-8601 timestamp of the fill.",
     "benchmark_source": "Provider of the intraday bars for the fill's session, or 'arrival' fallback.",
     "excluded_orders": "Orders left out of the analysis because they had no broker-confirmed "
@@ -559,6 +562,7 @@ class TCAFunction(BaseFunction):
         series: list[dict[str, Any]] = []
         slip_bps_vals: list[float] = []
         is_bps_vals: list[float] = []
+        touch_bps_vals: list[float] = []
         total_cost_usd = 0.0
         for f in fills:
             sym = f.get("symbol")
@@ -583,6 +587,12 @@ class TCAFunction(BaseFunction):
             is_bps = None
             if arrival and avg_fill:
                 is_bps = (avg_fill - arrival) / arrival * 1e4 * sign
+            # Touch basis (MICRO walk formula): only where the submit-time touch was recorded.
+            touch_px = _to_positive(f.get("touch_px"))
+            touch_bps = None
+            if touch_px is not None and avg_fill:
+                touch_bps = sign * (avg_fill - touch_px) / touch_px * 1e4
+                touch_bps_vals.append(touch_bps)
             notional = (avg_fill or 0) * (qty or 0)
             # TCA#6: cost is only measured where slippage is; an unbenchmarked
             # fill has no cost, so it is null and left out of the total.
@@ -606,6 +616,8 @@ class TCAFunction(BaseFunction):
                 "arrival_px": round(arrival, 8) if arrival is not None else None,
                 "slippage_bps": round(slip_bps, 2) if slip_bps is not None else None,
                 "is_bps": round(is_bps, 2) if is_bps is not None else None,
+                "touch_price": round(touch_px, 8) if touch_px is not None else None,
+                "touch_slippage_bps": round(touch_bps, 2) if touch_bps is not None else None,
                 # F6/H10: opportunity_bps is NOT implementation shortfall. The
                 # field dictionary defines it as the cost of UNFILLED size vs
                 # benchmark, but fill-ledger rows never record a target size,
@@ -638,6 +650,11 @@ class TCAFunction(BaseFunction):
             "avg_slippage_bps": round(avg_slip, 2) if avg_slip is not None else None,
             "avg_is_bps": round(avg_is, 2) if avg_is is not None else None,
             "worst_slippage_bps": round(worst_slip, 2) if worst_slip is not None else None,
+            # Touch basis: counted and averaged only over fills that recorded a touch at submit.
+            "touch_n": len(touch_bps_vals),
+            "mean_touch_slippage_bps": (
+                round(sum(touch_bps_vals) / len(touch_bps_vals), 2) if touch_bps_vals else None
+            ),
             # Null when no fill had a benchmark: a total of 0.0 would read as a
             # measured zero-cost execution.
             "total_cost_usd": round(total_cost_usd, 2) if slip_bps_vals else None,
@@ -853,6 +870,8 @@ class TCAFunction(BaseFunction):
                     "quantity": float(filled_qty),
                     "avg_fill_px": float(avg_fill),
                     "arrival_px": float(arrival) if arrival is not None else None,
+                    # Touch recorded at submit (metadata.touch_price); null when absent.
+                    "touch_px": _to_positive(md.get("touch_price")),
                     "filled_at": filled_at,
                 })
         except Exception:  # noqa: BLE001 — store optional

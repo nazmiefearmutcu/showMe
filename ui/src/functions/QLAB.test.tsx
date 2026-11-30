@@ -682,3 +682,129 @@ describe("QLABPane request failure", () => {
     expect(screen.queryByText("Running the selected tool.")).toBeNull();
   });
 });
+
+describe("QLAB rotation walk-forward and turnover view", () => {
+  const holdings = [
+    { date: "2024-01-01", holdings: ["AAA", "BBB"], turnover: 1 },
+    { date: "2024-01-08", holdings: ["AAA", "CCC"], turnover: 0.5 },
+  ];
+  const summary = { total_return: 0.03, max_drawdown: -0.01, avg_turnover: 0.5, rebalances: 2, missing_name_periods: 0 };
+  const walkForward = {
+    method: "sequential_oos_windows",
+    fitted_parameters: [],
+    n_windows: 2,
+    note: "The rotation fits nothing, so every window is out of sample by construction.",
+    windows: [
+      {
+        window: 1,
+        start: "2024-01-01",
+        end: "2024-01-08",
+        rebalances: 1,
+        measured: true,
+        oos_return: 0.02,
+        max_drawdown: -0.01,
+        sharpe: 1.25,
+        avg_turnover: 0.5,
+        reason: null,
+      },
+      {
+        window: 2,
+        start: "2024-01-08",
+        end: "2024-01-08",
+        rebalances: 1,
+        measured: false,
+        oos_return: null,
+        max_drawdown: null,
+        sharpe: null,
+        avg_turnover: null,
+        reason: "fewer than two priced points in this window",
+      },
+    ],
+  };
+
+  function openWindows() {
+    fireEvent.click(screen.getByRole("radio", { name: "Rotation" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Walk-forward and turnover" }));
+  }
+
+  it("lists each walk-forward window with a dash for the unmeasured one", () => {
+    mockPayload = {
+      mode: "topk",
+      status: "ok",
+      source: "yfinance",
+      as_of: "2024-01-08",
+      dates: ["2024-01-01", "2024-01-08"],
+      equity: [1, 1.02],
+      turnover: [1, 0.5],
+      holdings,
+      summary,
+      walk_forward: walkForward,
+    };
+    render(<QLABPane code="QLAB" symbol="" />);
+    openWindows();
+    expect(screen.getByTestId("qlab-topk-wf-note").textContent).toContain("2 walk-forward windows");
+    expect(screen.getByText("2.00%")).toBeTruthy();
+    expect(screen.getByText("1.25")).toBeTruthy();
+    expect(screen.getAllByText("—").length).toBeGreaterThan(0);
+  });
+
+  it("draws the turnover per rebalance chart", () => {
+    mockPayload = {
+      mode: "topk",
+      status: "ok",
+      source: "yfinance",
+      dates: ["2024-01-01", "2024-01-08"],
+      equity: [1, 1.02],
+      turnover: [1, 0.5],
+      holdings,
+      summary,
+      walk_forward: walkForward,
+    };
+    render(<QLABPane code="QLAB" symbol="" />);
+    openWindows();
+    expect(screen.getByTestId("qlab-topk-turnover")).toBeTruthy();
+    expect(screen.getAllByText("Turnover per rebalance").length).toBeGreaterThan(0);
+  });
+
+  it("names the empty state when the rotation has no windows", () => {
+    mockPayload = {
+      mode: "topk",
+      status: "ok",
+      source: "yfinance",
+      dates: [],
+      equity: [],
+      turnover: [],
+      holdings: [],
+      summary,
+      walk_forward: { method: "sequential_oos_windows", fitted_parameters: [], n_windows: 0, windows: [], note: "" },
+    };
+    render(<QLABPane code="QLAB" symbol="" />);
+    openWindows();
+    expect(screen.getByTestId("qlab-topk-wf-note").textContent).toContain("0 walk-forward windows");
+    expect(screen.getByText("No walk-forward windows")).toBeTruthy();
+  });
+
+  it("states the index ranking cap next to the universe note", () => {
+    mockPayload = {
+      mode: "topk",
+      status: "ok",
+      source: "yfinance",
+      dates: ["2024-01-01", "2024-01-08"],
+      equity: [1, 1.02],
+      turnover: [1, 0.5],
+      holdings,
+      summary,
+      universe_source: "index:SPX",
+      index: "SPX",
+      index_members_total: 500,
+      index_members_used: 10,
+      index_ranking_cap: 10,
+      index_ranking_cap_reason: "Each ranked name costs one price fetch, so the rotation uses at most 10 names.",
+      index_selection_bias_note: "survivorship and look-ahead bias",
+      walk_forward: walkForward,
+    };
+    render(<QLABPane code="QLAB" symbol="" />);
+    fireEvent.click(screen.getByRole("radio", { name: "Rotation" }));
+    expect(screen.getByTestId("qlab-topk-cap").textContent).toContain("at most 10 names");
+  });
+});

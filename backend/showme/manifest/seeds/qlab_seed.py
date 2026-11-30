@@ -212,6 +212,16 @@ def qlab() -> FunctionManifest:
                 unit="bars",
             ),
             InputSpec(
+                name="wf_windows",
+                label="Walk-forward windows",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Sequential out-of-sample windows the rotation path is split into.",
+                min=1,
+                max=12,
+                step=1,
+            ),
+            InputSpec(
                 name="analysis",
                 label="Analysis",
                 control=ControlKind.SELECT,

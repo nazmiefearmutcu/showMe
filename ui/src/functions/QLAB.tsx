@@ -20,6 +20,7 @@
  */
 import { Fragment, useMemo, useState, type ReactNode } from "react";
 import {
+  DataGrid,
   Empty,
   Pane,
   PaneBody,
@@ -29,8 +30,9 @@ import {
   StatCard,
   StatusDivider,
   StatusSection,
+  type DataGridColumn,
 } from "@/design-system";
-import { Heatmap, Segmented, TimeSeriesChart, type TsSeries } from "@/viz";
+import { BarChart, Heatmap, Segmented, TimeSeriesChart, type TsSeries } from "@/viz";
 import { useFunction } from "@/lib/useFunction";
 import { openFunctionTarget } from "@/lib/palette-actions";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
@@ -56,11 +58,15 @@ import {
   LABEL_METHODS_WITH_SIGMA,
   labelName,
   statusText,
+  topkTurnoverSeries,
+  topkWindowRows,
   type HoldingsSnapshot,
   type FactorViewKey,
   type CfaAnalysis,
   type QlabForm,
   type QlabTool,
+  type TopkWalkForward,
+  type TopkWindowRow,
 } from "./QLAB-model";
 
 /** One row of the ranked signal table. A null score is a gap, never zero. */
@@ -132,6 +138,9 @@ interface QlabPayload {
   index_source?: string;
   universe_note?: string;
   index_selection_bias_note?: string;
+  index_ranking_cap?: number;
+  index_ranking_cap_reason?: string;
+  walk_forward?: TopkWalkForward | null;
   alternative?: string;
   summary?: {
     total_return: number | null;
@@ -514,6 +523,11 @@ function ToolForm({
             (v) => patch({ rebalanceEvery: v }),
             { min: 1, max: 250, step: 1 },
           )}
+          {numberField("Walk-forward windows", form.wfWindows, (v) => patch({ wfWindows: v }), {
+            min: 1,
+            max: 12,
+            step: 1,
+          })}
         </div>
       );
     case "cfa":
@@ -869,7 +883,15 @@ function SelectView({ payload }: { payload: QlabPayload }) {
   );
 }
 
+type TopkDetail = "equity" | "windows";
+
+const TOPK_DETAIL_OPTIONS = [
+  { id: "equity" as const, label: "Equity and holdings" },
+  { id: "windows" as const, label: "Walk-forward and turnover" },
+];
+
 function TopkView({ payload }: { payload: QlabPayload }) {
+  const [detail, setDetail] = useState<TopkDetail>("equity");
   const series: TsSeries[] = useMemo(() => {
     const points = (payload.dates ?? []).map((d, i) => ({
       t: Date.parse(d),
@@ -894,15 +916,111 @@ function TopkView({ payload }: { payload: QlabPayload }) {
           caption="holdings without a price"
         />
       </div>
-      <TimeSeriesChart
-        series={series}
-        height={200}
-        source={payload.source ?? "yfinance"}
-        asOf={payload.as_of ?? null}
-        hidePresets
-        hideValueModes
+      <Segmented
+        options={TOPK_DETAIL_OPTIONS}
+        value={detail}
+        onChange={setDetail}
+        ariaLabel="Rotation detail"
       />
-      <TopkHoldings payload={payload} />
+      {detail === "equity" ? (
+        <>
+          <TimeSeriesChart
+            series={series}
+            height={200}
+            source={payload.source ?? "yfinance"}
+            asOf={payload.as_of ?? null}
+            hidePresets
+            hideValueModes
+          />
+          <TopkHoldings payload={payload} />
+        </>
+      ) : (
+        <TopkWindows payload={payload} />
+      )}
+    </>
+  );
+}
+
+/**
+ * Walk-forward windows (sequential out-of-sample slices of the rotation path) and the
+ * turnover per rebalance. Gaps stay gaps: an unmeasured window shows a dash and its reason.
+ */
+function TopkWindows({ payload }: { payload: QlabPayload }) {
+  const rows = useMemo(() => topkWindowRows(payload.walk_forward?.windows), [payload.walk_forward]);
+  const turnover = useMemo(
+    () => topkTurnoverSeries(payload.dates, payload.turnover),
+    [payload.dates, payload.turnover],
+  );
+  const columns = useMemo<DataGridColumn<TopkWindowRow>[]>(
+    () => [
+      { key: "window", header: "Window", width: 80, render: (r) => r.window },
+      { key: "period", header: "Period", width: 220, render: (r) => r.period },
+      {
+        key: "oosReturn",
+        header: "OOS return",
+        numeric: true,
+        width: 110,
+        render: (r) => <span title={r.reason ?? undefined}>{fmtPct(r.oosReturn, 2)}</span>,
+      },
+      {
+        key: "maxDrawdown",
+        header: "Max drawdown",
+        numeric: true,
+        width: 120,
+        render: (r) => fmtPct(r.maxDrawdown, 2),
+      },
+      {
+        key: "sharpe",
+        header: "Sharpe",
+        numeric: true,
+        width: 90,
+        render: (r) => fmtNum(r.sharpe, 2),
+      },
+      {
+        key: "avgTurnover",
+        header: "Avg turnover",
+        numeric: true,
+        width: 120,
+        render: (r) => fmtPct(r.avgTurnover, 1),
+      },
+    ],
+    [],
+  );
+  const wf = payload.walk_forward;
+  const windowCount = rows.length;
+  return (
+    <>
+      <p data-testid="qlab-topk-wf-note" style={MUTED_TEXT}>
+        {windowCount} walk-forward windows. {wf?.note ?? ""} Source: {payload.source ?? "yfinance"}, as of{" "}
+        {payload.as_of ?? "—"}.
+      </p>
+      {windowCount > 0 ? (
+        <DataGrid
+          columns={columns}
+          rows={rows}
+          rowKey={(r) => r.key}
+          density="compact"
+          ariaLabel="Walk-forward windows"
+          keyboardNavigable
+        />
+      ) : (
+        <Empty title="No walk-forward windows" body="The rotation did not produce enough rebalances to split." />
+      )}
+      {turnover.categories.length > 0 ? (
+        <BarChart
+          title="Turnover per rebalance"
+          subtitle="Share of the K positions replaced at each rebalance; the first build is 100%"
+          categories={turnover.categories}
+          series={[{ id: "turnover", label: "Turnover", values: turnover.values }]}
+          valueFormat={{ suffix: "%", decimals: 0 }}
+          showValues="never"
+          height={180}
+          source={payload.source ?? "yfinance"}
+          asOf={payload.as_of ?? null}
+          exportName="qlab-topk-turnover"
+          testId="qlab-topk-turnover"
+        />
+      ) : null}
     </>
   );
 }
@@ -922,6 +1040,11 @@ function TopkHoldings({ payload }: { payload: QlabPayload }) {
             Universe: {payload.index} index, {payload.index_members_used ?? "?"} of{" "}
             {payload.index_members_total ?? "?"} members. {payload.universe_note ?? ""}
           </p>
+          {payload.index_ranking_cap_reason ? (
+            <p data-testid="qlab-topk-cap" style={{ margin: "4px 0 0" }}>
+              {payload.index_ranking_cap_reason}
+            </p>
+          ) : null}
           {payload.index_selection_bias_note ? (
             <p data-testid="qlab-topk-bias" style={{ margin: "4px 0 0" }}>
               {payload.index_selection_bias_note}

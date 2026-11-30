@@ -136,6 +136,8 @@ interface FillRow {
   benchmark: number | null;
   benchmarkSource: string;
   slipBps: number | null;
+  /** Touch-basis slippage (vs the book touch recorded at submit); null when none was recorded. */
+  touchBps: number | null;
   isBps: number | null;
   costUsd: number | null;
   notional: number | null;
@@ -179,6 +181,7 @@ function normalizeFill(rec: AnyRec, i: number): FillRow {
     benchmark,
     benchmarkSource: str(pick(rec, "benchmark_source")),
     slipBps,
+    touchBps: num(pick(rec, "touch_slippage_bps")),
     isBps: num(pick(rec, "is_bps", "implementation_shortfall_bps")),
     costUsd,
     notional,
@@ -284,6 +287,9 @@ export function TCAPane({ code, symbol }: FunctionPaneProps) {
     num(pick(summary, "fill_count", "n_fills", "count")) ?? fills.length;
   const worstSlip = num(pick(summary, "worst_slippage_bps", "worst_slip_bps"));
   const avgIs = num(pick(summary, "avg_is_bps", "implementation_shortfall_bps", "is_bps"));
+  /* touch basis: the mean over fills that recorded a touch at submit, with its count */
+  const meanTouchBps = num(pick(summary, "mean_touch_slippage_bps"));
+  const touchN = num(pick(summary, "touch_n")) ?? 0;
 
   /* cumulative-cost curve: derived from per-fill cost_usd (series[].value is
      per-fill slippage_bps, NOT a running cost — do not mis-read it). */
@@ -381,6 +387,26 @@ export function TCAPane({ code, symbol }: FunctionPaneProps) {
             // adverse slippage is bad → negate so the chip reds-out on cost
             <span style={slipCell}>
               <DeltaChip value={-r.slipBps} format="raw" fractionDigits={1} />
+              <span style={bpUnit}>bp</span>
+            </span>
+          ),
+      },
+      {
+        key: "touchBps",
+        header: "Vs touch",
+        numeric: true,
+        width: 116,
+        render: (r) =>
+          r.touchBps === null ? (
+            <span
+              style={{ color: "var(--text-mute)" }}
+              title="No book touch was recorded when this order was submitted"
+            >
+              —
+            </span>
+          ) : (
+            <span style={slipCell}>
+              <DeltaChip value={-r.touchBps} format="raw" fractionDigits={1} />
               <span style={bpUnit}>bp</span>
             </span>
           ),
@@ -505,6 +531,22 @@ export function TCAPane({ code, symbol }: FunctionPaneProps) {
                     avgSlipBps === null
                       ? "neutral"
                       : avgSlipBps > 0
+                        ? "negative"
+                        : "positive"
+                  }
+                />
+                <StatCard
+                  label="Vs touch"
+                  value={fmtBps(meanTouchBps)}
+                  caption={
+                    touchN > 0
+                      ? `${touchN} of ${fillCount} fills · submit touch`
+                      : "no touch recorded at submit"
+                  }
+                  tone={
+                    meanTouchBps === null
+                      ? "neutral"
+                      : meanTouchBps > 0
                         ? "negative"
                         : "positive"
                   }

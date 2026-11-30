@@ -200,3 +200,75 @@ describe("TCA pane — fills grid sort + keyboard (lane B4)", () => {
     expect(rowsAfter[0]?.textContent).toContain("$45.00");
   });
 });
+
+describe("TCA pane — touch-basis slippage", () => {
+  function touchPayload() {
+    return {
+      data: {
+        data: {
+          status: "ok",
+          data_mode: "live",
+          benchmark: "VWAP",
+          rows: [
+            {
+              order_id: "t1",
+              symbol: "BTCUSDT",
+              side: "BUY",
+              quantity: 1,
+              avg_fill_px: 100.25,
+              benchmark_px: 100,
+              filled_at: "2026-09-11T12:00:00Z",
+              touch_price: 100,
+              touch_slippage_bps: 25,
+            },
+            {
+              order_id: "t2",
+              symbol: "BTCUSDT",
+              side: "SELL",
+              quantity: 1,
+              avg_fill_px: 99.9,
+              benchmark_px: 100,
+              filled_at: "2026-09-11T12:05:00Z",
+              touch_price: null,
+              touch_slippage_bps: null,
+            },
+          ],
+          summary: {
+            benchmark: "VWAP",
+            fill_count: 2,
+            touch_n: 1,
+            mean_touch_slippage_bps: 25,
+          },
+        },
+      },
+      sources: ["binance"],
+      warnings: [],
+      elapsed_ms: 8,
+    };
+  }
+
+  it("shows the mean touch slippage with its fill count in the KPI ribbon", () => {
+    setMockFn({ state: "ok", ...touchPayload() });
+    render(<TCAPane code="TCA" symbol="BTCUSDT" />);
+    expect(screen.getAllByText("Vs touch").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("+25.0 bp").length).toBeGreaterThan(0);
+    expect(screen.getByText("1 of 2 fills · submit touch")).toBeInTheDocument();
+  });
+
+  it("marks a fill with no recorded touch as a gap, not a zero", () => {
+    setMockFn({ state: "ok", ...touchPayload() });
+    render(<TCAPane code="TCA" symbol="BTCUSDT" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Fills" }));
+    const gap = screen.getByTitle("No book touch was recorded when this order was submitted");
+    expect(gap.textContent).toBe("—");
+  });
+
+  it("says no touch was recorded when no fill carries one", () => {
+    const payload = touchPayload();
+    const inner = payload.data.data as Record<string, unknown>;
+    inner.summary = { benchmark: "VWAP", fill_count: 2, touch_n: 0, mean_touch_slippage_bps: null };
+    setMockFn({ state: "ok", ...payload });
+    render(<TCAPane code="TCA" symbol="BTCUSDT" />);
+    expect(screen.getByText("no touch recorded at submit")).toBeInTheDocument();
+  });
+});
