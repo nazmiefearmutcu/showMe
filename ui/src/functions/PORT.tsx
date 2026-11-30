@@ -908,35 +908,49 @@ export function PORTPane({ code }: FunctionPaneProps) {
         });
       }
     }
+    // A weight is a share of one currency's total. Rows in several currencies have no common
+    // total, so their weights are withheld rather than computed against a mixed-currency sum.
+    const sharedCurrency = singleCurrencyOf(rows) != null;
     const totalMv = rows.reduce((s, p) => s + (Number(p.market_value) || 0), 0);
     return rows.map((p) => ({
       ...p,
-      weight: weightOf(p.market_value, totalMv),
+      weight: sharedCurrency ? weightOf(p.market_value, totalMv) : undefined,
     }));
   }, [enriched.length, portfolioGroups]);
 
   // The view shows local positions when present, else surfaced broker rows.
   const viewPositions = enriched.length > 0 ? enriched : brokerPositions;
   const brokerSurfaced = enriched.length === 0 && brokerPositions.length > 0;
+  // Every total in the view is in one currency: the local book's base ccy, or the single
+  // currency all surfaced broker rows share. Rows in several currencies are never added up:
+  // their money totals are withheld (undefined, so the view shows the missing mark) and the
+  // class breakdown is hidden, instead of a mixed-currency sum shown as a bare number.
+  const brokerCurrency = brokerSurfaced ? singleCurrencyOf(brokerPositions) : null;
+  const brokerSumsKnown = brokerSurfaced && brokerCurrency != null;
   const viewTotals = brokerSurfaced
     ? {
-        market_value: brokerPositions.reduce((s, p) => s + (Number(p.market_value) || 0), 0),
-        cost_basis: brokerPositions.reduce(
-          (s, p) => s + (Number(p.quantity) || 0) * (positionEntryPrice(p) ?? 0),
-          0,
-        ),
-        unrealized_pnl: brokerPositions.reduce((s, p) => s + (Number(p.unrealized_pnl) || 0), 0),
+        market_value: brokerSumsKnown
+          ? brokerPositions.reduce((s, p) => s + (Number(p.market_value) || 0), 0)
+          : undefined,
+        cost_basis: brokerSumsKnown
+          ? brokerPositions.reduce(
+              (s, p) => s + (Number(p.quantity) || 0) * (positionEntryPrice(p) ?? 0),
+              0,
+            )
+          : undefined,
+        unrealized_pnl: brokerSumsKnown
+          ? brokerPositions.reduce((s, p) => s + (Number(p.unrealized_pnl) || 0), 0)
+          : undefined,
         n_positions: brokerPositions.length,
       }
     : liveTotals;
   const viewClassBreakdown = brokerSurfaced
-    ? aggregateByClass(brokerPositions)
+    ? brokerSumsKnown
+      ? aggregateByClass(brokerPositions)
+      : {}
     : classBreakdown;
-  // Every total in the view is in one currency: the local book's base ccy, or the single
-  // currency all surfaced broker rows share. Rows in several currencies are not added up
-  // (null), so their totals show as plain numbers rather than a converted or assumed figure.
   const viewTotalsCurrency = brokerSurfaced
-    ? singleCurrencyOf(brokerPositions)
+    ? brokerCurrency
     : localBookCurrency(data?.data?.ccy);
 
   async function previewClose(position: Position) {
@@ -1043,6 +1057,13 @@ export function PORTPane({ code }: FunctionPaneProps) {
             positions yet). These mirror the account cards above; close actions
             for them live in those cards. Use <em>Open What-If</em> to add paper
             positions.
+            {brokerCurrency == null ? (
+              <>
+                {" "}
+                These positions span several currencies, so totals and weights are withheld
+                rather than added together.
+              </>
+            ) : null}
           </div>
         ) : null}
         <PORTView
@@ -1164,9 +1185,13 @@ function PORTView({
   onClosePosition: (position: Position) => void;
 }) {
   const cardClasses = byClass ?? aggregateByClass(positions);
-  const totalMV = totals?.market_value ?? positions.reduce(
-    (s, p) => s + (p.market_value ?? 0), 0,
-  );
+  // The fallback sum is only meaningful when every position shares the view's currency; with
+  // no shared currency the total is withheld (null) rather than a mixed-currency sum.
+  const totalMV: number | null =
+    totals?.market_value ??
+    (totalsCurrency != null
+      ? positions.reduce((s, p) => s + (p.market_value ?? 0), 0)
+      : null);
   // Only positions with a reported weight can be "largest": a missing weight
   // is not a 0% weight.
   const maxPosition = positions.reduce<Position | null>(
@@ -1409,7 +1434,7 @@ function PORTView({
                   key={cls}
                   cls={cls}
                   mv={mv}
-                  totalMV={totalMV}
+                  totalMV={totalMV ?? 0}
                   currency={totalsCurrency}
                 />
               ))}

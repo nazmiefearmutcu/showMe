@@ -870,16 +870,37 @@ def _groups(rows: list[dict[str, Any]], group_by: str, priced_total: float,
     for row in rows:
         key = str(row.get(group_by) or "unclassified")
         bucket = buckets.setdefault(key, {"key": key, "market_value": 0.0, "unrealized_pnl": 0.0,
-                                          "n_positions": 0, "n_priced": 0})
+                                          "n_positions": 0, "n_priced": 0,
+                                          "native_market_value": 0.0, "native_unrealized_pnl": 0.0,
+                                          "native_known": True,
+                                          "value_ccy": _optional_text(row.get("value_ccy"))})
         bucket["n_positions"] += 1
         if row["market_value"] is not None:
             bucket["market_value"] += row["market_value"]
             if row["unrealized_pnl"] is not None:
                 bucket["unrealized_pnl"] += row["unrealized_pnl"]
             bucket["n_priced"] += 1
+            # market_value is always in the value currency (value_ccy, the base). For a currency
+            # roll-up the bucket is labelled with the native code, so its native amounts are the
+            # base amounts divided back by each row's own FX rate (base per one native unit).
+            if group_by == "currency":
+                rate = _finite_number(row.get("fx_rate"))
+                if rate is None or rate <= 0:
+                    bucket["native_known"] = False
+                else:
+                    bucket["native_market_value"] += row["market_value"] / rate
+                    if row["unrealized_pnl"] is not None:
+                        bucket["native_unrealized_pnl"] += row["unrealized_pnl"] / rate
     out = []
     for bucket in buckets.values():
         priced = bucket.pop("n_priced")
+        native_known = bucket.pop("native_known")
+        native_mv = bucket.pop("native_market_value")
+        native_unrl = bucket.pop("native_unrealized_pnl")
+        if group_by == "currency":
+            bucket["native_ccy"] = bucket["key"]
+            bucket["native_market_value"] = native_mv if priced and native_known else None
+            bucket["native_unrealized_pnl"] = native_unrl if priced and native_known else None
         if not priced:
             # A group with no valued position has no value: report None, not 0.
             bucket["market_value"] = None
