@@ -3,7 +3,7 @@
  * empty state. useFunction is mocked per action so the test pins what the pane asks for.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { downloadCsv } from "@/viz";
 import { CONXPane } from "./CONX";
 
@@ -339,5 +339,139 @@ describe("CONX data hub", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save dataset" }));
     expect(refetchCounts.list_datasets ?? 0).toBeGreaterThan(0);
     expect(screen.getByText(/It is listed below/)).toBeTruthy();
+  });
+});
+
+describe("CONX switch, clone and feed", () => {
+  it("switches a connector off through set_enabled and then reads the catalogue again", async () => {
+    byAction.set_enabled = (p) => ({
+      state: "ok",
+      data: {
+        status: "ok",
+        connector_id: p.connector_id,
+        name: "coingecko",
+        enabled: p.enabled,
+      },
+    });
+    render(<CONXPane code="CONX" />);
+    fireEvent.click(screen.getByRole("switch", { name: "coingecko switched on" }));
+    const call = calls.filter((c) => c.params.action === "set_enabled").at(-1);
+    expect(call?.params).toEqual({
+      action: "set_enabled",
+      connector_id: "crypto/coingecko",
+      enabled: false,
+    });
+    expect(await screen.findByText("coingecko is switched off. Its tests and runs are paused.")).toBeTruthy();
+    await waitFor(() => expect(refetchCounts.catalogue ?? 0).toBeGreaterThan(0));
+  });
+
+  it("shows a switched-off connector as switched off instead of its last outcome", () => {
+    byAction.catalogue = {
+      state: "ok",
+      data: {
+        status: "ok",
+        counts: { total: 1 },
+        rows: [{ ...catalogRows[0], enabled: false, status: "ready" }],
+        groups: [],
+        import_errors: [],
+      },
+    };
+    render(<CONXPane code="CONX" />);
+    expect(screen.getByRole("switch", { name: "coingecko switched off" })).toBeTruthy();
+    // The KPI card is labelled "Ready" too, so only the status pills are checked.
+    const pills = Array.from(document.querySelectorAll(".ds-pill")).map((p) => p.textContent);
+    expect(pills).not.toContain("Ready");
+    expect(pills).toContain("Switched off");
+  });
+
+  it("clones a probed connector with a fresh sequence number on every click", async () => {
+    byAction.clone = (p) => ({
+      state: "ok",
+      data: {
+        status: "ok",
+        connector_id: "custom/coingecko-copy",
+        name: "coingecko-copy",
+        source_id: p.connector_id,
+      },
+    });
+    render(<CONXPane code="CONX" />);
+    fireEvent.click(screen.getByLabelText("Clone coingecko"));
+    fireEvent.click(screen.getByLabelText("Clone coingecko"));
+    const seqs = new Set(
+      calls
+        .filter((c) => c.params.action === "clone" && c.params.seq !== undefined)
+        .map((c) => c.params.seq as number),
+    );
+    expect(seqs).toEqual(new Set([1, 2]));
+    expect(
+      await screen.findByText(/Cloned as custom\/coingecko-copy/),
+    ).toBeTruthy();
+  });
+
+  it("offers no clone for a connector without a free probe", () => {
+    render(<CONXPane code="CONX" />);
+    expect(screen.queryByLabelText("Clone reddit")).toBeNull();
+    expect(screen.getByLabelText("Clone coingecko")).toBeTruthy();
+  });
+
+  it("names the backend reason when a clone is refused", async () => {
+    byAction.clone = {
+      state: "ok",
+      data: {
+        status: "no_probe",
+        reason: "Only a connector with a free probe can be cloned. This one has none.",
+      },
+    };
+    render(<CONXPane code="CONX" />);
+    fireEvent.click(screen.getByLabelText("Clone coingecko"));
+    expect(
+      await screen.findByText("Only a connector with a free probe can be cloned. This one has none."),
+    ).toBeTruthy();
+  });
+
+  it("loads a feed into the sample only when the user chooses to use its rows", async () => {
+    byAction.feed_fetch = (p) => ({
+      state: "ok",
+      data: {
+        status: "ok",
+        data_mode: "live",
+        source: p.source,
+        row_count: 2,
+        as_of: "2026-11-29T10:00:00+00:00",
+        payload_text: '[{"a":1},{"a":2}]',
+        rows: [{ a: 1 }],
+        columns: ["a"],
+      },
+    });
+    render(<CONXPane code="CONX" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Mapping" }));
+    fireEvent.change(screen.getByLabelText("Feed URL or file path"), {
+      target: { value: "https://feeds.example.test/a.csv" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Load feed" }));
+    expect(
+      await screen.findByText(/2 rows from https:\/\/feeds\.example\.test\/a\.csv\./),
+    ).toBeTruthy();
+    expect(screen.getByLabelText("Sample")).toHaveProperty("value", "");
+    fireEvent.click(screen.getByRole("button", { name: "Use these rows as the sample" }));
+    expect((screen.getByLabelText("Sample") as HTMLTextAreaElement).value).toBe(
+      '[{"a":1},{"a":2}]',
+    );
+  });
+
+  it("says why a feed did not load", async () => {
+    byAction.feed_fetch = {
+      state: "ok",
+      data: { status: "input_error", reason: "Only .csv, .json, .txt files can be read as a feed." },
+    };
+    render(<CONXPane code="CONX" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Mapping" }));
+    fireEvent.change(screen.getByLabelText("Feed URL or file path"), {
+      target: { value: "C:/tmp/tool.exe" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Load feed" }));
+    expect(
+      await screen.findByText("Only .csv, .json, .txt files can be read as a feed."),
+    ).toBeTruthy();
   });
 });

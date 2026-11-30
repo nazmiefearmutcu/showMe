@@ -12,7 +12,10 @@ import {
   keyLabel,
   mappingFromDrafts,
   parseParams,
+  canClone,
+  isSwitchedOn,
   reasonLine,
+  rowStatusWord,
   statusWord,
   type ConnectorRow,
   type HubChannel,
@@ -254,5 +257,52 @@ describe("hub helpers", () => {
     expect(formatAgeMs(null)).toBe("—");
     expect(formatAgeMs(120)).toBe("120 ms");
     expect(formatAgeMs(2500)).toBe("2.5 s");
+  });
+});
+
+/* ------------------------------------------------------ switch, clone, disabled */
+
+function rowFor(over: Partial<ConnectorRow>): ConnectorRow {
+  return {
+    id: "crypto/demo",
+    name: "demo",
+    category: "crypto",
+    origin: "data_sources",
+    key_required: false,
+    key_env: null,
+    key_present: null,
+    rate_limit: null,
+    supported_kinds: [],
+    mode: null,
+    last_success_at: null,
+    last_error: null,
+    probe: true,
+    endpoints: [],
+    status: "ready",
+    ...over,
+  };
+}
+
+describe("CONX switch state", () => {
+  it("treats a row without an enabled flag as switched on", () => {
+    expect(isSwitchedOn(rowFor({}))).toBe(true);
+    expect(isSwitchedOn(rowFor({ enabled: false }))).toBe(false);
+  });
+
+  it("shows Switched off instead of the last outcome for a switched-off row", () => {
+    expect(rowStatusWord(rowFor({ enabled: false, status: "ready" })).label).toBe("Switched off");
+    expect(rowStatusWord(rowFor({ enabled: true, status: "ready" })).label).toBe("Ready");
+  });
+
+  it("filters to switched-off rows with the disabled status option", () => {
+    const rows = [rowFor({ id: "a", name: "a", enabled: false }), rowFor({ id: "b", name: "b" })];
+    expect(filterConnectors(rows, { status: "disabled" }).map((r) => r.id)).toEqual(["a"]);
+    // The outcome filter reads the stored status, not the switch: both rows are "ready".
+    expect(filterConnectors(rows, { status: "ready" }).map((r) => r.id)).toEqual(["a", "b"]);
+  });
+
+  it("allows a clone only for a connector with a free probe", () => {
+    expect(canClone(rowFor({ probe: true }))).toBe(true);
+    expect(canClone(rowFor({ probe: false }))).toBe(false);
   });
 });

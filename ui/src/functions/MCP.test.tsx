@@ -15,7 +15,12 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MCPPane } from "./MCP";
-import type { McpExportStatus, McpServer, McpToolList } from "@/lib/mcp";
+import type {
+  McpActivityPayload,
+  McpExportStatus,
+  McpServer,
+  McpToolList,
+} from "@/lib/mcp";
 
 vi.mock("@/lib/sidecar", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/sidecar")>();
@@ -114,7 +119,16 @@ interface Backend {
   servers: McpServer[];
   tools: McpToolList;
   export: McpExportStatus;
+  activity?: McpActivityPayload;
 }
+
+const NO_ACTIVITY: McpActivityPayload = {
+  rows: [],
+  count: 0,
+  cap: 200,
+  as_of: AS_OF,
+  scope: "Requests to this sidecar since it started.",
+};
 
 function installBackend(backend: Backend): void {
   sidecarMock.mockImplementation(async (path: string, init?: RequestInit) => {
@@ -154,6 +168,7 @@ function installBackend(backend: Backend): void {
       };
     }
     if (path === "/api/mcp/export" && method === "GET") return backend.export;
+    if (path === "/api/mcp/export/activity") return backend.activity ?? NO_ACTIVITY;
     if (path === "/api/mcp/export" && method === "PUT") {
       const body = JSON.parse(String(init?.body)) as {
         enabled_categories?: string[];
@@ -443,6 +458,67 @@ describe("MCPPane export", () => {
     expect(
       sidecarMock.mock.calls.some(([path]) => String(path).includes("client=cursor")),
     ).toBe(true);
+  });
+});
+
+describe("MCPPane agent activity", () => {
+  it("lists recorded agent requests with method, tool, result and duration", async () => {
+    installBackend({
+      servers: [makeServer()],
+      tools: TOOLS,
+      export: EXPORT,
+      activity: {
+        rows: [
+          {
+            ts: AS_OF,
+            origin: "no origin header",
+            method: "tools/call",
+            tool: "showme_quote",
+            ok: true,
+            error_code: null,
+            duration_ms: 12.5,
+          },
+          {
+            ts: AS_OF,
+            origin: "http://127.0.0.1:1420",
+            method: "no/such",
+            tool: null,
+            ok: false,
+            error_code: -32601,
+            duration_ms: 0.4,
+          },
+        ],
+        count: 2,
+        cap: 200,
+        as_of: AS_OF,
+        scope: "Requests to this sidecar since it started.",
+      },
+    });
+    render(<MCPPane code="MCP" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Export" }));
+    const table = await screen.findByRole("table", { name: "Agent requests" });
+    expect(within(table).getByText("showme_quote")).toBeTruthy();
+    expect(within(table).getByText("OK")).toBeTruthy();
+    expect(within(table).getByText("Error -32601")).toBeTruthy();
+    expect(within(table).getByText("12.5 ms")).toBeTruthy();
+    expect(screen.getByText(/Tool arguments and tokens are not recorded/)).toBeTruthy();
+  });
+
+  it("says plainly when no agent has connected yet", async () => {
+    installBackend({ servers: [makeServer()], tools: TOOLS, export: EXPORT });
+    render(<MCPPane code="MCP" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Export" }));
+    expect(await screen.findByText(/No agent has called this server yet/)).toBeTruthy();
+    expect(screen.queryByRole("table", { name: "Agent requests" })).toBeNull();
+  });
+
+  it("reads the activity log on the pane timer without a refresh button", async () => {
+    installBackend({ servers: [makeServer()], tools: TOOLS, export: EXPORT });
+    render(<MCPPane code="MCP" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Export" }));
+    await screen.findByText(/No agent has called this server yet/);
+    expect(callsTo("GET", "/api/mcp/export/activity").length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByRole("button", { name: /refresh/i })).toBeNull();
   });
 });
 

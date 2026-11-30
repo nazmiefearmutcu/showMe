@@ -17,6 +17,7 @@ call returns a status naming the reason.
 
 from __future__ import annotations
 
+import copy
 import csv
 import importlib
 import inspect
@@ -27,10 +28,12 @@ import pkgutil
 import re
 import time
 from datetime import date, datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import httpx
 
+from showme.app_paths import app_home
 from showme.engine.core.base_data_source import BaseDataSource
 from showme.engine.data_sources import connector_state
 from showme.providers.base import ProviderAdapter, redact_secrets
@@ -46,6 +49,8 @@ __all__ = [
     "flatten_fields",
     "map_rows",
     "parse_sample",
+    "set_enabled",
+    "clone_connector",
 ]
 
 MAX_PREVIEW_ROWS = 200
@@ -129,6 +134,34 @@ PROBES: dict[str, dict[str, Any]] = {
                 "params": {},
                 "rows_path": "*",
                 "doc": "Ticker, CIK and company name for every SEC filer.",
+            }
+        ],
+    },
+    "coinbase": {
+        "label": "Coinbase Exchange public API",
+        "ping": "https://api.exchange.coinbase.com/time",
+        "endpoints": [
+            {
+                "id": "ticker",
+                "label": "BTC-USD ticker",
+                "url": "https://api.exchange.coinbase.com/products/BTC-USD/ticker",
+                "params": {},
+                "rows_path": "",
+                "doc": "Best bid and ask, last trade and 24h volume for BTC-USD (public, no key).",
+            }
+        ],
+    },
+    "kraken": {
+        "label": "Kraken public API",
+        "ping": "https://api.kraken.com/0/public/Time",
+        "endpoints": [
+            {
+                "id": "ticker",
+                "label": "Pair ticker",
+                "url": "https://api.kraken.com/0/public/Ticker",
+                "params": {"pair": "XBTUSD"},
+                "rows_path": "result.XXBTZUSD",
+                "doc": "Last trade, best bid and ask and 24h volume for one pair (public, no key).",
             }
         ],
     },
@@ -240,6 +273,14 @@ def _connector_rows() -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
             seen.add(conn_id)
             rows.append(_describe(obj, name, category, conn_id, module_name, is_source, REGISTRY))
     rows = _merge_provider_wrappers(rows)
+    state = _load_state()
+    for row in rows:
+        row["enabled"] = state["enabled"].get(row["id"], True)
+    taken_names = {row["name"] for row in rows}
+    for clone_id, clone in state["clones"].items():
+        if clone.get("name") in taken_names:
+            continue  # a clone never shadows an adapter of the same name
+        rows.append(_clone_row(clone_id, clone, state["enabled"].get(clone_id, True)))
     rows.sort(key=lambda r: (r["category"], r["name"]))
     return rows, import_errors
 
@@ -263,9 +304,54 @@ def _merge_provider_wrappers(rows: list[dict[str, Any]]) -> list[dict[str, Any]]
     return out
 
 
-def _endpoint_summary(name: str) -> list[dict[str, Any]]:
-    """Documented endpoints of a probed connector, without any key material."""
-    probe = PROBES.get(name) or {}
+MAX_CLONES = 50
+_STATE_FILE = "catalog_state.json"
+
+
+def _state_path() -> Path:
+    """Enabled flags and cloned connectors, next to the saved datasets."""
+    return app_home() / "runtime" / "connectors" / _STATE_FILE
+
+
+def _load_state() -> dict[str, Any]:
+    """Enabled flags and clones. A missing or unreadable file means the defaults."""
+    try:
+        raw = json.loads(_state_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+    enabled_raw = raw.get("enabled")
+    clones_raw = raw.get("clones")
+    enabled = {str(k): bool(v) for k, v in enabled_raw.items()} if isinstance(enabled_raw, dict) else {}
+    clones: dict[str, dict[str, Any]] = {}
+    if isinstance(clones_raw, dict):
+        clones = {str(k): v for k, v in clones_raw.items() if isinstance(v, dict)}
+    return {"enabled": enabled, "clones": clones}
+
+
+def _save_state(state: dict[str, Any]) -> None:
+    path = _state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _probe_is_usable(probe: Any) -> bool:
+    return isinstance(probe, dict) and isinstance(probe.get("endpoints"), list)
+
+
+def _probe_for(conn: dict[str, Any]) -> dict[str, Any] | None:
+    """The free probe of a connector row: the built-in table, or the copy a clone carries."""
+    if conn.get("origin") == "clones":
+        clone = _load_state()["clones"].get(conn["id"])
+        probe = clone.get("probe") if clone else None
+        return probe if _probe_is_usable(probe) else None
+    return PROBES.get(conn["name"])
+
+
+def _endpoints_of(probe: dict[str, Any]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for ep in probe.get("endpoints", []):
         out.append({
@@ -276,6 +362,39 @@ def _endpoint_summary(name: str) -> list[dict[str, Any]]:
             "needs_key": bool(ep.get("key_env")),
         })
     return out
+
+
+def _endpoint_summary(name: str) -> list[dict[str, Any]]:
+    """Documented endpoints of a probed connector, without any key material."""
+    return _endpoints_of(PROBES.get(name) or {})
+
+
+def _clone_row(clone_id: str, clone: dict[str, Any], enabled: bool) -> dict[str, Any]:
+    name = str(clone.get("name") or clone_id.rsplit("/", 1)[-1])
+    probe = clone.get("probe") if _probe_is_usable(clone.get("probe")) else {}
+    return {
+        "id": clone_id,
+        "name": name,
+        "category": "custom",
+        "class_name": "ClonedConnector",
+        "module": _STATE_FILE,
+        "origin": "clones",
+        "key_required": False,
+        "key_env": None,
+        "key_present": None,
+        "rate_limit": None,
+        "supported_kinds": [],
+        "mode": None,
+        "quota": None,
+        "last_success_at": connector_state.last_success(name),
+        "last_error": connector_state.last_error(name),
+        "probe": bool(probe),
+        "endpoints": _endpoints_of(probe),
+        "status": _status(False, None, name),
+        "enabled": enabled,
+        "clone_of": clone.get("source_id"),
+        "label": str(clone.get("label") or name),
+    }
 
 
 def _describe(obj: type, name: str, category: str, conn_id: str, module_name: str,
@@ -321,6 +440,8 @@ def _describe(obj: type, name: str, category: str, conn_id: str, module_name: st
         "probe": name in PROBES,
         "endpoints": _endpoint_summary(name),
         "status": _status(bool(requires), key_present, name),
+        "enabled": True,
+        "clone_of": None,
     }
 
 
@@ -333,13 +454,17 @@ def catalogue() -> dict[str, Any]:
         group["connectors"].append(row)
         group["count"] += 1
     counts = {"total": len(rows), "ready": 0, "error": 0, "no_key": 0, "not_observed": 0, "keyless": 0,
-              "probe": 0}
+              "probe": 0, "disabled": 0, "cloned": 0}
     for row in rows:
         counts[row["status"]] = counts.get(row["status"], 0) + 1
         if row["key_required"] is False:
             counts["keyless"] += 1
         if row["probe"]:
             counts["probe"] += 1
+        if not row.get("enabled", True):
+            counts["disabled"] += 1
+        if row.get("origin") == "clones":
+            counts["cloned"] += 1
     return {
         "as_of": datetime.now(timezone.utc).isoformat(),
         "counts": counts,
@@ -354,6 +479,60 @@ def connector_by_id(connector_id: str) -> dict[str, Any] | None:
         if row["id"] == connector_id:
             return row
     return None
+
+
+def set_enabled(connector_id: str, enabled: bool) -> dict[str, Any]:
+    """Switch one connector on or off. A switched-off connector is not called by test or run."""
+    conn = connector_by_id(connector_id)
+    if conn is None:
+        return {"status": "not_found", "connector_id": connector_id, "reason": "No connector has this id."}
+    state = _load_state()
+    state["enabled"][connector_id] = bool(enabled)
+    _save_state(state)
+    return {"status": "ok", "connector_id": connector_id, "name": conn["name"],
+            "enabled": bool(enabled), "as_of": _now_iso()}
+
+
+def _clone_slug(text: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")
+    return cleaned[:40].strip("-")
+
+
+def clone_connector(connector_id: str, label: str | None = None) -> dict[str, Any]:
+    """Copy a probed connector's free probe (its ping and endpoints) under a new id.
+
+    The copy is a catalogue row of its own (category ``custom``) that can be switched,
+    tested and run. Its probe is the same free URLs, so a clone never adds a key.
+    """
+    conn = connector_by_id(connector_id)
+    if conn is None:
+        return {"status": "not_found", "connector_id": connector_id, "reason": "No connector has this id."}
+    probe = _probe_for(conn)
+    if probe is None:
+        return {"status": "no_probe", "connector_id": connector_id,
+                "reason": "Only a connector with a free probe can be cloned. This one has none."}
+    state = _load_state()
+    if len(state["clones"]) >= MAX_CLONES:
+        return {"status": "input_error", "connector_id": connector_id,
+                "reason": f"At most {MAX_CLONES} clones are kept. Clear the catalogue state file to add more."}
+    title = (label or "").strip()[:60]
+    base = _clone_slug(title) or f"{conn['name']}-copy"[:40].strip("-")
+    taken = {row["name"] for row in _connector_rows()[0]}
+    name, n = base, 2
+    while name in taken:
+        name = f"{base}-{n}"[:40].strip("-")
+        n += 1
+    clone_id = f"custom/{name}"
+    state["clones"][clone_id] = {
+        "name": name,
+        "label": title or name,
+        "source_id": connector_id,
+        "probe": copy.deepcopy(probe),
+        "created_at": _now_iso(),
+    }
+    _save_state(state)
+    return {"status": "ok", "connector_id": clone_id, "name": name, "source_id": connector_id,
+            "label": title or name, "as_of": _now_iso()}
 
 
 # --------------------------------------------------------------------------- HTTP
@@ -404,8 +583,10 @@ async def test_connector(connector_id: str, *, client: httpx.AsyncClient | None 
     conn = connector_by_id(connector_id)
     if conn is None:
         return {"status": "not_found", "connector_id": connector_id, "reason": "No connector has this id."}
-    probe = PROBES.get(conn["name"])
+    probe = _probe_for(conn)
     base = {"connector_id": connector_id, "name": conn["name"], "as_of": _now_iso()}
+    if not conn.get("enabled", True):
+        return {**base, "status": "disabled", "reason": "This connector is switched off. Switch it on to test it."}
     if probe is None:
         return {**base, "status": "no_probe", "reason": "No free probe is defined for this connector yet."}
     endpoint = (probe.get("endpoints") or [None])[0]
@@ -526,7 +707,9 @@ async def run_endpoint(connector_id: str, endpoint_id: str, params: Any = None, 
     conn = connector_by_id(connector_id)
     if conn is None:
         return {"status": "not_found", "reason": "No connector has this id."}
-    probe = PROBES.get(conn["name"])
+    if not conn.get("enabled", True):
+        return {"status": "disabled", "reason": "This connector is switched off. Switch it on to run it."}
+    probe = _probe_for(conn)
     if probe is None:
         return {"status": "no_probe", "reason": "No documented endpoints are defined for this connector yet."}
     endpoint = next((e for e in probe.get("endpoints", []) if e["id"] == endpoint_id), None)

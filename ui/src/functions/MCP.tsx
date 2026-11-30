@@ -46,6 +46,8 @@ import {
   statusTone,
   validateServerDraft,
   type McpCallResult,
+  type McpActivityPayload,
+  type McpActivityRow,
   type McpExportClient,
   type McpExportConfig,
   type McpExportStatus,
@@ -80,6 +82,7 @@ const SECTION_ITEMS: Array<{ id: Section; label: string }> = [
 
 const STATUS_POLL_MS = 5_000;
 const LOG_POLL_MS = 2_000;
+const ACTIVITY_POLL_MS = 3_000;
 const RESULT_PAGE_CHARS = 20_000;
 const ACTIONS = {
   start: mcpApi.startServer,
@@ -838,6 +841,102 @@ function CallPanel({ serverId, tools }: { serverId: string; tools: McpToolRow[] 
 
 /* -------------------------------------------------------------------- Export */
 
+/** Plain wording for one recorded request: a JSON-RPC error names its code. */
+function activityResult(row: Pick<McpActivityRow, "ok" | "error_code">): string {
+  if (row.ok) return "OK";
+  return row.error_code != null ? `Error ${row.error_code}` : "Failed";
+}
+
+function AgentActivityPanel({ visible }: { visible: boolean }) {
+  const [payload, setPayload] = useState<McpActivityPayload | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  // A pane-owned timer, on by default while the export section is open: the log is not a
+  // useFunction result, and the pane stops asking as soon as it is hidden.
+  useEffect(() => {
+    if (!visible) return;
+    let cancelled = false;
+    const pull = () =>
+      mcpApi
+        .exportActivity()
+        .then((next) => {
+          if (!cancelled) {
+            setPayload(next);
+            setError(null);
+          }
+        })
+        .catch((err: unknown) => {
+          if (!cancelled) setError(errorMessage(err));
+        });
+    void pull();
+    const timer = window.setInterval(() => void pull(), ACTIVITY_POLL_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [visible]);
+
+  const rows = payload?.rows ?? [];
+  return (
+    <section className="mcp-card" aria-label="Agent activity">
+      <h3>Agent activity</h3>
+      <p className="mcp-note">
+        Requests from external agents to this showMe sidecar, newest first, updated every
+        few seconds. Kept in memory for this session, up to {payload?.cap ?? 200} requests.
+        Tool arguments and tokens are not recorded.
+      </p>
+      {error ? (
+        <p className="mcp-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      {!payload && !error ? <p className="mcp-note">Reading the activity log...</p> : null}
+      {payload && rows.length === 0 ? (
+        <p className="mcp-note">
+          No agent has called this server yet. Requests appear here as soon as one connects.
+        </p>
+      ) : null}
+      {rows.length > 0 ? (
+        <div className="mcp-scroll" style={{ maxHeight: 280 }}>
+          <table className="mcp-table" aria-label="Agent requests">
+            <thead>
+              <tr>
+                <th scope="col">Time</th>
+                <th scope="col">Client</th>
+                <th scope="col">Method</th>
+                <th scope="col">Tool</th>
+                <th scope="col">Result</th>
+                <th scope="col" style={{ textAlign: "right" }}>
+                  Duration
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row, index) => (
+                <tr key={`${row.ts}-${index}`}>
+                  <td>{clockLabel(row.ts)}</td>
+                  <td className="mcp-mono">{row.origin}</td>
+                  <td className="mcp-mono">{row.method ?? "—"}</td>
+                  <td className="mcp-mono">{row.tool ?? "—"}</td>
+                  <td>{activityResult(row)}</td>
+                  <td style={{ textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                    {row.duration_ms.toFixed(1)} ms
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+      {payload ? (
+        <p className="mcp-note" aria-live="off">
+          As of {clockLabel(payload.as_of)}. {payload.scope}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
 function ExportPanel({ visible }: { visible: boolean }) {
   const [status, setStatus] = useState<McpExportStatus | null>(null);
   const [savingCategory, setSavingCategory] = useState(false);
@@ -1086,6 +1185,7 @@ function ExportPanel({ visible }: { visible: boolean }) {
           </>
         ) : null}
       </section>
+      <AgentActivityPanel visible={visible} />
     </div>
   );
 }

@@ -30,6 +30,11 @@ export interface ConnectorRow {
   probe: boolean;
   endpoints: ConnectorEndpoint[];
   status: "ready" | "error" | "no_key" | "not_observed" | string;
+  /** False when the connector is switched off; absent means on (older rows). */
+  enabled?: boolean;
+  /** The connector a clone was copied from; null for adapters. */
+  clone_of?: string | null;
+  label?: string;
 }
 
 export interface CatalogPayload {
@@ -141,6 +146,32 @@ export interface HubPayload {
   as_of?: string;
 }
 
+/** set_enabled and clone answer with the connector they changed, or the reason they could not. */
+export interface ConnectorActionPayload {
+  status?: string;
+  reason?: string | null;
+  connector_id?: string;
+  name?: string;
+  enabled?: boolean;
+  source_id?: string;
+  as_of?: string;
+}
+
+/** A CSV or JSON feed from a URL or local file. A URL is live; a file is reference data. */
+export interface FeedPayload {
+  status?: string;
+  reason?: string | null;
+  source?: string;
+  kind?: "url" | "file" | null;
+  data_mode?: "live" | "reference" | null;
+  as_of?: string;
+  row_count?: number;
+  columns?: string[];
+  rows?: Record<string, unknown>[];
+  rows_truncated?: boolean;
+  payload_text?: string | null;
+}
+
 export type MappingType = "text" | "number" | "date" | "bool";
 
 export interface MappingDraft {
@@ -160,6 +191,8 @@ const STATUS_WORDS: Record<string, { label: string; tone: Tone }> = {
   no_key: { label: "Key missing", tone: "warn" },
   not_observed: { label: "Not called yet", tone: "muted" },
   ok: { label: "Ok", tone: "positive" },
+  disabled: { label: "Switched off", tone: "muted" },
+  empty: { label: "No rows", tone: "warn" },
   provider_unavailable: { label: "Provider unavailable", tone: "negative" },
   key_missing: { label: "Key missing", tone: "warn" },
   no_probe: { label: "No probe defined", tone: "muted" },
@@ -200,6 +233,24 @@ export function reasonLine(payload: {
 
 /* ----------------------------------------------------------------- catalogue */
 
+/** A connector is on unless the backend says it is switched off. */
+export function isSwitchedOn(row: Pick<ConnectorRow, "enabled">): boolean {
+  return row.enabled !== false;
+}
+
+/** The status a row shows: a switched-off connector says so instead of its last outcome. */
+export function rowStatusWord(row: Pick<ConnectorRow, "enabled" | "status">): {
+  label: string;
+  tone: Tone;
+} {
+  return isSwitchedOn(row) ? statusWord(row.status) : statusWord("disabled");
+}
+
+/** A clone is made only from a connector with a free probe (the backend refuses the rest). */
+export function canClone(row: Pick<ConnectorRow, "probe">): boolean {
+  return row.probe === true;
+}
+
 export function filterConnectors(
   rows: readonly ConnectorRow[],
   opts: { query?: string; category?: string | null; status?: string | null },
@@ -207,7 +258,11 @@ export function filterConnectors(
   const q = (opts.query ?? "").trim().toLowerCase();
   return rows.filter((row) => {
     if (opts.category && row.category !== opts.category) return false;
-    if (opts.status && row.status !== opts.status) return false;
+    if (opts.status === "disabled") {
+      if (isSwitchedOn(row)) return false;
+    } else if (opts.status && row.status !== opts.status) {
+      return false;
+    }
     if (!q) return true;
     return (
       row.name.toLowerCase().includes(q) ||

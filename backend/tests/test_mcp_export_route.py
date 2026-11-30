@@ -204,3 +204,89 @@ def test_combined_put_with_a_bad_code_saves_nothing(client):
     body = client.get("/api/mcp/export").json()
     assert body["enabled_categories"] == ["charts_tech"]
     assert body["disabled_functions"] == []
+
+
+# --------------------------------------------------------------- agent activity log
+
+from showme.server_routes import mcp_export as mcp_export_routes  # noqa: E402
+
+
+@pytest.fixture
+def fresh_activity():
+    mcp_export_routes.reset_activity()
+    yield
+    mcp_export_routes.reset_activity()
+
+
+def test_activity_starts_empty_and_names_its_cap(client, fresh_activity):
+    body = client.get("/api/mcp/export/activity").json()
+    assert body["rows"] == []
+    assert body["count"] == 0
+    assert body["cap"] == mcp_export_routes.ACTIVITY_CAP == 200
+
+
+def test_each_http_request_records_one_row_newest_first(client, fresh_activity):
+    client.post("/api/mcp/export/http", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    client.post("/api/mcp/export/http", json={"jsonrpc": "2.0", "id": 2, "method": "ping"})
+    rows = client.get("/api/mcp/export/activity").json()["rows"]
+    assert [r["method"] for r in rows] == ["ping", "tools/list"]
+    assert rows[0]["ok"] is True and rows[0]["error_code"] is None
+    assert rows[0]["origin"] == "no origin header"
+    assert set(rows[0]) == {"ts", "origin", "method", "tool", "ok", "error_code", "duration_ms"}
+    assert rows[0]["duration_ms"] >= 0
+
+
+def test_tool_calls_record_the_tool_name_but_never_its_arguments(client, fresh_activity):
+    client.put("/api/mcp/export", json={"enabled_categories": ["charts_tech"]})
+    secret = "SUPER-SECRET-ARGUMENT-123"
+    client.post("/api/mcp/export/http", json={
+        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": {"name": "showme_quote", "arguments": {"symbol": "AAPL", "note": secret}},
+    })
+    rows = client.get("/api/mcp/export/activity").json()["rows"]
+    assert rows[0]["method"] == "tools/call"
+    assert rows[0]["tool"] == "showme_quote"
+    assert secret not in json.dumps(rows)
+
+
+def test_protocol_error_is_recorded_with_its_code(client, fresh_activity):
+    client.post("/api/mcp/export/http", json={"jsonrpc": "2.0", "id": 9, "method": "no/such/method"})
+    row = client.get("/api/mcp/export/activity").json()["rows"][0]
+    assert row["ok"] is False
+    assert row["error_code"] is not None
+
+
+def test_rejected_origin_and_parse_errors_are_recorded(client, fresh_activity):
+    client.post("/api/mcp/export/http", json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+                headers={"Origin": "https://evil.example"})
+    client.post("/api/mcp/export/http", content=b"{nope", headers={"content-type": "application/json"})
+    rows = client.get("/api/mcp/export/activity").json()["rows"]
+    assert len(rows) == 2
+    assert rows[1]["origin"] == "https://evil.example" and rows[1]["ok"] is False
+    assert rows[0]["error_code"] == -32700
+
+
+def test_activity_endpoint_refuses_a_foreign_origin(client, fresh_activity):
+    res = client.get("/api/mcp/export/activity", headers={"Origin": "https://evil.example"})
+    assert res.status_code == 403
+
+
+def test_activity_is_capped_at_two_hundred_rows_and_keeps_the_newest(fresh_activity):
+    import time
+
+    for i in range(250):
+        mcp_export_routes.record_activity("http://127.0.0.1:1420", {"method": f"m{i}"}, True, None, time.perf_counter())
+    rows = mcp_export_routes.activity_rows()
+    assert len(rows) == 200
+    assert rows[0]["method"] == "m249"
+    assert rows[-1]["method"] == "m50"
+
+
+def test_activity_row_keeps_only_method_and_tool_from_a_body(fresh_activity):
+    import time
+
+    mcp_export_routes.record_activity(None, {"method": "tools/call", "params": {"name": "t", "arguments": {"x": 1}}},
+                                      True, None, time.perf_counter())
+    row = mcp_export_routes.activity_rows()[0]
+    assert row["tool"] == "t"
+    assert "arguments" not in row and "x" not in row.values()

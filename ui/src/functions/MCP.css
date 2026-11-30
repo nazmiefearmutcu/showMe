@@ -243,3 +243,21 @@
   color: var(--text-mute);
   font-size: 13px;
 }
+
+/* Agent activity table: theme tokens only, numbers right-aligned by the cell style. */
+.mcp-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--font-size-xs);
+}
+.mcp-table th,
+.mcp-table td {
+  text-align: left;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  vertical-align: top;
+}
+.mcp-table th {
+  color: var(--text-mute);
+  font-weight: 500;
+}

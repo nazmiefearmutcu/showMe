@@ -444,3 +444,140 @@ def test_saved_dataset_row_count_is_the_stored_count_and_source_count_is_kept():
     assert meta["truncated"] is True
     stored = ds.get_dataset(meta["id"])
     assert len(stored["rows"]) == ds.MAX_DATASET_ROWS
+
+
+# --------------------------------------------------------------- enable, clone, feeds
+
+
+def _row(connector_id: str) -> dict:
+    return next(r for g in cc.catalogue()["groups"] for r in g["connectors"] if r["id"] == connector_id)
+
+
+def test_set_enabled_persists_and_is_listed_in_the_catalogue():
+    assert _row("crypto/coingecko")["enabled"] is True
+    out = _execute(action="set_enabled", connector_id="crypto/coingecko", enabled="false").data
+    assert out["status"] == "ok" and out["enabled"] is False
+    assert _row("crypto/coingecko")["enabled"] is False
+    assert cc.catalogue()["counts"]["disabled"] >= 1
+    _execute(action="set_enabled", connector_id="crypto/coingecko", enabled=True)
+    assert _row("crypto/coingecko")["enabled"] is True
+
+
+def test_disabled_connector_is_not_called_by_test_or_run():
+    cc.set_enabled("crypto/coingecko", False)
+    called: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - must not run
+        called.append(str(request.url))
+        return httpx.Response(200, text="pong")
+
+    out = _run(cc.test_connector("crypto/coingecko", client=_client(handler)))
+    assert out["status"] == "disabled"
+    run = _run(cc.run_endpoint("crypto/coingecko", "simple_price", None, client=_client(handler)))
+    assert run["status"] == "disabled"
+    assert called == []
+
+
+def test_set_enabled_rejects_unknown_connector_and_unclear_flag():
+    assert _execute(action="set_enabled", connector_id="nope/nothing", enabled=True).data["status"] == "not_found"
+    assert _execute(action="set_enabled", connector_id="crypto/coingecko", enabled="maybe").data["status"] == "input_error"
+    assert _execute(action="set_enabled", connector_id="", enabled=True).data["status"] == "input_error"
+
+
+def test_clone_copies_the_probe_under_a_new_custom_id_and_is_testable():
+    out = _execute(action="clone", connector_id="crypto/coingecko", label="BTC mirror").data
+    assert out["status"] == "ok"
+    assert out["connector_id"] == "custom/btc-mirror"
+    clone = _row("custom/btc-mirror")
+    assert clone["category"] == "custom" and clone["origin"] == "clones"
+    assert clone["clone_of"] == "crypto/coingecko"
+    assert clone["probe"] is True
+    assert clone["endpoints"][0]["id"] == "simple_price"
+    assert clone["key_required"] is False
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(200, text="pong")
+
+    tested = _run(cc.test_connector("custom/btc-mirror", client=_client(handler)))
+    assert tested["status"] == "ok"
+    assert seen == ["https://api.coingecko.com/api/v3/ping"]
+
+
+def test_clone_without_a_label_gets_a_copy_name_and_unique_suffixes():
+    first = _execute(action="clone", connector_id="crypto/coingecko").data
+    second = _execute(action="clone", connector_id="crypto/coingecko").data
+    assert first["connector_id"] == "custom/coingecko-copy"
+    assert second["connector_id"] == "custom/coingecko-copy-2"
+
+
+def test_clone_refuses_a_connector_without_a_free_probe():
+    assert _row("providers/binance")["probe"] is False
+    out = _execute(action="clone", connector_id="providers/binance").data
+    assert out["status"] == "no_probe"
+    assert not any(r["origin"] == "clones" for g in cc.catalogue()["groups"] for r in g["connectors"])
+
+
+def test_clone_never_takes_the_name_of_an_existing_adapter():
+    out = _execute(action="clone", connector_id="crypto/coingecko", label="coingecko").data
+    assert out["connector_id"] != "crypto/coingecko"
+    assert out["name"] != "coingecko"
+
+
+def test_catalogue_state_file_is_under_the_app_home_and_corrupt_file_means_defaults(tmp_path):
+    cc.set_enabled("crypto/coingecko", False)
+    state_file = cc._state_path()
+    assert str(state_file).startswith(str(tmp_path))
+    state_file.write_text("{ not json", encoding="utf-8")
+    assert _row("crypto/coingecko")["enabled"] is True
+
+
+def test_feed_fetch_reads_a_local_csv_as_reference_data(tmp_path):
+    feed = tmp_path / "prices.csv"
+    feed.write_text("symbol,close\nAAA,1.5\nBBB,\n", encoding="utf-8")
+    out = _execute(action="feed_fetch", source=str(feed)).data
+    assert out["status"] == "ok"
+    assert out["kind"] == "file"
+    assert out["data_mode"] == "reference"
+    assert out["columns"] == ["symbol", "close"]
+    assert out["rows"][1]["close"] is None
+    assert out["count"] == 2
+
+
+def test_feed_fetch_refuses_other_file_types_and_missing_paths(tmp_path):
+    exe = tmp_path / "tool.exe"
+    exe.write_text("x", encoding="utf-8")
+    refused = _execute(action="feed_fetch", source=str(exe)).data
+    assert refused["status"] == "input_error"
+    missing = _execute(action="feed_fetch", source=str(tmp_path / "absent.csv")).data
+    assert missing["status"] == "input_error" and missing["rows"] == []
+    assert _execute(action="feed_fetch", source="").data["status"] == "input_error"
+
+
+def test_feed_fetch_url_is_live_and_a_failed_url_names_the_status(monkeypatch):
+    from showme.engine.data_sources.feeds import csv_feed_adapter as feed
+
+    def ok(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="a,b\n1,2\n")
+
+    got = _run(feed.load_feed("https://feeds.example.test/data.csv", client=_client(ok)))
+    assert got["status"] == "ok" and got["data_mode"] == "live" and got["row_count"] == 1
+
+    def down(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, text="busy")
+
+    bad = _run(feed.load_feed("https://feeds.example.test/data.csv", client=_client(down)))
+    assert bad["status"] == "provider_unavailable"
+    assert bad["rows"] == []
+
+
+def test_feed_fetch_returns_every_row_as_payload_text_for_the_mapping_wizard(tmp_path):
+    rows_csv = tmp_path / "many.csv"
+    rows_csv.write_text("n\n" + "\n".join(str(i) for i in range(120)) + "\n", encoding="utf-8")
+    out = _execute(action="feed_fetch", source=str(rows_csv)).data
+    assert out["status"] == "ok"
+    assert out["count"] == 120
+    assert len(out["rows"]) == 50 and out["rows_truncated"] is True
+    full = json.loads(out["payload_text"])
+    assert len(full) == 120 and full[-1] == {"n": "119"}
