@@ -426,6 +426,8 @@ export const mcpApi = {
   listServers: () => sidecarFetch<McpServerList>("/api/mcp/servers"),
   createServer: (body: Record<string, unknown>) =>
     sidecarFetch<McpServer>("/api/mcp/servers", jsonInit("POST", body)),
+  updateServer: (id: string, patch: Record<string, unknown>) =>
+    sidecarFetch<unknown>(`/api/mcp/servers/${id}`, jsonInit("PUT", patch)),
   deleteServer: (id: string) =>
     sidecarFetch<{ server_id: string; deleted: boolean }>(`/api/mcp/servers/${id}`, {
       method: "DELETE",

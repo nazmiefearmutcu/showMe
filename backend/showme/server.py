@@ -1585,6 +1585,13 @@ def build_app(engine_root: Path | None) -> FastAPI:
 
         asyncio.create_task(_warm_finbert())
 
+        # MCP autostart at launch: servers marked auto_start start with the
+        # app instead of on the first server listing. Fire-and-forget; a failed
+        # start is latched on that server's runtime, so boot never waits on it.
+        from showme.mcp.manager import autostart_at_launch
+
+        asyncio.create_task(asyncio.to_thread(autostart_at_launch))
+
         # Whisper large-v3 warmup — mirrors the FinBERT pattern. Cold load
         # is heavy (~3 GB weights, multi-minute first download outside the
         # .app bundle). Fire-and-forget so the rest of lifespan keeps

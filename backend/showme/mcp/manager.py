@@ -13,6 +13,7 @@ on otherwise.
 from __future__ import annotations
 
 import atexit
+import logging
 import re
 import threading
 from collections import deque
@@ -513,6 +514,20 @@ def _state_root() -> tuple[Path, Path]:
 
     home = app_home()
     return home / "state" / REGISTRY_FILE, home / "cache" / "mcp_results"
+
+
+def autostart_at_launch() -> list[str]:
+    """Boot hook: start every enabled server marked ``auto_start``.
+
+    Called once from the app lifespan so auto-start servers launch with the app,
+    not on the first server listing. It never raises: a registry or start
+    failure is logged, and a failed server reports its error on its own status.
+    """
+    try:
+        return get_manager().autostart()
+    except Exception as exc:  # noqa: BLE001 - boot must not fail on MCP
+        logging.getLogger("showme.mcp.manager").warning("mcp autostart failed: %r", exc)
+        return []
 
 
 def get_manager() -> McpManager:
