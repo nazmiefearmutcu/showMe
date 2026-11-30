@@ -38,6 +38,7 @@ PUSH2HIS_KLINE_URL = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
 DATACENTER_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
 HOT_RANK_URL = "https://emappdata.eastmoney.com/stockrank/getAllCurrentList"
 HOT_RANK_GLOBAL_ID = "786e4c21-70dc-435a-93bb-38"
+TENCENT_QUOTE_URL = "https://qt.gtimg.cn/q="
 
 MIN_GAP_S = 1.0
 TTL_SPOT_S = 60
@@ -71,6 +72,16 @@ HSGT_CHANNELS = {
 }
 
 _BOARD_CODE_RE = re.compile(r"^BK\d{4}$")
+_TENCENT_LINE_RE = re.compile(r'v_((?:sh|sz|bj|hk)\d{5,6})="([^"]*)"')
+_TENCENT_PREFIX = {"SS": "sh", "SZ": "sz", "BJ": "bj"}
+
+
+def _tencent_id(sym: AsiaSymbol) -> str | None:
+    """Tencent quote id (``sz000158``, ``hk00700``); None for an exchange Tencent does not list here."""
+    if sym.exchange == "HK":
+        return f"hk{sym.code.zfill(5)}"
+    prefix = _TENCENT_PREFIX.get(sym.exchange)
+    return f"{prefix}{sym.code}" if prefix else None
 _DATE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})")
 
 
@@ -197,6 +208,55 @@ class EastmoneyAsiaAdapter:
         written = _cache_written_at(f"asia-{namespace}", key) if hit else None
         record_fetch(written if written is not None else time.time())
         return rows
+
+    async def _call_text(self, url: str) -> str:
+        """GET a text endpoint. The body is decoded as GBK, the charset the Tencent quote endpoint uses."""
+        host = httpx.URL(url).host
+        await common._pace(host, MIN_GAP_S)
+        try:
+            async with httpx.AsyncClient(
+                timeout=common.TIMEOUT_S,
+                headers={"User-Agent": USER_AGENT, "Referer": REFERER},
+                transport=common._TRANSPORT,
+                follow_redirects=True,
+            ) as client:
+                response = await client.get(url)
+        except httpx.HTTPError as exc:
+            raise common.ProviderError(
+                "provider_unavailable",
+                f"{host} is unreachable ({type(exc).__name__})",
+                "Try again in a few minutes.",
+            ) from exc
+        failure = common._state_for_status(host, response.status_code)
+        if failure is not None:
+            raise failure
+        return response.content.decode("gbk", errors="replace")
+
+    async def _names_tencent(self, syms: list[AsiaSymbol]) -> dict[str, str]:
+        """Names keyed by Yahoo-style symbol from one Tencent quote call; empty when it fails.
+
+        Tencent answers ``v_sz000158="51~<name>~<code>~..."`` per listing. A missing or
+        placeholder name is left out, never invented from the code.
+        """
+        by_id: dict[str, str] = {}
+        for sym in syms:
+            tid = _tencent_id(sym)
+            if tid:
+                by_id[tid] = sym.symbol
+        if not by_id:
+            return {}
+        try:
+            text = await self._call_text(f"{TENCENT_QUOTE_URL}{','.join(by_id)}")
+        except common.ProviderError:
+            return {}
+        names: dict[str, str] = {}
+        for match in _TENCENT_LINE_RE.finditer(text):
+            symbol = by_id.get(match.group(1))
+            fields = match.group(2).split("~")
+            name = fields[1].strip() if len(fields) > 1 else ""
+            if symbol and name and name not in {"-", "--"} and not name.startswith("pv_none"):
+                names[symbol] = name
+        return names
 
     @staticmethod
     def _datacenter_rows(payload: Any, report: str) -> list[dict[str, Any]]:
@@ -330,6 +390,16 @@ class EastmoneyAsiaAdapter:
             names = await self._names_by_secid([sym.secid for sym in resolved])
             for row, sym in zip(rows, resolved, strict=True):
                 row["name"] = names.get(sym.secid)
+                row["name_source"] = "eastmoney" if row["name"] else None
+            # push2 can be unreachable while the ranking itself works. Names still missing
+            # come from the Tencent quote endpoint, and each row says which source named it.
+            unnamed = [sym for row, sym in zip(rows, resolved, strict=True) if row["name"] is None]
+            if unnamed:
+                fallback = await self._names_tencent(unnamed)
+                for row, sym in zip(rows, resolved, strict=True):
+                    if row["name"] is None and fallback.get(sym.symbol):
+                        row["name"] = fallback[sym.symbol]
+                        row["name_source"] = "tencent"
             return rows
 
         return await self._cached("hot", key, TTL_HOT_S, fetch)

@@ -20,6 +20,7 @@ import { TimeSeriesChart } from "@/viz";
 import { useFunction } from "@/lib/useFunction";
 import { MAX_BACKTEST_HANDOFF_SYMBOLS, useBacktestHandoffStore } from "@/lib/backtest-handoff";
 import { navigate } from "@/lib/router";
+import { BtfwBatchPanel } from "./BTFW.batch-panel";
 import { BacktestResults } from "./backtest/BacktestResults";
 import { RetrainPanel, retrainPropsFromBtfw } from "./backtest/RetrainPanel";
 import { normalizeReport } from "./backtest/report-model";
@@ -533,6 +534,16 @@ export function PortfolioAnalyticsPane({ code, symbol }: FunctionPaneProps) {
             btfw={btfw}
             setBtfw={setBtfw}
           />
+          {upper === "BTFW" && batch.symbols.length > 0 ? (
+            <BtfwBatchPanel
+              symbols={batch.symbols}
+              params={params}
+              onOpen={(sym) => {
+                setSymbolInput(sym);
+                setSymbolTouched(true);
+              }}
+            />
+          ) : null}
           {upper === "STRS" && mode === "custom" ? (
             // Shown before any run so the user can type the vector; it is not part of the data view.
             <StressShockEditor draft={shockDraft} onChange={setShockDraft} />

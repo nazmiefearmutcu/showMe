@@ -580,12 +580,19 @@ function CompanyView({
 function HotView({ payload }: { payload: AsiaPayload }) {
   const rows = useMemo(() => payload.rows ?? [], [payload.rows]);
   const unnamed = rows.filter((r) => !textOrNull(r.name)).length;
+  const tencentNamed = rows.filter((r) => r.name_source === "tencent").length;
   return (
     <div className="u-grid-gap-14">
       <TableStamp source={payload.source} asOf={payload.as_of} />
+      {tencentNamed > 0 ? (
+        <div role="status" style={{ fontSize: 12, color: "var(--text-mute)" }}>
+          {tencentNamed} of {rows.length} names come from the Tencent quote feed, because the
+          Eastmoney quote lookup was unavailable.
+        </div>
+      ) : null}
       {unnamed > 0 ? (
         <div role="status" style={{ fontSize: 12, color: "var(--text-mute)" }}>
-          {unnamed} of {rows.length} names could not be resolved by the quote lookup; those rows
+          {unnamed} of {rows.length} names could not be resolved by either quote feed; those rows
           show a dash.
         </div>
       ) : null}
