@@ -34,9 +34,9 @@ Fincept's main chart is the embedded KLineChart library
 | Drawing tools | 15 | 15, with live preview, select / drag / reshape, persisted per symbol | parity+ |
 | Scales | linear / percent / log | same | parity |
 | Last-price line, high / low marks | yes | yes | parity |
-| Position line, buy / sell at price | yes | renderer + props ready; no pane wires them yet | **open** |
-| Indicator alerts, bar replay, compare overlay, per-symbol layout | no | yes | ahead |
-| Timezone picker | per market | fixed (local) | **open** |
+| Position line, buy / sell at price | yes | every account's positions and working limit/stop levels on GP / HP / TECH / DES / CHGS (useChartTrading) | parity |
+| Indicator alerts, bar replay, compare overlay, per-symbol layout | data monitors on an interval (chat mode); no bar replay, compare overlay or per-symbol layout | server-side indicator alerts (RSI, EMA, SMA, ATR, ADX, CCI, MACD; level and crossing) on an interval with notifications, plus bar replay, compare overlay and per-symbol layout | ahead |
+| Timezone picker | per market | app setting, exchange, UTC or 19 cities, with a per-exchange automatic zone (chart/timezone.ts) | parity |
 
 ## Other screens — static inventory, NOT yet verified
 
