@@ -197,6 +197,14 @@ type EndWindowId = (typeof END_WINDOWS)[number]["id"];
 
 const PAGE_SIZE = 20;
 const TAG_CHIPS = 12;
+/**
+ * Accent for the active venue. Polymarket keeps the theme accent; Kalshi uses the
+ * theme's second accent when it defines one, so the venue is visible at a glance.
+ */
+function venueAccent(exchange: string): string {
+  return exchange === "kalshi" ? "var(--accent-2, var(--accent))" : "var(--accent)";
+}
+
 const LIQ_DEFAULT = 10_000;
 const LIQ_MAX = 100_000;
 const LIQ_STEP = 1_000;
@@ -521,8 +529,11 @@ export function POLYPane({ code }: FunctionPaneProps) {
   const detailEnabled = (m: PolyMarket) =>
     m.kind === "market" && (isPolymarket ? isMarketSlug(m.id) : isKalshiTicker(m.id));
 
+  // The venue accent follows the active exchange; the theme accent stays the default.
+  const venueStyle = { "--venue-accent": venueAccent(exchange) } as CSSProperties;
+
   return (
-    <div className="u-pane-host">
+    <div className="u-pane-host" style={venueStyle} data-venue={exchange}>
       <Pane>
         <PaneHeader
           code={code}
@@ -899,7 +910,7 @@ function MarketCard({
       style={{
         ...cardStyle,
         cursor: primary ? "pointer" : "default",
-        borderColor: selected ? "var(--accent)" : undefined,
+        borderColor: selected ? "var(--venue-accent)" : undefined,
       }}
       aria-current={selected ? "true" : undefined}
     >
@@ -939,7 +950,7 @@ function MarketCard({
 
         {isEvent ? (
           eventOutcomes.map((o) => (
-            <OddsBar key={o.label} label={truncate(o.label, 28)} value={o.prob} tone="var(--accent)" />
+            <OddsBar key={o.label} label={truncate(o.label, 28)} value={o.prob} tone="var(--venue-accent)" />
           ))
         ) : (
           <>

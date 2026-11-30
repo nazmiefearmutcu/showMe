@@ -125,6 +125,19 @@ describe("POLY exchange switch", () => {
     expect(screen.queryByTestId("poly-floor-removed")).toBeNull();
   });
 
+  it("moves the venue accent token with the active exchange", () => {
+    const { container } = render(<POLYPane code="POLY" />);
+    const root = container.querySelector(".u-pane-host") as HTMLElement;
+    // Default venue is Polymarket: the theme accent.
+    expect(root.getAttribute("data-venue")).toBe("polymarket");
+    expect(root.style.getPropertyValue("--venue-accent")).toBe("var(--accent)");
+
+    fireEvent.click(screen.getByRole("tab", { name: "Kalshi" }));
+    const kalshiRoot = container.querySelector(".u-pane-host") as HTMLElement;
+    expect(kalshiRoot.getAttribute("data-venue")).toBe("kalshi");
+    expect(kalshiRoot.style.getPropertyValue("--venue-accent")).toBe("var(--accent-2, var(--accent))");
+  });
+
   it("does not open the Polymarket detail drawer for Kalshi tickers", () => {
     render(<POLYPane code="POLY" />);
     // Kalshi cards have no "View detail" control, because the drawer is Polymarket-only.
