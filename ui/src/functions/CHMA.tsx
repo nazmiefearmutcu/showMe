@@ -16,7 +16,7 @@
  * rather than showing a date. Updates arrive automatically; there is no refresh
  * control.
  */
-import { useMemo } from "react";
+import { useMemo, type CSSProperties } from "react";
 import {
   DataGrid,
   type DataGridColumn,
@@ -31,6 +31,8 @@ import {
 import { useFunction } from "@/lib/useFunction";
 import { formatMissing } from "@/lib/format";
 import { TimeSeriesChart, Segmented, fileSlug, type TsRefLine, type TsSeries } from "@/viz";
+import type { GridCsvColumn } from "@/design-system/grid-csv";
+import { ExportButtons, withCellSource } from "./macro-panel-kit";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 
@@ -105,8 +107,25 @@ interface ChmaPayload {
 interface TableRow {
   period: string;
   value: number | null;
+  /** First day of the reference period (YYYY-MM-01). */
   date: string;
+  unit: string;
+  basis: string;
+  source: string;
+  /** NBS release date; empty because the datacenter does not carry it. */
+  releaseDate: string;
 }
+
+/** CSV carries the provenance of every row: basis, unit, source and release date. */
+const CHMA_CSV_COLUMNS: GridCsvColumn<TableRow>[] = [
+  { key: "period", header: "Period" },
+  { key: "date", header: "Reference date (first day of period)" },
+  { key: "value", header: "Value" },
+  { key: "unit", header: "Unit" },
+  { key: "basis", header: "Basis" },
+  { key: "releaseDate", header: "Release date" },
+  { key: "source", header: "Source" },
+];
 
 const STATUS_TITLE: Record<string, string> = {
   provider_unavailable: "NBS data unavailable",
@@ -177,24 +196,33 @@ export function CHMAPane({ code }: FunctionPaneProps) {
     : [];
 
   const focus = byKey.get(seriesChoice);
-  const tableRows: TableRow[] = useMemo(
-    () =>
-      [...(byKey.get(seriesChoice)?.observations ?? [])]
-        .reverse()
-        .map((obs) => ({ period: obs.period, value: obs.value, date: obs.date })),
-    [byKey, seriesChoice],
-  );
+  const tableRows: TableRow[] = useMemo(() => {
+    const item = byKey.get(seriesChoice);
+    return [...(item?.observations ?? [])].reverse().map((obs) => ({
+      period: obs.period,
+      value: obs.value,
+      date: obs.date,
+      unit: item?.unit ?? "",
+      basis: item?.basis ?? "",
+      source: item?.source ?? "",
+      releaseDate: item?.release_date ?? "",
+    }));
+  }, [byKey, seriesChoice]);
 
-  const columns: DataGridColumn<TableRow>[] = [
-    { key: "period", header: "Period", render: (row) => row.period, sortable: false },
-    {
-      key: "value",
-      header: focus?.unit ?? "Value",
-      align: "right",
-      numeric: true,
-      render: (row) => <span style={numericStyle}>{formatValue(row.value)}</span>,
-    },
-  ];
+  const columns: DataGridColumn<TableRow>[] = withCellSource<TableRow>(
+    [
+      { key: "period", header: "Period", render: (row) => row.period, sortable: false },
+      {
+        key: "value",
+        header: focus?.unit ?? "Value",
+        align: "right",
+        numeric: true,
+        render: (row) => <span style={numericStyle}>{formatValue(row.value)}</span>,
+      },
+    ],
+    (row) => ({ source: focus?.source ?? null, asOf: row.period }),
+    ["period"],
+  );
 
   const sourceLabel = payload?.source ?? focus?.source ?? "—";
   const asOf = payload?.as_of ?? null;
@@ -244,20 +272,29 @@ export function CHMAPane({ code }: FunctionPaneProps) {
         </div>
         <div style={tableStyle}>
           {focus && focus.status === "ok" ? (
-            <DataGrid<TableRow>
-              columns={columns}
-              rows={tableRows}
-              rowKey={(row) => row.date}
-              ariaLabel={`${focus.label} observations`}
-              density="compact"
-              empty={
-                <Empty
-                  title="No periods"
-                  body="The report has no periods for this series."
-                  icon="∅"
+            <>
+              <div style={exportRowStyle}>
+                <ExportButtons
+                  base={`chma-${seriesChoice}`}
+                  columns={CHMA_CSV_COLUMNS}
+                  rows={tableRows}
                 />
-              }
-            />
+              </div>
+              <DataGrid<TableRow>
+                columns={columns}
+                rows={tableRows}
+                rowKey={(row) => row.date}
+                ariaLabel={`${focus.label} observations`}
+                density="compact"
+                empty={
+                  <Empty
+                    title="No periods"
+                    body="The report has no periods for this series."
+                    icon="∅"
+                  />
+                }
+              />
+            </>
           ) : (
             <Empty
               title={
@@ -339,3 +376,5 @@ const tableStyle = {
   maxHeight: 360,
   overflow: "auto",
 } as const;
+
+const exportRowStyle: CSSProperties = { display: "flex", justifyContent: "flex-end", marginBottom: 6 };

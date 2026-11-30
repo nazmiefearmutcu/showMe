@@ -27,6 +27,8 @@ from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.data_sources.macro import explorer
 from showme.engine.data_sources.macro.explorer import dbnomics, worldbank
 from showme.engine.data_sources.macro.explorer.common import FetchResult, ProviderError
+from showme.engine.functions._fred_csv import fred_with_keyless_fallback
+from showme.engine.functions.macro.ecst_overlays import fetch_recessions
 
 MODES = ("fetch", "presets", "providers", "search", "datasets", "countries", "rank")
 DATE_RANGE_YEARS = {"1Y": 1, "3Y": 3, "5Y": 5, "10Y": 10, "20Y": 20, "50Y": 50}
@@ -36,6 +38,7 @@ _DEFAULT_LIMIT = 30
 _SERIES_BROWSE_LIMIT = 100
 _COUNTRY_LIMIT = 300
 _MAX_LIMIT = 300
+_RECESSION_TIMEOUT_S = 10.0
 
 
 def window_start(date_range: Any, today: _dt.date) -> str | None:
@@ -63,6 +66,21 @@ def _bypass(params: dict[str, Any]) -> bool:
     if isinstance(raw, bool):
         return raw
     return str(raw or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _recessions_wanted(params: dict[str, Any]) -> bool:
+    """Recession shading is on unless the caller sends ``recessions=off``."""
+    raw = params.get("recessions", "on")
+    if isinstance(raw, bool):
+        return raw
+    return str(raw if raw is not None else "on").strip().lower() not in {"0", "false", "no", "off"}
+
+
+async def _recession_dates(start: str | None) -> dict[str, Any]:
+    """NBER-dated recession periods from keyless FRED USREC, or a named unavailable state."""
+    return await fetch_recessions(
+        fred_with_keyless_fallback(None), start_date=start, timeout=_RECESSION_TIMEOUT_S
+    )
 
 
 def _limit(value: Any) -> int:
@@ -329,10 +347,14 @@ class DEXPFunction(BaseFunction):
             )
         except ProviderError as exc:
             return self._error("fetch", instrument, exc, provider=provider, series_id=series_id)
-        return self._fetch_result(
+        fetched = self._fetch_result(
             instrument, result, provider=provider, series_id=series_id, start=start,
             label=label, unit_hint=unit_hint,
         )
+        if _recessions_wanted(params) and isinstance(fetched.data, dict) and fetched.data.get("status") == "ok":
+            # Shading rides on the same response, so the chart never needs a second round trip.
+            fetched.data["recessions"] = await _recession_dates(start)
+        return fetched
 
     def _fetch_result(
         self,
