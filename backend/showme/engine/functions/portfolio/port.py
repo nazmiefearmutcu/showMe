@@ -206,10 +206,13 @@ def _named_quote_class(raw: Any) -> AssetClass:
         return _NAMED_QUOTE_DEFAULT
 
 
-async def _named_quotes(deps: FunctionDeps, rows: list[dict[str, Any]]) -> dict[str, float]:
-    """Last prices for named-portfolio symbols. A symbol that fails is left out."""
-    if deps.yfinance is None:
-        return {}
+async def _named_quote_detail(deps: FunctionDeps, rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Per symbol: ``{"last": float | None, "reason": str | None}``.
+
+    ``reason`` names why a holding is unpriced (no provider attached, the provider
+    timed out or failed, or it returned no finite price) so the pane can say what is
+    missing instead of showing a blank.
+    """
     from showme.engine.core.base_data_source import DataKind, DataRequest
 
     targets: dict[str, AssetClass] = {}
@@ -217,20 +220,34 @@ async def _named_quotes(deps: FunctionDeps, rows: list[dict[str, Any]]) -> dict[
         if not row.get("symbol"):
             continue
         targets.setdefault(str(row["symbol"]), _named_quote_class(row.get("asset_class")))
+    if deps.yfinance is None:
+        return {s: {"last": None, "reason": "no market-data provider is attached, so this holding cannot be priced"}
+                for s in targets}
 
-    async def _one(symbol: str, klass: AssetClass) -> tuple[str, float | None]:
+    async def _one(symbol: str, klass: AssetClass) -> tuple[str, dict[str, Any]]:
         inst = Instrument(symbol=symbol, asset_class=klass)
         try:
             q = await asyncio.wait_for(
                 deps.yfinance.fetch(DataRequest(kind=DataKind.QUOTE, instrument=inst)),
                 timeout=_NAMED_QUOTE_TIMEOUT_S,
             )
-        except Exception:  # noqa: BLE001 - a missing quote is reported per row
-            return symbol, None
-        return symbol, _finite_positive(getattr(q, "last", None))
+        except asyncio.TimeoutError:
+            return symbol, {"last": None, "reason": f"the quote for {symbol} timed out; it is unpriced"}
+        except Exception as exc:  # noqa: BLE001 - a missing quote is reported per row
+            return symbol, {"last": None, "reason": f"the provider could not quote {symbol} ({type(exc).__name__})"}
+        last = _finite_positive(getattr(q, "last", None))
+        if last is None:
+            return symbol, {"last": None, "reason": f"the provider returned no usable price for {symbol} ({klass.value})"}
+        return symbol, {"last": last, "reason": None}
 
     pairs = await asyncio.gather(*(_one(s, k) for s, k in targets.items()))
-    return {s: v for s, v in pairs if v is not None}
+    return dict(pairs)
+
+
+async def _named_quotes(deps: FunctionDeps, rows: list[dict[str, Any]]) -> dict[str, float]:
+    """Last prices for named-portfolio symbols. A symbol that fails is left out."""
+    detail = await _named_quote_detail(deps, rows)
+    return {s: d["last"] for s, d in detail.items() if d["last"] is not None}
 
 
 async def _named_portfolio_result(deps: FunctionDeps, portfolio_id: str, ccy: str,
@@ -246,18 +263,50 @@ async def _named_portfolio_result(deps: FunctionDeps, portfolio_id: str, ccy: st
             ["Pick a portfolio from the switcher, or choose Default book."],
         )
     stored = await asyncio.to_thread(portfolio_store.load_positions, portfolio_id)
-    quotes = await _named_quotes(deps, stored)
+    detail = await _named_quote_detail(deps, stored)
+    quotes = {s: d["last"] for s, d in detail.items() if d["last"] is not None}
     rows: list[dict[str, Any]] = []
     for row in stored:
-        last = quotes.get(row["symbol"])
-        rows.append({**row, "last": last, "price_source": "quote" if last is not None else None})
-    result = await _supplied_rows_result(deps, rows, ccy, accounts, show_zero, None, None, {}, [], group_by)
+        quote = detail.get(row["symbol"], {"last": None, "reason": "no quote was requested for this holding"})
+        last = quote["last"]
+        rows.append({
+            **row, "last": last, "price_source": "quote" if last is not None else None,
+            "quote_reason": quote["reason"],
+        })
+    # The named book's own cash ledger (dated deposits, withdrawals, dividends, interest and
+    # fees). With no entry recorded the cash is unknown, so total equity is withheld (null).
+    balances = await asyncio.to_thread(portfolio_store.cash_balances, portfolio_id)
+    cash_usd, cash_by_currency = _cash_totals(balances)
+    cash_base: float | None = cash_usd
+    cash_warnings: list[str] = []
+    if cash_usd is not None and _fx_key(ccy) != "USD":
+        cash_rate = await _fx_rate(deps, "USD", ccy)
+        if cash_rate is None:
+            cash_base = None
+            cash_warnings.append(f"cash not converted to {ccy}: no USD{ccy} FX rate")
+        else:
+            cash_base = cash_usd * cash_rate
+    foreign_cash_base, foreign_warnings = await _foreign_cash_base(deps, cash_by_currency, ccy)
+    cash_warnings.extend(foreign_warnings)
+    cash_total_base: float | None = (
+        None if cash_base is None or foreign_cash_base is None else cash_base + foreign_cash_base
+    )
+    result = await _supplied_rows_result(deps, rows, ccy, accounts, show_zero, cash_base,
+                                         cash_total_base, cash_by_currency, cash_warnings, group_by)
     data = result.data if isinstance(result.data, dict) else {}
     for out in data.get("positions", []):
         if isinstance(out, dict) and out.get("last") is not None and out.get("price_source") == "supplied":
             out["price_source"] = "quote"
     data["named_portfolio"] = {"id": meta["id"], "name": meta["name"], "base_ccy": meta["base_ccy"]}
-    data["cash_note"] = "Named portfolios do not track cash; cash totals are not shown."
+    data["cash_note"] = (
+        "Cash is the sum of the cash entries recorded for this portfolio. Trades move cash only when recorded as cash entries."
+        if balances else
+        "No cash recorded for this portfolio: total equity is withheld until a deposit or cash entry is added."
+    )
+    priced = sum(1 for row in rows if row.get("last") is not None)
+    data["quote_coverage"] = {"holdings": len(rows), "priced": priced, "unpriced": len(rows) - priced,
+                              "source": "yfinance daily quotes",
+                              "as_of": datetime.now(timezone.utc).isoformat()}
     result.data = data
     result.sources = ["portfolio_store", "yfinance"] if quotes else ["portfolio_store"]
     return result
@@ -327,7 +376,9 @@ async def _supplied_rows_result(deps: FunctionDeps, rows: list[dict[str, Any]], 
             warnings.append(f"{sym}: no cost basis; cost and unrealized P&L are not computed")
         if last is None:
             n_unpriced += 1
-            warnings.append(f"{sym}: no last price supplied; excluded from market value and P&L")
+            reason = _optional_text(row.get("quote_reason"))
+            suffix = f" ({reason})" if reason else ""
+            warnings.append(f"{sym}: no last price supplied; excluded from market value and P&L{suffix}")
             continue
         mv = qty * last * rate
         unrl = (last - avg) * qty * rate if avg is not None else None

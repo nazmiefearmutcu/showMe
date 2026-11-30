@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useState, type ChangeEvent } from "react";
 import { DataGrid, Pill, type DataGridColumn } from "@/design-system";
 import { confirmAction } from "@/lib/confirm";
+import { NamedCashPanel } from "./PORT.named-cash";
 import {
   commitNamedImport,
   createNamedPortfolio,
@@ -36,6 +37,8 @@ import {
 export interface NamedPortfolioPanelProps {
   activeId: string | null;
   onSelect: (id: string | null) => void;
+  /** Called when the book's cash or holdings change, so PORT re-values it. */
+  onBookChanged?: () => void;
 }
 
 const PREVIEW_COLUMNS: DataGridColumn<PreviewRow>[] = [
@@ -82,7 +85,7 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : "The request failed.";
 }
 
-export function NamedPortfolioPanel({ activeId, onSelect }: NamedPortfolioPanelProps) {
+export function NamedPortfolioPanel({ activeId, onSelect, onBookChanged }: NamedPortfolioPanelProps) {
   const [portfolios, setPortfolios] = useState<NamedPortfolio[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
@@ -381,6 +384,14 @@ export function NamedPortfolioPanel({ activeId, onSelect }: NamedPortfolioPanelP
               Select a named portfolio to rename, delete, import into or export it.
             </p>
           )}
+
+          {active ? (
+            <NamedCashPanel
+              portfolioId={active.id}
+              baseCcy={active.base_ccy}
+              onChanged={onBookChanged}
+            />
+          ) : null}
 
           <fieldset
             disabled={!active || busy}

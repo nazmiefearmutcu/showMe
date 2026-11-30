@@ -17,6 +17,7 @@ import {
   PaneHeader,
 } from "@/design-system";
 import { formatNumberFixed } from "@/lib/format";
+import { useDebouncedValue } from "@/lib/useDebouncedValue";
 import { useFunction } from "@/lib/useFunction";
 import { FunctionControlGroup, LoadStatePill } from "../function-controls";
 import { usePersistentString } from "../function-control-state";
@@ -59,6 +60,7 @@ interface PmePayload {
 }
 
 const DEFAULT_BENCHMARK = "SPY";
+const BENCHMARK_DEBOUNCE_MS = 400;
 
 /** Statuses that carry no PME figure: the pane shows the reason as an empty state. */
 const NO_RESULT_STATUSES = new Set([
@@ -120,7 +122,9 @@ export function PmeReportPane({ code }: FunctionPaneProps) {
     "showme.pmex.benchmark",
     DEFAULT_BENCHMARK,
   );
-  const benchmark = benchmarkInput.trim().toUpperCase() || DEFAULT_BENCHMARK;
+  // The request follows the settled symbol, not each keystroke (no "S" or "SP" sent to yfinance).
+  const typedBenchmark = benchmarkInput.trim().toUpperCase() || DEFAULT_BENCHMARK;
+  const benchmark = useDebouncedValue(typedBenchmark, BENCHMARK_DEBOUNCE_MS);
   const params = useMemo(() => ({ benchmark }), [benchmark]);
   const { state, data, error, refetch } = useFunction<PmePayload>({ code, params });
   const payload = data?.data;

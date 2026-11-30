@@ -191,7 +191,30 @@ describe("PortfolioAnalyticsHubPane tab row", () => {
     render(<PortfolioAnalyticsHubPane code="PORT_HUB" />);
     clickTab("Benchmark");
     expect(screen.getByLabelText("Portfolio against benchmark by period")).toBeTruthy();
-    expect(screen.getByText("tracking error")).toBeTruthy();
+    expect(screen.getByText("Tracking error (annual)")).toBeTruthy();
+  });
+
+  it("shows alpha and tracking error as percent and drops non-metric payload keys", () => {
+    ok("PNAV", {
+      ...PNAV_OK,
+      relative: { alpha_annual: 0.031, beta: 0.9, tracking_error: 0.05, n_aligned: 250, insufficient: false },
+    });
+    render(<PortfolioAnalyticsHubPane code="PORT_HUB" />);
+    clickTab("Benchmark");
+    expect(screen.getByLabelText("Relative risk metrics against the benchmark")).toBeTruthy();
+    expect(screen.getByText("3.10%")).toBeTruthy();
+    expect(screen.getByText("5.00%")).toBeTruthy();
+    expect(screen.getByText("0.900")).toBeTruthy();
+    expect(screen.getByText("250")).toBeTruthy();
+    expect(screen.queryByText("insufficient")).toBeNull();
+    expect(screen.queryByText("n aligned")).toBeNull();
+  });
+
+  it("shows the relative-risk empty note, not dashes, when the payload has too few aligned days", () => {
+    ok("PNAV", { ...PNAV_OK, relative: { insufficient: true, n_aligned: 3 } });
+    render(<PortfolioAnalyticsHubPane code="PORT_HUB" />);
+    clickTab("Benchmark");
+    expect(screen.getByText("Relative metrics need more priced days.")).toBeTruthy();
   });
 
   it("remembers the chosen tab for the next visit", () => {

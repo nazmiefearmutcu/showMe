@@ -212,3 +212,101 @@ export function writeActivePortfolio(id: string | null): void {
     // Storage can be blocked; the selection then lasts for this view only.
   }
 }
+
+// ---------------------------------------------------------------- named cash ledger
+
+export type CashKind = "deposit" | "withdrawal" | "dividend" | "interest" | "fee";
+
+export const CASH_KIND_LABEL: Record<CashKind, string> = {
+  deposit: "Deposit",
+  withdrawal: "Withdrawal",
+  dividend: "Dividend",
+  interest: "Interest",
+  fee: "Fee",
+};
+
+/** Sign applied by the backend for each kind (the amount is always entered positive). */
+export const CASH_KIND_SIGN: Record<CashKind, 1 | -1> = {
+  deposit: 1,
+  dividend: 1,
+  interest: 1,
+  withdrawal: -1,
+  fee: -1,
+};
+
+export const CASH_NOTES_MAX = 280;
+
+export interface CashEntry {
+  id: number;
+  date: string;
+  currency: string;
+  kind: CashKind;
+  amount: number;
+  signed_amount: number;
+  notes: string;
+  created: number;
+}
+
+export interface CashLedger {
+  entries: CashEntry[];
+  /** Signed balance per currency. Empty when no cash entry has been recorded. */
+  balances: Record<string, number>;
+}
+
+export interface CashEntryInput {
+  date: string;
+  currency: string;
+  kind: CashKind;
+  amount: number;
+  notes: string;
+}
+
+function cashLedgerFrom(raw: unknown): CashLedger {
+  const obj = (raw ?? {}) as Partial<CashLedger>;
+  return {
+    entries: Array.isArray(obj.entries) ? obj.entries : [],
+    balances: obj.balances && typeof obj.balances === "object" ? obj.balances : {},
+  };
+}
+
+export async function listNamedCash(id: string): Promise<CashLedger> {
+  return cashLedgerFrom(
+    await sidecarFetch<unknown>(`${BASE}/${encodeURIComponent(id)}/cash`),
+  );
+}
+
+export async function addNamedCash(id: string, input: CashEntryInput): Promise<CashLedger> {
+  return cashLedgerFrom(
+    await sidecarFetch<unknown>(`${BASE}/${encodeURIComponent(id)}/cash`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    }),
+  );
+}
+
+export async function deleteNamedCash(id: string, entryId: number): Promise<CashLedger> {
+  return cashLedgerFrom(
+    await sidecarFetch<unknown>(
+      `${BASE}/${encodeURIComponent(id)}/cash/${encodeURIComponent(String(entryId))}`,
+      { method: "DELETE" },
+    ),
+  );
+}
+
+/**
+ * Browser-side check that mirrors the backend rules, so the form explains a bad entry
+ * before the request. Returns the first problem, or null when the entry can be sent.
+ * `today` is the YYYY-MM-DD cut-off (UTC) an entry may not pass.
+ */
+export function cashInputProblem(input: CashEntryInput, today: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date) || Number.isNaN(Date.parse(input.date)))
+    return "Enter the cash date as YYYY-MM-DD.";
+  if (input.date > today) return "The cash date cannot be in the future.";
+  if (!/^[A-Z]{3}$/.test(input.currency)) return "Currency must be a three-letter code, such as USD.";
+  if (!Number.isFinite(input.amount) || input.amount <= 0)
+    return "Amount must be a positive number. The kind sets the sign.";
+  if (input.notes.length > CASH_NOTES_MAX)
+    return `Notes must be ${CASH_NOTES_MAX} characters or fewer.`;
+  return null;
+}

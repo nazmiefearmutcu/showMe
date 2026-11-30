@@ -58,6 +58,7 @@ import type { PortIncome, PortRisk, SparkBlock } from "./PORT.risk";
 import { OrderTicket, ConfirmModal as TradingConfirmModal } from "./OrderTicket";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import { NamedPortfolioPanel } from "./PORT.named-portfolios";
+import { QuoteCoverageNote } from "./PORT.quote-coverage";
 import { readActivePortfolio, writeActivePortfolio } from "./PORT.named-portfolios-model";
 import type { FunctionPaneProps } from "./registry-types";
 
@@ -1000,7 +1001,8 @@ export function PORTPane({ code }: FunctionPaneProps) {
           }
         />
         <PaneBody className="port-pane-body">
-          <NamedPortfolioPanel activeId={namedId} onSelect={setNamedId} />
+          <NamedPortfolioPanel activeId={namedId} onSelect={setNamedId} onBookChanged={refetch} />
+          <QuoteCoverageNote data={data} />
           <PortfolioExchangeDeck hasAnyCredential={hasAnyCredential} />
           {body}
         </PaneBody>

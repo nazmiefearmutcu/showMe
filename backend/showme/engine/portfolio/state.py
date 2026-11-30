@@ -198,7 +198,7 @@ class PortfolioState:
             out.setdefault(p.instrument.asset_class, []).append(p)
         return out
 
-    def import_legacy_crypto(self, state_json_path: str | Path = "runtime/state.json") -> int:
+    def import_legacy_crypto(self, state_json_path: str | Path = "runtime/state.json", *, save: bool = True) -> int:
         """Mirror open positions from the legacy bot's state.json (read-only).
 
         Gated behind ``SHOWME_IMPORT_LEGACY_TBV3`` (default OFF). showMe is the
@@ -247,7 +247,7 @@ class PortfolioState:
                 notes="imported from legacy bot",
             ))
             added += 1
-        if added or updated:
+        if (added or updated) and save:
             self.save()
         return added
 
