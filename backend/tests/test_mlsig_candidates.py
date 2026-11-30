@@ -89,9 +89,11 @@ def test_auto_lists_every_zoo_member_and_marks_missing_packages(no_tree_packages
     # The random forest runs on its NumPy backend when scikit-learn is absent (wave 5 finish).
     assert by_model["random_forest"]["status"] == "ok"
     assert by_model["random_forest"]["backend"] == "random_forest_numpy"
-    assert by_model["gbm"]["status"] == "not_run"
-    assert by_model["gbm"]["reason"]
-    assert by_model["gbm"]["oos_logloss"] is None, "a model that did not run must not show numbers"
+    # The gradient-boosting member runs on its NumPy backend when the packages are absent (wave 5
+    # continuation round 3): it reports the backend that ran, never a stand-in.
+    assert by_model["gbm"]["status"] == "ok"
+    assert by_model["gbm"]["backend"] == "gbm_numpy"
+    assert by_model["gbm"]["oos_logloss"] is not None
     assert set(ZOO) == set(by_model) - {"ensemble_top_k"}
 
 
@@ -120,8 +122,9 @@ def test_requested_family_that_cannot_run_falls_back_to_zoo(no_tree_packages) ->
     report = fit_predict(_features(), model_family="lightgbm")
     assert report["requested_model"]["ran"] is False
     assert report["requested_model"]["reason"]
-    assert report["selected_model"] in {"logistic", "ridge", "lasso", "knn", "random_forest"}
-    assert len([r for r in report["candidates"] if r["status"] == "ok"]) >= 4
+    # lightgbm is missing, so the request runs the gbm member on its NumPy backend and says so.
+    assert report["requested_model"]["backend"] == "gbm_numpy"
+    assert report["selected_model"] == "gbm"
 
 
 def test_single_requested_family_runs_only_that_model(no_tree_packages) -> None:
@@ -185,7 +188,7 @@ def test_tree_members_are_tuned_on_their_leaf_size_knob(no_tree_packages) -> Non
     tuned = {r["model"]: r["tuned"] for r in report["candidates"] if r["status"] == "ok"}
     assert tuned["logistic"] is True and tuned["knn"] is True
     assert tuned["random_forest"] is True
-    assert "gbm" not in tuned
+    assert tuned["gbm"] is True  # gbm is tuned on its max_depth knob
 
 
 def test_tuning_leaves_oos_rows_untouched(no_tree_packages) -> None:

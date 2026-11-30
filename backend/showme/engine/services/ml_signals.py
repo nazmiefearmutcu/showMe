@@ -10,10 +10,11 @@ their labels look into that block. Every out-of-sample (OOS) number comes from
 these blocks; nothing is scored in-sample.
 
 Model zoo (pure NumPy first): logistic (IRLS, L2), ridge and lasso linear
-probability models, and kNN. When installed, random forest (scikit-learn) and a
-gradient-boosting model run too: LightGBM, then XGBoost, then sklearn
-GradientBoosting, the original fallback chain. A package that is missing is
-reported as not run, with the reason. Nothing is installed or faked.
+probability models, kNN, a NumPy random forest and a NumPy gradient-boosting model.
+When installed, scikit-learn's random forest is preferred, and the gradient-boosting
+member uses LightGBM, then XGBoost, then sklearn GradientBoosting, before the NumPy
+boosting backend. A package that is missing is skipped with its reason in the
+report. Nothing is installed or faked.
 
 Selection: ``oos_logloss`` (lowest mean OOS log-loss) or ``oos_sharpe`` (highest
 OOS Sharpe of the model's positions). ``ensemble`` averages the top-k probabilities.
@@ -81,8 +82,9 @@ _BACKEND_NAMES = {
     "knn": "knn_numpy",
     "random_forest": "random_forest_sklearn",
     "random_forest_numpy": "random_forest_numpy",
+    "gbm_numpy": "gbm_numpy",
 }
-_GBM_CHAIN = ("lightgbm", "xgboost", "sklearn_gb")
+_GBM_CHAIN = ("lightgbm", "xgboost", "sklearn_gb", "gbm_numpy")
 
 
 class _Unavailable(RuntimeError):
@@ -566,6 +568,8 @@ def _fit_gbm_backend(backend: str, Xtr, ytr, names, hp) -> _Fit:
                               eval_metric="logloss")
         m.fit(Xtr, ytr.astype(int))
         imp = m.feature_importances_
+    elif backend == "gbm_numpy":
+        return _fit_gbm_numpy(Xtr, ytr, names, hp)
     else:
         from sklearn.ensemble import GradientBoostingClassifier  # type: ignore
         m = GradientBoostingClassifier(n_estimators=200, max_depth=int(hp.get("max_depth", 3)), learning_rate=0.05)
@@ -576,6 +580,98 @@ def _fit_gbm_backend(backend: str, Xtr, ytr, names, hp) -> _Fit:
         return _positive_proba(m, X)
 
     return _Fit(backend, proba, _abs_importance(names, imp))
+
+
+GBM_NUMPY_ROUNDS = 60
+GBM_NUMPY_LR = 0.1
+GBM_NUMPY_MIN_LEAF = 20
+GBM_NUMPY_L2 = 1.0
+
+
+def _gb_grow(X: np.ndarray, g: np.ndarray, h: np.ndarray, max_depth: int, min_leaf: int,
+             nodes: dict[str, list[Any]], gains: np.ndarray, idx: np.ndarray, depth: int) -> int:
+    """Grow one regression tree on the logistic-loss gradient g (Newton leaf values from h)."""
+    node_id = len(nodes["value"])
+    nodes["feat"].append(-1)
+    nodes["thr"].append(0.0)
+    nodes["left"].append(-1)
+    nodes["right"].append(-1)
+    nodes["value"].append(float(g[idx].sum() / (h[idx].sum() + GBM_NUMPY_L2)))
+    n = len(idx)
+    if depth >= max_depth or n < 2 * min_leaf:
+        return node_id
+    gi = g[idx]
+    total = float(gi.sum())
+    best: tuple[float, int, float] | None = None
+    nl = np.arange(1, n, dtype=float)
+    nr = n - nl
+    for f in range(X.shape[1]):
+        xf = X[idx, f]
+        order = np.argsort(xf, kind="stable")
+        xs = xf[order]
+        left_sum = np.cumsum(gi[order])[:-1]
+        right_sum = total - left_sum
+        valid = (xs[1:] > xs[:-1]) & (nl >= min_leaf) & (nr >= min_leaf)
+        if not valid.any():
+            continue
+        score = np.where(valid, left_sum ** 2 / nl + right_sum ** 2 / nr, -np.inf)
+        j = int(np.argmax(score))
+        gain = float(score[j] - total ** 2 / n)
+        if np.isfinite(score[j]) and gain > 0.0 and (best is None or gain > best[0]):
+            best = (gain, f, float((xs[j] + xs[j + 1]) / 2.0))
+    if best is None:
+        return node_id
+    gain, f, thr = best
+    go_left = X[idx, f] <= thr
+    left_idx, right_idx = idx[go_left], idx[~go_left]
+    if len(left_idx) == 0 or len(right_idx) == 0:
+        return node_id
+    gains[f] += gain
+    nodes["feat"][node_id] = f
+    nodes["thr"][node_id] = thr
+    nodes["left"][node_id] = _gb_grow(X, g, h, max_depth, min_leaf, nodes, gains, left_idx, depth + 1)
+    nodes["right"][node_id] = _gb_grow(X, g, h, max_depth, min_leaf, nodes, gains, right_idx, depth + 1)
+    return node_id
+
+
+def _fit_gbm_numpy(Xtr, ytr, names, hp) -> _Fit:
+    """Logistic-loss gradient boosting with NumPy regression trees (Friedman-style, Newton leaves).
+
+    The last link of the gradient-boosting chain: used when lightgbm, xgboost and scikit-learn
+    are not installed, so the gbm member still runs with the NumPy stack the app already uses.
+    Deterministic (no subsampling). Its one knob is max_depth, as in the packaged backends.
+    """
+    depth = max(1, min(int(hp.get("max_depth", 3)), 5))
+    y = np.asarray(ytr, dtype=float)
+    n, d = Xtr.shape
+    base = float(np.clip(y.mean(), 1e-3, 1.0 - 1e-3))
+    f0 = math.log(base / (1.0 - base))
+    score = np.full(n, f0)
+    trees: list[dict[str, np.ndarray]] = []
+    gains = np.zeros(d)
+    for _ in range(GBM_NUMPY_ROUNDS):
+        p = 1.0 / (1.0 + np.exp(-score))
+        nodes: dict[str, list[Any]] = {"feat": [], "thr": [], "left": [], "right": [], "value": []}
+        _gb_grow(Xtr, y - p, p * (1.0 - p), depth, GBM_NUMPY_MIN_LEAF, nodes, gains, np.arange(n), 0)
+        tree = {
+            "feat": np.asarray(nodes["feat"], dtype=int),
+            "thr": np.asarray(nodes["thr"], dtype=float),
+            "left": np.asarray(nodes["left"], dtype=int),
+            "right": np.asarray(nodes["right"], dtype=int),
+            "value": np.asarray(nodes["value"], dtype=float),
+        }
+        trees.append(tree)
+        score = score + GBM_NUMPY_LR * _rf_predict_tree(tree, Xtr)
+
+    def proba(X: np.ndarray) -> np.ndarray:
+        s = np.full(len(X), f0)
+        for t in trees:
+            s = s + GBM_NUMPY_LR * _rf_predict_tree(t, X)
+        return 1.0 / (1.0 + np.exp(-np.clip(s, -30.0, 30.0)))
+
+    total = gains.sum()
+    importance = gains / total if total > 0 else gains
+    return _Fit(_BACKEND_NAMES["gbm_numpy"], proba, _abs_importance(names, importance))
 
 
 def _fit_gbm(Xtr, ytr, names, hp, preferred=None) -> _Fit:
@@ -881,7 +977,11 @@ def fit_predict(
         cands.append(first)
         if first.status == "ok":
             families = []
-            requested_row = {"requested": family, "ran": True, "backend": first.backend, "reason": None}
+            substituted = family in ("lightgbm", "xgboost") and first.backend != family
+            requested_row = {
+                "requested": family, "ran": not substituted, "backend": first.backend,
+                "reason": (f"{family} is not installed; {first.backend} ran in its place") if substituted else None,
+            }
         else:
             families = [f for f in ZOO if f != zoo_member]
             requested_row = {

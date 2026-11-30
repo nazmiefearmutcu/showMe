@@ -1,8 +1,9 @@
 """MLSIG model library honesty when the gradient-boosting packages are absent (wave 5).
 
 lightgbm, xgboost and scikit-learn are not installed in this environment and may not be added.
-The gbm member must then report not-run with its reason, never a stand-in number, and the rest of
-the zoo still runs and is selected from. No network: the NumPy zoo only.
+The gbm member then runs on its NumPy booster (continuation round 3) and reports that backend,
+never a package it did not use. A request for a package that is missing says what ran instead.
+No network: the NumPy zoo only.
 """
 
 from __future__ import annotations
@@ -37,10 +38,10 @@ def test_gbm_reports_not_run_with_reason_and_zoo_still_runs(no_gbm_packages: Non
     gbm_rows = [c for c in report["candidates"] if c["model"] in ("gbm", "lightgbm", "xgboost")]
     assert gbm_rows, "the gradient-boosting member must still appear in the library"
     for row in gbm_rows:
-        assert row["status"] != "ok"
-        assert row.get("reason")
+        assert row["backend"] in (None, "gbm_numpy")  # never a package that did not import
+    assert rows["gbm"]["status"] == "ok" and rows["gbm"]["backend"] == "gbm_numpy"
     assert "logistic" in rows and rows["logistic"]["status"] == "ok"
-    assert report["selected_model"] in ZOO and report["selected_model"] != "gbm"
+    assert report["selected_model"] in ZOO
 
 
 def test_explicit_lightgbm_request_falls_back_and_says_so(no_gbm_packages: None) -> None:

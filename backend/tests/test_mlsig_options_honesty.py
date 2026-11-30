@@ -78,9 +78,10 @@ def test_requested_options_that_do_not_run_are_reported(numpy_backend) -> None:
         label_type="regression_return",
     )
 
-    # lightgbm is not installed here: the zoo selection ran instead and says so.
+    # lightgbm is not installed here: the NumPy gradient-boosting backend runs in its place and says so
+    # (continuation round 3; previously the zoo selection ran instead).
     assert out.data["requested_model"]["ran"] is False
-    assert out.data["backend"] in {"logistic_numpy", "ridge_numpy", "lasso_numpy", "knn_numpy"}
+    assert out.data["backend"] == "gbm_numpy"
     ignored = {row["option"]: row for row in out.data["ignored_options"]}
     assert set(ignored) == {"model_family", "feature_set", "label_type"}
     assert ignored["model_family"]["requested"] == "lightgbm"
