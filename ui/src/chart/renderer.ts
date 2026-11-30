@@ -622,6 +622,32 @@ function drawHighLowMarks(
   ctx.textAlign = "left";
 }
 
+/** Edge chip for a locked level that lies beyond the visible price range
+ *  (above the top or below the bottom of the main pane). Placed on the
+ *  pane edge it lies beyond, so the viewer knows which way to look. */
+function drawOffScaleLevel(
+  ctx: CanvasRenderingContext2D,
+  line: PositionLine,
+  side: "above" | "below",
+  d: DrawingPaintCtx,
+): void {
+  const color = line.color || d.palette.accent;
+  const arrow = side === "above" ? "▲" : "▼";
+  const text = `${arrow} ${line.label} ${fmtPrice(line.price)} off scale`;
+  const h = 16;
+  const top = side === "above" ? d.pane.top + 2 : d.pane.bottom - h - 2;
+  const w = ctx.measureText(text).width + 10;
+  ctx.save();
+  ctx.fillStyle = color;
+  ctx.globalAlpha = 0.9;
+  ctx.fillRect(6, top, w, h);
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = d.palette.background;
+  ctx.textAlign = "left";
+  ctx.fillText(text, 11, top + h / 2);
+  ctx.restore();
+}
+
 /** Locked reference lines (open position entry, working order levels). */
 function drawPositionLines(
   ctx: CanvasRenderingContext2D,
@@ -632,7 +658,14 @@ function drawPositionLines(
   for (const line of lines) {
     if (!Number.isFinite(line.price)) continue;
     const y = d.pm.toY(line.price);
-    if (!Number.isFinite(y) || y < d.pane.top || y > d.pane.bottom) continue;
+    if (!Number.isFinite(y)) continue;
+    if (y < d.pane.top || y > d.pane.bottom) {
+      /* Outside the autofit reach: the line is not drawn across the plot,
+         but it is named at the edge it lies beyond, so it is never silently
+         missing from the chart. */
+      drawOffScaleLevel(ctx, line, y < d.pane.top ? "above" : "below", d);
+      continue;
+    }
     const yy = Math.round(y) + 0.5;
     const color = line.color || d.palette.accent;
     ctx.save();
