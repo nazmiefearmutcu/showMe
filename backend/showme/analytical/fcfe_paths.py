@@ -106,18 +106,37 @@ def simulate_per_share(
     seed: int,
     samples: int,
     fade: bool = False,
+    margin_base: float | None = None,
+    margin_mean: float | None = None,
+    margin_sd: float = 0.0,
 ) -> dict[str, Any]:
-    """Seeded draws of stage-1 growth and the per-share value.
+    """Seeded draws of stage-1 growth (and optionally margin) and the per-share value.
 
-    Each year's draw is normal around that year's DCF growth (the same ``growth_path``
-    the DCF uses, so the fade flag matches the base case), floored at -100%.
+    Each year's growth draw is normal around that year's DCF growth (the same ``growth_path``
+    the DCF uses, so the fade flag matches the base case), floored at -100%. The growth
+    draws are taken first, so a run without margin sampling is unchanged.
+
+    Margin sampling is on when ``margin_base`` is given. The starting FCFE implies the
+    margin ``margin_base`` (a decimal share of revenue). Each draw of margin is normal
+    around ``margin_mean`` (default ``margin_base``), clipped to [-1, 1], and scales the
+    starting FCFE by ``margin_draw / margin_base``. The margin draws come after the growth
+    draws on the same generator.
     """
     rng = np.random.default_rng(seed)
     mean = growth_path(growth_mean, years, g_terminal, fade)
     growth = np.maximum(rng.normal(mean, growth_sd, size=(samples, years)), -1.0)
-    res = value_per_share_paths(fcfe0, growth, g_terminal=g_terminal,
+    start: Any = float(fcfe0)
+    margins: np.ndarray | None = None
+    if margin_base is not None:
+        centre = float(margin_base if margin_mean is None else margin_mean)
+        margins = np.clip(rng.normal(centre, margin_sd, size=samples), -1.0, 1.0)
+        start = float(fcfe0) * margins / float(margin_base)
+    res = value_per_share_paths(start, growth, g_terminal=g_terminal,
                                 discount_rate=discount_rate, shares=shares)
-    return {"per_share": res["per_share"], "growth": growth}
+    out: dict[str, Any] = {"per_share": res["per_share"], "growth": growth}
+    if margins is not None:
+        out["margin"] = margins
+    return out
 
 
 __all__ = [

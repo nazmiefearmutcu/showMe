@@ -152,4 +152,51 @@ describe("DCFS simulated band", () => {
       within(band).getByLabelText("Growth spread for the simulation band"),
     ).toBeTruthy();
   });
+
+  it("sends no margin inputs until a base FCFE margin is set", () => {
+    mockFn.data = { data: okPayload(SIM_OK) };
+    render(<DCFSPane code="DCFS" symbol="AAPL" />);
+    expect(lastParams()).not.toHaveProperty("margin_base");
+    expect(lastParams()).not.toHaveProperty("mc_margin_sd");
+  });
+
+  it("sends the base margin and margin spread with the DCFS call when set", () => {
+    localStorage.setItem("showme.dcfs.marginBase", "0.25");
+    localStorage.setItem("showme.dcfs.mcMarginSd", "0.03");
+    mockFn.data = { data: okPayload(SIM_OK) };
+    render(<DCFSPane code="DCFS" symbol="AAPL" />);
+    expect(lastParams()).toMatchObject({ margin_base: 0.25, mc_margin_sd: 0.03 });
+  });
+
+  it("offers the base margin and margin spread controls in the band", () => {
+    mockFn.data = { data: okPayload(SIM_OK) };
+    render(<DCFSPane code="DCFS" symbol="AAPL" />);
+    const band = screen.getByRole("region", { name: "DCFS simulated band" });
+    expect(
+      within(band).getByLabelText("Base FCFE margin for the simulation band"),
+    ).toBeTruthy();
+    expect(within(band).getByLabelText("Margin spread for the simulation band")).toBeTruthy();
+  });
+
+  it("states the margin base and spread with their source when margin is sampled", () => {
+    mockFn.data = {
+      data: okPayload({
+        ...SIM_OK,
+        label:
+          "Seeded Monte Carlo over stage-1 growth and margin; a simulation of the assumptions, not a forecast.",
+        dimensions: ["growth", "margin"],
+        margin_sampled: true,
+        margin_base: 0.25,
+        margin_mean: 0.25,
+        margin_sd: 0.03,
+        margin_sd_source: "input",
+      }),
+    };
+    render(<DCFSPane code="DCFS" symbol="AAPL" />);
+    const band = screen.getByRole("region", { name: "DCFS simulated band" });
+    expect(
+      within(band).getByText(/margin base 25\.0% · margin σ 3\.0% \(set here\)/),
+    ).toBeTruthy();
+    expect(within(band).getByText(/growth and margin assumptions/)).toBeTruthy();
+  });
 });

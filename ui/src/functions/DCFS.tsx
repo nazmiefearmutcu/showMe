@@ -101,6 +101,12 @@ interface DCFSSimulation {
   samples?: number;
   growth_sd?: number;
   growth_sd_source?: string;
+  dimensions?: string[];
+  margin_sampled?: boolean;
+  margin_base?: number | null;
+  margin_mean?: number | null;
+  margin_sd?: number | null;
+  margin_sd_source?: string | null;
   percentiles?: Record<string, number> | null;
   probability_value_positive?: number | null;
   samples_per_share?: number[] | null;
@@ -117,6 +123,9 @@ export function DCFSPane({ code, symbol }: FunctionPaneProps) {
   );
   // Simulation band: growth spread (decimal) and draw count. The seed is fixed.
   const [mcSd, setMcSd] = usePersistentNumber("showme.dcfs.mcSd", 0.02);
+  // Margin sampling is off until a base FCFE margin is entered (0 = off).
+  const [marginBase, setMarginBase] = usePersistentNumber("showme.dcfs.marginBase", 0);
+  const [mcMarginSd, setMcMarginSd] = usePersistentNumber("showme.dcfs.mcMarginSd", 0);
   const [mcSamples, setMcSamples] = usePersistentOption<number>(
     "showme.dcfs.mcSamples",
     SAMPLE_IDS,
@@ -129,10 +138,11 @@ export function DCFSPane({ code, symbol }: FunctionPaneProps) {
       mc_growth_sd: mcSd,
       mc_samples: mcSamples,
       mc_seed: SIM_SEED,
+      ...(marginBase > 0 ? { margin_base: marginBase, mc_margin_sd: mcMarginSd } : {}),
       ...(wacc > 0 ? { wacc } : {}),
       ...(fcfe > 0 ? { fcfe } : {}),
     }),
-    [years, wacc, fcfe, mcSd, mcSamples],
+    [years, wacc, fcfe, mcSd, mcSamples, marginBase, mcMarginSd],
   );
   const { state, data, error, refetch } = useFunction<DCFSData>({
     code,
@@ -276,6 +286,10 @@ export function DCFSPane({ code, symbol }: FunctionPaneProps) {
         base={hasBase ? (payload!.base_fair_value as number) : null}
         growthSd={mcSd}
         onGrowthSd={setMcSd}
+        marginBase={marginBase}
+        onMarginBase={setMarginBase}
+        marginSd={mcMarginSd}
+        onMarginSd={setMcMarginSd}
         samples={mcSamples}
         onSamples={setMcSamples}
         asOf={payload?.as_of ?? null}
@@ -361,6 +375,10 @@ function SimulationBand({
   base,
   growthSd,
   onGrowthSd,
+  marginBase,
+  onMarginBase,
+  marginSd,
+  onMarginSd,
   samples,
   onSamples,
   asOf,
@@ -370,6 +388,10 @@ function SimulationBand({
   base: number | null;
   growthSd: number;
   onGrowthSd: (v: number) => void;
+  marginBase: number;
+  onMarginBase: (v: number) => void;
+  marginSd: number;
+  onMarginSd: (v: number) => void;
   samples: number;
   onSamples: (v: number) => void;
   asOf: string | null;
@@ -412,6 +434,24 @@ function SimulationBand({
             step={0.005}
             onCommit={onGrowthSd}
           />
+          <NumberField
+            label="base margin"
+            ariaLabel="Base FCFE margin for the simulation band"
+            value={marginBase}
+            min={0}
+            max={1}
+            step={0.005}
+            onCommit={onMarginBase}
+          />
+          <NumberField
+            label="σ margin"
+            ariaLabel="Margin spread for the simulation band"
+            value={marginSd}
+            min={0}
+            max={1}
+            step={0.005}
+            onCommit={onMarginSd}
+          />
           <SegmentedControl
             label="draws"
             value={samples}
@@ -430,9 +470,13 @@ function SimulationBand({
           <p style={{ margin: 0, fontSize: 11, color: "var(--text-mute)" }}>
             {`Seed ${simulation?.seed ?? SIM_SEED} · ${simulation?.samples ?? draws.length} draws · growth σ ${(
               (simulation?.growth_sd ?? 0) * 100
-            ).toFixed(1)}% (${simulation?.growth_sd_source === "input" ? "set here" : "default"}). ${
-              simulation?.label ?? ""
-            }${symbol ? ` Symbol ${symbol}.` : ""}`}
+            ).toFixed(1)}% (${simulation?.growth_sd_source === "input" ? "set here" : "default"})${
+              simulation?.margin_sampled
+                ? ` · margin base ${((simulation.margin_base ?? 0) * 100).toFixed(1)}% · margin σ ${(
+                    (simulation.margin_sd ?? 0) * 100
+                  ).toFixed(1)}% (${simulation.margin_sd_source === "input" ? "set here" : "default"})`
+                : ""
+            }. ${simulation?.label ?? ""}${symbol ? ` Symbol ${symbol}.` : ""}`}
           </p>
           <div
             style={{
@@ -469,7 +513,9 @@ function SimulationBand({
             testId="dcfs-simulation-histogram"
           />
           <span className="u-text-mute" style={{ fontSize: "var(--font-size-2xs)" }}>
-            {`A simulation of the growth assumption, not a forecast. The seed stays ${SIM_SEED}; change the spread or draws above.`}
+            {`A simulation of ${
+              simulation?.margin_sampled ? "the growth and margin assumptions" : "the growth assumption"
+            }, not a forecast. The seed stays ${SIM_SEED}; change the spreads, base margin or draws above.`}
           </span>
         </div>
       )}
