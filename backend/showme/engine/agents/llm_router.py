@@ -26,7 +26,7 @@ import asyncio
 import json
 import logging
 import time
-from urllib.parse import urlparse
+from collections.abc import Awaitable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -47,18 +47,34 @@ COMPATIBLE_TOKEN = "openai_compatible"
 
 
 def _is_local_endpoint(base_url: str) -> bool:
-    host = (urlparse(base_url or "").hostname or "").lower()
-    return host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".localhost")
+    from showme.llm import is_local_endpoint
+
+    return is_local_endpoint(base_url)
 
 
 def _call_cost(provider: str, wire: str, base_url: str, in_tokens: int, out_tokens: int) -> float:
-    """USD for one call. A compatible endpoint on this machine (Ollama, LM Studio) has no per-token
-    price, so it is not charged against the daily cap; a remote one keeps the conservative estimate."""
-    from showme.llm import cost_for
+    """USD for one call, priced by the shared rule ``showme.llm.call_cost_usd`` (the planner and every
+    other ledger writer use it too). A compatible endpoint on this machine is free; a remote one keeps
+    the conservative estimate."""
+    from showme.llm import call_cost_usd
 
-    if provider == "openai_compatible" and _is_local_endpoint(base_url):
-        return 0.0
-    return cost_for(provider, wire, in_tokens, out_tokens)
+    return call_cost_usd(provider, wire, base_url, in_tokens, out_tokens)
+
+
+def _ledger_failed_call(provider: str, wire: str, base_url: str, est: float) -> None:
+    """A call that was sent and then failed may still have been billed: ledger its reserved estimate.
+
+    Best effort: a failed ledger write is logged and never masks the call's own error.
+    """
+    from showme import llm
+
+    if est <= 0 or provider == "openai_compatible" and llm.is_local_endpoint(base_url):
+        return
+    try:
+        ledger = llm.CostLedger.load(llm.default_ledger_path())
+        llm.ledger_estimated_spend(ledger, provider, wire, est, "engine_router")
+    except Exception:  # noqa: BLE001 - bookkeeping must not replace the call's error
+        LOG.warning("LLM router: could not ledger a failed call's estimate", exc_info=True)
 
 
 def _router_budget() -> float:
@@ -297,6 +313,15 @@ class LLMRouter:
         # Today's spend recorded in the shared ledger counts too: one total for the cap.
         return _with_shared_ledger(total, self)
 
+    @staticmethod
+    async def _sent_or_ledgered(provider: str, wire: str, base_url: str, est: float, call: Awaitable[Any]) -> Any:
+        """Await one provider call. If it fails after it was sent, its reserved estimate is ledgered as the cost."""
+        try:
+            return await call
+        except (Exception, asyncio.CancelledError):
+            _ledger_failed_call(provider, wire, base_url, est)
+            raise
+
     def _choices(self) -> list[Any]:
         """The shared provider list (``showme.llm.provider_choices``) with this router's key overrides."""
         from showme import llm
@@ -369,26 +394,27 @@ class LLMRouter:
         if model == "no-llm":
             return LLMResult(text="", model="none", error="no LLM provider configured")
         t0 = time.monotonic()
+        provider, wire, base_url = self._wire_model(model)
         try:
             from showme.llm import estimate_call_usd
             from showme.run_budget import reserve_call
 
             est = estimate_call_usd(
-                "anthropic" if model.startswith("claude") else "openai", model,
-                len(req.system or "") + len(req.user or ""), req.max_tokens)
+                provider, wire, len(req.system or "") + len(req.user or ""), req.max_tokens, base_url=base_url)
             if model.startswith("claude"):
                 with reserve_call(est):
-                    text, in_t, out_t = await self._call_anthropic(model, req)
+                    text, in_t, out_t = await self._sent_or_ledgered(
+                        provider, wire, base_url, est, self._call_anthropic(model, req))
             elif model.startswith("gpt") or model == COMPATIBLE_TOKEN:
                 with reserve_call(est):
-                    text, in_t, out_t = await self._call_openai(model, req)
+                    text, in_t, out_t = await self._sent_or_ledgered(
+                        provider, wire, base_url, est, self._call_openai(model, req))
             else:
                 return LLMResult(text="", model=model, error="unknown model")
         except Exception as e:
             return LLMResult(text="", model=model, error=str(e),
                              elapsed_ms=(time.monotonic() - t0) * 1000)
 
-        provider, wire, base_url = self._wire_model(model)
         cost = _call_cost(provider, wire, base_url, in_t, out_t)
         self.spent_today += cost
         result = LLMResult(text=text, model=model, tokens_in=in_t, tokens_out=out_t,
@@ -411,26 +437,28 @@ class LLMRouter:
         if model == "no-llm":
             return LLMToolResult(text="", model="none", tool_calls=[], error="no LLM provider configured")
         t0 = time.monotonic()
+        provider, wire, base_url = self._wire_model(model)
         try:
             from showme.llm import estimate_call_usd
             from showme.run_budget import reserve_call
 
             est = estimate_call_usd(
-                "anthropic" if model.startswith("claude") else "openai", model,
-                len(req.system or "") + len(req.user or "") + len(str(tools)), req.max_tokens)
+                provider, wire, len(req.system or "") + len(req.user or "") + len(str(tools)), req.max_tokens,
+                base_url=base_url)
             if model.startswith("claude"):
                 with reserve_call(est):
-                    text, calls, in_t, out_t = await self._call_anthropic_tools(model, req, tools)
+                    text, calls, in_t, out_t = await self._sent_or_ledgered(
+                        provider, wire, base_url, est, self._call_anthropic_tools(model, req, tools))
             elif model.startswith("gpt") or model == COMPATIBLE_TOKEN:
                 with reserve_call(est):
-                    text, calls, in_t, out_t = await self._call_openai_tools(model, req, tools)
+                    text, calls, in_t, out_t = await self._sent_or_ledgered(
+                        provider, wire, base_url, est, self._call_openai_tools(model, req, tools))
             else:
                 return LLMToolResult(text="", model=model, tool_calls=[], error="unknown model")
         except Exception as e:
             return LLMToolResult(text="", model=model, tool_calls=[], error=str(e) or type(e).__name__,
                                  elapsed_ms=(time.monotonic() - t0) * 1000)
 
-        provider, wire, base_url = self._wire_model(model)
         cost = _call_cost(provider, wire, base_url, in_t, out_t)
         self.spent_today += cost
         result = LLMToolResult(text=text, model=model, tool_calls=calls, tokens_in=in_t, tokens_out=out_t,

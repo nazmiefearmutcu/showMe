@@ -31,7 +31,16 @@ from datetime import datetime, timezone
 from typing import Any
 
 from ..agents.orchestrator import set_event_sink
-from ..llm import CostEntry, CostLedger, Provider, build_default_providers, cost_for, daily_cap_usd, estimate_call_usd
+from ..llm import (
+    CostEntry,
+    CostLedger,
+    Provider,
+    build_default_providers,
+    call_cost_usd,
+    daily_cap_usd,
+    estimate_call_usd,
+    ledger_estimated_spend,
+)
 from ..run_budget import BudgetExhausted, reserve_call, run_allows_llm
 from .conversations import ConversationStore
 from .guardrails import (
@@ -253,10 +262,11 @@ def _start_frame(n: int, event: dict[str, Any], origin: str) -> dict[str, Any]:
     }
 
 
-def _record_cost(ledger: CostLedger, provider: str, model: str, in_tok: int, out_tok: int, purpose: str) -> float:
+def _record_cost(ledger: CostLedger, provider: str, model: str, in_tok: int, out_tok: int, purpose: str,
+                 base_url: str = "") -> float:
     if not in_tok and not out_tok:
         return 0.0
-    usd = cost_for(provider, model, in_tok, out_tok)
+    usd = call_cost_usd(provider, model, base_url, in_tok, out_tok)
     ledger.append(CostEntry(
         ts=datetime.now(tz=timezone.utc).isoformat(),
         provider=provider,
@@ -528,6 +538,10 @@ async def stream_answer(
                 tool_spend["in"] += in_t
                 tool_spend["out"] += out_t
 
+            def _on_tool_unbilled(usd: float) -> None:
+                # A turn that timed out may still have been billed: its reservation is the cost kept.
+                tool_spend["cost"] += ledger_estimated_spend(ledger, anth.name, anth.model, usd, "ask_tools")
+
             # Tool call n values continue the planner's numbering; ``seq`` counts tool calls.
             tool_base = len(evidence)
             async for kind, value in _drive(lambda sink: run_tool_loop(
@@ -541,6 +555,7 @@ async def stream_answer(
                 on_event=sink,
                 estimate_step=_estimate_step,
                 on_usage=_on_tool_usage,
+                on_unbilled=_on_tool_unbilled,
             )):
                 if kind != "activity":
                     loop_result = value
@@ -618,7 +633,7 @@ async def stream_answer(
             user_prompt += f"\n\n{_memory_block(memory)}"
             memory_sent = list(memory)
         narration_est = estimate_call_usd(
-            prov.name, prov.model, len(NARRATION_SYSTEM_PROMPT) + len(user_prompt), 700)
+            prov.name, prov.model, len(NARRATION_SYSTEM_PROMPT) + len(user_prompt), 700, base_url=getattr(prov, "base_url", ""))
         try:
             with reserve_call(narration_est):
                 async for kind, value in factory(
@@ -643,11 +658,11 @@ async def stream_answer(
             # keep the reserved estimate (the request was sent), so a cancelled run is not free.
             if usage["input_tokens"] or usage["output_tokens"]:
                 _record_cost(ledger, prov.name, prov.model,
-                             usage["input_tokens"], usage["output_tokens"], "ask_narration")
+                             usage["input_tokens"], usage["output_tokens"], "ask_narration", getattr(prov, "base_url", ""))
             else:
                 _record_cost(ledger, prov.name, prov.model,
                              max(0, len(NARRATION_SYSTEM_PROMPT) + len(user_prompt)) // 2 + 64, 700,
-                             "ask_narration")
+                             "ask_narration", getattr(prov, "base_url", ""))
             raise
         except BudgetExhausted:
             # The reservation did not fit the task ceiling: the answer stays deterministic, with no model call.
@@ -662,7 +677,8 @@ async def stream_answer(
             reason = "llm_error"
         if usage["input_tokens"] or usage["output_tokens"]:
             total_cost += _record_cost(ledger, prov.name, prov.model,
-                                       usage["input_tokens"], usage["output_tokens"], "ask_narration")
+                                       usage["input_tokens"], usage["output_tokens"], "ask_narration",
+                                       getattr(prov, "base_url", ""))
             usage_in += usage["input_tokens"]
             usage_out += usage["output_tokens"]
         if candidate is not None:

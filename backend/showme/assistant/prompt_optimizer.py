@@ -11,6 +11,7 @@ user accepts or keeps the original.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from collections.abc import Iterable
@@ -154,7 +155,7 @@ async def optimize_with_llm(
     envelope and returns ``{"plan_json": text, "input_tokens", "output_tokens"}``.
     The cap is checked before the call and the cost is recorded in the ledger.
     """
-    from showme.llm import cost_for
+    from showme.llm import call_cost_usd
 
     spent = ledger.today_spend()
     if spent >= cap_usd:
@@ -164,26 +165,46 @@ async def optimize_with_llm(
         # Only the provider call and the rewrite check decide whether to fall
         # through to the next provider. A failed ledger write must never make
         # us call another paid provider for the same answer.
+        # A call that was sent and then raised may still have been billed: its
+        # reserved estimate is ledgered before the next provider is tried.
         try:
             res = await prov.call(
                 {"system": REWRITE_SYSTEM_PROMPT, "user": draft, "model": prov.model}
             )
-            rewrite = _clean_rewrite(str(res.get("plan_json") or ""), draft)
-            if rewrite is None:
-                raise RuntimeError("the model returned no usable rewrite")
-        except Exception as exc:  # noqa: BLE001 - try the next provider
+        except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 - try the next provider
+            _ledger_sent_call(ledger, prov, draft)
+            if isinstance(exc, asyncio.CancelledError):
+                raise
             last_error = exc
             continue
-        # The call succeeded and is paid for: record it, but never fall through
-        # to another paid provider because of a bookkeeping error.
+        # A billed reply is recorded before the rewrite is checked, so an unusable
+        # paid reply still counts. A bookkeeping error never triggers another paid call.
         in_tokens = _as_tokens(res.get("input_tokens"))
         out_tokens = _as_tokens(res.get("output_tokens"))
-        usd = cost_for(prov.name, prov.model, in_tokens, out_tokens)
+        usd = call_cost_usd(prov.name, prov.model, getattr(prov, "base_url", ""), in_tokens, out_tokens)
         _record_spend(ledger, prov, in_tokens, out_tokens, usd)
+        rewrite = _clean_rewrite(str(res.get("plan_json") or ""), draft)
+        if rewrite is None:
+            last_error = RuntimeError("the model returned no usable rewrite")
+            continue
         return rewrite, usd
     if last_error is not None:
         raise RuntimeError(f"no provider produced a rewrite: {last_error}")
     raise RuntimeError("no provider configured")
+
+
+def _ledger_sent_call(ledger: Any, prov: Any, draft: str) -> None:
+    """A rewrite call that was sent and then raised: ledger its reserved estimate (zero for a local endpoint)."""
+    from showme.llm import EST_OUTPUT_TOKENS, estimate_call_usd, ledger_estimated_spend
+
+    try:
+        est = estimate_call_usd(
+            prov.name, prov.model, len(REWRITE_SYSTEM_PROMPT) + len(draft),
+            getattr(prov, "max_output_tokens", 0) or EST_OUTPUT_TOKENS,
+            base_url=getattr(prov, "base_url", ""))
+        ledger_estimated_spend(ledger, prov.name, prov.model, est, "prompt_optimizer")
+    except Exception:  # noqa: BLE001 - bookkeeping must not replace the provider's own failure
+        _log.warning("prompt optimizer: could not ledger a failed call's estimate", exc_info=True)
 
 
 def _as_tokens(value: Any) -> int:
