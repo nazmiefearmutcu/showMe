@@ -86,10 +86,12 @@ def test_auto_lists_every_zoo_member_and_marks_missing_packages(no_tree_packages
         assert by_model[member]["status"] == "ok", by_model[member]
         assert by_model[member]["oos_logloss"] is not None
         assert by_model[member]["train_logloss"] is not None
-    for member in ("random_forest", "gbm"):
-        assert by_model[member]["status"] == "not_run"
-        assert by_model[member]["reason"]
-        assert by_model[member]["oos_logloss"] is None, "a model that did not run must not show numbers"
+    # The random forest runs on its NumPy backend when scikit-learn is absent (wave 5 finish).
+    assert by_model["random_forest"]["status"] == "ok"
+    assert by_model["random_forest"]["backend"] == "random_forest_numpy"
+    assert by_model["gbm"]["status"] == "not_run"
+    assert by_model["gbm"]["reason"]
+    assert by_model["gbm"]["oos_logloss"] is None, "a model that did not run must not show numbers"
     assert set(ZOO) == set(by_model) - {"ensemble_top_k"}
 
 
@@ -118,7 +120,7 @@ def test_requested_family_that_cannot_run_falls_back_to_zoo(no_tree_packages) ->
     report = fit_predict(_features(), model_family="lightgbm")
     assert report["requested_model"]["ran"] is False
     assert report["requested_model"]["reason"]
-    assert report["selected_model"] in {"logistic", "ridge", "lasso", "knn"}
+    assert report["selected_model"] in {"logistic", "ridge", "lasso", "knn", "random_forest"}
     assert len([r for r in report["candidates"] if r["status"] == "ok"]) >= 4
 
 
@@ -178,11 +180,12 @@ def test_random_tuning_samples_n_configurations(no_tree_packages) -> None:
     assert report["tuning"]["search_mode"] == "random"
 
 
-def test_trees_without_a_grid_are_reported_as_not_tuned(no_tree_packages) -> None:
-    report = fit_predict(_features(), model_family="auto", tune=True)
+def test_tree_members_are_tuned_on_their_leaf_size_knob(no_tree_packages) -> None:
+    report = fit_predict(_features(), model_family="auto", tune=True, search_mode="random", n_samples=2)
     tuned = {r["model"]: r["tuned"] for r in report["candidates"] if r["status"] == "ok"}
     assert tuned["logistic"] is True and tuned["knn"] is True
-    assert "random_forest" not in tuned
+    assert tuned["random_forest"] is True
+    assert "gbm" not in tuned
 
 
 def test_tuning_leaves_oos_rows_untouched(no_tree_packages) -> None:

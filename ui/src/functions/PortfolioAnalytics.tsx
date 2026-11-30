@@ -49,6 +49,12 @@ import { StrsPriceBasis } from "./strs-basis";
 import { PcaScreePanel } from "./PcaScree";
 import { VarGridPanel } from "./VarGrid";
 import { MlsigCandidatesPanel } from "./MlsigCandidates";
+import {
+  DEFAULT_MLSIG_MODEL_OPTIONS,
+  MlsigModelControls,
+  mlsigModelParams,
+  type MlsigModelOptions,
+} from "./MlsigModelControls";
 import { StressPnlPanel } from "./StressPnl";
 import {
   StressExecutedEcho,
@@ -313,6 +319,8 @@ export function PortfolioAnalyticsPane({ code, symbol }: FunctionPaneProps) {
   // MLSIG label horizon in bars (sent as label_horizon). Default matches the
   // routed run (1 bar).
   const [horizon, setHorizon] = useState("1");
+  // MLSIG model library: family, selection rule and tuning (defaults match the backend).
+  const [mlsigModel, setMlsigModel] = useState<MlsigModelOptions>(DEFAULT_MLSIG_MODEL_OPTIONS);
   // REBA capital: the rebalance order deltas are computed against this
   // notional, so it must be an explicit user input (was hardcoded 100000).
   const [capital, setCapital] = useState("100000");
@@ -384,13 +392,14 @@ export function PortfolioAnalyticsPane({ code, symbol }: FunctionPaneProps) {
         cash,
         cashAccount,
         horizon,
+        mlsigModel,
         side,
         riskPct,
         winRate,
         btfw,
         shockDraft: appliedShockDraft,
       }),
-    [upper, symbols, targetText, live, mode, account, capital, entry, stop, target, blak, cash, cashAccount, horizon, side, riskPct, winRate, btfw, appliedShockDraft],
+    [upper, symbols, targetText, live, mode, account, capital, entry, stop, target, blak, cash, cashAccount, horizon, mlsigModel, side, riskPct, winRate, btfw, appliedShockDraft],
   );
   const { state, data, error, refetch } = useFunction<PortfolioPayload>({
     code: upper,
@@ -524,6 +533,8 @@ export function PortfolioAnalyticsPane({ code, symbol }: FunctionPaneProps) {
             setCashAccount={setCashAccount}
             horizon={horizon}
             setHorizon={setHorizon}
+            mlsigModel={mlsigModel}
+            setMlsigModel={setMlsigModel}
             side={side}
             setSide={setSide}
             riskPct={riskPct}
@@ -598,6 +609,8 @@ function PortfolioControls({
   setCashAccount,
   horizon,
   setHorizon,
+  mlsigModel,
+  setMlsigModel,
   side,
   setSide,
   riskPct,
@@ -638,6 +651,8 @@ function PortfolioControls({
   setCashAccount: (value: string) => void;
   horizon: string;
   setHorizon: (value: string) => void;
+  mlsigModel: MlsigModelOptions;
+  setMlsigModel: (value: MlsigModelOptions) => void;
   side: string;
   setSide: (value: string) => void;
   riskPct: string;
@@ -764,6 +779,9 @@ function PortfolioControls({
             inputMode="numeric"
           />
         </label>
+      ) : null}
+      {code === "MLSIG" ? (
+        <MlsigModelControls options={mlsigModel} onChange={setMlsigModel} />
       ) : null}
       {code === "BTFW" ? (
         <>
@@ -1451,6 +1469,7 @@ function buildParams(
     cash: string;
     cashAccount: string;
     horizon: string;
+    mlsigModel: MlsigModelOptions;
     side: string;
     riskPct: string;
     winRate: string;
@@ -1494,7 +1513,7 @@ function buildParams(
     case "MLSIG":
       // MODEL sends live_ml=false (no live fit, the backend says so); LIVE trains
       // on live OHLCV. label_horizon is the bar count the target is built from.
-      return { live_ml: state.live, label_horizon: num(state.horizon, 1) };
+      return { live_ml: state.live, label_horizon: num(state.horizon, 1), ...mlsigModelParams(state.mlsigModel) };
     case "PORT_OPT":
       return { symbols, mode: state.mode, live: state.live, days: 756 };
     case "RPAR":

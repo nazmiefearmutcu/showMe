@@ -16,6 +16,9 @@ from showme.engine.services.ml_signals import LABEL_TYPES, fit_predict, make_fea
 IMPLEMENTED_LABELS: tuple[str, ...] = LABEL_TYPES
 
 
+MIN_LOOKBACK_DAYS = 365 * 3
+
+
 @FunctionRegistry.register
 class MLSIGFunction(BaseFunction):
     code = "MLSIG"
@@ -37,7 +40,11 @@ class MLSIGFunction(BaseFunction):
                 symbol=str(params.get("symbol") or "BTCUSDT"),
                 asset_class=AssetClass(str(params.get("asset_class") or "CRYPTO").upper()),
             )
-        days = int(params.get("days", 365 * 5))
+        requested_days = int(params.get("days", 365 * 5))
+        # Walk-forward folds need roughly a thousand labelled rows. The routed defaults send
+        # a one-year lookback, which yields about 230 rows and an input error, so the lookback is
+        # raised to the minimum and the change is reported in the warnings.
+        days = max(requested_days, MIN_LOOKBACK_DAYS)
         horizon = _label_horizon(params)
         live = _requested_live(params)
         if not live:
@@ -145,6 +152,11 @@ class MLSIGFunction(BaseFunction):
         warnings = list(report.get("warnings") or [])
         if balance.get("warning"):
             warnings.append(balance["warning"])
+        if days != requested_days:
+            warnings.append(
+                f"Lookback raised from {requested_days} to {days} calendar days: the walk-forward "
+                "folds need about a thousand labelled rows."
+            )
         report["warnings"] = warnings
         report["ignored_options"] = _ignored_options(params, report, interval)
         report["bar_size"] = str(interval)

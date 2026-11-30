@@ -80,6 +80,7 @@ _BACKEND_NAMES = {
     "lasso": "lasso_numpy",
     "knn": "knn_numpy",
     "random_forest": "random_forest_sklearn",
+    "random_forest_numpy": "random_forest_numpy",
 }
 _GBM_CHAIN = ("lightgbm", "xgboost", "sklearn_gb")
 
@@ -424,12 +425,113 @@ def _require_two_classes(ytr: np.ndarray) -> None:
         raise _Unavailable("the training block has a single label class")
 
 
+RF_NUMPY_TREES = 40
+RF_NUMPY_MAX_DEPTH = 5
+
+
+def _rf_grow(X: np.ndarray, y: np.ndarray, rng: np.random.Generator, max_depth: int,
+             min_leaf: int, n_try: int, nodes: dict[str, list[Any]], gains: np.ndarray,
+             idx: np.ndarray, depth: int) -> int:
+    """Grow one CART node (Gini on 0/1 labels) into flat node lists; returns the node id."""
+    node_id = len(nodes["value"])
+    nodes["feat"].append(-1)
+    nodes["thr"].append(0.0)
+    nodes["left"].append(-1)
+    nodes["right"].append(-1)
+    nodes["value"].append(float(y[idx].mean()))
+    n = len(idx)
+    yy = y[idx]
+    if depth >= max_depth or n < 2 * min_leaf or yy.min() == yy.max():
+        return node_id
+    best: tuple[float, int, float] | None = None
+    parent_impurity = yy.sum() * (n - yy.sum()) / n
+    for f in rng.choice(X.shape[1], size=min(n_try, X.shape[1]), replace=False):
+        xf = X[idx, f]
+        order = np.argsort(xf, kind="stable")
+        xs = xf[order]
+        ys = yy[order]
+        csum = np.cumsum(ys)
+        nl = np.arange(1, n + 1, dtype=float)[:-1]
+        yl = csum[:-1]
+        nr = n - nl
+        yr = csum[-1] - yl
+        valid = (xs[1:] > xs[:-1]) & (nl >= min_leaf) & (nr >= min_leaf)
+        if not valid.any():
+            continue
+        impurity = np.where(valid, yl * (nl - yl) / nl + yr * (nr - yr) / nr, np.inf)
+        j = int(np.argmin(impurity))
+        gain = parent_impurity - impurity[j]
+        if np.isfinite(impurity[j]) and (best is None or gain > best[0]):
+            thr = float((xs[j] + xs[j + 1]) / 2.0)
+            best = (float(gain), int(f), thr)
+    if best is None or best[0] <= 0.0:
+        return node_id
+    gain, f, thr = best
+    go_left = X[idx, f] <= thr
+    left_idx, right_idx = idx[go_left], idx[~go_left]
+    if len(left_idx) == 0 or len(right_idx) == 0:
+        return node_id
+    gains[f] += gain * n
+    nodes["feat"][node_id] = f
+    nodes["thr"][node_id] = thr
+    nodes["left"][node_id] = _rf_grow(X, y, rng, max_depth, min_leaf, n_try, nodes, gains, left_idx, depth + 1)
+    nodes["right"][node_id] = _rf_grow(X, y, rng, max_depth, min_leaf, n_try, nodes, gains, right_idx, depth + 1)
+    return node_id
+
+
+def _rf_predict_tree(tree: dict[str, np.ndarray], X: np.ndarray) -> np.ndarray:
+    node = np.zeros(len(X), dtype=int)
+    for _ in range(RF_NUMPY_MAX_DEPTH + 2):
+        feat = tree["feat"][node]
+        internal = feat >= 0
+        if not internal.any():
+            break
+        col = np.where(internal, feat, 0)
+        go_left = X[np.arange(len(X)), col] <= tree["thr"][node]
+        nxt = np.where(go_left, tree["left"][node], tree["right"][node])
+        node = np.where(internal, nxt, node)
+    return tree["value"][node]
+
+
+def _fit_random_forest_numpy(Xtr, ytr, names, hp) -> _Fit:
+    """Bagged Gini trees with a random feature subset per split, seeded so reruns match.
+
+    Used when scikit-learn is not installed, so the random forest member still runs with
+    the NumPy stack the app already depends on. Same knob as the sklearn path: min_samples_leaf.
+    """
+    rng = np.random.default_rng(RANDOM_SEED)
+    leaf = max(1, int(hp.get("min_samples_leaf", 5)))
+    n, d = Xtr.shape
+    n_try = max(1, int(math.sqrt(d)))
+    y = ytr.astype(float)
+    trees: list[dict[str, np.ndarray]] = []
+    gains = np.zeros(d)
+    for _ in range(RF_NUMPY_TREES):
+        boot = rng.integers(0, n, size=n)
+        nodes: dict[str, list[Any]] = {"feat": [], "thr": [], "left": [], "right": [], "value": []}
+        _rf_grow(Xtr, y, rng, RF_NUMPY_MAX_DEPTH, leaf, n_try, nodes, gains, boot, 0)
+        trees.append({
+            "feat": np.asarray(nodes["feat"], dtype=int),
+            "thr": np.asarray(nodes["thr"], dtype=float),
+            "left": np.asarray(nodes["left"], dtype=int),
+            "right": np.asarray(nodes["right"], dtype=int),
+            "value": np.asarray(nodes["value"], dtype=float),
+        })
+
+    def proba(X: np.ndarray) -> np.ndarray:
+        return np.mean([_rf_predict_tree(t, X) for t in trees], axis=0)
+
+    total = gains.sum()
+    importance = gains / total if total > 0 else gains
+    return _Fit(_BACKEND_NAMES["random_forest_numpy"], proba, _abs_importance(names, importance))
+
+
 def _fit_random_forest(Xtr, ytr, names, hp, preferred=None) -> _Fit:
+    _require_two_classes(ytr)
     try:
         from sklearn.ensemble import RandomForestClassifier  # type: ignore
-    except Exception as exc:
-        raise _Unavailable("scikit-learn is not installed") from exc
-    _require_two_classes(ytr)
+    except Exception:
+        return _fit_random_forest_numpy(Xtr, ytr, names, hp)
     leaf = int(hp.get("min_samples_leaf", 5))
     m = RandomForestClassifier(n_estimators=200, min_samples_leaf=leaf, random_state=RANDOM_SEED, n_jobs=1)
     m.fit(Xtr, ytr.astype(int))
