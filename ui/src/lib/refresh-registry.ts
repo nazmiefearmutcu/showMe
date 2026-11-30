@@ -56,3 +56,32 @@ export function refreshRegisteredPanes(): RefreshRegistryResult {
   }
   return { refreshed, skipped };
 }
+
+/*
+ * Status probes: cheap health checks (the sidecar `/health` ping) that a global
+ * refresh re-runs next to the live panes, so the status lamp is as fresh as the
+ * data. They are registered by the app shell, which owns the health state.
+ */
+const statusProbes = new Set<() => void>();
+
+/** Adds a status probe and returns the function that removes it. */
+export function registerStatusProbe(probe: () => void): () => void {
+  statusProbes.add(probe);
+  return () => {
+    statusProbes.delete(probe);
+  };
+}
+
+/** Runs every status probe; a throwing probe is skipped. Returns how many ran. */
+export function runStatusProbes(): number {
+  let ran = 0;
+  for (const probe of [...statusProbes]) {
+    try {
+      probe();
+      ran += 1;
+    } catch {
+      // A broken probe must not stop the refresh of the panes.
+    }
+  }
+  return ran;
+}

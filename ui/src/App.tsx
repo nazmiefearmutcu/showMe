@@ -23,6 +23,7 @@ import { setLocale, locale } from "./i18n";
 import { useRoute, navigate, parseRoute, type Route } from "./lib/router";
 import { toast } from "./lib/toast";
 import { refreshAllPanes } from "./lib/refresh-all";
+import { registerStatusProbe } from "./lib/refresh-registry";
 import { useWorkspace } from "./lib/workspace";
 import { normalizeSymbolInput } from "./lib/symbols";
 import { mergeNativeFunctionIndex } from "./functions/registry";
@@ -348,6 +349,12 @@ export default function App() {
           .then(markBackendReadyIfLoaded);
       });
       unsubscribe.push(offPort);
+      // Global refresh (F5, palette "Refresh all panes") also re-checks the sidecar status lamp.
+      unsubscribe.push(
+        registerStatusProbe(() => {
+          void refreshHealth();
+        }),
+      );
 
       // UI-ROBUSTNESS F8: if the sidecar is healthy but `engine_root` never
       // shows up (engine optional / slow / broken), this interval used to

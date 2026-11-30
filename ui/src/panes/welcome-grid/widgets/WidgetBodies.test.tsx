@@ -249,6 +249,122 @@ describe("widget tiles", () => {
     expect(screen.getByTestId("pulse-session-XTKS")).toHaveAttribute("data-state", "loading");
   });
 
+  it("market pulse breadth shows net breadth as advancers minus decliners over the priced names", () => {
+    mockQuotes({
+      AAPL: quote("AAPL", 2),
+      MSFT: quote("MSFT", -1),
+      NVDA: quote("NVDA", 0.5),
+      AMZN: quote("AMZN", null, null),
+    });
+    render(<>{renderHomeWidget("market-pulse")}</>);
+    // 2 up, 1 down, 3 priced: (2 − 1) ÷ 3 ≈ +33.
+    expect(screen.getByTestId("pulse-net-breadth")).toHaveTextContent("+33");
+    expect(screen.getByTestId("pulse-net-note")).toHaveTextContent("not a sentiment score");
+  });
+
+  it("market pulse breadth shows a gap for net breadth when nothing is priced", () => {
+    mockQuotes({});
+    render(<>{renderHomeWidget("market-pulse")}</>);
+    expect(screen.queryByTestId("pulse-net-breadth")).toBeNull();
+    expect(screen.getByText("No breadth yet")).toBeInTheDocument();
+  });
+
+  describe("market pulse hours board from the local NYSE clock", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    function setClock(iso: string) {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date(iso));
+    }
+
+    const usCalendar = {
+      state: "ok",
+      data: {
+        data: {
+          status: "ok",
+          exchanges: [
+            { mic: "XNYS", is_open_now: false, next_open_utc: "2026-12-01T14:30:00Z" },
+            { mic: "XNAS", is_open_now: false, next_open_utc: "2026-12-01T14:30:00Z" },
+            { mic: "XLON", is_open_now: true, next_close_utc: "2026-12-01T16:30:00Z" },
+          ],
+        },
+      },
+    };
+
+    it("shows NYSE and Nasdaq OPEN during the regular session with the calendar close", () => {
+      // Tuesday 2026-12-01 10:00 ET (EST, UTC-5).
+      setClock("2026-12-01T15:00:00Z");
+      mockFunction({
+        ...usCalendar,
+        data: {
+          data: {
+            status: "ok",
+            exchanges: [
+              { mic: "XNYS", is_open_now: true, next_close_utc: "2026-12-01T21:00:00Z" },
+              { mic: "XNAS", is_open_now: true, next_close_utc: "2026-12-01T21:00:00Z" },
+            ],
+          },
+        },
+      });
+      render(<>{renderHomeWidget("market-pulse")}</>);
+      fireEvent.click(screen.getByRole("tab", { name: "Hours" }));
+      expect(screen.getByTestId("pulse-session-XNYS")).toHaveAttribute("data-state", "open");
+      expect(screen.getByTestId("pulse-session-XNYS")).toHaveTextContent("Open");
+      expect(screen.getByTestId("pulse-session-XNYS")).toHaveTextContent("closes");
+      expect(screen.getByTestId("pulse-session-XNAS")).toHaveAttribute("data-state", "open");
+    });
+
+    it("shows PRE for NYSE before the regular open, even with the calendar unavailable", () => {
+      // 08:00 ET: pre-market. The clock is local, so the state holds when TRDH fails.
+      setClock("2026-12-01T13:00:00Z");
+      mockFunction({ state: "error", error: new Error("awareness down") });
+      render(<>{renderHomeWidget("market-pulse")}</>);
+      fireEvent.click(screen.getByRole("tab", { name: "Hours" }));
+      expect(screen.getByTestId("pulse-session-XNYS")).toHaveAttribute("data-state", "pre-open");
+      expect(screen.getByTestId("pulse-session-XNYS")).toHaveTextContent("Pre-market");
+      expect(screen.getByTestId("pulse-session-XNAS")).toHaveTextContent("Pre-market");
+    });
+
+    it("shows CLOSED after hours and gives the next open from the calendar", () => {
+      // 18:00 ET: after hours counts as closed for the regular session.
+      setClock("2026-12-01T23:00:00Z");
+      mockFunction(usCalendar);
+      render(<>{renderHomeWidget("market-pulse")}</>);
+      fireEvent.click(screen.getByRole("tab", { name: "Hours" }));
+      expect(screen.getByTestId("pulse-session-XNYS")).toHaveAttribute("data-state", "closed");
+      expect(screen.getByTestId("pulse-session-XNYS")).toHaveTextContent("Closed");
+      expect(screen.getByTestId("pulse-session-XNYS")).toHaveTextContent("opens");
+    });
+
+    it("says the calendar is unknown for a year without holiday coverage", () => {
+      setClock("2030-01-02T15:00:00Z");
+      mockFunction(usCalendar);
+      render(<>{renderHomeWidget("market-pulse")}</>);
+      fireEvent.click(screen.getByRole("tab", { name: "Hours" }));
+      expect(screen.getByTestId("pulse-session-XNYS")).toHaveAttribute("data-state", "unknown");
+      expect(screen.getByTestId("pulse-session-XNYS")).not.toHaveTextContent("Open");
+    });
+  });
+
+  it("index levels show live index quotes and turn placeholder quotes into gaps", () => {
+    mockQuotes({
+      "^GSPC": quote("^GSPC", 0.4, 5200),
+      "^N225": { ...quote("^N225", 9, 40000), source: "showme_quote_template" } as QuoteView,
+      SPY: quote("SPY", 0.3, 520),
+    });
+    render(<>{renderHomeWidget("market-pulse")}</>);
+    fireEvent.click(screen.getByRole("tab", { name: "Indices" }));
+    expect(screen.getByTestId("pulse-index-^GSPC")).toHaveTextContent("S&P 500");
+    expect(screen.getByTestId("pulse-index-^GSPC")).toHaveTextContent("5200.00");
+    expect(screen.getByTestId("pulse-index-^N225")).toHaveTextContent("—");
+    expect(screen.getByTestId("pulse-index-^N225")).not.toHaveTextContent("40000");
+    fireEvent.click(screen.getByRole("tab", { name: "ETF proxies" }));
+    expect(screen.getByTestId("pulse-index-SPY")).toHaveTextContent("S&P 500 (SPY)");
+    expect(screen.getByTestId("pulse-index-SPY")).toHaveTextContent("520.00");
+  });
+
   it("market pulse leaders shows ranked rows, coverage and the universe caption", () => {
     const row = (symbol: string, cap: number, price: number | null, change: number | null) => ({
       symbol,

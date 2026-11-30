@@ -101,12 +101,16 @@
 .wgt__state--open {
   color: var(--positive);
 }
+.wgt__state--pre-open {
+  color: var(--accent);
+}
 .wgt__state--closed {
   color: var(--text-mute);
 }
 .wgt__state--not-calendared,
 .wgt__state--loading,
-.wgt__state--unavailable {
+.wgt__state--unavailable,
+.wgt__state--unknown {
   color: var(--warn);
 }
 
