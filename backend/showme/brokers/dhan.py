@@ -12,6 +12,9 @@ the vendor's field name and it is read as is.
 """
 from __future__ import annotations
 
+import csv
+import io
+import time
 from typing import Any
 
 from .base import (
@@ -26,6 +29,59 @@ from .base import (
 from .rest_base import RestBroker, as_float, check_prices, expect_rows, filter_status, position_from, side_of
 
 DEFAULT_BASE_URL = "https://api.dhan.co/v2"
+
+# Dhan's public security master (no login). It gives each instrument's lot size.
+SCRIP_MASTER_URL = "https://images.dhan.co/api-data/api-scrip-master.csv"
+SCRIP_MASTER_TTL_S = 24 * 3600.0
+# Dhan's segment word in a symbol (NSE_EQ, NSE_FNO) -> the master's SEM_SEGMENT letter.
+_SEGMENT_LETTER: dict[str, str] = {"EQ": "E", "FNO": "D", "CURRENCY": "C", "COMM": "M"}
+_REQUIRED_MASTER_COLUMNS = frozenset({"SEM_EXM_EXCH_ID", "SEM_SEGMENT", "SEM_SMST_SECURITY_ID", "SEM_LOT_UNITS"})
+_scrip_cache: dict[str, Any] = {"at": 0.0, "rows": None}
+
+
+def _index_scrip_master(text: str) -> dict[tuple[str, str, str], dict[str, Any]]:
+    """Index the master by (exchange, segment letter, security id). The first row wins."""
+    reader = csv.DictReader(io.StringIO(text))
+    if not _REQUIRED_MASTER_COLUMNS.issubset(reader.fieldnames or []):
+        raise BrokerError("dhan: instrument master has an unexpected layout")
+    index: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for row in reader:
+        exch = (row.get("SEM_EXM_EXCH_ID") or "").strip().upper()
+        seg = (row.get("SEM_SEGMENT") or "").strip().upper()
+        sid = (row.get("SEM_SMST_SECURITY_ID") or "").strip()
+        if not (exch and seg and sid):
+            continue
+        key = (exch, seg, sid)
+        if key not in index:
+            index[key] = {
+                "lot_size": as_float(row.get("SEM_LOT_UNITS")),
+                "trading_symbol": (row.get("SEM_TRADING_SYMBOL") or "").strip() or None,
+            }
+    return index
+
+
+async def _scrip_master(transport: Any | None = None) -> dict[tuple[str, str, str], dict[str, Any]]:
+    """The indexed public security master, cached in memory for a day. Network errors raise
+    ``BrokerError`` so the order gate refuses instead of passing an unchecked quantity."""
+    import httpx
+
+    now = time.monotonic()
+    cached = _scrip_cache.get("rows")
+    if cached is not None and now - float(_scrip_cache.get("at") or 0.0) < SCRIP_MASTER_TTL_S:
+        return cached
+    kwargs: dict[str, Any] = {"timeout": 30.0}
+    if transport is not None:
+        kwargs["transport"] = transport
+    try:
+        async with httpx.AsyncClient(**kwargs) as client:
+            res = await client.get(SCRIP_MASTER_URL)
+    except httpx.TransportError as exc:
+        raise BrokerError(f"dhan: instrument master unreachable ({type(exc).__name__})") from exc
+    if res.status_code != 200:
+        raise BrokerError(f"dhan: instrument master returned HTTP {res.status_code}")
+    rows = _index_scrip_master(res.text)
+    _scrip_cache.update(at=now, rows=rows)
+    return rows
 
 _STATUS: dict[str, OrderStatus] = {
     "TRANSIT": OrderStatus.NEW,
@@ -72,6 +128,37 @@ class DhanBroker(RestBroker):
             "buying_power": available,
             "withdrawable": as_float(data.get("withdrawableBalance")),
             "currency": "INR",
+        }
+
+    async def instrument_meta(self, symbol: str) -> dict[str, Any]:
+        """Lot size for ``EXCHANGE_SEGMENT:SECURITY_ID`` from Dhan's public security master.
+
+        An instrument the master does not list, or a row with no lot size, raises
+        ``BrokerError``: the order gate then refuses the quantity (it is never passed
+        as checked).
+        """
+        if ":" not in symbol:
+            raise BrokerError("dhan: symbol must be EXCHANGE_SEGMENT:SECURITY_ID, e.g. NSE_EQ:1333")
+        head, security_id = symbol.split(":", 1)
+        exch, _, segment = head.partition("_")
+        letter = _SEGMENT_LETTER.get(segment.strip().upper())
+        if not exch or letter is None:
+            raise BrokerError(f"dhan: unknown exchange segment '{head}'")
+        rows = await _scrip_master(self._transport)
+        record = rows.get((exch.strip().upper(), letter, security_id.strip()))
+        if record is None:
+            raise BrokerError(f"dhan: {symbol} is not in the instrument master")
+        lot = record.get("lot_size")
+        if lot is None or lot <= 0:
+            raise BrokerError(f"dhan: the instrument master has no lot size for {symbol}")
+        return {
+            "symbol": symbol,
+            "tradable": None,
+            "fractionable": None,
+            "lot_size": lot,
+            "min_order_size": None,
+            "trading_symbol": record.get("trading_symbol"),
+            "source": "dhan public security master (SEM_LOT_UNITS)",
         }
 
     async def list_positions(self) -> list[Position]:
