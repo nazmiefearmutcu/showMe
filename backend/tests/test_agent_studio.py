@@ -419,3 +419,70 @@ def test_memory_search_route_filters_by_query_with_scores(client):
     assert body["entries"][0]["text"] == "likes utilities"
     assert body["entries"][0]["score"] == 1
     assert client.get("/api/agents/studio/memory").json()["query"] is None
+
+
+# -- memory editing and source (ai-agent-memory-store) ----------------------
+
+
+def test_memory_entry_stores_source_and_defaults_to_manual(store):
+    typed = store.add_memory({"type": "fact", "text": "holds NVDA"})
+    saved = store.add_memory({"type": "note", "text": "from an answer", "source": "ask"})
+    assert typed["source"] == "manual"
+    assert saved["source"] == "ask"
+    assert typed["updated_at"] == typed["created_at"]
+    with pytest.raises(studio.StudioError, match="memory source"):
+        store.add_memory({"type": "note", "text": "x", "source": "web"})
+
+
+def test_legacy_rows_without_source_read_as_manual(store, tmp_path):
+    # Rows saved before the source field existed must still list, with source manual.
+    path = tmp_path / "agents" / "studio.json"
+    store.add_memory({"type": "note", "text": "old"})
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    for row in raw["memory"]:
+        row.pop("source", None)
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    assert store.list_memory()[0]["source"] == "manual"
+
+
+def test_update_memory_rewrites_type_and_text_in_place(store):
+    entry = store.add_memory({"type": "note", "text": "likes banks", "source": "agent_run"})
+    updated = store.update_memory(entry["id"], {"type": "fact", "text": "likes EU banks"})
+    assert updated["type"] == "fact"
+    assert updated["text"] == "likes EU banks"
+    assert updated["id"] == entry["id"]
+    assert updated["created_at"] == entry["created_at"]
+    assert updated["source"] == "agent_run"
+    listed = store.list_memory()
+    assert len(listed) == 1 and listed[0]["text"] == "likes EU banks"
+
+
+def test_update_memory_partial_and_validated(store):
+    entry = store.add_memory({"type": "note", "text": "keep me"})
+    assert store.update_memory(entry["id"], {"type": "preference"})["text"] == "keep me"
+    with pytest.raises(studio.StudioError, match="memory type"):
+        store.update_memory(entry["id"], {"type": "rumour"})
+    with pytest.raises(studio.StudioError, match="memory text is required"):
+        store.update_memory(entry["id"], {"text": "   "})
+    with pytest.raises(studio.StudioError, match="nothing to change"):
+        store.update_memory(entry["id"], {})
+    with pytest.raises(studio.StudioError, match="at most"):
+        store.update_memory(entry["id"], {"text": "x" * (studio.MAX_MEMORY_TEXT_CHARS + 1)})
+    with pytest.raises(studio.NotFound):
+        store.update_memory("0" * 32, {"text": "ghost"})
+    with pytest.raises(studio.StudioError, match="invalid id"):
+        store.update_memory("../etc", {"text": "x"})
+
+
+def test_memory_patch_route_edits_text_and_still_toggles(client):
+    entry = client.post("/api/agents/studio/memory", json={"type": "note", "text": "first"}).json()["entry"]
+    edited = client.patch(
+        f"/api/agents/studio/memory/{entry['id']}", json={"type": "fact", "text": "second"}
+    ).json()["entry"]
+    assert edited["text"] == "second" and edited["type"] == "fact" and edited["enabled"] is True
+    toggled = client.patch(f"/api/agents/studio/memory/{entry['id']}", json={"enabled": False}).json()["entry"]
+    assert toggled["enabled"] is False and toggled["text"] == "second"
+    bad = client.patch(f"/api/agents/studio/memory/{entry['id']}", json={"type": "rumour"})
+    assert bad.status_code == 400
+    missing = client.patch("/api/agents/studio/memory/" + "0" * 32, json={"text": "x"})
+    assert missing.status_code == 404

@@ -8,6 +8,7 @@ from fastapi import APIRouter, FastAPI, HTTPException
 
 from . import AppDeps
 from .agent_evidence import attach_mode_counts
+from .agent_live import run_live_best_symbol_blocking
 
 # HNT-06: route-level budget for the agent run. Live mode walks
 # candidates x catalog functions serially; without a cap the worst case
@@ -39,6 +40,21 @@ def _as_float(value: Any, default: float, *, low: float, high: float) -> float:
     return max(low, min(high, out))
 
 
+_FALSE_STRINGS = frozenset({"false", "0", "no", "off", ""})
+
+
+def _live_requested(body: dict[str, Any]) -> bool:
+    """Live is the default. Only an explicit false (``execute_functions`` or ``live_functions``) asks for the dry run."""
+    for key in ("execute_functions", "live_functions"):
+        flag = body.get(key)
+        if flag is None:
+            continue
+        if isinstance(flag, str):
+            return flag.strip().lower() not in _FALSE_STRINGS
+        return bool(flag)
+    return True
+
+
 def register(app: FastAPI, deps: AppDeps) -> None:
     from showme.server import _run_best_symbol_agent_blocking
 
@@ -58,10 +74,19 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         # computed from the function rows, so the runtime always returns them here;
         # the rows themselves go back to the caller only when it asked for them.
         wants_functions = bool(body.get("include_functions"))
-        run_body = {**body, "include_functions": True}
+        # Live runs (the default) call the real functions and label each evidence row with its data mode and
+        # time; an explicit ``execute_functions: false`` keeps the transparent synthetic dry run. The flag is
+        # normalised here and passed on, so the runtime never reads a different reading of it.
+        live = _live_requested(body)
+        run_body = {**body, "include_functions": True, "execute_functions": live, "live_functions": live}
+        if live:
+            # Live calls stop starting new functions a little before the route budget, so the caller gets a
+            # partial, labelled result (``incomplete``) instead of a 504. Set here, never taken from the body.
+            run_body["budget_s"] = _AGENT_ROUTE_BUDGET_S - 15.0
+        runner = run_live_best_symbol_blocking if live else _run_best_symbol_agent_blocking
         try:
             report = await asyncio.wait_for(
-                asyncio.to_thread(_run_best_symbol_agent_blocking, run_body),
+                asyncio.to_thread(runner, run_body),
                 timeout=_AGENT_ROUTE_BUDGET_S,
             )
             return attach_mode_counts(report, include_functions=wants_functions)

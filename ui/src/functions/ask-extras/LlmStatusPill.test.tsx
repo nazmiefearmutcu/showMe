@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import type { LlmConfigResponse } from "@/lib/llm-config-api";
 
 const fetchMock = vi.fn();
@@ -93,5 +93,21 @@ describe("LlmStatusPill", () => {
     fetchMock.mockRejectedValue(new Error("sidecar down"));
     render(<LlmStatusPill />);
     await waitFor(() => expect(screen.getByText("LLM status unavailable")).toBeTruthy());
+  });
+
+  it("re-reads the configuration when Preferences announces a change", async () => {
+    fetchMock.mockResolvedValueOnce(
+      config({ provider: "anthropic", model: "claude-x", configured: true }),
+    );
+    render(<LlmStatusPill />);
+    expect(await screen.findByText("Anthropic · claude-x")).toBeTruthy();
+    fetchMock.mockResolvedValueOnce(
+      config({ provider: "openai", model: "gpt-4o-mini", configured: false }),
+    );
+    act(() => {
+      window.dispatchEvent(new Event("showme:llm-config-changed"));
+    });
+    expect(await screen.findByText("OpenAI not configured")).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });

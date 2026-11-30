@@ -244,3 +244,34 @@ describe("ASK pane - saved conversations", () => {
     );
   });
 });
+
+describe("ASK pane - open conversation survives a remount", () => {
+  it("reopens the saved conversation that was open before the remount", async () => {
+    sessionStorage.setItem("showme.ask.activeSession.v1", "s1");
+    render(<ASKPane code="ASK" />);
+    expect(await screen.findByText("Stored apple answer.", {}, { timeout: 5000 })).toBeInTheDocument();
+    expect(sidecarMock).toHaveBeenCalledWith("/api/ask/sessions/s1");
+    expect(sessionStorage.getItem("showme.ask.activeSession.v1")).toBe("s1");
+  });
+
+  it("forgets the link when the conversation no longer exists", async () => {
+    sessionStorage.setItem("showme.ask.activeSession.v1", "gone");
+    sidecarMock.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/llm/cost")) throw new Error("no ledger in tests");
+      if (path.startsWith("/api/ask/sessions")) {
+        if (path === "/api/ask/sessions/gone") throw new Error("404 not found");
+        return { sessions: [SESSION], count: 1, query: "" };
+      }
+      throw new Error(`unexpected sidecar call: ${path}`);
+    });
+    render(<ASKPane code="ASK" />);
+    expect(await screen.findByText(/could not be reopened/i, {}, { timeout: 5000 })).toBeInTheDocument();
+    expect(sessionStorage.getItem("showme.ask.activeSession.v1")).toBeNull();
+  });
+
+  it("does not call the store when no conversation was open", async () => {
+    render(<ASKPane code="ASK" />);
+    await screen.findByRole("button", { name: /apple week/i }, { timeout: 5000 });
+    expect(sidecarMock).not.toHaveBeenCalledWith("/api/ask/sessions/s1");
+  });
+});

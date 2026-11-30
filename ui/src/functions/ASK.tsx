@@ -110,6 +110,7 @@ import { useWorkspace } from "@/lib/workspace";
 import { navigate } from "@/lib/router";
 import { formatCurrency } from "@/lib/format";
 import { sidecarFetch } from "@/lib/sidecar";
+import { addStudioMemory } from "@/lib/agent-studio";
 import type { FunctionPaneProps } from "./registry-types";
 
 /** Views under the status strip: the chat, the tool catalogue, background tasks, workflows and the run history. */
@@ -132,6 +133,8 @@ const SUGGESTION_CHIPS = [
  */
 const THREAD_STORAGE_KEY = "showme.ask.thread.v1";
 const COST_STORAGE_KEY = "showme.ask.cost.v1";
+// The open saved conversation, so a pane remount reopens it and its plan edits stay saved to it.
+const ACTIVE_SESSION_STORAGE_KEY = "showme.ask.activeSession.v1";
 const MAX_PERSISTED_TURNS = 8;
 const MAX_HISTORY_TURNS = 6;
 
@@ -259,6 +262,16 @@ function loadSessionThread(): ChatTurn[] {
   }
 }
 
+function loadActiveSessionId(): string | null {
+  if (typeof sessionStorage === "undefined") return null;
+  try {
+    const raw = sessionStorage.getItem(ACTIVE_SESSION_STORAGE_KEY);
+    return raw && raw.length <= 128 ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
 function loadSessionCost(): number {
   if (typeof sessionStorage === "undefined") return 0;
   try {
@@ -370,7 +383,7 @@ export function ASKPane({ code }: FunctionPaneProps) {
   const [sessionsLoading, setSessionsLoading] = useState(true);
   const [sessionsError, setSessionsError] = useState<string | null>(null);
   const [sessionQuery, setSessionQuery] = useState("");
-  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(loadActiveSessionId);
   const [renameRequest, setRenameRequest] = useState<{ id: string; nonce: number } | null>(null);
   const [streamingText, setStreamingText] = useState("");
   // Calls of the answer in progress (running and completed), shown live in the Activity card.
@@ -399,6 +412,43 @@ export function ASKPane({ code }: FunctionPaneProps) {
     "off",
   );
   const planAbortRef = useRef<AbortController | null>(null);
+
+  // Keep the open conversation id across a pane remount (sessionStorage; never across restarts).
+  useEffect(() => {
+    if (typeof sessionStorage === "undefined") return;
+    try {
+      if (activeSessionId) sessionStorage.setItem(ACTIVE_SESSION_STORAGE_KEY, activeSessionId);
+      else sessionStorage.removeItem(ACTIVE_SESSION_STORAGE_KEY);
+    } catch {
+      /* storage unavailable: the conversation simply is not reopened after a remount */
+    }
+  }, [activeSessionId]);
+
+  // Reopen the conversation that was open before a remount: its stored turns and plan
+  // (steps and run history) come back, so further plan edits are saved to it again.
+  useEffect(() => {
+    const sid = loadActiveSessionId();
+    if (!sid) return;
+    let cancelled = false;
+    getAskSession(sid)
+      .then((detail) => {
+        if (cancelled || !mountedRef.current) return;
+        const hydrated = planStateFromMessages(detail.messages);
+        setActiveSessionId(detail.id);
+        setThread(threadFromStored(detail.messages));
+        setPlanByTurn(hydrated.steps);
+        setPlanRunsByTurn(hydrated.runs);
+      })
+      .catch((err: unknown) => {
+        if (cancelled || !mountedRef.current) return;
+        // Deleted or unreachable: forget the link, so a stale id is not reused.
+        setActiveSessionId(null);
+        setNotice(`The saved conversation could not be reopened: ${err instanceof Error ? err.message : String(err)}`);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Saves a stored answer's plan (steps + run history). Answers without a stored
   // id stay in memory only, as before.
@@ -561,6 +611,30 @@ export function ASKPane({ code }: FunctionPaneProps) {
     } catch (err) {
       if (mountedRef.current) {
         setNotice(`Export failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  };
+
+  // Saves an answer to agent memory only when the user asks (never automatic). The entry is
+  // a short note: the question and the start of the answer. It stays editable in Agents > Memory.
+  const rememberAnswer = async (turn: ChatTurn) => {
+    const idx = thread.findIndex((t) => t.id === turn.id);
+    const question = thread.slice(0, Math.max(0, idx)).reverse().find((t) => t.role === "user")?.query ?? "";
+    const answer = (turn.result?.narrative ?? "").replace(/\s+/g, " ").trim();
+    const text = [question.trim() && `Q: ${question.replace(/\s+/g, " ").trim()}`, answer]
+      .filter(Boolean)
+      .join(" — ")
+      .slice(0, 500);
+    if (!text) {
+      setNotice("This answer has no text to remember.");
+      return;
+    }
+    try {
+      await addStudioMemory("note", text, "ask");
+      if (mountedRef.current) setNotice("Answer saved to agent memory. Edit or delete it under Agents > Memory.");
+    } catch (err) {
+      if (mountedRef.current) {
+        setNotice(`Could not save to agent memory: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
   };
@@ -1118,6 +1192,7 @@ export function ASKPane({ code }: FunctionPaneProps) {
                     onOpen={onOpenHint}
                     onRegenerate={turn.id === lastAgentId && !running ? regenerateLast : undefined}
                     onCopy={() => void copyAnswer(turn)}
+                    onRemember={() => void rememberAnswer(turn)}
                     plan={{
                       steps,
                       runs: planRunsByTurn[turn.id] ?? [],
@@ -1467,6 +1542,7 @@ function ChatBubble({
   onOpen,
   onRegenerate,
   onCopy,
+  onRemember,
   plan,
 }: {
   turn: ChatTurn;
@@ -1476,6 +1552,7 @@ function ChatBubble({
   /** Present only on the latest answer when the pane is idle. */
   onRegenerate?: () => void;
   onCopy: () => void;
+  onRemember?: () => void;
   plan: {
     steps: PlanStep[];
     runs: PlanRun[];
@@ -1567,6 +1644,17 @@ function ChatBubble({
           >
             Copy as Markdown
           </button>
+          {onRemember ? (
+            <button
+              type="button"
+              style={answerActionButton}
+              onClick={onRemember}
+              aria-label="Remember answer"
+              title="Save this question and answer to agent memory (editable under Agents > Memory)"
+            >
+              Remember
+            </button>
+          ) : null}
           {onRegenerate ? (
             <button
               type="button"

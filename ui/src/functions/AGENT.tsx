@@ -338,6 +338,12 @@ export function AGENTPane(_props: FunctionPaneProps) {
                   {` · ${resultIsLive ? "live execution" : "fast probe"}`}
                 </div>
               )}
+              {result?.incomplete ? (
+                <div className="agent-summary" role="status" aria-live="polite" data-testid="agent-incomplete">
+                  Time budget reached: {result.skipped_count ?? "some"} function calls were not started, so
+                  those rows are not scored. Run again to fill them (real outputs are cached for 5 minutes).
+                </div>
+              ) : null}
               {result && result.ranked.length > 0 ? (
                 <EvidenceModeSummary ranked={result.ranked} />
               ) : null}
@@ -528,6 +534,22 @@ function EvidenceModeSummary({ ranked }: { ranked: AgentCandidateResult[] }) {
   );
 }
 
+/** A stamp converted to UTC ("2026-11-30 07:00 UTC"), or null when it does not parse. */
+function utcStamp(iso: string): string | null {
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return null;
+  return `${new Date(t).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+
+/** "live · 2026-11-30 10:00 UTC", "cached · as of …", "synthetic probe", or "no mode reported" (never a guess). */
+function evidenceDataText(row: AgentFunctionEvidence): string {
+  const when = row.as_of ? utcStamp(row.as_of) : null;
+  if (row.data_mode === "live") return when ? `live · ${when}` : "live";
+  if (row.data_mode === "cached") return when ? `cached · as of ${when}` : "cached";
+  if (row.data_mode === "synthetic") return "synthetic probe";
+  return "no mode reported";
+}
+
 const evidenceColumns: DataGridColumn<AgentFunctionEvidence>[] = [
   {
     key: "code",
@@ -558,6 +580,17 @@ const evidenceColumns: DataGridColumn<AgentFunctionEvidence>[] = [
     key: "signals",
     header: "signal",
     render: (row) => <span className="u-mono">{row.signals[0]?.path ?? "-"}</span>,
+  },
+  {
+    // Data mode per row: a live call or the cache (with its fetch time), never a guessed label.
+    key: "data_mode",
+    header: (
+      <span title="Where this row's data came from: a live call, the cache (with the time it was fetched), or no mode reported by the function.">
+        data
+      </span>
+    ),
+    width: "200px",
+    render: (row) => <span className="u-text-11 u-text-mute">{evidenceDataText(row)}</span>,
   },
   {
     key: "elapsed_ms",

@@ -9,6 +9,7 @@ classified as one of:
 * ``failed``      the function raised or returned an error status
 * ``unreported``  the function succeeded but reported no mode, so it is never guessed into live or cached
 * ``not_applicable`` the function does not apply to one candidate; it is left out of every count
+* ``skipped``     the live run's time budget ended before the call started; left out of every count
 
 Counts are honest: ``live`` and ``cached`` are ``None`` (not reported) when no
 row of a candidate reported a data mode, so an unknown mode never shows as zero.
@@ -24,6 +25,7 @@ PROBE_REASON = "agent nonblocking probe"
 PROBE_MODE_TAG = "agent_fast_probe"
 _FAILED_STATUSES = frozenset({"fail", "failed", "error", "timeout", "unavailable"})
 _NOT_APPLICABLE = "not_applicable"
+_SKIPPED = "skipped"
 
 
 def payload_data_mode(payload: Any) -> str | None:
@@ -54,6 +56,8 @@ def classify_row(row: dict[str, Any]) -> str:
     status = str(row.get("status") or "").lower()
     if status == _NOT_APPLICABLE:
         return _NOT_APPLICABLE
+    if status == _SKIPPED:
+        return _SKIPPED
     if status in _FAILED_STATUSES:
         return "failed"
     mode = row.get("data_mode")
@@ -71,10 +75,14 @@ def candidate_mode_counts(function_rows: Iterable[dict[str, Any]]) -> dict[str, 
     reported a mode. ``cached_as_of`` is the oldest cached timestamp, or None.
     """
     tally = {"live": 0, "cached": 0, "failed": 0, "synthetic": 0, "unreported": 0}
+    skipped = 0
     cached_stamps: list[str] = []
     for row in function_rows:
         cls = classify_row(row)
         if cls == _NOT_APPLICABLE:
+            continue
+        if cls == _SKIPPED:
+            skipped += 1
             continue
         tally[cls] += 1
         if cls == "cached":
@@ -90,6 +98,7 @@ def candidate_mode_counts(function_rows: Iterable[dict[str, Any]]) -> dict[str, 
         "failed": tally["failed"],
         "synthetic": tally["synthetic"],
         "unreported": tally["unreported"],
+        "skipped": skipped,
         "data_mode_reported": reported,
         "cached_as_of": min(cached_stamps) if cached_stamps else None,
     }

@@ -14,6 +14,9 @@ export type AgentModel = (typeof AGENT_MODELS)[number];
 export const MEMORY_TYPES = ["preference", "fact", "note"] as const;
 export type MemoryType = (typeof MEMORY_TYPES)[number];
 
+export const MEMORY_SOURCES = ["manual", "ask", "agent_run"] as const;
+export type MemorySource = (typeof MEMORY_SOURCES)[number];
+
 export interface StudioAgent {
   id: string;
   name: string;
@@ -38,7 +41,10 @@ export interface StudioMemoryEntry {
   type: MemoryType;
   text: string;
   enabled: boolean;
+  /** manual (typed by the user), ask (saved from an answer) or agent_run. */
+  source: MemorySource;
   created_at: string;
+  updated_at?: string;
   /** Shared words with the search query (set only by a search). */
   score?: number;
 }
@@ -330,10 +336,23 @@ export async function listStudioMemory(query?: string): Promise<StudioMemoryEntr
 export async function addStudioMemory(
   type: MemoryType,
   text: string,
+  source?: MemorySource,
 ): Promise<StudioMemoryEntry> {
   const res = await sidecarFetch<{ entry: StudioMemoryEntry }>(
     `${BASE}/memory`,
-    json({ type, text }),
+    json(source ? { type, text, source } : { type, text }),
+  );
+  return res.entry;
+}
+
+/** Rewrites an entry's type and/or text in place. The server keeps its source and creation time. */
+export async function updateStudioMemory(
+  id: string,
+  patch: { type?: MemoryType; text?: string },
+): Promise<StudioMemoryEntry> {
+  const res = await sidecarFetch<{ entry: StudioMemoryEntry }>(
+    `${BASE}/memory/${encodeURIComponent(id)}`,
+    send("PATCH", patch),
   );
   return res.entry;
 }
