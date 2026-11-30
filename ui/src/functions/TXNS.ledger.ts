@@ -217,7 +217,6 @@ export function ticketFromEntry(entry: LedgerEntry): LedgerTicketForm {
   };
 }
 
-/** Plain-language lines describing a previewed impact, for the ticket and the delete prompt. */
 /**
  * One sentence on what the journal write did to the PORT paper book, or null when
  * there is nothing to say (no sync reported, or nothing changed).
@@ -236,6 +235,7 @@ export function describePaperBook(sync: PaperBookSync | null | undefined): strin
   return `PORT book updated: ${parts.join(", ")}.`;
 }
 
+/** Plain-language lines describing a previewed impact, for the ticket and the delete prompt. */
 export function describeImpact(impact: LedgerImpact | null | undefined): string[] {
   if (!impact) return [];
   const lines: string[] = [];

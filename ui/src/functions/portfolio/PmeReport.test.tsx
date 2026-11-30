@@ -3,14 +3,16 @@
  * the ledger flows, a missing PME stays a dash, and the no-result statuses explain
  * themselves instead of showing numbers.
  */
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mockReturn: { current: unknown } = { current: null };
 let lastFnArgs: Record<string, unknown> | undefined;
+const calls: Record<string, unknown>[] = [];
 vi.mock("@/lib/useFunction", () => ({
   useFunction: (args: Record<string, unknown>) => {
     lastFnArgs = args;
+    calls.push(args);
     return mockReturn.current;
   },
 }));
@@ -40,6 +42,7 @@ afterEach(() => {
   cleanup();
   mockReturn.current = null;
   lastFnArgs = undefined;
+  calls.length = 0;
   try {
     localStorage.clear();
   } catch {
@@ -93,14 +96,27 @@ describe("PMEX pane", () => {
     expect(screen.getByLabelText("PMEX dated cash flows")).toBeTruthy();
   });
 
-  it("sends the benchmark param and reads the persisted benchmark", () => {
+  it("sends the benchmark param and reads the persisted benchmark", async () => {
     ok(OK_PAYLOAD);
     render(<PmeReportPane code="PMEX" />);
     expect(lastFnArgs).toMatchObject({ code: "PMEX", params: { benchmark: "SPY" } });
     const input = screen.getByLabelText("Benchmark") as HTMLInputElement;
     fireEvent.change(input, { target: { value: "qqq" } });
     expect(input.value).toBe("QQQ");
-    expect(lastFnArgs).toMatchObject({ params: { benchmark: "QQQ" } });
+    await waitFor(() => expect(lastFnArgs).toMatchObject({ params: { benchmark: "QQQ" } }));
+  });
+
+  it("does not request a partial benchmark while the symbol is still being typed", async () => {
+    ok(OK_PAYLOAD);
+    render(<PmeReportPane code="PMEX" />);
+    const input = screen.getByLabelText("Benchmark") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "s" } });
+    fireEvent.change(input, { target: { value: "sp" } });
+    fireEvent.change(input, { target: { value: "spy" } });
+    await waitFor(() => expect(lastFnArgs).toMatchObject({ params: { benchmark: "SPY" } }));
+    const sent = new Set(calls.map((c) => (c.params as { benchmark?: string } | undefined)?.benchmark));
+    expect(sent.has("S")).toBe(false);
+    expect(sent.has("SP")).toBe(false);
   });
 
   it("shows a dash, not zero, when PME is null", () => {

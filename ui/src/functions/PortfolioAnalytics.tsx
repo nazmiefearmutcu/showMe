@@ -17,6 +17,7 @@ import {
   type GridCsvColumn,
 } from "@/design-system";
 import { TimeSeriesChart } from "@/viz";
+import { useDebouncedValue } from "@/lib/useDebouncedValue";
 import { useFunction } from "@/lib/useFunction";
 import { MAX_BACKTEST_HANDOFF_SYMBOLS, useBacktestHandoffStore } from "@/lib/backtest-handoff";
 import { navigate } from "@/lib/router";
@@ -2001,6 +2002,7 @@ const HUB_TABS: { id: HubTabId; label: string }[] = [
 ];
 const HUB_TAB_IDS: HubTabId[] = HUB_TABS.map((tab) => tab.id);
 const HUB_DEFAULT_BENCHMARK = "SPY";
+const HUB_BENCHMARK_DEBOUNCE_MS = 400;
 const HUB_SOURCE = "local tax-lot ledger · yfinance daily closes";
 const HUB_OPT_SECTIONS = [
   "max_sharpe",
@@ -2045,6 +2047,37 @@ interface HubMethodRow {
 interface HubRelativeRow {
   metric: string;
   value: number | null;
+  display: string;
+}
+
+/**
+ * Relative-risk metrics in the order the table shows them. Alpha, tracking error and the
+ * capture ratios are fractions in the PNAV payload and are shown as percent; beta and the
+ * information ratio are unitless. Any other key in the payload (for example the
+ * `insufficient` flag) is not a metric and is left out.
+ */
+const HUB_RELATIVE_METRICS: { key: string; label: string; format: "pct" | "num" | "count" }[] = [
+  { key: "alpha_annual", label: "Alpha (annual)", format: "pct" },
+  { key: "beta", label: "Beta", format: "num" },
+  { key: "r_squared", label: "R squared", format: "num" },
+  { key: "tracking_error", label: "Tracking error (annual)", format: "pct" },
+  { key: "information_ratio", label: "Information ratio", format: "num" },
+  { key: "up_capture", label: "Up capture", format: "pct" },
+  { key: "down_capture", label: "Down capture", format: "pct" },
+  { key: "n_aligned", label: "Aligned days", format: "count" },
+];
+
+function hubRelativeRows(relative: PnavReport["relative"]): HubRelativeRow[] {
+  // The payload marks too few aligned days with `insufficient`; no metric is shown then.
+  if (!relative || relative.insufficient === true) return [];
+  return HUB_RELATIVE_METRICS.map(({ key, label, format }) => {
+    const value = hubFinite(relative[key]);
+    let display: string;
+    if (format === "pct") display = hubPct(value);
+    else if (format === "count") display = value == null ? formatMissing : String(Math.round(value));
+    else display = hubNum(value, 3);
+    return { metric: label, value, display };
+  });
 }
 
 function hubPct(value: number | null | undefined, signed = false): string {
@@ -2152,7 +2185,7 @@ const HUB_RELATIVE_COLUMNS: DataGridColumn<HubRelativeRow>[] = [
     width: 140,
     align: "right",
     numeric: true,
-    render: (row) => <span className="portfolio-analytics-num">{hubNum(row.value, 3)}</span>,
+    render: (row) => <span className="portfolio-analytics-num">{row.display}</span>,
   },
 ];
 
@@ -2197,7 +2230,9 @@ export function PortfolioAnalyticsHubPane({ code }: FunctionPaneProps) {
     "portfolio.hub.benchmark",
     HUB_DEFAULT_BENCHMARK,
   );
-  const benchmark = benchmarkInput.trim().toUpperCase() || HUB_DEFAULT_BENCHMARK;
+  // Requests follow the settled benchmark, not each keystroke (no partial symbols sent to yfinance).
+  const typedBenchmark = benchmarkInput.trim().toUpperCase() || HUB_DEFAULT_BENCHMARK;
+  const benchmark = useDebouncedValue(typedBenchmark, HUB_BENCHMARK_DEBOUNCE_MS);
   const [tab, setTab] = usePersistentOption<HubTabId>("portfolio.hub.tab", HUB_TAB_IDS, "overview");
   const pnavParams = useMemo(() => ({ benchmark }), [benchmark]);
   const pnav = useFunction<PnavReport>({ code: "PNAV", params: pnavParams });
@@ -2381,10 +2416,7 @@ function HubTabBody({ tab, report, points, asOf, benchmark, opt, universe }: Hub
   }
 
   if (tab === "benchmark") {
-    const relative: HubRelativeRow[] = Object.entries(report.relative ?? {}).map(([metric, value]) => ({
-      metric: metric.replace(/_/g, " "),
-      value: hubFinite(value),
-    }));
+    const relative = hubRelativeRows(report.relative);
     return (
       <div className="u-grid-gap-12" role="tabpanel">
         <DataGrid
