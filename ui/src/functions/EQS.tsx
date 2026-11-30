@@ -8,7 +8,15 @@
  * The ShowMe EQS function takes a DSL string + optional universe/limit and
  * returns a list of matching tickers with their evaluated metrics.
  */
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import {
   Card,
   CardBody,
@@ -54,6 +62,7 @@ import {
   type Criterion,
 } from "@/lib/screener/criteria";
 import { freshnessClause, readFreshness } from "@/lib/screener/freshness";
+import { nextSelection } from "@/lib/screener/selection";
 import {
   findSavedScreen,
   matchDelta,
@@ -179,6 +188,8 @@ export function EQSPane({ code }: FunctionPaneProps) {
   const [pageSize, setPageSize] = useState<number>(25);
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  // The last row clicked on the checkbox column; a Shift click selects the run from here.
+  const anchorRef = useRef<string | null>(null);
   const [actionStatus, setActionStatus] = useState<string | null>(null);
   const [fetchedAt, setFetchedAt] = useState<string | null>(null);
   const [runId, setRunId] = useState<string | null>(null);
@@ -207,6 +218,7 @@ export function EQSPane({ code }: FunctionPaneProps) {
     setRunId(null);
     setElapsed(null);
     setSelected(new Set());
+    anchorRef.current = null;
     setActionStatus(null);
     setPage(1);
     try {
@@ -273,13 +285,22 @@ export function EQSPane({ code }: FunctionPaneProps) {
   );
   const sortableKeys = useMemo(() => numericKeys(rows), [rows]);
 
-  const toggleSelected = (symbol: string) =>
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(symbol)) next.delete(symbol);
-      else next.add(symbol);
-      return next;
-    });
+  // Symbols in the order the current page shows them; a Shift click selects the run between two rows.
+  const pageOrder = useMemo(
+    () =>
+      pageInfo.pageRows
+        .map((r) => String(r.symbol ?? r.ticker ?? ""))
+        .filter((sym) => sym !== ""),
+    [pageInfo.pageRows],
+  );
+
+  const selectRow = useCallback(
+    (symbol: string, shift: boolean) => {
+      setSelected((prev) => nextSelection(prev, pageOrder, anchorRef.current, symbol, shift));
+      anchorRef.current = symbol;
+    },
+    [pageOrder],
+  );
 
   const watchLists = watchStore?.lists ?? [];
   const effectiveTargetId =
@@ -579,8 +600,49 @@ export function EQSPane({ code }: FunctionPaneProps) {
             type="checkbox"
             aria-label={`Select ${sym}`}
             checked={selected.has(sym)}
-            onChange={() => toggleSelected(sym)}
+            onChange={(event) =>
+              selectRow(sym, Boolean((event.nativeEvent as MouseEvent).shiftKey))
+            }
           />
+        );
+      },
+    };
+    const openCol: DataGridColumn<Record<string, unknown>> = {
+      key: "__open",
+      header: "Open",
+      sortable: false,
+      width: 210,
+      render: (r) => {
+        const sym = String(r.symbol ?? r.ticker ?? "");
+        if (!sym) return null;
+        const path = encodeURIComponent(sym);
+        return (
+          <span style={{ display: "inline-flex", gap: 4 }}>
+            <button
+              type="button"
+              className="btn btn--ghost u-btn-mini"
+              aria-label={`Open ${sym} in Equity Research`}
+              onClick={() => navigate(`/symbol/${path}/DES`)}
+            >
+              Research
+            </button>
+            <button
+              type="button"
+              className="btn btn--ghost u-btn-mini"
+              aria-label={`Open ${sym} news`}
+              onClick={() => navigate(`/symbol/${path}/NEWS`)}
+            >
+              News
+            </button>
+            <button
+              type="button"
+              className="btn btn--ghost u-btn-mini"
+              aria-label={`Open ${sym} in Paper Trading`}
+              onClick={() => navigate(`/symbol/${path}/PAPR`)}
+            >
+              Trade
+            </button>
+          </span>
         );
       },
     };
@@ -600,8 +662,8 @@ export function EQSPane({ code }: FunctionPaneProps) {
         );
       },
     };
-    return [selectCol, ...cols, trendCol];
-  }, [cols, selected, trends, pageSymbols.length]);
+    return [selectCol, ...cols, trendCol, openCol];
+  }, [cols, selected, trends, pageSymbols.length, selectRow]);
 
   const activeFilters: Array<{ id: string; label: string; onRemove?: () => void }> = [];
   activeFilters.push({ id: "universe", label: `UNIV · ${universe}` });
@@ -1152,7 +1214,7 @@ export function EQSPane({ code }: FunctionPaneProps) {
                             }}
                             style={selectStyle}
                           >
-                            {[25, 50, 100].map((n) => (
+                            {[25, 50, 100, 250].map((n) => (
                               <option key={n} value={n}>
                                 {n} / page
                               </option>

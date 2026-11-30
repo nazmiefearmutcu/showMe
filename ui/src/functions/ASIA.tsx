@@ -44,6 +44,11 @@ import {
   ENDPOINT_CATEGORIES,
   EXPLORER_REGION_OPTIONS,
   endpointsIn,
+  isNumericColumn,
+  nextAsiaSort,
+  sortAsiaRows,
+  type AsiaSort,
+  recordCountLabel,
   explorerColumns,
   filterRows,
   FLOW_OPTIONS,
@@ -110,6 +115,21 @@ function Toolbar({ children }: { children: ReactNode }) {
   return (
     <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
       {children}
+    </div>
+  );
+}
+
+/** A table's own source and fetch time, so each grid states where its rows came from. */
+function TableStamp({
+  source,
+  asOf,
+}: {
+  source: string | null | undefined;
+  asOf: string | null | undefined;
+}) {
+  return (
+    <div style={{ fontSize: 11, color: "var(--text-mute)" }}>
+      {source ?? "Eastmoney public endpoints (keyless)"} · as of {asOfLabel(asOf)}
     </div>
   );
 }
@@ -489,6 +509,7 @@ function CompanyView({
         </span>
       </Toolbar>
       <h3 style={{ margin: "4px 0 0", fontSize: 13 }}>Top free-float holders</h3>
+      <TableStamp source={payload.source} asOf={payload.as_of} />
       {holders?.status === "provider_unavailable" ? (
         <Empty
           title="Holders unavailable"
@@ -520,6 +541,7 @@ function CompanyView({
         />
       )}
       <h3 style={{ margin: "4px 0 0", fontSize: 13 }}>Financial summary</h3>
+      <TableStamp source={payload.source} asOf={payload.as_of} />
       {financials?.status === "provider_unavailable" ? (
         <Empty
           title="Financials unavailable"
@@ -560,6 +582,7 @@ function HotView({ payload }: { payload: AsiaPayload }) {
   const unnamed = rows.filter((r) => !textOrNull(r.name)).length;
   return (
     <div className="u-grid-gap-14">
+      <TableStamp source={payload.source} asOf={payload.as_of} />
       {unnamed > 0 ? (
         <div role="status" style={{ fontSize: 12, color: "var(--text-mute)" }}>
           {unnamed} of {rows.length} names could not be resolved by the quote lookup; those rows
@@ -712,6 +735,12 @@ function ExplorerView({ payload, state }: { payload: AsiaPayload; state: Explore
     [payload.rows, state.executed],
   );
   const resultColumns = useMemo(() => explorerColumns(results), [results]);
+  // The result grid is sorted here (controlled), so a header click reorders the rows the table shows.
+  const [resultSort, setResultSort] = useState<AsiaSort>({ key: null, dir: "none" });
+  const sortedResults = useMemo(
+    () => sortAsiaRows(results, resultSort.key, resultSort.dir),
+    [results, resultSort],
+  );
   return (
     <div className="u-grid-gap-14">
       <Toolbar>
@@ -782,6 +811,16 @@ function ExplorerView({ payload, state }: { payload: AsiaPayload; state: Explore
           onChange={(v) => state.onFormat(String(v))}
         />
       </Toolbar>
+      {!state.executed ? null : (
+        <div
+          role="status"
+          style={{ fontSize: 12, color: "var(--text-mute)", display: "flex", gap: 10, flexWrap: "wrap" }}
+        >
+          <span>{recordCountLabel(results.length)}</span>
+          <span>{payload.source ?? "Eastmoney public endpoints (keyless)"}</span>
+          <span>fetched {asOfLabel(payload.as_of)}</span>
+        </div>
+      )}
       {!state.executed ? null : state.format === "json" ? (
         <pre
           aria-label="Endpoint JSON"
@@ -791,12 +830,26 @@ function ExplorerView({ payload, state }: { payload: AsiaPayload; state: Explore
         </pre>
       ) : (
         <DataGrid
-          columns={resultColumns.map((key) => ({
-            key,
-            header: key,
-            render: (row: AsiaRow) => cellText(row[key]),
-          }))}
-          rows={results}
+          sortBy={resultSort.key ?? undefined}
+          sortDir={resultSort.dir}
+          onSort={(key) => setResultSort((current) => nextAsiaSort(current, key))}
+          columns={resultColumns.map((key): DataGridColumn<AsiaRow> => {
+            const numeric = isNumericColumn(results, key);
+            return {
+              key,
+              header: key,
+              sortable: true,
+              numeric,
+              align: numeric ? "right" : undefined,
+              render: (row: AsiaRow) =>
+                numeric ? (
+                  <span style={{ fontVariantNumeric: "tabular-nums" }}>{cellText(row[key])}</span>
+                ) : (
+                  cellText(row[key])
+                ),
+            };
+          })}
+          rows={sortedResults}
           rowKey={(_r, i) => `${i}`}
           density="compact"
           ariaLabel="Endpoint result"
