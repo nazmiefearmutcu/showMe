@@ -83,6 +83,77 @@ describe("EVALRPT export", () => {
     expect(html).not.toContain("Needs <5 dates");
   });
 
+  it("writes the top-minus-bottom t-statistic as its own CSV row", () => {
+    const withSpread: EvalPayload = {
+      ...payload,
+      sections: [
+        {
+          id: "quantiles",
+          title: "Factor quantiles",
+          status: "ok",
+          metrics: [
+            {
+              name: "quantile_spread",
+              label: "Top minus bottom Q5",
+              value: 0.012,
+              n: 80,
+              method: "Per date spread, averaged.",
+              ci95: [0.004, 0.02],
+              t_stat: 2.7,
+            },
+            {
+              name: "monotonicity",
+              label: "Bucket monotonicity (Spearman)",
+              value: null,
+              n: 5,
+              method: "Spearman over bucket means.",
+            },
+          ],
+        },
+      ],
+      skipped: [],
+    };
+    const rows = evalCsvRows(withSpread);
+    expect(rows).toContainEqual([
+      "Factor quantiles",
+      "Top minus bottom Q5, t-statistic",
+      2.7,
+      80,
+      expect.stringContaining("t-statistic of the mean"),
+      null,
+      null,
+    ]);
+    // A null t-statistic adds no row and is never written as zero.
+    expect(rows.filter((r) => String(r[1]).includes("t-statistic"))).toHaveLength(1);
+    expect(rows.find((r) => r[1] === "Bucket monotonicity (Spearman)")?.[2]).toBeNull();
+  });
+
+  it("states the OOS measure and that it is not the walk-forward backtest, in CSV and HTML", () => {
+    const withOos: EvalPayload = {
+      ...payload,
+      sections: [
+        {
+          id: "oos",
+          title: "Holdout IC",
+          status: "ok",
+          measure: "Factor rank-IC stability: the per-date IC series split at the holdout boundary.",
+          note: "This is not the walk-forward out-of-sample backtest (backtest_framework.WalkForwardBacktest).",
+          split_date: "2026-01-02",
+          metrics: [
+            { name: "holdout_mean_ic", label: "Mean rank IC, holdout", value: 0.03, n: 40, method: "Mean." },
+          ],
+        },
+      ],
+      skipped: [],
+    };
+    const csv = evalCsv(withOos);
+    expect(csv).toContain("Holdout IC,note,");
+    expect(csv).toContain("not the walk-forward out-of-sample backtest");
+    const html = evalHtml(withOos);
+    expect(html).toContain("Measure: Factor rank-IC stability");
+    expect(html).toContain("This is not the walk-forward out-of-sample backtest");
+  });
+
   it("escapes markup in every interpolated value", () => {
     expect(escapeHtml('<a href="x">&</a>')).toBe(
       "&lt;a href=&quot;x&quot;&gt;&amp;&lt;/a&gt;",

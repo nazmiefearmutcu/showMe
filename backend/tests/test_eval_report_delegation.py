@@ -147,3 +147,34 @@ def test_build_sections_passes_the_interval_to_risk():
     sections = er.build_sections(scores, close, fwd, quantiles=5, cost_bps=0, oos_fraction=0.3, interval="4h")
     risk = next(s for s in sections if s["id"] == "risk")
     assert any(m["label"].startswith("1-bar (4h) VaR") for m in risk["metrics"])
+
+
+# ---------- oos is labelled as a different measure from the walk-forward strategy OOS ----------
+
+def test_oos_section_states_it_is_a_rank_ic_stability_measure_not_walk_forward():
+    scores, fwd, _close = _panel(dates=60)
+    ic = er.per_date_ic(scores, fwd)
+    section = er.oos_section(ic, oos_fraction=0.25)
+    assert section["measure"] == er.OOS_MEASURE
+    assert "rank-IC stability" in section["measure"]
+    assert "WalkForwardBacktest" in section["note"]
+    assert "not the walk-forward" in section["note"]
+
+
+def test_oos_section_does_not_claim_a_walk_forward_backtest_was_run():
+    from showme.engine.services import backtest_framework
+
+    scores, fwd, _close = _panel(dates=60)
+    ic = er.per_date_ic(scores, fwd)
+    section = er.oos_section(ic, oos_fraction=0.25)
+    # The holdout numbers come from the IC series alone, never from a strategy backtest.
+    assert backtest_framework.WalkForwardBacktest is not None
+    assert {m["name"] for m in section["metrics"]} == {"in_sample_mean_ic", "holdout_mean_ic"}
+    assert "walk_forward" not in section
+
+
+def test_quantile_spread_keeps_its_t_stat_in_the_payload():
+    scores, fwd, _close = _panel(dates=40, names=20, seed=3)
+    section = er.quantile_section(scores, fwd, q=5)
+    spread = next(m for m in section["metrics"] if m["name"] == "quantile_spread")
+    assert spread["t_stat"] is not None

@@ -12,13 +12,17 @@ Sections:
              at 95%, total return net of a flat cost per unit of notional traded
   oos        holdout tail of the date sequence: IC in-sample versus the tail. The
              factor is fixed (not fitted), so this is a stability check, not a model test.
+             It is a different measure from the walk-forward strategy out-of-sample result
+             (backtest_framework.WalkForwardBacktest), which scores a strategy's equity and
+             needs a strategy, not a factor expression. The section says so in its note.
 
 Shared delegation (no section re-implements a shared number):
   ic         factor_lab.cross_sectional_ic (through per_date_ic)
   quantiles  factor_lab.quantile_returns, which buckets with factor_lab.assign_buckets
   risk       backtest_analytics.drawdown_series for the drawdown; the top bucket comes
              from factor_lab.assign_buckets, the same rule as the quantile section
-  oos        factor_lab.holdout_ic_split
+  oos        factor_lab.holdout_ic_split (a labelled rank-IC stability measure, not the
+             walk-forward strategy OOS in backtest_framework)
 
 Canonical bucket rule: rank by score (ties broken by position), bucket floor((rank-1)*q/n).
 Bucket 1 is the lowest score and bucket q the highest.
@@ -291,6 +295,14 @@ def risk_section(
     }
 
 
+OOS_MEASURE = "Factor rank-IC stability: the per-date IC series split at the holdout boundary."
+OOS_NOTE = (
+    "This is not the walk-forward out-of-sample backtest (backtest_framework.WalkForwardBacktest). "
+    "That backtest scores a trading strategy's out-of-sample equity and needs a strategy, not a "
+    "factor expression, so this report does not reuse it."
+)
+
+
 def oos_section(ic: pd.Series, oos_fraction: float) -> dict[str, Any]:
     """Holdout split of the per-date IC series, delegated to factor_lab.holdout_ic_split."""
     split = factor_lab.holdout_ic_split(ic, oos_fraction, min_each=MIN_DATES)
@@ -312,6 +324,8 @@ def oos_section(ic: pd.Series, oos_fraction: float) -> dict[str, Any]:
         "id": "oos",
         "title": SECTION_TITLES["oos"],
         "status": "ok",
+        "measure": OOS_MEASURE,
+        "note": OOS_NOTE,
         "split_date": _label(split["split_date"]),
         "metrics": [
             _metric("in_sample_mean_ic", "Mean rank IC, in-sample", head["mean"], head["n"],
