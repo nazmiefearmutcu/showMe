@@ -86,7 +86,8 @@ describe("OSA basket listing refusals", () => {
         legs: [],
         errors: [
           {
-            index: 1,
+            // The sell 195 leg is sent first (sells first), so it is position 0 in the basket sent.
+            index: 0,
             status: "unlisted",
             reason:
               "strike 195 CALL is not listed for AAPL 2026-12-18 (nearest listed: 190, 200)",
@@ -104,6 +105,22 @@ describe("OSA basket listing refusals", () => {
     expect(screen.queryByRole("list", { name: "Basket legs" })).toBeNull();
   });
 
+  it("names the strategy leg position, not the sell-first position in the sent basket", async () => {
+    runFunction.mockResolvedValue({
+      data: {
+        status: "rejected",
+        legs: [],
+        errors: [{ index: 1, status: "unlisted", reason: "strike 190 CALL is not listed" }],
+      },
+    });
+    seedLegs(TWO_LEGS);
+    render(<OSAPane code="OSA" symbol="SPY" />);
+    fireEvent.click(screen.getByRole("button", { name: "Send basket to paper" }));
+    const refused = await screen.findByTestId("osa-basket-refused");
+    expect(refused.textContent).toContain("Leg 1: strike 190 CALL is not listed");
+    expect(refused.textContent).not.toContain("Leg 2:");
+  });
+
   it("refuses a preview the same way, and the note says the chain is checked", async () => {
     runFunction.mockResolvedValue({
       data: {
@@ -111,7 +128,8 @@ describe("OSA basket listing refusals", () => {
         legs: [],
         errors: [
           {
-            index: 0,
+            // The buy 190 leg is position 1 in the sent basket (sells first), and it is Leg 1 as entered.
+            index: 1,
             status: "unlisted",
             reason: "expiry 2026-12-18 is not listed for AAPL",
           },

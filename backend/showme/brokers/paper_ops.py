@@ -483,6 +483,9 @@ async def run_basket(
     the legs already placed, so the caller can retry only the failed ones by
     passing the earlier result rows back as ``previous``. Paper legs dedupe on
     ``client_id``; live legs carry it in their notes but dedupe is the venue's job.
+    The ``index`` in every error row is the leg's position in ``legs`` as sent, not
+    the position the user entered it; a caller that reorders legs (the OSA pane sends
+    sells first) must map it back.
     """
     key = basket_id or uuid.uuid4().hex[:10]
     errors: list[dict[str, Any]] = []

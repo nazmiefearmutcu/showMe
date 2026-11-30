@@ -565,9 +565,14 @@ export function OSAPane({ code }: FunctionPaneProps) {
       const data = res.data ?? null;
       // The backend refuses the whole basket when a leg is not on the listed chain (or the chain is unreadable).
       if (data?.status === "rejected") {
+        // The backend numbers legs by their position in the array sent (sells first), so map each
+        // refusal back to the leg's position in the strategy as the user entered it.
         setBasketView({
           kind: "refused",
-          failures: (data.errors ?? []).map((e) => ({ index: e.index, reason: e.reason })),
+          failures: (data.errors ?? []).map((e) => ({
+            index: plan.legs[e.index]?.index ?? -1,
+            reason: e.reason,
+          })),
         });
         return;
       }
