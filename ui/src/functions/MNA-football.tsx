@@ -39,7 +39,7 @@ export interface ReverseDcfInputs {
   terminal_growth?: number;
   discount_rate?: number;
   shares_outstanding?: number;
-  /** Total debt less total cash in $m, from the provider (DCFS). Absent when the provider had none. */
+  /** Total debt less total cash in millions of the price currency, from the provider (DCFS). Absent when the provider had no same-currency figure. */
   net_debt?: number;
   fade?: boolean;
 }

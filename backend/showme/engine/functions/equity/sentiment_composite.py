@@ -62,21 +62,42 @@ def _tone_label(score: float | None) -> str | None:
     return "neutral"
 
 
+# Tone names the scorers emit: the FinBERT and VADER names, the id-style names of
+# FinBERT variants (label_0 negative, label_1 neutral, label_2 positive) and the
+# bullish/bearish words some models use. Anything else is not a tone.
+_POSITIVE_TONES = frozenset({"positive", "pos", "bullish", "label_2"})
+_NEGATIVE_TONES = frozenset({"negative", "neg", "bearish", "label_0"})
+_NEUTRAL_TONES = frozenset({"neutral", "label_1"})
+
+
+def canonical_tone(label: Any) -> str | None:
+    """positive, negative or neutral for a scorer label; None when the label is not a tone."""
+    text = str(label or "").strip().lower()
+    if text in _POSITIVE_TONES:
+        return "positive"
+    if text in _NEGATIVE_TONES:
+        return "negative"
+    if text in _NEUTRAL_TONES:
+        return "neutral"
+    return None
+
+
 def _headline_tally(headlines: list[dict[str, Any]]) -> tuple[dict[str, int], int]:
     """Bullish, neutral and bearish counts, plus the headlines with no tone label.
 
     A headline the scorer did not label is not a neutral one: it is counted apart
-    as ``unscored`` so a missing tone never reads as a neutral tone.
+    as ``unscored`` so a missing tone never reads as a neutral tone. Labels are
+    normalised first, so a scored id-style label is still counted by its tone.
     """
     tally = {"bullish": 0, "neutral": 0, "bearish": 0}
     unscored = 0
     for item in headlines:
-        label = str(item.get("sentiment") or "").strip().lower()
-        if label == "positive":
+        tone = canonical_tone(item.get("sentiment"))
+        if tone == "positive":
             tally["bullish"] += 1
-        elif label == "negative":
+        elif tone == "negative":
             tally["bearish"] += 1
-        elif label == "neutral":
+        elif tone == "neutral":
             tally["neutral"] += 1
         else:
             unscored += 1
@@ -102,7 +123,9 @@ def headline_row(item: dict[str, Any]) -> dict[str, Any]:
     ``services.sentiment`` (or the provider model) and is ``None`` when the
     provider reported no model, so a missing tier is never shown as a tier.
     """
-    return {key: item.get(key) for key in HEADLINE_ROW_FIELDS}
+    row = {key: item.get(key) for key in HEADLINE_ROW_FIELDS}
+    row["sentiment"] = canonical_tone(item.get("sentiment")) or row["sentiment"]
+    return row
 
 
 def compose_sentiment(

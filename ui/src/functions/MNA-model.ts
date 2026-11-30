@@ -697,7 +697,7 @@ export const FOOTBALL_SPEC: FormSpec = {
       kind: "number",
       unit: "$m",
       value: "",
-      hint: "Net debt the buyer takes over, in $m. Blank uses the provider's total debt less total cash for the symbol; with neither, the LBO row is a gap.",
+      hint: "Net debt the buyer takes over, in millions of the price currency. Blank uses the provider's total debt less total cash for the symbol when both are in the price currency; otherwise the LBO row is a gap.",
     },
     {
       id: "lbo_target_irr_low",

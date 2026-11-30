@@ -254,12 +254,24 @@ async def _net_debt_bridge(deps: Any, instrument: Instrument | None) -> dict[str
     except Exception as exc:  # the provider failing is a gap, not a DCFS failure
         return {"net_debt": None, "source": None,
                 "reason": f"balance-sheet provider did not answer ({str(exc) or type(exc).__name__})"}
-    debt = _finite_number(raw.get("totalDebt") if isinstance(raw, dict) else None)
-    cash = _finite_number(raw.get("totalCash") if isinstance(raw, dict) else None)
+    info = raw if isinstance(raw, dict) else {}
+    debt = _finite_number(info.get("totalDebt"))
+    cash = _finite_number(info.get("totalCash"))
     if debt is None or cash is None:
         return {"net_debt": None, "source": "yfinance reference data",
                 "reason": "the provider did not return both total debt and total cash"}
-    return {"net_debt": round((debt - cash) / 1e6, 3), "source": "yfinance reference data: totalDebt less totalCash",
+    price_ccy = str(info.get("currency") or "").strip().upper()
+    book_ccy = str(info.get("financialCurrency") or "").strip().upper()
+    if not price_ccy or not book_ccy:
+        return {"net_debt": None, "source": "yfinance reference data",
+                "reason": "the provider did not say which currency the balance sheet is in"}
+    if book_ccy != price_ccy:
+        # No FX conversion is made: a balance sheet in another currency would be read as the price currency.
+        return {"net_debt": None, "source": "yfinance reference data",
+                "reason": f"the balance sheet is in {book_ccy} and the price in {price_ccy}; "
+                          f"enter net debt in {price_ccy} millions on the football tab"}
+    return {"net_debt": round((debt - cash) / 1e6, 3),
+            "source": f"yfinance reference data: totalDebt less totalCash, {price_ccy} millions",
             "reason": None}
 
 

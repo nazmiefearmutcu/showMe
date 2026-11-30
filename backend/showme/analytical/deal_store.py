@@ -167,14 +167,15 @@ def _deal_year(deal: dict[str, Any]) -> int | None:
     return int(match.group(1)) if match else None
 
 
-def _regression_row(deal: dict[str, Any]) -> dict[str, Any] | None:
-    """Premium, EV/EBITDA multiple and year of one stored deal, each only as the filing states it."""
-    premium = _premium(deal)
-    if premium is None:
-        return None
+def _regression_row(deal: dict[str, Any]) -> dict[str, Any]:
+    """Premium, EV/EBITDA multiple and year of one stored deal, each only as the filing states it.
+
+    A term the filing does not state is None, so the regression counts the deal as
+    excluded (and says why) rather than leaving it out of the count unseen.
+    """
     return {
         "key": deal.get("key"),
-        "premium": premium,
+        "premium": _premium(deal),
         "multiple": _stated_number(deal, "ev_multiple"),
         "year": _deal_year(deal),
     }
@@ -207,7 +208,7 @@ def summarise(deals: Iterable[dict[str, Any]]) -> dict[str, Any]:
         })
     by_industry.sort(key=lambda g: (-g["deal_count"], g["industry"]))
     return {
-        "regression_rows": [r for r in (_regression_row(d) for d in rows) if r is not None],
+        "regression_rows": [_regression_row(d) for d in rows],
         "deal_count": len(rows),
         "premium": {
             "n": len(premiums),

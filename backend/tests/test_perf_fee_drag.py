@@ -140,3 +140,31 @@ def test_gross_vs_net_is_consistent_with_its_own_fee_schedule() -> None:
     out = gross_vs_net(series, management_fee=0.02, performance_fee=0.2, risk_free_rate=0.0)
     assert out["ending_nav_net"] == pytest.approx(math.prod(1.0 + r for r in out["net_returns"]))
     assert out["ending_nav_gross"] == pytest.approx(math.prod(1.0 + r for r in series))
+
+
+def test_a_fee_schedule_that_exhausts_nav_never_yields_a_return_below_minus_100_percent() -> None:
+    # A -99% month with a 20% management fee would leave a negative NAV without the floor.
+    fees = fee_schedule([-0.99, 0.05, 0.05], management_fee=0.20, performance_fee=0.20)
+    assert fees["wiped_out"] is True
+    assert all(r >= -1.0 for r in fees["net_returns"])
+    assert fees["ending_nav_net"] == 0.0
+
+
+def test_a_wiped_out_series_reports_net_statistics_as_gaps_not_numbers() -> None:
+    out = gross_vs_net([-0.99, 0.05, 0.05], management_fee=0.20, performance_fee=0.20, risk_free_rate=0.0)
+    assert out["net_wiped_out"] is True
+    assert all(v is None for v in out["net"].values())
+    assert all(v is None for v in out["fee_drag"].values())
+    assert out["gross"]["cagr"] is not None  # gross statistics stay as computed
+
+
+def test_perf_warns_when_the_fee_schedule_wipes_out_the_series() -> None:
+    res = _run(returns="-99, 5, 5", management_fee_pct=20, performance_fee_pct=20)
+    assert res.data["status"] == "ok"
+    assert res.data["net"]["max_drawdown"] is None
+    assert any("zero" in w for w in (res.warnings or []))
+
+
+def test_an_ordinary_series_is_not_flagged_as_wiped_out() -> None:
+    out = gross_vs_net([0.01, -0.02, 0.03], management_fee=0.02, performance_fee=0.2, risk_free_rate=0.0)
+    assert out["net_wiped_out"] is False

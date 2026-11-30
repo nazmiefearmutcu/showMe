@@ -151,14 +151,31 @@ def _bridge(deps, instrument=AAPL):
     return _run(dcfs_mod._net_debt_bridge(deps, instrument))
 
 
+_USD = {"currency": "USD", "financialCurrency": "USD"}
+
+
 def test_net_debt_is_total_debt_less_cash_in_millions():
-    out = _bridge(types.SimpleNamespace(yfinance=_Provider({"totalDebt": 110.0e9, "totalCash": 60.0e9})))
+    out = _bridge(types.SimpleNamespace(yfinance=_Provider({"totalDebt": 110.0e9, "totalCash": 60.0e9, **_USD})))
     assert out["net_debt"] == pytest.approx(50000.0)
-    assert out["reason"] is None and "totalDebt" in out["source"]
+    assert out["reason"] is None and "totalDebt" in out["source"] and "USD millions" in out["source"]
+
+
+def test_net_debt_in_a_currency_other_than_the_price_is_a_gap_not_a_usd_figure():
+    # The balance sheet is in EUR while the shares trade in USD: no FX is applied, so no number.
+    out = _bridge(types.SimpleNamespace(yfinance=_Provider(
+        {"totalDebt": 110.0e9, "totalCash": 60.0e9, "currency": "USD", "financialCurrency": "EUR"})))
+    assert out["net_debt"] is None
+    assert "EUR" in out["reason"] and "USD" in out["reason"]
+
+
+def test_net_debt_without_a_stated_currency_is_a_gap_with_reason():
+    out = _bridge(types.SimpleNamespace(yfinance=_Provider({"totalDebt": 110.0e9, "totalCash": 60.0e9})))
+    assert out["net_debt"] is None
+    assert "currency" in out["reason"]
 
 
 def test_net_debt_missing_total_is_a_gap_with_reason_not_zero():
-    out = _bridge(types.SimpleNamespace(yfinance=_Provider({"totalDebt": 110.0e9})))
+    out = _bridge(types.SimpleNamespace(yfinance=_Provider({"totalDebt": 110.0e9, **_USD})))
     assert out["net_debt"] is None
     assert "total cash" in out["reason"]
 
@@ -320,3 +337,19 @@ def test_scan_regression_is_insufficient_and_says_so_with_few_deals():
     res = _run(_mna_cls()(deps=deps).execute(None, analysis="deal_scan"))
     assert res.data["regression"]["status"] == "insufficient_data"
     assert res.data["regression"]["coefficients"] is None
+
+
+def test_a_stored_deal_without_a_stated_premium_is_counted_as_excluded_not_dropped():
+    store = store_mod.empty_store()
+    _stored_deal(store, 0)
+    fields = {f: {"status": "not_stated", "value": None, "source_url": None, "document": None, "quote": None}
+              for f in dp.FIELDS}
+    store_mod.upsert_deal(
+        store, target="No premium Co", accession="acc-np", fields=fields,
+        filing={"accession": "acc-np", "filing_date": "2021-06-01", "document_url": _URL},
+        industry="Services", industry_basis="test", now="2026-11-30T00:00:00+00:00",
+    )
+    rows = store_mod.summarise(store["deals"].values())["regression_rows"]
+    assert len(rows) == 2
+    res = m.deal_regression({"rows": rows, "target": "premium"})
+    assert res["rows_supplied"] == 2 and res["rows_excluded"] == 1 and res["rows_used"] == 1
