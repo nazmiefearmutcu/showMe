@@ -25,7 +25,13 @@ import {
 } from "@/design-system";
 import { downloadCsv, fileSlug, TimeSeriesChart } from "@/viz";
 import { buildTsvRow, copyTextToClipboard } from "@/design-system/clipboard";
-import { withCellSource } from "./macro-panel-kit";
+import {
+  OfflineBanner,
+  ProvenanceLine,
+  isCachedPayload,
+  useLastGood,
+  withCellSource,
+} from "./macro-panel-kit";
 import { useFunction } from "@/lib/useFunction";
 import { openFunctionTarget } from "@/lib/palette-actions";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
@@ -259,7 +265,16 @@ export function ECSTPane({ code }: FunctionPaneProps) {
     params,
   });
 
-  const payload = data?.data ?? {};
+  // Last good copy for the same request: an outage shows it labelled as a cached copy
+  // with a retry, never a blank pane and never silently stale numbers.
+  const good = useLastGood<EcstPayload>(
+    state,
+    data?.data,
+    data?.fetched_at,
+    JSON.stringify(params),
+  );
+  const shownState = good.usingStoredCopy ? "ok" : state;
+  const payload = good.shown ?? {};
   // ECST#5: the backend's own reason for a frequency it did not apply, shown verbatim.
   const notApplied =
     payload.frequency_applied === false
@@ -395,6 +410,8 @@ export function ECSTPane({ code }: FunctionPaneProps) {
     asOf: stats.latest?.date ?? null,
   };
   const provenanceSource = provenance.source;
+  const fetchedAt = good.usingStoredCopy ? good.storedAt : (data?.fetched_at ?? null);
+  const cachedCopy = good.usingStoredCopy || isCachedPayload(payload, data?.metadata);
 
   const copyTable = () => {
     const { header, rows: tableRows } = exportTable(chartSeries);
@@ -575,13 +592,20 @@ export function ECSTPane({ code }: FunctionPaneProps) {
           }
         />
         <PaneBody>
-          {state === "loading" || state === "idle" ? (
+          <OfflineBanner
+            active={good.usingStoredCopy}
+            storedAt={good.storedAt}
+            hasStoredCopy={good.shown !== undefined}
+            onRetry={refetch}
+            testId="ecst-offline-banner"
+          />
+          {shownState === "loading" || shownState === "idle" ? (
             <div className="u-grid-gap-12">
               <Skeleton height={88} />
               <Skeleton height={120} />
               <Skeleton height={200} />
             </div>
-          ) : state === "error" ? (
+          ) : shownState === "error" ? (
             <Empty
               title="Series load failed"
               body={error?.message ?? "—"}
@@ -652,6 +676,13 @@ export function ECSTPane({ code }: FunctionPaneProps) {
                 <span style={chartHintStyle}>
                   {sortedRows.length} observations · sort any column · as of {provenance.asOf ?? "—"}
                 </span>
+                <ProvenanceLine
+                  source={provenance.source}
+                  asOf={provenance.asOf}
+                  fetchedAt={fetchedAt}
+                  cached={cachedCopy}
+                  testId="ecst-provenance"
+                />
                 <span style={toolbarActionsStyle}>
                   {seriesId === POLICY_RATE_SERIES ? (
                     <button
@@ -687,6 +718,7 @@ export function ECSTPane({ code }: FunctionPaneProps) {
                 rows={sortedRows}
                 rowKey={(row, i) => `${row.date ?? ""}-${i}`}
                 density="compact"
+                pageSize={25}
                 ariaLabel="ECST observations"
                 defaultSortKey="date"
                 defaultSortDir="descending"
