@@ -113,7 +113,7 @@ describe("BTMM currency picker", () => {
     const strip = screen.getByTestId("btmm-ccy-strip");
     expect(within(strip).getByText("Federal Reserve")).toBeTruthy();
     expect(
-      within(strip).getByText(/FRED DFF \(Fed H\.15\) is plotted in ECST/),
+      within(strip).getByText(/FRED DFF is plotted in ECST/),
     ).toBeTruthy();
     expect(screen.queryByTestId("btmm-ccy-missing")).toBeNull();
   });
@@ -140,9 +140,37 @@ describe("BTMM currency picker", () => {
     });
   });
 
-  it("offers no explorer link for a bank with no explorer series", () => {
+  it.each([
+    ["GBP", "IUDSOIA", "SONIA overnight rate (tracks the Bank Rate)"],
+    ["JPY", "IRSTCB01JPM156N", "Bank of Japan policy rate (OECD via FRED, monthly)"],
+    ["TRY", "INTDSRTRM193N", "Turkey central bank discount rate (IMF via FRED, monthly)"],
+  ])("queues the keyless FRED series for %s's central bank in the explorer", (ccy, seriesId, label) => {
+    window.sessionStorage.clear();
+    // JPY and TRY need their BIS row in the feed for the strip (and its link) to show.
+    const bankRow = (countryCode: string, currency: string, bank: string) => ({
+      ...ROWS[1],
+      country_code: countryCode,
+      country: bank,
+      central_bank: bank,
+      currency,
+    });
+    mockFn.data = payload([
+      ...ROWS,
+      bankRow("JP", "JPY", "Bank of Japan"),
+      bankRow("TR", "TRY", "Central Bank of the Republic of Türkiye"),
+    ]);
     render(<BTMMPane code="BTMM" />);
-    fireEvent.click(screen.getByTitle("CCY GBP"));
+    fireEvent.click(screen.getByTitle(`CCY ${ccy}`));
+    fireEvent.click(screen.getByTestId("btmm-explorer-link"));
+    expect(openFunctionTarget).toHaveBeenCalledWith("DEXP");
+    const queued = JSON.parse(window.sessionStorage.getItem("showme.dexp-handoff") ?? "null");
+    expect(queued).toEqual({ provider: "fred", seriesId, label, unit: "%" });
+  });
+
+  it("offers no explorer link for the euro area, which opens ECBS instead", () => {
+    window.sessionStorage.clear();
+    render(<BTMMPane code="BTMM" />);
+    fireEvent.click(screen.getByTitle("CCY EUR"));
     expect(screen.queryByTestId("btmm-explorer-link")).toBeNull();
   });
 

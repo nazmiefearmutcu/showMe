@@ -128,6 +128,23 @@ describe("ECST policy rate links to WIRP", () => {
     expect(openFunctionTarget).toHaveBeenCalledWith("WIRP");
   });
 
+  it("offers the WIRP link for the 2-year yield, whose level the meeting path drives", () => {
+    mockFn.data = {
+      data: {
+        ...(dffPayload().data as Record<string, unknown>),
+        series_id: "DGS2",
+        series_name: "US 2Y Treasury yield",
+        seasonal_adjustment: "not applicable",
+        release: "Federal Reserve H.15",
+      },
+      sources: ["fred"],
+    };
+    render(<ECSTPane code="ECST" />);
+    fireEvent.click(screen.getByTitle("SERIES 2Y"));
+    fireEvent.click(screen.getByTestId("ecst-wirp-link"));
+    expect(openFunctionTarget).toHaveBeenCalledWith("WIRP");
+  });
+
   it("does not offer the WIRP link for a non-policy series", () => {
     mockFn.data = {
       data: {

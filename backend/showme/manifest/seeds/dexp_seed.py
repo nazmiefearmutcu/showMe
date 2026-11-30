@@ -44,6 +44,7 @@ _PRESET_KEYS = [
     "bls-unemployment", "bls-payrolls", "bls-lfpr", "bls-cpi", "bls-cpi-sa",
     "fred-cpi", "fred-unemployment", "fred-gdp-real",
     "fred-dff", "fred-dtb3", "fred-dgs2", "fred-dgs5", "fred-dgs10", "fred-dgs30",
+    "fred-cb-gbp-sonia", "fred-cb-jpy-policy", "fred-cb-try-discount",
     "ons-gdp", "ons-cpi", "ons-unemployment",
     "statcan-cpi", "statcan-gdp", "statcan-gdp-provincial",
     "statcan-labour-force", "statcan-housing-starts",
@@ -53,6 +54,7 @@ _PRESET_KEYS = [
     "unesco-primary-completion", "unesco-adult-literacy", "unesco-edu-spend",
     "owid-life-expectancy", "owid-co2-per-capita",
     "wb-health-spend", "wb-life-expectancy", "wb-under5-mortality", "wb-physicians",
+    "wto-merchandise-trade",
 ]
 
 

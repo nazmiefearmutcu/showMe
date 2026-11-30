@@ -113,8 +113,11 @@ const REGION_IDS = REGIONS.map((r) => r.value) as RegionId[];
 
 /**
  * Currency picker: each currency maps to its central bank's row in the BIS CBPOL
- * matrix (the BIS `country_code`). USD also has a keyless explorer series, the FRED
- * effective federal funds rate (DFF, Fed H.15), which ECST plots.
+ * matrix (the BIS `country_code`). Each currency with a keyless FRED series also
+ * names it for the Data Explorer hand-off: USD the Fed effective funds rate (DFF,
+ * which ECST plots), GBP the SONIA overnight rate (tracks the Bank Rate, not the
+ * Bank Rate itself), JPY and TRY the OECD/IMF central-bank rates on FRED. EUR opens
+ * ECBS instead.
  */
 const CURRENCIES = [
   { value: "all", label: "All" },
@@ -126,18 +129,57 @@ const CURRENCIES = [
 ] as const;
 type CurrencyId = (typeof CURRENCIES)[number]["value"];
 const CURRENCY_IDS = CURRENCIES.map((c) => c.value) as CurrencyId[];
+/** A keyless FRED series the Data Explorer can plot for a currency's central bank. */
+interface CentralBankSeries {
+  seriesId: string;
+  label: string;
+  unit: string;
+  /** Where else the series is shown, if anywhere (for the strip text). */
+  plottedIn?: string;
+}
 const CURRENCY_CENTRAL_BANK: Record<
   Exclude<CurrencyId, "all">,
-  { countryCode: string; explorerSeries?: string }
+  { countryCode: string; explorerSeries?: CentralBankSeries }
 > = {
-  USD: { countryCode: "US", explorerSeries: "DFF" },
+  USD: {
+    countryCode: "US",
+    explorerSeries: {
+      seriesId: "DFF",
+      label: "Effective federal funds rate",
+      unit: "%",
+      plottedIn: "ECST",
+    },
+  },
   EUR: { countryCode: "EU" },
-  GBP: { countryCode: "GB" },
-  JPY: { countryCode: "JP" },
-  TRY: { countryCode: "TR" },
+  GBP: {
+    countryCode: "GB",
+    explorerSeries: {
+      seriesId: "IUDSOIA",
+      label: "SONIA overnight rate (tracks the Bank Rate)",
+      unit: "%",
+    },
+  },
+  JPY: {
+    countryCode: "JP",
+    explorerSeries: {
+      seriesId: "IRSTCB01JPM156N",
+      label: "Bank of Japan policy rate (OECD via FRED, monthly)",
+      unit: "%",
+    },
+  },
+  TRY: {
+    countryCode: "TR",
+    explorerSeries: {
+      seriesId: "INTDSRTRM193N",
+      label: "Turkey central bank discount rate (IMF via FRED, monthly)",
+      unit: "%",
+    },
+  },
 };
 // WIRP (FedWatch meeting probabilities) covers the Federal Reserve only.
 const WIRP_CURRENCY: CurrencyId = "USD";
+// The euro area's central bank opens the ECB Data Portal pane (ECBS) for its policy rates.
+const ECB_CURRENCY: CurrencyId = "EUR";
 
 const COLS: DataGridColumn<BTMMRow>[] = withCellSource<BTMMRow>([
   {
@@ -952,7 +994,9 @@ function CentralBankStrip({ currency, row }: { currency: CurrencyId; row?: BTMMR
         <strong>{row.central_bank ?? row.country ?? "—"}</strong>{" "}
         <span className="u-text-secondary">
           · {currency} · policy rate from BIS CBPOL
-          {explorer ? ` · FRED ${explorer} (Fed H.15) is plotted in ECST` : ""}
+          {explorer
+            ? ` · FRED ${explorer.seriesId}${explorer.plottedIn ? ` is plotted in ${explorer.plottedIn}` : ""}`
+            : ""}
         </span>
       </span>
       <span style={ccyActionsStyle}>
@@ -962,18 +1006,29 @@ function CentralBankStrip({ currency, row }: { currency: CurrencyId; row?: BTMMR
             className="btn"
             data-testid="btmm-explorer-link"
             onClick={() => {
-              // FRED DFF (Fed H.15) is a keyless explorer preset: queue it, then open DEXP.
+              // Keyless FRED series: queue it for the Data Explorer, then open DEXP.
               queueExplorerSeries({
                 provider: "fred",
-                seriesId: explorer,
-                label: "Effective federal funds rate",
-                unit: "%",
+                seriesId: explorer.seriesId,
+                label: explorer.label,
+                unit: explorer.unit,
               });
               openFunctionTarget("DEXP");
             }}
-            title={`Open FRED ${explorer} (Fed H.15) in the Data Explorer`}
+            title={`Open FRED ${explorer.seriesId} (${explorer.label}) in the Data Explorer`}
           >
-            Open FRED {explorer} in Data Explorer
+            Open FRED {explorer.seriesId} in Data Explorer
+          </button>
+        ) : null}
+        {currency === ECB_CURRENCY ? (
+          <button
+            type="button"
+            className="btn"
+            data-testid="btmm-ecbs-link"
+            onClick={() => openFunctionTarget("ECBS")}
+            title="Open the ECB Data Portal pane (ECBS): deposit facility rate and rate changes"
+          >
+            ECB rates in ECBS
           </button>
         ) : null}
         {currency === WIRP_CURRENCY ? (
