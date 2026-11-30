@@ -1619,6 +1619,7 @@
         "allocation",
         "backtest",
         "benchmark",
+        "cvar_alpha",
         "days",
         "decay_half_life",
         "live",
