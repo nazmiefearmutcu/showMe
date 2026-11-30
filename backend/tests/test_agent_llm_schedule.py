@@ -303,3 +303,34 @@ def test_a_provider_error_event_is_a_failed_model_call_not_an_empty_answer(monke
     assert run["status"] == "error"
     assert run["method"] == "llm"
     assert run["narration_reason"].startswith("LLM call failed: overloaded_error")
+
+
+def test_a_sentence_without_a_citation_is_dropped_even_with_no_figures():
+    # Regression: a figure-free sentence used to pass the number check with no [n] marker.
+    payload = '{"evidence":[{"n":1,"code":"DES","rows":1}]}'
+    clean, dropped = schedule_llm.cited_grounded_text(
+        "The desk looks strong this week. It stayed calm [1].", payload, {1})
+    assert clean == "It stayed calm [1]."
+    assert dropped == 1
+
+
+def test_a_citation_that_names_no_evidence_item_drops_the_sentence():
+    payload = '{"evidence":[{"n":1,"code":"DES","rows":1}]}'
+    clean, dropped = schedule_llm.cited_grounded_text("It stayed calm [7].", payload, {1})
+    assert clean == ""
+    assert dropped == 1
+
+
+def test_uncited_model_prose_falls_back_to_the_evidence_summary(store, conversations):
+    _llm_schedule(store)
+    executor, _calls = _counting_executor()
+
+    async def narrator(system, user, provider):
+        return "The desk looks strong this week.", 10, 10
+
+    scheduler = _scheduler(store, executor, conversations, providers=[_provider()], narrator=narrator)
+    run = asyncio.run(scheduler.run_due())[0]
+
+    assert run["method"] == "deterministic"
+    assert run["narration_reason"] == "ungrounded"
+    assert "narrative" not in run

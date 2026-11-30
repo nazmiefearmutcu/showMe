@@ -19,6 +19,9 @@ import { sendDesktopNotification, useNotificationCenter } from "@/lib/notificati
 /** Most announcements one check makes for one schedule, so a backlog never floods the desktop. */
 export const MAX_NOTICES_PER_CHECK = 3;
 
+/** Baseline for a schedule first seen with no runs: no run id matches it, so every later successful run is new. */
+export const NO_RUN_BASELINE = "";
+
 /**
  * Successful runs newer than `seenRunId`. Runs are newest first. With no
  * baseline (`undefined`) nothing is returned; when the baseline has scrolled
@@ -81,9 +84,15 @@ export function useScheduleDoneNotices(schedules: StudioSchedule[]): void {
     ).then((results) => {
       if (!alive) return;
       for (const result of results) {
-        if (!result || result.runs.length === 0) continue;
+        if (!result) continue;
         const { schedule, runs } = result;
         const baseline = seen.current.get(schedule.id);
+        // A schedule with no runs yet records an empty baseline, so its first
+        // real run is announced (an undefined baseline announces nothing).
+        if (runs.length === 0) {
+          if (baseline === undefined) seen.current.set(schedule.id, NO_RUN_BASELINE);
+          continue;
+        }
         for (const run of freshOkRuns(runs, baseline)) announce(schedule, run);
         seen.current.set(schedule.id, runs[0].id);
       }

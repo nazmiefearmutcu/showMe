@@ -20,6 +20,7 @@ The model call is injectable (``narrator``) so tests never touch the network.
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -124,6 +125,39 @@ async def default_narrator(system: str, user: str, provider: Any) -> tuple[str, 
     return "".join(parts).strip(), tokens["input_tokens"], tokens["output_tokens"]
 
 
+_CITE_RE = re.compile(r"\[(\d{1,4})\]")
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
+
+
+def cited_grounded_text(text: str, payload: str, evidence_numbers: set[int]) -> tuple[str, int]:
+    """Keep only sentences that cite evidence and whose figures appear in it.
+
+    A sentence needs at least one ``[n]`` marker, every marker must name an
+    evidence item this run has, and every figure in the sentence must be in the
+    grounding payload (``validate_narrative``). A sentence with no marker, or a
+    marker that names nothing, is dropped even when it carries no figures.
+    Returns (clean_text, dropped_count).
+    """
+    from showme.assistant.grounding import validate_narrative
+
+    kept: list[str] = []
+    dropped = 0
+    for raw in _SENTENCE_SPLIT_RE.split(text or ""):
+        sentence = raw.strip()
+        if not sentence:
+            continue
+        cites = [int(c) for c in _CITE_RE.findall(sentence)]
+        if not cites or any(c not in evidence_numbers for c in cites):
+            dropped += 1
+            continue
+        clean, _ = validate_narrative(sentence, payload)
+        if clean:
+            kept.append(clean)
+        else:
+            dropped += 1
+    return " ".join(kept), dropped
+
+
 def _as_tokens(value: Any) -> int:
     try:
         return max(0, int(value or 0))
@@ -169,7 +203,6 @@ async def narrate(
         NARRATION_SYSTEM_PROMPT,
         deterministic_narrative,
         grounding_payload,
-        validate_narrative,
     )
 
     items = list(evidence)
@@ -186,7 +219,7 @@ async def narrate(
         return Narration(status="error", method="llm", provider=provider.name, model=provider.model,
                          reason=f"LLM call failed: {(str(exc) or type(exc).__name__)[:200]}")
     cost = _record_cost(ledger, provider, _as_tokens(in_tokens), _as_tokens(out_tokens))
-    clean, dropped = validate_narrative(text or "", payload)
+    clean, dropped = cited_grounded_text(text or "", payload, {int(item.n) for item in items})
     if not clean:
         return Narration(status="ok", method="deterministic", text=deterministic_narrative(items),
                          cost_usd=cost, provider=provider.name, model=provider.model,
@@ -198,6 +231,7 @@ async def narrate(
 __all__ = [
     "MODES",
     "MODE_DETERMINISTIC",
+    "cited_grounded_text",
     "MODE_LLM",
     "LlmGate",
     "Narration",

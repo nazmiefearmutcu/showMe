@@ -138,3 +138,34 @@ describe("useScheduleDoneNotices", () => {
     expect(desktop).not.toHaveBeenCalled();
   });
 });
+
+describe("first run of a new schedule", () => {
+  let desktop: ReturnType<typeof vi.spyOn>;
+  let runs: studio.StudioRun[];
+
+  beforeEach(() => {
+    runs = [];
+    vi.spyOn(studio, "listStudioScheduleRuns").mockImplementation(async () => runs);
+    desktop = vi.spyOn(center, "sendDesktopNotification").mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    center.useNotificationCenter.setState({ items: [] });
+  });
+
+  it("announces the first successful run of a schedule that had no runs yet", async () => {
+    const { rerender } = renderHook(({ list }) => useScheduleDoneNotices(list), {
+      initialProps: { list: [SCHEDULE] },
+    });
+    await waitFor(() => expect(studio.listStudioScheduleRuns).toHaveBeenCalled());
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(desktop).not.toHaveBeenCalled();
+    runs = [run("r7")];
+    rerender({ list: [{ ...SCHEDULE }] });
+    await waitFor(() => expect(desktop).toHaveBeenCalledTimes(1));
+    expect(desktop.mock.calls[0]?.[0]).toMatchObject({ body: "summary r7" });
+  });
+});
