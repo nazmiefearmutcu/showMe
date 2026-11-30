@@ -29,6 +29,8 @@ from showme.server_routes import ledger as ledger_routes  # noqa: E402
 @pytest.fixture(autouse=True)
 def _ledger(monkeypatch, tmp_path):
     monkeypatch.setattr(tax_lots, "_db_file", lambda: tmp_path / "tax_lots.sqlite")
+    # Journal writes now re-project the paper book (runtime/portfolio.json); keep it out of the real runtime.
+    monkeypatch.setenv("SHOWME_HOME", str(tmp_path))
     yield
 
 

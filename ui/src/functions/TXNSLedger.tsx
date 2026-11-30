@@ -57,6 +57,7 @@ import {
   TICKET_KINDS,
   collapseSaleGroups,
   describeImpact,
+  describePaperBook,
   editBody,
   emptyTicket,
   ledgerCsvRows,
@@ -192,6 +193,8 @@ export function TXNSLedger() {
               ? "Row updated. Lots and realized P&L were recalculated."
               : "Saved to the local ledger.",
         });
+        const bookNote = describePaperBook(res.paper_book);
+        if (bookNote) setMessage((prev) => (prev ? { ...prev, text: `${prev.text} ${bookNote}` } : prev));
         resetForm();
         await load();
       }
@@ -233,8 +236,9 @@ export function TXNSLedger() {
         destructive: true,
       });
       if (!ok) return;
-      await deleteLedgerRow(row.id, false);
-      setMessage({ tone: "ok", text: `Deleted ${rowLabel(row)} for ${row.symbol}.` });
+      const deleted = await deleteLedgerRow(row.id, false);
+      const bookNote = describePaperBook(deleted.paper_book);
+      setMessage({ tone: "ok", text: `Deleted ${rowLabel(row)} for ${row.symbol}.${bookNote ? ` ${bookNote}` : ""}` });
       if (editingId === row.id) resetForm();
       await load();
     } catch (err) {

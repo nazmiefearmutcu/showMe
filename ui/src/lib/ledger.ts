@@ -105,6 +105,21 @@ export interface LedgerImpact {
   }[];
 }
 
+/** How the PORT paper book moved after a journal write (the journal is the source). */
+export interface PaperBookChange {
+  symbol: string;
+  account: string;
+  action: "added" | "updated" | "removed";
+  quantity: number;
+  avg_cost?: number;
+}
+
+export interface PaperBookSync {
+  status: "synced" | "unchanged" | "degraded" | "error";
+  reason?: string | null;
+  changes: PaperBookChange[];
+}
+
 export interface LedgerWriteResult {
   ok: boolean;
   dry_run: boolean;
@@ -117,6 +132,7 @@ export interface LedgerWriteResult {
   qty_filled?: number;
   qty_short?: number;
   method?: string;
+  paper_book?: PaperBookSync | null;
 }
 
 /** Form values as the ticket holds them (strings from inputs). */

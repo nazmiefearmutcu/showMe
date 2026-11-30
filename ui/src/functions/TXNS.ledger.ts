@@ -5,7 +5,13 @@
  * explains a problem before the server refuses it. The server stays the authority:
  * every error here is re-checked there.
  */
-import type { LedgerEntry, LedgerImpact, LedgerKind, LedgerTicketForm } from "@/lib/ledger";
+import type {
+  LedgerEntry,
+  LedgerImpact,
+  LedgerKind,
+  LedgerTicketForm,
+  PaperBookSync,
+} from "@/lib/ledger";
 
 export const TICKET_KINDS: { id: LedgerKind; label: string }[] = [
   { id: "buy", label: "Buy" },
@@ -212,6 +218,24 @@ export function ticketFromEntry(entry: LedgerEntry): LedgerTicketForm {
 }
 
 /** Plain-language lines describing a previewed impact, for the ticket and the delete prompt. */
+/**
+ * One sentence on what the journal write did to the PORT paper book, or null when
+ * there is nothing to say (no sync reported, or nothing changed).
+ */
+export function describePaperBook(sync: PaperBookSync | null | undefined): string | null {
+  if (!sync) return null;
+  if (sync.status === "degraded" || sync.status === "error") {
+    return `PORT book not updated${sync.reason ? `: ${sync.reason}` : "."}`;
+  }
+  if (sync.status !== "synced" || sync.changes.length === 0) return null;
+  const parts = sync.changes.map((change) => {
+    const who = change.account && change.account !== "main" ? `${change.symbol} (${change.account})` : change.symbol;
+    if (change.action === "removed") return `${who} closed`;
+    return `${who} ${change.quantity.toLocaleString("en-US", { maximumFractionDigits: 6 })} units`;
+  });
+  return `PORT book updated: ${parts.join(", ")}.`;
+}
+
 export function describeImpact(impact: LedgerImpact | null | undefined): string[] {
   if (!impact) return [];
   const lines: string[] = [];

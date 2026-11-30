@@ -188,35 +188,41 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             account=account,
         )
         booked_ts = _ledger_ts(body.get("date"))
+        from showme.server_routes.ledger import _project_paper_book, _refuse_unjournaled
+
         con = _ledger_con()
         try:
+            _refuse_unjournaled(con, symbol)
             # Validate the journal entry first so a refused write leaves the paper book untouched.
             _ledger_step(lambda: _record_buy(con, symbol, quantity, avg_cost, booked_ts, account, notes, dry_run=True))
-            portfolio.add_position(position)
-            try:
-                booked = _ledger_step(
-                    lambda: _record_buy(con, symbol, quantity, avg_cost, booked_ts, account, notes, dry_run=False)
-                )
-            except HTTPException:
-                # Remove exactly the object this request added; a same-symbol position that
-                # was already in the book stays.
-                portfolio.positions = [p for p in portfolio.positions if p is not position]
-                portfolio.save()
-                raise
+            booked = _ledger_step(
+                lambda: _record_buy(con, symbol, quantity, avg_cost, booked_ts, account, notes, dry_run=False)
+            )
+            # The journal is the write path: the paper book is projected from it, never written directly.
+            paper = _project_paper_book(con, [symbol], defaults={
+                "asset_class": asset_class, "currency": currency, "notes": notes,
+            })
         finally:
             con.close()
+        book = PortfolioState()
+        created = next(
+            (p for p in book.positions
+             if p.instrument.symbol.upper() == symbol and (p.account or "main") == account),
+            position,
+        )
         return {
             "ok": True,
-            "position": position.to_dict(),
-            "positions_count": len(portfolio.positions),
-            "degraded": bool(portfolio.degraded),
-            "degraded_reason": portfolio.degraded_reason or None,
+            "position": created.to_dict(),
+            "positions_count": len(book.positions),
+            "degraded": bool(book.degraded),
+            "degraded_reason": book.degraded_reason or None,
             "ledger": {
                 "booked": True,
                 "lot_id": booked.get("lot_id"),
                 "row_id": (booked.get("added") or [{}])[0].get("id"),
                 "source": "local_tax_lot_ledger",
             },
+            "paper_book": paper,
         }
 
     @router.post("/api/portfolio/positions/{symbol}/close")
@@ -293,11 +299,23 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         finally:
             con.close()
         record = portfolio.close_position(symbol, exit_price=price, reason=reason, dry_run=dry_run)
+        paper_book: dict[str, Any] | None = None
+        if not dry_run and record is not None:
+            # The journal decides what stays open: lots beyond the paper quantity (bought in
+            # TXNS or LOTS) are re-projected into the book instead of disappearing with the close.
+            from showme.server_routes.ledger import _project_paper_book
+
+            con = _ledger_con()
+            try:
+                paper_book = _project_paper_book(con, [symbol])
+            finally:
+                con.close()
         return {
             "ok": True,
             "dry_run": dry_run,
             "record": record,
             "ledger": ledger_info,
+            "paper_book": paper_book,
             "remaining_positions": len(portfolio.positions),
             "closed_symbols": sorted(portfolio.closed_symbols),
             # F5: surface degraded state so callers know mutations are NOT

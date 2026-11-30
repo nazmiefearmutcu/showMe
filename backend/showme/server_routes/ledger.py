@@ -71,6 +71,38 @@ def _impact_or_rows(result: dict[str, Any], dry_run: bool) -> dict[str, Any]:
     }
 
 
+def _refuse_unjournaled(con: Any, symbol: str) -> None:
+    """Refuse a journal write on a symbol whose paper quantity the journal does not hold.
+
+    A projection from the journal would otherwise drop those paper units silently. The
+    user imports them first (POST /api/ledger/paper-sync), which books them at average cost.
+    """
+    from showme.engine.portfolio.state import PortfolioState
+    from showme.engine.services import paper_ledger
+
+    book = PortfolioState()
+    if book.degraded:
+        return
+    gap = paper_ledger.unjournaled_for(con, book, [symbol])
+    if gap:
+        units = sum(float(row["missing_quantity"]) for row in gap)
+        raise HTTPException(
+            status_code=409,
+            detail=(f"the paper book holds {units:g} {symbol} that the journal does not hold; "
+                    "import them first with POST /api/ledger/paper-sync"),
+        )
+
+
+def _project_paper_book(con: Any, symbols: list[str], defaults: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Re-project the paper book for the symbols a committed journal write touched."""
+    from showme.engine.services import paper_ledger
+
+    try:
+        return paper_ledger.sync_book(con, symbols, defaults=defaults)
+    except Exception as exc:  # noqa: BLE001 - the journal write stands; the status says what failed
+        return {"status": "error", "reason": f"{type(exc).__name__}: {exc}", "changes": []}
+
+
 def _fetch_entries(symbol: str | None, limit: int | None) -> dict[str, Any]:
     from showme.engine.services import ledger as L
     from showme.engine.services import tax_lots
@@ -255,6 +287,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         dry_run = _truthy(body.get("dry_run", False))
         con = tax_lots._db()
         try:
+            _refuse_unjournaled(con, symbol)
             if kind == "buy":
                 result = _ledger_call(
                     L.record_buy, con, symbol=symbol, quantity=body.get("quantity"),
@@ -298,6 +331,8 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                 out["qty_filled"] = result.get("qty_filled")
                 out["qty_short"] = result.get("qty_short")
                 out["method"] = result.get("method")
+            if not dry_run:
+                out["paper_book"] = _project_paper_book(con, [symbol])
         finally:
             con.close()
         out["kind"] = kind
@@ -325,14 +360,19 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                 raise HTTPException(status_code=400, detail="a ledger row's symbol cannot be changed; delete it and add a new one")
             if "kind" in body and str(body.get("kind") or "").strip().lower() != row["kind"]:
                 raise HTTPException(status_code=400, detail="a ledger row's kind cannot be changed; delete it and add a new one")
+            _refuse_unjournaled(con, row["symbol"])
             if _is_sale_group(row, scope):
                 # A sale spread over several lots is one sale: the ticket edits all its rows.
                 result = _ledger_call(L.update_group, con, row["group_id"], changes, dry_run=dry_run)
             else:
                 result = _ledger_call(L.update_row, con, row_id, changes, dry_run=dry_run)
+            paper = None if dry_run else _project_paper_book(con, [row["symbol"]])
         finally:
             con.close()
-        return {**_impact_or_rows(result, dry_run), "scope": "group" if _is_sale_group(row, scope) else "row"}
+        out = {**_impact_or_rows(result, dry_run), "scope": "group" if _is_sale_group(row, scope) else "row"}
+        if paper is not None:
+            out["paper_book"] = paper
+        return out
 
     @router.delete("/api/ledger/transactions/{row_id}")
     def ledger_delete(row_id: int, dry_run: str | None = None, scope: str | None = None) -> dict[str, Any]:
@@ -345,13 +385,18 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             row = next((r for r in L.load_rows(con) if r["id"] == row_id), None)
             if row is None:
                 raise HTTPException(status_code=404, detail=f"ledger row {row_id} not found")
+            _refuse_unjournaled(con, row["symbol"])
             if _is_sale_group(row, chosen):
                 result = _ledger_call(L.delete_group, con, row["group_id"], dry_run=_truthy(dry_run))
             else:
                 result = _ledger_call(L.delete_row, con, row_id, dry_run=_truthy(dry_run))
+            paper = None if _truthy(dry_run) else _project_paper_book(con, [row["symbol"]])
         finally:
             con.close()
-        return {**_impact_or_rows(result, _truthy(dry_run)), "scope": "group" if _is_sale_group(row, chosen) else "row"}
+        out = {**_impact_or_rows(result, _truthy(dry_run)), "scope": "group" if _is_sale_group(row, chosen) else "row"}
+        if paper is not None:
+            out["paper_book"] = paper
+        return out
 
     @router.get("/api/ledger/paper-gap")
     def ledger_paper_gap() -> dict[str, Any]:
